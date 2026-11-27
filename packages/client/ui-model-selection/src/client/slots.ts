@@ -18,8 +18,8 @@ export interface ModelSelectInjected {
   /** Ensure the shared advisory catalog is loaded (errors land on the store). */
   load: () => void
   /**
-   * Select a complete provider/model/reasoning selection.
-   * @param selection - model selection and optional adapter-owned effort.
+   * Select a concrete model or an assigned model group.
+   * @param selection - provider and model ids, with optional group id and adapter-owned effort.
    * @returns the Host outcome, or undefined when this Session cannot select a model.
    */
   select: (selection: ModelSelection) => Promise<RemoteResult<void> | undefined>

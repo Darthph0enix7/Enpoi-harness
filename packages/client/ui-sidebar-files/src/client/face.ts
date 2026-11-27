@@ -11,12 +11,9 @@
  * the endpoint answers with the directory's workspace-relative path as well,
  * which the tree has no use for and drops.
  *
- * One level has one listing in force: asking for a level again — the reload
- * gesture, a directory reopened after a reset — retires the listing still in
- * flight for it, whose settlement then writes nothing. Cleanup rides the owner's
- * `signal`: a request is not made for a record that already ended, and when the
- * record goes away the bucket and the tab's listing bookkeeping are forgotten,
- * so no later settlement writes to it.
+ * Only the latest listing of a level in the current root binding may write to
+ * the store. Replacing the root or listing mode ends the old binding's reads
+ * and watches without ending the tab record.
  */
 import type { ClientRemote, RemoteFailure, RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
 import type { BoundActions } from '@deepseek-ai/dsh-client-store'
@@ -136,14 +133,14 @@ export interface FilesInjected {
   /** Control automatic rereads without closing watches. @param tabId - owning tab. @param enabled - automatic-refresh setting. */
   readonly setAutoRefresh: (tabId: TabId, enabled: boolean) => void
   /**
-   * Seed this tab's tree and list its root.
+   * Bind this tab to its root, reusing a matching live tree.
    * @param tabId - the tab being drawn.
-   * @param root - absolute path of the workspace root, or the operator document directory.
+   * @param root - absolute workspace or operator directory, or undefined to drop the tree.
    * @param signal - the tab record's lifetime.
    * @param operator - whether the root is the operator document view: levels list through
    *   the fenced fs routes and watches are replaced by manual reload.
    */
-  readonly start: (tabId: TabId, root: string, signal: AbortSignal, operator?: boolean) => void
+  readonly start: (tabId: TabId, root: string | undefined, signal: AbortSignal, operator?: boolean) => void
   /**
    * List one directory into the store.
    * @param tabId - the tab being drawn.
@@ -185,6 +182,7 @@ export function inertWatch(_path: string, signal: AbortSignal): AsyncIterable<'r
   return (async function* () {
     if (signal.aborted) return
     yield 'ready' as const
+    if (signal.aborted) return
     await new Promise<void>((resolve) => { signal.addEventListener('abort', () => { resolve() }, { once: true }) })
   })()
 }
@@ -215,70 +213,94 @@ export function filesFace(
     sessionId: SessionId,
     actions: BoundActions<ReturnType<typeof createFilesStore>>,
   ): FilesInjected => {
-    /** Per tab, per absolute path: the listing generation a settlement must match; the latest request wins. */
-    const generations = new Map<TabId, Map<string, number>>()
-    /** Operator-rooted tabs: their levels come from the fs routes, never the workspace Remote. */
-    const operatorTabs = new Set<TabId>()
-    const roots = new Map<TabId, DirectoryNode>()
-    const nextGeneration = (tabId: TabId, path: string): number => {
-      const byPath = generations.get(tabId) ?? new Map<string, number>()
-      generations.set(tabId, byPath)
-      const generation = (byPath.get(path) ?? 0) + 1
-      byPath.set(path, generation)
-      return generation
+    interface Binding {
+      readonly owner: AbortSignal
+      readonly operator: boolean
+      readonly controller: AbortController
+      readonly root: DirectoryNode
+      readonly generations: Map<string, number>
+      readonly ended: () => void
     }
-    const load = async (tabId: TabId, path: string, signal: AbortSignal): Promise<DirLevel | undefined> => {
-      if (signal.aborted) return
-      const generation = nextGeneration(tabId, path)
+    const bindings = new Map<TabId, Binding>()
+    const isCurrent = (tabId: TabId, binding: Binding, signal: AbortSignal): boolean =>
+      !signal.aborted && !binding.owner.aborted && bindings.get(tabId) === binding
+    const retire = (tabId: TabId, binding: Binding): void => {
+      bindings.delete(tabId)
+      binding.owner.removeEventListener('abort', binding.ended)
+      binding.controller.abort()
+      void binding.root.close()
+    }
+    const load = async (tabId: TabId, binding: Binding, path: string, signal: AbortSignal): Promise<DirLevel | undefined> => {
+      if (!isCurrent(tabId, binding, signal)) return
+      const generation = (binding.generations.get(path) ?? 0) + 1
+      binding.generations.set(path, generation)
+      const latest = (): boolean => isCurrent(tabId, binding, signal) && binding.generations.get(path) === generation
       actions.loading(tabId, path)
-      const settled = operatorTabs.has(tabId)
-        ? listOperator(sessionId, path, signal)
-        : list(sessionId, path, signal).then((result) => {
-          if (!result.ok) throw result.error
-          return result.value
-        })
-      return settled.then((level): DirLevel | undefined => {
-        // A newer listing of this level was asked for since, or the record is
-        // gone and its bookkeeping with it: nothing left for this one to write.
-        if (signal.aborted || generations.get(tabId)?.get(path) !== generation) return undefined
-        actions.loaded(tabId, path, level)
-        return level
-      }, (error: unknown): undefined => {
-        if (signal.aborted || generations.get(tabId)?.get(path) !== generation) return undefined
-        actions.failed(tabId, path, failureOf(error, path))
+      let level: DirLevel
+      try {
+        level = binding.operator
+          ? await listOperator(sessionId, path, signal)
+          : await list(sessionId, path, signal).then((result) => {
+            if (!result.ok) throw result.error
+            return result.value
+          })
+      } catch (error) {
+        if (latest()) actions.failed(tabId, path, failureOf(error, path))
         return undefined
-      })
+      }
+      if (!latest()) return undefined
+      actions.loaded(tabId, path, level)
+      return level
     }
     return {
-      refresh: (tabId) => { void roots.get(tabId)?.refreshTree() },
+      refresh: (tabId) => { void bindings.get(tabId)?.root.refreshTree() },
       setAutoRefresh: (tabId, enabled) => {
+        const binding = bindings.get(tabId)
+        if (binding === undefined) return
         actions.autoRefresh(tabId, enabled)
-        roots.get(tabId)?.setAutomatic(enabled)
+        binding.root.setAutomatic(enabled)
       },
       start(tabId, root, signal, operator = false) {
-        if (operator) operatorTabs.add(tabId)
-        else operatorTabs.delete(tabId)
+        if (signal.aborted) return
+        const previous = bindings.get(tabId)
+        if (root === undefined) {
+          if (previous?.owner === signal) previous.ended()
+          return
+        }
+        if (previous !== undefined) {
+          if (previous.owner === signal && previous.root.path === root && previous.operator === operator) return
+          retire(tabId, previous)
+        }
+        const controller = new AbortController()
+        const binding: Binding = {
+          owner: signal, operator, controller, generations: new Map(),
+          root: new DirectoryNode(root,
+            (path, lifetime) => load(tabId, binding, path, lifetime),
+            operator ? inertWatch : (path, lifetime) => watch(sessionId, path, lifetime),
+            (path, error) => {
+              if (isCurrent(tabId, binding, controller.signal)) actions.failed(tabId, path, failureOf(error, path))
+            }, controller.signal,
+          ),
+          ended: () => {
+            if (bindings.get(tabId) !== binding) return
+            retire(tabId, binding)
+            actions.forget(tabId)
+          },
+        }
+        bindings.set(tabId, binding)
+        signal.addEventListener('abort', binding.ended, { once: true })
         actions.start(tabId, root, operator)
-        signal.addEventListener('abort', () => {
-          void roots.get(tabId)?.close()
-          roots.delete(tabId)
-          generations.delete(tabId)
-          operatorTabs.delete(tabId)
-          actions.forget(tabId)
-        }, { once: true })
-        roots.set(tabId, new DirectoryNode(root,
-          (path, lifetime) => load(tabId, path, lifetime),
-          operator ? inertWatch : (path, lifetime) => watch(sessionId, path, lifetime),
-          (path, error) => {
-            if (!signal.aborted) actions.failed(tabId, path, failureOf(error, path))
-          }, signal,
-        ).open())
+        if (isCurrent(tabId, binding, controller.signal)) binding.root.open()
       },
-      load: (tabId, path, signal) => { void load(tabId, path, signal) },
+      load: (tabId, path, signal) => {
+        const binding = bindings.get(tabId)
+        if (binding?.owner === signal) void load(tabId, binding, path, binding.controller.signal)
+      },
       toggle(tabId, parentPath, path, expanded, signal) {
         if (signal.aborted) return
-        const root = roots.get(tabId)
-        if (root === undefined) return
+        const binding = bindings.get(tabId)
+        if (binding?.owner !== signal) return
+        const { root } = binding
         const parent = root.find(parentPath)
         if (parent === undefined && !expanded.includes(parentPath)) return
         const collapsing = expanded.includes(path)

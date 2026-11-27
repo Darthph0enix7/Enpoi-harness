@@ -753,6 +753,6 @@ describe('reclaim advice', () => {
     expect(install).not.toContain('remove the file manually')
     expect(install).toContain('the next acquire retries automatically')
     expect(install).toContain('the next run retries automatically')
-    expect(install).toContain('the next update removes or rewrites it')
+    expect(install).toContain('it names the active tree and cannot be reapplied')
   })
 })

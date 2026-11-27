@@ -32,7 +32,7 @@ function indexOf(event: Record<string, unknown>): number {
   return event.index as number
 }
 
-function updateUsage(usage: TokenUsage, raw: unknown): void {
+function updateUsage(usage: Partial<TokenUsage>, raw: unknown): void {
   const fields = object(raw)
   const keys = { input_tokens: 'inputTokens', output_tokens: 'outputTokens', cache_read_input_tokens: 'cacheReadTokens', cache_creation_input_tokens: 'cacheWriteTokens' } as const
   for (const [wire, local] of Object.entries(keys)) {
@@ -51,7 +51,7 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
 }
 
 /** Absorb usage reported by the event or its message/error envelope. */
-function absorbUsage(usage: TokenUsage, event: Record<string, unknown>): void {
+function absorbUsage(usage: Partial<TokenUsage>, event: Record<string, unknown>): void {
   if (event.usage !== undefined) updateUsage(usage, event.usage)
   const message = recordOf(event.message)
   if (message?.usage !== undefined) updateUsage(usage, message.usage)
@@ -60,9 +60,10 @@ function absorbUsage(usage: TokenUsage, event: Record<string, unknown>): void {
 }
 
 /** Complete the reported usage and emit it as the protocol's one usage chunk. */
-function usageChunk(usage: TokenUsage): StreamChunk {
-  usage.totalTokens = usage.inputTokens + usage.outputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
-  return { type: 'usage', usage }
+function usageChunk(usage: Partial<TokenUsage>): StreamChunk {
+  const { inputTokens = 0, outputTokens = 0 } = usage
+  const totalTokens = inputTokens + outputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+  return { type: 'usage', usage: { ...usage, inputTokens, outputTokens, totalTokens } }
 }
 
 /** Build the terminal refusal chunk for structured provider evidence. */
@@ -131,98 +132,115 @@ function stopReason(raw: unknown): FinishReason {
 /** Translate decoded SSE data into the Harness stream protocol.
  * @param events - framed, decoded provider events in arrival order.
  * @param model - requested model id stored in durable replay state.
- * @returns blocks and one final usage sample before a terminal finish or a thrown in-band provider failure.
+ * @param cancellation - caller or consumer cancellation, excluding transport deadlines.
+ * @returns blocks and one final usage sample before settlement. If EOF or a
+ * transport failure interrupts the stream, emit a sample only when known, then
+ * throw the original failure. Cancellation does not emit an interruption sample.
  */
-export async function* translate(events: AsyncIterable<Record<string, unknown>>, model: string): AsyncGenerator<StreamChunk> {
+export async function* translate(
+  events: AsyncIterable<Record<string, unknown>>, model: string, cancellation?: AbortSignal,
+): AsyncGenerator<StreamChunk> {
   const blocks = new Map<number, Block>()
-  const usage: TokenUsage = { inputTokens: 0, outputTokens: 0 }
+  const usage: Partial<TokenUsage> = {}
+  let usageEmitted = false
+  const finalUsage = (reported = usage): StreamChunk => {
+    usageEmitted = true
+    return usageChunk(reported)
+  }
   let started = false
   let reason: FinishReason | undefined
-  for await (const event of events) {
-    if (event.type === 'error') {
-      const failure = providerError(event, undefined)
-      let reported = { ...usage }
-      try { absorbUsage(reported, event) } catch (error) {
-        // Invalid usage on a non-refusal error must not replace the provider's failure code.
-        if (failure.code === POLICY_REFUSAL_CODE || !(error instanceof LlmError) || error.code !== 'MALFORMED_RESPONSE') throw error
-        reported = usage
-      }
-      yield usageChunk(reported)
-      if (failure.code !== POLICY_REFUSAL_CODE) throw failure
-      yield { type: 'finish', reason: { kind: 'error', failure: failure.failure } }
-      return
-    }
-    // Structured refusal evidence is terminal before any stop-reason mapping.
-    // The translator owns this chunk so accumulated provider usage survives.
-    const refusal = providerRefusal(event)
-    if (refusal !== undefined) {
-      absorbUsage(usage, event)
-      yield usageChunk(usage)
-      yield refusalFinish(refusal)
-      return
-    }
-    if (event.type === 'message_start') {
-      if (started) return malformed('duplicate message_start')
-      updateUsage(usage, object(event.message).usage)
-      started = true
-      continue
-    }
-    if (!['content_block_start', 'content_block_delta', 'content_block_stop', 'message_delta', 'message_stop'].includes(String(event.type))) {
-      // Anthropic permits additional event types; content-bearing events remain validated below.
-      continue
-    }
-    if (!started) return malformed('event precedes message_start')
-    if (event.type === 'content_block_start') {
-      const wireIndex = indexOf(event)
-      if (blocks.has(wireIndex) || reason !== undefined) return malformed('block starts after settlement or repeats an index')
-      const block = startBlock(event, blocks.size)
-      blocks.set(wireIndex, block)
-      yield { type: 'block-start', index: block.index, blockType: block.content.type }
-      if (block.content.type === 'text' || block.content.type === 'reasoning') {
-        if (block.content.text) yield { type: block.content.type === 'text' ? 'text-delta' : 'reasoning-delta', index: block.index, text: block.content.text }
-      } else {
-        yield { type: 'tool-call-delta', index: block.index, id: block.content.id, name: block.content.name, argumentsDelta: '' }
-      }
-    } else if (event.type === 'content_block_delta' || event.type === 'content_block_stop') {
-      const block = blocks.get(indexOf(event))
-      if (block === undefined || block.closed) return malformed('delta/stop without an open block')
-      if (event.type === 'content_block_delta') {
-        const chunk = deltaChunk(block, event.delta)
-        if (chunk !== undefined) yield chunk
-      } else {
-        block.closed = true
-        if (block.content.type === 'tool-call' && block.json.length > 0) block.content.arguments = block.json
-        yield { type: 'block-end', index: block.index, block: { ...block.content } }
-      }
-    } else if (event.type === 'message_delta') {
-      const delta = object(event.delta)
-      if (delta.stop_reason != null) reason = stopReason(delta.stop_reason)
-      if (event.usage !== undefined) updateUsage(usage, event.usage)
-    } else {
-      if (reason === undefined || [...blocks.values()].some(block => !block.closed)) return malformed('message_stop without settled blocks and stop reason')
-      // A completed response must carry something a consumer can retain:
-      // non-empty text or a tool call. Reasoning and usage do not count, so an
-      // empty text block or a thinking-only reply is EMPTY_RESPONSE. Tool-call
-      // and text-only steps remain successful. A length-capped step keeps its
-      // truncation result, which the loop already handles.
-      const hasAnswer = [...blocks.values()].some(({ content }) =>
-        content.type === 'tool-call' || (content.type === 'text' && content.text.length > 0))
-      if (reason.kind === 'stop' && !hasAnswer) {
-        throw new LlmError('DeepSeek Messages returned no content', 'EMPTY_RESPONSE')
-      }
-      // Truncated tool JSON is retained in the stream, then pruned by the shared assembler.
-      if (reason.kind !== 'max-tokens') {
-        for (const { content } of blocks.values()) {
-          if (content.type !== 'tool-call') continue
-          let parsed: unknown
-          try { parsed = JSON.parse(content.arguments) } catch (_invalidProviderToolJson) { return malformed('tool input is invalid JSON') }
-          object(parsed)
+  try {
+    for await (const event of events) {
+      if (event.type === 'error') {
+        const failure = providerError(event, undefined)
+        let reported = { ...usage }
+        try { absorbUsage(reported, event) } catch (error) {
+          // Invalid usage on a non-refusal error must not replace the provider's failure code.
+          if (failure.code === POLICY_REFUSAL_CODE || !(error instanceof LlmError) || error.code !== 'MALFORMED_RESPONSE') throw error
+          reported = usage
         }
+        yield finalUsage(reported)
+        if (failure.code !== POLICY_REFUSAL_CODE) throw failure
+        yield { type: 'finish', reason: { kind: 'error', failure: failure.failure } }
+        return
       }
-      yield usageChunk(usage)
-      yield { type: 'finish', reason, replayState: replayState(model, [...blocks.values()].map(block => block.replay)) }
-      return
+      // Structured refusal evidence is terminal before any stop-reason mapping.
+      // The translator owns this chunk so accumulated provider usage survives.
+      const refusal = providerRefusal(event)
+      if (refusal !== undefined) {
+        absorbUsage(usage, event)
+        yield finalUsage()
+        yield refusalFinish(refusal)
+        return
+      }
+      if (event.type === 'message_start') {
+        if (started) return malformed('duplicate message_start')
+        updateUsage(usage, object(event.message).usage)
+        started = true
+        continue
+      }
+      if (!['content_block_start', 'content_block_delta', 'content_block_stop', 'message_delta', 'message_stop'].includes(String(event.type))) {
+        // Anthropic permits additional event types; content-bearing events remain validated below.
+        continue
+      }
+      if (!started) return malformed('event precedes message_start')
+      if (event.type === 'content_block_start') {
+        const wireIndex = indexOf(event)
+        if (blocks.has(wireIndex) || reason !== undefined) return malformed('block starts after settlement or repeats an index')
+        const block = startBlock(event, blocks.size)
+        blocks.set(wireIndex, block)
+        yield { type: 'block-start', index: block.index, blockType: block.content.type }
+        if (block.content.type === 'text' || block.content.type === 'reasoning') {
+          if (block.content.text) yield { type: block.content.type === 'text' ? 'text-delta' : 'reasoning-delta', index: block.index, text: block.content.text }
+        } else {
+          yield { type: 'tool-call-delta', index: block.index, id: block.content.id, name: block.content.name, argumentsDelta: '' }
+        }
+      } else if (event.type === 'content_block_delta' || event.type === 'content_block_stop') {
+        const block = blocks.get(indexOf(event))
+        if (block === undefined || block.closed) return malformed('delta/stop without an open block')
+        if (event.type === 'content_block_delta') {
+          const chunk = deltaChunk(block, event.delta)
+          if (chunk !== undefined) yield chunk
+        } else {
+          block.closed = true
+          if (block.content.type === 'tool-call' && block.json.length > 0) block.content.arguments = block.json
+          yield { type: 'block-end', index: block.index, block: { ...block.content } }
+        }
+      } else if (event.type === 'message_delta') {
+        const delta = object(event.delta)
+        if (delta.stop_reason != null) reason = stopReason(delta.stop_reason)
+        if (event.usage !== undefined) updateUsage(usage, event.usage)
+      } else {
+        if (reason === undefined || [...blocks.values()].some(block => !block.closed)) return malformed('message_stop without settled blocks and stop reason')
+        // A completed response must carry something a consumer can retain:
+        // non-empty text or a tool call. Reasoning and usage do not count, so an
+        // empty text block or a thinking-only reply is EMPTY_RESPONSE. Tool-call
+        // and text-only steps remain successful. A length-capped step keeps its
+        // truncation result, which the loop already handles.
+        const hasAnswer = [...blocks.values()].some(({ content }) =>
+          content.type === 'tool-call' || (content.type === 'text' && content.text.length > 0))
+        if (reason.kind === 'stop' && !hasAnswer) {
+          throw new LlmError('DeepSeek Messages returned no content', 'EMPTY_RESPONSE')
+        }
+        // Truncated tool JSON is retained in the stream, then pruned by the shared assembler.
+        if (reason.kind !== 'max-tokens') {
+          for (const { content } of blocks.values()) {
+            if (content.type !== 'tool-call') continue
+            let parsed: unknown
+            try { parsed = JSON.parse(content.arguments) } catch (_invalidProviderToolJson) { return malformed('tool input is invalid JSON') }
+            object(parsed)
+          }
+        }
+        yield finalUsage()
+        yield { type: 'finish', reason, replayState: replayState(model, [...blocks.values()].map(block => block.replay)) }
+        return
+      }
     }
+    throw new LlmError('DeepSeek Messages stream ended before message_stop', STREAM_CLOSED_CODE)
+  } catch (error) {
+    // The adapter classifies raw response-body rejections as transport failures or timeouts.
+    const interrupted = !(error instanceof LlmError) || error.code === STREAM_CLOSED_CODE
+    if (!usageEmitted && interrupted && !cancellation?.aborted && Object.keys(usage).length > 0) yield finalUsage()
+    throw error
   }
-  throw new LlmError('DeepSeek Messages stream ended before message_stop', STREAM_CLOSED_CODE)
 }

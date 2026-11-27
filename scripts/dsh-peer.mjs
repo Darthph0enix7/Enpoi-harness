@@ -49,6 +49,8 @@
  * `ask` persists the ID and original target under the pairing directory before
  * sending; it can also take `--request-id`. The create ID is derived from the
  * prompt ID. Lost replies trigger a receipt lookup, not an automatic resend.
+ * If a killed CLI leaves `ask-state.json.lock`, remove only that empty lock
+ * directory after confirming no CLI process is using this pairing directory.
  *
  * Flags: --pairings <path> · --json · --header "k: v" (repeatable) ·
  *        --name <participant> · --wait <seconds> · --session <id> · --no-create ·
@@ -59,7 +61,7 @@
  */
 
 import { createHash, randomBytes, scryptSync } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir, hostname } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -1346,7 +1348,8 @@ export function askStatePath(pairingsPath) {
 function readAskState(path) {
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8'))
-    if (parsed !== null && typeof parsed === 'object' && parsed.version === 1 && parsed.entries !== null && typeof parsed.entries === 'object') {
+    if (parsed !== null && typeof parsed === 'object' && parsed.version === 1
+      && parsed.entries !== null && typeof parsed.entries === 'object' && !Array.isArray(parsed.entries)) {
       return { version: 1, entries: parsed.entries }
     }
     throw new Error('invalid peer ask retry state; cannot safely mint a replacement request ID')
@@ -1358,12 +1361,37 @@ function readAskState(path) {
 
 function writeAskState(path, state) {
   const temporary = `${path}.${globalThis.crypto.randomUUID()}.tmp`
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   try {
-    writeFileSync(temporary, `${JSON.stringify(state)}\n`, { flag: 'wx', mode: 0o600 })
+    writeFileSync(temporary, `${JSON.stringify(state)}\n`, { flag: 'wx', mode: 0o600, flush: true })
     renameSync(temporary, path)
   } finally {
     rmSync(temporary, { force: true })
+  }
+}
+
+/** Lock only the synchronous local read-modify-write, never the remote call. */
+function withAskState(path, mutate) {
+  const lock = `${path}.lock`
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  const deadline = performance.now() + 2_000
+  const wait = new Int32Array(new SharedArrayBuffer(4))
+  while (true) {
+    try {
+      mkdirSync(lock, { mode: 0o700 })
+      break
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+      const remaining = deadline - performance.now()
+      if (remaining <= 0) {
+        throw new Error(`peer ask retry state is locked (${lock}); retry, or remove the empty lock directory only after confirming no CLI process is using it`)
+      }
+      Atomics.wait(wait, 0, 0, Math.min(remaining, 20))
+    }
+  }
+  try {
+    return mutate(readAskState(path))
+  } finally {
+    rmdirSync(lock)
   }
 }
 
@@ -1378,45 +1406,50 @@ function writeAskState(path, state) {
 export function beginAsk(options) {
   const { statePath, alias, message, baselineTurn, now, target, explicitId, createOptions } = options
   const digest = createHash('sha256').update(message, 'utf8').digest('hex')
-  const state = readAskState(statePath)
   const autoKey = createHash('sha256').update(JSON.stringify([alias, target, digest, createOptions])).digest('hex')
   const explicitKey = explicitId === undefined ? autoKey : createHash('sha256').update(JSON.stringify([alias, target, explicitId])).digest('hex')
-  const autoEntry = state.entries[autoKey]
-  const key = state.entries[explicitKey] === undefined && autoEntry?.requestId === explicitId ? autoKey : explicitKey
-  const entry = state.entries[key] ?? (Object.hasOwn(state.entries, alias) ? state.entries[alias] : undefined)
-  if (explicitId !== undefined && entry?.requestId === explicitId
-    && (entry.digest !== digest || (entry.createOptions !== undefined && entry.createOptions !== createOptions))) {
-    throw new PeerError('peer/conflict', 'This request ID already belongs to a different payload. Reuse the original payload, or use a new ID for new work.')
-  }
-  const reusable = entry !== undefined
-    && entry.digest === digest
-    && entry.target === target
-    && typeof entry.requestId === 'string'
-    && (explicitId === undefined || explicitId === entry.requestId)
-    && typeof entry.at === 'number'
-    && now - entry.at <= ASK_RETRY_TTL_MS
-  const requestId = explicitId ?? (reusable ? entry.requestId : `peer-cli-${globalThis.crypto.randomUUID()}`)
-  const followBaselineTurn = reusable ? (entry.baselineTurn ?? baselineTurn) : (explicitId === undefined ? baselineTurn : 0)
-  const started = { alias, digest, target, requestId, createOptions, at: now, baselineTurn: followBaselineTurn,
-    ...(reusable && entry.createAttempted === true ? { createAttempted: true } : {}),
-    ...(reusable && typeof entry.sessionId === 'string' ? { sessionId: entry.sessionId } : {}),
-    ...(reusable && typeof entry.created === 'boolean' ? { created: entry.created } : {}),
-  }
-  if (reusable && entry === state.entries[alias]) delete state.entries[alias]
-  for (const [entryKey, value] of Object.entries(state.entries)) {
-    if (now - value.at > ASK_RETRY_TTL_MS) delete state.entries[entryKey]
-  }
-  state.entries[key] = started
-  writeAskState(statePath, state)
-  return { ...started, key, reused: reusable }
+  return withAskState(statePath, state => {
+    const autoEntry = state.entries[autoKey]
+    const key = state.entries[explicitKey] === undefined && autoEntry?.requestId === explicitId ? autoKey : explicitKey
+    const entry = state.entries[key] ?? (Object.hasOwn(state.entries, alias) ? state.entries[alias] : undefined)
+    if (explicitId !== undefined && entry?.requestId === explicitId
+      && (entry.digest !== digest || (entry.createOptions !== undefined && entry.createOptions !== createOptions))) {
+      throw new PeerError('peer/conflict', 'This request ID already belongs to a different payload. Reuse the original payload, or use a new ID for new work.')
+    }
+    const reusable = entry !== undefined
+      && entry.digest === digest
+      && entry.target === target
+      && typeof entry.requestId === 'string'
+      && (explicitId === undefined || explicitId === entry.requestId)
+      && typeof entry.at === 'number'
+      && now - entry.at <= ASK_RETRY_TTL_MS
+    const requestId = explicitId ?? (reusable ? entry.requestId : `peer-cli-${globalThis.crypto.randomUUID()}`)
+    const followBaselineTurn = reusable ? (entry.baselineTurn ?? baselineTurn) : (explicitId === undefined ? baselineTurn : 0)
+    const started = { alias, digest, target, requestId, createOptions, at: reusable ? Math.max(now, entry.at) : now, baselineTurn: followBaselineTurn,
+      ...(reusable && entry.createAttempted === true ? { createAttempted: true } : {}),
+      ...(reusable && typeof entry.sessionId === 'string' ? { sessionId: entry.sessionId } : {}),
+      ...(reusable && typeof entry.created === 'boolean' ? { created: entry.created } : {}),
+    }
+    if (reusable && entry === state.entries[alias]) delete state.entries[alias]
+    for (const [entryKey, value] of Object.entries(state.entries)) {
+      if (now - value.at > ASK_RETRY_TTL_MS) delete state.entries[entryKey]
+    }
+    state.entries[key] = started
+    writeAskState(statePath, state)
+    return { ...started, key, reused: reusable }
+  })
 }
 
 function updateAsk(statePath, key, requestId, patch) {
-  const state = readAskState(statePath)
-  const entry = state.entries[key]
-  if (entry?.requestId !== requestId) throw new Error('peer ask retry state changed before dispatch; retry with the original request ID')
-  Object.assign(entry, patch)
-  writeAskState(statePath, state)
+  withAskState(statePath, state => {
+    const entry = state.entries[key]
+    if (entry?.requestId !== requestId) throw new Error('peer ask retry state changed before dispatch; retry with the original request ID')
+    if (patch.sessionId !== undefined && entry.sessionId !== undefined && patch.sessionId !== entry.sessionId) {
+      throw new Error('peer ask retry already targets a different session; retry with the original request ID')
+    }
+    Object.assign(entry, patch)
+    writeAskState(statePath, state)
+  })
 }
 
 /**
@@ -1427,17 +1460,17 @@ function updateAsk(statePath, key, requestId, patch) {
  * @param requestId - the requestId whose entry to clear.
  */
 export function finishAsk(statePath, alias, requestId, key = alias) {
-  const state = readAskState(statePath)
-  const keys = key === alias ? Object.keys(state.entries) : [key]
-  let changed = false
-  for (const candidate of keys) {
-    const entry = state.entries[candidate]
-    if (entry?.requestId !== requestId || (key === alias && candidate !== alias && entry.alias !== alias)) continue
-    delete state.entries[candidate]
-    changed = true
-  }
-  if (!changed) return
-  writeAskState(statePath, state)
+  withAskState(statePath, state => {
+    const keys = key === alias ? Object.keys(state.entries) : [key]
+    let changed = false
+    for (const candidate of keys) {
+      const entry = state.entries[candidate]
+      if (entry?.requestId !== requestId || (key === alias && candidate !== alias && entry.alias !== alias)) continue
+      delete state.entries[candidate]
+      changed = true
+    }
+    if (changed) writeAskState(statePath, state)
+  })
 }
 
 // ── Model control (caller side) ─────────────────────────────────────────────
@@ -1708,7 +1741,7 @@ export async function commandAsk(flags, positional, deps = {}) {
     createAttempted = priorCreate.found === true
   }
   if (createOnly && baseline !== undefined && !createAttempted) {
-    finishAsk(statePath, alias, requestId, key)
+    // Another CLI may have started a create since this call loaded the entry.
     throw new Error('ask --model/--chain/--effort/--max-tokens apply only when ask creates or adopts a session; this alias is already bound — use `switch` to change its model and `models` to list the allowed routes')
   }
   if (flags.create && aliasTarget && started.sessionId === undefined && (baseline === undefined || createAttempted)) {

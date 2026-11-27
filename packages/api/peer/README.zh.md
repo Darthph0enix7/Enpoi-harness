@@ -108,6 +108,7 @@ Worker 配置：`jobBindingsPath`（默认位于输入回执旁的 `peer-job-bin
 `stop-intent` 和 `wait-quiescent` 宣告停止观察能力；`bounded-follow` 和 `follow-gap-frames` 宣告逻辑流的限制和恢复帧。调用方不得假定未宣告的能力可用。
 
 - `peer.handshake` 先进行鉴权，校验 `request.device` 与已授权配对的 `pairing.peer` 一致，协商协议、schema 与能力，报告每次启动新生成的 `instanceId`，并仅返回对该设备已授权的配对（绝不携带 token 或哈希）；协议不匹配返回 `peer/version-skew`。`create-receipts`、`prompt-receipts` 与 `input-disposition` 仅在主机启动时 `peer-input-receipts.json` 成功打开后才宣告。
+- 输入回执存储允许文件不存在，或使用符合配置中字节数和条目数上限的常规文件；不接受符号链接。启动时不会修改无效或超限的文档，写入时只淘汰已定稿的回执。如果预写回执占满存储，主机会拒绝新请求，而不是丢弃用于崩溃恢复的证据。
 - `peer.list` 发现已授权配对：不带目标时仅列出匹配当前凭据（或 `insecure: true`）的配对；带目标时先通过同一配对门禁鉴权与解析（鉴权失败或未知会话返回 `peer/forbidden` `unauthorized`，已鉴权但未绑定的别名返回 `peer/not-paired`）。
 - `peer.state` 返回执行闩锁（`running | waiting_approval | waiting_subagents | idle`）、`activeDescendants`、待处理提问、当前模型选择、`lastParticipantAction` 与游标。当 `session.executionState` 调用有应答时，它读取主机的闩锁（`source: 'host-latch'`，包含静默子代理）；否则从 `turn/*`、`approval/*`、`subagent/catalog`、结算通知和提问注册表推导闩锁（`source: 'derived'`）。
 - `peer.follow` 流式发送开场快照、按 exposure 过滤的持久事件和闩锁迁移；提问的铸造或结算还会推送一个 `state` 帧（变更键只包含每个待处理提问的 `(askId, kind, since)`），因此工具调用中途的提问无需等待下一个持久事件即可出现；`cursor` 是修复的权威位置，因为 `answer-only` 会过滤记录。
@@ -136,7 +137,8 @@ Worker 配置：`jobBindingsPath`（默认位于输入回执旁的 `peer-job-bin
 | `peer/forbidden` | `ask-session-mismatch` | `peer.answer` 针对的待处理提问属于另一个会话。 |
 | `peer/forbidden` | `chain-not-allowed`、`model-not-allowed`、`price-unproven`、`training-unproven`、`tools-unproven`、`effort-not-allowed`、`unknown-route` | 路由策略判定拒绝（`details.denied` 给出被拒绝的路由或链）。 |
 | `peer/conflict` | `busy`、`request-id-reuse` | 对运行中/等待中的会话调用 `peer.selectModel`，或 `peer.create`/`peer.prompt`/`peer.selectModel` 复用 `requestId` 但载荷不同。 |
-| `peer/unavailable` | `receipt-store-unavailable`、`receipt-write-failed`、`receipt-finalize-failed` | 输入回执存储启动打开失败，或带 key 的 `peer.create`、`peer.prompt`、`peer.receipt` 在预写或定稿落盘时失败。 |
+| `peer/unavailable` | `receipt-store-unavailable` | 启动时无法打开输入回执存储，或 `peer.selectModel` 无法加载其回执存储。加载失败时不会切换模型。 |
+| `peer/unavailable` | `receipt-write-failed`、`receipt-finalize-failed` | 带 key 的 `peer.create`、`peer.prompt` 或 `peer.receipt` 在预写或定稿落盘时被输入回执存储拒绝。 |
 
 ### 模型归属与用量
 

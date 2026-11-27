@@ -128,6 +128,10 @@ export interface Config {
   auditDir?: string
   /** Maximum byte size per session audit file before failing closed (default `1048576`). */
   auditMaxBytes?: number
+  /** Maximum number of session audit files in the directory (default `1024`). */
+  auditMaxFiles?: number
+  /** Maximum combined byte size of session audit files in the directory (default `67108864`). */
+  auditMaxTotalBytes?: number
   /** Fallback preset id used by `peerProfileIdentity` when the session header omits `agentPreset`. */
   presetId?: string
   /** Optional harness version override for `peerProfileIdentity`. */
@@ -156,6 +160,8 @@ export interface ResolvedJobGuardConfig {
   readonly admissionIncludeArgs: boolean
   readonly auditDir: string
   readonly auditMaxBytes: number
+  readonly auditMaxFiles: number
+  readonly auditMaxTotalBytes: number
   readonly presetId: string
   readonly harnessVersion: string
   readonly expectedFence: string | number | undefined

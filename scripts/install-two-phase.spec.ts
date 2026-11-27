@@ -6,7 +6,8 @@
  * recording the staged tree in `$PREFIX/harness/.staged-apply.json` (the field
  * set is the UI/plugin contract). Apply consumes that record: switch ->
  * service restart -> self-check -> health proof -> retention prune -> delete
- * the record, with the record surviving any failure so the UI can retry.
+ * the record. A pre-switch failure can be retried; rollback invalidates the
+ * stage, and a killed apply must not use its own target as predecessor.
  *
  * Library-level tests source the installer (`DSH_INSTALL_LIB_ONLY=1`) and call
  * the helpers directly: the staged-record contract, the no-download idempotency
@@ -19,7 +20,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -46,6 +47,7 @@ function write(dir: string, rel: string, content: string, mode = 0o644): string 
 
 interface LibResult {
   status: number | null
+  signal: NodeJS.Signals | null
   stdout: string
   stderr: string
 }
@@ -58,18 +60,19 @@ function runLib(body: string, env: Record<string, string> = {}): LibResult {
   writeFileSync(file, ['set -u', 'export DSH_INSTALL_LIB_ONLY=1', '. "$INSTALL_SH" >/dev/null 2>&1', body, ''].join('\n'))
   const result = spawnSync('bash', [file], {
     encoding: 'utf8',
-    env: { ...process.env, INSTALL_SH: installSh, ...env },
+    env: { ...process.env, HOME: dir, DSH_HOME: join(dir, 'dsh'), INSTALL_SH: installSh, ...env },
   })
-  return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
+  return { status: result.status, signal: result.signal, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
 }
 
 /** Run the real script (dispatch included) against a scratch prefix. */
 function runScript(args: string[], env: Record<string, string> = {}): LibResult {
+  const dir = scratch()
   const result = spawnSync('bash', [installSh, ...args], {
     encoding: 'utf8',
-    env: { ...process.env, ...env },
+    env: { ...process.env, HOME: dir, DSH_HOME: join(dir, 'dsh'), ...env },
   })
-  return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
+  return { status: result.status, signal: result.signal, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
 }
 
 /** A minimal consistent install: current symlink, marker, state, per-tree CLI. */
@@ -335,6 +338,34 @@ do_apply_staged "$PREVIOUS"
     expect(readFileSync(f.record, 'utf8')).toBe(contents)
   })
 
+  it('keeps a stage usable when the switch itself fails without changing current', () => {
+    const f = applyFixture()
+    const refused = runLib(`${applyStubs}
+switch_current() { return 1; }
+do_apply_staged "$PREVIOUS"
+`, f.env)
+    expect(refused.status, refused.stderr).toBe(1)
+    expect(readlinkSync(join(f.harness, 'current'))).toBe(f.version)
+    expect(existsSync(f.record)).toBe(true)
+    const retried = runLib(`${applyStubs}\ndo_apply_staged "$PREVIOUS"`, f.env)
+    expect(retried.status, retried.stderr).toBe(0)
+    expect(existsSync(f.record)).toBe(false)
+    expect(readlinkSync(join(f.harness, 'current'))).toBe('a')
+  })
+
+  it('refuses apply while another updater owns the lock and retains the stage', () => {
+    const f = applyFixture()
+    const refused = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; UPDATE_PREPARE=1
+acquire_update_lock
+DSH_INSTALL_LIB_ONLY=0 bash "$INSTALL_SH" --update --apply --prefix "$PREFIX" --dsh-home "$HOME_DIR" 9>&-
+`, { ...f.env, HOME_DIR: join(f.harness, '../../home') })
+    expect(refused.status, refused.stderr).toBe(1)
+    expect(refused.stderr).toContain('another update is already running')
+    expect(readlinkSync(join(f.harness, 'current'))).toBe(f.version)
+    expect(existsSync(f.record)).toBe(true)
+  })
+
   it.each([
     ['0', 'restart\nbackfill\nselfcheck\nhealth 0\n'],
     ['1', 'selfcheck\nhealth 1\ndelegate a\n'],
@@ -406,6 +437,23 @@ delegate_service_restart a
 `)
     expect(result.status, result.stderr).toBe(0)
     expect(result.stdout).toContain('guard old 0 900 a\nmarker test-session\n')
+  })
+
+  it('does not hand the update lock file descriptor to the detached restart fallback', () => {
+    const trace = join(scratch(), 'restart-fd')
+    const result = runLib(String.raw`
+OS=linux
+exec 9>"$TRACE.lock"
+systemd-run() { return 1; }
+setsid() { "$@"; }
+systemctl() {
+  if ( : >&9 ) 2>/dev/null; then printf leaked; else printf closed; fi > "$TRACE"
+}
+fire_detached_restart dsh-test
+wait
+`, { TRACE: trace })
+    expect(result.status, result.stderr).toBe(0)
+    expect(readFileSync(trace, 'utf8')).toBe('closed')
   })
 })
 
@@ -569,7 +617,7 @@ do_update
 `, { ...f.env, TOUCH_SETTINGS: touchSettings ? '1' : '0' })
 }
 
-function runApplyPhase(f: PrepareRollbackFixture, options: { selfcheckFails?: boolean; healthFails?: boolean } = {}): LibResult {
+function runApplyPhase(f: PrepareRollbackFixture, options: { selfcheckFails?: boolean; healthFails?: boolean; crash?: 'restart' | 'health' | 'rollback'; inSession?: boolean } = {}): LibResult {
   const selfcheckFails = options.selfcheckFails ?? true
   const healthFails = options.healthFails ?? false
   return runLib(String.raw`
@@ -578,9 +626,16 @@ PROFILE_DIR="$PROFILE_DIR_VAL"; SERVICE_UNIT=""
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 init_log_file() { :; }
 run_marker_phase() { :; }
-restart_service() { :; }
+restart_service() {
+  if [ "$CRASH_AT" = restart ]; then kill -KILL "$$"; fi
+  if [ "$CRASH_AT" = rollback ] && [ "$(readlink "$PREFIX/harness/current")" = "$PREVIOUS" ]; then kill -KILL "$$"; fi
+  printf 'restart %s\n' "$(head -n 1 "$PROFILE_DIR/cordis.patch.yml")" >> "$PREFIX/trace"
+}
 run_backfill() { :; }
-running_under_service() { return 1; }
+running_under_service() { [ "$IN_SESSION" = 1 ]; }
+delegate_service_restart() {
+  printf 'delegate %s %s\n' "$*" "$(head -n 1 "$PROFILE_DIR/cordis.patch.yml")" >> "$PREFIX/trace"
+}
 selfcheck() {
   if [ "$FAIL_SELFTEST" = 1 ] && [ "$(basename "$HARNESS")" = "$NEXT_VER" ]; then
     return 1
@@ -588,6 +643,7 @@ selfcheck() {
   return 0
 }
 health_proof_robust() {
+  if [ "$CRASH_AT" = health ]; then kill -KILL "$$"; fi
   if [ "$FAIL_HEALTH" = 1 ]; then
     return 1
   fi
@@ -598,7 +654,7 @@ prune_update_artifacts() { :; }
 write_diagnostics() { :; }
 emit_json() { :; }
 do_apply_staged "$PREVIOUS"
-`, { ...f.env, FAIL_SELFTEST: selfcheckFails ? '1' : '0', FAIL_HEALTH: healthFails ? '1' : '0' })
+`, { ...f.env, FAIL_SELFTEST: selfcheckFails ? '1' : '0', FAIL_HEALTH: healthFails ? '1' : '0', CRASH_AT: options.crash ?? '', IN_SESSION: options.inSession ? '1' : '0' })
 }
 
 interface StagedBackupRecord {
@@ -611,7 +667,80 @@ interface StagedBackupRecord {
 }
 
 describe.skipIf(win32)('two-phase prepare-state backup and selective rollback', () => {
-  it('records pre-prepare backup + sha256 of changed profile files and restores them on post-switch apply failure (idempotently)', () => {
+  it.each(['restart', 'health'] as const)('refuses re-apply after SIGKILL at %s without treating current as its own predecessor', (crash) => {
+    const f = prepareRollbackFixture()
+    const prep = runPreparePhase(f)
+    expect(prep.status, prep.stderr).toBe(0)
+    const harness = join(f.prefix, 'harness')
+    const statePath = join(harness, 'install-state.json')
+    const crashed = runApplyPhase(f, { selfcheckFails: false, crash })
+    expect(crashed.signal, crashed.stderr).toBe('SIGKILL')
+    expect(readlinkSync(join(harness, 'current'))).toBe(f.next)
+    const state = readFileSync(statePath, 'utf8')
+    expect(JSON.parse(state).harnessDir).toBe(crash === 'restart' ? f.prev : f.next)
+    const retry = runScript(['--update', '--apply', '--prefix', f.prefix, '--dsh-home', f.home], { DSH_UPDATE_SELFTEST_FAIL: '1' })
+    expect(retry.status, retry.stderr).toBe(1)
+    expect(retry.stderr).toContain('already current; cannot safely resume')
+    expect(readFileSync(statePath, 'utf8')).toBe(state)
+    expect(readlinkSync(join(harness, 'current'))).toBe(f.next)
+    expect(readFileSync(join(f.profileDir, 'cordis.patch.yml'), 'utf8')).toBe('- id: prepared-row\n')
+    expect(existsSync(join(harness, '.staged-apply.json'))).toBe(true)
+  })
+
+  it.each([false, true])('invalidates a failed stage and restarts only after profile restore (in-session=%s)', (inSession) => {
+    const f = prepareRollbackFixture()
+    const prep = runPreparePhase(f)
+    expect(prep.status, prep.stderr).toBe(0)
+    const originalState = readFileSync(join(f.prefix, 'harness/install-state.json'), 'utf8')
+    const apply = runApplyPhase(f, { selfcheckFails: false, healthFails: true, inSession })
+    expect(apply.status, apply.stderr).toBe(1)
+    const harness = join(f.prefix, 'harness')
+    expect(readlinkSync(join(harness, 'current'))).toBe(f.prev)
+    expect(readFileSync(join(harness, 'install-state.json'), 'utf8')).toBe(originalState)
+    expect(existsSync(join(harness, '.staged-apply.json'))).toBe(false)
+    expect(existsSync(join(harness, '.staged-apply-backup.json'))).toBe(false)
+    expect(readdirSync(harness).some(name => name.startsWith(`${f.next}.failed-`))).toBe(true)
+    expect(readFileSync(join(f.prefix, 'trace'), 'utf8')).toBe(inSession
+      ? 'delegate  - id: old-row\n'
+      : 'restart - id: prepared-row\nrestart - id: old-row\n')
+    const retry = runScript(['--update', '--apply', '--prefix', f.prefix, '--dsh-home', f.home])
+    expect(retry.stderr).toContain('nothing staged at')
+  })
+
+  it('requires reconciliation after SIGKILL during rollback, without trusting the rollback marker contents', () => {
+    const f = prepareRollbackFixture()
+    const prep = runPreparePhase(f)
+    expect(prep.status, prep.stderr).toBe(0)
+    const crashed = runApplyPhase(f, { selfcheckFails: false, healthFails: true, crash: 'rollback' })
+    expect(crashed.signal, crashed.stderr).toBe('SIGKILL')
+    const harness = join(f.prefix, 'harness')
+    const marker = join(harness, '.staged-apply-rollback.json')
+    expect(existsSync(marker)).toBe(true)
+    expect(existsSync(join(harness, '.staged-apply.json'))).toBe(false)
+    expect(readlinkSync(join(harness, 'current'))).toBe(f.prev)
+    writeFileSync(marker, '{"treeDirName":"arbitrary","previous":"do-not-trust"}\n')
+    const retry = runScript(['--update', '--apply', '--prefix', f.prefix, '--dsh-home', f.home])
+    expect(retry.status, retry.stderr).toBe(1)
+    expect(retry.stderr).toContain('a staged rollback may be incomplete')
+    expect(readlinkSync(join(harness, 'current'))).toBe(f.prev)
+  })
+
+  it.each(['timestamp', 'destination'] as const)('refuses a well-formed but foreign backup pointer (%s)', (tamper) => {
+    const f = prepareRollbackFixture()
+    const prep = runPreparePhase(f)
+    expect(prep.status, prep.stderr).toBe(0)
+    const pointer = join(f.prefix, 'harness/.staged-apply-backup.json')
+    const record = JSON.parse(readFileSync(pointer, 'utf8')) as StagedBackupRecord
+    if (tamper === 'timestamp') record.preparedAt = '2026-01-01T00:00:00Z'
+    else record.files.push({ path: join(f.root, 'unrelated'), sha256: sha256Hex('unrelated'), existed: false })
+    writeFileSync(pointer, JSON.stringify(record))
+    const refused = runScript(['--update', '--apply', '--prefix', f.prefix, '--dsh-home', f.home], { DSH_UPDATE_SELFTEST_FAIL: '1' })
+    expect(refused.status, refused.stderr).toBe(1)
+    expect(refused.stderr).toContain('staged backup record')
+    expect(readlinkSync(join(f.prefix, 'harness/current'))).toBe(f.prev)
+  })
+
+  it('records pre-prepare backup + sha256 of changed profile files and restores them on post-switch apply failure', () => {
     const f = prepareRollbackFixture()
     const prep = runPreparePhase(f, { touchSettings: false })
     expect(prep.status, prep.stderr).toBe(0)
@@ -647,19 +776,9 @@ describe.skipIf(win32)('two-phase prepare-state backup and selective rollback', 
     // When node_modules/plugin bundles are not in the backup, rollback prints the exact manual commands.
     expect(apply.stderr).toContain('pnpm install --prefer-offline --config.confirmModulesPurge=false')
     expect(apply.stderr).toContain('build-plugins.sh')
-
-    // Idempotent second call under lock does not fail or emit false operator-modified warnings.
-    const rerun = runLib(String.raw`
-PREFIX="$PREFIX_DIR"; DSH_HOME="$HOME_DIR"; NODE="$NODE_BIN"; PROFILE=web; PROFILE_DIR="$PROFILE_DIR_VAL"
-acquire_update_lock
-restore_staged_profile_backup "$(staged_apply_backup_path)"
-`, f.env)
-    expect(rerun.status, rerun.stderr).toBe(0)
-    expect(rerun.stderr).not.toContain('operator-modified')
-    expect(readFileSync(join(f.profileDir, 'cordis.patch.yml'), 'utf8')).toBe('- id: old-row\n')
   })
 
-  it('restores node_modules and plugin bundles from the recorded backup when present', () => {
+  it('preserves dependency and bundle trees that lack a post-prepare edit witness even when old copies exist', () => {
     const f = prepareRollbackFixture()
     const prep = runPreparePhase(f, { touchSettings: true })
     expect(prep.status, prep.stderr).toBe(0)
@@ -668,12 +787,34 @@ restore_staged_profile_backup "$(staged_apply_backup_path)"
     const backupProfile = join(backupRecord.backupDir, 'root', f.profileDir.slice(1))
     write(backupProfile, 'node_modules/pkg/index.js', 'module.exports = "old"\n')
     write(backupProfile, 'packages/enpoi-demo/lib/index.js', 'export const v = "old"\n')
+    write(f.profileDir, 'node_modules/pkg/index.js', 'module.exports = "operator edit"\n')
+    write(f.profileDir, 'packages/enpoi-demo/lib/index.js', 'export const v = "operator edit"\n')
 
     const apply = runApplyPhase(f, { selfcheckFails: false, healthFails: true })
     expect(apply.status).toBe(1)
-    expect(readFileSync(join(f.profileDir, 'node_modules/pkg/index.js'), 'utf8')).toBe('module.exports = "old"\n')
-    expect(readFileSync(join(f.profileDir, 'packages/enpoi-demo/lib/index.js'), 'utf8')).toBe('export const v = "old"\n')
-    expect(apply.stderr).not.toContain('was not included in')
+    expect(readFileSync(join(f.profileDir, 'node_modules/pkg/index.js'), 'utf8')).toBe('module.exports = "operator edit"\n')
+    expect(readFileSync(join(f.profileDir, 'packages/enpoi-demo/lib/index.js'), 'utf8')).toBe('export const v = "operator edit"\n')
+    expect(apply.stderr).toContain('pnpm install --prefer-offline')
+    expect(apply.stderr).toContain('build-plugins.sh')
+  })
+
+  it('atomically replaces a prepared file without writing through hard links or symlinks', () => {
+    const f = prepareRollbackFixture()
+    const prep = runPreparePhase(f)
+    expect(prep.status, prep.stderr).toBe(0)
+    const hardlink = join(f.root, 'prepared-patch')
+    const patch = join(f.profileDir, 'cordis.patch.yml')
+    linkSync(patch, hardlink)
+    const settings = join(f.profileDir, 'settings.yaml')
+    const target = write(f.root, 'operator-settings', 'model: prepared-choice\n')
+    rmSync(settings)
+    symlinkSync(target, settings)
+    const apply = runApplyPhase(f)
+    expect(apply.status, apply.stderr).toBe(1)
+    expect(readFileSync(patch, 'utf8')).toBe('- id: old-row\n')
+    expect(readFileSync(hardlink, 'utf8')).toBe('- id: prepared-row\n')
+    expect(readFileSync(target, 'utf8')).toBe('model: prepared-choice\n')
+    expect(readlinkSync(settings)).toBe(target)
   })
 
   it('preserves operator edits made after prepare and warns naming each file', () => {

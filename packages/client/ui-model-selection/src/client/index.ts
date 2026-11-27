@@ -26,6 +26,7 @@ import { IconDataOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ModelDirectoryState } from './directory.ts'
 import { ModelDirectoryResolver } from './service.ts'
 import { refreshCatalogVisibility } from './catalog-visibility.ts'
+import { mountPickerPreferences } from './model-picker-store.ts'
 import type { ModelSelectInjected } from './slots.ts'
 import { ModelSelect } from './ModelSelect.tsx'
 import { en, zh, type ModelKey } from './locales.ts'
@@ -90,7 +91,7 @@ function optionsOf(directory: ModelDirectoryState, t: TranslateNS<'model'>): Sel
         id: rowId(group.id, model.id),
         label: model.name,
         detail: description !== undefined ? `${name} · ${description}` : name,
-        ...(directory.current !== null
+        ...(directory.current !== null && directory.current.chain === undefined
           && directory.current.provider === group.id
           && directory.current.model === model.id
           ? { active: true } : {}),
@@ -164,6 +165,12 @@ export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS)
 
   ctx.plugin(ModelDirectoryResolver)
+
+  if (typeof window !== 'undefined') {
+    ctx.inject(['remote.settings'], (scope: ClientContext) => {
+      scope.effect(() => mountPickerPreferences(scope), 'ui-model-selection: picker preference sync')
+    })
+  }
 
   // The host rules engine republishes `catalogRules.resolved` after every
   // settings update to either input namespace; re-read the mirror on that push

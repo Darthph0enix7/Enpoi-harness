@@ -4,14 +4,15 @@ import Schema from "@deepseek-ai/schemastery";
 import { getDshRuntimeVersion } from "@deepseek-ai/dsh-app-boot";
 import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 
-// src/guard.ts
-import { HarnessError, LlmError } from "@deepseek-ai/dsh-llm";
-
 // src/audit.ts
 import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { lstat, mkdir, open } from "node:fs/promises";
+import { lstat, mkdir, open, opendir } from "node:fs/promises";
 import { join, resolve } from "node:path";
+var DEFAULT_AUDIT_MAX_FILES = 1024;
+var DEFAULT_AUDIT_MAX_TOTAL_BYTES = 67108864;
+var auditDirectories = /* @__PURE__ */ new Map();
+var auditFileName = /^(?:~empty|(?:[A-Za-z0-9._-]|~[0-9A-F]{4})+)\.jsonl$/u;
 function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
   if (value !== null && typeof value === "object") {
@@ -46,9 +47,8 @@ function encodeAuditSegment(raw) {
   return out;
 }
 async function ensurePrivateAuditDir(dir) {
-  const resolved = resolve(dir);
   try {
-    const info = await lstat(resolved);
+    const info = await lstat(dir);
     if (!info.isDirectory() || (info.mode & 511) !== 448) {
       throw new Error("audit directory is not a regular directory");
     }
@@ -56,36 +56,44 @@ async function ensurePrivateAuditDir(dir) {
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
-  await mkdir(resolved, { recursive: true, mode: 448 });
-  const created = await lstat(resolved);
+  await mkdir(dir, { recursive: true, mode: 448 });
+  const created = await lstat(dir);
   if (!created.isDirectory() || (created.mode & 511) !== 448) {
     throw new Error("audit directory could not be verified");
   }
 }
-async function appendBoundedPrivateFile(auditDir, sessionKey, record, maxBytes) {
-  await ensurePrivateAuditDir(auditDir);
-  const filePath = join(resolve(auditDir), `${encodeAuditSegment(sessionKey)}.jsonl`);
-  try {
-    const existing = await lstat(filePath);
-    if (existing.isSymbolicLink() || !existing.isFile()) {
-      throw new Error("audit file path is not a regular file");
+async function inventory(dir) {
+  const usage = { files: 0, bytes: 0 };
+  for await (const entry of await opendir(dir)) {
+    if (!entry.isFile() || !auditFileName.test(entry.name)) continue;
+    const info = await lstat(join(dir, entry.name));
+    if (info.isFile() && info.nlink === 1) {
+      usage.files += 1;
+      usage.bytes += info.size;
     }
+  }
+  return usage;
+}
+async function statAuditTarget(path) {
+  try {
+    return await lstat(path);
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
-  const line = `${JSON.stringify(record)}
-`;
-  const lineBytes = Buffer.byteLength(line, "utf8");
-  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_APPEND | fsConstants.O_NONBLOCK | (fsConstants.O_NOFOLLOW ?? 0);
+}
+function assertPrivateAuditFile(info) {
+  if (!info.isFile()) throw new Error("audit file is not a regular file");
+  if ((info.mode & 511) !== 384 || info.nlink !== 1) throw new Error("audit file is not private");
+}
+async function appendPrivateAuditFile(filePath, line, existing) {
+  const create = existing === void 0 ? fsConstants.O_CREAT | fsConstants.O_EXCL : 0;
+  const flags = fsConstants.O_WRONLY | create | fsConstants.O_APPEND | fsConstants.O_NONBLOCK | (fsConstants.O_NOFOLLOW ?? 0);
   const handle = await open(filePath, flags, 384);
   try {
     const info = await handle.stat();
-    if (!info.isFile()) {
-      throw new Error("audit handle is not a regular file");
-    }
-    if ((info.mode & 511) !== 384 || info.nlink !== 1) throw new Error("audit file is not private");
-    if (info.size + lineBytes > maxBytes) {
-      throw new Error("session audit file byte limit exceeded");
+    assertPrivateAuditFile(info);
+    if (existing !== void 0 && (info.size !== existing.size || info.ino !== existing.ino || info.dev !== existing.dev)) {
+      throw new Error("audit file changed before append");
     }
     await handle.writeFile(line, "utf8");
     await handle.sync();
@@ -94,10 +102,44 @@ async function appendBoundedPrivateFile(auditDir, sessionKey, record, maxBytes) 
   }
 }
 async function writeDurableAudit(options, record) {
-  await appendBoundedPrivateFile(options.auditDir, options.sessionKey, record, options.auditMaxBytes);
+  const { auditMaxBytes, auditMaxFiles = DEFAULT_AUDIT_MAX_FILES, auditMaxTotalBytes = DEFAULT_AUDIT_MAX_TOTAL_BYTES, sessionKey } = options;
+  const dir = resolve(options.auditDir);
+  let directory = auditDirectories.get(dir);
+  if (directory === void 0) {
+    directory = { tail: Promise.resolve(), usage: void 0 };
+    auditDirectories.set(dir, directory);
+  }
+  const state = directory;
+  const next = state.tail.then(async () => {
+    await ensurePrivateAuditDir(dir);
+    const usage = state.usage ??= await inventory(dir);
+    const filePath = join(dir, `${encodeAuditSegment(sessionKey)}.jsonl`);
+    const existing = await statAuditTarget(filePath);
+    if (existing !== void 0) assertPrivateAuditFile(existing);
+    const line = `${JSON.stringify(record)}
+`;
+    const lineBytes = Buffer.byteLength(line, "utf8");
+    if (lineBytes > auditMaxBytes - (existing?.size ?? 0)) {
+      throw new Error("session audit file byte limit exceeded");
+    }
+    const files = usage.files + (existing === void 0 ? 1 : 0);
+    if (files > auditMaxFiles) throw new Error("audit directory file count limit exceeded");
+    if (lineBytes > auditMaxTotalBytes - usage.bytes) throw new Error("audit directory byte limit exceeded");
+    try {
+      await appendPrivateAuditFile(filePath, line, existing);
+    } catch (error) {
+      state.usage = void 0;
+      throw error;
+    }
+    usage.files = files;
+    usage.bytes += lineBytes;
+  });
+  state.tail = next.catch(() => void 0);
+  await next;
 }
 
 // src/guard.ts
+import { HarnessError, LlmError } from "@deepseek-ai/dsh-llm";
 var JOB_BUDGET_REFUSED_CODE = "JOB_BUDGET_REFUSED";
 var JobGuardRuntime = class {
   /**
@@ -123,13 +165,14 @@ var JobGuardRuntime = class {
       admissionServerId: config.admissionServerId,
       admissionIncludeArgs: config.admissionIncludeArgs,
       auditMaxBytes: config.auditMaxBytes,
+      auditMaxFiles: config.auditMaxFiles,
+      auditMaxTotalBytes: config.auditMaxTotalBytes,
       expectedFence: config.expectedFence,
       instanceId: config.instanceId
     }));
   }
   sessionStates = /* @__PURE__ */ new Map();
   configDigest;
-  auditChains = /* @__PURE__ */ new Map();
   admitted = /* @__PURE__ */ new WeakMap();
   /**
    * Clear tracked session state when a session is disposed.
@@ -137,30 +180,16 @@ var JobGuardRuntime = class {
    */
   forgetSession(sessionId) {
     this.sessionStates.delete(sessionId);
-    this.auditChains.delete(sessionId);
   }
   /**
-   * Clear all in-memory state on plugin disposal.
+   * Clear tracked session state on plugin disposal.
    */
   dispose() {
     this.sessionStates.clear();
-    this.auditChains.clear();
   }
-  /**
-   * Serialize per-session audit writes so concurrent batches never race size
-   * checks or append ordering on the `0600` file.
-   */
-  enqueueAudit(sessionKey, record) {
-    const prior = this.auditChains.get(sessionKey) ?? Promise.resolve();
-    const next = prior.then(
-      () => writeDurableAudit({
-        auditDir: this.config.auditDir,
-        auditMaxBytes: this.config.auditMaxBytes,
-        sessionKey
-      }, record)
-    );
-    this.auditChains.set(sessionKey, next.catch(() => void 0));
-    return next;
+  writeAudit(sessionKey, record) {
+    const { auditDir, auditMaxBytes, auditMaxFiles, auditMaxTotalBytes } = this.config;
+    return writeDurableAudit({ auditDir, auditMaxBytes, auditMaxFiles, auditMaxTotalBytes, sessionKey }, record);
   }
   resolveBinding(sessionId, now) {
     if (sessionId === void 0 || sessionId.length === 0) {
@@ -342,7 +371,7 @@ var JobGuardRuntime = class {
     const callId = String(exec.callId);
     const auditDeny = async (jobId, fence, reasonCode2, reason) => {
       try {
-        await this.enqueueAudit(sessionKey, {
+        await this.writeAudit(sessionKey, {
           t: now,
           jobId,
           fence,
@@ -434,7 +463,7 @@ var JobGuardRuntime = class {
       reasonCode = "HUB_ADMITTED";
     }
     try {
-      await this.enqueueAudit(sessionKey, {
+      await this.writeAudit(sessionKey, {
         t: Date.now(),
         jobId: binding.jobId,
         fence: binding.fence,
@@ -515,7 +544,7 @@ var JobGuardRuntime = class {
     const sessionId = session.id;
     const rejectWithStop = async (jobId, fence, reasonCode) => {
       try {
-        await this.enqueueAudit(sessionId, {
+        await this.writeAudit(sessionId, {
           t: now,
           turn: payload.turn,
           step: payload.step,
@@ -771,6 +800,8 @@ var Config = Schema.object({
   admissionIncludeArgs: Schema.boolean().default(false),
   auditDir: Schema.string().min(1),
   auditMaxBytes: Schema.natural().min(MIN_AUDIT_MAX_BYTES).default(DEFAULT_AUDIT_MAX_BYTES),
+  auditMaxFiles: Schema.natural().min(1).default(DEFAULT_AUDIT_MAX_FILES),
+  auditMaxTotalBytes: Schema.natural().min(MIN_AUDIT_MAX_BYTES).default(DEFAULT_AUDIT_MAX_TOTAL_BYTES),
   presetId: Schema.string().default("worker"),
   harnessVersion: Schema.string().min(1),
   expectedFence: Schema.union([Schema.string().min(1), Schema.natural().min(1)]),
@@ -880,6 +911,8 @@ function resolveJobGuardConfig(raw = {}) {
     admissionIncludeArgs,
     auditDir,
     auditMaxBytes: assertPositiveInt(raw.auditMaxBytes ?? DEFAULT_AUDIT_MAX_BYTES, "auditMaxBytes", MIN_AUDIT_MAX_BYTES),
+    auditMaxFiles: assertPositiveInt(raw.auditMaxFiles ?? DEFAULT_AUDIT_MAX_FILES, "auditMaxFiles"),
+    auditMaxTotalBytes: assertPositiveInt(raw.auditMaxTotalBytes ?? DEFAULT_AUDIT_MAX_TOTAL_BYTES, "auditMaxTotalBytes", MIN_AUDIT_MAX_BYTES),
     presetId,
     harnessVersion,
     expectedFence: raw.expectedFence,

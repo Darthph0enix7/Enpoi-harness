@@ -608,6 +608,7 @@ Host service backing the generated `ctx.remote.peer` namespace.
  * - A replay of the same `requestId` with the same payload while the receipt is
  *   retained returns the original value (`replayed: true`) before the idle
  *   check and without re-applying over any newer selection.
+ * - An unreadable or invalid receipt document blocks the switch before evaluation.
  * - If `receipts.put()` fails after applying, the host logs a warning and
  *   returns `receiptPersisted: false` (and in-memory replays also carry
  *   `receiptPersisted: false`) so callers know cross-restart idempotency is
@@ -621,7 +622,8 @@ Host service backing the generated `ctx.remote.peer` namespace.
  * and `receiptPersisted: false` when durable receipt storage failed.
  * @throws {@link RemoteError} `peer/forbidden` for auth, a policy refusal, or
  * a disallowed switch, `peer/conflict` for a busy Session or a reused request
- * id, `peer/not-paired` for an unresolved target.
+ * id, `peer/not-paired` for an unresolved target, or `peer/unavailable` when
+ * the receipt store cannot be read.
  */
 @Remote('selectModel') async selectModel(request: PeerSelectModelRequest): Promise<PeerSelectModelValue>
 

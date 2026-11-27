@@ -62,7 +62,7 @@ kind: "package-reference"
 | `includeInstructions` | `true` | 设为 `false` 会省略服务器指令。延迟连接模式始终省略。 |
 | `lazyConnect` | `false` | 仅用于 Streamable HTTP：加载时注册静态工具，首次获准调用时才建立连接。与 `failOnStartupError: true` 不兼容。 |
 | `staticTools` | 省略 | 延迟连接模式要求提供随版本发布的非空工具清单。名称必须与 `allowedTools` 完全一致，顺序不限。 |
-| `lazySessionCacheMax` | `16` | 延迟连接缓存的最大连接数；超过上限时淘汰最久未使用的连接。 |
+| `lazySessionCacheMax` | `16` | 延迟连接数上限，包括正在关闭的连接。达到上限时，淘汰最久未使用的空闲连接；无空闲连接可淘汰时，拒绝建立新连接。 |
 | `lazySessionIdleTtlMs` | `300,000` | 延迟连接空闲达到此毫秒数后关闭。 |
 | `requireDynamicHeaders` | `false` | 仅用于 Streamable HTTP：没有会话或没有任何非空白动态标头时拒绝请求。延迟连接模式始终启用。 |
 | `secretHeaderNames` | `authorization`、`proxy-authorization`、`x-api-key`、`cookie` | 凭据标头的名称，不区分大小写；自定义列表替换默认列表。 |
@@ -95,9 +95,9 @@ kind: "package-reference"
 
 ### Worker 凭据与信任要求
 
-主机服务 `mcpHeaderProvider.headersFor(sessionId, serverId)` 负责解析 HTTP 标头。`serverId` 是配置的 `serverName`。工具调用传入执行该调用的 agent 所属会话；启动时发现工具则使用所属的 agent 作用域，主机全局发现传入 `undefined`。启用 `requireDynamicHeaders` 时，缺少会话、提供方缺失或抛错、或者标头为空，都会在本地失败，因此主机全局的启动时发现不能启用这一选项。不要把作业凭据写入 Config：提供方应在读取凭据前授权该会话及目标端点。带动态标头的请求拒绝重定向。
+主机服务 `mcpHeaderProvider.headersFor(sessionId, serverId)` 负责解析 HTTP 标头。`serverId` 是配置的 `serverName`。工具调用传入执行该调用的 agent 所属会话；启动时发现工具则使用所属的 agent 作用域，主机全局发现传入 `undefined`。启用 `requireDynamicHeaders` 时，缺少会话、提供方缺失或抛错、或者标头为空，都会在本地失败，因此主机全局的启动时发现不能启用这一选项。不要把作业凭据写入 Config：提供方应在读取凭据前授权该会话及目标端点。所有 Streamable HTTP 请求（包括 SSE）都只发往配置的端点，无论是否携带凭据，都拒绝重定向。
 
-作业绑定在启动时尚不存在时，请设置 `lazyConnect: true`。随版本发布的 `staticTools` 清单是信任根；远程元数据不可信。该配置项不提供资源服务，也不发布远程指令。每次调用都重新检查凭据，只使用当前会话的连接，并在调用前获取工具列表。对 `{name, inputSchema}` 计算 SHA-256 时递归排序对象键，保留数组顺序。条目缺失、重复或变化都会导致调用被拒绝；远程描述、注解和额外工具不会影响模型看到的内容。凭据被拒绝或变化、会话或 agent 释放、缓存淘汰、空闲超时或卸载时，连接会关闭。下次获准调用时按需重连，后台重连设置不适用。延迟连接使用 MCP `initialize`（`2025-11-25` 或兼容的旧版协议），不使用新版 `server/discover` 协商。
+作业绑定在启动时尚不存在时，请设置 `lazyConnect: true`。随版本发布的 `staticTools` 清单是信任根；远程元数据不可信。该配置项不提供资源服务，也不发布远程指令。每次调用都重新检查凭据，只使用当前会话的连接，并在调用前获取工具列表。对 `{name, inputSchema}` 计算 SHA-256 时递归排序对象键，保留数组顺序。条目缺失、重复或变化都会导致调用被拒绝；远程描述、注解和额外工具不会影响模型看到的内容。凭据被拒绝或变化、会话或 agent 释放、缓存淘汰、空闲超时或卸载时，连接会关闭。会话的上一个连接正在关闭时，调用可能被拒绝。调用等待空闲连接关闭后会重新获取标头；若其他调用已占用连接名额，则可能被拒绝。连接关闭后，获准的调用可按需重连；后台重连设置不适用。延迟连接使用 MCP `initialize`（`2025-11-25` 或兼容的旧版协议），不使用新版 `server/discover` 协商。
 
 ```yaml
 lazyConnect: true

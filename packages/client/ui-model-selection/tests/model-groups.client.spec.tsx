@@ -6,7 +6,7 @@ import { MODEL_GROUPS_ARTIFACT_KEY, refreshModelGroups } from '../src/client/mod
 import { zh } from '../src/client/locales.ts'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 
 const t: ComponentProps<typeof ModelSelect>['t'] = (key, params) => {
@@ -142,6 +142,48 @@ describe('ModelSelect groups section', () => {
         chain: 'stable',
       })
     })
+  })
+
+  it('switches between a concrete route and groups with that same head', async () => {
+    const concrete = { provider: 'deepseek-official', model: 'deepseek-v4-flash' }
+    await seed({
+      stable: artifactGroup('stable', { label: 'Stable', members: [concrete] }),
+      backup: artifactGroup('backup', { label: 'Backup', members: [concrete] }),
+    })
+    const directory = createSnapshotStore(state())
+    const select = vi.fn<ComponentProps<typeof ModelSelect>['select']>(async (selection) => {
+      directory.update((snapshot) => { snapshot.current = selection })
+      return { ok: true, value: undefined }
+    })
+    render(<ModelSelect locked={false} available directory={directory} load={vi.fn()} select={select} t={t} />)
+    const trigger = () => document.querySelector('[data-model-trigger]')!
+    const row = (name: string) => screen.getByRole('button', { name }).closest('[data-model-row]')!
+    const concreteRow = () => within(screen.getByRole('group', { name: 'DeepSeek' }))
+      .getByRole('button', { name: 'DeepSeek-V4-Flash, DeepSeek' })
+    const stable = `Stable, ${t('group.groups')}`
+    const backup = `Backup, ${t('group.groups')}`
+
+    fireEvent.click(trigger())
+    expect(concreteRow().closest('[data-model-selected]')).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: stable }))
+    expect(select).toHaveBeenLastCalledWith({ ...concrete, chain: 'stable' })
+
+    fireEvent.click(trigger())
+    expect(row(stable).hasAttribute('data-model-selected')).toBe(true)
+    expect(concreteRow().closest('[data-model-selected]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: stable }))
+    expect(select).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(trigger())
+    fireEvent.click(screen.getByRole('button', { name: backup }))
+    expect(select).toHaveBeenLastCalledWith({ ...concrete, chain: 'backup' })
+
+    fireEvent.click(trigger())
+    expect(row(backup).hasAttribute('data-model-selected')).toBe(true)
+    expect(row(stable).hasAttribute('data-model-selected')).toBe(false)
+    fireEvent.click(concreteRow())
+    expect(select).toHaveBeenLastCalledWith(concrete)
+    expect(select).toHaveBeenCalledTimes(3)
   })
 
   it('keeps the Groups section collapsible while a search is active', async () => {

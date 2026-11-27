@@ -288,6 +288,13 @@ function stepped(surface: SurfaceState, step: HistoryStepper): SurfaceState {
   return { ...surface, layout: moved.state, history: moved.history, editorTabId }
 }
 
+type SidebarRightStoreHandle = Omit<EngineStoreHandle<SidebarRightState, SidebarRightActions>, 'create'> & {
+  create(scopeKey?: string): EngineStoreInstance<SidebarRightState, SidebarRightActions> & {
+    /** Detach the layout mirror without deleting the saved layout. */
+    stopLayoutPersistence(): void
+  }
+}
+
 /**
  * Create the Sidebar store handle with per-Session JSON persistence in localStorage.
  *
@@ -295,11 +302,11 @@ function stepped(surface: SurfaceState, step: HistoryStepper): SurfaceState {
  * expansion of an empty column needs one, which can be long after the store was
  * built and in a language the user has since changed to.
  * @param seed - the registered default page, read at each mint.
- * @returns the handle (spec, type, identity, and factory in one).
+ * @returns the handle; its instances can stop mirroring layouts without clearing storage.
  */
 export function createSidebarRightStore(
   seed: () => SidebarRightSeed,
-): EngineStoreHandle<SidebarRightState, SidebarRightActions> {
+): SidebarRightStoreHandle {
   const handle = defineStore<SidebarRightState, SidebarRightActions>({
     init: (): SidebarRightState => ({ bySession: {} }),
     actions: {
@@ -489,16 +496,19 @@ export function createSidebarRightStore(
   // inventory's startup discovery reads, so dormant sessions publish their open
   // tabs without a seat; the fork's binding (below) restores the richer record
   // — editor pane and navigation included — and takes precedence over it.
-  return { ...handle, create(scopeKey) {
+  return { ...handle, create(scopeKey?: string) {
     const instance = handle.create(scopeKey)
-    if (scopeKey === undefined) return instance
+    if (scopeKey === undefined) return { ...instance, stopLayoutPersistence: () => {} }
     const saved = readSidebarLayout(scopeKey)
     if (saved !== undefined) instance.store.set({ bySession: { [scopeKey]: saved } })
-    instance.subscribe(() => {
+    const stopLayoutPersistence = instance.subscribe(() => {
       const surface = instance.getSnapshot().bySession[scopeKey]
       if (surface !== undefined) writeSidebarLayout(scopeKey, surface)
     })
-    return { ...instance, clearPersisted: () => { clearSidebarLayout(scopeKey) } }
+    return { ...instance, stopLayoutPersistence, clearPersisted: () => {
+      stopLayoutPersistence()
+      clearSidebarLayout(scopeKey)
+    } }
   } }
 }
 

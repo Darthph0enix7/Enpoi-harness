@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
+import { TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
+import type { ClientRemote, ModelSelection, SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
 import type { ComponentProps } from 'react'
 import type { ModelDirectoryState } from '../src/client/directory.ts'
 import { ModelSelect } from '../src/client/ModelSelect.tsx'
+import { mountPickerPreferences } from '../src/client/model-picker-store.ts'
 import { zh } from '../src/client/locales.ts'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 
@@ -119,6 +122,67 @@ function openPicker(): void {
 function header(name: string): HTMLElement {
   return screen.getByRole('button', { name })
 }
+
+it('repaints an open picker on orchestration invalidation, resets on reconnect, and unsubscribes on teardown', async () => {
+  const ctx = new Context()
+  let value: SettingsNamespaceView['value'] = {}
+  let revision = 0
+  const describeNamespace = vi.fn<ClientRemote['settings']['describeNamespace']>(async ns => ({
+    ok: true, value: { ns, revision, value, autoGenerate: false, schema: {}, applies: 'live', secrets: [] },
+  }))
+  const update = vi.fn<ClientRemote['settings']['update']>()
+  const remote = Object.assign(new TestRemote(ctx), { settings: { describeNamespace, update } })
+  const dispose = mountPickerPreferences(ctx)
+  try {
+    renderPicker()
+    openPicker()
+    await act(async () => {})
+    expect(screen.queryByRole('button', { name: t('group.favorites') })).toBeNull()
+    const providerHeaders = () => screen.getAllByRole('button', { name: /^(DeepSeek|OpenRouter|Local)$/ })
+      .map(button => button.textContent?.replace(/\d+$/, ''))
+    expect(providerHeaders()).toEqual(['DeepSeek', 'OpenRouter', 'Local'])
+
+    revision = 1
+    value = { uiPreferences: { favorites: [{ provider: 'local', modelId: 'shared-model' }], providerOrder: ['local', 'openrouter'] } }
+    await act(async () => { remote.emit('settings/document-updated', ['ui-settings-general', revision]) })
+    expect(describeNamespace).toHaveBeenCalledTimes(1)
+    await act(async () => { remote.emit('settings/document-updated', ['enpoi-orchestration', revision]) })
+    expect(within(screen.getByRole('group', { name: t('group.favorites') })).getByRole('button', { name: 'Shared Model, Local' })).toBeTruthy()
+    expect(providerHeaders()).toEqual(['Local', 'OpenRouter', 'DeepSeek'])
+
+    revision = 0
+    value = {}
+    await act(async () => { ctx.emit('connection/reset') })
+    expect(screen.queryByRole('button', { name: t('group.favorites') })).toBeNull()
+    expect(providerHeaders()).toEqual(['DeepSeek', 'OpenRouter', 'Local'])
+  } finally {
+    dispose()
+  }
+  remote.emit('settings/document-updated', ['enpoi-orchestration', 2])
+  ctx.emit('connection/reset')
+  expect(describeNamespace).toHaveBeenCalledTimes(3)
+  expect(update).not.toHaveBeenCalled()
+})
+
+it('drags the named favorite rather than a hidden favorite occupying its saved index', () => {
+  const unavailable = { provider: 'unavailable', modelId: 'saved' }
+  const flash = { provider: 'deepseek-official', modelId: 'deepseek-v4-flash' }
+  const sonnet = { provider: 'openrouter', modelId: 'claude-sonnet' }
+  localStorage.setItem('dsh_model_favorites_v2', JSON.stringify([unavailable, flash, sonnet]))
+  renderPicker()
+  openPicker()
+  const favorites = () => within(screen.getByRole('group', { name: t('group.favorites') }))
+  const row = (name: string) => favorites().getByRole('button', { name }).closest('[data-model-row]')!
+  const from = row('DeepSeek-V4-Flash, DeepSeek')
+  const to = row('Claude Sonnet, OpenRouter')
+
+  fireEvent.dragStart(from, { dataTransfer: { setData: vi.fn() } })
+  fireEvent.drop(to)
+
+  expect(favorites().getAllByRole('button', { name: /, / }).map(button => button.getAttribute('aria-label')))
+    .toEqual(['Claude Sonnet, OpenRouter', 'DeepSeek-V4-Flash, DeepSeek'])
+  expect(JSON.parse(localStorage.getItem('dsh_model_favorites_v2')!)).toEqual([unavailable, sonnet, flash])
+})
 
 afterEach(() => {
   cleanup()

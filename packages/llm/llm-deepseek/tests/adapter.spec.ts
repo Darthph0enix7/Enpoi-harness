@@ -17,8 +17,8 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
-import LlmRuntime, { createAssistantMessage, createDeveloperMessage, createSystemMessage, createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
-import type { Message } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createAssistantMessage, createDeveloperMessage, createSystemMessage, createToolResultMessage, createUserMessage, expandAssistantStream, ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { Message, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import LocalCredentials from '@deepseek-ai/dsh-credentials-local'
 import { profileComposition } from '../../../settings/settings/tests/profile-composition.ts'
@@ -218,8 +218,62 @@ describe('direct Messages HTTP', () => {
     })
     const stream = adapter({ baseURL: http.url }).stream(options())[Symbol.asyncIterator]()
     expect((await stream.next()).value).toMatchObject({ type: 'block-start' })
-    await stream.return!()
+    expect(await stream.return!()).toEqual({ done: true, value: undefined })
     await stopped
+  })
+
+  it('does not emit known usage on caller cancellation', async () => {
+    const http = await endpoint((response) => { response.write(sse(textEvents.slice(0, 2))) })
+    const caller = new AbortController()
+    const stream = adapter({ baseURL: http.url }).stream(options({ signal: caller.signal }))[Symbol.asyncIterator]()
+    try {
+      expect((await stream.next()).value).toMatchObject({ type: 'block-start' })
+      const next = stream.next()
+      caller.abort(new Error('caller cancelled'))
+      await expect(next).rejects.toMatchObject({ code: 'ABORTED' })
+    } finally {
+      await stream.return?.()
+    }
+  })
+
+  it.each([
+    { fields: {}, expected: [] },
+    { fields: { input_tokens: 0 }, expected: [{ type: 'usage', usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } }] },
+    { fields: { input_tokens: 12, output_tokens: 1 }, expected: [{ type: 'usage', usage: { inputTokens: 12, outputTokens: 1, totalTokens: 13 } }] },
+  ])('preserves the transport cause and only emits known usage ($fields)', async ({ fields, expected }) => {
+    const interrupt = new TypeError('connection lost while reading SSE')
+    const body = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>()
+    vi.stubGlobal('fetch', async () => new Response(body.readable, { headers: { 'content-type': 'text/event-stream' } }))
+    const writer = body.writable.getWriter()
+    const stream = adapter({ baseURL: 'https://provider.invalid' }).stream(options())[Symbol.asyncIterator]()
+    try {
+      const first = stream.next()
+      await writer.write(new TextEncoder().encode(sse([
+        { type: 'message_start', message: { usage: fields } }, textEvents[1],
+      ])))
+      expect((await first).value).toMatchObject({ type: 'block-start' })
+      await writer.abort(interrupt)
+      const remaining: StreamChunk[] = []
+      const drain = async () => {
+        while (true) {
+          const next = await stream.next()
+          if (next.done === true) return
+          remaining.push(next.value)
+        }
+      }
+      const failure = await drain().catch((error: unknown) => error)
+      expect(failure).toMatchObject({ code: 'TRANSPORT', message: 'DeepSeek Messages transport failed' })
+      expect(failure instanceof Error && failure.cause).toBe(interrupt)
+      expect(remaining).toEqual(expected)
+    } finally {
+      await stream.return?.()
+    }
+  })
+
+  it('does not emit a usage sample on premature EOF before any counters arrive', async () => {
+    const http = await endpoint(response => response.end(sse([{ type: 'message_start', message: { usage: {} } }])))
+    const stream = adapter({ baseURL: http.url }).stream(options())[Symbol.asyncIterator]()
+    await expect(stream.next()).rejects.toMatchObject({ code: 'STREAM_CLOSED' })
   })
 
   it('times out an idle HTTP response and closes the connection', async () => {
@@ -233,9 +287,11 @@ describe('direct Messages HTTP', () => {
     const stream = adapter({ baseURL: http.url, streamIdleTimeoutMs: 30 }).stream(options())[Symbol.asyncIterator]()
     try {
       expect((await stream.next()).value).toMatchObject({ type: 'block-start' })
-      const rejected = expect(stream.next()).rejects.toMatchObject({ code: 'TIMEOUT' })
-      await vi.advanceTimersByTimeAsync(30)
-      await rejected
+      await Promise.all([
+        expect(stream.next()).resolves.toEqual({ done: false, value: { type: 'usage', usage: { inputTokens: 12, outputTokens: 1, totalTokens: 13 } } }),
+        vi.advanceTimersByTimeAsync(30),
+      ])
+      await expect(stream.next()).rejects.toMatchObject({ code: 'TIMEOUT' })
       await stopped.promise
     } finally {
       vi.useRealTimers()
@@ -329,6 +385,27 @@ describe('Cordis provider composition', () => {
     await profileComposition(ctx, home, join(home, 'cordis.yml'))
     return { ctx, http }
   }
+
+  it('records the last cumulative usage once in the failed attempt on premature SSE EOF', async () => {
+    const { ctx } = await boot(response => response.end(sse([
+      { type: 'message_start', message: { usage: { input_tokens: 12, output_tokens: 1, cache_read_input_tokens: 30, cache_creation_input_tokens: 7 } } },
+      ...textEvents.slice(1, -1),
+    ])))
+    const agent = await ctx.agentLoop.create(SessionId('messages-eof'), { provider: 'deepseek-official', model: MODEL })
+    agent.followup(user())
+    await agent.whenIdle()
+
+    const events = agent.session.snapshotEvents()
+    expect(events.some(event => event.type === 'assistant/message')).toBe(false)
+    const attempts = events.filter(event => event.type === 'assistant/attempt')
+    expect(attempts).toHaveLength(1)
+    const stream = expandAssistantStream(attempts[0]!.data.stream).map(timed => timed.chunk)
+    expect(stream.map(chunk => chunk.type)).toEqual(['block-start', 'text-delta', 'block-end', 'usage', 'finish'])
+    expect(stream.at(-2)).toEqual({ type: 'usage', usage: { inputTokens: 12, outputTokens: 5, cacheReadTokens: 30, cacheWriteTokens: 7, totalTokens: 54 } })
+    expect(stream.at(-1)).toMatchObject({
+      type: 'finish', reason: { kind: 'error', failure: { code: 'STREAM_CLOSED', message: 'DeepSeek Messages stream ended before message_stop' } },
+    })
+  })
 
   it.each(['deepseek-account', 'deepseek-official'].flatMap(provider => [
     { provider, body: JSON.stringify({ error: { type: 'authentication_error', message: 'API key is invalid' } }) },

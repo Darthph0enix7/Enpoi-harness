@@ -23,6 +23,7 @@ type SeatProps = Omit<ComponentProps<typeof ChatNodeSeat>, 'nodeKey' | 'groupPar
 type ChatGroupSeatProps = SeatProps & {
   readonly groupKey: GroupKey
   readonly useChatGroup: ChatViewSlotProps['useChatGroup']
+  readonly visibleMembers: readonly NodeReference[] | undefined
 }
 const PROCESS_TITLE_MINIMUM_MS = 150
 
@@ -127,9 +128,10 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({ groupKey, useChatG
 
 /** Render a process group with local disclosure and the existing outer-Turn visibility. */
 export const ChatGroupSeat = memo(function ChatGroupSeat({
-  groupKey, useChatGroup, measureRef, dataIndex, ...props
+  groupKey, useChatGroup, visibleMembers, measureRef, dataIndex, ...props
 }: ChatGroupSeatProps) {
-  const members = useChatGroup(groupKey, group => group?.members)
+  const projectedMembers = useChatGroup(groupKey, group => group?.members)
+  const members = visibleMembers ?? projectedMembers
   const turn = useChatGroup(groupKey, group => group?.data.turn)
   const closed = useChatGroup(groupKey, group => group?.data.closed)
   const foldCompleted = props.usePresentation(policy => policy.foldCompletedTurns)
@@ -149,8 +151,11 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
     const location = node?.location
     return location?.kind === 'turn' || location?.kind === 'step' ? location.turn : undefined
   })
-  const grouped = props.usePresentation(policy => policy.stepGrouping === 'collapsed'
+  // The projected summary includes masked members. A sliced group keeps its
+  // member seats but displays them inline without the unfiltered title.
+  const groupByPolicy = props.usePresentation(policy => policy.stepGrouping === 'collapsed'
     || (policy.stepGrouping === 'history' && turnLocation?.status !== 'open'))
+  const grouped = visibleMembers === undefined && groupByPolicy
   const reason = turnLocation?.end?.data.reason.kind
   const alwaysOpen = presentation?.turnClosed === false || presentation?.hasInterleavedInput === true
     || reason === 'aborted' || reason === 'error'
@@ -186,10 +191,12 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
       data-chat-flow-key={groupKey} data-chat-anchor-key={`group:${groupKey}`} data-chat-turn={turn}
       data-chat-paging-anchor={grouped && !open || undefined}
       data-step-process data-group-expanded-mode={!grouped || undefined}>
-      <div hidden={!grouped}>
-        <ProcessGroupHeader groupKey={groupKey} useChatGroup={useChatGroup}
-          usePresentation={props.usePresentation} t={props.t} open={open} bodyId={bodyId} toggle={toggle} />
-      </div>
+      {visibleMembers === undefined && (
+        <div hidden={!grouped}>
+          <ProcessGroupHeader groupKey={groupKey} useChatGroup={useChatGroup}
+            usePresentation={props.usePresentation} t={props.t} open={open} bodyId={bodyId} toggle={toggle} />
+        </div>
+      )}
       <div ref={setBodyRef} id={bodyId} className={classes.join(' ')} data-step-process-body
         data-scroll-up={edges.canScrollUp || undefined} data-scroll-down={edges.canScrollDown || undefined}
         {...events}>

@@ -6,7 +6,7 @@
  * @module
  */
 
-import type { Transport } from '@modelcontextprotocol/client'
+import type { FetchLike, Transport } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
@@ -119,6 +119,7 @@ function buildChildEnv(extra: Record<string, string>): Record<string, string> {
 
 /**
  * Create an MCP transport from the resolved plugin config.
+ * HTTP requests, including SSE, send only to the configured endpoint and never follow redirects.
  *
  * @param config - Resolved plugin config discriminated on `transport`.
  * @param options - Optional dynamic header provider lookup and secret tracker.
@@ -134,42 +135,34 @@ export function createTransport(config: Config, options?: CreateTransportOptions
         cwd: config.cwd,
       })
     case 'streamable-http': {
+      const destination = new URL(config.url).href
       const getHeaderProvider = options?.getHeaderProvider
       const boundHeaders = options?.boundHeaders
       const required = config.requireDynamicHeaders === true || config.lazyConnect === true
-      if (getHeaderProvider === undefined && boundHeaders === undefined && !required) {
-        return new StreamableHTTPClientTransport(
-          new URL(config.url),
-          { requestInit: { headers: config.headers } },
-        )
-      }
       const policy = options?.headerPolicy ?? resolveHeaderPolicy(config)
       const fallbackRedactor = options?.redactor ?? new SecretRedactor()
-      const dynamicFetch: typeof fetch = async (input, init) => {
+      const requestInit = { headers: config.headers, redirect: 'error' } as const
+      const httpFetch: FetchLike = async (input, init) => {
+        if (new URL(input).href !== destination) throw new Error('MCP request destination does not match the configured endpoint')
         const session = currentMcpSessionId() ?? (required ? undefined : options?.scopeSessionId)
-        const dynamicHeaders = boundHeaders ?? (required && session === undefined ? undefined
-          : await resolveDynamicHeaders(config, getHeaderProvider?.(), session, policy, fallbackRedactor))
+        const dynamicHeaders = boundHeaders ?? (getHeaderProvider === undefined || (required && session === undefined) ? undefined
+          : await resolveDynamicHeaders(config, getHeaderProvider(), session, policy, fallbackRedactor))
         init?.signal?.throwIfAborted()
-        if (dynamicHeaders === undefined) {
-          if (required) throw new Error('MCP request headers unavailable')
-          return fetch(input, init)
+        let headers = init?.headers
+        if (dynamicHeaders !== undefined) {
+          const merged = new Headers(headers)
+          // Lazy registrations do not consume unsolicited legacy streams, but can resume request streams.
+          if (boundHeaders !== undefined && init?.method === 'GET' && !merged.has('last-event-id')) {
+            return new Response(null, { status: 405 })
+          }
+          for (const [key, value] of dynamicHeaders) merged.set(key, value)
+          headers = merged
+        } else if (required) {
+          throw new Error('MCP request headers unavailable')
         }
-        const merged = new Headers(init?.headers)
-        // The legacy SDK opens an unsolicited notification stream after initialize.
-        // Lazy registrations never consume it; explicit stream resumptions still work.
-        if (boundHeaders !== undefined && init?.method === 'GET' && !merged.has('last-event-id')) {
-          return new Response(null, { status: 405 })
-        }
-        for (const [key, value] of dynamicHeaders) merged.set(key, value)
-        return fetch(input, { ...init, headers: merged, redirect: 'error' })
+        return fetch(destination, { ...init, ...(headers === undefined ? {} : { headers }), redirect: requestInit.redirect })
       }
-      return new StreamableHTTPClientTransport(
-        new URL(config.url),
-        {
-          requestInit: { headers: config.headers },
-          fetch: dynamicFetch,
-        },
-      )
+      return new StreamableHTTPClientTransport(new URL(destination), { requestInit, fetch: httpFetch })
     }
   }
 }

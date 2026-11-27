@@ -39,11 +39,12 @@ import { MenuSurface, Sheet, Toast, useSheetPresentation } from '@deepseek-ai/ds
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ModelSelectInjected } from './slots.ts'
 import {
-  isModelFavorite, toggleModelFavorite, getFavoriteModels, setFavoriteModels,
-  getRecentModels, recordRecentModel, getProviderOrder, setProviderOrder,
+  editPickerPreferences, getPickerPreferences, PICKER_PREFERENCES_CHANGED,
+  getRecentModels, recordRecentModel,
   toggleGroupCollapsed, formatCompactContext, resolveContextTokens,
   type ModelContextTarget,
 } from './model-picker-store.ts'
+import { sameModelRef, type ModelRef } from './model-picker-preferences.ts'
 import {
   IconSearch, IconStar, IconClock, IconGrip, IconChevron, IconCheck, IconBrain, IconChain,
 } from './icons.tsx'
@@ -173,7 +174,7 @@ function PickerGroupHeader(
 function PickerRow(
   {
     provider, name, providerTagged, selected, mode, tags, leading, trailing, onSelect,
-    title, draggable, onDragStart, onDragOver, onDrop,
+    title, draggable, onDragStart, onDragEnd, onDragOver, onDrop,
   }: {
     /** Provider (or section) the row belongs to. */
     provider: string
@@ -198,6 +199,7 @@ function PickerRow(
     /** Whether the row can be dragged (favorites and provider order). */
     draggable?: boolean
     onDragStart?: (event: DragEvent<HTMLDivElement>) => void
+    onDragEnd?: () => void
     onDragOver?: (event: DragEvent<HTMLDivElement>) => void
     onDrop?: (event: DragEvent<HTMLDivElement>) => void
   },
@@ -237,6 +239,7 @@ function PickerRow(
       {...selected ? { 'data-model-selected': '' } : {}}
       draggable={draggable}
       onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
       onDragOver={onDragOver}
       onDrop={onDrop}
     >
@@ -314,6 +317,8 @@ export function ModelSelect(
   // The selection this instance highlights and labels: the override's when
   // reused, otherwise the session's own current selection.
   const activeSel = override !== undefined ? override.current : state.current
+  const concreteSelected = (provider: string, model: string): boolean =>
+    activeSel?.provider === provider && activeSel.model === model && activeSel.chain === undefined
 
   const sheetMode = useSheetPresentation()
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -322,7 +327,7 @@ export function ModelSelect(
   const [searchToggles, setSearchToggles] = useState<SearchCollapseToggles>(() => new Map())
   const [prefsVersion, setPrefsVersion] = useState(0)
   const [draggedProvider, setDraggedProvider] = useState<string | null>(null)
-  const [draggedFavorite, setDraggedFavorite] = useState<number | null>(null)
+  const [draggedFavorite, setDraggedFavorite] = useState<ModelRef | null>(null)
   const [dragOverItem, setDragOverItem] = useState<string | null>(null)
 
   const lastActionRef = useRef<'load' | 'select'>('load')
@@ -351,13 +356,13 @@ export function ModelSelect(
       // instead of re-reading (a re-read here would loop through publish).
       setPrefsVersion(v => v + 1)
     }
-    window.addEventListener('dsh:model-picker-prefs-changed', onPrefsChange)
+    window.addEventListener(PICKER_PREFERENCES_CHANGED, onPrefsChange)
     window.addEventListener('dsh:hidden-models-changed', onPrefsChange)
     window.addEventListener('storage', onPrefsChange)
     window.addEventListener(MODEL_GROUPS_CHANGED_EVENT, onGroupsChange)
     window.addEventListener(CATALOG_VISIBILITY_CHANGED_EVENT, onRulesChange)
     return () => {
-      window.removeEventListener('dsh:model-picker-prefs-changed', onPrefsChange)
+      window.removeEventListener(PICKER_PREFERENCES_CHANGED, onPrefsChange)
       window.removeEventListener('dsh:hidden-models-changed', onPrefsChange)
       window.removeEventListener('storage', onPrefsChange)
       window.removeEventListener(MODEL_GROUPS_CHANGED_EVENT, onGroupsChange)
@@ -633,7 +638,8 @@ export function ModelSelect(
     setPickerOpen(false)
     setSearchQuery('')
     triggerRef.current?.focus()
-    if (activeSel?.provider === selection.provider && activeSel.model === selection.model) {
+    if (activeSel?.provider === selection.provider && activeSel.model === selection.model
+      && activeSel.chain === selection.chain) {
       return
     }
     lastActionRef.current = 'select'
@@ -672,10 +678,14 @@ export function ModelSelect(
     return map
   }, [state.groups, pickerOpen])
 
+  const preferences = useMemo(() => pickerOpen ? getPickerPreferences() : undefined, [pickerOpen, prefsVersion])
+  const isModelFavorite = (provider: string, modelId: string): boolean =>
+    preferences?.favorites.some(ref => ref.provider === provider && ref.modelId === modelId) ?? false
+
   // Custom ordered providers (computed on-demand when popover opens)
   const orderedGroups = useMemo(() => {
-    if (!pickerOpen) return []
-    const customOrder = getProviderOrder()
+    if (preferences === undefined) return []
+    const customOrder = preferences.providerOrder
     const groupsCopy = [...state.groups]
     if (customOrder.length === 0) return groupsCopy
     groupsCopy.sort((a, b) => {
@@ -687,14 +697,13 @@ export function ModelSelect(
       return 0
     })
     return groupsCopy
-  }, [state.groups, prefsVersion, pickerOpen])
+  }, [state.groups, preferences])
 
   // Favorites list (computed on-demand when popover opens) - uses cached hidden check
   const favoriteItems = useMemo(() => {
-    if (!pickerOpen) return []
-    const favRefs = getFavoriteModels()
+    if (preferences === undefined) return []
     const result: Array<{ provider: string; model: typeof state.groups[0]['models'][0]; groupName: string }> = []
-    for (const ref of favRefs) {
+    for (const ref of preferences.favorites) {
       const hit = modelLookup.get(`${ref.provider}::${ref.modelId}`)
       const isCur = activeSel?.provider === ref.provider && activeSel.model === ref.modelId
       if (hit && (!isModelHidden(ref.provider, ref.modelId) || isCur)) {
@@ -702,24 +711,24 @@ export function ModelSelect(
       }
     }
     return result
-  }, [modelLookup, prefsVersion, activeSel, pickerOpen, isModelHidden])
+  }, [modelLookup, preferences, activeSel, isModelHidden])
 
   // Recents list (computed on-demand when popover opens) - uses cached hidden check
   const recentItems = useMemo(() => {
-    if (!pickerOpen) return []
+    if (preferences === undefined) return []
     const recents = getRecentModels()
     const result: Array<{ provider: string; model: typeof state.groups[0]['models'][0]; groupName: string }> = []
     for (const ref of recents) {
       const hit = modelLookup.get(`${ref.provider}::${ref.modelId}`)
       const isCur = activeSel?.provider === ref.provider && activeSel.model === ref.modelId
       if (hit && (!isModelHidden(ref.provider, ref.modelId) || isCur)) {
-        if (!isModelFavorite(ref.provider, ref.modelId)) {
+        if (!preferences.favorites.some(favorite => sameModelRef(favorite, ref))) {
           result.push({ provider: ref.provider, model: hit.model, groupName: hit.groupName })
         }
       }
     }
     return result
-  }, [modelLookup, prefsVersion, activeSel, pickerOpen, isModelHidden])
+  }, [modelLookup, preferences, activeSel, isModelHidden])
 
   // Rule-hidden catalogue entries an active search reveals with their reason
   // (manual hidden pins never resurface); the group render reads this set.
@@ -793,38 +802,39 @@ export function ModelSelect(
   const handleProviderDrop = (e: DragEvent, targetProviderId: string) => {
     e.preventDefault()
     setDragOverItem(null)
-    if (!draggedProvider || draggedProvider === targetProviderId) return
-    const currentOrder = orderedGroups.map(g => g.id)
-    const fromIdx = currentOrder.indexOf(draggedProvider)
-    const toIdx = currentOrder.indexOf(targetProviderId)
-    if (fromIdx >= 0 && toIdx >= 0) {
-      currentOrder.splice(fromIdx, 1)
-      currentOrder.splice(toIdx, 0, draggedProvider)
-      setProviderOrder(currentOrder)
-      setPrefsVersion(v => v + 1)
-    }
     setDraggedProvider(null)
+    if (searching || draggedProvider === null || draggedProvider === targetProviderId) return
+    const fromIdx = orderedGroups.findIndex(group => group.id === draggedProvider)
+    const toIdx = orderedGroups.findIndex(group => group.id === targetProviderId)
+    if (fromIdx >= 0 && toIdx >= 0) {
+      editPickerPreferences({
+        kind: 'provider-order',
+        move: { item: draggedProvider, target: targetProviderId, side: fromIdx < toIdx ? 'after' : 'before' },
+        catalogOrder: state.groups.map(group => group.id),
+      })
+    }
   }
 
   // Reorder Favorites via Drag & Drop
-  const handleFavoriteDragStart = (e: DragEvent, index: number) => {
-    e.dataTransfer.setData('text/plain', String(index))
-    setDraggedFavorite(index)
+  const handleFavoriteDragStart = (e: DragEvent, item: ModelRef) => {
+    e.dataTransfer.setData('text/plain', item.modelId)
+    setDraggedFavorite(item)
   }
 
-  const handleFavoriteDrop = (e: DragEvent, targetIndex: number) => {
+  const handleFavoriteDrop = (e: DragEvent, target: ModelRef) => {
     e.preventDefault()
-    setDragOverItem(null)
-    if (draggedFavorite === null || draggedFavorite === targetIndex) return
-    const favs = getFavoriteModels()
-    const moved = favs[draggedFavorite]
-    if (moved) {
-      favs.splice(draggedFavorite, 1)
-      favs.splice(targetIndex, 0, moved)
-      setFavoriteModels(favs)
-      setPrefsVersion(v => v + 1)
-    }
     setDraggedFavorite(null)
+    if (searching || draggedFavorite === null || sameModelRef(draggedFavorite, target)) return
+    const at = (ref: ModelRef): number => favoriteItems.findIndex(item =>
+      item.provider === ref.provider && item.model.id === ref.modelId)
+    const fromIdx = at(draggedFavorite)
+    const toIdx = at(target)
+    if (fromIdx >= 0 && toIdx >= 0) {
+      editPickerPreferences({
+        kind: 'favorite-order',
+        move: { item: draggedFavorite, target, side: fromIdx < toIdx ? 'after' : 'before' },
+      })
+    }
   }
 
   // Enpoi Harness fallback: an old session may name a model no longer in the
@@ -1057,8 +1067,9 @@ export function ModelSelect(
 
               {expanded && (
                 <div className={css.groupBody} id={body} role="group" aria-labelledby={`${body}-header`}>
-                  {filteredFavorites.map((fav, fIdx) => {
-                    const isSelected = activeSel?.provider === fav.provider && activeSel.model === fav.model.id
+                  {filteredFavorites.map((fav) => {
+                    const ref = { provider: fav.provider, modelId: fav.model.id }
+                    const isSelected = concreteSelected(fav.provider, fav.model.id)
                     return (
                       <PickerRow
                         key={`fav-${fav.provider}-${fav.model.id}`}
@@ -1074,9 +1085,10 @@ export function ModelSelect(
                         )}
                         tags={<ModelCapabilityTags model={fav.model} t={t} />}
                         draggable={!q}
-                        onDragStart={(e) => { handleFavoriteDragStart(e, fIdx) }}
+                        onDragStart={(e) => { handleFavoriteDragStart(e, ref) }}
+                        onDragEnd={() => { setDraggedFavorite(null) }}
                         onDragOver={(e) => { e.preventDefault() }}
-                        onDrop={(e) => { handleFavoriteDrop(e, fIdx) }}
+                        onDrop={(e) => { handleFavoriteDrop(e, ref) }}
                         onSelect={() => { choose({ provider: fav.provider, model: fav.model.id }) }}
                         trailing={(
                           <button
@@ -1086,8 +1098,7 @@ export function ModelSelect(
                             aria-label={t('favorite.remove')}
                             onClick={(e) => {
                               e.stopPropagation()
-                              toggleModelFavorite(fav.provider, fav.model.id)
-                              setPrefsVersion(v => v + 1)
+                              editPickerPreferences({ kind: 'favorite', ref, starred: false })
                             }}
                           >
                             <IconStar filled />
@@ -1125,7 +1136,7 @@ export function ModelSelect(
               {expanded && (
                 <div className={css.groupBody} id={body} role="group" aria-labelledby={`${body}-header`}>
                   {recentItems.map((rec) => {
-                    const isSelected = activeSel?.provider === rec.provider && activeSel.model === rec.model.id
+                    const isSelected = concreteSelected(rec.provider, rec.model.id)
                     const isFav = isModelFavorite(rec.provider, rec.model.id)
                     return (
                       <PickerRow
@@ -1145,8 +1156,7 @@ export function ModelSelect(
                             aria-label={isFav ? t('favorite.remove') : t('favorite.add')}
                             onClick={(e) => {
                               e.stopPropagation()
-                              toggleModelFavorite(rec.provider, rec.model.id)
-                              setPrefsVersion(v => v + 1)
+                              editPickerPreferences({ kind: 'favorite', ref: { provider: rec.provider, modelId: rec.model.id }, starred: !isFav })
                             }}
                           >
                             <IconStar filled={isFav} />
@@ -1184,6 +1194,7 @@ export function ModelSelect(
                     className={css.dragHandle}
                     draggable
                     onDragStart={(e) => { handleProviderDragStart(e, group.id) }}
+                    onDragEnd={() => { setDraggedProvider(null); setDragOverItem(null) }}
                     title={t('provider.dragReorder')}
                     aria-hidden
                   >
@@ -1196,7 +1207,7 @@ export function ModelSelect(
               {expanded && (
                 <div className={css.groupBody} id={body} role="group" aria-labelledby={`${body}-header`}>
                   {visibleModels.map((model) => {
-                    const isSelected = activeSel?.provider === group.id && activeSel.model === model.id
+                    const isSelected = concreteSelected(group.id, model.id)
                     const isFav = isModelFavorite(group.id, model.id)
                     // A manual shown pin that had to override something carries
                     // the engine's reason; a plain pin stays unbadged.
@@ -1229,8 +1240,7 @@ export function ModelSelect(
                             aria-label={isFav ? t('favorite.remove') : t('favorite.add')}
                             onClick={(e) => {
                               e.stopPropagation()
-                              toggleModelFavorite(group.id, model.id)
-                              setPrefsVersion(v => v + 1)
+                              editPickerPreferences({ kind: 'favorite', ref: { provider: group.id, modelId: model.id }, starred: !isFav })
                             }}
                           >
                             <IconStar filled={isFav} />

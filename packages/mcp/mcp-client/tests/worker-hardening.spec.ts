@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { createMcpHandler, McpServer, type CallToolResult } from '@modelcontextprotocol/server'
 import { toNodeHandler, type NodeIncomingMessageLike } from '@modelcontextprotocol/node'
 import { Context } from '@deepseek-ai/cordis'
@@ -34,10 +35,12 @@ const factsTool: StaticMcpTool = { ...searchTool, name: 'knowledge_facts', descr
 
 async function startBoundHub() {
   const requests: Array<{ method: string; job: string | undefined; mcpSession: string | undefined }> = []
-  const credential = (job: string) => `canary-job-${job}-worker`
+  const credentials = new Map<string, string>()
+  const credential = (job: string) => credentials.get(job) ?? `canary-job-${job}-worker`
   let ordinaryRoster = true
   let failMethod = ''
   let stalledJob = ''
+  const heldToolCalls = new Map<string, Promise<void>>()
   let factsMode: 'drift' | 'missing' | 'duplicate' | 'task' = 'drift'
   let sequence = 0
   const sessions = new Map<string, string>()
@@ -93,6 +96,7 @@ async function startBoundHub() {
           break
         }
         case 'tools/call':
+          await heldToolCalls.get(job)
           result = { content: [{ type: 'text', text: `Result 1 from ${job}: ${credential(job)}` }] }
           break
         default:
@@ -118,10 +122,16 @@ async function startBoundHub() {
     await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
   })
   return { url: `http://127.0.0.1:${address.port}/mcp`, credential, requests,
+    setCredential(job: string, token: string) { credentials.set(job, token) },
     setFacts: (mode: typeof factsMode) => { factsMode = mode },
     dropSearch: () => { ordinaryRoster = false },
     fail: (method: string) => { failMethod = method },
     stall: (job: string) => { stalledJob = job },
+    holdToolCall(job: string) {
+      const { promise, resolve } = Promise.withResolvers<undefined>()
+      heldToolCalls.set(job, promise)
+      return () => { heldToolCalls.delete(job); resolve(undefined) }
+    },
   }
 }
 
@@ -153,6 +163,19 @@ async function composeBoundHub(options: Partial<StreamableHttpConfig> = {}) {
       ...(agent === undefined ? {} : { agent: agent as never }) })
   }
   return { ctx, hub, agentFor, headersFor, call, warn, entry }
+}
+
+function holdNextTransportClose() {
+  const started = vi.fn()
+  const finish = Promise.withResolvers<undefined>()
+  // oxlint-disable-next-line typescript/unbound-method -- The spy calls the original method with its own receiver.
+  const close = StreamableHTTPClientTransport.prototype.close
+  const spy = vi.spyOn(StreamableHTTPClientTransport.prototype, 'close').mockImplementationOnce(async function (this: StreamableHTTPClientTransport) {
+    await close.call(this)
+    started()
+    await finish.promise
+  })
+  return { started, release() { finish.resolve(undefined); spy.mockRestore() } }
 }
 
 describe('lazy credential-bound MCP', () => {
@@ -251,7 +274,96 @@ describe('lazy credential-bound MCP', () => {
     expect(ctx.tools.schemas()).toEqual([])
   })
 
-  it('cancels an evicted negotiation and refuses a stale provider response after revocation', async () => {
+  it('evicts an idle connection instead of an older active one', async () => {
+    const { ctx, hub, agentFor, headersFor, call } = await composeBoundHub({ lazySessionCacheMax: 2 })
+    const a = agentFor('job-a')
+    const b = agentFor('job-b')
+    const c = agentFor('job-c')
+    ctx.provide('mcpHeaderProvider', { headersFor: async id => id === undefined ? undefined : headersFor(id) })
+    const release = hub.holdToolCall(a.id)
+    const running = call(a)
+    try {
+      await vi.waitFor(() => { expect(hub.requests.some(request => request.job === a.id && request.method === 'tools/call')).toBe(true) })
+      expect((await call(b)).isError).toBe(false)
+      expect((await call(c)).isError).toBe(false)
+    } finally {
+      release()
+    }
+    expect((await running).isError).toBe(false)
+    expect((await call(a)).isError).toBe(false)
+    expect(hub.requests.filter(request => request.method === 'initialize').map(request => request.job)).toEqual([a.id, b.id, c.id])
+    expect((await call(b)).isError).toBe(false)
+    expect(hub.requests.filter(request => request.method === 'initialize').map(request => request.job)).toEqual([a.id, b.id, c.id, b.id])
+  })
+
+  it.each(['disposed', 'unavailable', 'rotated'] as const)('rechecks authorization after an idle close: %s', async (change) => {
+    const { ctx, hub, agentFor, headersFor, call } = await composeBoundHub({ lazySessionCacheMax: 1 })
+    const a = agentFor('job-a')
+    const b = agentFor('job-b')
+    const c = agentFor('job-c')
+    let unavailable = false
+    const provider = vi.fn(async (id: string | undefined) => id === undefined || (id === b.id && unavailable) ? undefined : headersFor(id))
+    ctx.provide('mcpHeaderProvider', { headersFor: provider })
+    expect((await call(a)).isError).toBe(false)
+    expect((await call(a)).isError).toBe(false)
+    expect(provider).toHaveBeenCalledTimes(2)
+
+    const close = holdNextTransportClose()
+    const waiting = call(b)
+    try {
+      await vi.waitFor(() => { expect(close.started).toHaveBeenCalledOnce() })
+      expect((await call(c)).error?.message).toBe('MCP tool request failed.')
+      expect(provider.mock.calls.filter(([id]) => id === b.id)).toHaveLength(1)
+      if (change === 'disposed') expect(ctx.sessions.dispose(b.session.id)).toBe(true)
+      if (change === 'unavailable') unavailable = true
+      if (change === 'rotated') hub.setCredential(b.id, 'fabricated-rotated-token')
+    } finally {
+      close.release()
+    }
+    const result = await waiting
+    expect(provider.mock.calls.filter(([id]) => id === b.id)).toHaveLength(change === 'disposed' ? 1 : 2)
+    const initialized = hub.requests.filter(request => request.method === 'initialize').map(request => request.job)
+    if (change === 'rotated') {
+      expect(result.content).toEqual([{ type: 'text', text: `Result 1 from ${b.id}: [REDACTED]` }])
+      expect(initialized).toEqual([a.id, b.id])
+    } else {
+      expect(result.error?.message).toBe('MCP tool request failed.')
+      expect(initialized).toEqual([a.id])
+      expect(hub.requests.some(request => request.job === b.id)).toBe(false)
+    }
+    expect((await call(c)).isError).toBe(false)
+  })
+
+  it.each(['capacity', 'abort', 'disposal'] as const)('rechecks admission after the second provider lookup: %s', async (change) => {
+    const { ctx, hub, agentFor, headersFor, call } = await composeBoundHub({ lazySessionCacheMax: 1 })
+    const a = agentFor('job-a')
+    const b = agentFor('job-b')
+    const c = agentFor('job-c')
+    const refresh = Promise.withResolvers<ReturnType<typeof headersFor>>()
+    let bLookups = 0
+    ctx.provide('mcpHeaderProvider', { async headersFor(id) {
+      if (id === b.id && ++bLookups === 2) return refresh.promise
+      return id === undefined ? undefined : headersFor(id)
+    } })
+    expect((await call(a)).isError).toBe(false)
+
+    const controller = new AbortController()
+    const waiting = call(b, searchTool.name, controller.signal)
+    try {
+      await vi.waitFor(() => { expect(bLookups).toBe(2) })
+      if (change === 'capacity') expect((await call(c)).isError).toBe(false)
+      if (change === 'abort') controller.abort()
+      if (change === 'disposal') expect(ctx.sessions.dispose(b.session.id)).toBe(true)
+    } finally {
+      refresh.resolve(headersFor(b.id))
+    }
+    expect((await waiting).isError).toBe(true)
+    expect(hub.requests.some(request => request.job === b.id)).toBe(false)
+    expect((await call(c)).isError).toBe(false)
+    expect(hub.requests.filter(request => request.method === 'initialize').map(request => request.job)).toEqual([a.id, c.id])
+  })
+
+  it('refuses capacity pressure during negotiation and stale provider responses after revocation', async () => {
     const { ctx, hub, agentFor, headersFor, call } = await composeBoundHub({ lazySessionCacheMax: 1 })
     const a = agentFor('job-a')
     const b = agentFor('job-b')
@@ -273,16 +385,14 @@ describe('lazy credential-bound MCP', () => {
 
     next = Promise.resolve(headersFor(a.id))
     hub.stall(a.id)
-    const negotiating = call(a)
-    await vi.waitFor(() => { expect(hub.requests.map(request => request.method)).toEqual(['initialize']) })
-    expect((await call(b)).isError).toBe(false)
-    expect((await negotiating).isError).toBe(true)
-    expect(hub.requests.some(request => request.job === a.id && request.method === 'tools/list')).toBe(false)
     const cancellation = new AbortController()
-    const aborted = call(a, searchTool.name, cancellation.signal)
-    await vi.waitFor(() => { expect(hub.requests.filter(request => request.job === a.id)).toHaveLength(2) })
+    const negotiating = call(a, searchTool.name, cancellation.signal)
+    await vi.waitFor(() => { expect(hub.requests.map(request => request.method)).toEqual(['initialize']) })
+    expect((await call(b)).error?.message).toBe('MCP tool request failed.')
+    expect(hub.requests.map(request => [request.job, request.method])).toEqual([[a.id, 'initialize']])
     cancellation.abort()
-    expect((await aborted).isError).toBe(true)
+    expect((await negotiating).isError).toBe(true)
+    expect((await call(b)).isError).toBe(false)
   })
 
   it('rolls back a partly registered static roster', async () => {
@@ -343,11 +453,19 @@ describe('lazy credential-bound MCP', () => {
   })
 })
 
+interface CanaryHttpBehavior {
+  failStatus?: number
+  failBody?: string
+  echoHeaderInResult?: boolean
+  errorResult?: string
+  redirectTo?: string
+}
+
 interface CanaryHttpFixture {
   url: string
   seenAuthHeaders: Array<string | undefined>
   calls: string[]
-  setBehavior: (next: { failStatus?: number; failBody?: string; echoHeaderInResult?: boolean; errorResult?: string }) => void
+  setBehavior: (next: CanaryHttpBehavior) => void
 }
 
 async function startCanaryHttpMcpFixture(options: {
@@ -357,7 +475,7 @@ async function startCanaryHttpMcpFixture(options: {
   const seenAuthHeaders: Array<string | undefined> = []
   const calls: string[] = []
   let lastAuth = ''
-  let behavior: { failStatus?: number; failBody?: string; echoHeaderInResult?: boolean; errorResult?: string } = {}
+  let behavior: CanaryHttpBehavior = {}
   const toolList = options.tools ?? [
     { name: 'knowledge_search', description: 'Search knowledge' },
     { name: 'knowledge_facts', description: 'Read facts' },
@@ -402,6 +520,11 @@ async function startCanaryHttpMcpFixture(options: {
     const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined
     seenAuthHeaders.push(auth)
     lastAuth = auth ?? ''
+    if (behavior.redirectTo !== undefined) {
+      req.resume()
+      res.writeHead(307, { location: behavior.redirectTo }).end()
+      return
+    }
     if (behavior.failStatus !== undefined) {
       res.writeHead(behavior.failStatus, { 'content-type': 'text/plain' })
       res.end((behavior.failBody ?? 'upstream error').replace('{{AUTH}}', lastAuth))
@@ -696,6 +819,28 @@ describe('mcp-client worker hardening (A1-A4)', () => {
     })
     expect(result.isError).toBe(false)
     expect(fixture.seenAuthHeaders).toContain('Bearer loader-loader-sess')
+  })
+
+  it('refuses an eager tool redirect with only static headers in a Loader composition', async () => {
+    const fixture = await startCanaryHttpMcpFixture()
+    const other = await startCanaryHttpMcpFixture()
+    const ctx = await mountBaseContext()
+    await ctx.plugin(Loader)
+    ctx.loader.builtins['mcp-client'] = mcpClientPlugin
+    const authorization = 'Bearer fixture-static-credential'
+    await ctx.loader.root.create({ name: 'cordis:mcp-client', config: {
+      transport: 'streamable-http', serverName: 'hub', url: fixture.url, headers: { authorization },
+      allowedTools: ['knowledge_search'], failOnStartupError: true, reconnect: { enabled: false },
+    } })
+    await ctx.loader.await()
+    const run = () => ctx.tools.execute({ name: 'mcp__hub__knowledge_search', arguments: { q: 'test' },
+      callId: ToolCallId('redirect'), signal: new AbortController().signal })
+    expect((await run()).content).toEqual([{ type: 'text', text: 'ok:knowledge_search:test' }])
+    expect(fixture.seenAuthHeaders).toContain(authorization)
+
+    fixture.setBehavior({ redirectTo: other.url })
+    expect((await run()).error?.message).toBe('MCP tool request failed.')
+    expect(other.seenAuthHeaders).toEqual([])
   })
 
   it('enforces required dynamic headers in eager mode, including for scoped startup discovery', async () => {

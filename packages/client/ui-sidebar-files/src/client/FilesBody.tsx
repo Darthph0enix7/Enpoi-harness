@@ -389,7 +389,11 @@ export function FilesBody({
   // not the session workspace. An ordinary open passes no params.
   const operatorRoot = operatorRootOf(tab.navigation.params)
   const root = operatorRoot ?? cwd
-  const state = useStore(store => store.byTab[tab.id])
+  const operator = operatorRoot !== undefined
+  const state = useStore((store) => {
+    const tree = store.byTab[tab.id]
+    return tree !== undefined && tree.root === root && tree.operator === operator ? tree : undefined
+  })
   const pathRef = useRef<HTMLDivElement>(null)
   const pathTextRef = useRef<HTMLSpanElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -423,13 +427,8 @@ export function FilesBody({
     if (seeded && !signal.aborted) actions.scrolled(tab.id, scrollTopRef.current)
   }, [seeded, signal, tab.id, actions])
   useEffect(() => {
-    // A bucket gone because the record aborted must not be re-seeded by a
-    // component that has not unmounted yet; a bucket for another root (the
-    // navigation moved between workspace and operator roots) is re-seeded.
-    if (root === undefined || signal.aborted) return
-    if (state !== undefined && state.root === root) return
-    start(tab.id, root, signal, operatorRoot !== undefined)
-  }, [state, root, operatorRoot, tab.id, signal, start])
+    start(tab.id, root, signal, operator)
+  }, [root, operator, tab.id, signal, start])
 
   // The header's reload control and the page.refresh command share one
   // reload: the face re-lists every open level in place, so the rows already

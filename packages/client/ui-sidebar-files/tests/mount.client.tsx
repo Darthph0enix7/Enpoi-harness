@@ -56,6 +56,8 @@ export interface Mounted {
   readonly tabActions: MockedTabActions
   /** Render a fresh body over the same store and face, as a tab switch remounts it. */
   readonly remount: () => RenderResult
+  /** Change the root inputs without replacing the tab occurrence. */
+  readonly navigate: (cwd: string | null, operatorRoot?: string) => void
 }
 
 /** One store instance, one face, one owner share. */
@@ -78,7 +80,7 @@ function harness(
     openTab: vi.fn<SidebarRightTabActions['openTab']>(),
     close: vi.fn<SidebarRightTabActions['close']>(),
   }
-  const sessions = { byId: cwd === null ? {} : { [SESSION]: { cwd } } } as unknown as SessionListState
+  const sessions = () => ({ byId: cwd === null ? {} : { [SESSION]: { cwd } } }) as unknown as SessionListState
   const shared = {
     // A page tab's address is the shell's to mint; the body never reads it.
     useTabInfo: () => ({
@@ -96,13 +98,17 @@ function harness(
       },
     }),
     sessionId: SESSION,
-    useSessions: <S,>(sel: (s: SessionListState) => S) => sel(sessions),
+    useSessions: <S,>(sel: (s: SessionListState) => S) => sel(sessions()),
     useStore: hookOf(instance),
     actions: instance.actions,
     ...face,
     t: makeTranslate(zh),
   }
-  return { instance, script, face, controller, tabActions, shared }
+  const setRoot = (nextCwd: string | null, nextOperatorRoot?: string): void => {
+    cwd = nextCwd
+    operatorRoot = nextOperatorRoot
+  }
+  return { instance, script, face, controller, tabActions, shared, setRoot }
 }
 
 /**
@@ -116,7 +122,11 @@ export function mountBody(
   refreshShortcut?: ReturnType<FilesBodyProps['useTabInfo']>['tab']['refreshShortcut'],
   operatorRoot?: string,
 ): Mounted {
-  const { shared, ...hands } = harness(cwd, refreshShortcut, operatorRoot)
-  const view = render(<FilesBody {...shared as unknown as FilesBodyProps} />)
-  return { ...hands, view, remount: () => render(<FilesBody {...shared as unknown as FilesBodyProps} />) }
+  const { shared, setRoot, ...hands } = harness(cwd, refreshShortcut, operatorRoot)
+  const body = () => <FilesBody {...shared as unknown as FilesBodyProps} />
+  const view = render(body())
+  return { ...hands, view, remount: () => render(body()), navigate: (nextCwd, nextOperatorRoot) => {
+    setRoot(nextCwd, nextOperatorRoot)
+    view.rerender(body())
+  } }
 }

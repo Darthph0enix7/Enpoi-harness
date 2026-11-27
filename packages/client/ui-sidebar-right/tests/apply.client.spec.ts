@@ -29,6 +29,7 @@ import { GuideBody } from '../src/client/tabs/guide/GuideBody.tsx'
 import { GuideTitle } from '../src/client/tabs/guide/GuideTitle.tsx'
 import { GUIDE_ID } from '../src/client/tabs/guide/definition.ts'
 import { en, zh } from '../src/client/locales.ts'
+import { SURFACES_STORAGE_KEY } from '../src/client/surface-storage.ts'
 
 const SHORTCUT_CATALOG: readonly never[] = []
 
@@ -45,7 +46,7 @@ interface Recorded {
   component: unknown
 }
 
-async function boot(shortcuts: Partial<Shortcuts> = {}) {
+async function boot(shortcuts: Partial<Shortcuts> = {}, sessionScopes = new Map<SessionId, Context>()) {
   const ctx = new Context()
   const registered: Recorded[] = []
   const slots = {
@@ -73,7 +74,10 @@ async function boot(shortcuts: Partial<Shortcuts> = {}) {
     catalog: { getSnapshot: () => SHORTCUT_CATALOG, subscribe: () => () => {} }, ...shortcuts } as never)
   ctx.provide('layout', layout as never)
   ctx.provide('resources', resources as never)
-  ctx.provide('sessions', { retain: vi.fn() } as never)
+  ctx.provide('sessions', { retain: vi.fn(), binding: (id: SessionId) => {
+    const ctx = sessionScopes.get(id)
+    return ctx === undefined ? undefined : { ctx }
+  } } as never)
   ctx.provide('uiSession', { adapter: { current: createSnapshotStore({ key: undefined }) } } as never)
   const fiber = ctx.plugin({ inject: [...inject], apply })
   await fiber.await()
@@ -259,6 +263,13 @@ describe('ui-sidebar-right apply', () => {
   it('releases replaced store adoptions once and keeps the latest store for each Session', async () => {
     const originalFactory = sidebarStores.createSidebarRightStore
     const stops: Array<ReturnType<typeof vi.fn<() => void>>> = []
+    const persistences: Array<ReturnType<typeof vi.fn<() => void>>> = []
+    const bindPersistence = sidebarStores.bindSurfacePersistence
+    const binding = vi.spyOn(sidebarStores, 'bindSurfacePersistence').mockImplementation((...args) => {
+      const stop = vi.fn(bindPersistence(...args))
+      persistences.push(stop)
+      return stop
+    })
     const factory = vi.spyOn(sidebarStores, 'createSidebarRightStore').mockImplementation((seed) => {
       const handle = originalFactory(seed)
       return {
@@ -288,15 +299,70 @@ describe('ui-sidebar-right apply', () => {
       const current = handle.create(SESSION)
       const currentOther = handle.create(other)
       expect(stops.map(stop => stop.mock.calls.length)).toEqual([1, 1, 1, 1, 0, 0])
+      expect(persistences.map(stop => stop.mock.calls.length)).toEqual([1, 1, 1, 1, 0, 0])
       current.actions.setExpanded(SESSION, true)
       currentOther.actions.setExpanded(other, true)
       expect(new Set(b.ctx.sidebarRight.openTabs.getSnapshot().map(tab => tab.sessionId)))
         .toEqual(new Set([SESSION, other]))
       await b.fiber.dispose()
       expect(stops.map(stop => stop.mock.calls.length)).toEqual([1, 1, 1, 1, 1, 1])
+      expect(persistences.map(stop => stop.mock.calls.length)).toEqual([1, 1, 1, 1, 1, 1])
     } finally {
       await b?.ctx.fiber.dispose()
       factory.mockRestore()
+      binding.mockRestore()
+    }
+  })
+
+  it('stops writes on Session scope disposal and prevents a stale store from clearing its replacement', async () => {
+    const oldScope = new Context()
+    const newScope = new Context()
+    const scopes = new Map([[SESSION, oldScope]])
+    const saved = new Map<string, string>()
+    vi.useFakeTimers()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => { saved.set(key, value) },
+      removeItem: (key: string) => { saved.delete(key) },
+    })
+    vi.stubGlobal('fetch', undefined)
+    const h = await boot({}, scopes)
+    try {
+      const layoutKey = `dsh.sidebar-right.v1.${SESSION}`
+      const handle = h.seat('rightbar.session').store as ReturnType<typeof createSidebarRightStore>
+      const old = handle.create(SESSION)
+      old.actions.setExpanded(SESSION, true)
+      const initialLayout = saved.get(layoutKey)
+      expect(initialLayout).toBeDefined()
+      await oldScope.fiber.dispose()
+      vi.runAllTimers()
+      expect(saved.get(SURFACES_STORAGE_KEY)).toBeUndefined()
+      old.actions.setMode(SESSION, 'fullscreen')
+      expect(saved.get(layoutKey)).toBe(initialLayout)
+
+      scopes.set(SESSION, newScope)
+      const current = handle.create(SESSION)
+      current.actions.setMode(SESSION, 'fullscreen')
+      vi.runAllTimers()
+      const replacement = saved.get(SURFACES_STORAGE_KEY)
+      expect(replacement).toBeDefined()
+      old.clearPersisted()
+      expect(saved.get(SURFACES_STORAGE_KEY)).toBe(replacement)
+      expect(saved.get(layoutKey)).toBeDefined()
+      expect(h.ctx.sidebarRight.openTabs.getSnapshot()).not.toEqual([])
+
+      current.clearPersisted()
+      current.actions.setMode(SESSION, 'push')
+      vi.runAllTimers()
+      expect(saved.has(SURFACES_STORAGE_KEY)).toBe(false)
+      expect(saved.has(layoutKey)).toBe(false)
+      expect(h.ctx.sidebarRight.openTabs.getSnapshot()).toEqual([])
+    } finally {
+      await h.ctx.fiber.dispose()
+      await oldScope.fiber.dispose()
+      await newScope.fiber.dispose()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
     }
   })
 

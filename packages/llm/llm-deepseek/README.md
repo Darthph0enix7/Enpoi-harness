@@ -119,6 +119,8 @@ A structured `POLICY_REFUSAL` is the provider's terminal answer to the request. 
 
 Other in-band SSE `error` events emit one cumulative `usage` sample before throwing the classified provider failure. If the error frame has invalid usage, the sample retains the usage accumulated before that frame.
 
+If the SSE response ends before `message_stop`, the adapter emits the last validated cumulative `usage` sample, if any, before throwing `STREAM_CLOSED`. A body transport failure or stream-idle timeout also emits that sample before throwing `TRANSPORT` or `TIMEOUT`, respectively. Caller cancellation and early iterator return do not emit an interruption sample.
+
 Provider plugins own catalog availability; only the account route requires a stored grant for discovery. Their catalogs are configured independently; the transport supplies shared default model metadata and capability resolution.
 
 -----

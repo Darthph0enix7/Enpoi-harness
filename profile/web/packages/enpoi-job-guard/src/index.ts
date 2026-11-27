@@ -14,6 +14,7 @@ import Schema from '@deepseek-ai/schemastery'
 import { getDshRuntimeVersion } from '@deepseek-ai/dsh-app-boot'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { DEFAULT_AUDIT_MAX_FILES, DEFAULT_AUDIT_MAX_TOTAL_BYTES } from './audit.ts'
 import { JobGuardRuntime } from './guard.ts'
 import type { Config as JobGuardConfig, PeerJobBindingsService, PeerProfileIdentityService, ResolvedJobGuardConfig } from './types.ts'
 
@@ -75,6 +76,8 @@ export const Config: Schema<Config> = Schema.object({
   admissionIncludeArgs: Schema.boolean().default(false),
   auditDir: Schema.string().min(1),
   auditMaxBytes: Schema.natural().min(MIN_AUDIT_MAX_BYTES).default(DEFAULT_AUDIT_MAX_BYTES),
+  auditMaxFiles: Schema.natural().min(1).default(DEFAULT_AUDIT_MAX_FILES),
+  auditMaxTotalBytes: Schema.natural().min(MIN_AUDIT_MAX_BYTES).default(DEFAULT_AUDIT_MAX_TOTAL_BYTES),
   presetId: Schema.string().default('worker'),
   harnessVersion: Schema.string().min(1),
   expectedFence: Schema.union([Schema.string().min(1), Schema.natural().min(1)]),
@@ -202,6 +205,8 @@ export function resolveJobGuardConfig(raw: Config = {}): ResolvedJobGuardConfig 
     admissionIncludeArgs,
     auditDir,
     auditMaxBytes: assertPositiveInt(raw.auditMaxBytes ?? DEFAULT_AUDIT_MAX_BYTES, 'auditMaxBytes', MIN_AUDIT_MAX_BYTES),
+    auditMaxFiles: assertPositiveInt(raw.auditMaxFiles ?? DEFAULT_AUDIT_MAX_FILES, 'auditMaxFiles'),
+    auditMaxTotalBytes: assertPositiveInt(raw.auditMaxTotalBytes ?? DEFAULT_AUDIT_MAX_TOTAL_BYTES, 'auditMaxTotalBytes', MIN_AUDIT_MAX_BYTES),
     presetId,
     harnessVersion,
     expectedFence: raw.expectedFence,

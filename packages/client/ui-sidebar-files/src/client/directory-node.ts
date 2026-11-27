@@ -118,13 +118,15 @@ export class DirectoryNode {
   private async follow(): Promise<void> {
     try {
       for await (const _event of this.watch(this.path, this.signal)) {
+        if (this.signal.aborted) return
         this.dirty = true
         if (!this.initialized || this.automatic) void this.refresh()
       }
     } catch (error) {
       if (!this.signal.aborted) {
         if (!this.initialized) await this.refresh()
-        if (!(typeof error === 'object' && error !== null && 'code' in error && error.code === 'workspace-file/watch-unsupported')) {
+        if (!this.signal.aborted
+          && !(typeof error === 'object' && error !== null && 'code' in error && error.code === 'workspace-file/watch-unsupported')) {
           this.failed(this.path, error)
         }
       }

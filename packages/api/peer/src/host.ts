@@ -369,7 +369,7 @@ export interface Config {
   readonly receiptLimit?: number
   /** Write-ahead receipt document path for `peer.create` and `peer.prompt`; defaults to `~/.dsh/peer-input-receipts.json`. */
   readonly inputReceiptsPath?: string
-  /** Most `peer.create`/`peer.prompt` receipts retained; oldest evicted first. */
+  /** Most `peer.create`/`peer.prompt` receipts retained; only finalized receipts may be evicted. */
   readonly inputReceiptLimit?: number
   /** Maximum serialized UTF-8 byte size of the write-ahead receipt document. */
   readonly inputReceiptMaxBytes?: number
@@ -1586,6 +1586,7 @@ export class PeerService extends TypertRemoteService {
    * - A replay of the same `requestId` with the same payload while the receipt is
    *   retained returns the original value (`replayed: true`) before the idle
    *   check and without re-applying over any newer selection.
+   * - An unreadable or invalid receipt document blocks the switch before evaluation.
    * - If `receipts.put()` fails after applying, the host logs a warning and
    *   returns `receiptPersisted: false` (and in-memory replays also carry
    *   `receiptPersisted: false`) so callers know cross-restart idempotency is
@@ -1599,7 +1600,8 @@ export class PeerService extends TypertRemoteService {
    * and `receiptPersisted: false` when durable receipt storage failed.
    * @throws {@link RemoteError} `peer/forbidden` for auth, a policy refusal, or
    * a disallowed switch, `peer/conflict` for a busy Session or a reused request
-   * id, `peer/not-paired` for an unresolved target.
+   * id, `peer/not-paired` for an unresolved target, or `peer/unavailable` when
+   * the receipt store cannot be read.
    */
   @Remote('selectModel')
   async selectModel(request: PeerSelectModelRequest): Promise<PeerSelectModelValue> {
@@ -1625,7 +1627,12 @@ export class PeerService extends TypertRemoteService {
       const requestId = requireRequestId(request.requestId, 'selectModel', this.resolved.requestIdMaxLength)
       const key = receiptKey(resolved.sessionId, requestId)
       const hash = selectionHash(request)
-      const receipt = this.receipts.get(key)
+      let receipt
+      try {
+        receipt = this.receipts.get(key)
+      } catch (error) {
+        throw receiptUnavailableError('receipt-store-unavailable', 'model selection receipts are unavailable on this host', error)
+      }
       if (receipt !== undefined) {
         if (receipt.hash !== hash) {
           throw new RemoteError(

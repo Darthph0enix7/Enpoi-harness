@@ -299,7 +299,9 @@ export interface InputState {
   readonly draft: string
   /** Ordered runtime-only attachment ids; browser objects stay in ConversationController. */
   readonly attachmentIds: readonly DraftAttachmentId[]
-  /** True when restored draft attachments came from a truncated device-sync record, blocking send until reviewed or cleared. */
+  /** The draft already owns durable references, but their runtime descriptors are not ready. */
+  readonly restoringDraftAttachments?: true
+  /** Blocks send until an incomplete restored attachment list is reviewed or cleared. */
   readonly incompleteDraftAttachments?: boolean
   /** Monotonic editor revision (span CAS compares against this). */
   readonly draftRev: number

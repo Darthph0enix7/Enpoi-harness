@@ -12,7 +12,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
@@ -22,6 +22,7 @@ import type {
   PeerCreateRequest,
   PeerInputReceiptKind,
   PeerInputReceiptPhase,
+  PeerModelSelection,
   PeerProfileSummary,
   PeerPromptContentPart,
   PeerRequestId,
@@ -38,6 +39,35 @@ export const DEFAULT_INPUT_RECEIPTS_PATH = dshHomePath('peer-input-receipts.json
 
 const PRIVATE_MODE = 0o600
 const DETERMINISTIC_SESSION_HEX_CHARS = 32
+type ReceiptLoad = { readonly ok: true } | { readonly ok: false; readonly error: unknown }
+
+function openReceiptFile(path: string): number | undefined {
+  const windows = process.platform === 'win32'
+  if (windows && lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true) {
+    throw new PeerConfigError(`peer receipt file ${path} must not be a symbolic link`)
+  }
+  let fd: number
+  try {
+    fd = openSync(path, windows ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+  if (windows) {
+    // Do not read through a link swapped into place between lstat and open.
+    try {
+      const link = lstatSync(path, { bigint: true })
+      const file = fstatSync(fd, { bigint: true })
+      if (!link.isFile() || link.dev !== file.dev || link.ino !== file.ino) {
+        throw new PeerConfigError(`peer receipt file ${path} changed during open`)
+      }
+    } catch (error) {
+      closeSync(fd)
+      throw error
+    }
+  }
+  return fd
+}
 
 /** One stored receipt: the request hash and the value the host returned. */
 export interface PeerReceipt {
@@ -68,7 +98,7 @@ export function receiptKey(sessionId: string, requestId: string): string {
 export class PeerReceiptStore {
   private readonly entries = new Map<string, PeerReceipt>()
   private readonly unpersisted = new Set<string>()
-  private loaded = false
+  private loadResult: ReceiptLoad | undefined
   private writeChain: Promise<void> = Promise.resolve()
 
   /**
@@ -133,15 +163,26 @@ export class PeerReceiptStore {
   }
 
   private ensureLoaded(): void {
-    if (this.loaded) return
-    this.loaded = true
+    if (this.loadResult === undefined) {
+      try {
+        this.load()
+        this.loadResult = { ok: true }
+      } catch (error) {
+        this.loadResult = { ok: false, error }
+      }
+    }
+    if (!this.loadResult.ok) throw this.loadResult.error
+  }
+
+  private load(): void {
+    const fd = openReceiptFile(this.path)
+    if (fd === undefined) return
     let raw: string
     try {
-      raw = readFileSync(this.path, 'utf8')
-    } catch (error) {
-      // An absent document is a fresh host: no caller has switched a model yet.
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-      throw error
+      if (!fstatSync(fd).isFile()) throw new PeerConfigError(`peer receipts ${this.path} must be a regular file`)
+      raw = readFileSync(fd, 'utf8')
+    } finally {
+      closeSync(fd)
     }
     let parsed: unknown
     try {
@@ -158,10 +199,13 @@ export class PeerReceiptStore {
     if (document.version !== 1 || !Array.isArray(document.receipts)) {
       throw new PeerConfigError(`peer receipts ${this.path} must be {version: 1, receipts: [...]}`)
     }
+    const entries = new Map<string, PeerReceipt>()
     for (const [index, entry] of document.receipts.entries()) {
       const receipt = readReceipt(entry, `${this.path}#receipts[${index}]`)
-      this.entries.set(receipt.key, receipt)
+      if (entries.has(receipt.key)) throw new PeerConfigError(`peer receipts ${this.path} has a duplicate receipt key`)
+      entries.set(receipt.key, receipt)
     }
+    for (const [key, entry] of entries) this.entries.set(key, entry)
     // A document written by a higher limit keeps its newest entries only.
     this.evictBeyondLimit()
   }
@@ -188,14 +232,22 @@ function readReceipt(value: unknown, subject: string): PeerReceipt {
     || typeof at !== 'number' || !Number.isSafeInteger(at)) {
     throw new PeerConfigError(`${subject} must carry key, hash, value, and at`)
   }
-  if (typeof stored !== 'object' || stored === null) {
-    throw new PeerConfigError(`${subject}.value must be an object`)
-  }
-  const selection = (stored as Record<string, unknown>).selected
-  if (typeof selection !== 'object' || selection === null) {
-    throw new PeerConfigError(`${subject}.value.selected must be an object`)
+  if (typeof stored !== 'object' || stored === null) throw new PeerConfigError(`${subject}.value must be an object`)
+  const { accepted, selected, previous, replayed, receiptPersisted } = stored as Record<string, unknown>
+  if (accepted !== true || !isModelSelection(selected) || typeof replayed !== 'boolean'
+    || (previous !== undefined && !isModelSelection(previous))
+    || (receiptPersisted !== undefined && typeof receiptPersisted !== 'boolean')) {
+    throw new PeerConfigError(`${subject}.value must carry a valid model selection receipt`)
   }
   return { key, hash, value: stored as PeerSelectModelValue, at }
+}
+
+function isModelSelection(value: unknown): value is PeerModelSelection {
+  if (typeof value !== 'object' || value === null) return false
+  const { provider, model, chain, reasoningEffort } = value as Record<string, unknown>
+  return typeof provider === 'string' && typeof model === 'string'
+    && (chain === undefined || typeof chain === 'string')
+    && (reasoningEffort === undefined || typeof reasoningEffort === 'string')
 }
 
 /** One persisted write-ahead receipt for `peer.create` or `peer.prompt`. */
@@ -324,16 +376,14 @@ export function promptPayloadHash(sessionId: string, content: readonly PeerPromp
  * `peer.prompt` (`~/.dsh/peer-input-receipts.json`, 0600, atomic replacement).
  */
 export class PeerInputReceiptStore {
-  private readonly entries = new Map<string, PeerInputReceipt>()
-  private loaded = false
-  private available = true
-  private openError: Error | undefined
+  private entries = new Map<string, PeerInputReceipt>()
+  private loadResult: ReceiptLoad | undefined
   private writeChain: Promise<void> = Promise.resolve()
 
   /**
    * @param path - input receipt document path; defaults to `~/.dsh/peer-input-receipts.json`.
-   * @param maxCount - maximum retained receipts; oldest entry evicted first.
-   * @param maxBytes - maximum serialized UTF-8 document size in bytes; oldest entry evicted first.
+   * @param maxCount - maximum retained receipts; least recently used finalized receipt evicted first.
+   * @param maxBytes - maximum serialized UTF-8 document size in bytes; prepared receipts are never evicted.
    */
   constructor(
     readonly path: string = DEFAULT_INPUT_RECEIPTS_PATH,
@@ -347,17 +397,15 @@ export class PeerInputReceiptStore {
    * dependent capabilities instead of crashing unrelated surfaces.
    * @returns `{ ok: true }` on success or `{ ok: false, error }` on failure.
    */
-  tryOpen(): { readonly ok: true } | { readonly ok: false; readonly error: unknown } {
+  tryOpen(): ReceiptLoad {
+    if (this.loadResult !== undefined) return this.loadResult
     try {
-      this.ensureLoaded()
-      this.available = true
-      this.openError = undefined
-      return { ok: true }
+      this.load()
+      this.loadResult = { ok: true }
     } catch (error) {
-      this.available = false
-      this.openError = error instanceof Error ? error : new Error(String(error))
-      return { ok: false, error }
+      this.loadResult = { ok: false, error }
     }
+    return this.loadResult
   }
 
   /**
@@ -365,7 +413,7 @@ export class PeerInputReceiptStore {
    * @returns true when the receipt store can serve and persist receipts.
    */
   isAvailable(): boolean {
-    return this.available
+    return this.loadResult?.ok !== false
   }
 
   /**
@@ -416,8 +464,8 @@ export class PeerInputReceiptStore {
 
   /**
    * Persist a `'prepared'` write-ahead receipt before executing the side effect.
-   * Rolls back in-memory state on byte-limit overflow or disk write failure so
-   * no phantom receipt survives a refused call.
+   * Publishes only after persistence succeeds. Refuses if the new entry
+   * cannot fit without evicting another prepared receipt.
    * @param input - write-ahead receipt fields.
    * @returns the persisted `'prepared'` receipt.
    */
@@ -438,17 +486,8 @@ export class PeerInputReceiptStore {
         ...(input.queued === undefined ? {} : { queued: input.queued }),
         ...(input.hopCount === undefined ? {} : { hopCount: input.hopCount }),
       }
-      const snapshotOrder = [...this.entries.entries()]
-      this.entries.delete(key)
-      this.entries.set(key, entry)
-      try {
-        const serialized = this.serializeBounded(key)
-        await writeFileAtomic(this.path, serialized, { mode: PRIVATE_MODE, dirMode: 0o700 })
-        return entry
-      } catch (error) {
-        this.restoreEntries(snapshotOrder)
-        throw error
-      }
+      await this.commitEntry(entry)
+      return entry
     })
   }
 
@@ -479,17 +518,8 @@ export class PeerInputReceiptStore {
         ...(input.queued === undefined ? {} : { queued: input.queued }),
         ...(input.hopCount === undefined ? {} : { hopCount: input.hopCount }),
       }
-      const snapshotOrder = [...this.entries.entries()]
-      this.entries.delete(key)
-      this.entries.set(key, entry)
-      try {
-        const serialized = this.serializeBounded(key)
-        await writeFileAtomic(this.path, serialized, { mode: PRIVATE_MODE, dirMode: 0o700 })
-        return entry
-      } catch (error) {
-        this.restoreEntries(snapshotOrder)
-        throw error
-      }
+      await this.commitEntry(entry)
+      return entry
     })
   }
 
@@ -506,15 +536,9 @@ export class PeerInputReceiptStore {
       const key = inputReceiptKey(kind, alias, requestId)
       const existing = this.entries.get(key)
       if (existing?.phase !== 'prepared') return
-      const snapshotOrder = [...this.entries.entries()]
-      this.entries.delete(key)
-      try {
-        const serialized = this.serializeBounded()
-        await writeFileAtomic(this.path, serialized, { mode: PRIVATE_MODE, dirMode: 0o700 })
-      } catch (error) {
-        this.restoreEntries(snapshotOrder)
-        throw error
-      }
+      const next = new Map(this.entries)
+      next.delete(key)
+      await this.commit(next)
     })
   }
 
@@ -526,17 +550,29 @@ export class PeerInputReceiptStore {
   }
 
   private ensureLoaded(): void {
-    if (this.openError !== undefined) throw this.openError
-    if (this.loaded) return
+    const result = this.tryOpen()
+    if (!result.ok) throw result.error
+  }
+
+  private load(): void {
+    const fd = openReceiptFile(this.path)
+    if (fd === undefined) return
     let raw: string
     try {
-      raw = readFileSync(this.path, 'utf8')
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        this.loaded = true
-        return
+      const stat = fstatSync(fd)
+      if (!stat.isFile()) throw new PeerConfigError(`peer input receipts ${this.path} must be a regular file`)
+      if (stat.size > this.maxBytes) throw new PeerConfigError(`peer input receipts ${this.path} exceeds maxBytes (${String(this.maxBytes)})`)
+      const bytes = Buffer.alloc(stat.size + 1)
+      let offset = 0
+      while (offset < bytes.length) {
+        const count = readSync(fd, bytes, offset, bytes.length - offset, null)
+        if (count === 0) break
+        offset += count
       }
-      throw error
+      if (offset !== stat.size) throw new PeerConfigError(`peer input receipts ${this.path} changed during read`)
+      raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, offset))
+    } finally {
+      closeSync(fd)
     }
     let parsed: unknown
     try {
@@ -551,47 +587,42 @@ export class PeerInputReceiptStore {
     if (document.version !== 1 || !Array.isArray(document.receipts)) {
       throw new PeerConfigError(`peer input receipts ${this.path} must be {version: 1, receipts: [...]}`)
     }
+    if (document.receipts.length > this.maxCount) {
+      throw new PeerConfigError(`peer input receipts ${this.path} exceeds maxCount (${String(this.maxCount)})`)
+    }
+    const entries = new Map<string, PeerInputReceipt>()
     for (const [index, entry] of document.receipts.entries()) {
       const receipt = readInputReceipt(entry, `${this.path}#receipts[${index}]`)
-      this.entries.set(receipt.key, receipt)
+      if (entries.has(receipt.key)) throw new PeerConfigError(`peer input receipts ${this.path} has a duplicate receipt key`)
+      entries.set(receipt.key, receipt)
     }
-    this.loaded = true
-    this.trimToBounds()
+    this.entries = entries
   }
 
-  private trimToBounds(protectedKey?: string): string {
-    for (const key of this.entries.keys()) {
-      if (this.entries.size <= this.maxCount) break
-      if (key === protectedKey) continue
-      this.entries.delete(key)
-    }
-    let serialized = encodeInputReceipts([...this.entries.values()])
-    while (Buffer.byteLength(serialized, 'utf8') > this.maxBytes) {
-      let evictKey: string | undefined
-      for (const candidate of this.entries.keys()) {
-        if (candidate !== protectedKey) {
-          evictKey = candidate
-          break
-        }
-      }
-      if (evictKey === undefined) break
-      this.entries.delete(evictKey)
-      serialized = encodeInputReceipts([...this.entries.values()])
-    }
-    return serialized
+  private commitEntry(entry: PeerInputReceipt): Promise<void> {
+    const next = new Map(this.entries)
+    next.delete(entry.key)
+    next.set(entry.key, entry)
+    return this.commit(next, entry.key)
   }
 
-  private serializeBounded(protectedKey?: string): string {
-    const serialized = this.trimToBounds(protectedKey)
-    if (Buffer.byteLength(serialized, 'utf8') > this.maxBytes) {
+  private async commit(next: Map<string, PeerInputReceipt>, protectedKey?: string): Promise<void> {
+    let serialized = encodeInputReceipts([...next.values()])
+    const initialBytes = Buffer.byteLength(serialized, 'utf8')
+    let bytes = initialBytes
+    for (const entry of next.values()) {
+      if (next.size <= this.maxCount && bytes <= this.maxBytes) break
+      if (entry.key === protectedKey || entry.phase === 'prepared') continue
+      bytes -= Buffer.byteLength(JSON.stringify(entry), 'utf8') + (next.size > 1 ? 1 : 0)
+      next.delete(entry.key)
+    }
+    if (next.size > this.maxCount) throw new Error(`peer input receipt exceeds maxCount (${String(this.maxCount)})`)
+    if (bytes > this.maxBytes) {
       throw new Error(`peer input receipt exceeds maxBytes (${String(this.maxBytes)})`)
     }
-    return serialized
-  }
-
-  private restoreEntries(snapshotOrder: readonly [string, PeerInputReceipt][]): void {
-    this.entries.clear()
-    for (const [k, v] of snapshotOrder) this.entries.set(k, v)
+    if (bytes !== initialBytes) serialized = encodeInputReceipts([...next.values()])
+    await writeFileAtomic(this.path, serialized, { mode: PRIVATE_MODE, dirMode: 0o700 })
+    this.entries = next
   }
 }
 
@@ -647,6 +678,7 @@ function readInputReceipt(value: unknown, subject: string): PeerInputReceipt {
   if (hopCount !== undefined && (typeof hopCount !== 'number' || !Number.isSafeInteger(hopCount))) {
     throw new PeerConfigError(`${subject}.hopCount must be a safe integer`)
   }
+  if (key !== inputReceiptKey(kind, alias, requestId)) throw new PeerConfigError(`${subject}.key does not match the receipt identity`)
   return {
     key,
     kind,

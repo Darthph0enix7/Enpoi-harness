@@ -247,6 +247,17 @@ describe('DirectoryNode', () => {
     await stream.released.promise
   })
 
+  it('does not start a read for a watch frame already queued when the node closes', async () => {
+    const next = Promise.withResolvers<'ready'>()
+    const load = vi.fn().mockResolvedValue(EMPTY)
+    const node = new DirectoryNode(ROOT, load, async function* () { yield await next.promise }, vi.fn(), new AbortController().signal)
+    node.open()
+    const closed = node.close()
+    next.resolve('ready')
+    await closed
+    expect(load).not.toHaveBeenCalled()
+  })
+
   it('does not report a stream error whose release completes after node cancellation', async () => {
     const { node, script, failed } = mount()
     const stream = await script.watches.forPath(ROOT)

@@ -18,11 +18,13 @@
  * default.
  */
 
+import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { dirname, join } from 'node:path'
+import { promisify } from 'node:util'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   ASK_RETRY_TTL_MS, CALLER_HARNESS_VERSION_ENV, DEFAULT_SETTLE_QUIET_MS, LocalPeerClient, askStatePath, beginAsk,
@@ -391,8 +393,14 @@ const PAIRING_DOC = [
   '',
 ].join('\n')
 
+const pairingRoots: string[] = []
+afterEach(() => {
+  for (const dir of pairingRoots.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
 function pairingFile(): string {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-peer-ask-'))
+  pairingRoots.push(dir)
   const path = join(dir, 'pairings.yaml')
   writeFileSync(path, PAIRING_DOC)
   return path
@@ -400,6 +408,54 @@ function pairingFile(): string {
 
 function commandArgs(argv: string[], pairingsPath: string): { flags: Record<string, unknown>; positional: string[] } {
   return parseArgs([...argv, '--pairings', pairingsPath, '--wait', '5', '--settle-ms', '20'])
+}
+
+const exec = promisify(execFile)
+
+function raceAsk(statePath: string, role: 'first' | 'second' | 'retry', message: string) {
+  const cli = new URL('./dsh-peer.mjs', import.meta.url).href
+  const child = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const [cli, statePath, role, message] = process.argv.slice(1);
+    const ready = statePath + '.test-ready';
+    const release = statePath + '.test-release';
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    function waitFor(path) {
+      const deadline = Date.now() + 3500;
+      while (!fs.existsSync(path)) {
+        if (Date.now() >= deadline) throw new Error('Timed out waiting for ' + path);
+        Atomics.wait(pause, 0, 0, 5);
+      }
+    }
+    if (role === 'first') {
+      const rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        if (to === statePath) { fs.writeFileSync(ready, ''); waitFor(release); }
+        return rename(from, to);
+      };
+    } else if (role === 'second') {
+      waitFor(ready);
+      const mkdir = fs.mkdirSync, read = fs.readFileSync;
+      fs.mkdirSync = (path, options) => {
+        try { return mkdir(path, options); }
+        catch (error) {
+          if (path === statePath + '.lock' && error.code === 'EEXIST') fs.writeFileSync(release, '');
+          throw error;
+        }
+      };
+      fs.readFileSync = (path, options) => {
+        try { return read(path, options); }
+        finally { if (path === statePath) fs.writeFileSync(release, ''); }
+      };
+    }
+    syncBuiltinESMExports();
+    const { beginAsk } = await import(cli);
+    const retry = role === 'retry';
+    console.log(JSON.stringify(beginAsk({ statePath, alias: 'co-dev', target: 'sess-a', message, baselineTurn: retry ? 9 : 3, now: retry ? 1001 : 1000 })));
+  `
+  return exec(process.execPath, ['--input-type=module', '--eval', child, cli, statePath, role, message], { timeout: 5_000 })
+    .then(({ stdout }) => JSON.parse(stdout) as { requestId: string; reused: boolean; baselineTurn: number })
 }
 
 describe('beginAsk / finishAsk', () => {
@@ -433,6 +489,35 @@ describe('beginAsk / finishAsk', () => {
     expect(beginAsk({ ...options, explicitId: first.requestId })).toMatchObject({ requestId: first.requestId, reused: true })
     expect(beginAsk(options)).toMatchObject({ requestId: first.requestId, reused: true })
   })
+
+  it.each(['same', 'other'])('retains identity across overlapping processes with a %s message', async (message) => {
+    const statePath = join(dirname(pairingFile()), 'peer-bridge', 'ask-state.json')
+    const outcomes = await Promise.allSettled([raceAsk(statePath, 'first', 'same'), raceAsk(statePath, 'second', message)] as const)
+    const [first, second] = outcomes.map((outcome) => {
+      if (outcome.status === 'rejected') throw outcome.reason
+      return outcome.value
+    })
+    expect(first?.reused).toBe(false)
+    expect(second?.reused).toBe(message === 'same')
+    if (message === 'same') expect(second?.requestId).toBe(first?.requestId)
+    else expect(second?.requestId).not.toBe(first?.requestId)
+    await expect(raceAsk(statePath, 'retry', 'same')).resolves.toMatchObject({ requestId: first?.requestId, baselineTurn: 3, reused: true })
+    await expect(raceAsk(statePath, 'retry', message)).resolves.toMatchObject({ requestId: second?.requestId, baselineTurn: 3, reused: true })
+    expect(existsSync(`${statePath}.lock`)).toBe(false)
+  }, 10_000)
+
+  it('does not replace an existing identity when a lock cannot be acquired', async () => {
+    const statePath = join(dirname(pairingFile()), 'peer-bridge', 'ask-state.json')
+    const first = await raceAsk(statePath, 'retry', 'same')
+    const disk = readFileSync(statePath, 'utf8')
+    const lock = `${statePath}.lock`
+    mkdirSync(lock)
+    await expect(raceAsk(statePath, 'retry', 'same')).rejects.toThrow(/retry state is locked/u)
+    expect(readFileSync(statePath, 'utf8')).toBe(disk)
+    expect(existsSync(lock)).toBe(true)
+    rmdirSync(lock)
+    await expect(raceAsk(statePath, 'retry', 'same')).resolves.toMatchObject({ requestId: first.requestId, reused: true })
+  }, 10_000)
 })
 
 function askHarness(): {

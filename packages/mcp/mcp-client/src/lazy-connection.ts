@@ -115,6 +115,7 @@ interface Entry {
   credentialHash: string
   active: number
   timer?: NodeJS.Timeout
+  drained?: PromiseWithResolvers<void>
 }
 
 /**
@@ -125,7 +126,7 @@ interface Entry {
 export function mountLazyTools(ctx: Context, settings: LazyTools): void {
   const { config, tools, max, idleTtlMs, headers: policy, redactor } = settings
   const cache = new Map<string, Entry>()
-  const closing = new Set<Promise<void>>()
+  const closing = new Map<string, Promise<void>>()
   const disposedHandles = new WeakSet<object>()
   type Session = NonNullable<ToolExecution['agent']>['session']
   const revocations = new WeakMap<Session, object>()
@@ -135,24 +136,47 @@ export function mountLazyTools(ctx: Context, settings: LazyTools): void {
     if (entry === undefined || cache.get(id) !== entry) return
     cache.delete(id)
     clearTimeout(entry.timer)
-    const close = Promise.allSettled([entry.transport.close(), entry.ready]).then(() => { closing.delete(close) })
-    closing.add(close)
+    if (entry.active > 0) entry.drained = Promise.withResolvers<void>()
+    // Reserve the slot before the SDK can call back into drop from close.
+    const close = Promise.allSettled([
+      Promise.resolve().then(() => entry.transport.close()), entry.ready, entry.drained?.promise,
+    ]).then(() => { closing.delete(id) })
+    closing.set(id, close)
   }
 
-  function acquire(id: string, headers: Headers): Entry {
-    const credentialHash = hash([...headers])
+  async function acquire(
+    id: string, headers: Headers, checkAuthorization: () => void, readHeaders: () => Promise<Headers>,
+  ): Promise<Entry> {
+    checkAuthorization()
+    if (closing.has(id)) throw new Error('MCP lazy connection cache is busy')
+    let credentialHash = hash([...headers])
     let entry = cache.get(id)
+    let close: Promise<void> | undefined
     if (entry !== undefined && entry.credentialHash !== credentialHash) {
       drop(id, entry)
+      if (entry.active > 0) throw new Error('MCP lazy connection cache is busy')
+      close = closing.get(id)
       entry = undefined
     }
-    if (entry === undefined) {
-      if (cache.size >= max) {
-        for (const oldest of cache.keys()) {
-          drop(oldest)
-          break
-        }
+    if (entry === undefined && close === undefined && cache.size + closing.size >= max) {
+      for (const [oldest, candidate] of cache) {
+        if (candidate.active !== 0) continue
+        drop(oldest, candidate)
+        close = closing.get(oldest)
+        break
       }
+    }
+    if (close !== undefined) {
+      await close
+      headers = await readHeaders()
+      checkAuthorization()
+      credentialHash = hash([...headers])
+      // An overlapping call may have taken the slot while the provider was resolving.
+      entry = cache.get(id)
+      if (entry !== undefined && entry.credentialHash !== credentialHash) throw new Error('MCP lazy connection cache is busy')
+    }
+    if (entry === undefined) {
+      if (closing.has(id) || cache.size + closing.size >= max) throw new Error('MCP lazy connection cache is busy')
       // Use the initialize protocol. The SDK's modern discovery logs invalid
       // tool declarations verbatim and can derive HTTP headers from schemas.
       const client = new Client({ name: 'dsh-mcp-client', version: '0.0.1' }, { versionNegotiation: { mode: 'legacy' } })
@@ -174,23 +198,32 @@ export function mountLazyTools(ctx: Context, settings: LazyTools): void {
     if (agent === undefined) throw new Error('MCP request headers unavailable')
     const session = agent.session
     const epoch = revocations.get(session)
-    let headers: Headers | undefined
-    try {
-      headers = await resolveDynamicHeaders(config, ctx.get('mcpHeaderProvider'), session.id, policy,
-        new SecretRedactor(redactor))
-    } catch (_error) {
-      // Provider exceptions are equivalent to a refusal and contain no safe diagnostics.
+    const checkAuthorization = (): void => {
+      if (disposed || disposedHandles.has(agent) || disposedHandles.has(session) || revocations.get(session) !== epoch) {
+        throw new Error('MCP request headers unavailable')
+      }
+      exec.signal.throwIfAborted()
     }
-    if (disposed || disposedHandles.has(agent) || disposedHandles.has(session) || revocations.get(session) !== epoch) {
-      throw new Error('MCP request headers unavailable')
+    const readHeaders = async (): Promise<Headers> => {
+      checkAuthorization()
+      let headers: Headers | undefined
+      try {
+        headers = await resolveDynamicHeaders(config, ctx.get('mcpHeaderProvider'), session.id, policy,
+          new SecretRedactor(redactor))
+      } catch (_error) {
+        // Provider exceptions are equivalent to a refusal and contain no safe diagnostics.
+      }
+      checkAuthorization()
+      if (headers === undefined) {
+        revocations.set(session, {})
+        drop(session.id)
+        throw new Error('MCP request headers unavailable')
+      }
+      return headers
     }
-    if (headers === undefined) {
-      revocations.set(session, {})
-      drop(session.id)
-      throw new Error('MCP request headers unavailable')
-    }
-    exec.signal.throwIfAborted()
-    return { id: session.id, entry: acquire(session.id, headers) }
+    const headers = await readHeaders()
+    const entry = await acquire(session.id, headers, checkAuthorization, readHeaders)
+    return { id: session.id, entry }
   }
 
   ctx.on('session/disposed', (session) => {
@@ -218,6 +251,8 @@ export function mountLazyTools(ctx: Context, settings: LazyTools): void {
             const abort = addAbortListener(exec.signal, () => { drop(id, entry) })
             try {
               await entry.ready
+              exec.signal.throwIfAborted()
+              if (cache.get(id) !== entry) throw new Error('MCP tool unavailable')
               const { tools: remote } = await client.listTools(undefined, { ...options, cacheMode: 'refresh' })
               const matches = remote.filter(candidate => candidate.name === tool.name)
               const match = matches.length === 1 ? matches[0] : undefined
@@ -233,9 +268,12 @@ export function mountLazyTools(ctx: Context, settings: LazyTools): void {
               throw error
             } finally {
               abort[Symbol.dispose]()
-              if (--entry.active === 0 && cache.get(id) === entry) {
-                entry.timer = setTimeout(() => { drop(id, entry) }, idleTtlMs)
-                entry.timer.unref()
+              if (--entry.active === 0) {
+                if (entry.drained !== undefined) entry.drained.resolve()
+                else {
+                  entry.timer = setTimeout(() => { drop(id, entry) }, idleTtlMs)
+                  entry.timer.unref()
+                }
               }
             }
           },
@@ -249,7 +287,7 @@ export function mountLazyTools(ctx: Context, settings: LazyTools): void {
       disposed = true
       for (const dispose of unregister) dispose()
       for (const [id, entry] of cache) drop(id, entry)
-      await Promise.all(closing)
+      await Promise.all(closing.values())
     }
   }, 'mcp-client.lazy-tools')
 }

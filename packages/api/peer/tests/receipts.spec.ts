@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -128,8 +129,9 @@ describe('peer selectModel receipts', () => {
 
   it('rethrows a read failure that is not an absent document', () => {
     const root = tempRoot()
-    // A directory at the document path fails the read with EISDIR, not ENOENT.
-    expect(() => new PeerReceiptStore(root, 8).get('a')).toThrow(expect.objectContaining({ code: 'EISDIR' }))
+    const store = new PeerReceiptStore(root, 8)
+    expect(() => store.get('a')).toThrow(/regular file|EISDIR/u)
+    expect(() => store.get('a')).toThrow(/regular file|EISDIR/u)
   })
 
   it.each([
@@ -140,11 +142,18 @@ describe('peer selectModel receipts', () => {
     ['an entry missing fields', '{"version": 1, "receipts": [{"key": "a"}]}'],
     ['a non-object value', '{"version": 1, "receipts": [{"key": "a", "hash": "h", "at": 1, "value": 7}]}'],
     ['a value without a selection', '{"version": 1, "receipts": [{"key": "a", "hash": "h", "at": 1, "value": {}}]}'],
-  ])('rejects a receipt document with %s', (_label, content) => {
+    ['an invalid selection', '{"version":1,"receipts":[{"key":"a","hash":"h","at":1,"value":{"accepted":true,"selected":{},"replayed":false}}]}'],
+    ['a malformed entry after a valid one', JSON.stringify({ version: 1, receipts: [{ key: 'a', hash: 'h', at: 1, value: valueOf('a') }, null] })],
+  ])('repeatedly refuses reads and writes for a receipt document with %s', async (_label, content) => {
     const root = tempRoot()
     const path = join(root, 'peer-receipts.json')
     writeFileSync(path, content)
-    expect(() => new PeerReceiptStore(path, 8).get('a')).toThrow(PeerConfigError)
+    const store = new PeerReceiptStore(path, 8)
+    expect(() => store.get('a')).toThrow(PeerConfigError)
+    expect(() => store.get('a')).toThrow(PeerConfigError)
+    expect(() => store.isPersisted('a')).toThrow(PeerConfigError)
+    await expect(store.put('b', 'hash-b', valueOf('b'))).rejects.toThrow(PeerConfigError)
+    expect(readFileSync(path, 'utf8')).toBe(content)
   })
 })
 
@@ -236,19 +245,19 @@ describe('peer input receipts', () => {
     expect(disk).toContain(hash)
   })
 
-  it('enforces LRU count and complete serialized byte limits including multibyte chars', async () => {
+  it('evicts finalized receipts in LRU order to enforce the count limit', async () => {
     const root = tempRoot()
     const path = join(root, 'peer-input-receipts.json')
     const store = new PeerInputReceiptStore(path, 3, 64 * 1024)
     for (const id of ['r1', 'r2', 'r3']) {
-      await store.prepare({
+      await store.finalize({
         kind: 'prompt',
         alias: 'alpha' as never,
         requestId: id as never,
         payloadHash: `h-${id}`,
         instanceId: 'inst-1',
         sessionId: 's1' as never,
-        acceptedAt: 1,
+        finalizedAt: 1,
       })
     }
     // Reading r1 marks it MRU so r2 is evicted when r4 is inserted.
@@ -264,8 +273,11 @@ describe('peer input receipts', () => {
     })
     expect(store.get('prompt', 'alpha', 'r2')).toBeUndefined()
     expect(store.get('prompt', 'alpha', 'r1')).toBeDefined()
+  })
 
-    // Byte bound measures complete serialized UTF-8 output and evicts oldest to fit.
+  it('opens an exact-byte crash receipt and refuses to evict it to fit a new receipt', async () => {
+    const root = tempRoot()
+    const path = join(root, 'byte-bounded.json')
     const singleEntry = {
       kind: 'prompt' as const,
       alias: 'α' as never,
@@ -277,16 +289,73 @@ describe('peer input receipts', () => {
     }
     const oneByteDoc = `${JSON.stringify({ version: 1, receipts: [{ key: inputReceiptKey('prompt', 'α', 'b1'), phase: 'prepared', ...singleEntry }] })}\n`
     const oneByteLen = Buffer.byteLength(oneByteDoc, 'utf8')
-    const byteBounded = new PeerInputReceiptStore(join(root, 'byte-bounded.json'), 100, oneByteLen)
+    const byteBounded = new PeerInputReceiptStore(path, 100, oneByteLen)
     await byteBounded.prepare(singleEntry)
-    await byteBounded.prepare({ ...singleEntry, requestId: 'b2' as never })
-    expect(byteBounded.get('prompt', 'α', 'b1')).toBeUndefined()
-    expect(byteBounded.get('prompt', 'α', 'b2')).toBeDefined()
-    expect(Buffer.byteLength(readFileSync(join(root, 'byte-bounded.json'), 'utf8'), 'utf8')).toBeLessThanOrEqual(oneByteLen)
+    expect(statSync(path).size).toBe(oneByteLen)
+    const restarted = new PeerInputReceiptStore(path, 100, oneByteLen)
+    expect(restarted.tryOpen()).toEqual({ ok: true })
+    await expect(restarted.prepare({ ...singleEntry, requestId: 'b2' as never })).rejects.toThrow(/maxBytes/u)
+    expect(restarted.get('prompt', 'α', 'b1')).toMatchObject({ phase: 'prepared' })
+    expect(restarted.get('prompt', 'α', 'b2')).toBeUndefined()
+    expect(() => new PeerInputReceiptStore(path, 100, oneByteLen - 1).get('prompt', 'α', 'b1')).toThrow(/maxBytes/u)
+    expect(statSync(path).size).toBe(oneByteLen)
+  })
 
-    // Oversized single entry fails loud without corrupting existing entries.
-    const tooTiny = new PeerInputReceiptStore(join(root, 'byte-bounded.json'), 100, 16)
-    await expect(tooTiny.prepare({ ...singleEntry, requestId: 'b3' as never })).rejects.toThrow(/maxBytes/u)
+  it('evicts finalized receipts to make room within the byte limit', async () => {
+    const path = join(tempRoot(), 'input.json')
+    const input = { kind: 'prompt' as const, alias: 'α' as never, requestId: 'r1' as never, payloadHash: 'h', instanceId: 'i', sessionId: 's' as never }
+    await new PeerInputReceiptStore(path).finalize({ ...input, finalizedAt: 1 })
+    const maxBytes = statSync(path).size
+    const store = new PeerInputReceiptStore(path, 8, maxBytes)
+    await store.prepare({ ...input, requestId: 'r2' as never, acceptedAt: 2 })
+    const restarted = new PeerInputReceiptStore(path, 8, maxBytes)
+    expect(restarted.get('prompt', 'α', 'r1')).toBeUndefined()
+    expect(restarted.get('prompt', 'α', 'r2')?.phase).toBe('prepared')
+  })
+
+  it('refuses an over-count startup without hiding crash receipts and retains the prepared record at write capacity', async () => {
+    const path = join(tempRoot(), 'input.json')
+    const input = { kind: 'prompt' as const, alias: 'a' as never, requestId: 'r1' as never, payloadHash: 'h', instanceId: 'i', sessionId: 's' as never, acceptedAt: 1 }
+    const store = new PeerInputReceiptStore(path, 2, 4096)
+    await store.prepare(input)
+    await store.prepare({ ...input, requestId: 'r2' as never })
+    const disk = readFileSync(path, 'utf8')
+    const tooFew = new PeerInputReceiptStore(path, 1, 4096)
+    expect(tooFew.tryOpen()).toMatchObject({ ok: false })
+    expect(() => tooFew.get('prompt', 'a', 'r1')).toThrow(/maxCount/u)
+    await expect(tooFew.prepare({ ...input, requestId: 'r3' as never })).rejects.toThrow(/maxCount/u)
+    const restarted = new PeerInputReceiptStore(path, 2, 4096)
+    await expect(restarted.prepare({ ...input, requestId: 'r3' as never })).rejects.toThrow(/maxCount/u)
+    expect(restarted.get('prompt', 'a', 'r1')?.phase).toBe('prepared')
+    expect(restarted.get('prompt', 'a', 'r2')?.phase).toBe('prepared')
+    expect(readFileSync(path, 'utf8')).toBe(disk)
+    await restarted.finalize({ ...input, finalizedAt: 2 })
+    await restarted.prepare({ ...input, requestId: 'r3' as never })
+    expect(restarted.get('prompt', 'a', 'r1')).toBeUndefined()
+    expect(restarted.get('prompt', 'a', 'r2')?.phase).toBe('prepared')
+    expect(restarted.get('prompt', 'a', 'r3')?.phase).toBe('prepared')
+  })
+
+  it.skipIf(process.platform === 'win32')('refuses receipt symlinks (including dangling links) and FIFOs', () => {
+    const root = tempRoot()
+    const target = join(root, 'target.json')
+    const link = join(root, 'link')
+    const fifo = join(root, 'fifo')
+    writeFileSync(target, '{"version":1,"receipts":[]}\n')
+    symlinkSync(target, link)
+    expect(new PeerInputReceiptStore(link).tryOpen().ok).toBe(false)
+    rmSync(target)
+    expect(new PeerInputReceiptStore(link).tryOpen().ok).toBe(false)
+    expect(() => new PeerReceiptStore(link).get('a')).toThrow()
+    execFileSync('mkfifo', [fifo])
+    expect(new PeerInputReceiptStore(fifo).tryOpen().ok).toBe(false)
+  })
+
+  it('rejects an oversized regular input receipt file before decoding', () => {
+    const path = join(tempRoot(), 'oversized.json')
+    writeFileSync(path, 'not JSON')
+    truncateSync(path, 65_536)
+    expect(() => new PeerInputReceiptStore(path, 8, 4096).get('prompt', 'a', 'r1')).toThrow(/maxBytes/u)
   })
 
   it('reports tryOpen failure on corrupt file or directory path', () => {

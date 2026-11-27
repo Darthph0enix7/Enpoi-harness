@@ -20,6 +20,8 @@ import { EMPTY_CONVERSATION_SNAPSHOT } from '../src/client/contract/snapshot.ts'
 import type { ConversationSnapshot } from '../src/client/contract/snapshot.ts'
 import { createConversationStore } from '../src/client/stores.ts'
 import { SessionInputShell } from '../src/client/input/facade.ts'
+import type { AttachmentId } from '@deepseek-ai/dsh-attachment'
+import type { DraftAttachmentId, RestoredDraftAttachment } from '../src/client/contract/input.ts'
 import { en, zh } from '../src/client/locales.ts'
 import { ConversationContent } from '../src/client/skeleton/ConversationContent.tsx'
 import { ConversationHeader } from '../src/client/skeleton/ConversationHeader.tsx'
@@ -56,12 +58,13 @@ Range.prototype.getBoundingClientRect = () => ({
 })
 
 
-function fakeWiring() {
+function fakeWiring(restoreAttachments?: (refs: readonly RestoredDraftAttachment[]) => Promise<readonly DraftAttachmentId[]>) {
   const sink = vi.fn(() => Promise.resolve({ kind: 'success' as const }))
   const shell = new SessionInputShell({
     restorePendingNotice: () => 'attachments are still restoring',
     actx: {} as Context,
     defaultSink: sink,
+    ...(restoreAttachments === undefined ? {} : { restoreAttachments }),
     commandAttachments: {
       serialize: () => Promise.resolve([]),
       release: () => {},
@@ -150,6 +153,10 @@ function mount(
     composerBlock?: { reason: string }
     /** Mutable view ledger used by registration-order regressions. */
     viewTabs?: ViewTab[]
+    /** Bind the real session draft mirror instead of seeding a fixture draft. */
+    syncDraft?: boolean
+    restoreAttachments?: Parameters<typeof fakeWiring>[0]
+    resolveDraftAttachments?: InputBarProps['resolveDraftAttachments']
   } = {},
 ) {
   const sessionId = 'sessionId' in options ? options.sessionId : SID
@@ -185,9 +192,9 @@ function mount(
   const useSessionStatus = bindSnapshotSelector(
     createSnapshotStore<SessionStatusSnapshot>(new Map()),
   )
-  const store = createConversationStore().create()
-  store.actions.setDraft('ordinary draft')
-  const { wiring, sink } = fakeWiring()
+  const store = createConversationStore().create(options.syncDraft === true ? SID : undefined)
+  if (options.syncDraft !== true) store.actions.setDraft('ordinary draft')
+  const { wiring, sink } = fakeWiring(options.restoreAttachments)
   const useInput = bindSnapshotSelector(wiring.state)
   const inputActions = wiring.actions
   const stop = vi.fn()
@@ -297,7 +304,7 @@ function mount(
           useFileUploads={bindSnapshotSelector(createSnapshotStore({}))}
           retryFileUpload={undefined}
           removeAttachment={() => {}}
-          resolveDraftAttachments={() => []}
+          resolveDraftAttachments={options.resolveDraftAttachments ?? (() => [])}
           toggleCommandMenu={vi.fn()}
           useBusyEnter={bindSnapshotSelector(createSnapshotStore<'queue' | 'steer'>('queue'))}
           useStopShortcut={bindSnapshotSelector(createSnapshotStore<readonly string[]>([]))}
@@ -421,6 +428,89 @@ describe('Hero chrome', () => {
 })
 
 describe('ConversationRoot resident composer', () => {
+  it.each(['reverted query', ''])('mirrors one reverted draft (%j) with no partial or echoed writes', async (text) => {
+    vi.useFakeTimers()
+    const attachment = {
+      kind: 'file',
+      attachment: { attachmentId: 'reverted-file' as AttachmentId, name: 'notes.txt', bytes: 12 },
+    } satisfies RestoredDraftAttachment
+    const originChip = 'origin-chip' as DraftAttachmentId
+    const remoteChip = 'remote-chip' as DraftAttachmentId
+    const originRestore = Promise.withResolvers<readonly DraftAttachmentId[]>()
+    const remoteRestore = Promise.withResolvers<readonly DraftAttachmentId[]>()
+    const originDescriptors = vi.fn(() => originRestore.promise)
+    const remoteDescriptors = vi.fn(() => remoteRestore.promise)
+    const releaseRemoteGet = Promise.withResolvers<undefined>()
+    type Patch = {
+      expectedRevision: number
+      draft: { text: string; attachments?: readonly RestoredDraftAttachment[]; updatedAt: number; clientId: string }
+    }
+    let record: { updatedAt: number; revision: number; draft?: Patch['draft'] } = { updatedAt: 0, revision: 0 }
+    const puts: Patch[] = []
+    let gets = 0
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(typeof init.body === 'string' ? init.body : '') as {
+        method: string
+        payload: { args: { patch: Patch } }
+      }
+      let value: object
+      if (body.method === 'enpoiUiState.get') {
+        gets += 1
+        // A second attached composer receives its opening draft after the revert.
+        if (gets === 2) await releaseRemoteGet.promise
+        value = record
+      } else {
+        const { patch } = body.payload.args
+        puts.push(patch)
+        if (patch.expectedRevision !== record.revision) {
+          value = { ...record, ok: false, conflict: true, record }
+        } else {
+          record = { updatedAt: patch.draft.updatedAt, revision: record.revision + 1, draft: patch.draft }
+          value = { ok: true, revision: record.revision, updatedAt: record.updatedAt }
+        }
+      }
+      return { ok: true, json: async () => ({ result: { ok: true, value } }) }
+    }))
+    const resolveDraftAttachments: NonNullable<InputBarProps['resolveDraftAttachments']> = ids =>
+      ids.map(id => ({ ...attachment, id, sessionId: SID }))
+    const origin = mount(sessionSnapshotOf(), undefined, undefined, {
+      syncDraft: true, restoreAttachments: originDescriptors, resolveDraftAttachments,
+    })
+    const remote = mount(sessionSnapshotOf(), undefined, undefined, {
+      syncDraft: true, restoreAttachments: remoteDescriptors, resolveDraftAttachments,
+    })
+    try {
+      await act(async () => {
+        origin.session.set({ ...origin.session.getSnapshot(), revertFromSeq: 3 })
+        remote.session.set({ ...remote.session.getSnapshot(), revertFromSeq: 3 })
+        origin.wiring.restoreDraft(text, [attachment])
+        origin.wiring.submit('queue')
+      })
+      expect(origin.sink).not.toHaveBeenCalled()
+      expect(origin.wiring.notices.getSnapshot()?.text).toBe('attachments are still restoring')
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      await act(async () => { originRestore.resolve([originChip]) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      await act(async () => { releaseRemoteGet.resolve(undefined) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      await act(async () => { remoteRestore.resolve([remoteChip]) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+
+      expect(gets).toBe(2)
+      expect(puts.map(({ draft }) => [draft.text, draft.attachments])).toEqual([[text, [attachment]]])
+      expect(originDescriptors).toHaveBeenCalledOnce()
+      expect(remoteDescriptors).toHaveBeenCalledOnce()
+      expect(origin.wiring.snapshot.attachmentIds).toEqual([originChip])
+      expect(remote.wiring.snapshot.attachmentIds).toEqual([remoteChip])
+    } finally {
+      origin.view.unmount()
+      remote.view.unmount()
+      origin.store.clearPersisted()
+      remote.store.clearPersisted()
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps global header navigation without selecting a Session', () => {
     const b = mount(sessionSnapshotOf(), [], undefined, { sessionId: undefined })
     expect(b.view.container.querySelector('header')).not.toBeNull()

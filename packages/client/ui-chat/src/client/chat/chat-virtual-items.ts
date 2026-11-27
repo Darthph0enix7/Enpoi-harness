@@ -3,7 +3,7 @@
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { RenderEntry } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import { chatRenderKey } from './render-entry.ts'
+import { chatRenderKey, type ChatRenderEntry } from './render-entry.ts'
 
 /** Minimal tail-node facts the virtual item ordering reads. */
 export interface ChatVirtualTailNode {
@@ -31,7 +31,7 @@ const ESTIMATED_GROUP_HEIGHT = 240
 
 /** One ordered transcript item: a durable render entry or a transient bubble. */
 export type ChatVirtualItem =
-  | { readonly kind: 'entry'; readonly key: string; readonly entry: RenderEntry }
+  | { readonly kind: 'entry'; readonly key: string; readonly entry: ChatRenderEntry }
   | { readonly kind: 'pending'; readonly key: string; readonly input: ChatPendingInput }
 
 /**
@@ -87,7 +87,7 @@ export function openTurnProcessTail(
  * @returns the ordered item list.
  */
 export function buildChatVirtualItems(
-  entries: readonly RenderEntry[],
+  entries: readonly ChatRenderEntry[],
   pendingInputs: readonly ChatPendingInput[],
   insertTranscriptEchoBeforeTail: boolean,
 ): readonly ChatVirtualItem[] {

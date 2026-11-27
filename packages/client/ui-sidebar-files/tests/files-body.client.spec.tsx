@@ -57,6 +57,27 @@ describe('FilesBody', () => {
     expect(tabActions.openResource).toHaveBeenCalledWith(fileAddressFor(SESSION, undefined, `${OPERATOR}/cordis.patch.yml`))
   })
 
+  it('switches listing mode at the same path and releases the tree when there is no root', async () => {
+    const { view, script, instance, navigate } = mountBody()
+    const oldWatch = await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    expect(names(view.container)).toContain(`${ROOT}/README.md`)
+
+    navigate(ROOT, ROOT)
+    expect(oldWatch.signal.aborted).toBe(true)
+    expect(names(view.container)).toEqual([])
+    await act(async () => {
+      await oldWatch.released.promise
+      await vi.waitFor(() => { expect(script.outstandingOperator()).toEqual([ROOT]) })
+    })
+    const operatorSignal = script.operatorList.mock.calls[0]?.[2]
+    navigate(null)
+    expect(operatorSignal?.aborted).toBe(true)
+    expect(view.container.querySelector('[data-files-state="no-workspace"]')).not.toBeNull()
+    await act(() => script.settleOperator(ROOT_LEVEL))
+    expect(instance.getSnapshot().byTab[TAB]).toBeUndefined()
+  })
+
   it('lists the root on mount, heads it with its path split at the last segment, and draws directories first with dotfiles kept', async () => {
     const { view, script } = mountBody()
     expect(script.list).not.toHaveBeenCalled()

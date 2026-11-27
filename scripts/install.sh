@@ -164,6 +164,8 @@ TREE_DIR_NAME=""
 REUSED_TREE_DIR=""
 PRE_SWITCH_RESTORE=""
 UPDATE_LOCK_DIR=""
+UPDATE_LOCK_FILE=""
+UPDATE_LOCK_OWNED=0
 FORGET_PATHS=""
 ACCEPT_SHIPPED_PATHS=""
 SWITCH_DONE=0
@@ -848,8 +850,8 @@ Options:
                       $PREFIX/harness/.staged-apply.json, restart the service,
                       backfill when the new Web runtime answers, self-check,
                       health-check, prune, and consume the applied record.
-                      Refuses (exit 1) when nothing is staged; the record
-                      survives a failure so the UI can retry
+                      Refuses when nothing is staged or the target is already
+                      current; after a rollback, prepare again before applying
   --cancel            with --update: stop a live update run — SIGTERM the
                       runner pid from $PREFIX/harness/.update-run.json, wait
                       (DSH_CANCEL_TIMEOUT, default 10s), escalate to SIGKILL —
@@ -4532,9 +4534,9 @@ fire_detached_restart() { # unit
         systemd-run --user --collect --quiet -- systemctl --user restart "$1" >/dev/null 2>&1 && return 0
       fi
       if command -v setsid >/dev/null 2>&1; then
-        setsid systemctl --user restart "$1" >/dev/null 2>&1 < /dev/null &
+        setsid systemctl --user restart "$1" >/dev/null 2>&1 < /dev/null 9>&- &
       else
-        systemctl --user restart "$1" >/dev/null 2>&1 < /dev/null &
+        systemctl --user restart "$1" >/dev/null 2>&1 < /dev/null 9>&- &
       fi
       return 0
       ;;
@@ -7247,8 +7249,8 @@ do_install() {
 # globals it reads; version is the tree's marker (base form for source
 # rebuilds), commit is the tree's recorded build commit.
 restore_state_for_tree() { # tree_dir_name
-  local dir="$1" tree="$PREFIX/harness/$1" version commit
-  [ -d "$tree" ] || return 0
+  local dir="$1" tree="$PREFIX/harness/$1" version commit rc=0
+  [ -d "$tree" ] || return 1
   version="$(json_field "$tree/.dsh-install-complete" version 2>/dev/null || true)"
   [ -n "$version" ] || version="$(release_base_version "$dir")"
   commit="$(installed_tree_commit "$tree")"
@@ -7257,19 +7259,19 @@ restore_state_for_tree() { # tree_dir_name
   TREE_DIR_NAME="$dir"
   BUILD_COMMIT="$commit"
   if write_state; then
-    log "rollback: install-state.json rewritten for the restored tree ($version, $dir)"
+    log "install-state.json rewritten for $version ($dir)"
   else
-    warn "could not rewrite $PREFIX/harness/install-state.json for the restored tree $dir"
+    warn "could not rewrite $PREFIX/harness/install-state.json for $dir"
+    rc=1
   fi
   VERSION="$saved_version"
   TREE_DIR_NAME="$saved_dir"
   BUILD_COMMIT="$saved_commit"
-  return 0
+  return "$rc"
 }
 
-rollback() { # prev backup failed_version [staged_backup_record]
-  local prev="$1" backup="$2" failed="$3" staged_backup="${4:-}" restore_rc=0 in_session=0
-  STAGED_ROLLBACK_BACKUP_DIR=""
+rollback() { # prev backup failed_version
+  local prev="$1" backup="$2" failed="$3" restore_rc=0 in_session=0
   warn "rolling back to $prev"
   switch_current "$prev" || warn "could not repoint $PREFIX/harness/current"
   # The failed run wrote install-state.json for the tree it switched to; left
@@ -7287,13 +7289,8 @@ rollback() { # prev backup failed_version [staged_backup_record]
   else
     restart_service
   fi
-  # An empty backup is legal for legacy two-phase applies without a backup
-  # pointer; when a staged backup pointer is passed, restore only prepared
-  # profile files whose current hash still equals what prepare wrote.
   if [ -n "$backup" ]; then
     restore_user_files "$backup" || restore_rc=1
-  elif [ -n "$staged_backup" ] && [ -f "$staged_backup" ]; then
-    restore_staged_profile_backup "$staged_backup" || restore_rc=1
   fi
   # One more reload after the user-file restore (warn-only): the job may still
   # carry the failed tree's paths or a rewritten plist, and the service must be
@@ -7331,7 +7328,7 @@ rollback() { # prev backup failed_version [staged_backup_record]
   # Terminal marker for the attach contract: a rolled-back run reports as
   # rolledback (with the reason available in the log), never as a plain fail.
   run_marker_phase rolledback
-  local backup_note="${backup:-$STAGED_ROLLBACK_BACKUP_DIR}"
+  local backup_note="$backup"
   if [ "$restore_rc" != 0 ]; then
     write_diagnostics rolled-back-partial
     emit_json update 0
@@ -7998,7 +7995,7 @@ acquire_update_lock() {
 
   local lock_file="$PREFIX/harness/.update.lock"
   if command -v flock >/dev/null 2>&1; then
-    exec 9>>"$lock_file"
+    exec 9>>"$lock_file" || die "could not open update lock $lock_file"
     if ! flock -n 9; then
       # Held. The kernel drops flock with its holder, so a failed acquisition
       # means a live holder; a plain update attaches when the run's marker is
@@ -8052,8 +8049,6 @@ acquire_update_lock() {
 # without updating both consumers.
 STAGED_APPLY_FILE_NAME=".staged-apply.json"
 STAGED_APPLY_BACKUP_FILE_NAME=".staged-apply-backup.json"
-STAGED_APPLY_PREPARED_AT=""
-STAGED_ROLLBACK_BACKUP_DIR=""
 
 staged_apply_path() {
   printf '%s' "$PREFIX/harness/$STAGED_APPLY_FILE_NAME"
@@ -8063,19 +8058,30 @@ staged_apply_backup_path() {
   printf '%s' "$PREFIX/harness/$STAGED_APPLY_BACKUP_FILE_NAME"
 }
 
+staged_apply_rollback_path() {
+  printf '%s' "$PREFIX/harness/.staged-apply-rollback.json"
+}
+
+refuse_interrupted_staged_rollback() {
+  local marker
+  marker="$(staged_apply_rollback_path)"
+  if [ -e "$marker" ] || [ -L "$marker" ]; then
+    die "a staged rollback may be incomplete ($marker). Inspect 'dsh doctor', current, install-state.json, the retained backups and service status; retire the rollback marker only after reconciling the install."
+  fi
+}
+
 read_staged_apply() {
-  [ -f "$1" ] && cat "$1" 2>/dev/null
+  [ -f "$1" ] && [ ! -L "$1" ] && cat "$1" 2>/dev/null
 }
 
 # Atomic write (temp + rename); releaseCommit is null when the target's commit
 # could not be resolved (source builds without git metadata).
-write_staged_apply() { # version tree_dir channel release_commit prebuilt
+write_staged_apply() { # version tree_dir channel release_commit prebuilt [prepared_at]
   local file tmp commit_json now
   file="$(staged_apply_path)"
   mkdir -p "$(dirname "$file")" || return 1
   tmp="$file.tmp.$$"
-  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  STAGED_APPLY_PREPARED_AT="$now"
+  now="${6:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
   if [ -n "$4" ]; then commit_json="\"$(json_escape "$4")\""; else commit_json="null"; fi
   {
     printf '{\n'
@@ -8095,8 +8101,9 @@ write_staged_apply() { # version tree_dir channel release_commit prebuilt
 # directory and the post-prepare SHA-256 of every backed-up file that prepare
 # changed (plus newly seeded profile files). Keeping this in a sibling file
 # preserves .staged-apply.json's 6-field UI/plugin contract. Atomic write.
-write_staged_apply_backup() { # version tree_dir prepared_at backup_dir
+write_staged_apply_backup() { # version tree_dir prepared_at backup_dir [profile-file names absent before prepare...]
   local version="$1" tree_dir="$2" prepared_at="$3" backup_dir="$4"
+  shift 4
   local file tmp
   resolve_home
   [ -n "${NODE:-}" ] && [ -x "$NODE" ] || return 1
@@ -8107,7 +8114,7 @@ write_staged_apply_backup() { # version tree_dir prepared_at backup_dir
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const [version, treeDirName, preparedAt, backupDirRaw, profileDirRaw, outFile] = process.argv.slice(1);
+const [version, treeDirName, preparedAt, backupDirRaw, profileDirRaw, outFile, ...absent] = process.argv.slice(1);
 const backupDir = path.resolve(backupDirRaw);
 const profileDir = path.resolve(profileDirRaw);
 function sha256(file) {
@@ -8128,7 +8135,7 @@ function walk(dir) {
     const live = path.join("/", rel);
     seen.add(live);
     try {
-      if (!fs.statSync(live).isFile()) continue;
+      if (!fs.lstatSync(live).isFile()) continue;
     } catch { continue; }
     const bakHash = sha256(full);
     const liveHash = sha256(live);
@@ -8138,18 +8145,18 @@ function walk(dir) {
   }
 }
 if (fs.existsSync(backupRoot)) walk(backupRoot);
-for (const name of ["cordis.patch.yml", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "settings.yaml"]) {
+for (const name of absent) {
   const live = path.join(profileDir, name);
   if (seen.has(live)) continue;
   try {
-    if (fs.statSync(live).isFile()) {
+    if (fs.lstatSync(live).isFile()) {
       files.push({ path: live, sha256: sha256(live), existed: false });
     }
   } catch { /* absent */ }
 }
 const payload = { version, treeDirName, preparedAt, backupDir, profileDir, files };
 fs.writeFileSync(outFile, `${JSON.stringify(payload, null, 2)}\n`);
-' "$version" "$tree_dir" "$prepared_at" "$backup_dir" "$PROFILE_DIR" "$tmp" 2>/dev/null; then
+' "$version" "$tree_dir" "$prepared_at" "$backup_dir" "$PROFILE_DIR" "$tmp" "$@" 2>/dev/null; then
     rm -f "$tmp"
     return 1
   fi
@@ -8157,62 +8164,129 @@ fs.writeFileSync(outFile, `${JSON.stringify(payload, null, 2)}\n`);
   return 0
 }
 
-# Validate the sibling backup pointer JSON; when expected_version and
-# expected_tree are passed, enforce exact match against .staged-apply.json.
+# Validate the sibling backup pointer against this install's backup locations
+# and the admitted stage identity when supplied.
 # Outputs tab-separated lines on stdout when valid:
 #   META\t<backupDir>\t<profileDir>
 #   FILE\t<existed(1|0)>\t<sha256>\t<path>
-validate_staged_apply_backup() { # record_json [expected_version expected_tree]
-  local record="$1" exp_ver="${2:-}" exp_tree="${3:-}"
+validate_staged_apply_backup() { # record_json [expected_version expected_tree expected_prepared_at]
+  local record="$1" exp_ver="${2:-}" exp_tree="${3:-}" exp_prepared="${4:-}"
   [ -n "${NODE:-}" ] && [ -x "$NODE" ] || return 1
   "$NODE" -e '
 const fs = require("node:fs");
-const [expVer, expTree] = process.argv.slice(1);
+const path = require("node:path");
+const [expVer, expTree, expPrepared, harness, home, profile] = process.argv.slice(1);
 let r;
 try { r = JSON.parse(fs.readFileSync(0, "utf8")); } catch { process.exit(1); }
 if (!r || typeof r !== "object" || Array.isArray(r)) process.exit(1);
 const safeStr = (v) => typeof v === "string" && !/[\r\n\0\t]/.test(v);
-const safeAbs = (v) => safeStr(v) && v.startsWith("/") && !/(?:^|\/)\.\.(?:\/|$)/.test(v);
+const safeAbs = (v) => safeStr(v) && v.startsWith("/") && v === path.resolve(v);
 if (!safeStr(r.version) || !r.version) process.exit(1);
-if (!safeStr(r.treeDirName) || !/^[A-Za-z0-9._-]+$/.test(r.treeDirName) || r.treeDirName === "." || r.treeDirName === ".." || r.treeDirName.includes("..")) process.exit(1);
+if (!safeStr(r.treeDirName) || !/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(r.treeDirName) || r.treeDirName.includes("..")) process.exit(1);
 if (r.preparedAt !== undefined && !safeStr(r.preparedAt)) process.exit(1);
 if (!safeAbs(r.backupDir) || !safeAbs(r.profileDir)) process.exit(1);
+if (path.dirname(r.backupDir) !== path.resolve(harness) || !/^\.backup-\d{8}-\d{6}(?:-\d+)?$/.test(path.basename(r.backupDir))) process.exit(1);
+if (r.profileDir !== path.resolve(profile)) process.exit(1);
 if (expVer && r.version !== expVer) process.exit(1);
 if (expTree && r.treeDirName !== expTree) process.exit(1);
+if (expVer && (r.preparedAt ?? "") !== expPrepared) process.exit(1);
 if (!Array.isArray(r.files)) process.exit(1);
+const profileFiles = ["cordis.patch.yml", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "settings.yaml"].map((file) => path.join(profile, file));
+const homeFiles = ["settings.yaml", "cordis.patch.yml", "sync-local.yaml", "heavy-server-overlay.json", "pairings.yaml"].map((file) => path.join(home, file));
+const subtrees = [path.join(profile, "device-patches"), path.join(home, "pools")];
 const lines = [`META\t${r.backupDir}\t${r.profileDir}`];
+const seen = new Set();
 for (const entry of r.files) {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) process.exit(1);
-  if (!safeAbs(entry.path)) process.exit(1);
+  if (!safeAbs(entry.path) || seen.has(entry.path)) process.exit(1);
+  seen.add(entry.path);
   if (typeof entry.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(entry.sha256)) process.exit(1);
   if (entry.existed !== undefined && typeof entry.existed !== "boolean") process.exit(1);
   const existed = entry.existed === false ? "0" : "1";
+  if (!profileFiles.includes(entry.path) && (existed === "0" || (!homeFiles.includes(entry.path) && !subtrees.some((dir) => entry.path.startsWith(dir + "/"))))) process.exit(1);
   lines.push(`FILE\t${existed}\t${entry.sha256}\t${entry.path}`);
 }
 process.stdout.write(`${lines.join("\n")}\n`);
-' "$exp_ver" "$exp_tree" 2>/dev/null <<< "$record"
+' "$exp_ver" "$exp_tree" "$exp_prepared" "$PREFIX/harness" "$DSH_HOME" "$PROFILE_DIR" 2>/dev/null <<< "$record"
 }
 
-# Selectively restore prepared profile files on post-switch apply failure.
-# Only files whose current SHA-256 still matches the hash prepare wrote are
-# restored from the pre-prepare backup; operator-modified files are left alone
-# and reported with a warning naming each file. node_modules and plugin bundles
-# are restored from the same backup if present, otherwise the exact manual
-# commands are printed. Requires UPDATE_LOCK_OWNED=1. Idempotent and safe when
-# the backup directory is missing.
-restore_staged_profile_backup() { # backup_record_path
-  local record_path="$1" raw parsed kind f1 f2 f3 backup_dir="" profile_dir=""
-  local backup_profile bfile cur_hash bak_hash failed=0 deps_restored=0
+# Restore one regular file by same-directory rename, or unlink a prepare seed.
+# Recheck identity and content after staging the copy. The update lock does not
+# exclude editors: this check and the final rename/unlink are not a filesystem CAS.
+restore_staged_file() { # live_path expected_hash existed backup_file
+  "$NODE" -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const [live, expected, existed, backup, home, harness] = process.argv.slice(1);
+const stat = (file) => fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+const hash = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
+const read = (file) => {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw new Error(`not a regular file: ${file}`);
+    return fs.readFileSync(fd);
+  } finally { fs.closeSync(fd); }
+};
+const safeParent = (file, root) => {
+  const parent = path.dirname(file);
+  return fs.realpathSync(parent) === path.join(fs.realpathSync(root), path.relative(root, parent));
+};
+function restore() {
+  const before = stat(live);
+  if (!before && existed === "0") return "already absent";
+  if (!before?.isFile() || !safeParent(live, home)) return "edited";
+  const liveHash = hash(read(live));
+  const backupStat = stat(backup);
+  let source;
+  if (existed === "1") {
+    if (!backupStat?.isFile() || !safeParent(backup, harness)) return "missing backup";
+    source = read(backup);
+    if (liveHash === hash(source)) return "already restored";
+  } else if (backupStat) {
+    return "edited";
+  }
+  if (liveHash !== expected) return "edited";
+  let tmp;
+  try {
+    if (source !== undefined) {
+      tmp = fs.mkdtempSync(path.join(path.dirname(live), ".dsh-restore-"));
+      fs.writeFileSync(path.join(tmp, "file"), source, { flag: "wx", mode: 0o600 });
+      fs.chmodSync(path.join(tmp, "file"), Number(before.mode & 0o777n));
+    }
+    const after = stat(live);
+    if (!after?.isFile() || !safeParent(live, home) || ["dev", "ino", "ctimeNs", "mtimeNs", "size"].some((key) => before[key] !== after[key]) || hash(read(live)) !== expected) return "edited";
+    if (tmp) fs.renameSync(path.join(tmp, "file"), live);
+    else fs.unlinkSync(live);
+    return tmp ? "restored" : "removed";
+  } finally {
+    if (tmp) {
+      fs.rmSync(path.join(tmp, "file"), { force: true });
+      fs.rmdirSync(tmp);
+    }
+  }
+}
+process.stdout.write(restore());
+' "$1" "$2" "$3" "$4" "$DSH_HOME" "$PREFIX/harness"
+}
+
+# Restore only files whose post-prepare hash is still current. Derived trees
+# lack that witness and need manual reconciliation. Requires the update lock.
+restore_staged_profile_backup() { # backup_record_path [admitted_contents]
+  local record_path="$1" raw="${2:-}" parsed kind f1 f2 f3 backup_dir="" profile_dir=""
+  local bfile outcome failed=0
   local -a recorded_entries=()
   if [ "${UPDATE_LOCK_OWNED:-0}" != 1 ]; then
     warn "rollback: refusing to restore staged profile backup without the update lock held"
     return 1
   fi
-  [ -f "$record_path" ] || return 0
-  raw="$(read_staged_apply "$record_path")" || {
-    warn "rollback: could not read staged backup record $record_path"
-    return 1
-  }
+  if [ -z "$raw" ]; then
+    [ -e "$record_path" ] || [ -L "$record_path" ] || return 0
+    raw="$(read_staged_apply "$record_path")" || {
+      warn "rollback: could not read staged backup record $record_path"
+      return 1
+    }
+  fi
   parsed="$(validate_staged_apply_backup "$raw")" || {
     printf '%s: ERROR: staged backup record %s is malformed; refusing to restore\n' "$SCRIPT_NAME" "$record_path" >&2
     return 1
@@ -8232,112 +8306,29 @@ restore_staged_profile_backup() { # backup_record_path
     printf '%s: ERROR: staged backup record %s is malformed; refusing to restore\n' "$SCRIPT_NAME" "$record_path" >&2
     return 1
   }
-  STAGED_ROLLBACK_BACKUP_DIR="$backup_dir"
-
   if [ ! -d "$backup_dir" ]; then
     warn "rollback: pre-prepare backup is missing at $backup_dir; cannot restore prepared profile changes automatically"
+    failed=1
+  else
+    local entry existed expected_hash live_path
     for entry in ${recorded_entries[@]+"${recorded_entries[@]}"}; do
-      IFS=$'\t' read -r _ _ f3 <<< "$entry"
-      warn "rollback: cannot restore $f3 (backup missing at $backup_dir)"
+      IFS=$'\t' read -r existed expected_hash live_path <<< "$entry"
+      bfile="$backup_dir/root/${live_path#/}"
+      if ! outcome="$(restore_staged_file "$live_path" "$expected_hash" "$existed" "$bfile" 2>>"${LOG_FILE:-/dev/null}")"; then
+        outcome="restore failed"
+      fi
+      case "$outcome" in
+        edited) warn "rollback: keeping operator-modified $live_path (changed after prepare)";;
+        'missing backup'|'restore failed') warn "rollback: could not restore $live_path from $bfile ($outcome)"; failed=1;;
+        *) log "rollback: $live_path: $outcome";;
+      esac
     done
-    if [ -d "$profile_dir" ]; then
-      if [ -f "$profile_dir/package.json" ] || [ -d "$profile_dir/node_modules" ]; then
-        warn "rollback: to reconcile profile dependencies manually, run: (cd '$profile_dir' && pnpm install --prefer-offline --config.confirmModulesPurge=false)"
-      fi
-      if [ -f "$profile_dir/build-plugins.sh" ] || [ -d "$profile_dir/packages" ]; then
-        warn "rollback: to rebuild profile plugin bundles manually, run: (cd '$profile_dir' && bash '$profile_dir/build-plugins.sh' '$profile_dir')"
-      fi
-    fi
-    return 0
   fi
-
-  for entry in ${recorded_entries[@]+"${recorded_entries[@]}"}; do
-    local existed expected_hash live_path
-    IFS=$'\t' read -r existed expected_hash live_path <<< "$entry"
-    if [ "$existed" = 0 ]; then
-      if [ ! -e "$live_path" ]; then
-        log "rollback: $live_path already absent (idempotent)"
-        continue
-      fi
-      if [ ! -f "$live_path" ]; then
-        warn "rollback: keeping operator-modified $live_path (no longer a regular file)"
-        continue
-      fi
-      cur_hash="$(sha256_of "$live_path" 2>/dev/null || true)"
-      if [ -n "$cur_hash" ] && [ "$cur_hash" = "$expected_hash" ]; then
-        if rm -f "$live_path"; then
-          log "rollback: removed prepare-seeded $live_path"
-          case "$live_path" in
-            */package.json|*/pnpm-lock.yaml|*/pnpm-workspace.yaml) deps_restored=1;;
-          esac
-        else
-          warn "rollback: could not remove prepare-seeded $live_path"
-          failed=$((failed + 1))
-        fi
-      else
-        warn "rollback: keeping operator-modified $live_path (content changed after prepare)"
-      fi
-      continue
-    fi
-
-    bfile="$backup_dir/root/${live_path#/}"
-    if [ ! -f "$bfile" ]; then
-      warn "rollback: backup copy missing for $live_path at $bfile; leaving untouched"
-      continue
-    fi
-    if [ ! -f "$live_path" ]; then
-      warn "rollback: keeping operator-modified $live_path absent (removed or changed after prepare)"
-      continue
-    fi
-    cur_hash="$(sha256_of "$live_path" 2>/dev/null || true)"
-    bak_hash="$(sha256_of "$bfile" 2>/dev/null || true)"
-    if [ -n "$cur_hash" ] && [ "$cur_hash" = "$expected_hash" ]; then
-      if mkdir -p "$(dirname "$live_path")" && cp -p "$bfile" "$live_path"; then
-        log "rollback: restored $live_path from pre-prepare backup $backup_dir"
-        case "$live_path" in
-          */package.json|*/pnpm-lock.yaml|*/pnpm-workspace.yaml) deps_restored=1;;
-        esac
-      else
-        warn "rollback: could not restore $live_path from $bfile"
-        failed=$((failed + 1))
-      fi
-    elif [ -n "$cur_hash" ] && [ -n "$bak_hash" ] && [ "$cur_hash" = "$bak_hash" ]; then
-      log "rollback: $live_path already matches pre-prepare backup (idempotent)"
-    else
-      warn "rollback: keeping operator-modified $live_path (content changed after prepare)"
-    fi
-  done
-
-  backup_profile="$backup_dir/root/${profile_dir#/}"
-  if [ -d "$backup_profile/node_modules" ] || [ -L "$backup_profile/node_modules" ]; then
-    if mkdir -p "$profile_dir" && ( cd "$backup_profile" && tar -cf - node_modules ) | ( cd "$profile_dir" && rm -rf node_modules && tar -xf - ); then
-      log "rollback: restored $profile_dir/node_modules from $backup_dir"
-      if [ -f "$backup_profile/.pnpm-deps.hash" ]; then
-        cp -p "$backup_profile/.pnpm-deps.hash" "$profile_dir/.pnpm-deps.hash" 2>/dev/null || true
-      else
-        rm -f "$profile_dir/.pnpm-deps.hash" 2>/dev/null || true
-      fi
-    else
-      warn "rollback: could not restore $profile_dir/node_modules from $backup_dir"
-      failed=$((failed + 1))
-    fi
-  elif [ -d "$profile_dir" ] && { [ -f "$profile_dir/package.json" ] || [ -d "$profile_dir/node_modules" ]; }; then
-    [ "$deps_restored" = 1 ] && rm -f "$profile_dir/.pnpm-deps.hash" 2>/dev/null || true
-    warn "rollback: node_modules was not included in $backup_dir; if dependencies changed during prepare, run: (cd '$profile_dir' && pnpm install --prefer-offline --config.confirmModulesPurge=false)"
+  if [ -f "$profile_dir/package.json" ] || [ -d "$profile_dir/node_modules" ]; then
+    warn "rollback: node_modules left untouched; to reconcile dependencies, run: (cd '$profile_dir' && pnpm install --prefer-offline --config.confirmModulesPurge=false)"
   fi
-
-  if [ -d "$backup_profile/packages" ]; then
-    if mkdir -p "$profile_dir" && ( cd "$backup_profile" && tar -cf - packages ) | ( cd "$profile_dir" && rm -rf packages && tar -xf - ); then
-      log "rollback: restored $profile_dir/packages plugin bundles from $backup_dir"
-      if [ -f "$backup_profile/.bundle-fingerprints.json" ]; then
-        cp -p "$backup_profile/.bundle-fingerprints.json" "$profile_dir/.bundle-fingerprints.json" 2>/dev/null || true
-      fi
-    else
-      warn "rollback: could not restore $profile_dir/packages from $backup_dir"
-      failed=$((failed + 1))
-    fi
-  elif [ -f "$profile_dir/build-plugins.sh" ] || [ -d "$profile_dir/packages" ]; then
-    warn "rollback: plugin bundles were not included in $backup_dir; if plugin bundles were rebuilt during prepare, run: (cd '$profile_dir' && bash '$profile_dir/build-plugins.sh' '$profile_dir')"
+  if [ -f "$profile_dir/build-plugins.sh" ] || [ -d "$profile_dir/packages" ]; then
+    warn "rollback: plugin bundles left untouched; to rebuild them, run: (cd '$profile_dir' && bash '$profile_dir/build-plugins.sh' '$profile_dir')"
   fi
 
   [ "$failed" -eq 0 ]
@@ -8584,10 +8575,12 @@ report_ignored_source() {
 
 do_update() {
   local state="$PREFIX/harness/install-state.json" current backup late_backup rc recorded_home recorded_bin installed_version deferred_restart transport_engine
-  local target_is_current=0 staged_file
+  local target_is_current=0 staged_file profile_file
+  local -a absent_profile_files=()
   STEP_TOTAL=9
   [ -f "$state" ] || die "no install state at $state; run the installer first"
   acquire_update_lock
+  if [ "$DRY_RUN" != 1 ]; then refuse_interrupted_staged_rollback; fi
   detect_os_arch
   # Marker for attach/cancel; --dry-run writes nothing, so it never marks.
   if [ "${DRY_RUN:-0}" != 1 ]; then
@@ -8642,6 +8635,15 @@ do_update() {
   installed_identity_resolve || die "cannot find the active version under $PREFIX/harness (current='$(readlink "$PREFIX/harness/current" 2>/dev/null || true)')"
   current="$INSTALLED_LINK_DIR"
   [ -n "$current" ] && [ -d "$PREFIX/harness/$current" ] || die "cannot find the active version under $PREFIX/harness (current='$current')"
+  # Apply must not let identity healing turn evidence of an interrupted switch
+  # into a normal starting point. A staged target cannot be its own predecessor.
+  if [ "$UPDATE_APPLY" = 1 ]; then
+    do_apply_staged "$current"
+    return $?
+  fi
+  if [ "$DRY_RUN" != 1 ] && [ "$(json_field "$(staged_apply_path)" treeDirName 2>/dev/null || true)" = "$current" ]; then
+    refuse_current_staged_apply "$current"
+  fi
   if [ -n "$INSTALLED_MISMATCH" ]; then
     if [ "$DRY_RUN" = 1 ]; then
       warn "identity mismatch (dry run; nothing was changed): ${INSTALLED_MISMATCH%; }"
@@ -8658,12 +8660,6 @@ do_update() {
   installed_version="$INSTALLED_VERSION"
   INSTALLED_COMMIT="$INSTALLED_COMMIT"
   update_request_flags_apply
-  # Two-phase apply: the record from a previous --prepare drives everything;
-  # nothing is fetched, built, or migrated on this path (see do_apply_staged).
-  if [ "$UPDATE_APPLY" = 1 ]; then
-    do_apply_staged "$current"
-    return $?
-  fi
   if [ "$DRY_RUN" = 1 ]; then
     local target_value="" dry_target_commit="" dry_release_tag=""
     if [ -z "$SOURCE" ]; then
@@ -8760,16 +8756,17 @@ do_update() {
   # or incomplete staged tree — falls through to the full flow below, which
   # replaces the staged record.
   if [ "$UPDATE_PREPARE" = 1 ]; then
-    local staged_version staged_dir staged_channel probe
+    local staged_version staged_dir staged_channel staged_prepared probe
     staged_file="$(staged_apply_path)"
     if [ -f "$staged_file" ]; then
       staged_version="$(json_field "$staged_file" version 2>/dev/null || true)"
       staged_dir="$(json_field "$staged_file" treeDirName 2>/dev/null || true)"
       staged_channel="$(json_field "$staged_file" channel 2>/dev/null || true)"
+      staged_prepared="$(json_field "$staged_file" preparedAt 2>/dev/null || true)"
       probe="$(prepare_target_probe)"
       if [ -n "$staged_version" ] && [ "$staged_version" = "$probe" ] && [ "$staged_channel" = "$CHANNEL" ] \
-        && [ -n "$staged_dir" ] && [ -d "$PREFIX/harness/$staged_dir" ] \
-        && [ -f "$PREFIX/harness/$staged_dir/.dsh-install-complete" ]; then
+        && staged_tree_complete "$staged_dir" \
+        && staged_backup_ready "$(staged_apply_backup_path)" "$staged_version" "$staged_dir" "$staged_prepared"; then
         VERSION="$staged_version"
         say "dsh update prepared: $staged_version is already staged ($PREFIX/harness/$staged_dir); nothing to redo"
         emit_json update-prepared 1
@@ -8850,6 +8847,12 @@ do_update() {
   if [ "$VERSION" = "$installed_version" ] \
     && { [ "${PREBUILT:-0}" = 1 ] || [ -z "$TARGET_COMMIT" ] || commit_same "$TARGET_COMMIT" "$INSTALLED_COMMIT"; }; then
     target_is_current=1
+  fi
+  if [ "$target_is_current" = 1 ] && [ "$FORCE" != 1 ] \
+    && { [ "$UPDATE_PREPARE" = 1 ] || [ -f "$(staged_apply_path)" ]; }; then
+    say "dsh is already up to date: $VERSION ($CHANNEL channel)"
+    emit_json noop 1
+    return 0
   fi
   if [ "$target_is_current" = 1 ] && [ "$FORCE" != 1 ]; then
     # The no-op path self-checks the ACTIVE tree, whose directory may carry a
@@ -8938,6 +8941,9 @@ do_update() {
     log "existing $VERSION tree records $(installed_tree_commit "$PREFIX/harness/$VERSION") -> target $short; building into $TREE_DIR_NAME"
   fi
   HARNESS="$PREFIX/harness/$TREE_DIR_NAME"
+  if [ "$UPDATE_PREPARE" = 1 ] && [ "$TREE_DIR_NAME" = "$current" ]; then
+    die "dsh update --prepare: cannot stage a replacement of the active tree $current"
+  fi
   # A source-archive fallback resolves the tree's base version
   # (`0.1.7-enpoi.2`), which sorts below an installed release of the same line
   # (`0.1.7-enpoi.2.42`) because the release adds prerelease identifiers. That
@@ -8957,6 +8963,13 @@ do_update() {
   backup="$PREFIX/harness/.backup-$(date +%Y%m%d-%H%M%S)"
   [ -e "$backup" ] && backup="$backup-$$"
   mkdir -p "$backup" 2>/dev/null || warn "could not create backup dir $backup"
+  if [ "$UPDATE_PREPARE" = 1 ]; then
+    for profile_file in cordis.patch.yml package.json pnpm-lock.yaml pnpm-workspace.yaml settings.yaml; do
+      if [ ! -e "$PROFILE_DIR/$profile_file" ] && [ ! -L "$PROFILE_DIR/$profile_file" ]; then
+        absent_profile_files+=("$profile_file")
+      fi
+    done
+  fi
   backup_user_files "$backup"
   # Arming this makes the EXIT trap restore the pristine snapshot if a die()
   # path exits before the switch; the explicit calls below disarm it.
@@ -8987,12 +9000,11 @@ do_update() {
     step "dependencies and build (this takes a few minutes)"
     step "transport: source build install (legacy path; no release manifests)"
   fi
-  if [ "$UPDATE_PREPARE" != 1 ] && [ "$target_is_current" != 1 ]; then
-    staged_file="$(staged_apply_path)"
-    if [ -f "$staged_file" ]; then
-      rm -f "$staged_file" "$(staged_apply_backup_path)" || die "could not discard the superseded staged apply record $staged_file"
-      log "update: discarded the staged apply record before installing $VERSION"
-    fi
+  # A replacement prepare must not leave the old stage admissible if it dies
+  # while installing or changing the live profile.
+  staged_file="$(staged_apply_path)"
+  if [ -e "$staged_file" ] || [ -L "$staged_file" ] || [ "$UPDATE_PREPARE" = 1 ]; then
+    rm -f "$staged_file" "$(staged_apply_backup_path)" || die "could not discard the superseded staged apply records"
   fi
   # Three ways to produce the new tree, in order of preference:
   #   1. delta rungs 1-2: the verified diff chain applied over a staging seed;
@@ -9090,16 +9102,19 @@ do_update() {
   # Everything durable is done: tree built/verified, profile refreshed, deps
   # installed, migrations run. Record the staged tree and stop here — current,
   # the service, and install-state.json are untouched, and the migrated home
-  # is deliberately KEPT (it is the exact state the one-shot has moments
-  # before its own switch, and the state apply returns to on failure). The
-  # pre-switch restore is disarmed: nothing may rewind the prepared state.
+  # is deliberately kept. Publish the ready record last so a killed prepare
+  # cannot advertise a new stage without its matching rollback metadata.
   if [ "$UPDATE_PREPARE" = 1 ]; then
     RUN_MARKER_TARGET="$TREE_DIR_NAME"
-    write_staged_apply "$VERSION" "$TREE_DIR_NAME" "$CHANNEL" "${RELEASE_COMMIT:-}" "${PREBUILT:-0}" \
-      || die "could not write the staged apply record $(staged_apply_path)"
-    write_staged_apply_backup "$VERSION" "$TREE_DIR_NAME" "$STAGED_APPLY_PREPARED_AT" "$backup" \
+    local prepared_at
+    prepared_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    write_staged_apply_backup "$VERSION" "$TREE_DIR_NAME" "$prepared_at" "$backup" ${absent_profile_files[@]+"${absent_profile_files[@]}"} \
       || die "could not write the staged apply backup record $(staged_apply_backup_path)"
     PRE_SWITCH_RESTORE=""
+    if ! write_staged_apply "$VERSION" "$TREE_DIR_NAME" "$CHANNEL" "${RELEASE_COMMIT:-}" "${PREBUILT:-0}" "$prepared_at"; then
+      restore_pre_switch "$backup" "publishing the staged apply record"
+      die "could not write the staged apply record $(staged_apply_path)"
+    fi
     prune_update_artifacts
     log "prepare: staged $VERSION ($TREE_DIR_NAME) for a later --apply; current stays $current"
     say ""
@@ -9206,25 +9221,97 @@ do_update() {
 }
 
 # ── Two-phase apply ─────────────────────────────────────────────────────────
-# `dsh update --apply`: consume the record `--prepare` wrote. Nothing is
-# fetched, built, merged, or migrated here; prepare owns all of it. Sequence:
-# atomic switch -> service restart/backfill (delegated together in-session) ->
-# self-check -> health proof -> retention prune -> consume the staged record.
-# install-state.json is rewritten before health proof, which compares the
-# recorded identity with `current`.
-#
-# Failure semantics. Pre-switch refusals (no record, malformed record, missing
-# or incomplete staged tree, malformed staged backup pointer) change nothing and
-# KEEP the records. A post-switch failure (self-check or health proof) uses
-# rollback() with the staged backup pointer: previous tree restored, service
-# restarted onto it, state rewritten, unchanged prepared profile files restored
-# (operator-modified files are kept with a warning), and the failed staged tree
-# archived as <dir>.failed-<ts> by the existing failed-tree policy. The records
-# survive BOTH cases so the UI can retry; a retry is deterministic and safe —
-# the same tree either keeps failing and rolling back, or, once it is fixed,
-# restored, or re-prepared, succeeds and consumes the records.
+# A stage names only its target. Neither the run marker nor install-state
+# authorizes recovery of an interrupted apply's predecessor.
+refuse_current_staged_apply() { # tree
+  die "staged target $1 is already current; cannot safely resume an interrupted apply. Inspect 'dsh doctor', install-state.json and service status; reconcile the install and retire the stale staged records before updating again."
+}
+
+staged_tree_name_valid() { # tree
+  case "$1" in ''|[!A-Za-z0-9]*|*..*|*[!A-Za-z0-9._+-]*) return 1;; esac
+}
+
+staged_tree_complete() { # tree
+  local dir="$PREFIX/harness/$1" marker="$PREFIX/harness/$1/.dsh-install-complete"
+  staged_tree_name_valid "$1" && [ -d "$dir" ] && [ ! -L "$dir" ] && [ -f "$marker" ] && [ ! -L "$marker" ]
+}
+
+staged_backup_ready() { # pointer version tree prepared_at
+  local raw
+  [ -e "$1" ] || [ -L "$1" ] || return 0  # Legacy stage without a backup pointer.
+  raw="$(read_staged_apply "$1")" && validate_staged_apply_backup "$raw" "$2" "$3" "$4" >/dev/null
+}
+
+staged_record_unchanged() { # path admitted_contents (empty means absent)
+  if [ -z "$2" ]; then
+    [ ! -e "$1" ] && [ ! -L "$1" ]
+  else
+    [ "$(read_staged_apply "$1")" = "$2" ]
+  fi
+}
+
+remove_staged_backup_record() { # path admitted_contents
+  if ! staged_record_unchanged "$1" "$2"; then
+    warn "apply: staged backup record changed after admission; leaving $1 untouched"
+  elif [ -n "$2" ]; then
+    rm -f "$1" || warn "apply: could not remove the staged backup record $1"
+  fi
+}
+
+# Invalidate the ready record before repointing current: once rollback starts,
+# neither the failed build nor its prepared profile is safe to replay.
+fail_staged_apply() { # reason prev tree staged record backup_path backup_record deferred_restart previous_state
+  local reason="$1" prev="$2" tree="$3" staged="$4" record="$5" pointer="$6" backup_record="$7" deferred="$8"
+  local previous_state="$9" active archive partial=0 rollback_record state="$PREFIX/harness/install-state.json" tmp
+  warn "apply: $reason after the switch"
+  active="$(readlink "$PREFIX/harness/current" 2>/dev/null || true)"
+  rollback_record="$(staged_apply_rollback_path)"
+  if [ "$active" != "$tree" ] || ! staged_tree_complete "$prev" \
+    || ! staged_record_unchanged "$staged" "$record" \
+    || [ -e "$rollback_record" ] || [ -L "$rollback_record" ] || ! mv "$staged" "$rollback_record"; then
+    warn "apply: could not safely begin rollback; inspect current, staged records and the service before retrying"
+  elif ! switch_current "$prev"; then
+    warn "apply: could not repoint current to $prev; no profile files were restored, and the failed tree was not archived"
+  else
+    ROLLED_BACK=1
+    if [ "$(read_staged_apply "$state")" != "$previous_state" ]; then
+      tmp="$state.rollback.$$"
+      if ! printf '%s\n' "$previous_state" > "$tmp" || ! mv -f "$tmp" "$state"; then
+        rm -f "$tmp"
+        partial=1
+      fi
+    fi
+    if ! staged_record_unchanged "$pointer" "$backup_record"; then
+      warn "rollback: staged backup record changed after admission; no profile files were restored"
+      partial=1
+    elif [ -n "$backup_record" ]; then
+      restore_staged_profile_backup "$pointer" "$backup_record" || partial=1
+    fi
+    archive="$PREFIX/harness/$tree.failed-$(date +%Y%m%d-%H%M%S)"
+    [ -e "$archive" ] && archive="$archive-$$"
+    mv "$PREFIX/harness/$tree" "$archive" || warn "rollback: could not archive the failed tree $tree"
+    HARNESS="$PREFIX/harness/$prev"
+    if [ "$deferred" = 0 ]; then restart_service; fi
+    unset DSH_UPDATE_SELFTEST_FAIL
+    selfcheck >/dev/null 2>&1 || warn "the previous tree also fails self-check; inspect $HARNESS"
+    if [ "$partial" = 1 ]; then
+      warn "rollback: install state or profile restore incomplete; inspect the retained backups and install log before retiring $rollback_record"
+    else
+      remove_staged_backup_record "$pointer" "$backup_record"
+      rm -f "$rollback_record" || warn "rollback: could not retire $rollback_record; inspect the install before retrying"
+    fi
+    run_marker_phase rolledback
+    say "Update apply failed; current was rolled back to $prev."
+    [ "$partial" = 1 ] || say "Run 'dsh update --prepare' before applying again."
+  fi
+  write_diagnostics apply-failed
+  emit_json apply 0
+  if [ "$ROLLED_BACK" = 1 ] && [ "$deferred" = 1 ]; then delegate_service_restart; fi
+  return 1
+}
+
 do_apply_staged() { # prev_version
-  local prev="$1" staged staged_backup record backup_record="" fields version tree channel prepared_at deferred_restart=0 baseline=""
+  local prev="$1" staged staged_backup record backup_record="" fields version tree channel prepared_at deferred_restart=0 baseline="" active previous_state
   staged="$(staged_apply_path)"
   staged_backup="$(staged_apply_backup_path)"
   record="$(read_staged_apply "$staged")" || die "dsh update --apply: nothing staged at $staged (run 'dsh update --prepare' first)"
@@ -9237,29 +9324,36 @@ process.stdout.write(fields.join("\n"));
   { IFS= read -r version; IFS= read -r tree; IFS= read -r channel; IFS= read -r prepared_at || true; } <<< "$fields"
   # The record is a durable/file boundary: validate the directory name before
   # it ever reaches a path expression.
-  case "$tree" in
-    ''|.|..|*/|/*|*..*|*[!A-Za-z0-9._-]*)
-      die "dsh update --apply: the staged record is malformed (treeDirName='$tree'); re-run 'dsh update --prepare'";;
-  esac
-  if [ -f "$staged_backup" ]; then
+  staged_tree_name_valid "$tree" \
+    || die "dsh update --apply: the staged record is malformed (treeDirName='$tree'); re-run 'dsh update --prepare'"
+  case "$channel" in ''|stable|beta) :;; *) die "dsh update --apply: invalid staged channel; re-run 'dsh update --prepare'";; esac
+  if [ -e "$staged_backup" ] || [ -L "$staged_backup" ]; then
     backup_record="$(read_staged_apply "$staged_backup")" || die "dsh update --apply: could not read staged backup record at $staged_backup; re-run 'dsh update --prepare'"
-    validate_staged_apply_backup "$backup_record" "$version" "$tree" >/dev/null \
+    validate_staged_apply_backup "$backup_record" "$version" "$tree" "$prepared_at" >/dev/null \
       || die "dsh update --apply: the staged backup record ($staged_backup) is malformed; re-run 'dsh update --prepare'"
   fi
-  if [ ! -d "$PREFIX/harness/$tree" ] || [ ! -f "$PREFIX/harness/$tree/.dsh-install-complete" ]; then
+  if ! staged_tree_complete "$tree"; then
     die "dsh update --apply: the staged tree $PREFIX/harness/$tree is missing or incomplete; nothing was switched and the staged record is kept ($staged). Re-run 'dsh update --prepare'"
   fi
   [ -n "$channel" ] && CHANNEL="$channel"
   RUN_MARKER_TARGET="$tree"
 
   acquire_update_lock
+  refuse_interrupted_staged_rollback
   # Compare the entire record, including fields apply does not otherwise use.
-  if [ "$(read_staged_apply "$staged")" != "$record" ] || [ ! -d "$PREFIX/harness/$tree" ] || [ ! -f "$PREFIX/harness/$tree/.dsh-install-complete" ]; then
+  if ! staged_record_unchanged "$staged" "$record" || ! staged_tree_complete "$tree"; then
     die "dsh update --apply: the staged record or its tree changed while waiting for the update lock; nothing was switched. Re-run 'dsh update --prepare'"
   fi
-  if [ -n "$backup_record" ] && [ "$(read_staged_apply "$staged_backup")" != "$backup_record" ]; then
+  if ! staged_record_unchanged "$staged_backup" "$backup_record"; then
     die "dsh update --apply: the staged backup record changed while waiting for the update lock; nothing was switched. Re-run 'dsh update --prepare'"
   fi
+  [ "$tree" != "$prev" ] || refuse_current_staged_apply "$tree"
+  active="$(readlink "$PREFIX/harness/current" 2>/dev/null || true)"
+  if ! staged_tree_complete "$prev" || { [ "$active" != "$prev" ] && [ "$active" != "$PREFIX/harness/$prev" ]; }; then
+    die "dsh update --apply: current does not name a complete local predecessor ($prev); nothing was switched. Inspect 'dsh doctor'."
+  fi
+  [ -z "$INSTALLED_MISMATCH" ] || die "dsh update --apply: inconsistent installed identity (${INSTALLED_MISMATCH%; }); inspect 'dsh doctor' before applying"
+  previous_state="$(read_staged_apply "$PREFIX/harness/install-state.json")" || die "dsh update --apply: could not read the previous install state"
   init_log_file
   log "apply: consuming staged $version ($tree, prepared ${prepared_at:-unknown}); switching from $prev"
   say "dsh update --apply: switching to $version (staged ${prepared_at:-unknown})"
@@ -9294,44 +9388,28 @@ process.stdout.write(fields.join("\n"));
   step "self-check"
   substep_info "self-check: CLI version/help, profile smoke, error audit"
   if ! selfcheck; then
-    warn "apply: self-check failed after the switch; rolling back to $prev"
-    rollback "$prev" "" "$tree" "$staged_backup"
-    write_diagnostics apply-failed
-    say ""
-    say "${C_RED}${C_BOLD}Update apply failed:${C_RESET} rolled back to $prev. The staged record is kept ($staged); after fixing the tree re-run 'dsh update --apply' (or re-run 'dsh update --prepare')."
-    emit_json apply 0
-    exit 1
+    fail_staged_apply 'self-check failed' "$prev" "$tree" "$staged" "$record" "$staged_backup" "$backup_record" "$deferred_restart" "$previous_state"
+    return 1
   fi
   substep_ok "self-check passed"
-  # Durable bookkeeping for the switch (see the function comment).
-  restore_state_for_tree "$tree" || warn "could not rewrite $PREFIX/harness/install-state.json for $tree"
   substep_info "health: post-update proof (identity, service, profile, shim)"
-  if ! health_proof_robust "$deferred_restart"; then
-    warn "apply: health proof failed; rolling back to $prev"
-    rollback "$prev" "" "$tree" "$staged_backup"
-    write_diagnostics apply-failed
-    say ""
-    say "${C_RED}${C_BOLD}Update apply failed:${C_RESET} health proof failed; rolled back to $prev. The staged record is kept ($staged)."
-    emit_json apply 0
-    exit 1
+  if ! restore_state_for_tree "$tree" || ! health_proof_robust "$deferred_restart"; then
+    fail_staged_apply 'state write or health proof failed' "$prev" "$tree" "$staged" "$record" "$staged_backup" "$backup_record" "$deferred_restart" "$previous_state"
+    return 1
   fi
   prune_versions "$tree" "$prev"
   prune_update_artifacts
-  if [ "$(read_staged_apply "$staged")" != "$record" ]; then
+  if ! staged_record_unchanged "$staged" "$record"; then
     warn "apply: staged record changed after the switch; leaving $staged untouched"
   elif ! rm -f "$staged"; then
-    warn "apply: could not remove the staged record $staged (the tree is live now; the next update removes or rewrites it)"
-  fi
-  if [ -f "$staged_backup" ]; then
-    if [ -n "$backup_record" ] && [ "$(read_staged_apply "$staged_backup")" != "$backup_record" ]; then
-      warn "apply: staged backup record changed after the switch; leaving $staged_backup untouched"
-    elif ! rm -f "$staged_backup"; then
-      warn "apply: could not remove the staged backup record $staged_backup"
-    fi
+    warn "apply: could not remove the staged record $staged; it names the active tree and cannot be reapplied"
+  else
+    remove_staged_backup_record "$staged_backup" "$backup_record"
   fi
   say ""
   say "${C_GREEN}${C_BOLD}Update applied:${C_RESET} $version (${CHANNEL} channel) — current → $tree"
   emit_json apply 1
+  run_marker_phase done
   if [ "$deferred_restart" = 1 ]; then delegate_service_restart "$tree"; fi
   return 0
 }

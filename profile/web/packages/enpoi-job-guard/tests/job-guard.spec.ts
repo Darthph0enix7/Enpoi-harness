@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { lstatSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -677,6 +677,46 @@ describe('enpoi-job-guard (B1-B6)', () => {
     })
     expect(symRes.isError).toBe(true)
     expect(ran).toBe(1)
+  })
+
+  it.each([
+    { ceiling: 'file count', quota: { auditMaxFiles: 1 }, existingCanAppend: true },
+    { ceiling: 'total bytes', quota: { auditMaxTotalBytes: 300 }, existingCanAppend: false },
+  ])('fails closed at the audit directory $ceiling limit', async ({ quota, existingCanAppend }) => {
+    const name = 'mcp__hub__knowledge_search'
+    const { ctx, bindings, auditDir } = await bootWorkerHarness({
+      guardConfig: { allowedTools: [name], maxToolCalls: 2, ...quota },
+    })
+    let ran = 0
+    ctx.tools.register({
+      name,
+      description: 'search',
+      parameters: { type: 'object' },
+      output: { schema: { type: 'string' }, render: (_a, value) => [{ type: 'text', text: String(value) }] },
+      execute: async () => { ran += 1; return 'ok' },
+    })
+    const makeCaller = (id: string) => {
+      const sid = SessionId(id)
+      const session = ctx.sessions.create(sid)
+      bindings.set(sid, makeBinding(sid))
+      return (call: string) => ctx.tools.execute({
+        name, arguments: {}, callId: ToolCallId(call), signal: new AbortController().signal,
+        agent: { id: sid, session, options: { provider: 'mock', model: 'm' } } as never,
+      })
+    }
+    const existing = makeCaller('active')
+    expect((await existing('first')).isError).toBe(false)
+    for (const result of await Promise.all(['other-a', 'other-b'].map(id => makeCaller(id)('refused')))) {
+      expect(result.error?.message).toContain('durable audit write failed')
+    }
+    expect((await existing('second')).isError).toBe(!existingCanAppend)
+    // Quota exhaustion must not reset the live session's tool-call reservations.
+    expect((await existing('third')).error?.message).toContain('tool-call budget')
+    expect(ran).toBe(existingCanAppend ? 2 : 1)
+    ctx.sessions.dispose(SessionId('active'))
+    expect((await makeCaller('after-disposal')('refused')).error?.message).toContain('durable audit write failed')
+    expect(readdirSync(auditDir)).toEqual(['active.jsonl'])
+    expect(readFileSync(join(auditDir, 'active.jsonl'), 'utf8')).toContain('"callId":"first"')
   })
 
   it('B5: peerProfileIdentity reflects real effective tool set and schemas without leaking secrets', async () => {

@@ -5,6 +5,8 @@ import { conversationPhase } from '../contract/snapshot.ts'
 import { resolveActiveView } from '../view-selection.ts'
 import css from './ConversationRoot.module.css'
 
+const NO_ATTACHMENTS: readonly RestoredDraftAttachment[] = []
+
 function sameRestoredAttachments(
   left: readonly RestoredDraftAttachment[],
   right: readonly RestoredDraftAttachment[],
@@ -36,7 +38,7 @@ export function DefaultConversationViews({
   const conversation = useConversation(s => s)
   const inputState = useInput(s => s)
   const storedDraft = useStore(s => s.draft)
-  const storedAttachments = useStore(s => s.draftAttachments ?? [])
+  const storedAttachments = useStore(s => s.draftAttachments ?? NO_ATTACHMENTS)
   const storedIncomplete = useStore(s => s.draftAttachmentsIncomplete === true)
   const viewRequest = useStore(s => s.viewRequest ?? null)
   const lastSeeded = useRef<{
@@ -51,6 +53,8 @@ export function DefaultConversationViews({
   // reverted message's media survives reload. User-edited drafts are never
   // overwritten, so in-progress work always wins.
   useEffect(() => {
+    if (inputState.restoringDraftAttachments === true
+      || inputState.phase === 'adjudicating' || inputState.phase === 'submitting') return
     if (lastSeeded.current !== null && inputState.draft !== lastSeeded.current.draft) {
       lastSeeded.current = null
     }
@@ -59,6 +63,7 @@ export function DefaultConversationViews({
       && (storedDraft !== '' || storedAttachments.length > 0 || (storedIncomplete && inputState.incompleteDraftAttachments !== true))
     const uneditedSeedUpdate = lastSeeded.current !== null
       && inputState.draft === lastSeeded.current.draft
+      && inputState.attachmentIds.length === lastSeeded.current.attachments.length
       && (storedDraft !== lastSeeded.current.draft
         || !sameRestoredAttachments(storedAttachments, lastSeeded.current.attachments)
         || storedIncomplete !== lastSeeded.current.incomplete)
@@ -81,11 +86,20 @@ export function DefaultConversationViews({
     inputState.draft,
     inputState.attachmentIds.length,
     inputState.incompleteDraftAttachments,
+    inputState.phase,
+    inputState.restoringDraftAttachments,
     inputActions,
   ])
 
   useEffect(() => {
-    const unmirror = bindDraftMirror(actions.setDraft)
+    const unmirror = bindDraftMirror((draft, attachments, incomplete) => {
+      const seed = lastSeeded.current
+      if (seed !== null && draft === seed.draft && sameRestoredAttachments(attachments, seed.attachments)
+        && (incomplete === true) === seed.incomplete) return
+      // A local change (including an attachment-only edit) is not a new seed.
+      lastSeeded.current = null
+      actions.setDraft(draft, attachments, incomplete)
+    })
     return () => { unmirror() }
     // The machine mirror pushes editor changes into the store; store-to-editor
     // adoption is the seed effect above.

@@ -4,7 +4,7 @@
   "captureSource": "apps/web/tests/keyless-tool-inventory.e2e.ts",
   "captureReceipt": {
     "version": "0.1.7-enpoi.2",
-    "head": "44f53a2309c62c0bf72d322d0e3a7895a290104f",
+    "head": "0a8c3c1ad98f9b34f525ee8c47703e045ab594be",
     "profileFingerprints": {
       "dsh-enpoi-agent-switch": {
         "dir": "enpoi-agent-switch",
@@ -88,8 +88,8 @@
       },
       "dsh-enpoi-job-guard": {
         "dir": "enpoi-job-guard",
-        "sourceInputs": "e052239a436c50ad67aa8d5b782fd06fafba3d8f4fd5a1a8b093a970e664e0a6",
-        "outputSha": "3bbc63f81ea69f7ec41c8dc5706b298d875b12ef06d5b514cc7be6e3b84e9593"
+        "sourceInputs": "ca0ba6de9881791b032b7a158fb7df5a6faf367f1b4e2d7edb60d1ee96814f64",
+        "outputSha": "392d9aa3560a6608cef18e729be9115ba000f94c5d8247acc0cf2468b6a13540"
       },
       "dsh-enpoi-living-brief": {
         "dir": "enpoi-living-brief",
@@ -263,16 +263,16 @@
         "entry": "83b1e4e90a82ef3c0b15eb9ff49c630cf061f33dbf6f98854fa884ee7665c8a5"
       }
     },
-    "combinedDigest": "12e7d772761c55db28d9ec9d12c4dd63a27df91857571491cc7254e565602d80"
+    "combinedDigest": "08b3e95a56816aa9e6b29b3e9515c6f2faf2f16588d68d9e014e26ddc6fb6bf7"
   },
   "captureClientBuild": {
     "artifacts": {
       "fileCount": 378,
-      "sha256": "99aaf047ac5df08a96f50f0f8289482fc799936cb8c39dabf80567f69a78e1b4"
+      "sha256": "2b49324c9848ab6b79290550dbce26e79b89c5d6953ed5665075ba5d52b54e3e"
     },
     "environment": {
       "DSH_CLIENT_BUILD_PROFILE": "official",
-      "DSH_CLIENT_COMMIT_HASH": "44f53a2",
+      "DSH_CLIENT_COMMIT_HASH": "0a8c3c1",
       "DSH_CLIENT_TITLE": "DeepSeek Harness",
       "DSH_CLIENT_VERSION": "0.1.7-enpoi.2"
     }

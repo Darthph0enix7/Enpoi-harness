@@ -285,6 +285,22 @@ describe('ui-model-selection dual entry', () => {
     })
   })
 
+  it('does not mark a concrete popup row as selected while its model group is assigned', async () => {
+    const b = await bench('en')
+    b.mint('s1')
+    const concrete = { provider: 'deepseek-official', model: 'deepseek-v4-flash' }
+    b.setProjected(sid('s1'), { lastUsed: null, next: { ...concrete, chain: 'stable' } })
+    const input = projection('s1')
+    const options = await b.popup().options(input, new AbortController().signal)
+    const row = options.find(option => option.id === 'deepseek-official/deepseek-v4-flash')!
+    expect(row.active).toBeUndefined()
+
+    await b.popup().onSelect(row, input)
+    expect(b.hostCurrent()).toMatchObject(concrete)
+    expect(b.hostCurrent().chain).toBeUndefined()
+    await b.ctx.fiber.dispose()
+  })
+
   it('clears a stale saved effort when the same no-ladder model is picked again', async () => {
     const b = await bench()
     b.mint('s1')

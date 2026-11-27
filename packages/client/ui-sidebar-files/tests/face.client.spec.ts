@@ -169,6 +169,67 @@ describe('filesFace', () => {
     expect(snapshot()).toBeUndefined()
   })
 
+  it('releases the old root and child watches and ignores their late listings after a root change', async () => {
+    const h = mount()
+    const { signal } = h.controller
+    const child = childPath(ROOT, 'src')
+    const nextRoot = '/work/other'
+    h.face.start(TAB, ROOT, signal)
+    const rootWatch = await h.watches.ready(ROOT)
+    await h.settle({ ok: true, value: LEVEL })
+    h.face.toggle(TAB, ROOT, child, [ROOT], signal)
+    const childWatch = await h.watches.ready(child)
+    h.face.load(TAB, ROOT, signal)
+    const oldRead = await h.waitForList(2)
+
+    h.face.start(TAB, nextRoot, signal)
+    expect(signal.aborted).toBe(false)
+    expect(rootWatch.signal.aborted).toBe(true)
+    expect(childWatch.signal.aborted).toBe(true)
+    expect(oldRead.signal.aborted).toBe(true)
+    await Promise.all([rootWatch.released.promise, childWatch.released.promise])
+    const newWatch = await h.watches.ready(nextRoot)
+    await h.settleLatest({ ok: true, value: LEVEL })
+    const current = h.snapshot()
+    expect(current).toMatchObject({ root: nextRoot, expanded: [nextRoot], levels: { [nextRoot]: { kind: 'ready' } } })
+    await h.settle({ ok: true, value: LEVEL })
+    await h.settle({ ok: false, error: new RemoteError('workspace-file/not-found', 'gone', { path: ROOT }) })
+    expect(h.snapshot()).toBe(current)
+    expect(newWatch.signal.aborted).toBe(false)
+  })
+
+  it('fences listings when the new listing mode uses the same root path', async () => {
+    const h = mount()
+    const { signal } = h.controller
+    h.face.start(TAB, ROOT, signal, true)
+    await vi.waitFor(() => { expect(h.outstandingOperator()).toEqual([ROOT]) })
+    h.face.start(TAB, ROOT, signal)
+    await h.watches.ready(ROOT)
+    const level: DirLevel = { entries: [], truncated: false }
+    await h.settle({ ok: true, value: level })
+    const current = h.snapshot()
+    await h.settleOperator(LEVEL)
+    expect(h.snapshot()).toBe(current)
+    expect(current?.levels[ROOT]).toEqual({ kind: 'ready', level })
+  })
+
+  it('does not let the old tab lifetime forget a replacement binding', async () => {
+    const h = mount()
+    const replacement = new AbortController()
+    onTestFinished(() => { replacement.abort() })
+    h.face.start(TAB, ROOT, h.controller.signal)
+    const oldWatch = await h.watches.forPath(ROOT)
+    h.face.start(TAB, ROOT, replacement.signal)
+    const currentWatch = await h.watches.forPath(ROOT, 1)
+    h.controller.abort()
+    expect(h.snapshot()?.root).toBe(ROOT)
+    await oldWatch.released.promise
+    expect(currentWatch.signal.aborted).toBe(false)
+    replacement.abort()
+    await currentWatch.released.promise
+    expect(h.snapshot()).toBeUndefined()
+  })
+
   it('makes no request for a record that already ended', () => {
     const { face, list, controller } = mount()
     controller.abort()

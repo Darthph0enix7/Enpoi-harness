@@ -124,6 +124,8 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     vi.stubEnv('DSH_HOME', join(tmpdir(), 'dsh-env-test'))
     const envDefaulted = resolveJobGuardConfig({})
     expect(envDefaulted.auditDir).toContain('enpoi-job-guard')
+    expect(envDefaulted.auditMaxFiles).toBe(1024)
+    expect(envDefaulted.auditMaxTotalBytes).toBe(64 * 1024 ** 2)
 
     expect(() => resolveJobGuardConfig({ requireBinding: 'yes' as never })).toThrow()
     expect(() => resolveJobGuardConfig({ requirePinnedRoute: 'no' as never })).toThrow()
@@ -140,6 +142,10 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     expect(() => resolveJobGuardConfig({ admissionIncludeArgs: 1 as never })).toThrow()
     expect(() => resolveJobGuardConfig({ admissionServerId: '' })).toThrow()
     expect(() => resolveJobGuardConfig({ auditDir: '' })).toThrow()
+    expect(() => resolveJobGuardConfig({ auditMaxFiles: 0 })).toThrow(/auditMaxFiles/)
+    expect(() => resolveJobGuardConfig({ auditMaxFiles: 1.5 })).toThrow(/auditMaxFiles/)
+    expect(() => resolveJobGuardConfig({ auditMaxTotalBytes: Infinity })).toThrow(/auditMaxTotalBytes/)
+    expect(() => resolveJobGuardConfig({ auditMaxTotalBytes: 127 })).toThrow(/auditMaxTotalBytes/)
     expect(() => resolveJobGuardConfig({ presetId: 123 as never })).toThrow()
     expect(() => resolveJobGuardConfig({ harnessVersion: '' })).toThrow()
 

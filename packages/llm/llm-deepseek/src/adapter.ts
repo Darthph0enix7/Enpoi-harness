@@ -50,8 +50,8 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
 
   private async * generate(options: GenerateOptions, connection: C): AsyncGenerator<StreamChunk> {
     const consumer = new AbortController()
-    const signal = options.signal === undefined ? consumer.signal : AbortSignal.any([consumer.signal, options.signal])
-    using watchdog = idleWatchdog(signal, connection.streamIdleTimeoutMs, 'MESSAGES_IDLE')
+    const cancellation = options.signal === undefined ? consumer.signal : AbortSignal.any([consumer.signal, options.signal])
+    using watchdog = idleWatchdog(cancellation, connection.streamIdleTimeoutMs, 'MESSAGES_IDLE')
     // Response bytes are attempt progress even when they produce no semantic
     // chunk (SSE comments and empty provider updates). Report on the request's
     // public signal so the model-chain silence clock can re-arm; an aborted or
@@ -61,7 +61,7 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
       watchdog.pulse()
       if (options.signal === undefined || !options.signal.aborted) reportAttemptActivity(options.signal)
     }
-    const iterator = this.request(options, connection, watchdog.signal, activity, streamActivity)
+    const iterator = this.request(options, connection, watchdog.signal, cancellation, activity, streamActivity)
     try {
       while (true) {
         const next = await watchdog.next(iterator)
@@ -82,7 +82,8 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
   }
 
   private async * request(
-    options: GenerateOptions, connection: C, signal: AbortSignal, activity: () => void, streamActivity: () => void,
+    options: GenerateOptions, connection: C, signal: AbortSignal, cancellation: AbortSignal,
+    activity: () => void, streamActivity: () => void,
   ): AsyncGenerator<StreamChunk> {
     signal.throwIfAborted()
     const { messages, versions } = await prepareImages(
@@ -158,7 +159,7 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
         }
         await extensions.accept()
         if (response.body === null) throw new LlmError('DeepSeek Messages returned no response body', 'EMPTY_RESPONSE')
-        yield* translate(parseSse(response.body, streamActivity), options.model)
+        yield* translate(parseSse(response.body, streamActivity), options.model, cancellation)
         return
       }
     } catch (error) {

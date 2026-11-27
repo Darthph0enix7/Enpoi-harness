@@ -159,14 +159,12 @@ export class SessionInputShell implements SessionInput {
   private mirrorFn: ((text: string, attachments: readonly RestoredDraftAttachment[], incomplete?: boolean) => void) | undefined
   /** Durable references behind restored attachment ids; the only refs that reach the persisted draft. */
   private readonly durableRefs = new Map<DraftAttachmentId, RestoredDraftAttachment>()
-  /** Whether the current restored attachment set came from a truncated device-sync record. */
+  /** Whether the current restored attachment set needs review before it can be sent. */
   private incompleteDraftAttachments = false
-  /** Rail epoch: every send, commit, and draft replacement invalidates an in-flight restored batch. */
-  private railEpoch = 0
   /** Draft-replacement epoch; a failed send must not merge attachments into a replaced draft. */
   private draftReplaceEpoch = 0
-  /** Restores still creating attachment descriptors; submit refuses meanwhile. */
-  private pendingRestores = 0
+  /** This draft owns the durable references even while their runtime descriptors are pending. */
+  private pendingRestore: { readonly references: readonly RestoredDraftAttachment[] } | undefined
   /** Attachment signature of the last persisted mirror write. */
   private lastMirroredAttachments = ''
   /** Incomplete-attachments state of the last persisted mirror write. */
@@ -257,36 +255,37 @@ export class SessionInputShell implements SessionInput {
     options?: { readonly incompleteAttachments?: boolean },
   ): void {
     if (this.snapshot.phase === 'adjudicating' || this.snapshot.phase === 'submitting') return
-    this.setDraft(text)
     this.draftReplaceEpoch += 1
-    this.railEpoch += 1
-    const epoch = this.railEpoch
+    const create = this.deps.restoreAttachments
+    const pending = attachments.length > 0 && create !== undefined ? { references: attachments } : undefined
     const previous = this.attachmentIds
     this.attachmentIds = []
     this.durableRefs.clear()
+    this.pendingRestore = pending
     this.incompleteDraftAttachments = options?.incompleteAttachments === true
+    // setDraft publishes synchronously. Its mirror must see the replacement's
+    // durable references, not the old rail or an empty one awaiting previews.
+    this.setDraft(text)
     if (previous.length > 0) this.deps.releaseAttachments?.(previous)
     this.publish()
-    if (attachments.length === 0) return
-    const creating = this.deps.restoreAttachments?.(attachments)
-    if (creating === undefined) return
-    this.pendingRestores += 1
-    void creating.then((ids) => {
-      this.pendingRestores -= 1
-      if (this.disposed || epoch !== this.railEpoch) {
+    if (pending === undefined || create === undefined) return
+    void create(pending.references).then((ids) => {
+      if (this.disposed || this.pendingRestore !== pending) {
         this.deps.releaseAttachments?.(ids)
         return
       }
-      this.attachmentIds = [...this.attachmentIds, ...ids]
+      this.pendingRestore = undefined
+      this.attachmentIds = [...ids, ...this.attachmentIds]
       ids.forEach((id, index) => {
-        const reference = attachments[index]
+        const reference = pending.references[index]
         if (reference !== undefined) this.durableRefs.set(id, reference)
       })
       this.publish()
     }, () => {
-      this.pendingRestores -= 1
-      // Creation failure leaves the text restored without media chips; the
-      // operator can still edit and send.
+      if (this.disposed || this.pendingRestore !== pending) return
+      this.pendingRestore = undefined
+      this.incompleteDraftAttachments = true
+      this.publish()
     })
   }
 
@@ -331,7 +330,7 @@ export class SessionInputShell implements SessionInput {
     if (next.length === this.attachmentIds.length) return false
     this.attachmentIds = next
     this.durableRefs.delete(id)
-    if (this.incompleteDraftAttachments && this.durableDraftAttachments().length === 0) {
+    if (this.incompleteDraftAttachments && this.pendingRestore === undefined && this.durableDraftAttachments().length === 0) {
       this.incompleteDraftAttachments = false
     }
     this.publish()
@@ -350,7 +349,7 @@ export class SessionInputShell implements SessionInput {
     for (const id of this.durableRefs.keys()) {
       if (!keep.has(id)) this.durableRefs.delete(id)
     }
-    if (this.incompleteDraftAttachments && this.durableDraftAttachments().length === 0) {
+    if (this.incompleteDraftAttachments && this.pendingRestore === undefined && this.durableDraftAttachments().length === 0) {
       this.incompleteDraftAttachments = false
     }
     this.publish()
@@ -365,7 +364,7 @@ export class SessionInputShell implements SessionInput {
   commitSend(attachmentIds: readonly DraftAttachmentId[]): void {
     const submitted = new Set(attachmentIds)
     this.attachmentIds = this.attachmentIds.filter(id => !submitted.has(id))
-    this.railEpoch += 1
+    this.pendingRestore = undefined
     this.dispatchRun(({ type: 'send-committed' }))
   }
 
@@ -387,7 +386,7 @@ export class SessionInputShell implements SessionInput {
    * dismisses and the menu tracks frozen.
    */
   submit(mode: InputSubmitMode = 'queue'): void {
-    if (this.pendingRestores > 0) {
+    if (this.pendingRestore !== undefined) {
       this.notify('error', this.deps.restorePendingNotice())
       return
     }
@@ -724,7 +723,7 @@ export class SessionInputShell implements SessionInput {
    * undo history so sent content cannot resurrect.
    */
   private commitDraft(retainSuffixOf: string | null): void {
-    this.railEpoch += 1
+    this.pendingRestore = undefined
     this.draftEditor.clearCommittedDraft((clip) => {
       if (retainSuffixOf !== null && clip !== retainSuffixOf && clip.startsWith(retainSuffixOf)) {
         return retainSuffixOf.length
@@ -747,7 +746,7 @@ export class SessionInputShell implements SessionInput {
   ): void {
     const attachmentIds = [...this.attachmentIds]
     this.attachmentIds = []
-    this.railEpoch += 1
+    this.pendingRestore = undefined
     const occurrences = this.projection.occurrences
     const record = { draft, occurrences, attachmentIds, replaceEpoch: this.draftReplaceEpoch }
     this.detachedDrafts.set(attempt.seq, record)
@@ -940,6 +939,7 @@ export class SessionInputShell implements SessionInput {
     return {
       draft: this.projection.clipboardText,
       attachmentIds: this.attachmentIds,
+      ...(this.pendingRestore === undefined ? {} : { restoringDraftAttachments: true }),
       ...(this.incompleteDraftAttachments ? { incompleteDraftAttachments: true } : {}),
       draftRev: this.rev,
       phase: core.phase,
@@ -952,7 +952,7 @@ export class SessionInputShell implements SessionInput {
   private publish(): void {
     const next = this.compose()
     this.state.set(next)
-    const attachments = this.durableDraftAttachments()
+    const attachments = this.pendingRestore?.references ?? this.durableDraftAttachments()
     const signature = attachments
       .map(reference => String(reference.attachment.attachmentId))
       .join('\n')

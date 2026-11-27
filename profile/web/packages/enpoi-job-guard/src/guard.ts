@@ -70,7 +70,6 @@ type BindingResolution =
 export class JobGuardRuntime {
   private readonly sessionStates = new Map<string, SessionGuardState>()
   private readonly configDigest: string
-  private readonly auditChains = new Map<string, Promise<void>>()
   private readonly admitted = new WeakMap<ToolExecution, string>()
 
   /**
@@ -97,6 +96,8 @@ export class JobGuardRuntime {
       admissionServerId: config.admissionServerId,
       admissionIncludeArgs: config.admissionIncludeArgs,
       auditMaxBytes: config.auditMaxBytes,
+      auditMaxFiles: config.auditMaxFiles,
+      auditMaxTotalBytes: config.auditMaxTotalBytes,
       expectedFence: config.expectedFence,
       instanceId: config.instanceId,
     }))
@@ -108,35 +109,21 @@ export class JobGuardRuntime {
    */
   forgetSession(sessionId: string): void {
     this.sessionStates.delete(sessionId)
-    this.auditChains.delete(sessionId)
   }
 
   /**
-   * Clear all in-memory state on plugin disposal.
+   * Clear tracked session state on plugin disposal.
    */
   dispose(): void {
     this.sessionStates.clear()
-    this.auditChains.clear()
   }
 
-  /**
-   * Serialize per-session audit writes so concurrent batches never race size
-   * checks or append ordering on the `0600` file.
-   */
-  private enqueueAudit(
+  private writeAudit(
     sessionKey: string,
     record: Parameters<typeof writeDurableAudit>[1],
   ): Promise<void> {
-    const prior = this.auditChains.get(sessionKey) ?? Promise.resolve()
-    const next = prior.then(() =>
-      writeDurableAudit({
-        auditDir: this.config.auditDir,
-        auditMaxBytes: this.config.auditMaxBytes,
-        sessionKey,
-      }, record),
-    )
-    this.auditChains.set(sessionKey, next.catch(() => undefined))
-    return next
+    const { auditDir, auditMaxBytes, auditMaxFiles, auditMaxTotalBytes } = this.config
+    return writeDurableAudit({ auditDir, auditMaxBytes, auditMaxFiles, auditMaxTotalBytes, sessionKey }, record)
   }
 
   private resolveBinding(sessionId: string | undefined, now: number): BindingResolution {
@@ -340,7 +327,7 @@ export class JobGuardRuntime {
       reason: string,
     ): Promise<PreToolDecision> => {
       try {
-        await this.enqueueAudit(sessionKey, {
+        await this.writeAudit(sessionKey, {
           t: now,
           jobId,
           fence,
@@ -442,7 +429,7 @@ export class JobGuardRuntime {
     }
 
     try {
-      await this.enqueueAudit(sessionKey, {
+      await this.writeAudit(sessionKey, {
         t: Date.now(),
         jobId: binding.jobId,
         fence: binding.fence,
@@ -541,7 +528,7 @@ export class JobGuardRuntime {
       reasonCode: string,
     ): Promise<PreStepDecision> => {
       try {
-        await this.enqueueAudit(sessionId, {
+        await this.writeAudit(sessionId, {
           t: now,
           turn: payload.turn,
           step: payload.step,

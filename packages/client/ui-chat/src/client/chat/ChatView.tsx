@@ -4,10 +4,11 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual'
 import type {
-  NodeKey, RenderEntry, RenderMessageImages,
+  ConversationSnapshot, NodeKey, RenderEntry, RenderMessageImages,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
+import { shallowEqual } from '@deepseek-ai/dsh-client-store'
 import {
   Button, IconChevronDownOutlineRegular, IconWarningOutlineRegular, MarkdownDelegateProvider, Modal, Toast,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -16,6 +17,7 @@ import type { ChatSnapshot } from '../contract/snapshot.ts'
 import { PendingSteeringBubble, PendingSubmissionBubble } from './MessageItem.tsx'
 import { ChatNodeSeat } from './ChatNodeSeat.tsx'
 import { ChatGroupSeat } from './ChatGroupSeat.tsx'
+import { maskChatEntries, sameChatEntries, type ChatRenderEntry } from './render-entry.ts'
 import {
   buildChatVirtualItems, chatVirtualItemKey, CHAT_VIRTUALIZATION_THRESHOLD,
   CHAT_VIRTUAL_INITIAL_VIEWPORT_HEIGHT, CHAT_VIRTUAL_OVERSCAN,
@@ -104,7 +106,7 @@ function ChatVirtualRow({ item, index, measureRef, useChatGroup, ...seatProps }:
           {...item.entry.groupPart === undefined ? {} : { groupPart: item.entry.groupPart }} />
       case 'group':
         return <ChatGroupSeat {...seatProps} measureRef={measureRef} dataIndex={index}
-          groupKey={item.entry.key} useChatGroup={useChatGroup} />
+          groupKey={item.entry.key} useChatGroup={useChatGroup} visibleMembers={item.entry.visibleMembers} />
       default:
         return assertNever(item.entry)
     }
@@ -171,15 +173,6 @@ const ChatNodeList = memo(function ChatNodeList({
 })
 
 /**
- * Filtered-node fallback anchor. Once a revert boundary or shadow range is
- * active, a key that no longer resolves in the node store cannot be proven to
- * sit outside the hidden spans, so the filter drops it instead of rendering a
- * withdrawn node. Named so the drop stays a deliberate decision, never an
- * accidental `undefined` comparison.
- */
-const UNRESOLVED_NODE_ANCHOR = Number.POSITIVE_INFINITY
-
-/**
  * The chat view slot entry: pure component over the composed props; each
  * ordered business Node crosses the keyed renderer seat.
  */
@@ -215,17 +208,26 @@ export function ChatView({
     if (revertFromSeq !== null && anchorSeq >= revertFromSeq) return true
     return revertShadowRanges.some(range => anchorSeq >= range.start && anchorSeq < range.end)
   }, [revertFromSeq, revertShadowRanges])
-  const visibleOrder = useMemo(() => {
-    if (revertFromSeq === null && revertShadowRanges.length === 0) return order
-    return order.filter(key =>
-      !revertHidden(nodeStore.get(key)?.anchorSeq ?? UNRESOLVED_NODE_ANCHOR))
-  }, [order, nodeStore, revertFromSeq, revertShadowRanges, revertHidden])
-  const groupedEntries = useConversation(snapshot => snapshot.views.grouped('chat')?.entries)
-  // A revert boundary falls back to the flat order: a group's members are
-  // observed by its own seat, so a partially hidden group cannot be sliced here.
-  const entries = useMemo<readonly RenderEntry[]>(() => visibleOrder === order && groupedEntries !== undefined
-    ? groupedEntries
-    : visibleOrder.map(key => ({ kind: 'node', key: key as NodeKey })), [groupedEntries, visibleOrder, order])
+  const masking = revertFromSeq !== null || revertShadowRanges.length > 0
+  const selectVisibleOrder = useCallback((snapshot: ChatSnapshot) => {
+    if (!masking) return snapshot.order
+    return snapshot.order.filter((key) => {
+      const node = snapshot.nodes.get(key)
+      return node !== undefined && !revertHidden(node.anchorSeq)
+    })
+  }, [masking, revertHidden])
+  const visibleOrder = useChat(selectVisibleOrder, masking ? shallowEqual : undefined)
+  const isCropped = visibleOrder.length !== order.length
+  const visibleKeys = useMemo(() => isCropped ? new Set(visibleOrder) : undefined, [isCropped, visibleOrder])
+  // Membership can change without changing the root entries. Read it on
+  // Conversation publication so even offscreen groups are masked before sizing.
+  const selectGroupedEntries = useCallback((snapshot: ConversationSnapshot) => {
+    const grouped = snapshot.views.grouped('chat')
+    return grouped === undefined || visibleKeys === undefined ? grouped?.entries : maskChatEntries(grouped, visibleKeys)
+  }, [visibleKeys])
+  const groupedEntries = useConversation(selectGroupedEntries, isCropped ? sameChatEntries : undefined)
+  const entries = useMemo<readonly ChatRenderEntry[]>(() => groupedEntries
+    ?? visibleOrder.map(key => ({ kind: 'node', key: key as NodeKey })), [groupedEntries, visibleOrder])
   // The rail's items are accumulated in the Chat snapshot, so this selector is
   // both the data and its change signal: the array identity moves only when a
   // Turn enters, leaves, or changes its preview.
@@ -238,10 +240,8 @@ export function ChatView({
   const railItems = useMemo(() => mergeTurnRailItems(
     turnNavigationItems,
     turnOutline,
-    revertFromSeq === null && revertShadowRanges.length === 0
-      ? undefined
-      : { anchorSeqOf: key => nodeStore.get(key)?.anchorSeq, isHidden: revertHidden },
-  ), [turnNavigationItems, turnOutline, revertFromSeq, revertShadowRanges, nodeStore, revertHidden])
+    masking ? { anchorSeqOf: key => nodeStore.get(key)?.anchorSeq, isHidden: revertHidden } : undefined,
+  ), [turnNavigationItems, turnOutline, masking, nodeStore, revertHidden])
   const inbox = useProjection('inbox') as unknown as InboxState | undefined
   // Workspace root off the session list row: path summaries display relative to it.
   const cwd = useSessions(s => s.byId[sessionId]?.cwd)

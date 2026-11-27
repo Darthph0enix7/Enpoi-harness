@@ -173,49 +173,6 @@ export function apply(ctx: ClientContext): void {
   })
 
   ctx.effect(() => {
-    const handle = createSidebarRightStore(() => defaultSeed(tabs))
-    // The runtime mints one instance of this handle per session (the scope key
-    // is the session id) and caches it per key. Each is adopted as it is minted,
-    // so a tab's own action reaches its session's store while another session
-    // is on screen, and that store's commits sync the Tab domain themselves.
-    // The same key restores the session's stored column and starts its debounced
-    // persistence; the stops run when this plugin unloads, so a pending write
-    // never outlives the seats it belongs to. Each Session Context generation
-    // owns one Store; background tab actions use the latest adoption.
-    const adoptions = new Map<SessionId, () => void>()
-    const persistences: Array<() => void> = []
-    const store: typeof handle = {
-      ...handle,
-      create: (scopeKey) => {
-        const instance = handle.create(scopeKey)
-        if (scopeKey !== undefined) {
-          const sessionId = scopeKey as SessionId
-          // A replaced Context generation hands its subscription and its
-          // persistence back before the new one takes over.
-          adoptions.get(sessionId)?.()
-          // The fork's surface storage restores the richer record — editor pane
-          // and navigation included — over the layout mirror the handle already
-          // applied, so both keys can hold the session and the fork's wins.
-          const stopPersistence = bindSurfacePersistence(
-            instance,
-            scopeKey,
-            surfaces,
-            id => controller.tabDomain.records(id as SessionId),
-            true,
-          )
-          const releaseAdoption = adopt(sessionId, instance)
-          persistences.push(stopPersistence)
-          adoptions.set(sessionId, () => {
-            stopPersistence()
-            releaseAdoption()
-          })
-        }
-        return { ...instance, clearPersisted() {
-          instance.clearPersisted()
-          if (scopeKey !== undefined) forget(scopeKey as SessionId)
-        } }
-      },
-    }
     const layout: ILayout = ctx.layout
     const injected: Omit<SidebarRightInjected, 'keyedHooks' | 'occurrence' | 'closeTab'> = {
       syncPresentation({ shown, track, fullscreen }) {
@@ -255,6 +212,47 @@ export function apply(ctx: ClientContext): void {
 
     const disposeTypes = [tabs.register(guideDefinition(t))]
     const disposeSeat = ctx.slots.inject('rightbar', function* () {
+      const handle = createSidebarRightStore(() => defaultSeed(tabs))
+      const activeBindings = new Map<SessionId, () => void>()
+      const store: typeof handle = {
+        ...handle,
+        create(scopeKey) {
+          if (scopeKey === undefined) return handle.create()
+          const sessionId = scopeKey as SessionId
+          activeBindings.get(sessionId)?.()
+          const instance = handle.create(scopeKey)
+          // The richer surface record takes precedence over the layout mirror.
+          const stopPersistence = bindSurfacePersistence(
+            instance, scopeKey, surfaces, id => controller.tabDomain.records(id as SessionId), true,
+          )
+          const releaseAdoption = adopt(sessionId, instance)
+          let detachScope: (() => void) | undefined
+          const release = (): void => {
+            if (activeBindings.get(sessionId) !== release) return
+            activeBindings.delete(sessionId)
+            stopPersistence()
+            instance.stopLayoutPersistence()
+            releaseAdoption()
+            detachScope?.()
+          }
+          activeBindings.set(sessionId, release)
+          const scope = ctx.sessions.binding(sessionId)?.ctx
+          if (scope !== undefined) {
+            const dispose = scope.effect(() => () => {
+              detachScope = undefined
+              release()
+            }, 'ui-sidebar-right: session store binding')
+            detachScope = () => { void dispose() }
+          }
+          return { ...instance, clearPersisted() {
+            if (activeBindings.get(sessionId) !== release) return
+            release()
+            instance.clearPersisted()
+            forget(sessionId)
+          } }
+        },
+      }
+      yield () => { for (const release of activeBindings.values()) release() }
       yield ctx.slots.register({
         name: 'rightbar',
         locale: NS,
@@ -336,9 +334,6 @@ export function apply(ctx: ClientContext): void {
       disposeGuide()
       disposeSeat()
       for (const dispose of disposeTypes.reverse()) dispose()
-      for (const stop of persistences) stop()
-      for (const release of adoptions.values()) release()
-      adoptions.clear()
     }
   }, 'ui-sidebar-right: seats and shipped tab type')
 }

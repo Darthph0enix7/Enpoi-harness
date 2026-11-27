@@ -2604,7 +2604,7 @@ export interface StreamableHttpConfig {
    * unique across live mcp-client instances.
    */
   serverName: string
-  /** MCP endpoint URL. */
+  /** MCP endpoint URL; requests never follow redirects. */
   url: string
   /** Additional headers attached to MCP requests. */
   headers: Record<string, string>
@@ -2624,7 +2624,7 @@ export interface StreamableHttpConfig {
   staticTools?: StaticMcpTool[]
   /** Publish static tools without network access; negotiate only for an authorized session. */
   lazyConnect?: boolean
-  /** Maximum cached lazy session connections (default 16). */
+  /** Maximum lazy connections, including those closing (default 16); capacity eviction never closes a busy connection. */
   lazySessionCacheMax?: number
   /** Idle period after which a lazy connection closes, in milliseconds (default 300000). */
   lazySessionIdleTtlMs?: number

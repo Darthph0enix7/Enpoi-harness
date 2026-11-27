@@ -2213,6 +2213,30 @@ describe('peer host service', () => {
     expect(value.receiptPersisted).toBe(false)
   })
 
+  it('refuses each switch before route evaluation when the selection receipt document cannot be loaded', async () => {
+    const routing = new FakeRoutingService()
+    const { ctx, peer } = await setup({
+      extraAliases: ['routed'],
+      routingAliases: ['routed'],
+      routingService: routing,
+    })
+    const participant = { kind: 'peer', name: 'laptop' } as const
+    const created = await peer.create({ alias: 'routed' as never, participant, provider: 'scripted', model: 'routed' })
+    const corrupt = '{"version":1,"receipts":[null]}\n'
+    writeFileSync(peer.receipts.path, corrupt)
+    const evaluate = vi.spyOn(routing, 'evaluate')
+    const select = vi.spyOn(ctx.sessionController, 'selectModel')
+    for (const requestId of ['sw-corrupt-retry', 'sw-corrupt-retry', 'sw-other-id']) {
+      await expect(peer.selectModel({
+        target: { kind: 'session', sessionId: created.target.sessionId },
+        participant, requestId: requestId as never, provider: 'scripted', model: 'switched',
+      })).rejects.toMatchObject({ code: 'peer/unavailable', details: { reason: 'receipt-store-unavailable' } })
+    }
+    expect(evaluate).not.toHaveBeenCalled()
+    expect(select).not.toHaveBeenCalled()
+    expect(readFileSync(peer.receipts.path, 'utf8')).toBe(corrupt)
+  })
+
   it('keeps legacy pairing behavior when no routing policy is present', async () => {
     const { peer } = await setup({ extraAliases: ['legacy'] })
     const participant = { kind: 'peer', name: 'laptop' } as const

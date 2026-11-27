@@ -6,10 +6,29 @@
  */
 
 import { createHash } from 'node:crypto'
-import { constants as fsConstants } from 'node:fs'
-import { lstat, mkdir, open } from 'node:fs/promises'
+import { constants as fsConstants, type Stats } from 'node:fs'
+import { lstat, mkdir, open, opendir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { JobGuardAuditRecord, JobGuardBudgetStopRecord } from './types.ts'
+
+/** Default maximum number of session audit files per directory. */
+export const DEFAULT_AUDIT_MAX_FILES = 1_024
+/** Default maximum total bytes in session audit files per directory (64 MiB). */
+export const DEFAULT_AUDIT_MAX_TOTAL_BYTES = 67_108_864
+
+interface AuditUsage {
+  files: number
+  bytes: number
+}
+
+interface AuditDirectory {
+  tail: Promise<void>
+  usage: AuditUsage | undefined
+}
+
+// All callers using the same resolved path share the inventory and append queue.
+const auditDirectories = new Map<string, AuditDirectory>()
+const auditFileName = /^(?:~empty|(?:[A-Za-z0-9._-]|~[0-9A-F]{4})+)\.jsonl$/u
 
 /**
  * Serialize JSON with object keys ordered by UTF-16 code units, including numeric-looking keys.
@@ -72,9 +91,8 @@ export function encodeAuditSegment(raw: string): string {
  * Ensure `dir` exists as a real, non-symlink directory with mode `0o700`.
  */
 async function ensurePrivateAuditDir(dir: string): Promise<void> {
-  const resolved = resolve(dir)
   try {
-    const info = await lstat(resolved)
+    const info = await lstat(dir)
     if (!info.isDirectory() || (info.mode & 0o777) !== 0o700) {
       throw new Error('audit directory is not a regular directory')
     }
@@ -82,49 +100,52 @@ async function ensurePrivateAuditDir(dir: string): Promise<void> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
-  await mkdir(resolved, { recursive: true, mode: 0o700 })
-  const created = await lstat(resolved)
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  const created = await lstat(dir)
   /* v8 ignore next 3 -- mkdir created this directory immediately above */
   if (!created.isDirectory() || (created.mode & 0o777) !== 0o700) {
     throw new Error('audit directory could not be verified')
   }
 }
 
-/**
- * Append one JSONL line to a bounded `0o600` regular file under `auditDir`.
- * Rejects symlinks, non-regular files, and writes that would exceed `maxBytes`.
- */
-async function appendBoundedPrivateFile(
-  auditDir: string,
-  sessionKey: string,
-  record: object,
-  maxBytes: number,
-): Promise<void> {
-  await ensurePrivateAuditDir(auditDir)
-  const filePath = join(resolve(auditDir), `${encodeAuditSegment(sessionKey)}.jsonl`)
-  try {
-    const existing = await lstat(filePath)
-    if (existing.isSymbolicLink() || !existing.isFile()) {
-      throw new Error('audit file path is not a regular file')
+async function inventory(dir: string): Promise<AuditUsage> {
+  const usage = { files: 0, bytes: 0 }
+  for await (const entry of await opendir(dir)) {
+    if (!entry.isFile() || !auditFileName.test(entry.name)) continue
+    const info = await lstat(join(dir, entry.name))
+    // Count invalid-mode files too: an unsuccessful creation may leave one behind.
+    if (info.isFile() && info.nlink === 1) {
+      usage.files += 1
+      usage.bytes += info.size
     }
+  }
+  return usage
+}
+
+async function statAuditTarget(path: string): Promise<Stats | undefined> {
+  try {
+    return await lstat(path)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
+}
 
-  const line = `${JSON.stringify(record)}\n`
-  const lineBytes = Buffer.byteLength(line, 'utf8')
+function assertPrivateAuditFile(info: Stats): void {
+  if (!info.isFile()) throw new Error('audit file is not a regular file')
+  if ((info.mode & 0o777) !== 0o600 || info.nlink !== 1) throw new Error('audit file is not private')
+}
+
+async function appendPrivateAuditFile(filePath: string, line: string, existing: Stats | undefined): Promise<void> {
+  const create = existing === undefined ? fsConstants.O_CREAT | fsConstants.O_EXCL : 0
   /* v8 ignore next -- O_NOFOLLOW fallback only runs on platforms lacking the flag */
-  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_APPEND | fsConstants.O_NONBLOCK | (fsConstants.O_NOFOLLOW ?? 0)
+  const flags = fsConstants.O_WRONLY | create | fsConstants.O_APPEND | fsConstants.O_NONBLOCK | (fsConstants.O_NOFOLLOW ?? 0)
   const handle = await open(filePath, flags, 0o600)
   try {
     const info = await handle.stat()
-    /* v8 ignore next 3 -- defensive check against FIFO/device race after lstat */
-    if (!info.isFile()) {
-      throw new Error('audit handle is not a regular file')
-    }
-    if ((info.mode & 0o777) !== 0o600 || info.nlink !== 1) throw new Error('audit file is not private')
-    if (info.size + lineBytes > maxBytes) {
-      throw new Error('session audit file byte limit exceeded')
+    assertPrivateAuditFile(info)
+    /* v8 ignore next 3 -- rejects external mutation between lstat and open */
+    if (existing !== undefined && (info.size !== existing.size || info.ino !== existing.ino || info.dev !== existing.dev)) {
+      throw new Error('audit file changed before append')
     }
     await handle.writeFile(line, 'utf8')
     await handle.sync()
@@ -134,17 +155,54 @@ async function appendBoundedPrivateFile(
 }
 
 /**
- * Write a sanitized audit record to the bounded `0600` audit file.
- * @param options - audit directory, byte ceiling, and session key.
+ * Append and sync a sanitized record without deleting or rotating existing logs.
+ * Use one writer process and one resolved path per private audit directory.
+ * @param options - audit directory, storage ceilings, and session key.
  * @param record - sanitized record (must contain no raw arguments or secrets).
  */
 export async function writeDurableAudit(
   options: {
     auditDir: string
     auditMaxBytes: number
+    auditMaxFiles?: number
+    auditMaxTotalBytes?: number
     sessionKey: string
   },
   record: JobGuardAuditRecord | JobGuardBudgetStopRecord,
 ): Promise<void> {
-  await appendBoundedPrivateFile(options.auditDir, options.sessionKey, record, options.auditMaxBytes)
+  const { auditMaxBytes, auditMaxFiles = DEFAULT_AUDIT_MAX_FILES, auditMaxTotalBytes = DEFAULT_AUDIT_MAX_TOTAL_BYTES, sessionKey } = options
+  const dir = resolve(options.auditDir)
+  let directory = auditDirectories.get(dir)
+  if (directory === undefined) {
+    directory = { tail: Promise.resolve(), usage: undefined }
+    auditDirectories.set(dir, directory)
+  }
+  const state = directory
+  const next = state.tail.then(async () => {
+    await ensurePrivateAuditDir(dir)
+    const usage = state.usage ??= await inventory(dir)
+    const filePath = join(dir, `${encodeAuditSegment(sessionKey)}.jsonl`)
+    const existing = await statAuditTarget(filePath)
+    if (existing !== undefined) assertPrivateAuditFile(existing)
+    const line = `${JSON.stringify(record)}\n`
+    const lineBytes = Buffer.byteLength(line, 'utf8')
+    if (lineBytes > auditMaxBytes - (existing?.size ?? 0)) {
+      throw new Error('session audit file byte limit exceeded')
+    }
+    const files = usage.files + (existing === undefined ? 1 : 0)
+    if (files > auditMaxFiles) throw new Error('audit directory file count limit exceeded')
+    if (lineBytes > auditMaxTotalBytes - usage.bytes) throw new Error('audit directory byte limit exceeded')
+
+    try {
+      await appendPrivateAuditFile(filePath, line, existing)
+    } catch (error) {
+      // A failed append may have created the file or written bytes before failing.
+      state.usage = undefined
+      throw error
+    }
+    usage.files = files
+    usage.bytes += lineBytes
+  })
+  state.tail = next.catch(() => undefined)
+  await next
 }

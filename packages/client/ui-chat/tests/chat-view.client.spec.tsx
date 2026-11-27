@@ -33,6 +33,7 @@ import { createChatStore } from '../src/client/stores.ts'
 import { derivePresentationPolicy } from '../src/client/presentation-policy.ts'
 import { ChatView } from '../src/client/chat/ChatView.tsx'
 import { ChatNodeSeat } from '../src/client/chat/ChatNodeSeat.tsx'
+import { RevertTray } from '../src/client/chat/RevertTray.tsx'
 import { useTurnDataValue } from '../src/client/chat/use-turn-data.ts'
 import { bindDisclosure } from '../src/client/chat/use-disclosure.ts'
 import { en, zh } from '../src/client/locale.ts'
@@ -52,6 +53,7 @@ import type { TurnProcessSpec } from '../src/client/contract/turn-process.ts'
 import { chatSnapshotFixture } from './chat-snapshot-fixture.client.ts'
 import { installTurnNavigatorObserver } from './turn-navigator-fixture.ts'
 import { ConversationGroupStore } from '../../ui-conversation/src/client/conversation/group-store.ts'
+import { zh as conversationZh } from '../../ui-conversation/src/client/locales.ts'
 
 function installGroupedSnapshot(
   builder: ChatSnapshotBuilder, state: ProcessState, groups: ConversationGroupStore<ProcessGroupData>, source: ChatSnapshot,
@@ -800,6 +802,119 @@ describe('Chat node rendering', () => {
 })
 
 describe('ChatView', () => {
+  it('keeps the grouped prefix mounted while the Revert Tray can fork or restore the hidden turn', () => {
+    const answer = assistant(4, 'retained answer', 1, 2)
+    const groups = new ConversationGroupStore<ProcessGroupData>()
+    const chat = installGroupedSnapshot(new ChatSnapshotBuilder(), new ProcessState(), groups, chatSnapshotFixture({
+      nodes: [
+        userInTurn(1, 'retained question', 1), reasoningAssistant(2, 'retained analysis', 1),
+        toolResult(3, 'retained-tool'), { ...answer, blocks: [{ kind: 'reasoning', text: 'final analysis' }, ...answer.blocks] },
+        userInTurn(6, 'withdrawn question', 2), reasoningAssistant(7, 'withdrawn analysis', 2),
+        assistant(8, 'withdrawn answer', 2, 2),
+      ],
+      turnEnds: new Map([[1, 5], [2, 9]]),
+    }))
+    const h = makeHarness({ chat })
+    h.setGrouped(groups)
+    h.setTranscriptView('verbose')
+    const restore = vi.fn(() => { h.setSession({ revertFromSeq: null }) })
+    const view = render(<>
+      <h.ChatView {...h.props} />
+      <RevertTray {...h.props} t={makeTranslate(conversationZh, commonZh)} session={sessionSnapshot()}
+        input={{ draft: '', draftRev: 0, phase: 'plain', attachmentIds: [], occurrences: [], queue: [] }}
+        revertRestore={restore} resolveFileConflict={vi.fn()} />
+    </>)
+    const question = view.getByText('retained question')
+    const response = view.getByText('retained answer')
+    const tool = view.getByTestId('tool-seat-retained-tool')
+    const group = tool.closest('[data-chat-group-key]')
+    expect(group).not.toBeNull()
+    expect(response.closest('[data-chat-group-part="response"]')).not.toBeNull()
+    const transcript = within(view.container.querySelector<HTMLElement>('[data-chat-flow]')!)
+    act(() => { h.setSession({ revertFromSeq: 6 }) })
+    expect(transcript.queryByText('withdrawn question')).toBeNull()
+    expect(transcript.queryByText('withdrawn answer')).toBeNull()
+    expect(view.container.querySelectorAll('[data-chat-group-key]')).toHaveLength(1)
+    expect(transcript.getByText('retained question')).toBe(question)
+    expect(transcript.getByText('retained answer')).toBe(response)
+    expect(transcript.getByTestId('tool-seat-retained-tool')).toBe(tool)
+    expect(tool.closest('[data-chat-group-key]')).toBe(group)
+
+    fireEvent.click(view.getByRole('button', { name: '已回退消息 (1)' }))
+    expect(view.getByText('withdrawn question')).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: '分支' }))
+    expect(h.forkAt).toHaveBeenCalledWith(6)
+    fireEvent.click(view.getByRole('button', { name: '恢复' }))
+    expect(restore).toHaveBeenCalledWith()
+    expect(view.queryByRole('button', { name: '已回退消息 (1)' })).toBeNull()
+    expect(transcript.getByText('withdrawn question')).toBeTruthy()
+    expect(transcript.getByText('withdrawn answer')).toBeTruthy()
+    expect(transcript.getByText('retained question')).toBe(question)
+    expect(transcript.getByText('retained answer')).toBe(response)
+    expect(transcript.getByTestId('tool-seat-retained-tool')).toBe(tool)
+    expect(tool.closest('[data-chat-group-key]')).toBe(group)
+  })
+
+  it('masks part of an open process group without publishing its unfiltered live title', () => {
+    const groups = new ConversationGroupStore<ProcessGroupData>()
+    const chat = installGroupedSnapshot(new ChatSnapshotBuilder(), new ProcessState(), groups, chatSnapshotFixture({
+      nodes: [userInTurn(1, 'current question', 2), reasoningAssistant(2, 'analysis', 2), toolResult(3, 'visible-tool', 'read')],
+      runningCalls: [runningCall('shadowed-tool')],
+      turnTimings: new Map([[2, { startTime: 0 }]]),
+    }))
+    const h = makeHarness({ chat, running: true })
+    h.setGrouped(groups)
+    const view = render(<h.ChatView {...h.props} />)
+    const group = view.container.querySelector<HTMLElement>('[data-chat-group-key]')!
+    const entry = groups.entries.find(entry => entry.kind === 'group')!
+    const record = groups.groupSource(entry.key).getSnapshot()!
+    const header = within(group).getByRole('button', { name: '正在运行命令' })
+    fireEvent.click(header)
+    const tool = within(group).getByTestId('tool-seat-visible-tool')
+    expect(within(group).getByTestId('tool-seat-shadowed-tool')).toBeTruthy()
+    expect(header.getAttribute('data-process-activity')).toBe('commands')
+
+    // A temporary revert slices a running group; committing keeps the same members masked.
+    act(() => { h.setSession({ revertFromSeq: 4 }) })
+    const expectMasked = () => {
+      expect(view.container.querySelector('[data-chat-group-key]')).toBe(group)
+      expect(within(group).getByTestId('tool-seat-visible-tool')).toBe(tool)
+      expect(view.queryByTestId('tool-seat-shadowed-tool')).toBeNull()
+      expect(group.querySelector('[data-process-activity]')).toBeNull()
+    }
+    expectMasked()
+    act(() => {
+      h.setSession({ revertFromSeq: null, revertShadowRanges: [{ start: 4, end: Number.MAX_SAFE_INTEGER + 1 }] })
+    })
+    expectMasked()
+    // Group membership can change even when the projected root array is unchanged.
+    const rootEntries = groups.entries
+    const setGroup = (snapshot: GroupSnapshot<ProcessGroupData>) => {
+      act(() => {
+        groups.prepareAndInstall({ groups: { kind: 'apply', upserts: [snapshot], removes: [] } }, key => chat.nodes.get(key))
+        groups.publish()
+        h.setGrouped(groups)
+      })
+    }
+    setGroup({ ...record, members: record.members.slice(0, -1), data: {
+      ...record.data, summary: { counts: [], running: undefined, runningDetail: '' },
+    } })
+    expect(groups.entries).toBe(rootEntries)
+    expect(group.querySelector('[data-process-activity]')).not.toBeNull()
+    setGroup(record)
+    expectMasked()
+    act(() => {
+      h.setSession({ revertShadowRanges: [{ start: 2, end: 3 }, { start: 4, end: Number.MAX_SAFE_INTEGER + 1 }] })
+    })
+    expectMasked()
+    expect(within(group).queryByText('analysis')).toBeNull()
+    act(() => { h.setSession({ revertShadowRanges: [] }) })
+    expect(view.container.querySelector('[data-chat-group-key]')).toBe(group)
+    expect(within(group).getByTestId('tool-seat-visible-tool')).toBe(tool)
+    expect(within(group).getByTestId('tool-seat-shadowed-tool')).toBeTruthy()
+    expect(within(group).getByRole('button', { name: '正在运行命令' }).getAttribute('aria-expanded')).toBe('true')
+  })
+
   it('renders only referenced Nodes without deleting unreferenced Node data', () => {
     const snapshot = chatSnapshotFixture({ nodes: [user(1, 'included'), user(2, 'omitted')] })
     const h = makeHarness({}, {}, snapshot)
@@ -816,6 +931,9 @@ describe('ChatView', () => {
     expect(view.getByText('included')).toBeTruthy()
     expect(view.queryByText('omitted')).toBeNull()
     expect(snapshot.nodes.get(omitted)).toBeDefined()
+    act(() => { h.setSession({ revertFromSeq: 3, revertShadowRanges: [{ start: 1, end: 2 }] }) })
+    expect(view.queryByText('included')).toBeNull()
+    expect(view.queryByText('omitted')).toBeNull()
   })
 
   it('keeps grouped Node instances mounted across presentation modes and group data updates', () => {
@@ -4396,6 +4514,40 @@ describe('ChatView', () => {
 
 describe('ChatView virtualization', () => {
   const longTranscript = () => Array.from({ length: 240 }, (_, index) => user(index + 1, `message ${String(index + 1)}`))
+
+  it('keeps an in-window group mounted when a revert drops the list below the virtual threshold', () => {
+    const groups = new ConversationGroupStore<ProcessGroupData>()
+    const chat = installGroupedSnapshot(new ChatSnapshotBuilder(), new ProcessState(), groups, chatSnapshotFixture({
+      nodes: [
+        userInTurn(1, 'opening question', 1), reasoningAssistant(2, 'analysis', 1), toolResult(3, 'opening-tool'),
+        ...longTranscript().slice(4),
+      ],
+      turnEnds: new Map([[1, 4]]),
+    }))
+    const h = makeHarness({ chat })
+    h.setGrouped(groups)
+    h.setTranscriptView('verbose')
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
+    const view = render(<h.ChatView {...h.props} />)
+    const flow = view.container.querySelector<HTMLElement>('[data-chat-flow]')!
+    const group = flow.querySelector('[data-chat-group-key]')
+    const tool = view.getByTestId('tool-seat-opening-tool')
+    expect(flow.hasAttribute('data-chat-virtual')).toBe(true)
+    expect(group?.hasAttribute('data-index')).toBe(true)
+    expect(view.getByText('message 5')).toBeTruthy()
+
+    act(() => { h.setSession({ revertFromSeq: 5 }) })
+    expect(flow.hasAttribute('data-chat-virtual')).toBe(false)
+    expect(view.queryByText('message 5')).toBeNull()
+    expect(flow.querySelector('[data-chat-group-key]')).toBe(group)
+    expect(view.getByTestId('tool-seat-opening-tool')).toBe(tool)
+
+    act(() => { h.setSession({ revertFromSeq: null }) })
+    expect(flow.hasAttribute('data-chat-virtual')).toBe(true)
+    expect(flow.querySelector('[data-chat-group-key]')).toBe(group)
+    expect(view.getByTestId('tool-seat-opening-tool')).toBe(tool)
+    expect(view.getByText('message 5')).toBeTruthy()
+  })
 
   it('renders only the visible window and keeps the scrollable span for a long transcript', () => {
     const h = makeHarness({ nodes: longTranscript() })

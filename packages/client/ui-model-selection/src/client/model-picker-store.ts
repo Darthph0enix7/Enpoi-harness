@@ -1,24 +1,27 @@
-/**
- * Model Picker Persistent Preferences Store (OpenChamber Model Picker UX)
- * Manages favorites, recents, provider ordering, and collapsed groups.
- */
+/** Browser cache and same-window bridge for every mounted model picker. */
+import type { Context } from '@deepseek-ai/cordis'
+import {
+  applyPickerEdit, decodePickerPreferences, ModelPickerPreferences, PICKER_SETTINGS_NAMESPACE,
+  type ModelRef, type PickerEdit, type PickerPreferences,
+} from './model-picker-preferences.ts'
 
 const KEY_FAVORITES = 'dsh_model_favorites_v2'
 const KEY_RECENTS = 'dsh_model_recents_v2'
 const KEY_PROVIDER_ORDER = 'dsh_provider_order_v2'
 const KEY_COLLAPSED_GROUPS = 'dsh_collapsed_groups_v2'
 
-export interface ModelRef {
-  provider: string
-  modelId: string
-}
+const PICKER_PREFERENCES_REQUEST = 'dsh:model-picker-prefs-request'
+/** Browser notification shared with local model preference writers. */
+export const PICKER_PREFERENCES_CHANGED = 'dsh:model-picker-prefs-changed'
+
+type PreferenceRequest = CustomEvent<{ edit?: PickerEdit; snapshot?: PickerPreferences }>
 
 function safeGetJson<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key)
     if (!raw) return fallback
     return JSON.parse(raw) as T
-  } catch {
+  } catch (_error) {
     return fallback
   }
 }
@@ -26,101 +29,74 @@ function safeGetJson<T>(key: string, fallback: T): T {
 function safeSetJson(key: string, value: unknown): void {
   try {
     localStorage.setItem(key, JSON.stringify(value))
-    window.dispatchEvent(new CustomEvent('dsh:model-picker-prefs-changed', { detail: { key } }))
-  } catch {
-    // Local storage disabled or quota exceeded
-  }
-
-  // Cross-device server persistence for favorites and provider ordering
-  if (key === KEY_FAVORITES || key === KEY_PROVIDER_ORDER) {
-    const prefField = key === KEY_FAVORITES ? 'favorites' : 'providerOrder'
-    void fetch('/api/settings.mutate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        type: 'client-request',
-        method: 'settings.mutate',
-        rpcId: `sync-${prefField}`,
-        payload: {
-          args: {
-            ns: 'enpoi-orchestration',
-            ops: [{ op: 'set', path: ['uiPreferences', prefField], value }],
-          },
-        },
-      }),
-    }).catch(() => {})
+  } catch (_error) {
+    // Storage disabled or quota exceeded; the in-flight view stays usable.
   }
 }
 
-// Global server sync on module import: pulls cross-device preferences without blocking local 0ms render
-if (typeof window !== 'undefined') {
-  const shared = (globalThis as { __dshSettingsDescribe?: unknown }).__dshSettingsDescribe
-  const readNamespaces = async (): Promise<unknown> => {
-    if (typeof shared === 'function') {
-      return (await (shared as () => Promise<{ namespaces?: unknown } | undefined>)())?.namespaces
-    }
-    const res = await fetch('/api/settings.describe', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        type: 'client-request',
-        method: 'settings.describe',
-        rpcId: 'prime-picker-prefs',
-        payload: { args: {} },
-      }),
-    })
-    if (!res.ok) return undefined
-    const json: unknown = await res.json()
-    return (json as { result?: { value?: { namespaces?: unknown } } } | null)?.result?.value?.namespaces
+function readCache(): PickerPreferences {
+  return decodePickerPreferences({
+    favorites: safeGetJson(KEY_FAVORITES, null),
+    providerOrder: safeGetJson(KEY_PROVIDER_ORDER, null),
+  })
+}
+
+function writeCache(value: PickerPreferences): void {
+  safeSetJson(KEY_FAVORITES, value.favorites)
+  safeSetJson(KEY_PROVIDER_ORDER, value.providerOrder)
+}
+
+function changed(): void {
+  window.dispatchEvent(new CustomEvent(PICKER_PREFERENCES_CHANGED))
+}
+
+/**
+ * Connect the existing picker surfaces to one synchronizer for this plugin lifetime.
+ * @param ctx - Client context with the generated settings Remote.
+ * @returns the disposer for the browser bridge and Remote subscriptions.
+ */
+export function mountPickerPreferences(ctx: Context): () => void {
+  const prefs = new ModelPickerPreferences(ctx.remote.settings, { read: readCache, write: writeCache, changed })
+  const onRequest = (event: Event): void => {
+    const { detail } = event as PreferenceRequest
+    if (detail.edit !== undefined) prefs.edit(detail.edit)
+    detail.snapshot = prefs.getSnapshot()
   }
-  void readNamespaces()
-    .then((namespaces) => {
-      const orch = Array.isArray(namespaces)
-        ? (namespaces as Array<{ ns?: string; value?: { uiPreferences?: { favorites?: ModelRef[]; providerOrder?: string[] } }; user?: { uiPreferences?: { favorites?: ModelRef[]; providerOrder?: string[] } } }>).find(n => n.ns === 'enpoi-orchestration')
-        : undefined
-      const prefs = orch?.value?.uiPreferences ?? orch?.user?.uiPreferences
-      if (prefs?.favorites && Array.isArray(prefs.favorites)) {
-        localStorage.setItem(KEY_FAVORITES, JSON.stringify(prefs.favorites))
-        window.dispatchEvent(new CustomEvent('dsh:model-picker-prefs-changed', { detail: { key: KEY_FAVORITES } }))
-      }
-      if (prefs?.providerOrder && Array.isArray(prefs.providerOrder)) {
-        localStorage.setItem(KEY_PROVIDER_ORDER, JSON.stringify(prefs.providerOrder))
-        window.dispatchEvent(new CustomEvent('dsh:model-picker-prefs-changed', { detail: { key: KEY_PROVIDER_ORDER } }))
-      }
-    })
-    .catch(() => {})
-}
-
-/** Check if a model is favorited. */
-export function isModelFavorite(provider: string, modelId: string): boolean {
-  const favorites = safeGetJson<ModelRef[]>(KEY_FAVORITES, [])
-  return favorites.some(f => f.provider === provider && f.modelId === modelId)
-}
-
-/** Toggle favorite on/off. */
-export function toggleModelFavorite(provider: string, modelId: string): boolean {
-  const favorites = safeGetJson<ModelRef[]>(KEY_FAVORITES, [])
-  const idx = favorites.findIndex(f => f.provider === provider && f.modelId === modelId)
-  let isFav = false
-  if (idx >= 0) {
-    favorites.splice(idx, 1)
-    isFav = false
-  } else {
-    favorites.push({ provider, modelId })
-    isFav = true
+  window.addEventListener(PICKER_PREFERENCES_REQUEST, onRequest)
+  const offSettings = ctx.remote.$on('settings/document-updated', (ns, revision) => {
+    if (ns === PICKER_SETTINGS_NAMESPACE) prefs.refresh(revision)
+  })
+  const offReset = ctx.on('connection/reset', () => { prefs.reset() })
+  prefs.refresh()
+  return () => {
+    offReset()
+    offSettings()
+    window.removeEventListener(PICKER_PREFERENCES_REQUEST, onRequest)
+    prefs.dispose()
   }
-  safeSetJson(KEY_FAVORITES, favorites)
-  return isFav
 }
 
-/** Get list of favorite models. */
-export function getFavoriteModels(): ModelRef[] {
-  return safeGetJson<ModelRef[]>(KEY_FAVORITES, [])
+/** @returns the current view, including local edits not yet confirmed by the Host. */
+export function getPickerPreferences(): PickerPreferences {
+  const detail: PreferenceRequest['detail'] = {}
+  window.dispatchEvent(new CustomEvent(PICKER_PREFERENCES_REQUEST, { detail }))
+  return detail.snapshot ?? readCache()
 }
 
-/** Reorder favorite models. */
-export function setFavoriteModels(favorites: ModelRef[]): void {
-  safeSetJson(KEY_FAVORITES, favorites)
+/**
+ * Request one edit; without an active Settings Remote the picker stays local.
+ * @param edit - the membership or move requested by the user.
+ */
+export function editPickerPreferences(edit: PickerEdit): void {
+  const detail: PreferenceRequest['detail'] = { edit }
+  window.dispatchEvent(new CustomEvent(PICKER_PREFERENCES_REQUEST, { detail }))
+  if (detail.snapshot !== undefined) return
+  const base = readCache()
+  const next = applyPickerEdit(base, edit)
+  if (next !== base) {
+    writeCache(next)
+    changed()
+  }
 }
 
 /** Get recent models list (up to 6). */
@@ -135,16 +111,7 @@ export function recordRecentModel(provider: string, modelId: string): void {
   recents.unshift({ provider, modelId })
   if (recents.length > 6) recents = recents.slice(0, 6)
   safeSetJson(KEY_RECENTS, recents)
-}
-
-/** Get custom provider order. */
-export function getProviderOrder(): string[] {
-  return safeGetJson<string[]>(KEY_PROVIDER_ORDER, [])
-}
-
-/** Set custom provider order. */
-export function setProviderOrder(order: string[]): void {
-  safeSetJson(KEY_PROVIDER_ORDER, order)
+  changed()
 }
 
 /** Toggle group collapse state. */
@@ -160,6 +127,7 @@ export function toggleGroupCollapsed(groupId: string): boolean {
     isNowCollapsed = true
   }
   safeSetJson(KEY_COLLAPSED_GROUPS, collapsed)
+  changed()
   return isNowCollapsed
 }
 
