@@ -71,6 +71,33 @@ export function recordRpcId(record: PeerEventRecord): string | undefined {
   return typeof rpcId === 'string' ? rpcId : undefined
 }
 
+/** Prefix the host puts on the durable `rpcId` of a peer-originated prompt. */
+const PEER_PROMPT_RPC_PREFIX = 'peer.prompt:'
+
+/**
+ * Read the caller's request id from a prompt admission record.
+ *
+ * The host rewrites the durable `rpcId` of a peer prompt to
+ * `peer.prompt:"<alias>":<requestId>` (see `packages/api/peer/src/host.ts`
+ * `peerPromptRpcId`), so the caller's own id is the part after the alias. A
+ * record that is not a peer prompt carries its `rpcId` verbatim.
+ * @param record - durable event record.
+ * @returns the caller's request id, or undefined when the record is not a prompt admission.
+ */
+export function recordPromptRequestId(record: PeerEventRecord): string | undefined {
+  const raw = recordRpcId(record)
+  if (raw === undefined) return undefined
+  if (!raw.startsWith(PEER_PROMPT_RPC_PREFIX)) return raw
+  const rest = raw.slice(PEER_PROMPT_RPC_PREFIX.length)
+  if (!rest.startsWith('"')) return raw
+  // `"<alias>":<requestId>`; the alias is a JSON string, so its closing quote
+  // is followed by the separator colon.
+  const separator = rest.indexOf('":')
+  if (separator < 0) return raw
+  const requestId = rest.slice(separator + 2)
+  return requestId === '' ? undefined : requestId
+}
+
 /** Read `data.source.participant` from a `user/message` record. */
 export function recordParticipant(record: PeerEventRecord): { readonly kind?: string; readonly name?: string } | undefined {
   if (record.type !== 'user/message') return undefined

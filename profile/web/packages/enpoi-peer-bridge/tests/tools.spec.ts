@@ -106,6 +106,10 @@ interface HostOptions {
   readonly pairingDoc?: string
   /** Capabilities the scripted host advertises (default just `state-latch`). */
   readonly capabilities?: readonly string[]
+  /** Store the host-rewritten durable rpcId (`peer.prompt:"<alias>":<id>`) instead of the raw id. */
+  readonly hostPrefixedRpcId?: boolean
+  /** Emit one complete settled snapshot carrying our turn, then close the generation with a gap. */
+  readonly coldSettled?: boolean
   /** Fail `peer.create` with this peer error instead of binding. */
   readonly createFailure?: { readonly code: string; readonly message: string }
   readonly lostInput?: 'create' | 'prompt'
@@ -256,6 +260,9 @@ function createHarness(options: HostOptions = {}) {
     }
   }) as unknown as typeof fetch
 
+  const admissionRpcId = (): string => options.hostPrefixedRpcId === true
+    ? `peer.prompt:"scratch":${captured.requestId ?? ''}`
+    : String(captured.requestId)
   let followGen = 0
   const socketFactory = (): PeerWebSocket => new FakeSocket((socket, streamId) => {
     followGen += 1
@@ -267,6 +274,22 @@ function createHarness(options: HostOptions = {}) {
     const settled: PeerExecutionState = {
       latch: 'idle', since: 20, source: 'host-latch', activeDescendants: 0,
       descendantsExact: true, pendingAsks: [],
+    }
+    if (options.coldSettled === true) {
+      // A target that already finished: the host's opening snapshot is the
+      // whole history (admission, answer, terminal) and the generation closes.
+      socket.frame(streamId, {
+        ...SNAPSHOT,
+        cursor: 12,
+        state: settled,
+        records: [
+          { seq: 10, time: 4, type: 'user/message', data: { source: { kind: 'user', rpcId: admissionRpcId() }, content: [{ type: 'text', text: 'run it' }] } },
+          { seq: 11, time: 5, type: 'assistant/message', data: { turn: ourTurn, message: { content: [{ type: 'text', text: 'remote answer text' }] } } },
+          { seq: 12, time: 6, type: 'turn/end', data: { turn: ourTurn, reason: { kind: 'completed' } } },
+        ],
+      })
+      socket.frame(streamId, { type: 'gap', fromSeq: 13, toSeq: null, reason: 'upstream-closed', resync: 'refollow-and-page' })
+      return
     }
     if (options.resumeFlow === true && followGen > 1) {
       // The resume generation: the same turn replays from its admission to its
@@ -281,7 +304,7 @@ function createHarness(options: HostOptions = {}) {
       })
       socket.frame(streamId, {
         type: 'event',
-        record: { seq: 10, time: 4, type: 'user/message', data: { source: { kind: 'user', rpcId: captured.requestId }, content: [{ type: 'text', text: 'run it' }] } },
+        record: { seq: 10, time: 4, type: 'user/message', data: { source: { kind: 'user', rpcId: admissionRpcId() }, content: [{ type: 'text', text: 'run it' }] } },
         cursor: 10,
       })
       socket.frame(streamId, {
@@ -343,7 +366,7 @@ function createHarness(options: HostOptions = {}) {
     })
     socket.frame(streamId, {
       type: 'event',
-      record: { seq: 10, time: 4, type: 'user/message', data: { source: { kind: 'user', rpcId: captured.requestId }, content: [{ type: 'text', text: 'run it' }] } },
+      record: { seq: 10, time: 4, type: 'user/message', data: { source: { kind: 'user', rpcId: admissionRpcId() }, content: [{ type: 'text', text: 'run it' }] } },
       cursor: 10,
     })
     if (options.holdFollow === true || options.thirdPartyOnly === true) return
@@ -363,7 +386,7 @@ function createHarness(options: HostOptions = {}) {
         cursor: 12,
         state: settled,
         records: [
-          { seq: 10, time: 4, type: 'user/message', data: { source: { kind: 'user', rpcId: captured.requestId }, content: [{ type: 'text', text: 'run it' }] } },
+          { seq: 10, time: 4, type: 'user/message', data: { source: { kind: 'user', rpcId: admissionRpcId() }, content: [{ type: 'text', text: 'run it' }] } },
           { seq: 11, time: 5, type: 'assistant/message', data: { turn: ourTurn, message: { content: [{ type: 'text', text: 'remote answer text' }] } } },
           { seq: 12, time: 6, type: 'turn/end', data: { turn: ourTurn, reason: { kind: 'completed' } } },
         ],
@@ -672,6 +695,18 @@ describe('enpoi-peer-bridge tools', () => {
       content: [{ type: 'text', text: 'do the thing' }],
       hopCount: 0,
     })
+  })
+
+  it('peer_ask settles when the host stored its prefixed prompt rpcId', async () => {
+    const harness = createHarness({ hostPrefixedRpcId: true })
+    const result = await harness.tools.get('peer_ask')!.execute({ alias: 'scratch', message: 'do the thing' }, harness.exec)
+    expect(result).toMatchObject({ ok: true, turn: 1, terminal: 'completed', answer: 'remote answer text' })
+  })
+
+  it('peer_ask returns the answer when the settled target closes after the opening snapshot', async () => {
+    const harness = createHarness({ hostPrefixedRpcId: true, coldSettled: true })
+    const result = await harness.tools.get('peer_ask')!.execute({ alias: 'scratch', message: 'do the thing' }, harness.exec)
+    expect(result).toMatchObject({ ok: true, settled: true, turn: 1, terminal: 'completed', answer: 'remote answer text' })
   })
 
   it('peer_ask forwards the pairing create routing to the host verbatim', async () => {

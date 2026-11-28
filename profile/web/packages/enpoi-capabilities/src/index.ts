@@ -105,6 +105,13 @@ export interface OrchestrationMcpServer {
   toolCallTimeoutMs?: number
   apiKeyEnv?: string
   /**
+   * True for a server owned by the upstream `mcp-manager` (Settings → MCP,
+   * `ctx.mcpManager`) rather than this fork's catalog. Its lifecycle belongs
+   * to the manager, so the capability guard treats it as always mounted and
+   * never tries to spawn a second client for it.
+   */
+  managed?: boolean
+  /**
    * `on-demand` servers are never auto-mounted: the agent mounts them for its
    * session with the `mcp` tool (or a skill's `mcp:` hint). Absent = always-on
    * (the pre-existing behavior). Both modes require the master allow
@@ -758,6 +765,9 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
      *   sync (the supervisor keeps retrying in the background).
      */
     async function mountServer(id: string, failOnStartupError = false): Promise<{ ok: boolean; reason: string }> {
+      // An upstream mcp-manager entry is already connected by its own manager,
+      // even if the fork catalog happens to use the same key.
+      if (readManagerServerNames().has(id)) return { ok: true, reason: '' }
       if (mounted.has(id)) return { ok: true, reason: '' }
       if (mountedPending.has(id)) return { ok: false, reason: 'a mount is already in flight' }
       const def = getServerCatalog()[id]
@@ -839,8 +849,24 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
       return mcpWorldOf(getServerCatalog(), masterEnabledServers(), mountedSetOf(session), readOverrides(session).mcp)
     }
 
+    /**
+     * The guard/surface world: the session's fork-catalog world plus every
+     * upstream `mcp-manager` server. The manager owns those entries' lifecycle
+     * (Settings → MCP), so they are always allowed by the world gate; the
+     * permission policy (`mcp__<server>__*` / `mcp__*`) still decides ask/deny.
+     */
+    function guardWorldOf(session: SessionLike | undefined): Set<string> {
+      const world = worldOf(session)
+      for (const name of readManagerServerNames()) world.add(name)
+      return world
+    }
+
     /** Pull one server into one session (connect on first use, then record it). */
     async function mountForSession(session: SessionLike, id: string): Promise<{ ok: boolean; reason: string; toolCount: number }> {
+      if (readManagerServerNames().has(id)) {
+        // Managed by Settings → MCP: already connected and on the surface.
+        return { ok: true, reason: '', toolCount: toolCountOf(serverNameOf(id, undefined)) }
+      }
       const def = getServerCatalog()[id]
       if (def === undefined) return { ok: false, reason: `server "${id}" is not in the catalog`, toolCount: 0 }
       const outcome = await mountServer(id, true)
@@ -862,6 +888,9 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
      * default world and no session holds it; a default-world server keeps it.
      */
     async function unmountForSession(session: SessionLike, id: string): Promise<{ ok: boolean; reason: string }> {
+      if (readManagerServerNames().has(id)) {
+        return { ok: false, reason: `server "${id}" is managed by Settings → MCP; remove it there to stop it` }
+      }
       const def = getServerCatalog()[id]
       if (def === undefined) return { ok: false, reason: `server "${id}" is not in the catalog` }
       const record = readOverrides(session)
@@ -883,7 +912,9 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
      * switched-off, unpulled one marked `disabled`.
      */
     function listMounts(session: SessionLike, agentFacing: boolean): McpMountRow[] {
-      const catalog = getServerCatalog() as Record<string, McpServerRecord>
+      // The guard catalog includes upstream mcp-manager servers; their rows are
+      // synthesized as `managed` by buildMountRows and marked mounted.
+      const catalog = (readMcpCatalogDefs() ?? {}) as Record<string, McpServerRecord>
       const toolNames = (() => {
         try {
           return ((ctx.get('tools') as { schemas?: () => Array<{ name: string }> } | undefined)?.schemas?.() ?? []).map(schema => schema.name)
@@ -935,13 +966,18 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
      * off for this session. Unknown servers stay with the policy ladder.
      */
     function toolDenyReason(session: SessionLike, toolName: string): string {
-      return mcpToolDenyReason(getServerCatalog(), masterEnabledServers(), worldOf(session), toolName)
+      return mcpToolDenyReason(
+        (readMcpCatalogDefs() ?? {}) as Record<string, McpServerRecord>,
+        masterEnabledServers(),
+        guardWorldOf(session),
+        toolName,
+      )
     }
 
     sessionMountsAccess = {
-      catalog: getServerCatalog,
+      catalog: () => readMcpCatalogDefs() ?? {},
       masterEnabled: masterEnabledServers,
-      world: (session: { id?: string } | undefined) => worldOf(session as SessionLike | undefined),
+      world: (session: { id?: string } | undefined) => guardWorldOf(session as SessionLike | undefined),
       toolDenyReason: (session: { id: string }, toolName: string) => toolDenyReason(session as SessionLike, toolName),
       list: (session: { id: string }, agentFacing: boolean) => listMounts(session as SessionLike, agentFacing),
       mount: (session: { id: string }, id: string) => mountForSession(session as SessionLike, id),
@@ -1409,16 +1445,64 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
    * capability-disabled check maps a tool-name server segment back to its
    * catalog id — the key `capabilities.mcp[...]` is written under.
    */
+  /**
+   * Server names owned by the upstream `mcp-manager` (Settings → MCP): every
+   * configured and plugin-registered entry. That registry is the source of
+   * truth for manager-added servers; this fork's guard reads it as the allowed
+   * world instead of failing closed on tools it did not configure itself.
+   * @returns the manager's server keys; empty when the service is absent.
+   */
+  function readManagerServerNames(): ReadonlySet<string> {
+    try {
+      const manager = ctx.get('mcpManager') as
+        | {
+          entries?: () => Record<string, unknown> | undefined
+          list?: () => Array<{ name?: unknown }> | undefined
+        }
+        | undefined
+      if (manager === undefined) return new Set()
+      if (typeof manager.entries === 'function') {
+        const entries = manager.entries()
+        if (entries !== null && typeof entries === 'object') return new Set(Object.keys(entries))
+      }
+      if (typeof manager.list === 'function') {
+        const rows = manager.list() ?? []
+        return new Set(rows
+          .map(row => row?.name)
+          .filter((name): name is string => typeof name === 'string' && name !== ''))
+      }
+      return new Set()
+    } catch {
+      return new Set()
+    }
+  }
+
+  /**
+   * The guard's MCP catalog: this fork's `mcpServers` catalog merged with every
+   * upstream `mcp-manager` entry (synthesized as `{serverName: key, managed:
+   * true}`). The mount machinery keeps reading the fork catalog directly, so a
+   * manager-owned server is never spawned twice; only the capability world and
+   * the `mcp list` view learn about it here.
+   */
   function readMcpCatalogDefs(): Record<string, OrchestrationMcpServer> | undefined {
+    let base: Record<string, OrchestrationMcpServer> | undefined
     try {
       const catalog = documentValue(config.mcpServers, 'mcpServers')
       // A namespace without a readable catalog (mid-reload / unregistered) is
       // NOT an empty catalog: treating it as one would prune every live row.
-      if (catalog === undefined || catalog === null || typeof catalog !== 'object' || Array.isArray(catalog)) return undefined
-      return catalog
+      if (catalog !== undefined && catalog !== null && typeof catalog === 'object' && !Array.isArray(catalog)) {
+        base = { ...(catalog as Record<string, OrchestrationMcpServer>) }
+      }
     } catch {
-      return undefined
+      base = undefined
     }
+    const managed = readManagerServerNames()
+    if (managed.size === 0) return base
+    const merged = base ?? {}
+    for (const name of managed) {
+      merged[name] = { ...merged[name], serverName: merged[name]?.serverName ?? name, managed: true }
+    }
+    return merged
   }
 
   /**

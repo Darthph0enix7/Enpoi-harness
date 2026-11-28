@@ -198,7 +198,6 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
-  options;
   endpoint;
   headers;
   fetchImpl;
@@ -442,6 +441,7 @@ var PeerClient = class {
    */
   async *follow(request, signal) {
     let lastCursor;
+    let settled = false;
     let boundSession;
     let attempt = 0;
     let gapAttempts = 0;
@@ -463,6 +463,7 @@ var PeerClient = class {
               return;
             }
             boundSession = frame.target.sessionId;
+            settled = isSettledSnapshot(frame);
             if (recovering && frame.cursor < recoveryThrough) {
               throw new PeerBridgeError("peer/gap", "The follow snapshot is older than the required repair cut.", this.endpoint);
             }
@@ -479,8 +480,10 @@ var PeerClient = class {
           } else if (frame.type === "event") {
             if (frame.cursor > (lastCursor ?? -1)) gapAttempts = 0;
             lastCursor = Math.max(lastCursor ?? -1, frame.cursor);
+            settled = false;
           } else if (frame.type === "state") {
             lastCursor = Math.max(lastCursor ?? -1, frame.cursor);
+            settled = frame.state.pendingAsks.length === 0 && frame.state.activeDescendants === 0 && frame.state.descendantsExact !== false && frame.state.latch === "idle";
           }
           yield frame;
           if (frame.type === "end") return;
@@ -496,13 +499,15 @@ var PeerClient = class {
         }
       }
       if (signal.aborted) return;
+      if (settled && lost !== void 0 && SETTLED_GAP_REASONS.has(lost.reason)) {
+        yield { type: "end", reason: "closed" };
+        return;
+      }
       if (lost !== void 0 || recovering) {
         recovering = true;
         gapAttempts += 1;
         if (lost !== void 0) {
           recoveryThrough = Math.max(recoveryThrough, lost.toSeq ?? -1, lastCursor ?? -1);
-          if (lost.fromSeq !== null) lastCursor = Math.min(lastCursor ?? lost.fromSeq - 1, lost.fromSeq - 1);
-          else if (lastCursor === void 0 && lost.toSeq !== null) lastCursor = -1;
           yield lost;
         }
         if (gapAttempts > Math.min(this.maxReconnects ?? GAP_RECONNECT_LIMIT, GAP_RECONNECT_LIMIT)) {
@@ -614,6 +619,15 @@ function gapFromError(wire, cursor) {
   const toSeq = "toSeq" in wire && typeof wire.toSeq === "number" && Number.isSafeInteger(wire.toSeq) ? wire.toSeq : null;
   return { ...gap, fromSeq, toSeq };
 }
+function isSettledSnapshot(frame) {
+  const state = frame.state;
+  return frame.hasMore === false && state.pendingAsks.length === 0 && state.activeDescendants === 0 && state.descendantsExact !== false && state.latch === "idle";
+}
+var SETTLED_GAP_REASONS = /* @__PURE__ */ new Set([
+  "upstream-closed",
+  "idle-timeout",
+  "lifetime-limit"
+]);
 function unreachable(endpoint, cause) {
   const error = new PeerBridgeError("peer/target-unreachable", `peer target ${endpoint} is unreachable`, endpoint, { endpoint });
   if (cause !== void 0) error.cause = cause;
@@ -680,6 +694,18 @@ function recordRpcId(record) {
   const source = field(record.data, "source");
   const rpcId = field(source, "rpcId");
   return typeof rpcId === "string" ? rpcId : void 0;
+}
+var PEER_PROMPT_RPC_PREFIX = "peer.prompt:";
+function recordPromptRequestId(record) {
+  const raw = recordRpcId(record);
+  if (raw === void 0) return void 0;
+  if (!raw.startsWith(PEER_PROMPT_RPC_PREFIX)) return raw;
+  const rest = raw.slice(PEER_PROMPT_RPC_PREFIX.length);
+  if (!rest.startsWith('"')) return raw;
+  const separator = rest.indexOf('":');
+  if (separator < 0) return raw;
+  const requestId = rest.slice(separator + 2);
+  return requestId === "" ? void 0 : requestId;
 }
 function recordTurn(record) {
   const turn = field(record.data, "turn");
@@ -2126,7 +2152,7 @@ async function runAsk(ctx, options) {
   const answerParts = [];
   let answerTurn;
   const seenSeqs = /* @__PURE__ */ new Set();
-  let admittedTurn = resumed ? baselineTurn + 1 : void 0;
+  let admittedTurn = resumed ? baseline.state.latch === "idle" && baseline.state.lastTurnEnd !== void 0 ? baseline.state.lastTurnEnd.turn : baselineTurn + 1 : void 0;
   let observedTurn;
   let admissionSeen = false;
   let abandoned = false;
@@ -2189,7 +2215,7 @@ async function runAsk(ctx, options) {
     surface(pending);
   };
   const absorb = (record) => {
-    if (recordRpcId(record) === requestId) {
+    if (recordPromptRequestId(record) === requestId) {
       if (!admissionSeen) {
         admissionSeen = true;
         const turn2 = recordTurn(record) ?? observedTurn;
@@ -2201,7 +2227,7 @@ async function runAsk(ctx, options) {
       seenSeqs.add(record.seq);
     }
     const turn = recordTurn(record);
-    if (record.type === "user/message" && admittedTurn !== void 0 && recordRpcId(record) !== requestId) {
+    if (record.type === "user/message" && admittedTurn !== void 0 && recordPromptRequestId(record) !== requestId) {
       const promptTurn = turn ?? observedTurn;
       if (promptTurn !== void 0 && promptTurn !== admittedTurn && recordSourceKind(record) === "user") abandoned = true;
     }
@@ -2263,8 +2289,9 @@ async function runAsk(ctx, options) {
       } else if (frame.type === "event") {
         cursor = Math.max(cursor, frame.record.seq);
         absorb(frame.record);
-      } else if (frame.type === "end" && frame.reason === "target-detached") {
-        detached = true;
+      } else if (frame.type === "end") {
+        if (frame.reason === "target-detached") detached = true;
+        else repairing = false;
         break;
       }
       if (repairing) continue;
@@ -2279,7 +2306,24 @@ async function runAsk(ctx, options) {
       }
     }
   } catch (error) {
-    if (!timedOut && !controller.signal.aborted) return { ...failureFrom(error, pairing.endpoint), ...input, requestId, admitted, alias: pairing.alias, sessionId: baseline.target.sessionId };
+    const gapFailure = error instanceof PeerBridgeError && error.code === "peer/gap";
+    if (gapFailure && terminal !== void 0 && !timedOut && !controller.signal.aborted) {
+      try {
+        const confirmed = await client.state(requestedTarget);
+        latch = confirmed.state.latch;
+        activeDescendants = confirmed.state.activeDescendants;
+        descendantsExact = confirmed.state.descendantsExact;
+        pendingNow = confirmed.state.pendingAsks;
+        pendingAskCount = pendingNow.length;
+        cursor = Math.max(cursor, confirmed.cursor);
+      } catch {
+      }
+      if (!settledNow()) {
+        return { ...failureFrom(error, pairing.endpoint), ...input, requestId, admitted, alias: pairing.alias, sessionId: baseline.target.sessionId };
+      }
+    } else if (!timedOut && !controller.signal.aborted) {
+      return { ...failureFrom(error, pairing.endpoint), ...input, requestId, admitted, alias: pairing.alias, sessionId: baseline.target.sessionId };
+    }
   } finally {
     clearTimeout(timer);
     clearQuiet();

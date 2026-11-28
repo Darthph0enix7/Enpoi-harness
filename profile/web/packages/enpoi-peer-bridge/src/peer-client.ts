@@ -801,6 +801,10 @@ export class PeerClient {
    */
   async *follow(request: { readonly target: PeerTarget; readonly maxMessages?: number }, signal: AbortSignal): AsyncGenerator<PeerFollowFrame> {
     let lastCursor: number | undefined
+    // Latest proven-quiet view of the target, from the newest snapshot/state
+    // frame. A durable event invalidates it: the session just changed and the
+    // last latch may already be stale.
+    let settled = false
     let boundSession: string | undefined
     let attempt = 0
     let gapAttempts = 0
@@ -822,6 +826,7 @@ export class PeerClient {
               return
             }
             boundSession = frame.target.sessionId
+            settled = isSettledSnapshot(frame)
             if (recovering && frame.cursor < recoveryThrough) {
               throw new PeerBridgeError('peer/gap', 'The follow snapshot is older than the required repair cut.', this.endpoint)
             }
@@ -838,8 +843,13 @@ export class PeerClient {
           } else if (frame.type === 'event') {
             if (frame.cursor > (lastCursor ?? -1)) gapAttempts = 0
             lastCursor = Math.max(lastCursor ?? -1, frame.cursor)
+            settled = false
           } else if (frame.type === 'state') {
             lastCursor = Math.max(lastCursor ?? -1, frame.cursor)
+            settled = frame.state.pendingAsks.length === 0
+              && frame.state.activeDescendants === 0
+              && frame.state.descendantsExact !== false
+              && frame.state.latch === 'idle'
           }
           yield frame
           if (frame.type === 'end') return
@@ -855,13 +865,24 @@ export class PeerClient {
         }
       }
       if (signal.aborted) return
+      if (settled && lost !== undefined && SETTLED_GAP_REASONS.has(lost.reason)) {
+        // A settled target whose generation reported a close/timeout: the
+        // opening snapshot was complete and carried every record the target
+        // has, so there is nothing left to repair. Report a normal end instead
+        // of reopening (the cold-stream case where a host closes after the
+        // opening snapshot). A plain stream completion still reconnects: newer
+        // records may exist and only the next snapshot can reveal them.
+        yield { type: 'end', reason: 'closed' }
+        return
+      }
       if (lost !== undefined || recovering) {
         recovering = true
         gapAttempts += 1
         if (lost !== undefined) {
+          // Keep the highest cursor already folded: the reconnect snapshot is
+          // the authority on any durable hole, and repairForward fills it when
+          // the snapshot's oldest record is ahead of the cursor.
           recoveryThrough = Math.max(recoveryThrough, lost.toSeq ?? -1, lastCursor ?? -1)
-          if (lost.fromSeq !== null) lastCursor = Math.min(lastCursor ?? lost.fromSeq - 1, lost.fromSeq - 1)
-          else if (lastCursor === undefined && lost.toSeq !== null) lastCursor = -1
           yield lost
         }
         if (gapAttempts > Math.min(this.maxReconnects ?? GAP_RECONNECT_LIMIT, GAP_RECONNECT_LIMIT)) {
@@ -980,6 +1001,31 @@ function gapFromError(wire: unknown, cursor: number | undefined): PeerFollowGapF
   const toSeq = 'toSeq' in wire && typeof wire.toSeq === 'number' && Number.isSafeInteger(wire.toSeq) ? wire.toSeq : null
   return { ...gap, fromSeq, toSeq }
 }
+
+/**
+ * Whether an opening snapshot already proves the target is quiet: a complete
+ * window (no earlier records pending), no pending ask, no live descendant and
+ * an idle latch. A generation that closes after such a snapshot is finished
+ * rather than broken, so the follow reports a normal end instead of repairing
+ * a stream with nothing left to deliver.
+ * @param frame - the newest opening snapshot.
+ * @returns true when the target is provably settled.
+ */
+function isSettledSnapshot(frame: Extract<PeerFollowFrame, { type: 'snapshot' }>): boolean {
+  const state = frame.state
+  return frame.hasMore === false
+    && state.pendingAsks.length === 0
+    && state.activeDescendants === 0
+    && state.descendantsExact !== false
+    && state.latch === 'idle'
+}
+
+/** Gap reasons that a settled snapshot makes terminal (no history can be missing). */
+const SETTLED_GAP_REASONS: ReadonlySet<PeerFollowGapFrame['reason']> = new Set([
+  'upstream-closed',
+  'idle-timeout',
+  'lifetime-limit',
+])
 
 /** Raise the caller-side unreachable failure with its transport cause. */
 export function unreachable(endpoint: string, cause?: unknown): PeerBridgeError {

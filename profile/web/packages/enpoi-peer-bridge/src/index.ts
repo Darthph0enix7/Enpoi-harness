@@ -55,7 +55,7 @@ import {
 import type { PeerEventRecord, PeerParticipant, PeerPendingAsk, PeerQuestionAnswer, PeerQuestionItem, PeerRepairHole, PeerWebSocket } from './peer-client.js'
 import type { PeerHandshakeValue, PeerInputReceiptKind, PeerPromptValue, PeerStopIntent } from './peer-client.js'
 import { PeerBridgeError, PeerClient } from './peer-client.js'
-import { DEFAULT_SETTLE_QUIET_MS, isPeerSessionSettled, recordAssistantText, recordRpcId, recordSourceKind, recordTerminal, recordTurn } from './follow.js'
+import { DEFAULT_SETTLE_QUIET_MS, isPeerSessionSettled, recordAssistantText, recordPromptRequestId, recordSourceKind, recordTerminal, recordTurn } from './follow.js'
 import type { DialablePairing, PairingDocument } from './pairings.js'
 import { callerPairings, defaultPairingsPath, describeCallerPairings, loadCallerPairing, readPairingDocument } from './pairings.js'
 
@@ -1317,11 +1317,17 @@ async function runAsk(ctx: Context, options: AskRunOptions): Promise<unknown> {
   // that carried our admitted prompt (or a later one). A concurrent
   // third-party turn that ends before our `user/message` appears is ignored,
   // and a later turn opened by a different operator's prompt cannot replace
-  // our own result (`abandoned`). A resume seeds the floor with the first turn
-  // after the resumed baseline; the replayed admission record refines it when
-  // the opening snapshot still carries it (the turn may even have ended before
-  // the resume, in which case the admission and its terminal arrive together).
-  let admittedTurn: number | undefined = resumed ? baselineTurn + 1 : undefined
+  // our own result (`abandoned`). A resume seeds the floor from the baseline:
+  // while the resumed turn is still live the baseline's last terminal is the
+  // PREVIOUS turn, so the floor is the next one; once the turn has already
+  // settled the baseline's last terminal IS the resumed turn, and seeding it
+  // lets the opening snapshot's terminal stand as the result. The replayed
+  // admission record refines the floor whenever the snapshot still carries it.
+  let admittedTurn: number | undefined = resumed
+    ? (baseline.state.latch === 'idle' && baseline.state.lastTurnEnd !== undefined
+      ? baseline.state.lastTurnEnd.turn
+      : baselineTurn + 1)
+    : undefined
   let observedTurn: number | undefined
   let admissionSeen = false
   let abandoned = false
@@ -1378,7 +1384,9 @@ async function runAsk(ctx: Context, options: AskRunOptions): Promise<unknown> {
     surface(pending)
   }
   const absorb = (record: PeerEventRecord): void => {
-    if (recordRpcId(record) === requestId) {
+    // The host stores a peer prompt's rpcId as `peer.prompt:"<alias>":<id>`;
+    // `recordPromptRequestId` strips that prefix so the caller's own id matches.
+    if (recordPromptRequestId(record) === requestId) {
       if (!admissionSeen) {
         admissionSeen = true
         const turn = recordTurn(record) ?? observedTurn
@@ -1392,7 +1400,7 @@ async function runAsk(ctx: Context, options: AskRunOptions): Promise<unknown> {
     const turn = recordTurn(record)
     // A different operator's prompt claims a later turn: what that turn
     // answers belongs to their run, not ours.
-    if (record.type === 'user/message' && admittedTurn !== undefined && recordRpcId(record) !== requestId) {
+    if (record.type === 'user/message' && admittedTurn !== undefined && recordPromptRequestId(record) !== requestId) {
       const promptTurn = turn ?? observedTurn
       if (promptTurn !== undefined && promptTurn !== admittedTurn && recordSourceKind(record) === 'user') abandoned = true
     }
@@ -1463,8 +1471,12 @@ async function runAsk(ctx: Context, options: AskRunOptions): Promise<unknown> {
       } else if (frame.type === 'event') {
         cursor = Math.max(cursor, frame.record.seq)
         absorb(frame.record)
-      } else if (frame.type === 'end' && frame.reason === 'target-detached') {
-        detached = true
+      } else if (frame.type === 'end') {
+        // The follow ended cleanly: `closed` means a settled target had nothing
+        // left to deliver (the opening snapshot was complete), so no repair is
+        // outstanding; `target-detached` is the pairing/session ending.
+        if (frame.reason === 'target-detached') detached = true
+        else repairing = false
         break
       }
       if (repairing) continue
@@ -1487,7 +1499,30 @@ async function runAsk(ctx: Context, options: AskRunOptions): Promise<unknown> {
       }
     }
   } catch (error) {
-    if (!timedOut && !controller.signal.aborted) return { ...failureFrom(error, pairing.endpoint), ...input, requestId, admitted, alias: pairing.alias, sessionId: baseline.target.sessionId }
+    const gapFailure = error instanceof PeerBridgeError && error.code === 'peer/gap'
+    if (gapFailure && terminal !== undefined && !timedOut && !controller.signal.aborted) {
+      // A target that settled before the follow opened can close the cold
+      // generation after the opening snapshot. That snapshot already carried
+      // the terminal (and its answer), so a repair failure must not discard
+      // it: confirm the session is quiet once and, when it is, fall through to
+      // the result the durable records proved.
+      try {
+        const confirmed = await client.state(requestedTarget)
+        latch = confirmed.state.latch
+        activeDescendants = confirmed.state.activeDescendants
+        descendantsExact = confirmed.state.descendantsExact
+        pendingNow = confirmed.state.pendingAsks
+        pendingAskCount = pendingNow.length
+        cursor = Math.max(cursor, confirmed.cursor)
+      } catch {
+        // Without the confirming read the last observed settled signals stand.
+      }
+      if (!settledNow()) {
+        return { ...failureFrom(error, pairing.endpoint), ...input, requestId, admitted, alias: pairing.alias, sessionId: baseline.target.sessionId }
+      }
+    } else if (!timedOut && !controller.signal.aborted) {
+      return { ...failureFrom(error, pairing.endpoint), ...input, requestId, admitted, alias: pairing.alias, sessionId: baseline.target.sessionId }
+    }
   } finally {
     clearTimeout(timer)
     clearQuiet()

@@ -165,12 +165,13 @@ describe('PeerClient follow', () => {
     expect(seen[0]).toMatchObject({ url: 'wss://host:8443/api/remote.mux', headers: { authorization: 'Bearer peer-secret' } })
   })
 
-  it('bounds explicit gap retries when snapshots repeat without forward progress', async () => {
+  it('bounds explicit gap retries when a busy snapshot repeats without forward progress', async () => {
     let generations = 0
+    const busy = { ...SNAPSHOT.state, latch: 'running' as const }
     const client = new PeerClient({ endpoint: 'https://host', device: 'caller', backoff: { initialMs: 1, maxMs: 1, factor: 1 },
       webSocket: () => new FakeSocket((socket, id) => {
         generations += 1
-        socket.frame(id, { ...SNAPSHOT, cursor: 1 })
+        socket.frame(id, { ...SNAPSHOT, cursor: 1, state: busy })
         socket.frame(id, { type: 'gap', fromSeq: 2, toSeq: 2, reason: 'idle-timeout', resync: 'refollow-and-page' })
       }),
     })
@@ -178,6 +179,21 @@ describe('PeerClient follow', () => {
       for await (const frame of client.follow({ target: { kind: 'alias', alias: 'scratch' } }, AbortSignal.timeout(1000))) expect(frame.type).not.toBe('end')
     })()).rejects.toMatchObject({ code: 'peer/gap' })
     expect(generations).toBe(4)
+  })
+
+  it('ends a settled target when the generation closes after its complete opening snapshot', async () => {
+    let generations = 0
+    const frames: string[] = []
+    const client = new PeerClient({ endpoint: 'https://host', device: 'caller', backoff: { initialMs: 1, maxMs: 1, factor: 1 },
+      webSocket: () => new FakeSocket((socket, id) => {
+        generations += 1
+        socket.frame(id, { ...SNAPSHOT, cursor: 7 })
+        socket.frame(id, { type: 'gap', fromSeq: 8, toSeq: null, reason: 'upstream-closed', resync: 'refollow-and-page' })
+      }),
+    })
+    for await (const frame of client.follow({ target: { kind: 'alias', alias: 'scratch' } }, AbortSignal.timeout(1000))) frames.push(frame.type)
+    expect(frames).toEqual(['snapshot', 'end'])
+    expect(generations).toBe(1)
   })
   it('acks each consumed item in order, skips the gap, then repairs on a new generation', async () => {
     const acks: unknown[] = []

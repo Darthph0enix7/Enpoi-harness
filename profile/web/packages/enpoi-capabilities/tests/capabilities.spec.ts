@@ -162,6 +162,20 @@ describe('enpoi-capabilities unit & enforcement suite', () => {
     expect(other.allowed).toBe(false)
   })
 
+  it('allows a server owned by the upstream mcp-manager even when the fork catalog does not list it', () => {
+    const off = initialCapabilitiesState({ mcp: {} })
+    const catalog = { test: { serverName: 'test', managed: true } }
+
+    // The manager entry is live (its tools are registered by mcp-client), so
+    // the world gate must not refuse it. Policy still gates it separately.
+    expect(evaluateToolCall('mcp__test__echo', {}, off, catalog).allowed).toBe(true)
+
+    // Any server outside both registries still fails closed.
+    const ghost = evaluateToolCall('mcp__other__echo', {}, off, catalog)
+    expect(ghost.allowed).toBe(false)
+    expect(ghost.syntheticResult).toContain('is not mounted')
+  })
+
   it('strips disabled skills from catalog text and entries, and drops no-op updates', async () => {
     const { filterSkillCatalogMessages } = await import('../src/catalog.ts')
     const published = new Map<string, string>()

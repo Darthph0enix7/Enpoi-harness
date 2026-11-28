@@ -15,7 +15,7 @@ export interface PreDispatchDecision {
 }
 
 /** The live MCP catalog subset the toggle lookup needs (catalog id → descriptor). */
-export type McpCatalogDefs = Record<string, { serverName?: string } | undefined>
+export type McpCatalogDefs = Record<string, { serverName?: string; managed?: boolean } | undefined>
 
 /** Mounted server names of a catalog (`serverName ?? id minus '-mcp'`). */
 function mountedServerNames(catalog: McpCatalogDefs | undefined): string[] {
@@ -101,7 +101,11 @@ export function evaluateToolCall(
       const toggleKeys = [...new Set(
         [catalogId, `${segment}-mcp`, segment].filter((key): key is string => key !== undefined && key !== ''),
       )]
-      const pulled = catalogId !== undefined && mcpWorld?.has(catalogId) === true
+      // A server owned by the upstream mcp-manager (Settings → MCP) is mounted
+      // by that manager; its tools are always in the allowed world, and the
+      // permission ladder still decides ask/deny for `mcp__<server>__*`.
+      const managed = catalogId !== undefined && mcpCatalog?.[catalogId]?.managed === true
+      const pulled = managed || (catalogId !== undefined && mcpWorld?.has(catalogId) === true)
       if (!pulled && !toggleKeys.some(key => state.mcp[key] === true)) {
         const suite = catalogId ?? `${segment}-mcp`
         return {

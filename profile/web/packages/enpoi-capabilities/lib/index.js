@@ -1937,7 +1937,8 @@ function evaluateToolCall(toolName, args, state, mcpCatalog, mcpWorld) {
       const toggleKeys = [...new Set(
         [catalogId, `${segment}-mcp`, segment].filter((key) => key !== void 0 && key !== "")
       )];
-      const pulled = catalogId !== void 0 && mcpWorld?.has(catalogId) === true;
+      const managed = catalogId !== void 0 && mcpCatalog?.[catalogId]?.managed === true;
+      const pulled = managed || catalogId !== void 0 && mcpWorld?.has(catalogId) === true;
       if (!pulled && !toggleKeys.some((key) => state.mcp[key] === true)) {
         const suite = catalogId ?? `${segment}-mcp`;
         return {
@@ -21690,6 +21691,7 @@ function mcpToolDenyReason(catalog, masterEnabled, world, toolName) {
   const entry = Object.entries(catalog).find(([id2, def2]) => serverNameOf(id2, def2) === server);
   if (entry === void 0) return "";
   const [id, def] = entry;
+  if (def.managed === true) return "";
   if (world.has(id)) return "";
   if (!masterEnabled.has(id)) {
     return `${toolName} is not available: its MCP server "${id}" is disabled by the operator (capabilities.mcp.${id} is not true). Pull it in for this session with a skill's mcp: hint, an explicit mcp mount, or the session switch.`;
@@ -21710,12 +21712,16 @@ function buildMountRows(catalog, masterEnabled, world, connected, errors, toolNa
     const serverName = serverNameOf(id, record2);
     const toolCount = counts.get(serverName) ?? 0;
     const error62 = errors.get(id);
-    const enabled = masterEnabled.has(id);
-    const inWorld = world.has(id);
+    const managed = record2.managed === true;
+    const enabled = managed || masterEnabled.has(id);
+    const inWorld = managed || world.has(id);
     const live2 = connected.has(id);
     let state;
     let reason = "";
-    if (!enabled && !inWorld) {
+    if (managed) {
+      state = error62 !== void 0 ? "unavailable" : "mounted";
+      reason = error62 ?? "";
+    } else if (!enabled && !inWorld) {
       state = "disabled";
       reason = mcpDisabledReason(id);
     } else if (error62 !== void 0) {
@@ -24033,6 +24039,7 @@ function apply(ctx, config2 = {}) {
       }
     }
     async function mountServer(id, failOnStartupError = false) {
+      if (readManagerServerNames().has(id)) return { ok: true, reason: "" };
       if (mounted.has(id)) return { ok: true, reason: "" };
       if (mountedPending.has(id)) return { ok: false, reason: "a mount is already in flight" };
       const def = getServerCatalog()[id];
@@ -24102,7 +24109,15 @@ function apply(ctx, config2 = {}) {
       if (session === void 0 || typeof session.id !== "string") return defaultWorldServers();
       return mcpWorldOf(getServerCatalog(), masterEnabledServers(), mountedSetOf(session), readOverrides(session).mcp);
     }
+    function guardWorldOf(session) {
+      const world = worldOf(session);
+      for (const name2 of readManagerServerNames()) world.add(name2);
+      return world;
+    }
     async function mountForSession(session, id) {
+      if (readManagerServerNames().has(id)) {
+        return { ok: true, reason: "", toolCount: toolCountOf(serverNameOf(id, void 0)) };
+      }
       const def = getServerCatalog()[id];
       if (def === void 0) return { ok: false, reason: `server "${id}" is not in the catalog`, toolCount: 0 };
       const outcome = await mountServer(id, true);
@@ -24118,6 +24133,9 @@ function apply(ctx, config2 = {}) {
       return { ok: true, reason: "", toolCount };
     }
     async function unmountForSession(session, id) {
+      if (readManagerServerNames().has(id)) {
+        return { ok: false, reason: `server "${id}" is managed by Settings \u2192 MCP; remove it there to stop it` };
+      }
       const def = getServerCatalog()[id];
       if (def === void 0) return { ok: false, reason: `server "${id}" is not in the catalog` };
       const record2 = readOverrides(session);
@@ -24133,7 +24151,7 @@ function apply(ctx, config2 = {}) {
       return { ok: true, reason: "" };
     }
     function listMounts(session, agentFacing) {
-      const catalog = getServerCatalog();
+      const catalog = readMcpCatalogDefs() ?? {};
       const toolNames = (() => {
         try {
           return (ctx.get("tools")?.schemas?.() ?? []).map((schema) => schema.name);
@@ -24176,12 +24194,17 @@ function apply(ctx, config2 = {}) {
       }
     };
     function toolDenyReason(session, toolName) {
-      return mcpToolDenyReason(getServerCatalog(), masterEnabledServers(), worldOf(session), toolName);
+      return mcpToolDenyReason(
+        readMcpCatalogDefs() ?? {},
+        masterEnabledServers(),
+        guardWorldOf(session),
+        toolName
+      );
     }
     sessionMountsAccess = {
-      catalog: getServerCatalog,
+      catalog: () => readMcpCatalogDefs() ?? {},
       masterEnabled: masterEnabledServers,
-      world: (session) => worldOf(session),
+      world: (session) => guardWorldOf(session),
       toolDenyReason: (session, toolName) => toolDenyReason(session, toolName),
       list: (session, agentFacing) => listMounts(session, agentFacing),
       mount: (session, id) => mountForSession(session, id),
@@ -24515,14 +24538,40 @@ ${rows.map(renderMountRow).join("\n")}`;
       return {};
     }
   }
+  function readManagerServerNames() {
+    try {
+      const manager = ctx.get("mcpManager");
+      if (manager === void 0) return /* @__PURE__ */ new Set();
+      if (typeof manager.entries === "function") {
+        const entries = manager.entries();
+        if (entries !== null && typeof entries === "object") return new Set(Object.keys(entries));
+      }
+      if (typeof manager.list === "function") {
+        const rows = manager.list() ?? [];
+        return new Set(rows.map((row) => row?.name).filter((name2) => typeof name2 === "string" && name2 !== ""));
+      }
+      return /* @__PURE__ */ new Set();
+    } catch {
+      return /* @__PURE__ */ new Set();
+    }
+  }
   function readMcpCatalogDefs() {
+    let base;
     try {
       const catalog = documentValue(config2.mcpServers, "mcpServers");
-      if (catalog === void 0 || catalog === null || typeof catalog !== "object" || Array.isArray(catalog)) return void 0;
-      return catalog;
+      if (catalog !== void 0 && catalog !== null && typeof catalog === "object" && !Array.isArray(catalog)) {
+        base = { ...catalog };
+      }
     } catch {
-      return void 0;
+      base = void 0;
     }
+    const managed = readManagerServerNames();
+    if (managed.size === 0) return base;
+    const merged = base ?? {};
+    for (const name2 of managed) {
+      merged[name2] = { ...merged[name2], serverName: merged[name2]?.serverName ?? name2, managed: true };
+    }
+    return merged;
   }
   function readMcpServerNames() {
     const catalog = readMcpCatalogDefs();

@@ -10,7 +10,7 @@ import {
   localDecisionToPeerAnswer,
   normalizeQuestionSelections,
 } from '../src/asks.ts'
-import { DEFAULT_SETTLE_QUIET_MS, contentText, isPeerSessionSettled, recordAssistantText, recordRpcId, recordTerminal, recordTurn } from '../src/follow.ts'
+import { DEFAULT_SETTLE_QUIET_MS, contentText, isPeerSessionSettled, recordAssistantText, recordPromptRequestId, recordRpcId, recordTerminal, recordTurn } from '../src/follow.ts'
 
 const event = (type: string, data: unknown) => ({ seq: 1, time: 1, type, data })
 
@@ -42,6 +42,18 @@ describe('follow record readers', () => {
     expect(recordRpcId(event('user/message', { source: { kind: 'user', rpcId: 'peer-bridge-1' } }))).toBe('peer-bridge-1')
     expect(recordRpcId(event('user/message', { source: { kind: 'plugin', plugin: 'x' } }))).toBeUndefined()
     expect(recordRpcId(event('assistant/message', {}))).toBeUndefined()
+  })
+
+  it('strips the host prompt prefix so the caller\'s own requestId matches', () => {
+    // The host stores a peer prompt as `peer.prompt:"<alias>":<requestId>`.
+    expect(recordPromptRequestId(event('user/message', {
+      source: { kind: 'user', rpcId: 'peer.prompt:"peerbox":peer-bridge-abc123' },
+    }))).toBe('peer-bridge-abc123')
+    // A non-peer prompt keeps its verbatim id.
+    expect(recordPromptRequestId(event('user/message', { source: { kind: 'user', rpcId: 'human-id' } }))).toBe('human-id')
+    // A malformed prefix is returned as-is rather than guessed.
+    expect(recordPromptRequestId(event('user/message', { source: { kind: 'user', rpcId: 'peer.prompt:broken' } }))).toBe('peer.prompt:broken')
+    expect(recordPromptRequestId(event('assistant/message', {}))).toBeUndefined()
   })
 
   it('extracts assistant text blocks only', () => {

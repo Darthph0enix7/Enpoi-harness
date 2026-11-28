@@ -119,6 +119,11 @@ describe('the disabled/pull refusal text', () => {
     expect(mcpToolDenyReason(catalog, master, world, 'mcp__ghost__echo')).toBe('')
   })
 
+  it('allows a server owned by the upstream mcp-manager regardless of the fork world', () => {
+    const managed = { test: { serverName: 'test', managed: true } }
+    expect(mcpToolDenyReason(managed, new Set(), new Set(), 'mcp__test__echo')).toBe('')
+  })
+
   it('names the session scope when a default-world server is switched off for one session', () => {
     const world = mcpWorldOf(catalog, master, new Set(), { 'always-mcp': false })
     expect(mcpToolDenyReason(catalog, master, world, 'mcp__always__echo')).toContain('session scope')
@@ -158,6 +163,20 @@ describe('buildMountRows', () => {
     expect(rows.find(row => row.id === 'broken')?.toolCount).toBe(0)
     expect(rows.find(row => row.id === 'no-url')?.reason).toContain('no url')
     expect(rows.find(row => row.id === 'off-mcp')?.reason).toContain('disabled by the operator')
+  })
+
+  it('renders an upstream mcp-manager server as mounted without a fork url or world entry', () => {
+    const rows = buildMountRows(
+      { test: { serverName: 'test', managed: true } },
+      new Set(),
+      new Set(),
+      new Set(),
+      new Map(),
+      ['mcp__test__echo'],
+    )
+    expect(rows).toEqual([
+      { id: 'test', serverName: 'test', mode: 'always-on', enabled: true, state: 'mounted', reason: '', toolCount: 1 },
+    ])
   })
 
   it('agent view includes all catalog servers with their truthful states', () => {
