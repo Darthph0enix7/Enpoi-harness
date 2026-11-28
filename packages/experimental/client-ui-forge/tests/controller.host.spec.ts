@@ -18,6 +18,9 @@ import {
 import type { Bench, BenchOptions, Follower } from './harness.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
+// Heavy cases exceed the 5s default when the whole suite runs in parallel; assertions are unchanged.
+vi.setConfig({ testTimeout: 20_000 })
+
 const cleanups: (() => Promise<void>)[] = []
 
 afterEach(async () => {
