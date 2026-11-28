@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
+import { chmod, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -208,7 +208,7 @@ describe('readFileStreamVerbatim', () => {
     await expect(readStream(readFileStreamVerbatim(root, empty))).resolves.toEqual(new Uint8Array())
   })
 
-  it('rejects invalid, missing, and unreadable references with storage codes', async () => {
+  it('rejects invalid and missing references with storage codes', async () => {
     const root = await makeRoot()
     const ref: FileAttachmentRef = {
       attachmentId: brandString<AttachmentId>(`sha256:${'c'.repeat(64)}`),
@@ -219,13 +219,14 @@ describe('readFileStreamVerbatim', () => {
       .rejects.toMatchObject({ code: 'INVALID_ATTACHMENT_REF' })
     await expect(readStream(readFileStreamVerbatim(root, ref)))
       .rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
+  })
 
-    const saved = await saveFileVerbatim(root, { data: Uint8Array.of(1), name: 'unreadable.bin' })
-    const path = storedFilePath(root, saved)
-    await unlink(path)
-    await mkdir(path)
-    await expect(readStream(readFileStreamVerbatim(root, saved)))
-      .rejects.toMatchObject({ code: 'ATTACHMENT_READ_FAILED' })
+  it('recovers a deleted named alias from the surviving canonical object', async () => {
+    const root = await makeRoot()
+    const data = Uint8Array.of(1, 2, 3)
+    const saved = await saveFileVerbatim(root, { data, name: 'recover.bin' })
+    await unlink(storedFilePath(root, saved))
+    await expect(readStream(readFileStreamVerbatim(root, saved))).resolves.toEqual(data)
   })
 
   it('detects changed bytes and recorded lengths', async () => {

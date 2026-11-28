@@ -2,6 +2,7 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { AttachmentError } from '@deepseek-ai/dsh-attachment'
 import type { AttachmentId } from '@deepseek-ai/dsh-attachment/types'
@@ -10,7 +11,7 @@ import type {
   FileAttachmentRef, SaveFileAttachment, SaveFileStreamAttachment,
 } from '@deepseek-ai/dsh-attachment'
 import {
-  publishImmutableAlias, publishImmutableObject, publishImmutableObjectStream,
+  backupObjectPath, publishImmutableAlias, publishImmutableObject, publishImmutableObjectStream,
 } from './store.ts'
 
 const FILE_ID_PATTERN = /^sha256:([a-f0-9]{64})$/
@@ -140,6 +141,37 @@ export async function saveFileStreamVerbatim(
 }
 
 /**
+ * Pick the first surviving durable name for one stored file: the named alias,
+ * the canonical content-addressed object, then its redundant hard link. A model
+ * that deletes one name therefore cannot lose a file every request references.
+ * @param root - absolute `DSH_HOME/attachments/v1` root.
+ * @param ref - durable file reference from the session log.
+ * @param sha256 - validated object digest.
+ * @param signal - optional cancellation.
+ * @returns an existing regular file path.
+ * @throws {AttachmentError} `ATTACHMENT_NOT_FOUND` when no name survives.
+ */
+async function resolveFileReadPath(
+  root: string,
+  ref: FileAttachmentRef,
+  sha256: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const objectPath = storedFileObjectPath(root, sha256)
+  for (const candidate of [storedFilePath(root, ref), objectPath, backupObjectPath(objectPath)]) {
+    signal?.throwIfAborted()
+    try {
+      if ((await stat(candidate)).isFile()) return candidate
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+        throw new AttachmentError('Unable to read file attachment.', 'ATTACHMENT_READ_FAILED', { cause: error })
+      }
+    }
+  }
+  throw new AttachmentError('File attachment object is missing.', 'ATTACHMENT_NOT_FOUND')
+}
+
+/**
  * Read one stored file in bounded chunks and verify its byte count and digest.
  * @param root - absolute `DSH_HOME/attachments/v1` root.
  * @param ref - durable file reference from the session log.
@@ -153,7 +185,8 @@ export async function* readFileStreamVerbatim(
 ): AsyncIterable<Uint8Array> {
   signal?.throwIfAborted()
   const sha256 = ensureFileReference(ref)
-  const stream = createReadStream(storedFilePath(root, ref), {
+  const path = await resolveFileReadPath(root, ref, sha256, signal)
+  const stream = createReadStream(path, {
     highWaterMark: 1 << 16,
     ...(signal === undefined ? {} : { signal }),
   })

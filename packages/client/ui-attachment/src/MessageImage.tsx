@@ -55,6 +55,12 @@ function dimensionsOf(image: MessageImageSpec): { readonly width: number; readon
     : undefined
 }
 
+/** Storage failures that no retry can heal: the durable object is gone or corrupt. */
+function isUnavailableAttachmentFailure(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error
+    && (error.code === 'ATTACHMENT_NOT_FOUND' || error.code === 'ATTACHMENT_CORRUPT')
+}
+
 /**
  * Compact history renderer with retryable loading and click-to-open original
  * preview. A lone image renders at its `singleFit` size; an image among
@@ -81,6 +87,7 @@ export function MessageImage({ image, load, variant, labels, fileDrag, getTrigge
   const [loaded, setLoaded] = useState<string | null>(() =>
     attachment === undefined ? null : (load.peek?.(attachment) ?? null))
   const [error, setError] = useState(false)
+  const [unavailable, setUnavailable] = useState(false)
   const [open, setOpen] = useState(false)
   // Retry re-arms the one load effect below, so every attempt — first load or
   // retry — runs under the same liveness guard and the same reset.
@@ -104,8 +111,16 @@ export function MessageImage({ image, load, variant, labels, fileDrag, getTrigge
     if (attachment === undefined) return
     let live = true
     setError(false)
+    setUnavailable(false)
     setLoaded(load.peek?.(attachment) ?? null)
-    void load(attachment).then((url) => { if (live) setLoaded(url) }).catch(() => { if (live) setError(true) })
+    void load(attachment).then((url) => { if (live) setLoaded(url) }).catch((failure: unknown) => {
+      if (!live) return
+      // A missing or corrupt durable object never heals by retrying, so show
+      // a stable unavailable chip instead of a retry control the user would
+      // press forever.
+      if (isUnavailableAttachmentFailure(failure)) setUnavailable(true)
+      else setError(true)
+    })
     return () => { live = false }
   }, [attachment, load, attempt])
 
@@ -116,6 +131,16 @@ export function MessageImage({ image, load, variant, labels, fileDrag, getTrigge
     url: src, name: label, ...(attachment === undefined ? {} : { mediaType: attachment.mediaType }),
   } })
   const loadingThumbnail = variant === 'thumbnail' && src === null
+  if (unavailable) return (
+    <span
+      className={css.unavailable}
+      data-variant={variant}
+      title={labels.unavailable}
+      aria-label={labels.unavailable}
+    >
+      {labels.unavailable}
+    </span>
+  )
   if (error) return (
     <button
       type="button"

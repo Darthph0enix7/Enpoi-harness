@@ -50,3 +50,32 @@ with the date and the deciding commit.
 | D31 | Feedback redaction | The shared remark is redacted (`redactText`: secret-shaped tokens, emails, home directory → `~`) **once, before either transmission** — the triage prompt (third-party model route) and the endpoint payload both receive the sanitized text. The local `feedback/record` event keeps the raw text (the human's own Session log, never transmitted). Collected `context`/`session` sections were already redacted by `feedback-collect`. | The upstream OTel path relies on the export-scoped telemetry waterfall; the fork's `endpointPayload` previously sent `message` verbatim. | **Fixed in `packages/feedback/command-feedback`** (`sharedRemark()` applied to triage + `endpointPayload`), with a unit test covering `sk-…`, email and home-path redaction. On an upstream sync keep redaction **before** every destination; never redact only inside the collector. |
 
 | D32 | Feedback context completeness | `feedback-collect` reads the **current** Session event shape: `assistant/message.message.content` for assistant turns and `turn/end.reason` (`{kind:'error', error:{message}}`) for error facts. The pre-merge collector read `assistant/message.content` and `turn/end.end`, so the shipped diagnostic report silently contained user messages only and no turn errors. | Upstream's OTel path exports raw events (no shaped context section). | **Fixed in `packages/feedback/feedback-collect`** with the fixture updated to the V5 event shape; the report now carries the assistant side and provider/turn failures, still redacted. On an upstream sync, re-check these two event fields against `packages/core/session/src/types.ts` before trusting the context section. |
+
+## 2026-11-28 — E5: MCP registry authority and peer follow convergence
+
+| # | Area | Enpoi contract | Upstream default | Merge action |
+|---|---|---|---|---|
+| D33 | MCP registries (dual surface) | The fork's `enpoi-orchestration.mcpServers` catalog drives the `mcp` tool's session-scoped mount/unmount, skill `mcp:` hints, the Capabilities center, and the on-demand/always-on split. Upstream `mcp-manager` (`Settings → MCP`, `ctx.mcpManager`) is a second registry whose servers the model sees as `mcp__<server>__<tool>`, but the fork's capability guard failed closed for every server it did not know ("MCP Tool suite … is not mounted"). | `mcp-manager` is the only MCP server registry; its tools are ordinary `mcp__*` tools and no capability-world gate exists. | **Upstream `mcp-manager` is the source of truth for manager-added servers; the Enpoi guard reads it as the allowed world.** `enpoi-capabilities` now merges every configured/plugin-registered manager entry into its guard catalog as `{serverName: key, managed: true}` and treats those servers as mounted in every session, while the *mount* machinery keeps reading only the fork catalog so a manager-owned server is never spawned twice. The permission ladder is unchanged and still wraps manager tools: exact `mcp__<server>__<tool>` → `mcp__<server>__*` → `mcp__*` → `*`, so `ask`/`deny` rows apply. `mcp list` shows manager rows as managed/mounted; `mcp mount` on one is a no-op and `mcp unmount` points at Settings → MCP. **The duplicated `enpoi-orchestration.mcpServers` config path is kept, not removed, because it is not safe to delete yet:** the live owner profile (`~/.dsh/profiles/web/cordis.patch.yml` and `device-patches/serverlocal.yaml`, read only) holds `mcpServers.plane-mcp` with fork-only `serverName`/`apiKeyEnv` fields and `capabilities.mcp.plane-mcp: false`, and the fork's per-session mount semantics have no manager equivalent. Migrating it means writing the owner's settings (`serverName`→entry key, `apiKeyEnv`→`${credential:…}` header, `mode: on-demand`→`toolLoading`); until that migration is done on a maintenance window, the fork catalog only owns the fork's own session mounts and never gates manager servers. On an upstream sync, keep the merge in `readMcpCatalogDefs`/`guardWorldOf` and do not reintroduce a world gate for manager entries. |
+
+**D26 follow-up (E5, same date) — follow convergence.** The bridge's caller client
+had three defects that kept `peer_ask` from settling against the merged host:
+1. The host rewrites the durable `rpcId` of a peer prompt to
+   `peer.prompt:"<alias>":<requestId>` (`packages/api/peer/src/host.ts`,
+   `peerPromptRpcId`). The bridge compared it verbatim to its own `requestId`, so
+   a fresh follow never recognised its own admission/turn and never attributed
+   the terminal. `follow.ts` now exposes `recordPromptRequestId` (strips the
+   host prefix) and `index.ts` matches on it.
+2. A resume seeded the floor at `lastTurnEnd.turn + 1`; when the resumed turn
+   had already settled the baseline's last terminal *was* that turn, so the
+   snapshot's terminal was excluded. The seed now uses the last turn while the
+   baseline is idle and the next turn while it is still live.
+3. A cold generation that closed after a complete settled snapshot produced
+   repeated `upstream-closed` gaps and the fork's retry cap surfaced
+   "could not repair history within the retry limit". `follow` now (a) reports a
+   normal `end` for a settled snapshot plus a benign close/idle/lifetime gap,
+   (b) keeps the highest folded cursor instead of rewinding it on a gap (the
+   next snapshot is the authority and `peer.page` fills real holes, matching
+   upstream `followOnce`/`repairForward`), and (c) `runAsk` accepts an already
+   settled terminal when a repair gap fails, after one confirming `peer.state`.
+   `peer_ask` now returns the remote answer and the approval round-trip
+   (`waiting_approval` → `peer_answer allowed-once` → `peer_ask resume`) completes.

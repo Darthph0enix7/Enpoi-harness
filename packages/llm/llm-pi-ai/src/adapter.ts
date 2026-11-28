@@ -725,6 +725,9 @@ export class PiAiAdapter extends LlmAdapter {
           maxRequestImages: profile.maxRequestImages,
           imageOffloadCountQuantum: profile.imageOffloadCountQuantum,
           requestImagePolicy: resolveImageRequestBudget(model, profile),
+          onUnavailable: ({ ref, reason }) => this.config.log?.(
+            `llm-pi-ai: attachment ${ref.attachmentId} is unavailable (${reason}); sending a placeholder in this request until the object is restored`,
+          ),
         }, onReplayDegrade, updates.systemPromptUpdate === 'in-history', prefixDigests)
       // Anthropic binds a signed thinking block to the request prefix it was
       // generated under; drop stale signed thinking before sending, and record

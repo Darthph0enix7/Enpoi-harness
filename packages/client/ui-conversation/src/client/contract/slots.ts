@@ -189,6 +189,8 @@ export interface MessageImageLabels {
   loading: string
   /** Retry-control label shown when the load fails. */
   loadFailed: string
+  /** Non-retryable chip label shown when the stored object is gone or corrupt. */
+  unavailable: string
   /** Lightbox strings forwarded to the opened preview. */
   lightbox: ImageLightboxLabels
 }

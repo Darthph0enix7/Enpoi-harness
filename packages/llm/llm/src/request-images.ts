@@ -1,8 +1,133 @@
 /** Retained request-image references and per-occurrence transport budgets. */
 
-import type { ImageAttachmentRef, RequestImageAttachment } from '@deepseek-ai/dsh-attachment'
-import type { ImageBlock, LlmFailure, LlmImageRequestBudget, RequestMessage } from './types.ts'
+import type { AttachmentId, ImageAttachmentRef, RequestImageAttachment } from '@deepseek-ai/dsh-attachment'
+import type { ContentBlock, ImageBlock, LlmFailure, LlmImageRequestBudget, RequestMessage } from './types.ts'
 import { IMAGE_OFFLOAD_REQUIRED_CODE } from './error.ts'
+
+/** Failure class of one historical image the store can no longer project. */
+export type UnavailableRequestImageReason = 'missing' | 'corrupt' | 'unreadable'
+
+/** One retained image reference the store cannot materialise for this request. */
+export interface UnavailableRequestImage {
+  /** Durable reference whose bytes are unavailable. */
+  readonly ref: ImageAttachmentRef
+  /** Why the store could not project the reference. */
+  readonly reason: UnavailableRequestImageReason
+}
+
+/** Stable read-failure codes and the degradation class each maps onto. */
+const UNAVAILABLE_ATTACHMENT_CODES: Readonly<Record<string, UnavailableRequestImageReason>> = {
+  ATTACHMENT_NOT_FOUND: 'missing',
+  ATTACHMENT_CORRUPT: 'corrupt',
+  ATTACHMENT_READ_FAILED: 'unreadable',
+}
+
+/**
+ * Map one attachment read failure onto the degradation reason. Cancellation,
+ * a missing attachment service, and an unsupported projection are NOT
+ * degraded: they are retried or reported instead of silently replacing bytes.
+ * @param error - value thrown by `readImageRequest`.
+ * @returns the unavailable reason, or undefined when the failure must propagate.
+ */
+export function unavailableAttachmentReason(error: unknown): UnavailableRequestImageReason | undefined {
+  // Match the stable code by shape instead of importing the attachment
+  // package: `@deepseek-ai/dsh-llm` must stay value-free of it so client
+  // bundles that inline this package do not inherit a cross-plugin runtime
+  // edge (and the duplicate-install code matching still works).
+  if (!(error instanceof Error) || !('code' in error) || typeof error.code !== 'string') return undefined
+  return UNAVAILABLE_ATTACHMENT_CODES[error.code]
+}
+
+/**
+ * Model-visible placeholder replacing one unavailable historical image.
+ * Keeping it deterministic means replay and every later request agree.
+ * @param ref - durable reference whose bytes are unavailable.
+ * @returns one short text block body naming the reference.
+ */
+export function unavailableAttachmentText(ref: ImageAttachmentRef): string {
+  const name = ref.name === undefined ? '' : ` (${ref.name})`
+  return `[attachment ${ref.attachmentId}${name} unavailable]`
+}
+
+/**
+ * Replace every retained image occurrence of an unavailable reference with
+ * its placeholder text. Surface-offloaded occurrences already carry their own
+ * placeholder and are preserved verbatim.
+ * @param messages - request history; never mutated.
+ * @param unavailable - references the store could not project.
+ * @returns the history with unavailable image blocks degraded to text.
+ */
+export function projectUnavailableRequestImages(
+  messages: readonly RequestMessage[],
+  unavailable: readonly UnavailableRequestImage[],
+): readonly RequestMessage[] {
+  if (unavailable.length === 0) return messages
+  const byId = new Map(unavailable.map(entry => [entry.ref.attachmentId, entry]))
+  return messages.map((message) => {
+    let changed = false
+    const content = message.content.map((block): ContentBlock => {
+      if (block.type !== 'image' || block.offloaded === true) return block
+      if (!byId.has(block.attachment.attachmentId)) return block
+      changed = true
+      return { type: 'text', text: unavailableAttachmentText(block.attachment) }
+    })
+    return changed ? { ...message, content } : message
+  })
+}
+
+/**
+ * Materialise one request version per retained attachment, degrading a
+ * reference whose durable object is missing, corrupt, or unreadable instead of
+ * failing the whole request. `ATTACHMENT_READ_FAILED` gets one
+ * cancellation-aware retry; cancellation and unclassified failures propagate.
+ * @param messages - request history whose retained images are prepared.
+ * @param read - adapter-specific request-version reader.
+ * @returns materialised versions keyed by attachment id plus degraded references.
+ */
+export async function readRequestImageVersions(
+  messages: readonly RequestMessage[],
+  read: (ref: ImageAttachmentRef) => Promise<RequestImageAttachment>,
+): Promise<{
+  readonly versions: Map<AttachmentId, RequestImageAttachment>
+  readonly unavailable: readonly UnavailableRequestImage[]
+}> {
+  const versions = new Map<AttachmentId, RequestImageAttachment>()
+  const unavailable = new Map<AttachmentId, UnavailableRequestImage>()
+  const unique = uniqueRequestImageRefs(messages)
+  // Read in order so an unclassified failure (cancellation, missing service)
+  // still stops before the next candidate starts; a degraded reference does
+  // not stop the remaining images from being prepared.
+  for (const ref of unique) {
+    const first = await read(ref).then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error }),
+    )
+    if (first.ok) {
+      versions.set(ref.attachmentId, first.value)
+      continue
+    }
+    const reason = unavailableAttachmentReason(first.error)
+    if (reason === undefined) throw first.error
+    if (reason === 'unreadable') {
+      // A transient read fault is retried once; cancellation still propagates
+      // because an AbortError is not an attachment failure.
+      const retry = await read(ref).then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error }),
+      )
+      if (retry.ok) {
+        versions.set(ref.attachmentId, retry.value)
+        continue
+      }
+      const retryReason = unavailableAttachmentReason(retry.error)
+      if (retryReason === undefined) throw retry.error
+      unavailable.set(ref.attachmentId, { ref, reason: retryReason })
+      continue
+    }
+    unavailable.set(ref.attachmentId, { ref, reason })
+  }
+  return { versions, unavailable: [...unavailable.values()] }
+}
 
 /** Base64 length of raw image bytes, including padding. */
 function base64Length(bytes: number): number {

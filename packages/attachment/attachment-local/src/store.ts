@@ -52,6 +52,17 @@ export function normalizedImagePath(root: string, ref: ImageAttachmentRef): stri
   return join(root, 'objects', sha256.slice(0, 2), sha256)
 }
 
+/**
+ * Derive the redundant durable name for one published object. It shares the
+ * same bytes through a hard link in the object's own bucket, so a single
+ * deletion of the canonical name loses nothing and readImageFile can repair it.
+ * @param target - canonical immutable-object path.
+ * @returns the backup name beside the canonical one.
+ */
+export function backupObjectPath(target: string): string {
+  return `${target}.keep`
+}
+
 async function inspectMetadata(
   data: Uint8Array,
   declaredMediaType: ImageAttachmentRef['mediaType'],
@@ -352,6 +363,7 @@ async function publishStagedObject(
   staged: StagedImmutableObject,
 ): Promise<void> {
   const parent = dirname(target)
+  const backup = backupObjectPath(target)
   try {
     await ensureDurableDirectory(parent, staged.boundary)
     try {
@@ -363,12 +375,26 @@ async function publishStagedObject(
         throw new AttachmentError('Stored attachment failed integrity verification.', 'ATTACHMENT_CORRUPT')
       }
     }
+    // Keep a second hard-link name for the immutable body. The canonical name
+    // sits in a tool-writable home, so a model that deletes it would otherwise
+    // destroy bytes every later request still references. A hard link costs no
+    // extra space and lets readImageFile repair an accidentally removed name.
+    try {
+      await link(staged.path, backup)
+    } catch (error) {
+      /* v8 ignore next -- Private same-filesystem directories make EEXIST the only recoverable link race. */
+      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
+      if (await digestFile(backup) !== staged.sha256) {
+        throw new AttachmentError('Stored attachment failed integrity verification.', 'ATTACHMENT_CORRUPT')
+      }
+    }
     // Windows shares the read-only attribute across hard links and refuses to
     // unlink either name once it is set, so discard the staging name first.
     await unlink(staged.path)
-    // The target remains the sole link for a new object; this also restores
-    // read-only mode when the deduplication path observes an existing object.
+    // The target remains the canonical name; this also restores read-only mode
+    // when the deduplication path observes an existing object.
     await chmod(target, 0o400)
+    await chmod(backup, 0o400)
     // Persist the target entry and close every concurrent parent-creation
     // window before the reference can reach a session checkpoint. The dedup
     // path repeats these syncs because it may observe another writer's link
@@ -434,13 +460,32 @@ export async function readImageFile(
 ): Promise<StoredImageAttachment> {
   signal?.throwIfAborted()
   const sha256 = ensureReference(ref)
+  const primary = normalizedImagePath(root, ref)
   let data: Uint8Array
   try {
-    data = new Uint8Array(await readFile(normalizedImagePath(root, ref), { signal }))
+    data = new Uint8Array(await readFile(primary, { signal }))
   } catch (error) {
     signal?.throwIfAborted()
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') throw new AttachmentError('Attachment object is missing.', 'ATTACHMENT_NOT_FOUND')
-    throw new AttachmentError('Unable to read image attachment.', 'ATTACHMENT_READ_FAILED', { cause: error })
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+      throw new AttachmentError('Unable to read image attachment.', 'ATTACHMENT_READ_FAILED', { cause: error })
+    }
+    // The canonical name may have been removed while the object still exists
+    // under its redundant hard link. Repair the canonical name from the copy
+    // rather than reporting a reference the store still holds as missing.
+    const backup = backupObjectPath(primary)
+    try {
+      data = new Uint8Array(await readFile(backup, { signal }))
+    } catch (backupError) {
+      signal?.throwIfAborted()
+      if (backupError instanceof Error && 'code' in backupError && backupError.code === 'ENOENT') {
+        throw new AttachmentError('Attachment object is missing.', 'ATTACHMENT_NOT_FOUND')
+      }
+      throw new AttachmentError('Unable to read image attachment.', 'ATTACHMENT_READ_FAILED', { cause: backupError })
+    }
+    await link(backup, primary).catch(
+      /* v8 ignore next -- A concurrent repair already restored the canonical name; the bytes are verified below. */
+      () => {},
+    )
   }
   signal?.throwIfAborted()
   if (digest(data) !== sha256) throw new AttachmentError('Stored attachment failed integrity verification.', 'ATTACHMENT_CORRUPT')

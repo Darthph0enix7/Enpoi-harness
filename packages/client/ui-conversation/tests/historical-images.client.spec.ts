@@ -98,6 +98,31 @@ describe('HistoricalImageCache', () => {
     }
   })
 
+  it('surfaces the mapped attachment failure reason so a permanent miss can render a chip', async () => {
+    const runtime = await SlotTestRuntime.create()
+    const sessionId = await runtime.sessions.add({
+      id: 's1',
+      session: {
+        readAttachment: () => Promise.resolve({
+          ok: false,
+          error: new RemoteError('session/attachment-invalid', 'Attachment object is missing.', {
+            reason: 'ATTACHMENT_NOT_FOUND',
+          }),
+        } as never),
+      },
+    })
+    const reference = runtime.sessions.retain(sessionId)
+    await reference.ready
+    const cache = new HistoricalImageCache(runtime.ctx, runtime.ctx.sessions)
+    const attachment = {
+      attachmentId: brandString<AttachmentId>('image-gone'), mediaType: 'image/png', bytes: 1, width: 1, height: 1,
+    } as const
+
+    await expect(cache.resolve(sessionId, attachment)).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
+    reference.release()
+    await runtime.dispose()
+  })
+
   it('refuses to seed for an unknown session', async () => {
     const runtime = await SlotTestRuntime.create()
     const cache = new HistoricalImageCache(runtime.ctx, runtime.ctx.sessions)

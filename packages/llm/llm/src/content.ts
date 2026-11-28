@@ -10,7 +10,14 @@ import type {
 } from '@deepseek-ai/dsh-attachment'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 
-export { requiredImageOffload } from './request-images.ts'
+export {
+  projectUnavailableRequestImages,
+  readRequestImageVersions,
+  requiredImageOffload,
+  unavailableAttachmentReason,
+  unavailableAttachmentText,
+} from './request-images.ts'
+export type { UnavailableRequestImage, UnavailableRequestImageReason } from './request-images.ts'
 
 /** Execution-world path that model tools can use to read one normalized attachment. */
 export interface ImageAttachmentAccess {

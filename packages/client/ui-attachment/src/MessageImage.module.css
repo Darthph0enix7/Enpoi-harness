@@ -44,10 +44,43 @@
 }
 
 .loading,
-.error {
+.error,
+.unavailable {
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
   line-height: 18px;
+}
+
+.unavailable {
+  display: inline-flex;
+  align-items: center;
+  max-width: 240px;
+  padding: 6px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.unavailable[data-variant='tile'] {
+  box-sizing: border-box;
+  width: 64px;
+  height: 64px;
+  padding: 4px;
+  overflow: hidden;
+  border-radius: var(--dsw-radius-xl);
+}
+
+.unavailable[data-variant='thumbnail'] {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  min-width: 48px;
+  min-height: 48px;
+  padding: 2px;
+  overflow: hidden;
+  border-radius: var(--dsw-radius-lg);
 }
 
 .error {

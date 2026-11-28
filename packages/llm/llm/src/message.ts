@@ -367,4 +367,12 @@ export function extractTextContent(content: readonly ContentBlock[], options?: {
   return texts.join(options?.separator ?? '')
 }
 
-export { requestImageBudgetFailure, uniqueRequestImageRefs } from './request-images.ts'
+export {
+  projectUnavailableRequestImages,
+  readRequestImageVersions,
+  requestImageBudgetFailure,
+  unavailableAttachmentReason,
+  unavailableAttachmentText,
+  uniqueRequestImageRefs,
+} from './request-images.ts'
+export type { UnavailableRequestImage, UnavailableRequestImageReason } from './request-images.ts'

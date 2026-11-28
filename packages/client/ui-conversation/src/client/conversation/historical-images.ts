@@ -107,7 +107,18 @@ export class HistoricalImageCache {
   ): Promise<string> {
     return entry.binding.session.readAttachment(attachment)
       .then((result) => {
-        if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+        if (!result.ok) {
+          // Carry the stable storage reason so the view can tell a permanent
+          // failure (missing/corrupt object: no retry can succeed) from a
+          // transient load failure that stays retryable. The Host wraps an
+          // AttachmentError as `session/attachment-invalid` with its stable
+          // code in `details.reason`.
+          const details = result.error.details as { readonly reason?: unknown }
+          const reason = typeof details.reason === 'string' ? details.reason : result.error.code
+          const error = new Error(`${result.error.code}: ${result.error.message}`) as Error & { code?: string }
+          error.code = reason
+          throw error
+        }
         this.assertLive(key, entry)
         let url: string
         if (typeof URL.createObjectURL !== 'function') {

@@ -24,6 +24,7 @@ const labels: MessageImageLabels = {
   openNamed: label => `${label}，点击查看原图`,
   loading: '图片加载中…',
   loadFailed: '图片加载失败，点击重试',
+  unavailable: '附件不可用',
   lightbox: { dialog: '原图预览', close: '关闭原图预览' },
 }
 
@@ -81,6 +82,18 @@ describe('MessageImage', () => {
       getTriggerProps={contextMenuHook()().getTriggerProps} fileDrag={fileDrag} image={{ attachment: unnamed }} load={load} variant="single" labels={labels} />)
     await waitFor(() => { expect(view.getByAltText('图片')).toBeTruthy() })
     expect(view.getByRole('button', { name: '图片，点击查看原图' })).toBeTruthy()
+  })
+
+  it('shows a non-retryable unavailable chip when the durable object is missing', async () => {
+    const load = vi.fn().mockRejectedValue(Object.assign(new Error('ATTACHMENT_NOT_FOUND: Attachment object is missing.'), { code: 'ATTACHMENT_NOT_FOUND' }))
+    const view = render(<MessageImage
+      getTriggerProps={contextMenuHook()().getTriggerProps} fileDrag={fileDrag} image={{ attachment }} load={load} variant="single" labels={labels} />)
+    const chip = await view.findByLabelText('附件不可用')
+    expect(chip.textContent).toBe('附件不可用')
+    // The permanent chip is not a retry control: clicking it never re-reads.
+    fireEvent.click(chip)
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(view.queryByRole('button', { name: '图片加载失败，点击重试' })).toBeNull()
   })
 
   it('surfaces a retry control when durable bytes cannot be read, including a failed retry', async () => {

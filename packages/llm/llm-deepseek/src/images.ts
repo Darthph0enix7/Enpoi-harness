@@ -1,7 +1,8 @@
 /** Deterministic Messages image preparation for Files references and bounded inline fallback. */
 
 import type { AttachmentStore, ImageAttachmentRef, RequestImageAttachment } from '@deepseek-ai/dsh-attachment'
-import { contentHasImage, LlmError, offloadedImageText, projectOffloadedImages } from '@deepseek-ai/dsh-llm'
+import { contentHasImage, LlmError, offloadedImageText, projectOffloadedImages, projectUnavailableRequestImages, readRequestImageVersions } from '@deepseek-ai/dsh-llm'
+import type { UnavailableRequestImage } from '@deepseek-ai/dsh-llm'
 import { requestImageBudgetFailure, uniqueRequestImageRefs } from '@deepseek-ai/dsh-llm/message'
 import type { ContentBlock, ImageAttachmentAccessResolver, RequestMessage } from '@deepseek-ai/dsh-llm'
 import type { DeepSeekConnectionOptions as Connection } from './types.ts'
@@ -39,11 +40,13 @@ function* imageRefs(blocks: readonly ContentBlock[]): Generator<ImageAttachmentR
  * @param attachments - mounted attachment store, required only for image requests.
  * @param access - current execution-world path resolver.
  * @param signal - request cancellation.
+ * @param onUnavailable - observe one retained image degraded because its object is unavailable.
  * @returns projected history and prepared image bytes keyed by attachment id.
  */
 export async function prepareImages(
   history: readonly RequestMessage[], connection: Connection, modelId: string,
   attachments: AttachmentStore | undefined, access: ImageAttachmentAccessResolver, signal: AbortSignal,
+  onUnavailable?: (entry: UnavailableRequestImage) => void,
 ): Promise<{ messages: readonly RequestMessage[]; versions: Map<ImageAttachmentRef['attachmentId'], RequestImageAttachment> }> {
   const versions = new Map<ImageAttachmentRef['attachmentId'], RequestImageAttachment>()
   const messages = projectOffloadedImages(history, ref => offloadedImageText(ref, access(ref)))
@@ -56,11 +59,14 @@ export async function prepareImages(
   if (messages.some(message => message.role !== 'user' && message.role !== 'tool' && contentHasImage(message.content))) {
     throw new LlmError('DeepSeek Messages supports images only in user messages and tool results', 'UNSUPPORTED_CONTENT')
   }
-  for (const ref of refs) {
-    versions.set(ref.attachmentId, await attachments.readImageRequest(ref, resolveRequestImageTarget(model, ref), signal))
-  }
-  assertImagesFit(messages, versions, connection, 'raw')
-  return { messages, versions }
+  const resolved = await readRequestImageVersions(
+    messages,
+    ref => attachments.readImageRequest(ref, resolveRequestImageTarget(model, ref), signal),
+  )
+  for (const entry of resolved.unavailable) onUnavailable?.(entry)
+  const projected = projectUnavailableRequestImages(messages, resolved.unavailable)
+  assertImagesFit(projected, resolved.versions, connection, 'raw')
+  return { messages: projected, versions: resolved.versions }
 }
 
 /** Require logged offload before retrying images that exceed the inline budget.

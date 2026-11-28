@@ -56,6 +56,7 @@ export function registerDeepSeekProvider<C extends DeepSeekConnectionOptions>(
   const { enabled: _enabled, ...adapterDependencies } = dependencies
   // These conditions repeat on every request of a route; log each first occurrence only.
   const degradedReplays = new Set<string>()
+  const missingAttachments = new Set<string>()
   const omittedRoutes = new Set<string>()
   const unacceptedRoutes = new Set<string>()
   const adapter = new DeepSeekAdapter({
@@ -66,6 +67,12 @@ export function registerDeepSeekProvider<C extends DeepSeekConnectionOptions>(
       if (degradedReplays.has(key)) return
       degradedReplays.add(key)
       ctx.logger.warn(`llm-deepseek: unusable Messages replay state on assistant history for route "${provider}/${model}"; sending provider-neutral content (${reason})`)
+    },
+    onAttachmentUnavailable: ({ provider, model, attachmentId, reason }) => {
+      const key = `${provider}/${model}\u0000${attachmentId}\u0000${reason}`
+      if (missingAttachments.has(key)) return
+      missingAttachments.add(key)
+      ctx.logger.warn(`llm-deepseek: attachment ${attachmentId} is unavailable (${reason}) for route "${provider}/${model}"; sending a placeholder until the object is restored`)
     },
     onExtensionsOmitted: ({ provider, model, fields, error }) => {
       const route = `${provider}/${model}`

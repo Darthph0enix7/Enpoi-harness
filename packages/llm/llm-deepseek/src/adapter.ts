@@ -109,6 +109,9 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
     signal.throwIfAborted()
     const { messages, versions } = await prepareImages(
       options.messages, connection, options.model, this.dependencies.resolveAttachments?.(), this.imageAccess, signal,
+      ({ ref, reason }) => this.dependencies.onAttachmentUnavailable?.({
+        provider: options.provider, model: options.model, attachmentId: ref.attachmentId, reason,
+      }),
     )
     const auth = await this.dependencies.resolveAuth(connection, connection.baseURL)
     if (auth === undefined) throw this.missingCredential(connection, options.provider)

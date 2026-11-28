@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { AttachmentId, ImageVariantId } from '@deepseek-ai/dsh-attachment'
+import { AttachmentError, AttachmentId, ImageVariantId } from '@deepseek-ai/dsh-attachment'
 import type {
   AttachmentStore,
   ImageAttachmentRef,
@@ -410,6 +410,59 @@ describe('pi-ai request context conversion', () => {
     ]), imageContext(projectionStore(readImageRequest), { maxRequestImageBytes: 4 })))
       .rejects.toMatchObject({ code: 'IMAGE_OFFLOAD_REQUIRED', failure: { offloadImages: 1 } })
     expect(readImageRequest).toHaveBeenCalledTimes(1)
+  })
+
+  it('degrades a missing retained image to a placeholder instead of failing the request', async () => {
+    const missing = { ...ref, attachmentId: AttachmentId(`sha256:${'e'.repeat(64)}`) }
+    const present = { ...ref, attachmentId: AttachmentId(`sha256:${'f'.repeat(64)}`) }
+    const readImageRequest = vi.fn((value: ImageAttachmentRef) => (
+      value.attachmentId === missing.attachmentId
+        ? Promise.reject(new AttachmentError('Attachment object is missing.', 'ATTACHMENT_NOT_FOUND'))
+        : Promise.resolve(requestImage(value, Uint8Array.of(1, 2, 3)))
+    ))
+    const onUnavailable = vi.fn()
+    const callId = ToolCallId('missing-shot')
+    const context = await toPiContext(request([
+      createToolResultMessage({
+        callId,
+        content: [{ type: 'image', attachment: missing }],
+        isError: false,
+      }),
+      user([{ type: 'image', attachment: present }, { type: 'text', text: 'still here' }]),
+    ]), imageContext(projectionStore(readImageRequest), { onUnavailable }))
+
+    expect(context.messages[0]).toMatchObject({
+      role: 'toolResult',
+      content: [{ type: 'text', text: `[attachment ${missing.attachmentId} unavailable]` }],
+    })
+    expect(context.messages[1]).toMatchObject({
+      role: 'user',
+      content: [
+        expect.objectContaining({ type: 'text' }),
+        { type: 'image', data: 'AQID', mimeType: 'image/png' },
+        { type: 'text', text: 'still here' },
+      ],
+    })
+    expect(onUnavailable).toHaveBeenCalledWith({ ref: missing, reason: 'missing' })
+  })
+
+  it('retries an unreadable retained image once before degrading it', async () => {
+    const readImageRequest = vi.fn()
+      .mockRejectedValueOnce(new AttachmentError('Unable to read image attachment.', 'ATTACHMENT_READ_FAILED'))
+      .mockResolvedValueOnce(requestImage(ref, Uint8Array.of(1, 2, 3)))
+    const context = await toPiContext(request([user([{ type: 'image', attachment: ref }])]), imageContext(projectionStore(readImageRequest)))
+
+    expect(readImageRequest).toHaveBeenCalledTimes(2)
+    expect(context.messages[0]).toMatchObject({
+      role: 'user',
+      content: expect.arrayContaining([expect.objectContaining({ type: 'image' })]),
+    })
+  })
+
+  it('does not degrade cancellation from an attachment read', async () => {
+    const readImageRequest = vi.fn(() => Promise.reject(new DOMException('aborted', 'AbortError')))
+    await expect(toPiContext(request([user([{ type: 'image', attachment: ref }])]), imageContext(projectionStore(readImageRequest))))
+      .rejects.toMatchObject({ name: 'AbortError' })
   })
 
   it('renders an offloaded occurrence with independently resolved access', async () => {

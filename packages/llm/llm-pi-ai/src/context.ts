@@ -5,7 +5,8 @@
  */
 
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { contentHasFile, contentHasImage, IMAGE_OFFLOAD_REQUIRED_CODE, LlmError, offloadedImageText, projectOffloadedImages, requestImageHandleText, requiredImageOffload } from '@deepseek-ai/dsh-llm'
+import { contentHasFile, contentHasImage, IMAGE_OFFLOAD_REQUIRED_CODE, LlmError, offloadedImageText, projectOffloadedImages, projectUnavailableRequestImages, requestImageHandleText, requiredImageOffload, unavailableAttachmentReason } from '@deepseek-ai/dsh-llm'
+import type { UnavailableRequestImage } from '@deepseek-ai/dsh-llm'
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import type { ContentBlock, GenerateOptions, ImageAttachmentAccessResolver, Message, RequestMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type {
@@ -144,19 +145,41 @@ async function readRequestVersions(
   attachments: AttachmentStore,
   budget: PiImageRequestBudget,
   versions: Map<AttachmentId, RequestImageAttachment>,
+  unavailable: Map<AttachmentId, UnavailableRequestImage>,
   signal?: AbortSignal,
 ): Promise<void> {
   const missing: ImageAttachmentRef[] = []
   for (const ref of refs) {
-    if (!versions.has(ref.attachmentId)) missing.push(ref)
+    if (!versions.has(ref.attachmentId) && !unavailable.has(ref.attachmentId)) missing.push(ref)
   }
   const unique = [...new Map(missing.map(ref => [ref.attachmentId, ref])).values()]
-  const prepared = await Promise.all(unique.map(
-    ref => attachments.readImageRequest(ref, requestImageTarget(ref, budget), signal),
-  ))
-  for (const [index, ref] of unique.entries()) {
-    versions.set(ref.attachmentId, prepared[index] as RequestImageAttachment)
-  }
+  await Promise.all(unique.map(async (ref) => {
+    const first = await attachments.readImageRequest(ref, requestImageTarget(ref, budget), signal).then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error }),
+    )
+    if (first.ok) {
+      versions.set(ref.attachmentId, first.value)
+      return
+    }
+    const reason = unavailableAttachmentReason(first.error)
+    if (reason === undefined) throw first.error
+    if (reason === 'unreadable') {
+      const retry = await attachments.readImageRequest(ref, requestImageTarget(ref, budget), signal).then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error }),
+      )
+      if (retry.ok) {
+        versions.set(ref.attachmentId, retry.value)
+        return
+      }
+      const retryReason = unavailableAttachmentReason(retry.error)
+      if (retryReason === undefined) throw retry.error
+      unavailable.set(ref.attachmentId, { ref, reason: retryReason })
+      return
+    }
+    unavailable.set(ref.attachmentId, { ref, reason })
+  }))
 }
 
 /** Request versions plus the oldest-first occurrences an over-budget request must still offload. */
@@ -165,6 +188,8 @@ interface PreparedRequestImages {
   versions: Map<AttachmentId, RequestImageAttachment>
   /** Additional oldest retained occurrences to offload; zero when the request fits. */
   offloadImages: number
+  /** Retained references the store could not project for this request. */
+  unavailable: readonly UnavailableRequestImage[]
 }
 
 /**
@@ -184,10 +209,11 @@ async function prepareRequestImages(
   signal?: AbortSignal,
 ): Promise<PreparedRequestImages> {
   const occurrences = retainedImageRefs(messages)
+  const unavailable = new Map<AttachmentId, UnavailableRequestImage>()
   if (maxRequestImageBytes === undefined) {
     const versions = new Map<AttachmentId, RequestImageAttachment>()
-    await readRequestVersions(occurrences, attachments, budget, versions, signal)
-    return { versions, offloadImages: 0 }
+    await readRequestVersions(occurrences, attachments, budget, versions, unavailable, signal)
+    return { versions, offloadImages: 0, unavailable: [...unavailable.values()] }
   }
   // Stored bytes are an upper estimate for transformed versions, so the stored
   // offload prefix cannot be materialised speculatively without dropping an
@@ -201,23 +227,26 @@ async function prepareRequestImages(
   const total = occurrences.length
   const firstBatch = Math.min(total, total - storedOffload + 1)
   const versions = new Map<AttachmentId, RequestImageAttachment>()
-  await readRequestVersions(occurrences.slice(total - firstBatch), attachments, budget, versions, signal)
+  await readRequestVersions(occurrences.slice(total - firstBatch), attachments, budget, versions, unavailable, signal)
   let payloadBytes = 0
   for (let index = total - 1; index >= 0; index -= 1) {
     const ref = occurrences[index] as ImageAttachmentRef
     let version = versions.get(ref.attachmentId)
-    if (version === undefined) {
+    if (version === undefined && !unavailable.has(ref.attachmentId)) {
       // The exact walk crossed the stored-estimate batch; the remaining older
       // occurrences are read together before the walk continues deliberately.
-      await readRequestVersions(occurrences.slice(0, index + 1), attachments, budget, versions, signal)
-      version = versions.get(ref.attachmentId) as RequestImageAttachment
+      await readRequestVersions(occurrences.slice(0, index + 1), attachments, budget, versions, unavailable, signal)
+      version = versions.get(ref.attachmentId)
     }
+    // An unavailable occurrence is replaced by placeholder text later, so it
+    // contributes no image payload to this request.
+    if (version === undefined) continue
     if (payloadBytes + requestPayloadBytes(version.bytes) > maxRequestImageBytes) {
-      return { versions: new Map(), offloadImages: index + 1 }
+      return { versions: new Map(), offloadImages: index + 1, unavailable: [...unavailable.values()] }
     }
     payloadBytes += requestPayloadBytes(version.bytes)
   }
-  return { versions, offloadImages: 0 }
+  return { versions, offloadImages: 0, unavailable: [...unavailable.values()] }
 }
 
 function toolsOf(options: GenerateOptions): PiTool[] | undefined {
@@ -386,6 +415,8 @@ export interface PiImageRequestContext {
   imageOffloadCountQuantum?: number
   /** Route pixel and raw encoded-byte budgets. */
   requestImagePolicy?: PiImageRequestBudget
+  /** Observe one retained image degraded to a placeholder because its object is unavailable. */
+  onUnavailable?: (entry: UnavailableRequestImage) => void
 }
 
 /** Per-route budgets from which each request image's target is derived. */
@@ -508,8 +539,14 @@ async function toPiContextWithImages(
     )
   }
   const requestImages = prepared.versions
+  // A retained image whose durable object cannot be read is replaced with a
+  // deterministic placeholder for this request instead of failing the turn.
+  // The original image block stays in append-only history, so a repaired
+  // object restores the real bytes on the next request.
+  for (const entry of prepared.unavailable) images.onUnavailable?.(entry)
+  const projectedMessages = projectUnavailableRequestImages(split.messages, prepared.unavailable)
   const exactMessages = projectOffloadedImages(
-    split.messages,
+    projectedMessages,
     ref => offloadedImageText(ref, resolveImageAccess(ref)),
   )
   const toolNames = new Map<ToolCallId, string>()

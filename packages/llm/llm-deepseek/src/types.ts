@@ -112,6 +112,8 @@ export interface DeepSeekRequestAuth {
 export interface DeepSeekAdapterOptions<Connection extends DeepSeekConnectionOptions = DeepSeekConnectionOptions> {
   /** Report unusable native Messages replay metadata without exposing content or signatures. */
   onReplayDegrade?: (detail: { provider: string; model: string; reason: string }) => void
+  /** Report one retained image degraded to a placeholder because its durable object is unavailable. */
+  onAttachmentUnavailable?: (detail: { provider: string; model: string; attachmentId: string; reason: string }) => void
   /** Report extension fields omitted from one request because the merged request failed to serialize. */
   onExtensionsOmitted?: (detail: { provider: string; model: string; fields: readonly string[]; error: unknown }) => void
   /** Report an extension acceptance failure after HTTP 2xx; the request continues. */

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { chmod, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, parse, resolve } from 'node:path'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -146,6 +146,21 @@ describe('local attachment store', () => {
     await saveImageFile(storageRoot, { data: PNG, mediaType: 'image/png' }, LIMITS, POLICY)
     if (process.platform !== 'win32') expect((await stat(object)).mode & 0o777).toBe(0o400)
     await expect(readImageFile(storageRoot, first)).resolves.toEqual({ ref: first, data: PNG })
+  })
+
+  it('repairs a deleted canonical object from its durable backup link on read', async () => {
+    const storageRoot = await root()
+    const saved = await saveImageFile(storageRoot, { data: PNG, mediaType: 'image/png' }, LIMITS, POLICY)
+    const sha256 = createHash('sha256').update(PNG).digest('hex')
+    const object = join(storageRoot, 'objects', sha256.slice(0, 2), sha256)
+    const backup = `${object}.keep`
+    // Both names start as the same immutable body.
+    expect(new Uint8Array(await readFile(backup))).toEqual(PNG)
+    // A model can delete the canonical name through a shell tool; the backup
+    // link keeps the referenced bytes and the read path restores the name.
+    await unlink(object)
+    await expect(readImageFile(storageRoot, saved)).resolves.toEqual({ ref: saved, data: PNG })
+    expect(new Uint8Array(await readFile(object))).toEqual(PNG)
   })
 
   it.each([
