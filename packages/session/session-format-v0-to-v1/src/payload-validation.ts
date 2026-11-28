@@ -969,7 +969,11 @@ function subagentDescriptorValue(data: JsonRecord, label: string): void {
     return
   } else {
     literalValue(data['mode'], ['continuable'], `${label} mode`)
-    const optional = data['version'] === 3 ? [...composition, 'agentReasoningEffort'] : composition
+    // The fork descriptor (v2 and v3) carries `quiet`; admit it so existing
+    // Enpoi logs survive the v0->v1 upgrade.
+    const optional = data['version'] === 3
+      ? [...composition, 'agentReasoningEffort', 'quiet']
+      : [...composition, 'quiet']
     assertReleasedV0Keys(data, ['mode', 'version', 'provider', 'label'], optional, `${label} data`)
   }
   // Descriptor v1 and v2 writers defaulted each route member independently and did not reject empty strings.

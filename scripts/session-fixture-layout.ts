@@ -30,6 +30,15 @@ const WEBWORKER_PHYSICAL_SESSION_FIXTURE_ROOT =
 const PYTHON_RUNTIME_PHYSICAL_SESSION_FIXTURE_ROOT =
   'scripts/snapshots/python-sdk-single-exe/'
 
+/**
+ * Digest-pinned history-gate artifacts: the V5 reader gate admits these rows exactly as written
+ * (physical `seq`/`time` included) and re-checks `SHA256SUMS` before every run, so the canonical
+ * projection must never rewrite them.
+ */
+const PHYSICAL_SESSION_FIXTURES: ReadonlySet<string> = new Set([
+  'packages/session/session-format-v4-to-v5/tests/fixtures/fork-checkpoint.v5.jsonl',
+])
+
 /** One repository session fixture and its canonical projected representation. */
 export interface SessionFixtureLayout {
   /** Repository-relative path with `/` separators. */
@@ -47,6 +56,7 @@ export interface SessionFixtureLayout {
  * @returns True for physical WebWorker and installed-runtime session logs.
  */
 export function isPhysicalSessionFixture(path: string): boolean {
+  if (PHYSICAL_SESSION_FIXTURES.has(path)) return true
   if (path.startsWith(WEBWORKER_PHYSICAL_SESSION_FIXTURE_ROOT)) {
     return /\/session(?:\.v[1-9]\d*)?\.jsonl$/.test(path)
   }

@@ -292,6 +292,21 @@ export function installViewerCarrier(options: ViewerCarrierOptions): void {
   const page = globalThis as Record<string, unknown>
   page.__DSH_LIVESHARE_VIEWER__ = { basePath: options.basePath, shareId: options.shareId, sessionId: options.sessionId }
   page.__DSH_TRANSPORT__ = { fetch: fetchCall, openStream }
+  // A served page is a visitor's own shell, a different audience from the operator's. The Enpoi
+  // layout opens a fresh browser on the collapsed rail as a deliberate owner preference; a viewer
+  // who following a share has no such history and would lose both the branding and the shared
+  // Session's tree, so this page's first visit records the expanded default instead. A visitor's
+  // own later collapse persists like any other local width, so this only seeds the absent record.
+  // The key and value mirror ui-layout's own local width record (`dsh.client.layout.widths`).
+  try {
+    const widthsKey = 'dsh.client.layout.widths'
+    const store = (globalThis as { localStorage?: Storage }).localStorage
+    if (store !== undefined && store.getItem(widthsKey) === null) {
+      store.setItem(widthsKey, JSON.stringify({ sidebar: 280, rightbar: null }))
+    }
+  } catch {
+    // A blocked store (private mode, quota) leaves the shipped layout; the page still renders.
+  }
 }
 
 /**

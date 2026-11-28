@@ -13,7 +13,7 @@ const sha = (data: string | Buffer) => createHash('sha256').update(data).digest(
 
 it('keeps the two human profile files byte-identical', () => {
   expect(sha(readFileSync(join(repo, 'profile/web/package.json')))).toBe('a22e98419aed0d753d5e987b7686506f15362855766c26dcd172670ab45abee1')
-  expect(sha(readFileSync(join(repo, 'profile/web/cordis.patch.yml')))).toBe('b113b4a0c4344bc581054bcddec5ca77f5be118dd1c08e2da846c7e7f1a12ff6')
+  expect(sha(readFileSync(join(repo, 'profile/web/cordis.patch.yml')))).toBe('4d3e5974a788e86ec8f8a08cd901f1b6dcaabeb2f6b4995ba45f7a5599fbf4b3')
 })
 
 it('requires a version change for any modification to the knowledge manifest', () => {

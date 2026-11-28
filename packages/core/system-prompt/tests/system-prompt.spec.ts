@@ -245,6 +245,7 @@ describe('SystemPrompt', () => {
     it('states the routed provider/model as identity data, with the chain the assembly carries', async () => {
       const ctx = new Context()
       try {
+        await ctx.plugin(SessionProjectionRegistry)
         await ctx.plugin(SystemPrompt, {})
         // The route owner's projections: agent-loop registers provider/model and
         // a composition may state a model-group id; all land in the same map.
@@ -265,6 +266,7 @@ describe('SystemPrompt', () => {
       // line must state those values, not the pre-waterfall projections.
       const ctx = new Context()
       try {
+        await ctx.plugin(SessionProjectionRegistry)
         await ctx.plugin(SystemPrompt, {})
         ctx.systemPrompt.variable('provider', () => 'configured')
         ctx.systemPrompt.variable('model', () => 'configured-model')
@@ -287,6 +289,7 @@ describe('SystemPrompt', () => {
     it('omits the route line when the assembly states no route, and never scans routed values as templates', async () => {
       const ctx = new Context()
       try {
+        await ctx.plugin(SessionProjectionRegistry)
         await ctx.plugin(SystemPrompt, {})
         let route: { provider?: string; model?: string } = {}
         ctx.systemPrompt.variable('provider', () => route.provider)

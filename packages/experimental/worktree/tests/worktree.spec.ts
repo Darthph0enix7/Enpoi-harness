@@ -10,6 +10,11 @@ import WorktreeService from '../src/index.ts'
 import type { RestoreWorktreeRequest } from '../src/index.ts'
 import { contents, git, harness, repository, testAgent } from './harness.ts'
 
+// These suites clone and rewrite real Git repositories; individual cases
+// exceed the 5s default when the full suite runs in parallel. The assertions
+// are unchanged — only the per-case budget is raised for the load.
+vi.setConfig({ testTimeout: 20_000 })
+
 let ctx: Context | undefined
 const roots: string[] = []
 

@@ -491,9 +491,12 @@ describe('Typert Remote streams', () => {
   })
 
   it('rejects an enabled heartbeat whose missed timeout does not exceed its interval', async () => {
+    // The merged Gateway injects `remoteAccess`; mount it so the service
+    // constructs (and validates its config) instead of staying pending.
     const equal = new Context()
     roots.push(equal)
     await equal.plugin(TypertRegistry)
+    await equal.plugin(RemoteAccessService)
     await expect(equal.plugin(TypertGatewayService, {
       websocketHeartbeatIntervalMs: 2_000,
       websocketMissedHeartbeatTimeoutMs: 2_000,
@@ -502,6 +505,7 @@ describe('Typert Remote streams', () => {
     const shorter = new Context()
     roots.push(shorter)
     await shorter.plugin(TypertRegistry)
+    await shorter.plugin(RemoteAccessService)
     await expect(shorter.plugin(TypertGatewayService, {
       websocketHeartbeatIntervalMs: 2_000,
       websocketMissedHeartbeatTimeoutMs: 1_500,
@@ -513,6 +517,7 @@ describe('Typert Remote streams', () => {
     const disabled = new Context()
     roots.push(disabled)
     await disabled.plugin(TypertRegistry)
+    await disabled.plugin(RemoteAccessService)
     await disabled.plugin(TypertGatewayService, {
       websocketHeartbeatIntervalMs: 0,
       websocketMissedHeartbeatTimeoutMs: 1,
@@ -1283,7 +1288,7 @@ describe('Typert Remote streams', () => {
     const { ctx } = await setup(false, { remoteEventQueueMaxFrames: 4 })
     const source = new RemoteEventSourceProbe()
     const unregister = ctx.typertGateway.registerRemoteEvents(source.source, REMOTE_HOST)
-    const events = rawGatewayEventHarness(ctx).openRemoteEvents({ args: {} }, new AbortController().signal)
+    const events = rawGatewayEventHarness(ctx).openRemoteEvents({ args: {} }, new AbortController().signal, ownerPeer(ctx))
     await expect(events.next()).resolves.toMatchObject({ done: false, value: { type: 'ready' } })
 
     for (const label of ['one', 'two', 'three', 'four', 'five', 'six']) {
@@ -1311,7 +1316,7 @@ describe('Typert Remote streams', () => {
     const source = new RemoteEventSourceProbe()
     const unregister = ctx.typertGateway.registerRemoteEvents(source.source, REMOTE_HOST)
     const pending = pendingInvocation(ctx.extend())
-    const events = rawGatewayEventHarness(ctx).openRemoteEvents({ args: {} }, new AbortController().signal)
+    const events = rawGatewayEventHarness(ctx).openRemoteEvents({ args: {} }, new AbortController().signal, ownerPeer(ctx))
     await expect(events.next()).resolves.toMatchObject({ done: false, value: { type: 'ready' } })
 
     // The single pass pops the retained waterfall into `kept` before the
@@ -1337,7 +1342,7 @@ describe('Typert Remote streams', () => {
     const unregister = ctx.typertGateway.registerRemoteEvents(source.source, REMOTE_HOST)
     const pending = pendingInvocation(ctx.extend())
     const settled = expect(pending.outcome).rejects.toThrow('fixture done')
-    const events = rawGatewayEventHarness(ctx).openRemoteEvents({ args: {} }, new AbortController().signal)
+    const events = rawGatewayEventHarness(ctx).openRemoteEvents({ args: {} }, new AbortController().signal, ownerPeer(ctx))
     await expect(events.next()).resolves.toMatchObject({ done: false, value: { type: 'ready' } })
 
     source.push(pending.dispatch)
@@ -1954,6 +1959,7 @@ interface GatewayEventHarness {
   openRemoteEvents(
     payload: unknown,
     signal: AbortSignal,
+    peer: PeerScope,
   ): AsyncGenerator<Record<string, unknown>>
 }
 

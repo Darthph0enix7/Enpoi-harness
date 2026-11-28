@@ -15,6 +15,7 @@ import type { LlmResolvedModelInfo, ModelChainResolver, ResolvedRetryPolicy } fr
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { MockAdapter } from './mock-adapter.ts'
 
@@ -53,6 +54,7 @@ async function harness(routes: readonly { providers: readonly string[]; adapter:
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolExecutor)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(AgentLoop, { agents: [] })
   for (const route of routes) ctx.llm.registerAdapter([...route.providers], route.adapter)

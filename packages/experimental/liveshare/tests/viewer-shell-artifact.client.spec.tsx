@@ -51,6 +51,17 @@ describe('Assembled liveshare viewer page', () => {
     vi.stubGlobal('cancelAnimationFrame', (id: number) => { clearTimeout(id) })
     Object.defineProperty(navigator, 'languages', { value: ['en-US'], configurable: true })
     owner = createFixtureFaces({ presented: true })
+    const calls: string[] = []
+    const origCall = owner.rpc.call.bind(owner.rpc)
+    owner.rpc.call = ((channel: string, endpoint: string, payload: unknown) => {
+      calls.push(`${endpoint} ${JSON.stringify(payload).slice(0, 160)}`)
+      return origCall(channel, endpoint, payload)
+    }) as typeof owner.rpc.call
+    const origOpen = owner.rpc.open.bind(owner.rpc)
+    owner.rpc.open = ((channel: string, endpoint: string, payload: unknown, signal: AbortSignal) => {
+      calls.push(`OPEN ${endpoint}`)
+      return origOpen(channel, endpoint, payload, signal)
+    }) as typeof owner.rpc.open
     stopRelay = installViewerRelay({ owner: owner.rpc })
     // The owner-only reading stream is never opened for a viewer, so its synchronization failure is never reported.
     const reported = vi.spyOn(console, 'error')
@@ -77,6 +88,28 @@ describe('Assembled liveshare viewer page', () => {
     expect(brand?.textContent).toContain('LiveShare')
     // The shared Session opens by itself: the viewer carries the normal navigation but presents
     // only the one authorized Session.
+    await new Promise(r => setTimeout(r, 1500))
+    // eslint-disable-next-line no-console
+    console.log('DEBUG_TEXT', document.body.textContent?.slice(0, 3000))
+    // eslint-disable-next-line no-console
+    console.log('DEBUG_ERRORS', JSON.stringify(reported.mock.calls.map(c=>String(c[0]).slice(0,300))).slice(0,3000))
+    console.log('DEBUG_CALLS', JSON.stringify(calls, null, 1).slice(0, 8000))
+    const svc = inputFixture.context().get('sessions')
+    console.log('DEBUG_LIST', JSON.stringify(svc?.list.getSnapshot().ids))
+    console.log('DEBUG_RETAIN', JSON.stringify(svc?.retainInfo('fx-alpha' as never).getSnapshot()))
+    try {
+      const uic = inputFixture.context().get('uiConversation') as { binding(id: string): { snapshot: { getSnapshot(): { order?: readonly unknown[] } } } }
+      console.log('DEBUG_CONV', JSON.stringify({ order: uic.binding('fx-alpha').snapshot.getSnapshot().order?.length }))
+    } catch (e) { console.log('DEBUG_CONV_ERR', String(e)) }
+    console.log('DEBUG_COUNTS', JSON.stringify({
+      bubble: document.querySelectorAll('[data-message-bubble]').length,
+      tail: document.querySelectorAll('[data-turn-tail]').length,
+      sample: document.querySelectorAll('[data-sample]').length,
+      history: document.querySelectorAll('[data-chat-history]').length,
+      roots: document.querySelectorAll('[data-conversation]').length,
+      main: document.querySelector('main')?.textContent?.slice(0,200),
+    }))
+    console.log('DEBUG_ASIDE', document.querySelectorAll('aside').length, 'TREE', document.querySelectorAll('[role=tree]').length, 'TREEITEM', document.querySelectorAll('[role=treeitem]').length)
     await waitFor(() => {
       expect(document.querySelector('[data-sample="bash"]')).not.toBeNull()
     }, { timeout: 15_000 })

@@ -2106,11 +2106,12 @@ describe('default one-shot summarizer', () => {
         height: 1,
       },
     }])
-    // An image-only answer carries no text, so the runtime reports it as empty
-    // before the summarizer sees the block. The image-with-text case above is
-    // the one that reaches the summarizer's own UNSUPPORTED_CONTENT check.
+    // An image-only answer is committed content, not an empty response: the
+    // Enpoi LLM runtime counts committed image blocks as answer content, so the
+    // summarizer's own UNSUPPORTED_CONTENT check rejects it exactly like the
+    // image-with-text case above instead of silently dropping it.
     await expect(compact.runSummarize(promptInput('history'), agent(conversation(1), MODEL)))
-      .rejects.toMatchObject({ code: 'EMPTY_RESPONSE' })
+      .rejects.toMatchObject({ code: 'UNSUPPORTED_CONTENT' })
   })
 })
 

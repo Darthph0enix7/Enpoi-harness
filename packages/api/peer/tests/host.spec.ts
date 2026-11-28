@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { AttachmentAdmissionPart, AdmittedPromptContentPart, ImageAttachmentLimits } from '@deepseek-ai/dsh-attachment'
@@ -59,6 +59,11 @@ const IMAGE_LIMITS: ImageAttachmentLimits = Object.freeze({
 })
 
 class TestSessionQuery extends SessionQueryEngine {
+  /** Run the service init (projection registration) that a plugin mount would otherwise drive. */
+  initialize(): Promise<void> {
+    return this[Service.init]()
+  }
+
   override searchSessions(): Promise<never> {
     return Promise.reject(new Error('session search is not configured in this test'))
   }
@@ -333,7 +338,7 @@ async function setup(options: {
     lookups: { configure: () => () => {} },
     contexts: { configureHost: () => () => {} },
   } as never)
-  new TestSessionQuery(ctx)
+  await new TestSessionQuery(ctx).initialize()
   new SessionController(ctx, { listPageSize: 50 }, { wireLogRoot: join(root, 'wire') })
   await ctx.plugin(ApprovalService)
   await mountAgentLoopTestHarness(ctx)
@@ -796,15 +801,20 @@ describe('peer host service', () => {
     const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation((...args: unknown[]) => { warnings.push(args) })
     const pairingsPath = join(root, 'pairings.yaml')
     writeFileSync(pairingsPath, 'version: 1\ndevice: serverlocal\npairings:\n  - alias: [unclosed\n    peer: secret-value')
+    // The merged projection registry also emits its own one-time deprecation
+    // warning through ctx.logger.warn; count only the peer reload diagnostics.
+    const reloadWarnings = (): unknown[][] =>
+      warnings.filter(args => String(args[0]).includes('pairings reload rejected; previous snapshot kept'))
     // The reload keeps the last valid table, so the alias still resolves.
     expect((await peer.state({ target })).state.latch).toBe('idle')
-    expect(warnings).toHaveLength(1)
-    expect(String(warnings[0]?.[0])).toContain('pairings reload rejected; previous snapshot kept')
-    expect(String(warnings[0]?.[0])).not.toContain('secret-value')
+    expect(reloadWarnings()).toHaveLength(1)
+    expect(String(reloadWarnings()[0]?.[0])).toContain('pairings reload rejected; previous snapshot kept')
+    expect(String(reloadWarnings()[0]?.[0])).not.toContain('secret-value')
+    expect(warnings.some(args => String(args[0]).includes('secret-value'))).toBe(false)
     // A second rejected reload with the same diagnostic stays silent.
     writeFileSync(pairingsPath, `version: 1\ndevice: serverlocal\npairings:\n  - alias: [unclosed\n    peer: secret-value\n# ${'x'.repeat(64)}`)
     expect((await peer.state({ target })).state.latch).toBe('idle')
-    expect(warnings).toHaveLength(1)
+    expect(reloadWarnings()).toHaveLength(1)
     warn.mockRestore()
   })
 
@@ -2711,7 +2721,7 @@ describe('peer hardening P-01 / P-03 / P-05', () => {
       lookups: { configure: () => () => {} },
       contexts: { configureHost: () => () => {} },
     } as never)
-    new TestSessionQuery(ctx)
+    await new TestSessionQuery(ctx).initialize()
     new SessionController(ctx, { listPageSize: 50 }, { wireLogRoot: join(root, 'wire') })
     await ctx.plugin(ApprovalService)
     await mountAgentLoopTestHarness(ctx)

@@ -46,10 +46,13 @@ describe('recorded-session corpus policy', () => {
   ])('counts baseline and current roles independently for parent v%i and child v%i', (parent, child) => {
     expect(assertSnapshotCorpusPolicy([
       current,
+      // The corpus's own V4 fixtures are the adjacent-migration input for the
+      // V5 writer; without them no scenario covers the v4 edge.
+      previous,
       { key: 'sdk/mixed', selectedVersions: [parent, child] },
       completeV0,
       ...adjacent,
-    ])).toEqual({ currentRoles: 9, baselineRoles: 1, retainedRoles: 3, retainedScenarios: 3 })
+    ])).toEqual({ currentRoles: 9, baselineRoles: 9, retainedRoles: 3, retainedScenarios: 3 })
   })
 
   it('rejects refreshing away every direct V3 migration input', () => {

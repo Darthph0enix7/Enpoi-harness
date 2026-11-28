@@ -7,6 +7,11 @@ import LocalSandbox from '@deepseek-ai/dsh-sandbox-local'
 import { runCommand } from '../src/process.ts'
 import { filterCommand, git, harness, repository, testAgent } from './harness.ts'
 
+// These suites clone and rewrite real Git repositories; individual cases
+// exceed the 5s default when the full suite runs in parallel. The assertions
+// are unchanged — only the per-case budget is raised for the load.
+vi.setConfig({ testTimeout: 20_000 })
+
 let ctx: Context | undefined
 let root: string | undefined
 

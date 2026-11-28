@@ -110,7 +110,7 @@ describe('Node runtime host failures', () => {
   ])('classifies real kernel denial messages for %s', async (_label, internals, message, denied, enforcement) => {
     const h = await setup({}, 'read-only')
     ;(h.ctx.sandbox as LocalSandboxProvider).internals = internals
-    h.onBoot(() => { h.emit({ type: 'done', error: { kind: 'exception', message } }) })
+    h.onBoot(() => { h.complete({ error: { kind: 'exception', message } }) })
     const result = await h.start()
     expect(result.error).toEqual({ kind: 'exception', message })
     expect(result.sandbox).toEqual({ mode: 'read-only', denied, enforcement })

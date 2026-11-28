@@ -1351,7 +1351,7 @@ describe('TypertGatewayService', () => {
       })()
     const unregister = ctx.typertGateway.registerRemoteEvents(source, { home: '/home/fixture' })
     const carrier = new AbortController()
-    const events = rawGatewayEventHarness(ctx).openRemoteEvents({ args: {} }, carrier.signal)
+    const events = rawGatewayEventHarness(ctx).openRemoteEvents({ args: {} }, carrier.signal, ownerPeer(ctx))
     const opening = await events.next()
     expect(opening).toMatchObject({ done: false, value: { type: 'ready' } })
 
@@ -1565,7 +1565,7 @@ function rawConnection(ctx: Context): FakeConnectionService {
 }
 
 interface GatewayEventHarness {
-  openRemoteEvents(payload: unknown, signal: AbortSignal): AsyncGenerator
+  openRemoteEvents(payload: unknown, signal: AbortSignal, peer: PeerScope): AsyncGenerator
 }
 
 function rawGatewayEventHarness(ctx: Context): GatewayEventHarness {

@@ -27,7 +27,7 @@ export {
   PROFILE_COMPATIBILITY_FILENAME, readProfileCompatibility, readProfileVersionExemptions,
   setProfileVersionExemption, validatePluginVersionExemption, type ProfileCompatibility,
 } from './profile-compatibility.ts'
-import { prepareProfilePatches } from './compatibility-preflight.ts'
+import { prepareProfilePatches, prepareProfilePatchesReport, reloadAdmissionRefused, RELOAD_DENIAL_FLOOR, RELOAD_DENIAL_RATIO } from './compatibility-preflight.ts'
 import { ProfileRuntimeResolution, type RuntimeResolution } from './profile.ts'
 import { ResolutionRestartRequired } from './profile-resolution/resolver.ts'
 export {
@@ -364,6 +364,24 @@ async function recompose(
     // Removed entries leave the Loader store before their async disposers finish.
     const previousFibers = [...ctx.loader.entries()].flatMap(row => row.fiber === undefined ? [] : [row.fiber])
     const { patches: previous = [], ...includeConfig } = entry.options.config as Include.Config
+    // The recomposition judges the rows the launch judged, resolved from the file this Include read.
+    const parentURL = new URL('.', new URL(includeConfig.path, entry.parent.tree.ctx.baseUrl)).href
+    // Admission is computed before anything is committed (no resolution publish,
+    // no dropped-row stop), so a refusal throws while the previous tree is still
+    // fully live.
+    const admission = prepareProfilePatchesReport(ctx, patches, parentURL, binName)
+    if (reloadAdmissionRefused(admission.denied, admission.checked)) {
+      // A pruned profile (node_modules gone, manual links lost) denies every row:
+      // reloading it would take the serving composition down with no way back
+      // but a manual repair.
+      const dir = ctx.get('profileContext')?.dir ?? 'unknown'
+      const refusal = `refusing the profile reload: ${String(admission.denied)} of ${String(admission.checked)} plugin rows were denied admission`
+        + ` (limit: more than max(${String(RELOAD_DENIAL_FLOOR)}, ${String(RELOAD_DENIAL_RATIO * 100)}% of the rows));`
+        + ` the profile at ${dir} looks broken, so the previous composition keeps running — run "dsh repair" to diagnose and restore it`
+      process.stderr.write(`${binName}: ${refusal}\n`)
+      throw new Error(`${binName}: ${refusal}`)
+    }
+    const prepared = admission.patches
     const current = withResolution ? ctx.get('pluginPackages')?.resolution : undefined
     // A plain-data resolution has no inputs to recompute from.
     const successor = current instanceof ProfileRuntimeResolution ? await current.computeLatestResolution() : undefined
@@ -401,9 +419,6 @@ async function recompose(
         return { warnings: [], restartReason: 'package-moved' }
       }
     }
-    // The recomposition judges the rows the launch judged, resolved from the file this Include read.
-    const parentURL = new URL('.', new URL(includeConfig.path, entry.parent.tree.ctx.baseUrl)).href
-    const prepared = prepareProfilePatches(ctx, patches, parentURL, binName)
     applying = true
     const retried = [...new Set([...running, ...withResolution ? [...ctx.loader.entries()].filter(importFailed) : []])]
     // Group.update replaces its data array and attempts every row it still lists, including failed imports.
