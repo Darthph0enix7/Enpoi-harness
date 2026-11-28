@@ -493,6 +493,7 @@ export class ReactLoopAgent implements Agent {
           const stopRecovery = this.ctx.on('session/event', (session, event) => {
             if (session === this.session) toolRecovery.observe(event)
           })
+          let stepFailed = false
           try {
             // max-tokens is sticky: once any step hits the ceiling, later steps
             // that complete normally must not downgrade the turn outcome.
@@ -501,6 +502,7 @@ export class ReactLoopAgent implements Agent {
             // downgrade the turn outcome.
             if (turnEnds === null || turnEnds.kind !== 'max-tokens') turnEnds = stepEnd
           } catch (error: unknown) {
+            stepFailed = true
             try {
               for (const event of toolRecovery.results()) {
                 this.session.append('tool/result', event.data, {
@@ -519,7 +521,10 @@ export class ReactLoopAgent implements Agent {
             // failure with calls that never received a result, and that log
             // shape poisons every later request on every provider. Synthetic
             // results live inside the open step, matching crash repair's shape.
-            this.session.closeUnansweredToolCalls(turn, step)
+            // On a failed step the catch above already recorded (or attempted
+            // to record) those results; retrying here would replace that
+            // composed error with the same cleanup failure and lose the cause.
+            if (!stepFailed) this.session.closeUnansweredToolCalls(turn, step)
             this.session.append('step/end', { turn, step })
           }
         } finally {

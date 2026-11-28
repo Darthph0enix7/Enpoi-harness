@@ -159,7 +159,9 @@ class ClientRemoteService extends Service implements ClientRemote {
     const connection = ctx.get('connection') as ConnectionHandle
     this.connection = connection
     this.streams = new RemoteStreamMuxClient(
-      path => connection.openWebSocket(path),
+      // Ask the Host to negotiate the capability-gated application heartbeat on
+      // every mux carrier, including one opened through the Connection factory.
+      path => connection.openWebSocket(withHeartbeatNegotiation(path)),
       connection.interactions === 'answer',
       () => { this.events?.reportActivity() },
       () => { this.events?.reportHeartbeat() },
@@ -864,6 +866,15 @@ function internalFailure(message: string): Extract<RemoteResult<never>, { readon
  * @param error - a caught value.
  * @returns true when the value narrows to RemoteFailure.
  */
+/** Append the capability-negotiation heartbeat flag to a mux carrier path. */
+function withHeartbeatNegotiation(path: string): string {
+  const [base, query] = path.split('?', 2)
+  const params = new URLSearchParams(query ?? '')
+  if (params.get('heartbeat') === '1') return path
+  params.set('heartbeat', '1')
+  return `${base ?? path}?${params.toString()}`
+}
+
 export function isRemoteFailure(error: unknown): error is RemoteFailure {
   return remoteErrorOf(error) !== undefined
 }

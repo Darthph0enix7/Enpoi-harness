@@ -22,18 +22,16 @@ import type {
 /** Session snapshots do not share lifetime with passive subscriptions. */
 export class HistoryController {
 
-  private _streamsListener: SessionAssistantStreamsListener | undefined
+  /**
+   * Reconnect state for this controller's assistant subscriptions. Built with
+   * the controller so frames emitted for a still-live attempt before the first
+   * follow are already in the accumulator's baseline.
+   */
+  readonly streamsListener: SessionAssistantStreamsListener
 
   /** @param ctx - Host context carrying Session reads and projections. */
-  constructor(private readonly ctx: Context) {}
-
-  /**
-   * Reconnect state for this controller's assistant subscriptions. Created on
-   * first use so a Host that follows through the fork history owner installs no
-   * second global assistant-stream accumulator.
-   */
-  get streamsListener(): SessionAssistantStreamsListener {
-    return this._streamsListener ??= new SessionAssistantStreamsListener(this.ctx)
+  constructor(private readonly ctx: Context) {
+    this.streamsListener = new SessionAssistantStreamsListener(this.ctx)
   }
 
   /**

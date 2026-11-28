@@ -44,6 +44,9 @@ const WORKSPACE_ROOT_PACKAGE = '@deepseek-ai/dsh-root'
  */
 const CLI_ENTRY_MANIFEST = 'apps/cli/package.json'
 
+/** Directory of the installed CLI entry, matched by path so the fork's npm owner name does not matter. */
+const CLI_ENTRY_DIRECTORY = 'apps/cli'
+
 /** One peer declaration the publish order leaves unordered. */
 interface DroppedPeerEdge {
   readonly consumer: string
@@ -407,7 +410,7 @@ class DshFamily extends ReleaseFamily {
    * @param files - every path inside its tarball.
    */
   validatePayload(member: ReleaseMember, files: readonly string[]): void {
-    if (member.name !== this.installedEntry.packageName) return
+    if (member.directory !== CLI_ENTRY_DIRECTORY) return
     if (!files.some(file => file.startsWith('package/docs/') && file.endsWith('.md'))) {
       throw new Error(`${member.name} packed no documentation`)
     }
@@ -421,7 +424,7 @@ class DshFamily extends ReleaseFamily {
 
   /** Publish every advertised on-demand package before the installation that offers it. */
   protected override publicationPrerequisites(member: ReleaseMember): readonly string[] {
-    return member.name === '@deepseek-ai/dsh' ? ON_DEMAND_BUNDLES : []
+    return member.directory === CLI_ENTRY_DIRECTORY ? ON_DEMAND_BUNDLES : []
   }
 
   /** Require the packed DSH runtime graph to stay on the shared exact release version. */

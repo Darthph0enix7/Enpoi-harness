@@ -214,6 +214,10 @@ export const MarkdownText = memo(function MarkdownText({
     if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) return
     const range = selection.getRangeAt(0).cloneRange()
     if (!range.intersectsNode(event.currentTarget)) return
+    // A selection reaching outside this document is not ours to serialize:
+    // the browser's native copy covers both sides.
+    if (!event.currentTarget.contains(range.startContainer)
+      || !event.currentTarget.contains(range.endContainer)) return
     try {
       expandRangeToWholeMath(range)
       const fragment = range.cloneContents()

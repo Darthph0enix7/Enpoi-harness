@@ -194,6 +194,7 @@ afterEach(() => {
     // releases it so a compact reading cannot leak into the next case.
     getLayoutModeRuntime().setFrameWidth(1920)
   } finally {
+    delete document.documentElement.dataset.platform
     for (const restore of restoreProperties.splice(0).reverse()) restore()
     document.title = originalTitle
     vi.restoreAllMocks()

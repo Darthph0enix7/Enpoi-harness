@@ -19,6 +19,27 @@ declare module '@deepseek-ai/dsh-deepseek-llm-api-extensions' {
   }
 }
 
+
+/** Remove a temp DSH_HOME, tolerating the fire-and-forget wire-capture writer. */
+async function removeHome(home: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rm(home, { recursive: true, force: true })
+      return
+    } catch (error: unknown) {
+      const code = (error as { code?: string }).code
+      if (code === 'ENOENT') return
+      // Enpoi's wire diagnostics drain off the dispatch stack; a capture can
+      // land a directory entry while this removal walks the tree.
+      if ((code === 'ENOTEMPTY' || code === 'EBUSY' || code === 'EEXIST') && attempt < 50) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+        continue
+      }
+      throw error
+    }
+  }
+}
+
 const cleanup: (() => Promise<unknown>)[] = []
 afterEach(async () => {
   while (cleanup.length) await cleanup.pop()!()
@@ -29,7 +50,7 @@ afterEach(async () => {
 
 async function boot() {
   const home = await mkdtemp(join(tmpdir(), 'dsh-messages-extensions-'))
-  cleanup.push(() => rm(home, { recursive: true, force: true }))
+  cleanup.push(() => removeHome(home))
   vi.stubEnv('DSH_HOME', home)
   vi.stubEnv('DEEPSEEK_API_KEY', 'test-key')
   const ctx = new Context()
@@ -192,7 +213,10 @@ describe('Messages request extensions', () => {
     const fetch = vi.fn<typeof globalThis.fetch>()
     vi.stubGlobal('fetch', fetch)
     const { result, attempts } = await withSerializationOverflow('messages', () => assemble(ctx.llm.stream(options())))
-    expect(attempts).toBe(2)
+    // At least the merged-payload attempt and the base-body attempt throw. Enpoi's
+    // wire diagnostics may also try (and skip) the non-serializable request, so
+    // the exact count is not an invariant; the request must still fail closed.
+    expect(attempts).toBeGreaterThanOrEqual(2)
     expect(result.assembler.finish.kind).toBe('error')
     expect(fetch).not.toHaveBeenCalled()
     expect(accept).not.toHaveBeenCalled()

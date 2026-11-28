@@ -84,9 +84,13 @@ describe('Client Session contracts', () => {
     expect(cut).toMatchObject({ ok: true, value: { cursor: 2, hasMore: false } })
     if (!cut.ok) throw new Error('expected a successful history page')
     expect(cut.value.records.map(record => record.event.seq)).toEqual([0, 1, 2])
-    await expect(rule({ address, throughSeq: -1 })).resolves.toEqual({
+    const empty = await rule({ address, throughSeq: -1 })
+    expect(empty).toMatchObject({
       ok: true, value: { cursor: -1, records: [], hasMore: false },
     })
+    // The fork journal carries a revert fold on every page (empty here).
+    if (!empty.ok) throw new Error('expected a successful empty page')
+    expect(empty.value.revert).toBeDefined()
   })
 
   it('keeps its text and image prompt parts identical to attachment intake', () => {

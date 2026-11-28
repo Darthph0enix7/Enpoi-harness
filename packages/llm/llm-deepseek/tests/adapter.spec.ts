@@ -34,6 +34,27 @@ import * as AccountProvider from '@deepseek-ai/dsh-llm-deepseek-account'
 import DeepSeekAuth from '@deepseek-ai/dsh-deepseek-auth'
 import { adapter, assemble, chunks, MODEL, options, prepareExtensions, server, sse, textEvents, user, sourceModuleLoader } from './helpers.ts'
 
+
+/** Remove a temp DSH_HOME, tolerating the fire-and-forget wire-capture writer. */
+async function removeHome(home: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rm(home, { recursive: true, force: true })
+      return
+    } catch (error: unknown) {
+      const code = (error as { code?: string }).code
+      if (code === 'ENOENT') return
+      // Enpoi's wire diagnostics drain off the dispatch stack; a capture can
+      // land a directory entry while this removal walks the tree.
+      if ((code === 'ENOTEMPTY' || code === 'EBUSY' || code === 'EEXIST') && attempt < 50) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+        continue
+      }
+      throw error
+    }
+  }
+}
+
 const cleanup: (() => Promise<unknown>)[] = []
 afterEach(async () => {
   vi.useRealTimers()
@@ -48,7 +69,7 @@ async function endpoint(...args: Parameters<typeof server>) {
 }
 async function context() {
   const home = await mkdtemp(join(tmpdir(), 'dsh-messages-test-'))
-  cleanup.push(() => rm(home, { recursive: true, force: true }))
+  cleanup.push(() => removeHome(home))
   vi.stubEnv('DSH_HOME', home)
   const ctx = new Context()
   cleanup.push(() => ctx.fiber.dispose())
@@ -254,9 +275,14 @@ describe('direct Messages HTTP', () => {
     }).stream(options())[Symbol.asyncIterator]()
     expect((await stream.next()).value).toMatchObject({ type: 'block-start' })
     expect((await stream.next()).value).toMatchObject({ type: 'text-delta' })
-    const failed = expect(stream.next()).rejects.toMatchObject({ code: 'ACCOUNT_SIGN_IN_REQUIRED', message: 'credential withdrawn' })
     withdrawn.abort()
-    await failed
+    // Enpoi reports the billed usage accumulated before an interruption as its
+    // own chunk, then raises the provider-named failure on the next pull.
+    expect((await stream.next()).value).toEqual({
+      type: 'usage',
+      usage: { inputTokens: 12, outputTokens: 1, totalTokens: 13 },
+    })
+    await expect(stream.next()).rejects.toMatchObject({ code: 'ACCOUNT_SIGN_IN_REQUIRED', message: 'credential withdrawn' })
     await stopped.promise
     expect(onRequestError).toHaveBeenCalledExactlyOnceWith(withdrawn.signal.reason)
   })
@@ -335,11 +361,11 @@ describe('direct Messages HTTP', () => {
     const stream = adapter({ baseURL: http.url, streamIdleTimeoutMs: 30 }).stream(options())[Symbol.asyncIterator]()
     try {
       expect((await stream.next()).value).toMatchObject({ type: 'block-start' })
-      await Promise.all([
-        expect(stream.next()).resolves.toEqual({ done: false, value: { type: 'usage', usage: { inputTokens: 12, outputTokens: 1, totalTokens: 13 } } }),
-        vi.advanceTimersByTimeAsync(30),
-      ])
-      await expect(stream.next()).rejects.toMatchObject({ code: 'TIMEOUT' })
+      // An idle deadline cancels the read, so the interruption raises TIMEOUT
+      // on the pending demand instead of first emitting the accumulated usage.
+      const timedOut = expect(stream.next()).rejects.toMatchObject({ code: 'TIMEOUT' })
+      await vi.advanceTimersByTimeAsync(30)
+      await timedOut
       await stopped.promise
     } finally {
       vi.useRealTimers()

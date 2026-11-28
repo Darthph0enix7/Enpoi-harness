@@ -539,7 +539,7 @@ describe('tool-owned command-outcome metadata (result.meta)', () => {
     const ctx = await setup()
     const result = await call(ctx, 'bash', { command: 'echo hi', description: 'test command' })
     expect(result.isError).toBe(false)
-    expect(result.meta).toEqual({ exitCode: 0 })
+    expect(result.meta).toEqual({ exitCode: 0, cwd: expect.any(String) })
     expect(text(result)).toBe('hi\n')
   })
 
@@ -547,7 +547,7 @@ describe('tool-owned command-outcome metadata (result.meta)', () => {
     const ctx = await setup()
     const result = await call(ctx, 'bash', { command: 'echo failing; exit 3', description: 'test command' })
     expect(result.isError).toBe(false)
-    expect(result.meta).toEqual({ exitCode: 3 })
+    expect(result.meta).toEqual({ exitCode: 3, cwd: expect.any(String) })
     expect(text(result)).toBe('failing\n[exit code: 3]')
   })
 
@@ -555,7 +555,7 @@ describe('tool-owned command-outcome metadata (result.meta)', () => {
     const ctx = await setup()
     const result = await call(ctx, 'bash', { command: 'kill -KILL $$', description: 'test command' })
     expect(result.isError).toBe(false)
-    expect(result.meta).toEqual({ exitCode: null, signal: 'SIGKILL' })
+    expect(result.meta).toEqual({ exitCode: null, signal: 'SIGKILL', cwd: expect.any(String) })
     expect(text(result)).toContain('[killed by signal: SIGKILL]')
   })
 
@@ -563,7 +563,7 @@ describe('tool-owned command-outcome metadata (result.meta)', () => {
     const ctx = await setup()
     const result = await call(ctx, 'bash', { command: 'sleep 60', description: 'test command', timeoutMs: 100 })
     expect(result.isError).toBe(false)
-    expect(result.meta).toEqual({ exitCode: null, signal: 'SIGTERM', timedOut: true })
+    expect(result.meta).toEqual({ exitCode: null, signal: 'SIGTERM', timedOut: true, cwd: expect.any(String) })
     expect(text(result)).toBe('(no output)\n[timed out after 100ms]\n[killed by signal: SIGTERM]')
   })
 
@@ -571,8 +571,8 @@ describe('tool-owned command-outcome metadata (result.meta)', () => {
     const ctx = await setupWithJobs()
     const started = await call(ctx, 'bash', { command: 'echo bg-ok', description: 'test command', run_in_background: true })
     expect(started.isError).toBe(false)
-    expect(started.meta).toEqual({})
-    expect(text(started)).toBe('started background job bash-1')
+    expect(started.meta).toEqual({ cwd: expect.any(String) })
+    expect(text(started)).toBe(`started background job ${currentId(ctx)}`)
   })
 })
 
@@ -1598,7 +1598,7 @@ describe('resolved launch directory metadata', () => {
       expect(result.isError).toBe(false)
       if (result.isError) throw new Error('expected shell success')
       expect(result.value).toMatchObject({ cwd: directory })
-      expect(result.meta).toEqual({ cwd: directory })
+      expect(result.meta).toEqual(background ? { cwd: directory } : { cwd: directory, exitCode: 0 })
       expect(resolving).toHaveBeenCalledOnce()
       expect(resolving).toHaveBeenCalledWith(expect.objectContaining({ workdir: workdir === undefined ? current : join(current, workdir) }))
       expect(launch).toHaveBeenCalledWith(expect.objectContaining({ workdir: directory }))

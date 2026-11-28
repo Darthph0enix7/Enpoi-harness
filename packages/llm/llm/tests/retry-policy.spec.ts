@@ -200,7 +200,8 @@ describe('provider retry policy', () => {
     expect(RetryPolicySchema({ mode: 'normal', retryableCodes: ['X'], backoff: { initialDelayMs: Number.MIN_VALUE } }))
       .toMatchObject({ retryableCodes: ['X'], backoff: { initialDelayMs: Number.MIN_VALUE } })
     expect(RetryPolicySchema({ mode: 'normal' })).toMatchObject({
-      retryableCodes: ['EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT'],
+      // Enpoi retries provider stream cuts/closes by default too.
+      retryableCodes: ['EMPTY_RESPONSE', 'STREAM_CUT', 'STREAM_CLOSED', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT'],
     })
   })
 
@@ -219,9 +220,12 @@ describe('provider retry policy', () => {
     expect(restored({ mode: 'normal', retryableCodes: ['SERVER', 'Overloaded_529'] }))
       .toMatchObject({ retryableCodes: ['SERVER', 'Overloaded_529'] })
     expect(() => restored({ mode: 'normal', retryableCodes: [''] })).toThrow()
-    // Being a choice does not make a code retried by default.
+    // Being a choice does not make a code retried by default (STREAM_CLOSED is
+    // both an Enpoi default and a choice; MALFORMED_RESPONSE is only a choice).
     expect(RETRY_CODE_CHOICES).toContain('STREAM_CLOSED')
+    expect(RETRY_CODE_CHOICES).toContain('MALFORMED_RESPONSE')
     const defaults = resolveRetryPolicy(undefined, 'provider.retryPolicy')
-    expect(defaults.mode === 'normal' ? defaults.retryableCodes : []).not.toContain('STREAM_CLOSED')
+    expect(defaults.mode === 'normal' ? defaults.retryableCodes : []).toContain('STREAM_CLOSED')
+    expect(defaults.mode === 'normal' ? defaults.retryableCodes : []).not.toContain('MALFORMED_RESPONSE')
   })
 })

@@ -117,7 +117,6 @@ function TerminalScreen({ state, model, visible, label, theme }: {
       clear: () => { xterm.clear() },
     }
     xterm.attachCustomKeyEventHandler(event => terminalClipboardKey(event, clipboard))
-    const detachClipboard = attachTerminalPaste(node, clipboard)
     const palette = new TerminalTheme(xterm)
     colors.current = palette
     const cursor = observeTerminalCursor(xterm, node, () => palette.cursor)
@@ -128,6 +127,10 @@ function TerminalScreen({ state, model, visible, label, theme }: {
     let gestureAt = Number.NEGATIVE_INFINITY
     const gesture = (): void => { gestureAt = performance.now() }
     for (const type of INPUT_GESTURES) node.addEventListener(type, gesture, { capture: true, passive: true })
+    // Attach the clipboard paste first-run gesture after the listeners above:
+    // its handler stops immediate propagation, so a later handler on this node
+    // would never mark the paste as a person gesture.
+    const detachClipboard = attachTerminalPaste(node, clipboard)
     const input = xterm.onData((data) => {
       model.write(data, performance.now() - gestureAt < TYPED_INPUT_WINDOW_MS && !FOCUS_REPORTS.has(data))
     })

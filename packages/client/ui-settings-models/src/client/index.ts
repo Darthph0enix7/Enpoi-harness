@@ -322,20 +322,23 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
     key: 'llm-pi-ai',
     inject: poolExtrasInjected,
   }, PoolProviderCardExtras))
-  if (!nativeShell) ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
-    name: 'settings.onboarding',
-    id: 'welcome-notice',
-    order: -100,
-    inject: welcomeInjected,
-  }, WelcomeNotice))
-  // First-run setup leads the coordinator queue: the wizard hands the slot to
-  // the welcome notice when it completes or when the marker already exists.
-  ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
-    name: 'settings.onboarding',
-    id: 'welcome-wizard',
-    order: -200,
-    inject: wizardInjected,
-  }, WelcomeWizard))
+  if (!nativeShell) {
+    ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
+      name: 'settings.onboarding',
+      id: 'welcome-notice',
+      order: -100,
+      inject: welcomeInjected,
+    }, WelcomeNotice))
+    // First-run setup leads the coordinator queue: the wizard hands the slot to
+    // the welcome notice when it completes or when the marker already exists.
+    // A native shell owns first-run onboarding, so neither web surface mounts.
+    ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
+      name: 'settings.onboarding',
+      id: 'welcome-wizard',
+      order: -200,
+      inject: wizardInjected,
+    }, WelcomeWizard))
+  }
   // The Setup entry re-runs the flow later: the store raises the shell's
   // onboarding request, which mounts the wizard immediately through the
   // coordinator whatever the session state is.

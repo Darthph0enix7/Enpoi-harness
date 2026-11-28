@@ -290,7 +290,7 @@ export class SessionCommandController {
       const state = await this.readSessionState(sessionId)
       const live = this.ctx.sessions.get(sessionId)
       if (live !== undefined && live.seq !== state.events.length) continue
-      const index = SessionCommandIndex.fromEvents(state.events)
+      const index = SessionCommandIndex.fromEvents(state.events, state.inheritedEventCount)
       this.commandIndexes.set(sessionId, index)
       return index
     }
@@ -304,6 +304,21 @@ export class SessionCommandController {
     }
     if (agent.inbox.nextTurn.some(matches) || agent.inbox.nextStep.some(matches)) return true
     return (await this.indexFor(agent.session.id)).hasPromptRequest(requestId)
+  }
+
+  /**
+   * Synchronous acceptance check for a prompt already in flight: the inbox and
+   * the cached command index both advance inside the append that commits an
+   * earlier identical request, so a racing retry sees it without another await.
+   */
+  private hasPromptRequestSync(agent: Agent, requestId: SessionRequestId): boolean {
+    const matches = (message: UserMessage): boolean => {
+      const source = message.source
+      return (source.kind === 'user' || source.kind === 'retry')
+        && 'rpcId' in source && source.rpcId === requestId
+    }
+    if (agent.inbox.nextTurn.some(matches) || agent.inbox.nextStep.some(matches)) return true
+    return this.commandIndexes.get(agent.session.id)?.hasPromptRequest(requestId) ?? false
   }
 
   /**
@@ -586,7 +601,12 @@ export class SessionCommandController {
       if (error instanceof AttachmentError) throw attachmentRemoteError(error)
       throw error
     }
-    const hasImage = admitted.some(part => part.type === 'image' || part.type === 'image-ref')
+    const admission = resolvePromptFileReceipts(
+      admitted,
+      receiptId => this.ctx.fileUploads.resolve(agent, receiptId),
+    )
+    // Encoded images and image upload receipts both make an image prompt.
+    const hasImage = admission.content.some(part => part.type === 'image')
     const admit = async (): Promise<SessionPromptValue> => {
       try {
         if (await this.hasPromptRequest(agent, request.requestId)) return { accepted: true }
@@ -603,12 +623,11 @@ export class SessionCommandController {
             }
           }
         }
-        const admission = resolvePromptFileReceipts(
-          admitted,
-          receiptId => this.ctx.fileUploads.resolve(agent, receiptId),
-        )
         const content = await this.ctx.attachments.admitPromptContent(admission.content)
-        if (await this.hasPromptRequest(agent, request.requestId)) return { accepted: true }
+        // This checkpoint must be synchronous: two concurrent retries of one
+        // request can reach it together, and whichever commits first has
+        // already advanced the cached index/inbox by the time the other runs.
+        if (this.hasPromptRequestSync(agent, request.requestId)) return { accepted: true }
         const message: UserMessage = createUserMessage({ content, source: messageSource })
         if (this.ctx.agents.get(agent.id) !== agent) {
           throw new RemoteError(

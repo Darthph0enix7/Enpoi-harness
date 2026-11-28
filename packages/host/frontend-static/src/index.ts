@@ -18,7 +18,7 @@
 
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { PeerScope } from '@deepseek-ai/dsh-client-connection'
@@ -88,6 +88,15 @@ function bytesBody(bytes: Uint8Array): ReadableStream<Uint8Array> {
  * `cache-control: no-cache` and a weak ETag from a SHA-1 of its bytes, and a
  * request whose `If-None-Match` equals that ETag receives an empty 304.
  */
+/** A build asset whose filename embeds a content hash (for example `index-Ab12Cd34.js`). */
+const CONTENT_HASHED_ASSET = /-[A-Za-z0-9_-]{8,}\.[a-z0-9]+(?:\.map)?$/i
+/** One year, the conventional lifetime of an immutable content-hashed asset. */
+const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
+
+function contentHashed(name: string): boolean {
+  return CONTENT_HASHED_ASSET.test(name)
+}
+
 async function serveStatic(
   request: Request, distRoot: string, distIndex: string,
   renderIndex?: (html: string) => string,
@@ -104,11 +113,17 @@ async function serveStatic(
       const html = await readFile(distIndex, 'utf8')
       request.signal.throwIfAborted()
       body = renderIndex(html)
-      headers = { 'content-type': HTML_MIME }
+      // The index is rewritten on every deploy, so it always revalidates.
+      headers = { 'content-type': HTML_MIME, 'cache-control': 'no-cache' }
     } else {
       body = await readFile(target)
-      // Weak: gzip changes the transferred bytes.
-      const cache = { 'cache-control': 'no-cache', etag: `W/"${createHash('sha1').update(body).digest('base64url')}"` }
+      // Weak: gzip changes the transferred bytes. A content-hashed build asset
+      // can never change under its name, so it is cached immutably; every
+      // non-hashed path keeps revalidating.
+      const cache = {
+        'cache-control': contentHashed(basename(target)) ? IMMUTABLE_CACHE : 'no-cache',
+        etag: `W/"${createHash('sha1').update(body).digest('base64url')}"`,
+      }
       if (request.headers.get('if-none-match') === cache.etag) return new Response(null, { status: 304, headers: cache })
       headers = { 'content-type': MIME[extname(target)] ?? 'application/octet-stream', ...cache }
     }

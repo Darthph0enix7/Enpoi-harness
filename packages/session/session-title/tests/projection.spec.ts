@@ -109,23 +109,28 @@ describe('title projection unit', () => {
       { first: { seq: 1, text: 'first' }, count: 0, lastSeq: 1 },
       { first: { seq: 2, text: 'first' }, count: 1, lastSeq: 1 },
     ]
+    // Enpoi divergence: a version-matching row the unit's own schema rejects is
+    // a broken seed. Over the full log the fork drops it and refolds from init
+    // rather than refusing to open the Session, so the malformed counters never
+    // reach the restored state.
     for (const state of invalidStates) {
       const malformed = {
         ...checkpoint,
         titleInput: { ...row!, val: state },
       }
-      expect(() => ctx.sessionProjections.restore(
+      const restored = ctx.sessionProjections.restore(
         malformed, [], SessionLogOffset(0), session.header, session.inheritedEventCount,
-      ))
-        .toThrow(/title input state must pair its count with first and last message seqs/)
+      )
+      expect(restored.checkpoint.titleInput?.val).toEqual({ first: null, count: 0, lastSeq: null })
     }
 
-    expect(() => ctx.sessionProjections.restore({
+    const valid = ctx.sessionProjections.restore({
       ...checkpoint,
       titleInput: {
         ...row!,
         val: { first: { seq: 1, text: 'first' }, count: 1, lastSeq: 1 },
       },
-    }, [], SessionLogOffset(0), session.header, session.inheritedEventCount)).not.toThrow()
+    }, [], SessionLogOffset(0), session.header, session.inheritedEventCount)
+    expect(valid.checkpoint.titleInput?.val).toEqual({ first: { seq: 1, text: 'first' }, count: 1, lastSeq: 1 })
   })
 })

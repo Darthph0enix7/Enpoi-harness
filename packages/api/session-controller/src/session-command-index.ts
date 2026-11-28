@@ -19,6 +19,8 @@ import {
 /** Derived prompt-id, revert-boundary, iteration-pointer, and attachment-reference lookups for one Session. */
 export class SessionCommandIndex {
   private readonly promptRequestIds = new Set<string>()
+  /** Every operator-message id already observed, including inherited copies. */
+  private readonly promptMessageIds = new Set<string>()
   private readonly attachmentRefs = new SessionAttachmentIndex()
   private revertFromSeq: number | undefined
   private throughSeq = -1
@@ -30,9 +32,9 @@ export class SessionCommandIndex {
    * @param events - dense zero-based log events.
    * @returns the folded index.
    */
-  static fromEvents(events: readonly SessionEvent[]): SessionCommandIndex {
+  static fromEvents(events: readonly SessionEvent[], inheritedEventCount = 0): SessionCommandIndex {
     const index = new SessionCommandIndex()
-    for (const event of events) index.apply(event)
+    for (const event of events) index.apply(event, inheritedEventCount)
     index.throughSeq = events.length - 1
     return index
   }
@@ -43,7 +45,7 @@ export class SessionCommandIndex {
    */
   ingest(event: SessionEvent): void {
     if (event.seq <= this.throughSeq) return
-    this.apply(event)
+    this.apply(event, 0)
     this.throughSeq = event.seq
   }
 
@@ -78,13 +80,36 @@ export class SessionCommandIndex {
     return this.attachmentRefs.referencedFile(attachmentId)
   }
 
-  private apply(event: SessionEvent): void {
+  /**
+   * Record one operator message and its prompt id, ignoring re-copied messages
+   * and any acceptance inherited from a parent Session.
+   * @param message - message inserted or appended by the event.
+   * @param seq - sequence of the event carrying the message.
+   * @param inheritedEventCount - number of leading events inherited from a parent.
+   */
+  private recordPromptMessage(
+    message: { readonly id: string; readonly source: { readonly kind: string } & Record<string, unknown> },
+    seq: number,
+    inheritedEventCount: number,
+  ): void {
+    if (this.promptMessageIds.has(message.id)) return
+    this.promptMessageIds.add(message.id)
+    // A copied input is not a new request in the child, even if later reinserted there.
+    if (seq < inheritedEventCount) return
+    const source = message.source
+    if ((source.kind === 'user' || source.kind === 'retry')
+      && typeof source.rpcId === 'string') {
+      this.promptRequestIds.add(source.rpcId)
+    }
+  }
+
+  private apply(event: SessionEvent, inheritedEventCount: number): void {
     foldIterationEvent(this.iterations, event)
     if (event.type === 'user/message') {
-      const source = event.data.source
-      if ((source.kind === 'user' || source.kind === 'retry')
-        && 'rpcId' in source && typeof source.rpcId === 'string') {
-        this.promptRequestIds.add(source.rpcId)
+      this.recordPromptMessage(event.data, event.seq, inheritedEventCount)
+    } else if (event.type === 'agent/inbox/spliced') {
+      for (const message of event.data.inserted) {
+        this.recordPromptMessage(message, event.seq, inheritedEventCount)
       }
     } else if (event.type === 'revert/state') {
       const data = event.data as { readonly fromSeq?: number | null }

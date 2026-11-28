@@ -94,7 +94,7 @@ describe('PermissionPresetService', () => {
 
   it('advertises the preset table in declaration order and resolves bundles', async () => {
     const ctx = await mounted()
-    expect(ctx.permissionPresets.names).toEqual(['workspace-write', 'danger-full-access'])
+    expect(ctx.permissionPresets.names).toEqual(['read-only', 'workspace-write', 'danger-full-access', 'system-analysis'])
     expect(ctx.permissionPresets.resolve('danger-full-access')).toMatchObject({ sandbox: 'danger-full-access', approval: 'never' })
     expect(() => ctx.permissionPresets.resolve('plan')).toThrow(/unknown preset "plan"/)
   })
@@ -102,7 +102,7 @@ describe('PermissionPresetService', () => {
   it('publishes an effect-scoped current-session preset and removes it on unload', async () => {
     const ctx = await mounted()
     const fiber = await mountAuto(ctx)
-    expect(ctx.permissionPresets.names).toEqual(['workspace-write', 'danger-full-access', AUTO_PRESET])
+    expect(ctx.permissionPresets.names).toEqual(['read-only', 'workspace-write', 'danger-full-access', 'system-analysis', AUTO_PRESET])
     expect(ctx.permissionPresets.resolve(AUTO_PRESET)).toEqual({
       sandbox: 'danger-full-access', approval: 'ask',
     })
@@ -112,7 +112,7 @@ describe('PermissionPresetService', () => {
     })
 
     await fiber.dispose()
-    expect(ctx.permissionPresets.names).toEqual(['workspace-write', 'danger-full-access'])
+    expect(ctx.permissionPresets.names).toEqual(['read-only', 'workspace-write', 'danger-full-access', 'system-analysis'])
     expect(() => ctx.permissionPresets.resolve(AUTO_PRESET)).toThrow(/unknown preset "auto"/)
   })
 
@@ -196,6 +196,9 @@ describe('PermissionPresetService', () => {
     const ctx = await mounted()
     const session = freshSession('sess-custom')
     session.append('sandbox/mode', { mode: 'read-only' })
+    // read-only sandbox + never approval matches no table entry (read-only is
+    // bundled with ask) — the derived state is custom, not a preset.
+    session.append('approval/policy', { policy: 'never' })
     expect(ctx.permissionPresets.current(session)).toBe(CUSTOM_PRESET)
     ctx.permissionPresets.set(session, 'danger-full-access')
     expect(ctx.permissionPresets.current(session)).toBe('danger-full-access')
@@ -204,6 +207,7 @@ describe('PermissionPresetService', () => {
 
   it('composition defaults outside the table still derive custom when an explicit new-session default is configured', async () => {
     const ctx = await mounted({
+      bashDefault: 'read-only',
       approvalDefault: 'never',
       config: { defaultPreset: 'workspace-write' },
     })
@@ -283,7 +287,7 @@ describe('PermissionPresetService', () => {
   })
 
   it('requires an explicit default when composition defaults match no preset', async () => {
-    await expect(mounted({ approvalDefault: 'never' }))
+    await expect(mounted({ bashDefault: 'read-only', approvalDefault: 'never' }))
       .rejects.toThrow(/configure defaultPreset explicitly/)
   })
 

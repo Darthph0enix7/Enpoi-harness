@@ -212,7 +212,7 @@ describe('bash tool through the agent loop', () => {
     expect(resultText(toolResult)).toContain('[exit code: 9]')
   })
 
-  it('background: start ack → completion wakes the idle agent with the output inline', async () => {
+  it('background: start ack → completion wakes the idle agent → job_output collects it', async () => {
     // The command blocks on a sentinel this test creates only after the agent
     // has gone idle, so settlement cannot fold into the still-running turn.
     // Without that fence a fast command can settle before step 2's pre-step
@@ -263,22 +263,25 @@ describe('bash tool through the agent loop', () => {
     // Two turns: the user's, then the one the completion opened by itself.
     expect(events(agent).filter(event => event.type === 'turn/start')).toHaveLength(2)
 
-    // The notice carries the gated command as its label and the job's output,
-    // so this pins the id, the terminal status, the output, and the producer
-    // identity; the verbatim notice text and its bounding are pinned in the
-    // tool-jobs unit tests.
+    // Enpoi keeps the settlement notice bounded: it names the gated command as
+    // its label and states the terminal status, then directs the model to
+    // `job_output` for the body instead of inlining it into the transcript. The
+    // verbatim notice text and its bounding are pinned in the tool-jobs unit
+    // tests.
     const notice = events(agent).find(isNotice)!
     const noticeText = notice.data.content
       .filter(block => block.type === 'text').map(block => block.text).join('')
     expect(noticeText).toContain(`background job ${jobId} (bash: `)
-    expect(noticeText).toContain('finished [status: completed, exit code: 0]. Output:\nbg-ok')
+    expect(noticeText).toContain('finished [status: completed, exit code: 0]')
+    expect(noticeText).not.toContain('Output:\nbg-ok')
     expect(notice.data.source).toMatchObject({
       kind: 'tool-jobs',
       form: 'notice',
     })
     const readResult = findEvent(events(agent), 'tool/result', 'last')
     expect(readResult.data.message.isError).toBe(false)
-    // The notice already delivered the output, so the read has nothing new.
-    expect(resultText(readResult)).toBe('(no new output)\n[status: completed, exit code: 0]')
+    // The notice delivered no body, so job_output collects the output.
+    expect(resultText(readResult)).toContain('bg-ok')
+    expect(resultText(readResult)).toContain('[status: completed, exit code: 0]')
   })
 })

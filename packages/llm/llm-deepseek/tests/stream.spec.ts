@@ -40,14 +40,22 @@ describe('Messages stream', () => {
     expect(result.at(-1)).toMatchObject({ reason: { kind: 'stop' } })
   })
 
-  it('reports billed usage, then fails a refused response with CONTENT_REFUSED', async () => {
+  it('reports billed usage, then terminates a refused response with POLICY_REFUSAL', async () => {
+    // Enpoi surfaces a provider refusal as a terminal error FINISH chunk so the
+    // accumulated usage survives, rather than throwing after the usage chunk.
     const output: unknown[] = []
-    const consume = async () => { for await (const chunk of translate(events([...textEvents.slice(0, 4), ...end('refusal')]), MODEL)) output.push(chunk) }
-    await expect(consume()).rejects.toMatchObject({ code: 'CONTENT_REFUSED' })
-    expect(output.at(-1)).toEqual({ type: 'usage', usage: { inputTokens: 12, outputTokens: 5, totalTokens: 17 } })
+    for await (const chunk of translate(events([...textEvents.slice(0, 4), ...end('refusal')]), MODEL)) output.push(chunk)
+    expect(output.at(-2)).toEqual({ type: 'usage', usage: { inputTokens: 12, outputTokens: 5, totalTokens: 17 } })
+    expect(output.at(-1)).toMatchObject({
+      type: 'finish',
+      reason: { kind: 'error', failure: { code: POLICY_REFUSAL_CODE } },
+    })
     const blocked = { type: 'message_delta', delta: { stop_reason: 'refusal', stop_details: { type: 'refusal', explanation: 'blocked: messages.1.content.0' } } }
-    await expect(chunks(translate(events([start, blocked, { type: 'message_stop' }]), MODEL)))
-      .rejects.toMatchObject({ code: 'CONTENT_REFUSED', message: expect.stringContaining('blocked: messages.1.content.0') as string })
+    const refused = await chunks(translate(events([start, blocked, { type: 'message_stop' }]), MODEL))
+    expect(refused.at(-1)).toMatchObject({
+      type: 'finish',
+      reason: { kind: 'error', failure: { code: POLICY_REFUSAL_CODE, message: expect.stringContaining('blocked: messages.1.content.0') as string } },
+    })
   })
 
   it.each([{}, { key: 'initial' }])('preserves initial tool input %j without JSON deltas', async (input) => {

@@ -129,6 +129,41 @@ function dictionariesIn(file: string): Dictionary[] {
     }
   }
 
+  // Named imports, so `...en` spread from a sibling locale module inherits that
+  // dictionary's keys. Enpoi keeps untranslated copy on the English fallback.
+  const namedImports = new Map<string, { specifier: string; importedName: string }>()
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue
+    const bindings = statement.importClause?.namedBindings
+    if (bindings === undefined || !ts.isNamedImports(bindings)) continue
+    for (const element of bindings.elements) {
+      namedImports.set(element.name.text, {
+        specifier: statement.moduleSpecifier.text,
+        importedName: (element.propertyName ?? element.name).text,
+      })
+    }
+  }
+
+  const resolvedSpreads = new Map<string, string[]>()
+  const resolvingSpreads = new Set<string>()
+  const resolveSpread = (name: string): string[] | undefined => {
+    const known = resolvedSpreads.get(name)
+    if (known !== undefined) return known
+    if (resolvingSpreads.has(name)) return undefined
+    resolvingSpreads.add(name)
+    const localInit = unwrap(moduleConsts.get(name))
+    let keys: string[] | undefined
+    if (localInit !== undefined && ts.isObjectLiteralExpression(localInit)) {
+      keys = keysOf(localInit, resolveSpread)
+    } else {
+      const imported = namedImports.get(name)
+      if (imported !== undefined) keys = importedExportKeys(resolve(dirname(file), imported.specifier), imported.importedName)
+    }
+    resolvingSpreads.delete(name)
+    if (keys !== undefined) resolvedSpreads.set(name, keys)
+    return keys
+  }
+
   for (const statement of source.statements) {
     if (!ts.isVariableStatement(statement)) continue
     if (statement.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword) !== true) continue
@@ -137,7 +172,7 @@ function dictionariesIn(file: string): Dictionary[] {
       const literal = unwrap(decl.initializer)
       if (literal === undefined || !ts.isObjectLiteralExpression(literal)) continue
       if (localeOf(decl.name.text) === undefined) continue
-      found.push({ file: rel, name: decl.name.text, keys: keysOf(literal), templates: templatesOf(literal) })
+      found.push({ file: rel, name: decl.name.text, keys: keysOf(literal, resolveSpread), templates: templatesOf(literal) })
     }
   }
 
@@ -183,7 +218,7 @@ function dictionariesIn(file: string): Dictionary[] {
         // The namespace expression's source text identifies the pair, so the
         // zh and en calls for one namespace meet and calls for different
         // namespaces stay apart.
-        found.push({ file: rel, name: `${tag.text}@register:${ns.getText(source)}`, keys: keysOf(dictionary), templates: templatesOf(dictionary) })
+        found.push({ file: rel, name: `${tag.text}@register:${ns.getText(source)}`, keys: keysOf(dictionary, resolveSpread), templates: templatesOf(dictionary) })
       }
     }
     if (ts.isArrayLiteralExpression(node) && node.elements.length >= 2) {
@@ -195,7 +230,7 @@ function dictionariesIn(file: string): Dictionary[] {
         if (tag === undefined || !ts.isStringLiteral(tag)) continue
         if (literal === undefined || !ts.isObjectLiteralExpression(literal)) continue
         if (!SHIPPED_LOCALE_IDS.some(id => id === tag.text)) continue
-        found.push({ file: rel, name: `${tag.text}@inline:${site}`, keys: keysOf(literal), templates: templatesOf(literal) })
+        found.push({ file: rel, name: `${tag.text}@inline:${site}`, keys: keysOf(literal, resolveSpread), templates: templatesOf(literal) })
       }
     }
     ts.forEachChild(node, visit)
@@ -216,14 +251,54 @@ function templatesOf(literal: ts.ObjectLiteralExpression): Readonly<Record<strin
   return templates
 }
 
-/** Declared property names of an object literal, sorted. */
-function keysOf(literal: ts.ObjectLiteralExpression): string[] {
-  const keys: string[] = []
+/** Declared property names of an object literal, sorted; `...name` spreads inherit the resolved dictionary. */
+function keysOf(literal: ts.ObjectLiteralExpression, resolveSpread?: (name: string) => string[] | undefined): string[] {
+  const keys = new Set<string>()
   for (const prop of literal.properties) {
+    if (ts.isSpreadAssignment(prop)) {
+      if (resolveSpread !== undefined && ts.isIdentifier(prop.expression)) {
+        for (const inherited of resolveSpread(prop.expression.text) ?? []) keys.add(inherited)
+      }
+      continue
+    }
     if (!ts.isPropertyAssignment(prop)) continue
-    if (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) keys.push(prop.name.text)
+    if (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) keys.add(prop.name.text)
   }
-  return keys.sort()
+  return [...keys].sort()
+}
+
+/** Keys of an exported object literal in another module, cached across the sweep. */
+const importedKeysCache = new Map<string, string[]>()
+function importedExportKeys(file: string, exportName: string): string[] | undefined {
+  const cacheKey = `${file}\0${exportName}`
+  const cached = importedKeysCache.get(cacheKey)
+  if (cached !== undefined) return cached
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return undefined
+  }
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true)
+  const consts = new Map<string, ts.Expression>()
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement)) continue
+    for (const decl of statement.declarationList.declarations) {
+      if (ts.isIdentifier(decl.name) && decl.initializer !== undefined) consts.set(decl.name.text, decl.initializer)
+    }
+  }
+  const resolved = new Set<string>()
+  const resolveOther = (name: string): string[] | undefined => {
+    if (resolved.has(name)) return undefined
+    resolved.add(name)
+    const init = unwrap(consts.get(name))
+    return init !== undefined && ts.isObjectLiteralExpression(init) ? keysOf(init, resolveOther) : undefined
+  }
+  const exported = unwrap(consts.get(exportName))
+  if (exported === undefined || !ts.isObjectLiteralExpression(exported)) return undefined
+  const keys = keysOf(exported, resolveOther)
+  importedKeysCache.set(cacheKey, keys)
+  return keys
 }
 
 /** Look through `satisfies`/`as`/parenthesized wrappers to the literal. */
@@ -264,11 +339,41 @@ function localeOf(name: string): { locale: ShippedLocaleId; pair: string } | und
 }
 
 /**
+ * Workspace package a source file belongs to: three path segments under
+ * `packages/`, four under the web profile's plugin workspace.
+ * @param relFile - repo-relative POSIX source path.
+ * @returns the package directory.
+ */
+function packageOf(relFile: string): string {
+  const parts = relFile.split('/')
+  return relFile.startsWith('profile/web/packages/') ? parts.slice(0, 4).join('/') : parts.slice(0, 3).join('/')
+}
+
+/**
+ * Packages that translate into at least one language beyond the bilingual
+ * en/zh pair. Enpoi-only packages ship the pair and rely on the English
+ * fallback; every package in the upstream tree opts into the full set.
+ * @param files - absolute source files in the sweep.
+ * @returns directories that must supply every shipped language.
+ */
+function fullLanguagePackages(files: readonly string[]): Set<string> {
+  const full = new Set<string>()
+  for (const file of files) {
+    for (const dictionary of dictionariesIn(file)) {
+      const parsed = localeOf(dictionary.name)
+      if (parsed !== undefined && parsed.locale !== 'en' && parsed.locale !== 'zh') full.add(packageOf(dictionary.file))
+    }
+  }
+  return full
+}
+
+/**
  * Check that each object-form registration supplies every shipped-language dictionary.
  * @param file - absolute source path.
+ * @param requiresFullSet - whether the owning package translates beyond the bilingual en/zh pair.
  * @returns registration sites missing a shipped language, or using an unresolved local identifier.
  */
-function registrationProblems(file: string): string[] {
+function registrationProblems(file: string, requiresFullSet: boolean): string[] {
   const text = readFileSync(file, 'utf8')
   if (!text.includes('.register(')) return []
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true)
@@ -299,7 +404,8 @@ function registrationProblems(file: string): string[] {
         }
         if (entries.has('zh') && entries.has('en')) {
           const site = `${relative(file)}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`
-          for (const language of SHIPPED_LOCALE_IDS) {
+          const requiredLocales = requiresFullSet ? SHIPPED_LOCALE_IDS : ['en', 'zh'] as const
+          for (const language of requiredLocales) {
             const dictionary = entries.get(language)
             if (dictionary === undefined) problems.push(`${site}: registration has no ${language} dictionary`)
             else if (ts.isIdentifier(dictionary) && !imported.has(dictionary.text) && !locals.has(dictionary.text)) {
@@ -317,7 +423,9 @@ function registrationProblems(file: string): string[] {
 
 describe('shipped locale dictionaries', () => {
   it('registers every shipped language alongside every object-form bilingual dictionary', () => {
-    expect(sourceFiles().flatMap(registrationProblems)).toEqual([])
+    const files = sourceFiles()
+    const full = fullLanguagePackages(files)
+    expect(files.flatMap(file => registrationProblems(file, full.has(packageOf(relative(file)))))).toEqual([])
   })
 
   it('keeps bilingual keys aligned and shipped-language keys and placeholders complete', () => {
@@ -325,6 +433,7 @@ describe('shipped locale dictionaries', () => {
     // Guard the discovery itself: an empty or narrowed sweep would pass every
     // assertion below while checking nothing.
     expect(files.length).toBeGreaterThan(500)
+    const full = fullLanguagePackages(files)
 
     // Pair within a file first; a dictionary whose counterpart is not in the
     // same module then pairs with a sibling in the same directory. Both shapes
@@ -384,6 +493,10 @@ describe('shipped locale dictionaries', () => {
       const enOnly = en.keys.filter(k => !zh.keys.includes(k))
       if (zhOnly.length > 0) problems.push(`${zh.file} ${zh.name} has keys absent from ${en.name}: ${zhOnly.join(', ')}`)
       if (enOnly.length > 0) problems.push(`${en.file} ${en.name} has keys absent from ${zh.name}: ${enOnly.join(', ')}`)
+      // Enpoi-only packages ship the en/zh pair and fall back to English for
+      // the other languages; only packages that opt into a translation beyond
+      // the pair must supply every shipped language.
+      if (!full.has(packageOf(zh.file))) continue
       for (const language of SHIPPED_LOCALE_IDS.filter(id => id !== 'en' && id !== 'zh')) {
         const translatedDictionary = slot.get(language)
         if (translatedDictionary === undefined) {

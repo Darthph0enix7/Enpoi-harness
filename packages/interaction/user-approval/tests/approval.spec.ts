@@ -88,7 +88,7 @@ describe('ApprovalService.request', () => {
     expect(Object.keys(appended[0]?.data ?? {}).sort()).toEqual(['id', 'toolName'])
   })
 
-  it('borrows the exact readonly request for scoped dispatch and audit', async () => {
+  it('borrows the caller readonly request for scoped dispatch and never mutates it', async () => {
     const ctx = await mounted()
     const { agent, appended } = fakeAgent(ctx)
     let scope!: Scope
@@ -110,7 +110,17 @@ describe('ApprovalService.request', () => {
 
     await expect(ctx.approval.request(request)).resolves.toBe('allowed-once')
     expect(carrier).toBe(agent)
-    expect(received).toBe(request)
+    // Enpoi: the dispatched request carries a service-owned lifetime signal
+    // fused from the caller's; the caller's object is never mutated.
+    expect(received).toMatchObject({
+      agent,
+      toolName: 'scoped-tool',
+      callId: 'scoped-call',
+      reason: 'scoped reason',
+    })
+    expect(received?.signal).toBeInstanceOf(AbortSignal)
+    expect(received?.signal).not.toBe(request.signal)
+    expect(request.signal).toBeUndefined()
     expect(appended).toHaveLength(2)
     expect(appended[0]?.data).toMatchObject({
       toolName: 'scoped-tool',
@@ -354,7 +364,7 @@ describe('ApprovalService.request', () => {
 
 describe('approval policy (the approval/policy fold)', () => {
   const NEVER_SENTENCE = 'Approval prompts are disabled in this session: actions that require approval are rejected automatically — do not request sandbox escalation (do not set `sandbox_permissions`).'
-  const ASK_SENTENCE = 'Approval prompts are enabled in this session: operations that require approval may ask through the configured answerers; without an available answerer, the request fails closed.'
+  const ASK_SENTENCE = 'Approval policy: ask. Operations that require approval may ask through the configured answerers; without an available answerer, the request fails closed.'
 
   /**
    * An agent stand-in over a REAL Session — gate and context fold real events;
@@ -463,23 +473,15 @@ describe('approval policy (the approval/policy fold)', () => {
     ctx.approval.setPolicy(liveAgent, 'never')
 
     expect(ctx.approval.overrideOf(session)).toBe('never')
-    expect(inject).toHaveBeenCalledOnce()
-    expect(inject.mock.calls[0]?.[0]).toMatchObject({
-      content: [{
-        type: 'text',
-        text: 'The user changed the approval policy from "ask the user for approval" to "never ask the user for approval".',
-      }],
-      source: { kind: 'user-approval' },
-    })
+    // Enpoi: the policy surfaces through the runtime-context snapshot (the next
+    // test), never as an injected user message — an injected notice would
+    // persist in history and pollute the model context on every turn.
+    expect(inject).not.toHaveBeenCalled()
 
     ctx.approval.setPolicy(liveAgent, 'ask')
 
-    expect(inject.mock.calls[1]?.[0]).toMatchObject({
-      content: [{
-        type: 'text',
-        text: 'The user changed the approval policy from "never ask the user for approval" to "ask the user for approval".',
-      }],
-    })
+    expect(ctx.approval.overrideOf(session)).toBe('ask')
+    expect(inject).not.toHaveBeenCalled()
   })
 
   it('contributes the complete current ask or never policy as cache-safe context', async () => {

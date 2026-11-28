@@ -895,12 +895,18 @@ describe('TextPreview — reading position across reloads', () => {
     h.setVersion('v2')
     view.rerender(<TextPreview {...h.props()} />)
     await settle()
+    // Enpoi: a file change is announced, not applied under the reader; the
+    // toolbar's reload brings the shorter content without losing the offset.
+    click(view.container, '[data-textpreview-tool="reload"]')
+    await settle()
     fireEvent.scroll(scrolled)
     expect(scrolled.scrollTop).toBe(100)
     expect(h.instance.getSnapshot().byTab[TAB_ID]?.scrollTop).toBe(300)
     h.script(1, page(1, numbered(1, 20), true, 'v3'))
     h.setVersion('v3')
     view.rerender(<TextPreview {...h.props()} />)
+    await settle()
+    click(view.container, '[data-textpreview-tool="reload"]')
     await settle()
     expect(scrolled.scrollTop).toBe(300)
   })

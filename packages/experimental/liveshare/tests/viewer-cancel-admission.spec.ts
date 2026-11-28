@@ -272,7 +272,7 @@ describe('reader cancel of its own fork through Connection and Gateway', () => {
     expect(await fixture.wireResponse.promise).toMatchObject({
       rpcId: 'cancel-rpc', result: { ok: true, value: { accepted: true } },
     })
-    expect(fixture.cancelled).toHaveBeenCalledExactlyOnceWith({ kind: 'user' }, { keepInbox: true })
+    expect(fixture.cancelled).toHaveBeenCalledExactlyOnceWith({ kind: 'user', intent: 'stop-all' }, { keepInbox: true })
     expect(fixture.turnSignal.aborted).toBe(true)
     fixture.turnRelease.resolve(undefined)
     await fixture.agent.whenIdle()
@@ -299,7 +299,7 @@ describe('reader cancel of its own fork through Connection and Gateway', () => {
     expect(await fixture.wireResponse.promise).toMatchObject({
       rpcId: 'cancel-rpc', result: { ok: true, value: { accepted: true } },
     })
-    expect(fixture.cancelled).toHaveBeenCalledExactlyOnceWith({ kind: 'user' }, { keepInbox: true })
+    expect(fixture.cancelled).toHaveBeenCalledExactlyOnceWith({ kind: 'user', intent: 'stop-all' }, { keepInbox: true })
     expect(fixture.turnSignal.aborted).toBe(true)
     fixture.turnRelease.resolve(undefined)
     await fixture.agent.whenIdle()
@@ -321,7 +321,7 @@ describe('reader cancel of its own fork through Connection and Gateway', () => {
       body: { rpcId: 'cancel-rpc', result: { ok: true, value: { accepted: true } } },
     })
     expect(fixture.peers.map(peer => peer.principal)).toEqual([{ kind: 'share-viewer', shareId: 'share', actor: bob }])
-    expect(fixture.cancelled).toHaveBeenCalledExactlyOnceWith({ kind: 'user' }, { keepInbox: true })
+    expect(fixture.cancelled).toHaveBeenCalledExactlyOnceWith({ kind: 'user', intent: 'stop-all' }, { keepInbox: true })
     expect(fixture.turnSignal.aborted).toBe(true)
     fixture.turnRelease.resolve(undefined)
     await fixture.agent.whenIdle()
@@ -356,7 +356,7 @@ describe('reader cancel of the shared Session through the Gateway', () => {
     // comparison anywhere: the Gateway's session/cancel stops whatever turn the Session runs.
     expect(fixture.dispatchedAs).toEqual([fixture.peers[0]])
     expect(fixture.peers[0]?.principal).toEqual({ kind: 'share-viewer', shareId: 'share', actor: alice })
-    expect(fixture.cancelled).toHaveBeenCalledExactlyOnceWith({ kind: 'user' }, { keepInbox: true })
+    expect(fixture.cancelled).toHaveBeenCalledExactlyOnceWith({ kind: 'user', intent: 'stop-all' }, { keepInbox: true })
     expect(fixture.turnSignal.aborted).toBe(true)
     fixture.turnRelease.resolve(undefined)
     await fixture.agent.whenIdle()

@@ -71,7 +71,7 @@ export function resolveDshBinFromManifests(dshManifestUrl: string, clientManifes
  */
 export function installedDshBin(): string {
   return resolveDshBinFromManifests(
-    import.meta.resolve('@deepseek-ai/dsh/package.json'),
+    import.meta.resolve('@__OWNER__/dsh/package.json'),
     new URL('../package.json', import.meta.url).href,
   )
 }
@@ -114,7 +114,7 @@ export function resolveDshNodeLaunchFromManifests(
  */
 function installedDshNodeLaunch(): DshNodeLaunch {
   return resolveDshNodeLaunchFromManifests(
-    import.meta.resolve('@deepseek-ai/dsh/package.json'),
+    import.meta.resolve('@__OWNER__/dsh/package.json'),
     new URL('../package.json', import.meta.url).href,
   )
 }

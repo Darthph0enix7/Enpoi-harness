@@ -71,6 +71,14 @@ function explanationFrom(record: Record<string, unknown>): string | undefined {
     const detail = textOf(filterRecord.message) ?? textOf(filterRecord.reason) ?? textOf(filterRecord.explanation)
     if (detail !== undefined) return detail
   }
+  // Messages reports a `refusal` stop's human explanation under `stop_details`.
+  // The structured-refusal scan runs before the translator's own stop_reason
+  // mapping, so this is the only place that explanation is still reachable.
+  const stopDetails = recordOf(record.stop_details)
+  if (stopDetails !== undefined) {
+    const detail = textOf(stopDetails.explanation) ?? textOf(stopDetails.message) ?? textOf(stopDetails.reason)
+    if (detail !== undefined) return detail
+  }
   return textOf(record.message)
 }
 

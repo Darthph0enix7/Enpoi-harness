@@ -270,14 +270,16 @@ describe('Session Controller access', () => {
     ])
   })
 
-  it('keeps gateway permission checks while allowing an image referenced only by another Session', async () => {
-    const { ctx, hidden } = await harness()
+  it('keeps gateway permission checks while refusing an image no addressed Session references', async () => {
+    const { ctx, shared, hidden } = await harness()
     await ctx.plugin(TypertGatewayService)
     const bindings = guestPolicy(ctx)
     const ref = {
       attachmentId: brandString<AttachmentId>(`sha256:${'ab'.repeat(32)}`),
       mediaType: 'image/png' as const, bytes: 2, width: 1, height: 1,
     }
+    // The byte is referenced only by another Session; the addressed Session
+    // must not be able to read it through its own grant.
     hidden.session.append('user/message', createUserMessage({
       content: [{ type: 'image', attachment: ref }], source: { kind: 'user' },
     }), { surfaceOp: 'append' })
@@ -292,6 +294,16 @@ describe('Session Controller access', () => {
       role: { name: 'test:attachment-reader', resource: 'session', actions: ['session/attachment'] },
       resource: { kind: 'session', id: SHARED },
     })
+    // Granted, but the addressed Session does not cite the image: a foreign
+    // Session's reference is not enough, so the durable read never happens.
+    await expect(read(SHARED)).rejects.toMatchObject({
+      code: 'session/attachment-invalid', details: { reason: 'ATTACHMENT_NOT_REFERENCED' },
+    })
+    expect(readImage).not.toHaveBeenCalled()
+    // Once the addressed Session itself cites it, the same grant resolves it.
+    shared.session.append('user/message', createUserMessage({
+      content: [{ type: 'image', attachment: ref }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
     await expect(read(SHARED)).resolves.toEqual({ attachment: ref, data: 'AQI=' })
     expect(readImage).toHaveBeenCalledExactlyOnceWith(ref)
     await expect(read(PRIVATE)).rejects.toMatchObject({ code: 'remote-access/denied' })

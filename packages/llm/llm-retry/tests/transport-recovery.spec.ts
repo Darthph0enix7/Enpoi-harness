@@ -130,7 +130,8 @@ describe('bounded retry through the real DeepSeek HTTP/SSE adapter', () => {
 
   it.each([
     ['stream_disconnect', 1] as const,
-    ['partial_disconnect', 3] as const,
+    // 3 partial chunks plus the billed usage Enpoi reports on the interruption.
+    ['partial_disconnect', 4] as const,
   ])('retries %s without committing failed chunks', async (behavior, failedChunkCount) => {
     const server = await start([behavior, 'success'], {
       apiKey: 'mock-key',
@@ -211,7 +212,8 @@ describe('bounded retry through the real DeepSeek HTTP/SSE adapter', () => {
     // partial attempt stays durable and uncommitted, and the step restarts.
     expect(server.requests).toHaveLength(2)
     const attempt = agent.session.snapshotEvents().find(event => event.type === 'assistant/attempt' && event.data.turn === 1)
-    expect(attempt?.type === 'assistant/attempt' ? expandAssistantStream(attempt.data.stream) : []).toHaveLength(3)
+    // The partial chunks plus the billed usage Enpoi reports on the interruption.
+    expect(attempt?.type === 'assistant/attempt' ? expandAssistantStream(attempt.data.stream) : []).toHaveLength(4)
     expect(agent.session.snapshotEvents().filter(event => event.type === 'llm/retry').map(event => event.data.failure.code))
       .toEqual(['STREAM_CLOSED'])
     expect(agent.session.snapshotEvents().filter(event => event.type === 'assistant/message')

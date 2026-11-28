@@ -2,7 +2,7 @@ import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import LlmRuntime, { createUserMessage, type ToolCallId, LlmError, type ReasoningEffortId, StreamChunk, expandAssistantStream } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createUserMessage, type ToolCallId, LlmError, EMPTY_RESPONSE_CODE, type ReasoningEffortId, StreamChunk, expandAssistantStream } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import SessionStore, { type SessionId, TurnEndReason } from '@deepseek-ai/dsh-session'
@@ -31,7 +31,11 @@ function driverDone(agent: Agent): Promise<void> {
   return (agent as Agent & { done: Promise<void> }).done
 }
 
-async function harness(adapter: MockAdapter, persona = '') {
+async function harness(
+  adapter: MockAdapter,
+  persona = '',
+  config: { maxTokensContinuations?: number } = {},
+) {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
@@ -40,7 +44,9 @@ async function harness(adapter: MockAdapter, persona = '') {
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(NativeToolExecutor)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  // Continuation policy is exercised explicitly in its own tests; the owned
+  // default is 1, so upstream's turn-stop assertions opt out here.
+  await ctx.plugin(AgentLoop, { agents: [], maxTokensContinuations: 0, ...config })
   ctx.llm.registerAdapter(['mock'], adapter)
   return ctx
 }
@@ -154,8 +160,13 @@ describe('agent loop', () => {
   })
 
   it('abandons a started live attempt when final block assembly fails', async () => {
+    // A prior text block keeps the runtime from reclassifying the bare stop as
+    // EMPTY_RESPONSE, so the unfinished external block is what fails assembly.
     const chunks: StreamChunk[] = [
-      { type: 'block-start', index: 0, blockType: 'external-block' } as unknown as StreamChunk,
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'text-delta', index: 0, text: 'partial' },
+      { type: 'block-end', index: 0, block: { type: 'text', text: 'partial' } },
+      { type: 'block-start', index: 1, blockType: 'external-block' } as unknown as StreamChunk,
       { type: 'finish', reason: { kind: 'stop' } },
     ]
     const ctx = await harness(new MockAdapter([chunks]))
@@ -171,10 +182,10 @@ describe('agent loop', () => {
     send(agent, 'produce an incomplete external block')
     await waitForIdle(ctx, agent)
 
-    expect(frames.map(frame => frame.revision)).toEqual([1, 2, 3, 4])
+    expect(frames.map(frame => frame.revision)).toEqual([1, 2, 3, 4, 5, 6, 7])
     expect(frames.at(-1)).toMatchObject({
       type: 'end',
-      index: 2,
+      index: 5,
       outcome: { kind: 'abandoned' },
     })
     expect(agent.session.snapshotEvents().some(event => (
@@ -545,7 +556,7 @@ describe('agent loop', () => {
     await waitForIdle(ctx, agent)
 
     const request = adapter.requests[0]
-    expect(systemOf(request)).toBe('You are an AI agent powered by DeepSeek Harness.\n\nYou are a test agent on mock.\n\nUse the noop tool wisely.')
+    expect(systemOf(request)).toBe('You are an AI agent powered by DeepSeek Harness.\nCurrent route: mock/mock\n\nYou are a test agent on mock.\n\nUse the noop tool wisely.')
     expect(request!.tools?.map(t => t.name)).toEqual(['noop'])
   })
 
@@ -562,7 +573,7 @@ describe('agent loop', () => {
     send(agent, 'hi')
     await waitForIdle(ctx, agent)
 
-    expect(systemOf(adapter.requests[0])).toBe('You are an AI agent powered by DeepSeek Harness.\n\nA coding agent.')
+    expect(systemOf(adapter.requests[0])).toBe('You are an AI agent powered by DeepSeek Harness.\nCurrent route: mock/mock\n\nA coding agent.')
     expect((await ctx.systemPrompt.assemble({ agent, scope: agent })).variables).not.toHaveProperty('cwd')
   })
 
@@ -600,7 +611,7 @@ describe('agent loop', () => {
     await waitForIdle(ctx, agent)
 
     expect(adapter.requests).toHaveLength(1)
-    expect(systemOf(adapter.requests[0])).toBe('You are an AI agent powered by DeepSeek Harness.\n\nIn /rescued.')
+    expect(systemOf(adapter.requests[0])).toBe('You are an AI agent powered by DeepSeek Harness.\nCurrent route: mock/mock\n\nIn /rescued.')
     const turnEnds = agent.session.snapshotEvents().filter(e => e.type === 'turn/end')
     expect(turnEnds).toHaveLength(2)
     expect(turnEnds[1]?.type === 'turn/end' && turnEnds[1].data.reason.kind).toBe('completed')
@@ -617,7 +628,7 @@ describe('agent loop', () => {
 
     expect(adapter.requests).toHaveLength(1)
     expect(adapter.requests[0]!.model).toBe('mock')
-    expect(systemOf(adapter.requests[0])).toBe('You are an AI agent powered by DeepSeek Harness.\n\nYou run on mock.')
+    expect(systemOf(adapter.requests[0])).toBe('You are an AI agent powered by DeepSeek Harness.\nCurrent route: mock/mock\n\nYou run on mock.')
   })
 
   it('logs an empty system head without sending it when assembly has no instructions', async () => {
@@ -658,7 +669,7 @@ describe('agent loop', () => {
       send(agent, 'second')
       await secondIdle
       expect(adapter.requests).toHaveLength(2)
-      expect(adapter.requests[1]?.messages.at(-2)?.content).toEqual([{ type: 'text', text: 'You are an AI agent powered by DeepSeek Harness.' }])
+      expect(adapter.requests[1]?.messages.at(-2)?.content).toEqual([{ type: 'text', text: 'You are an AI agent powered by DeepSeek Harness.\nCurrent route: mock/mock' }])
       expect(adapter.requests[1]?.messages.map(message => message.role)).toEqual(['user', 'assistant', 'system', 'user'])
       const replacement = agent.session.snapshotEvents().findLast(event => event.type === 'system/message')
       expect(replacement).toMatchObject({ surfaceOp: 'append' })
@@ -1614,9 +1625,9 @@ describe('agent loop', () => {
     }])
   })
 
-  it('appends an empty completion anchor for a normal stop with no usage', async () => {
-    // A clean content-less call stays absent from derived messages but remains
-    // a durable successful-call boundary for replay consumers.
+  it('records EMPTY_RESPONSE for a normal stop with no content instead of an empty completion anchor', async () => {
+    // A content-less completed response is a provider failure: the runtime
+    // replaces the stop with EMPTY_RESPONSE, so no successful message anchor exists.
     const adapter = new MockAdapter([[{ type: 'finish', reason: { kind: 'stop' } }]])
     const ctx = await harness(adapter)
     const agent = await ctx.agentLoop.create(brandString<SessionId>('a1'), { provider: 'mock', model: 'mock' })
@@ -1627,20 +1638,23 @@ describe('agent loop', () => {
     send(agent, 'go')
     await waitForIdle(ctx, agent)
 
-    expect(reasons).toEqual([{ kind: 'completed' }])
-    const assistant = agent.session.snapshotEvents().find(e => e.type === 'assistant/message')!
-    expect(assistant.type === 'assistant/message' && assistant.data).toMatchObject({
+    expect(reasons).toEqual([{
+      kind: 'error',
+      error: {
+        message: 'model "mock" returned a completed response with no content',
+        code: EMPTY_RESPONSE_CODE,
+        provider: 'mock',
+        model: 'mock',
+      },
+    }])
+    expect(agent.session.snapshotEvents().some(event => event.type === 'assistant/message')).toBe(false)
+    const attempt = agent.session.snapshotEvents().find(event => event.type === 'assistant/attempt')
+    expect(attempt).toBeDefined()
+    expect(attempt?.type === 'assistant/attempt' && attempt.data).toMatchObject({
       turn: 1,
       step: 1,
-      message: {
-        id: expect.any(String) as unknown,
-        role: 'assistant',
-        content: [],
-        source: { kind: 'model', provider: 'mock', model: 'mock' },
-      },
     })
-    expect(assistant.sourceEventSeqs).toBeUndefined()
-    expect(assistant.type === 'assistant/message' ? assistant.data.stream.length : 0).toBe(1)
+    expect(attempt?.type === 'assistant/attempt' ? attempt.data.stream.length : 0).toBe(1)
     expect(agent.session.deriveMessages().slice(1)).toEqual([{
       id: expect.any(String) as unknown,
       role: 'user',
@@ -1865,6 +1879,8 @@ describe('agent loop', () => {
     expect((errors[0] as LlmError).failure).toEqual({
       message: 'MockAdapter: script exhausted',
       code: 'UNKNOWN',
+      provider: 'mock',
+      model: 'mock',
     })
     expect(reasons[0]).toMatchObject({ kind: 'error' })
     // The durable failure and live relay describe the same failed turn.

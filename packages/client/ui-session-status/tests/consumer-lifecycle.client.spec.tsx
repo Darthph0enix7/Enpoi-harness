@@ -21,6 +21,11 @@ it('unloads hook consumers with the status table and renders them again after it
   const status = entry(STATUS)
   if (status === undefined) throw new Error(`${STATUS} is not in the roster`)
 
+  // Enpoi's local-first layout opens the sidebar as the collapsed rail until a
+  // width is written, so expand it before asserting the wide-only section.
+  await act(async () => { (client.ctx.get('layout') as unknown as { toggleSidebar(): void }).toggleSidebar() })
+  await client.flush()
+
   expect(consumers()).toEqual([true, true])
   expect(slotText('sidebar.workspaces')).toContain('Workspaces')
   expect(slotText('main.conversation')).toContain('Choose a workspace to start')
@@ -33,6 +38,11 @@ it('unloads hook consumers with the status table and renders them again after it
   expect(slotText('main.conversation')).not.toContain('Choose a workspace to start')
 
   await act(async () => { await status.update({ disabled: false }) })
+  await client.flush()
+
+  // Enpoi's local-first layout opens the sidebar as the collapsed rail until a
+  // width is written, so expand it before asserting the wide-only section.
+  await act(async () => { (client.ctx.get('layout') as unknown as { toggleSidebar(): void }).toggleSidebar() })
   await client.flush()
 
   expect(consumers()).toEqual([true, true])

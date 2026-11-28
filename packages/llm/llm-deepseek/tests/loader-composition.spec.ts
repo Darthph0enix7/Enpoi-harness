@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
-import LlmRuntime from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { POLICY_REFUSAL_CODE } from '@deepseek-ai/dsh-llm'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import SessionStore, { type SessionId } from '@deepseek-ai/dsh-session'
@@ -343,7 +343,7 @@ describe('llm-deepseek real dynamic composition', () => {
     const refused = await assemble(ctx, { model: 'deepseek-v4-flash', messages: [] })
     expect(server.requests).toHaveLength(1)
     expect(server.requests[0]).not.toHaveProperty('safety_check')
-    expect(refused.finish).toMatchObject({ kind: 'error', failure: { code: 'CONTENT_REFUSED' } })
+    expect(refused.finish).toMatchObject({ kind: 'error', failure: { code: POLICY_REFUSAL_CODE } })
   })
 
   it('keeps a stored key writable and rotatable across a real restart', async () => {

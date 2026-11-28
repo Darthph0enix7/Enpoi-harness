@@ -26,7 +26,9 @@ let server: MockLlmServer | undefined
 afterEach(async () => {
   await ctx?.fiber.dispose()
   await server?.close()
-  if (root !== undefined) await rm(root, { recursive: true, force: true })
+  // The LLM wire-capture diagnostics write fire-and-forget under `$DSH_HOME/logs`;
+  // retry the teardown so a late write cannot leave a non-empty directory.
+  if (root !== undefined) await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   ctx = undefined
   server = undefined
   root = undefined

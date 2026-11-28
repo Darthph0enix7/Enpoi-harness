@@ -170,8 +170,11 @@ export class ChatReading {
     if (readerInput) this.consumedIntent = intent
     const readerMoved = scroll.movedByReader
       && (!this.state.followingTail || (readerInput && this.viewport.intentAge <= READER_INTENT_WINDOW_MS))
-    if ((!readerMoved && this.state.followingTail)
-      || (readerMoved && Math.abs(scroll.metrics.top - scroll.metrics.floor) < 1)) {
+    // A pending reader sample owns the decision: a gesture-free correction
+    // delivered before it settles must not re-pin the floor ahead of it.
+    if (this.sampleTimer === null
+      && ((!readerMoved && this.state.followingTail)
+        || (readerMoved && Math.abs(scroll.metrics.top - scroll.metrics.floor) < 1))) {
       this.followTail()
       this.sampled?.({ position: null, movedByReader: true, followingTail: true })
       return

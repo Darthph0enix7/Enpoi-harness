@@ -216,8 +216,9 @@ function serializeInline(node: Node): string {
 function serializeKatex(element: Element): string {
   const annotation = element.querySelector('annotation[encoding="application/x-tex"]')
   // An error span has no annotation; its text is the failed TeX source, so it
-  // gets the same delimiters as rendered math.
-  const tex = annotation === null ? elementText(element) : elementText(annotation)
+  // gets the same delimiters as rendered math. Trimming drops the padding a
+  // fenced math block's annotation keeps, matching the source exactly.
+  const tex = (annotation === null ? elementText(element) : elementText(annotation)).trim()
   // Expansion keeps whole formulas in the fragment, so the display wrapper
   // itself is the element this sees for display math.
   return element.classList.contains('katex-display') ? `$$${tex}$$` : `$${tex}$`

@@ -964,7 +964,7 @@ describe('native review request', () => {
       expect(result.isError).toBe(!item.allowed)
       expect(JSON.stringify(result)).not.toContain('"risk"')
       if (item.allowed) continue
-      expect(result).toMatchObject({ error: { message: 'the user rejected tool "probe"' } })
+      expect(result).toMatchObject({ error: { message: expect.stringMatching(/^the user rejected tool "probe"/) } })
       expect(approvalReasons.at(-1)).toBe(item.expectedReason === undefined
         ? 'Auto review denied tool "probe"'
         : `Auto review denied tool "probe": ${item.expectedReason}`)
@@ -988,7 +988,7 @@ describe('native review request', () => {
 
   it.each([
     { outcome: 'allowed-once', runs: 1, error: undefined },
-    { outcome: 'rejected', runs: 0, error: 'the user rejected tool "probe"' },
+    { outcome: 'rejected', runs: 0, error: 'the user rejected tool "probe": it required approval because: Auto review denied tool "probe": not authorized' },
     { outcome: 'cancelled', runs: 0, error: 'approval for tool "probe" was cancelled' },
   ] as const)('executes a reviewer-denied call only when the user answers $outcome with a grant', async ({ outcome, runs, error }) => {
     const { ctx } = await harness([decisionChunks('{"risk":"medium","decision":"deny","reason":"not authorized"}')])
@@ -1376,7 +1376,9 @@ describe('out-of-process delegation boundary', () => {
     let providerRequest: SubagentStartRequest | undefined
     ctx.subagents.registerProvider({
       name: 'remote-boundary',
-      capabilities: NO_START_CAPABILITIES,
+      // The fork applies an explicit role's tool scoping and persona in the
+      // child window; a remote provider opts in to both capabilities.
+      capabilities: { ...NO_START_CAPABILITIES, toolFilter: true, persona: true },
       inheritsParentContext: false,
       async start(request) {
         timeline.push('provider:start')
@@ -1406,6 +1408,8 @@ describe('out-of-process delegation boundary', () => {
     appendHeader(session, [schema])
     const args = {
       description: 'remote boundary',
+      // The fork requires an explicit subagent role on every delegation.
+      role: 'explorer',
       prompt: 'Inspect the child runtime permission boundary.',
     }
 

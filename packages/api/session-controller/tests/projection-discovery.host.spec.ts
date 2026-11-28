@@ -188,7 +188,7 @@ describe('Session projection discovery', () => {
       kind: 'migration-required',
       values: {
         title: 'cached title',
-        subagentCatalog: catalog === 'empty' ? [] : [{ id: 'cached-child', createdAt: 2, mode: 'one-shot', label: 'cached child' }],
+        subagentCatalog: catalog === 'empty' ? [] : [{ id: 'cached-child', createdAt: 2, mode: 'one-shot', label: 'cached child', seq: 0 }],
       },
     })
     expect(list).not.toHaveBeenCalled()

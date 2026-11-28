@@ -275,10 +275,11 @@ function renderPiAiEditorWithFacts(
   provider: string,
   namespace: SettingsNamespaceView,
   facts: Pick<ProviderEditorProps, 'defaultBaseURL' | 'baseURLEnv' | 'nativeAuth' | 'credential' | 'credentialChecks'> = {},
+  face: object = scriptedFace().face,
 ): void {
   render(<ProviderEditor provider={provider} displayName={provider}
     namespace={namespace} settingsPath={['providers', provider]} schema={settingsSchema}
-    operations={operationsWith(scriptedFace().face)} t={t} readOnly={false} onClose={vi.fn()} {...facts} />)
+    operations={operationsWith(face)} t={t} readOnly={false} onClose={vi.fn()} {...facts} />)
 }
 
 /** Hover the key label's help button and read its tooltip; null when the label has no button. */
@@ -1168,8 +1169,12 @@ describe('ModelsSection', () => {
   })
 
   it('edits a pi-ai profile with the curated fields only', async () => {
+    // The page hands the editor the credential state it already read; the
+    // direct-editor harness supplies the same fact.
     const scripted = scriptedFace()
-    renderPiAiEditor(scripted.face, 'openai')
+    renderPiAiEditorWithFacts('openai', wireNamespaces()[2]!, {
+      credential: { configured: true, source: 'file', masked: '••••••••', writable: true },
+    }, scripted.face)
     // The field names the profile's reference; a stored value stays hidden.
     const editorKey = await screen.findByLabelText<HTMLInputElement>(en.keyInput)
     expect(editorKey.placeholder).toBe('••••••••')
@@ -1314,9 +1319,13 @@ describe('ModelsSection', () => {
     expect(screen.queryByRole('status')).toBeNull()
   })
   it('keeps a failed credential describe silent and the input usable', async () => {
+    // The page's last good snapshot still marks the key saved; the editor
+    // consumes that fact and never surfaces the later describe failure.
     const scripted = scriptedFace()
     scripted.face.credentials.describe.mockImplementation(() => Promise.resolve(remoteFail('down', 'gateway/internal')))
-    renderPiAiEditor(scripted.face, 'openai')
+    renderPiAiEditorWithFacts('openai', wireNamespaces()[2]!, {
+      credential: { configured: true, source: 'file', masked: '••••••••', writable: true },
+    }, scripted.face)
     const editorKey = await screen.findByLabelText<HTMLInputElement>(en.keyInput)
     expect(editorKey.placeholder).toBe('••••••••')
     fireEvent.change(editorKey, { target: { value: 'sk-live' } })

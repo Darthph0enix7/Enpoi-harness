@@ -209,6 +209,7 @@ function consoleIo(): CliIo {
 
 const entry = process.argv[1]
 if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
-  const code = await main(process.argv.slice(2))
-  process.exitCode = code
+  void main(process.argv.slice(2)).then((code) => {
+    process.exitCode = code
+  })
 }

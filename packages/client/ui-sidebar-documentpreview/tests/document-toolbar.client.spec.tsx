@@ -157,8 +157,12 @@ describe('document toolbar', () => {
     expect(view.getByRole('status').hasAttribute('data-document-loading')).toBe(true)
     expect(view.getByRole('status').getAttribute('aria-label')).toBe('loading')
     expect(view.container.querySelector('[data-textpreview-body]')?.firstElementChild).toBe(view.getByRole('status'))
-    // Only the toolbar seat is dispatched; the complete document body is not rendered yet.
-    expect(new Set(renderSlot.mock.calls.map(call => call[0]))).toEqual(new Set(['sidebar.right.tab.document.toolbar']))
+    // Only the toolbar seat is dispatched; the complete document body is not
+    // rendered yet. The Enpoi file handoff (actions seat) is placed by the
+    // shared frame in every state, so it is dispatched here too.
+    expect(new Set(renderSlot.mock.calls.map(call => call[0]))).toEqual(
+      new Set(['sidebar.right.tab.document.toolbar', 'sidebar.right.tab.document.actions']),
+    )
     await act(async () => {
       pending.resolve(result)
       await pending.promise
@@ -185,7 +189,7 @@ describe('document toolbar', () => {
     const h = harness()
     const result = { ok: true as const, value: { absolutePath: ABSOLUTE_PATH, version: 'v1', offset: 0, data: new TextEncoder().encode('all'), bytes: 3, eof: true } }
     const read = h.bytes.mockResolvedValueOnce({
-      ok: false, error: new RemoteError('workspace-file/not-found', 'Missing file', { path: ABSOLUTE_PATH }),
+      ok: false, error: new RemoteError('gateway/internal', 'socket closed', {}),
     }).mockResolvedValue(result)
     h.useResource.mockReturnValue({ status: 'failed', value: undefined,
       failure: new RemoteError('workspace-file/not-found', 'Missing file', { path: ABSOLUTE_PATH }) })

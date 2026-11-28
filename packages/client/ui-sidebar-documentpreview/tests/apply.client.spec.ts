@@ -115,6 +115,8 @@ describe('ui-sidebar-documentpreview apply', () => {
     expect(Object.keys(registered[0]!.children!)).toEqual([
       'sidebar.right.tab.document', 'sidebar.right.tab.document.actions',
       'sidebar.right.tab.document.unpreviewable', 'sidebar.right.tab.document.action',
+      // Enpoi fork seat: the selected renderer's own toolbar segment.
+      'sidebar.right.tab.document.toolbar',
     ])
     expect(registered[0]?.store).toBeDefined()
     expect(typeof registered[0]?.inject).toBe('function')

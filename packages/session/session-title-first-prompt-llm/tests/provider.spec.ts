@@ -230,7 +230,9 @@ describe('first-prompt LLM title provider', () => {
     ])
     const reasoningSession = reasoning.ctx.sessions.create(brandString<SessionId>('first-reasoning'))
     appendHumanPrompt(reasoningSession, 'first input')
-    await expect(reasoning.ctx.sessionTitle.refresh(reasoningSession)).rejects.toThrow(/produced no text/)
+    // The fork's LLM layer reports an empty completed response before the title
+    // provider can: a reasoning-only answer is rejected, never a silent title.
+    await expect(reasoning.ctx.sessionTitle.refresh(reasoningSession)).rejects.toThrow(/produced no text|no content/)
   })
 
   it('requires positive target settings and rejects unknown configuration keys', () => {

@@ -3,9 +3,8 @@
  *
  * Two sources meet here. The standard `useResource` hook gives the file's
  * metadata — its version — and this type's
- * own store holds the content it read through its face. Metadata changes reload
- * the current preview while automatic refresh is enabled; when paused, a
- * Host-reported change is announced, not applied: reloading under a reader
+ * own store holds the content it read through its face. A Host-reported file
+ * change is announced, never applied under the reader: reloading under a reader
  * would lose their place, so the bar waits for a click. A failed metadata frame
  * — the file gone, its workspace unknown — takes the same bar's place over the
  * pages already loaded, with the same reload. One toolbar row carries
@@ -340,8 +339,8 @@ export function TextPreview({
   // Only dependencies join the invalidation group: the file's own metadata
   // move is announced by the bar above, never applied under the reader.
   const set = useCallback((addresses: readonly string[]) => {
-    setResources(tab.id, [tab.contentId, ...addresses], signal)
-  }, [setResources, tab.id, tab.contentId, signal])
+    setResources(tab.id, addresses, signal)
+  }, [setResources, tab.id, signal])
   useEffect(() => {
     set([])
   }, [set, selected?.id])
@@ -379,9 +378,9 @@ export function TextPreview({
     else rendererReload()
   }, [canRead, mode, reloadPages, reloadAll, rendererReload, content, tab.id, file, signal, observedVersion])
   useEffect(() => tab.actions.bindCommands({ refresh: reload }), [tab.actions, reload])
-  useEffect(() => {
-    if (state?.autoRefresh && changed && current !== undefined && !current.loading && meta.status === 'live') reload()
-  }, [state?.autoRefresh, changed, current?.loading, meta.status, reload])
+  // A Host-reported file change is announced, never applied under the reader:
+  // the bar above waits for a click, so the reader keeps their place (Enpoi
+  // invariant). Related-resource changes use the dedicated effect below.
 
   // Related-resource invalidation is owned by the loaded revision: an HTML
   // asset or a conversion dependency changed under what is displayed, so the
@@ -452,6 +451,31 @@ export function TextPreview({
       () => { setFlash('copyFailed') },
     )
   }, [content, file, readAllText])
+
+  // Registered before any early return below: hooks must run in the same order
+  // on every render, including the unsupported/loading states.
+  const handleKeyDown = (event: globalThis.KeyboardEvent | KeyboardEvent<HTMLDivElement>): void => {
+    if (!(event.metaKey || event.ctrlKey)) return
+    const key = event.key.toLowerCase()
+    if (key === 'f' && selected?.capabilities?.search === true) {
+      event.preventDefault()
+      openFind()
+      return
+    }
+    if (key === 'g' && selected?.capabilities?.gotoLine === true) {
+      event.preventDefault()
+      setGotoOpen(true)
+    }
+  }
+  const keyDownRef = useRef<(event: globalThis.KeyboardEvent) => void>(handleKeyDown)
+  keyDownRef.current = handleKeyDown
+  useEffect(() => {
+    const root = toolsRef.current?.closest('[data-textpreview-state]')
+    if (root === null || root === undefined) return undefined
+    const listener = (event: Event): void => { keyDownRef.current(event as globalThis.KeyboardEvent) }
+    root.addEventListener('keydown', listener)
+    return () => { root.removeEventListener('keydown', listener) }
+  }, [selected?.id])
 
   const frame = {
     path: displayPath,
@@ -553,28 +577,6 @@ export function TextPreview({
     const total = findMatches.length
     setFindIndex(current => (total === 0 ? 0 : (current + delta + total) % total))
   }
-  const handleKeyDown = (event: globalThis.KeyboardEvent | KeyboardEvent<HTMLDivElement>): void => {
-    if (!(event.metaKey || event.ctrlKey)) return
-    const key = event.key.toLowerCase()
-    if (key === 'f' && selected.capabilities?.search === true) {
-      event.preventDefault()
-      openFind()
-      return
-    }
-    if (key === 'g' && selected.capabilities?.gotoLine === true) {
-      event.preventDefault()
-      setGotoOpen(true)
-    }
-  }
-  const keyDownRef = useRef<(event: globalThis.KeyboardEvent) => void>(handleKeyDown)
-  keyDownRef.current = handleKeyDown
-  useEffect(() => {
-    const root = toolsRef.current?.closest('[data-textpreview-state]')
-    if (root === null || root === undefined) return undefined
-    const listener = (event: Event): void => { keyDownRef.current(event as globalThis.KeyboardEvent) }
-    root.addEventListener('keydown', listener)
-    return () => { root.removeEventListener('keydown', listener) }
-  }, [selected?.id])
   const visibleActions = toolbarActions.slice(0, toolbarActions.length - collapsedNow)
   const hiddenActions = toolbarActions.slice(toolbarActions.length - collapsedNow)
 

@@ -591,7 +591,11 @@ function isAnswerContent(chunk: StreamChunk): boolean {
     case 'text-delta': return chunk.text.length > 0
     case 'tool-call-delta': return true
     case 'block-end':
+      // A committed image or file block answers too: an image-only assistant
+      // turn is real content, never an empty response.
       return chunk.block.type === 'tool-call'
+        || chunk.block.type === 'image'
+        || chunk.block.type === 'file'
         || (chunk.block.type === 'text' && chunk.block.text.length > 0)
     default: return false
   }

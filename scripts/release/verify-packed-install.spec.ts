@@ -7,6 +7,9 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 const root = resolve(import.meta.dirname, '../..')
+// The fork republishes the CLI under its own npm owner; the fixture must pack
+// whatever identity the installed entry actually carries.
+const cliName = (JSON.parse(readFileSync(join(root, 'apps/cli/package.json'), 'utf8')) as { name: string }).name
 const roots: string[] = []
 
 afterEach(() => {
@@ -44,7 +47,7 @@ fs.writeFileSync(process.env.CACHE_EVIDENCE, JSON.stringify({ consumer, files,
       writeFileSync(join(source, 'probe.cjs'), probe + (outcome === 'install failure' ? '\nprocess.exit(37)\n' : ''))
       writeFileSync(join(source, 'lib/bin.js'), outcome === 'entry failure' ? 'process.exit(37)\n' : 'console.log("0.0.1")\n')
       writeFileSync(join(source, 'package.json'), JSON.stringify({
-        name: '@deepseek-ai/dsh',
+        name: cliName,
         version: '0.0.1',
         scripts: { postinstall: 'node probe.cjs' },
       }))

@@ -151,6 +151,9 @@ export class ApiSessionList {
         wire: {
           viewSchema: imageLimitsSchema,
           view: () => attachmentCtx.attachments.imageLimits,
+          // The client needs the limits on an opened Session, but each list
+          // row must not repeat them.
+          summary: false,
         },
         stateVersion: 1,
       })
@@ -224,12 +227,14 @@ export class ApiSessionList {
     }
 
     const fetchOrdered = async (): Promise<ListOrderRow[]> => {
-      const records = await this.ctx.sessionQuery.listSessions()
+      const records = await this.ctx.sessionQuery.listSessions(signal)
+      signal?.throwIfAborted()
       // Ordering reads only the list-metadata cut; full wire values are
       // materialized for the page's rows alone (validating every cached value of
       // every Session made cold listing CPU-bound, not wire-bound).
       const ordered: ListOrderRow[] = []
       for (const record of records) {
+        signal?.throwIfAborted()
         const live = this.ctx.sessions.get(record.header.id)
         if (live !== undefined) {
           ordered.push({
@@ -237,16 +242,16 @@ export class ApiSessionList {
             session: live,
             updatedAt: updatedAt(live.header, this.liveListMetadata(live)),
           })
-          await yieldBetweenRows()
-          continue
+        } else if (record.header.cwd !== undefined) {
+          ordered.push({
+            header: record.header,
+            session: undefined,
+            ...(record.formatStatus === undefined ? {} : { formatStatus: record.formatStatus }),
+            updatedAt: updatedAt(record.header, this.coldListMetadata(record.header)),
+          })
         }
-        if (record.header.cwd === undefined) continue
-        ordered.push({
-          header: record.header,
-          session: undefined,
-          ...(record.formatStatus === undefined ? {} : { formatStatus: record.formatStatus }),
-          updatedAt: updatedAt(record.header, this.coldListMetadata(record.header)),
-        })
+        // Every record — including a skipped cwd-less cold row — spends its
+        // classification work against the same budget.
         await yieldBetweenRows()
       }
       ordered.sort((left, right) => right.updatedAt - left.updatedAt)
@@ -288,12 +293,14 @@ export class ApiSessionList {
 
     const window: SessionSummary[] = []
     for (const row of orderedRows.slice(offset, offset + limit)) {
+      signal?.throwIfAborted()
       const summary = row.session === undefined
         ? this.summarizeCold(row)
         : this.summaryFor(row.session)
       window.push(listRow(summary))
       await yieldBetweenRows()
     }
+    signal?.throwIfAborted()
     const nextOffset = offset + window.length
     return {
       items: window,

@@ -248,7 +248,9 @@ describe('turn outline projection unit', () => {
     const checkpoint = ctx.sessionProjections.checkpoint(session)
     const row = checkpoint.turnOutline
     expect(row).toBeDefined()
-    expect(() => ctx.sessionProjections.restore({
+    // Enpoi divergence: a broken persisted seed is dropped and refolded from
+    // init over the full log instead of refusing to open the Session.
+    const restored = ctx.sessionProjections.restore({
       ...checkpoint,
       turnOutline: {
         ...row!,
@@ -260,7 +262,8 @@ describe('turn outline projection unit', () => {
           draft: '',
         },
       },
-    }, [], SessionLogOffset(0), session.header, session.inheritedEventCount)).toThrow(/strictly increasing/)
+    }, [], SessionLogOffset(0), session.header, session.inheritedEventCount)
+    expect((restored.checkpoint.turnOutline?.val as { readonly turns: readonly unknown[] }).turns).toEqual([])
     expect(() => ctx.sessionProjections.restore({
       ...checkpoint,
       turnOutline: {

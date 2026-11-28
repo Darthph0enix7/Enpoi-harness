@@ -129,7 +129,8 @@ describe('session rename through the assembled browser', () => {
     await view.findByRole('menuitem', { name: '置顶会话' })
     expect(view.getAllByRole('menuitem').map(item => item.textContent)).toEqual([
       '置顶会话', '重命名', '标为未读', '分叉会话', '复制 Session ID',
-      '导出 Markdown', '移动到文件夹…', '下载日志',
+      // Enpoi dropped the dead `导出 Markdown` row (no Host export handler).
+      '移动到文件夹…', '下载日志',
       'Export action', 'Last action', '归档会话', '删除会话',
     ])
     expect(view.getAllByRole('separator')).toHaveLength(3)

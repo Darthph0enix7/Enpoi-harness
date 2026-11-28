@@ -418,23 +418,40 @@ describe('ask_user_question tool', () => {
 
   it('passes the tool abort signal to the user-questions request', async () => {
     const ctx = await setup()
-    const seen: AskUserQuestionRequest[] = []
+    const entered = Promise.withResolvers<AbortSignal | undefined>()
     registerQuestionAnswerer(ctx, {
       async ask(request) {
-        seen.push(request)
+        entered.resolve(request.signal)
+        // Hold the answer until the tool's cancellation reaches this request.
+        await new Promise<void>((resolve) => {
+          const signal = request.signal
+          if (signal === undefined || signal.aborted) {
+            resolve()
+            return
+          }
+          signal.addEventListener('abort', () => { resolve() }, { once: true })
+        })
         return { answers: [{ id: 'continue', selected: ['ok'] }] }
       },
     })
     const controller = new AbortController()
 
-    await executeToolFixture(ctx, {
+    const running = executeToolFixture(ctx, {
       callId: brandString<ToolCallId>('ask-2'),
       name: 'ask_user_question',
       arguments: { questions: [{ id: 'continue', question: 'Continue?' }] },
       signal: controller.signal,
     })
-
-    expect(seen[0]?.signal).toBe(controller.signal)
+    const signal = await entered.promise
+    // Enpoi: the dispatched request carries a service-owned lifetime signal
+    // fused from the caller's tool signal (the caller object is not forwarded
+    // verbatim), so cancellation reaches every forwarded presentation.
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(signal).not.toBe(controller.signal)
+    expect(signal?.aborted).toBe(false)
+    controller.abort()
+    await running
+    expect(signal?.aborted).toBe(true)
   })
 
   it('passes optional header and a resumed runtime root through to the user-questions request', async () => {

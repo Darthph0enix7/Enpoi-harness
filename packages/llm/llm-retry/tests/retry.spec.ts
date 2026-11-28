@@ -553,7 +553,7 @@ describe('provider-routed retry policy', () => {
     expect(adapter.requests).toHaveLength(2)
   })
 
-  it('uses a bounded provider Retry-After verbatim and delegates an over-cap instruction', async () => {
+  it('honors a bounded provider Retry-After as a floor and delegates an over-cap instruction', async () => {
     vi.useFakeTimers()
     const accepted = new ScriptedAdapter([
       new LlmError('wait', 'RATE_LIMIT', { providerRetryAfterMs: 2_000 }),
@@ -561,13 +561,15 @@ describe('provider-routed retry policy', () => {
     ])
     ;({ ctx: context } = await harness(accepted, { mock: normalConfig({
       backoff: { jitterRatio: 1 },
-    }) }))
+    }) }, undefined, { random: () => 0.5 }))
     const acceptedAgent = await context.agentLoop.create(brandString<SessionId>('retry-after-accepted'), { provider: 'mock', model: 'mock' })
     const scheduled = waitForRetry(context, acceptedAgent, 1)
     acceptedAgent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
-    expect((await scheduled).data.delayMs).toBe(2_000)
+    // Enpoi jitters a hinted wait upward (never earlier than the reset): with
+    // jitterRatio 1 and random 0.5 that is 2000 * 1.5 = 3000, under the cap.
+    expect((await scheduled).data.delayMs).toBe(3_000)
     const acceptedIdle = waitForIdle(context, acceptedAgent)
-    await vi.advanceTimersByTimeAsync(2_000)
+    await vi.advanceTimersByTimeAsync(3_000)
     await acceptedIdle
     expect(accepted.requests).toHaveLength(2)
 

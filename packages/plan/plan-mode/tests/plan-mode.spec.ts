@@ -1149,9 +1149,24 @@ describe('exit_plan_mode', () => {
   })
 
   it('forwards the execution abort signal to the review question', async () => {
-    const { ctx, agent, asked } = await setupWithReview({ selected: ['Approve'] })
+    const { ctx, agent } = await setupWithReview()
+    const entered = Promise.withResolvers<AbortSignal | undefined>()
+    registerQuestionAnswerer(ctx, {
+      async ask(request) {
+        entered.resolve(request.signal)
+        await new Promise<void>((resolve) => {
+          const signal = request.signal
+          if (signal === undefined || signal.aborted) {
+            resolve()
+            return
+          }
+          signal.addEventListener('abort', () => { resolve() }, { once: true })
+        })
+        return { answers: [{ id: 'plan-review', selected: ['Approve'] }] }
+      },
+    })
     const controller = new AbortController()
-    const result = await executeToolFixture(ctx, {
+    const running = executeToolFixture(ctx, {
       toolSet: await ctx.tools.resolve({ agent, modelSelection: TEST_MODEL_SELECTION, signal: testToolSignal }),
       callId: brandString<ToolCallId>(`call-exit-${++callCounter}`),
       name: EXIT_PLAN_MODE,
@@ -1159,8 +1174,17 @@ describe('exit_plan_mode', () => {
       agent,
       signal: controller.signal,
     })
-    expect(result.isError).toBe(false)
-    expect(asked[0]?.signal).toBe(controller.signal)
+    const signal = await entered.promise
+    // Enpoi dispatches a service-owned lifetime signal fused from the caller's,
+    // so cancellation reaches every forwarded review presentation.
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(signal).not.toBe(controller.signal)
+    expect(signal?.aborted).toBe(false)
+    controller.abort()
+    const result = await running
+    // Cancelling the review mid-ask cancels the tool call, never a phantom exit.
+    expect(result.isError).toBe(true)
+    expect(signal?.aborted).toBe(true)
   })
 
   it('fails the call when the plugin is disposed while the review awaits (no phantom exit)', async () => {

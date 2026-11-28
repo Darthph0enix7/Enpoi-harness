@@ -726,7 +726,9 @@ describe('endpoint interrogation', () => {
     fireEvent.click(screen.getByText(en.apply))
 
     await waitFor(() => { expect(mutate).toHaveBeenCalled() })
-    expect(firstMutate(mutate).ops[0]?.value).toEqual([{ id: 'a' }, { id: 'b' }])
+    // Enpoi stamps a hand-drafted row as `source: manual` so the catalog sync
+    // never overwrites it; adopting the row keeps that stamp.
+    expect(firstMutate(mutate).ops[0]?.value).toEqual([{ id: 'a' }, { id: 'b', source: 'manual' }])
   })
 
   it('refuses to empty the list, since an empty list serves the whole catalog', async () => {

@@ -243,8 +243,14 @@ describe('window drag-region ownership', () => {
     // tree holds one darwin rule — the mark rule in the shell sheet — plus the
     // Windows caption row, which is that platform's own chrome. A third
     // declaration, a per-sheet row rule, or a darwin band on the frame fails here.
+    // Enpoi adds one scoped affordance: the fullscreen right panel's tab strip
+    // is draggable on darwin (its controls opt back out with no-drag).
     expect(dragOwners()).toEqual([
       { file: WINDOWS_CAPTION, selectors: [WINDOWS_CAPTION_SELECTOR] },
+      {
+        file: 'client/ui-sidebar-right/src/client/shell/SidebarRight.module.css',
+        selectors: [":global([data-platform='darwin']) .panel[data-sidebar-right-panel='fullscreen'] :global([data-dockkit-strip])"],
+      },
       { file: SHELL_SHEET, selectors: [SHELL_DRAG_SELECTOR] },
     ])
   })

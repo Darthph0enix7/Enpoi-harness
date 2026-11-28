@@ -405,8 +405,14 @@ export class SessionController extends TypertRemoteService {
    * @returns the page's visible Session summaries plus a cursor when older rows remain.
    */
   @Remote('list')
-  async list(request: SessionListRequest, signal: AbortSignal): Promise<SessionListValue> {
-    return await this.listState.list(request, signal)
+  async list(_request: SessionListRequest, signal: AbortSignal): Promise<SessionListValue> {
+    const result = await this.listState.list(_request, signal)
+    // A global role admits the call, not the rows: drop every Session the
+    // caller's Session-scoped role does not admit.
+    return {
+      ...result,
+      items: result.items.filter(item => this.ctx.remoteAccess.allows({ kind: 'session', id: item.sessionId })),
+    }
   }
 
   /**

@@ -549,7 +549,8 @@ describe('session.list projections column', () => {
     const row = response.value.items.find(item => item.sessionId === session.id)
     expect(row?.projections?.kind).toBe('sequenced')
     expect(Object.keys(row?.projections?.values ?? {})).toEqual([...ctx.sessionProjections.summaryKeys()])
-    expect(Object.keys(row?.projections?.values ?? {})).toEqual(['sessionListMetadata', 'conversationContinuation'])
+    // The fork also carries the per-session model selection as a summary key.
+    expect(Object.keys(row?.projections?.values ?? {})).toEqual(['sessionListMetadata', 'modelSelection', 'conversationContinuation'])
     expect(row?.projections?.values.conversationContinuation).toBeNull()
   })
 

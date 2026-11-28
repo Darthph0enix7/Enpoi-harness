@@ -120,7 +120,8 @@ it.each(['loop', 'root'] as const)('unloads %s while a background child is stopp
   const started = await executeToolFixture(ctx, {
     agent: parent, signal: new AbortController().signal,
     callId: brandString<ToolCallId>('background-start'), name: 'subagent',
-    arguments: { description: 'child', prompt: 'wait' },
+    // Enpoi delegation requires an explicit role (the fork's role registry).
+    arguments: { role: 'fixer', description: 'child', prompt: 'wait' },
   })
   expect(started.isError).toBe(false)
   const child = await requestEntered.promise

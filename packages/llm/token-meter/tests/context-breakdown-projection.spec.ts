@@ -470,7 +470,7 @@ describe('contextBreakdown session projection', () => {
       invalid, session.snapshotEvents(), SessionLogOffset(0), session.header, session.inheritedEventCount,
     )
     expect(refolded.snapshot.values.contextBreakdown).toEqual({ systemTokens: 5, toolsTokens: 0, messageTokens: 10 })
-    expect(refolded.checkpoint['contextBreakdown']?.ver).toBe(5)
+    expect(refolded.checkpoint['contextBreakdown']?.ver).toBe(7)
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('contextBreakdown'))
     warn.mockRestore()
   })

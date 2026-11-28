@@ -5,9 +5,9 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import CommandRuntime, { type CommandDefinitionId, type CommandDefinition, type CommandInvocation } from '@deepseek-ai/dsh-commands'
-import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
+import type { AttachmentStore, FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { AttachmentId } from '@deepseek-ai/dsh-attachment/types'
-import { LlmAdapter, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, LlmAdapter, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { JsonRpcLineTransport, type JsonRpcTransportPeer } from '@deepseek-ai/dsh-sdk-protocol'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -89,7 +89,7 @@ describe('SDK command dispatch', () => {
     expect(invocation.rawInput).toBe('')
     expect(invocation.attachments).toEqual([])
     expect(execution.result).toEqual({ kind, text: 'native outcome' })
-    expect(agent.session.snapshotEvents().map(event => event.type)).toEqual(['command/run', 'command/done'])
+    expect(agent.session.snapshotEvents().map(event => event.type)).toEqual(['command/run', 'command/done', 'user/message'])
     expect(agent.session.snapshotEvents().map(event => event.data)).toEqual([
       { commandId: execution.commandId, name: 'compact', args: '', source: { kind: 'user' } },
       { commandId: execution.commandId, kind, text: 'native outcome' },
@@ -528,6 +528,18 @@ describe('SDK query dispatch', () => {
     const saveImages = vi.fn<AttachmentStore['saveImages']>(async () => refs)
     const store: Pick<AttachmentStore, 'saveImages'> = { saveImages }
     h.ctx.provide('attachments', store as AttachmentStore)
+    // Enpoi authorizes cited refs against the target Session log, so a prompt may
+    // only re-cite an attachment the session already recorded. Seed those two.
+    const savedFile: FileAttachmentRef = { attachmentId: brandString<AttachmentId>('saved-file'), name: 'notes.txt', bytes: 1 }
+    agent.session.append('user/message', {
+      message: createUserMessage({
+        content: [
+          { type: 'image', attachment: refs[0]! },
+          { type: 'file', attachment: savedFile },
+        ],
+        source: { kind: 'user' },
+      }),
+    }, { surfaceOp: 'append' })
     const contentBlocks = [
       { type: 'text', text: 'Keep the original ordering.' },
       { type: 'image', data: 'AQ==', mimeType: 'image/png' },
@@ -547,7 +559,7 @@ describe('SDK query dispatch', () => {
       { type: 'image', attachment: refs[1] }, contentBlocks[5], contentBlocks[6]]
     expect(queued).toHaveBeenCalledWith(expect.objectContaining({ content: admitted }))
     expect(steer).not.toHaveBeenCalled()
-    expect(agent.session.snapshotEvents().map(event => event.type)).toEqual(['command/run', 'command/done'])
+    expect(agent.session.snapshotEvents().map(event => event.type)).toEqual(['command/run', 'command/done', 'user/message'])
   })
 
   it.each(['/feedback inspect', '/model', '/file', '/export', '/permission', ' \n/权限\t '])('preserves existing prompt behavior for unimplemented input %s', async (text) => {

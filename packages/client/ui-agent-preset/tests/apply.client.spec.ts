@@ -417,7 +417,7 @@ describe('ui-agent-preset apply', () => {
         },
       } as never, () => null)
       declareConversation(slots)
-      ctx.provide('conversation', {} as never)
+      ctx.provide('conversation', conversationDouble().face as never)
       ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
       const uiWorkspace = uiWorkspaceDouble()
       ctx.provide('uiWorkspace', uiWorkspace as never)
@@ -929,7 +929,7 @@ describe('ui-agent-preset apply', () => {
       ] })
       declareRoot(slots)
       declareConversation(slots)
-      ctx.provide('conversation', {} as never)
+      ctx.provide('conversation', conversationDouble().face as never)
       const state: {
         current?: string
         byId: Record<string, { id: string; blank: boolean; projectionValues?: { agentPreset?: string | null } }>
@@ -972,7 +972,7 @@ describe('ui-agent-preset apply', () => {
     try {
       declareRoot(b.slots)
       declareConversation(b.slots)
-      b.ctx.provide('conversation', {} as never)
+      b.ctx.provide('conversation', conversationDouble().face as never)
       b.ctx.provide('sessions', sessionsDouble(b.ctx, {
         current: 's1', byId: { s1: { id: 's1', blank: true, projectionValues: { agentPreset: 'standard' } } },
       }) as never)
@@ -1096,7 +1096,7 @@ describe('ui-agent-preset apply', () => {
       ] })
       declareRoot(b.slots)
       declareConversation(b.slots)
-      b.ctx.provide('conversation', {} as never)
+      b.ctx.provide('conversation', conversationDouble().face as never)
       b.ctx.provide('sessions', sessionsDouble(b.ctx, {
         current: 'blank', byId: { blank: { id: 'blank', blank, projectionValues: { agentPreset: preset } } },
       }) as never)
@@ -1328,7 +1328,7 @@ async function analyticsBench(
   const b = await bench({ presets: ANALYTICS_ROSTER, ...options })
   declareRoot(b.slots)
   declareConversation(b.slots)
-  b.ctx.provide('conversation', {} as never)
+  b.ctx.provide('conversation', conversationDouble().face as never)
   const sessions = sessionsDouble(b.ctx, bound === undefined ? { byId: {} } : {
     ...bound.current === false ? {} : { current: 'blank' },
     byId: { blank: {

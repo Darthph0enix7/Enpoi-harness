@@ -34,6 +34,11 @@ function source() {
   }
 }
 
+function predecessorVersion(path: string): number {
+  const match = /\/session\.v(\d+)\.jsonl$/u.exec(path)
+  return match === null ? -1 : Number(match[1])
+}
+
 function restore(bytes: Uint8Array | undefined) {
   const [header, ...rows] = text(bytes).trimEnd().split('\n').map(row => JSON.parse(row) as unknown)
   const reader = createSessionFormatCatalogWithChildren([]).createRestore(header, { recovery: 'strict', validation: 'current' })
@@ -54,7 +59,13 @@ describe('Node preparation of Preview Session data', () => {
       if (original.files[path] !== undefined) {
         expect(projected.files[path]).toEqual(original.files[path])
       } else {
-        const sourcePath = path.replace(/\/session\.v\d+\.jsonl$/u, '/session.v3.jsonl')
+        // Compare the migrated current generation with its latest committed
+        // predecessor, not a hardcoded v3: the showcase ships a v4 predecessor.
+        const directory = path.slice(0, path.lastIndexOf('/') + 1)
+        const predecessor = Object.keys(original.files)
+          .filter(candidate => candidate.startsWith(directory) && /\/session\.v\d+\.jsonl$/u.test(candidate))
+          .sort((left, right) => predecessorVersion(right) - predecessorVersion(left))[0]
+        const sourcePath = predecessor ?? path.replace(/\/session\.v\d+\.jsonl$/u, '/session.v3.jsonl')
         expect(current).toEqual(restore(original.files[sourcePath]))
       }
       expect(JSON.parse(text(projected.files[path]).split('\n')[0]!)).toMatchObject({ version: currentVersion })

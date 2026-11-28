@@ -114,12 +114,14 @@ describe('ui-layout client apply', () => {
     const gesture = { code: 'KeyB', meta: true, control: false, alt: false, shift: false,
       repeat: false, composing: false, defaultPrevented: false }
     const context = { region: 'editable' as const, target: null, modal: 'settings' }
+    // Enpoi stores the sidebar preference AS the width, so 0 is the closed
+    // (rail) state a fresh origin starts from.
     expect(registry.dispatch(gesture, context, vi.fn()).status).toBe('pass')
-    expect(width()).toBe(280)
-    expect(registry.dispatch(gesture, { ...context, modal: null }, vi.fn()).status).toBe('handled')
     expect(width()).toBe(0)
-    expect(registry.dispatch(gesture, { ...context, modal: 'sidebar' }, vi.fn()).status).toBe('handled')
+    expect(registry.dispatch(gesture, { ...context, modal: null }, vi.fn()).status).toBe('handled')
     expect(width()).toBe(280)
+    expect(registry.dispatch(gesture, { ...context, modal: 'sidebar' }, vi.fn()).status).toBe('handled')
+    expect(width()).toBe(0)
   })
 
   it('shares a pre-created instance between service actions, root rendering, and panelInfo', async () => {

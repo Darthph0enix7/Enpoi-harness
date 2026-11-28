@@ -736,7 +736,7 @@ describe('mod tools: registration errors and unanswered calls', () => {
 })
 
 describe('subagents, programmatic calls, and malformed tool arguments', () => {
-  it('marks a child agent\'s events with agentId, skips session.start for it, and reads an unparsable tool input as empty', async () => {
+  it('marks a child agent\'s events with agentId, skips session.start for it, and drops an unparsable completed tool call', async () => {
     const mod = writeMod('watch-mod', `
       export function register(on) {
         on('session.start', async ($, e, next) => { $.ui.log('session.start ' + await $.session.id()); return next(e) })
@@ -780,21 +780,23 @@ describe('subagents, programmatic calls, and malformed tool arguments', () => {
     await child.dispose()
     await h.turn(root, 'root task')
     const lines = () => h.info.mock.calls.map(call => String(call[0])).filter(line => line.startsWith('watch-mod: '))
-    await waitFor(() => lines().length === 7)
+    await waitFor(() => lines().length === 6)
+    // Enpoi divergence: a completed tool call whose arguments are not valid
+    // JSON is a STREAM_CUT error, so it is never committed or dispatched; the
+    // root turn therefore completes with no tool use.
     expect(lines()).toEqual([
       'watch-mod: session.start a1',
       'watch-mod: turn.start agent=child-1',
       'watch-mod: tool.call echo agent=child-1 n=1',
       'watch-mod: turn.complete agent=child-1 inputs=[{"command":"child"}]',
       'watch-mod: turn.start agent=root',
-      'watch-mod: tool.call echo agent=root n=1',
-      'watch-mod: turn.complete agent=root inputs=[{}]',
+      'watch-mod: turn.complete agent=root inputs=[]',
     ])
     const direct = await executeToolFixture(h.ctx, { callId: brandString<ToolCallIdOf>('direct'), name: 'echo', arguments: { command: 'direct' }, signal: new AbortController().signal })
     expect(direct.isError).toBe(false)
     // The nested `$.tool.call` reaches only mods loaded before watch-mod, so its own hook is not re-entered.
     expect(h.info).toHaveBeenCalledWith('watch-mod: direct saw echo and {"result":"ran nested"}')
-    expect(h.info.mock.calls.filter(call => String(call[0]).includes('agent=root n='))).toHaveLength(2)
+    expect(h.info.mock.calls.filter(call => String(call[0]).includes('agent=root n='))).toHaveLength(1)
   })
 })
 

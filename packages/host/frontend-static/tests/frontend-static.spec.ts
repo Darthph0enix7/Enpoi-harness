@@ -435,6 +435,8 @@ describe('real Loader composition', () => {
     expect(html.headers.get('etag')).toMatch(/^W\//)
     expect(await html.text()).toBe('<body>preview</body>')
     const index = await loaded.webServer.readResource(new Request(`${base}/`), reader)
-    expect([index.status, index.headers.get('cache-control'), index.headers.get('etag')]).toEqual([200, null, null])
+    // Enpoi: the rendered index revalidates like every other path (no ETag is
+    // minted for the dynamically rendered document).
+    expect([index.status, index.headers.get('cache-control'), index.headers.get('etag')]).toEqual([200, 'no-cache', null])
   })
 })

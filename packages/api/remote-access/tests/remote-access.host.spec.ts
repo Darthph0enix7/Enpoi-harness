@@ -412,15 +412,26 @@ describe('first snapshots', () => {
     }
     expect(render(OWNER)).toEqual([])
     ctx.provide('webServer', {} as Context['webServer'])
+    // The fork also publishes the Remote event-task limits beside the access snapshot.
+    const eventLimits = { kind: 'global', name: '__DSH_REMOTE_EVENT_LIMITS__', value: { maxActiveTasks: 64, maxRetiredTasks: 4 } }
     await vi.waitFor(() => {
-      expect(render(OWNER)).toEqual([{ kind: 'global', name: '__DSH_REMOTE_ACCESS__', value: { type: 'baseline', owner: true } }])
+      expect(render(OWNER)).toEqual([
+        { kind: 'global', name: '__DSH_REMOTE_ACCESS__', value: { type: 'baseline', owner: true } },
+        eventLimits,
+      ])
     })
-    expect(render(GUEST)).toEqual([{ kind: 'global', name: '__DSH_REMOTE_ACCESS__', value: {
-      type: 'baseline', owner: false, grants: [{ resource: GLOBAL, actions: ['notes/read', 'notes/rooms', 'notes/write'] }],
-    } }])
+    expect(render(GUEST)).toEqual([
+      { kind: 'global', name: '__DSH_REMOTE_ACCESS__', value: {
+        type: 'baseline', owner: false, grants: [{ resource: GLOBAL, actions: ['notes/read', 'notes/rooms', 'notes/write'] }],
+      } },
+      eventLimits,
+    ])
     // A grant change reaches the next render.
     policy.hold(GUEST)
-    expect(render(GUEST)).toEqual([{ kind: 'global', name: '__DSH_REMOTE_ACCESS__', value: { type: 'baseline', owner: false, grants: [] } }])
+    expect(render(GUEST)).toEqual([
+      { kind: 'global', name: '__DSH_REMOTE_ACCESS__', value: { type: 'baseline', owner: false, grants: [] } },
+      eventLimits,
+    ])
   })
 
   it('lists per bound resource the endpoint actions decide() allows there without arguments, and no grant where none is allowed', async () => {

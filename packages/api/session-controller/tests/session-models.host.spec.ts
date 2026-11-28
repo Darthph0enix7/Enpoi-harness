@@ -7,7 +7,7 @@
 
 import { describe, expect, it, vi, onTestFinished } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry, { agentEvents } from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { AgentModel, agentEvents, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AttachmentStore, { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import LlmRuntime, { LlmAdapter, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
@@ -128,11 +128,19 @@ async function harness(logged?: {
       reason: 'initial',
     })
   }
+  const projection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+  const options = {
+    get provider() { return ctx.agentDefaultModel.currentSelection().provider },
+    get model() { return ctx.agentDefaultModel.currentSelection().model },
+    get reasoningEffort() { return ctx.agentDefaultModel.currentSelection().reasoningEffort },
+  }
   const agent = {
     id: session.id,
     session,
     status: 'running',
     ctx,
+    options,
+    model: new AgentModel(() => projection.stateOf(session), session, options),
     inbox: { nextTurn: [], nextStep: [] },
   } as unknown as Agent
   await ctx.agents.register(agent)

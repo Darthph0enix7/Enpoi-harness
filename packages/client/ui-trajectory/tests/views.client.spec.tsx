@@ -655,7 +655,8 @@ describe('tab switching in ConversationRoot', () => {
       partial: { turn: 1, step: 1, blocks: [{ kind: 'text', text: 'still streaming' }] },
     }))
     mount(b)
-    fireEvent.click(screen.getByRole('tab', { name: 'Trajectory' }))
+    // The Enpoi header mounts a tapped View two frames after highlighting it.
+    await switchView('Trajectory')
     const detail = () => screen.getByRole('complementary', { name: '事件详情' })
 
     fireEvent.click(screen.getByRole('row', { name: /still streaming/ }))

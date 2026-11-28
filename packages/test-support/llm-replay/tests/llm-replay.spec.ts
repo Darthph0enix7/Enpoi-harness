@@ -1670,8 +1670,21 @@ describe('installLlmReplay (through the real LlmRuntime)', () => {
 
     await fiber.dispose()
     // After dispose the listener is gone; the call reaches the real adapter.
+    // Enpoi's runtime turns the adapter's content-less stop into EMPTY_RESPONSE,
+    // which is proof the replay listener no longer short-circuits the request.
     expect(await drain(ctx.llm.stream({ provider: 'm', model: 'm', messages: [] })))
-      .toEqual([{ type: 'finish', reason: { kind: 'stop' } }])
+      .toEqual([{
+        type: 'finish',
+        reason: {
+          kind: 'error',
+          failure: {
+            message: 'model "m" returned a completed response with no content',
+            code: 'EMPTY_RESPONSE',
+            model: 'm',
+            provider: 'm',
+          },
+        },
+      }])
   })
 
   it('rejects a malformed sidecar entry kind before installing replay', async () => {

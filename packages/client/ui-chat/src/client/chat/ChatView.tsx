@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual'
 import type {
-  ConversationSnapshot, NodeKey, RenderEntry,
+  GroupKey, NodeKey, NodeReference, RenderEntry,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -97,6 +97,8 @@ function itemTurn(item: ChatVirtualItem | undefined, nodes: ChatSnapshot['nodes'
   return location?.kind === 'turn' || location?.kind === 'step' ? location.turn.turn : null
 }
 
+/** Stable empty member-override map for unmasked renders. */
+const EMPTY_OVERRIDES: ReadonlyMap<GroupKey, readonly NodeReference[] | undefined> = new Map()
 /** Stable empty window for snapshots that render the plain list. */
 const EMPTY_VIRTUAL_ITEMS: readonly VirtualItem[] = []
 /** Echoes when the mounted window is away from the true transcript tail. */
@@ -164,13 +166,14 @@ export function ChatView({
   const visibleOrder = useChat(selectVisibleOrder, masking ? shallowEqual : undefined)
   const isCropped = visibleOrder.length !== order.length
   const visibleKeys = useMemo(() => isCropped ? new Set(visibleOrder) : undefined, [isCropped, visibleOrder])
-  // Membership can change without changing the root entries. Read it on
-  // Conversation publication so even offscreen groups are masked before sizing.
-  const selectGroupedEntries = useCallback((snapshot: ConversationSnapshot) => {
+  // Membership can change without changing the root entries. Read the root
+  // list through an inline selector: `useSyncExternalStoreWithSelector` caches
+  // the selection per snapshot, so a stable selector would hide a root row that
+  // a group publication appended while the Conversation snapshot stayed put.
+  const groupedEntries = useConversation((snapshot) => {
     const grouped = snapshot.views.grouped('chat')
     return grouped === undefined || visibleKeys === undefined ? grouped?.entries : maskChatEntries(grouped, visibleKeys)
-  }, [visibleKeys])
-  const groupedEntries = useConversation(selectGroupedEntries, isCropped ? sameChatEntries : undefined)
+  }, isCropped ? sameChatEntries : undefined)
   const entries = useMemo<readonly ChatRenderEntry[]>(() => groupedEntries
     ?? visibleOrder.map(key => ({ kind: 'node', key: key as NodeKey })), [groupedEntries, visibleOrder])
   const deferCompletedTurns = usePresentation(policy => policy.collapseTiming === 'next-input')
@@ -447,8 +450,13 @@ export function ChatView({
       const entry = entries[index]
       return entry === undefined ? [] : [[chatAnchorKey(entry), index] as const]
     })) : undefined, [entries, virtualItems, virtualize])
-  const overrides = useMemo(() => new Map(entries.flatMap(entry =>
-    entry.kind === 'group' && entry.visibleMembers !== undefined ? [[entry.key, entry.visibleMembers] as const] : [])), [entries])
+  const overrides = useMemo(() => {
+    const masked = new Map<GroupKey, readonly NodeReference[] | undefined>(entries.flatMap(entry =>
+      entry.kind === 'group' && entry.visibleMembers !== undefined ? [[entry.key, entry.visibleMembers] as const] : []))
+    // Keep the frame identity stable across content-only renders so a memoized
+    // seat is not re-rendered just because the root list identity moved.
+    return masked.size === 0 ? EMPTY_OVERRIDES : masked
+  }, [entries])
   const revert = useMemo(() => ({ revertAt: requestRevert, iterationGroups, loadIterationPreviews, restoreIteration }),
     [requestRevert, iterationGroups, loadIterationPreviews, restoreIteration])
   // Pending echoes anchor to the true transcript tail: a virtualized window
@@ -457,7 +465,10 @@ export function ChatView({
     ? pendingInputs
     : NO_PENDING_INPUTS
   const lastMounted = mountedEntries.at(-1)
-  const trailingKey = lastMounted === undefined ? undefined : chatAnchorKey(lastMounted)
+  // The trailing spacer only exists under virtualization; a plain list must
+  // keep the frame identity stable so a content-only update does not re-render
+  // every memoized seat through the context.
+  const trailingKey = virtualize && lastMounted !== undefined ? chatAnchorKey(lastMounted) : undefined
   const measure = virtualizer.measureElement
   const frame = useMemo(() => ({ overrides, window, measure, trailingKey, trailingHeight, revert }),
     [overrides, window, measure, trailingKey, trailingHeight, revert])

@@ -81,11 +81,15 @@ describe('MarkdownText math copy', () => {
     expect(copy(glyph).data.get('text/plain')).toBe('$$\\frac{a}{b}$$')
   })
 
-  it('keeps native copy without math or with a collapsed selection', () => {
+  it('copies a plain selection as Markdown but keeps native copy for a collapsed selection', () => {
     const view = render(<MarkdownText text={'plain text and $x$'} />)
     const text = view.container.querySelector('p')!.firstChild!
     select(text, 0, text, 5)
-    expect(copy(text.parentElement!)).toEqual({ data: new Map(), prevented: false })
+    // Enpoi copy-as-Markdown owns every non-collapsed in-document selection,
+    // math or not; the shared serializer emits the selected source.
+    const plain = copy(text.parentElement!)
+    expect(plain.prevented).toBe(true)
+    expect(plain.data.get('text/plain')).toBe('plain')
     select(text, 0, text, 0)
     expect(copy(text.parentElement!).prevented).toBe(false)
   })

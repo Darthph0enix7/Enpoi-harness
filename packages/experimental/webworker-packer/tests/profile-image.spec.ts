@@ -4,7 +4,7 @@
  * and the installation manifest alone as the bundle resolution anchor. No
  * composed configuration is packed; the Worker composes the bundle layers itself.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -37,10 +37,11 @@ describe('profile roster', () => {
   })
 
   it('names the CLI manifest as the installation', () => {
-    expect(installationManifest(repoRoot)).toEqual({
-      name: '@deepseek-ai/dsh',
-      manifest: join(repoRoot, 'apps/cli/package.json'),
-    })
+    // The fork ships a white-label owner placeholder as the CLI package name;
+    // the contract is that the installation anchors on that manifest verbatim.
+    const manifest = join(repoRoot, 'apps/cli/package.json')
+    const { name } = JSON.parse(readFileSync(manifest, 'utf8')) as { name: string }
+    expect(installationManifest(repoRoot)).toEqual({ name, manifest })
   })
 })
 
