@@ -98,7 +98,7 @@ import { requestImageTarget, toPiContext } from './context.ts'
 import { resolveImageRequestBudget } from './image-policy.ts'
 import type { PiReplayTarget } from './replay.ts'
 import type { PiAiRequestHeaderContext } from './types.ts'
-import { createModels, getSupportedThinkingLevels } from './models.ts'
+import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { captureResponse } from './response-capture.ts'
 import { toStreamChunks } from './stream.ts'
 import { bindThinkingToPrefix } from './prefix-binding.ts'
@@ -525,9 +525,18 @@ export class PiAiAdapter extends LlmAdapter {
   }
 
   override listModels(provider: string): Promise<readonly LlmModelInfo[]> {
-    return Promise.resolve().then(() => {
+    return Promise.resolve().then(async () => {
       const snapshot = this.current()
       const profile = this.profileOf(snapshot, provider)
+      try {
+        await this.config.resolveApiKey(provider, profile)
+      } catch (error) {
+        // A route whose named key does not resolve cannot serve a request, so
+        // it offers no models until the key is stored. Any other credential
+        // failure is the caller's to see, not a silently empty picker.
+        if (error instanceof LlmError && error.code === 'MISSING_CREDENTIAL') return []
+        throw error
+      }
       return snapshot.models.getModels(provider).map((model) => {
         const facts = profile.catalogFacts.get(model.id) ?? defaultFacts([...model.input])
         const advertised = advertisedInput(facts.inputModalities, model.input)
@@ -593,6 +602,7 @@ export class PiAiAdapter extends LlmAdapter {
       maxOutputTokensSource: facts.maxTokens,
       ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
       ...facts.nativeFileInputs === undefined ? {} : { nativeFileInputs: facts.nativeFileInputs },
+      ...conversationUpdates(resolvedModel),
       ...reasoningInfo(resolvedModel, defaultLevel),
     }
   }
@@ -641,6 +651,7 @@ export class PiAiAdapter extends LlmAdapter {
       api: model.api,
       model: model.id,
     }
+    const updates = conversationUpdates(model)
     const reasoning = resolveReasoningLevel(
       model,
       options.reasoningEffort ?? profile.reasoning,
@@ -706,16 +717,15 @@ export class PiAiAdapter extends LlmAdapter {
       }
       const prefixDigests: PrefixDigests = new Map()
       const context = attachments === undefined
-        ? toPiContext(routedOptions, replayTarget, undefined, onReplayDegrade, prefixDigests)
+        ? toPiContext(routedOptions, replayTarget, undefined, onReplayDegrade, updates.systemPromptUpdate === 'in-history', prefixDigests)
         : await toPiContext({ ...routedOptions, signal: watchdog.signal }, replayTarget, {
           attachments,
           resolveImageAccess: ref => this.config.resolveImageAccess?.(attachments, ref),
           maxRequestImageBytes: profile.maxRequestImageBytes,
+          maxRequestImages: profile.maxRequestImages,
+          imageOffloadCountQuantum: profile.imageOffloadCountQuantum,
           requestImagePolicy: resolveImageRequestBudget(model, profile),
-          ...plan === undefined
-            ? {}
-            : { nativeMediaTokens: new Set(plan.files.map(file => file.token)) },
-        }, onReplayDegrade, prefixDigests)
+        }, onReplayDegrade, updates.systemPromptUpdate === 'in-history', prefixDigests)
       // Anthropic binds a signed thinking block to the request prefix it was
       // generated under; drop stale signed thinking before sending, and record
       // the digest this request was prefixed with on its response.
@@ -1127,7 +1137,7 @@ export class PiAiAdapter extends LlmAdapter {
         onStreamActivity: () => { watchdog.pulse(); reportAttemptActivity(options.signal) },
         activitySignal: watchdog.signal,
       })
-      const events = snapshot.models.streamSimple(model, context, {
+      const events = snapshot.models.streamSimple(model, sentContext, {
         ...attemptOptions(apiKey, undefined, capture.fetch),
         signal: watchdog.signal,
       })
@@ -1137,6 +1147,7 @@ export class PiAiAdapter extends LlmAdapter {
         options.signal,
         model.id,
         capture.facts,
+        responseDigest,
       )[Symbol.asyncIterator]()
       let exhausted = false
       try {

@@ -252,7 +252,13 @@ describe('captureResponse stream activity', () => {
     // The attempt is torn down; its remaining bytes arrive while the next
     // attempt's semantic read is outstanding and must not count as activity.
     const demand = Promise.withResolvers<IteratorResult<string>>()
+    // The watchdog may settle first on idle timeout; mark the late rejection
+    // observed so tearing the fixture down cannot surface as an unhandled one.
+    void demand.promise.catch(() => {})
     const next = watchdog.next({ next: () => demand.promise })
+    // The watchdog rejects this on idle timeout; observe it immediately so the
+    // expected rejection below is not reported as unhandled in between.
+    void next.catch(() => {})
     owningAttempt.abort('attempt rotated away')
     const stale = bodyReader.read()
     push?.(encoder.encode(': stale keepalive\n\n'))
@@ -295,7 +301,13 @@ describe('captureResponse stream activity', () => {
       }
     })()
     const demand = Promise.withResolvers<IteratorResult<string>>()
+    // The watchdog may settle first on idle timeout; mark the late rejection
+    // observed so tearing the fixture down cannot surface as an unhandled one.
+    void demand.promise.catch(() => {})
     const next = watchdog.next({ next: () => demand.promise })
+    // The watchdog rejects this on idle timeout; observe it immediately so the
+    // expected rejection below is not reported as unhandled in between.
+    void next.catch(() => {})
 
     await vi.advanceTimersByTimeAsync(80)
     push?.(encoder.encode('data: {"choices":[{"delta":{"reasoning_content":""}}]}\n\n'))

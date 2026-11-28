@@ -118,9 +118,11 @@ describe('pi-ai request context conversion', () => {
     }
   })
 
-  it('rejects deferred tool definitions until provider loading is implemented', () => {
-    expect(() => toPiContext({ ...request([]), tools: [{ name: 'search', description: '', parameters: {}, deferLoading: true }] }))
-      .toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CONTENT' }))
+  it('keeps deferred tool definitions out of the initial tool list', () => {
+    // Deferred declarations travel in developer tool updates; pi-ai only gets
+    // the initially active set here, so a lone deferred tool yields no list.
+    const context = toPiContext({ ...request([]), tools: [{ name: 'search', description: '', parameters: {}, deferLoading: true }] })
+    expect(context.tools).toBeUndefined()
   })
 
   it('preserves the exact context for request-only input after durable tool history', async () => {
@@ -141,12 +143,18 @@ describe('pi-ai request context conversion', () => {
     expect(withImage).not.toHaveProperty('source')
   })
 
-  it('rejects developer history before reading image attachments', async () => {
+  it('serializes developer updates onto the wire without reading image attachments', async () => {
     const read = vi.fn((value: ImageAttachmentRef) => Promise.resolve(requestImage(value, Uint8Array.of(1))))
-    const message = createDeveloperMessage({ content: [{ type: 'tool-addition', toolName: 'search' }], source: { kind: 'test' } })
-    const failure = { code: 'UNSUPPORTED_CONTENT', message: 'Developer messages are not supported yet' }
-    expect(() => toPiContext(request([message]))).toThrow(expect.objectContaining(failure))
-    await expect(toPiContext(request([message]), imageContext(projectionStore(read)))).rejects.toMatchObject(failure)
+    const search = { name: 'search', description: '', parameters: { type: 'object' } }
+    const message = createDeveloperMessage({
+      content: [{ type: 'text', text: 'update' }, { type: 'tool-addition', toolName: 'search' }],
+      source: { kind: 'test' },
+    })
+    const options = { ...request([message]), tools: [search] }
+    expect(toPiContext(options).messages).toEqual([
+      { role: 'system', content: 'update', timestamp: 0, toolsAdded: [search] },
+    ])
+    await expect(toPiContext(options, imageContext(projectionStore(read)))).resolves.toBeDefined()
     expect(read).not.toHaveBeenCalled()
   })
 
@@ -164,12 +172,11 @@ describe('pi-ai request context conversion', () => {
       user([{ type: 'text', text: 'after tool' }]),
       createToolResultMessage({ callId, content: [{ type: 'text', text: '' }], isError: false }),
     ]))).toMatchObject({
-      systemPrompt: 'system prompt',
+      systemPrompt: 'system prompt\n\nhistory system',
       tools: [{ name: 'lookup' }],
       messages: [
-        { role: 'user', content: 'history system' },
         { role: 'assistant' },
-        { role: 'user', content: 'after tool' },
+        { role: 'user', content: [{ type: 'text', text: 'after tool' }] },
         {
           role: 'toolResult',
           toolCallId: 'call-1',
@@ -208,7 +215,7 @@ describe('pi-ai request context conversion', () => {
     ]), imageContext(attachments))
 
     expect(context.messages).toEqual([
-      { role: 'user', content: '', timestamp: 0 },
+      { role: 'user', content: [], timestamp: 0 },
       expect.objectContaining({ role: 'assistant' }),
       {
         role: 'user',
@@ -419,7 +426,7 @@ describe('pi-ai request context conversion', () => {
 
     expect(context.messages).toEqual([{
       role: 'user',
-      content: offloadedImageText(sized, access),
+      content: [{ type: 'text', text: offloadedImageText(sized, access) }],
       timestamp: 0,
     }])
     expect(readImageRequest).not.toHaveBeenCalled()
@@ -579,7 +586,7 @@ describe('pi-ai request context conversion', () => {
       createToolResultMessage({ callId, content: [{ type: 'text', text: 'result' }], isError: false }),
     ]))).toMatchObject({
       messages: [
-        { role: 'user', content: '' },
+        { role: 'user', content: [] },
         { role: 'assistant' },
         { role: 'toolResult', toolName: 'unknown' },
       ],
@@ -601,10 +608,10 @@ describe('pi-ai request context conversion', () => {
       history('assistant', [{ type: 'text', text: 'answer' }]),
       user([{ type: 'text', text: 'plain' }]),
     ]), imageContext(attachments))).resolves.toMatchObject({
+      systemPrompt: 'system prompt\n\nhistory system',
       messages: [
-        { role: 'user', content: 'history system' },
         { role: 'assistant' },
-        { role: 'user', content: 'plain' },
+        { role: 'user', content: [{ type: 'text', text: 'plain' }] },
       ],
     })
 
@@ -642,12 +649,12 @@ describe('pi-ai system prompt source', () => {
   it('maps a leading system message to systemPrompt on both conversion paths', async () => {
     const options: GenerateOptions = { ...base, messages: [leading, question] }
     const expected = {
-      systemPrompt: 'lead rule',
-      messages: [{ role: 'user', content: 'hi', timestamp: 0 }],
+      systemPrompt: 'lead\n\nrule',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 0 }],
     }
     expect(toPiContext(options)).toEqual(expected)
     await expect(toPiContext(options, imageContext(attachments))).resolves.toEqual(expected)
-    const fromOption: GenerateOptions = { ...base, system: 'lead rule', messages: [question] }
+    const fromOption: GenerateOptions = { ...base, system: 'lead\n\nrule', messages: [question] }
     expect(toPiContext(options)).toEqual(toPiContext(fromOption))
     expect(await toPiContext(options, imageContext(attachments)))
       .toEqual(await toPiContext(fromOption, imageContext(attachments)))
@@ -655,7 +662,7 @@ describe('pi-ai system prompt source', () => {
 
   it('sends no systemPrompt for an empty leading system message on both conversion paths', async () => {
     const options: GenerateOptions = { ...base, messages: [history('system', []), question] }
-    const expected = { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] }
+    const expected = { messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 0 }] }
     expect(toPiContext(options)).toEqual(expected)
     await expect(toPiContext(options, imageContext(attachments))).resolves.toEqual(expected)
   })
@@ -664,21 +671,20 @@ describe('pi-ai system prompt source', () => {
     const options: GenerateOptions = { ...base, messages: [question, leading] }
     const expected = {
       messages: [
-        { role: 'user', content: 'hi', timestamp: 0 },
-        { role: 'user', content: 'lead rule', timestamp: 0 },
+        { role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 0 },
+        { role: 'user', content: '<system-reminder>\nlead\n\nrule\n</system-reminder>', timestamp: 0 },
       ],
     }
     expect(toPiContext(options)).toEqual(expected)
     await expect(toPiContext(options, imageContext(attachments))).resolves.toEqual(expected)
   })
 
-  it('lets options.system win over a leading system message, which then folds, on both conversion paths', async () => {
+  it('prepends options.system to a leading system message on both conversion paths', async () => {
     const options: GenerateOptions = { ...base, system: 'direct', messages: [leading, question] }
     const expected = {
-      systemPrompt: 'direct',
+      systemPrompt: 'direct\n\nlead\n\nrule',
       messages: [
-        { role: 'user', content: 'lead rule', timestamp: 0 },
-        { role: 'user', content: 'hi', timestamp: 0 },
+        { role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 0 },
       ],
     }
     expect(toPiContext(options)).toEqual(expected)

@@ -116,7 +116,7 @@ describe('toPiContext', () => {
       tools: [{ name: 'f', description: 'F', parameters: { type: 'object', properties: {} } }],
     })
     expect(context.systemPrompt).toBe('be helpful')
-    expect(context.messages).toEqual([{ role: 'user', content: 'hi', timestamp: 0 }])
+    expect(context.messages).toEqual([{ role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 0 }])
     expect(context.tools).toEqual([
       { name: 'f', description: 'F', parameters: { type: 'object', properties: {} } },
     ])
@@ -730,7 +730,9 @@ describe('toStreamChunks', () => {
     // while pi-ai still applies cross-model conversion for the native id.
     expect(transformMessages(context.messages, requested)[0]).toMatchObject({ content: native.content })
     expect(transformMessages(context.messages, returned)[0]).toMatchObject({
-      content: requestedModel === returnedModel ? native.content : [{ type: 'text', text: 'reason' }],
+      // pi-ai 1.3.0 drops a foreign signed thinking block instead of rendering
+      // it as public text; the same-model target above keeps it.
+      content: requestedModel === returnedModel ? native.content : [],
     })
   })
 

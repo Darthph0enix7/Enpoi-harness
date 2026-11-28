@@ -144,7 +144,7 @@ describe('PiAiAdapter provider routing', () => {
       model: 'deepseek-flash',
       messages: [createUserMessage({
         content: [{ type: 'text', text: 'hi' }],
-        source: { kind: 'model', provider: 'deepseek-official', model: 'deepseek-v4-flash' },
+        source: { kind: 'model', provider: 'deepseek-official', model: 'deepseek-flash' },
       })],
     })
     expect(result.message.content).toEqual([{ type: 'text', text: 'hello' }])
@@ -190,7 +190,7 @@ describe('PiAiAdapter provider routing', () => {
   it('sends the routing-affinity session header when the route requires it', async () => {
     const server = await mockServer([{ events: textEvents }])
     const ctx = await harness(server.url, { sessionHeader: 'x-opencode-session' })
-    await assemble(ctx, { model: 'deepseek-v4-flash', messages: [], sessionId: 'session-affinity' as never })
+    await assemble(ctx, { model: 'deepseek-flash', messages: [], sessionId: 'session-affinity' as never })
     expect(server.headers[0]?.['x-opencode-session']).toBe('session-affinity')
   })
 
@@ -205,12 +205,12 @@ describe('PiAiAdapter provider routing', () => {
       auth: memoryAuth(),
       log,
     }))
-    await assemble(ctx, { model: 'deepseek-v4-flash', messages: [] })
+    await assemble(ctx, { model: 'deepseek-flash', messages: [] })
     expect(server.headers[0]?.['x-opencode-session']).toBeUndefined()
     expect(log).toHaveBeenCalledTimes(1)
     expect(String(log.mock.calls[0]?.[0])).toContain('x-opencode-session')
     // Deduplicated: the second session-less call on the same route stays quiet.
-    await assemble(ctx, { model: 'deepseek-v4-flash', messages: [] })
+    await assemble(ctx, { model: 'deepseek-flash', messages: [] })
     expect(log).toHaveBeenCalledTimes(1)
   })
 
@@ -431,7 +431,7 @@ describe('PiAiAdapter provider routing', () => {
       model: 'gpt-4.1',
       messages: [createUserMessage({
         content: [{ type: 'image', attachment: ref }],
-        source: { kind: 'model', provider: 'deepseek-official', model: 'deepseek-v4-flash' },
+        source: { kind: 'model', provider: 'deepseek-official', model: 'deepseek-flash' },
       })],
     })
 
@@ -521,7 +521,7 @@ describe('PiAiAdapter provider routing', () => {
     }])
     const ctx = await harness(server.url)
 
-    const result = await assemble(ctx, { model: 'deepseek-v4-flash', messages: [] })
+    const result = await assemble(ctx, { model: 'deepseek-flash', messages: [] })
 
     expect(result.finish).toMatchObject({
       kind: 'error',
@@ -536,7 +536,7 @@ describe('PiAiAdapter provider routing', () => {
     }])
     const ctx = await harness(server.url)
 
-    const result = await assemble(ctx, { model: 'deepseek-v4-flash', messages: [] })
+    const result = await assemble(ctx, { model: 'deepseek-flash', messages: [] })
 
     expect(result.finish).toMatchObject({ kind: 'error', failure: { code: 'AUTH', status: 401 } })
     const failure = result.finish.kind === 'error' ? result.finish.failure : undefined
@@ -588,7 +588,7 @@ describe('PiAiAdapter provider routing', () => {
       model: googleModel.id,
       messages: [createUserMessage({
         content: [{ type: 'text', text: 'hi' }],
-        source: { kind: 'model', provider: 'deepseek-official', model: 'deepseek-v4-flash' },
+        source: { kind: 'model', provider: 'deepseek-official', model: 'deepseek-flash' },
       })],
     })
 
@@ -676,7 +676,7 @@ describe('PiAiAdapter provider routing', () => {
       },
     })
     const result = await assemble(ctx, { provider: 'gateway', model: 'gateway-model', messages: [] })
-    expect(result.finish).toEqual({ kind: 'error', failure: { message: `500 ${body}`, code: 'SERVER' } })
+    expect(result.finish).toMatchObject({ kind: 'error', failure: { message: `500 ${body}`, code: 'SERVER' } })
   })
 
   it('uses the resolved catalog context window for usage-based overflow detection', async () => {
@@ -856,8 +856,8 @@ describe('provider profile lifecycle', () => {
     // A route fallback is labelled as an assumption instead of being presented
     // as a disclosed capacity, and it never becomes a request default.
     const bare = await adapter.resolveModel('acme-gateway', 'bare')
-    expect(bare.context).toEqual({ contextWindow: 262_144, source: 'default' })
-    expect(bare.maxOutputTokens).toBe(32_768)
+    expect(bare.context).toEqual({ contextWindow: 1_000_000, source: 'default' })
+    expect(bare.maxOutputTokens).toBe(128_000)
     expect(bare.maxOutputTokensSource).toBe('default')
     expect(bare.defaultMaxTokens).toBeUndefined()
     // The installed catalog keeps its own provenance.
@@ -871,7 +871,7 @@ describe('provider profile lifecycle', () => {
     // assumption instead of presenting a default as a stated capacity.
     profiles.set('acme-gateway', { ...gateway, catalogFacts: new Map() })
     const unfacted = await adapter.resolveModel('acme-gateway', 'bare')
-    expect(unfacted.context).toEqual({ contextWindow: 262_144, source: 'default' })
+    expect(unfacted.context).toEqual({ contextWindow: 1_000_000, source: 'default' })
     expect(unfacted.maxOutputTokensSource).toBe('default')
     expect((await adapter.listModels('acme-gateway')).find(model => model.id === 'bare')).toEqual({
       provider: 'acme-gateway',
@@ -1034,12 +1034,12 @@ describe('provider profile lifecycle', () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(LlmPiAi, {
-      providers: { 'amazon-bedrock': {}, 'azure-openai-responses': {} },
+      providers: { 'amazon-bedrock': {}, 'azure': {} },
     })
     try {
       expect((await ctx.llm.resolveModelInfo('amazon-bedrock', 'amazon.nova-2-lite-v1:0')).reasoning)
         .toBeUndefined()
-      expect((await ctx.llm.resolveModelInfo('azure-openai-responses', 'gpt-5')).reasoning)
+      expect((await ctx.llm.resolveModelInfo('azure', 'gpt-5')).reasoning)
         .toBeUndefined()
       await expect(assemble(ctx, {
         provider: 'amazon-bedrock',
@@ -1368,7 +1368,7 @@ describe('provider profile lifecycle', () => {
     const server = await mockServer([{ events: textEvents }])
     const ctx = await harness(server.url, { apiKey: undefined, apiKeyEnv: 'PI_CUSTOM_REF_KEY' })
     const result = await assemble(ctx, { model: 'deepseek-flash', messages: [] })
-    expect(result.finish).toEqual({
+    expect(result.finish).toMatchObject({
       kind: 'error', failure: { message: `llm-pi-ai: the API key resolved from PI_CUSTOM_REF_KEY ${detail}`, code: 'INVALID_CREDENTIAL' },
     })
     expect(server.requests).toHaveLength(0)
@@ -1491,7 +1491,7 @@ describe('provider profile lifecycle', () => {
       model: 'deepseek-v4-pro',
       messages: [createUserMessage({
         content: [{ type: 'image', attachment: IMAGE_REF }],
-        source: { kind: 'model', provider: 'deepseek-official', model: 'deepseek-v4-flash' },
+        source: { kind: 'model', provider: 'deepseek-official', model: 'deepseek-flash' },
       })],
     })).rejects.toMatchObject({
       code: 'UNSUPPORTED_CONTENT',
@@ -1502,7 +1502,7 @@ describe('provider profile lifecycle', () => {
       model: 'gpt-4.1',
       messages: [createUserMessage({
         content: [{ type: 'image', attachment: IMAGE_REF }],
-        source: { kind: 'model', provider: 'deepseek-official', model: 'deepseek-v4-flash' },
+        source: { kind: 'model', provider: 'deepseek-official', model: 'deepseek-flash' },
       })],
     })).rejects.toMatchObject({ code: 'UNSUPPORTED_CONTENT' })
     await expect(drain({

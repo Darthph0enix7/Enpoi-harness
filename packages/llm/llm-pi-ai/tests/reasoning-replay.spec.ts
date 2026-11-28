@@ -12,12 +12,13 @@ import {
   ToolCallId,
 } from '@deepseek-ai/dsh-llm'
 import type { Message } from '@deepseek-ai/dsh-llm'
-import type { AssistantMessage, Usage } from '@earendil-works/pi-ai'
+import type { Api, AssistantMessage, Usage } from '@earendil-works/pi-ai'
 import { toPiContext } from '../src/context.ts'
 import { PiAiAdapter } from '../src/adapter.ts'
 import type { PiAiProviderProfile } from '../src/config.ts'
 import { resolveProfiles } from '../src/config.ts'
 import { toPiReplayState } from '../src/replay.ts'
+import { bindThinkingToPrefix } from '../src/prefix-binding.ts'
 import { PoolEngine } from '../src/pool.ts'
 import { memoryAuth } from './auth-double.ts'
 import { closeMockServers, mockServer, textEvents } from './mock-server.ts'
@@ -75,6 +76,22 @@ async function drain(adapter: PiAiAdapter, provider: string, model: string, mess
   for await (const _chunk of adapter.stream({ provider, model, messages })) { /* drain */ }
 }
 
+/** The prefix digest a live request over `messages` would record for its response. */
+function recordedDigest(provider: string, model: string, api: Api, messages: Message[]): string {
+  const context = toPiContext({ provider, model, messages }, { provider, api, model })
+  const { digest } = bindThinkingToPrefix(context, api, new Map(), false, () => {})
+  if (digest === undefined) throw new Error('expected an Anthropic prefix digest')
+  return digest
+}
+
+/** The single user turn both replay fixtures were generated from. */
+function questionFor(provider: string, model: string): Message {
+  return createUserMessage({
+    content: [{ type: 'text', text: 'question' }],
+    source: { kind: 'model', provider, model },
+  })
+}
+
 function bodyOf(server: MockServer): Record<string, unknown> {
   const body = server.requests[0]
   if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new Error('missing request body')
@@ -105,7 +122,7 @@ function nativeAssistant(overrides: Partial<AssistantMessage> = {}): AssistantMe
     content: [],
     api: 'openai-completions',
     provider: 'deepseek',
-    model: 'deepseek-v4-flash',
+    model: 'deepseek-flash',
     usage: emptyUsage(),
     stopReason: 'stop',
     timestamp: 0,
@@ -160,7 +177,8 @@ describe('reasoning-safe replay projection', () => {
     const messages = history({
       provider: 'anthropic',
       model: 'claude-opus-5',
-      replayState: toPiReplayState(native),
+      replayState: toPiReplayState(native, 'claude-opus-5',
+        recordedDigest('anthropic', 'claude-opus-5', 'anthropic-messages', [questionFor('anthropic', 'claude-opus-5')])),
       content: [
         { type: 'reasoning', text: 'signed secret' },
         { type: 'reasoning', text: '' },
@@ -186,7 +204,7 @@ describe('reasoning-safe replay projection', () => {
     const server = await mockServer([{ events: textEvents }])
     const adapter = adapterFor({ deepseek: { apiKeyEnv: 'PI_TEST_KEY', baseURL: server.url } })
     const native = nativeAssistant({
-      model: 'deepseek-v4-flash',
+      model: 'deepseek-flash',
       stopReason: 'toolUse',
       content: [
         { type: 'thinking', thinking: 'flash secret', thinkingSignature: 'reasoning_content' },
@@ -196,7 +214,7 @@ describe('reasoning-safe replay projection', () => {
     })
     const messages = history({
       provider: 'deepseek',
-      model: 'deepseek-v4-flash',
+      model: 'deepseek-flash',
       replayState: toPiReplayState(native),
       content: [
         { type: 'reasoning', text: 'flash secret' },
@@ -241,14 +259,18 @@ describe('reasoning-safe replay projection', () => {
       }),
     } as unknown as AttachmentStore
     const adapter = new PiAiAdapter({
-      profiles: () => resolveProfiles({ deepseek: { apiKeyEnv: 'PI_TEST_KEY', baseURL: server.url } }),
+      profiles: () => resolveProfiles({ deepseek: {
+        apiKeyEnv: 'PI_TEST_KEY',
+        baseURL: server.url,
+        models: [{ id: 'deepseek-v4-flash-vision-exp', contextWindow: 128_000, maxTokens: 8192, input: ['text', 'image'] }],
+      } }),
       resolveApiKey: () => Promise.resolve('test-key'),
       resolveAttachments: () => store,
       resolveImageAccess: () => undefined,
       auth: memoryAuth(),
     })
     const native = nativeAssistant({
-      model: 'deepseek-v4-flash',
+      model: 'deepseek-flash',
       content: [
         { type: 'thinking', thinking: 'image secret', thinkingSignature: 'reasoning_content' },
         { type: 'text', text: 'public answer' },
@@ -257,14 +279,14 @@ describe('reasoning-safe replay projection', () => {
     const messages: Message[] = [
       createUserMessage({
         content: [{ type: 'text', text: 'describe' }, { type: 'image', attachment }],
-        source: { kind: 'model', provider: 'deepseek', model: 'deepseek-v4-flash' },
+        source: { kind: 'model', provider: 'deepseek', model: 'deepseek-flash' },
       }),
       createAssistantMessage({
         content: [
           { type: 'reasoning', text: 'image secret' },
           { type: 'text', text: 'public answer' },
         ],
-        source: { provider: 'deepseek', model: 'deepseek-v4-flash', replayState: toPiReplayState(native) },
+        source: { provider: 'deepseek', model: 'deepseek-flash', replayState: toPiReplayState(native) },
       }),
     ]
 
@@ -324,7 +346,7 @@ describe('reasoning-safe replay projection', () => {
     const native = nativeAssistant({
       api: 'openai-responses',
       provider: 'deepseek',
-      model: 'deepseek-v4-flash',
+      model: 'deepseek-flash',
       content: [
         { type: 'thinking', thinking: 'api secret', thinkingSignature: 'reasoning_content' },
         { type: 'text', text: 'public answer' },
@@ -332,7 +354,7 @@ describe('reasoning-safe replay projection', () => {
     })
     const messages = history({
       provider: 'deepseek',
-      model: 'deepseek-v4-flash',
+      model: 'deepseek-flash',
       replayState: toPiReplayState(native),
       content: [
         { type: 'reasoning', text: 'api secret' },
@@ -340,7 +362,7 @@ describe('reasoning-safe replay projection', () => {
       ],
     })
 
-    await drain(adapter, 'deepseek', 'deepseek-v4-flash', messages)
+    await drain(adapter, 'deepseek', 'deepseek-flash', messages)
 
     expect(JSON.stringify(bodyOf(server))).not.toContain('api secret')
   })
@@ -512,7 +534,8 @@ describe('reasoning-safe replay projection', () => {
     const messages = history({
       provider: 'anthropic',
       model: 'claude-haiku-4-5',
-      replayState: toPiReplayState(native, 'claude-haiku-4-5'),
+      replayState: toPiReplayState(native, 'claude-haiku-4-5',
+        recordedDigest('anthropic', 'claude-haiku-4-5', 'anthropic-messages', [questionFor('anthropic', 'claude-haiku-4-5')])),
       content: [
         { type: 'reasoning', text: 'alias secret' },
         { type: 'text', text: 'public answer' },
@@ -543,7 +566,8 @@ describe('reasoning-safe replay projection', () => {
     const messages = history({
       provider: 'anthropic',
       model: 'claude-haiku-4-5',
-      replayState: toPiReplayState(native, 'claude-haiku-4-5'),
+      replayState: toPiReplayState(native, 'claude-haiku-4-5',
+        recordedDigest('anthropic', 'claude-haiku-4-5', 'anthropic-messages', [questionFor('anthropic', 'claude-haiku-4-5')])),
       content: [
         { type: 'reasoning', text: 'alias trap secret' },
         { type: 'text', text: 'public answer' },
@@ -720,17 +744,17 @@ describe('reasoning-safe replay projection', () => {
     const server = await mockServer([{ events: textEvents }])
     const adapter = adapterFor({ deepseek: { apiKeyEnv: 'PI_TEST_KEY', baseURL: server.url } })
     const native = nativeAssistant({
-      model: 'deepseek-v4-flash',
+      model: 'deepseek-flash',
       content: [{ type: 'thinking', thinking: 'empty-only secret', thinkingSignature: 'reasoning_content' }],
     })
     const messages: Message[] = [
       createUserMessage({
         content: [{ type: 'text', text: 'question' }],
-        source: { kind: 'model', provider: 'deepseek', model: 'deepseek-v4-flash' },
+        source: { kind: 'model', provider: 'deepseek', model: 'deepseek-flash' },
       }),
       createAssistantMessage({
         content: [{ type: 'reasoning', text: 'empty-only secret' }],
-        source: { provider: 'deepseek', model: 'deepseek-v4-flash', replayState: toPiReplayState(native) },
+        source: { provider: 'deepseek', model: 'deepseek-flash', replayState: toPiReplayState(native) },
       }),
     ]
 
@@ -750,14 +774,14 @@ describe('reasoning-safe replay projection', () => {
     const adapter = adapterFor({ deepseek: { apiKeyEnv: 'PI_TEST_KEY', baseURL: server.url } })
     const messages = history({
       provider: 'deepseek',
-      model: 'deepseek-v4-flash',
+      model: 'deepseek-flash',
       content: [
         { type: 'reasoning', text: 'unreplayed secret' },
         { type: 'text', text: 'public answer' },
       ],
     })
 
-    await drain(adapter, 'deepseek', 'deepseek-v4-flash', messages)
+    await drain(adapter, 'deepseek', 'deepseek-flash', messages)
 
     const body = bodyOf(server)
     expect(JSON.stringify(body)).not.toContain('unreplayed secret')

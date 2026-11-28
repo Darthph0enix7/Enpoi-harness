@@ -61,7 +61,7 @@ function adapterOf(
 
 async function streamText(adapter: PiAiAdapter): Promise<string> {
   const chunks: string[] = []
-  for await (const c of adapter.stream({ provider: 'deepseek', model: 'deepseek-v4-flash', messages: [] })) {
+  for await (const c of adapter.stream({ provider: 'deepseek', model: 'deepseek-flash', messages: [] })) {
     if (c.type === 'text-delta') chunks.push(c.text)
     if (c.type === 'finish' && c.reason.kind === 'error') throw (c.reason as { failure: unknown }).failure
   }
@@ -110,7 +110,7 @@ describe('fake proxy — exhaustive pool matrix', () => {
       expect(fake.requests[fake.requests.length - 1]?.keyId).toBe('pri-1')
       now += 61_000
       fake.setScenario('pri-1', { remaining: 0, resetAfterMs: 60_000, failMode: '429' })
-      engine.recordFailure('deepseek', 'pri-1', 'deepseek-v4-flash', 'QUOTA', 'Resets in 1min.')
+      engine.recordFailure('deepseek', 'pri-1', 'deepseek-flash', 'QUOTA', 'Resets in 1min.')
       await streamText(adapter)
       expect(fake.requests[fake.requests.length - 1]?.keyId).toBe('pri-2')
       now += 61_000
@@ -144,9 +144,9 @@ describe('fake proxy — exhaustive pool matrix', () => {
   it('all-cooling probe order is priority-first not cooldown-sorted (oracle Link 2/3)', async () => {
     const now = 1_000_000
     const engine = engineOf({ now: () => now })
-    engine.recordFailure('deepseek', 'pri-1', 'deepseek-v4-flash', 'QUOTA', 'Resets in 60min.')
-    engine.recordFailure('deepseek', 'pri-2', 'deepseek-v4-flash', 'QUOTA', 'Resets in 5min.')
-    const order = engine.orderFor('deepseek', [{ id: 'pri-1', priority: 1 }, { id: 'pri-2', priority: 2 }], 'deepseek-v4-flash')
+    engine.recordFailure('deepseek', 'pri-1', 'deepseek-flash', 'QUOTA', 'Resets in 60min.')
+    engine.recordFailure('deepseek', 'pri-2', 'deepseek-flash', 'QUOTA', 'Resets in 5min.')
+    const order = engine.orderFor('deepseek', [{ id: 'pri-1', priority: 1 }, { id: 'pri-2', priority: 2 }], 'deepseek-flash')
     expect(order.map(o => o.id)).toEqual(['pri-1', 'pri-2'])
   })
 
@@ -160,8 +160,8 @@ describe('fake proxy — exhaustive pool matrix', () => {
       fake.setScenario('pri-2', { remaining: 0, resetAfterMs: 60_000, failMode: '429' })
       await expect(streamText(adapter)).rejects.toMatchObject({ code: 'PROVIDER_POOL_EXHAUSTED' })
       const e2 = engineOf()
-      e2.recordFailure('deepseek', 'pri-1', 'deepseek-v4-flash', 'QUOTA', 'Resets in 1min.')
-      const order2 = e2.orderFor('deepseek', [{ id: 'pri-1', priority: 1 }, { id: 'pri-3', priority: 3 }], 'deepseek-v4-flash')
+      e2.recordFailure('deepseek', 'pri-1', 'deepseek-flash', 'QUOTA', 'Resets in 1min.')
+      const order2 = e2.orderFor('deepseek', [{ id: 'pri-1', priority: 1 }, { id: 'pri-3', priority: 3 }], 'deepseek-flash')
       expect(order2[0]?.id).toBe('pri-3')
     } finally {
       await fake.close()
@@ -176,7 +176,7 @@ describe('fake proxy — exhaustive pool matrix', () => {
       fake500.setScenario('pri-1', { failMode: '500', errorBody: { error: { message: 'model is unavailable right now' } } })
       await expect(streamText(adapter)).rejects.toMatchObject({ code: 'PROVIDER_MODEL_OUTAGE' })
       expect(fake500.requests.length).toBe(1)
-      expect(engine.cooldownRemaining('deepseek', 'pri-1', 'deepseek-v4-flash')).toBe(0)
+      expect(engine.cooldownRemaining('deepseek', 'pri-1', 'deepseek-flash')).toBe(0)
     } finally {
       await fake500.close()
     }
@@ -184,17 +184,17 @@ describe('fake proxy — exhaustive pool matrix', () => {
 
   it('header reset precedence: x-ratelimit headers win over body, body over fallback', async () => {
     const engine = engineOf()
-    engine.recordQuota('deepseek', 'pri-1', 'deepseek-v4-flash', { remainingFraction: 0, resetTime: '2026-01-01T00:01:00Z', source: 'headers' })
+    engine.recordQuota('deepseek', 'pri-1', 'deepseek-flash', { remainingFraction: 0, resetTime: '2026-01-01T00:01:00Z', source: 'headers' })
     const snap = engine.snapshot('deepseek')
-    expect(snap['pri-1']?.['deepseek-v4-flash']?.quota?.remainingFraction).toBe(0)
+    expect(snap['pri-1']?.['deepseek-flash']?.quota?.remainingFraction).toBe(0)
   })
 
   it('resetCooldown restores a cooled identity to ready', async () => {
     const engine = engineOf()
-    engine.recordFailure('deepseek', 'pri-1', 'deepseek-v4-flash', 'QUOTA', 'Resets in 10min.')
-    expect(engine.cooldownRemaining('deepseek', 'pri-1', 'deepseek-v4-flash')).toBeGreaterThan(0)
+    engine.recordFailure('deepseek', 'pri-1', 'deepseek-flash', 'QUOTA', 'Resets in 10min.')
+    expect(engine.cooldownRemaining('deepseek', 'pri-1', 'deepseek-flash')).toBeGreaterThan(0)
     engine.resetCooldown('deepseek', 'pri-1')
-    expect(engine.cooldownRemaining('deepseek', 'pri-1', 'deepseek-v4-flash')).toBe(0)
+    expect(engine.cooldownRemaining('deepseek', 'pri-1', 'deepseek-flash')).toBe(0)
   })
 })
 
@@ -202,25 +202,25 @@ describe('CAPACITY peek not advancing (oracle #5a)', () => {
   it('peek=true does not advance balanced rotation cursor', () => {
     const engine = engineOf()
     const identities = [{ id: 'pri-1', priority: 1 }, { id: 'pri-2', priority: 2 }, { id: 'pri-3', priority: 3 }]
-    const firstPeek = engine.orderFor('deepseek', identities, 'deepseek-v4-flash', 'balanced', true)
-    const secondPeek = engine.orderFor('deepseek', identities, 'deepseek-v4-flash', 'balanced', true)
+    const firstPeek = engine.orderFor('deepseek', identities, 'deepseek-flash', 'balanced', true)
+    const secondPeek = engine.orderFor('deepseek', identities, 'deepseek-flash', 'balanced', true)
     expect(firstPeek.map(i => i.id)).toEqual(['pri-1', 'pri-2', 'pri-3'])
     expect(secondPeek.map(i => i.id)).toEqual(['pri-1', 'pri-2', 'pri-3'])
-    const firstReal = engine.orderFor('deepseek', identities, 'deepseek-v4-flash', 'balanced')
+    const firstReal = engine.orderFor('deepseek', identities, 'deepseek-flash', 'balanced')
     expect(firstReal.map(i => i.id)).toEqual(['pri-1', 'pri-2', 'pri-3'])
-    const peekAfterReal = engine.orderFor('deepseek', identities, 'deepseek-v4-flash', 'balanced', true)
+    const peekAfterReal = engine.orderFor('deepseek', identities, 'deepseek-flash', 'balanced', true)
     expect(peekAfterReal.map(i => i.id)).toEqual(['pri-2', 'pri-3', 'pri-1'])
-    const secondReal = engine.orderFor('deepseek', identities, 'deepseek-v4-flash', 'balanced')
+    const secondReal = engine.orderFor('deepseek', identities, 'deepseek-flash', 'balanced')
     expect(secondReal.map(i => i.id)).toEqual(['pri-2', 'pri-3', 'pri-1'])
-    const thirdReal = engine.orderFor('deepseek', identities, 'deepseek-v4-flash', 'balanced')
+    const thirdReal = engine.orderFor('deepseek', identities, 'deepseek-flash', 'balanced')
     expect(thirdReal.map(i => i.id)).toEqual(['pri-3', 'pri-1', 'pri-2'])
   })
 
   it('peek also keeps priority-sticky stable', () => {
     const engine = engineOf()
     const identities = [{ id: 'pri-1', priority: 1 }, { id: 'pri-2', priority: 2 }]
-    const p1 = engine.orderFor('deepseek', identities, 'deepseek-v4-flash', 'priority-sticky', true)
-    const p2 = engine.orderFor('deepseek', identities, 'deepseek-v4-flash', 'priority-sticky', true)
+    const p1 = engine.orderFor('deepseek', identities, 'deepseek-flash', 'priority-sticky', true)
+    const p2 = engine.orderFor('deepseek', identities, 'deepseek-flash', 'priority-sticky', true)
     expect(p1.map(i => i.id)).toEqual(['pri-1', 'pri-2'])
     expect(p2.map(i => i.id)).toEqual(['pri-1', 'pri-2'])
   })
@@ -230,26 +230,26 @@ describe('CAPACITY backoff tier (oracle #5b)', () => {
   it('consecutiveFailures selects correct backoff tier', () => {
     const engine = engineOf()
     // Force consecutive failures to 1..5 and check tier mapping
-    engine.recordFailure('deepseek', 'pri-1', 'deepseek-v4-flash', 'CAPACITY', '503 overloaded')
+    engine.recordFailure('deepseek', 'pri-1', 'deepseek-flash', 'CAPACITY', '503 overloaded')
     let snap = engine.snapshot('deepseek')
-    expect(snap['pri-1']?.['deepseek-v4-flash']?.consecutiveFailures).toBe(1)
+    expect(snap['pri-1']?.['deepseek-flash']?.consecutiveFailures).toBe(1)
     let tierIdx = Math.min(0, CAPACITY_BACKOFF_TIERS_MS.length - 1)
     expect(CAPACITY_BACKOFF_TIERS_MS[tierIdx]).toBe(5000)
-    engine.recordFailure('deepseek', 'pri-1', 'deepseek-v4-flash', 'CAPACITY', '503 overloaded')
+    engine.recordFailure('deepseek', 'pri-1', 'deepseek-flash', 'CAPACITY', '503 overloaded')
     snap = engine.snapshot('deepseek')
-    expect(snap['pri-1']?.['deepseek-v4-flash']?.consecutiveFailures).toBe(2)
+    expect(snap['pri-1']?.['deepseek-flash']?.consecutiveFailures).toBe(2)
     tierIdx = Math.min(Math.max(0, 2 - 1), CAPACITY_BACKOFF_TIERS_MS.length - 1)
     expect(CAPACITY_BACKOFF_TIERS_MS[tierIdx]).toBe(10_000)
-    engine.recordFailure('deepseek', 'pri-1', 'deepseek-v4-flash', 'CAPACITY', '503 overloaded')
+    engine.recordFailure('deepseek', 'pri-1', 'deepseek-flash', 'CAPACITY', '503 overloaded')
     snap = engine.snapshot('deepseek')
-    expect(snap['pri-1']?.['deepseek-v4-flash']?.consecutiveFailures).toBe(3)
+    expect(snap['pri-1']?.['deepseek-flash']?.consecutiveFailures).toBe(3)
     tierIdx = Math.min(Math.max(0, 3 - 1), CAPACITY_BACKOFF_TIERS_MS.length - 1)
     expect(CAPACITY_BACKOFF_TIERS_MS[tierIdx]).toBe(20_000)
     // Fourth and fifth
-    engine.recordFailure('deepseek', 'pri-1', 'deepseek-v4-flash', 'CAPACITY', '503 overloaded')
-    engine.recordFailure('deepseek', 'pri-1', 'deepseek-v4-flash', 'CAPACITY', '503 overloaded')
+    engine.recordFailure('deepseek', 'pri-1', 'deepseek-flash', 'CAPACITY', '503 overloaded')
+    engine.recordFailure('deepseek', 'pri-1', 'deepseek-flash', 'CAPACITY', '503 overloaded')
     snap = engine.snapshot('deepseek')
-    expect(snap['pri-1']?.['deepseek-v4-flash']?.consecutiveFailures).toBe(5)
+    expect(snap['pri-1']?.['deepseek-flash']?.consecutiveFailures).toBe(5)
     tierIdx = Math.min(Math.max(0, 5 - 1), CAPACITY_BACKOFF_TIERS_MS.length - 1)
     expect(CAPACITY_BACKOFF_TIERS_MS[tierIdx]).toBe(60_000)
   })
@@ -269,8 +269,8 @@ describe('CAPACITY backoff tier (oracle #5b)', () => {
         },
       })
       // Pre-cool both so healthy set is empty -> order includes both as all-cooling probe, maxAttempts 2, othersHealthy false -> backoff
-      engine.recordFailure('deepseek', 'pri-1', 'deepseek-v4-flash', 'QUOTA', 'Resets in 10min.')
-      engine.recordFailure('deepseek', 'pri-2', 'deepseek-v4-flash', 'QUOTA', 'Resets in 10min.')
+      engine.recordFailure('deepseek', 'pri-1', 'deepseek-flash', 'QUOTA', 'Resets in 10min.')
+      engine.recordFailure('deepseek', 'pri-2', 'deepseek-flash', 'QUOTA', 'Resets in 10min.')
       const twoPool = (baseURL: string) => ({
         deepseek: {
           baseURL,
@@ -294,11 +294,11 @@ describe('CAPACITY backoff tier (oracle #5b)', () => {
       expect(sleeps[0]).toBe(CAPACITY_BACKOFF_TIERS_MS[1] ?? CAPACITY_BACKOFF_TIERS_MS[0])
       // Now force higher consecutiveFailures and verify tier escalates
       sleeps.length = 0
-      engine.recordFailure('deepseek', 'pri-1', 'deepseek-v4-flash', 'CAPACITY', '503 overloaded')
-      engine.recordFailure('deepseek', 'pri-1', 'deepseek-v4-flash', 'CAPACITY', '503 overloaded')
+      engine.recordFailure('deepseek', 'pri-1', 'deepseek-flash', 'CAPACITY', '503 overloaded')
+      engine.recordFailure('deepseek', 'pri-1', 'deepseek-flash', 'CAPACITY', '503 overloaded')
       // consecutive is now 3+ -> next failure tier should escalate
       const snapBefore = engine.snapshot('deepseek')
-      const before = snapBefore['pri-1']?.['deepseek-v4-flash']?.consecutiveFailures ?? 0
+      const before = snapBefore['pri-1']?.['deepseek-flash']?.consecutiveFailures ?? 0
       fake.setScenario('pri-1', { failMode: '529' })
       await expect(streamText(adapter)).rejects.toMatchObject({ code: 'PROVIDER_POOL_EXHAUSTED' })
       const expectedTier = Math.min(Math.max(0, before), CAPACITY_BACKOFF_TIERS_MS.length - 1)
@@ -322,8 +322,8 @@ describe('503/529 rotation (oracle #5c)', () => {
       expect(fake.requests.length).toBeGreaterThanOrEqual(2)
       expect(fake.requests[0]?.keyId).toBe('pri-1')
       expect(fake.requests[1]?.keyId).toBe('pri-2')
-      expect(engine.cooldownRemaining('deepseek', 'pri-1', 'deepseek-v4-flash')).toBeGreaterThan(0)
-      expect(engine.cooldownRemaining('deepseek', 'pri-2', 'deepseek-v4-flash')).toBe(0)
+      expect(engine.cooldownRemaining('deepseek', 'pri-1', 'deepseek-flash')).toBeGreaterThan(0)
+      expect(engine.cooldownRemaining('deepseek', 'pri-2', 'deepseek-flash')).toBe(0)
     } finally {
       await fake.close()
     }
@@ -348,17 +348,17 @@ describe('hydrate dirty skip (oracle #5d)', () => {
     const { writeFile, mkdir } = await import('node:fs/promises')
     // Seed stateDir with a clean file for deepseek
     await mkdir(stateDir, { recursive: true })
-    await writeFile(join(stateDir, 'deepseek.json'), JSON.stringify({ version: 1, identities: { 'pri-1': { 'deepseek-v4-flash': { cooldownUntil: 0, consecutiveFailures: 0 } } } }), 'utf8')
+    await writeFile(join(stateDir, 'deepseek.json'), JSON.stringify({ version: 1, identities: { 'pri-1': { 'deepseek-flash': { cooldownUntil: 0, consecutiveFailures: 0 } } } }), 'utf8')
     const engine = engineOf({ now: () => 2_000_000 })
     // Start hydrate in background (reads the clean file)
     const hydrating = engine.hydrate('deepseek')
     // Immediately mutate: recordFailure marks dirty and sets cooldown
-    engine.recordFailure('deepseek', 'pri-1', 'deepseek-v4-flash', 'QUOTA', 'Resets in 10min.')
+    engine.recordFailure('deepseek', 'pri-1', 'deepseek-flash', 'QUOTA', 'Resets in 10min.')
     await hydrating
     // Cooldown must survive, not be overwritten by the clean file
-    expect(engine.cooldownRemaining('deepseek', 'pri-1', 'deepseek-v4-flash')).toBeGreaterThan(0)
+    expect(engine.cooldownRemaining('deepseek', 'pri-1', 'deepseek-flash')).toBeGreaterThan(0)
     const snap = engine.snapshot('deepseek')
-    expect(snap['pri-1']?.['deepseek-v4-flash']?.consecutiveFailures).toBe(1)
+    expect(snap['pri-1']?.['deepseek-flash']?.consecutiveFailures).toBe(1)
   })
 })
 
@@ -373,7 +373,7 @@ describe('mid-stream (oracle #5e)', () => {
       const chunks: unknown[] = []
       let caught: unknown
       try {
-        for await (const c of adapter.stream({ provider: 'deepseek', model: 'deepseek-v4-flash', messages: [] })) {
+        for await (const c of adapter.stream({ provider: 'deepseek', model: 'deepseek-flash', messages: [] })) {
           chunks.push(c)
           if (c.type === 'finish' && c.reason.kind === 'error') throw (c.reason as { failure: unknown }).failure
         }
@@ -384,7 +384,7 @@ describe('mid-stream (oracle #5e)', () => {
       // Depending on pi-ai transport, it may surface as stream error or finish error
       // The key assertion: engine should have recorded a failure for the mid-stream attempt
       const snap = engine.snapshot('deepseek')
-      const state = snap['pri-1']?.['deepseek-v4-flash']
+      const state = snap['pri-1']?.['deepseek-flash']
       // After commit success was recorded then mid-stream failure increments consecutiveFailures
       // Initial consecutive 0 -> recordSuccess at commit resets to 0, then recordFailure -> 1
       // So we expect at least 1 consecutive failure recorded for pri-1

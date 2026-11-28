@@ -6,6 +6,7 @@
 
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { contentHasFile, contentHasImage, IMAGE_OFFLOAD_REQUIRED_CODE, LlmError, offloadedImageText, projectOffloadedImages, requestImageHandleText, requiredImageOffload } from '@deepseek-ai/dsh-llm'
+import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import type { ContentBlock, GenerateOptions, ImageAttachmentAccessResolver, Message, RequestMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type {
   AttachmentId,
@@ -14,19 +15,29 @@ import type {
   ImageRequestTarget,
   RequestImageAttachment,
 } from '@deepseek-ai/dsh-attachment'
-import type { Context as PiContext, ImageContent, Message as PiMessage, TextContent, Tool as PiTool } from '@earendil-works/pi-ai'
+import type { Context as PiContext, ImageContent, Message as PiMessage, SystemMessage, TextContent, Tool as PiTool } from '@earendil-works/pi-ai'
 import { toPiAssistant } from './replay.ts'
 import type { PrefixDigests } from './prefix-binding.ts'
 import type { PiReplayTarget } from './replay.ts'
 import { requestImageDimensions } from '@deepseek-ai/dsh-attachment'
 import { DEFAULT_REQUEST_IMAGE_MAX_BYTES, DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET } from './config.ts'
 
-/** Join the text blocks of a harness message. */
+/** The non-empty text blocks of a harness message, in order. */
+function textBlocks(content: readonly ContentBlock[]): TextContent[] {
+  return content.filter((block): block is TextContent => block.type === 'text' && block.text.length > 0)
+}
+
+/** Join a tool result's text blocks, matching the single string the harness persists. */
 function flattenText(message: RequestMessage): string {
   return message.content
     .filter(block => block.type === 'text')
     .map(block => block.text)
     .join('')
+}
+
+/** Pre-join system text with blank lines because pi-ai joins separate blocks with single newlines. */
+function systemText(content: readonly ContentBlock[]): string {
+  return extractTextContent(content, { separator: '\n\n', trim: true })
 }
 
 
@@ -42,18 +53,16 @@ function toolResultOf(
     toolName: toolNames.get(message.toolCallId) ?? 'unknown',
     content: typeof content === 'string'
       ? [{ type: 'text', text: content || '(no output)' }]
-      : content,
+      : content.length > 0 ? content : [{ type: 'text', text: '(no output)' }],
     isError: message.isError ?? false,
     timestamp: 0,
   }
 }
 
-/** Reject unsupported roles, tool-change blocks, and attachment roles before replay or image offloading. */
+/** Reject misplaced tool-change blocks and unsupported attachment roles before replay or image offloading. */
 function assertSupportedHistory(messages: readonly RequestMessage[]): void {
   for (const message of messages) {
-    // Developer history is persisted for V4; provider serialization is intentionally deferred.
-    if (message.role === 'developer') throw new LlmError('Developer messages are not supported yet', 'UNSUPPORTED_CONTENT')
-    if (message.content.some(block => block.type === 'tool-addition' || block.type === 'tool-removal')) {
+    if (message.role !== 'developer' && message.content.some(block => block.type === 'tool-addition' || block.type === 'tool-removal')) {
       throw new LlmError('Tool-change blocks require developer role', 'UNSUPPORTED_CONTENT')
     }
     if (message.role !== 'user' && message.role !== 'tool' && contentHasImage(message.content)) {
@@ -61,6 +70,9 @@ function assertSupportedHistory(messages: readonly RequestMessage[]): void {
         `pi-ai cannot represent an image in an in-history ${message.role} message`,
         'UNSUPPORTED_CONTENT',
       )
+    }
+    if (message.role === 'system' && message.content.some(block => block.type !== 'text')) {
+      throw new LlmError('pi-ai cannot represent non-text system messages', 'UNSUPPORTED_CONTENT')
     }
     // A FileBlock is valid only in user content, and only a planned occurrence
     // survives runtime projection there; reaching this converter in any other
@@ -74,24 +86,16 @@ function assertSupportedHistory(messages: readonly RequestMessage[]): void {
   }
 }
 
-/** Placeholder set for messages without planned native-media sentinels. */
-const NO_NATIVE_TOKENS: ReadonlySet<string> = new Set()
-
 function userContent(
   blocks: readonly ContentBlock[],
   requestImages: ReadonlyMap<AttachmentId, RequestImageAttachment>,
   resolveImageAccess: ImageAttachmentAccessResolver,
-  nativeTokens: ReadonlySet<string> = NO_NATIVE_TOKENS,
-): string | (TextContent | ImageContent)[] {
+): (TextContent | ImageContent)[] {
   const content: (TextContent | ImageContent)[] = []
-  let nativeSentinel = false
   for (const block of blocks) {
     switch (block.type) {
       case 'text':
-        if (block.text.length > 0) {
-          content.push({ type: 'text', text: block.text })
-          if (nativeTokens.has(block.text)) nativeSentinel = true
-        }
+        if (block.text.length > 0) content.push({ type: 'text', text: block.text })
         break
       case 'file':
         // Runtime projection keeps only planned user files; one that reaches
@@ -114,11 +118,6 @@ function userContent(
         // Other merge-extensible blocks are not user-input vocabulary for pi-ai.
         break
     }
-  }
-  // A native sentinel must stay its own block: joining it with adjacent text
-  // would make the exact-token replacement impossible to locate.
-  if (!nativeSentinel && content.every(block => block.type === 'text')) {
-    return content.map(block => block.text).join('')
   }
   return content
 }
@@ -222,11 +221,9 @@ async function prepareRequestImages(
 }
 
 function toolsOf(options: GenerateOptions): PiTool[] | undefined {
-  // Deferred definitions are persisted for V4; provider loading is intentionally deferred.
-  if (options.tools?.some(tool => tool.deferLoading === true)) {
-    throw new LlmError('Deferred tool loading is not supported yet', 'UNSUPPORTED_CONTENT')
-  }
-  return options.tools?.map(tool => ({
+  // Deferred declarations travel in developer tool updates; only the initially
+  // active set belongs in the leading tool list pi-ai sends.
+  return options.tools?.filter(tool => !tool.deferLoading).map(tool => ({
     name: tool.name,
     description: tool.description,
     // ToolSchema.parameters is a JSON Schema object; pi-ai's TSchema
@@ -243,19 +240,17 @@ interface SystemPromptSplit {
   messages: readonly RequestMessage[]
 }
 
-/**
- * Select the pi-ai `systemPrompt` source shared by both conversion paths.
- * `options.system` wins when defined and every history message converts,
- * including a leading `system` message, which then folds into a `user`
- * message. Otherwise a leading `system` history message supplies the prompt
- * and leaves the converted history; empty leading text sends no prompt.
- */
+/** Combine request-level text and leading system history into the initial prompt. */
 function splitSystemPrompt(options: GenerateOptions): SystemPromptSplit {
-  if (options.system !== undefined) return { systemPrompt: options.system, messages: options.messages }
-  const [first, ...rest] = options.messages
-  if (first?.role !== 'system') return { systemPrompt: undefined, messages: options.messages }
-  const text = flattenText(first)
-  return { systemPrompt: text.length > 0 ? text : undefined, messages: rest }
+  const text = [options.system]
+  let end = 0
+  for (const message of options.messages) {
+    if (message.role !== 'system') break
+    text.push(systemText(message.content))
+    end++
+  }
+  const systemPrompt = text.filter(Boolean).join('\n\n')
+  return { systemPrompt: systemPrompt || undefined, messages: options.messages.slice(end) }
 }
 
 /** Assemble the request-level pi-ai context envelope shared by both conversion paths. */
@@ -283,19 +278,63 @@ function appendAssistant(
   messages.push(assistant)
 }
 
-/** Append the system and assistant roles both context builders treat identically; true when consumed. */
-function appendSystemOrAssistant(
+/** Keep one developer event in one system update, resolving its projected tool declarations. */
+function appendDeveloper(message: Extract<Message, { role: 'developer' }>, options: GenerateOptions, messages: PiMessage[]): void {
+  const content = systemText(message.content)
+  const toolsAdded: PiTool[] = []
+  const toolsRemoved: NonNullable<SystemMessage['toolsRemoved']> = []
+  for (const block of message.content) {
+    switch (block.type) {
+      case 'text':
+        break
+      case 'tool-addition': {
+        const tool = options.tools?.find(candidate => candidate.name === block.toolName)
+        if (tool === undefined) throw new LlmError(`pi-ai tool update references undeclared tool "${block.toolName}"`, 'INVALID_REQUEST')
+        toolsAdded.push({ name: tool.name, description: tool.description, parameters: tool.parameters })
+        break
+      }
+      case 'tool-removal':
+        toolsRemoved.push({ name: block.toolName })
+        break
+      default:
+        throw new LlmError(`pi-ai cannot represent developer content ${block.type}`, 'UNSUPPORTED_CONTENT')
+    }
+  }
+  if (content.length === 0 && toolsAdded.length === 0 && toolsRemoved.length === 0) return
+  messages.push({
+    role: 'system',
+    content,
+    timestamp: 0,
+    ...toolsAdded.length === 0 ? {} : { toolsAdded },
+    ...toolsRemoved.length === 0 ? {} : { toolsRemoved },
+  })
+}
+
+/** Append shared developer, system, and assistant roles; true when consumed. */
+function appendSharedHistory(
   message: RequestMessage,
+  options: GenerateOptions,
   messages: PiMessage[],
   toolNames: Map<ToolCallId, string>,
   target: PiReplayTarget,
+  supportsMidConvoSystemMessages: boolean,
   onReplayDegrade?: (reason: string) => void,
   prefixDigests?: PrefixDigests,
 ): boolean {
+  if (message.role === 'developer') {
+    appendDeveloper(message, options, messages)
+    return true
+  }
   if (message.role === 'system') {
-    // pi-ai has a single systemPrompt slot; a system message that did not
-    // supply it folds into a user message to preserve order.
-    messages.push({ role: 'user', content: flattenText(message), timestamp: 0 })
+    const content = systemText(message.content)
+    if (content.length > 0) {
+      if (supportsMidConvoSystemMessages) {
+        messages.push({ role: 'system', content, timestamp: 0 })
+      } else {
+        const reminder = content.replaceAll('</system-reminder>', '<\\/system-reminder>')
+        messages.push({ role: 'user', content: `<system-reminder>\n${reminder}\n</system-reminder>`, timestamp: 0 })
+      }
+    }
     return true
   }
   if (message.role === 'assistant') {
@@ -308,6 +347,7 @@ function appendSystemOrAssistant(
 function textOnlyContext(
   options: GenerateOptions,
   target: PiReplayTarget,
+  supportsMidConvoSystemMessages: boolean,
   onReplayDegrade?: (reason: string) => void,
   prefixDigests?: PrefixDigests,
 ): PiContext {
@@ -322,12 +362,12 @@ function textOnlyContext(
     if (contentHasFile(message.content)) {
       throw new LlmError('pi-ai file conversion requires the durable attachment service', 'UNSUPPORTED_CONTENT')
     }
-    if (appendSystemOrAssistant(message, messages, toolNames, target, onReplayDegrade, prefixDigests)) continue
+    if (appendSharedHistory(message, options, messages, toolNames, target, supportsMidConvoSystemMessages, onReplayDegrade, prefixDigests)) continue
     if (message.role === 'tool') {
       messages.push(toolResultOf(message, toolNames, flattenText(message)))
       continue
     }
-    messages.push({ role: 'user', content: flattenText(message), timestamp: 0 })
+    messages.push({ role: 'user', content: textBlocks(message.content), timestamp: 0 })
   }
   return piContext(split.systemPrompt, options, messages)
 }
@@ -340,10 +380,12 @@ export interface PiImageRequestContext {
   resolveImageAccess: ImageAttachmentAccessResolver
   /** Request-level bound on the base64-encoded payload of retained images; omission leaves the bound unchecked. */
   maxRequestImageBytes?: number
+  /** Request-level bound on retained image occurrences; omission leaves the count unchecked. */
+  maxRequestImages?: number
+  /** Oldest occurrences offloaded per count overflow; omission offloads the minimum. */
+  imageOffloadCountQuantum?: number
   /** Route pixel and raw encoded-byte budgets. */
   requestImagePolicy?: PiImageRequestBudget
-  /** Planned native-media sentinels that must remain standalone text blocks. */
-  nativeMediaTokens?: ReadonlySet<string>
 }
 
 /** Per-route budgets from which each request image's target is derived. */
@@ -374,6 +416,7 @@ export function requestImageTarget(ref: ImageAttachmentRef, budget: PiImageReque
  * @param target - exact provider/API/model the SDK will receive.
  * @param images - absent; selects the synchronous conversion.
  * @param onReplayDegrade - forwarded to {@link toPiAssistant} for each assistant message.
+ * @param supportsMidConvoSystemMessages - native model capability; otherwise later system text becomes a user-role system-reminder.
  * @param prefixDigests - receives the recorded request-prefix digest of each replayed assistant message that has one.
  * @returns the pi-ai context; `tools` is omitted when the request declares none.
  * @throws {LlmError} `UNSUPPORTED_CONTENT` for images in any history role, including a leading system message.
@@ -383,6 +426,7 @@ export function toPiContext(
   target: PiReplayTarget,
   images?: undefined,
   onReplayDegrade?: (reason: string) => void,
+  supportsMidConvoSystemMessages?: boolean,
   prefixDigests?: PrefixDigests,
 ): PiContext
 /**
@@ -396,6 +440,8 @@ export function toPiContext(
  * @param target - exact provider/API/model the SDK will receive.
  * @param images - attachment provider, current path resolver, and request limits.
  * @param onReplayDegrade - forwarded to {@link toPiAssistant} for each assistant message.
+ * @param supportsMidConvoSystemMessages - native model capability; otherwise later system text becomes a user-role system-reminder.
+ * @param prefixDigests - receives the recorded request-prefix digest of each replayed assistant message that has one.
  * @returns the asynchronously resolved pi-ai context.
  */
 export function toPiContext(
@@ -403,6 +449,7 @@ export function toPiContext(
   target: PiReplayTarget,
   images: PiImageRequestContext,
   onReplayDegrade?: (reason: string) => void,
+  supportsMidConvoSystemMessages?: boolean,
   prefixDigests?: PrefixDigests,
 ): Promise<PiContext>
 export function toPiContext(
@@ -410,22 +457,23 @@ export function toPiContext(
   target: PiReplayTarget,
   images?: PiImageRequestContext,
   onReplayDegrade?: (reason: string) => void,
+  supportsMidConvoSystemMessages = false,
   prefixDigests?: PrefixDigests,
 ): PiContext | Promise<PiContext> {
   return images === undefined
-    ? textOnlyContext(options, target, onReplayDegrade, prefixDigests)
-    : toPiContextWithImages(options, images, target, onReplayDegrade, prefixDigests)
+    ? textOnlyContext(options, target, supportsMidConvoSystemMessages, onReplayDegrade, prefixDigests)
+    : toPiContextWithImages(options, images, target, supportsMidConvoSystemMessages, onReplayDegrade, prefixDigests)
 }
 
 async function toPiContextWithImages(
   options: GenerateOptions,
   images: PiImageRequestContext,
   target: PiReplayTarget,
+  supportsMidConvoSystemMessages: boolean,
   onReplayDegrade?: (reason: string) => void,
   prefixDigests?: PrefixDigests,
 ): Promise<PiContext> {
-  const { attachments, resolveImageAccess, maxRequestImageBytes } = images
-  const nativeTokens = images.nativeMediaTokens ?? NO_NATIVE_TOKENS
+  const { attachments, resolveImageAccess, maxRequestImageBytes, maxRequestImages, imageOffloadCountQuantum } = images
   const requestImagePolicy = images.requestImagePolicy ?? {
     maxPixels: DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET,
     maxImageBytes: DEFAULT_REQUEST_IMAGE_MAX_BYTES,
@@ -433,6 +481,18 @@ async function toPiContextWithImages(
   assertSupportedHistory(options.messages)
   const split = splitSystemPrompt(options)
   const bound = maxRequestImageBytes
+  // A count overflow removes whole oldest occurrences before any image is
+  // materialised; the byte bound stays exact through prepareRequestImages.
+  const retained = retainedImageRefs(split.messages)
+  if (maxRequestImages !== undefined && retained.length > maxRequestImages) {
+    const quantum = imageOffloadCountQuantum ?? 1
+    const excess = retained.length - maxRequestImages
+    throw new LlmError(
+      `pi-ai request images exceed the ${maxRequestImages}-image bound; ${Math.ceil(excess / quantum) * quantum} more oldest occurrence(s) must be offloaded.`,
+      IMAGE_OFFLOAD_REQUIRED_CODE,
+      { offloadImages: Math.ceil(excess / quantum) * quantum },
+    )
+  }
   const prepared = await prepareRequestImages(
     split.messages,
     attachments,
@@ -456,12 +516,12 @@ async function toPiContextWithImages(
   const messages: PiMessage[] = []
 
   for (const message of exactMessages) {
-    if (appendSystemOrAssistant(message, messages, toolNames, target, onReplayDegrade, prefixDigests)) continue
+    if (appendSharedHistory(message, options, messages, toolNames, target, supportsMidConvoSystemMessages, onReplayDegrade, prefixDigests)) continue
     if (message.role === 'tool') {
-      messages.push(toolResultOf(message, toolNames, userContent(message.content, requestImages, resolveImageAccess, nativeTokens)))
+      messages.push(toolResultOf(message, toolNames, userContent(message.content, requestImages, resolveImageAccess)))
       continue
     }
-    const content = userContent(message.content, requestImages, resolveImageAccess, nativeTokens)
+    const content = userContent(message.content, requestImages, resolveImageAccess)
     messages.push({ role: 'user', content, timestamp: 0 })
   }
 

@@ -489,6 +489,10 @@ export async function* toStreamChunks(
   // pi-ai contentIndex ↔ our block index map 1:1 (both count blocks from 0
   // in stream order), but we track ids per index for tool calls.
   const toolIds = new Map<number, { id: string; name: string }>()
+  // The first completed call with malformed arguments fails the whole attempt
+  // after the terminal event, unless the model stopped for length (the
+  // assembler discards the incomplete call instead).
+  let argumentsError: string | undefined
 
   for await (const event of events) {
     switch (event.type) {
@@ -533,6 +537,10 @@ export async function* toStreamChunks(
         break
       }
       case 'toolcall_end':
+        if (event.toolCall.argumentsError !== undefined) {
+          argumentsError ??= `Tool call "${event.toolCall.name}": ${event.toolCall.argumentsError}`
+          break
+        }
         yield {
           type: 'block-end',
           index: event.contentIndex,
@@ -548,6 +556,9 @@ export async function* toStreamChunks(
         break
       case 'done':
         yield { type: 'usage', usage: mapUsage(event.message.usage) }
+        if (argumentsError !== undefined && event.message.stopReason !== 'length') {
+          throw new LlmError(argumentsError, 'MALFORMED_RESPONSE')
+        }
         yield {
           type: 'finish',
           reason: mapStopReason(event.message, contextWindow, responseFacts?.()),

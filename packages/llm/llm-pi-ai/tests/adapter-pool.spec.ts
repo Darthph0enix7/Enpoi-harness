@@ -48,7 +48,7 @@ const POOLED_ANTHROPIC = (baseURL: string) => ({
   deepseek: {
     api: 'anthropic-messages',
     baseURL,
-    models: [{ id: 'deepseek-v4-flash', contextWindow: 128_000, maxTokens: 8192 }],
+    models: [{ id: 'deepseek-flash', contextWindow: 128_000, maxTokens: 8192 }],
     pool: {
       identities: [
         { id: 'exhausted', credentialRef: 'POOL_KEY_A', priority: 1 },
@@ -70,7 +70,7 @@ const anthropicStart = (input_tokens: number, output_tokens: number): string =>
   `event: message_start\ndata: ${JSON.stringify({
     type: 'message_start',
     message: {
-      id: 'msg_1', type: 'message', role: 'assistant', model: 'deepseek-v4-flash', content: [],
+      id: 'msg_1', type: 'message', role: 'assistant', model: 'deepseek-flash', content: [],
       stop_reason: null, stop_sequence: null, usage: { input_tokens, output_tokens },
     },
   })}\n\n`
@@ -114,7 +114,7 @@ async function collect(adapter: PiAiAdapter, baseURL: string, sessionId?: string
   const chunks: StreamChunk[] = []
   const stream = adapter.stream({
     provider: 'deepseek',
-    model: 'deepseek-v4-flash',
+    model: 'deepseek-flash',
     messages: [],
     ...sessionId === undefined ? {} : { sessionId: sessionId as never },
   })
@@ -146,8 +146,8 @@ describe('PiAiAdapter credential pools', () => {
     expect(server.headers[0]?.authorization).toBe('Bearer key-a')
     expect(server.headers[1]?.authorization).toBe('Bearer key-b')
     // The failed identity is cooling; the served one is clean.
-    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-v4-flash')).toBeGreaterThan(0)
-    expect(engine.cooldownRemaining('deepseek', 'healthy', 'deepseek-v4-flash')).toBe(0)
+    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-flash')).toBeGreaterThan(0)
+    expect(engine.cooldownRemaining('deepseek', 'healthy', 'deepseek-flash')).toBe(0)
   })
 
   it('leaves one durable attempt record per rotation, naming the next identity', async () => {
@@ -179,7 +179,7 @@ describe('PiAiAdapter credential pools', () => {
       type: LLM_ATTEMPT_FAILED_EVENT,
       data: {
         provider: 'deepseek',
-        model: 'deepseek-v4-flash',
+        model: 'deepseek-flash',
         identity: 'exhausted',
         code: 'RATE_LIMIT',
         message: '429: {"message":"Rate limit exceeded. Resets in 46min."}',
@@ -196,7 +196,7 @@ describe('PiAiAdapter credential pools', () => {
   it('surfaces transient gateway model outages without burning the pool', async () => {
     const server = await mockServer([
       { status: 400, body: JSON.stringify({ error: { message: 'The supported API model names are: a, b.'
-        + ' But you passed  deepseek-v4-flash.' } }) },
+        + ' But you passed  deepseek-flash.' } }) },
       { events: textEvents },
     ])
     const engine = await engineOf()
@@ -210,7 +210,7 @@ describe('PiAiAdapter credential pools', () => {
     })
     // Exactly one attempt: rotation would cool every valid key for a gateway hiccup.
     expect(server.requests).toHaveLength(1)
-    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-v4-flash')).toBe(0)
+    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-flash')).toBe(0)
   })
 
   it('skips identities whose credential is missing and still serves the request', async () => {
@@ -337,9 +337,9 @@ describe('PiAiAdapter credential pools', () => {
     expect(server.headers[0]?.authorization).toBe('Bearer key-a')
     expect(server.headers[1]?.authorization).toBe('Bearer key-b')
     // Gated identity rotated away and cooled for the long entitlement window.
-    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-v4-flash')).toBeGreaterThan(5.9 * 3600_000)
+    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-flash')).toBeGreaterThan(5.9 * 3600_000)
     // Entitled identity is clean.
-    expect(engine.cooldownRemaining('deepseek', 'healthy', 'deepseek-v4-flash')).toBe(0)
+    expect(engine.cooldownRemaining('deepseek', 'healthy', 'deepseek-flash')).toBe(0)
   })
 
   it('exhausts with an honest entitlement message when every identity is gated', async () => {
@@ -360,8 +360,8 @@ describe('PiAiAdapter credential pools', () => {
     // The message names the entitlement cause, not a generic pool failure.
     expect((error as LlmError).message).toContain('plan does not include this model')
     expect(server.requests).toHaveLength(2)
-    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-v4-flash')).toBeGreaterThan(5.9 * 3600_000)
-    expect(engine.cooldownRemaining('deepseek', 'healthy', 'deepseek-v4-flash')).toBeGreaterThan(5.9 * 3600_000)
+    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-flash')).toBeGreaterThan(5.9 * 3600_000)
+    expect(engine.cooldownRemaining('deepseek', 'healthy', 'deepseek-flash')).toBeGreaterThan(5.9 * 3600_000)
   })
 
   it('still terminates on the route-wide free-tier gate (POLICY never rotates)', async () => {
@@ -377,7 +377,7 @@ describe('PiAiAdapter credential pools', () => {
     expect(error).toBeInstanceOf(LlmError)
     expect((error as LlmError).failure.code).toBe('FREE_TIER_GATED')
     expect(server.requests).toHaveLength(1)
-    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-v4-flash')).toBe(0)
+    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-flash')).toBe(0)
   })
 
   it('keeps a structured policy refusal terminal without touching pool state', async () => {
@@ -407,8 +407,8 @@ describe('PiAiAdapter credential pools', () => {
     expect(server.requests).toHaveLength(1)
     // Neither identity nor the pool was touched: no cooldown, failure, or success.
     expect(engine.snapshot('deepseek')).toEqual({})
-    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-v4-flash')).toBe(0)
-    expect(engine.cooldownRemaining('deepseek', 'healthy', 'deepseek-v4-flash')).toBe(0)
+    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-flash')).toBe(0)
+    expect(engine.cooldownRemaining('deepseek', 'healthy', 'deepseek-flash')).toBe(0)
   })
 
   it('retains reported usage on a refusal before any content commits', async () => {
@@ -425,7 +425,7 @@ describe('PiAiAdapter credential pools', () => {
     const chunks: unknown[] = []
     const drain = async (): Promise<void> => {
       for await (const chunk of adapter.stream({
-        provider: 'deepseek', model: 'deepseek-v4-flash', messages: [],
+        provider: 'deepseek', model: 'deepseek-flash', messages: [],
       })) chunks.push(chunk)
     }
     await expect(drain()).rejects.toMatchObject({ code: POLICY_REFUSAL_CODE })
@@ -452,7 +452,7 @@ describe('PiAiAdapter credential pools', () => {
 
     await expect((async (): Promise<void> => {
       for await (const chunk of adapter.stream({
-        provider: 'deepseek', model: 'deepseek-v4-flash', messages: [],
+        provider: 'deepseek', model: 'deepseek-flash', messages: [],
       })) chunks.push(chunk)
     })()).rejects.toMatchObject({ code, failure: { providerRetryAfterMs: 2_500 } })
     expect(chunks).toEqual([{ type: 'usage', usage: expect.objectContaining({ inputTokens: 100, outputTokens: 5, totalTokens: 105 }) }])
@@ -511,7 +511,7 @@ describe('PiAiAdapter credential pools', () => {
     const drain = async (): Promise<void> => {
       for await (const chunk of adapter.stream({
         provider: 'deepseek',
-        model: 'deepseek-v4-flash',
+        model: 'deepseek-flash',
         messages: [],
         signal: controller.signal,
       })) chunks.push(chunk)
@@ -635,7 +635,7 @@ describe('PiAiAdapter credential pools', () => {
 
     await collect(adapter, server.url)
 
-    expect(engine.snapshot('deepseek')['exhausted']?.['deepseek-v4-flash']?.quota).toEqual({
+    expect(engine.snapshot('deepseek')['exhausted']?.['deepseek-flash']?.quota).toEqual({
       remainingFraction: 0.8,
       resetTime: '30s',
       source: 'headers',
@@ -657,9 +657,9 @@ describe('PiAiAdapter credential pools', () => {
     // and the first CAPACITY failure sees no healthy peer. Five prior CAPACITY
     // failures on the priority-1 identity select the 60 s tier.
     for (let attempt = 0; attempt < 5; attempt++) {
-      engine.recordFailure('deepseek', 'exhausted', 'deepseek-v4-flash', 'CAPACITY', '503 server busy')
+      engine.recordFailure('deepseek', 'exhausted', 'deepseek-flash', 'CAPACITY', '503 server busy')
     }
-    engine.recordFailure('deepseek', 'healthy', 'deepseek-v4-flash', 'CAPACITY', '503 server busy')
+    engine.recordFailure('deepseek', 'healthy', 'deepseek-flash', 'CAPACITY', '503 server busy')
     const server = await mockServer([
       { status: 503, body: JSON.stringify({ error: { message: 'model is overloaded: server is busy (503)' } }) },
       { status: 503, body: JSON.stringify({ error: { message: 'model is overloaded: server is busy (503)' } }) },
@@ -702,9 +702,9 @@ describe('PiAiAdapter credential pools', () => {
     }))
     // Two prior CAPACITY failures: the next one selects the 20 s tier.
     for (let attempt = 0; attempt < 2; attempt++) {
-      engine.recordFailure('deepseek', 'exhausted', 'deepseek-v4-flash', 'CAPACITY', '503 server busy')
+      engine.recordFailure('deepseek', 'exhausted', 'deepseek-flash', 'CAPACITY', '503 server busy')
     }
-    engine.recordFailure('deepseek', 'healthy', 'deepseek-v4-flash', 'CAPACITY', '503 server busy')
+    engine.recordFailure('deepseek', 'healthy', 'deepseek-flash', 'CAPACITY', '503 server busy')
     const server = await mockServer([
       { status: 503, body: JSON.stringify({ error: { message: 'model is overloaded: server is busy (503)' } }) },
       { status: 503, body: JSON.stringify({ error: { message: 'model is overloaded: server is busy (503)' } }) },

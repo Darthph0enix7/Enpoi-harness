@@ -88,7 +88,7 @@ describe('catalog-route model discovery', () => {
         data: [
           // A catalog id the listing named and sized not at all: every field
           // the endpoint left out comes from the catalog.
-          { id: 'deepseek-v4-flash' },
+          { id: 'deepseek-flash' },
           // A catalog id the listing sized itself: the live values win.
           { id: 'deepseek-v4-pro', display_name: 'DeepSeek V4 Pro', context_length: 400_000, max_output_tokens: 90_000 },
           // An id the catalog does not describe: returned as the listing read it.
@@ -104,11 +104,11 @@ describe('catalog-route model discovery', () => {
 
     expect(server.paths).toEqual(['/models'])
     const installed = new Map(getBuiltinModels('deepseek').map(model => [model.id, model]))
-    const flash = installed.get('deepseek-v4-flash')
+    const flash = installed.get('deepseek-flash')
     const pro = installed.get('deepseek-v4-pro')
     expect(models).toMatchObject([
       {
-        id: 'deepseek-v4-flash',
+        id: 'deepseek-flash',
         name: flash?.name,
         contextWindow: flash?.contextWindow,
         maxTokens: flash?.maxTokens,
@@ -672,7 +672,7 @@ describe('draft-provider model discovery', () => {
       .rejects.toMatchObject({ code: 'DISCOVERY_FAILED' })
   })
 
-  it.each(['azure-openai-responses', 'openai-codex-responses', 'google-generative-ai'])(
+  it.each(['azure-openai-responses', 'openai-codex-responses'])(
     'says it cannot interrogate %s rather than guessing a shape',
     async (api) => {
       // Azure authenticates with an `api-key` header and an `api-version`
@@ -683,6 +683,23 @@ describe('draft-provider model discovery', () => {
         .rejects.toMatchObject({ code: 'DISCOVERY_UNSUPPORTED' })
     },
   )
+
+  it('interrogates google-generative-ai through its native model listing', async () => {
+    const server = await listingServer({ body: JSON.stringify({ models: [
+      {
+        name: 'models/gemini-test', displayName: 'Gemini Test',
+        supportedGenerationMethods: ['generateContent'], inputTokenLimit: 1000, outputTokenLimit: 100,
+      },
+    ] }) })
+    const ctx = await harness()
+    const models = await ctx.llm.discoverModels('llm-pi-ai', {
+      provider: 'google', baseURL: server.url, api: 'google-generative-ai',
+    })
+    expect(models).toMatchObject([{
+      id: 'gemini-test', name: 'Gemini Test', contextWindow: 1000, maxTokens: 100, source: 'endpoint',
+    }])
+    expect(server.paths[0]).toContain('/models?pageSize=1000')
+  })
 
   it('reports cancellation during the body read as an abort, not a raw reason', async () => {
     const ctx = await harness()

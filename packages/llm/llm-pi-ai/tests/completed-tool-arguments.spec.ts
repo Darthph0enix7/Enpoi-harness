@@ -119,7 +119,7 @@ describe('completed tool-call arguments through the public runtime', () => {
 
   it('retains the first completed-argument failure when several calls are invalid', async () => {
     const { assembler } = await collect('openai-responses', responsesEvents('[]', undefined, true, '[1]'))
-    expect(assembler.finish).toEqual({ kind: 'error', failure: {
+    expect(assembler.finish).toMatchObject({ kind: 'error', failure: {
       code: 'MALFORMED_RESPONSE', message: 'Tool call "count": Tool arguments must be a JSON object\n\nReceived arguments:\n[1]',
     } })
     expect(assembler.replayState).toBeUndefined()

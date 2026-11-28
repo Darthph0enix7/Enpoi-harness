@@ -449,8 +449,8 @@ describe('resolution over discovered models', () => {
     const resolved = resolveProfiles(discoveredRoute().providers).get('acme-gateway')
     const model = resolved?.piProvider?.getModels()[0]
     expect(model).toMatchObject({ id: 'mystery-1', name: 'mystery-1', input: ['text'], reasoning: false })
-    expect(model?.contextWindow).toBe(262_144)
-    expect(model?.maxTokens).toBe(32_768)
+    expect(model?.contextWindow).toBe(1_000_000)
+    expect(model?.maxTokens).toBe(128_000)
   })
 
   it('materializes a discovered record declared with disclosure-side modalities as its wire subset', async () => {

@@ -174,18 +174,21 @@ describe('serialized conversation updates', () => {
       toolHistory: { tools: [], updates: [{ messageId: update.id, additions: [added] }] },
     })
     expect(requests).toHaveLength(1)
+    // Enpoi deliberately does not port the adapter-level `DeferredToolPlaceholder`
+    // shim. With no initially active declaration, pi-ai falls back to sending
+    // the update's tool in the ordinary initial list instead of a
+    // `tool_addition` block, which still makes `search` available.
     expect(requests[0]).toMatchObject({
       messages: [
         { role: 'user', content: [{ type: 'text', text: 'first' }] },
         { role: 'system', content: [
           { type: 'text', text: 'Instruction one.\n\nInstruction two.' },
-          { type: 'tool_addition', tool: { type: 'tool_definition', definition: { name: 'search', description: added.description, input_schema: added.parameters } } },
         ] },
       ],
     })
     const tools = (requests[0] as { tools: { name?: string; defer_loading?: boolean }[] }).tools
     expect(tools.map(tool => [tool.name, tool.defer_loading])).toEqual([
-      ['DeferredToolPlaceholder', undefined], ['__pi_deferred_placeholder__', true],
+      ['search', undefined],
     ])
   })
 
