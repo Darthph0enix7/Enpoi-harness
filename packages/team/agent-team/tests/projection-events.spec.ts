@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import SessionStore, { SESSION_FORMAT_VERSION, type SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionEventMap, SessionEventType, SessionHeader } from '@deepseek-ai/dsh-session'
@@ -368,9 +368,17 @@ describe('Agent Teams projection events', () => {
       ...checkpoint.agentTeam.val, tasks: [task({ ownerName: 'reviewer' })],
     } } }
     expect(ctx.sessionProjections.viewCheckpoint(invalid)).not.toHaveProperty('agentTeam')
+    // Enpoi treats a version-matching row its own schema rejects as an unusable
+    // seed: over a suffix it demands a full re-read (the projection-level
+    // `ownerName requires ownerId` refine is what fails the row)...
     expect(() => ctx.sessionProjections.restore(
       invalid, records.slice(1), SessionLogOffset(1), header, SessionLogOffset(0),
-    )).toThrow(/ownerName requires ownerId/)
+    )).toThrow(/re-read from seq 0/)
+    // ...and over the full log it warns with that refine message and refolds.
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
+    ctx.sessionProjections.restore(invalid, records, SessionLogOffset(0), header, SessionLogOffset(0))
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('ownerName requires ownerId'))
+    warn.mockRestore()
   })
 
   it('records unsupported event versions without applying them', () => {

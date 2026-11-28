@@ -89,7 +89,7 @@ describe('SDK command dispatch', () => {
     expect(invocation.rawInput).toBe('')
     expect(invocation.attachments).toEqual([])
     expect(execution.result).toEqual({ kind, text: 'native outcome' })
-    expect(agent.session.snapshotEvents().map(event => event.type)).toEqual(['command/run', 'command/done', 'user/message'])
+    expect(agent.session.snapshotEvents().map(event => event.type)).toEqual(['command/run', 'command/done'])
     expect(agent.session.snapshotEvents().map(event => event.data)).toEqual([
       { commandId: execution.commandId, name: 'compact', args: '', source: { kind: 'user' } },
       { commandId: execution.commandId, kind, text: 'native outcome' },
@@ -531,15 +531,13 @@ describe('SDK query dispatch', () => {
     // Enpoi authorizes cited refs against the target Session log, so a prompt may
     // only re-cite an attachment the session already recorded. Seed those two.
     const savedFile: FileAttachmentRef = { attachmentId: brandString<AttachmentId>('saved-file'), name: 'notes.txt', bytes: 1 }
-    agent.session.append('user/message', {
-      message: createUserMessage({
-        content: [
-          { type: 'image', attachment: refs[0]! },
-          { type: 'file', attachment: savedFile },
-        ],
-        source: { kind: 'user' },
-      }),
-    }, { surfaceOp: 'append' })
+    agent.session.append('user/message', createUserMessage({
+      content: [
+        { type: 'image', attachment: refs[0]! },
+        { type: 'file', attachment: savedFile },
+      ],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
     const contentBlocks = [
       { type: 'text', text: 'Keep the original ordering.' },
       { type: 'image', data: 'AQ==', mimeType: 'image/png' },
@@ -559,6 +557,7 @@ describe('SDK query dispatch', () => {
       { type: 'image', attachment: refs[1] }, contentBlocks[5], contentBlocks[6]]
     expect(queued).toHaveBeenCalledWith(expect.objectContaining({ content: admitted }))
     expect(steer).not.toHaveBeenCalled()
+    // The seeded citation message is the only other row; the prompt appended nothing.
     expect(agent.session.snapshotEvents().map(event => event.type)).toEqual(['command/run', 'command/done', 'user/message'])
   })
 

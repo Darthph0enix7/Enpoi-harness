@@ -339,6 +339,21 @@ function localeOf(name: string): { locale: ShippedLocaleId; pair: string } | und
 }
 
 /**
+ * Packages that deliberately ship only the bilingual en/zh pair. They are
+ * Enpoi product copy whose untranslated keys fall back to English at runtime;
+ * every package outside this list must supply every shipped language.
+ */
+const BILINGUAL_PACKAGES: ReadonlySet<string> = new Set([
+  'packages/client/ui-brand-enpoi',
+  'packages/client/ui-enpoi-editor',
+  'packages/client/ui-update',
+  'packages/host/enpoi-terminal',
+  'packages/host/webserver',
+  'profile/web/packages/enpoi-heavy-providers',
+  'profile/web/packages/enpoi-tool-groups',
+])
+
+/**
  * Workspace package a source file belongs to: three path segments under
  * `packages/`, four under the web profile's plugin workspace.
  * @param relFile - repo-relative POSIX source path.
@@ -347,24 +362,6 @@ function localeOf(name: string): { locale: ShippedLocaleId; pair: string } | und
 function packageOf(relFile: string): string {
   const parts = relFile.split('/')
   return relFile.startsWith('profile/web/packages/') ? parts.slice(0, 4).join('/') : parts.slice(0, 3).join('/')
-}
-
-/**
- * Packages that translate into at least one language beyond the bilingual
- * en/zh pair. Enpoi-only packages ship the pair and rely on the English
- * fallback; every package in the upstream tree opts into the full set.
- * @param files - absolute source files in the sweep.
- * @returns directories that must supply every shipped language.
- */
-function fullLanguagePackages(files: readonly string[]): Set<string> {
-  const full = new Set<string>()
-  for (const file of files) {
-    for (const dictionary of dictionariesIn(file)) {
-      const parsed = localeOf(dictionary.name)
-      if (parsed !== undefined && parsed.locale !== 'en' && parsed.locale !== 'zh') full.add(packageOf(dictionary.file))
-    }
-  }
-  return full
 }
 
 /**
@@ -423,9 +420,9 @@ function registrationProblems(file: string, requiresFullSet: boolean): string[] 
 
 describe('shipped locale dictionaries', () => {
   it('registers every shipped language alongside every object-form bilingual dictionary', () => {
-    const files = sourceFiles()
-    const full = fullLanguagePackages(files)
-    expect(files.flatMap(file => registrationProblems(file, full.has(packageOf(relative(file)))))).toEqual([])
+    expect(sourceFiles()
+      .flatMap(file => registrationProblems(file, !BILINGUAL_PACKAGES.has(packageOf(relative(file))))))
+      .toEqual([])
   })
 
   it('keeps bilingual keys aligned and shipped-language keys and placeholders complete', () => {
@@ -433,7 +430,6 @@ describe('shipped locale dictionaries', () => {
     // Guard the discovery itself: an empty or narrowed sweep would pass every
     // assertion below while checking nothing.
     expect(files.length).toBeGreaterThan(500)
-    const full = fullLanguagePackages(files)
 
     // Pair within a file first; a dictionary whose counterpart is not in the
     // same module then pairs with a sibling in the same directory. Both shapes
@@ -494,9 +490,9 @@ describe('shipped locale dictionaries', () => {
       if (zhOnly.length > 0) problems.push(`${zh.file} ${zh.name} has keys absent from ${en.name}: ${zhOnly.join(', ')}`)
       if (enOnly.length > 0) problems.push(`${en.file} ${en.name} has keys absent from ${zh.name}: ${enOnly.join(', ')}`)
       // Enpoi-only packages ship the en/zh pair and fall back to English for
-      // the other languages; only packages that opt into a translation beyond
-      // the pair must supply every shipped language.
-      if (!full.has(packageOf(zh.file))) continue
+      // the other languages; every other package must supply every shipped
+      // language.
+      if (BILINGUAL_PACKAGES.has(packageOf(zh.file))) continue
       for (const language of SHIPPED_LOCALE_IDS.filter(id => id !== 'en' && id !== 'zh')) {
         const translatedDictionary = slot.get(language)
         if (translatedDictionary === undefined) {

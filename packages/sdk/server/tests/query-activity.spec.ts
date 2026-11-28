@@ -186,8 +186,11 @@ describe('SDK query activity completion', () => {
     expect(await h.completed).toMatchObject({ finalResponse: 'final reply', finishReason: 'completed' })
   })
 
+  // Enpoi's runtime replaces a content-less completed reply with EMPTY_RESPONSE,
+  // so even a goal that ends through `complete` with no reply reports an error
+  // turn (the goal itself still completes; the empty reply is the failure).
   it.each([
-    ['complete', 'completed'], ['pause', 'aborted'], ['clear', 'aborted'], ['block', 'error'],
+    ['complete', 'error'], ['pause', 'aborted'], ['clear', 'aborted'], ['block', 'error'],
   ] as const)('returns empty model text when a goal ends through %s without a reply', async (operation, finishReason) => {
     const model = new GatedModel([textResponse('')])
     const h = await setup(model, true)

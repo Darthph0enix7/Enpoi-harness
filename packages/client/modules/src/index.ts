@@ -19,8 +19,9 @@
  * so initial activation and steady state share one implementation. Each
  * reconciliation reads the package manifest and the bundle metadata again,
  * so an entry that restarts after its package was reinstalled or moved
- * publishes them as they are now; an unchanged result publishes nothing and
- * does not read the bundle. The manifest package name identifies the browser
+ * publishes them as they are now; an unchanged result publishes nothing and,
+ * because the content revision is cached by the bundle's and every chunk's
+ * stat identity, does not read any bundle bytes. The manifest package name identifies the browser
  * module; distinct active Loader sources for that package are a composition
  * error. Bundle rebuilds outside
  * an entry restart reach the graph through {@link ClientModuleRegistry.rebuilt}.
@@ -28,7 +29,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { createReadStream, existsSync, readdirSync, readFileSync, statSync, type Stats } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -227,22 +228,100 @@ function framedHash(domain: string, parts: readonly (string | Buffer)[]): string
   return hash.digest('hex').slice(0, HASH_REVISION_LENGTH)
 }
 
+/** One cached file digest, valid only while the file's stat identity is unchanged. */
+interface CachedFileDigest {
+  identity: string
+  digest: Buffer
+}
+
+/** One cached plugin revision, valid only while every contributing file's stat identity is unchanged. */
+interface CachedArtifactRevision {
+  identity: string
+  rev: string
+}
+
+/**
+ * Content digests survive a Loader entry restart in the same process. The key
+ * is the file path and the entry is reused only while `mtimeMs`, `ctimeMs` and
+ * `size` all still match, so a same-size rewrite that preserves mtime is
+ * re-read instead of trusted.
+ */
+const fileDigests = new Map<string, CachedFileDigest>()
+
+/**
+ * One plugin's content revision is reused only while the entry bundle and every
+ * sibling chunk keep the same stat identity, so an unchanged restart re-hashes
+ * nothing and performs no content read.
+ */
+const artifactRevisions = new Map<string, CachedArtifactRevision>()
+
+/** Identity of one file's bytes as observed through metadata alone. */
+function statIdentity(stat: Stats): string {
+  return `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`
+}
+
+/** Sorted names of the sibling chunks the chunk route can serve from a directory. */
+function siblingChunks(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true })
+    .filter(entry => (entry.isFile() || entry.isSymbolicLink()) && CLIENT_CHUNK.test(entry.name))
+    .map(entry => entry.name)
+    .sort()
+}
+
+/** Hash one file once per stat identity; `read` is only called on a cache miss. */
+function contentDigest(path: string, identity: string, read: () => Buffer): Buffer {
+  const cached = fileDigests.get(path)
+  if (cached !== undefined && cached.identity === identity) return cached.digest
+  const digest = createHash('sha1').update(read()).digest()
+  fileDigests.set(path, { identity, digest })
+  return digest
+}
+
 /**
  * Hash one completed build generation from its executable bytes: the entry
  * bundle plus every sibling chunk the chunk route can serve, in name order.
  * Equal bytes keep the same revision across restarts and unrelated rebuilds,
  * while a chunk-only rebuild still moves it. Debug maps stay out — a map body
  * is fixed by its first `GET`.
+ *
+ * Each file contributes a digest cached by its own stat identity, and the whole
+ * revision is cached by the combined identity, so an unchanged entry restart
+ * re-reads nothing. A host whose synchronous face refuses a lazily fetched
+ * chunk (the WebWorker/desktop VFS) falls back to that chunk's name: those
+ * archives are content-addressed, and the body is served through the async face.
+ * @param clientPath - absolute path of the entry bundle.
+ * @param readBundle - reads the entry bundle; only called on a digest miss.
+ * @returns the 12-hex content revision.
  */
-function artifactRevision(bundle: Buffer, clientPath: string): string {
+function artifactRevision(clientPath: string, readBundle: () => Buffer): string {
   const directory = dirname(clientPath)
-  const parts: Buffer[] = [bundle]
-  const chunks = readdirSync(directory, { withFileTypes: true })
-    .filter(entry => (entry.isFile() || entry.isSymbolicLink()) && CLIENT_CHUNK.test(entry.name))
-    .map(entry => entry.name)
-    .sort()
-  for (const name of chunks) parts.push(Buffer.from(name), readFileSync(join(directory, name)))
-  return framedHash('plugin-artifact', parts)
+  const bundleIdentity = statIdentity(statSync(clientPath))
+  const identityParts = [bundleIdentity]
+  const chunks: { name: string; path: string; identity: string }[] = []
+  for (const name of siblingChunks(directory)) {
+    const path = join(directory, name)
+    const identity = statIdentity(statSync(path))
+    chunks.push({ name, path, identity })
+    identityParts.push(`${name}\0${identity}`)
+  }
+  const identity = identityParts.join('\0')
+  const cached = artifactRevisions.get(clientPath)
+  if (cached !== undefined && cached.identity === identity) return cached.rev
+  const parts: Buffer[] = [contentDigest(clientPath, bundleIdentity, readBundle)]
+  for (const chunk of chunks) {
+    let digest: Buffer
+    try {
+      digest = contentDigest(chunk.path, chunk.identity, () => readFileSync(chunk.path))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ERR_DSH_VFS_DEFERRED') throw error
+      // Content-addressed names already pin the bytes on the async face.
+      digest = Buffer.from(`deferred:${chunk.name}`)
+    }
+    parts.push(Buffer.from(chunk.name), digest)
+  }
+  const rev = framedHash('plugin-artifact', parts)
+  artifactRevisions.set(clientPath, { identity, rev })
+  return rev
 }
 
 /** Absolute route prefix serving every plugin resource. */
@@ -810,12 +889,18 @@ export class ClientModuleRegistry extends Service {
     const record = this.table.get(id)
     if (record === undefined) return undefined
     const baseline = this.captureArtifactBaseline(record.meta.clientPath)
-    const bundle = readFileSync(record.meta.clientPath)
-    const rev = artifactRevision(bundle, record.meta.clientPath)
+    let bundle: Buffer | undefined
+    // A stat-identity cache hit reuses the rev without re-reading the bundle;
+    // a changed identity re-hashes and compares, so identical bytes keep the rev.
+    const rev = this.readClientBundle(
+      id,
+      record.meta.clientPath,
+      () => artifactRevision(record.meta.clientPath, () => (bundle ??= readFileSync(record.meta.clientPath))),
+    )
     record.baseline = baseline
     if (rev === record.entry.rev) return rev
     record.entry = graphRow(id, rev, record.meta)
-    record.bundle = bundle
+    record.bundle = bundle ?? readFileSync(record.meta.clientPath)
     this.composed = this.compose()
     for (const notify of this.rebuildListeners) {
       // Containment: rebuilt() runs inside the HMR watch callback — a
@@ -1142,10 +1227,19 @@ export class ClientModuleRegistry extends Service {
     if (source === undefined) return this.table.delete(packageName)
     const { clientPath } = source.meta
     const baseline = this.readClientBundle(packageName, clientPath, () => this.captureArtifactBaseline(clientPath))
-    const bundle = this.readClientBundle(packageName, clientPath, () => readFileSync(clientPath))
     // Same executable bytes keep the same rev, so a restart or a source
-    // promotion from an equivalent path preserves the browser cache.
-    const entry = graphRow(packageName, artifactRevision(bundle, clientPath), source.meta)
+    // promotion from an equivalent path preserves the browser cache. The
+    // revision cache is keyed by the bundle's and each chunk's stat identity,
+    // so an unchanged restart re-reads nothing; the bundle bytes are only
+    // loaded when the revision actually moved (or the existing row can't be
+    // reused).
+    let bundle: Buffer | undefined
+    const rev = this.readClientBundle(
+      packageName,
+      clientPath,
+      () => artifactRevision(clientPath, () => (bundle ??= readFileSync(clientPath))),
+    )
+    const entry = graphRow(packageName, rev, source.meta)
     const current = this.table.get(packageName)
     const unchanged = current?.sourceKey === source.sourceKey
       && isDeepStrictEqual(current.meta, source.meta) && isDeepStrictEqual(current.entry, entry)
@@ -1155,7 +1249,7 @@ export class ClientModuleRegistry extends Service {
       loaderName: source.loaderName,
       sourceKey: source.sourceKey,
       meta: source.meta,
-      bundle,
+      bundle: bundle ?? this.readClientBundle(packageName, clientPath, () => readFileSync(clientPath)),
       baseline,
     })
     return true

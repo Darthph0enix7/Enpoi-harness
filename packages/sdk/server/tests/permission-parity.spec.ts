@@ -115,7 +115,8 @@ async function switchAndContinue(path: 'sdk' | 'native', cwd: string) {
     expect(changed?.result).toEqual({ kind: 'success', text: 'preset read-only' })
     const switchEvents = events.slice(beforeSwitch)
     expect(switchEvents.map(event => event.type)).toEqual([
-      'command/run', 'permission/preset', 'sandbox/mode', 'approval/policy', 'agent/inbox/spliced', 'command/done',
+      // Enpoi appends no synthetic approval notice, so no inbox splice.
+      'command/run', 'permission/preset', 'sandbox/mode', 'approval/policy', 'command/done',
     ])
     const beforeNoop = events.length
     const unchanged = await dispatch('/permission read-only')
@@ -179,8 +180,10 @@ it('preserves native permission events, unchanged defaults, and the next model r
     const content = sdk.requests[1]?.messages.flatMap(message => message.content) ?? []
     const texts = content.flatMap(block => block.type === 'text' ? [block.text] : [])
     expect(texts).toContain('PERMISSION_READY')
-    expect(sdk.approvalInputs).toHaveLength(1)
-    expect(content).toEqual(expect.arrayContaining(sdk.approvalInputs.flat()))
+    // Enpoi never injects a synthetic approval-policy user message; the policy
+    // travels through the runtime-context snapshot instead.
+    expect(sdk.approvalInputs).toHaveLength(0)
+    expect(texts.some(text => text.includes('Approval policy: ask.'))).toBe(true)
     expect(texts.some(text => text.includes('Current DSH file policy: read-only.'))).toBe(true)
     expect(texts).not.toContain('/permission read-only')
     expect(texts).not.toContain('preset read-only')
