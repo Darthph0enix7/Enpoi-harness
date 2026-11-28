@@ -70,9 +70,20 @@ async function mount(ctx: Context, config: Config, id = 'agent') {
 }
 
 describe('the tool-presentation row', () => {
-  it('rejects an unsupported presentation mode in configuration', () => {
-    // oxlint-disable-next-line typescript/no-deprecated -- The compatibility schema must reject unsupported modes.
-    expect(() => Config({ mode: 'both' } as never)).toThrow()
+  it('accepts both as a presentation mode', () => {
+    // oxlint-disable-next-line typescript/no-deprecated -- The compatibility schema validates each supported mode.
+    expect(Config({ mode: 'both' } as never)).toEqual({ mode: 'both' })
+  })
+
+  it('presents native schemas and run_code together in both mode', async () => {
+    const ctx = await host()
+    const { agent } = await mount(ctx, { mode: 'both' })
+
+    const assembly = await ctx.systemPrompt.assemble({ scope: agent })
+
+    expect(assembly.tools.map(tool => tool.name).sort()).toEqual(['echo', RUN_CODE_NAME].sort())
+    expect(assembly.sections.find(section => section.name === 'tools:sdk')?.text).toContain('echo')
+    expect(assembly.sections.some(section => section.name === 'tools:ptc-only')).toBe(false)
   })
 
   it('declares the services it uses without holding a PTC runtime hostage', () => {

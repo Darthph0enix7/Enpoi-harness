@@ -2,8 +2,9 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { MessageId, ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { MessageId, ToolCallId, UserMessage } from '@deepseek-ai/dsh-llm'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
 /** Wait failures retain a stable machine-readable reason through tool execution. */
@@ -31,6 +32,7 @@ function waitForInput(
   lifetime: AbortSignal,
   reported: ReportedInput,
   rootCallId: ToolCallId,
+  match?: (message: UserMessage) => boolean,
 ): Promise<{ timedOut: boolean }> {
   lifetime.throwIfAborted()
   if (ctx.agents.get(agent.id) !== agent) {
@@ -49,7 +51,7 @@ function waitForInput(
     }
     const onInput = (): void => {
       const pending = agent.inbox.nextStep
-      if (pending.some(message => seen?.has(message.id) !== true)) {
+      if (pending.some(message => (match === undefined || match(message)) && seen?.has(message.id) !== true)) {
         reported.set(agent, { rootCallId, ids: new Set(pending.map(message => message.id)) })
         finish(() => { resolve({ timedOut: false }) })
       }
@@ -89,11 +91,15 @@ export function registerWaitAgent(ctx: Context): void {
   }, 'subagent-control.waits()')
   ctx.tools.register(defineTool({
     name: 'wait_agent',
-    description: 'Wait for input at your next step, including agent messages, completion notifications, and user steering. Returns immediately if new input is pending. `timedOut: false` means new input is pending. Pending input is delivered to the model after code execution finishes.',
+    description: 'Wait for input at your next step, including agent messages, completion notifications, and user steering. Returns immediately if new input is pending. `timedOut: false` means new input is pending. Pass `agent` to wait only for that named child\'s settlement notice (a foreground wait); without it any new input releases the wait. Pending input is delivered to the model after code execution finishes.',
     parameters: {
       timeout_ms: {
         type: 'integer',
         description: 'Wait duration in milliseconds, from 10000 through 3600000. Defaults to 30000.',
+      },
+      agent: {
+        type: 'string',
+        description: 'Optional child name from list_agents. When set, only that child\'s settlement notice releases the wait, so unrelated steering or other children cannot end it early.',
       },
     },
     output: {
@@ -112,7 +118,17 @@ export function registerWaitAgent(ctx: Context): void {
       if (exec.agent === undefined) {
         throw new AgentWaitError('wait_agent requires a calling agent', 'WAIT_UNAVAILABLE')
       }
-      return await waitForInput(ctx, exec.agent, timeoutMs, exec.signal, lifetime.signal, reported, exec.rootCallId)
+      // A named wait resolves the child once, then matches only settlement
+      // notices whose verified sender is that session. The name is resolved
+      // through the service so an ancestor cannot wait on an unrelated session.
+      const target: SessionId | undefined = args.agent === undefined
+        ? undefined
+        : await ctx.subagents.resolveName(exec.agent, args.agent, exec.signal)
+      const match = target === undefined ? undefined : (message: UserMessage): boolean => {
+        const source = message.source as { readonly kind?: unknown; readonly senderSessionId?: unknown }
+        return source.kind === 'subagent-settled' && source.senderSessionId === target
+      }
+      return await waitForInput(ctx, exec.agent, timeoutMs, exec.signal, lifetime.signal, reported, exec.rootCallId, match)
     },
   }))
 }

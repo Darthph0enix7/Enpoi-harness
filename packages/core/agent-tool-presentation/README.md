@@ -11,7 +11,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Existing [agent presets](../../preset/agent-preset-registry/README.md) can keep using `dsh-agent-tool-presentation` to select whether models see every native tool schema or only `run_code` with a generated SDK. Each preset can choose independently, so native and PTC agents can share one process without sharing tool catalogs. Selecting `ptc` requires a compatible PTC runtime. The `mode` field is required when this package is present, while omitting the package keeps the deployment default.
+Existing [agent presets](../../preset/agent-preset-registry/README.md) can keep using `dsh-agent-tool-presentation` to select whether models see every native tool schema, only `run_code` with a generated SDK, or both forms side by side. Each preset can choose independently, so native and PTC agents can share one process without sharing tool catalogs. Selecting `ptc` requires a compatible PTC runtime. The `mode` field is required when this package is present, while omitting the package keeps the deployment default.
 
 ## Table of Contents
 
@@ -27,7 +27,7 @@ Existing [agent presets](../../preset/agent-preset-registry/README.md) can keep 
 <a id="use-this-package"></a>
 ## Use this package
 
-Add this row to an agent preset to fix how every agent joined to that preset sees its tools. `native` presents each visible tool schema as a function definition; `ptc` presents only the `run_code` transport plus a generated SDK and the rule that only `run_code` may be called directly. Agents that declare nothing inherit the nearest executor mounted in their composition.
+Add this row to an agent preset to fix how every agent joined to that preset sees its tools. `native` presents each visible tool schema as a function definition; `ptc` presents only the `run_code` transport plus a generated SDK and the rule that only `run_code` may be called directly; `both` presents every native schema AND `run_code` with the same SDK, and both direct calls and program subcalls share the guarded execution pipeline. Agents that declare nothing inherit the nearest executor mounted in their composition.
 
 ### Add the row to a preset
 
@@ -39,13 +39,13 @@ Add this row to an agent preset to fix how every agent joined to that preset see
 
 | Field | Default | Meaning |
 |---|---|---|
-| `mode` | required | `native` — every schema; `ptc` — `run_code` plus generated SDK |
+| `mode` | required | `native` — every schema; `ptc` — `run_code` plus generated SDK; `both` — every schema plus `run_code` |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-agent-tool-presentation) is the exhaustive source for every accepted field. `mode` is required rather than defaulted because a preset without this row inherits the deployment default.
 
 ### What PTC mode requires
 
-Selecting `ptc` needs a composed PTC runtime (`ctx.ptcRuntime`) reporting `language: 'typescript'`; [`dsh-ptc-runtime-node`](../../ptc-runtime/ptc-runtime-node/README.md) supplies the shipped provider. Once a runtime is available, the PTC child remains selected and rejects unsupported languages during prompt assembly and execution; it does not fall back to the inherited executor. Before the runtime first becomes available, this compatibility selector leaves the inherited executor active. Mount `dsh-tool-executor-ptc` directly when preset activation must reject a missing runtime.
+Selecting `ptc` or `both` needs a composed PTC runtime (`ctx.ptcRuntime`) reporting `language: 'typescript'`; [`dsh-ptc-runtime-node`](../../ptc-runtime/ptc-runtime-node/README.md) supplies the shipped provider. Once a runtime is available, the PTC child remains selected and rejects unsupported languages during prompt assembly and execution; it does not fall back to the inherited executor. Before the runtime first becomes available, this compatibility selector leaves the inherited executor active. Mount `dsh-tool-executor-ptc` directly when preset activation must reject a missing runtime.
 
 ### One presentation per agent
 

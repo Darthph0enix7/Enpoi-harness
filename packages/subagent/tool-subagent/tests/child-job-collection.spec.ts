@@ -104,9 +104,9 @@ describe('child promoted bash jobs are collectable', () => {
       signal: testToolSignal,
       callId: ToolCallId('dispatch-1'),
       name: 'subagent',
-      // Explorer is deny-only, so the shared floor (which keeps the job
-      // controls) is exactly what this collection test observes.
-      arguments: { role: 'explorer', description: 'long command child', prompt: 'run and collect the long probe' },
+      // The fixer's allowlist keeps the job controls (the explorer's reviewed
+      // read-only surface does not), so a promoted job is collectable here.
+      arguments: { role: 'fixer', description: 'long command child', prompt: 'run and collect the long probe' },
       agent: parent,
     })
 

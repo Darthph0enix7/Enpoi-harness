@@ -2393,7 +2393,7 @@ Source: [`packages/subagent/tool-subagent-control/src/index.ts`](../packages/sub
 
 ### `wait_agent`
 
-Wait for input at your next step, including agent messages, completion notifications, and user steering. Returns immediately if new input is pending. `timedOut: false` means new input is pending. Pending input is delivered to the model after code execution finishes.
+Wait for input at your next step, including agent messages, completion notifications, and user steering. Returns immediately if new input is pending. `timedOut: false` means new input is pending. Pass `agent` to wait only for that named child's settlement notice (a foreground wait); without it any new input releases the wait. Pending input is delivered to the model after code execution finishes.
 
 ```json
 {
@@ -2402,6 +2402,10 @@ Wait for input at your next step, including agent messages, completion notificat
     "timeout_ms": {
       "type": "integer",
       "description": "Wait duration in milliseconds, from 10000 through 3600000. Defaults to 30000."
+    },
+    "agent": {
+      "type": "string",
+      "description": "Optional child name from list_agents. When set, only that child's settlement notice releases the wait, so unrelated steering or other children cannot end it early."
     }
   }
 }

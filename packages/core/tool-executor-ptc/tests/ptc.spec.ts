@@ -2747,6 +2747,50 @@ describe('per-agent presentation', () => {
     expect(native.sections.some(section => section.name === 'tools:sdk')).toBe(false)
   })
 
+  it('presents native schemas and run_code together in direct-native mode', async () => {
+    const { ctx, systemPrompt } = await setup({ mode: 'native' })
+    const calls = registerEcho(ctx)
+    const { scope, agent } = await mintAgentScope(ctx)
+    scope.ctx.tools.setExecutor(new PtcExecutor(scope.ctx, {}, undefined, { directNative: true }))
+
+    const assembly = await systemPrompt.assemble({ scope: agent })
+    expect(assembly.tools.map(tool => tool.name).sort()).toEqual([RUN_CODE_NAME, 'echo'].sort())
+    expect(assembly.sections.find(section => section.name === 'tools:sdk')?.text).toContain('echo')
+    // The collapse rule is false in both mode: native calls do execute.
+    expect(assembly.sections.some(section => section.name === 'tools:ptc-only')).toBe(false)
+
+    const direct = await executeCall(ctx, {
+      signal: testToolSignal,
+      callId: brandString<ToolCallId>('both-direct'),
+      name: 'echo',
+      arguments: { value: 'direct' },
+      agent,
+    })
+    expect(direct.isError).toBe(false)
+    expect(calls).toEqual([{ value: 'direct' }])
+  })
+
+  it('keeps the native surface when the scoped deny vetoes run_code in both mode', async () => {
+    const { ctx, systemPrompt } = await setup({ mode: 'native' })
+    registerEcho(ctx)
+    const { scope, agent } = await mintAgentScope(ctx)
+    scope.ctx.tools.setExecutor(new PtcExecutor(scope.ctx, {}, undefined, { directNative: true }))
+    scope.ctx.tools.restrict({ deny: [RUN_CODE_NAME] })
+
+    const assembly = await systemPrompt.assemble({ scope: agent })
+    expect(assembly.tools.map(tool => tool.name)).toEqual(['echo'])
+    // The veto is executable, not merely hidden: a direct run_code call fails.
+    const denied = await executeCall(ctx, {
+      signal: testToolSignal,
+      callId: brandString<ToolCallId>('both-denied'),
+      name: RUN_CODE_NAME,
+      arguments: { code: 'return 1', description: 'denied' },
+      agent,
+    })
+    expect(denied.isError).toBe(true)
+    expect(denied.error?.info?.code).toBe('UNKNOWN_TOOL')
+  })
+
   it('inherits a STANDING preset scope\'s mode down the chain, agents beside it unaffected', async () => {
     const { bindScopeParent } = await import('@deepseek-ai/dsh-scope')
     const { ctx, systemPrompt } = await setup({ mode: 'native' })

@@ -14,5 +14,6 @@ allowBuilds:
   ssh2: true
 patchedDependencies:
   dsh-compressor@0.1.0: patches/dsh-compressor@0.1.0.patch
+  dsh-context@0.54.4: patches/dsh-context@0.54.4.patch
   dsh-fast@0.2.14: patches/dsh-fast@0.2.14.patch
   '@linxin666/dsh-client-ui-skin-center@0.3.21': patches/@linxin666__dsh-client-ui-skin-center@0.3.21.patch

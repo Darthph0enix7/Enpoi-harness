@@ -25,12 +25,13 @@ export const inject = ['tools']
 export interface Config {
   /**
    * The form this agent's model sees. `native` sends every visible schema,
-   * `ptc` sends only `run_code` plus a generated SDK.
+   * `ptc` sends only `run_code` plus a generated SDK, `both` sends every
+   * visible schema AND `run_code` with the same generated SDK.
    * Required rather than defaulted: the deployment default is what a preset
    * without this row already gets, so an omitted value would mean the row was
    * composed for nothing.
    */
-  mode: 'native' | 'ptc'
+  mode: 'native' | 'ptc' | 'both'
 }
 
 /**
@@ -39,7 +40,7 @@ export interface Config {
  */
 // oxlint-disable-next-line typescript/no-deprecated -- The compatibility schema validates its own deprecated configuration.
 export const Config: z<Config> = z.object({
-  mode: z.union(['native', 'ptc'] as const).required(),
+  mode: z.union(['native', 'ptc', 'both'] as const).required(),
 })
 
 /**
@@ -50,5 +51,19 @@ export const Config: z<Config> = z.object({
  */
 // oxlint-disable-next-line typescript/no-deprecated -- The compatibility plugin still accepts this configuration.
 export function apply(ctx: Context, config: Config): void {
-  ctx.plugin(config.mode === 'native' ? NativeToolExecutor : PtcToolExecutor)
+  if (config.mode === 'native') {
+    ctx.plugin(NativeToolExecutor)
+    return
+  }
+  if (config.mode === 'both') {
+    // `both` is one executor, not two: the presentation selector still
+    // registers exactly one executor per scope. The PTC executor in
+    // direct-native mode presents every visible schema beside `run_code`, and
+    // both direct calls and program subcalls go through the same pipeline.
+    ctx.inject(['ptcRuntime', 'systemPrompt'], (runtimeCtx: Context) => {
+      runtimeCtx.tools.setExecutor(new PtcToolExecutor.PtcExecutor(runtimeCtx, {}, undefined, { directNative: true }))
+    })
+    return
+  }
+  ctx.plugin(PtcToolExecutor)
 }

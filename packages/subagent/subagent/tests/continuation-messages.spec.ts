@@ -91,6 +91,27 @@ describe('continuable settlement content', () => {
     })
   })
 
+  it('names the provider failure code in the ordinary named settlement notice', () => {
+    const message = createSettlementMessage(childId, {
+      stopReason: 'error',
+      failure: { code: 'RATE_LIMIT' },
+      output: [{ type: 'text', text: 'partial report' }],
+    }, { limits, childName: 'agent-1', continuable: true })
+
+    expect(message.content[0]).toEqual({
+      type: 'text',
+      text: 'Background subagent agent-1 failed before it finished (code: RATE_LIMIT).',
+    })
+    expect(message.content).toContainEqual({ type: 'text', text: 'partial report' })
+    expect(message.source).toEqual({
+      kind: 'subagent-settled',
+      form: 'notice',
+      summary: boundContextSummary('Background subagent agent-1 failed before it finished (code: RATE_LIMIT).'),
+      stopReason: 'error',
+      senderSessionId: childId,
+    })
+  })
+
   it('bounds and sanitizes the failure diagnostic without reasoning or credentials', () => {
     const secret = 'sk-abcdefghijklmnop '
     const long = `${secret}${'x'.repeat(4_000)}`

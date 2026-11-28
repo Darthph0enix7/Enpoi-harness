@@ -51,15 +51,20 @@ import {
 } from '../src/client/permissions-model.ts'
 import { buildMirrorData, buildRepoMirrorData, checkMirror, mirrorPaths } from '../scripts/generate-permissions-mirror.ts'
 
-/** The eleven roster tools classified by the host on 2026-10-02. */
+/**
+ * The integrated roster tools the shipped operator inventory advertises.
+ * `exit_plan_mode` is deliberately absent: plan-mode registers it with a
+ * step-time condition (advertised only while a plan-mode step is active), so
+ * the default inventory fixture does not carry it.
+ */
 const INTEGRATED_TOOLS = [
-  'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'ralph', 'workflow',
-  'tool_groups', 'cordis_inspect_list', 'cordis_inspect_query', 'plugin_manager',
+  'create_goal', 'get_goal', 'update_goal', 'ralph', 'workflow',
+  'tool_groups', 'cordis_inspect', 'plugin_manager',
   'council_register',
 ] as const
 
 /** The tools the creator tool group presents to the creator seat alone. */
-const CREATOR_ONLY: readonly string[] = ['cordis_inspect_list', 'cordis_inspect_query', 'plugin_manager']
+const CREATOR_ONLY: readonly string[] = ['cordis_inspect', 'plugin_manager']
 
 /** The first-party on-demand peer family the host documents as exempt. */
 const PEER_TOOLS = ['peer_status', 'peer_sessions', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel'] as const

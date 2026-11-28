@@ -11,7 +11,7 @@ kind: "package-reference"
 
 ## 概述
 
-现有 [agent preset](../../preset/agent-preset-registry/README.zh.md) 可以继续使用 `dsh-agent-tool-presentation`，选择模型看到全部原生工具 schema，还是只有带生成 SDK 的 `run_code`。每个 preset 可独立选择，因此 native 与 PTC agent 可以共享同一进程，而不共享工具目录。选择 `ptc` 需要兼容的 PTC 运行时。使用本包时 `mode` 字段为必填；省略本包则沿用部署默认值。
+现有 [agent preset](../../preset/agent-preset-registry/README.zh.md) 可以继续使用 `dsh-agent-tool-presentation`，选择模型看到全部原生工具 schema、只有带生成 SDK 的 `run_code`，还是两种形式并存。每个 preset 可独立选择，因此 native 与 PTC agent 可以共享同一进程，而不共享工具目录。选择 `ptc` 需要兼容的 PTC 运行时。使用本包时 `mode` 字段为必填；省略本包则沿用部署默认值。
 
 ## 目录
 
@@ -27,7 +27,7 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用本包
 
-把这一行加入 agent preset，以固定每个加入该 preset 的 agent 看到其工具的方式。`native` 以函数定义的形式呈现每个可见工具 schema；`ptc` 只呈现 `run_code` 传输、一份生成的 SDK 以及「只有 `run_code` 可被直接调用」这条规则。未作声明的 agent 继承组合中最近的执行器。
+把这一行加入 agent preset，以固定每个加入该 preset 的 agent 看到其工具的方式。`native` 以函数定义的形式呈现每个可见工具 schema；`ptc` 只呈现 `run_code` 传输、一份生成的 SDK 以及「只有 `run_code` 可被直接调用」这条规则；`both` 同时呈现每个原生 schema 与 `run_code`（共享同一份 SDK），直接调用与程序内子调用走同一套受保护执行管线。未作声明的 agent 继承组合中最近的执行器。
 
 ### 把这一行加入 preset
 
@@ -39,13 +39,13 @@ kind: "package-reference"
 
 | 字段 | 默认值 | 含义 |
 |---|---|---|
-| `mode` | 必填 | `native`——每个 schema；`ptc`——`run_code` 加生成 SDK |
+| `mode` | 必填 | `native`——每个 schema；`ptc`——`run_code` 加生成 SDK；`both`——每个 schema 加 `run_code` |
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-agent-tool-presentation)是每个受支持字段的穷尽式真源。`mode` 是必填而非有默认值，因为不带这一行的 preset 会继承部署默认值。
 
 ### PTC 模式需要什么
 
-选择 `ptc` 需要已组合的 PTC 运行时（`ctx.ptcRuntime`）报告 `language: 'typescript'`；[`dsh-ptc-runtime-node`](../../ptc-runtime/ptc-runtime-node/README.zh.md)提供已发布的提供方。运行时可用后，PTC 子插件保持选中，并在提示词组装与执行时拒绝不支持的语言，不回落到继承的执行器。在运行时首次可用之前，此兼容选择器会保留继承的执行器。若需要在 preset 激活时拒绝缺少运行时的配置，请直接挂载 `dsh-tool-executor-ptc`。
+选择 `ptc` 或 `both` 需要已组合的 PTC 运行时（`ctx.ptcRuntime`）报告 `language: 'typescript'`；[`dsh-ptc-runtime-node`](../../ptc-runtime/ptc-runtime-node/README.zh.md)提供已发布的提供方。运行时可用后，PTC 子插件保持选中，并在提示词组装与执行时拒绝不支持的语言，不回落到继承的执行器。在运行时首次可用之前，此兼容选择器会保留继承的执行器。若需要在 preset 激活时拒绝缺少运行时的配置，请直接挂载 `dsh-tool-executor-ptc`。
 
 ### 每个 agent 只声明一次呈现方式
 

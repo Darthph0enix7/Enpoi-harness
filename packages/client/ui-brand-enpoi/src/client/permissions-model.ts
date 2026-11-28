@@ -118,7 +118,7 @@ export const CORE_PERMISSION_TOOLS: readonly string[] = [
   'roundtable', 'chorus', 'memory_save', 'memory_search', 'memory_rescind',
   'memory_confirm', 'ask_user_question',
   'send_message', 'list_agents', 'interrupt_agent',
-  'mcp', 'council_register', 'cordis_inspect_list', 'cordis_inspect_query', 'plugin_manager',
+  'mcp', 'council_register', 'cordis_inspect', 'plugin_manager',
 ]
 
 /**

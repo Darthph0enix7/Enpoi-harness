@@ -93,9 +93,11 @@ describe('shared keep list against the child tool restriction', () => {
     )
     const result = await callSubagent(ctx, { description: 'Map the delegation surface', prompt: 'work', role: 'explorer' })
     expect(result.isError).toBe(false)
-    expect(seen?.toolFilter?.allow).toEqual(['read'])
+    // The explorer's explicit built-in allowlist unions with the configured
+    // allow list; `withoutKeepTools` leaves the keep union empty.
+    expect(seen?.toolFilter?.allow).toEqual(['read', 'bash', 'grep'])
     const { childCtx, child } = await mintChildScope(ctx, 'configured-explorer-child')
     expect(() => applyChildComposition(childCtx, fakeAgent('parent'), { toolFilter: seen!.toolFilter! })).not.toThrow()
-    expect(ctx.tools.schemas(child).map(row => row.name)).toEqual(['read'])
+    expect(ctx.tools.schemas(child).map(row => row.name).sort()).toEqual(['bash', 'grep', 'read'])
   })
 })

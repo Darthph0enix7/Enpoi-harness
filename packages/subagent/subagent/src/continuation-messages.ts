@@ -721,7 +721,12 @@ function richSettlementSummary(
  * @param continuable - whether the child accepts a later message.
  * @returns the model-facing opening line of the settlement notice.
  */
-function settlementSummary(childName: string, stopReason: SubagentResult['stopReason'], continuable: boolean): string {
+function settlementSummary(
+  childName: string,
+  stopReason: SubagentResult['stopReason'],
+  continuable: boolean,
+  failureCode?: string,
+): string {
   const subject = `Background subagent ${childName}`
   switch (stopReason) {
     case 'completed':
@@ -735,7 +740,7 @@ function settlementSummary(childName: string, stopReason: SubagentResult['stopRe
     case 'refusal':
       return `${subject} declined the task.`
     case 'error':
-      return `${subject} failed before it finished.`
+      return `${subject} failed before it finished${failureCode === undefined ? '' : ` (code: ${failureCode})`}.`
     /* v8 ignore next 4 -- merge-extensible stop reason; an unnameable ending is unfinished. */
     default:
       return `${subject} ended abnormally (${String(stopReason)}) before it finished.`
@@ -808,9 +813,19 @@ export function createSettlementMessage(
 
   const terminal = terminalOrName
   const options = optionsOrTerminal as SettlementMessageOptions
+  // An UNKNOWN code adds nothing to "failed": keep the ordinary completion
+  // form clean when the log recorded no provider reason.
+  const namedFailureCode = terminal.failure === undefined
+    ? undefined
+    : diagnosticCode(terminal.failure.code)
   const summary = options.childName === undefined
     ? richSettlementSummary(childId, terminal, options.flushFailed ?? false)
-    : `${settlementSummary(options.childName, terminal.stopReason, options.continuable ?? true)}`
+    : `${settlementSummary(
+      options.childName,
+      terminal.stopReason,
+      options.continuable ?? true,
+      namedFailureCode === 'UNKNOWN' ? undefined : namedFailureCode,
+    )}`
       + (options.flushFailed === true
         ? ' Its final session flush failed, so its persisted state may be stale.'
         : '')

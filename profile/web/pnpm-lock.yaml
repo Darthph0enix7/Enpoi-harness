@@ -7,6 +7,7 @@ settings:
 patchedDependencies:
   '@linxin666/dsh-client-ui-skin-center@0.3.21': fdb6b41505d20ccd31107ba4a3f3cc1e755afaa3a823ef62a47a2c1b1b3bab2c
   dsh-compressor@0.1.0: 4afd979922c95ae4e811abdd299f11b76d25afa72ddebc6609506d11be42a5d0
+  dsh-context@0.54.4: e401b489ca848c08d60373e202c921624bd87f73f66f25bdf1f694f86c35e79c
   dsh-fast@0.2.14: 1c83147d84bee58c1512878f7f669131aac1710890138724a76b4df68d344ba6
 
 importers:
@@ -30,7 +31,7 @@ importers:
         version: 0.1.0(patch_hash=4afd979922c95ae4e811abdd299f11b76d25afa72ddebc6609506d11be42a5d0)
       dsh-context:
         specifier: 0.54.4
-        version: 0.54.4
+        version: 0.54.4(patch_hash=e401b489ca848c08d60373e202c921624bd87f73f66f25bdf1f694f86c35e79c)
       dsh-context-lens:
         specifier: 0.3.1
         version: 0.3.1
@@ -1029,7 +1030,7 @@ packages:
     resolution: {integrity: sha512-Kfg3T6d6qhwi/qLVVRNKFxhcGWG7QUNhDjWG3HZw5A6sxws3ZNInCnx67JileueU+UDmRsapIXFLVDMO6MhfqA==}
     engines: {node: '>=20.19.0'}
 
-  dsh-context@0.54.4:
+  dsh-context@0.54.4(patch_hash=e401b489ca848c08d60373e202c921624bd87f73f66f25bdf1f694f86c35e79c):
     resolution: {integrity: sha512-pljLODLiK41N1BiOQPNa/6BwtWtit1WjXTXie67GeWdpRzO67yVFQx4JIyNpGPhKqELeegOBr9M0gvKjUC+b6w==}
     engines: {node: ^22.19.0 || >=24.0.0}
     peerDependencies:
@@ -2211,7 +2212,7 @@ snapshots:
     dependencies:
       zod: 4.6.5
 
-  dsh-context@0.54.4:
+  dsh-context@0.54.4(patch_hash=e401b489ca848c08d60373e202c921624bd87f73f66f25bdf1f694f86c35e79c):
     dependencies:
       zod: 4.6.5
 

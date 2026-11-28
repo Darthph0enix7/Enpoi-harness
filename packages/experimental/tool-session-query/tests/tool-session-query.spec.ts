@@ -612,6 +612,17 @@ describe('workspace authority and lineage redaction', () => {
     expect(text(denied)).not.toContain('session "outside"')
   })
 
+  it('reads a continuable child session transcript by id in the same workspace', async () => {
+    const mounted = await mount()
+    const child = createSession(mounted.ctx, 'child-target', '/work', 20, mounted.caller.id)
+    openStep(child, 'child evidence')
+
+    const read = await mounted.call('session_event_read', { session_id: 'child-target', seq: 1 })
+
+    expect(read.isError).toBe(false)
+    expect(text(read)).toContain('child evidence')
+  })
+
   it('allows only self for a null-cwd caller and denies cross-session search', async () => {
     const mounted = await mount({}, null)
     const own = await mounted.call('session_trace', {})

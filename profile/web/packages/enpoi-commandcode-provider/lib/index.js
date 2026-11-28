@@ -1754,9 +1754,11 @@ function apply(ctx, config = {}) {
       };
     }
   });
-  ctx.on("internal/config", function(_raw, next) {
-    const raw = next();
-    if (this !== ctx.fiber) return raw;
+  ctx.on("internal/config", function(first, next) {
+    const merged = typeof first === "object" && first !== null && "runtime" in first;
+    const owner = merged ? first : this;
+    const raw = (merged ? next : first)();
+    if (owner !== ctx.fiber) return raw;
     parseProfiles(providersOf(raw));
     return raw;
   });

@@ -2366,7 +2366,7 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
 
 ### `wait_agent`
 
-等待下一步可处理的输入，包括 Agent 消息、完成通知和用户引导。有新的待处理输入时立即返回。`timedOut: false` 表示有新输入待处理。待处理输入会在代码执行结束后交付给模型。
+等待下一步可处理的输入，包括 Agent 消息、完成通知和用户引导。有新的待处理输入时立即返回。`timedOut: false` 表示有新输入待处理。传入 `agent` 时只等待该命名子级的结算通知（前台等待）；不传则任何新输入都会结束等待。待处理输入会在代码执行结束后交付给模型。
 
 ```json
 {
@@ -2375,6 +2375,10 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
     "timeout_ms": {
       "type": "integer",
       "description": "Wait duration in milliseconds, from 10000 through 3600000. Defaults to 30000."
+    },
+    "agent": {
+      "type": "string",
+      "description": "Optional child name from list_agents. When set, only that child's settlement notice releases the wait, so unrelated steering or other children cannot end it early."
     }
   }
 }

@@ -76,7 +76,7 @@ describe.skipIf(MODE === 'record')('web e2e: compact Tool details', () => {
     await changedTodos.getByText('1 added · 1 updated · 1 removed', { exact: true }).waitFor()
     for (const summary of await page.locator('[data-tool] details > summary').all()) await summary.click()
     await page.locator('[data-tool="create_goal"]').getByText('Awaiting continuation', { exact: true }).waitFor()
-    const schema = page.locator('[data-tool="cordis_inspect_list"] pre').first()
+    const schema = page.locator('[data-tool="cordis_inspect"] pre').first()
     await expect.poll(() => schema.textContent()).toContain('"properties"')
     const callIds = [
       ...Array.from({ length: 3 }, (_, index) => `details-call-${index + 1}`),

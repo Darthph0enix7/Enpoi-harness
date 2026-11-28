@@ -45,9 +45,9 @@ const SHARED_DENY = [
   'whiteboard_unpin',
   'whiteboard_forget',
   'plugin_manager',
-  'cordis_inspect_list',
-  'cordis_inspect_query',
+  'cordis_inspect',
   'review_run',
+  'fast_report',
 ]
 
 // Operator default: every sub-agent may run bash, use skills, search/write
@@ -57,15 +57,12 @@ const SHARED_DENY = [
 // subagent survives its shared floor, like the Oracle's.
 const SHARED_DENY_DELEGATING = SHARED_DENY.filter(name => name !== 'subagent')
 
-/** The explorer's built-in deny extras; every other shipped role is allowlisted. */
-const EXPLORER_EXTRAS = ['edit', 'write', 'str_replace_editor']
-
 /**
  * The built-in allowlist after the spawn path's live-registry audit. The test
  * composition registers only {@link TEST_REGISTERED_TOOLS} plus this plugin's
  * own `subagent` tool, so every other built-in name is dropped with a warning.
  */
-function auditedBuiltin(role: 'librarian' | 'fixer' | 'designer' | 'oracle'): string[] {
+function auditedBuiltin(role: 'librarian' | 'fixer' | 'designer' | 'explorer' | 'oracle'): string[] {
   const known = new Set<string>([...TEST_REGISTERED_TOOLS, 'subagent'])
   return ROLE_CHILD_ALLOW[role]!.filter(name => known.has(name))
 }
@@ -96,11 +93,19 @@ describe('dsh-tool-subagent per-child tool filter', () => {
     ['explorer (named)', 'Explorer: map the delegation surface'],
     ['explorer (review signal)', 'Review the parser diff'],
     ['explorer (audit signal)', 'Audit the migration plan'],
-  ])('denies the shared worker set plus %s mutations at spawn', async (_role, description) => {
+  ])('scopes %s to its read-only allowlist plus the shared floor', async (_role, description) => {
     const request = await captureRequest('explorer', description)
-    // The explorer is deny-only: its surface is the shared floor plus the
-    // mutation veto, with no allowlist to widen it.
-    expect(request.toolFilter).toEqual({ deny: [...SHARED_DENY, ...EXPLORER_EXTRAS] })
+    // Pre-merge intent: the Explorer is a READ-ONLY investigator. Its explicit
+    // allowlist (not the old deny-only floor) is what removes council, MCP,
+    // tool-group, memory-curation, and mutation controls.
+    expect(request.toolFilter?.allow).toEqual([...new Set([...auditedBuiltin('explorer'), ...SHARED_CHILD_KEEP])])
+    expect(request.toolFilter?.allow).not.toContain('edit')
+    expect(request.toolFilter?.allow).not.toContain('write')
+    expect(request.toolFilter?.allow).not.toContain('council_register')
+    expect(request.toolFilter?.allow).not.toContain('request_evidence')
+    expect(request.toolFilter?.allow).not.toContain('mcp')
+    expect(request.toolFilter?.allow).not.toContain('tool_groups')
+    expect(request.toolFilter?.deny).toEqual(SHARED_DENY)
   })
 
   it.each([
@@ -184,6 +189,11 @@ describe('dsh-tool-subagent per-child tool filter', () => {
       'memory_search', 'read', 'read_image', 'request_evidence', 'skill', 'subagent',
       'todo_write', 'web_search', 'whiteboard_read', 'write',
     ])
+    expect(ROLE_CHILD_ALLOW.explorer).toEqual([
+      'bash', 'custom_research-fetch', 'custom_research-verify', 'glob', 'grep',
+      'memory_save', 'memory_search', 'read', 'read_image', 'session_event_read',
+      'session_event_search', 'session_search', 'skill', 'todo_write', 'web_fetch',
+    ])
   })
 
   it('merges an existing configured deny list first and de-duplicates the union', async () => {
@@ -196,10 +206,10 @@ describe('dsh-tool-subagent per-child tool filter', () => {
       'bash',
       'send_message',
       'dangerous',
-      ...SHARED_DENY.filter(name => name !== 'send_message'),
-      ...EXPLORER_EXTRAS.filter(name => name !== 'bash'),
+      ...SHARED_DENY.filter(name => name !== 'send_message' && name !== 'bash'),
     ])
     expect(new Set(deny).size).toBe(deny.length)
+    expect(request.toolFilter?.allow).toEqual([...new Set([...auditedBuiltin('explorer'), ...SHARED_CHILD_KEEP])])
   })
 
   it('advertises the read-only whiteboard to every role and denies its mutations', async () => {
@@ -232,13 +242,14 @@ describe('dsh-tool-subagent per-child tool filter', () => {
   })
 
   it('preserves a configured allow list while composing the deny policy', async () => {
-    // The explorer is deny-only: the configured allow list passes through and
-    // the composed deny list appends the shared floor plus the role extras.
+    // The explorer's explicit allowlist is unioned with a configured allow
+    // list; the composed deny list appends the shared floor (the old role
+    // extras are unnecessary once the allow mask names the surface).
     const request = await captureRequest('explorer', 'Explorer: map the delegation surface', {
       toolFilter: { allow: ['read'], deny: ['dangerous'] },
     })
-    expect(request.toolFilter?.allow).toEqual(['read', ...SHARED_CHILD_KEEP])
-    expect(request.toolFilter?.deny).toEqual(['dangerous', ...SHARED_DENY, ...EXPLORER_EXTRAS])
+    expect(request.toolFilter?.allow).toEqual(['read', ...new Set([...auditedBuiltin('explorer').filter(name => name !== 'read'), ...SHARED_CHILD_KEEP])])
+    expect(request.toolFilter?.deny).toEqual(['dangerous', ...SHARED_DENY])
   })
 
   it('lets the permissions allowlist win over the registry tools.available', async () => {
@@ -301,10 +312,7 @@ describe('dsh-tool-subagent per-child tool filter', () => {
     })
     const deny = request.toolFilter?.deny ?? []
     expect(deny).not.toContain('roundtable')
-    expect(deny).toEqual([
-      ...SHARED_DENY.filter(name => name !== 'roundtable'),
-      ...EXPLORER_EXTRAS,
-    ])
+    expect(deny).toEqual(SHARED_DENY.filter(name => name !== 'roundtable'))
   })
 
   it('appends extendBuiltins shared deny additions after the compiled floor', async () => {
@@ -313,7 +321,7 @@ describe('dsh-tool-subagent per-child tool filter', () => {
         extendBuiltins: { sharedDeny: { add: ['dangerous_probe'] } },
       },
     })
-    expect(request.toolFilter?.deny).toEqual([...SHARED_DENY, 'dangerous_probe', ...EXPLORER_EXTRAS])
+    expect(request.toolFilter?.deny).toEqual([...SHARED_DENY, 'dangerous_probe'])
   })
 
   it('applies extendBuiltins sharedKeep edits to the keep union', async () => {
@@ -323,7 +331,7 @@ describe('dsh-tool-subagent per-child tool filter', () => {
         extendBuiltins: { sharedKeep: { remove: ['whiteboard_read'] } },
       },
     })
-    expect(request.toolFilter?.allow).toEqual(['read', 'compressor_retrieve'])
+    expect(request.toolFilter?.allow).toEqual([...new Set(['read', ...auditedBuiltin('explorer').filter(name => name !== 'read'), 'compressor_retrieve'])])
   })
 
   it('audits extendBuiltins sharedKeep additions against the live registry', async () => {
@@ -345,7 +353,7 @@ describe('dsh-tool-subagent per-child tool filter', () => {
     ctx.logger.warn = (message: unknown) => { warnings.push(String(message)) }
     const result = await callSubagent(ctx, { role: 'explorer', description: 'Explorer: map the delegation surface', prompt: 'work' })
     expect(result.isError).toBe(false)
-    expect(seen?.toolFilter?.allow).toEqual(['read', ...SHARED_CHILD_KEEP])
+    expect(seen?.toolFilter?.allow).toEqual([...new Set(['read', ...auditedBuiltin('explorer').filter(name => name !== 'read'), ...SHARED_CHILD_KEEP])])
     expect(seen?.toolFilter?.allow).not.toContain('custom_board')
     expect(warnings.filter(message => message.includes('"custom_board"'))).toHaveLength(1)
     expect(warnings[0]).toContain('child keep list')
@@ -483,11 +491,35 @@ describe('dsh-tool-subagent per-child tool filter', () => {
       warn: (): void => {},
     }
     const explorer = tool.childToolFilter(undefined, undefined, 'explorer', registry['explorer']!, audit)
-    expect(explorer.allow).toBeUndefined()
-    expect(explorer.deny).toEqual([...SHARED_DENY, ...EXPLORER_EXTRAS])
+    expect(explorer.allow).toEqual([...new Set([...auditedBuiltin('explorer'), ...SHARED_CHILD_KEEP])])
+    expect(explorer.deny).toEqual(SHARED_DENY)
     const fixer = tool.childToolFilter(undefined, undefined, 'fixer', registry['fixer']!, audit)
     expect(fixer.allow).toEqual([...auditedBuiltin('fixer'), ...SHARED_CHILD_KEEP])
     expect(fixer.deny).toEqual(SHARED_DENY)
+  })
+
+  it('grants the Team board only to generic workers while the live registry registers it', () => {
+    const registry = tool.listRoleRegistry(undefined)
+    const teamKnown = {
+      isKnown: (name: string): boolean => name.startsWith('team_task_'),
+      warn: (): void => {},
+    }
+    const teamTools = ['team_task_create', 'team_task_get', 'team_task_list', 'team_task_update']
+    for (const role of ['fixer', 'designer', 'explorer', 'librarian'] as const) {
+      const filter = tool.childToolFilter(undefined, undefined, role, registry[role]!, teamKnown)
+      expect(filter.allow, `${role} must join the Team board`).toEqual(expect.arrayContaining(teamTools))
+      // send_message stays on the shared floor: one report per child.
+      expect(filter.deny).toContain('send_message')
+    }
+    // A reviewer child is not a teammate.
+    const oracle = tool.childToolFilter(undefined, undefined, 'oracle', registry['oracle']!, teamKnown)
+    for (const name of teamTools) expect(oracle.allow).not.toContain(name)
+    // When Team mode is off the names are not registered and are omitted.
+    const off = tool.childToolFilter(undefined, undefined, 'fixer', registry['fixer']!, {
+      isKnown: (name: string): boolean => (TEST_REGISTERED_TOOLS as readonly string[]).includes(name) || name === 'subagent',
+      warn: (): void => {},
+    })
+    for (const name of teamTools) expect(off.allow).not.toContain(name)
   })
 
   it('refuses a capability-less provider loudly instead of running it with the parent surface', async () => {

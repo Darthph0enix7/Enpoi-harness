@@ -198,7 +198,7 @@ describe('permissions availability eye', () => {
   it('presents the creator-only tools as available to the creator seat alone', async () => {
     await mount(
       { permissions: { defaults: { unknownTools: 'ask' } } },
-      ['read', 'plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query'],
+      ['read', 'plugin_manager', 'cordis_inspect'],
     )
 
     // The creator pre-attaches the creator tool group, so its family row (the

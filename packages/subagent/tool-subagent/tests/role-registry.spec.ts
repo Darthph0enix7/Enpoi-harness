@@ -286,7 +286,8 @@ describe('dsh-tool-subagent settings role registry', () => {
     expect(request.persona).not.toContain('You are the Oracle')
     expect(request.label).toBe('Explorer: Oracle: architecture review')
     expect(request.toolFilter?.deny).toContain('subagent')
-    expect(request.toolFilter?.deny).toContain('edit')
+    // The Explorer's explicit read-only allowlist excludes mutation tools.
+    expect(request.toolFilter?.allow).not.toContain('edit')
   })
 
   it('does not route an explicit role through a text-named role\'s persona route', async () => {

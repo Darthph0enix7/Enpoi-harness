@@ -379,11 +379,17 @@ export const SHARED_CHILD_DENY: readonly string[] = [
   'whiteboard_forget',
   // Harness authoring (creator seat) and reviewer-exec (reviewer seats): the
   // pre-execute guards refuse them for delegated children, so no child catalog
-  // may carry them.
+  // may carry them. Upstream merged the fork's two `cordis_inspect_*` tools
+  // into the single `cordis_inspect` name.
   'plugin_manager',
-  'cordis_inspect_list',
-  'cordis_inspect_query',
+  'cordis_inspect',
   'review_run',
+  // dsh-fast's `fast_report` is a root Session performance card (session load,
+  // spill/compaction, context share, cache hit rate). It has no recipient and
+  // cannot relay to the parent, but a delegated worker still reports ONCE
+  // through its settlement notice — the diagnostics card is main-session
+  // instrumentation, not a second completion channel.
+  'fast_report',
 ]
 
 /**
@@ -408,6 +414,25 @@ export const SHARED_CHILD_KEEP: readonly string[] = [
   'whiteboard_read',
   'compressor_retrieve',
 ]
+
+/**
+ * Agent Teams shared-board controls. Upstream registers them conditionally on
+ * the root Session's Team mode (`tool-agent-team`), so they are never in a
+ * child catalog unless Team mode is on. A generic worker that IS a teammate
+ * needs them to claim and complete its shared task, but only the four generic
+ * worker roles: specialist reviewer/council/evidence children stay off the
+ * board. `send_message` stays on {@link SHARED_CHILD_DENY} — a teammate's one
+ * report is its settlement notice, not a second parent relay.
+ */
+const TEAM_TASK_TOOLS: readonly string[] = [
+  'team_task_create',
+  'team_task_get',
+  'team_task_list',
+  'team_task_update',
+]
+
+/** Generic worker roles that may participate in a Team board. */
+const TEAM_WORKER_ROLES: ReadonlySet<string> = new Set(['fixer', 'designer', 'explorer', 'librarian'])
 
 /**
  * Extra tools denied per selected specialist role, unioned with
@@ -489,6 +514,27 @@ export const ROLE_CHILD_ALLOW: Readonly<Record<string, readonly string[]>> = Obj
     'skill', // Load a design/UI skill the task names.
     'todo_write', // Track a multi-file interface pass.
     'write', // Create the components and stylesheets the pass adds.
+  ]),
+  explorer: Object.freeze([
+    // Pre-merge intent (and the fork's BUILT_ROLE_SURFACE): the Explorer is a
+    // READ-ONLY investigator. This is an explicit surface, not the old
+    // deny-only floor that leaked council/mcp/tool-group/memory-mutation
+    // controls into a "map the codebase" child.
+    'bash', // Read-only analysis: git log/show, wc, tree; never a mutation.
+    'custom_research-fetch', // Archive a public source without pasting it in.
+    'custom_research-verify', // Mechanically verify a claim against its source.
+    'glob', // Resolve the files a structural question spans.
+    'grep', // Locate definitions, call sites, and usages.
+    'memory_save', // Record a durable finding for the orchestrator.
+    'memory_search', // Consult prior findings before re-mapping.
+    'read', // Read the code being explained.
+    'read_image', // Inspect a screenshot or diagram named by the task.
+    'session_event_read', // Read an exact earlier seq of THIS child's log.
+    'session_event_search', // Find an earlier event in THIS child's log.
+    'session_search', // Find a prior session's finding.
+    'skill', // Load a workspace/analysis skill the task names.
+    'todo_write', // Track a multi-file investigation.
+    'web_fetch', // Read a public page the question points at.
   ]),
   fixer: Object.freeze([
     'bash', // Run builds/tests and inspect the tree the fix touches.
@@ -873,6 +919,13 @@ export function childToolFilter(
     audit,
   ).filter(name => name !== RUN_CODE_NAME)
   const keepTool = (name: string): boolean => keep.includes(name)
+  // Agent Teams is opt-in per root Session. The board tools are probed like
+  // every other profile-provided name: when Team mode is off they are not in
+  // the live registry, so they are simply absent from the composed surface
+  // instead of warning (their presence is expected to vary per session).
+  const teamSurface = TEAM_WORKER_ROLES.has(role)
+    ? TEAM_TASK_TOOLS.filter(name => audit.isKnown(name))
+    : []
   // The Oracle and the Librarian are the children allowed to delegate
   // (operator design: the reviewer spawns its own researchers; the librarian's
   // deep research dial fans out to leaf readers). Every other role keeps the
@@ -907,7 +960,7 @@ export function childToolFilter(
       .filter(name => name !== RUN_CODE_NAME)
     return {
       ...configured,
-      allow: [...new Set([...configured?.allow ?? [], ...storedSurface, ...keep])],
+      allow: [...new Set([...configured?.allow ?? [], ...storedSurface, ...keep, ...teamSurface])],
       deny: [...new Set([...configured?.deny ?? [], ...sharedDeny, ...roleToolDenies(document, role)])],
     }
   }

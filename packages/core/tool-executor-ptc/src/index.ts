@@ -14,20 +14,47 @@ import { CodeResetFailedError } from './errors.ts'
 
 const PTC_ONLY_INSTRUCTION = `\`${RUN_CODE_NAME}\` is the only tool you can call directly — a tool call naming any other tool fails. Reach every tool the SDK declares below from inside the program.`
 
+/**
+ * Options for an executor built directly rather than through the plugin row.
+ * The plugin always selects the pure program-only surface; the presentation
+ * selector's deprecated `both` mode constructs the direct variant.
+ */
+export interface PtcExecutorOptions {
+  /**
+   * Also present every visible capability as a direct native call beside
+   * `run_code`. A direct call and a program subcall then share the same
+   * guarded pipeline, so `tools/pre-execute`, approvals, scoped restrictions,
+   * and the registered tool body all behave identically.
+   */
+  readonly directNative?: boolean
+}
+
 /** Runs programs whose nested tool calls use the shared guarded invocation pipeline. */
 export class PtcExecutor implements ToolExecutor {
   readonly sections: readonly ToolPromptSection[]
   private readonly pipeline: ToolExecutionPipeline
   private readonly config: Config
+  private readonly directNative: boolean
   private ptcTransport: ToolDefinition | undefined
   private readonly calls: PtcCalls
 
-  constructor(private readonly ctx: Context, config: Partial<Config> = {}, private readonly maxParallel: () => number = () => 10) {
+  constructor(
+    private readonly ctx: Context,
+    config: Partial<Config> = {},
+    private readonly maxParallel: () => number = () => 10,
+    options: PtcExecutorOptions = {},
+  ) {
     this.config = Config(config)
     this.calls = new PtcCalls(ctx)
+    this.directNative = options.directNative === true
     const tools = ctx.tools
     this.sections = [
-      { name: 'tools:ptc-only', order: ctx.systemPrompt.getSectionOrder('PTC_ONLY'), text: PTC_ONLY_INSTRUCTION, interpolate: false },
+      // The collapse rule is false in `both`: native calls execute there, so
+      // stating "run_code is the only tool" would make the model avoid tools
+      // the same prompt advertises. The SDK section stays in both modes.
+      ...this.directNative
+        ? []
+        : [{ name: 'tools:ptc-only', order: ctx.systemPrompt.getSectionOrder('PTC_ONLY'), text: PTC_ONLY_INSTRUCTION, interpolate: false }],
       { name: 'tools:sdk', order: ctx.systemPrompt.getSectionOrder('TOOLS_SDK'), text: tools => this.renderSdk(tools), interpolate: false },
     ]
     this.pipeline = new ToolExecutionPipeline(ctx, {
@@ -37,7 +64,7 @@ export class PtcExecutor implements ToolExecutor {
       get: (name, scope, toolSet) => name === RUN_CODE_NAME
         ? (tools.denies(RUN_CODE_NAME, scope) ? undefined : this.requirePtcTransport())
         : tools.executable(name, scope, toolSet),
-      reject: (name, nested) => !nested && name !== RUN_CODE_NAME
+      reject: (name, nested) => !this.directNative && !nested && name !== RUN_CODE_NAME
         ? new ToolNotFoundError(name, `only \`${RUN_CODE_NAME}\` is callable directly — call \`${name}\` from inside a \`${RUN_CODE_NAME}\` program instead`)
         : undefined,
     })
@@ -50,13 +77,25 @@ export class PtcExecutor implements ToolExecutor {
    *   assembly scope here so a denied transport is not advertised.
    * @returns the reserved transport schema, or none when the scope denies it.
    */
-  describe(_tools: readonly ToolDefinition[], scope?: ScopeKey): ToolModelInput {
-    if (scope !== undefined && this.ctx.tools.denies(RUN_CODE_NAME, scope)) {
-      // Keep the name in the order-validation universe so a configured
-      // toolOrder naming the transport does not become an unknown-name error.
-      return { schemas: [], knownNames: [RUN_CODE_NAME] }
+  describe(tools: readonly ToolDefinition[], scope?: ScopeKey): ToolModelInput {
+    const transportDenied = scope !== undefined && this.ctx.tools.denies(RUN_CODE_NAME, scope)
+    if (!this.directNative) {
+      if (transportDenied) {
+        // Keep the name in the order-validation universe so a configured
+        // toolOrder naming the transport does not become an unknown-name error.
+        return { schemas: [], knownNames: [RUN_CODE_NAME] }
+      }
+      return { schemas: [projectToolSchema(this.requirePtcTransport(), false)], knownNames: [RUN_CODE_NAME] }
     }
-    return { schemas: [projectToolSchema(this.requirePtcTransport(), false)], knownNames: [RUN_CODE_NAME] }
+    // `both` keeps every native schema when the transport is vetoed; only the
+    // denied `run_code` disappears. A configured toolOrder may name either form.
+    const nativeNames = tools.map(definition => definition.name)
+    const schemas = tools.map(definition => projectToolSchema(definition, false))
+    if (transportDenied) return { schemas, knownNames: nativeNames }
+    return {
+      schemas: [...schemas, projectToolSchema(this.requirePtcTransport(), false)],
+      knownNames: [...nativeNames, RUN_CODE_NAME],
+    }
   }
 
   private renderSdk(tools: readonly ToolDefinition[]): string {

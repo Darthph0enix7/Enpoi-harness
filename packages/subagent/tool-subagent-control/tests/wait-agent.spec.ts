@@ -104,6 +104,42 @@ describe('wait_agent', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('holds a named wait until that child\'s settlement notice arrives', async () => {
+    const { ctx, agent } = await setup()
+    const target = brandString<SessionId>('child-target')
+    const other = brandString<SessionId>('child-other')
+    vi.spyOn(ctx.subagents, 'resolveName').mockResolvedValue(target)
+    const settlement = (sender: SessionId, text: string) => createUserMessage({
+      content: [{ type: 'text', text }],
+      source: { kind: 'subagent-settled', form: 'notice', summary: text, senderSessionId: sender, stopReason: 'completed' },
+    })
+    vi.useFakeTimers()
+    agent.inject(input('unrelated steering'))
+    const named = await startWait(ctx, agent, { agent: 'child-target', timeout_ms: 10_000 })
+    let returned = false
+    void named.result.then(() => { returned = true })
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(returned).toBe(false)
+    agent.inject(settlement(other, 'other finished'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(returned).toBe(false)
+    agent.inject(settlement(target, 'target finished'))
+    expect(await named.result).toMatchObject({ isError: false, value: { timedOut: false } })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('returns immediately when that child\'s settlement is already pending', async () => {
+    const { ctx, agent } = await setup()
+    const target = brandString<SessionId>('child-target')
+    vi.spyOn(ctx.subagents, 'resolveName').mockResolvedValue(target)
+    agent.inject(createUserMessage({
+      content: [{ type: 'text', text: 'target finished' }],
+      source: { kind: 'subagent-settled', form: 'notice', summary: 'target finished', senderSessionId: target, stopReason: 'completed' },
+    }))
+    const named = await startWait(ctx, agent, { agent: 'child-target' })
+    expect(await named.result).toMatchObject({ isError: false, value: { timedOut: false } })
+  })
+
   it('returns to concurrent model calls when input is already pending', async () => {
     const { ctx, agent } = await setup()
     vi.useFakeTimers()
