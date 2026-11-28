@@ -21,7 +21,11 @@
  * the notice is retired without queueing it anywhere.
  *
  * Delivery is idempotent by settlement key: a duplicate settlement event never
- * produces a second model-visible notice.
+ * produces a second model-visible notice. A notice for an epoch of a child
+ * that a newer epoch has already superseded (the operator interrupted it and
+ * then resumed it with a message) is dropped instead of delivered: the parent
+ * must never read an old "stopped before it finished" after the resumed
+ * epoch's result.
  *
  * Every retry, hold, and unresolved record is reported through the structured
  * logger. The persistent logger sink is this repository's diagnostics-ledger
@@ -71,11 +75,27 @@ export const NOTICE_RETRY_BASE_MS = 25
 /** Retained delivery keys: duplicate settlements older than this window are not expected. */
 const DELIVERED_CAP = 256
 
+/**
+ * Read the per-child epoch sequence out of a settlement key.
+ * A key is `<childId>#<monotonic seq>`; the seq increases with every residency
+ * epoch of the same child, so a lower value is superseded.
+ * @param key - per-settlement idempotency key.
+ * @returns the epoch sequence, or 0 when the key carries none.
+ */
+function epochOf(key: string): number {
+  const at = key.lastIndexOf('#')
+  if (at < 0) return 0
+  const value = Number(key.slice(at + 1))
+  return Number.isFinite(value) ? value : 0
+}
+
 /** One settlement whose notice is in flight or held for a later wake. */
 interface PendingNotice {
   readonly id: string
   readonly parentSession: SessionId
   readonly childId: SessionId
+  /** Monotonic epoch sequence that produced this notice. */
+  readonly seq: number
   readonly message: UserMessage
   readonly stopReason: SubagentResult['stopReason']
   /** The message is durably queued without a wake by design; only a claim retires it. */
@@ -101,6 +121,13 @@ interface PendingNotice {
 export class SettlementNoticeOutbox {
   private readonly pending = new Map<string, PendingNotice>()
   private readonly delivered = new Map<string, true>()
+  /**
+   * Highest residency-epoch sequence observed per child. A notice whose epoch
+   * is lower than this one belongs to an epoch a newer one has already
+   * superseded: it is dropped so a stale "stopped" can never arrive after the
+   * newer epoch's result.
+   */
+  private readonly latestEpoch = new Map<SessionId, number>()
   private disposed = false
 
   /**
@@ -133,10 +160,27 @@ export class SettlementNoticeOutbox {
     }
     const id = `${parentSession}\u0000${key}`
     if (this.pending.has(id) || this.delivered.has(id)) return
+    const seq = epochOf(key)
+    const latest = this.latestEpoch.get(childId)
+    if (latest !== undefined && seq < latest) {
+      // A newer epoch of this child has started or settled: this notice is
+      // stale and must never reach the parent after the newer one.
+      this.delivered.set(id, true)
+      this.ctx.logger.info(
+        `subagent "${childId}" settlement notice for a superseded epoch was dropped `
+        + `[SETTLEMENT_NOTICE_SUPERSEDED] parent="${parentSession}" epoch=${seq} latest=${latest}`,
+      )
+      return
+    }
+    if (latest === undefined || seq > latest) {
+      this.latestEpoch.set(childId, seq)
+      this.discardSuperseded(childId, seq)
+    }
     const entry: PendingNotice = {
       id,
       parentSession,
       childId,
+      seq,
       message,
       stopReason,
       parked: false,
@@ -148,6 +192,48 @@ export class SettlementNoticeOutbox {
     }
     this.pending.set(id, entry)
     this.attempt(entry)
+  }
+
+  /**
+   * Record that a newer residency epoch of one child has begun. Any notice
+   * still pending for an older epoch of that child is superseded: it is
+   * removed from the parent's inbox (when queued) and retired, so a resumed
+   * child's result is the only settlement the parent reads.
+   * @param childId - the child whose new epoch started.
+   * @param key - the new epoch's settlement key (`<childId>#<seq>`).
+   */
+  started(childId: SessionId, key: string): void {
+    if (this.disposed) return
+    const seq = epochOf(key)
+    const latest = this.latestEpoch.get(childId)
+    if (latest !== undefined && seq <= latest) return
+    this.latestEpoch.set(childId, seq)
+    this.discardSuperseded(childId, seq)
+  }
+
+  /** Drop every retained notice for one child older than the current epoch. */
+  private discardSuperseded(childId: SessionId, seq: number): void {
+    for (const entry of [...this.pending.values()]) {
+      if (entry.childId !== childId || entry.seq >= seq) continue
+      if (entry.queued) {
+        const parent = this.ctx.agents.get(entry.parentSession)
+        if (parent !== undefined) {
+          try {
+            parent.inbox.remove(entry.message.id)
+          } catch (error: unknown) {
+            this.ctx.logger.warn(
+              `subagent "${childId}" superseded settlement notice could not be removed from the parent inbox: `
+              + `${errorChain(error)}`,
+            )
+          }
+        }
+      }
+      this.ctx.logger.info(
+        `subagent "${childId}" settlement notice for an older epoch was discarded `
+        + `[SETTLEMENT_NOTICE_SUPERSEDED] parent="${entry.parentSession}" epoch=${entry.seq} latest=${seq}`,
+      )
+      this.complete(entry)
+    }
   }
 
   /**

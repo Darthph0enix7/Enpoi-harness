@@ -4356,6 +4356,47 @@ describe('SubagentRuntime.interrupt', () => {
     hold.resolve(undefined)
     await drained
   })
+
+  it('drops the interrupted epoch notice once the child is resumed with a message', async () => {
+    const releaseFirst = Promise.withResolvers<undefined>()
+    const releaseResumed = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([
+      { chunks: textResponse('interrupted answer'), gate: releaseFirst.promise },
+      { chunks: textResponse('resumed answer'), gate: releaseResumed.promise },
+      { chunks: textResponse('parent ack') },
+    ])
+    const { ctx, parent } = await setupWith(adapter)
+    const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+
+    // Interrupt the running epoch and let it settle BEFORE the follow-up: this
+    // is a real epoch boundary, so its "stopped" notice is parked for the idle
+    // parent instead of being absorbed by the same epoch.
+    ctx.subagents.interrupt(started.childId, { kind: 'user' })
+    releaseFirst.resolve(undefined)
+    await waitNoActivation(ctx, started.childId)
+    await vi.waitFor(() => { expect(parent.inbox.nextTurn).toHaveLength(1) })
+    expect(parent.inbox.nextTurn[0]?.source).toMatchObject({
+      kind: 'subagent-settled',
+      stopReason: 'aborted',
+    })
+
+    // Resuming the same child starts a newer epoch. While that epoch is merely
+    // RUNNING the parked "stopped" notice is already superseded and removed.
+    await ctx.subagents.sendMessage(parent, started.childId, message('continue'), { signal: testSignal })
+    expect(parent.inbox.nextTurn).toHaveLength(0)
+
+    // Only the resumed epoch's own result reaches the parent.
+    releaseResumed.resolve(undefined)
+    await waitNoActivation(ctx, started.childId)
+    await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
+
+    const notices = settlementNotices(parent)
+    expect(notices).toHaveLength(1)
+    expect(notices[0]!.stopReason).toBe('completed')
+    expect(notices[0]!.text).not.toContain('stopped before it finished')
+    expect(parent.inbox.nextTurn).toHaveLength(0)
+  }, 15_000)
 })
 
 
@@ -4451,4 +4492,86 @@ describe('child stall watchdog', () => {
       await ctx.fiber.dispose()
     }
   })
+
+  it('treats an open tool call as activity until its own timeout budget expires', async () => {
+    const release = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([
+      { chunks: toolCallResponse('t1', 'slow-work', { timeoutMs: 2_000 }) },
+      { chunks: textResponse('done') },
+      { chunks: textResponse('parent ack') },
+    ])
+    const { ctx, parent } = await setupWith(adapter, { stallTimeoutMs: 80 })
+    ctx.tools.register(defineTool({
+      name: 'slow-work',
+      description: 'runs until the test releases it',
+      parameters: { timeoutMs: { type: 'number' } },
+      output: {
+        schema: { type: 'object', additionalProperties: false, properties: {} },
+        render: () => [{ type: 'text', text: 'slow-work done' }],
+      },
+      execute: async () => { await release.promise; return {} },
+    }))
+    try {
+      const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      const child = await vi.waitFor(() => {
+        const live = ctx.agents.get(started.childId)
+        expect(live).toBeDefined()
+        return live!
+      })
+      // The durable start is recorded with the call's own budget in its args.
+      await vi.waitFor(() => {
+        expect(child.session.snapshotEvents().some(event =>
+          event.type === 'tool/call' && event.data.name === 'slow-work')).toBe(true)
+      })
+      // Past the stall deadline, still inside the call's 2s budget: the child is
+      // working, not stalled.
+      await new Promise(resolve => setTimeout(resolve, 200))
+      expect(settlementNotices(parent)).toHaveLength(0)
+      expect(child.status).toBe('running')
+
+      release.resolve(undefined)
+      await waitNoActivation(ctx, started.childId)
+      await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
+      const notice = settlementNotices(parent)[0]!
+      expect(notice.stopReason).toBe('completed')
+      expect(notice.text).not.toContain('CHILD_STALLED')
+    } finally {
+      release.resolve(undefined)
+      await ctx.fiber.dispose()
+    }
+  }, 15_000)
+
+  it('still stalls a turn whose only open tool call declares no timeout budget', async () => {
+    const adapter = new GatedAdapter([{ chunks: toolCallResponse('t1', 'forever-work', {}) }])
+    const { ctx, parent } = await setupWith(adapter, { stallTimeoutMs: 80 })
+    ctx.tools.register(defineTool({
+      name: 'forever-work',
+      description: 'never settles unless its signal aborts',
+      parameters: {},
+      output: {
+        schema: { type: 'object', additionalProperties: false, properties: {} },
+        render: () => [{ type: 'text', text: 'never' }],
+      },
+      execute: async (_args, exec) => new Promise((_resolve, reject) => {
+        const abort = (): void => { reject(new Error('aborted')) }
+        if (exec.signal.aborted) abort()
+        else exec.signal.addEventListener('abort', abort, { once: true })
+      }),
+    }))
+    parkParent(ctx, parent)
+    try {
+      const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      await vi.waitFor(() => {
+        const child = ctx.agents.get(started.childId)
+        expect(child?.session.snapshotEvents().some(event =>
+          event.type === 'tool/call' && event.data.name === 'forever-work')).toBe(true)
+      })
+      await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) }, { timeout: 5_000 })
+      const notice = settlementNotices(parent)[0]!
+      expect(notice.stopReason).toBe('aborted')
+      expect(notice.text).toContain('(code: CHILD_STALLED)')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  }, 15_000)
 })

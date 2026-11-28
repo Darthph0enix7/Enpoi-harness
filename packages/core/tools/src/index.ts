@@ -368,6 +368,7 @@ export class ToolsService extends Service {
           name: section.name,
           order: section.order,
           ...section.interpolate === undefined ? {} : { interpolate: section.interpolate },
+          ...section.omitWhenEmpty === undefined ? {} : { omitWhenEmpty: section.omitWhenEmpty },
           text: ({ scope, toolSet }) => {
             if (this.selectExecutor(scope) !== executor) return ''
             return typeof section.text === 'function' ? section.text(this.definitions(scope, toolSet), scope) : section.text

@@ -54,7 +54,13 @@ export class PtcExecutor implements ToolExecutor {
       // the same prompt advertises. The SDK section stays in both modes.
       ...this.directNative
         ? []
-        : [{ name: 'tools:ptc-only', order: ctx.systemPrompt.getSectionOrder('PTC_ONLY'), text: PTC_ONLY_INSTRUCTION, interpolate: false }],
+        : [{
+          name: 'tools:ptc-only',
+          order: ctx.systemPrompt.getSectionOrder('PTC_ONLY'),
+          text: PTC_ONLY_INSTRUCTION,
+          interpolate: false,
+          omitWhenEmpty: true,
+        }],
       {
         name: 'tools:sdk',
         order: ctx.systemPrompt.getSectionOrder('TOOLS_SDK'),
@@ -65,6 +71,7 @@ export class PtcExecutor implements ToolExecutor {
           ? ''
           : this.renderSdk(visible),
         interpolate: false,
+        omitWhenEmpty: true,
       },
     ]
     this.pipeline = new ToolExecutionPipeline(ctx, {

@@ -18,9 +18,9 @@
  * tool-defaults completeness spec verifies it from the other side.
  */
 
-export const HOST_DEFAULTS_DIGEST = 'e1a6a35c18624cd957bc5a42d290928098c4fe088a157c750be1b18f0f84b87e'
+export const HOST_DEFAULTS_DIGEST = '1628747c68d74be08c167ce9143a5b1bbe1a80cfe09019c3f25c7821a2e88b0d'
 
-export const MIRROR_SOURCE_DIGEST = 'd729983a304411c66a8b26c5b4470cf37c4d46ba685dcfbe06407c1b9afe88be'
+export const MIRROR_SOURCE_DIGEST = '60f179f0925ff3052d98d0c0b75b96f592a4481ae5a4abea5cf83a66bdb1bfd3'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -41,7 +41,7 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'get_goal': 'allow',
   'glob': 'allow',
   'grep': 'allow',
-  'interrupt_agent': 'ask',
+  'interrupt_agent': 'allow',
   'job_kill': 'ask',
   'job_list': 'allow',
   'job_output': 'allow',

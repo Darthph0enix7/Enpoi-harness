@@ -1073,7 +1073,8 @@ export class SubagentManager {
         () => activation.stallFailure,
       )
       this.observers.set(activation, observer)
-      this.noticeIds.set(activation, `${childId}#${++this.noticeSeq}`)
+      const noticeId = `${childId}#${++this.noticeSeq}`
+      this.noticeIds.set(activation, noticeId)
       this.continuationCounts.set(activation, 0)
       this.quietFlags.set(activation, inputs.kind === 'local' ? inputs.quiet ?? false : false)
       this.reportModes.set(activation, inputs.kind === 'local' ? inputs.reportMode ?? 'bounded' : 'bounded')
@@ -1134,9 +1135,23 @@ export class SubagentManager {
   private accept(activation: Activation): void {
     activation.accepted = true
     if (activation.kind === 'local') {
+      // A resumed epoch that is now accepted supersedes any notice still owed
+      // for this child's previous epoch: an old "stopped" must never surface
+      // after the resumed epoch's result. A resume that failed to materialize
+      // never reaches here, so its predecessor's notice is preserved.
+      const noticeId = this.noticeIds.get(activation)
+      if (noticeId !== undefined) this.notices.started(activation.childId, noticeId)
       this.watchStall(activation)
       this.watchLocalSettlement(activation)
     } else {
+      // External activations (subagent_codex/claude_code) are deliberately not
+      // covered by the local stall watchdog: the run is a separate process whose
+      // handle exposes only the terminal `result` promise — no durable session
+      // events and no streamed frames from which a local activity deadline could
+      // be measured. A timer here would abort healthy long-running backends at
+      // the stall deadline instead of on real inactivity; each external backend
+      // owns its own transport/dispose timeouts. Local epochs, where a durable
+      // signal exists, are watched by watchStall above.
       const finish = (): Promise<void> => this.close(activation, () => this.finishDisposal(activation, false))
       void activation.run.result.then(finish, finish).catch((error: unknown) => { this.reportTeardownFailure(activation, error) })
     }
@@ -1166,7 +1181,14 @@ export class SubagentManager {
    * Bound a child epoch that produces no durable activity. Activity is any
    * session event or streamed assistant frame, so a model that keeps streaming
    * and a tool that keeps emitting progress never trip the watchdog; a provider
-   * that never returns, or a forwarded approval nobody answers, does. Firing
+   * that never returns, or a forwarded approval nobody answers, does.
+   *
+   * An open tool call (a durable `tool/call` with no matching `tool/result`) is
+   * itself activity: a long `bash`/`job`-style tool is silent by nature and
+   * must not be mistaken for a stalled child. The call is exempt from the stall
+   * deadline up to its OWN timeout budget — the declared `timeoutMs` or the
+   * `timeoutMs`/`timeout_ms` argument most long-running tools accept — and only
+   * a call that outlives that budget falls back to the stall deadline. Firing
    * records `CHILD_STALLED` as the harness terminal reason and cancels the
    * turn, which lets the normal settlement path notify the parent.
    * @param activation - the local epoch to watch for the configured deadline.
@@ -1177,10 +1199,30 @@ export class SubagentManager {
     const child = activation.handle.agent
     let timer: ReturnType<typeof setTimeout> | undefined
     let stopped = false
+    /** Open durable tool calls: `callId` -> start time and its own budget. */
+    const openCalls = new Map<string, { startedAt: number; budget: number | undefined }>()
     const clear = (): void => {
       if (timer !== undefined) {
         clearTimeout(timer)
         timer = undefined
+      }
+    }
+    /** The call's own timeout budget, from its definition or its arguments. */
+    const budgetOf = (name: string, argumentsJson: string): number | undefined => {
+      const declared = this.ctx.get('tools')?.get(name, child)?.timeoutMs
+      if (declared !== undefined) return declared
+      // Several long-running tools state their budget in the model call
+      // instead of a static definition (bash `timeoutMs`, wait_agent
+      // `timeout_ms`).
+      try {
+        const parsed: unknown = JSON.parse(argumentsJson)
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+        const record = parsed as Record<string, unknown>
+        const value = record['timeoutMs'] ?? record['timeout_ms']
+        return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+      } catch (_error: unknown) {
+        // Arguments are provider text; a non-JSON payload carries no budget.
+        return undefined
       }
     }
     const fire = (): void => {
@@ -1189,6 +1231,19 @@ export class SubagentManager {
       // Idle means the settlement watcher owns the next transition; the stall
       // deadline bounds a live turn, not the gap before a claim.
       if (child.status !== 'running') return
+      // A running tool call that is still inside its own timeout is work in
+      // progress, not a stall: re-arm for the nearest outstanding budget.
+      const now = Date.now()
+      let next: number | undefined
+      for (const call of openCalls.values()) {
+        if (call.budget === undefined) continue
+        const remaining = call.startedAt + call.budget - now
+        if (remaining > 0 && (next === undefined || remaining < next)) next = remaining
+      }
+      if (next !== undefined) {
+        timer = setTimeout(fire, next)
+        return
+      }
       activation.stallFailure = { code: 'CHILD_STALLED', recoverable: true }
       this.ctx.logger.warn(
         `subagent "${activation.childId}" produced no durable activity for ${timeout}ms; cancelling the stalled turn`,
@@ -1204,8 +1259,17 @@ export class SubagentManager {
       clear()
       timer = setTimeout(fire, timeout)
     }
-    const offSession = child.ctx.on('session/event', (session) => {
-      if (session === child.session) arm()
+    const offSession = child.ctx.on('session/event', (session, event) => {
+      if (session !== child.session) return
+      if (event.type === 'tool/call') {
+        openCalls.set(event.data.callId, {
+          startedAt: Date.now(),
+          budget: budgetOf(event.data.name, event.data.arguments),
+        })
+      } else if (event.type === 'tool/result') {
+        openCalls.delete(event.data.message.toolCallId)
+      }
+      arm()
     })
     const offStream = child.ctx.on('agent/assistant-stream', ({ agent }) => {
       if (agent === child) arm()

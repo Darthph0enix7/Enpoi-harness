@@ -11,7 +11,7 @@ import type { ResolvedToolSet, ToolDefinition, ToolExecutionResult } from './con
 export type ToolModelInput = Pick<ToolProviderResult, 'schemas' | 'knownNames'>
 
 /** Executor-owned guidance registered through the system-prompt section API. */
-export interface ToolPromptSection extends Pick<PromptSection, 'name' | 'order' | 'interpolate'> {
+export interface ToolPromptSection extends Pick<PromptSection, 'name' | 'order' | 'interpolate' | 'omitWhenEmpty'> {
   /**
    * Static guidance or text generated from this step's visible capability
    * definitions. The viewing scope is supplied so an executor can omit text

@@ -128,9 +128,17 @@ describe('the sensitive set still asks or denies as decided', () => {
     expect(benign.kind).toBe('allow')
   })
 
+  it('allows interrupt_agent on operator seats so an unattended root can stop a child', async () => {
+    const { call } = harness()
+    const next = vi.fn(async () => ({ kind: 'allow' }))
+    const decision = await call({ name: 'interrupt_agent', arguments: {}, agent: agentFor('orchestrator'), callId: 'interrupt' }, next)
+    expect(decision.kind).toBe('allow')
+    expect(next).toHaveBeenCalledTimes(1)
+  })
+
   it('ships explicit ask rows for the remaining sensitive tools', async () => {
     const { call } = harness()
-    for (const tool of ['str_replace_editor', 'interrupt_agent', 'job_kill', 'council_register']) {
+    for (const tool of ['str_replace_editor', 'job_kill', 'council_register']) {
       const next = vi.fn(async () => ({ kind: 'allow' }))
       const decision = await call({ name: tool, arguments: {}, agent: agentFor('orchestrator'), callId: `call-${tool}` }, next)
       expect(decision.kind, tool).toBe('ask')

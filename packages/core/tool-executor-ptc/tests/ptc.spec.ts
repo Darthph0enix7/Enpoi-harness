@@ -2902,8 +2902,10 @@ describe('per-agent presentation', () => {
 
     const assembly = await systemPrompt.assemble({ scope: agent })
     expect(assembly.tools.map(tool => tool.name)).toEqual(['echo'])
-    expect(assembly.sections.find(section => section.name === 'tools:sdk')?.text).toBe('')
-    expect(assembly.sections.find(section => section.name === 'tools:ptc-only')?.text).toBe('')
+    // A replaced executor's sections are omitted entirely, not left as empty
+    // section objects for admission to drop.
+    expect(assembly.sections.some(section => section.name === 'tools:sdk')).toBe(false)
+    expect(assembly.sections.some(section => section.name === 'tools:ptc-only')).toBe(false)
   })
 
   it('rejects an unloaded executor without falling back to the deployment default', async () => {
