@@ -14,8 +14,8 @@ This document is the authoritative reference for merging future upstream release
 | `packages/api/session-controller/src/commands.ts` | Keeps restore requests in Map without clearing on agent disposal. | Disposed agent hook cleans up `this.iterationRestoreRequests.delete(agent.session.id)`. | Memory leak across long-lived processes. |
 | `packages/session/session-persistence-jsonl/src/index.ts` | Throws `duplicate JSONL session id` on collision, failing the entire corpus listing. | `listArtifacts` logs a warning and yields the newest generation rather than throwing. | One stray or copied directory hides all 1,300+ sessions from the UI. |
 | `packages/session-query/session-query-sqlite/src/schema.ts` | Default SQLite PRAGMAs (disk spill on window sorts). | Sets `PRAGMA synchronous = NORMAL`, `temp_store = MEMORY`, `mmap_size = 64MB`, `cache_size = -16MB`. | 10x-20x slowdown during full-text event search. |
-| `packages/core/session/src/revert-fold.ts`<br>`packages/api/session-controller/src/history.ts` | Reverting truncates or shadows without branch-switching markers; no version navigator. | Introduces `revert/branch` event and `SessionRevertFold` tracking active surface vs inactive variants; `revertIterationRestore` swaps records by identity without re-running the agent turn. | Upstream re-runs the prompt and burns model tokens when restoring an older turn; fork swaps branches instantly and cleanly. |
-| `packages/session/session-persistence/src/retention-pins.ts` | Basic session log cleanup. | Enforces retention pins for iterations, image offloads, compaction checkpoints, and branch records (`RetentionViolationError`). | GC or compaction would destroy historical revision trees. |
+| `packages/api/session-controller/src/revert-fold.ts`<br>`packages/api/session-controller/src/history.ts` | Reverting truncates or shadows without branch-switching markers; no version navigator. | Introduces `revert/branch` event and `SessionRevertFold` tracking active surface vs inactive variants; `revertIterationRestore` swaps records by identity without re-running the agent turn. | Upstream re-runs the prompt and burns model tokens when restoring an older turn; fork swaps branches instantly and cleanly. |
+| `packages/api/session-controller/src/retention-pins.ts` | Basic session log cleanup. | Enforces retention pins for iterations, image offloads, compaction checkpoints, and branch records (`RetentionViolationError`). | GC or compaction would destroy historical revision trees. |
 
 #### Session format V5 fork collision rule
 
@@ -76,7 +76,7 @@ Every row is a fork change an upstream merge can silently undo. Run the re-check
 |---|---|---|---|
 | `packages/core/agent-loop/src/inbox.ts` | `inbox.clear()` discards only user-authored input. | `revokesOnStop` also discards `source.kind: 'goal'` (the driver's own continuation request) while settlement, job, relay, and context observations stay pending. A user-only rewrite silently re-queues a round the operator refused. | `pnpm exec vitest run packages/core/agent-loop/tests/inbox.spec.ts -t 'goal continuation'` |
 | `packages/goal/goal-round-driver/src/index.ts` | Upstream carries its own variant of the descendant-wait fix; reconcile the semantics, do not keep both wait paths. | Before reserving a round the driver awaits `subagents.waitForTreeWork(root)`, races it against plugin unload, withdraws a still-queued round at idle, and pauses the goal. | `pnpm exec vitest run packages/goal/goal-round-driver/tests/goal-round-driver.spec.ts -t 'descendants'` |
-| `packages/subagent/subagent/src/continuation-activation.ts` | No Stop-all window; a settlement notice wakes whenever it lands. | A user Stop-all opens a window: a natural completion that races the stop queues in the parent's next-turn inbox and wakes nothing, and the next turn claims it once. `waitForTreeWork` joins running descendants and pending admissions, never idle members. | `pnpm exec vitest run packages/subagent/subagent/tests/continuation.spec.ts -t 'Stop-all'` |
+| `packages/subagent/subagent/src/activation.ts` | No Stop-all window; a settlement notice wakes whenever it lands. | A user Stop-all opens a window: a natural completion that races the stop queues in the parent's next-turn inbox and wakes nothing, and the next turn claims it once. `waitForTreeWork` joins running descendants and pending admissions, never idle members. | `pnpm exec vitest run packages/subagent/subagent/tests/continuation.spec.ts -t 'Stop-all'` |
 | `packages/subagent/subagent/src/continuation-messages.ts` | Copies the child's full closing report into the notice. | The default notice bounds report text and images. A shortened notice points to the child session and, on successful spill, a full-text file with an outline and retrieval calls. | `pnpm exec vitest run packages/subagent/subagent/tests/continuation-messages.spec.ts -t 'bounded closing report'` |
 | `packages/subagent/tool-subagent-control/src/list-agents.ts` | Lists every row with `limit` only. | `status` and `query` filter before projection; `offset` pages only the rendered text; the structured result still carries every matching row. | `pnpm exec vitest run packages/subagent/tool-subagent-control/tests/list-agents.spec.ts` |
 | `packages/subagent/tool-subagent/src/index.ts` | A child surface may carry board mutations. | `SHARED_CHILD_DENY` carries `whiteboard_write`, `whiteboard_pin`, `whiteboard_unpin`, and `whiteboard_forget`; `SHARED_CHILD_KEEP` carries the read-only `whiteboard_read` and `compressor_retrieve`; the whiteboard plugin refusal stays the execution backstop. | `pnpm exec vitest run packages/subagent/tool-subagent/tests/child-tool-filter.spec.ts packages/subagent/tool-subagent/tests/child-keep-restrict.spec.ts` |
@@ -144,16 +144,16 @@ pnpm exec tsc -b tsconfig.host.json && pnpm exec tsc -b tsconfig.client.json
 pnpm --dir ~/.dsh/profiles/web vitest run tests/preset-prompt-parity.spec.ts
 
 # 3. Session Listing & Query Integrity
-npx vitest run packages/api/session-controller/tests/session-list*
+npx vitest run packages/api/session-controller/tests/session-list-blank.host.spec.ts packages/api/session-controller/tests/session-list-window.host.spec.ts
 npx vitest run packages/session-query/session-query-sqlite/tests/
 
 # 4. Chat Virtualization & Markdown Math
 npx vitest run packages/client/ui-chat/tests/
-npx vitest run packages/client/ui-primitives/tests/markdown*
+npx vitest run packages/client/ui-primitives/tests/ -t markdown
 
 # 5. Capabilities, Policy & Child Surfaces
 npx vitest run packages/enpoi-capabilities/tests/
-npx vitest run packages/subagent/tool-subagent/tests/child-*
+npx vitest run packages/subagent/tool-subagent/tests/child-tool-filter.spec.ts packages/subagent/tool-subagent/tests/child-keep-restrict.spec.ts packages/subagent/tool-subagent/tests/child-job-collection.spec.ts
 
 # 6. Web Client Bundle Build & Rebrand
 pnpm run build:web

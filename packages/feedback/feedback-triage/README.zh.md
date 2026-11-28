@@ -23,6 +23,22 @@ kind: "package-reference"
 以基础组合挂载该插件；它注册 `ctx.feedbackCollect`（feedback-collect）、`ctx.feedbackSubmit`（feedback-submit，配置：`enabled` 默认 true、`endpoint` 默认 `https://enpoi-feedback.kalinsaz123321.workers.dev/feedback`、`timeoutMs` 15000、`retryDelayMs` 500）或 `ctx.feedbackTriage`（feedback-triage，配置：`provider` 默认 kilo、`model` 默认 poolside/laguna-s-2.1:free、`preset`/`permissionPreset` 默认 system-analysis、`timeoutMinutes` 默认 5）。不挂载插件时，记录路径仍会在本地记录并返回 null 结果。
 
 <a id="known-limitations-and-deferred-work"></a>
+## 模型体验
+
+### 临时分诊会话
+
+#### 模型所见
+
+一个隔离的分诊会话在 `system-analysis` 权限预设下运行，只收到一条用户消息：已记录的备注加共享载荷小节（JSON），随后是严格的回答契约（`category`、`severity`、`summary`、可选 `details`）及其规则。回复被解析为一个 JSON 对象；其他任何内容都会被拒绝，会话不归档直接释放，其持久产物被删除。
+
+#### Token 影响
+
+每条已记录备注一次请求，受固定提示加载荷约束；回答是一个 JSON 对象，任何失败都返回 null，且不在记录路径上重试。
+
+#### KV Cache 影响
+
+提示按每条备注携带不同载荷重建，因此没有可复用的前缀；隔离会话在每次运行后释放。
+
 ## 已知限制与未竟事项
 
 - 采集器读取活动会话的事件快照；跨会话上下文不在范围内。

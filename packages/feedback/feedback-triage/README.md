@@ -23,6 +23,22 @@ Ephemeral feedback triage: one isolated Kilo session classifies a payload into s
 Mount the plugin with the base composition; it registers `ctx.feedbackCollect` (feedback-collect), `ctx.feedbackSubmit` (feedback-submit, config: `enabled` default true, `endpoint` default `https://enpoi-feedback.kalinsaz123321.workers.dev/feedback`, `timeoutMs` 15000, `retryDelayMs` 500), or `ctx.feedbackTriage` (feedback-triage). Without the plugin the record path still records locally and returns null results.
 
 <a id="known-limitations-and-deferred-work"></a>
+## Model Experience
+
+### Ephemeral triage session
+
+#### What the model sees
+
+One isolated triage session runs under the `system-analysis` permission preset and opens with a single user message: the recorded remark plus the shared payload sections as JSON, followed by the strict answer contract (`category`, `severity`, `summary`, optional `details`) and its rules. The reply is parsed as one JSON object; anything else is rejected, the session is disposed without archiving, and its durable artifacts are deleted.
+
+#### Token effect
+
+One request per recorded remark, bounded by the fixed prompt plus the payload; the answer is one JSON object, and any failure returns null without retrying on the record path.
+
+#### KV Cache effect
+
+The prompt is rebuilt per remark with a different payload, so no prefix is reused; the isolated session is disposed after each run.
+
 ## Known Limitations and Deferred Work
 
 - The collector reads the live session's event snapshot; cross-session context is out of scope.

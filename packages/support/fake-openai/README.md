@@ -5,7 +5,6 @@ kind: "package-library"
 
 # @deepseek-ai/dsh-fake-openai
 
-English | [中文](README.zh.md)
 
 ## Summary
 
@@ -81,8 +80,7 @@ The fake is built on one rule: each accepted `POST /v1/chat/completions` request
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | `createFakeOpenAI`: listener, `FakeKeyConfig` / `FakeOpenAIOptions`, quota windows, `setScenario` / `resetKey`, SSE and JSON responses |
-| [`src/bin.ts`](src/bin.ts) | `dsh-fake-openai` CLI entry with env `FAKE_OPENAI_HOST` / `FAKE_OPENAI_PORT` |
-| [`src/invariant.ts`](src/invariant.ts) | Invariant companion (no runtime invariant; quota and streaming are exercised through HTTP tests) |
+| `src/index.ts` | The only module: no separate CLI entry or invariant companion; quota and streaming are exercised through HTTP tests |
 
 ### Wire flow
 
@@ -101,7 +99,7 @@ Read these pages when the package-level contract is not enough. They move from t
 - [llm-retry](../../llm/llm-retry/README.md) — the retry executor for provider failures.
 - [llm mock server](../../test-support/llm-mock-server/README.md) — the scriptable provider fault server that complements this fake.
 - [Testing policy](../../../docs/testing.md) — the coverage tiers and recovery tests this fake serves.
-- [Support group map](../README.md) — sibling support packages.
+- [Package map](../../README.md) — sibling support packages.
 
 -----
 

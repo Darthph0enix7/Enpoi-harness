@@ -23,6 +23,22 @@ Feedback payload builder and anonymizer: anonymous system facts, bounded redacte
 Mount the plugin with the base composition; it registers `ctx.feedbackCollect` (feedback-collect), `ctx.feedbackSubmit` (feedback-submit, config: `enabled` default true, `endpoint` default `https://enpoi-feedback.kalinsaz123321.workers.dev/feedback`, `timeoutMs` 15000, `retryDelayMs` 500), or `ctx.feedbackTriage` (feedback-triage). Without the plugin the record path still records locally and returns null results.
 
 <a id="known-limitations-and-deferred-work"></a>
+## Model Experience
+
+### Record collection
+
+#### What the model sees
+
+None. The `feedbackCollect` service snapshots the live Session's redacted events into a record payload for the pipeline; it registers no tool, prompt section, message, or Session event of its own, and the payload only reaches a model through the separate triage stage.
+
+#### Token effect
+
+None; this package neither assembles nor sends a provider request.
+
+#### KV Cache effect
+
+None; it contributes no prompt or tool-definition text.
+
 ## Known Limitations and Deferred Work
 
 - The collector reads the live session's event snapshot; cross-session context is out of scope.

@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Two first-run facts of a new harness home. The seed writes the keyless Kilo Gateway route and points the default model at `poolside/laguna-s-2.1:free` with the shipped `free` group as its fallback on the first settled boot of a fresh settings document; the route lives in the user layer, so the Models page can remove it and a marker stops any later re-seed. The system analysis is an explicit opt-in: the user starts it from the setup wizard's agents step or from the frame-wide chip, and one bounded sysadmin agent session then investigates this machine read-only with the harness's own tools over six checklist stages, publishing a structured `system-profile.json` and a short, generalized `system-profile.md` whose `## At a glance` summary opens the picture. The document records what kind of machine this is and what it is used for at category level, without exact versions, project names, domains, addresses, or hostnames, so it stays useful as the machine changes. A sysadmin-mounted prompt context contributes only the essentials read from that JSON plus a reference to the document. Nothing schedules a run on its own.
+Two first-run facts of a new harness home. The seed writes the keyless Kilo Gateway route and points the default model at `poolside/laguna-s-2.1:free`, with the shipped `free` group as fallback, on a fresh settings document; the route lives in the user layer, so the Models page can remove it and a marker stops re-seeding. The system analysis is explicit opt-in from the setup wizard or the frame-wide chip: one bounded, read-only sysadmin session investigates this machine over six checklist stages and publishes a structured `system-profile.json` plus a generalized `system-profile.md`. Nothing schedules a run.
 
 ## Table of Contents
 
@@ -93,7 +93,9 @@ The context provider reads the document per assembly and falls back to `DEFAULT_
 
 #### What the model sees
 
-A sysadmin session receives one dynamic context entry, `system-analysis`. Before any investigation ran — or after the operator rejected the document — its text is this verbatim default:
+A sysadmin session receives one dynamic context entry, `system-analysis`. Before any investigation ran — or after the operator rejected the document — its text is this verbatim default; once a profile is stored, the entry is one essentials line read from `system-profile.json` (host kind, CPU, memory, GPU, disk; absent fields are omitted) followed by a reference to the full document.
+
+##### Default (nothing stored)
 
 ```markdown
 System profile: no analysis is stored for this machine yet.
@@ -101,7 +103,7 @@ Hardware, operating system, service and hosting facts are unknown here.
 Confirm them with read-only commands before acting, or run the system analysis.
 ```
 
-Once a profile is stored, the entry is one essentials line read from `system-profile.json` (host kind, CPU, memory, GPU, disk; absent fields are omitted) followed by a reference to the full document:
+##### Stored profile essentials
 
 ```markdown
 System profile essentials: server; CPU server-class x86-64, 28 threads; memory 64 GiB class; GPU discrete accelerator, 24 GB class; disk SSD storage, moderate headroom.
@@ -114,13 +116,10 @@ Confirm anything the document does not state with read-only commands.
 
 One context block per assembly, bounded by the essentials line plus three reference lines; the full document is never inlined. The analysis row itself adds no prompt sections and no tools.
 
-#### KV cache effect
+#### KV Cache effect
 
 The context text is stable between investigations, so the sysadmin prefix caches normally; a completed investigation replaces the text once, and later turns stay stable. The investigation session's own prompt is written once per run.
 
------
-
-<a id="known-limitations-and-deferred-work"></a>
 ## Known Limitations and Deferred Work
 
 - The sysadmin preset must mount `@deepseek-ai/dsh-host-first-run/context`; the fork profile owns that row. The harness repository ships the export only.

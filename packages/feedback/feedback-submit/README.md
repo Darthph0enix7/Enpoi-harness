@@ -23,6 +23,22 @@ Feedback submission client: one JSON POST to the configured endpoint, fail-soft 
 Mount the plugin with the base composition; it registers `ctx.feedbackCollect` (feedback-collect), `ctx.feedbackSubmit` (feedback-submit, config: `enabled` default true, `endpoint` default `https://enpoi-feedback.kalinsaz123321.workers.dev/feedback`, `timeoutMs` 15000, `retryDelayMs` 500), or `ctx.feedbackTriage` (feedback-triage). Without the plugin the record path still records locally and returns null results.
 
 <a id="known-limitations-and-deferred-work"></a>
+## Model Experience
+
+### Record payload submission
+
+#### What the model sees
+
+None. The `feedbackSubmit` service posts an already-recorded, redacted feedback payload to the configured endpoint; it registers no tool, prompt section, message, or Session event, and the HTTP reply never enters a model request.
+
+#### Token effect
+
+None; this package neither assembles nor sends a provider request.
+
+#### KV Cache effect
+
+None; it contributes no prompt or tool-definition text.
+
 ## Known Limitations and Deferred Work
 
 - The collector reads the live session's event snapshot; cross-session context is out of scope.

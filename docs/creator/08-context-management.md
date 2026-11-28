@@ -74,7 +74,7 @@ Model-visible surface order (top to bottom): system prompt + tool list (frozen) 
 
 ## 6. Recall tools (the backstop)
 
-- Mounted: `session_search`, `session_event_search`, `session_event_read`, `session_trace`, `session_event_trace` (`packages/session-query/tool-session-query/src/index.ts:66-109`). Search is FTS over directives/assistant text/tool metadata — never raw tool output (`66…:223-230`).
+- Mounted: `session_search`, `session_event_search`, `session_event_read`, `session_trace`, `session_event_trace` (`packages/experimental/tool-session-query/src/index.ts:66-109`). Search is FTS over directives/assistant text/tool metadata — never raw tool output (`66…:223-230`).
 - Indexing runs off the hot path (background reconcile + targeted per-session indexing). A live session's documents are folded **incrementally**: only appended events are classified, and the SQLite writer applies row deltas (insert new documents, update surface flips by retained rowid) instead of deleting and rewriting the session; any failed write or non-continuation prefix falls back to the complete fold, with identical results (`packages/session-query/session-query-sqlite/src/live-documents.ts:36`; `src/index.ts:601-660`; measured ≈900× faster document build, ≈20,000× faster FTS row write at 20k docs — evidence `phase4/`). A cross-session search that must wait answers the coded `SESSION_QUERY_INDEXING` with `indexed/total` progress instead of aborting (`66…:732-744`).
 
 ## 7. Insights & `ds backfill`

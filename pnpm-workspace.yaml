@@ -28,11 +28,6 @@ overrides:
   # asset. Both consumers only run at build/test time, never in the shipped
   # runtime.
   rolldown: '1.1.1'
-  # vite@6 (web/desktop builds) pins esbuild three minors behind vite@8/tsx;
-  # 0.28.1 serves it too and drops one native binary from the prebuilt asset.
-  # esbuild runs at build time only. vite@5 (the VitePress site) keeps its own
-  # pin: its esbuild-transpile call fails against 0.28 in website:build.
-  'vite@6>esbuild': '0.28.1'
 
 peerDependencyRules:
   allowedVersions:

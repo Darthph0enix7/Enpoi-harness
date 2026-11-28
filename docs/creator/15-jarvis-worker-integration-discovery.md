@@ -69,7 +69,7 @@ All rows describe the pinned release, not a stable promise across upstream merge
 
 Stdio routes are local-process channels, not authenticated remote services: their protection is OS ownership and controlled file descriptors, not a network bearer credential. TypeScript SDK `env` replaces the child's environment; Python SDK environment overrides merge with the parent (`sdk/client/src/launch.ts:128–157`; `python/sdk/src/deepseek_harness/client.py:24–36,458–486`). Neither convention is a secret-isolation policy by itself.
 
-Web/peer requests use the Web application's launch-token exchange for a signed browser-session cookie; supply it to both HTTP and WebSocket carriers (`packages/client/connection/src/browser-auth.ts:257–280`; `api/peer/tests/live-host.e2e.ts:62–77`). Do not read or reuse the human host's token/cookie. The peer pairing table restricts addressed sessions, but its `token` field is reserved and not enforced (`docs/subsystems/peer.md:372`). It is not a substitute for authentication. `answer-only` exposure filters observed records; it does not make the paired caller read-only.
+Web/peer requests use the Web application's launch-token exchange for a signed browser-session cookie; supply it to both HTTP and WebSocket carriers (`packages/host/authentication-token/src/browser-auth.ts:257–280`; `api/peer/tests/live-host.e2e.ts:62–77`). Do not read or reuse the human host's token/cookie. The peer pairing table restricts addressed sessions, but its `token` field is reserved and not enforced (`docs/subsystems/peer.md:372`). It is not a substitute for authentication. `answer-only` exposure filters observed records; it does not make the paired caller read-only.
 
 Peer asks are in-memory and disappear on engine restart. Pairing-created session bindings are persisted separately. Its default orphan watchdog is 15 minutes; controller follower loss is not immediate cancellation, and reconnect is not an engine-resume API. Pairing/state files and listener ownership must be worker-specific. The controller must not expose the cookie or the broader Web Remote namespaces to the worker model.
 
@@ -334,7 +334,7 @@ Important correction to the handoff's verification terminology: the actual SQLit
 | Project hooks/review commands | Optional hook bridges and configured review runners | Repository-controlled commands are executable code, even if not presented as a shell tool. Omit hooks or keep their trusted definitions outside the repo |
 | Project AGENTS/skills/MCP hints | Instructions affect the prompt and can request available capabilities | They are untrusted input, not policy. Keep immutable admission checks; disable automatic project skill/hooks loading if unnecessary |
 
-Sources: `packages/core/tools/src/index.ts:1596–1618,1814–1860`; `packages/core/tools/tests/ptc.spec.ts:381,432,1250,1306`; `packages/fs/fs-sandbox/README.md:12,28`; `packages/fs/fs-local/src/index.ts:63–67`; `profile/web/packages/enpoi-capabilities/src/policy.ts:198–279,2019–2022`; `packages/hooks/hook-protocol/src/runner.ts:80–100`; `profile/web/packages/enpoi-capabilities/src/review-run.ts:132–196`.
+Sources: `packages/core/tools/src/index.ts:1596–1618,1814–1860`; `packages/core/tool-executor-ptc/tests/ptc.spec.ts:381,432,1250,1306`; `packages/fs/fs-sandbox/README.md:12,28`; `packages/fs/fs-local/src/index.ts:63–67`; `profile/web/packages/enpoi-capabilities/src/policy.ts:198–279,2019–2022`; `packages/experimental/hook-protocol/src/runner.ts:80–100`; `profile/web/packages/enpoi-capabilities/src/review-run.ts:132–196`.
 
 The capability on/off UI is not enough: `read`, `glob` and `grep` are protected from those capability toggles in the human profile (`enpoi-capabilities/src/types.ts:27–35`). Omit the tool rows or apply explicit execution denies. A schema disappearing is useful but does not block an alternative shell/PTC/plugin path to the same effect.
 
@@ -468,7 +468,7 @@ The audit ran the repository-local Vitest binary with redirected `HOME`, `DSH_HO
 |---|---|---|
 | `packages/core/agent-loop/tests/resume.spec.ts` | repo | 45/45 PASS |
 | `packages/session/session-checkpoint-policy/tests/crash-recovery.e2e.ts` | repo; `--config vitest.e2e.config.ts` | 2/2 PASS |
-| `packages/session-query/tool-session-query/tests` | repo | 106/106 PASS |
+| `packages/experimental/tool-session-query/tests` | repo | 106/106 PASS |
 | `packages/deliverables/tool-present/tests packages/deliverables/workspace-changes/tests` | repo; isolated HOME outside the platform temp-root exclusion | 53/53 PASS in that environment; initial temp-root fixture assertions failed |
 | `packages/spill/spill-policy/tests` | repo | 54/54 PASS |
 | `packages/api/gateway/tests/stream-server.host.spec.ts` | repo | 27/27 PASS |

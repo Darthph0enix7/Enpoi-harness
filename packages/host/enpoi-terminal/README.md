@@ -15,7 +15,7 @@ Fork-only host half of the browser terminals the Enpoi operator asked for: the r
 - [Process lifetime](#process-lifetime)
 - [Configuration](#configuration)
 - [Composition](#composition)
-- [Known limits](#known-limits)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
 - [Dev Note](#dev-note)
 
 ## Routes
@@ -50,10 +50,28 @@ The plugin row takes a validated `Config`; every field defaults to the shipped v
 
 The row lives in [`@deepseek-ai/dsh-web-app`](../../bundle/web-app/cordis.patch.yml) as `id: enpoi-terminal`. It requires the `webServer` route carrier and the `connection` trust fence; the shell comes from `$SHELL` (or `/bin/bash`; `COMSPEC`/`powershell.exe` on Windows) unless `config.shell` overrides it.
 
-## Known limits
+## Model Experience
+
+### Browser terminal transport
+
+#### What the model sees
+
+Nothing. The package serves the browser terminal's fenced PTY JSON API (for example `POST /enpoi-terminal/api/open`) and its WebSocket upgrade; it registers no tool, prompt section, message, or Session event, and terminal input and output never enter a model request.
+
+#### Token effect
+
+None; this package neither assembles nor sends a provider request.
+
+#### KV Cache effect
+
+None; it contributes no prompt or tool-definition text.
+
+## Known Limitations and Deferred Work
 
 - Sessions are process-local: they do not survive a harness restart.
+- The replay transcript is bounded (`transcriptLimitBytes`, default 512 KiB) and drops the head, so a late reattach can miss earlier output.
 - The dock and the sidebar page keep separate terminal tabs (one registry, two surfaces); moving a tab between surfaces is deferred.
+- Routes rely on the composition's browser `connection` trust fence; the package adds no per-session authorization beyond that fence.
 
 ### Dev Note
 

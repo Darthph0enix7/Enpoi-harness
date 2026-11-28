@@ -93,7 +93,9 @@ kind: "package-reference"
 
 #### 模型所见
 
-sysadmin 会话接收一个动态上下文条目 `system-analysis`。在任何调查运行之前——或操作员拒绝该文档之后——其文本为以下逐字默认文本：
+sysadmin 会话接收一个动态上下文条目 `system-analysis`。在任何调查运行之前——或操作员拒绝该文档之后——其文本为以下逐字默认文本；档案存好后，该条目变为一行从 `system-profile.json` 读取的要点（主机形态、CPU、内存、GPU、磁盘；缺失字段省略），后接对完整文档的引用。
+
+##### 默认文本（未存储）
 
 ```markdown
 System profile: no analysis is stored for this machine yet.
@@ -101,7 +103,7 @@ Hardware, operating system, service and hosting facts are unknown here.
 Confirm them with read-only commands before acting, or run the system analysis.
 ```
 
-档案存好后，该条目变为一行从 `system-profile.json` 读取的要点（主机形态、CPU、内存、GPU、磁盘；缺失字段省略），后接对完整文档的引用：
+##### 已存储的档案要点
 
 ```markdown
 System profile essentials: server; CPU server-class x86-64, 28 threads; memory 64 GiB class; GPU discrete accelerator, 24 GB class; disk SSD storage, moderate headroom.
@@ -117,8 +119,6 @@ Confirm anything the document does not state with read-only commands.
 #### KV 缓存影响
 
 上下文文本在两次调查之间保持稳定，sysadmin 前缀正常缓存；完成的调查只会替换一次文本，之后的回合保持稳定。调查会话自身的提示每次运行只写入一次。
-
------
 
 <a id="known-limitations-and-deferred-work"></a>
 ## 已知限制与后续工作

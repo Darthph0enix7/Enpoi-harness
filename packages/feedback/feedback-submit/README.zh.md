@@ -23,6 +23,22 @@ kind: "package-reference"
 以基础组合挂载该插件；它注册 `ctx.feedbackCollect`（feedback-collect）、`ctx.feedbackSubmit`（feedback-submit，配置：`enabled` 默认 true、`endpoint` 默认 `https://enpoi-feedback.kalinsaz123321.workers.dev/feedback`、`timeoutMs` 15000、`retryDelayMs` 500）或 `ctx.feedbackTriage`（feedback-triage，配置：`provider` 默认 kilo、`model` 默认 poolside/laguna-s-2.1:free、`preset`/`permissionPreset` 默认 system-analysis、`timeoutMinutes` 默认 5）。不挂载插件时，记录路径仍会在本地记录并返回 null 结果。
 
 <a id="known-limitations-and-deferred-work"></a>
+## 模型体验
+
+### 记录载荷提交
+
+#### 模型所见
+
+无。`feedbackSubmit` 服务把已记录、已脱敏的反馈载荷发送到配置的端点；它不注册任何工具、提示章节、消息或 Session 事件，HTTP 回复也绝不进入模型请求。
+
+#### Token 影响
+
+无；本包既不组装也不发送提供方请求。
+
+#### KV Cache 影响
+
+无；它不贡献任何提示或工具定义文本。
+
 ## 已知限制与未竟事项
 
 - 采集器读取活动会话的事件快照；跨会话上下文不在范围内。

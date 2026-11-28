@@ -17,6 +17,21 @@
 /deepseek-ai-dsh-feedback-triage/use-this-package:
   en: 5a491207c34814f7
   zh: a6e3af1fcfa0b3a4
+/deepseek-ai-dsh-feedback-triage/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-feedback-triage/model-experience/ephemeral-triage-session:
+  en: d7fb3378e892a7f4
+  zh: e19f15c7b45feac7
+/deepseek-ai-dsh-feedback-triage/model-experience/ephemeral-triage-session/what-the-model-sees:
+  en: 194c4078c0026183
+  zh: eb919433127d057f
+/deepseek-ai-dsh-feedback-triage/model-experience/ephemeral-triage-session/token-effect:
+  en: 0e9492704246a209
+  zh: 856776451fe74456
+/deepseek-ai-dsh-feedback-triage/model-experience/ephemeral-triage-session/kv-cache-effect:
+  en: 5b08290c61d97eb4
+  zh: 9732e4545e775a13
 /deepseek-ai-dsh-feedback-triage/known-limitations-and-deferred-work:
   en: a0257ffe925f40fb
   zh: 1722f55ffc6130ac

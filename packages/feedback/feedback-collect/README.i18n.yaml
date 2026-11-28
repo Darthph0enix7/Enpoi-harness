@@ -17,6 +17,21 @@
 /deepseek-ai-dsh-feedback-collect/use-this-package:
   en: 5a491207c34814f7
   zh: a6e3af1fcfa0b3a4
+/deepseek-ai-dsh-feedback-collect/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-feedback-collect/model-experience/record-collection:
+  en: 3659895cb0da366f
+  zh: 249813e1a86a18b9
+/deepseek-ai-dsh-feedback-collect/model-experience/record-collection/what-the-model-sees:
+  en: ceeec75acfb45152
+  zh: e3122b0c0e361b44
+/deepseek-ai-dsh-feedback-collect/model-experience/record-collection/token-effect:
+  en: e8aab7e992f8b755
+  zh: f7decd0173399e35
+/deepseek-ai-dsh-feedback-collect/model-experience/record-collection/kv-cache-effect:
+  en: 0e3fb0a5a99fef42
+  zh: 164927000c0048b0
 /deepseek-ai-dsh-feedback-collect/known-limitations-and-deferred-work:
   en: a0257ffe925f40fb
   zh: 1722f55ffc6130ac

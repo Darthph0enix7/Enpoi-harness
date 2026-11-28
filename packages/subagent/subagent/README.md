@@ -227,6 +227,7 @@ One short fixed line appended to each continuable background dispatch result; a 
 #### KV Cache effect
 
 Append-only in the parent: the result follows the reusable request prefix.
+
 ### Continuable child return guidance
 
 #### What the model sees

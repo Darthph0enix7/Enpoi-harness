@@ -9,8 +9,8 @@
   en: 256894de7b318e7e
   zh: a6f3cb0060fe2c4d
 /deepseek-ai-dsh-tool-jobs/summary:
-  en: ad22af3fba41f06a
-  zh: a098b203c6a70b76
+  en: 514f73becd48ab7a
+  zh: d33ff5fa3f55448f
 /deepseek-ai-dsh-tool-jobs/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
@@ -21,11 +21,11 @@
   en: 618467d160f47332
   zh: f064a74fe4b08d3e
 /deepseek-ai-dsh-tool-jobs/use-this-package/completion-notices:
-  en: 99577924f3d65112
-  zh: 521dac5540f9c1b7
+  en: 02e463b4c3529566
+  zh: 616eead61672ec82
 /deepseek-ai-dsh-tool-jobs/use-this-package/minimal-configuration:
-  en: da2fb742af042b52
-  zh: 4afa3918b44b00b9
+  en: c3c5df675d39a2da
+  zh: be61bb91fc09bd6c
 /deepseek-ai-dsh-tool-jobs/use-this-package/what-can-go-wrong:
   en: 177f79c7c446a5e1
   zh: 3e9c1852f8046763
@@ -36,8 +36,8 @@
   en: e1d89b73fdcc5b24
   zh: 38dd176ae111561f
 /deepseek-ai-dsh-tool-jobs/understand-the-implementation/source-map:
-  en: e6278ea246410c01
-  zh: d202575c3e53852e
+  en: 37baba77f974269b
+  zh: 0bcc2604712c0f40
 /deepseek-ai-dsh-tool-jobs/understand-the-implementation/output-capping:
   en: ca18e4bdfb12a1e2
   zh: 6592697c561c6e6d
@@ -81,8 +81,8 @@
   en: 8160e01d6bfc5e0c
   zh: 570dc95be7f13260
 /deepseek-ai-dsh-tool-jobs/model-experience/results-and-notices/what-the-model-sees:
-  en: fff929f198d39939
-  zh: d3a738483c542819
+  en: 0130a5466125cbd2
+  zh: bbb4a346c3158a05
 /deepseek-ai-dsh-tool-jobs/model-experience/results-and-notices/token-effect:
   en: 40aeb5a93409f4a4
   zh: 6f894bb247ffff14
@@ -90,8 +90,8 @@
   en: 2fbf2175168e8244
   zh: f681f89596f500f5
 /deepseek-ai-dsh-tool-jobs/known-limitations-and-deferred-work:
-  en: eec6635d3d95b2ec
-  zh: f61f11ea8d405509
+  en: 0cc65ee124536df0
+  zh: 84e07552fd7eb29e
 /deepseek-ai-dsh-tool-jobs/known-limitations-and-deferred-work/dev-note:
   en: e67f633dc6fe7773
   zh: 3bb0c20c93f16f98

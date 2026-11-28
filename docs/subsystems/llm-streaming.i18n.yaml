@@ -6,8 +6,8 @@
   en: 989057ec9786a505
   zh: 03e20367da473086
 /llm-streaming/content-blocks-and-messages:
-  en: 451f5a4094996447
-  zh: 2cbbb538d1159066
+  en: a0eeaa83ed75abb1
+  zh: 2d9b639c626a434f
 /llm-streaming/streamchunk-the-raw-protocol:
   en: a18fe401763efde4
   zh: ef59a76d9c694654
@@ -20,12 +20,15 @@
 /llm-streaming/request-image-pricing:
   en: 10598e1a98262415
   zh: 7fb85b22174a1497
+/llm-streaming/request-file-policy:
+  en: b739cda263cfcc07
+  zh: 35c49fc9751baf6f
 /llm-streaming/the-adapter-contract:
-  en: f9dacddf34a48d66
-  zh: 1a426c55909c081f
+  en: db97cd9761a5ea2b
+  zh: 3c1d31efb726b3e4
 /llm-streaming/resolvedretrypolicy:
-  en: cbab49d689311d4d
-  zh: 76246140eabaa55e
+  en: 77b2eb42933071f1
+  zh: 732a341a9cb3b51d
 /llm-streaming/appidentity-app-attribution:
   en: fbe63500e4eea1f9
   zh: ae55da1a7e22be3a
@@ -36,8 +39,8 @@
   en: 58dec2259b0b1c6f
   zh: fc99fe965acaabf3
 /llm-streaming/the-model-request:
-  en: b7f90b15ee055c8a
-  zh: c0a3543ae86a8d98
+  en: 561fce422eda73e8
+  zh: e82837d5f5878e47
 /llm-streaming/the-model-request/the-request-envelope-llmcallconfig-and-the-logged-header:
   en: 311300c9bb9e2f12
   zh: 1026adb49779ce60
@@ -48,5 +51,5 @@
   en: 8c140f9c5a799f01
   zh: f66b895594247e92
 /llm-streaming/service-and-provider-contracts:
-  en: 8dc79d4cc82824c2
-  zh: 3ebabd3a117ad717
+  en: b291551f9a83bb4c
+  zh: 5fd44f9c86798802

@@ -244,8 +244,7 @@ Read these pages when the package-level contract is not enough. They move from t
 
 #### What the model sees
 
-SDK-admitted MCP tools appear as native tools named `mcp__<serverName>__<rawName>` (or their deterministic normalized form). Eager tools use the server description and input schema; lazy tools use only the manifest. A re-sync replaces the eager generation; disposal or an exhausted eager reconnect budget removes its tools. A server without the tools capability connects with an empty eager tool set.
-After discovery succeeds, SDK-admitted MCP tools appear as native tools named `mcp__<serverName>__<rawName>` (or their deterministic normalized form), with the server description and input schema. A re-sync replaces the generation; disposal or an exhausted reconnect budget removes it. A server without the tools capability connects with an empty tool set. In PTC mode, each tool's SDK output declaration documents its `content` array: `MCP content blocks in order. An image block is an Image when the program can read it; otherwise it is the raw MCP block.`
+After discovery succeeds, SDK-admitted MCP tools appear as native tools named `mcp__<serverName>__<rawName>` (or their deterministic normalized form). Eager tools use the server description and input schema; lazy tools use only the manifest. A re-sync replaces the eager generation; disposal or an exhausted eager reconnect budget removes its tools. A server without the tools capability connects with an empty eager tool set. In PTC mode, each tool's SDK output declaration documents its `content` array: `MCP content blocks in order. An image block is an Image when the program can read it; otherwise it is the raw MCP block.`
 
 #### Token effect
 
@@ -287,8 +286,7 @@ A load changes the agent's tool list. Routes that declare tool updates append th
 
 #### What the model sees
 
-An eager connection with instructions enabled publishes one server-labeled section containing its nonblank instructions. Absent or blank instructions add no prompt text. Braces remain literal. A replacement connection publishes its instructions only after discovery succeeds; disposal or exhausted recovery removes the section. Lazy connections never publish server instructions.
-One server-labeled section contains the nonblank instructions returned by each successful connection. Absent or blank instructions add no prompt text. Braces remain literal. A replacement connection publishes its instructions only after discovery succeeds; disposal, lost authorization, or exhausted recovery withdraws them. In a Session that already received a server's instructions, a change or withdrawal appends a system message with the notice `The earlier instructions supplied by MCP server "<name>" no longer apply.`, followed by the new instructions when there are any. The earlier text stays in history until compaction.
+An eager connection with instructions enabled publishes one server-labeled section containing the nonblank instructions its successful connection returned. Absent or blank instructions add no prompt text, and braces remain literal; lazy connections never publish server instructions. A replacement connection publishes its instructions only after discovery succeeds; disposal, lost authorization, or exhausted recovery withdraws the section. In a Session that already received a server's instructions, a change or withdrawal appends a system message with the notice `The earlier instructions supplied by MCP server "<name>" no longer apply.`, followed by the new instructions when there are any. The earlier text stays in history until compaction.
 
 #### Token effect
 
