@@ -99,7 +99,9 @@ describe('Assembled liveshare viewer page', () => {
     console.log('DEBUG_RETAIN', JSON.stringify(svc?.retainInfo('fx-alpha' as never).getSnapshot()))
     try {
       const uic = inputFixture.context().get('uiConversation') as { binding(id: string): { snapshot: { getSnapshot(): { order?: readonly unknown[] } } } }
-      console.log('DEBUG_CONV', JSON.stringify({ order: uic.binding('fx-alpha').snapshot.getSnapshot().order?.length }))
+      console.log('DEBUG_CONV', JSON.stringify(Object.keys(uic.binding('fx-alpha').snapshot.getSnapshot() as object)))
+      const snapAny = uic.binding('fx-alpha').snapshot.getSnapshot() as { views?: { grouped(t: string): { entries?: readonly unknown[] } | undefined } }
+      console.log('DEBUG_CONV2', JSON.stringify({ grouped: snapAny.views?.grouped('chat')?.entries?.length }))
     } catch (e) { console.log('DEBUG_CONV_ERR', String(e)) }
     console.log('DEBUG_COUNTS', JSON.stringify({
       bubble: document.querySelectorAll('[data-message-bubble]').length,
