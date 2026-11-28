@@ -78,7 +78,7 @@ function CapabilityTags({ model, t }: { model: ModelContextTarget; t: Translate 
   </>
 }
 
-export function ModelSelect({ locked, available, directory, load, select, resolveText, renderSlot, compact, override, t }:
+export function ModelSelect({ locked, available, sessionless, directory, load, select, resolveText, renderSlot: scopedRenderSlot, compact, override, t }:
   Omit<ModelSelectInjected, 'select' | 'resolveText'> & PropsLocale<'model'> & {
     locked: boolean
     select: (selection: ModelSelection) => Promise<RemoteResult<void> | boolean | undefined>
@@ -87,9 +87,11 @@ export function ModelSelect({ locked, available, directory, load, select, resolv
     compact?: boolean
     override?: ModelSelectOverride
   }) {
+  // A session-scoped child slot throws without a scope binding: the session-less seat draws built-ins.
+  const renderSlot = sessionless === true ? undefined : scopedRenderSlot
   const state = useSyncExternalStore(directory.subscribe, directory.getSnapshot)
   const active = override === undefined ? state.current : override.current
-  const standalone = renderSlot === undefined
+  const standalone = scopedRenderSlot === undefined
   const sheet = useSheetPresentation()
   const [open, setOpen] = useState(false)
   const [pane, setPane] = useState<Pane>('root')

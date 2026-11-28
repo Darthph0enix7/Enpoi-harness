@@ -226,6 +226,9 @@ export function apply(ctx: ClientContext): void {
         if (sessionId === undefined) {
           return {
             available: true,
+            // No session binding exists here, so the seat's session-scoped child slots
+            // (label/options/pane) cannot render: the picker draws its built-in parts.
+            sessionless: true,
             directory: models.hero,
             load: () => { void models.catalog.load().catch(() => { /* surfaced on the store */ }) },
             resolveText: text => ctx.locale.resolveText(text),

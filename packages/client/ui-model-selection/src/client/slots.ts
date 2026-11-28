@@ -94,6 +94,11 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 export interface ModelSelectInjected {
   /** Whether this session supports Agent-bound model inspection and selection. */
   available: boolean
+  /**
+   * True on the session-less first-run shell: there is no session scope binding, so the
+   * session-scoped child slots are skipped and the built-in label/options render.
+   */
+  sessionless?: boolean
   /** The session's shared directory store (same instance the /model popup reads). */
   directory: SnapshotStore<ModelDirectoryState>
   /** Ensure the shared advisory catalog is loaded (errors land on the store). */
