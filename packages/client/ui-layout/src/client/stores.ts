@@ -209,7 +209,12 @@ type LayoutActions = {
   selectPanel: (draft: LayoutState, panelId: MainPanelId | null) => void
   retainMainPanels: (draft: LayoutState, panelIds: readonly string[]) => void
   setSidebar: (draft: LayoutState, px: number) => void
-  toggleSidebar: (draft: LayoutState) => void
+  /**
+   * Toggle the sidebar, or drive it to an explicit open/closed target.
+   * The target form keeps a click that races the host width seed honest: the
+   * control flips what the operator saw, not a value adopted after the click.
+   */
+  toggleSidebar: (draft: LayoutState, open?: boolean) => void
   setViewportWidth: (draft: LayoutState, width: number) => void
   setRightbar: (draft: LayoutState, px: number) => void
   openRightbar: (draft: LayoutState, track: boolean, fullscreen: boolean) => void
@@ -292,10 +297,14 @@ export function createLayoutStore(options: LayoutStoreOptions = {}): EngineStore
       },
       // Narrow toggles flip only the override: the width preference survives
       // untouched, so re-widening restores the pre-squeeze layout.
-      toggleSidebar: (d) => {
+      toggleSidebar: (d, open) => {
         d.layoutInfo.rightbarInstant = false
-        if (d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE) d.layoutInfo.narrowExpanded = !d.layoutInfo.narrowExpanded
-        else d.layoutInfo.sidebar = d.layoutInfo.sidebar === 0 ? SIDEBAR_DEFAULT : 0
+        if (d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE) {
+          d.layoutInfo.narrowExpanded = open ?? !d.layoutInfo.narrowExpanded
+        } else {
+          const next = open ?? d.layoutInfo.sidebar === 0
+          d.layoutInfo.sidebar = next ? (d.layoutInfo.sidebar === 0 ? SIDEBAR_DEFAULT : d.layoutInfo.sidebar) : 0
+        }
         committed(d)
       },
       // Crossing the breakpoint in either direction drops the override: the

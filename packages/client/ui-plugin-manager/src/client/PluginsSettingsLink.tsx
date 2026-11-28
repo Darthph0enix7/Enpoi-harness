@@ -14,7 +14,10 @@ export interface PluginsSettingsLinkInjected {
 export type PluginsSettingsLinkProps = PropsRuntime<'settings.section'> & InjectFace<PluginsSettingsLinkInjected>
 
 /**
- * Selecting the entry closes Settings and opens the Plugins page; the entry has no page of its own.
+ * Selecting the entry closes Settings and opens the Plugins page; the entry has
+ * no page of its own. It renders as a separate page action at the foot of the
+ * Settings rail, away from the section list, so rapid section switching never
+ * lands on it by accident.
  * @param props - the shell's close action and the injected navigation.
  * @returns nothing; the entry renders no content.
  */

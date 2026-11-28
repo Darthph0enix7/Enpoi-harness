@@ -415,7 +415,7 @@ export function AppFrame({
       {settingsSurface}
       {!compact && drawer && (
         <div className={css.drawerMask} data-sidebar-mask aria-hidden="true"
-          onClick={drawerOpen ? () => { actions.toggleSidebar() } : undefined} />
+          onClick={drawerOpen ? () => { actions.toggleSidebar(false) } : undefined} />
       )}
       {!compact && (
         <div

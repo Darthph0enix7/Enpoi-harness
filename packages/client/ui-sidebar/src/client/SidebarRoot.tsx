@@ -240,7 +240,7 @@ export function SidebarRoot({
         className={clsx(css.iconButton, css.toggle)}
         aria-label={toggleLabel}
         aria-keyshortcuts={shortcut?.aria}
-        onClick={() => { toggleSidebar() }}
+        onClick={() => { toggleSidebar(collapsed) }}
       >
         {!wide && !windowsTitlebar && (
           <span className={css.railMark} aria-hidden="true">
@@ -392,7 +392,7 @@ export function SidebarRoot({
           <div className={css.regionArea}>
             {renderSlot('sidebar.workspaces', {
               wide,
-              expandSidebar: () => { if (collapsed) toggleSidebar() },
+              expandSidebar: () => { if (collapsed) toggleSidebar(true) },
             }, { hookContext: sectionHookContext })}
           </div>
         </div>

@@ -2,6 +2,7 @@
 import { forwardRef, useId, useLayoutEffect, useRef, type ComponentPropsWithoutRef, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import clsx from 'clsx'
+import { supportsCssAnchorPositioning } from './css-anchors.ts'
 import css from './MenuSurface.module.css'
 
 /** Context-menu transition durations in milliseconds, shared with its lifecycle owner. */
@@ -27,12 +28,17 @@ export const MenuSurface = forwardRef<HTMLDivElement, MenuSurfaceProps>(function
 }, ref) {
   const id = useId()
   const backingRef = useRef<HTMLDivElement>(null)
+  // The native backing is placed with CSS anchors; an engine without them
+  // would paint it at the viewport origin, so skip it there (it exists only
+  // for Chromium's transparent-window blur).
+  const canAnchor = supportsCssAnchorPositioning()
   useLayoutEffect(() => {
+    if (!canAnchor) return
     // Nested React portals can insert the backing before its anchor. CSS anchor
     // positioning requires the anchor to precede the positioned element.
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- The portal ref is attached before layout effects run.
     document.body.appendChild(backingRef.current!)
-  }, [])
+  }, [canAnchor])
   const anchorStyle: CSSProperties & Record<`--dsh-menu-${string}`, string> = {
     '--dsh-menu-anchor': `--dsh-menu-${id.replaceAll(':', '')}`,
     '--dsh-menu-enter': `${MENU_TRANSITION_MS.enter}ms`,
@@ -49,7 +55,7 @@ export const MenuSurface = forwardRef<HTMLDivElement, MenuSurfaceProps>(function
       <div aria-hidden="true" className={css.material} />
       {children}
     </div>
-    {createPortal(
+    {canAnchor && createPortal(
       <div ref={backingRef} aria-hidden="true" data-menu-backing="" data-menu-phase={phase} className={clsx(css.backing, compact && css.compact)}
         style={{ ...anchorStyle, visibility: style?.visibility }} />,
       document.body,

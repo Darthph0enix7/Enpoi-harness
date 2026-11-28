@@ -111,6 +111,33 @@ function SettingsSurface({
     }
   }, [activeSectionId, compact])
 
+  // A page action leaves Settings for its own main panel (the Plugins page).
+  // It renders below a gap in the rail, separated from the section list, so
+  // rapidly switching sections never selects it by accident and dismisses the
+  // dialog underneath the operator.
+  const leavesSettings = (row: SettingsSectionRow): boolean => row.id === 'plugins'
+  const sectionRows = rows.filter(row => !leavesSettings(row))
+  const externalRows = rows.filter(leavesSettings)
+  const navRow = (row: SettingsSectionRow) => (
+    <button
+      key={row.id}
+      type="button"
+      className={clsx(css.navCell, row.id === activeSectionId && css.active)}
+      aria-current={row.id === activeSectionId ? 'true' : undefined}
+      data-settings-external={leavesSettings(row) ? '' : undefined}
+      data-modal-autofocus={row.id === activeSectionId ? '' : undefined}
+      onFocus={(event) => { event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }}
+      onClick={() => { onSelect(row.id) }}
+    >
+      <span className={css.navIcon} aria-hidden="true">
+        {renderSlot('settings.section.icon', { size: 16, active: row.id === activeSectionId }, {
+          only: row.id, fallback: navIcon(row.id),
+        })}
+      </span>
+      <span className={css.navLabel}>{row.label}</span>
+    </button>
+  )
+
   return (
     <div
       className={compact ? css.mobilePage : css.overlay}
@@ -153,25 +180,13 @@ function SettingsSurface({
               <div className={css.navTitle} id={titleId} tabIndex={-1}
                 data-modal-autofocus={activeSectionId === undefined ? '' : undefined}>{renderSlot('settings.header', {})}</div>
               <div className={css.navList}>
-                {rows.map(row => (
-                  <button
-                    key={row.id}
-                    type="button"
-                    className={clsx(css.navCell, row.id === activeSectionId && css.active)}
-                    aria-current={row.id === activeSectionId ? 'true' : undefined}
-                    data-modal-autofocus={row.id === activeSectionId ? '' : undefined}
-                    onFocus={(event) => { event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }}
-                    onClick={() => { onSelect(row.id) }}
-                  >
-                    <span className={css.navIcon} aria-hidden="true">
-                      {renderSlot('settings.section.icon', { size: 16, active: row.id === activeSectionId }, {
-                        only: row.id, fallback: navIcon(row.id),
-                      })}
-                    </span>
-                    <span className={css.navLabel}>{row.label}</span>
-                  </button>
-                ))}
+                {sectionRows.map(navRow)}
               </div>
+              {externalRows.length > 0 && (
+                <div className={css.navExternal} data-settings-external-group="">
+                  {externalRows.map(navRow)}
+                </div>
+              )}
             </nav>
           )}
         </div>

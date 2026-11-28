@@ -175,7 +175,9 @@ describe('MenuItemButton', () => {
 describe('Menu', () => {
   beforeEach(() => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })))
-    vi.stubGlobal('CSS', { supports: (property: string) => property === '-webkit-backdrop-filter' })
+    // This suite exercises the CSS-anchor layout, so report a supporting engine
+    // (the fallback path has its own test).
+    vi.stubGlobal('CSS', { supports: (property: string) => property === '-webkit-backdrop-filter' || property.startsWith('anchor-name') })
   })
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
   const items = [

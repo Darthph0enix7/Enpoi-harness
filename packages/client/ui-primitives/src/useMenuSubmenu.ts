@@ -19,6 +19,12 @@ interface MenuSubmenu {
   panelRef: RefObject<HTMLDivElement>
   /** CSS anchor name of the root card's anchor box; the child card is placed against it. */
   parentAnchor: string
+  /**
+   * Viewport geometry for the measured child card. CSS anchors use it only for
+   * the layout decision; an engine without anchor positioning also needs it to
+   * place the card in JS.
+   */
+  measurement: { parentLeft: number; parentTop: number; parentRight: number; parentWidth: number; triggerTop: number; width: number; height: number } | null
   /** Whether the layout mode for the current child is known; the card stays hidden until it is. */
   measured: boolean
   page: boolean
@@ -59,6 +65,7 @@ export function useMenuSubmenu(options: {
   const parentAnchor = `--dsh-submenu-parent-${anchorId}`
   // Null until the active child has been measured against the layout viewport.
   const [needsPage, setNeedsPage] = useState<boolean | null>(null)
+  const [measurement, setMeasurement] = useState<MenuSubmenu['measurement']>(null)
   const contains = (node: Node | null): boolean => panelRef.current?.contains(node) === true
   const invalidated = expanded !== null && entry === undefined
   // These reads precede React removing an invalidated panel or a page's return row.
@@ -75,29 +82,52 @@ export function useMenuSubmenu(options: {
   useLayoutEffect(() => {
     const panel = panelRef.current
     const parent = listRef.current
-    if (!visible || panel === null || parent === null || trigger === null) { setNeedsPage(null); return }
-    const measureRow = (): void => {
-      panel.style.setProperty('--dsh-submenu-row-offset', `${trigger.getBoundingClientRect().top - parent.getBoundingClientRect().top}px`)
+    if (!visible || panel === null || parent === null || trigger === null) {
+      setNeedsPage(null)
+      setMeasurement(null)
+      return
     }
     // The layout uses the side card's natural size, not the size a page layout gives it.
     const measure = (): void => {
       const layout = panel.getAttribute('data-submenu-layout')
       panel.removeAttribute('data-submenu-layout')
       const width = panel.offsetWidth
-      panel.style.setProperty('--dsh-submenu-height', `${panel.offsetHeight}px`)
+      const height = panel.offsetHeight
+      panel.style.setProperty('--dsh-submenu-height', `${height}px`)
       if (layout !== null) panel.setAttribute('data-submenu-layout', layout)
-      measureRow()
+      const parentRect = parent.getBoundingClientRect()
+      const triggerRect = trigger.getBoundingClientRect()
+      panel.style.setProperty('--dsh-submenu-row-offset', `${triggerRect.top - parentRect.top}px`)
       const viewport = document.documentElement.clientWidth || window.innerWidth
-      setNeedsPage(submenuNeedsPage(parent.getBoundingClientRect(), width, viewport))
+      setNeedsPage(submenuNeedsPage(parentRect, width, viewport))
+      setMeasurement(current => current !== null
+        && current.parentLeft === parentRect.left && current.parentTop === parentRect.top
+        && current.parentRight === parentRect.right && current.parentWidth === parentRect.width
+        && current.triggerTop === triggerRect.top && current.width === width && current.height === height
+        ? current
+        : { parentLeft: parentRect.left, parentTop: parentRect.top, parentRight: parentRect.right,
+          parentWidth: parentRect.width, triggerTop: triggerRect.top, width, height })
+    }
+    // Scrolling moves the trigger relative to the viewport without resizing
+    // anything: update the row offset and cached geometry, never reflow.
+    const scrollMeasure = (): void => {
+      const parentRect = parent.getBoundingClientRect()
+      const triggerRect = trigger.getBoundingClientRect()
+      panel.style.setProperty('--dsh-submenu-row-offset', `${triggerRect.top - parentRect.top}px`)
+      setMeasurement(current => current === null ? current : {
+        ...current,
+        parentLeft: parentRect.left, parentTop: parentRect.top,
+        parentRight: parentRect.right, parentWidth: parentRect.width, triggerTop: triggerRect.top,
+      })
     }
     measure()
     window.addEventListener('resize', measure)
-    parent.addEventListener('scroll', measureRow, true)
+    parent.addEventListener('scroll', scrollMeasure, true)
     const observer = new ResizeObserver(measure)
     for (const element of [parent, trigger, panel]) observer.observe(element)
     return () => {
       window.removeEventListener('resize', measure)
-      parent.removeEventListener('scroll', measureRow, true)
+      parent.removeEventListener('scroll', scrollMeasure, true)
       observer.disconnect()
     }
   }, [visible, entry, trigger, listRef])
@@ -166,7 +196,7 @@ export function useMenuSubmenu(options: {
     if (rootRows !== null && row.closest(menuPopupSelector) === rootRows) collapse()
   }
   return {
-    entry, panelRef, parentAnchor, measured, page, hidden,
+    entry, panelRef, parentAnchor, measurement, measured, page, hidden,
     contains,
     activeList: (focused: Node | null) => page || contains(focused) ? panelRef.current : searchRowsRef.current ?? listRef.current,
     returnToParent: (): boolean => {

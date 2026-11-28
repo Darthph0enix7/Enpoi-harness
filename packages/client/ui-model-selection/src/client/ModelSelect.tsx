@@ -7,7 +7,7 @@ import type { ModelSelection } from '@deepseek-ai/dsh-api-session-controller/typ
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular,
   IconCloseFillRegular, IconDataOutlineRegular, Input, isMobileDevice, MenuSurface, observeStickyMenuGroups,
-  Sheet, StateDot, Tag, Toast, useSheetPresentation } from '@deepseek-ai/dsh-client-ui-primitives'
+  Sheet, StateDot, Tag, Toast, supportsCssAnchorPositioning, useSheetPresentation } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import type { ModelDirectoryState } from './directory.ts'
@@ -120,6 +120,11 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
   }
   const pending = override === undefined ? state.pending : null
   const busy = pending !== null
+  // CSS anchor positioning places the portalled picker where the engine has it.
+  // Older Firefox/WebKit drop `anchor()`, so the fork's measured placement
+  // (right-aligned above the trigger) takes over there.
+  const jsPlacement = open && !sheet && !supportsCssAnchorPositioning()
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null)
 
   useEffect(() => {
     const repaint = () => { refresh(value => value + 1) }
@@ -293,6 +298,48 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
     document.addEventListener('mousedown', outside)
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('mousedown', outside) }
   }, [open, sheet])
+  useLayoutEffect(() => {
+    if (!jsPlacement) { setMenuPos(null); return }
+    const place = (): void => {
+      const rect = opener.current?.getBoundingClientRect()
+      const panel = menu.current
+      if (rect === undefined || panel === null) return
+      const margin = 12
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const lw = panel.offsetWidth
+      const lh = panel.offsetHeight
+      let x = rect.right - lw
+      let y = rect.top - 8 - lh
+      if (lw > 0) x = Math.min(Math.max(x, margin), Math.max(margin, vw - lw - margin))
+      if (lh > 0) y = Math.min(Math.max(y, margin), Math.max(margin, vh - lh - margin))
+      setMenuPos(current => current !== null && current.left === x && current.top === y ? current : { left: x, top: y })
+    }
+    place()
+    // The hidden pre-render is measured in the same commit, so the first paint
+    // is already placed; a short burst catches the opening settle.
+    let frame: number | undefined
+    let remaining = 4
+    const settle = (): void => {
+      frame = undefined
+      place()
+      remaining -= 1
+      if (remaining > 0) frame = requestAnimationFrame(settle)
+    }
+    frame = requestAnimationFrame(settle)
+    const observer = typeof ResizeObserver === 'function' && menu.current !== null
+      ? new ResizeObserver(() => { place() })
+      : undefined
+    if (observer !== undefined && menu.current !== null) observer.observe(menu.current)
+    window.addEventListener('scroll', place, true)
+    window.addEventListener('resize', place)
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      observer?.disconnect()
+      window.removeEventListener('scroll', place, true)
+      window.removeEventListener('resize', place)
+    }
+  }, [jsPlacement, open, pane, showSearch])
   useLayoutEffect(() => {
     if (!showSearch) { setQuery(''); setHighlight(null); setSearchToggles(new Map()) }
   }, [showSearch])
@@ -586,7 +633,11 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
       </div>
     </Sheet> : createPortal(<MenuSurface ref={menu} id={`${id}-menu`} data-model-menu="" data-model-popover=""
       className={clsx(css.pickerPopover, (detail || pane === 'root' || pane === 'effort') && css.settingsMenu)}
-      style={anchorStyle} role={standalone ? 'dialog' : detail || pane === 'model' ? 'group' : 'menu'}
+      style={jsPlacement
+        ? { ...anchorStyle, position: 'fixed', right: 'auto', bottom: 'auto', margin: 0, justifySelf: 'auto', alignSelf: 'auto',
+          ...(menuPos === null ? { visibility: 'hidden', left: 0, top: 0 } : { left: menuPos.left, top: menuPos.top }) }
+        : anchorStyle}
+      role={standalone ? 'dialog' : detail || pane === 'model' ? 'group' : 'menu'}
       aria-label={menuLabel} aria-busy={busy || state.status === 'loading'}
       tabIndex={detail ? -1 : undefined}>{renderPanel()}</MenuSurface>, document.body))}
     {toast !== null && <Toast key={toast.id} text={toast.text} anchor={root.current?.closest<HTMLElement>('[data-composer-card]') ?? null}

@@ -6,6 +6,8 @@ import { useMenuSubmenu, menuHoverAllowed } from './useMenuSubmenu.ts'
 import { MenuRow, menuIconColumns, renderMenuDecoration } from './MenuRow.tsx'
 import { SubmenuPanel } from './SubmenuPanel.tsx'
 import { usePointerGrace } from './pointer-grace.ts'
+import { overlayTopMargin } from './overlay-top-margin.ts'
+import { supportsCssAnchorPositioning } from './css-anchors.ts'
 import { useBackHandler } from './back-stack.ts'
 import { isBehindModal } from './useModalLayer.ts'
 import { observeComposition } from './keyboard-composition.ts'
@@ -102,6 +104,11 @@ export function MenuItemButton({ onSelect, ...props }: MenuItemButtonProps) {
 function menuButtons(container: HTMLElement | null): HTMLButtonElement[] {
   return Array.from(container?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
 }
+
+/** Post-open placement samples that catch anchor movement settling through layout effects. */
+const MENU_SETTLE_FRAMES = 4
+/** Viewport inset shared with the CSS-anchor portal rules. */
+const MENU_VIEWPORT_MARGIN = 12
 
 /**
  * Render an anchored dropdown menu. While the list is open its keys mirror the
@@ -304,6 +311,65 @@ export function Menu({ open, anchor, items = [], children, submenuBackLabel, sel
   const anchorName = `--dsh-menu-trigger-${menuId.replaceAll(':', '')}`
   const [externalAnchor, setExternalAnchor] = useState<HTMLElement | null>(null)
   const positioned = !portal || anchorRef === undefined || externalAnchor !== null
+  // CSS anchor positioning places the portalled card where it is supported.
+  // Without it (`anchor()` is dropped) the card would fall to the viewport
+  // origin, so the fork's measured fixed placement takes over.
+  const jsPlacement = portal && !supportsCssAnchorPositioning()
+  const [fixedPos, setFixedPos] = useState<{ left: number; top: number; minWidth: number | undefined } | null>(null)
+  useLayoutEffect(() => {
+    if (!open || !jsPlacement || !positioned) { setFixedPos(null); return }
+    const anchorElement = (): HTMLElement | null => anchorRef?.current ?? rootRef.current
+    const place = (): void => {
+      const rect = anchorElement()?.getBoundingClientRect()
+      if (rect === null || rect === undefined) return
+      const listEl = listRef.current
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const lw = listEl?.offsetWidth ?? 0
+      const lh = listEl?.offsetHeight ?? 0
+      let x: number
+      let y: number
+      if (side === 'right') {
+        x = rect.right + 4
+        y = rect.top
+      } else if (align === 'start') {
+        x = rect.left
+        y = side === 'bottom' ? rect.bottom + 4 : rect.top - lh - 4
+      } else {
+        x = rect.right - lw
+        y = side === 'bottom' ? rect.bottom + 4 : rect.top - lh - 4
+      }
+      if (lw > 0) x = Math.min(Math.max(x, MENU_VIEWPORT_MARGIN), Math.max(MENU_VIEWPORT_MARGIN, vw - lw - MENU_VIEWPORT_MARGIN))
+      if (lh > 0) y = Math.min(Math.max(y, overlayTopMargin(MENU_VIEWPORT_MARGIN)), Math.max(MENU_VIEWPORT_MARGIN, vh - lh - MENU_VIEWPORT_MARGIN))
+      const minWidth = minWidthFromAnchor ? Math.min(rect.width, Math.max(0, vw - MENU_VIEWPORT_MARGIN * 2)) : undefined
+      setFixedPos(current => current !== null && current.left === x && current.top === y && current.minWidth === minWidth
+        ? current : { left: x, top: y, minWidth })
+    }
+    place()
+    let frame: number | undefined
+    let remaining = MENU_SETTLE_FRAMES
+    const settle = (): void => {
+      frame = undefined
+      place()
+      remaining -= 1
+      if (remaining > 0) frame = requestAnimationFrame(settle)
+    }
+    frame = requestAnimationFrame(settle)
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { place() }) : undefined
+    const element = anchorElement()
+    if (observer !== undefined) {
+      if (element !== null) observer.observe(element)
+      if (listRef.current !== null) observer.observe(listRef.current)
+    }
+    window.addEventListener('scroll', place, true)
+    window.addEventListener('resize', place)
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      observer?.disconnect()
+      window.removeEventListener('scroll', place, true)
+      window.removeEventListener('resize', place)
+    }
+  }, [open, jsPlacement, positioned, align, side, anchorRef, minWidthFromAnchor])
   // External refs can attach after this component or replace their element
   // without changing ref identity. Publish the anchor after all refs commit.
   useEffect(() => {
@@ -571,9 +637,19 @@ export function Menu({ open, anchor, items = [], children, submenuBackLabel, sel
     )}
   </>
   const visible = exiting === undefined && !submenu.page
+  // JS placement overrides every inset the anchor-based portal rules set, so
+  // the measured card is never stretched between a left/top and a right/bottom.
+  const jsPlacementStyle: CSSProperties | undefined = jsPlacement
+    ? {
+      position: 'fixed', right: 'auto', bottom: 'auto', margin: 0, justifySelf: 'auto', alignSelf: 'auto',
+      ...(fixedPos === null ? { visibility: 'hidden', left: 0, top: 0 }
+        : { left: fixedPos.left, top: fixedPos.top, ...(fixedPos.minWidth === undefined ? {} : { minWidth: fixedPos.minWidth }) }),
+    }
+    : undefined
   const cardStyle: CSSProperties & { '--dsh-menu-visible-rows'?: number } = {
     positionAnchor: portal ? anchorName : undefined,
     ...(maxVisibleRows === undefined ? {} : { '--dsh-menu-visible-rows': maxVisibleRows }),
+    ...jsPlacementStyle,
   }
   const updateSearch = (value: string): void => {
     if (viewportRef.current !== null) viewportRef.current.scrollTop = 0

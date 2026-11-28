@@ -7,6 +7,9 @@
 
 .modelTrigger,
 .effortTrigger {
+  /* Publish the anchor name the popover's position-anchor refers to. Without
+     it the fixed panel has no resolvable anchor and falls to the top-left. */
+  anchor-name: var(--dsh-model-anchor);
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;

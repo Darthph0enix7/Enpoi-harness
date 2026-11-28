@@ -38,7 +38,7 @@ export function HeaderLeadingControls({
           className={css.iconButton}
           aria-label={t('toggle.open')}
           aria-keyshortcuts={shortcut?.aria}
-          onClick={() => { toggleSidebar() }}
+          onClick={() => { toggleSidebar(true) }}
         >
           <IconPanelLeftOutlineRegular size={16} />
         </button>

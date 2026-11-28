@@ -78,3 +78,25 @@ describe('Menu placement tracking', () => {
     anchor.remove()
   })
 })
+
+describe('Menu measured fallback without CSS anchor positioning', () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+  it('places a portaled list from the anchor rect when anchor-name is unsupported', () => {
+    vi.stubGlobal('CSS', { supports: (): boolean => false })
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback): number => { callback(0); return 1 })
+    vi.stubGlobal('cancelAnimationFrame', (): void => { /* synchronous settle */ })
+    const anchor = document.createElement('button')
+    document.body.append(anchor)
+    const view = render(menu(true, { current: anchor }))
+    const list = document.body.querySelector<HTMLElement>('[data-menu-material]')
+    expect(list).not.toBeNull()
+    // The fallback writes measured coordinates instead of leaving placement to
+    // CSS (which the engine would drop, parking the card at the origin).
+    expect(list?.style.position).toBe('fixed')
+    expect(list?.style.left).not.toBe('')
+    expect(list?.style.top).not.toBe('')
+    view.unmount()
+    anchor.remove()
+  })
+})

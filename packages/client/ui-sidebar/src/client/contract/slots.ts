@@ -239,8 +239,11 @@ export type SidebarRootInjected = {
    * recent Workspace, or clear into the New Session pure view when none exist.
    */
   startSession: (workspaceId?: WorkspaceId) => void
-  /** Toggle the sidebar column through the layout service. */
-  toggleSidebar: () => void
+  /**
+   * Toggle the sidebar column through the layout service, or drive it to an
+   * explicit state (the target the operator just saw).
+   */
+  toggleSidebar: (open?: boolean) => void
   /** Select the global panel addressed by a sidebar row. */
   selectPanel: (id: MainPanelId) => void
   /**

@@ -152,9 +152,22 @@
 .navList {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   gap: 4px;
   min-height: 0;
   overflow-y: auto;
+}
+
+/* Page actions that leave Settings (the Plugins page) sit below the section
+   list, past a hairline: a deliberate destination, never a row a fast section
+   switch brushes on its way. */
+.navExternal {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.06));
 }
 
 /* Nav cell (figma .Setting-nav-cell 501:29962): r10, pad
