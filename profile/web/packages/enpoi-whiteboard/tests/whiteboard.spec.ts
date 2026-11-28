@@ -1630,6 +1630,7 @@ describe('enpoi-whiteboard context injection (real system-prompt seam)', () => {
   /** Boot the real Context + SystemPrompt seam with a settings stub. */
   async function boot(initial: unknown, budgetTokens = DEFAULT_BUDGET_TOKENS) {
     const { Context } = await import('@deepseek-ai/cordis')
+    const SessionProjectionRegistry = (await import('@deepseek-ai/dsh-session-projection')).default
     const SystemPrompt = (await import('@deepseek-ai/dsh-system-prompt')).default
     const { renderContextSnapshot } = await import('@deepseek-ai/dsh-system-prompt')
     const ctx = new Context() as unknown as {
@@ -1640,6 +1641,9 @@ describe('enpoi-whiteboard context injection (real system-prompt seam)', () => {
     }
     const settings = makeSettings(initial)
     ctx.provide('settings', settings)
+    // The merged SystemPrompt injects `sessionProjections`; mount the real
+    // registry the way the assembly's own specs do.
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt, {})
     applyWhiteboard(ctx as never, { budgetTokens })
     return { ctx, settings, renderContextSnapshot }

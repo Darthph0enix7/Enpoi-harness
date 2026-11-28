@@ -22,6 +22,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt, {
   PERSONA_PREFIX_SECTION,
   PERSONA_SUFFIX_SECTION,
@@ -190,6 +191,7 @@ describe('preset prompt parity (cache-neutral switch contract)', () => {
     const seats = ['orchestrator', 'sysadmin', 'creator'] as const
     const scopes: Array<{ dispose: () => Promise<void> }> = []
     try {
+      await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(SystemPrompt)
       // Injecting `systemPrompt` is how a context registers prompt sections (`ctx.systemPrompt`
       // is guarded); the sentinels land on the global layer and the personas on their scopes.

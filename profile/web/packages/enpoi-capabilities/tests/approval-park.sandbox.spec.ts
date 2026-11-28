@@ -18,6 +18,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import SessionStore, { type Session } from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import ApprovalService, { hasOpenTurn } from '@deepseek-ai/dsh-user-approval'
 import { ChildApprovalForwarder, type ForwardingDeps, type RootAskQuery, type RootHandle } from '../src/forwarding'
 import { resolvePolicy, type PermissionPolicyConfig } from '../src/policy'
@@ -28,19 +30,20 @@ interface FakeEvent {
   data?: Record<string, unknown>
 }
 
-/** The structural slice of a live session the service and forwarder read. */
-function fakeSession(seed: FakeEvent[] = []) {
-  const events: FakeEvent[] = [...seed]
+/**
+ * The assertion face over a REAL managed Session: the merged ApprovalService
+ * gates `request()` on its `approvalState` projection, which only folds events
+ * committed to a Session (a hand-built `append` list never opens the turn).
+ */
+function sessionView(session: Session) {
   return {
-    get seq() { return events.length },
-    eventAt: (index: number) => events[index],
-    append: (type: string, data: Record<string, unknown>) => {
-      const event: FakeEvent = { type, data }
-      events.push(event)
-      return event
-    },
-    types: () => events.map(event => event.type),
-    decided: () => events.filter(event => event.type === 'approval/decided').map(event => event.data?.['outcome']),
+    get seq() { return session.seq },
+    eventAt: (index: number) => session.eventAt(index as never),
+    append: (type: string, data: Record<string, unknown>) => session.append(type as never, data as never),
+    types: () => session.snapshotEvents().map(event => event.type),
+    decided: () => session.snapshotEvents()
+      .filter(event => event.type === 'approval/decided')
+      .map(event => (event.data as { outcome?: unknown }).outcome),
   }
 }
 
@@ -66,7 +69,7 @@ function bashAsk(command: string) {
 }
 
 interface Sandbox {
-  root: ReturnType<typeof fakeSession>
+  root: ReturnType<typeof sessionView>
   reports: string[]
   askQueries: RootAskQuery[]
   forwarder: ChildApprovalForwarder
@@ -84,9 +87,13 @@ async function sandbox(options: {
   rootSeed?: FakeEvent[]
 }): Promise<Sandbox> {
   const ctx = new Context()
-  await ctx.plugin(ApprovalService, { answerTimeoutMs: 30_000 })
-  const root = fakeSession(options.rootSeed ?? [])
-  const rootAgent = { id: 'root-1', session: root }
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(ApprovalService, { answerTimeoutMs: 30_000 } as never)
+  const session = ctx.sessions.create()
+  for (const event of options.rootSeed ?? []) session.append(event.type as never, (event.data ?? {}) as never)
+  const root = sessionView(session)
+  const rootAgent = { id: 'root-1', session }
   const outcomes = [...options.outcomes ?? []]
   const reports: string[] = []
   const askQueries: RootAskQuery[] = []

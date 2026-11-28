@@ -5,14 +5,17 @@ import { expect, it, vi, type TestContext } from 'vitest'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { boot } from '@deepseek-ai/dsh-app-boot'
+import { Context as CordisContext, Service } from '@deepseek-ai/cordis'
 import LlmRuntime, { LlmAdapter, ToolCallId, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import SessionStore, { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
-import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import * as Council from '../src/index.ts'
 import { runCouncil } from '../src/core/engine.ts'
 import { COUNCIL_PARAM_DEFAULTS } from '../src/params.ts'
@@ -70,6 +73,32 @@ class CouncilAdapter extends LlmAdapter {
   }
 }
 
+/**
+ * The merged SubagentRuntime requires a `workingDirectory` collaborator. The
+ * upstream subagent harness mounts this same directory-only fixture for
+ * orchestration tests, which keeps filesystem/model-context behavior out of
+ * the seat-lifecycle proof.
+ */
+class FixtureWorkingDirectory extends Service {
+  private readonly directories = new WeakMap<object, string>()
+  constructor(ctx: CordisContext) {
+    super(ctx, 'workingDirectory')
+  }
+  get(session: { header?: { cwd?: string } } | undefined): string {
+    return (session !== undefined && this.directories.get(session)) ?? session?.header?.cwd ?? process.cwd()
+  }
+  async ensure(agent: { session: object }, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted()
+    return this.get(agent.session as { header?: { cwd?: string } })
+  }
+  async set(agent: { session: object }, path: string, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted()
+    const cwd = join(this.get(agent.session as { header?: { cwd?: string } }), path)
+    this.directories.set(agent.session, cwd)
+    return cwd
+  }
+}
+
 async function compose(test: TestContext, adapter: CouncilAdapter, maxActiveSubagents: number) {
   const root = await mkdtemp(join(tmpdir(), 'council-loader-'))
   const path = join(root, 'cordis.yml')
@@ -87,8 +116,10 @@ async function compose(test: TestContext, adapter: CouncilAdapter, maxActiveSuba
     'sessions': SessionStore,
     'session-projections': SessionProjectionRegistry,
     'session-persistence': JsonlSessionPersistence,
+    'working-directory': FixtureWorkingDirectory,
     'system-prompt': SystemPrompt,
     'tools': ToolRuntime,
+    'tool-executor': NativeToolExecutor,
     'llm': LlmRuntime,
     'agent-loop': AgentLoop,
     'subagents': SubagentRuntime,
@@ -108,7 +139,7 @@ async function compose(test: TestContext, adapter: CouncilAdapter, maxActiveSuba
   dispose = () => ctx.fiber.dispose()
   ctx.llm.registerAdapter(['test-council'], adapter)
   const parent = await ctx.agentLoop.create(SessionId('parent'), { provider: 'test-council', model: 'script' })
-  const execute = (name: 'roundtable' | 'chorus') => ctx.tools.execute({
+  const execute = (name: 'roundtable' | 'chorus') => executeToolFixture(ctx, {
     agent: parent, name, callId: ToolCallId(name), arguments: { query: 'How should leases be shown?', maxRounds: 1 },
     signal: new AbortController().signal,
   })

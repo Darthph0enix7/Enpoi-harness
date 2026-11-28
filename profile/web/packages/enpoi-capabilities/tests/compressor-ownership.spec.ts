@@ -14,8 +14,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import * as SpillPolicy from '@deepseek-ai/dsh-spill-policy'
 import LocalSpillStore from '@deepseek-ai/dsh-spill-local'
 import * as dshCompressor from 'dsh-compressor'
@@ -69,8 +72,10 @@ async function mountStack(options: {
 } ): Promise<MountedStack> {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolExecutor)
   ctx.provide('settings', {
     describe: () => [{
       ns: 'enpoi-orchestration',
@@ -178,7 +183,7 @@ async function mountStack(options: {
     const agent = sessionId === undefined
       ? undefined
       : (agents.get(sessionId) ?? { id: sessionId, session: ctx.sessions.get(SessionId(sessionId)) })
-    const result = await ctx.tools.execute({
+    const result = await executeToolFixture(ctx, {
       callId: nextCallId(),
       rootCallId: nextCallId(),
       name: toolName,
@@ -560,8 +565,10 @@ describe('compressor_retrieve session ownership (C-01)', () => {
     const dshHome = freshHome()
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     let approvalCalls = 0
     ctx.provide('approval', {
       request: async () => {
@@ -591,7 +598,7 @@ describe('compressor_retrieve session ownership (C-01)', () => {
       }))
       const payload = makeCompressiblePayload('ask-gate')
       const signal = new AbortController().signal
-      const emitRes = await ctx.tools.execute({
+      const emitRes = await executeToolFixture(ctx, {
         callId: ToolCallId('c1'),
         rootCallId: ToolCallId('c1'),
         name: 'mock_log_tool',
@@ -601,7 +608,7 @@ describe('compressor_retrieve session ownership (C-01)', () => {
       })
       const hash = extractHash(extractText(emitRes.content as readonly { type: string; text?: string }[]))
 
-      const unauth = await ctx.tools.execute({
+      const unauth = await executeToolFixture(ctx, {
         callId: ToolCallId('c2'),
         rootCallId: ToolCallId('c2'),
         name: 'compressor_retrieve',
@@ -612,7 +619,7 @@ describe('compressor_retrieve session ownership (C-01)', () => {
       expect(unauth.isError).toBe(true)
       expect(approvalCalls).toBe(0)
 
-      const auth = await ctx.tools.execute({
+      const auth = await executeToolFixture(ctx, {
         callId: ToolCallId('c3'),
         rootCallId: ToolCallId('c3'),
         name: 'compressor_retrieve',

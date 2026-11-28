@@ -14,9 +14,17 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { executeModelToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import * as McpClient from '@deepseek-ai/dsh-mcp-client'
 import * as JobGuard from '../src/index.ts'
 import type { PeerProfileIdentityService, RuntimePeerJobBinding } from '../src/types.ts'
+
+/** Run one model call through the merged executor plugin (single-call batch). */
+function executeTool(ctx: Context, input: Parameters<typeof executeModelToolFixture>[1]) {
+  return executeModelToolFixture(ctx, input)
+}
+
 
 const cleanups: Array<() => Promise<void>> = []
 
@@ -149,10 +157,11 @@ async function bootWorkerHarness(options: {
     host.logger.warn = ((m: unknown) => { logs.push(String(m)) }) as typeof host.logger.warn
     host.logger.error = ((m: unknown) => { logs.push(String(m)) }) as typeof host.logger.error
     host.provide('profileContext', profile)
-    await host.plugin(SystemPrompt)
-    await host.plugin(ToolRuntime)
     await host.plugin(SessionStore)
     await host.plugin(SessionProjectionRegistry)
+    await host.plugin(SystemPrompt)
+    await host.plugin(ToolRuntime)
+    await host.plugin(NativeToolExecutor)
     if (options.mountTokenMeter !== false) {
       await host.plugin(TokenMeter)
     }
@@ -324,7 +333,7 @@ describe('enpoi-job-guard (B1-B6)', () => {
     }
 
     // 1) Unbound session -> DENY
-    const unbound = await ctx.tools.execute({
+    const unbound = await executeTool(ctx, {
       name: 'mcp__hub__knowledge_search',
       arguments: { q: 'secret-arg' },
       callId: ToolCallId('unbound-1'),
@@ -341,7 +350,7 @@ describe('enpoi-job-guard (B1-B6)', () => {
     }))
 
     // 2) Forbidden tool (even though registered!) -> DENY
-    const forbidden = await ctx.tools.execute({
+    const forbidden = await executeTool(ctx, {
       name: 'bash',
       arguments: { cmd: 'id' },
       callId: ToolCallId('forbidden-bash'),
@@ -353,7 +362,7 @@ describe('enpoi-job-guard (B1-B6)', () => {
 
     // 3) Nested PTC-style dispatch (with parent token) of unlisted tool -> DENY
     const ptcToken = Symbol('ptc-parent') as never
-    const nestedForbidden = await ctx.tools.execute({
+    const nestedForbidden = await executeTool(ctx, {
       name: 'mcp__hub__knowledge_facts', // in binding, NOT in config.allowedTools -> intersection denies!
       arguments: {},
       callId: ToolCallId('nested-1'),
@@ -365,7 +374,7 @@ describe('enpoi-job-guard (B1-B6)', () => {
     expect(ran).toEqual([])
 
     // 4) Allowed tool in intersection with hub OK -> ADMITTED
-    const ok = await ctx.tools.execute({
+    const ok = await executeTool(ctx, {
       name: 'mcp__hub__knowledge_search',
       arguments: { q: 'SENSITIVE_QUERY_DATA' },
       callId: ToolCallId('ok-1'),
@@ -386,7 +395,7 @@ describe('enpoi-job-guard (B1-B6)', () => {
     expect((hub.requests[0]!.body as Record<string, unknown>).arguments).toBeUndefined()
 
     // 5) Downstream 'ask' -> converted to DENY
-    const askConverted = await ctx.tools.execute({
+    const askConverted = await executeTool(ctx, {
       name: 'mcp__hub__ask_tool',
       arguments: {},
       callId: ToolCallId('ask-1'),
@@ -439,45 +448,45 @@ describe('enpoi-job-guard (B1-B6)', () => {
 
     // Revoked
     bindings.set(sid, makeBinding(sid, { revoked: true }))
-    let res = await ctx.tools.execute({ name: 'mcp__hub__knowledge_search', arguments: {}, callId: ToolCallId('c1'), signal: new AbortController().signal, agent: agent as never })
+    let res = await executeTool(ctx, { name: 'mcp__hub__knowledge_search', arguments: {}, callId: ToolCallId('c1'), signal: new AbortController().signal, agent: agent as never })
     expect(res.isError).toBe(true)
 
     // Expired
     bindings.set(sid, makeBinding(sid, { expiresAt: Date.now() - 10 }))
-    res = await ctx.tools.execute({ name: 'mcp__hub__knowledge_search', arguments: {}, callId: ToolCallId('c2'), signal: new AbortController().signal, agent: agent as never })
+    res = await executeTool(ctx, { name: 'mcp__hub__knowledge_search', arguments: {}, callId: ToolCallId('c2'), signal: new AbortController().signal, agent: agent as never })
     expect(res.isError).toBe(true)
 
     // Missing after valid (fence pin + revocation via undefined)
     bindings.set(sid, makeBinding(sid, { fence: 'fence-A' }))
-    res = await ctx.tools.execute({ name: 'mcp__hub__knowledge_search', arguments: {}, callId: ToolCallId('c3'), signal: new AbortController().signal, agent: agent as never })
+    res = await executeTool(ctx, { name: 'mcp__hub__knowledge_search', arguments: {}, callId: ToolCallId('c3'), signal: new AbortController().signal, agent: agent as never })
     expect(res.isError).toBe(false)
     expect(bodyCount).toBe(1)
 
     // Fence mismatch
     bindings.set(sid, makeBinding(sid, { fence: 'fence-B' }))
-    res = await ctx.tools.execute({ name: 'mcp__hub__knowledge_search', arguments: {}, callId: ToolCallId('c4'), signal: new AbortController().signal, agent: agent as never })
+    res = await executeTool(ctx, { name: 'mcp__hub__knowledge_search', arguments: {}, callId: ToolCallId('c4'), signal: new AbortController().signal, agent: agent as never })
     expect(res.isError).toBe(true)
 
     // Restore valid fence, test hub 500 leaking canary -> denied with generic reason (no canary)
     bindings.set(sid, makeBinding(sid, { fence: 'fence-A' }))
     hub.setHandler((_b, _req, r) => { r.writeHead(500); r.end(`server error ${canary}`) })
-    res = await ctx.tools.execute({ name: 'mcp__hub__knowledge_search', arguments: {}, callId: ToolCallId('c5'), signal: new AbortController().signal, agent: agent as never })
+    res = await executeTool(ctx, { name: 'mcp__hub__knowledge_search', arguments: {}, callId: ToolCallId('c5'), signal: new AbortController().signal, agent: agent as never })
     expect(res.isError).toBe(true)
     expect(JSON.stringify(res)).not.toContain(canary)
 
     // Hub malformed JSON
     hub.setHandler((_b, _req, r) => { r.writeHead(200); r.end('not-json') })
-    res = await ctx.tools.execute({ name: 'mcp__hub__knowledge_search', arguments: {}, callId: ToolCallId('c6'), signal: new AbortController().signal, agent: agent as never })
+    res = await executeTool(ctx, { name: 'mcp__hub__knowledge_search', arguments: {}, callId: ToolCallId('c6'), signal: new AbortController().signal, agent: agent as never })
     expect(res.isError).toBe(true)
 
     // Hub explicit deny
     hub.setHandler((_b, _req, r) => { r.writeHead(200); r.end(JSON.stringify({ allowed: false, reasonCode: canary })) })
-    res = await ctx.tools.execute({ name: 'mcp__hub__knowledge_search', arguments: {}, callId: ToolCallId('c7'), signal: new AbortController().signal, agent: agent as never })
+    res = await executeTool(ctx, { name: 'mcp__hub__knowledge_search', arguments: {}, callId: ToolCallId('c7'), signal: new AbortController().signal, agent: agent as never })
     expect(res.isError).toBe(true)
 
     // Hub timeout
     hub.setHandler(async () => { await new Promise(r => setTimeout(r, 400)) })
-    res = await ctx.tools.execute({ name: 'mcp__hub__knowledge_search', arguments: {}, callId: ToolCallId('c8'), signal: new AbortController().signal, agent: agent as never })
+    res = await executeTool(ctx, { name: 'mcp__hub__knowledge_search', arguments: {}, callId: ToolCallId('c8'), signal: new AbortController().signal, agent: agent as never })
     expect(res.isError).toBe(true)
     expect(bodyCount).toBe(1)
     expect(readFileSync(join(auditDir, `${sid}.jsonl`), 'utf8')).not.toContain(canary)
@@ -511,7 +520,7 @@ describe('enpoi-job-guard (B1-B6)', () => {
     bindings.set(sid, makeBinding(sid, { limits: { maxToolCalls: 2 } }))
 
     const results = await Promise.all(
-      [1, 2, 3, 4, 5].map(i => ctx.tools.execute({
+      [1, 2, 3, 4, 5].map(i => executeTool(ctx, {
         name: 'mcp__hub__knowledge_search',
         arguments: { i },
         callId: ToolCallId(`batch-${i}`),
@@ -642,7 +651,7 @@ describe('enpoi-job-guard (B1-B6)', () => {
     bindings.set(sid, makeBinding(sid))
 
     // First call succeeds (under 220 bytes), second call would exceed 220 bytes -> DENY
-    const first = await ctx.tools.execute({
+    const first = await executeTool(ctx, {
       name: 'mcp__hub__knowledge_search',
       arguments: {},
       callId: ToolCallId('a1'),
@@ -650,7 +659,7 @@ describe('enpoi-job-guard (B1-B6)', () => {
       agent: { id: sid, session, options: { provider: 'mock', model: 'm' } } as never,
     })
     expect(first.isError).toBe(false)
-    const second = await ctx.tools.execute({
+    const second = await executeTool(ctx, {
       name: 'mcp__hub__knowledge_search',
       arguments: {},
       callId: ToolCallId('a2'),
@@ -668,7 +677,7 @@ describe('enpoi-job-guard (B1-B6)', () => {
     const targetFile = join(auditDir, 'real-target.txt')
     writeFileSync(targetFile, '')
     symlinkSync(targetFile, join(auditDir, `${sidSym}.jsonl`))
-    const symRes = await ctx.tools.execute({
+    const symRes = await executeTool(ctx, {
       name: 'mcp__hub__knowledge_search',
       arguments: {},
       callId: ToolCallId('a-sym'),
@@ -699,7 +708,7 @@ describe('enpoi-job-guard (B1-B6)', () => {
       const sid = SessionId(id)
       const session = ctx.sessions.create(sid)
       bindings.set(sid, makeBinding(sid))
-      return (call: string) => ctx.tools.execute({
+      return (call: string) => executeTool(ctx, {
         name, arguments: {}, callId: ToolCallId(call), signal: new AbortController().signal,
         agent: { id: sid, session, options: { provider: 'mock', model: 'm' } } as never,
       })

@@ -44,6 +44,9 @@ function environment(platform = 'linux') {
   return {
     base,
     userHome,
+    // Pinned to the scratch home: an inherited process XDG_CONFIG_HOME (a real
+    // dev's ~/.config) must never receive this suite's generated systemd unit.
+    xdgConfigHome: join(userHome, '.config'),
     dshHome: join(base, platform === 'darwin' ? 'dsh & home' : 'dsh home'),
     platform,
   }
@@ -182,6 +185,7 @@ function optionsFor(env: ReturnType<typeof environment>, overrides: Record<strin
   return {
     dshHome: env.dshHome,
     userHome: env.userHome,
+    xdgConfigHome: env.xdgConfigHome,
     platform: env.platform,
     arch: 'x64',
     port: 8317,
@@ -198,7 +202,12 @@ function optionsFor(env: ReturnType<typeof environment>, overrides: Record<strin
 }
 
 function layoutFor(env: ReturnType<typeof environment>) {
-  return resolveCliProxyLayout({ dshHome: env.dshHome, userHome: env.userHome, platform: env.platform })
+  return resolveCliProxyLayout({
+    dshHome: env.dshHome,
+    userHome: env.userHome,
+    xdgConfigHome: env.xdgConfigHome,
+    platform: env.platform,
+  })
 }
 
 function configKeys(text: string) {
@@ -1297,6 +1306,7 @@ describe('preflight', () => {
     const env = environment('linux')
     const result = await runCliProxyInstaller(['preflight', '--dsh-home', env.dshHome], {
       userHome: env.userHome,
+      xdgConfigHome: env.xdgConfigHome,
       platform: 'linux',
       arch: 'x64',
       probePort: async () => false,

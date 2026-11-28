@@ -597,9 +597,14 @@ export function apply(ctx: Context, config: Config = {}): void {
   // Refuse a settings write whose routes cannot be served, mirroring the
   // mount-time failure it would otherwise become on the next request; the
   // running references then keep serving the previous configuration.
-  ctx.on('internal/config', function (this: Fiber, _raw, next) {
-    const raw: unknown = next()
-    if (this !== ctx.fiber) return raw
+  ctx.on('internal/config', function (this: Fiber, first: Fiber | (() => unknown), next?: () => unknown) {
+    // The merged Cordis passes the resolved fiber as the first listener
+    // argument (upstream's loader listeners are `(fiber, next)`); the
+    // pre-merge vendor bound it as `this` and passed the raw config first.
+    const merged = typeof first === 'object' && first !== null && 'runtime' in first
+    const owner = merged ? first : this
+    const raw: unknown = (merged ? next : first as () => unknown)!()
+    if (owner !== ctx.fiber) return raw
     parseProfiles(providersOf(raw))
     return raw
   })

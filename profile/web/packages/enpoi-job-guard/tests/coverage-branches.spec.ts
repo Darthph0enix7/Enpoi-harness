@@ -13,6 +13,8 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { executeModelToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import {
   apply as applyJobGuard,
   canonicalJson,
@@ -21,6 +23,12 @@ import {
   type PeerProfileIdentityService,
 } from '../src/index.ts'
 import type { RuntimePeerJobBinding as PeerJobBinding } from '../src/types.ts'
+
+/** Run one model call through the merged executor plugin (single-call batch). */
+function executeTool(ctx: Context, input: Parameters<typeof executeModelToolFixture>[1]) {
+  return executeModelToolFixture(ctx, input)
+}
+
 
 const cleanups: Array<() => Promise<void>> = []
 
@@ -80,10 +88,11 @@ async function createCtx(guardConfig: Record<string, unknown> = {}, opts: {
   cleanups.push(() => ctx.fiber.dispose())
   const warns: string[] = []
   ctx.logger.warn = ((m: unknown) => { warns.push(String(m)) }) as typeof ctx.logger.warn
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(SessionStore)
-  if (opts.mountProjections !== false) await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(NativeToolExecutor)
   if (opts.mountTokenMeter !== false && opts.mountProjections !== false) await ctx.plugin(TokenMeter)
   const adapter = new SimpleAdapter()
   await ctx.plugin(LlmRuntime)
@@ -167,7 +176,7 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     const id = SessionId('authority-races')
     const session = ctx.sessions.create(id)
     const good = binding(id, { fence: 12 })
-    const execute = (name: string) => ctx.tools.execute({
+    const execute = (name: string) => executeTool(ctx, {
       name: 'tool_a', arguments: {}, callId: ToolCallId(name), signal: new AbortController().signal,
       agent: { id, session } as never,
     })
@@ -198,7 +207,7 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     expect((await execute('broker-timeout')).isError).toBe(true)
     hang = false
     brokerCancellation = new AbortController()
-    expect((await ctx.tools.execute({ name: 'tool_a', arguments: {}, callId: ToolCallId('broker-cancel'),
+    expect((await executeTool(ctx, { name: 'tool_a', arguments: {}, callId: ToolCallId('broker-cancel'),
       signal: brokerCancellation.signal, agent: { id, session } as never })).isError).toBe(true)
     brokerCancellation = undefined
     const reply = vi.fn<typeof fetch>()
@@ -216,7 +225,7 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     bindings.set(insecure, binding(insecure))
     writeFileSync(join(auditDir, `${insecure}.jsonl`), '', { mode: 0o644 })
     reply.mockResolvedValueOnce(Response.json({ allowed: true }))
-    const refused = await ctx.tools.execute({ name: 'tool_a', arguments: {}, callId: ToolCallId('unsafe-mode'),
+    const refused = await executeTool(ctx, { name: 'tool_a', arguments: {}, callId: ToolCallId('unsafe-mode'),
       signal: new AbortController().signal, agent: { id: insecure, session: insecureSession } as never })
     expect(refused.error?.message).toContain('durable audit write failed')
   })
@@ -283,13 +292,13 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     }, { prepend: true })
     for (const label of ['revoked-late', 'scope-late']) {
       bindings.set(id, valid)
-      const result = await ctx.tools.execute({ name: 'tool_a', arguments: {}, callId: ToolCallId(label),
+      const result = await executeTool(ctx, { name: 'tool_a', arguments: {}, callId: ToolCallId(label),
         signal: new AbortController().signal, agent: { id, session } as never })
       expect(result.error?.info?.code).toBe('JOB_TOOL_REFUSED')
     }
     expect(bodyRuns).toBe(0)
     bindings.set(id, { ...valid, createdAt: Date.now() })
-    const result = await ctx.tools.execute({ name: 'tool_a', arguments: {}, callId: ToolCallId('wall-limited'),
+    const result = await executeTool(ctx, { name: 'tool_a', arguments: {}, callId: ToolCallId('wall-limited'),
       signal: new AbortController().signal, agent: { id, session } as never })
     expect(result.isError).toBe(true)
     expect(bodyRuns).toBe(1)
@@ -305,7 +314,7 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     const sid = SessionId('sess-dispose')
     const session = ctx.sessions.create(sid)
     bindings.set(sid, binding(sid))
-    const ok = await ctx.tools.execute({
+    const ok = await executeTool(ctx, {
       name: 'tool_a',
       arguments: {},
       callId: ToolCallId('d1'),
@@ -325,7 +334,7 @@ describe('enpoi-job-guard thorough branch coverage', () => {
   it('covers missing peerJobBindings, revokedAt/status, invalid binding, expectedFence, instanceId, wallMs, and monotonic guard bypass attempt', async () => {
     const noBindings = await createCtx({ allowedTools: ['tool_a'] }, { preRegisterTools: ['tool_a'], mountBindings: false })
     const s0 = noBindings.ctx.sessions.create(SessionId('s0'))
-    const r0 = await noBindings.ctx.tools.execute({
+    const r0 = await executeTool(noBindings.ctx, {
       name: 'tool_a', arguments: {}, callId: ToolCallId('c0'), signal: new AbortController().signal,
       agent: { id: s0.id, session: s0 } as never,
     })
@@ -346,14 +355,14 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     const sid = SessionId('sess-guard')
     const session = rogue.ctx.sessions.create(sid)
     rogue.bindings.set(sid, binding(sid, { fence: 'fence-ok', instanceId: 'inst-ok' }))
-    const guardDenied = await rogue.ctx.tools.execute({
+    const guardDenied = await executeTool(rogue.ctx, {
       name: 'tool_bad', arguments: {}, callId: ToolCallId('g1'), signal: new AbortController().signal,
       agent: { id: sid, session } as never,
     })
     expect(guardDenied.isError).toBe(true)
     expect(guardDenied.error?.message).toContain('outside the job allow-list')
 
-    const guardUnboundDenied = await rogue.ctx.tools.execute({
+    const guardUnboundDenied = await executeTool(rogue.ctx, {
       name: 'tool_a', arguments: {}, callId: ToolCallId('g2'), signal: new AbortController().signal,
     })
     expect(guardUnboundDenied.isError).toBe(true)
@@ -374,7 +383,7 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     ]
     for (const [idx, patch] of cases.entries()) {
       bindings.set(s1.id, binding(s1.id, patch))
-      const res = await ctx.tools.execute({
+      const res = await executeTool(ctx, {
         name: 'tool_a', arguments: {}, callId: ToolCallId(`case-${idx}`), signal: new AbortController().signal,
         agent: { id: s1.id, session: s1 } as never,
       })
@@ -388,7 +397,7 @@ describe('enpoi-job-guard thorough branch coverage', () => {
       { requireBinding: false, allowedTools: ['tool_a'] },
       { preRegisterTools: ['tool_a'] },
     )
-    const uRes = await unboundAllowed.ctx.tools.execute({
+    const uRes = await executeTool(unboundAllowed.ctx, {
       name: 'tool_a', arguments: {}, callId: ToolCallId('u1'), signal: new AbortController().signal,
     })
     expect(uRes.isError).toBe(false)
@@ -412,7 +421,7 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     const unspecifiedAllow = await createCtx({}, { preRegisterTools: ['tool_a'] })
     const unspecifiedSession = unspecifiedAllow.ctx.sessions.create(SessionId('no-profile-allowlist'))
     unspecifiedAllow.bindings.set(unspecifiedSession.id, binding(unspecifiedSession.id))
-    expect((await unspecifiedAllow.ctx.tools.execute({ name: 'tool_a', arguments: {}, callId: ToolCallId('unconfigured'),
+    expect((await executeTool(unspecifiedAllow.ctx, { name: 'tool_a', arguments: {}, callId: ToolCallId('unconfigured'),
       signal: new AbortController().signal, agent: { id: unspecifiedSession.id, session: unspecifiedSession } as never })).isError).toBe(true)
     const hub = createServer((req, res) => {
       const chunks: Buffer[] = []
@@ -457,29 +466,29 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     const sb = noCfgAllow.ctx.sessions.create(SessionId('sb'))
     // No allowedToolNames and no config.allowedTools -> deny all
     noCfgAllow.bindings.set(sb.id, binding(sb.id, { allowedToolNames: [], capabilities: ['cap:default'] }))
-    expect((await noCfgAllow.ctx.tools.execute({
+    expect((await executeTool(noCfgAllow.ctx, {
       name: 'tool_a', arguments: {}, callId: ToolCallId('no-allow'), signal: new AbortController().signal,
       agent: { id: sb.id, session: sb } as never,
     })).isError).toBe(true)
 
     // Missing defaultCapability -> deny
     noCfgAllow.bindings.set(sb.id, binding(sb.id, { allowedToolNames: ['tool_a'], capabilities: ['other'] }))
-    expect((await noCfgAllow.ctx.tools.execute({
+    expect((await executeTool(noCfgAllow.ctx, {
       name: 'tool_a', arguments: {}, callId: ToolCallId('no-cap'), signal: new AbortController().signal,
       agent: { id: sb.id, session: sb } as never,
     })).isError).toBe(true)
 
     // Valid defaultCapability + admissionIncludeArgs + malformed array + deny without reasonCode + network error
     noCfgAllow.bindings.set(sb.id, binding(sb.id, { allowedToolNames: ['tool_a'], capabilities: ['cap:default'] }))
-    expect((await noCfgAllow.ctx.tools.execute({
+    expect((await executeTool(noCfgAllow.ctx, {
       name: 'tool_a', arguments: { x: 1 }, callId: ToolCallId('ok-args'), signal: new AbortController().signal,
       agent: { id: sb.id, session: sb } as never,
     })).isError).toBe(false)
-    expect((await noCfgAllow.ctx.tools.execute({
+    expect((await executeTool(noCfgAllow.ctx, {
       name: 'tool_a', arguments: {}, callId: ToolCallId('malformed-array'), signal: new AbortController().signal,
       agent: { id: sb.id, session: sb } as never,
     })).isError).toBe(true)
-    expect((await noCfgAllow.ctx.tools.execute({
+    expect((await executeTool(noCfgAllow.ctx, {
       name: 'tool_a', arguments: {}, callId: ToolCallId('deny-no-code'), signal: new AbortController().signal,
       agent: { id: sb.id, session: sb } as never,
     })).isError).toBe(true)
@@ -489,13 +498,13 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     const noDefCap = await createCtx({ allowedTools: ['tool_a'] }, { preRegisterTools: ['tool_a'] })
     const sc = noDefCap.ctx.sessions.create(SessionId('sc'))
     noDefCap.bindings.set(sc.id, binding(sc.id, { capabilities: [] }))
-    expect((await noDefCap.ctx.tools.execute({
+    expect((await executeTool(noDefCap.ctx, {
       name: 'tool_a', arguments: {}, callId: ToolCallId('empty-caps'), signal: new AbortController().signal,
       agent: { id: sc.id, session: sc } as never,
     })).isError).toBe(true)
 
     noDefCap.bindings.set(sc.id, binding(sc.id, { capabilities: ['tool_a'] }))
-    expect((await noDefCap.ctx.tools.execute({
+    expect((await executeTool(noDefCap.ctx, {
       name: 'tool_a', arguments: {}, callId: ToolCallId('self-cap'), signal: new AbortController().signal,
       agent: { id: sc.id, session: sc } as never,
     })).isError).toBe(false)
@@ -504,7 +513,7 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     const deadHub = await createCtx({ allowedTools: ['tool_a'], admissionUrl: 'http://127.0.0.1:1/unreachable', admissionTimeoutMs: 500 }, { preRegisterTools: ['tool_a'] })
     const sd = deadHub.ctx.sessions.create(SessionId('sd'))
     deadHub.bindings.set(sd.id, binding(sd.id))
-    expect((await deadHub.ctx.tools.execute({
+    expect((await executeTool(deadHub.ctx, {
       name: 'tool_a', arguments: {}, callId: ToolCallId('dead-hub'), signal: new AbortController().signal,
       agent: { id: sd.id, session: sd } as never,
     })).isError).toBe(true)
@@ -637,8 +646,10 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     cleanups.push(() => rm(minDir, { recursive: true, force: true }))
     const minCtx = new Context()
     cleanups.push(() => minCtx.fiber.dispose())
+    await minCtx.plugin(SessionProjectionRegistry)
     await minCtx.plugin(SystemPrompt)
     await minCtx.plugin(ToolRuntime)
+    await minCtx.plugin(NativeToolExecutor)
     const fakeIdSess = { id: 'min-s', append: vi.fn() }
     minCtx.provide('sessions' as never, {
       get: () => fakeIdSess,
@@ -655,7 +666,7 @@ describe('enpoi-job-guard thorough branch coverage', () => {
       output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
       execute: async () => 'ok',
     })
-    expect((await minCtx.tools.execute({
+    expect((await executeTool(minCtx, {
       name: 'tool_a', arguments: {}, callId: ToolCallId('m1'), signal: new AbortController().signal,
       agent: { id: 'min-s', session: fakeIdSess } as never,
     })).isError).toBe(true)
@@ -671,8 +682,10 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     cleanups.push(() => rm(detachedDir, { recursive: true, force: true }))
     const noSessCtx = new Context()
     cleanups.push(() => noSessCtx.fiber.dispose())
+    await noSessCtx.plugin(SessionProjectionRegistry)
     await noSessCtx.plugin(SystemPrompt)
     await noSessCtx.plugin(ToolRuntime)
+    await noSessCtx.plugin(NativeToolExecutor)
     noSessCtx.tools.register({
       name: 'tool_a', description: 'a', parameters: { type: 'object' },
       output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
@@ -686,14 +699,14 @@ describe('enpoi-job-guard thorough branch coverage', () => {
       auditDir: detachedDir,
       allowedTools: ['tool_a'],
     })
-    expect((await noSessCtx.tools.execute({
+    expect((await executeTool(noSessCtx, {
       name: 'tool_a', arguments: {}, callId: ToolCallId('det1'), signal: new AbortController().signal,
       agent: { id: 'det-s', session: fakeDetachedSess } as never,
     })).isError).toBe(false)
 
     // sessions service present, but sessions.get returns undefined (mismatch)
     noSessCtx.provide('sessions' as never, { get: () => undefined, flush: async () => true } as never)
-    expect((await noSessCtx.tools.execute({
+    expect((await executeTool(noSessCtx, {
       name: 'tool_a', arguments: {}, callId: ToolCallId('det2'), signal: new AbortController().signal,
       agent: { id: 'det-s', session: fakeDetachedSess } as never,
     })).isError).toBe(false)
@@ -706,7 +719,7 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     const badAuditCtx = await createCtx({ auditDir: fileAsAuditDir, allowedTools: ['tool_a'] }, { preRegisterTools: ['tool_a'] })
     const sba = badAuditCtx.ctx.sessions.create(SessionId('sba'))
     badAuditCtx.bindings.set(sba.id, binding(sba.id))
-    expect((await badAuditCtx.ctx.tools.execute({
+    expect((await executeTool(badAuditCtx.ctx, {
       name: 'tool_a', arguments: {}, callId: ToolCallId('ba1'), signal: new AbortController().signal,
       agent: { id: sba.id, session: sba } as never,
     })).isError).toBe(true)
@@ -717,7 +730,7 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     const symAuditCtx = await createCtx({ auditDir: symAuditDir, allowedTools: ['tool_a'] }, { preRegisterTools: ['tool_a'] })
     const ssa = symAuditCtx.ctx.sessions.create(SessionId('ssa'))
     symAuditCtx.bindings.set(ssa.id, binding(ssa.id))
-    expect((await symAuditCtx.ctx.tools.execute({
+    expect((await executeTool(symAuditCtx.ctx, {
       name: 'tool_a', arguments: {}, callId: ToolCallId('sa1'), signal: new AbortController().signal,
       agent: { id: ssa.id, session: ssa } as never,
     })).isError).toBe(true)

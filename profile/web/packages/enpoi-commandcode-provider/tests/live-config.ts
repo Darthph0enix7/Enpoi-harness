@@ -6,7 +6,7 @@
  * commits into the running fiber and emits `loader/volatile-update`; the
  * plugin is not remounted.
  */
-import { Context, resolveConfig, type Plugin } from '@deepseek-ai/cordis'
+import { Context, type Plugin } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 
 function merge(base: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
@@ -40,13 +40,17 @@ export async function liveConfig(ctx: Context, plugin: Plugin, initial: object =
   const entry = ctx.loader.resolve(id)
   await entry.fiber!.await()
   const replace = async (next: Record<string, unknown>): Promise<void> => {
-    const fiber = entry.fiber!
-    resolveConfig(fiber.runtime!, fiber.ctx.waterfall(fiber, 'internal/config', next, () => next))
+    // The merged Fiber owns candidate resolution: `resolveConfig` runs the
+    // `internal/config` waterfall (including the plugin's serviceability
+    // guard) with the new first-argument fiber convention.
+    entry.fiber!.resolveConfig(next)
     await entry.update({ config: next })
     await entry.fiber!.await()
+    ctx.emit('app-boot/config-reload')
   }
   return {
     entry,
+    fiber: entry.fiber!,
     update: (patch: Record<string, unknown>) => replace(merge(entry.options.config as Record<string, unknown>, patch)),
     replace,
   }

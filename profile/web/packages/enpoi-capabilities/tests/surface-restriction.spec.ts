@@ -21,6 +21,7 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import ToolRuntime, { defineTool, type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
+import { stripUnavailableToolGuidance } from '../src/prompt-honesty'
 import { surfaceDenySet, type SurfaceDenyInput } from '../src/surface'
 
 /** A trivial registered capability. */
@@ -45,6 +46,32 @@ async function setup() {
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(NativeToolExecutor)
+  // The prompt-text scrub is the enpoi-capabilities `system-prompt/assemble`
+  // waterfall (index.ts): mount that exact listener over the REAL exported
+  // filter. Mounting the whole plugin here would also install its pre-execute
+  // policy, which runs before registry lookup and would mask the UNKNOWN_TOOL
+  // refusal this spec pins.
+  await ctx.plugin({
+    name: 'test:capabilities-prompt-honesty',
+    inject: ['tools', 'systemPrompt'],
+    apply(inner: Context): void {
+      inner.on('system-prompt/assemble', (async (_assembly: unknown, context: unknown, next: () => Promise<unknown>) => {
+        const assembled = (await next()) as {
+          sections?: Array<{ name: string; order: number; text: string; interpolate?: boolean }>
+        }
+        if (!Array.isArray(assembled.sections)) return assembled
+        const assembleContext = context as {
+          scope?: unknown
+          toolSet?: Parameters<typeof inner.tools.definitions>[1]
+        } | undefined
+        const advertised = new Set(inner.tools.definitions(
+          assembleContext?.scope as never, assembleContext?.toolSet,
+        ).map(tool => tool.name))
+        const vocabulary = new Set(inner.tools.definitions().map(tool => tool.name))
+        return { ...assembled, sections: stripUnavailableToolGuidance(assembled.sections, advertised, vocabulary) }
+      }) as never)
+    },
+  } as never)
   return ctx
 }
 
