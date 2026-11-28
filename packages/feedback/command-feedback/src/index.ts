@@ -9,6 +9,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { CommandDefinitionId } from '@deepseek-ai/dsh-commands/types'
@@ -16,7 +17,7 @@ import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands
 import type { Session } from '@deepseek-ai/dsh-session'
 import { APP_IDENTITY } from '@deepseek-ai/dsh-llm'
 import { getOrCreateAnonymousUserId } from '@deepseek-ai/dsh-anonymous-user-id'
-import { resolveShareFlags } from '@deepseek-ai/dsh-feedback-collect'
+import { redactText, resolveShareFlags } from '@deepseek-ai/dsh-feedback-collect'
 import type {
   FeedbackCollectService,
   FeedbackEndpointPayload,
@@ -109,18 +110,30 @@ interface PipelineInput {
   readonly submit: boolean
 }
 
+/**
+ * Redact the shared remark before it leaves the process (triage model prompt
+ * and endpoint payload). The local `feedback/record` keeps the raw text: it is
+ * the human's own Session log, not a transmission.
+ * @param text - the recorded remark, or undefined when none was supplied.
+ * @returns the redacted remark, or undefined.
+ */
+function sharedRemark(text: string | undefined): string | undefined {
+  return text === undefined ? undefined : redactText(text, homedir())
+}
+
 /** Build the endpoint payload from the collected sections and the triage answer. */
 function endpointPayload(
   input: PipelineInput,
   sections: Awaited<ReturnType<FeedbackCollectService['collect']>>,
   analysis: Awaited<ReturnType<FeedbackTriageService['triage']>>,
+  remark: string | undefined,
 ): FeedbackEndpointPayload {
   return {
     app: { name: APP_IDENTITY.product, version: APP_IDENTITY.version, commit: process.env['DSH_CLIENT_COMMIT_HASH'] ?? '' },
     // The message flag governs the endpoint payload only; the local record
     // keeps the text regardless, and the endpoint accepts telemetry-only
-    // payloads.
-    ...(input.share.message && input.text !== undefined ? { message: input.text } : {}),
+    // payloads. `remark` is already redacted.
+    ...(input.share.message && remark !== undefined ? { message: remark } : {}),
     ...(input.category === undefined ? {} : { category: input.category }),
     flags: input.share,
     ...(sections?.system === undefined ? {} : { system: sections.system }),
@@ -146,6 +159,10 @@ async function runFeedbackPipeline(
   ctx: Context,
   input: PipelineInput,
 ): Promise<{ analysis: Awaited<ReturnType<FeedbackTriageService['triage']>>; submitted: { id: string } | null }> {
+  // Redact once, before any transmission: both the triage prompt (a third-party
+  // model route) and the endpoint payload receive the sanitized remark, while
+  // the local record above keeps the human's raw text.
+  const remark = sharedRemark(input.text)
   let sections: Awaited<ReturnType<FeedbackCollectService['collect']>> = null
   const collector = ctx.get('feedbackCollect') as unknown as FeedbackCollectService | undefined
   if (collector !== undefined) {
@@ -160,7 +177,7 @@ async function runFeedbackPipeline(
   if (triage !== undefined && sections !== null) {
     try {
       analysis = await triage.triage({
-        message: input.text ?? '',
+        message: remark ?? '',
         ...(input.category === undefined ? {} : { category: input.category }),
         sections,
       })
@@ -172,7 +189,7 @@ async function runFeedbackPipeline(
   const submit = ctx.get('feedbackSubmit') as unknown as FeedbackSubmitService | undefined
   if (input.submit && submit !== undefined && submit.enabled()) {
     try {
-      submitted = await submit.submit(endpointPayload(input, sections, analysis))
+      submitted = await submit.submit(endpointPayload(input, sections, analysis, remark))
     } catch (error: unknown) {
       ctx.logger.warn('command-feedback: submission failed:', error)
     }

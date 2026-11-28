@@ -43,14 +43,17 @@ describe('redactText', () => {
 describe('buildContextSection', () => {
   const events: CollectedEvent[] = [
     { type: 'user/message', data: { content: [{ type: 'text', text: `look at ${HOME}/x.txt` }] } },
+    // assistant/message carries the assembled message under `message`.
+    { type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: `see ${HOME}/y.txt` }] } } },
     { type: 'tool/call', data: { name: 'read', arguments: '{"path":"/home/alice/x.txt","api_key":"SECRETVALUE123"}' } },
-    { type: 'turn/end', data: { end: { kind: 'error', error: { message: 'connect failed with sk-abcdefghijklmnopqrstuvwxyz' } } } },
+    { type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'connect failed with sk-abcdefghijklmnopqrstuvwxyz' } } } },
   ]
 
-  it('collects messages, tool calls, and errors redacted', () => {
+  it('collects user and assistant messages, tool calls, and errors redacted', () => {
     const section = buildContextSection(events, HOME)
-    expect(section.messages).toHaveLength(1)
+    expect(section.messages).toHaveLength(2)
     expect(section.messages[0]?.text).toBe('look at ~/x.txt')
+    expect(section.messages[1]).toEqual({ role: 'assistant', text: 'see ~/y.txt' })
     expect(section.toolCalls[0]?.name).toBe('read')
     expect(section.toolCalls[0]?.arguments).toContain('~/x.txt')
     expect(section.toolCalls[0]?.arguments).not.toContain('SECRETVALUE123')
@@ -74,9 +77,9 @@ describe('buildSessionSection', () => {
   it('hashes the session id and reports counts without the raw id', () => {
     const events: CollectedEvent[] = [
       { type: 'turn/start', data: {} },
-      { type: 'turn/end', data: { end: { kind: 'completed' } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
       { type: 'turn/start', data: {} },
-      { type: 'turn/end', data: { end: { kind: 'error', error: { message: 'boom' } } } },
+      { type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'boom' } } } },
     ]
     const section = buildSessionSection({ sessionId: 'session-abc', events, preset: 'orchestrator', model: 'kilo/kilo-auto/free', salt: 'salt', home: HOME })
     expect(section.sessionIdHash).toMatch(/^[0-9a-f]{64}$/)

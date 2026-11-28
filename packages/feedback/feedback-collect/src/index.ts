@@ -148,7 +148,10 @@ export function buildContextSection(
     if (event.type === 'user/message') {
       messages.push({ role: 'user', text: clip(redactText(textOf(data['content']), home), limits.maxMessageChars) })
     } else if (event.type === 'assistant/message') {
-      messages.push({ role: 'assistant', text: clip(redactText(textOf(data['content']), home), limits.maxMessageChars) })
+      // The assembled message travels under `message`; `content` is a
+      // user/message-only shortcut.
+      const message = data['message'] as { content?: unknown } | undefined
+      messages.push({ role: 'assistant', text: clip(redactText(textOf(message?.content), home), limits.maxMessageChars) })
     } else if (event.type === 'tool/call') {
       const name = typeof data['name'] === 'string' ? data['name'] : 'unknown'
       toolCalls.push({
@@ -156,9 +159,11 @@ export function buildContextSection(
         arguments: clip(redactText(typeof data['arguments'] === 'string' ? data['arguments'] : '', home), limits.maxArgumentChars),
       })
     } else if (event.type === 'turn/end') {
-      const end = data['end'] as { kind?: unknown; error?: { message?: unknown } } | undefined
-      if (end?.kind === 'error' && typeof end.error?.message === 'string') {
-        errors.push(clip(redactText(end.error.message, home), limits.maxErrorChars))
+      // `turn/end` carries `reason` (`{kind:'error', error:{message}}`); the
+      // former `end` member does not exist in the Session event map.
+      const reason = data['reason'] as { kind?: unknown; error?: { message?: unknown } } | undefined
+      if (reason?.kind === 'error' && typeof reason.error?.message === 'string') {
+        errors.push(clip(redactText(reason.error.message, home), limits.maxErrorChars))
       }
     }
   }
@@ -188,8 +193,8 @@ export function buildSessionSection(input: {
   const errors = events
     .filter(event => event.type === 'turn/end')
     .map((event) => {
-      const end = event.data?.['end'] as { kind?: unknown; error?: { message?: unknown } } | undefined
-      return end?.kind === 'error' && typeof end.error?.message === 'string' ? end.error.message : undefined
+      const reason = event.data?.['reason'] as { kind?: unknown; error?: { message?: unknown } } | undefined
+      return reason?.kind === 'error' && typeof reason.error?.message === 'string' ? reason.error.message : undefined
     })
     .filter((message): message is string => message !== undefined)
     .slice(-COLLECT_LIMITS.maxErrors)

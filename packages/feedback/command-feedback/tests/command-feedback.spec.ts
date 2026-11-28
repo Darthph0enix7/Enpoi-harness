@@ -1,3 +1,4 @@
+import { homedir } from 'node:os'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
@@ -264,10 +265,10 @@ describe('/feedback human command', () => {
 })
 
 describe('sessionFeedback pipeline orchestration', () => {
-  interface Calls { collect: number; triage: number; submit: number; flags: unknown; payload: unknown }
+  interface Calls { collect: number; triage: number; submit: number; flags: unknown; payload: unknown; triageMessage: string | null }
 
   function fakeServices(options: { triage?: 'ok' | 'null' | 'throw'; submit?: 'ok' | 'null' | 'throw'; enabled?: boolean } = {}): { calls: Calls; services: unknown[] } {
-    const calls: Calls = { collect: 0, triage: 0, submit: 0, flags: null, payload: null }
+    const calls: Calls = { collect: 0, triage: 0, submit: 0, flags: null, payload: null, triageMessage: null }
     const collect = { name: 'fake-collect', apply: (ctx: Context) => { ctx.provide('feedbackCollect', {
       collect: async (input: { share: unknown }) => {
         calls.collect += 1
@@ -276,8 +277,9 @@ describe('sessionFeedback pipeline orchestration', () => {
       },
     }) } }
     const triage = { name: 'fake-triage', apply: (ctx: Context) => { ctx.provide('feedbackTriage', {
-      triage: async () => {
+      triage: async (input: { message: string }) => {
         calls.triage += 1
+        calls.triageMessage = input.message
         if (options.triage === 'throw') throw new Error('triage down')
         if (options.triage === 'null') return null
         return { category: 'product-interaction', severity: 'medium', summary: 'dialog friction' }
@@ -340,6 +342,17 @@ describe('sessionFeedback pipeline orchestration', () => {
     const on = await piped()
     await on.test.ctx.sessionFeedback.record({ sessionId: on.test.session.id, text: 'the shared remark' })
     expect(JSON.parse(JSON.stringify(on.calls.payload))).toMatchObject({ message: 'the shared remark' })
+  })
+
+  it('redacts secrets and home paths from the shared remark before triage and submit', async () => {
+    const { test, calls } = await piped()
+    const raw = `token sk-abcdefghijklmnopqrstuvwxyz mail bob@example.com at ${homedir()}/notes.txt`
+    await test.ctx.sessionFeedback.record({ sessionId: test.session.id, text: raw })
+    const expected = 'token <redacted> mail <email> at ~/notes.txt'
+    expect(calls.triageMessage).toBe(expected)
+    expect(JSON.parse(JSON.stringify(calls.payload))).toMatchObject({ message: expected })
+    // The local record is the human's own log and keeps the raw text.
+    expect(feedbackRecords(test.session).some(record => record.text === raw)).toBe(true)
   })
 
   it('honors share:false and submit:false from the request', async () => {
