@@ -348,11 +348,11 @@ export function ChatView({
     () => buildChatVirtualItems(entries, [], false),
     [entries],
   )
-  const virtualize = items.length > CHAT_VIRTUALIZATION_THRESHOLD
   const getVirtualScrollElement = useCallback(() => {
     const list = scroll.listRef.current
     return list === null ? null : list.closest<HTMLElement>('[data-conversation-scroll]') ?? list
   }, [scroll.listRef])
+  const virtualize = items.length > CHAT_VIRTUALIZATION_THRESHOLD
   const [virtualScrollMargin, setVirtualScrollMargin] = useState(0)
   const virtualPrefixRef = useRef<HTMLDivElement | null>(null)
   // The scrollport keeps its reader position when the list first virtualizes
@@ -429,27 +429,32 @@ export function ChatView({
       },
     }
   }, [items, virtualizer, nodeStore])
-  useLayoutEffect(() => {
-    scroll.viewport.setVirtualWindow(virtualize ? virtualWindow : null)
-    return () => { scroll.viewport.setVirtualWindow(null) }
-  }, [scroll.viewport, virtualize, virtualWindow])
-
   // Read inside ChatView so the virtualizer's own re-render reaches the list;
   // the memoized window keeps the list from re-rendering on unrelated updates.
   const virtualItems = virtualize ? virtualizer.getVirtualItems() : EMPTY_VIRTUAL_ITEMS
+  // A virtualizer with no measured scrollport (a hidden pane, or a non-layout
+  // DOM) resolves no range; rendering that empty window would blank the
+  // transcript. Fall back to the plain list until the window has rows, so the
+  // content is always visible and the first measurement switches to it.
+  const renderVirtual = virtualize && virtualItems.length > 0
+  useLayoutEffect(() => {
+    scroll.viewport.setVirtualWindow(renderVirtual ? virtualWindow : null)
+    return () => { scroll.viewport.setVirtualWindow(null) }
+  }, [scroll.viewport, renderVirtual, virtualWindow])
+
   const virtualTotalSize = virtualize ? virtualizer.getTotalSize() : 0
   const firstVirtual = virtualItems[0]
   const lastVirtual = virtualItems.at(-1)
   const topGap = firstVirtual === undefined ? 0 : Math.max(0, firstVirtual.start - virtualScrollMargin)
   const trailingHeight = lastVirtual === undefined ? 0 : Math.max(0, virtualTotalSize + virtualScrollMargin - lastVirtual.end)
-  const mountedEntries = useMemo(() => virtualize
+  const mountedEntries = useMemo(() => renderVirtual
     ? virtualItems.flatMap(({ index }) => entries[index] === undefined ? [] : [entries[index]])
-    : entries, [entries, virtualItems, virtualize])
-  const window = useMemo(() => virtualize
+    : entries, [entries, virtualItems, renderVirtual])
+  const window = useMemo(() => renderVirtual
     ? new Map(virtualItems.flatMap(({ index }) => {
       const entry = entries[index]
       return entry === undefined ? [] : [[chatAnchorKey(entry), index] as const]
-    })) : undefined, [entries, virtualItems, virtualize])
+    })) : undefined, [entries, virtualItems, renderVirtual])
   const overrides = useMemo(() => {
     const masked = new Map<GroupKey, readonly NodeReference[] | undefined>(entries.flatMap(entry =>
       entry.kind === 'group' && entry.visibleMembers !== undefined ? [[entry.key, entry.visibleMembers] as const] : []))
@@ -468,7 +473,7 @@ export function ChatView({
   // The trailing spacer only exists under virtualization; a plain list must
   // keep the frame identity stable so a content-only update does not re-render
   // every memoized seat through the context.
-  const trailingKey = virtualize && lastMounted !== undefined ? chatAnchorKey(lastMounted) : undefined
+  const trailingKey = renderVirtual && lastMounted !== undefined ? chatAnchorKey(lastMounted) : undefined
   const measure = virtualizer.measureElement
   const frame = useMemo(() => ({ overrides, window, measure, trailingKey, trailingHeight, revert }),
     [overrides, window, measure, trailingKey, trailingHeight, revert])
@@ -515,10 +520,10 @@ export function ChatView({
       <div className={css.root} data-chat-following-tail={scroll.followingTail ? '' : undefined}>
         <div ref={scroll.listRef} className={css.scroll}>
           <div ref={scroll.columnRef} className={css.column} data-chat-flow=""
-            data-chat-virtual={virtualize ? '' : undefined}
+            data-chat-virtual={renderVirtual ? '' : undefined}
             data-chat-motion={deferCompletedTurns && scroll.initialized
               && (running || motionTail || pendingInputs.length > 0) ? '' : undefined}>
-            {virtualize ? <div ref={virtualPrefixRef} className={css.virtualPrefix}>{historyPrefix}</div> : historyPrefix}
+            {renderVirtual ? <div ref={virtualPrefixRef} className={css.virtualPrefix}>{historyPrefix}</div> : historyPrefix}
             <VirtualGap side="top" height={topGap} />
             <MarkdownDelegateProvider
               getTriggerProps={getMarkdownTriggerProps}

@@ -294,7 +294,7 @@ export function installViewerCarrier(options: ViewerCarrierOptions): void {
   page.__DSH_TRANSPORT__ = { fetch: fetchCall, openStream }
   // A served page is a visitor's own shell, a different audience from the operator's. The Enpoi
   // layout opens a fresh browser on the collapsed rail as a deliberate owner preference; a viewer
-  // who following a share has no such history and would lose both the branding and the shared
+  // following a share has no such history and would lose both the branding and the shared
   // Session's tree, so this page's first visit records the expanded default instead. A visitor's
   // own later collapse persists like any other local width, so this only seeds the absent record.
   // The key and value mirror ui-layout's own local width record (`dsh.client.layout.widths`).

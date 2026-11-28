@@ -426,18 +426,27 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   // Fork session verbs (move to folder, download log, delete session) join ctx.contextMenus alongside upstream's built-in session menu
   // entries so both "..." and right-click expose them.
   const wt = ctx.locale.bind(NS)
+  // The viewer page mounts the owner's full shell, so these owner-only verbs
+  // must ask the access snapshot before they add a row: a share grants reads
+  // of the transcript, never a move, a raw-log export, or deletion. The
+  // download route is a plain owner HTTP route the Relay does not forward, so
+  // its verb also stays off a served viewer page entirely.
+  const allowedSessionAction = (sessionId: SessionId, action: string): boolean =>
+    ctx.remoteAccess.source('session', sessionId, action).getSnapshot()
+  const viewerPage = (): boolean =>
+    (globalThis as Record<string, unknown>).__DSH_LIVESHARE_VIEWER__ !== undefined
   ctx.effect(() => ctx.contextMenus.register({
     id: 'session.moveToFolder', target: 'session', order: 470,
-    observe: () => [ctx.locale],
-    resolve: ({ sessionId }) => [{
+    observe: ({ sessionId }) => [ctx.locale, ctx.remoteAccess.source('session', sessionId, 'workspace/moveSession')],
+    resolve: ({ sessionId }) => allowedSessionAction(sessionId, 'workspace/moveSession') ? [{
       id: 'moveToFolder', label: wt('menu.moveToFolder'), icon: { key: 'workspace.move' },
       run: () => { moveSessionRequest.set(sessionId) },
-    }],
+    }] : [],
   }), 'ui-workspace: moveToFolder menu')
   ctx.effect(() => ctx.contextMenus.register({
     id: 'session.download', target: 'session', order: 480,
     observe: () => [ctx.locale],
-    resolve: ({ sessionId }) => [{
+    resolve: ({ sessionId }) => viewerPage() ? [] : [{
       id: 'download', label: wt('menu.downloadLog'), icon: { key: 'workspace.export' },
       run: () => {
         void (ctx.get('sessionLogDownload') as { download?: (id: SessionId) => Promise<void> } | undefined)?.download?.(sessionId)
@@ -446,12 +455,12 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   }), 'ui-workspace: download menu')
   ctx.effect(() => ctx.contextMenus.register({
     id: 'session.delete', target: 'session', order: 650,
-    observe: () => [ctx.locale],
-    resolve: ({ sessionId }) => [{
+    observe: ({ sessionId }) => [ctx.locale, ctx.remoteAccess.source('session', sessionId, 'session/delete')],
+    resolve: ({ sessionId }) => allowedSessionAction(sessionId, 'session/delete') ? [{
       id: 'delete', label: wt('menu.deleteSession'), icon: { key: 'workspace.delete' },
       danger: true, afterContent: true,
       run: () => { deleteSessionRequest.set(sessionId) },
-    }],
+    }] : [],
   }), 'ui-workspace: delete menu')
   ctx.slots.inject('sidebar.workspaces.session.row.action', function* () {
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'archive', order: 100, locale: NS, inject: archiveInjected }, ArchiveSessionRowButton)

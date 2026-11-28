@@ -163,6 +163,7 @@ export function TextPreview({
     commandsRef.current = value
     setCommandsReady(bound)
   }, [])
+  const previewRootRef = useRef<HTMLDivElement | null>(null)
   const toolsRef = useRef<HTMLDivElement | null>(null)
   const [collapsed, setCollapsed] = useState(0)
   const [moreOpen, setMoreOpen] = useState(false)
@@ -470,14 +471,15 @@ export function TextPreview({
   const keyDownRef = useRef<(event: globalThis.KeyboardEvent) => void>(handleKeyDown)
   keyDownRef.current = handleKeyDown
   useEffect(() => {
-    const root = toolsRef.current?.closest('[data-textpreview-state]')
-    if (root === null || root === undefined) return undefined
+    const root = previewRootRef.current
+    if (root === null) return undefined
     const listener = (event: Event): void => { keyDownRef.current(event as globalThis.KeyboardEvent) }
     root.addEventListener('keydown', listener)
     return () => { root.removeEventListener('keydown', listener) }
   }, [selected?.id])
 
   const frame = {
+    rootRef: previewRootRef,
     path: displayPath,
     pathTrigger: getTriggerProps({ kind: 'file', value: { sessionId, path: displayPath, paneId: panel.id, ...(line === undefined ? {} : { line }) } }),
     useTabInfo,

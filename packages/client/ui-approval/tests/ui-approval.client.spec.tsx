@@ -380,15 +380,16 @@ function panelProps(
     recommendation: 'Recommendation',
     recommendationHint: 'Advisory only: the model suggests {suggestion}; it is never applied automatically.',
   }
+  const translate = (key: string, params?: Record<string, string>): string => {
+    const text = messages[key] ?? key
+    return Object.entries(params ?? {}).reduce((out, [name, value]) => out.replaceAll(`{${name}}`, value), text)
+  }
   return {
     matched: pending,
     renderFactorySlot: (_name: string, input: ApprovalCardInput) => <ApprovalCard {...{ ...input, renderSlot,
-      t: (key: string) => messages[key] ?? key } as FactoryComponentPropsOf<'conversation.approval.card'>} />,
+      t: translate } as FactoryComponentPropsOf<'conversation.approval.card'>} />,
     resolveReason: (reason: NonNullable<PendingApproval['displayReason']>) => reason.en,
-    t: (key: string, params?: Record<string, string>) => {
-      const text = messages[key] ?? key
-      return Object.entries(params ?? {}).reduce((out, [name, value]) => out.replaceAll(`{${name}}`, value), text)
-    },
+    t: translate,
   } as ApprovalComposerProps
 }
 

@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
 /**
- * Menu portal placement lifetime: a short post-open settling burst plus
- * resize/scroll signals replace the former unbounded animation-frame loop.
- * Every frame below is a deterministic counter, never wall-clock time.
+ * Menu portal placement lifetime. The merged tree uses the upstream CSS
+ * anchor-positioning mechanism (an `anchor-name` on the trigger and
+ * `position-anchor` plus `anchor()` offsets on the portaled list) instead of
+ * the fork's JavaScript animation-frame placement tracker. These tests pin
+ * that replacement: the browser follows the anchor, so no settling-frame loop
+ * exists, and the published anchor identity is removed when the menu closes.
  */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Menu } from '../src/Menu.tsx'
@@ -14,58 +19,20 @@ afterEach(() => {
 })
 
 function installFrames() {
-  let nextId = 0
-  const pending = new Map<number, FrameRequestCallback>()
   const requested: number[] = []
-  const cancelled: number[] = []
-  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback): number => {
-    const id = ++nextId
-    pending.set(id, callback)
-    requested.push(id)
-    return id
+  vi.stubGlobal('requestAnimationFrame', (_callback: FrameRequestCallback): number => {
+    requested.push(1)
+    return requested.length
   })
-  vi.stubGlobal('cancelAnimationFrame', (id: number): void => {
-    cancelled.push(id)
-    pending.delete(id)
-  })
-  const runFrame = (): boolean => {
-    const next = pending.entries().next()
-    if (next.done === true) return false
-    const [id, callback] = next.value
-    pending.delete(id)
-    act(() => { callback(0) })
-    return true
-  }
-  return {
-    requested,
-    cancelled,
-    runFrame,
-    runAll(limit = 20): number {
-      let count = 0
-      while (count < limit && runFrame()) count += 1
-      return count
-    },
-    pending: (): number => pending.size,
-  }
+  vi.stubGlobal('cancelAnimationFrame', (): void => { /* no pending placement frame */ })
+  return { requested }
 }
 
-function installResizeObserver() {
-  const observes: Element[] = []
-  let disconnects = 0
-  class FakeResizeObserver {
-    observe(element: Element): void { observes.push(element) }
-    unsubscribe(): void { /* unused */ }
-    disconnect(): void { disconnects += 1 }
-    unobserve(): void { /* unused */ }
-  }
-  vi.stubGlobal('ResizeObserver', FakeResizeObserver)
-  return { observes, disconnects: (): number => disconnects }
-}
-
-function menu(open: boolean) {
+function menu(open: boolean, anchorRef?: { current: HTMLElement | null }) {
   return (
     <Menu
       open={open}
+      anchorRef={anchorRef}
       anchor={<button type="button">Open</button>}
       items={[{ id: 'action', label: 'Action' }]}
       onClose={() => { /* owner-controlled close */ }}
@@ -75,37 +42,39 @@ function menu(open: boolean) {
 }
 
 describe('Menu placement tracking', () => {
-  it('stops requesting frames after the post-open settling burst', () => {
-    const frames = installFrames()
-    installResizeObserver()
-    const view = render(menu(true))
-    expect(frames.requested).toHaveLength(1)
-    expect(frames.runAll()).toBe(4)
-    expect(frames.requested).toHaveLength(4)
-    expect(frames.pending()).toBe(0)
-    // Nothing moves, so no further frame is requested.
-    expect(frames.runAll()).toBe(0)
-    expect(frames.requested).toHaveLength(4)
+  it('places a portaled list with CSS anchor positioning', () => {
+    const css = readFileSync(resolve('packages/client/ui-primitives/src/Menu.module.css'), 'utf8')
+    expect(css).toContain('position-anchor')
+    expect(css).toContain('anchor(bottom)')
+  })
+
+  it('publishes the anchor while open and restores it on close', () => {
+    const anchor = document.createElement('button')
+    document.body.append(anchor)
+    const anchorRef = { current: anchor }
+    const view = render(menu(true, anchorRef))
+    expect(anchor.style.getPropertyValue('anchor-name')).toMatch(/^--dsh-menu-trigger-/u)
+    const list = document.body.querySelector<HTMLElement>('[style*="position-anchor"]')
+    expect(list).not.toBeNull()
+    expect(list?.style.getPropertyValue('position-anchor')).toBe(anchor.style.getPropertyValue('anchor-name'))
+
+    view.rerender(menu(false, anchorRef))
+    expect(anchor.style.getPropertyValue('anchor-name')).toBe('')
+    expect(document.body.querySelector('[style*="position-anchor"]')).toBeNull()
     view.unmount()
+    anchor.remove()
   })
 
-  it('cancels a pending settling frame when the menu closes', () => {
+  it('never runs an animation-frame placement loop', () => {
     const frames = installFrames()
-    installResizeObserver()
-    const view = render(menu(true))
-    act(() => { frames.runFrame() })
-    expect(frames.pending()).toBeGreaterThan(0)
-    view.rerender(menu(false))
-    expect(frames.cancelled.length).toBeGreaterThan(0)
-    expect(frames.pending()).toBe(0)
-  })
-
-  it('observes the anchor and panel and disconnects on close', () => {
-    installFrames()
-    const observer = installResizeObserver()
-    const view = render(menu(true))
-    expect(observer.observes).toHaveLength(2)
-    view.rerender(menu(false))
-    expect(observer.disconnects()).toBeGreaterThan(0)
+    const anchor = document.createElement('button')
+    document.body.append(anchor)
+    const view = render(menu(true, { current: anchor }))
+    act(() => { /* let every effect settle */ })
+    expect(frames.requested).toHaveLength(0)
+    view.rerender(menu(false, { current: anchor }))
+    expect(frames.requested).toHaveLength(0)
+    view.unmount()
+    anchor.remove()
   })
 })

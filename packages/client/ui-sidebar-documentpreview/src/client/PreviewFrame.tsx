@@ -10,7 +10,7 @@
  * does not re-render them.
  */
 import { memo, useCallback } from 'react'
-import type { ReactNode } from 'react'
+import type { ReactNode, Ref } from 'react'
 import type { PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-files/client'
 import type { ContextMenuTriggerProps } from '@deepseek-ai/dsh-client-ui-context-menu/client'
@@ -40,6 +40,8 @@ const NavigatorToggleSeat = memo(function NavigatorToggleSeat({ useTabInfo, rend
  * data or injected member carries them.
  */
 export type PreviewFrameProps = NavigatorSeatProps & {
+  /** The preview root, for keyboard handling that outlives a body state. */
+  readonly rootRef?: Ref<HTMLDivElement>
   /** The path the header shows. */
   readonly path: string
   /** Context menu handlers bound to the header path. */
@@ -62,10 +64,10 @@ export type PreviewFrameProps = NavigatorSeatProps & {
  * @returns the preview root.
  */
 export function PreviewFrame({
-  path, pathTrigger, banner, tools, handoff, children, useTabInfo, renderFactorySlot, ...data
+  rootRef, path, pathTrigger, banner, tools, handoff, children, useTabInfo, renderFactorySlot, ...data
 }: PreviewFrameProps): ReactNode {
   return (
-    <div className={css.preview} {...data}>
+    <div ref={rootRef} className={css.preview} {...data}>
       {banner}
       <div className={css.header}>
         <PathLabel path={path} className={css.path} data-textpreview-path {...pathTrigger} />

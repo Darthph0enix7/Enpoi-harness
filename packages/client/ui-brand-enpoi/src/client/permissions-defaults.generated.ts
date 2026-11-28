@@ -18,9 +18,9 @@
  * tool-defaults completeness spec verifies it from the other side.
  */
 
-export const HOST_DEFAULTS_DIGEST = '48ea9fa9c1ea41b0380a2cd3b3213adc7df7fe59a3a228c997d8c9ee624bb8e6'
+export const HOST_DEFAULTS_DIGEST = 'baa9490313fb3ca85a21fbb40b6a7ab168041859dbc41ab6ddc3a2c784f46a82'
 
-export const MIRROR_SOURCE_DIGEST = 'bcaa85688038dc891044179b534f598ffe37921b22c4a4fea7e0814c3882fb53'
+export const MIRROR_SOURCE_DIGEST = '842733298cdbe90a9341ba41180e055cd9f7f69a1dd284c01e63195657e7bacf'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -75,6 +75,7 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'todo_write': 'allow',
   'tool_groups': 'allow',
   'update_goal': 'allow',
+  'wait_agent': 'allow',
   'web_fetch': 'allow',
   'web_search': 'allow',
   'whiteboard_forget': 'allow',
@@ -254,7 +255,7 @@ export const SHIPPED_SEAT_TOOL_POLICY: Readonly<Record<string, Readonly<Record<s
 export const SHARED_CHILD_KEEP: readonly string[] = Object.freeze(['whiteboard_read', 'compressor_retrieve'])
 
 /** Tools denied to every child (host anti-leak floor). */
-export const SHARED_CHILD_DENY: readonly string[] = Object.freeze(['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'roundtable', 'chorus', 'oracle_review', 'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'plan_mode', 'goal', 'ralph', 'workflow', 'ask_user_question', 'send_message', 'interrupt_agent', 'list_agents', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget', 'plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query', 'review_run'])
+export const SHARED_CHILD_DENY: readonly string[] = Object.freeze(['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'roundtable', 'chorus', 'oracle_review', 'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'plan_mode', 'goal', 'ralph', 'workflow', 'ask_user_question', 'send_message', 'interrupt_agent', 'list_agents', 'wait_agent', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget', 'plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query', 'review_run'])
 
 /** Extra per-role child denials (host role table). */
 export const ROLE_CHILD_DENY: Readonly<Record<string, readonly string[]>> = Object.freeze({

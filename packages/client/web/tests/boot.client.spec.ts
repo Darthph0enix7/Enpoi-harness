@@ -394,8 +394,8 @@ describe('transient boot recovery', () => {
     installFacade()
     win.__DSH_BOOT__ = {
       rev: 'graph',
-      entries: [{ id: 'offline-row', url: '/offline.js', rev: '1' }],
-      batches: [{ phase: 'application', url: '/application.js', rev: '1', entries: ['offline-row'] }],
+      entries: [{ id: REQUIRED_ID, url: '/offline.js', rev: '1' }],
+      batches: [{ phase: 'application', url: '/application.js', rev: '1', entries: [REQUIRED_ID] }],
     }
     const reload = vi.fn()
     const clock = { value: 1_000_000 }
@@ -408,7 +408,7 @@ describe('transient boot recovery', () => {
       await entry.run()
 
       expect(container.textContent).toContain('Failed to load plugins')
-      expect(container.textContent).toContain('offline-row')
+      expect(container.textContent).toContain(REQUIRED_ID)
       expect(reload).not.toHaveBeenCalled()
       const retry = container.querySelector<HTMLButtonElement>('[data-dsh-boot-retry]')
       expect(retry).not.toBeNull()
@@ -443,8 +443,8 @@ describe('transient boot recovery', () => {
     const target = installFacade()
     win.__DSH_BOOT__ = {
       rev: 'graph',
-      entries: [{ id: 'broken', url: '/broken.js', rev: '1' }],
-      batches: [{ phase: 'application', url: '/application.js', rev: '1', entries: ['broken'] }],
+      entries: [{ id: REQUIRED_ID, url: '/broken.js', rev: '1' }],
+      batches: [{ phase: 'application', url: '/application.js', rev: '1', entries: [REQUIRED_ID] }],
     }
     const reload = vi.fn()
     const clock = { value: 1_000_000 }
@@ -452,14 +452,14 @@ describe('transient boot recovery', () => {
     const entry = new AppWebEntry(container, {
       health,
       loadBundle: async () => {
-        target.load({ id: 'broken', factory: () => ({ apply() { throw new Error('plugin activation failed') } }) })
+        target.load({ id: REQUIRED_ID, factory: () => ({ apply() { throw new Error('plugin activation failed') } }) })
       },
     })
     try {
       await entry.run()
 
       expect(container.textContent).toContain('Failed to load plugins')
-      expect(container.textContent).toContain('broken')
+      expect(container.textContent).toContain(REQUIRED_ID)
       window.dispatchEvent(new Event('online'))
       window.dispatchEvent(new Event('pageshow'))
       document.dispatchEvent(new Event('visibilitychange'))
@@ -577,15 +577,15 @@ describe('retry feedback', () => {
     const target = installFacade()
     win.__DSH_BOOT__ = {
       rev: 'graph',
-      entries: [{ id: 'offline-carrier', url: '/offline.js', rev: '1' }],
-      batches: [{ phase: 'application', url: '/application.js', rev: '1', entries: ['offline-carrier'] }],
+      entries: [{ id: REQUIRED_ID, url: '/offline.js', rev: '1' }],
+      batches: [{ phase: 'application', url: '/application.js', rev: '1', entries: [REQUIRED_ID] }],
     }
     const retryBoot = vi.fn<ClientHealth['retryBoot']>(() => ({ kind: 'reload' }))
     const report = vi.fn<BootFailureHandler>()
     const entry = new AppWebEntry(container, {
       health: stubHealth(retryBoot),
       loadBundle: async () => {
-        target.load({ id: 'offline-carrier', factory: () => ({ apply: () => {} }) })
+        target.load({ id: REQUIRED_ID, factory: () => ({ apply: () => {} }) })
         throw new TypeError('Failed to fetch')
       },
     })
