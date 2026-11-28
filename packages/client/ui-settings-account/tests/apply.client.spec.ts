@@ -32,7 +32,10 @@ const view: AccountView = {
 const stored: AccountView = { ...view, status: 'credential-stored' }
 const profile: AccountDetails['profile'] = { status: 'ready', value: { id: 'account-user' as AccountUserId, name: 'User', contact: null } }
 function operations(c: TestClient): AccountSectionInjected {
-  const injected: object = c.ctx.slots.entries('settings.launcher')[0]!.inject!()
+  // The sidebar launcher is Desktop-only; a plain Web client still registers the
+  // API-key sign-in dialog, which shares the same operations face.
+  const entry = c.ctx.slots.entries('settings.launcher')[0] ?? c.ctx.slots.entries('settings.models.sign-in')[0]!
+  const injected: object = entry.inject!()
   return injected as AccountSectionInjected
 }
 /** The account take-over registered into the Chat-owned frame-wide quota notice chain. */
@@ -60,7 +63,10 @@ it('registers account sign-in in a plain browser without the Desktop-only surfac
   for (const reload of [false, true]) {
     if (reload) await c.reload(SELF)
     await c.mock.streams.opened('account/watch', reload ? 2 : 1)
-    expect(c.ctx.slots.entries('settings.launcher')).toHaveLength(1)
+    // The sidebar account menu + notice row are Desktop-only: a plain Web shell
+    // keeps its direct one-click Settings gear (Enpoi fork behaviour).
+    expect(c.ctx.slots.entries('settings.launcher')).toHaveLength(0)
+    expect(c.ctx.slots.entries('settings.notice')).toHaveLength(0)
     expect(c.ctx.slots.entries('settings.models.sign-in')).toHaveLength(1)
     expect(quotaNoticeEntry(c)).toBeDefined()
     expect(platformHostEntry(c)).toBeUndefined()

@@ -91,23 +91,25 @@ it('withdraws every account surface and the account stream on revocation, and re
       },
     },
   }
+  // The sidebar launcher + notice row are Desktop-only, so this plain-Web bench
+  // observes the account surfaces a Web client actually registers.
   const surfaces = (): Record<string, number | undefined> => Object.fromEntries(
-    ['settings.launcher', 'settings.notice', 'shell.quota-notice', 'settings.models.sign-in', 'settings.section'].map(name => [name, registered.get(name)]),
+    ['shell.quota-notice', 'settings.models.sign-in', 'settings.section'].map(name => [name, registered.get(name)]),
   )
   try {
     apply(ctx as never)
     expect(new Set(guards.map(guard => guard.action))).toEqual(new Set(['account/watch']))
     grant(guards)
     await streams[0]!.accepted
-    expect(surfaces()).toEqual({ 'settings.launcher': 1, 'settings.notice': 1, 'shell.quota-notice': 1, 'settings.models.sign-in': 1, 'settings.section': 1 })
+    expect(surfaces()).toEqual({ 'shell.quota-notice': 1, 'settings.models.sign-in': 1, 'settings.section': 1 })
 
     revoke(guards)
     expect(streams[0]!.signal.aborted).toBe(true)
-    expect(surfaces()).toEqual({ 'settings.launcher': 0, 'settings.notice': 0, 'shell.quota-notice': 0, 'settings.models.sign-in': 0, 'settings.section': 0 })
+    expect(surfaces()).toEqual({ 'shell.quota-notice': 0, 'settings.models.sign-in': 0, 'settings.section': 0 })
 
     grant(guards)
     await streams[1]!.accepted
-    expect(surfaces()).toEqual({ 'settings.launcher': 1, 'settings.notice': 1, 'shell.quota-notice': 1, 'settings.models.sign-in': 1, 'settings.section': 1 })
+    expect(surfaces()).toEqual({ 'shell.quota-notice': 1, 'settings.models.sign-in': 1, 'settings.section': 1 })
   } finally {
     revoke(guards)
     for (const dispose of lifetime.reverse()) dispose()
@@ -138,7 +140,7 @@ it('drops reads a revoked grant started, and the next grant shows no account sec
         return () => { dispose?.() }
       },
       register: (entry: { readonly name: string; readonly inject?: () => AccountSectionInjected }) => {
-        if (entry.name === 'settings.launcher') operations = entry.inject?.()
+        if (entry.name === 'settings.launcher' || entry.name === 'settings.models.sign-in') operations = entry.inject?.()
         registered.set(entry.name, (registered.get(entry.name) ?? 0) + 1)
         return () => { registered.set(entry.name, registered.get(entry.name)! - 1) }
       },
@@ -232,7 +234,7 @@ function revocationHarness(scripts: StreamScript[]) {
         return () => { dispose?.() }
       },
       register: (entry: { readonly name: string; readonly inject?: () => AccountSectionInjected }) => {
-        if (entry.name === 'settings.launcher') operations = entry.inject?.()
+        if (entry.name === 'settings.launcher' || entry.name === 'settings.models.sign-in') operations = entry.inject?.()
         registered.set(entry.name, (registered.get(entry.name) ?? 0) + 1)
         return () => { registered.set(entry.name, registered.get(entry.name)! - 1) }
       },

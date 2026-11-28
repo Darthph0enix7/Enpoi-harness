@@ -312,13 +312,20 @@ export function apply(ctx: Context): void {
       }),
     }, AccountPlatformHost))
   }
-  ctx.remoteAccess.whenAccess('account/watch', () => ctx.slots.inject('settings.launcher', () => ctx.slots.register({
-    name: 'settings.launcher', locale: 'settings.account', inject: () => operations,
-  }, AccountMenu)))
-  ctx.remoteAccess.whenAccess('account/watch', () => ctx.slots.inject('settings.notice', () => ctx.slots.register({
-    name: 'settings.notice', inject: () => operations,
-    children: { 'settings.launcher.notifications': { kind: 'single', scope: 'root' } },
-  }, AccountNotices)))
+  // Fork behaviour (ui-settings-account README: "The client activates only inside
+  // Desktop"): plain Web keeps the shell's direct Settings launcher. The account
+  // menu (and the notice row above it) is a Desktop surface, so a Web sidebar foot
+  // shows the one-click Settings gear instead of an ellipsis menu that hides
+  // Settings/Feedback behind a second click — and no DeepSeek sign-in affordance.
+  if (desktop) {
+    ctx.remoteAccess.whenAccess('account/watch', () => ctx.slots.inject('settings.launcher', () => ctx.slots.register({
+      name: 'settings.launcher', locale: 'settings.account', inject: () => operations,
+    }, AccountMenu)))
+    ctx.remoteAccess.whenAccess('account/watch', () => ctx.slots.inject('settings.notice', () => ctx.slots.register({
+      name: 'settings.notice', inject: () => operations,
+      children: { 'settings.launcher.notifications': { kind: 'single', scope: 'root' } },
+    }, AccountNotices)))
+  }
   ctx.remoteAccess.whenAccess('account/watch', () => ctx.slots.inject('settings.section', () => {
     let unregister: (() => void) | undefined
     const update = () => {
