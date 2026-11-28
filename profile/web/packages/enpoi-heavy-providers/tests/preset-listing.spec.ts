@@ -12,12 +12,21 @@ import { routeProfile } from '../src/planner.js'
 /** The advertised endpoint keys of the provider-sync bundle patch. */
 function syncEndpointKeys(): string[] {
   const text = readFileSync(new URL('../../enpoi-provider-sync/cordis.patch.yml', import.meta.url), 'utf8')
-  const block = text.split('\n        endpoints:\n')[1]
-  if (block === undefined) return []
-  // Bound the endpoint map: the capacityDefaults map below it also carries
-  // 10-space-indented keys and must not leak into this answer.
-  const [endpointsOnly] = block.split('# Capacity fallbacks')
-  return [...(endpointsOnly ?? '').matchAll(/^ {10}([a-z0-9-]+):/gm)].map(match => match[1])
+  const lines = text.split('\n')
+  const start = lines.findIndex(line => line === '        endpoints:')
+  if (start < 0) return []
+  const keys: string[] = []
+  // Bound the endpoint map by INDENTATION, not a comment sentinel: the sibling
+  // `sessionHeaders` and `metadataSources` maps below it also carry
+  // 10-space-indented keys (e.g. `cliproxyapi`), and a non-endpoint key at a
+  // shallower indent terminates the block.
+  for (const line of lines.slice(start + 1)) {
+    const indent = line.match(/^ */)?.[0].length ?? 0
+    if (line.trim() === '' || indent < 10) break
+    const match = /^ {10}([a-z0-9-]+):/.exec(line)
+    if (match !== null) keys.push(match[1]!)
+  }
+  return keys
 }
 
 it('no heavy provider is seeded into the provider-sync endpoint set', () => {

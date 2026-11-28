@@ -498,7 +498,7 @@ it('reference cleanup resets the default and subagent selections only when they 
   const defaultOps = mutations.find(entry => entry.ns === 'agent-default-model')?.ops ?? []
   expect(defaultOps).toEqual([
     { op: 'set', path: ['provider'], value: 'kilo' },
-    { op: 'set', path: ['model'], value: 'poolside/laguna-s-2.1:free' },
+    { op: 'set', path: ['model'], value: 'baidu/ernie-5.5-flash-preview:free' },
   ])
   const subagentOps = mutations.find(entry => entry.ns === 'subagent-model-selection-settings')?.ops ?? []
   expect(subagentOps).toEqual([

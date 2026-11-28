@@ -84,7 +84,7 @@ export class ProviderSyncService extends TypertRemoteService {
       )
     }
     if (this.refreshAll === undefined) {
-      throw new RemoteError('gateway/unavailable', 'providerSync.refreshRoutes: the host did not mount a full-pass pipeline', {})
+      throw new RemoteError('gateway/internal', 'providerSync.refreshRoutes: the host did not mount a full-pass pipeline', {})
     }
     try {
       return await this.refreshAll(routes)

@@ -90,7 +90,7 @@ it('mounts the plugin through a real Loader and stores the external keyless rout
     cwd: root,
     home: join(root, '.dsh'),
     startedBundles: [],
-    overlays: [],
+    overlayPaths: [],
     telemetryDisabledEnv: undefined,
   }
   const ctx: Context = await boot('heavy-loader', configPath, [], async (host) => {
