@@ -213,3 +213,11 @@ describe('resolvedGroups publication (apply)', () => {
     expect(third['free']!.label).toBe('Free forever')
   })
 })
+
+describe('enpoi-model-chains dependency declaration', () => {
+  it('requires catalogRules so boot order cannot publish an empty dynamic group', async () => {
+    const { inject } = await import('../src/index.ts')
+    expect(inject).toContain('settings')
+    expect(inject).toContain('catalogRules')
+  })
+})

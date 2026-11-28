@@ -2206,18 +2206,20 @@ export class LlmRuntime extends TypertRemoteService {
 
   /**
    * Build this request's 1-based attempt order. The request's own route is an
-   * implicit first member when the group does not name it. When the group DOES
-   * name it — the operator picked one member of a group — that link is tried
-   * first and the remaining members follow in declared order, WRAPPING past the
-   * end back to the links before it. A pick therefore chooses where failover
-   * starts, never how many fallbacks exist: slicing from the named member used
-   * to silently drop every earlier link. The resolved group snapshot itself is
-   * never mutated. Members with a known context window below the estimated
-   * request size are removed, but an order where every member is too small is
-   * kept whole so the prefilter can never be the sole reason a request gives
-   * up. The route-health ledger then moves cooling members last without adding
-   * or dropping any: a group whose every member is cooling keeps its order and
-   * is attempted anyway.
+   * implicit first member when the group does not name it, deduped when it
+   * does; the resolved group snapshot itself is never mutated. Members with a
+   * known context window below the estimated request size are removed, but an
+   * order where every member is too small is kept whole so the prefilter can
+   * never be the sole reason a request gives up. The route-health ledger then
+   * moves cooling members last without adding or dropping any: a group whose
+   * every member is cooling keeps its declared order and is attempted anyway.
+   *
+   * A request that already names a member (the operator picked one inside the
+   * group) starts there and does NOT wrap back to the links before it: the
+   * documented dispatch contract is "earlier links are never re-run"
+   * (docs/creator/03-providers-and-models.md), because a pick is a start-point
+   * decision and a consumer retry advances the selection instead of replaying
+   * routes it already left.
    */
   private async chainAttemptOrder(
     options: GenerateOptions,
@@ -2225,15 +2227,14 @@ export class LlmRuntime extends TypertRemoteService {
   ): Promise<readonly ChainAttempt[]> {
     const named = chain.links.findIndex(link =>
       link.provider === options.provider && link.model === options.model)
-    const positions: ChainAttempt[] = chain.links.map((link, offset) => ({ link, position: offset + 1 }))
     const candidates: ChainAttempt[] = named < 0
       ? [
         { link: { provider: options.provider, model: options.model }, position: 1 },
         ...chain.links.map((link, offset) => ({ link, position: offset + 2 })),
       ]
-      // Wrap: the picked member first, then the members after it, then the
-      // ones before it, each keeping its declared 1-based position.
-      : [...positions.slice(named), ...positions.slice(0, named)]
+      : chain.links
+        .slice(named)
+        .map((link, offset) => ({ link, position: named + offset + 1 }))
     const estimated = estimateRequestTokens(options)
     const eligible: ChainAttempt[] = []
     for (const candidate of candidates) {

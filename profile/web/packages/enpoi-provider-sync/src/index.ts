@@ -57,8 +57,6 @@ import type { Context, Volatile } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import type { SettingsConflictError, SettingsNamespace, SettingsPathOp } from '@deepseek-ai/dsh-settings'
 import { readSettingsDocument, ORCHESTRATION_NAMESPACE } from 'dsh-enpoi-contracts'
-import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
-import type { Model, Api } from '@earendil-works/pi-ai'
 // Public listing reader: sync, Add, and discovery share one capability parser.
 import {
   Config as PiAiConfig,
@@ -68,6 +66,7 @@ import {
 } from '@deepseek-ai/dsh-llm-pi-ai'
 import type { ListingModel } from '@deepseek-ai/dsh-llm-pi-ai'
 import * as piAiRoot from '@deepseek-ai/dsh-llm-pi-ai'
+import { getBuiltinModels, type Api, type Model } from '@deepseek-ai/dsh-llm-pi-ai'
 // The one authority for which reasoning levels a profile may declare. A
 // ladder is only copied from what a source supplied; the sync never extends
 // it, and unknown identifiers are dropped before they can reach settings.
@@ -142,6 +141,15 @@ export const ENDPOINT_ONLY_GRACE_MS = 14 * 24 * 60 * 60 * 1000
 
 /** Freshness window for the on-disk models.dev cache when the online refresh fails; the `catalogFreshMs` config overrides it. */
 export const CATALOG_FRESH_MS = 48 * 60 * 60 * 1000
+
+/**
+ * Short backoff after the STARTUP pass could not refresh the online catalogue
+ * (models.dev / endpoint costs). On a fresh machine with no local cache one
+ * transient failure would otherwise leave a selector-driven group (the shipped
+ * free group) at its seed member until the next hourly pass. Only the startup
+ * chain retries early; a failing interval tick keeps the configured cadence.
+ */
+export const STARTUP_CATALOG_RETRY_MS: readonly number[] = [30_000, 120_000, 600_000]
 
 /**
  * One route's declaration that its model metadata comes from a registry
@@ -3894,17 +3902,19 @@ export function apply(ctx: Context, config: Config): void {
     }
 
   /** The pass currently in flight, or undefined; overlapping ticks short-circuit. */
-  let inFlight: Promise<void> | undefined
+  let inFlight: Promise<boolean> | undefined
 
   /**
    * Run one sync pass, short-circuiting a tick that overlaps a pass already in
    * flight. The boot delay, the interval, and a manual refresh share the same
    * settings document and discovered-cache writes: two overlapping passes
    * would each persist a plan computed from the document the other replaced.
-   * @returns fulfillment after this pass settles; the in-flight pass's promise
-   *   when an overlapping tick is skipped.
+   * @returns the online-catalogue verdict: `true` when the pass ran against a
+   *   freshly refreshed models.dev catalogue, `false` when that refresh failed
+   *   or the pass could not run — the scheduler retries those sooner. An
+   *   overlapping tick receives the in-flight pass's verdict.
    */
-  function syncOnce(): Promise<void> {
+  function syncOnce(): Promise<boolean> {
     if (inFlight !== undefined) {
       logger.debug('sync pass already in flight — overlapping tick skipped')
       return inFlight
@@ -3913,7 +3923,7 @@ export function apply(ctx: Context, config: Config): void {
     return inFlight
   }
 
-  async function runSyncPass(): Promise<void> {
+  async function runSyncPass(): Promise<boolean> {
     // Refresh models.dev metadata on every pass (not just startup) so new
     // models and corrected limits appear within one interval; the pass cadence
     // itself is the configured interval (hourly in the shipped profile).
@@ -3926,7 +3936,7 @@ export function apply(ctx: Context, config: Config): void {
     const settings = ctx.get('settings') as SettingsSeam | undefined
     if (settings === undefined) {
       logger.warn('settings seam absent — skipping sync pass')
-      return
+      return onlineOk
     }
     // Routing-affinity headers first: an existing provider block that predates
     // the requirement gets the key before any model sync runs.
@@ -3940,7 +3950,7 @@ export function apply(ctx: Context, config: Config): void {
     const commandCode = sectionOf(settings, COMMANDCODE_NS)?.providers
     if (llmProviders === undefined && commandCode === undefined) {
       logger.warn('llm-pi-ai section absent — nothing to sync')
-      return
+      return onlineOk
     }
 
     // Configured routes plus every endpoint this deployment knows about. The
@@ -4003,6 +4013,7 @@ export function apply(ctx: Context, config: Config): void {
         `[enpoi-provider-sync] ${String(unadvertised.length)} stored model(s) not advertised by their listing source this pass — kept (protected, in grace, referenced, or removals degraded): ${unadvertised.join(', ')}\n`,
       )
     }
+    return onlineOk
   }
 
   /**
@@ -4166,16 +4177,37 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.effect(() => {
     let timer: NodeJS.Timeout | undefined
-    let intervalTimer: NodeJS.Timeout | undefined
+    let disposed = false
+    /** Position in {@link STARTUP_CATALOG_RETRY_MS}; reset by any successful pass. */
+    let startupRetry = 0
 
-    if (value(config.syncOnStart) !== false) {
-      timer = setTimeout(() => { void syncOnce() }, delay)
+    const schedule = (ms: number, startup: boolean): void => {
+      timer = setTimeout(() => { void tick(startup) }, ms)
     }
-    intervalTimer = setInterval(() => { void syncOnce() }, interval)
+    const tick = async (startup: boolean): Promise<void> => {
+      const catalogOnline = await syncOnce()
+      if (disposed) return
+      if (catalogOnline) {
+        startupRetry = 0
+        schedule(interval, false)
+        return
+      }
+      const retry = startup ? STARTUP_CATALOG_RETRY_MS[startupRetry] : undefined
+      if (retry !== undefined) {
+        startupRetry += 1
+        logger.debug(`online catalogue refresh failed — retrying the sync pass in ${String(retry / 1000)}s`)
+        schedule(retry, true)
+        return
+      }
+      schedule(interval, false)
+    }
+
+    if (value(config.syncOnStart) !== false) schedule(delay, true)
+    else schedule(interval, false)
 
     return () => {
+      disposed = true
       if (timer !== undefined) clearTimeout(timer)
-      if (intervalTimer !== undefined) clearInterval(intervalTimer)
     }
   }, 'enpoi-provider-sync schedule')
 }

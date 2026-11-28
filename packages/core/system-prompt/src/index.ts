@@ -91,6 +91,15 @@ export interface PromptSection {
   /** Optional trimmed notice before changed text; blank text suppresses this notice. */
   readonly replacement?: string
   /**
+   * Omit this section from the returned assembly when its resolved text is
+   * empty. Used by contributions that are conditionally suppressed (for
+   * example an executor guidance section whose transport a scope denies):
+   * callers see no section object instead of an empty one for admission to
+   * drop. Admission still observes the empty contribution so a section that
+   * became empty retires its committed text.
+   */
+  readonly omitWhenEmpty?: boolean
+  /**
    * Literal notice, nonempty after trimming, sent when no visible registration remains
    * to Sessions that previously admitted this name. The last disposed definition captured
    * by the Session supplies the notice; omission uses a notice naming the section.
@@ -139,6 +148,8 @@ export interface AssembledSection {
   text: string
   /** Whether to interpolate prompt variables. Defaults to true; false preserves literal text. */
   interpolate?: boolean
+  /** Omit this section from the returned assembly when its text is empty. */
+  omitWhenEmpty?: boolean
 }
 
 /** One resolved dynamic context contribution. */
@@ -799,6 +810,7 @@ export class SystemPrompt extends Service {
       if (section.replacement !== undefined) assembled.replacement = section.replacement
       if (section.retire !== undefined) assembled.retire = section.retire
       if (section.complete !== undefined) assembled.complete = section.complete
+      if (section.omitWhenEmpty !== undefined) assembled.omitWhenEmpty = section.omitWhenEmpty
       if (section.complete === true) completeSection = { ...assembled }
       sections.push(assembled)
     }
@@ -825,9 +837,19 @@ export class SystemPrompt extends Service {
       presentation.contexts = transformed.contexts.filter(entry => requiredNames.has(entry.name))
     }
     const routed = this.withRouteIdentity(presentation)
+    // A contribution marked `omitWhenEmpty` that resolved to no text (for
+    // example an executor's guidance for a transport the viewing scope denies)
+    // is omitted from the public assembly instead of being left for admission
+    // to drop. The admission path below still uses the full `routed` list so a
+    // section that became empty retires its committed text.
+    const visible = routed.sections.some(section => section.omitWhenEmpty === true && section.text.trim().length === 0)
+      ? { ...routed, sections: routed.sections.filter(section =>
+        section.omitWhenEmpty !== true || section.retire === true || section.complete === true
+        || section.text.trim().length > 0) }
+      : routed
 
     if (session === undefined) {
-      return { ...routed, tools, systemUpdates: () => [] }
+      return { ...visible, tools, systemUpdates: () => [] }
     }
     const renderedSections = routed.sections.map((section): RenderedSection => {
       const text = section.interpolate === false ? section.text : interpolate(section, routed.variables, 'section')
@@ -840,7 +862,7 @@ export class SystemPrompt extends Service {
       }
     })
     assertDistinctSections(renderedSections)
-    return { ...routed, tools, systemUpdates: retry => this.systemUpdates(session, renderedSections, retry) }
+    return { ...visible, tools, systemUpdates: retry => this.systemUpdates(session, renderedSections, retry) }
   }
 
   /**

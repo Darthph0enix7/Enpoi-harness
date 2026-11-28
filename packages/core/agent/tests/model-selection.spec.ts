@@ -5,8 +5,10 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import {
   agentEvents,
   installModelSelection,
+  modelSelectionProjectionDefinition,
   type Agent,
   type ModelSelection,
+  type ModelSelectionProjectionState,
   type ModelSelectionRef,
 } from '../src/index.ts'
 import {
@@ -15,7 +17,7 @@ import {
   type LlmCallConfig,
   type UserMessage,
 } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { Session, SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 
 const SIGNAL = new AbortController().signal
 const INPUT = createUserMessage({
@@ -201,5 +203,74 @@ describe('installModelSelection()', () => {
     await expect(preStep(ctx, agent, { messages: [], step: 2 })).resolves.toEqual({ kind: 'enter', messages: [] })
     await expect(preStep(ctx, agent, { messages: [], offered: [], step: 2 })).resolves.toEqual({ kind: 'enter', messages: [] })
     await ctx.fiber.dispose()
+  })
+})
+
+describe('modelSelectionProjectionDefinition', () => {
+  const empty: ModelSelectionProjectionState = { lastUsed: null, pending: null }
+  const header = (config: LlmCallConfig, adapterDefaults?: { reasoningEffort?: boolean }): SessionEvent => ({
+    type: 'request/header',
+    data: {
+      header: { config, ...(adapterDefaults === undefined ? {} : { adapterDefaults }) },
+    },
+  } as unknown as SessionEvent)
+
+  it('records an explicitly chosen effort on the request header', () => {
+    const state = modelSelectionProjectionDefinition.apply(empty, header({
+      provider: 'alpha',
+      model: 'a1',
+      reasoningEffort: ReasoningEffortId('high'),
+    }))
+    expect(state.lastUsed).toEqual({
+      provider: 'alpha',
+      model: 'a1',
+      reasoningEffort: ReasoningEffortId('high'),
+    })
+    expect(state.pending).toBeNull()
+  })
+
+  it('omits an effort the adapter defaulted so the client shows the live default', () => {
+    const state = modelSelectionProjectionDefinition.apply(empty, header({
+      provider: 'alpha',
+      model: 'a1',
+      reasoningEffort: ReasoningEffortId('high'),
+    }, { reasoningEffort: true }))
+    // Omitting, not pinning: a consumer that stored `high` would keep showing
+    // it after the installed adapter's default moved. The client resolves the
+    // displayed effort from the catalogue default instead.
+    expect(state.lastUsed).toEqual({ provider: 'alpha', model: 'a1' })
+  })
+
+  it('retires a matching pending selection and keeps an effort-only difference', () => {
+    const chosen = modelSelectionProjectionDefinition.apply(empty, {
+      type: 'model/selection',
+      data: { provider: 'alpha', model: 'a1', reasoningEffort: ReasoningEffortId('max') },
+    } as unknown as SessionEvent)
+    expect(chosen.pending).toEqual({
+      provider: 'alpha',
+      model: 'a1',
+      reasoningEffort: ReasoningEffortId('max'),
+    })
+    const retired = modelSelectionProjectionDefinition.apply(chosen, header({
+      provider: 'alpha',
+      model: 'a1',
+      reasoningEffort: ReasoningEffortId('max'),
+    }))
+    expect(retired).toEqual({
+      lastUsed: { provider: 'alpha', model: 'a1', reasoningEffort: ReasoningEffortId('max') },
+      pending: null,
+    })
+    // An effort-only change is not the same selection; it stays pending.
+    const effortOnly = modelSelectionProjectionDefinition.apply(retired, header({
+      provider: 'alpha',
+      model: 'a1',
+      reasoningEffort: ReasoningEffortId('low'),
+    }))
+    expect(effortOnly.pending).toBeNull()
+    expect(effortOnly.lastUsed).toEqual({
+      provider: 'alpha',
+      model: 'a1',
+      reasoningEffort: ReasoningEffortId('low'),
+    })
   })
 })

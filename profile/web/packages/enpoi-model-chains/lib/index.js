@@ -66,7 +66,7 @@ function legacyFreeWarning(linkCount) {
   return `[enpoi-model-chains] chain "${LEGACY_FREE_GROUP_ID}": ignored the retired static free row (${String(linkCount)} ${RETIRED_OPENCODE_PROVIDER}/*-free link(s), disabled) and applied the shipped free group \u2014 "Customize" writes a real row; editing the legacy row stops the migration
 `;
 }
-var inject = ["settings"];
+var inject = ["settings", "catalogRules"];
 var ORCH_NS = "enpoi-orchestration";
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);

@@ -130,6 +130,13 @@ export type {
 // reuse this engine for multi-credential routing (dsh-enpoi-commandcode-provider).
 export { parseQuotaHeaders, PoolEngine, ROTATING_CLASSES } from './pool.ts'
 export type { PoolEngineOptions, PoolFailureClass } from './pool.ts'
+// The INSTALLED pi-ai catalog reader is published from the package root so a
+// profile plugin (enpoi-provider-sync) reads the SAME pi-ai build this adapter
+// uses instead of bundling its own older copy and answering from a stale
+// catalog. `catalogModels` filters by served routes; callers that need the raw
+// builtin list (membership and "is this a catalog route" checks) use this.
+export { getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
+export type { Api, Model } from '@earendil-works/pi-ai'
 
 export const name = 'llm-pi-ai'
 export const inject = ['llm']

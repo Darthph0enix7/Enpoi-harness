@@ -1,99 +1,22 @@
-/** Durable model-selection intent and request-use projection. */
+/** Helpers shared by the Session Controller's model-selection readers. */
 
-import type { Context } from '@deepseek-ai/cordis'
 import type { LlmCallConfig } from '@deepseek-ai/dsh-llm'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
-import { z } from 'zod'
-import type {
-  ModelSelection,
-  ModelSelectionProjection,
-  ModelSelectionProjectionState,
-} from '@deepseek-ai/dsh-agent'
-
-const modelSelectionSchema = z.object({
-  provider: z.string().min(1),
-  model: z.string().min(1),
-  chain: z.string().min(1).exactOptional(),
-  reasoningEffort: z.string().min(1).exactOptional(),
-}) as unknown as z.ZodType<ModelSelection>
 
 /**
  * Read the optional model-group id carried structurally by one request config.
  * dsh-llm declares the field on `GenerateOptions`; a request header echoes the
  * config the loop dispatched.
+ *
+ * The durable `modelSelection` projection itself is owned by
+ * `@deepseek-ai/dsh-agent` (`modelSelectionProjectionDefinition`, registered by
+ * the Agent loop). This module deliberately registers nothing: a second
+ * definition under the same key would silently lose to whichever registration
+ * ran first, and a projection that pins an adapter-defaulted reasoning effort
+ * would make the client show a stored value instead of the effort the model
+ * actually runs with.
  * @param config - request config as carried by a `request/header` snapshot.
  * @returns the carried group id, or undefined for single-model routing.
  */
 export function chainOfRequestConfig(config: LlmCallConfig): string | undefined {
   return (config as LlmCallConfig & { chain?: string }).chain
-}
-
-const modelSelectionProjectionStateSchema = z.object({
-  lastUsed: modelSelectionSchema.nullable(),
-  pending: modelSelectionSchema.nullable(),
-}) as z.ZodType<ModelSelectionProjectionState>
-
-const modelSelectionProjectionSchema = z.object({
-  lastUsed: modelSelectionSchema.nullable(),
-  next: modelSelectionSchema.nullable(),
-}) as z.ZodType<ModelSelectionProjection>
-
-/**
- * Advance durable model-selection state by one Session event.
- * @param state - selection state before the event.
- * @param event - next committed Session event.
- * @returns the original or advanced selection state.
- */
-function applyModelSelectionProjection(
-  state: ModelSelectionProjectionState,
-  event: SessionEvent,
-): ModelSelectionProjectionState {
-  if (event.type === 'model/selection') {
-    return sameSelection(state.pending, event.data)
-      ? state
-      : { lastUsed: state.lastUsed, pending: event.data }
-  }
-  if (event.type !== 'request/header') return state
-  const chain = chainOfRequestConfig(event.data.header.config)
-  const lastUsed: ModelSelection = {
-    provider: event.data.header.config.provider,
-    model: event.data.header.config.model,
-    ...chain === undefined ? {} : { chain },
-    ...(event.data.header.config.reasoningEffort === undefined
-      ? {}
-      : { reasoningEffort: event.data.header.config.reasoningEffort }),
-  }
-  const pending = sameSelection(state.pending, lastUsed) ? null : state.pending
-  return sameSelection(state.lastUsed, lastUsed) && pending === state.pending
-    ? state
-    : { lastUsed, pending }
-}
-
-const modelSelectionProjection = {
-  key: 'modelSelection',
-  stateSchema: modelSelectionProjectionStateSchema,
-  init: () => ({ lastUsed: null, pending: null }),
-  apply: applyModelSelectionProjection,
-  wire: {
-    viewSchema: modelSelectionProjectionSchema,
-    view: state => ({ lastUsed: state.lastUsed, next: state.pending ?? state.lastUsed }),
-  },
-  stateVersion: 3,
-} satisfies ProjectionDefinition<'modelSelection', ModelSelectionProjectionState>
-
-function sameSelection(left: ModelSelection | null, right: ModelSelection | null): boolean {
-  return left === right || (left !== null && right !== null
-    && left.provider === right.provider
-    && left.model === right.model
-    && left.chain === right.chain
-    && left.reasoningEffort === right.reasoningEffort)
-}
-
-/**
- * Register the durable model-selection projection when the registry is present.
- * @param ctx - Session Controller context.
- */
-export function installModelSelectionProjection(ctx: Context): void {
-  ctx.sessionProjections.register(modelSelectionProjection)
 }

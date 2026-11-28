@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
-import AgentRegistry from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
 import { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import { agentPresetProjectionDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
 import { createUserMessage, type LlmCallConfig } from '@deepseek-ai/dsh-llm'
@@ -544,13 +544,15 @@ describe('session.list projections column', () => {
   it('carries list metadata and unavailable retry eligibility through registered summary keys', async () => {
     const { ctx, session } = await harness(false)
     seedMessages(session, 1)
-    const response = await (await remote(ctx)).list(request({}))
+    const gateway = await remote(ctx)
+    await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+    const response = await gateway.list(request({}))
     if (!response.ok) throw new Error('unreachable')
     const row = response.value.items.find(item => item.sessionId === session.id)
     expect(row?.projections?.kind).toBe('sequenced')
     expect(Object.keys(row?.projections?.values ?? {})).toEqual([...ctx.sessionProjections.summaryKeys()])
     // The fork also carries the per-session model selection as a summary key.
-    expect(Object.keys(row?.projections?.values ?? {})).toEqual(['sessionListMetadata', 'modelSelection', 'conversationContinuation'])
+    expect(Object.keys(row?.projections?.values ?? {})).toEqual(['sessionListMetadata', 'conversationContinuation', 'modelSelection'])
     expect(row?.projections?.values.conversationContinuation).toBeNull()
   })
 

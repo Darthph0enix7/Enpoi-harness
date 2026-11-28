@@ -258,8 +258,13 @@ function legacyFreeWarning(linkCount: number): string {
     + `"Customize" writes a real row; editing the legacy row stops the migration\n`
 }
 
-/** The settings service must be up before the namespace can be read. */
-export const inject = ['settings']
+/**
+ * Required services. `catalogRules` owns the live catalogue view selector
+ * groups expand against: without it a mount-order race would publish an empty
+ * dynamic group and nothing would republish until the next catalogue edit, so
+ * Cordis mounts this plugin only after the rules engine is available.
+ */
+export const inject = ['settings', 'catalogRules']
 
 /** Namespace that owns `chains` (registered by enpoi-capabilities). */
 const ORCH_NS = 'enpoi-orchestration'
