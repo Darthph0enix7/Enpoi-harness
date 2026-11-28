@@ -7,6 +7,7 @@
  * A3.1: FTS5 sync via ENGINE TRIGGERS (claims_ai/au/ad) — never TS-managed.
  */
 import { DatabaseSync } from 'node:sqlite'
+import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
@@ -28,7 +29,7 @@ export const KEEPER_ALLOWED: ReadonlySet<string> = new Set(['ARCHITECTURE', 'CON
 export const AUTOMATED_ORIGINS: ReadonlySet<string> = new Set(['keeper', 'compaction'])
 
 export function memoryDbPath(): string {
-  return process.env.DSH_MEMORY_DB ?? path.join(os.homedir(), '.dsh', 'memory.db')
+  return process.env.DSH_MEMORY_DB ?? path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'memory.db')
 }
 
 const SCHEMA = `
@@ -82,7 +83,9 @@ export interface ClaimRow {
 
 /** Open (or create) the memory database. Idempotent — safe to call per bundle. */
 export function openMemoryDb(): DatabaseSync {
-  const db = new DatabaseSync(memoryDbPath())
+  const file = memoryDbPath()
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const db = new DatabaseSync(file)
   db.exec('PRAGMA journal_mode=WAL;')
   db.exec('PRAGMA busy_timeout=5000;')
   db.exec(SCHEMA)

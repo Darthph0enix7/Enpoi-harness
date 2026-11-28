@@ -545,13 +545,14 @@ function registerCompactionFacts(ctx, db, pipeline, config) {
 
 // src/db.ts
 import { DatabaseSync } from "node:sqlite";
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 var CATEGORIES = ["RULES", "ARCHITECTURE", "CONSTRAINTS", "CONFIG_VALUES", "NAMING", "PROJECT"];
 var KEEPER_ALLOWED = /* @__PURE__ */ new Set(["ARCHITECTURE", "CONFIG_VALUES", "PROJECT"]);
 var AUTOMATED_ORIGINS = /* @__PURE__ */ new Set(["keeper", "compaction"]);
 function memoryDbPath() {
-  return process.env.DSH_MEMORY_DB ?? path.join(os.homedir(), ".dsh", "memory.db");
+  return process.env.DSH_MEMORY_DB ?? path.join(process.env.DSH_HOME || path.join(os.homedir(), ".dsh"), "memory.db");
 }
 var SCHEMA = `
 CREATE TABLE IF NOT EXISTS claims (
@@ -587,7 +588,9 @@ CREATE TRIGGER IF NOT EXISTS claims_au AFTER UPDATE ON claims BEGIN
 END;
 `;
 function openMemoryDb() {
-  const db = new DatabaseSync(memoryDbPath());
+  const file = memoryDbPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
   db.exec("PRAGMA journal_mode=WAL;");
   db.exec("PRAGMA busy_timeout=5000;");
   db.exec(SCHEMA);

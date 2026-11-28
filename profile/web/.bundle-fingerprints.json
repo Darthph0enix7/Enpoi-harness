@@ -93,8 +93,8 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-memory": {
-      "sourceInputs": "b4954a19a646d43e737b8d692e88f6394b13f1f7976a29b1238b68e1ca3a4d65",
-      "outputSha": "5e18d46b3db28ee4e5927d48172eed93fdd61756d8ac03f0f1d55e98a4b3a74c",
+      "sourceInputs": "d7e5281cd163cae2686df29b808781bb09e831c4cb2a4d1eb5e3b11580631a62",
+      "outputSha": "87cc5e60b41b5041ea1dfe896eed86f260d74bb0da8e8acd6d81468139e57047",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-model-chains": {
