@@ -11,8 +11,8 @@ import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
 import { launchWebScaffold, watchConsole, type WebScaffold } from './scaffold.ts'
 import { openSettings, saveFailureShot, ZH_BROWSER_LOCALE } from './support.ts'
 
-const SEEDED_MODEL_ID = 'poolside/laguna-s-2.1:free'
-const SEEDED_MODEL_NAME = 'Poolside Laguna S 2.1 (free)'
+const SEEDED_MODEL_ID = 'baidu/ernie-5.5-flash-preview:free'
+const SEEDED_MODEL_NAME = 'Baidu: ERNIE-5.5-Flash-Preview (free)'
 const UPDATED_MODEL_NAME = 'E2E Kilo Display'
 
 describe('web e2e: model metadata dialog edits the seeded route keylessly', () => {

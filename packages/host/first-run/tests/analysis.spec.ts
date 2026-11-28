@@ -24,7 +24,7 @@ describe('analysis plugin config', () => {
       timeoutMinutes: 15,
       routes: true,
     })
-    expect(KILO_MODEL_ID).toBe('poolside/laguna-s-2.1:free')
+    expect(KILO_MODEL_ID).toBe('baidu/ernie-5.5-flash-preview:free')
   })
 })
 

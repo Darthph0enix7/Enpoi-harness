@@ -22471,6 +22471,8 @@ var ChildApprovalForwarder = class {
   allowedCalls = /* @__PURE__ */ new Map();
   /** Parked asks by park id; Map order is park order. */
   parked = /* @__PURE__ */ new Map();
+  /** Ask-scoped cancellation controllers, per child session. */
+  activeAsks = /* @__PURE__ */ new Map();
   /** Park order counter; restored records advance it past their own seq. */
   parkSeq = 0;
   /** Replays in flight per root session, plus one queued follow-up pass each. */
@@ -22523,20 +22525,34 @@ var ChildApprovalForwarder = class {
     return this.allowedCalls.get(childSessionId)?.get(callId) === toolName;
   }
   /** Resolve one child ask through the parent; see {@link forward}. */
-  async resolveAsk(input2) {
-    const child = delegatedChildOf(input2.agent);
+  async resolveAsk(original) {
+    const child = delegatedChildOf(original.agent);
     if (child === void 0) {
-      const authority = classifySessionAuthority(input2.agent?.session?.header);
+      const authority = classifySessionAuthority(original.agent?.session?.header);
       if (authority.kind === "delegated") {
-        this.deps.report(`fail-closed: ${input2.toolName} from delegated session without usable parent (${authority.reason})`);
+        this.deps.report(`fail-closed: ${original.toolName} from delegated session without usable parent (${authority.reason})`);
         return {
           kind: "deny",
-          reason: `approval for ${input2.toolName} failed closed: delegated session has no usable parent session (${authority.reason})`
+          reason: `approval for ${original.toolName} failed closed: delegated session has no usable parent session (${authority.reason})`
         };
       }
-      this.deps.report(`deny: non-child ask for ${input2.toolName} reached the child forwarder`);
-      return { kind: "deny", reason: `child approval forwarding received a non-child ask for ${input2.toolName}` };
+      this.deps.report(`deny: non-child ask for ${original.toolName} reached the child forwarder`);
+      return { kind: "deny", reason: `child approval forwarding received a non-child ask for ${original.toolName}` };
     }
+    const cancellation = new AbortController();
+    const live2 = this.activeAsks.get(child.childSessionId) ?? /* @__PURE__ */ new Set();
+    live2.add(cancellation);
+    this.activeAsks.set(child.childSessionId, live2);
+    const input2 = original.signal === void 0 ? { ...original, signal: cancellation.signal } : { ...original, signal: AbortSignal.any([original.signal, cancellation.signal]) };
+    try {
+      return await this.resolveAskWithSignal(input2, child);
+    } finally {
+      live2.delete(cancellation);
+      if (live2.size === 0) this.activeAsks.delete(child.childSessionId);
+    }
+  }
+  /** Resolve one ask after its cancellation controller was attached. */
+  async resolveAskWithSignal(input2, child) {
     const root = this.deps.findRoot(child.childSessionId);
     if (root === void 0) {
       return this.failClosed(child.childSessionId, input2.toolName, "no live parent session to forward to");
@@ -22745,6 +22761,26 @@ var ChildApprovalForwarder = class {
       default:
         return this.failClosed(origin.childSessionId, input2.toolName, `unexpected approval outcome ${String(outcome)}`);
     }
+  }
+  /**
+   * Cancel every pending or parked forwarded ask for one child. `interrupt_agent`
+   * calls this before cancelling the child's turn, so an approval card cannot
+   * outlive the interrupt and allow a tool the parent just stopped.
+   * @param childSessionId - the durable child whose asks stop.
+   * @param reason - human-readable diagnostic recorded for the denial.
+   * @returns how many pending asks were cancelled.
+   */
+  interruptChild(childSessionId, reason) {
+    const live2 = this.activeAsks.get(childSessionId);
+    if (live2 === void 0) return 0;
+    let cancelled = 0;
+    for (const controller of live2) {
+      if (controller.signal.aborted) continue;
+      cancelled += 1;
+      controller.abort(new Error(reason));
+    }
+    this.deps.report(`interrupt: cancelled ${cancelled} pending forwarded approval(s) for child ${shortId(childSessionId)}`);
+    return cancelled;
   }
   /** Fail closed with a quiet notification; the child's turn settles normally. */
   failClosed(childSessionId, toolName, why) {
@@ -24666,9 +24702,14 @@ ${rows.map(renderMountRow).join("\n")}`;
       if (typeof session?.id !== "string") return;
       approvalForwarding.releaseSession(session.id, "the session ended before the ask was resolved");
     }));
+    const disposeInterrupt = ctx.on("subagent/interrupted", ((childSessionId) => {
+      if (typeof childSessionId !== "string" || childSessionId === "") return;
+      approvalForwarding.interruptChild(childSessionId, "the parent interrupted this child before the approval was answered");
+    }));
     return () => {
       disposeTurn();
       disposeDisposed();
+      disposeInterrupt();
       approvalForwarding.dispose();
     };
   }, "enpoi-capabilities: forwarded-ask park replay");

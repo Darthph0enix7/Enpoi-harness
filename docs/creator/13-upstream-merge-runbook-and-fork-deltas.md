@@ -175,7 +175,7 @@ ds peer ask "$A" --chain free --max-tokens 40000 "reply with ok"   # creates/ado
 ds peer status "$A"                                                # last turn ran a provider/model; budget metered=true and usedTokens>0
 ds peer switch "$A" --chain free --request-id merge-probe          # accepted on an idle session
 ds peer switch "$A" --chain free --request-id merge-probe          # replayed=true; no second selection
-ds peer switch "$A" --model kilo/poolside/laguna-s-2.1:free --request-id merge-probe   # peer/conflict request-id-reuse
+ds peer switch "$A" --model kilo/baidu/ernie-5.5-flash-preview:free --request-id merge-probe   # peer/conflict request-id-reuse
 ```
 
 A ceiling reached on a later `ds peer ask` must answer `peer/forbidden` reason `budget`, and a deliberately broken `routing` key in `$DSH_HOME/pairings.yaml` must leave the previous table serving with one `peer-api: pairings reload rejected; previous snapshot kept: …` line. The full keyless sandbox self-test recipe (HTTP/WS peer protocol, catalogue facts, ceiling guidance) lives in [07](07-agents-and-orchestration.md) §10; link it rather than copying it here.

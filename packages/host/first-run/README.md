@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Two first-run facts of a new harness home. The seed writes the keyless Kilo Gateway route and points the default model at `poolside/laguna-s-2.1:free`, with the shipped `free` group as fallback, on a fresh settings document; the route lives in the user layer, so the Models page can remove it and a marker stops re-seeding. The system analysis is explicit opt-in from the setup wizard or the frame-wide chip: one bounded, read-only sysadmin session investigates this machine over six checklist stages and publishes a structured `system-profile.json` plus a generalized `system-profile.md`. Nothing schedules a run.
+Two first-run facts of a new harness home. The seed writes the keyless Kilo Gateway route and points the default model at `baidu/ernie-5.5-flash-preview:free`, with the shipped `free` group as fallback, on a fresh settings document; the route lives in the user layer, so the Models page can remove it and a marker stops re-seeding. The system analysis is explicit opt-in from the setup wizard or the frame-wide chip: one bounded, read-only sysadmin session investigates this machine over six checklist stages and publishes a structured `system-profile.json` plus a generalized `system-profile.md`. Nothing schedules a run.
 
 ## Table of Contents
 
@@ -30,7 +30,7 @@ Mount the seed row where a fresh install should talk to a model with no key. The
   config:
     enabled: true
     provider: kilo
-    model: poolside/laguna-s-2.1:free
+    model: baidu/ernie-5.5-flash-preview:free
     chain: free
 ```
 
@@ -40,7 +40,7 @@ Mount the analysis routes where browsers can reach them, and the context row ins
 - name: '@deepseek-ai/dsh-host-first-run/analysis'
   config:
     provider: kilo
-    model: poolside/laguna-s-2.1:free
+    model: baidu/ernie-5.5-flash-preview:free
     chain: free
     preset: sysadmin
     permissionPreset: system-analysis
@@ -52,7 +52,7 @@ Mount the analysis routes where browsers can reach them, and the context row ins
 | Field | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | Run the seed when no marker is stored |
-| `provider`, `model`, `chain` | `kilo`, `poolside/laguna-s-2.1:free`, `free` | Route id, free model, and model group the seed and the analysis write; the pair is the first attempt, the group the fallback |
+| `provider`, `model`, `chain` | `kilo`, `baidu/ernie-5.5-flash-preview:free`, `free` | Route id, free model, and model group the seed and the analysis write; the pair is the first attempt, the group the fallback |
 | `displayName` | `Kilo Gateway` | Display name written into the route profile |
 | `api` | `openai-completions` | llm-pi-ai wire protocol the route declares |
 | `baseURL` | `https://api.kilo.ai/api/gateway` | Gateway endpoint the route names |

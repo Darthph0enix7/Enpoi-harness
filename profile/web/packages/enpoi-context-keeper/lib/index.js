@@ -581,7 +581,7 @@ function keeperEnabled(ctx) {
     return true;
   }
 }
-var DEFAULT_KEEPER_ROUTE = { provider: "kilo", model: "poolside/laguna-s-2.1:free" };
+var DEFAULT_KEEPER_ROUTE = { provider: "kilo", model: "baidu/ernie-5.5-flash-preview:free" };
 var Config = Schema.object({
   provider: live(Schema.string().default(DEFAULT_KEEPER_ROUTE.provider)),
   model: live(Schema.string().default(DEFAULT_KEEPER_ROUTE.model)),

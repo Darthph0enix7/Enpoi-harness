@@ -773,6 +773,27 @@ Types: [Scoped](scope.md)
 
 Source: [`packages/subagent/subagent/src/index.ts`](../../packages/subagent/subagent/src/index.ts)
 
+<a id="subagentinterrupted--emit"></a>
+
+#### `subagent/interrupted` — emit
+
+A child's current turn was interrupted. Deployments that hold resources on behalf of that child (for example a forwarded approval card) cancel them before the turn ends.
+
+```ts cordis-catalog
+/**
+ * A child's current turn was interrupted. Deployments that hold resources
+ * on behalf of that child (for example a forwarded approval card) cancel
+ * them before the turn ends.
+ * @param childSessionId - the durable child whose turn is being stopped.
+ * @mode emit
+ */
+'subagent/interrupted'(childSessionId: SessionId): void
+```
+
+Types: [SessionId](core.md)
+
+Source: [`packages/subagent/subagent/src/index.ts`](../../packages/subagent/subagent/src/index.ts)
+
 <a id="subagentprovider-added--emit"></a>
 
 #### `subagent/provider-added` — emit

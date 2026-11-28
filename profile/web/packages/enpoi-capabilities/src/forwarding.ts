@@ -759,6 +759,8 @@ export class ChildApprovalForwarder {
   private readonly allowedCalls = new Map<string, Map<string, string>>()
   /** Parked asks by park id; Map order is park order. */
   private readonly parked = new Map<string, ParkedEntry>()
+  /** Ask-scoped cancellation controllers, per child session. */
+  private readonly activeAsks = new Map<string, Set<AbortController>>()
   /** Park order counter; restored records advance it past their own seq. */
   private parkSeq = 0
   /** Replays in flight per root session, plus one queued follow-up pass each. */
@@ -818,20 +820,43 @@ export class ChildApprovalForwarder {
   }
 
   /** Resolve one child ask through the parent; see {@link forward}. */
-  private async resolveAsk(input: ChildAskInput): Promise<ChildAskResolution> {
-    const child = delegatedChildOf(input.agent)
+  private async resolveAsk(original: ChildAskInput): Promise<ChildAskResolution> {
+    const child = delegatedChildOf(original.agent)
     if (child === undefined) {
-      const authority = classifySessionAuthority(input.agent?.session?.header)
+      const authority = classifySessionAuthority(original.agent?.session?.header)
       if (authority.kind === 'delegated') {
-        this.deps.report(`fail-closed: ${input.toolName} from delegated session without usable parent (${authority.reason})`)
+        this.deps.report(`fail-closed: ${original.toolName} from delegated session without usable parent (${authority.reason})`)
         return {
           kind: 'deny',
-          reason: `approval for ${input.toolName} failed closed: delegated session has no usable parent session (${authority.reason})`,
+          reason: `approval for ${original.toolName} failed closed: delegated session has no usable parent session (${authority.reason})`,
         }
       }
-      this.deps.report(`deny: non-child ask for ${input.toolName} reached the child forwarder`)
-      return { kind: 'deny', reason: `child approval forwarding received a non-child ask for ${input.toolName}` }
+      this.deps.report(`deny: non-child ask for ${original.toolName} reached the child forwarder`)
+      return { kind: 'deny', reason: `child approval forwarding received a non-child ask for ${original.toolName}` }
     }
+    // One ask-scoped controller lets `interrupt_agent` cancel this pending
+    // card (or parked ask) without waiting for the child turn's own signal: a
+    // child blocked here has no durable activity to observe.
+    const cancellation = new AbortController()
+    const live = this.activeAsks.get(child.childSessionId) ?? new Set<AbortController>()
+    live.add(cancellation)
+    this.activeAsks.set(child.childSessionId, live)
+    const input: ChildAskInput = original.signal === undefined
+      ? { ...original, signal: cancellation.signal }
+      : { ...original, signal: AbortSignal.any([original.signal, cancellation.signal]) }
+    try {
+      return await this.resolveAskWithSignal(input, child)
+    } finally {
+      live.delete(cancellation)
+      if (live.size === 0) this.activeAsks.delete(child.childSessionId)
+    }
+  }
+
+  /** Resolve one ask after its cancellation controller was attached. */
+  private async resolveAskWithSignal(
+    input: ChildAskInput,
+    child: NonNullable<ReturnType<typeof delegatedChildOf>>,
+  ): Promise<ChildAskResolution> {
     const root = this.deps.findRoot(child.childSessionId)
     if (root === undefined) {
       return this.failClosed(child.childSessionId, input.toolName, 'no live parent session to forward to')
@@ -1092,6 +1117,27 @@ export class ChildApprovalForwarder {
       default:
         return this.failClosed(origin.childSessionId, input.toolName, `unexpected approval outcome ${String(outcome)}`)
     }
+  }
+
+  /**
+   * Cancel every pending or parked forwarded ask for one child. `interrupt_agent`
+   * calls this before cancelling the child's turn, so an approval card cannot
+   * outlive the interrupt and allow a tool the parent just stopped.
+   * @param childSessionId - the durable child whose asks stop.
+   * @param reason - human-readable diagnostic recorded for the denial.
+   * @returns how many pending asks were cancelled.
+   */
+  interruptChild(childSessionId: string, reason: string): number {
+    const live = this.activeAsks.get(childSessionId)
+    if (live === undefined) return 0
+    let cancelled = 0
+    for (const controller of live) {
+      if (controller.signal.aborted) continue
+      cancelled += 1
+      controller.abort(new Error(reason))
+    }
+    this.deps.report(`interrupt: cancelled ${cancelled} pending forwarded approval(s) for child ${shortId(childSessionId)}`)
+    return cancelled
   }
 
   /** Fail closed with a quiet notification; the child's turn settles normally. */

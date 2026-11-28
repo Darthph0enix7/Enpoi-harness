@@ -2683,7 +2683,7 @@ function planOrchestrationCleanup(document, id) {
   return { ops, chainLinksRemoved, rewritten, droppedChains };
 }
 var DEFAULT_BASELINE_PROVIDER = "kilo";
-var DEFAULT_BASELINE_MODEL = "poolside/laguna-s-2.1:free";
+var DEFAULT_BASELINE_MODEL = "baidu/ernie-5.5-flash-preview:free";
 function planDefaultModelCleanup(document, id, droppedChains) {
   if (document === void 0) return { ops: [], rewritten: [] };
   const ops = [];

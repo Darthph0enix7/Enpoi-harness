@@ -76,6 +76,7 @@ import type { SubagentCatalogEntry } from './projection-types.ts'
 import { ROOT_AGENT_NAME } from './names.ts'
 import {
   DEFAULT_SETTLEMENT_REPORT_HARD_MAX_CHARS,
+  DEFAULT_CHILD_STALL_TIMEOUT_MS,
   DEFAULT_SETTLEMENT_REPORT_MAX_CHARS,
   DEFAULT_SETTLEMENT_REPORT_MAX_IMAGES,
   DEFAULT_SETTLEMENT_REPORT_OUTLINE_MAX_CHARS,
@@ -191,6 +192,14 @@ declare module '@deepseek-ai/cordis' {
      * @param window - process-local identity of this stop window, shared by repeat presses.
      */
     'subagent/stop-all'(parent: Agent, window: symbol): void
+    /**
+     * A child's current turn was interrupted. Deployments that hold resources
+     * on behalf of that child (for example a forwarded approval card) cancel
+     * them before the turn ends.
+     * @param childSessionId - the durable child whose turn is being stopped.
+     * @mode emit
+     */
+    'subagent/interrupted'(childSessionId: SessionId): void
   }
 }
 
@@ -235,6 +244,13 @@ export interface Config {
   settlementSpillMaxLineChars: Volatile<number>
   /** Maximum milliseconds to wait for `ctx.spillStore.saveText()` before falling back to inline truncation; defaults to 5000. */
   settlementSpillTimeoutMs: Volatile<number>
+  /**
+   * Milliseconds of durable inactivity after which a live child turn is
+   * cancelled with `CHILD_STALLED`; defaults to 15 minutes. Activity is a
+   * session event or a streamed assistant frame, so a streaming model or a
+   * progress-emitting tool keeps the child alive. `0` disables the watchdog.
+   */
+  stallTimeoutMs: Volatile<number>
 }
 
 /** Named provider registry with managed activations, durable discovery, and local child messaging. */
@@ -254,6 +270,8 @@ export class SubagentRuntime extends TypertRemoteService {
       .default(DEFAULT_SETTLEMENT_SPILL_MAX_LINE_CHARS).volatile(),
     settlementSpillTimeoutMs: z.number().step(1).min(1).max(2 ** 31 - 1)
       .default(DEFAULT_SETTLEMENT_SPILL_TIMEOUT_MS).volatile(),
+    stallTimeoutMs: z.number().step(1).min(0).max(2 ** 31 - 1)
+      .default(DEFAULT_CHILD_STALL_TIMEOUT_MS).volatile(),
   })
   static inject = ['workingDirectory', 'sessionProjections']
   private providers = new Map<string, SubagentProvider>()
@@ -288,7 +306,7 @@ export class SubagentRuntime extends TypertRemoteService {
         outlineMaxChars: this.config.settlementReportOutlineMaxChars.get(),
         spillMaxLineChars: this.config.settlementSpillMaxLineChars.get(),
         spillTimeoutMs: this.config.settlementSpillTimeoutMs.get(),
-      }))
+      }), () => this.config.stallTimeoutMs.get())
       this.manager = manager
       childCtx.effect(() => () => {
         /* v8 ignore else -- one injected binding owns the slot until its fiber disposes. */

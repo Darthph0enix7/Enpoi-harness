@@ -215,6 +215,7 @@ export class SubagentManager {
     private readonly host: SubagentHost,
     private readonly maxActiveSubagents: () => number,
     private readonly settlementReportLimits: () => SettlementReportLimits,
+    private readonly stallTimeoutMs: () => number = () => 0,
   ) {
     // Drain managed instances before Cordis releases their owning scope.
     const scope = ctx.plugin(function activationOwner() {})
@@ -332,6 +333,10 @@ export class SubagentManager {
     // Disposal already stopped the target with a whole-Activation teardown;
     // a second cancel would be a redundant signal on a closing handle.
     if (activation.closing !== undefined) return
+    // Cancel any approval this child is waiting on before the turn is
+    // cancelled, so a forwarded card cannot outlive the interrupt and resolve
+    // the tool the parent just stopped.
+    this.ctx.emit('subagent/interrupted', targetSessionId)
     // A cancelled epoch is never auto-continued: an interrupt that lands in the
     // idle window between a truncated turn and its continuation is a no-op on
     // the Agent, so the epoch itself must remember the stop request.
@@ -1065,6 +1070,7 @@ export class SubagentManager {
         childId,
         root,
         inputs.ancestors.at(-1) as SessionId,
+        () => activation.stallFailure,
       )
       this.observers.set(activation, observer)
       this.noticeIds.set(activation, `${childId}#${++this.noticeSeq}`)
@@ -1128,6 +1134,7 @@ export class SubagentManager {
   private accept(activation: Activation): void {
     activation.accepted = true
     if (activation.kind === 'local') {
+      this.watchStall(activation)
       this.watchLocalSettlement(activation)
     } else {
       const finish = (): Promise<void> => this.close(activation, () => this.finishDisposal(activation, false))
@@ -1153,6 +1160,65 @@ export class SubagentManager {
     if (activation.kind === 'external') return
     activation.poke.resolve()
     activation.poke = Promise.withResolvers<void>()
+  }
+
+  /**
+   * Bound a child epoch that produces no durable activity. Activity is any
+   * session event or streamed assistant frame, so a model that keeps streaming
+   * and a tool that keeps emitting progress never trip the watchdog; a provider
+   * that never returns, or a forwarded approval nobody answers, does. Firing
+   * records `CHILD_STALLED` as the harness terminal reason and cancels the
+   * turn, which lets the normal settlement path notify the parent.
+   * @param activation - the local epoch to watch for the configured deadline.
+   */
+  private watchStall(activation: LocalActivation): void {
+    const timeout = this.stallTimeoutMs()
+    if (timeout <= 0) return
+    const child = activation.handle.agent
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let stopped = false
+    const clear = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+    }
+    const fire = (): void => {
+      timer = undefined
+      if (stopped || activation.closing !== undefined) return
+      // Idle means the settlement watcher owns the next transition; the stall
+      // deadline bounds a live turn, not the gap before a claim.
+      if (child.status !== 'running') return
+      activation.stallFailure = { code: 'CHILD_STALLED', recoverable: true }
+      this.ctx.logger.warn(
+        `subagent "${activation.childId}" produced no durable activity for ${timeout}ms; cancelling the stalled turn`,
+      )
+      try {
+        child.cancel({ kind: 'parent' }, { keepInbox: true })
+      } finally {
+        this.wake(activation)
+      }
+    }
+    const arm = (): void => {
+      if (stopped || activation.closing !== undefined) return
+      clear()
+      timer = setTimeout(fire, timeout)
+    }
+    const offSession = child.ctx.on('session/event', (session) => {
+      if (session === child.session) arm()
+    })
+    const offStream = child.ctx.on('agent/assistant-stream', ({ agent }) => {
+      if (agent === child) arm()
+    })
+    activation.stall = {
+      stop: () => {
+        stopped = true
+        clear()
+        offSession()
+        offStream()
+      },
+    }
+    arm()
   }
 
   /** Follow one Activation to natural settlement. */
@@ -1265,6 +1331,8 @@ export class SubagentManager {
 
   /** Stop and release one instance without affecting its creation descendants. */
   private async finishDisposal(activation: Activation, stop: boolean): Promise<void> {
+    activation.stall?.stop()
+    activation.stall = undefined
     this.wake(activation)
     const { childId } = activation
     const failures: SubagentError[] = []

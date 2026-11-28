@@ -2107,7 +2107,7 @@ function planOrchestrationCleanup(document: Record<string, unknown> | undefined,
 /** The built-in keyless route the default selection resets to under the kilo baseline. */
 const DEFAULT_BASELINE_PROVIDER = 'kilo'
 /** The measured free model the built-in keyless route names. */
-const DEFAULT_BASELINE_MODEL = 'poolside/laguna-s-2.1:free'
+const DEFAULT_BASELINE_MODEL = 'baidu/ernie-5.5-flash-preview:free'
 
 /** Plan the `agent-default-model` rewrite; unrelated selections stay untouched. */
 function planDefaultModelCleanup(

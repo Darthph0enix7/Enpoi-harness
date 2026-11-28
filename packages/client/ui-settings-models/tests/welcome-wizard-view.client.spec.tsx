@@ -199,7 +199,7 @@ describe('WelcomeWizard', () => {
     const namespaces = h.operations.mock.calls.map(call => call[0])
     expect(namespaces).toEqual(['enpoi-orchestration', 'enpoi-orchestration', 'enpoi-orchestration'])
     expect(h.operations).toHaveBeenCalledWith('enpoi-orchestration', [
-      { op: 'set', path: ['personas', 'compaction'], value: { provider: 'kilo', model: 'poolside/laguna-s-2.1:free', chain: 'free' } },
+      { op: 'set', path: ['personas', 'compaction'], value: { provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free', chain: 'free' } },
     ], undefined)
   })
 

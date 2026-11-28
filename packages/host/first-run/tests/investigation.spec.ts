@@ -221,7 +221,7 @@ function run(options: {
 
 const RUN_OPTIONS = {
   provider: 'kilo',
-  model: 'poolside/laguna-s-2.1:free',
+  model: 'baidu/ernie-5.5-flash-preview:free',
   chain: 'free',
   preset: 'sysadmin',
   permissionPreset: 'workspace-write',
@@ -243,7 +243,7 @@ describe('runSystemInvestigation', () => {
     expect(createOptions['meta']).toMatchObject({ cwd: test.workspace, agentPreset: 'sysadmin' })
     expect(createOptions['agentOptions']).toEqual({
       provider: 'kilo',
-      model: 'poolside/laguna-s-2.1:free',
+      model: 'baidu/ernie-5.5-flash-preview:free',
       chain: 'free',
     })
     // The run's session id is the archived one, and it keeps the pinned prefix.

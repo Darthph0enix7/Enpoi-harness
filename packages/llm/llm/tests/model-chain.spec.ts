@@ -2211,6 +2211,44 @@ describe('model-group failover', () => {
     expect(chunks).toEqual(answeredBy('chain-b', 'm-b'))
   })
 
+  it('wraps past the end of the group after a picked middle member', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    const earlier = new ScriptedAdapter(SCRIPT)
+    const picked = new FailingAdapter(new LlmError('picked link is down', 'RATE_LIMIT'))
+    const later = new FailingAdapter(new LlmError('later link is down', 'RATE_LIMIT'))
+    ctx.llm.registerAdapter(['chain-a'], earlier)
+    ctx.llm.registerAdapter(['chain-b'], picked)
+    ctx.llm.registerAdapter(['chain-c'], later)
+    provideChains(ctx, id => id === 'wrap' ? group(
+      'wrap',
+      ['chain-a', 'm-a'],
+      ['chain-b', 'm-b'],
+      ['chain-c', 'm-c'],
+    ) : undefined)
+    const stderr = captureStderr()
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-b',
+      model: 'm-b',
+      chain: 'wrap',
+      messages: [],
+    }))
+
+    // Picking the middle member starts failover there, but the links BEFORE it
+    // are not dropped: the order wraps b → c → a, each at its declared position.
+    expect(picked.calls).toHaveLength(1)
+    expect(later.calls).toHaveLength(1)
+    expect(earlier.calls.map(call => `${call.provider}/${call.model}`)).toEqual(['chain-a/m-a'])
+    expect(chunks).toEqual(answeredBy('chain-a', 'm-a'))
+    expect(stderr.text()).toContain(
+      '[model-chain] wrap: link 2 chain-b/m-b → RETRYABLE (RATE_LIMIT) → link 3 chain-c/m-c',
+    )
+    expect(stderr.text()).toContain(
+      '[model-chain] wrap: link 3 chain-c/m-c → RETRYABLE (RATE_LIMIT) → link 1 chain-a/m-a',
+    )
+  })
+
   it.each([
     ['an empty text block', EMPTY_TEXT_SCRIPT],
     ['reasoning-only content', REASONING_ONLY_SCRIPT],

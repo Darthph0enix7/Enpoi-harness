@@ -2779,6 +2779,9 @@ describe('per-agent presentation', () => {
 
     const assembly = await systemPrompt.assemble({ scope: agent })
     expect(assembly.tools.map(tool => tool.name)).toEqual(['echo'])
+    // A denied transport removes the program surface with it: no SDK section
+    // advertising bindings for a run_code the scope cannot call.
+    expect(assembly.sections.find(section => section.name === 'tools:sdk')?.text ?? '').toBe('')
     // The veto is executable, not merely hidden: a direct run_code call fails.
     const denied = await executeCall(ctx, {
       signal: testToolSignal,

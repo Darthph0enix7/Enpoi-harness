@@ -36,12 +36,13 @@ export const WIZARD_COMPLETED_FIELD = 'onboardingCompleted'
 
 /**
  * Route id, free model, and fallback group the background helpers use for
- * their seats. `poolside/laguna-s-2.1:free` is the measured working free id
- * (2026-10-25: real content, unlike the retired `kilo-auto/free`, which
- * answered 200 with empty content); the first-run seed writes the same pair.
+ * their seats. `baidu/ernie-5.5-flash-preview:free` is the measured working
+ * free id (2026-11-28: tools and structured output, unlike the retired
+ * `poolside/laguna-s-2.1:free` or the rotating `kilo-auto/free`); the
+ * first-run seed resolves and writes the same pair.
  */
 export const WIZARD_FREE_PROVIDER = 'kilo'
-export const WIZARD_FREE_MODEL = 'poolside/laguna-s-2.1:free'
+export const WIZARD_FREE_MODEL = 'baidu/ernie-5.5-flash-preview:free'
 export const WIZARD_FREE_CHAIN = 'free'
 
 /** The eight steps, in order. */

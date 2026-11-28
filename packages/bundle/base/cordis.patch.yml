@@ -89,14 +89,15 @@
     # Settings may supply a saved selection; consumers read it at creation time.
     # The shipped baseline is the keyless Kilo Gateway free tier, so a Session
     # with nothing selected still starts on a provider that answers without a key.
-    # `poolside/laguna-s-2.1:free` is the measured working free id; the retired
-    # `kilo-auto/free` answered 200 with empty content. The `free` group is the
-    # fallback rung the first-run seed also writes.
+    # `baidu/ernie-5.5-flash-preview:free` is the measured working free id
+    # (2026-11-28: tools and structured output); the retired
+    # `poolside/laguna-s-2.1:free` returns 404. The `free` group is the fallback
+    # rung the first-run seed also writes.
     - id: agent-default-model
       name: '@deepseek-ai/dsh-agent-default-model'
       config:
         provider: kilo
-        model: poolside/laguna-s-2.1:free
+        model: baidu/ernie-5.5-flash-preview:free
         chain: free
 
     # First-run defaults. On a fresh settings document with no provider

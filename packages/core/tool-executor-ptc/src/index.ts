@@ -55,7 +55,17 @@ export class PtcExecutor implements ToolExecutor {
       ...this.directNative
         ? []
         : [{ name: 'tools:ptc-only', order: ctx.systemPrompt.getSectionOrder('PTC_ONLY'), text: PTC_ONLY_INSTRUCTION, interpolate: false }],
-      { name: 'tools:sdk', order: ctx.systemPrompt.getSectionOrder('TOOLS_SDK'), text: tools => this.renderSdk(tools), interpolate: false },
+      {
+        name: 'tools:sdk',
+        order: ctx.systemPrompt.getSectionOrder('TOOLS_SDK'),
+        // A scoped veto of the transport removes the program surface entirely;
+        // in `both` mode the SDK would otherwise describe sandboxed bindings of
+        // tools the same prompt already presents as direct calls.
+        text: (visible, scope) => this.directNative && scope !== undefined && this.ctx.tools.denies(RUN_CODE_NAME, scope)
+          ? ''
+          : this.renderSdk(visible),
+        interpolate: false,
+      },
     ]
     this.pipeline = new ToolExecutionPipeline(ctx, {
       // A scoped `tools.restrict({ deny: [run_code] })` is an executable veto of

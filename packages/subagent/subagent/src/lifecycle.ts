@@ -209,6 +209,7 @@ export function createActivationObserver(
   childId: SessionId,
   parent: Agent,
   parentSessionId: SessionId = parent.session.id,
+  harnessFailure?: () => ActivationFailure | undefined,
 ): ActivationObserver {
   const identity = {
     runId: SubagentRunId(randomUUID()),
@@ -248,7 +249,10 @@ export function createActivationObserver(
       const own = child.session.snapshotEvents(boundary)
       const output = (joinTurns ? joinedAssistantText(own) : finalAssistantOutput(own)) ?? undefined
       const consumed = foldConsumedWork(own)
-      const failure = activationFailure(consumed)
+      // A harness-recorded ending (for example a stall watchdog cancelling a
+      // wedged child) is authoritative over the log-derived reason: the turn
+      // it cancelled may have closed with an uninformative abort.
+      const failure = harnessFailure?.() ?? activationFailure(consumed)
       const lastSuccessfulOperation = lastSuccessfulOperationOf(own)
       const lastPublicText = lastPublicTextOf(own)
       captured = {

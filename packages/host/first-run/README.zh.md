@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-全新 harness 主目录的两个首次运行事实。种子在全新设置文档首次完整启动时写入免密钥的 Kilo Gateway 路由，并把默认模型指向 `poolside/laguna-s-2.1:free`，以内置 `free` 组作为其后备；该路由位于用户层，因此 Models 页面可以移除它，标记会阻止之后的再次写入。系统分析是显式选择：用户从设置向导的智能体步骤或右下角小窗启动，随后一个有界的 sysadmin 智能体会话使用 harness 自身的工具只读地调查这台机器，覆盖六个清单阶段，并发布结构化 `system-profile.json` 与简短、概括的 `system-profile.md`，后者以 `## At a glance` 摘要开篇。文档只记录这台机器是什么类型、用于什么，并停在类别层面，不含确切版本、项目名、域名、地址或主机名，因此在机器变化后仍然有用。挂载在 sysadmin 预设中的提示上下文只贡献从该 JSON 读取的要点以及对文档的引用。没有任何机制会自行安排运行。
+全新 harness 主目录的两个首次运行事实。种子在全新设置文档首次完整启动时写入免密钥的 Kilo Gateway 路由，并把默认模型指向 `baidu/ernie-5.5-flash-preview:free`，以内置 `free` 组作为其后备；该路由位于用户层，因此 Models 页面可以移除它，标记会阻止之后的再次写入。系统分析是显式选择：用户从设置向导的智能体步骤或右下角小窗启动，随后一个有界的 sysadmin 智能体会话使用 harness 自身的工具只读地调查这台机器，覆盖六个清单阶段，并发布结构化 `system-profile.json` 与简短、概括的 `system-profile.md`，后者以 `## At a glance` 摘要开篇。文档只记录这台机器是什么类型、用于什么，并停在类别层面，不含确切版本、项目名、域名、地址或主机名，因此在机器变化后仍然有用。挂载在 sysadmin 预设中的提示上下文只贡献从该 JSON 读取的要点以及对文档的引用。没有任何机制会自行安排运行。
 
 ## 目录
 
@@ -30,7 +30,7 @@ kind: "package-reference"
   config:
     enabled: true
     provider: kilo
-    model: poolside/laguna-s-2.1:free
+    model: baidu/ernie-5.5-flash-preview:free
     chain: free
 ```
 
@@ -40,7 +40,7 @@ kind: "package-reference"
 - name: '@deepseek-ai/dsh-host-first-run/analysis'
   config:
     provider: kilo
-    model: poolside/laguna-s-2.1:free
+    model: baidu/ernie-5.5-flash-preview:free
     chain: free
     preset: sysadmin
     permissionPreset: system-analysis
@@ -52,7 +52,7 @@ kind: "package-reference"
 | 字段 | 默认值 | 含义 |
 |---|---|---|
 | `enabled` | `true` | 未存标记时运行种子 |
-| `provider`、`model`、`chain` | `kilo`、`poolside/laguna-s-2.1:free`、`free` | 种子与分析写入的路由 id、免费模型与模型组；provider/model 为首次尝试，组为后备 |
+| `provider`、`model`、`chain` | `kilo`、`baidu/ernie-5.5-flash-preview:free`、`free` | 种子与分析写入的路由 id、免费模型与模型组；provider/model 为首次尝试，组为后备 |
 | `displayName` | `Kilo Gateway` | 写入路由配置的显示名 |
 | `api` | `openai-completions` | 路由声明的 llm-pi-ai 通信协议 |
 | `baseURL` | `https://api.kilo.ai/api/gateway` | 路由指向的网关端点 |

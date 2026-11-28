@@ -543,7 +543,7 @@ it('assembles the shipped Web transport, catalog, guidance, and defaults', async
   // scaffold mounts no model-chain registry, so the seeded `free` group is
   // pruned from the stored row; the shipped web profile mounts
   // `enpoi-model-chains` and keeps it.
-  expect(ctx.agentDefaultModel.currentSelection()).toEqual({ provider: 'kilo', model: 'poolside/laguna-s-2.1:free' })
+  expect(ctx.agentDefaultModel.currentSelection()).toEqual({ provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free' })
   const index = await scaffold.hostFetch('/', {
     headers: { 'accept-encoding': 'gzip' },
   })

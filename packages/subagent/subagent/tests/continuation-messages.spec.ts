@@ -102,6 +102,7 @@ describe('continuable settlement content', () => {
       type: 'text',
       text: 'Background subagent agent-1 failed before it finished (code: RATE_LIMIT).',
     })
+    expect(message.content[1]).toEqual({ type: 'text', text: `Its session id is ${childId}.` })
     expect(message.content).toContainEqual({ type: 'text', text: 'partial report' })
     expect(message.source).toEqual({
       kind: 'subagent-settled',

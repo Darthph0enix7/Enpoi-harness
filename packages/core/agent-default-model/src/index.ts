@@ -52,12 +52,12 @@ export interface Config {
 export const BASELINE_PROVIDER = 'kilo'
 /**
  * Model the baseline selection resolves to. Measured against the live gateway
- * on 2026-10-25: this id answered with real content (262k context, tools, and
- * reasoning advertised), while the retired `kilo-auto/free` answered 200 with
- * EMPTY content and `kilo-auto/balanced` answered 400 "You need to sign in to
- * use this model". The first-run seed writes the same id.
+ * on 2026-11-28: this id answered with tools and structured output (1M
+ * context, 921k output), while the retired `poolside/laguna-s-2.1:free`
+ * returns 404 and `kilo-auto/free` is an arbitrary rotating router. The
+ * first-run seed resolves the same live choice and heals a dead stored id.
  */
-export const BASELINE_MODEL = 'poolside/laguna-s-2.1:free'
+export const BASELINE_MODEL = 'baidu/ernie-5.5-flash-preview:free'
 /**
  * Model group the baseline pairs with: the shipped `free` selector group, so a
  * dead first attempt escalates through the zero-priced catalogue instead of

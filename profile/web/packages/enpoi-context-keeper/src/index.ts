@@ -147,13 +147,13 @@ function keeperEnabled(ctx: Context): boolean {
 
 /**
  * Route the keeper runs on when nothing overrides it. Measured against the
- * live Kilo gateway on 2026-10-25: `poolside/laguna-s-2.1:free` answered with
- * real content, while the retired `kilo-auto/free` answered 200 with EMPTY
- * content and `kilo-auto/balanced` answered 400 "You need to sign in to use
- * this model". The first-run seed writes the same pair; the `free` group is
- * attached through `personas.keeper.chain` when the persona is assigned.
+ * live Kilo gateway on 2026-11-28: `baidu/ernie-5.5-flash-preview:free`
+ * answered with tools and structured output, while the retired
+ * `poolside/laguna-s-2.1:free` returns 404 and `kilo-auto/free` rotates to an
+ * arbitrary model. The first-run seed writes the same pair; the `free` group
+ * is attached through `personas.keeper.chain` when the persona is assigned.
  */
-export const DEFAULT_KEEPER_ROUTE = { provider: 'kilo', model: 'poolside/laguna-s-2.1:free' } as const
+export const DEFAULT_KEEPER_ROUTE = { provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free' } as const
 
 /** Keeper primary/fallback route plus its per-wake budgets (doc 38; live-editable).
  * The primary defaults to the keyless kilo seed a fresh install can reach; a

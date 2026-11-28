@@ -12,8 +12,12 @@ export type ToolModelInput = Pick<ToolProviderResult, 'schemas' | 'knownNames'>
 
 /** Executor-owned guidance registered through the system-prompt section API. */
 export interface ToolPromptSection extends Pick<PromptSection, 'name' | 'order' | 'interpolate'> {
-  /** Static guidance or text generated from this step's visible capability definitions. */
-  readonly text: string | ((tools: readonly ToolDefinition[]) => string)
+  /**
+   * Static guidance or text generated from this step's visible capability
+   * definitions. The viewing scope is supplied so an executor can omit text
+   * that advertises a transport or capability the scope denies.
+   */
+  readonly text: string | ((tools: readonly ToolDefinition[], scope?: ScopeKey) => string)
 }
 
 /** Raw model calls, with optional Agent ownership and model-step logging. */

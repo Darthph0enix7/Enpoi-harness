@@ -370,7 +370,7 @@ export class ToolsService extends Service {
           ...section.interpolate === undefined ? {} : { interpolate: section.interpolate },
           text: ({ scope, toolSet }) => {
             if (this.selectExecutor(scope) !== executor) return ''
-            return typeof section.text === 'function' ? section.text(this.definitions(scope, toolSet)) : section.text
+            return typeof section.text === 'function' ? section.text(this.definitions(scope, toolSet), scope) : section.text
           },
         })
       }

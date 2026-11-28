@@ -34,7 +34,7 @@ Watchtower 的 State 展示读取原始 `state/checkpoint` 事件。active surfa
 
 | 字段 | 默认值 | 含义 |
 |---|---:|---|
-| `provider` / `model` | `kilo` / `poolside/laguna-s-2.1:free` | Keeper 主路由 |
+| `provider` / `model` | `kilo` / `baidu/ernie-5.5-flash-preview:free` | Keeper 主路由 |
 | `fallbackProvider` / `fallbackModel` | 缺省 | 可选第二路由；两者必须同时设置 |
 | `leaseMs` | 45000 | 单次唤醒上限 |
 | `maxInputEvents` | 80 | 单次 framed 输入保留的 active-surface 事件数 |

@@ -419,6 +419,38 @@ describe('forwarded card', () => {
     expect(result.kind === 'deny' && result.reason).toContain('could not be delivered')
   })
 
+  it('cancels a pending forwarded card when the parent interrupts that child', async () => {
+    const asks: RootAskQuery[] = []
+    const reports: string[] = []
+    const deps: ForwardingDeps = {
+      findRoot: () => ROOT,
+      modeOf: () => 'interactive',
+      parentAllowsRail: () => false,
+      parentAllowsAsk: () => false,
+      askRoot: (query) => {
+        asks.push(query)
+        // A card that only resolves when its cancellation lifetime ends.
+        return new Promise<ApprovalOutcome>((resolve) => {
+          query.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true })
+        })
+      },
+      report: line => reports.push(line),
+      depthCap: () => 1,
+    }
+    const forwarder = new ChildApprovalForwarder(deps)
+    const pending = forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+    })
+    await vi.waitFor(() => { expect(asks).toHaveLength(1) })
+    expect(forwarder.interruptChild('child-1', 'the parent interrupted this child')).toBe(1)
+    const result = await pending
+    expect(result.kind).toBe('deny')
+    expect(result.kind === 'deny' && result.reason).toContain('cancelled before it was answered')
+    expect(reports.some(line => line.includes('cancelled 1 pending forwarded approval'))).toBe(true)
+    // A later interrupt of the same child is a harmless no-op.
+    expect(forwarder.interruptChild('child-1', 'again')).toBe(0)
+  })
+
   it('batches identical concurrent asks into one card', async () => {
     const f = fakeDeps({ outcomes: ['allowed-once', 'allowed-once'] })
     const decision = bashAsk('rm plain')

@@ -84,7 +84,7 @@ afterEach(async () => {
 /** Boot the full continuable stack: loop, persistence, providers, and subagents. */
 async function setupWith(
   adapter: LlmAdapter,
-  options: { persistence?: boolean; sessionQuery?: boolean; maxActiveSubagents?: number } = {},
+  options: { persistence?: boolean; sessionQuery?: boolean; maxActiveSubagents?: number; stallTimeoutMs?: number } = {},
 ) {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
@@ -104,8 +104,10 @@ async function setupWith(
   if (options.sessionQuery !== false) await ctx.plugin(TestSessionQuery)
   await mountWorkingDirectoryFixture(ctx)
   if (ctx.get('sessionProjections') === undefined) await ctx.plugin(SessionProjectionRegistry)
-  subagentConfigs.set(ctx, await liveConfig(ctx, SubagentRuntime,
-    options.maxActiveSubagents === undefined ? {} : { maxActiveSubagents: options.maxActiveSubagents }))
+  subagentConfigs.set(ctx, await liveConfig(ctx, SubagentRuntime, {
+    ...options.maxActiveSubagents === undefined ? {} : { maxActiveSubagents: options.maxActiveSubagents },
+    ...options.stallTimeoutMs === undefined ? {} : { stallTimeoutMs: options.stallTimeoutMs },
+  }))
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
   await ctx.plugin(SubagentFork, { providerName: 'fork' })
   ctx.llm.registerAdapter(['mock'], adapter)
@@ -3052,7 +3054,7 @@ describe('continuable settlement delivery', () => {
       await leaf.result
       const notice = settlementNotices(creatorAgent).find(item => item.sender === leaf.childId)!
       expect(notice.text).toBe(
-        `Background subagent ${leaf.name} finished and will do no further work unless you send it more.\n`
+        `Background subagent ${leaf.name} finished and will do no further work unless you send it more.\nIts session id is ${leaf.childId}.\n`
         + (target === 'parent'
           ? 'It sent you a message just before finishing, so its closing message is omitted.'
           : 'Its closing message:\nleaf answer'),
@@ -3074,7 +3076,7 @@ describe('continuable settlement delivery', () => {
     const notice = settlementNotices(parent)[0]!
     expect(notice.sender).toBe(started.childId)
     expect(notice.text).toBe(
-      `Background subagent ${started.name} finished and will do no further work unless you send it more.\nIts closing message:\nthe answer`,
+      `Background subagent ${started.name} finished and will do no further work unless you send it more.\nIts session id is ${started.childId}.\nIts closing message:\nthe answer`,
     )
     // The collapsed row states the outcome without the child's content.
     expect(notice.summary).toBe(
@@ -3100,7 +3102,7 @@ describe('continuable settlement delivery', () => {
     // message, is left out.
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
     expect(settlementNotices(parent)[0]!.text).toBe(
-      `Background subagent ${started.name} finished and will do no further work unless you send it more.\n`
+      `Background subagent ${started.name} finished and will do no further work unless you send it more.\nIts session id is ${started.childId}.\n`
       + 'It sent you a message just before finishing, so its closing message is omitted.',
     )
   })
@@ -3130,7 +3132,7 @@ describe('continuable settlement delivery', () => {
 
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
     expect(settlementNotices(parent)[0]!.text).toBe(
-      `Background subagent ${started.name} finished and will do no further work unless you send it more.\nIts closing message:\nthe answer`,
+      `Background subagent ${started.name} finished and will do no further work unless you send it more.\nIts session id is ${started.childId}.\nIts closing message:\nthe answer`,
     )
   })
 
@@ -3169,7 +3171,7 @@ describe('continuable settlement delivery', () => {
 
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
     expect(settlementNotices(parent)[0]!.text).toBe(
-      `Background subagent ${started.name} finished and will do no further work unless you send it more.\nIts closing message:\nthe answer`,
+      `Background subagent ${started.name} finished and will do no further work unless you send it more.\nIts session id is ${started.childId}.\nIts closing message:\nthe answer`,
     )
   })
 
@@ -3214,7 +3216,7 @@ describe('continuable settlement delivery', () => {
 
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
     expect(settlementNotices(parent)[0]!.text).toBe(
-      `Background subagent ${started.name} finished and will do no further work unless you send it more.\n${ending}`,
+      `Background subagent ${started.name} finished and will do no further work unless you send it more.\nIts session id is ${started.childId}.\n${ending}`,
     )
   })
 
@@ -3232,7 +3234,7 @@ describe('continuable settlement delivery', () => {
 
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
     expect(settlementNotices(parent)[0]!.text).toBe(
-      `Background subagent ${started.name} ran out of room before it finished.`
+      `Background subagent ${started.name} ran out of room before it finished.\nIts session id is ${started.childId}.`
       + '\nIts closing message:\nhalf an ans\n\nstill cut\n\nnothing more fits',
     )
   })
@@ -3251,7 +3253,7 @@ describe('continuable settlement delivery', () => {
 
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
     expect(settlementNotices(parent)[0]!.text).toBe(
-      `Background subagent ${started.name} declined the task.\nIt left no closing message.`,
+      `Background subagent ${started.name} declined the task.\nIts session id is ${started.childId}.\nIt left no closing message.`,
     )
   })
 
@@ -3281,7 +3283,7 @@ describe('continuable settlement delivery', () => {
     const child = await loadStoredSession(ctx.sessionPersistence, started.childId)
     expect(hasUserText(child.events, 'second task')).toBe(false)
     expect(settlementNotices(parent)[0]!.text).toBe(
-      `Background subagent ${started.name} failed before it finished.\nIts closing message:\nthe answer`,
+      `Background subagent ${started.name} failed before it finished.\nIts session id is ${started.childId}.\nIts closing message:\nthe answer`,
     )
   })
 
@@ -3316,7 +3318,7 @@ describe('continuable settlement delivery', () => {
     // task had finished.
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
     expect(settlementNotices(parent)[0]!.text).toBe(
-      `Background subagent ${started.name} was stopped before it finished.\nIts closing message:\nthe answer`,
+      `Background subagent ${started.name} was stopped before it finished.\nIts session id is ${started.childId}.\nIts closing message:\nthe answer`,
     )
   })
 
@@ -3342,7 +3344,7 @@ describe('continuable settlement delivery', () => {
     // that genuinely finished with no output.
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
     expect(settlementNotices(parent)[0]!.text).toBe(
-      `Background subagent ${started.name} was stopped before it finished.\nIt left no closing message.`,
+      `Background subagent ${started.name} was stopped before it finished.\nIts session id is ${started.childId}.\nIt left no closing message.`,
     )
   })
 
@@ -3368,7 +3370,7 @@ describe('continuable settlement delivery', () => {
 
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
     expect(settlementNotices(parent)[0]!.text).toBe(
-      `Background subagent ${started.name} was stopped before it finished.\nIt left no closing message.`,
+      `Background subagent ${started.name} was stopped before it finished.\nIts session id is ${started.childId}.\nIt left no closing message.`,
     )
   })
 
@@ -3405,7 +3407,7 @@ describe('continuable settlement delivery', () => {
     expect(hasUserText(child.session.snapshotEvents(), 'never runs')).toBe(false)
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
     expect(settlementNotices(parent)[0]!.text).toBe(
-      `Background subagent ${started.name} was stopped before it finished.\nIts closing message:\nthe answer`,
+      `Background subagent ${started.name} was stopped before it finished.\nIts session id is ${started.childId}.\nIts closing message:\nthe answer`,
     )
   })
 
@@ -3427,7 +3429,7 @@ describe('continuable settlement delivery', () => {
     await waitNoActivation(ctx, started.childId)
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
     expect(settlementNotices(parent)[0]!.text).toBe(
-      `Background subagent ${started.name} finished and will do no further work unless you send it more.\nIts closing message:\nthe answer`,
+      `Background subagent ${started.name} finished and will do no further work unless you send it more.\nIts session id is ${started.childId}.\nIts closing message:\nthe answer`,
     )
     await expect(started.result).resolves.toMatchObject({ stopReason: 'completed' })
     await expect(started.dispose()).rejects.toThrow('scope unwind failed')
@@ -3503,7 +3505,7 @@ describe('continuable settlement delivery', () => {
     // message when that parent is disposed next is pinned by the test below.
     expect(settlementNotices(parent)).toHaveLength(1)
     expect(settlementNotices(parent)[0]!.text).toBe(
-      `Background subagent ${started.name} was stopped before it finished.\nIt left no closing message.`,
+      `Background subagent ${started.name} was stopped before it finished.\nIts session id is ${started.childId}.\nIt left no closing message.`,
     )
     expect(parent.session.snapshotEvents().some(event => event.type === 'agent/inbox/spliced')).toBe(true)
     expect(parent.session.snapshotEvents().some(event => event.type === 'turn/start')).toBe(false)
@@ -4353,5 +4355,100 @@ describe('SubagentRuntime.interrupt', () => {
 
     hold.resolve(undefined)
     await drained
+  })
+})
+
+
+/** Adapter that never answers until the turn signal aborts. */
+class HangingAdapter extends LlmAdapter {
+  readonly requests: GenerateOptions[] = []
+  async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.requests.push(options)
+    await new Promise<never>((_resolve, reject) => {
+      const abort = (): void => { reject(new Error('aborted')) }
+      if (options.signal?.aborted) abort()
+      else options.signal?.addEventListener('abort', abort, { once: true })
+    })
+  }
+}
+
+/** Adapter that spaces its chunks so activity is continuous but each gap is short. */
+class PacedAdapter extends LlmAdapter {
+  async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    for (const chunk of textResponse('paced answer')) {
+      if (options.signal?.aborted) throw new Error('aborted')
+      await new Promise(resolve => setTimeout(resolve, 20))
+      yield chunk
+    }
+  }
+}
+
+describe('interrupt broadcasts to deployment-held resources', () => {
+  it('emits subagent/interrupted for the exact child before cancelling its turn', async () => {
+    const hold = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([{ chunks: textResponse('working'), gate: hold.promise }])
+    const { ctx, parent } = await setupWith(adapter)
+    try {
+      const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+      const seen: SessionId[] = []
+      ctx.on('subagent/interrupted', id => { seen.push(id) })
+      ctx.subagents.interrupt(started.childId, { kind: 'ancestor', agent: parent })
+      expect(seen).toEqual([started.childId])
+      hold.resolve(undefined)
+      await waitNoActivation(ctx, started.childId)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('child stall watchdog', () => {
+  it('cancels a child whose provider never returns and reports CHILD_STALLED with its session id', async () => {
+    const { ctx, parent } = await setupWith(new HangingAdapter(), { stallTimeoutMs: 40 })
+    parkParent(ctx, parent)
+    try {
+      const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      await vi.waitFor(() => {
+        expect(settlementNotices(parent)).toHaveLength(1)
+      }, { timeout: 5_000 })
+      const notice = settlementNotices(parent)[0]!
+      expect(notice.stopReason).toBe('aborted')
+      expect(notice.text).toContain('(code: CHILD_STALLED)')
+      expect(notice.text).toContain(`Its session id is ${started.childId}`)
+      await waitNoActivation(ctx, started.childId)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('does not fire while the child keeps streaming past the deadline', async () => {
+    const { ctx, parent } = await setupWith(new PacedAdapter(), { stallTimeoutMs: 60 })
+    try {
+      await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      await vi.waitFor(() => {
+        expect(settlementNotices(parent)).toHaveLength(1)
+      }, { timeout: 5_000 })
+      const notice = settlementNotices(parent)[0]!
+      expect(notice.stopReason).toBe('completed')
+      expect(notice.text).not.toContain('CHILD_STALLED')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  }, 15_000)
+
+  it('is disabled when the deadline is zero', async () => {
+    const adapter = new HangingAdapter()
+    const { ctx, parent } = await setupWith(adapter, { stallTimeoutMs: 0 })
+    parkParent(ctx, parent)
+    try {
+      const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+      await new Promise(resolve => setTimeout(resolve, 80))
+      expect(settlementNotices(parent)).toHaveLength(0)
+      expect(ctx.agents.get(started.childId)).toBeDefined()
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })

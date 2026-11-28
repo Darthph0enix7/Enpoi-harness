@@ -26,21 +26,24 @@ import { Context, type Volatile } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import z from '@deepseek-ai/schemastery'
+import { resolveKeylessDefault, type KeylessDefault } from './keyless.ts'
 
 /** Route id seeded on a fresh install. */
 export const KILO_ROUTE_ID = 'kilo'
 /**
- * Free model the seeded route serves, and the first attempt of the seeded
- * session default. Measured against the live gateway on 2026-10-25: the old
- * `kilo-auto/free` answered 200 with EMPTY content (it routes to a stealth
- * model) and `kilo-auto/balanced` answered 400 "You need to sign in to use
- * this model", while this id answered with real content (262k context, tools
- * and reasoning advertised). A deployment that overrides it keeps the shipped
- * `free` group as the fallback rung.
+ * Offline fallback for the keyless default model. The seed normally resolves
+ * the live choice from the provider catalogue ({@link resolveKeylessDefault});
+ * this constant is used only when neither a listing nor the cached answer is
+ * available. It must stay a model the gateway actually serves: measured on
+ * 2026-11-28, `baidu/ernie-5.5-flash-preview:free` answered with tools and
+ * structured output (1M context, 921k output), while the retired
+ * `poolside/laguna-s-2.1:free` returns 404 and `kilo-auto/free` is an
+ * arbitrary rotating router. A deployment that overrides the model keeps the
+ * shipped `free` group as its fallback rung.
  */
-export const KILO_MODEL_ID = 'poolside/laguna-s-2.1:free'
+export const KILO_MODEL_ID = 'baidu/ernie-5.5-flash-preview:free'
 /** Display name the seeded route carries for {@link KILO_MODEL_ID}. */
-export const KILO_MODEL_NAME = 'Poolside Laguna S 2.1 (free)'
+export const KILO_MODEL_NAME = 'Baidu: ERNIE-5.5-Flash-Preview (free)'
 /**
  * Shipped model group seeded as the default route's fallback. `free` is the
  * built-in group the composition ships (zero-price, tool-capable, ungated,
@@ -85,6 +88,15 @@ export interface Config {
   keyless: boolean
   /** Marker; any stored value means the seed already ran. */
   seedVersion: Volatile<string | undefined>
+  /**
+   * Ordered model ids preferred over the structural rule when resolving the
+   * keyless default from the live catalogue. The first id that is present,
+   * free, and tools-capable wins; when none matches, the widest-context
+   * eligible free model is chosen.
+   */
+  freeModelPreference: Volatile<string[]>
+  /** Wall-clock budget for the catalogue request that resolves the default; defaults to 10000 ms. */
+  discoveryTimeoutMs: Volatile<number>
 }
 
 /** Validated seed configuration. */
@@ -99,6 +111,8 @@ export const Config: z<Config> = z.object({
   apiKeyEnv: z.string().default(KILO_KEY_REF),
   keyless: z.boolean().default(true),
   seedVersion: z.string().volatile(),
+  freeModelPreference: z.array(z.string()).default([KILO_MODEL_ID]).volatile(),
+  discoveryTimeoutMs: z.number().step(1).min(1).max(2 ** 31 - 1).default(10_000).volatile(),
 }) as z<Config>
 
 /** Route fields an operator may override; each falls back to the shipped default. */
@@ -113,6 +127,10 @@ export interface KiloRouteOverrides {
   apiKeyEnv?: string
   /** Whether the route accepts keyless requests. */
   keyless?: boolean
+  /** Display name written for the model entry; defaults to the resolved id. */
+  modelName?: string
+  /** Whether the model entry is a zero-priced keyless choice. */
+  freeModel?: boolean
 }
 
 /** The provider route value written into the `llm-pi-ai` user section. */
@@ -125,12 +143,12 @@ export function kiloRouteValue(model: string = KILO_MODEL_ID, route: KiloRouteOv
     keyless: route.keyless ?? true,
     models: [{
       id: model,
-      name: model === KILO_MODEL_ID ? KILO_MODEL_NAME : model,
+      name: route.modelName ?? (model === KILO_MODEL_ID ? KILO_MODEL_NAME : model),
       // The shipped `free` group selects zero-priced models. The seed is the
-      // first writer of this route, so it states the shipped free model's
+      // first writer of this route, so it states the resolved free model's
       // price explicitly: the group contains it before the first discovery
       // pass. An operator's paid override keeps no price claim.
-      ...model === KILO_MODEL_ID ? { cost: { input: 0, output: 0 } } : {},
+      ...route.freeModel === true || model === KILO_MODEL_ID ? { cost: { input: 0, output: 0 } } : {},
     }],
   }
 }
@@ -282,6 +300,70 @@ export async function seedFirstRun(
   return wrote ? 'seeded' : 'present'
 }
 
+/**
+ * Replace a stored keyless default whose model the live catalogue no longer
+ * lists. Only the seed-owned route is touched: a seat or persona naming another
+ * provider, or naming a model the listing still carries, is left alone. The
+ * dead id stays in the route's model list (operator data is never deleted) and
+ * the resolved replacement is appended so the route can serve it immediately.
+ * @param settings - live settings service.
+ * @param provider - seeded keyless route id.
+ * @param resolved - live resolution carrying the catalogue ids it saw.
+ * @param logger - optional boot logger; the healing reason is always recorded.
+ * @returns the dead model id that was replaced, or undefined when nothing was.
+ */
+export async function healKeylessDefault(
+  settings: SeedSettings,
+  provider: string,
+  resolved: KeylessDefault,
+  logger?: { info: (message: string, ...args: unknown[]) => void },
+): Promise<string | undefined> {
+  if (resolved.catalogIds === undefined) return undefined
+  const live = new Set(resolved.catalogIds)
+  const dead = (value: unknown): value is string => filled(value) && !live.has(value)
+  const seat = recordOf(settings.describeNamespace('agent-default-model')?.user)
+  let healed: string | undefined
+  if (recordOf(seat)?.provider === provider && dead(seat?.model) && seat.model !== resolved.model) {
+    healed = seat.model
+    await settings.update('agent-default-model', { model: resolved.model })
+  }
+  const fleetSection = settings.describeNamespace(ORCHESTRATION_NAMESPACE)
+  if (fleetSection !== undefined) {
+    const storedPersonas = recordOf(recordOf(fleetSection.user)?.personas)
+    const replacements = Object.fromEntries(KILO_PERSONA_IDS.flatMap((id) => {
+      const entry = recordOf(storedPersonas?.[id])
+      if (entry?.provider !== provider || !dead(entry.model) || entry.model === resolved.model) return []
+      healed ??= entry.model
+      return [[id, { ...entry, model: resolved.model }]]
+    }))
+    if (Object.keys(replacements).length > 0) {
+      await settings.update(ORCHESTRATION_NAMESPACE, { personas: replacements })
+    }
+  }
+  const route = recordOf(recordOf(recordOf(settings.describeNamespace('llm-pi-ai')?.user)?.providers)?.[provider])
+  if (route !== undefined && Array.isArray(route.models)
+    && !route.models.some(model => recordOf(model)?.id === resolved.model)) {
+    await settings.update('llm-pi-ai', {
+      providers: {
+        [provider]: {
+          models: [...route.models, {
+            id: resolved.model,
+            ...resolved.name === undefined ? {} : { name: resolved.name },
+            cost: { input: 0, output: 0 },
+          }],
+        },
+      },
+    })
+  }
+  if (healed !== undefined) {
+    logger?.info(
+      'first-run: replaced dead keyless default "%s" with "%s": the provider catalogue no longer lists it',
+      healed, resolved.model,
+    )
+  }
+  return healed
+}
+
 /** Stable Cordis plugin name. */
 export const name = 'first-run'
 
@@ -297,24 +379,50 @@ export const inject = ['settings']
 export function apply(ctx: Context, config: Config): void {
   // The marker is an internal fact, not a user-editable setting.
   ctx.effect(() => ctx.settings.configure({ auto: false }, ctx.fiber), 'first-run: hide the seed marker')
-  if (!config.enabled || (config.seedVersion.get() ?? '') !== '') return
+  if (!config.enabled) return
+  const seedPending = (config.seedVersion.get() ?? '') === ''
   void ctx[Context.root].loader.await()
-    .then(() => seedFirstRun(ctx.settings, {
-      provider: config.provider,
-      model: config.model,
-      chain: config.chain,
-      version: FIRST_RUN_SEED_VERSION,
-      displayName: config.displayName,
-      api: config.api,
-      baseURL: config.baseURL,
-      apiKeyEnv: config.apiKeyEnv,
-      keyless: config.keyless,
-    }))
-    .then((outcome) => {
-      if (outcome === 'seeded') {
-        ctx.logger.info('first-run: seeded the keyless %s route (%s, group %s)', config.provider, config.model, config.chain)
+    .then(async () => {
+      // The provider's free catalogue moves; resolve the shipped keyless
+      // default from the live listing instead of trusting a frozen id. An
+      // operator-configured model or route is never second-guessed.
+      const shippedDefault = config.provider === KILO_ROUTE_ID && config.model === KILO_MODEL_ID
+      const resolved = shippedDefault
+        ? await resolveKeylessDefault({
+          baseURL: config.baseURL,
+          preference: config.freeModelPreference.get(),
+          fallback: { model: KILO_MODEL_ID, name: KILO_MODEL_NAME },
+          timeoutMs: config.discoveryTimeoutMs.get(),
+          logger: ctx.logger,
+        })
+        : undefined
+      if (seedPending) {
+        const model = resolved?.model ?? config.model
+        const outcome = await seedFirstRun(ctx.settings, {
+          provider: config.provider,
+          model,
+          chain: config.chain,
+          version: FIRST_RUN_SEED_VERSION,
+          displayName: config.displayName,
+          api: config.api,
+          baseURL: config.baseURL,
+          apiKeyEnv: config.apiKeyEnv,
+          keyless: config.keyless,
+          ...resolved?.name === undefined ? {} : { modelName: resolved.name },
+          ...resolved === undefined ? {} : { freeModel: true },
+        })
+        if (outcome === 'seeded') {
+          ctx.logger.info(
+            'first-run: seeded the keyless %s route (%s from %s, group %s)',
+            config.provider, model, resolved?.source ?? 'configured model', config.chain,
+          )
+        }
+        else if (outcome === 'unavailable') ctx.logger.debug('first-run: settings namespaces are not mounted; seed skipped')
+        return
       }
-      else if (outcome === 'unavailable') ctx.logger.debug('first-run: settings namespaces are not mounted; seed skipped')
+      if (resolved !== undefined) {
+        await healKeylessDefault(ctx.settings, config.provider, resolved, ctx.logger)
+      }
     })
     .catch((error: unknown) => {
       ctx.logger.warn('first-run: seed did not complete:', error)

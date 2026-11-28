@@ -232,12 +232,13 @@ export interface Config {
 export interface Config {
   /**
    * The form this agent's model sees. `native` sends every visible schema,
-   * `ptc` sends only `run_code` plus a generated SDK.
+   * `ptc` sends only `run_code` plus a generated SDK, `both` sends every
+   * visible schema AND `run_code` with the same generated SDK.
    * Required rather than defaulted: the deployment default is what a preset
    * without this row already gets, so an omitted value would mean the row was
    * composed for nothing.
    */
-  mode: 'native' | 'ptc'
+  mode: 'native' | 'ptc' | 'both'
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-agent-tool-presentation -->
@@ -2338,8 +2339,8 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-host-enpoi-terminal`
 
-- `inject`: `webServer` · `connection`
-- `source`: [`packages/host/enpoi-terminal/src/index.ts:62`](../packages/host/enpoi-terminal/src/index.ts)
+- `inject`: `webServer`
+- `source`: [`packages/host/enpoi-terminal/src/index.ts:52`](../packages/host/enpoi-terminal/src/index.ts)
 
 ```ts config-catalog
 /**
@@ -2369,7 +2370,7 @@ export interface Config {
 
 - `inject`: `settings`
 - `refs`: `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/host/first-run/src/index.ts:67`](../packages/host/first-run/src/index.ts)
+- `source`: [`packages/host/first-run/src/index.ts:70`](../packages/host/first-run/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config: the seeded route, and the marker read back on later boots. */
@@ -2394,6 +2395,15 @@ export interface Config {
   keyless: boolean
   /** Marker; any stored value means the seed already ran. */
   seedVersion: Volatile<string | undefined>
+  /**
+   * Ordered model ids preferred over the structural rule when resolving the
+   * keyless default from the live catalogue. The first id that is present,
+   * free, and tools-capable wins; when none matches, the widest-context
+   * eligible free model is chosen.
+   */
+  freeModelPreference: Volatile<string[]>
+  /** Wall-clock budget for the catalogue request that resolves the default; defaults to 10000 ms. */
+  discoveryTimeoutMs: Volatile<number>
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-host-first-run -->
@@ -4699,7 +4709,7 @@ export type JournalMode = 'wal' | 'delete' | 'truncate' | 'persist'
 
 - `inject`: `workingDirectory` · `sessionProjections`
 - `refs`: `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/subagent/subagent/src/index.ts:213`](../packages/subagent/subagent/src/index.ts)
+- `source`: [`packages/subagent/subagent/src/index.ts:222`](../packages/subagent/subagent/src/index.ts)
 
 ```ts config-catalog
 /** Host configuration for continuable subagent capacity and settlement notices. */
@@ -4728,6 +4738,13 @@ export interface Config {
   settlementSpillMaxLineChars: Volatile<number>
   /** Maximum milliseconds to wait for `ctx.spillStore.saveText()` before falling back to inline truncation; defaults to 5000. */
   settlementSpillTimeoutMs: Volatile<number>
+  /**
+   * Milliseconds of durable inactivity after which a live child turn is
+   * cancelled with `CHILD_STALLED`; defaults to 15 minutes. Activity is a
+   * session event or a streamed assistant frame, so a streaming model or a
+   * progress-emitting tool keeps the child alive. `0` disables the watchdog.
+   */
+  stallTimeoutMs: Volatile<number>
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-subagent -->

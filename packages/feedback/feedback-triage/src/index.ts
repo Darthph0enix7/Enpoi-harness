@@ -307,12 +307,13 @@ export interface Config {
 
 /**
  * Route the triage session runs on when nothing overrides it. Measured against
- * the live Kilo gateway on 2026-10-25: `poolside/laguna-s-2.1:free` answered
- * with real content, while the retired `kilo-auto/free` answered 200 with
- * EMPTY content. The first-run seed and the system analysis write the same
- * pair.
+ * the live Kilo gateway on 2026-11-28: `baidu/ernie-5.5-flash-preview:free`
+ * answered with tools and structured output, while the retired
+ * `poolside/laguna-s-2.1:free` returns 404 and `kilo-auto/free` rotates to an
+ * arbitrary model. The first-run seed resolves the live choice and writes the
+ * same pair.
  */
-export const DEFAULT_TRIAGE_ROUTE = { provider: 'kilo', model: 'poolside/laguna-s-2.1:free' } as const
+export const DEFAULT_TRIAGE_ROUTE = { provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free' } as const
 
 /** Config schema with the first-run system-analysis defaults. */
 export const Config = Schema.object({

@@ -68,6 +68,13 @@ interface ActivationBase {
    * settlement notice, even if this epoch's start event was already published.
    */
   accepted: boolean
+  /**
+   * Harness-recorded failure that outranks the log-derived terminal reason,
+   * e.g. the stall watchdog's `CHILD_STALLED`. Set only by this runtime.
+   */
+  stallFailure?: { code: string; recoverable?: boolean } | undefined
+  /** Stops the stall watchdog's timer and event listeners for this epoch. */
+  stall?: { stop: () => void } | undefined
 }
 
 /** Resources retained only for the selected execution kind. */

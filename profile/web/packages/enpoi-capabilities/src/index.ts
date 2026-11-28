@@ -1712,9 +1712,17 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
       // A parked ask must not outlive the child or root session it belongs to.
       approvalForwarding.releaseSession(session.id, 'the session ended before the ask was resolved')
     }) as never)
+    // `interrupt_agent` stops the child's turn; a card still pending for that
+    // child would otherwise be answerable after the stop and could allow the
+    // very tool the parent interrupted.
+    const disposeInterrupt = ctx.on('subagent/interrupted' as never, ((childSessionId: string) => {
+      if (typeof childSessionId !== 'string' || childSessionId === '') return
+      approvalForwarding.interruptChild(childSessionId, 'the parent interrupted this child before the approval was answered')
+    }) as never)
     return () => {
       disposeTurn()
       disposeDisposed()
+      disposeInterrupt()
       // Plugin disposal releases every parked child with a corrective denial.
       approvalForwarding.dispose()
     }

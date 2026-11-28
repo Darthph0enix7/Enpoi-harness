@@ -136,6 +136,9 @@ const PUBLIC_TEXT_TRUNCATION_SUFFIX = '…'
 const utf8Encoder = new TextEncoder()
 const utf8Decoder = new TextDecoder()
 
+/** Default inactivity deadline for a live child turn before it is cancelled as stalled. */
+export const DEFAULT_CHILD_STALL_TIMEOUT_MS = 15 * 60_000
+
 /** Default character ceiling for a settled child's closing report in a notice. */
 export const DEFAULT_SETTLEMENT_REPORT_MAX_CHARS = 12_000
 /** Default image-block ceiling for a settled child's closing report in a notice. */
@@ -695,7 +698,9 @@ function richSettlementSummary(
         // follow-up can still reach it by id; the next task is a fresh dispatch.
         return `${subject} finished.`
       case 'aborted':
-        return `${subject} was stopped before it finished — ${recovery}.`
+        // Only a harness-signalled stop (the stall watchdog) adds noise here;
+        // an ordinary user/parent cancel needs no internal routing code.
+        return `${subject} was stopped before it finished${code === 'CHILD_STALLED' ? ` (code: ${code})` : ''} — ${recovery}.`
       case 'max-tokens':
         return `${subject} hit the output token limit and used up its automatic continuations `
           + 'before it finished — continue it with a follow-up.'
@@ -734,7 +739,7 @@ function settlementSummary(
         ? `${subject} finished and will do no further work unless you send it more.`
         : `${subject} finished. It cannot receive follow-up messages.`
     case 'aborted':
-      return `${subject} was stopped before it finished.`
+      return `${subject} was stopped before it finished${failureCode === 'CHILD_STALLED' ? ` (code: ${failureCode})` : ''}.`
     case 'max-tokens':
       return `${subject} ran out of room before it finished.`
     case 'refusal':
@@ -870,6 +875,9 @@ export function createSettlementMessage(
   return createUserMessage({
     content: [
       { type: 'text' as const, text: summary },
+      // The named form replaces the session-id recovery summary with the
+      // child's name; the id still travels so recovery never needs a trace.
+      ...options.childName === undefined ? [] : [{ type: 'text' as const, text: `Its session id is ${childId}.` }],
       ...terminal.diagnostic === undefined ? [] : [{ type: 'text' as const, text: terminal.diagnostic }],
       ...diagnostic === undefined ? [] : [{ type: 'text' as const, text: diagnostic }],
       ...closing,

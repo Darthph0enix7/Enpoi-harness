@@ -1,5 +1,16 @@
 import { Context } from '@deepseek-ai/cordis'
+
 import { describe, expect, it, vi } from 'vitest'
+
+// The boot seed resolves its model from the live catalogue; these tests pin the
+// settings writes, so the resolver answers the shipped fallback immediately.
+vi.mock('../src/keyless.ts', () => ({
+  resolveKeylessDefault: async (options: { fallback: { model: string; name?: string } }) => ({
+    model: options.fallback.model,
+    ...options.fallback.name === undefined ? {} : { name: options.fallback.name },
+    source: 'fallback',
+  }),
+}))
 import {
   FIRST_RUN_SEED_VERSION, KILO_API, KILO_BASE_URL, KILO_DISPLAY_NAME, KILO_FREE_CHAIN_ID,
   KILO_KEY_REF, KILO_MODEL_ID, KILO_MODEL_NAME, KILO_PERSONA_IDS, KILO_ROUTE_ID, apply,
@@ -210,6 +221,8 @@ function applyHarness(initial: Record<string, unknown> = {}, marker?: string): {
     apiKeyEnv: KILO_KEY_REF,
     keyless: true,
     seedVersion: { get: () => marker },
+    freeModelPreference: { get: () => [] },
+    discoveryTimeoutMs: { get: () => 1 },
   }
   return { document, config, ctx, writes }
 }
@@ -267,7 +280,7 @@ describe('first-run seed marker', () => {
   it('defaults the seed to the measured working free model and the shipped free group', () => {
     expect(SeedConfig({} as SeedConfig)).toMatchObject({
       provider: 'kilo',
-      model: 'poolside/laguna-s-2.1:free',
+      model: 'baidu/ernie-5.5-flash-preview:free',
       chain: 'free',
       keyless: true,
     })

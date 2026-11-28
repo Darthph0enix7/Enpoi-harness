@@ -6624,6 +6624,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'info', description: 'run identity, durable direct creator `parentSessionId`, and terminal outcome.' }],
   },
   {
+    name: 'subagent/interrupted',
+    mode: 'emit',
+    signature: '\'subagent/interrupted\'(childSessionId: SessionId): void',
+    summary: 'A child\'s current turn was interrupted.',
+    description: 'A child\'s current turn was interrupted. Deployments that hold resources on behalf of that child (for example a forwarded approval card) cancel them before the turn ends.',
+    parameters: [{ name: 'childSessionId', description: 'the durable child whose turn is being stopped.' }],
+  },
+  {
     name: 'subagent/provider-added',
     mode: 'emit',
     signature: '\'subagent/provider-added\'(provider: SubagentProvider): void',
@@ -12629,7 +12637,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ToolPromptSection',
-    declaration: 'export interface ToolPromptSection extends Pick<PromptSection, \'name\' | \'order\' | \'interpolate\'> {\n    readonly text: string | ((tools: readonly ToolDefinition[]) => string);\n}',
+    declaration: 'export interface ToolPromptSection extends Pick<PromptSection, \'name\' | \'order\' | \'interpolate\'> {\n    readonly text: string | ((tools: readonly ToolDefinition[], scope?: ScopeKey) => string);\n}',
   },
   {
     name: 'ToolProviderResult',
