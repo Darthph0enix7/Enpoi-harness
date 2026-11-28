@@ -40,6 +40,13 @@ import { DynamicSettings } from './dynamic/DynamicSettings.tsx'
 import { en as dynamicSkillsEn, zh as dynamicSkillsZh, type DynamicSkillsKey } from './dynamic/skills-locales.ts'
 import { McpMountsChip } from './McpMountsChip.tsx'
 import { en as mcpMountsEn, zh as mcpMountsZh, type McpMountsKey } from './mcp-mounts-locales.ts'
+import { TerminalRegistry } from './terminal/registry.ts'
+import type { TerminalInjected } from './terminal/contract.ts'
+import type { TerminalRegistryState } from './terminal/registry.ts'
+import { TerminalPanel } from './terminal/TerminalPanel.tsx'
+import { BottomTerminalDock } from './terminal/BottomTerminalDock.tsx'
+import { TerminalIcon } from './terminal/icons.tsx'
+import { installTerminalDockToggle } from './terminal/dock-listener.ts'
 import {
   AGENT_MODELS_ID,
   AGENT_MODELS_KIND,
@@ -49,6 +56,8 @@ import {
   GIT_KIND,
   SUBAGENT_SESSIONS_ID,
   SUBAGENT_SESSIONS_KIND,
+  TERMINAL_ID,
+  TERMINAL_KIND,
 } from './kinds.ts'
 import {
   getPersonaAssignments,
@@ -377,6 +386,48 @@ export function apply(ctx: Context): void {
       icon: GitIcon,
     }],
   }), 'enpoi: git tab type')
+  ctx.effect(() => ctx.sidebarRightTabs.register({
+    id: TERMINAL_ID,
+    kind: TERMINAL_KIND,
+    priority: 'extension',
+    title: () => t('tabTerminal'),
+    guide: [{
+      id: TERMINAL_KIND,
+      order: 59,
+      title: () => t('tabTerminal'),
+      description: () => t('guideTerminal'),
+      icon: TerminalIcon,
+    }],
+  }), 'enpoi: terminal tab type')
+
+  // enpoi: the browser terminal registry — one PTY per terminal, shared by the
+  // right sidebar's terminal page and the bottom dock (each surface keeps its
+  // own tabs; the same registry and transport back both). The registry never
+  // imports the emulator, so sessions connect before the first terminal view
+  // (and its deferred xterm chunk) is requested.
+  const terminals = new TerminalRegistry()
+  ctx.effect(() => () => { terminals.dispose() }, 'enpoi: terminal teardown')
+  const terminalInjected = (): TerminalInjected => ({
+    hooks: {
+      terminals: {
+        getSnapshot: (): TerminalRegistryState => terminals.state.getSnapshot(),
+        subscribe: (listener: () => void) => terminals.state.subscribe(listener),
+      } satisfies HostObservable<TerminalRegistryState>,
+    },
+    openTerminal: (sessionId, place, cwd) => { terminals.open(sessionId, place, cwd) },
+    closeTerminal: (sessionId, id) => { terminals.close(sessionId, id) },
+    activateTerminal: (sessionId, place, id) => { terminals.activate(sessionId, place, id) },
+    writeTerminal: (sessionId, id, data) => { terminals.write(sessionId, id, data) },
+    resizeTerminal: (sessionId, id, cols, rows) => { terminals.resize(sessionId, id, cols, rows) },
+    subscribeTerminal: (sessionId, id, listener) => terminals.subscribe(sessionId, id, listener),
+    readTerminal: (sessionId, id) => terminals.read(sessionId, id),
+    toggleTerminalDock: () => { terminals.toggleDock() },
+    setTerminalDockHeight: (px) => { terminals.setDockHeight(px) },
+  })
+
+  // enpoi: global toggle listener so the rail button and shortcuts work from anywhere on boot
+  ctx.effect(() => installTerminalDockToggle(() => { terminals.toggleDock() }), 'enpoi: terminal dock toggle')
+
   // The drawer's Settings links resolve the shell's service lazily (the click
   // happens long after both plugins are up; either load order is fine).
   ctx.effect(() => {
@@ -456,7 +507,24 @@ export function apply(ctx: Context): void {
       key: GIT_ID,
       locale: NS,
     }, GitBody)
+    yield ctx.slots.register({
+      name: 'sidebar.right.pane.tab',
+      key: TERMINAL_ID,
+      locale: NS,
+      inject: terminalInjected,
+    }, TerminalPanel)
   })
+
+  // enpoi: the bottom terminal dock (frame overlay). The dock hosts only
+  // terminals; its tabs are its own terminals. The rail's bottom-panel control
+  // in ui-sidebar-right is the one toggle; the conversation header carries none.
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay',
+    id: 'enpoi-bottom-terminal',
+    order: 10,
+    locale: NS,
+    inject: terminalInjected,
+  }, BottomTerminalDock))
 
   // 4. In-Chat Task Cards (The Mark) for subagent dispatches, Oracle reviews, and Council debates.
   // Keyed toolview entries shadow at a lower priority (ui-slots register: the

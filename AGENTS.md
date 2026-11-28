@@ -10,6 +10,8 @@ Acknowledge [declared persistence-type changes](docs/cookbook/reviewing-persiste
 
 Record each externally perceptible breaking change immediately in an [upgrade guide](.agents/skills/dsh-create-upgrade-guide/SKILL.md).
 
+Deliberate deviations from upstream are recorded in [ENPOI-DIVERGENCES.md](ENPOI-DIVERGENCES.md). Never adopt an upstream change in those areas blindly during a sync; port it onto the Enpoi contract.
+
 **Application launch.** Only `dsh` profiles launch supported Node apps; package bins, demos, and public SDK argv escapes are forbidden ([rule](docs/architecture.md#application-launch)).
 
 ## Repository layout
