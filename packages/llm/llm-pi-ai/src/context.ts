@@ -16,6 +16,7 @@ import type {
 } from '@deepseek-ai/dsh-attachment'
 import type { Context as PiContext, ImageContent, Message as PiMessage, TextContent, Tool as PiTool } from '@earendil-works/pi-ai'
 import { toPiAssistant } from './replay.ts'
+import type { PrefixDigests } from './prefix-binding.ts'
 import type { PiReplayTarget } from './replay.ts'
 import { requestImageDimensions } from '@deepseek-ai/dsh-attachment'
 import { DEFAULT_REQUEST_IMAGE_MAX_BYTES, DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET } from './config.ts'
@@ -273,8 +274,9 @@ function appendAssistant(
   toolNames: Map<ToolCallId, string>,
   target: PiReplayTarget,
   onReplayDegrade?: (reason: string) => void,
+  prefixDigests?: PrefixDigests,
 ): void {
-  const assistant = toPiAssistant(message, target, onReplayDegrade)
+  const assistant = toPiAssistant(message, target, onReplayDegrade, prefixDigests)
   for (const block of assistant.content) {
     if (block.type === 'toolCall') toolNames.set(brandString<ToolCallId>(block.id), block.name)
   }
@@ -288,6 +290,7 @@ function appendSystemOrAssistant(
   toolNames: Map<ToolCallId, string>,
   target: PiReplayTarget,
   onReplayDegrade?: (reason: string) => void,
+  prefixDigests?: PrefixDigests,
 ): boolean {
   if (message.role === 'system') {
     // pi-ai has a single systemPrompt slot; a system message that did not
@@ -296,7 +299,7 @@ function appendSystemOrAssistant(
     return true
   }
   if (message.role === 'assistant') {
-    appendAssistant(message, messages, toolNames, target, onReplayDegrade)
+    appendAssistant(message, messages, toolNames, target, onReplayDegrade, prefixDigests)
     return true
   }
   return false
@@ -306,6 +309,7 @@ function textOnlyContext(
   options: GenerateOptions,
   target: PiReplayTarget,
   onReplayDegrade?: (reason: string) => void,
+  prefixDigests?: PrefixDigests,
 ): PiContext {
   assertSupportedHistory(options.messages)
   const split = splitSystemPrompt(options)
@@ -318,7 +322,7 @@ function textOnlyContext(
     if (contentHasFile(message.content)) {
       throw new LlmError('pi-ai file conversion requires the durable attachment service', 'UNSUPPORTED_CONTENT')
     }
-    if (appendSystemOrAssistant(message, messages, toolNames, target, onReplayDegrade)) continue
+    if (appendSystemOrAssistant(message, messages, toolNames, target, onReplayDegrade, prefixDigests)) continue
     if (message.role === 'tool') {
       messages.push(toolResultOf(message, toolNames, flattenText(message)))
       continue
@@ -346,13 +350,21 @@ export interface PiImageRequestContext {
 export interface PiImageRequestBudget {
   /** Total-pixel budget; larger sources are downscaled proportionally. */
   maxPixels: number
-  /** Encoded-byte target for one request image. */
-  maxBytes: number
+  /** Maximum width inherited from the model or explicitly overridden by the route. */
+  maxWidth?: number
+  /** Maximum height inherited from the model or explicitly overridden by the route. */
+  maxHeight?: number
+  /** Hard encoded-byte limit for one request image; pi also uses it as the preferred target. */
+  maxImageBytes: number
 }
 
 /** Deterministic request target for one source under the route budgets. */
-function requestImageTarget(ref: ImageAttachmentRef, budget: PiImageRequestBudget): ImageRequestTarget {
-  return { ...requestImageDimensions(ref.width, ref.height, budget.maxPixels), maxBytes: budget.maxBytes }
+export function requestImageTarget(ref: ImageAttachmentRef, budget: PiImageRequestBudget): ImageRequestTarget {
+  return {
+    ...requestImageDimensions(ref.width, ref.height, budget.maxPixels, budget.maxWidth, budget.maxHeight),
+    maxImageBytes: budget.maxImageBytes,
+    imageTargetBytes: budget.maxImageBytes,
+  }
 }
 
 /**
@@ -362,6 +374,7 @@ function requestImageTarget(ref: ImageAttachmentRef, budget: PiImageRequestBudge
  * @param target - exact provider/API/model the SDK will receive.
  * @param images - absent; selects the synchronous conversion.
  * @param onReplayDegrade - forwarded to {@link toPiAssistant} for each assistant message.
+ * @param prefixDigests - receives the recorded request-prefix digest of each replayed assistant message that has one.
  * @returns the pi-ai context; `tools` is omitted when the request declares none.
  * @throws {LlmError} `UNSUPPORTED_CONTENT` for images in any history role, including a leading system message.
  */
@@ -370,6 +383,7 @@ export function toPiContext(
   target: PiReplayTarget,
   images?: undefined,
   onReplayDegrade?: (reason: string) => void,
+  prefixDigests?: PrefixDigests,
 ): PiContext
 /**
  * Convert harness history to a pi-ai Context while resolving durable images.
@@ -389,16 +403,18 @@ export function toPiContext(
   target: PiReplayTarget,
   images: PiImageRequestContext,
   onReplayDegrade?: (reason: string) => void,
+  prefixDigests?: PrefixDigests,
 ): Promise<PiContext>
 export function toPiContext(
   options: GenerateOptions,
   target: PiReplayTarget,
   images?: PiImageRequestContext,
   onReplayDegrade?: (reason: string) => void,
+  prefixDigests?: PrefixDigests,
 ): PiContext | Promise<PiContext> {
   return images === undefined
-    ? textOnlyContext(options, target, onReplayDegrade)
-    : toPiContextWithImages(options, images, target, onReplayDegrade)
+    ? textOnlyContext(options, target, onReplayDegrade, prefixDigests)
+    : toPiContextWithImages(options, images, target, onReplayDegrade, prefixDigests)
 }
 
 async function toPiContextWithImages(
@@ -406,12 +422,13 @@ async function toPiContextWithImages(
   images: PiImageRequestContext,
   target: PiReplayTarget,
   onReplayDegrade?: (reason: string) => void,
+  prefixDigests?: PrefixDigests,
 ): Promise<PiContext> {
   const { attachments, resolveImageAccess, maxRequestImageBytes } = images
   const nativeTokens = images.nativeMediaTokens ?? NO_NATIVE_TOKENS
   const requestImagePolicy = images.requestImagePolicy ?? {
     maxPixels: DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET,
-    maxBytes: DEFAULT_REQUEST_IMAGE_MAX_BYTES,
+    maxImageBytes: DEFAULT_REQUEST_IMAGE_MAX_BYTES,
   }
   assertSupportedHistory(options.messages)
   const split = splitSystemPrompt(options)
@@ -439,7 +456,7 @@ async function toPiContextWithImages(
   const messages: PiMessage[] = []
 
   for (const message of exactMessages) {
-    if (appendSystemOrAssistant(message, messages, toolNames, target, onReplayDegrade)) continue
+    if (appendSystemOrAssistant(message, messages, toolNames, target, onReplayDegrade, prefixDigests)) continue
     if (message.role === 'tool') {
       messages.push(toolResultOf(message, toolNames, userContent(message.content, requestImages, resolveImageAccess, nativeTokens)))
       continue

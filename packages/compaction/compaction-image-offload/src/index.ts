@@ -30,8 +30,8 @@ export function apply(ctx: Context): void {
     // preset group; a second mount must be a no-op, not a dead fiber.
     if (!/already registered/.test(String(error instanceof Error ? error.message : error))) throw error
   }
-  ctx.on('agent/request-error', ({ agent, failure }, next): Promise<RequestErrorAction> => {
-    if (failure.code !== IMAGE_OFFLOAD_REQUIRED_CODE || failure.offloadImages === undefined) return next()
+  ctx.on('agent/request-error', ({ agent, failure, signal }, next): Promise<RequestErrorAction> => {
+    if (failure.code !== IMAGE_OFFLOAD_REQUIRED_CODE || failure.offloadImages === undefined || signal.aborted) return next()
     // A durable surface repair, not a provider retry: it spends no retry budget and logs no retry event.
     if (!offloadOldestImages(agent.session, agent.session.surface.nodes, failure.offloadImages)) return next()
     return Promise.resolve<RequestErrorAction>({ kind: 'retry' })

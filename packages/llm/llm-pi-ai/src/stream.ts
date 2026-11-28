@@ -148,7 +148,16 @@ function refusalText(text: string): boolean {
 // wrapper a bare `terminated`, so we are left pattern-matching terse words here.
 // If pi-ai ever forwards the original Error (or a fetch/dispatcher hook that lets
 // us capture the cause ourselves), classify on `code`/`cause` instead of text.
+//
+// pi-ai's SDK-backed providers render an HTTP failure as `<status> <body>`
+// (Anthropic and OpenAI SDK `APIError`, pi-messages `<status> <statusText>: …`).
+// The body can quote another hop's status, such as a gateway 500 that embeds its
+// upstream's 401, so when a message leads with a status the status rules read
+// only that status; other wordings scan the whole message.
+const LEADING_HTTP_STATUS = /^[45]\d\d\b/
+
 function classifyPiAiError(message: string): string {
+  const statusSource = LEADING_HTTP_STATUS.exec(message)?.[0] ?? message
   // OpenCode's `-free` models answer 403 FreeTierError to non-OpenCode
   // clients; the team states the rule directly ("You cannot use the free tier
   // in other harnesses", anomalyco/opencode#49621). Policy, not auth: the
@@ -177,9 +186,9 @@ function classifyPiAiError(message: string): string {
     || /\bsign[\s-]?in\s+(?:is\s+)?required\b/i.test(message)) {
     return 'AUTH'
   }
-  if (/\b(?:401|403)\b/.test(message)) return 'AUTH'
+  if (/\b(?:401|403)\b/.test(statusSource)) return 'AUTH'
   if (isQuotaExceededError(message)) return QUOTA_EXCEEDED_CODE
-  if (/\b429\b|rate.?limit/i.test(message)) return 'RATE_LIMIT'
+  if (/\b429\b/.test(statusSource) || /rate.?limit/i.test(message)) return 'RATE_LIMIT'
   // A gateway reporting a degenerate upstream completion in prose (Kilo's
   // `Provider returned an empty response`) is the same provider-side failure as
   // a terminal stop with no content blocks below: transient, and recoverable
@@ -187,9 +196,9 @@ function classifyPiAiError(message: string): string {
   if (/returned an empty response/i.test(message)) return EMPTY_RESPONSE_CODE
   // A rejected request body (gateway or provider size cap): resending the
   // same request cannot succeed, so it is invalid, not transient.
-  if (/\b413\b|failed to buffer the request body:\s*length limit exceeded|payload too large|request body too large/i.test(message)) return 'INVALID_REQUEST'
-  if (/\b400\b|invalid.?request/i.test(message)) return 'INVALID_REQUEST'
-  if (/\b5\d\d\b/.test(message)) return 'SERVER'
+  if (/\b413\b/.test(statusSource) || /failed to buffer the request body:\s*length limit exceeded|payload too large|request body too large/i.test(message)) return 'INVALID_REQUEST'
+  if (/\b400\b/.test(statusSource) || /invalid.?request/i.test(message)) return 'INVALID_REQUEST'
+  if (/\b5\d\d\b/.test(statusSource)) return 'SERVER'
   // A provider or gateway reporting a capacity rejection in prose ("Upstream
   // error from Nvidia: Service temporarily overloaded") is the same transient
   // overload the credential pool classifies as CAPACITY and rotates over.
@@ -464,6 +473,8 @@ export function mapStopReason(
  * @param responseFacts - reads the HTTP facts captured for this attempt; called
  *   at the terminal event so a pre-stream failure carries its response status
  *   and header hint that pi-ai flattened away.
+ * @param prefixDigest - digest of the request context this response answers,
+ *   recorded in durable replay so later signed thinking can be prefix-checked.
  * @returns the harness chunks, ending with `usage` then `finish`; throws
  *   `LlmError` (`STREAM_CLOSED`) if the source ends without a terminal event.
  */
@@ -473,6 +484,7 @@ export async function* toStreamChunks(
   callerSignal?: AbortSignal,
   requestedModel?: string,
   responseFacts?: () => HttpResponseFacts | undefined,
+  prefixDigest?: string,
 ): AsyncGenerator<StreamChunk> {
   // pi-ai contentIndex ↔ our block index map 1:1 (both count blocks from 0
   // in stream order), but we track ids per index for tool calls.
@@ -539,7 +551,7 @@ export async function* toStreamChunks(
         yield {
           type: 'finish',
           reason: mapStopReason(event.message, contextWindow, responseFacts?.()),
-          replayState: toPiReplayState(event.message, requestedModel),
+          replayState: toPiReplayState(event.message, requestedModel, prefixDigest),
         }
         return
       case 'error':

@@ -82,7 +82,8 @@ export class SessionCommandIndex {
     foldIterationEvent(this.iterations, event)
     if (event.type === 'user/message') {
       const source = event.data.source
-      if (source.kind === 'user' && 'rpcId' in source && typeof source.rpcId === 'string') {
+      if ((source.kind === 'user' || source.kind === 'retry')
+        && 'rpcId' in source && typeof source.rpcId === 'string') {
         this.promptRequestIds.add(source.rpcId)
       }
     } else if (event.type === 'revert/state') {

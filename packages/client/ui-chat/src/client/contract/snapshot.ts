@@ -9,8 +9,7 @@ export type {
   AssistantBlock, AssistantMessageNode, AssistantProviderMetadataView, AssistantRequestConfig,
   AssistantTiming, CommandNode, CompactionSummaryNode, ContextMessageNode, ConversationNode,
   MaxTokensContinuationNode, ModelRetryNode, PartialAssistant, PreparingToolCall, RunningToolCall, StartedToolCall,
-  SteeringMessageNode, TodoItem,
-  ToolCallBlock, ToolResultNode, TurnErrorNode, TurnMaxTokensNode, UnknownSurfaceNode,
+  SteeringMessageNode, TodoItem, ToolArgs, ToolCallBlock, ToolResultNode, TurnErrorNode, TurnMaxTokensNode, UnknownSurfaceNode,
   UserMessageNode,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 
@@ -43,6 +42,11 @@ export interface ChatNodeStore {
    * @param key - stable Conversation Context key.
    */
   release?(key: string): void
+  /**
+   * @param key - Chat Node identity.
+   * @returns whether the visible Node belongs to the latest loaded exchange (see `ChatConversationViewNode.groupTree`).
+   */
+  bottomSource(key: string): ObservableSnapshot<boolean>
   /**
    * Observe one Turn's data for a single Node kind, including hidden Nodes, in anchor order.
    * Other Turns and kinds do not notify this source.
@@ -95,12 +99,13 @@ export interface ChatTurnProcessPresentation {
   readonly turnStarted: boolean
   readonly turnClosed: boolean
   readonly hasExternalProcess: boolean
+  /** Like `hasExternalProcess`, but a reply from another Step counts only through its reasoning. */
+  readonly hasNonReplyProcess: boolean
   /** A visible input after process output prevents one disclosure from hiding its surrounding groups. */
   readonly hasInterleavedInput: boolean
-  readonly compactAnswer: boolean
 }
 
-/** Compatibility projection backing StatsPills and the legacy top-level snapshot fields. */
+/** Compatibility projection backing the composer stats pills (StatsPills.tsx) and the legacy top-level snapshot fields. */
 export interface LegacyConversationSlice {
   readonly nodes: readonly ConversationNode[]
   readonly turnTimings: ReadonlyMap<number, { readonly startTime: number; readonly endTime?: number }>
@@ -131,6 +136,10 @@ const EMPTY_NODE_SOURCE: ChatNodeSource = {
   getSnapshot: () => undefined,
   subscribe: () => () => {},
 }
+const EMPTY_BOTTOM_SOURCE: ObservableSnapshot<boolean> = {
+  getSnapshot: () => false,
+  subscribe: () => () => {},
+}
 const EMPTY_NODE_PROCESS_SOURCE: ChatNodeProcessSource = {
   getSnapshot: () => undefined,
   subscribe: () => () => {},
@@ -147,6 +156,7 @@ export const EMPTY_CHAT_SNAPSHOT: ChatSnapshot = {
     get: () => undefined,
     source: () => EMPTY_NODE_SOURCE,
     release: () => { /* the empty store holds no keyed sources */ },
+    bottomSource: () => EMPTY_BOTTOM_SOURCE,
     turnDataSource: () => EMPTY_TURN_NODE_SOURCE,
     processSource: () => EMPTY_NODE_PROCESS_SOURCE,
     values: () => EMPTY_LIST,

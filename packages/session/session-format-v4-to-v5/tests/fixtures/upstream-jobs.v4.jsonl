@@ -1,0 +1,11 @@
+{"type":"session","version":4,"id":"gate-jobs","createdAt":2000,"isSeeded":false,"delegationDepth":0}
+{"type":"user/message","seq":0,"time":2001,"surfaceOp":"append","data":{"id":"job-input","role":"user","source":{"kind":"user"},"content":[{"type":"text","text":"Start a background job for the example."}]}}
+{"type":"turn/start","seq":1,"time":2002,"data":{"turn":1}}
+{"type":"step/start","seq":2,"time":2003,"data":{"turn":1,"step":1}}
+{"type":"assistant/message","seq":3,"time":2004,"surfaceOp":"append","data":{"turn":1,"step":1,"message":{"id":"job-answer","role":"assistant","source":{"kind":"model","provider":"mock","model":"mock"},"content":[{"type":"tool-call","id":"job-call","name":"bash","arguments":"{\"description\":\"Print text in the background\",\"command\":\"printf synthetic\",\"run_in_background\":true}"}]},"stream":[]}}
+{"type":"tool/call","seq":4,"time":2005,"data":{"turn":1,"step":1,"callId":"job-call","name":"bash","arguments":"{\"description\":\"Print text in the background\",\"command\":\"printf synthetic\",\"run_in_background\":true}"}}
+{"type":"job/registered","seq":5,"time":2007,"data":{"jobId":"bash-0123456789abcdef","owner":"gate-jobs","kind":"bash","label":"printf synthetic","startedAt":2006,"toolCall":{"callId":"job-call","rootCallId":"job-call"}}}
+{"type":"tool/result","seq":6,"time":2008,"surfaceOp":"append","data":{"turn":1,"step":1,"message":{"id":"job-result","role":"tool","source":{"kind":"tool","callId":"job-call"},"toolCallId":"job-call","content":[{"type":"text","text":"Started bash-0123456789abcdef."}]}}}
+{"type":"job/settled","seq":7,"time":2010,"data":{"jobId":"bash-0123456789abcdef","owner":"gate-jobs","kind":"bash","label":"printf synthetic","startedAt":2006,"toolCall":{"callId":"job-call","rootCallId":"job-call"},"finishedAt":2009,"status":"completed","cause":"producer","producerReported":true}}
+{"type":"step/end","seq":8,"time":2011,"data":{"turn":1,"step":1}}
+{"type":"turn/end","seq":9,"time":2012,"data":{"turn":1,"reason":{"kind":"completed"}}}

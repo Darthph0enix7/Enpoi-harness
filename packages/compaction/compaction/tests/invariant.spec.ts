@@ -3,15 +3,13 @@ import { Context } from '@deepseek-ai/cordis'
 import SessionStore, { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { CompactionId, compactCheckpointSource } from '@deepseek-ai/dsh-compaction'
-import * as CompactionInvariant from '@deepseek-ai/dsh-compaction/invariant'
-import { CommandId } from '@deepseek-ai/dsh-commands/brand'
-import InvariantRegistry from '@deepseek-ai/dsh-invariants'
+import { CommandId } from '@deepseek-ai/dsh-commands'
+import { mountCompactionInvariant } from './compaction-invariant.ts'
 
 async function setup(): Promise<Context> {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
-  await ctx.plugin(InvariantRegistry)
-  await ctx.plugin(CompactionInvariant)
+  mountCompactionInvariant(ctx)
   return ctx
 }
 
@@ -262,8 +260,7 @@ describe('compaction invariants', () => {
     expect(replayed.snapshotEvents().map(event => event.type))
       .toEqual(['compaction/start', 'session/end-seed'])
 
-    await ctx.plugin(InvariantRegistry)
-    await ctx.plugin(CompactionInvariant)
+    mountCompactionInvariant(ctx)
 
     expect(() => {
       replayed.append('compaction/start', { compactionId: NEXT_COMPACTION_ID, turn: null })
@@ -283,8 +280,7 @@ describe('compaction invariants', () => {
     expect(replayed.snapshotEvents().map(event => event.type))
       .toEqual(['turn/start', 'compaction/start', 'session/end-seed'])
 
-    await ctx.plugin(InvariantRegistry)
-    await ctx.plugin(CompactionInvariant)
+    mountCompactionInvariant(ctx)
 
     expect(() => replayed.append(
       'turn/end',
@@ -309,8 +305,7 @@ describe('compaction invariants', () => {
       'session/end-seed',
     ])
 
-    await ctx.plugin(InvariantRegistry)
-    await expect(ctx.plugin(CompactionInvariant).then(() => undefined)).resolves.toBeUndefined()
+    expect(() => { mountCompactionInvariant(ctx) }).not.toThrow()
 
     expect(() => {
       startTurn(replayed, 2)
@@ -331,9 +326,8 @@ describe('compaction invariants', () => {
     })
     expect(replayed.snapshotEvents().at(-1)?.type).toBe('session/end-seed')
 
-    await ctx.plugin(InvariantRegistry)
-    await expect(ctx.plugin(CompactionInvariant).then(() => undefined))
-      .rejects.toThrow(/turn\/start cannot cross an open standalone compaction/)
+    expect(() => { mountCompactionInvariant(ctx) })
+      .toThrow(/turn\/start cannot cross an open standalone compaction/)
   })
 
   it('rebuilds an open trace when the companion loads after the session', async () => {
@@ -342,8 +336,7 @@ describe('compaction invariants', () => {
     const session = ctx.sessions.create()
     session.append('turn/start', { turn: 1 })
     session.append('compaction/start', { compactionId: TEST_COMPACTION_ID, turn: 1 })
-    await ctx.plugin(InvariantRegistry)
-    await ctx.plugin(CompactionInvariant)
+    mountCompactionInvariant(ctx)
     expect(() => session.append('compaction/end', {
       compactionId: TEST_COMPACTION_ID,
       turn: 1,
@@ -407,8 +400,7 @@ describe('compaction invariants', () => {
     startTurn(session)
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     session.append('compaction/start', { compactionId: TEST_COMPACTION_ID, turn: 1 })
-    await ctx.plugin(InvariantRegistry)
-    await expect(ctx.plugin(CompactionInvariant).then(() => undefined)).rejects.toThrow(/outside any open turn/)
+    expect(() => { mountCompactionInvariant(ctx) }).toThrow(/outside any open turn/)
   })
 
   it('rejects turn boundaries that cross live standalone or numbered compaction brackets', async () => {

@@ -174,7 +174,7 @@ function agent(session: Session): Agent {
 function preStep(ctx: Context, owner: Agent, signal = SIGNAL) {
   return agentEvents(ctx, owner).waterfall(
     'agent/pre-step',
-    { messages: [], turn: 1, step: 1, signal },
+    { modelSelection: { provider: 'mock', model: 'mock' }, messages: [], turn: 1, step: 1, signal },
     () => Promise.resolve({ kind: 'enter' as const, messages: [] }),
   )
 }

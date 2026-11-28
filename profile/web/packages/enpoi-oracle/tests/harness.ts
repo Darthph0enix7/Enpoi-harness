@@ -235,32 +235,15 @@ export function createOracleHarness(options: {
     }
   }
 
-  const runtime: Record<PropertyKey, unknown> = {
-    [Symbol.for('dsh.subagent.deliverPrompt')]: async (
-      _parent: unknown,
-      childId: string,
-      content: ContentBlock[],
-      source: unknown,
-    ) => {
-      messageSeq += 1
-      const messageId = `oracle-msg-${messageSeq}`
-      prompts.push({ childId, messageId, content: promptText(content), source })
-      appendPrompt(childId, messageId, content)
-      return messageId
-    },
-  }
-
   const subagents = {
-    startContinuable: async (spec: {
+    startActivation: async (spec: {
       label?: string
       quiet?: boolean
-      request: {
-        prompt: ContentBlock[]
-        persona?: string
-        quiet?: boolean
-        toolFilter?: unknown
-        agentOptions?: Record<string, unknown>
-      }
+      delivery?: 'parent' | 'caller'
+      prompt: ContentBlock[]
+      persona?: string
+      toolFilter?: unknown
+      agentOptions?: Record<string, unknown>
     }) => {
       spawnSeq += 1
       messageSeq += 1
@@ -271,22 +254,35 @@ export function createOracleHarness(options: {
         childId,
         messageId,
         label,
-        prompt: promptText(spec.request.prompt),
-        persona: spec.request.persona,
-        quiet: spec.request.quiet ?? spec.quiet,
-        toolFilter: spec.request.toolFilter,
-        agentOptions: spec.request.agentOptions,
+        prompt: promptText(spec.prompt),
+        persona: spec.persona,
+        quiet: spec.quiet,
+        toolFilter: spec.toolFilter,
+        agentOptions: spec.agentOptions,
       })
       children.push({ id: childId, mode: 'continuable', label, createdAt: spawnSeq, seq: children.length })
-      appendPrompt(childId, messageId, spec.request.prompt)
-      return { childId, messageId }
+      appendPrompt(childId, messageId, spec.prompt)
+      return {
+        childId,
+        name: label,
+        messageId,
+        dispose: async () => undefined,
+        result: Promise.resolve({}),
+      }
     },
     listChildren: async () => [...children],
     interrupt: (childId: string, authority: unknown) => { interruptions.push({ childId, authority }) },
     drainContinuableChildren: async (parent: { session: { id: string } }, childIds: string[]) => {
       drained.push({ parentId: parent.session.id, childIds: [...childIds] })
     },
-    sendMessage: async () => { throw new Error('sendMessage is unused in these specs') },
+    sendMessage: async (sender: { id: string }, childId: string, content: ContentBlock[]) => {
+      messageSeq += 1
+      const messageId = `oracle-msg-${messageSeq}`
+      const source = { kind: 'agent-message', form: 'relay', senderSessionId: sender.id }
+      prompts.push({ childId, messageId, content: promptText(content), source })
+      appendPrompt(childId, messageId, content)
+      return messageId
+    },
   }
 
   const recordDelivery = (delivery: DeliveryCall): void => {
@@ -369,7 +365,7 @@ export function createOracleHarness(options: {
     tools: {
       register: (definition: { name: string } & Record<string, unknown>) => { tools.set(definition.name, definition) },
     },
-    subagents: Object.assign(runtime, subagents),
+    subagents,
     logger: {
       warn: (line: string) => { loggerLines.push(`warn:${line}`) },
       info: (line: string) => { loggerLines.push(`info:${line}`) },

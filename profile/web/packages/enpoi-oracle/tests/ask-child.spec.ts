@@ -223,7 +223,7 @@ describe('askChild', () => {
     await waitFor(() => harness.prompts.length === 1)
     expect(harness.prompts[0]!.childId).toBe('child-1')
     expect(harness.prompts[0]!.content).toBe('review this')
-    expect(harness.prompts[0]!.source).toEqual({ kind: 'user' })
+    expect(harness.prompts[0]!.source).toMatchObject({ kind: 'agent-message', form: 'relay' })
     harness.settle('child-1', harness.prompts[0]!.messageId, VERDICT)
     const result = await pending
     expect(result.text).toBe(VERDICT)

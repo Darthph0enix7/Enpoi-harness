@@ -2,7 +2,9 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
-const css = readFileSync(new URL('../src/client/SubagentHeaderLineage.module.css', import.meta.url), 'utf8')
+// The lineage switcher's styles were merged into the catalog stylesheet upstream
+// (SubagentHeaderLineage.module.css is gone); target the merged file and classes.
+const css = readFileSync(new URL('../src/client/SubagentCatalog.module.css', import.meta.url), 'utf8')
 
 function ruleFor(selector: string): string {
   const escaped = selector.replace(/[.[\]():*+^$\\]/g, '\\$&')
@@ -25,8 +27,8 @@ describe('subagent catalog menu touch geometry', () => {
   })
 
   it('keeps the 28px desktop trigger while coarse pointers use the shared 44px target', () => {
-    expect(ruleFor('.trigger')).not.toContain('min-height')
-    expect(css).toMatch(/@media \(pointer: fine\) \{[\s\S]*?\.trigger,[\s\S]*?min-height: 28px;/)
+    expect(ruleFor('.switcherTrigger')).not.toContain('min-height')
+    expect(css).toMatch(/@media \(pointer: fine\) \{[\s\S]*?\.switcherTrigger \{\s*min-height: 28px;/)
   })
 
   it('scrolls the menu inside itself without horizontal overflow', () => {

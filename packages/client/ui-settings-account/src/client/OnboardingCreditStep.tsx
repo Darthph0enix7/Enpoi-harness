@@ -5,16 +5,16 @@ import type { DesktopOnboardingProps } from './onboarding-contract.ts'
 import { OnboardingIllustration, type OnboardingArtLoaders } from './OnboardingIllustration.tsx'
 import css from './DesktopOnboarding.module.css'
 
-// The credit artwork is ~1.5 MB of base64 PNG; the step loads its pair from a
+// The credit artwork is ~1.5 MB of image assets; the step loads its pair from a
 // package-local chunk on first render instead of the eager application combo.
 const CREDIT_ART: Readonly<Record<'en' | 'zh', OnboardingArtLoaders>> = {
   en: {
-    light: () => import('./assets/onboarding-recharge.png'),
-    dark: () => import('./assets/onboarding-recharge-dark.png'),
+    light: () => import('./assets/onboarding-recharge.webp'),
+    dark: () => import('./assets/onboarding-recharge-dark.webp'),
   },
   zh: {
-    light: () => import('./assets/onboarding-recharge-zh.png'),
-    dark: () => import('./assets/onboarding-recharge-zh-dark.png'),
+    light: () => import('./assets/onboarding-recharge-zh.webp'),
+    dark: () => import('./assets/onboarding-recharge-zh-dark.webp'),
   },
 }
 

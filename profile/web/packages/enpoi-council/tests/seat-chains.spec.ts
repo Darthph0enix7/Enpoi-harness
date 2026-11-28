@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest'
-import { deliverSubagentPrompt } from '@deepseek-ai/dsh-subagent/internal'
 
 import { runCouncil } from '../src/core/engine.ts'
 import { ROUNDTABLE_SPEC } from '../src/profiles/roundtable.ts'
@@ -134,9 +133,12 @@ function makeCtx(script: string[], opts: {
     tools: { get: () => undefined },
     agents: { get: () => undefined },
     subagents: {
-      startContinuable: async (spec: {
+      startActivation: async (spec: {
         label: string
-        request?: { prompt?: Array<{ text?: string }>; persona?: string; agentOptions?: { provider?: string; model?: string; chain?: string } }
+        delivery?: string
+        prompt?: Array<{ text?: string }>
+        persona?: string
+        agentOptions?: { provider?: string; model?: string; chain?: string }
       }) => {
         spawnSeq += 1
         const childId = `child-${String(spawnSeq).padStart(4, '0')}-aaaa-bbbb-cccc-dddddddddddd`
@@ -145,14 +147,14 @@ function makeCtx(script: string[], opts: {
         spawns.push({
           childId,
           label: spec.label,
-          persona: spec.request?.persona,
-          provider: spec.request?.agentOptions?.provider,
-          model: spec.request?.agentOptions?.model,
-          chain: spec.request?.agentOptions?.chain,
+          persona: spec.persona,
+          provider: spec.agentOptions?.provider,
+          model: spec.agentOptions?.model,
+          chain: spec.agentOptions?.chain,
         })
-        return { childId }
+        return { childId, name: spec.label, dispose: async () => undefined, result: Promise.resolve({}) }
       },
-      [deliverSubagentPrompt]: async () => undefined,
+      sendMessage: async () => undefined,
       drainContinuableChildren: async (_parent: object, childIds: string[]) => {
         for (const childId of childIds) lifecycle.push(`release ${childId}`)
       },
@@ -262,9 +264,9 @@ describe('council persona chain resolution + explicit link spawn', () => {
     const ctx = {
       get: (ns: string) => ns === 'settings' ? { get: () => ({ personas: {} }) } : undefined,
       subagents: {
-        startContinuable: async (spec: { request?: { agentOptions?: { provider?: string; model?: string; chain?: string } } }) => {
-          captured.push(spec.request?.agentOptions ?? {})
-          return { childId: 'child-0001-aaaa-bbbb-cccc-dddddddddddd' }
+        startActivation: async (spec: { agentOptions?: { provider?: string; model?: string; chain?: string } }) => {
+          captured.push(spec.agentOptions ?? {})
+          return { childId: 'child-0001-aaaa-bbbb-cccc-dddddddddddd', name: 'seat', dispose: async () => undefined, result: Promise.resolve({}) }
         },
       },
     }

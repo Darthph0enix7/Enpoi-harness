@@ -1,4 +1,5 @@
 /** Conversation view and session-local presentation state. */
+import type { DraftInput } from './draft-editor.ts'
 import type { RestoredDraftAttachment } from './input.ts'
 
 /**
@@ -18,7 +19,7 @@ export interface ConversationViewRequest {
 /** Per-session state owned by the target-neutral Conversation shell. */
 export interface ConversationStoreState {
   /** Composer draft (persisted; survives session switches and reloads). */
-  draft: string
+  draft: DraftInput
   /**
    * Durable attachments restored into the draft (persisted with the draft so
    * a reverted message's media survives reload and reaches another device).

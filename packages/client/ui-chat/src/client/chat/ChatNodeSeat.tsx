@@ -1,30 +1,57 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState, type MutableRefObject } from 'react'
 import { JsonBlock } from '@deepseek-ai/dsh-client-ui-primitives'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { ConversationLocationDataStore, ConversationTurnDataMap } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { ChatNodeHookContext, ChatNodeOwnerProps, ChatViewSlotProps, UsePresentation } from '../contract/slots.ts'
+import type { ConversationLocationDataStore, ConversationTurnDataMap, GroupKey, NodeReference } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { ChatNodeHookContext, ChatNodeOwnerProps, ChatFlowSlotProps, UsePresentation } from '../contract/slots.ts'
+import { hasAssistantReplyContent } from '../contract/assistant-content.ts'
 import type { ChatNode } from '../contract/chat-nodes.ts'
 import type { ChatNodeStore } from '../contract/snapshot.ts'
-import { TURN_PROCESS_INDEPENDENT_KINDS, turnProcessAlwaysOpen } from '../contract/turn-process.ts'
-import { storedTurnProcessEntry } from '../stores.ts'
-import { useSearchableHidden } from './searchable-hidden.ts'
+import { isAtOrOutside } from '../contract/group-tree.ts'
+import { turnProcessAlwaysOpen } from '../contract/turn-process.ts'
+import { turnProcessOpen } from '../stores.ts'
+import { hiddenOrCollapsing } from './flow-motion.ts'
 import css from './ChatView.module.css'
 
 interface ChatNodeSeatProps extends ChatNodeOwnerProps {
   readonly nodeKey: string
   /** A replaced Builder must rebind keyed hooks even when references and keys survive. */
   readonly nodeStore: ChatNodeStore
-  readonly useChatNode: ChatViewSlotProps['useChatNode']
-  readonly useChatNodeProcess: ChatViewSlotProps['useChatNodeProcess']
+  readonly useChatNode: ChatFlowSlotProps['useChatNode']
+  readonly useChatNodeProcess: ChatFlowSlotProps['useChatNodeProcess']
   readonly usePresentation: UsePresentation
-  readonly useStore: ChatViewSlotProps['useStore']
-  readonly actions: ChatViewSlotProps['actions']
-  readonly renderSlot: ChatViewSlotProps['renderSlot']
-  readonly t: ChatViewSlotProps['t']
-  /** Virtual-row measurement ref; absent when the transcript renders every row. */
-  readonly measureRef?: ((element: HTMLElement | null) => void) | undefined
-  /** Virtualizer item index for measurement bookkeeping. */
-  readonly dataIndex?: number | undefined
+  readonly useStore: ChatFlowSlotProps['useStore']
+  readonly actions: ChatFlowSlotProps['actions']
+  readonly renderSlot: ChatFlowSlotProps['renderSlot']
+  readonly t: ChatFlowSlotProps['t']
+  readonly useChatNodeBottom: ChatFlowSlotProps['useChatNodeBottom']
+  readonly deferCollapse: boolean
+  readonly useGroupAction: ChatFlowSlotProps['useGroupAction']
+}
+
+export const ChatFlowFrame = createContext<{
+  readonly overrides: ReadonlyMap<GroupKey, readonly NodeReference[] | undefined>
+  readonly window: ReadonlyMap<string, number> | undefined
+  readonly measure: (element: HTMLElement | null) => void
+  readonly trailingKey: string | undefined
+  readonly trailingHeight: number
+  readonly revert: Pick<ChatNodeOwnerProps, 'revertAt' | 'iterationGroups' | 'loadIterationPreviews' | 'restoreIteration'>
+} | null>(null)
+
+/** Attach virtual measurement to the upstream seat, without inserting a parent. */
+export function useFlowRowRef(key: string, root: MutableRefObject<HTMLDivElement | null>) {
+  const frame = useContext(ChatFlowFrame)
+  const index = frame?.window?.get(key)
+  const measure = index === undefined ? undefined : frame?.measure
+  const ref = useCallback((element: HTMLDivElement | null) => {
+    root.current = element
+    measure?.(element)
+  }, [root, measure])
+  return { index, ref, gap: frame?.trailingKey === key ? frame?.trailingHeight ?? 0 : 0 }
+}
+
+export function VirtualGap({ height, side }: { height: number; side: 'top' | 'bottom' }) {
+  return height <= 0 ? null : <div className={css.virtualSpacer} data-chat-virtual-spacer={side}
+    style={{ height, marginTop: 0 }} aria-hidden="true" />
 }
 
 type RoutedChatNodeOwner = {
@@ -48,11 +75,11 @@ function turnOf(node: ChatNode | undefined): number | undefined {
  */
 export const ChatNodeSeat = memo(function ChatNodeSeat({
   nodeKey, groupPart, nodeStore, useChatNode, useChatNodeProcess, usePresentation,
-  cwd, openFile, openSkill, inspectCall, forkAt, revertAt,
-  iterationGroups, loadIterationPreviews, restoreIteration,
-  loadImage, renderMessageImages, fileMentions, useStore, actions, renderSlot, t,
-  measureRef, dataIndex,
+  cwd, openFile, inspectCall, forkAt,
+  loadImage, useStore, actions, renderSlot, t, useChatNodeBottom, deferCollapse, useGroupAction,
 }: ChatNodeSeatProps) {
+  const revert = useContext(ChatFlowFrame)?.revert
+  const bottom = useChatNodeBottom(nodeKey)
   const node = useChatNode(nodeKey)
   // A closed seat is the only owner of its keyed sources. Release them after
   // all source hook subscriptions tear down on unmount (via microtask); the
@@ -66,32 +93,34 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   const turn = turnOf(routedNode)
   const processPresentation = useChatNodeProcess(nodeKey)
   const processSpec = processPresentation?.spec
-  const storedEntry = useStore(state => processSpec === undefined
-    ? undefined
-    : storedTurnProcessEntry(state, processSpec.turn))
-  const processEntry = processSpec !== undefined
-    && storedEntry?.answerStep === (processSpec.answerStep ?? 0)
-    ? storedEntry
-    : undefined
+  const storedOpen = useStore(state => processSpec !== undefined
+    && turnProcessOpen(state, processSpec, bottom === true && deferCollapse))
   const liveProcess = processPresentation !== undefined && !processPresentation.turnClosed
   const interleavedInput = processPresentation?.hasInterleavedInput === true
   const alwaysOpen = liveProcess || interleavedInput || turnProcessAlwaysOpen(routedNode)
-  const processOpen = alwaysOpen || processEntry !== undefined
+  const processOpen = alwaysOpen || storedOpen
   const setOpen = useCallback((open: boolean) => {
     if (processSpec !== undefined && !alwaysOpen) {
       actions.setTurnProcessOpen(processSpec.turn, processSpec.answerStep ?? 0, open)
     }
   }, [actions, processSpec, alwaysOpen])
   const foldCompleted = usePresentation(policy => policy.foldCompletedTurns)
+  const keepReplies = usePresentation(policy => policy.foldedReplies === 'all')
   // A loaded end makes a partial historical Turn eligible without its start.
   const processWindowReady = processSpec !== undefined
     && processPresentation !== undefined
     && foldCompleted
     && processPresentation.turn === processSpec.turn
     && (processPresentation.turnStarted || processPresentation.turnClosed)
+  // With every reply kept, an Assistant reply stays outside whole-Turn folding; its reasoning remains process content.
+  const replyRow = keepReplies
+    && routedNode?.kind === 'assistant-step'
+    && groupPart !== 'reasoning'
+    && hasAssistantReplyContent(routedNode.data.blocks)
   const processMember = routedNode !== undefined
     && processWindowReady
-    && !TURN_PROCESS_INDEPENDENT_KINDS.has(routedNode.kind)
+    && !replyRow
+    && !isAtOrOutside(routedNode, 'turn')
     && routedNode.anchorSeq >= processSpec.processStartSeq
     && (liveProcess || processSpec.answerAnchorSeq === null || routedNode.anchorSeq < processSpec.answerAnchorSeq
       || (groupPart === 'reasoning' && routedNode.kind === 'assistant-step' && routedNode.data.step === processSpec.answerStep))
@@ -101,7 +130,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     && groupPart !== 'reasoning'
     && routedNode.kind === 'assistant-step'
     && routedNode.data.step === processSpec.answerStep
-  const ownsDisclosure = routedNode?.kind === 'turn-process' || processAnswer
+  const ownsDisclosure = routedNode?.kind === 'turn-process' || processAnswer || replyRow
   const foldable = processWindowReady
     && (liveProcess || processMember || ownsDisclosure)
   const turnProcess = useMemo(() => processSpec === undefined
@@ -109,29 +138,31 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     : {
       spec: processSpec,
       foldable,
-      hasContent: !interleavedInput && (processPresentation?.hasExternalProcess === true || processSpec.inlineReasoning),
+      hasContent: !interleavedInput && (processSpec.inlineReasoning || (keepReplies
+        ? processPresentation?.hasNonReplyProcess === true
+        : processPresentation?.hasExternalProcess === true)),
       open: processOpen,
       setOpen,
     }, [
-    foldable, interleavedInput, processOpen, processSpec, processPresentation?.hasExternalProcess, setOpen,
+    foldable, interleavedInput, keepReplies, processOpen, processSpec,
+    processPresentation?.hasExternalProcess, processPresentation?.hasNonReplyProcess, setOpen,
   ])
   const controllerInactive = routedNode?.kind === 'turn-process'
     && foldCompleted && !foldable
-  const compactAnswer = processAnswer
-    && foldable
-    && processPresentation.compactAnswer
-    && !processOpen
   const processHidden = controllerInactive || (foldable && processMember && !processOpen)
   const revealProcess = useCallback(() => {
     if (processMember) setOpen(true)
   }, [processMember, setOpen])
-  const wrapperRef = useRef<HTMLDivElement | null>(null)
-  const setWrapperRef = useSearchableHidden(processHidden, revealProcess, wrapperRef, measureRef)
+  const wrapperRef = useGroupAction(processHidden, revealProcess)
+  const flowKey = groupPart === undefined || groupPart === 'response' ? nodeKey : JSON.stringify([nodeKey, groupPart])
+  const row = useFlowRowRef(flowKey, wrapperRef)
   const [disclosureReset] = useState(() => createSnapshotStore(0))
   const turnData = turnDataOf(routedNode)
-  const hookContext = useMemo<ChatNodeHookContext>(() => ({ turnData, disclosureReset }), [turnData, disclosureReset])
+  const hookContext = useMemo<ChatNodeHookContext>(
+    () => ({ turnData, disclosureReset, useGroupAction }), [turnData, disclosureReset, useGroupAction],
+  )
   useEffect(() => {
-    if (processMember && processHidden && wrapperRef.current?.hasAttribute('hidden')) {
+    if (processMember && processHidden && wrapperRef.current !== null && hiddenOrCollapsing(wrapperRef.current)) {
       disclosureReset.set(disclosureReset.getSnapshot() + 1)
     }
   }, [processMember, processHidden, wrapperRef, disclosureReset])
@@ -141,32 +172,25 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       ...groupPart === undefined ? {} : { groupPart },
       cwd,
       openFile,
-      openSkill,
       inspectCall,
       forkAt,
-      ...(revertAt === undefined ? {} : { revertAt }),
-      ...(iterationGroups === undefined ? {} : { iterationGroups }),
-      ...(loadIterationPreviews === undefined ? {} : { loadIterationPreviews }),
-      ...(restoreIteration === undefined ? {} : { restoreIteration }),
+      ...revert,
       loadImage,
-      renderMessageImages,
-      fileMentions,
       turnProcess,
     }, [
-    node, groupPart, cwd, openFile, openSkill, inspectCall, forkAt, revertAt,
-    iterationGroups, loadIterationPreviews, restoreIteration,
-    loadImage, renderMessageImages, fileMentions, turnProcess,
+    node, groupPart, cwd, openFile, inspectCall, forkAt, revert,
+    loadImage, turnProcess,
   ])
   if (routedNode === undefined || owner === null) return null
   // Runtime dispatch owns the correlation: every Node's discriminant is the
   // keyed-slot entry passed alongside that same Node. TypeScript does not
   // distribute an object containing a union into a union of objects itself.
   const routedOwner = { ...owner, node: routedNode } as RoutedChatNodeOwner
-  const flowKey = groupPart === undefined || groupPart === 'response' ? routedNode.key : JSON.stringify([routedNode.key, groupPart])
   return (
+    <>
     <div
-      ref={setWrapperRef}
-      data-index={dataIndex}
+      ref={row.ref}
+      data-index={row.index}
       className={css.flowItem}
       data-chat-anchor-key={flowKey}
       data-chat-flow-key={flowKey}
@@ -177,7 +201,6 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       data-chat-turn={turn}
       data-turn-process-member={processMember || undefined}
       data-turn-process-hidden={processHidden || undefined}
-      data-turn-process-answer={compactAnswer || undefined}
     >
       {renderSlot('conversation.chat.node', routedOwner, {
         entryKey: routedNode.kind,
@@ -191,5 +214,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
         ),
       })}
     </div>
+    <VirtualGap side="bottom" height={row.gap} />
+    </>
   )
 })

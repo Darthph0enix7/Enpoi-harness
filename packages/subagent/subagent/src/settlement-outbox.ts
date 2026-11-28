@@ -10,11 +10,15 @@
  *
  * A placement that queued the message without a wake records WHY. A `held`
  * notice was queued because the parent was unavailable (its teardown, or a
- * missing Agent): the record owes a wake, so the parent's next activation or
- * idle transition re-runs the rail's placement and wakes over it. A `parked`
- * notice was queued deliberately for a root parent in a user-initiated park or
- * an in-flight revert: the operator's next turn claims it, and the record
- * retires on that claim without ever forcing a wake.
+ * non-active scope): the record owes a wake, so the parent's next activation
+ * or idle transition re-runs the rail's placement and wakes over it. A copy
+ * queued into an incarnation that then tore down unread is cancelled with that
+ * teardown instead: the next activation removes the replayed copy rather than
+ * waking over it. A `parked` notice was queued deliberately for a root parent
+ * in a user-initiated park or an in-flight revert: the operator's next turn
+ * claims it, and the record retires on that claim without ever forcing a wake.
+ * A `dropped` placement means the parent's own scope was already unloading, so
+ * the notice is retired without queueing it anywhere.
  *
  * Delivery is idempotent by settlement key: a duplicate settlement event never
  * produces a second model-visible notice.
@@ -39,9 +43,10 @@ import type { SubagentResult } from './types.ts'
  * delivery opened or steered a turn; `held` recorded the message without a
  * wake because the parent was unavailable, so the record owes a later wake;
  * `parked` recorded the message without a wake by design, so only a claimed
- * turn retires it.
+ * turn retires it; `dropped` means the parent's own scope is unloading, so the
+ * notice is retired without queueing it anywhere.
  */
-export type NoticePlacement = 'waking' | 'held' | 'parked'
+export type NoticePlacement = 'waking' | 'held' | 'parked' | 'dropped'
 
 /**
  * Place one settlement notice into a live parent Agent's inbox through the
@@ -75,6 +80,14 @@ interface PendingNotice {
   readonly stopReason: SubagentResult['stopReason']
   /** The message is durably queued without a wake by design; only a claim retires it. */
   parked: boolean
+  /**
+   * The parent incarnation that held this notice was torn down with the copy
+   * still unread. The durable queue cancels it with that teardown, so a later
+   * activation must remove the replayed copy instead of waking over it.
+   */
+  cancelledOnTeardown: boolean
+  /** This notice's exact message is durably present in the parent's inbox. */
+  queued: boolean
   attempts: number
   /** Whether the "held pending" line was already reported. */
   pendingLogged: boolean
@@ -127,6 +140,8 @@ export class SettlementNoticeOutbox {
       message,
       stopReason,
       parked: false,
+      cancelledOnTeardown: false,
+      queued: false,
       attempts: 0,
       pendingLogged: false,
       timer: undefined,
@@ -138,15 +153,49 @@ export class SettlementNoticeOutbox {
   /**
    * Retry every held notice for one parent session. Called on the parent's
    * activation and when it returns to idle; a fresh trigger restores the
-   * retry budget. A parked notice is skipped: it waits for a claimed turn.
+   * retry budget. A parked notice is skipped: it waits for a claimed turn. A
+   * notice whose previous parent incarnation tore down with the copy unread is
+   * cancelled instead: its replayed inbox copy is removed and the record is
+   * retired, so a resumed Session never wakes over a notice its disposal
+   * already cancelled.
    * @param parentSession - session whose held notices are retried.
    */
   flush(parentSession: SessionId): void {
     if (this.disposed) return
+    const parent = this.ctx.agents.get(parentSession)
     for (const entry of [...this.pending.values()]) {
-      if (entry.parentSession !== parentSession || entry.parked) continue
+      if (entry.parentSession !== parentSession) continue
+      if (entry.cancelledOnTeardown) {
+        if (parent !== undefined) {
+          try {
+            parent.inbox.remove(entry.message.id)
+          } catch (error: unknown) {
+            this.ctx.logger.warn(
+              `subagent "${entry.childId}" cancelled settlement notice could not be removed from the resumed parent: `
+              + `${errorChain(error)}`,
+            )
+          }
+        }
+        this.complete(entry)
+        continue
+      }
+      if (entry.parked) continue
       entry.attempts = 0
       this.attempt(entry)
+    }
+  }
+
+  /**
+   * Mark every notice still held for one parent incarnation as cancelled by
+   * its teardown. The next activation of the same Session removes the replayed
+   * copy instead of delivering it; a pending record whose parent was simply
+   * absent stays deliverable.
+   * @param parentSession - session whose Agent is being disposed.
+   */
+  parentDisposed(parentSession: SessionId): void {
+    if (this.disposed) return
+    for (const entry of this.pending.values()) {
+      if (entry.parentSession === parentSession && entry.queued) entry.cancelledOnTeardown = true
     }
   }
 
@@ -191,11 +240,12 @@ export class SettlementNoticeOutbox {
     }
     try {
       const placement = this.send(parent, entry.message, entry.stopReason, this.inInbox(parent, entry.message.id))
-      if (placement === 'waking') {
+      if (placement === 'waking' || placement === 'dropped') {
         this.complete(entry)
         return
       }
       entry.parked = placement === 'parked'
+      entry.queued ||= placement === 'held' || placement === 'parked'
     } catch (error: unknown) {
       entry.attempts += 1
       if (entry.attempts < NOTICE_RETRY_ATTEMPTS) {

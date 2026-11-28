@@ -741,7 +741,7 @@ ceilingOf(sessionId: SessionId): number | undefined
 @Remote({ mode: 'stream' }) follow(request: PeerFollowRequest, signal: AbortSignal): RemoteStream<PeerFollowFrame, PeerFollowAck>
 ```
 
-Types: [SessionId](core.md)
+Types: [RemoteStream](typert.md) · [SessionId](core.md)
 
 Source: [`packages/api/peer/src/host.ts`](../../packages/api/peer/src/host.ts)
 <!-- END GENERATED cordis-surface -->

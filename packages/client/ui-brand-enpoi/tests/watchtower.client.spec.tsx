@@ -7,6 +7,7 @@ import { TheMarkTaskCardAdapter } from '../src/client/TheMarkTaskCardAdapter.tsx
 import { useDisclosure } from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/use-disclosure.ts'
 import { brandT } from './brand-i18n.client.ts'
 import type { ToolResultNode } from '@deepseek-ai/dsh-client-ui-chat/client'
+import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 
 describe('Enpoi Harness UI — Watchtower & TheMarkTaskCard', () => {
   afterEach(() => {
@@ -187,6 +188,11 @@ describe('Enpoi Harness UI — Watchtower & TheMarkTaskCard', () => {
       callTime: 1000,
       time: 2500,
       isError: false,
+      name: 'subagent',
+      args: PartialArguments.fromText(JSON.stringify({
+        description: 'Explore codebase architecture',
+        prompt: 'You are the Explorer. Map the repository directory structure.',
+      })),
       call: {
         name: 'subagent',
         argsRaw: JSON.stringify({
@@ -201,6 +207,8 @@ describe('Enpoi Harness UI — Watchtower & TheMarkTaskCard', () => {
           callTime: 1100,
           time: 1500,
           isError: false,
+          name: 'grep',
+          args: PartialArguments.fromText('{"pattern":"class"}'),
           call: { name: 'grep', argsRaw: '{"pattern":"class"}' },
           content: [],
           subCalls: [],

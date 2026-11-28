@@ -1,0 +1,2 @@
+{"type":"session","version":4,"id":"gate-unknown","createdAt":6000,"isSeeded":false,"delegationDepth":0}
+{"type":"fixture/unknown","seq":0,"time":6001,"data":{"keep":["sentinel",7]}}

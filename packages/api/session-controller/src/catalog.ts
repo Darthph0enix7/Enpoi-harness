@@ -137,6 +137,7 @@ export async function buildModelCatalog(
             ? {}
             : { unsupportedReasoningEfforts }),
           ...(reasoning === undefined ? {} : { reasoning }),
+          ...(model.badge === undefined ? {} : { badge: model.badge }),
         }
       }))
       return {

@@ -58,6 +58,11 @@ export interface DocumentPreviewDefinition {
   readonly wrap?: boolean
   /** Which toolbar navigation entries the implementation answers; absent hides them. */
   readonly capabilities?: DocumentPreviewCapabilities
+  /**
+   * Whether a `text-pages` body exposes source-line anchors for line navigation;
+   * without it, a navigation to a line is answered without moving the body.
+   */
+  readonly sourceLines?: boolean
 }
 
 /** Automatic-selection rank; a missing band is the default external band and `editor` is deliberately last. */

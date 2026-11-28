@@ -90,6 +90,12 @@ function reportReady(socket: FakeSocket, home = '/hosts/primary'): void {
   })
 }
 
+/** Connection's synced Config with no Host-sent recovery overrides (schema defaults apply). */
+type ConnectionSyncedConfig = Parameters<typeof applyConnection>[1]
+function connectionConfig(): ConnectionSyncedConfig {
+  return { recovery: { get: () => undefined, getSnapshot: () => undefined, subscribe: () => () => {} } }
+}
+
 let context: Context | undefined
 
 async function bootServedCarrier(): Promise<ConnectionHandle> {
@@ -105,7 +111,7 @@ async function bootServedCarrier(): Promise<ConnectionHandle> {
   FakeSocket.sockets.length = 0
   context = new Context()
   await context.plugin(TypertRegistry)
-  await context.plugin({ inject: [], apply: applyConnection })
+  await context.plugin({ inject: [], apply: applyConnection }, connectionConfig())
   await context.plugin({ inject: gatewayInject, apply: applyGateway })
   return context.get('connection') as ConnectionHandle
 }

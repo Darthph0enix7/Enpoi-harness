@@ -244,15 +244,28 @@ export function mountLazyTools(ctx: Context, settings: LazyTools): void {
         unregister.push(ctx.tools.register(createMcpToolDefinition(ctx, {
           name, rawName: tool.name, description: tool.description, inputSchema: tool.inputSchema, redactor,
           call: async (args, exec) => {
-            const { id, entry } = await authorizedEntry(exec)
-            const { client } = entry
-            const options = { signal: exec.signal, timeout: config.toolCallTimeoutMs }
-            // The transport must close even if cancellation arrives during initialize.
-            const abort = addAbortListener(exec.signal, () => { drop(id, entry) })
+            // Local authorization/capacity refusals all read the same way to the
+            // model: no credential, no connection, or a drifted roster is not a
+            // diagnosable provider error and must not leak which it was.
+            const fail = (error: unknown): never => {
+              if (exec.signal.aborted) exec.signal.throwIfAborted()
+              void error
+              throw new Error('MCP tool request failed.')
+            }
+            let id: string | undefined
+            let entry: Entry | undefined
+            let abort: { [Symbol.dispose](): void } | undefined
             try {
+              const acquired = await authorizedEntry(exec)
+              id = acquired.id
+              entry = acquired.entry
+              const { client } = entry
+              const options = { signal: exec.signal, timeout: config.toolCallTimeoutMs }
+              // The transport must close even if cancellation arrives during initialize.
+              abort = addAbortListener(exec.signal, () => { if (id !== undefined && entry !== undefined) drop(id, entry) })
               await entry.ready
               exec.signal.throwIfAborted()
-              if (cache.get(id) !== entry) throw new Error('MCP tool unavailable')
+              if (id === undefined || cache.get(id) !== entry) throw new Error('MCP tool unavailable')
               const { tools: remote } = await client.listTools(undefined, { ...options, cacheMode: 'refresh' })
               const matches = remote.filter(candidate => candidate.name === tool.name)
               const match = matches.length === 1 ? matches[0] : undefined
@@ -264,14 +277,14 @@ export function mountLazyTools(ctx: Context, settings: LazyTools): void {
               if (cache.get(id) !== entry || match.execution?.taskSupport === 'required') throw new Error('MCP tool unavailable')
               return await client.callTool({ name: tool.name, arguments: args }, { ...options, toolDefinition: tool })
             } catch (error) {
-              drop(id, entry)
-              throw error
+              if (id !== undefined && entry !== undefined) drop(id, entry)
+              return fail(error)
             } finally {
-              abort[Symbol.dispose]()
-              if (--entry.active === 0) {
+              abort?.[Symbol.dispose]()
+              if (entry !== undefined && --entry.active === 0) {
                 if (entry.drained !== undefined) entry.drained.resolve()
                 else {
-                  entry.timer = setTimeout(() => { drop(id, entry) }, idleTtlMs)
+                  entry.timer = setTimeout(() => { if (id !== undefined) drop(id, entry as Entry) }, idleTtlMs)
                   entry.timer.unref()
                 }
               }

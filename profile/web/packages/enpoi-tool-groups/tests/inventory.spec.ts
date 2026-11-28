@@ -104,7 +104,7 @@ describe('tool-inventory fixtures', () => {
     const ungrouped = [
       'web_fetch', 'run_code', 'compressor_retrieve',
       'custom_research-fetch', 'custom_research-verify',
-      'send_message', 'interrupt_agent', 'list_agents', 'mcp', 'tool_groups',
+      'send_message', 'interrupt_agent', 'list_agents', 'wait_agent', 'mcp', 'tool_groups',
     ]
 
     for (const seat of SEATS) {

@@ -6,8 +6,8 @@
  * (`{ value, seq }`) comes from the connected Host — a follow opening
  * baseline, a Session Controller `projection` frame, a list block the Host
  * computed for an attached Session — and merges under **higher seq wins**
- * against other sequenced rows. A `cached` row (`{ value }`) comes from the
- * session list's view of the persisted checkpoint, carries no comparable
+ * against other sequenced rows. A `cached` row (`{ value }`) comes from
+ * a Host view of the persisted checkpoint, carries no comparable
  * seq, and yields to every sequenced write. No client-side domain folding
  * exists: a domain ships projection support with zero client code. Per-key
  * bare observable faces feed `useProjection` (ui-renderer binds them).
@@ -166,7 +166,7 @@ export class ProjectionValueStore {
   }
 
   /**
-   * Fill keys from a session-list block the Host labeled `cached`: a zero-I/O
+   * Fill keys from a Host block labeled `cached`: a zero-I/O
    * view of the persisted checkpoint. A cached value lands only where no
    * sequenced row exists: a connected Session has already answered for such
    * a key, and the list's view of the persisted checkpoint cannot be newer
@@ -222,6 +222,23 @@ export class ProjectionValueStore {
     for (const [key, row] of this.rows) {
       if (row.kind !== 'sequenced') continue
       this.rows.set(key, { kind: 'cached', value: row.value })
+      this.changed(key)
+    }
+  }
+
+  /**
+   * Drop cached rows whose key a fresh authoritative block excludes. A
+   * reconnected generation retains the previous values only until its first
+   * row block arrives: keys the fresh block carries land at once, and keys it
+   * omits (summary-excluded units, or units no longer registered) are stale
+   * and cannot survive that replacement. Sequenced rows are untouched.
+   * @param keys - keys the fresh block carries, or an empty set for a block
+   *   with no values.
+   */
+  dropCachedExcept(keys: ReadonlySet<string>): void {
+    for (const [key, row] of this.rows) {
+      if (row.kind !== 'cached' || keys.has(key)) continue
+      this.rows.delete(key)
       this.changed(key)
     }
   }

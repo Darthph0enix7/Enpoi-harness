@@ -1,25 +1,38 @@
 // @vitest-environment jsdom
+import { contextMenuHook, allowAllAccess, bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import type { ShortcutCatalogEntry, ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useEffect, useState, type ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
-import { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SettingsRootComponentProps } from '../src/client/shell-contract.ts'
 import { createSettingsShellStore } from '../src/client/shell-store.ts'
 import { getLayoutModeRuntime } from '@deepseek-ai/dsh-client-ui-primitives'
 import { SettingsRoot } from '../src/client/SettingsRoot.tsx'
 import { en, zh } from '../src/client/locales.ts'
-import type { DesktopUpdateView } from '../src/client/desktop-update-bridge.ts'
+import type { DesktopUpdateView } from '../src/types.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 // Every fixture carries the resource hook the resources plugin merges into GlobalStandardProps.
 const useResource = (() => ({ status: 'none' as const, value: undefined, failure: undefined, reload: () => {} })) as GlobalStandardProps['useResource']
 const usePanelInfo: GlobalStandardProps['usePanelInfo'] = selector => selector({ activePanelId: null })
 
+const scrollIntoView = vi.fn()
+let scrollIntoViewDescriptor: PropertyDescriptor | undefined
+
+beforeEach(() => {
+  scrollIntoViewDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView })
+  scrollIntoView.mockClear()
+})
+
 afterEach(() => {
   cleanup()
   getLayoutModeRuntime().setFrameWidth(1440)
+  if (scrollIntoViewDescriptor === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+  else Object.defineProperty(Element.prototype, 'scrollIntoView', scrollIntoViewDescriptor)
   vi.useRealTimers()
 })
 
@@ -29,6 +42,7 @@ type Step = { id: string; order: number }
 /** Slot-content stand-ins: the shell renders whatever the seats contribute. */
 const SEAT_CONTENT: Record<string, string> = {
   'settings.trigger': 'Settings',
+  'settings.notice': 'Account notice',
   'settings.header': 'Settings Title',
   'settings.action': 'Open configuration file',
   'settings.close': 'Close',
@@ -63,6 +77,7 @@ function mount({
     { id: 'welcome', order: -100 },
     { id: 'credential', order: 0 },
   ],
+  shortcuts = [],
 }: {
   wide?: boolean
   phone?: boolean
@@ -78,6 +93,7 @@ function mount({
   mainView?: boolean
   rows?: Row[]
   steps?: Step[]
+  shortcuts?: readonly ShortcutCatalogEntry[]
   sectionContent?: (id: string) => ReactNode
 } = {}) {
   // Mutable row source standing in for the bound useSections hook; bump()
@@ -85,19 +101,26 @@ function mount({
   let current = rows
   let currentConnectionState = connectionState
   let currentConnectionDiagnosis = connectionDiagnosis
+  let currentShortcuts = shortcuts
   const listeners = new Set<() => void>()
   const connectionListeners = new Set<() => void>()
   const diagnosisListeners = new Set<() => void>()
   const reconnect = vi.fn()
   const renderSlot = vi.fn(
-    ((key: string, _owner: unknown, opts?: { only?: string }) => {
+    ((key: string, _owner: unknown, opts?: { only?: string; fallback?: ReactNode }) => {
       if (key === 'settings.section') {
         return sectionContent?.(opts?.only ?? 'all') ?? <div data-testid={`section-${opts?.only ?? 'all'}`} />
       }
-      return SEAT_CONTENT[key]
+      return SEAT_CONTENT[key] ?? opts?.fallback
     }) as SettingsRootComponentProps['renderSlot'],
   )
-  const activeId = SessionId('active-session')
+  const renderFactorySlot = vi.fn(
+    ((name: string, factoryProps: { id: string }) =>
+      name === 'settings.section.view'
+        ? (sectionContent?.(factoryProps.id) ?? <div data-testid={`section-${factoryProps.id}`} />)
+        : null) as SettingsRootComponentProps['renderFactorySlot'],
+  )
+  const activeId = brandString<SessionId>('active-session')
   const sessions: SessionListState = {
     ids: [activeId],
     byId: {
@@ -123,6 +146,8 @@ function mount({
     useSessionStatus,
     usePanelInfo, useSessionRetainInfo: () => undefined, useResource,
     useWorkspaces: unusedHook,
+    ...allowAllAccess,
+    useContextMenu: contextMenuHook(),
     wide,
     reconnect,
     openDesktopUpdate: () => {},
@@ -167,6 +192,8 @@ function mount({
       return select(current)
     },
     renderSlot,
+    renderFactorySlot,
+    useShortcuts: select => select(currentShortcuts),
   }
   const view = render(<SettingsRoot {...props} />)
   const bump = (next: Row[]) => {
@@ -191,9 +218,22 @@ function mount({
     desktopUpdate = next
     view.rerender(<SettingsRoot {...props} />)
   }
+  const setWide = (next: boolean) => { view.rerender(<SettingsRoot {...props} wide={next} />) }
+  const setShortcuts = (next: readonly ShortcutCatalogEntry[]) => {
+    currentShortcuts = next
+    view.rerender(<SettingsRoot {...props} />)
+  }
+  /** Turn the mounted Session blank, which is what makes an onboarding step appear. */
+  const setOnboardingActive = (next: boolean) => {
+    const session = sessions.byId[activeId]
+    if (session === undefined) throw new Error('expected the mounted Session')
+    act(() => { sessions.byId[activeId] = { ...session, blank: next } })
+    view.rerender(<SettingsRoot {...props} />)
+  }
   return {
-    view, renderSlot, bump, listeners, reconnect, setConnectionState, setConnectionDiagnosis,
-    diagnosisListeners, setDesktopUpdate, close,
+    view, renderSlot, renderFactorySlot, bump, listeners, reconnect,
+    setConnectionState, setConnectionDiagnosis, diagnosisListeners,
+    setDesktopUpdate, setShortcuts, setOnboardingActive, setWide, close,
   }
 }
 
@@ -407,10 +447,10 @@ describe('SettingsSurface close paths', () => {
     expect(screen.getByRole('dialog')).toBeTruthy()
   })
 
-  it('lands focus on the close button when the dialog opens', () => {
+  it('lands focus on the active nav button when the dialog opens', () => {
     mount()
     openPanel()
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close' }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'General' }))
   })
 })
 
@@ -434,20 +474,29 @@ describe('SettingsSurface navigation', () => {
         { id: 'dynamic', order: 23, label: 'Dynamic' },
         { id: 'plugins', order: 30, label: 'Plugins' },
         { id: 'archived-sessions', order: 40, label: 'Archived sessions' },
-        { id: 'contributed', order: 50, label: 'Contributed' },
+        { id: 'remote-connection', order: 50, label: 'Remote connection' },
+        { id: 'contributed', order: 60, label: 'Contributed' },
       ],
     })
     openPanel()
-    // Glyphs carry no id of their own, so the drawn paths are what tells them apart.
-    const glyphs = ['General', 'Models', 'Agent presets', 'Orchestration', 'Permissions', 'Dynamic', 'Plugins', 'Archived sessions', 'Contributed']
+    // Glyphs carry no id of their own, so the drawn paths / sprite refs tell them apart.
+    const glyphs = ['General', 'Models', 'Agent presets', 'Orchestration', 'Permissions', 'Dynamic', 'Plugins', 'Archived sessions', 'Remote connection', 'Contributed']
       .map(name => screen.getByRole('button', { name }).querySelector('svg')?.innerHTML)
 
     expect(glyphs.every(glyph => glyph !== undefined && glyph !== '')).toBe(true)
     // The ids the shell names get their own glyph — no two share, and the
-    // fork's four operator sections never fall back to the settings gear.
-    expect(new Set(glyphs.slice(0, 8)).size).toBe(8)
+    // fork's operator sections never fall back to the settings gear.
+    expect(new Set(glyphs.slice(0, 9)).size).toBe(9)
     // Every other section — including one this package never heard of — shares the gear.
-    expect(glyphs[8]).toBe(glyphs[0])
+    expect(glyphs[9]).toBe(glyphs[0])
+
+    // Each product glyph names its sprite symbol id in data-icon.
+    const productIcons = ['General', 'Models', 'Agent presets', 'Plugins', 'Archived sessions', 'Remote connection', 'Contributed']
+      .map(name => screen.getByRole('button', { name }).querySelector('svg')?.getAttribute('data-icon'))
+    expect(productIcons.every(icon => icon !== undefined && icon !== '')).toBe(true)
+    expect(new Set(productIcons.slice(0, 6)).size).toBe(6)
+    expect(productIcons[5]).toBe('dsw-icon-remote-connection-outline-medium')
+    expect(productIcons[6]).toBe(productIcons[0])
   })
 
   it('switches the rendered section on nav click', () => {
@@ -478,6 +527,9 @@ describe('SettingsSurface navigation', () => {
     })
     expect(screen.getByRole('dialog')).toBeTruthy()
     expect(screen.getByTestId('section-models')).toBeTruthy()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Models' }))
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ block: 'nearest', inline: 'nearest' })
+    expect(scrollIntoView.mock.instances.at(-1)).toBe(document.activeElement)
 
     cleanup()
     const inactive = mount({ onboardingActive: false }).renderSlot.mock.calls
@@ -517,6 +569,16 @@ describe('SettingsSurface navigation', () => {
     expect(idle.close).not.toHaveBeenCalled()
   })
 
+  it('takes the panel down when an onboarding step appears beneath it', () => {
+    // The step marks #root inert and owns the viewport; leaving the modal open
+    // would pit two modal owners against each other.
+    const { setOnboardingActive } = mount({ onboardingActive: false })
+    openPanel()
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    setOnboardingActive(true)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('paints no takeover chrome of its own around the mounted step', () => {
     // The chrome (mask, opaque stage, #root inert) belongs to the step via
     // the step-owned dialog surface — a mounted-but-deciding step that
@@ -542,12 +604,11 @@ describe('SettingsSurface navigation', () => {
     expect(screen.getByTestId('section-general')).toBeTruthy()
   })
 
-  it('renders an empty content column when the ledger is empty', () => {
-    const { renderSlot } = mount({ rows: [] })
+  it('renders an empty content column and focuses the title when the ledger is empty', () => {
+    const { renderFactorySlot } = mount({ rows: [] })
     openPanel()
     expect(screen.getByRole('dialog')).toBeTruthy()
-    const sectionCalls = renderSlot.mock.calls.filter(c => c[0] === 'settings.section')
-    expect(sectionCalls).toHaveLength(0)
+    expect(renderFactorySlot).not.toHaveBeenCalled()
   })
 
   it('drops the ledger subscription on unmount', () => {
@@ -647,4 +708,77 @@ describe('SettingsRoot compact page', () => {
     fireEvent.click(document.querySelector('[data-settings-mobile-control]')!)
     expect(document.activeElement).toBe(trigger)
   })
+})
+
+it('explicitly reopens one onboarding editor during an existing session', () => {
+  const { renderSlot } = mount({ onboardingActive: false })
+  const launcher = renderSlot.mock.calls.find(call => call[0] === 'settings.launcher')
+  act(() => { (launcher?.[1] as { openOnboarding: (id: string) => void }).openOnboarding('credential') })
+  const call = renderSlot.mock.calls.filter(call => call[0] === 'settings.onboarding').at(-1)
+  expect(call?.[1]).toMatchObject({ stepId: 'credential', explicit: true })
+  act(() => { (call?.[1] as { complete: () => void }).complete() })
+  renderSlot.mockClear()
+  expect(screen.queryByTestId('onboarding')).toBeNull()
+})
+
+it('opens Account from the contributed sidebar launcher', () => {
+  const { renderSlot } = mount({ rows: [{ id: 'account', order: -10, label: 'Account' }] })
+  const launcher = renderSlot.mock.calls.find(call => call[0] === 'settings.launcher')!
+  expect(launcher[1]).toMatchObject({ settingsOpen: false })
+  act(() => { (launcher[1] as { openSettings: () => void }).openSettings() })
+  expect(screen.getByTestId('section-account')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Account' }).querySelector('svg')).not.toBeNull()
+  expect(renderSlot.mock.calls.filter(call => call[0] === 'settings.launcher').at(-1)?.[1]).toMatchObject({ settingsOpen: true })
+  fireEvent.keyDown(document, { key: 'Escape' })
+  expect(renderSlot.mock.calls.filter(call => call[0] === 'settings.launcher').at(-1)?.[1]).toMatchObject({ settingsOpen: false })
+})
+
+it('opens the section requested by the contributed sidebar launcher', () => {
+  const { renderSlot } = mount({ rows: [{ id: 'general', order: 0, label: 'General' }, { id: 'account', order: 1, label: 'Account' }] })
+  const launcher = renderSlot.mock.calls.find(call => call[0] === 'settings.launcher')!
+  act(() => { (launcher[1] as { openSettings: (sectionId?: string) => void }).openSettings('account') })
+  expect(screen.getByTestId('section-account')).toBeTruthy()
+  expect(screen.queryByTestId('section-general')).toBeNull()
+})
+
+it('shows the effective settings binding on focus and exposes it to assistive technology', () => {
+  mount({ shortcuts: [{ id: 'settings.open' as ShortcutCommandId, label: 'Open settings', aliases: [], keys: ['⌘', ','], aria: 'Meta+,', binding: { code: 'Comma', modifiers: ['meta'] }, modified: false, conflicts: [], issue: null }] })
+  const trigger = screen.getByRole('button', { name: 'Settings' })
+  expect(trigger.getAttribute('aria-keyshortcuts')).toBe('Meta+,')
+  fireEvent.focus(trigger)
+  expect(screen.getByRole('tooltip').getAttribute('aria-label')).toBe('Settings ⌘ ,')
+})
+
+it('passes current Settings key labels to the launcher and removes them when unbound', () => {
+  const row: ShortcutCatalogEntry = { id: 'settings.open' as ShortcutCommandId, label: 'Open settings', aliases: [], keys: ['⌘', ','], aria: 'Meta+,', binding: { code: 'Comma', modifiers: ['meta'] }, modified: false, conflicts: [], issue: null }
+  const { renderSlot, setShortcuts } = mount({ shortcuts: [row] })
+  const launcher = () => renderSlot.mock.calls.filter(call => call[0] === 'settings.launcher').at(-1)?.[1]
+  expect(launcher()).toMatchObject({ settingsShortcut: { keys: ['⌘', ','], aria: 'Meta+,' } })
+
+  setShortcuts([{ ...row, keys: ['Ctrl', 'Shift', 'S'], aria: 'Control+Shift+S', binding: { code: 'KeyS', modifiers: ['control', 'shift'] }, modified: true }])
+  expect(launcher()).toMatchObject({ settingsShortcut: { keys: ['Ctrl', 'Shift', 'S'], aria: 'Control+Shift+S' } })
+
+  setShortcuts([{ ...row, keys: [], aria: undefined, binding: null, modified: true }])
+  expect(launcher()).not.toHaveProperty('settingsShortcut')
+})
+
+it('renders the notice row before the launcher row and opens the requested section', () => {
+  const { renderSlot } = mount({ rows: [{ id: 'general', order: 0, label: 'General' }, { id: 'account', order: 1, label: 'Account' }] })
+  const notice = screen.getByText('Account notice').parentElement!
+  expect(notice.nextElementSibling?.contains(screen.getByRole('button', { name: 'Settings' }))).toBe(true)
+  const owner = renderSlot.mock.calls.find(call => call[0] === 'settings.notice')!
+  act(() => { (owner[1] as { openSettings: (sectionId?: string) => void }).openSettings('account') })
+  expect(screen.getByTestId('section-account')).toBeTruthy()
+})
+
+it('hides the notice row in the collapsed rail and keeps the same node', () => {
+  const { setWide } = mount()
+  const notice = screen.getByText('Account notice').parentElement!
+  expect(notice.hidden).toBe(false)
+  setWide(false)
+  expect(screen.getByText('Account notice').parentElement).toBe(notice)
+  expect(notice.hidden).toBe(true)
+  setWide(true)
+  expect(screen.getByText('Account notice').parentElement).toBe(notice)
+  expect(notice.hidden).toBe(false)
 })

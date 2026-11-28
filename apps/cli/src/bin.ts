@@ -13,6 +13,13 @@ import { resolveCliHome } from './version-identity.ts'
 import { parseDshArgs } from './args.ts'
 import { reportStartupFailure } from './startup-diagnostics.ts'
 import { resolveDshVersionLine } from './version-identity.ts'
+import type { RunProfileOptions } from './profile-boot.ts'
+
+/** Installation-owned dependencies supplied by a packaged CLI launcher. */
+export type RunCliOptions = Pick<RunProfileOptions, 'packageManager'> & {
+  /** Permit plugin commands for Desktop's existing profile; reserved for its installed carrier. */
+  manageDesktopProfile?: boolean
+}
 
 /**
  * Run the standalone `scripts/doctor.mjs` diagnostic with this process's Node
@@ -34,15 +41,17 @@ async function runDoctor(args: readonly string[]): Promise<never> {
 
 /**
  * Run the public dsh command-line interface.
+ * @param options - Package runtime and Desktop profile access supplied by the installation.
  * @returns a promise that settles when the selected command mode finishes.
  */
-export async function runCli(): Promise<void> {
+export async function runCli(options: RunCliOptions = {}): Promise<void> {
   const [command, ...commandArgs] = process.argv.slice(2)
   if (command === 'doctor') await runDoctor(commandArgs)
   const version = getDshRuntimeVersion()
+  const { manageDesktopProfile, ...profileOptions } = options
   // The launcher flag prints the installed release identity; the package
   // version alone cannot distinguish rolling installs from a source checkout.
-  const invocation = parseDshArgs(process.argv.slice(2), resolveDshVersionLine({ packageVersion: version }))
+  const invocation = parseDshArgs(process.argv.slice(2), resolveDshVersionLine({ packageVersion: version }), manageDesktopProfile)
 
   switch (invocation.mode) {
     case 'profile': {
@@ -64,6 +73,7 @@ export async function runCli(): Promise<void> {
           fromDefaultProfile: invocation.fromDefaultProfile,
           patchFiles: invocation.patches,
           args: invocation.args,
+          ...profileOptions,
         })
       } catch (error) {
         if (!(error instanceof StartupError)) throw error
@@ -74,7 +84,7 @@ export async function runCli(): Promise<void> {
     }
     case 'plugin': {
       const { runPlugin } = await import('./plugin.ts')
-      process.exit(await runPlugin(invocation.profile, invocation.args))
+      process.exit(await runPlugin(invocation.profile, invocation.args, options.packageManager))
       break
     }
     case 'restart': {

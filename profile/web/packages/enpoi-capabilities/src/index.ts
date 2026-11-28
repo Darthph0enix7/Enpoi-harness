@@ -27,6 +27,7 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 import Schema from '@deepseek-ai/schemastery'
+import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
 import { readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
 import type { CapabilitiesState } from './types'
 import { KNOWN_CAPABILITIES, PROTECTED_CAPABILITIES } from './types'
@@ -35,7 +36,7 @@ import { filterSkillCatalogMessages } from './catalog'
 import { evaluateToolCall } from './enforcement'
 import {
   resolvePolicy, grantProposalFor, grantProposalForOutcome, standingGrantRecord, agentRoleOf, reviewerSeatOf, mcpServerNameOf, mcpPolicyRemovalOps,
-  SHIPPED_TOOL_DEFAULTS, SHIPPED_BASH_PATTERNS, advertisedToolNames, isFullAccessMode, FULL_ACCESS_ASK_REASON, REVIEW_RUN_TOOL, seatToolDenyFor,
+  SHIPPED_TOOL_DEFAULTS, SHIPPED_BASH_PATTERNS, isFullAccessMode, FULL_ACCESS_ASK_REASON, REVIEW_RUN_TOOL, seatToolDenyFor,
   type AgentLike, type PermissionPolicyConfig, type GrantProposal, type StandingGrant,
 } from './policy'
 import { canFenceMcpWrites, type McpCatalogSettings, type SettingsPathOp } from './mcp-tools'
@@ -51,6 +52,7 @@ import {
   type CapabilityOverrideKind, type CapabilityOverrideRecord,
 } from './capability-overrides'
 import { stripUnavailableToolGuidance } from './prompt-honesty'
+import { surfaceDenySet } from './surface'
 import { installSearchNudge } from './search-nudge'
 import { installReviewRunTool } from './review-run'
 import { createApprovalParkJournal } from './approval-parks'
@@ -73,9 +75,6 @@ import {
 
 /** Last published catalog entry names per session (dedupe of no-op updates). */
 const publishedCatalog = new Map<string, string>()
-
-/** Last logged on-demand surface signature (dedupe of repeated assemble passes). */
-let lastOnDemandSurfaceSignature: string | undefined
 
 export const name = 'enpoi-capabilities'
 export const inject = ['tools', 'systemPrompt', 'settings', 'timer']
@@ -361,8 +360,8 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
 
   /**
    * Late-bound session-mount accessor: the mcp-client import block owns the
-   * machinery, while the assemble filter and the pre-execute listener (both
-   * registered synchronously) read it lazily.
+   * machinery, while the per-step surface restriction and the pre-execute
+   * listener (both registered synchronously) read it lazily.
    */
   let sessionMountsAccess: {
     catalog: () => Record<string, McpServerRecord>
@@ -448,93 +447,213 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
     return effectiveCapabilitiesState(defaults, readOverrides(session as OverrideSessionLike))
   }
 
-  // 1b. Invariant B1b: Disabled tools are STRIPPED from the model-facing tool
-  // schema entirely (zero token cost, no instruction-following risk). The
-  // system-prompt/assemble waterfall carries the assembled tool list; we
-  // filter out every disabled tool (minus the I15 protected set) so the model
-  // never sees the schema, never attempts the call, and never wastes tokens.
-  // 1c. Same surface, approval honesty: a tool whose effective policy resolves
-  // `deny` can never run in ANY mode (denies terminate in resolvePolicy and are
-  // never cardable), so it is absent from the advertised surface — never shown
-  // and then refused. An `ask` stays visible: it is answerable by the human
-  // card, by the parent for a forwarded child ask, or by the session's own
-  // Full-access mode. The B1 guard stays as the execution-time backstop for
-  // in-flight turns.
-  // 1d. Same surface, prompt honesty: the wire list and the prompt TEXT stay in
-  // lockstep — a section may only name a tool the final surface advertises
-  // (the stale `job_output` guidance that burned a council debater four calls).
-  const disposeAssemble = ctx.on('system-prompt/assemble', (async (_assembly: unknown, context: unknown, next: () => Promise<unknown>) => {
-    const assembled = (await next()) as {
-      tools?: Array<{ name: string }>
-      sections?: Array<{ name: string; order: number; text: string; interpolate?: boolean }>
+  // 1b. Invariant B1b/B1c: the model-facing tool surface is upstream's per-step
+  // selection — `Agent.preStep` resolves `tools.resolve({ agent, ... })` from
+  // `ToolsService.view(agent).visible`, which applies every `tools.restrict()`
+  // along the agent scope chain. `PromptPresentation` no longer carries a tool
+  // list, so the old assemble-pass schema strip is a silent no-op. We register
+  // the effective deny set as a LIVE SCOPED RESTRICTION on each agent instead:
+  // the view is recomputed on every step, so a refresh is only needed when the
+  // session's inputs change (capability overrides, settings, MCP world, role,
+  // sandbox mode). Guarantees restored:
+  //   - capability-disabled tools (minus the I15 PROTECTED set) are restricted
+  //     away, so the model never sees a schema it cannot run;
+  //   - a tool whose effective policy resolves `deny` can never run in ANY
+  //     mode (denies terminate in resolvePolicy and are never cardable), so it
+  //     is absent from the advertised surface — never shown and then refused.
+  //     An `ask` stays visible: it is answerable by the human card, by the
+  //     parent for a forwarded child ask, or by the session's own Full-access
+  //     mode;
+  //   - the seat/role deny (`SHIPPED_SEAT_TOOL_DENY`) and the read-only veto
+  //     list (incl. the mutating `peer_*` controls) are restricted away;
+  //   - tools of an MCP server outside the session's world are restricted away
+  //     (a switched-off server the session did not pull in is invisible).
+  // Execution keeps the same guarantees (B1 guard + tools/pre-execute), and
+  // nested `run_code` subcalls resolve through the same step admission.
+  // The creator-seat tool GROUP attach rule stays where it lives: the group is
+  // attached for the creator seat only, and this restriction adds the matching
+  // execution veto for the other seats without changing the attach surface.
+
+  /** A live agent as the surface installer reads it (structural). */
+  type SurfaceAgentLike = AgentLike & {
+    id?: string
+    ctx?: { tools?: { restrict?: (filter: { deny: string[] }) => () => void } }
+    session?: { id?: string }
+  }
+
+  /** One installed restriction and the signature that produced it. */
+  const surfaceRestrictions = new Map<string, { dispose: () => void; signature: string }>()
+
+  /** Re-entry guard: installing a restriction emits `tools/change`. */
+  let surfaceRefreshActive = false
+
+  /** Every globally registered tool name (the policy universe). */
+  function surfaceUniverse(): string[] {
+    try {
+      return ctx.tools.definitions().map(tool => tool.name)
+    } catch {
+      return []
     }
-    if (!Array.isArray(assembled.tools)) return assembled
-    const scopeForCaps = (context as { scope?: { session?: { id?: string } } } | undefined)?.scope
-    const state = effectiveStateFor(scopeForCaps?.session)
-    const disabled = new Set(
-      Object.entries(state.tools)
-        .filter(([id, enabled]) => !enabled && !PROTECTED_CAPABILITIES.has(id))
-        .map(([id]) => id),
-    )
-    let kept = disabled.size === 0 ? assembled.tools : assembled.tools.filter(tool => !disabled.has(tool.name))
-    const scope = (context as { scope?: AgentLike & { session?: { id?: string } } } | undefined)?.scope
-    // 1e. Approval-mode honesty, both directions (the corrected model,
-    // 2026-09-28): a tool whose effective policy resolves `deny` can never run
-    // — the executor hard-denies every call — so it is absent from every
-    // advertised surface (hide, never show-then-refuse). An `ask` stays
-    // visible because it is answerable: the human card, the forwarded child
-    // path, or the session's own Full-access mode. The B1 guard stays as the
-    // execution-time backstop for in-flight turns.
-    const advertise = new Set(advertisedToolNames(kept.map(tool => tool.name), readApprovalPolicy(scope)?.policy, {
-      agent: askingAgentOf({ agent: scope }),
-      config: readPermissionConfig(),
-      sandboxMode: readSandboxMode(scope),
-      mcpServerNames: readMcpServerNames() ?? [],
-    }))
-    if (advertise.size < kept.length) kept = kept.filter(tool => advertise.has(tool.name))
-    // 1f. MCP honesty: a server's tools are absent from a session unless the
-    // server is in that session's MCP world — the default world (master-on
-    // always-on) or a pull (skill `mcp:` hint, explicit mount, session switch).
-    // A switched-off server the session has not pulled in is therefore absent
-    // from its surface ("the agent doesn't even see it"). Model-visible ⟺ in
-    // world ⟺ logged: the drop is announced once per surface signature.
-    const scopeSession = (scope as { session?: { id?: string } } | undefined)?.session
-    if (sessionMountsAccess !== undefined && scopeSession !== undefined && typeof scopeSession.id === 'string') {
-      const world = sessionMountsAccess.world(scopeSession as { id: string })
-      const hidden = new Set(
+  }
+
+  /**
+   * The deny set that must hold for one agent: capability toggles, effective
+   * policy deny, seat/role deny, the read-only veto, and the MCP world.
+   * @param agent - the live agent whose surface is being derived.
+   * @returns sorted tool names to remove from this agent's model surface.
+   */
+  function computeSurfaceDeny(agent: SurfaceAgentLike): string[] {
+    const session = agent.session
+    let mcpHiddenServers: Set<string> | undefined
+    if (sessionMountsAccess !== undefined && typeof session?.id === 'string') {
+      const world = sessionMountsAccess.world(session as { id: string })
+      mcpHiddenServers = new Set(
         Object.entries(sessionMountsAccess.catalog())
           .filter(([id]) => !world.has(id))
           .map(([id, def]) => serverNameOf(id, def)),
       )
-      if (hidden.size > 0) {
-        const before = kept.length
-        kept = kept.filter(tool => {
-          const server = mcpServerOfToolName(tool.name)
-          return server === undefined || !hidden.has(server)
-        })
-        if (kept.length !== before) {
-          const signature = `session=${scopeSession.id} hidden=[${[...hidden].join(',')}]`
-          if (signature !== lastOnDemandSurfaceSignature) {
-            lastOnDemandSurfaceSignature = signature
-            process.stderr.write(`[enpoi-capabilities] mcp world surface: ${signature}\n`)
-          }
-        }
+    }
+    return surfaceDenySet({
+      universe: surfaceUniverse(),
+      capabilityTools: effectiveStateFor(session).tools,
+      role: askingAgentOf({ agent }),
+      config: readPermissionConfig(),
+      approvalPolicy: readApprovalPolicy(agent)?.policy,
+      sandboxMode: readSandboxMode(agent),
+      seatToolDenyDocument: readSeatToolDeny(),
+      mcpServerNames: readMcpServerNames() ?? [],
+      ...mcpHiddenServers !== undefined ? { mcpHiddenServers } : {},
+    })
+  }
+
+  /** Refresh one agent's live restriction; a no-op while nothing changed. */
+  function refreshSurfaceRestriction(agent: SurfaceAgentLike): void {
+    if (surfaceRefreshActive) return
+    const id = typeof agent.id === 'string' && agent.id !== '' ? agent.id : agent.session?.id
+    if (typeof id !== 'string' || id === '') return
+    surfaceRefreshActive = true
+    try {
+      const previous = surfaceRestrictions.get(id)
+      let deny: string[]
+      try {
+        deny = computeSurfaceDeny(agent)
+      } catch (error) {
+        process.stderr.write(`[enpoi-capabilities] surface derivation failed for ${id}: ${String(error)}\n`)
+        return
       }
+      const signature = deny.join('\u0000')
+      if (previous?.signature === signature) return
+      if (deny.length === 0) {
+        surfaceRestrictions.delete(id)
+        previous?.dispose()
+        return
+      }
+      const tools = agent.ctx?.tools
+      if (tools?.restrict === undefined) return
+      let dispose: () => void
+      try {
+        dispose = tools.restrict({ deny })
+      } catch (error) {
+        process.stderr.write(`[enpoi-capabilities] surface restriction failed for ${id}: ${String(error)}\n`)
+        return
+      }
+      surfaceRestrictions.set(id, { dispose: () => dispose(), signature })
+      // Install before lifting the previous set so there is never a visible gap.
+      previous?.dispose()
+    } finally {
+      surfaceRefreshActive = false
+    }
+  }
+
+  /** Refresh every live agent's restriction (settings / tool-registry change). */
+  function refreshAllSurfaceRestrictions(): void {
+    const agents = ctx.get('agents') as { list?: () => SurfaceAgentLike[] } | undefined
+    let live: SurfaceAgentLike[]
+    try {
+      live = agents?.list?.() ?? []
+    } catch {
+      return
+    }
+    for (const agent of live) refreshSurfaceRestriction(agent)
+  }
+
+  /** Refresh the live agent owning one session id, when it exists. */
+  function refreshSurfaceForSession(sessionId: unknown): void {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    const agents = ctx.get('agents') as {
+      get?: (id: string) => SurfaceAgentLike | undefined
+      list?: () => SurfaceAgentLike[]
+    } | undefined
+    const agent = agents?.get?.(sessionId) ?? agents?.list?.().find(candidate => candidate.session?.id === sessionId)
+    if (agent !== undefined) refreshSurfaceRestriction(agent)
+  }
+
+  ctx.on('agent/created', ((payload: { agent?: SurfaceAgentLike }) => {
+    if (payload?.agent !== undefined) refreshSurfaceRestriction(payload.agent)
+  }) as (...args: unknown[]) => unknown)
+  // Refresh at every turn boundary: `setPhase(running)` emits before the loop's
+  // first pre-step, so the step's `tools.resolve()` already sees the new set.
+  ctx.on('agent/status', ((payload: { agent?: SurfaceAgentLike; status?: string }) => {
+    if (payload?.status === 'running' && payload.agent !== undefined) refreshSurfaceRestriction(payload.agent)
+  }) as (...args: unknown[]) => unknown)
+  ctx.on('agent/disposed', ((payload: { agent?: SurfaceAgentLike }) => {
+    const id = payload?.agent?.id ?? payload?.agent?.session?.id
+    if (typeof id !== 'string') return
+    const record = surfaceRestrictions.get(id)
+    surfaceRestrictions.delete(id)
+    record?.dispose()
+  }) as (...args: unknown[]) => unknown)
+  // A tool registration/removal or another scope's restriction change can alter
+  // this agent's universe; signatures make the sweep a no-op when nothing moved.
+  ctx.on('tools/change', (() => refreshAllSurfaceRestrictions()) as (...args: unknown[]) => unknown)
+  // Session inputs that feed the surface: capability overrides, MCP mounts,
+  // sandbox mode, and approval policy all re-derive this session's deny set.
+  ctx.on('session/event', ((session: { id?: string }, event: { type?: string }) => {
+    if (event?.type === 'capabilities/overrides'
+      || event?.type === 'mcp/mounts'
+      || event?.type === 'sandbox/mode'
+      || event?.type === 'approval/policy'
+      || event?.type === 'agent-preset/selected') {
+      refreshSurfaceForSession(session?.id)
+    }
+  }) as (...args: unknown[]) => unknown)
+  ctx.on('settings/document-updated', ((ns: unknown) => {
+    if (String(ns) === ORCH_NS) refreshAllSurfaceRestrictions()
+  }) as (...args: unknown[]) => unknown)
+
+  // 1d. Same surface, prompt honesty: a prompt section may only name a tool the
+  // step's final surface advertises (the stale `job_output` guidance that
+  // burned a council debater four calls). The wire list is selected upstream,
+  // so the advertised set comes from the step's resolved admission
+  // (`context.toolSet`) — exactly what the executor described to the model.
+  const disposeAssemble = ctx.on('system-prompt/assemble', (async (_assembly: unknown, context: unknown, next: () => Promise<unknown>) => {
+    const assembled = (await next()) as {
+      sections?: Array<{ name: string; order: number; text: string; interpolate?: boolean }>
+    }
+    if (!Array.isArray(assembled.sections)) return assembled
+    const assembleContext = context as {
+      scope?: AgentLike
+      toolSet?: { view: (scope: unknown) => ReadonlyMap<string, unknown> }
+    } | undefined
+    const scope = assembleContext?.scope
+    let advertised: Set<string>
+    try {
+      const definitions = ctx.tools.definitions(scope as never, assembleContext?.toolSet as never)
+      advertised = new Set(definitions.map(tool => tool.name))
+    } catch {
+      return assembled
     }
     // The mention dictionary is the whole registry, not the surviving list: a
     // section naming a REMOVED tool must be pruned too, and the removed name
-    // only exists in the registry view.
-    const vocabulary = new Set(ctx.tools.schemas().map(tool => tool.name))
-    const advertised = new Set(kept.map(tool => tool.name))
-    const sections = Array.isArray(assembled.sections)
-      ? stripUnavailableToolGuidance(assembled.sections, advertised, vocabulary)
-      : assembled.sections
-    const toolsChanged = kept !== assembled.tools
-    const sectionsChanged = sections !== undefined && sections !== assembled.sections
-    if (!toolsChanged && !sectionsChanged) return assembled
-    return { ...assembled, tools: kept, sections }
+    // only exists in the registry view. A denied presentation transport
+    // (`run_code`) is never a registry entry, so add it explicitly: its own
+    // `tools:ptc-only` guidance must not tell the model to call a vetoed tool.
+    const vocabulary = new Set(ctx.tools.definitions().map(tool => tool.name))
+    if (scope !== undefined && ctx.tools.denies(RUN_CODE_NAME, scope as never)) vocabulary.add(RUN_CODE_NAME)
+    const sections = stripUnavailableToolGuidance(assembled.sections, advertised, vocabulary)
+    return { ...assembled, sections }
   }) as (...args: unknown[]) => unknown)
-  ctx.effect(() => disposeAssemble, 'enpoi-capabilities: tool schema strip')
+  ctx.effect(() => disposeAssemble, 'enpoi-capabilities: prompt-surface honesty')
 
   // 2. MCP mounting (B5): capabilities.mcp[id]===true spawns a live mcp-client
   //     fiber for the server catalog entry (enpoi-orchestration.mcpServers) —

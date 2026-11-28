@@ -42,6 +42,14 @@ const LIMITS = {
   mediaTypes: ['image/png'] as const,
 }
 
+const STORED_REF: ImageAttachmentRef = {
+  attachmentId: 'stored-1' as ImageAttachmentRef['attachmentId'],
+  mediaType: 'image/png',
+  bytes: 8,
+  width: 2,
+  height: 2,
+}
+
 /** Delegation double: records the exact saveImages batch and answers ordered refs. */
 function storeOf(limits: ImageAttachmentLimits = LIMITS) {
   const mocks = {
@@ -341,5 +349,73 @@ describe('canonicalDurablePromptParts', () => {
     expect(() => canonicalDurablePromptParts(lookup, [
       { type: 'image-ref', attachment: { ...IMAGE_REF, mediaType: 'image/tiff' as never } },
     ])).toThrow(expect.objectContaining({ code: 'INVALID_ATTACHMENT_REF' }))
+  })
+  it('passes stored images through in part order and stores only the encoded ones', async () => {
+    const { store, mocks } = storeOf()
+    // The stored upload's 4 bytes and the encoded byte fill the budget exactly; the normalized 8 bytes do not count.
+    Object.defineProperty(store, 'imageLimits', { value: { maxImagesPerMessage: 2, maxMessageImageBytes: 5 } })
+    await expect(store.admitPromptContent([
+      { type: 'image', attachment: STORED_REF, encodedBytes: 4 },
+      { type: 'text', text: 'between' },
+      { type: 'image', mediaType: 'image/png', data: 'AQ==' },
+    ])).resolves.toEqual([
+      { type: 'image', attachment: STORED_REF },
+      { type: 'text', text: 'between' },
+      { type: 'image', attachment: { attachmentId: 'att-1', mediaType: 'image/png', bytes: 1, width: 1, height: 1 } },
+    ])
+    expect(mocks.saveImages).toHaveBeenCalledTimes(1)
+    expect((mocks.saveImages.mock.calls[0]?.[0] as readonly SaveImageAttachment[]).length).toBe(1)
+  })
+
+  it('refuses a stored image whose durable object is missing before storing anything', async () => {
+    const { store, mocks } = storeOf()
+    const stale: ImageAttachmentRef = {
+      attachmentId: 'stale-stored' as ImageAttachmentRef['attachmentId'],
+      mediaType: 'image/png', bytes: 8, width: 2, height: 2,
+    }
+    const exists = vi.fn().mockResolvedValue(false)
+    Object.defineProperty(store, 'imageExists', { value: exists })
+    try {
+      await expect(store.admitPromptContent([
+        { type: 'image', attachment: stale, encodedBytes: 8 },
+        { type: 'image', mediaType: 'image/png', data: PNG },
+      ])).rejects.toMatchObject({
+        code: 'ATTACHMENT_NOT_FOUND',
+        attachmentId: 'stale-stored',
+      })
+      expect(exists).toHaveBeenCalledWith(stale, undefined)
+      expect(mocks.saveImages).not.toHaveBeenCalled()
+    } finally {
+      expect(exists).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('counts stored images toward the image-count limit before storing anything', async () => {
+    const { store, mocks } = storeOf()
+    Object.defineProperty(store, 'imageLimits', { value: { maxImagesPerMessage: 1, maxMessageImageBytes: 100 } })
+    await expect(store.admitPromptContent([
+      { type: 'image', attachment: STORED_REF, encodedBytes: 1 },
+      { type: 'image', mediaType: 'image/png', data: 'AQ==' },
+    ])).rejects.toMatchObject({ code: 'TOO_MANY_IMAGES' })
+    await expect(store.admitPromptContent([
+      { type: 'image', attachment: STORED_REF, encodedBytes: 1 },
+      { type: 'image', attachment: { ...STORED_REF, attachmentId: 'stored-2' as ImageAttachmentRef['attachmentId'] }, encodedBytes: 1 },
+    ])).rejects.toMatchObject({ code: 'TOO_MANY_IMAGES' })
+    expect(mocks.saveImages).not.toHaveBeenCalled()
+  })
+
+  it('counts stored upload bytes with encoded bytes toward the message byte limit before storing anything', async () => {
+    const { store, mocks } = storeOf()
+    Object.defineProperty(store, 'imageLimits', { value: { maxImagesPerMessage: 4, maxMessageImageBytes: 5 } })
+    // Two 3-byte uploads each fit alone; together they exceed one message.
+    await expect(store.admitPromptContent([
+      { type: 'image', attachment: STORED_REF, encodedBytes: 3 },
+      { type: 'image', attachment: { ...STORED_REF, attachmentId: 'stored-2' as ImageAttachmentRef['attachmentId'] }, encodedBytes: 3 },
+    ])).rejects.toMatchObject({ code: 'IMAGES_TOO_LARGE' })
+    await expect(store.admitPromptContent([
+      { type: 'image', attachment: STORED_REF, encodedBytes: 3 },
+      { type: 'image', mediaType: 'image/png', data: PNG },
+    ])).rejects.toMatchObject({ code: 'IMAGES_TOO_LARGE' })
+    expect(mocks.saveImages).not.toHaveBeenCalled()
   })
 })

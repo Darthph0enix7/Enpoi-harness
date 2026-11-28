@@ -1,25 +1,26 @@
-/**
- * Agent-scoped model selection shared by runtime entry points.
+/** Agent-owned model selection, its durable projection, and scoped selection overrides.
  * @module @deepseek-ai/dsh-agent/model-selection
  */
-
 import type { Context } from '@deepseek-ai/cordis'
-import type { LlmCallConfig, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import type { LlmCallConfig } from '@deepseek-ai/dsh-llm'
+import type { Model, AgentOptions } from './runtime-types.ts'
+import type { ModelSelection } from './types.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm/types'
+import type { Session, EpochHeader } from '@deepseek-ai/dsh-session'
+import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
+import { z } from 'zod'
 
-/** Complete provider, model, chain, and optional reasoning effort selected for one live Agent. */
-export interface ModelSelection {
-  /** Registered provider route. */
-  provider: string
-  /** Provider-owned model id. */
-  model: string
-  /**
-   * Optional model-group id whose links route this Agent's requests. The
-   * provider/model pair is the group's active link; an unknown or absent group
-   * keeps single-model routing.
-   */
-  chain?: string
-  /** Adapter-owned reasoning effort, or provider/default behavior when absent. */
-  reasoningEffort?: ReasoningEffortId
+/**
+ * Durable model-selection state for one Session. An effort the adapter
+ * defaulted on a recorded request is omitted, so later requests resolve the
+ * default again instead of pinning it as a choice.
+ */
+export interface ModelSelectionProjectionState {
+  /** Selection used by the latest recorded model request. */
+  readonly lastUsed: ModelSelection | null
+  /** Later recorded selection not yet used by a matching model request. */
+  readonly pending: ModelSelection | null
 }
 
 /** Mutable model selection plus the value captured for the current step. */
@@ -28,6 +29,125 @@ export interface ModelSelectionRef {
   current: ModelSelection | undefined
   /** Selection captured when the current step entered prompt assembly. */
   assembled: ModelSelection | undefined
+}
+
+/**
+ * Build a detached selection, omitting absent effort and group.
+ * @param provider - provider route.
+ * @param model - provider-owned model id.
+ * @param reasoningEffort - explicit effort; omission follows adapter defaults.
+ * @param chain - model-group id whose links route the selection's requests.
+ * @returns a detached selection.
+ */
+function toSelection(
+  provider: string,
+  model: string,
+  reasoningEffort: ReasoningEffortId | undefined,
+  chain: string | undefined,
+): ModelSelection {
+  return {
+    provider,
+    model,
+    ...chain === undefined ? {} : { chain },
+    ...reasoningEffort === undefined ? {} : { reasoningEffort },
+  }
+}
+
+/**
+ * Compare provider, model, and model group without comparing reasoning effort.
+ * @param left - first selection.
+ * @param right - second selection.
+ * @returns whether both selections name the same route.
+ */
+function sameRoute(left: ModelSelection, right: ModelSelection): boolean {
+  return left.provider === right.provider && left.model === right.model && left.chain === right.chain
+}
+
+/**
+ * Compare complete selections, treating absent effort as its own value.
+ * @param left - first selection, or no recorded selection.
+ * @param right - second selection, or no recorded selection.
+ * @returns whether both selections agree.
+ */
+function sameModelSelection(left: ModelSelection | null, right: ModelSelection | null): boolean {
+  return left === right || (left !== null && right !== null
+    && sameRoute(left, right) && left.reasoningEffort === right.reasoningEffort)
+}
+
+/** Selection a recorded request used, omitting an effort the adapter defaulted. */
+function selectionOfHeader({ config, adapterDefaults }: EpochHeader): ModelSelection {
+  const chain = (config as LlmCallConfig & { chain?: string }).chain
+  return toSelection(
+    config.provider,
+    config.model,
+    adapterDefaults?.reasoningEffort === true ? undefined : config.reasoningEffort,
+    chain,
+  )
+}
+
+const selectionSchema = z.object({
+  provider: z.string().min(1),
+  model: z.string().min(1),
+  chain: z.string().min(1).exactOptional(),
+  reasoningEffort: z.string().min(1).transform(brandString<ReasoningEffortId>).exactOptional(),
+}).nullable()
+
+/**
+ * Session selection fold: recorded selections become
+ * the pending choice, and each request header retires a matching one.
+ */
+export const modelSelectionProjectionDefinition: Required<ProjectionDefinition<'modelSelection', ModelSelectionProjectionState>> = {
+  key: 'modelSelection',
+  stateVersion: 3,
+  stateSchema: z.object({ lastUsed: selectionSchema, pending: selectionSchema }),
+  init: () => ({ lastUsed: null, pending: null }),
+  apply: (state, event) => {
+    if (event.type === 'model/selection') {
+      return sameModelSelection(state.pending, event.data) ? state : { ...state, pending: event.data }
+    }
+    if (event.type !== 'request/header') return state
+    const lastUsed = selectionOfHeader(event.data.header)
+    const pending = sameModelSelection(state.pending, lastUsed) ? null : state.pending
+    return sameModelSelection(state.lastUsed, lastUsed) && pending === state.pending ? state : { lastUsed, pending }
+  },
+  wire: {
+    viewSchema: z.object({ lastUsed: selectionSchema, next: selectionSchema }),
+    view: state => ({ lastUsed: state.lastUsed, next: state.pending ?? state.lastUsed }),
+  },
+}
+
+/**
+ * Read and record one Agent's model choices without resolving adapter defaults.
+ * @param readState - driver-owned reader for this Session's selection projection.
+ * @param session - Session receiving durable model selections.
+ * @param options - live route fallback until a selection or request is recorded.
+ */
+export class AgentModel implements Model {
+  constructor(
+    private readonly readState: () => ModelSelectionProjectionState,
+    private readonly session: Session,
+    private readonly options: AgentOptions,
+  ) {}
+
+  current(): Readonly<ModelSelection> | undefined {
+    const recorded = this.recordedSelection()
+    if (recorded !== null) return { ...recorded }
+    const { provider, model, reasoningEffort, chain } = this.options
+    return provider && model ? toSelection(provider, model, reasoningEffort, chain) : undefined
+  }
+
+  select(selection: Readonly<ModelSelection>): void {
+    if (sameModelSelection(this.recordedSelection(), selection)) return
+    this.session.append(
+      'model/selection',
+      toSelection(selection.provider, selection.model, selection.reasoningEffort, selection.chain),
+    )
+  }
+
+  private recordedSelection(): ModelSelection | null {
+    const state = this.readState()
+    return state.pending ?? state.lastUsed
+  }
 }
 
 /**
@@ -44,10 +164,12 @@ export interface ModelSelectionRef {
  * about which model produced earlier turns).
  *
  * @param agentCtx - The selected Agent's scoped context.
- * @param selection - Mutable selection owned by the calling entry point.
+ * @param selection - Mutable selection owned by the calling entry point. When
+ *   omitted, durable selection and routing are already owned by `AgentModel`.
  * @returns Disposer for all scoped waterfall listeners.
  */
-export function installModelSelection(agentCtx: Context, selection: ModelSelectionRef): () => void {
+export function installModelSelection(agentCtx: Context, selection?: ModelSelectionRef): () => void {
+  if (selection === undefined) return () => {}
   const disposeAssembly = agentCtx.on('system-prompt/assemble', async (_assembly, _context, next) => {
     const selected = selection.current
     const assembled = await next()

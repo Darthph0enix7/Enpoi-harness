@@ -5,16 +5,16 @@ import type { DesktopOnboardingProps } from './onboarding-contract.ts'
 import { OnboardingIllustration, type OnboardingArtLoaders } from './OnboardingIllustration.tsx'
 import css from './DesktopOnboarding.module.css'
 
-// The welcome artwork is ~2.5 MB of base64 PNG; the step loads its pair from a
+// The welcome artwork is ~2.5 MB of image assets; the step loads its pair from a
 // package-local chunk on first render instead of the eager application combo.
 const WELCOME_ART: Readonly<Record<'en' | 'zh', OnboardingArtLoaders>> = {
   en: {
-    light: () => import('./assets/onboarding-welcome.png'),
-    dark: () => import('./assets/onboarding-welcome-dark.png'),
+    light: () => import('./assets/onboarding-welcome.webp'),
+    dark: () => import('./assets/onboarding-welcome-dark.webp'),
   },
   zh: {
-    light: () => import('./assets/onboarding-welcome-zh.png'),
-    dark: () => import('./assets/onboarding-welcome-zh-dark.png'),
+    light: () => import('./assets/onboarding-welcome-zh.webp'),
+    dark: () => import('./assets/onboarding-welcome-zh-dark.webp'),
   },
 }
 

@@ -7,7 +7,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 // Type-only: the framework's standard session-status hook face.
-import type { UseSessionStatus } from '@deepseek-ai/dsh-client-ui-session/client'
+import type { UseSessionStatus } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import { MicroIcon } from './MicroIcon.tsx'
 import type { BrandT } from './locales.ts'

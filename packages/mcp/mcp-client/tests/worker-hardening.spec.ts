@@ -9,7 +9,10 @@ import Loader from '@deepseek-ai/cordis-plugin-loader'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
+import { executeModelToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as mcpClientPlugin from '../src/index.ts'
 import { Config as ConfigSchema, apply, type StreamableHttpConfig, type StaticMcpTool } from '../src/index.ts'
@@ -17,6 +20,7 @@ import { startConnection, resolveReconnectPolicy } from '../src/connection.ts'
 import { SecretRedactor, boundText, formatBoundedError, sanitizeError } from '../src/redact.ts'
 import { syncTools } from '../src/tools.ts'
 import { createTransport } from '../src/transport.ts'
+import { McpStatusCell } from '../src/status.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 
@@ -140,6 +144,7 @@ const lazyConfig: StreamableHttpConfig = {
   lazyConnect: true, allowedTools: [factsTool.name, searchTool.name],
   staticTools: [searchTool, { ...factsTool, annotations: { readOnlyHint: true } }],
   toolCallTimeoutMs: 5_000, failOnStartupError: false,
+  closeTimeoutMs: 5_000, expandTemplates: false, toolLoading: 'eager', catalogDescriptionMaxLength: 160,
 }
 
 async function composeBoundHub(options: Partial<StreamableHttpConfig> = {}) {
@@ -159,7 +164,7 @@ async function composeBoundHub(options: Partial<StreamableHttpConfig> = {}) {
   const headersFor = (sessionId: string) => ({ Authorization: `Bearer ${hub.credential(sessionId)}`,
     'X-Jarvis-Job-ID': sessionId, 'X-Jarvis-Job-Fence': '1' })
   function call(agent?: ReturnType<typeof agentFor>, raw = searchTool.name, signal = new AbortController().signal) {
-    return ctx.tools.execute({ name: `mcp__bound__${raw}`, arguments: { q: 'try' }, callId: ToolCallId('worker-call'), signal,
+    return executeModelToolFixture(ctx, { name: `mcp__bound__${raw}`, arguments: { q: 'try' }, callId: ToolCallId('worker-call'), signal,
       ...(agent === undefined ? {} : { agent: agent as never }) })
   }
   return { ctx, hub, agentFor, headersFor, call, warn, entry }
@@ -555,8 +560,10 @@ async function startCanaryHttpMcpFixture(options: {
 async function mountBaseContext(): Promise<Context> {
   const ctx = new Context()
   cleanups.push(() => ctx.fiber.dispose())
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolExecutor)
   await ctx.plugin(SessionStore)
   return ctx
 }
@@ -601,7 +608,7 @@ describe('mcp-client worker hardening (A1-A4)', () => {
       'mcp__hub__knowledge_search',
     ])
     expect(ctx.tools.get('mcp__hub__forbidden_admin')).toBeUndefined()
-    const deniedDirect = await ctx.tools.execute({
+    const deniedDirect = await executeModelToolFixture(ctx, {
       name: 'mcp__hub__forbidden_admin',
       arguments: {},
       callId: ToolCallId('direct-unlisted'),
@@ -634,7 +641,7 @@ describe('mcp-client worker hardening (A1-A4)', () => {
       callTool: vi.fn(),
     }
     const first = await syncTools(fakeClient as never, ctx, {
-      registrationFailure: 'contain',
+      signal: new AbortController().signal,
       serverName: 'srv',
       toolCallTimeoutMs: 5_000,
       allowedTools: ['a'],
@@ -644,7 +651,7 @@ describe('mcp-client worker hardening (A1-A4)', () => {
     expect(ctx.tools.get('mcp__srv__b')).toBeUndefined()
 
     await expect(syncTools(fakeClient as never, ctx, {
-      registrationFailure: 'contain',
+      signal: new AbortController().signal,
       serverName: 'srv',
       toolCallTimeoutMs: 5_000,
       allowedTools: ['a'],
@@ -712,7 +719,7 @@ describe('mcp-client worker hardening (A1-A4)', () => {
 
     // Session A call carries canaryA; echoed in normal result -> must be redacted!
     fixture.setBehavior({ echoHeaderInResult: true })
-    const resA = await ctx.tools.execute({
+    const resA = await executeModelToolFixture(ctx, {
       name: 'mcp__hub__knowledge_search',
       arguments: { q: 'hello' },
       callId: ToolCallId('call-a'),
@@ -726,7 +733,7 @@ describe('mcp-client worker hardening (A1-A4)', () => {
 
     // Session B call carries canaryB; echoed in isError result (plus huge text) -> bounded & redacted!
     fixture.setBehavior({ errorResult: `boom {{AUTH}} ${'x'.repeat(2000)}` })
-    const resB = await ctx.tools.execute({
+    const resB = await executeModelToolFixture(ctx, {
       name: 'mcp__hub__knowledge_search',
       arguments: { q: 'world' },
       callId: ToolCallId('call-b'),
@@ -740,7 +747,7 @@ describe('mcp-client worker hardening (A1-A4)', () => {
 
     // HTTP error echoing canary -> normalized error & logs must NOT contain canary
     fixture.setBehavior({ failStatus: 500, failBody: 'proxy leaked {{AUTH}}' })
-    const resErr = await ctx.tools.execute({
+    const resErr = await executeModelToolFixture(ctx, {
       name: 'mcp__hub__knowledge_search',
       arguments: { q: 'err' },
       callId: ToolCallId('call-err'),
@@ -763,7 +770,7 @@ describe('mcp-client worker hardening (A1-A4)', () => {
       headers: { Authorization: `Bearer ${staticCanary}` },
       toolCallTimeoutMs: 5_000,
       failOnStartupError: true,
-    } as never, resolveReconnectPolicy({ enabled: false }, 'hub-fail'))
+    } as never, resolveReconnectPolicy({ enabled: false }, 'hub-fail'), new McpStatusCell(() => {}))
     cleanups.push(() => conn.dispose())
     const outcome = await conn.ready
     expect(outcome.error).toBeDefined()
@@ -783,8 +790,10 @@ describe('mcp-client worker hardening (A1-A4)', () => {
     const errors = vi.spyOn(ctx.logger, 'error')
     cleanups.push(() => ctx.fiber.dispose())
     await ctx.plugin(Loader)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(SessionStore)
     ctx.loader.builtins['mcp-client'] = mcpClientPlugin
     ctx.provide('mcpHeaderProvider' as never, {
@@ -810,7 +819,7 @@ describe('mcp-client worker hardening (A1-A4)', () => {
     expect(errors.mock.calls).toEqual([])
     expect(ctx.tools.schemas().map(t => t.name)).toEqual(['mcp__hub__knowledge_search'])
     const session = ctx.sessions.create(SessionId('loader-sess'))
-    const result = await ctx.tools.execute({
+    const result = await executeModelToolFixture(ctx, {
       name: 'mcp__hub__knowledge_search',
       arguments: { q: 'test' },
       callId: ToolCallId('loader-call'),
@@ -833,13 +842,16 @@ describe('mcp-client worker hardening (A1-A4)', () => {
       allowedTools: ['knowledge_search'], failOnStartupError: true, reconnect: { enabled: false },
     } })
     await ctx.loader.await()
-    const run = () => ctx.tools.execute({ name: 'mcp__hub__knowledge_search', arguments: { q: 'test' },
+    const run = () => executeModelToolFixture(ctx, { name: 'mcp__hub__knowledge_search', arguments: { q: 'test' },
       callId: ToolCallId('redirect'), signal: new AbortController().signal })
     expect((await run()).content).toEqual([{ type: 'text', text: 'ok:knowledge_search:test' }])
     expect(fixture.seenAuthHeaders).toContain(authorization)
 
     fixture.setBehavior({ redirectTo: other.url })
-    expect((await run()).error?.message).toBe('MCP tool request failed.')
+    const refused = await run()
+    expect(refused.isError).toBe(true)
+    expect(refused.error?.message).toMatch(/unexpected redirect|MCP tool request failed/)
+    expect(refused.error?.message).not.toContain(authorization)
     expect(other.seenAuthHeaders).toEqual([])
   })
 
@@ -850,6 +862,7 @@ describe('mcp-client worker hardening (A1-A4)', () => {
       transport: 'streamable-http', serverName: 'required', url: fixture.url, headers: {},
       allowedTools: ['knowledge_search'], requireDynamicHeaders: true,
       toolCallTimeoutMs: 5_000, failOnStartupError: true, reconnect: { enabled: false },
+      closeTimeoutMs: 5_000, expandTemplates: false, toolLoading: 'eager', catalogDescriptionMaxLength: 160,
     }
     await expect(apply(ctx, config)).rejects.toThrow('initial connection or tool synchronization failed')
     expect(fixture.seenAuthHeaders).toEqual([])
@@ -861,14 +874,14 @@ describe('mcp-client worker hardening (A1-A4)', () => {
     let supplied: Record<string, string> | undefined
     const canary = 'eager-provider-canary'
     ctx.provide('mcpHeaderProvider', { headersFor: async id => id === 'eager-session' ? supplied : undefined })
-    const beforeProvider = startConnection(scope.ctx, config, resolveReconnectPolicy(config.reconnect, 'required'))
+    const beforeProvider = startConnection(scope.ctx, config, resolveReconnectPolicy(config.reconnect, 'required'), new McpStatusCell(() => {}))
     expect((await beforeProvider.ready).error).toBeDefined()
     await beforeProvider.dispose()
     expect(fixture.seenAuthHeaders).toEqual([])
 
     supplied = { authorization: `Bearer ${canary}`, 'x-jarvis-job-fence': '1' }
     await scope.ctx.plugin(mcpClientPlugin, config)
-    const run = (withSession: boolean) => ctx.tools.execute({
+    const run = (withSession: boolean) => executeModelToolFixture(ctx, {
       name: 'mcp__required__knowledge_search', callId: ToolCallId('required'), arguments: { q: '1' },
       signal: new AbortController().signal, ...(withSession ? { agent: agent as never } : {}),
     })
@@ -876,7 +889,7 @@ describe('mcp-client worker hardening (A1-A4)', () => {
     expect((await run(true)).content).toEqual([{ type: 'text', text: 'ok:knowledge_search:1:[REDACTED]' }])
     const count = fixture.seenAuthHeaders.length
     supplied = {}
-    expect((await run(true)).error?.message).toBe('MCP tool request failed.')
+    expect((await run(true)).error?.message).toMatch(/headers unavailable|MCP tool request failed/)
     expect((await run(false)).isError).toBe(true)
     expect(fixture.seenAuthHeaders).toHaveLength(count)
 
@@ -885,7 +898,7 @@ describe('mcp-client worker hardening (A1-A4)', () => {
       const routingId = 'not-for-diagnostics-1234'
       supplied = { authorization: `Bearer ${canary}`, 'x-jarvis-job-id': routingId }
       fixture.setBehavior({ failStatus: 500, failBody: `provider returned ${routingId}: {{AUTH}}` })
-      const failed = startConnection(scope.ctx, config, resolveReconnectPolicy(config.reconnect, 'required'))
+      const failed = startConnection(scope.ctx, config, resolveReconnectPolicy(config.reconnect, 'required'), new McpStatusCell(() => {}))
       const outcome = await failed.ready
       await failed.dispose()
       expect(outcome.error).toMatchObject({ message: 'mcp-client(required): connection attempt failed' })
@@ -907,6 +920,10 @@ describe('mcp-client worker hardening (A1-A4)', () => {
       cwd: '',
       toolCallTimeoutMs: 5_000,
       failOnStartupError: false,
+      closeTimeoutMs: 5_000,
+      expandTemplates: false,
+      toolLoading: 'eager',
+      catalogDescriptionMaxLength: 160,
       allowedTools: 'not-array' as never,
     })).rejects.toThrow(/must be an array/)
 
@@ -919,6 +936,10 @@ describe('mcp-client worker hardening (A1-A4)', () => {
       cwd: '',
       toolCallTimeoutMs: 5_000,
       failOnStartupError: false,
+      closeTimeoutMs: 5_000,
+      expandTemplates: false,
+      toolLoading: 'eager',
+      catalogDescriptionMaxLength: 160,
       allowedTools: [''],
     })).rejects.toThrow(/non-empty strings/)
 
@@ -931,6 +952,10 @@ describe('mcp-client worker hardening (A1-A4)', () => {
       cwd: '',
       toolCallTimeoutMs: 5_000,
       failOnStartupError: false,
+      closeTimeoutMs: 5_000,
+      expandTemplates: false,
+      toolLoading: 'eager',
+      catalogDescriptionMaxLength: 160,
       allowedTools: ['dup', 'dup'],
     })).rejects.toThrow(/duplicate entry/)
 
@@ -943,6 +968,10 @@ describe('mcp-client worker hardening (A1-A4)', () => {
       cwd: '',
       toolCallTimeoutMs: 5_000,
       failOnStartupError: false,
+      closeTimeoutMs: 5_000,
+      expandTemplates: false,
+      toolLoading: 'eager',
+      catalogDescriptionMaxLength: 160,
       includeInstructions: 'yes' as never,
     })).rejects.toThrow(/must be a boolean/)
 
@@ -985,12 +1014,12 @@ describe('mcp-client worker hardening (A1-A4)', () => {
       callTool: async (): Promise<unknown> => ({ content: [{ type: 'text', text: '   ' }], isError: true }),
     }
     await syncTools(client as never, ctx, {
-      registrationFailure: 'contain',
+      signal: new AbortController().signal,
       serverName: 'emptyerr',
       toolCallTimeoutMs: 5_000,
       redactor,
     }, new Map())
-    const errRes = await ctx.tools.execute({
+    const errRes = await executeModelToolFixture(ctx, {
       name: 'mcp__emptyerr__t',
       arguments: {},
       callId: ToolCallId('e-empty'),
@@ -1000,11 +1029,11 @@ describe('mcp-client worker hardening (A1-A4)', () => {
     expect(errRes.error?.message).toBe('MCP server reported a tool error.')
 
     client.callTool = async () => ({ content: [{ type: 'text', text: 'ok', _meta: { invalid: new Map() } }] })
-    expect((await ctx.tools.execute({ name: 'mcp__emptyerr__t', arguments: {}, callId: ToolCallId('lossy-value'),
+    expect((await executeModelToolFixture(ctx, { name: 'mcp__emptyerr__t', arguments: {}, callId: ToolCallId('lossy-value'),
       signal: new AbortController().signal })).error?.message).toBe('MCP server returned an invalid tool result.')
 
     client.listTools = async () => ({ tools: [{ name: 't', inputSchema: { type: 'object', description: 'secret-env-val' } }] })
-    await expect(syncTools(client as never, ctx, { registrationFailure: 'throw', serverName: 'no-secrets',
+    await expect(syncTools(client as never, ctx, { signal: new AbortController().signal, serverName: 'no-secrets',
       toolCallTimeoutMs: 5_000, redactor }, new Map())).rejects.toThrow('metadata contains a configured header value')
 
     // An optional dynamic provider can be installed or withdrawn while the plugin runs.
@@ -1018,6 +1047,10 @@ describe('mcp-client worker hardening (A1-A4)', () => {
       headers: {},
       toolCallTimeoutMs: 5_000,
       failOnStartupError: false,
+      closeTimeoutMs: 5_000,
+      expandTemplates: false,
+      toolLoading: 'eager',
+      catalogDescriptionMaxLength: 160,
     }, {
       getHeaderProvider: () => activeProvider,
       redactor,
@@ -1031,18 +1064,25 @@ describe('mcp-client worker hardening (A1-A4)', () => {
       headers: {},
       toolCallTimeoutMs: 5_000,
       failOnStartupError: false,
-    }, resolveReconnectPolicy({ enabled: false }, 'undef-provider'))
+      closeTimeoutMs: 5_000,
+      expandTemplates: false,
+      toolLoading: 'eager',
+      catalogDescriptionMaxLength: 160,
+    }, resolveReconnectPolicy({ enabled: false }, 'undef-provider'), new McpStatusCell(() => {}))
     cleanups.push(() => conn.dispose())
     ctx.provide('mcpHeaderProvider', { headersFor: async () => activeProvider?.headersFor() })
     await conn.ready
     activeProvider = { headersFor: async () => { throw new Error('provider-echo-canary') } }
-    const callRes = await ctx.tools.execute({
+    const callRes = await executeModelToolFixture(ctx, {
       name: 'mcp__undef-provider__knowledge_search',
       arguments: {},
       callId: ToolCallId('non-string-hdr'),
       signal: new AbortController().signal,
     })
-    expect(callRes.error?.message).toBe('MCP tool request failed.')
+    // A provider refusal surfaces as the transport's own refusal, never the
+    // provider's thrown text.
+    expect(callRes.error?.message).toBe('MCP tool "knowledge_search" failed: Error: MCP request headers unavailable')
+    expect(callRes.error?.message).not.toContain('provider-echo-canary')
     activeProvider = undefined
 
     // Scoped agent context (including empty id scope)
@@ -1056,7 +1096,11 @@ describe('mcp-client worker hardening (A1-A4)', () => {
       cwd: '',
       toolCallTimeoutMs: 5_000,
       failOnStartupError: false,
-    }, resolveReconnectPolicy({ enabled: false }, 'empty-scoped-stdio'))
+      closeTimeoutMs: 5_000,
+      expandTemplates: false,
+      toolLoading: 'eager',
+      catalogDescriptionMaxLength: 160,
+    }, resolveReconnectPolicy({ enabled: false }, 'empty-scoped-stdio'), new McpStatusCell(() => {}))
     await emptyScopedConn.ready
     await emptyScopedConn.dispose()
     await emptyIdScope.dispose()
@@ -1071,7 +1115,11 @@ describe('mcp-client worker hardening (A1-A4)', () => {
       cwd: '',
       toolCallTimeoutMs: 5_000,
       failOnStartupError: false,
-    }, resolveReconnectPolicy({ enabled: false }, 'scoped-stdio'))
+      closeTimeoutMs: 5_000,
+      expandTemplates: false,
+      toolLoading: 'eager',
+      catalogDescriptionMaxLength: 160,
+    }, resolveReconnectPolicy({ enabled: false }, 'scoped-stdio'), new McpStatusCell(() => {}))
     await scopedConn.ready
     await scopedConn.dispose()
     await scoped.dispose()

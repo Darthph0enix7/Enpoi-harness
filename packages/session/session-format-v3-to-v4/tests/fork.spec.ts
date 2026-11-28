@@ -6,7 +6,8 @@ import ToolResultPruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 import { SessionFormatEventCollector, type SessionFormatEvent, type SessionFormatArtifact, type SessionFormatJsonObject } from '@deepseek-ai/dsh-session-format'
 import { SESSION_FORMAT_VERSION, Session, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
-import { createMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { createMessage, type ToolCallId } from '@deepseek-ai/dsh-llm'
 import { releasedV4SessionFormatCodec as codec, assertV4RowAdmission, restoreReleasedV4Artifact } from '../src/index.ts'
 import { assertV4ForkResult } from '../src/fork-result.ts'
 
@@ -25,7 +26,7 @@ function fork() {
   source.append('assistant/message', {
     turn: 1, step: 1, stream: [],
     message: createMessage({ role: 'assistant', source: { kind: 'model', provider: 'mock', model: 'mock' },
-      content: [{ type: 'tool-call', id: ToolCallId('read-one'), name: 'read', arguments: '{}' }] }),
+      content: [{ type: 'tool-call', id: brandString<ToolCallId>('read-one'), name: 'read', arguments: '{}' }] }),
   }, { surfaceOp: 'append' })
   const seed = buildForkSeed(source.snapshotEvents(), SessionSeq(2))
   return Session.create(SessionId('fork-child'), seed, {

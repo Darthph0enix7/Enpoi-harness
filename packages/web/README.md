@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-The `web/` packages let models search the public web and fetch HTTP(S) pages through the `web_search` and `web_fetch` tools. Deployments can choose Exa, Brave, Tavily, SearXNG, Perplexity, or DeepSeek for search and anonymous HTTP(S) or Jina Reader for fetch; availability and resource limits depend on the configured provider. Use this family for search and page retrieval, not interactive browsing, content extraction, or per-URL policy enforcement. Models receive consistent tool behavior, cancellation, and error reporting when providers change.
+The `web/` packages let models search the public web and fetch HTTP(S) pages through the `web_search` and `web_fetch` tools. Deployments can choose Exa, Brave, Tavily, SearXNG, or DeepSeek for search, and DeepSeek Search/Fetch APIs, anonymous HTTP(S), or Jina Reader for fetch; availability and resource limits depend on the configured provider. Use this family for search and page retrieval, not interactive browsing, content extraction, or per-URL policy enforcement. Models receive consistent tool behavior, cancellation, and error reporting when providers change.
 
 ## Table of Contents
 
@@ -31,8 +31,8 @@ Eleven packages play the web roles; the subsystem reference owns the exhaustive 
 | [`web-search-brave/`](web-search-brave/README.md) | Searches the web through Brave | registers on `ctx.web` |
 | [`web-search-tavily/`](web-search-tavily/README.md) | Searches the web through Tavily | registers on `ctx.web` |
 | [`web-search-searxng/`](web-search-searxng/README.md) | Searches the web through a self-hosted SearXNG instance | registers on `ctx.web` |
-| [`web-search-perplexity/`](web-search-perplexity/README.md) | Searches the web through Perplexity | registers on `ctx.web` |
-| [`web-search-deepseek/`](web-search-deepseek/README.md) | Searches the web through DeepSeek native search | registers on `ctx.web` |
+| [`web-search-deepseek/`](web-search-deepseek/README.md) | Searches the web through DeepSeek Messages | registers on `ctx.web` |
+| [`web-deepseek-api/`](web-deepseek-api/README.md) | Searches and fetches pages through the DeepSeek Search and Fetch APIs | registers on `ctx.web` |
 | [`web-fetch-http/`](web-fetch-http/README.md) | Fetches public HTTP(S) pages anonymously | registers on `ctx.web` |
 | [`web-fetch-jina/`](web-fetch-jina/README.md) | Fetches pages through Jina Reader (JavaScript rendering and PDFs) | registers on `ctx.web` |
 | [`tool-web/`](tool-web/README.md) | Exposes `web_search` and `web_fetch` to the model | registers on `ctx.tools` |
@@ -45,7 +45,7 @@ Eleven packages play the web roles; the subsystem reference owns the exhaustive 
 
 Start with the subsystem reference for the shared vocabulary, then the design decision behind the single provider-selection service.
 
-- [Web subsystem](../../docs/subsystems/web.md) — the search/fetch requests and results, provider availability, `WebError`, and public-address enforcement.
+- [Web subsystem](../../docs/subsystems/web.md) — the search/fetch requests and results, provider availability, `WebError`, and the fetch network policy.
 - [Web capability seam decision](../../.agents/notes/implemented/architecture/2026-06-24-web-capability-seam.md) — why search and fetch share one provider-selection service.
 
 <a id="dev-note"></a>

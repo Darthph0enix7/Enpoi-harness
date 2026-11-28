@@ -15,8 +15,8 @@
  * metadata the surface offers for adoption. `cordis.patch.yml` remains the only
  * thing that decides what a route serves.
  *
- * OpenAI-compatible and Anthropic Messages protocols are interrogated through
- * their native model-listing endpoints. The shared listing parser accepts a
+ * OpenAI-compatible, Anthropic Messages, and Gemini protocols are interrogated
+ * through their native model-listing endpoints. The shared listing parser accepts a
  * top-level array, the standard `data` array, and either `models` spelling. A
  * provider-neutral `capabilities` block, when present, contributes the
  * advertised reasoning efforts and input types; explicit modality and registry
@@ -46,9 +46,13 @@ import { readModelListing } from './listing.ts'
  */
 const LISTABLE_PROTOCOLS: ReadonlySet<string> = new Set([
   'anthropic-messages',
+  'google-generative-ai',
   'openai-completions',
   'openai-responses',
 ])
+
+/** Largest model-list page accepted by the Gemini API; discovery reads one page and does not follow `nextPageToken`. */
+const GEMINI_MODEL_LIMIT = 1000
 
 /** Stable API version required by Anthropic's model-listing endpoint. */
 const ANTHROPIC_VERSION = '2023-06-01'
@@ -97,6 +101,7 @@ export interface ModelDiscoveryLimits {
  */
 function listingUrl(baseURL: string, api: string): string {
   const base = baseURL.replace(/\/+$/, '')
+  if (api === 'google-generative-ai') return `${base}/models?pageSize=${String(GEMINI_MODEL_LIMIT)}`
   if (api !== 'anthropic-messages') return `${base}/models`
   const root = base.endsWith('/v1') ? base.slice(0, -3) : base
   return `${root}/v1/models?limit=${String(ANTHROPIC_MODEL_LIMIT)}`
@@ -147,6 +152,61 @@ async function readBounded(response: Response, url: string, maxResponseBytes: nu
 
 /** One parsed listing row: {@link readListing} always resolves a display name. */
 type LiveRow = LlmDiscoveredModel & { name: string }
+
+/** One entry of a Gemini `GET /models` reply. */
+interface GeminiListingEntry {
+  name?: unknown
+  displayName?: unknown
+  inputTokenLimit?: unknown
+  outputTokenLimit?: unknown
+  supportedGenerationMethods?: unknown
+}
+
+/** Normalize one disclosed numeric capacity. */
+function geminiCapacity(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+/** Normalize one disclosed display label. */
+function geminiLabel(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= 200 ? value.trim() : undefined
+}
+
+/**
+ * Read a Gemini model-listing reply. Each entry's `name` is a resource name
+ * such as `models/gemini-2.5-pro`; the request id is that name without the
+ * `models/` prefix, because pi-ai's Gemini protocol sends the bare id. Entries
+ * that declare generation methods without `generateContent`, such as embedding
+ * models, cannot serve a conversation and are skipped.
+ * @param body - parsed `GET {baseURL}/models` reply.
+ * @returns accepted rows in endpoint order.
+ */
+function readGeminiListing(body: unknown): LiveRow[] {
+  const listed = (body as { models?: unknown } | null)?.models
+  if (!Array.isArray(listed)) {
+    throw new LlmError(
+      'the endpoint\'s model listing has no "models" array; enter this provider\'s models by hand',
+      'DISCOVERY_FAILED',
+    )
+  }
+  const models: LiveRow[] = []
+  for (const raw of listed as readonly unknown[]) {
+    const entry = typeof raw === 'object' && raw !== null ? raw as GeminiListingEntry : undefined
+    const methods = entry?.supportedGenerationMethods
+    if (Array.isArray(methods) && !methods.includes('generateContent')) continue
+    const id = geminiLabel(entry?.name)?.replace(/^models\//, '')
+    if (id === undefined || id.length === 0) continue
+    const contextWindow = geminiCapacity(entry?.inputTokenLimit)
+    const maxTokens = geminiCapacity(entry?.outputTokenLimit)
+    models.push({
+      id,
+      name: geminiLabel(entry?.displayName) ?? id,
+      ...contextWindow === undefined ? {} : { contextWindow },
+      ...maxTokens === undefined ? {} : { maxTokens },
+    })
+  }
+  return models
+}
 
 /**
  * Read one supported model-listing reply through the shared listing parser.
@@ -372,6 +432,8 @@ async function probeListing(
   if (api === 'anthropic-messages') {
     headers.set('anthropic-version', ANTHROPIC_VERSION)
     if (apiKey !== undefined) headers.set('x-api-key', apiKey)
+  } else if (api === 'google-generative-ai') {
+    if (apiKey !== undefined) headers.set('x-goog-api-key', apiKey)
   } else if (apiKey !== undefined) {
     headers.set('authorization', `Bearer ${apiKey}`)
   }
@@ -422,5 +484,6 @@ async function probeListing(
   } catch (error: unknown) {
     throw new LlmError(`${url} did not answer with JSON`, 'DISCOVERY_FAILED', { cause: error })
   }
-  return readListing(body).map(model => ({ ...enrich(model, installed), source: 'endpoint' as const }))
+  const listed = api === 'google-generative-ai' ? readGeminiListing(body) : readListing(body)
+  return listed.map(model => ({ ...enrich(model, installed), source: 'endpoint' as const }))
 }

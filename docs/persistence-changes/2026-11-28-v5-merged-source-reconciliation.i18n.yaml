@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-11-28-v5-merged-source-reconciliation.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-11-28-v5-merged-source-reconciliation.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-11-28-v5-merged-source-reconciliation:
+  en: f1140a8c762ed653
+  zh: 961e9be0514c0bfd
+/2026-11-28-v5-merged-source-reconciliation/summary:
+  en: 1e0b0628d4d990df
+  zh: 94fb611776580e50
+/2026-11-28-v5-merged-source-reconciliation/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-11-28-v5-merged-source-reconciliation/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-11-28-v5-merged-source-reconciliation/compatibility:
+  en: 91b9a962acb326c9
+  zh: eb52e1a30e3934a3
+/2026-11-28-v5-merged-source-reconciliation/verification:
+  en: 40c304dcdd568bf0
+  zh: aaecfa11cb98c3ca
+/2026-11-28-v5-merged-source-reconciliation/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

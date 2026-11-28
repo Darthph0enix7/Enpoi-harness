@@ -1,5 +1,7 @@
 /** Attachment failure class. @module @deepseek-ai/dsh-attachment/error */
 
+import { HarnessError } from '@deepseek-ai/dsh-error'
+
 const IMAGE_ADMISSION_ERROR_CODES = [
   'TOO_MANY_IMAGES',
   'IMAGES_TOO_LARGE',
@@ -27,6 +29,7 @@ const ATTACHMENT_ERROR_CODES = [
   'ATTACHMENT_NOT_FOUND',
   'ATTACHMENT_READ_FAILED',
   'ATTACHMENT_PROJECTION_UNSUPPORTED',
+  'IMAGE_REQUEST_TOO_LARGE',
   'ATTACHMENT_FILES_UNSUPPORTED',
 ] as const
 
@@ -46,17 +49,14 @@ export interface AttachmentErrorOptions extends ErrorOptions {
 }
 
 /**
- * Stable failures suitable for host RPC error mapping.
- *
- * Deliberately re-implements the `HarnessError` shape instead of extending it:
- * the base lives in `@deepseek-ai/dsh-llm`, which itself depends on this
- * package (`ImageBlock` references `ImageAttachmentRef`), so sharing the base
- * would create a dependency cycle. Consumers route on `code`, never on the
- * prototype chain, so the shapes stay interchangeable at the wire boundary.
+ * Stable failures suitable for host RPC error mapping. Extends {@link HarnessError}, so a tool
+ * result that fails with it records `name` `AttachmentError` and its `code`. Consumers that may
+ * receive an error from a duplicate package installation identify it with {@link isAttachmentError},
+ * which matches the code instead of the prototype chain.
  */
-export class AttachmentError extends Error {
+export class AttachmentError extends HarnessError {
   /** Stable machine-routing failure code. */
-  readonly code: AttachmentErrorCode
+  override readonly code: AttachmentErrorCode
   /** Offending or missing attachment identifier when known. */
   readonly attachmentId?: string
   /** Offending or missing attachment display name when known. */
@@ -68,7 +68,7 @@ export class AttachmentError extends Error {
    * @param options - optional chained cause and attachment identity metadata.
    */
   constructor(message: string, code: AttachmentErrorCode, options?: AttachmentErrorOptions) {
-    super(message, options?.cause === undefined ? undefined : { cause: options.cause })
+    super(message, code, options)
     this.name = 'AttachmentError'
     this.code = code
     if (options?.attachmentId !== undefined) this.attachmentId = options.attachmentId

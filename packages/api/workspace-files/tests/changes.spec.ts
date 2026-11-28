@@ -1,11 +1,14 @@
 /** Target-scoped Host changes, fresh filesystem metadata, and watcher ownership. */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest'
 import type { Mock, MockInstance } from 'vitest'
+import { watch as nativeWatch } from 'node:fs'
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { performance } from 'node:perf_hooks'
 import type { Context } from '@deepseek-ai/cordis'
 import type { FileSystem, FsObservation, FsTarget } from '@deepseek-ai/dsh-fs'
-import { FsVersion } from '@deepseek-ai/dsh-fs'
+import type { FsVersion } from '@deepseek-ai/dsh-fs'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import { WorkspaceFiles } from '../src/index.ts'
 import { failureOf, openWorkspace, type Harness } from './harness.ts'
 
@@ -46,7 +49,7 @@ async function observe(path: string, observation: FsObservation): Promise<void> 
   harness.ctx.emit('fs/observed', target, observation, undefined)
 }
 
-const present = (version: string): FsObservation => ({ kind: 'present', version: FsVersion(version) })
+const present = (version: string): FsObservation => ({ kind: 'present', version: brandString<FsVersion>(version) })
 
 /** Own the iterator until its asynchronous watcher close has settled, including failed assertions. */
 function open(
@@ -67,11 +70,36 @@ async function ready(stream: ReturnType<typeof open>): Promise<void> {
   await expect(stream.next()).resolves.toEqual({ done: false, value: { kind: 'ready' } })
 }
 
+/**
+ * Block until this process's native directory watches deliver events. Chokidar
+ * reports `ready` once `fs.watch()` returns, but libuv on darwin builds the
+ * per-process FSEvents stream later on its CoreFoundation thread
+ * (`uv__fsevents_init` only signals that thread), so a mutation that lands
+ * before then is never reported. Closing a second directory handle runs
+ * `uv__fsevents_close`, whose `uv_sem_wait` returns only after
+ * `uv__fsevents_reschedule` rebuilt and started the stream with the remaining
+ * handles, so a watch registered before this call observes the next mutation.
+ * Any existing directory works because the stream is per process; Linux inotify
+ * and Windows `ReadDirectoryChangesW` are armed inside `fs.watch()`, so there
+ * this is an immediate open and close. The HMR config-watch spec waits the same
+ * way; should a libuv release drop the close-time wait, these cases regain the
+ * darwin loss rate rather than failing deterministically.
+ */
+function ensureNativeWatchLive(directory: string): void {
+  nativeWatch(directory).close()
+}
+
 /** Give disposal cases an independently unloadable service owner. */
 async function ownedEndpoint() {
   let service: WorkspaceFiles | undefined
   const fiber = await harness.ctx.plugin(Object.assign((ctx: Context) => {
-    service = new WorkspaceFiles(ctx, { maxBytes: 1024, maxFileBytes: 1024, maxLines: 10, maxEntries: 10 })
+    service = new WorkspaceFiles(ctx, {
+      maxBytes: 1024,
+      maxFileBytes: 1024,
+      maxLines: 10,
+      maxEntries: 10,
+      search: { maxResults: 100, maxEntries: 1000, graceMs: 3000, timeoutMs: 30000, stderrMaxBytes: 65536 },
+    })
   }, { inject: ['fs', 'sandboxPolicy'] }))
   cleanups.push(() => fiber.dispose())
   if (service === undefined) throw new Error('plugin body did not run')
@@ -422,23 +450,43 @@ describe('workspaceFiles.changes — backends and access', () => {
   })
 
   it('observes creation of a missing outside file through the real local watcher', async () => {
+    const started = performance.now()
+    // Keep earlier awaits visible if teardown advances a timed-out test.
+    const phases: Array<{ phase: string; elapsedMs: number }> = []
+    const mark = (phase: string): void => {
+      phases.push({ phase, elapsedMs: Math.round(performance.now() - started) })
+    }
+    onTestFailed(() => { console.error(`workspace missing-file watcher phases: ${JSON.stringify(phases)}`) })
+
     watch.mockRestore()
     const path = join(harness.outside, 'created.txt')
     const staging = join(harness.outside, 'staged.txt')
     // Publish complete bytes so an early watcher stat cannot observe a partial write.
+    mark('staging')
     await writeFile(staging, 'new file contents')
     const service = harness.endpoint()
     const stream = open(service, path)
+    mark('waiting-ready')
     await ready(stream)
+    // The rename below is this directory's only native event, so wait until the
+    // FSEvents stream can report it.
+    ensureNativeWatchLive(harness.outside)
+    mark('native-watch-armed')
     const pending = stream.next()
+    mark('renaming')
     await rename(staging, path)
+    mark('reading-stat')
     const current = await service.stat(harness.scope, path, stream.controller.signal)
+    mark('waiting-change')
     await expect(pending).resolves.toEqual({
       done: false,
       value: { kind: 'change', change: { absolutePath: current.absolutePath, version: current.version } },
     })
+    mark('closing')
     await stream.close()
+    mark('checking-end')
     await expect(stream.next()).resolves.toEqual({ done: true, value: undefined })
+    mark('complete')
   })
 
   it.each(['create', 'modify', 'remove'] as const)(
@@ -455,6 +503,7 @@ describe('workspaceFiles.changes — backends and access', () => {
       cleanups.push(async () => { detach() })
       const stream = open(service, harness.workspace)
       await ready(stream)
+      ensureNativeWatchLive(harness.workspace)
       const pending = stream.next()
       if (operation === 'remove') await rm(path)
       else await writeFile(path, 'after external mutation')

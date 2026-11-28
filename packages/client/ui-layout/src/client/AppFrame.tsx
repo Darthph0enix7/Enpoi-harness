@@ -16,11 +16,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import type {
-  InjectFace, HostObservable, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore,
+  HostObservable, InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore,
 } from '@deepseek-ai/dsh-client-ui-slots'
 import type { DeviceSnapshot } from '@deepseek-ai/dsh-client-ui-primitives'
 import { getLayoutModeRuntime, startLayoutModeRuntime, useLayoutMode } from '@deepseek-ai/dsh-client-ui-primitives'
-import { computeColumns, resolveRightbarWidth, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_COLLAPSED, SIDEBAR_DEFAULT } from './columns.ts'
+import {
+  computeColumns, resolveRightbarWidth,
+  SIDEBAR_AUTO_COLLAPSE, SIDEBAR_COLLAPSED, SIDEBAR_DEFAULT, SIDEBAR_DRAWER_BREAKPOINT,
+} from './columns.ts'
 import { DocumentTitle } from './DocumentTitle.tsx'
 import { MobileFrame } from './MobileFrame.tsx'
 import { publishShellInsets } from './overlay-insets.ts'
@@ -31,20 +34,23 @@ import mobileCss from './MobileFrame.module.css'
 /** What the root entry injects beyond the framework shares. */
 export interface AppFrameInjected {
   /**
-   * The shared input-capability classifier. The frame no longer branches on
-   * it; shell chrome follows `useLayoutMode`, while this hook remains the
-   * source for pointer and touch-target behavior.
+   * The shared input-capability classifier and folded-landscape posture. The
+   * frame follows `useLayoutMode` for compact/desktop, while `device` remains
+   * the source for pointer and touch-target behavior.
    */
-  readonly hooks: { readonly device: HostObservable<DeviceSnapshot> }
+  readonly hooks: {
+    readonly device: HostObservable<DeviceSnapshot>
+    readonly foldedLandscape: HostObservable<boolean>
+  }
   /** Dismiss the top registered surface through the shared stack. */
   readonly dismissBack: () => boolean
 }
 
-/** Full composed props: runtime share + child-slot render share + store share. */
+/** Full composed props: runtime, child slots, store, locale, and injected posture. */
 export type AppFrameProps =
   & PropsRuntime<'root'>
   & PropsRenderSlots<
-    'sidebar' | 'main' | 'rightbar' | 'shell.overlay' | 'settings.surface'
+    'sidebar' | 'main' | 'rightbar' | 'shell.bottom' | 'shell.overlay' | 'shell.leading' | 'settings.surface'
     | 'shell.mobile.header' | 'shell.mobile.bar' | 'shell.mobile.more'
   >
   & PropsStore<ReturnType<typeof createLayoutStore>>
@@ -64,7 +70,9 @@ const TRACK_SETTLE_GRACE_MS = 250
 /** Subscribe to the main key without subscribing the column frame to each panel id. */
 function MainPanel({ usePanelInfo, renderSlot }: Pick<PropsRuntime<'root'>, 'usePanelInfo'> & PropsRenderSlots<'main'>) {
   const panelId = usePanelInfo(info => info.activePanelId)
-  return renderSlot('main', {}, { entryKey: panelId ?? 'conversation' })
+  return <div className={css.mainPanel} data-global-panel={panelId !== null || undefined}>
+    {renderSlot('main', {}, { entryKey: panelId ?? 'conversation' })}
+  </div>
 }
 
 /**
@@ -138,6 +146,7 @@ export function AppFrame({
   useStore,
   useSessions,
   usePanelInfo,
+  useFoldedLandscape,
   dismissBack,
   actions,
   renderSlot,
@@ -148,6 +157,7 @@ export function AppFrame({
   const viewport = layoutInfo.viewportWidth
   const layoutMode = useLayoutMode()
   const compact = layoutMode === 'compact'
+  const foldedLandscape = useFoldedLandscape(matches => matches)
 
   // Track the frame's own box (not the window): rAF-throttled ResizeObserver.
   // The same frame is measured for both the width store and the shared layout
@@ -184,20 +194,34 @@ export function AppFrame({
   }, [actions])
 
   const narrow = viewport < SIDEBAR_AUTO_COLLAPSE
+  const windowsTitlebar = document.documentElement.hasAttribute('data-windows-titlebar')
+  const drawer = !compact && viewport < SIDEBAR_DRAWER_BREAKPOINT && !windowsTitlebar
+  const centeredSidebar = !compact && foldedLandscape && viewport >= SIDEBAR_DRAWER_BREAKPOINT
   const sidebarCollapsed = narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebar === 0
+  const drawerOpen = drawer && !sidebarCollapsed
+  // Entering drawer mode from a collapsed rail hides the backing immediately.
+  const [sidebarTransition, setSidebarTransition] = useState({ drawer, collapsed: sidebarCollapsed, instant: true })
+  if (sidebarTransition.drawer !== drawer || sidebarTransition.collapsed !== sidebarCollapsed) {
+    setSidebarTransition({ drawer, collapsed: sidebarCollapsed, instant: drawer && sidebarCollapsed && sidebarTransition.collapsed })
+  }
   const sidebarPreference = sidebarCollapsed
     ? 0
     : layoutInfo.sidebar === 0 ? SIDEBAR_DEFAULT : layoutInfo.sidebar
   // No stored preference means the shipped default: opening the panel never
   // records one, so a default we change later reaches operators who never dragged.
   const rightbarPreference = resolveRightbarWidth(layoutInfo.rightbar, viewport)
-  // Desktop reopen controls occupy the macOS session header or Windows caption row.
-  const collapsedWidth = document.documentElement.dataset.platform === 'darwin'
-    || document.documentElement.hasAttribute('data-windows-titlebar') ? 0 : SIDEBAR_COLLAPSED
+  // Desktop reopen controls occupy the frame's shell.leading seat (macOS) or
+  // the Windows caption row; neither platform keeps an icon rail.
+  const darwin = document.documentElement.dataset.platform === 'darwin'
+  const collapsedWidth = drawer || darwin || windowsTitlebar ? 0 : SIDEBAR_COLLAPSED
   // Opening on a narrow frame collapses the left sidebar. Eligibility must
   // include that space before the occupant's first shown report arrives.
-  const normal = computeColumns(viewport, !layoutInfo.rightbarShown && narrow ? 0 : sidebarPreference, rightbarPreference, collapsedWidth)
-  const cols = computeColumns(viewport, sidebarPreference, layoutInfo.rightbarTrack ? rightbarPreference : 0, collapsedWidth)
+  const normal = computeColumns(
+    viewport, !layoutInfo.rightbarShown && narrow ? 0 : sidebarPreference, rightbarPreference, collapsedWidth, centeredSidebar,
+  )
+  const cols = computeColumns(
+    viewport, drawer ? 0 : sidebarPreference, layoutInfo.rightbarTrack ? rightbarPreference : 0, collapsedWidth, centeredSidebar,
+  )
   const colsRef = useRef(cols)
   colsRef.current = cols
   const rightbarWidth = useRef(normal.rightbar)
@@ -229,26 +253,35 @@ export function AppFrame({
   // Track-level transitions pause for the whole gesture: eased tracks would
   // detach the column edge from the pointer (AppFrame.module.css).
   const [dragging, setDragging] = useState(false)
-  // Track easing is scoped to a discrete open/close toggle. The marker must be
-  // up in the same commit as the track change: an effect commit sets it after
-  // the track already moved, and a layout read in between forces a style recalc
-  // of the new track without the transition, so the tracks snap. The toggle
-  // comparison therefore happens while rendering and the settle counter is
-  // bumped in the same pass. Steady-state viewport updates stay instant
-  // (AppFrame.module.css), and so does a toggle arriving together with a
-  // viewport change — that is the responsive auto-collapse firing mid
-  // window-resize, where easing would chase the live window edge. The counter
-  // restarts the settle window when a re-toggle interrupts a running transition.
+  // Track easing is scoped to discrete open/close and fold changes. The marker
+  // must be up in the same commit as the track change: an effect commit sets
+  // it after the track already moved, and a layout read in between forces a
+  // style recalc of the new track without the transition, so the tracks snap.
+  // `animateTracks` therefore arms during render before child layout effects
+  // measure the new column widths, while `useLayoutEffect` advances the settle
+  // generation. Steady-state viewport updates stay instant (AppFrame.module.css),
+  // and so does a toggle arriving together with a viewport change — that is the
+  // responsive auto-collapse firing mid window-resize, where easing would
+  // chase the live window edge. The counter restarts the settle window when a
+  // re-toggle interrupts a running transition.
   const [animating, setAnimating] = useState(0)
-  const trackToggle = `${sidebarCollapsed}:${layoutInfo.rightbarTrack}`
+  const trackToggle = `${sidebarCollapsed}:${layoutInfo.rightbarTrack}:${centeredSidebar}`
   const previousToggle = useRef(trackToggle)
   const previousViewport = useRef(viewport)
-  const viewportChanged = previousViewport.current !== viewport
-  previousViewport.current = viewport
-  if (previousToggle.current !== trackToggle) {
+  // Arm the transition before child layout effects measure the new column widths.
+  const animateTracks = !compact && previousViewport.current === viewport && (animating > 0 || previousToggle.current !== trackToggle)
+  useLayoutEffect(() => {
+    const viewportChanged = previousViewport.current !== viewport
+    previousViewport.current = viewport
+    if (viewportChanged) {
+      previousToggle.current = trackToggle
+      setAnimating(0)
+      return
+    }
+    if (previousToggle.current === trackToggle) return
     previousToggle.current = trackToggle
-    if (!viewportChanged) setAnimating(token => token + 1)
-  }
+    setAnimating(token => token + 1)
+  }, [trackToggle, viewport])
   useEffect(() => {
     if (animating === 0) return
     const frame = frameRef.current
@@ -312,15 +345,25 @@ export function AppFrame({
     actions.setRightbar(rightbarBase.current - dx)
   }, [actions])
   const productTitle = process.env.DSH_CLIENT_TITLE ?? t('brand.localBuild')
+  const sidebarWidth = drawer
+    ? Math.min(layoutInfo.sidebar || SIDEBAR_DEFAULT, Math.max(0, viewport - 48))
+    : cols.sidebar
   const sidebar = useMemo(() => (compact ? null : renderSlot('sidebar', {
     collapsed: sidebarCollapsed,
-    width: cols.sidebar,
-  })), [renderSlot, compact, sidebarCollapsed, cols.sidebar])
+    width: sidebarWidth,
+    drawer,
+  })), [renderSlot, compact, sidebarCollapsed, sidebarWidth, drawer])
   const main = useMemo(() => (
     <MainPanel usePanelInfo={usePanelInfo} renderSlot={renderSlot} />
   ), [usePanelInfo, renderSlot])
+  const bottom = useMemo(() => (compact ? null : renderSlot('shell.bottom', {})), [renderSlot, compact])
   const overlays = useMemo(() => (compact ? null : renderSlot('shell.overlay', {})), [renderSlot, compact])
   const settingsSurface = useMemo(() => renderSlot('settings.surface', {}), [renderSlot])
+  // The leading seat serves drawers and fully hidden macOS sidebars.
+  // Windows native captions keep their controls in the caption row instead.
+  // AppFrame.module.css reserves clearance for the seat's rendered controls.
+  const leading = useMemo(() => (compact ? null : renderSlot('shell.leading', {})), [renderSlot, compact])
+  const leadingMounted = !compact && (drawer || (darwin && sidebarCollapsed))
 
   // One animated value per side: the registered track variables are what the
   // frame transitions, and the grid, the centre's rail reservation
@@ -333,7 +376,7 @@ export function AppFrame({
     '--dsh-rightbar-width': string
     '--dsh-rightbar-progress': number
   } = {
-    ...(document.documentElement.hasAttribute('data-windows-titlebar')
+    ...(windowsTitlebar
       ? { '--dsh-windows-sidebar-width': `${cols.sidebar}px` } : {}),
     '--dsh-sidebar-track': `${cols.sidebar}px`,
     '--dsh-rightbar-width': `${normal.rightbar}px`,
@@ -353,11 +396,13 @@ export function AppFrame({
       style={compact ? undefined : frameStyle}
       data-mobile-frame={compact ? '' : undefined}
       data-sidebar-collapsed={!compact && sidebarCollapsed ? true : undefined}
+      data-sidebar-drawer={!compact && drawer ? true : undefined}
+      data-sidebar-instant={!compact && drawer && sidebarCollapsed && sidebarTransition.instant ? true : undefined}
       data-rightbar-collapsed={!compact && cols.rightbar === 0 ? true : undefined}
       data-rightbar-fullscreen={!compact && layoutInfo.rightbarFullscreen ? true : undefined}
       data-rightbar-instant={!compact && layoutInfo.rightbarInstant ? true : undefined}
       data-dragging={!compact && dragging ? true : undefined}
-      data-animating={!compact && animating > 0 ? true : undefined}
+      data-animating={animateTracks || undefined}
     >
       <DocumentTitle
         productTitle={productTitle}
@@ -368,8 +413,17 @@ export function AppFrame({
           desktop sidebar / compact drawer swap. The sidebar keeps only the
           trigger; the dialog and mounted section survive layout-mode changes. */}
       {settingsSurface}
+      {!compact && drawer && (
+        <div className={css.drawerMask} data-sidebar-mask aria-hidden="true"
+          onClick={drawerOpen ? () => { actions.toggleSidebar() } : undefined} />
+      )}
       {!compact && (
-        <div key="sidebar" className={css.sidebarCol}>
+        <div
+          key="sidebar"
+          className={css.sidebarCol}
+          style={drawer ? { width: sidebarWidth } : undefined}
+          {...(drawer && sidebarCollapsed ? { inert: '' } : {})}
+        >
           {sidebar}
         </div>
       )}
@@ -391,6 +445,7 @@ export function AppFrame({
         className={compact ? mobileCss.content : css.centerCol}
         data-main-column=""
         data-mobile-content={compact ? '' : undefined}
+        {...(!compact && drawerOpen ? { inert: '' } : {})}
       >
         {main}
       </div>
@@ -398,16 +453,27 @@ export function AppFrame({
         key="rightbar"
         className={compact ? mobileCss.rightbarHost : css.rightbarCol}
         data-rightbar-col={compact ? undefined : ''}
+        {...(!compact && drawerOpen ? { inert: '' } : {})}
       >
         {renderSlot('rightbar', rightbarOwner)}
       </div>
+      {!compact && (
+        <div className={css.bottomRow} data-shell-bottom {...(drawerOpen ? { inert: '' } : {})}>
+          {bottom}
+        </div>
+      )}
       {!compact && (
         <div className={css.overlayLayer} data-shell-overlay>
           {overlays}
         </div>
       )}
+      {leadingMounted && (
+        <div className={css.leadingSeat} data-shell-leading {...(drawerOpen ? { inert: '' } : {})}>
+          {leading}
+        </div>
+      )}
       {/* The collapsed rail is fixed-width: no resize handle while closed. */}
-      {!compact && !sidebarCollapsed && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
+      {!compact && !drawer && !centeredSidebar && !sidebarCollapsed && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
       {!compact && layoutInfo.rightbarShown && !layoutInfo.rightbarFullscreen && normal.rightbar > 0 && (
         <DragHandle side="rightbar" left={viewport - normal.rightbar} onStart={onRightbarStart} onDrag={onRightbarDrag} onEnd={onDragEnd} />
       )}

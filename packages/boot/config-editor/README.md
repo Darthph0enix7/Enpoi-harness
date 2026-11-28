@@ -42,7 +42,7 @@ The [editor](src/index.ts) reconciles external changes before deriving a candida
 
 Every write drops `chain` references the optional `modelChains` registry cannot route — an absent registry, an unknown or disabled group id, and a blank id — with a warning, because the LLM runtime fails such a reference open to the request's own model. The check runs inside the write, so a merge that would carry a stale reference from live config repairs it instead of resurrecting it.
 
-No invariant companion is published: the editor keeps no independent configuration projection. Loader and the persisted profile patch own configuration state.
+Configuration reads share one composition for entries without profile config overrides. Overridden entries are composed separately with only their own override removed; profile inserts and other entries' overrides remain effective. Returned configs are detached, and compositions are not cached between reads.
 
 </details>
 

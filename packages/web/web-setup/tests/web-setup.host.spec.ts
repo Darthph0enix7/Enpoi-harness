@@ -82,7 +82,7 @@ async function fixture() {
     installAnchor: join(home, 'package.json'),
     cwd: home,
     home,
-    overlays: [],
+    overlayPaths: [],
     telemetryDisabledEnv: undefined,
   }
   const credentials = memoryCredentials()
@@ -257,7 +257,7 @@ async function realProfileFixture() {
     installAnchor: join(home, 'package.json'),
     cwd: home,
     home,
-    overlays: [],
+    overlayPaths: [],
     telemetryDisabledEnv: undefined,
   }
   const credentials = memoryCredentials()

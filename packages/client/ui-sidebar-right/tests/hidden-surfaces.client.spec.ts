@@ -9,6 +9,11 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+// Under a full parallel run the dynamic import of the primitives barrel can
+// outlive the 5s default; a timed-out import leaves its boot read in flight for
+// the next test, so give the file room to finish each import within its test.
+vi.setConfig({ testTimeout: 20_000 })
+
 const STORAGE_KEY = 'dsh_hidden_surfaces_sidebar_right_v1'
 
 /** One describe envelope carrying the given namespaces list. */
@@ -26,9 +31,16 @@ function withList(list: unknown): unknown {
   return { uiPreferences: { hiddenSurfaces: { sidebarRight: list } } }
 }
 
-/** Serve one response per describe call from `responder`; a promise gates the answer. */
+/**
+ * Serve one response per describe call from `responder`; a promise gates the
+ * answer. Each call gets its own `Response` clone: the module boot read is a
+ * module-level fire-and-forget, so a read started by the module a previous
+ * test imported can still be awaiting the same gated answer when the next
+ * test installs its stub. Sharing one body made the second reader throw
+ * ("body already used") and silently skip its publish.
+ */
 function stubDescribe(responder: () => Response | Promise<Response>): ReturnType<typeof vi.fn> {
-  const fetchMock = vi.fn(() => Promise.resolve(responder()))
+  const fetchMock = vi.fn(() => Promise.resolve(responder()).then(response => response.clone()))
   vi.stubGlobal('fetch', fetchMock)
   return fetchMock
 }
@@ -44,6 +56,10 @@ async function load() {
 }
 
 beforeEach(() => {
+  // Reset the registry first: a module instance left over from the previous
+  // test may still have its boot read in flight, and its late publish must not
+  // seed this test's cache. Each test then imports its own partition fresh.
+  vi.resetModules()
   localStorage.clear()
 })
 

@@ -3,16 +3,21 @@
  * `sidebar.settings` occupant — panel chrome, section navigation, and the
  * onboarding stage — and registers everything on the Settings pages that
  * belongs to no single feature: the trigger/header chrome content,
- * local-document action, General section, and `settings` dictionaries.
+ * local-document action, General section, `settings` dictionaries, and the
+ * Host release change confirmation.
  * Feature-owned rows and sections stay with their features.
  * Export discipline: packages/client/AGENTS.md.
  */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
+// Type-only: pulls the remoteAccess service merge (ctx.remoteAccess).
+import type {} from '@deepseek-ai/dsh-api-remote-access/client'
 // Type-only: pulls the ctx.remote merge and its fixed Host facts.
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
+// Type-only: pulls the ctx.modules merge.
+import type {} from '@deepseek-ai/dsh-client-modules/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { getDeviceRuntime } from '@deepseek-ai/dsh-client-ui-primitives'
+import { closeTopModal, getDeviceRuntime } from '@deepseek-ai/dsh-client-ui-primitives'
 import { resolveSlotLabel, type HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: the settings slot declarations plus the ctx.configForms Context
 // merge. Cross-plugin collaboration goes through the service, never a value
@@ -23,6 +28,7 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
+import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
 import type {
   SettingsOnboardingStep, SettingsRootInjected, SettingsSectionRow,
 } from './shell-contract.ts'
@@ -30,9 +36,12 @@ import { createSettingsShellStore } from './shell-store.ts'
 import { SettingsSurfaceSlot, SettingsTriggerSlot } from './SettingsRoot.tsx'
 import { connectionDiagnosisSource } from './connection-status.ts'
 import { DesktopUpdateBadge } from './DesktopUpdateIndicator.tsx'
-import type { DesktopUpdateBridge } from './desktop-update-bridge.ts'
+import type { DesktopUpdateBridge } from '../types.ts'
+import { DesktopChannelSource } from './desktop-channel-source.ts'
+import { DesktopChannelRow, DesktopChannelToast } from './DesktopChannelRow.tsx'
 import { DesktopUpdateSource } from './desktop-update-source.ts'
 import { CloseLabel, HeaderContent, TriggerContent } from './chrome.tsx'
+import { SettingsSectionView } from './SettingsSectionView.tsx'
 import { CurrentVersionRow } from './CurrentVersionRow.tsx'
 import { DeveloperToolsRow, type DeveloperToolsRowInjected } from './DeveloperToolsRow.tsx'
 import { GeneralSection } from './GeneralSection.tsx'
@@ -40,7 +49,8 @@ import { SettingsDocumentAction } from './SettingsDocumentAction.tsx'
 import type { SettingsDocumentActionInjected } from './SettingsDocumentAction.tsx'
 import { SettingsDocumentStore } from './settings-document-store.ts'
 import { createSettingsDocumentView } from './settings-document-open.ts'
-import { en, zh, type SettingsKey } from './locales.ts'
+import { HostReleasePrompt, type HostReleasePromptInjected } from './HostReleasePrompt.tsx'
+import { en, ja, es, fr, de, ru, pt, zh, type SettingsKey } from './locales.ts'
 
 export type {
   SettingsOnboardingStep, SettingsRootComponentProps, SettingsRootInjected, SettingsSectionRow,
@@ -72,7 +82,7 @@ const NS = 'settings'
  * ui-settings' apply, whose activation order relative to this one is NOT
  * constrained; registrations depend on their slots through `slots.inject()`.
  */
-export const inject = ['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts']
+export const inject = ['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts', 'modules', 'remoteAccess']
 
 /**
  * Register the `settings` dictionaries, the chrome content, and the General
@@ -84,19 +94,42 @@ export function apply(ctx: ClientContext): void {
     name: 'settings.general.item', id: 'developer-tools', order: 15, locale: NS,
     inject: (): DeveloperToolsRowInjected => ({
       hooks: { developerTools: ctx.configForms.developerTools.enabled },
-      setEnabled: enabled => ctx.configForms.developerTools.setEnabled(enabled),
+      setEnabled: async (enabled) => {
+        const settings = ctx.configForms.get<{ enabled: boolean }>('ui-settings')
+        const previous = settings.getSnapshot().value?.enabled
+        const timestamp = Date.now()
+        await ctx.configForms.developerTools.setEnabled(enabled)
+        if (previous !== undefined && previous !== enabled && settings.getSnapshot().value?.enabled === enabled) {
+          ctx.get('productAnalytics')?.track('code_work_view_toggle', { is_enabled: enabled }, timestamp)
+        }
+      },
     }),
   }, DeveloperToolsRow))
-  // Last row: every feature-registered preference row orders below 100.
+  // Version information follows the core preferences.
   ctx.slots.inject('settings.general.item', () => ctx.slots.register({
     name: 'settings.general.item', id: 'current-version', order: 100, locale: NS,
   }, CurrentVersionRow))
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-settings-general: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-settings-general: dictionaries')
   const connection = ctx.get('connection') as ConnectionHandle
   const connectionDiagnosis: HostObservable<string | undefined> = connectionDiagnosisSource(connection)
   const carrier = (globalThis as typeof globalThis & { dshDesktop?: { protocolVersion: number; updates?: DesktopUpdateBridge } }).dshDesktop
   const desktopUpdate = new DesktopUpdateSource(carrier?.protocolVersion === 1 ? carrier.updates : undefined)
   ctx.effect(() => () => { desktopUpdate.dispose() }, 'ui-settings-general: desktop update carrier')
+  const channelBridge = carrier?.protocolVersion === 1 ? carrier.updates?.channels : undefined
+  if (channelBridge !== undefined) {
+    const channel = new DesktopChannelSource(channelBridge)
+    ctx.effect(() => () => { channel.dispose() }, 'ui-settings-general: desktop channel')
+    ctx.slots.inject('settings.general.item', () => ctx.slots.register({
+      name: 'settings.general.item', id: 'desktop-update-channel', order: 95, locale: NS,
+      inject: () => ({ hooks: { channel: channel.store }, select: (value: 'nightly' | 'stable') => channel.select(value) }),
+    }, DesktopChannelRow))
+    ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+      name: 'shell.overlay', id: 'desktop-channel-toast', locale: NS,
+      inject: () => ({ hooks: { channel: channel.store },
+        dismiss: (sequence: number) => { channel.dismissNotice(sequence) }, openConfiguration: () => { desktopUpdate.open() } }),
+    }, DesktopChannelToast))
+  }
+
   ctx.slots.inject('sidebar.toggle.badge', () => ctx.slots.register({
     name: 'sidebar.toggle.badge', locale: NS,
     inject: () => ({ hooks: { desktopUpdate: desktopUpdate.store, connectionState: connection.state } }),
@@ -109,34 +142,6 @@ export function apply(ctx: ClientContext): void {
   // The Settings shell publishes its close action here once the seat registers;
   // the document action closes the same panel the header button does.
   let closeSettingsPanel: () => void = () => {}
-  // One shell store is shared by the sidebar trigger and the stable root
-  // surface. The sidebar chrome can swap between desktop column and compact
-  // drawer without resetting the open section or the mounted panel.
-  const shellHandle = createSettingsShellStore()
-  const shellInstance = shellHandle.create()
-  const shellStore: typeof shellHandle = { ...shellHandle, create: () => shellInstance }
-  closeSettingsPanel = () => { shellInstance.actions.close() }
-  // The rail trigger and this command share the declared owner store, so the
-  // palette entry opens and closes the same surface as the mouse control.
-  const disposeCommand = ctx.shortcuts.register({
-    id: 'settings.open' as ShortcutCommandId, label: () => t('shortcut.open'), aliases: ['settings', 'preferences'],
-    defaults: {
-      'desktop:macos': { code: 'Comma', modifiers: ['primary'] },
-      'desktop:windows': { code: 'Comma', modifiers: ['primary'] },
-      'desktop:linux': { code: 'Comma', modifiers: ['primary'] },
-      'web:macos': { code: 'Comma', modifiers: ['primary'] },
-      'web:windows': { code: 'Comma', modifiers: ['primary'] },
-    },
-    regions: ['page', 'editable', 'terminal'], modals: ['settings'],
-    resolve: ({ modal }) => {
-      if (modal !== null && modal !== 'settings') return { status: 'blocked', reason: 'modal' }
-      return { status: 'handled', run: () => {
-        if (modal === 'settings') shellInstance.actions.close()
-        else shellInstance.actions.open()
-      } }
-    },
-  })
-  ctx.effect(() => () => { closeSettingsPanel = () => {}; disposeCommand() }, 'ui-settings-general: settings command')
   // The shared ConfigForms mirror updates after document commits and reconnects.
   const documentController = ctx.remote.$host.isLoopback
     ? new SettingsDocumentStore(
@@ -162,9 +167,14 @@ export function apply(ctx: ClientContext): void {
   let onboardingVersion = -1
   let onboardingSteps: readonly SettingsOnboardingStep[] = []
   let openSectionImpl: (id: string) => void = () => {}
-  const onboardingRequest = createSnapshotStore<{ requested: boolean }>({ requested: false })
+  const onboardingRequest = createSnapshotStore<{ requested: boolean; stepId?: string }>({ requested: false })
   const shellInjected = (): SettingsRootInjected => ({
-    clearOnboardingRequest: () => { onboardingRequest.update((s) => { s.requested = false }) },
+    clearOnboardingRequest: () => {
+      onboardingRequest.set({ requested: false })
+    },
+    requestOnboardingStep: (stepId) => {
+      onboardingRequest.update((s) => { s.stepId = stepId })
+    },
     openDesktopUpdate: () => { desktopUpdate.open() },
     publishOpenSection: (handler) => {
       openSectionImpl = handler
@@ -172,6 +182,7 @@ export function apply(ctx: ClientContext): void {
     },
     reconnect: () => { connection.reconnect() },
     hooks: {
+      shortcuts: ctx.shortcuts.catalog,
       desktopUpdate: desktopUpdate.store,
       device: getDeviceRuntime(),
       connectionState: connection.state,
@@ -230,35 +241,74 @@ export function apply(ctx: ClientContext): void {
     requestOnboarding: () => { onboardingRequest.update((s) => { s.requested = true }) },
   }), 'ui-settings-general: settingsUi service')
 
-  // The sidebar keeps only the launch chrome; the panel lives at the stable
-  // root surface below, outside the mode-swapped sidebar column/drawer.
-  ctx.slots.inject('sidebar.settings', () => ctx.slots.register({
-    name: 'sidebar.settings',
-    locale: NS,
-    store: shellStore,
-    children: {
-      'settings.launcher': { kind: 'single', scope: 'root' },
-      'settings.trigger': { kind: 'single', scope: 'root' },
-    },
-    inject: shellInjected,
-  }, SettingsTriggerSlot))
+  // The settings shell reads this host's configuration, so it follows access to its description.
+  ctx.remoteAccess.whenAccess('settings/describe', () => {
+    // One shell store is shared by the sidebar trigger and the stable root
+    // surface. The sidebar chrome can swap between desktop column and compact
+    // drawer without resetting the open section or the mounted panel.
+    const shellHandle = createSettingsShellStore()
+    const shellInstance = shellHandle.create()
+    const shellStore: typeof shellHandle = { ...shellHandle, create: () => shellInstance }
+    closeSettingsPanel = () => { shellInstance.actions.close() }
+    // The rail trigger and this command share the declared owner store, so the
+    // palette entry opens and closes the same surface as the mouse control.
+    const disposeCommand = ctx.shortcuts.register({
+      id: 'settings.open' as ShortcutCommandId, label: () => t('shortcut.open'), aliases: ['settings', 'preferences'],
+      defaults: {
+        'desktop:macos': { code: 'Comma', modifiers: ['primary'] },
+        'desktop:windows': { code: 'Comma', modifiers: ['primary'] },
+        'desktop:linux': { code: 'Comma', modifiers: ['primary'] },
+        'web:macos': { code: 'Comma', modifiers: ['primary', 'alt'] },
+        'web:windows': { code: 'Comma', modifiers: ['primary', 'alt'] },
+      },
+      regions: ['page', 'editable', 'terminal'], modals: ['settings'],
+      resolve: ({ modal }) => {
+        if (modal !== null && modal !== 'settings') return { status: 'blocked', reason: 'modal' }
+        return { status: 'handled', run: () => {
+          if (modal === 'settings') closeTopModal(document)
+          else shellInstance.actions.open()
+        } }
+      },
+    })
 
-  // One SettingsRoot surface for both desktop and compact. AppFrame renders
-  // this slot at the frame root, outside the conditional sidebar/drawer, so a
-  // layout-mode switch cannot remount the dialog or its mounted section.
-  ctx.slots.inject('settings.surface', () => ctx.slots.register({
-    name: 'settings.surface',
-    locale: NS,
-    store: shellStore,
-    children: {
-      'settings.header': { kind: 'single', scope: 'root' },
-      'settings.action': { kind: 'list', scope: 'root' },
-      'settings.close': { kind: 'single', scope: 'root' },
-      'settings.section': { kind: 'list', scope: 'root' },
-      'settings.onboarding': { kind: 'list', scope: 'root' },
-    },
-    inject: shellInjected,
-  }, SettingsSurfaceSlot))
+    // The sidebar keeps only the launch chrome; the panel lives at the stable
+    // root surface below, outside the mode-swapped sidebar column/drawer.
+    const disposeTrigger = ctx.slots.inject('sidebar.settings', () => ctx.slots.register({
+      name: 'sidebar.settings',
+      locale: NS,
+      store: shellStore,
+      children: {
+        'settings.launcher': { kind: 'single', scope: 'root' },
+        'settings.notice': { kind: 'single', scope: 'root' },
+        'settings.trigger': { kind: 'single', scope: 'root' },
+      },
+      inject: shellInjected,
+    }, SettingsTriggerSlot))
+
+    // One SettingsRoot surface for both desktop and compact. AppFrame renders
+    // this slot at the frame root, outside the conditional sidebar/drawer, so a
+    // layout-mode switch cannot remount the dialog or its mounted section.
+    const disposeSurface = ctx.slots.inject('settings.surface', () => ctx.slots.register({
+      name: 'settings.surface',
+      locale: NS,
+      store: shellStore,
+      children: {
+        'settings.header': { kind: 'single', scope: 'root' },
+        'settings.action': { kind: 'list', scope: 'root' },
+        'settings.close': { kind: 'single', scope: 'root' },
+        'settings.section.icon': { kind: 'list', scope: 'root', inline: true },
+        'settings.onboarding': { kind: 'list', scope: 'root' },
+      },
+      inject: shellInjected,
+    }, SettingsSurfaceSlot))
+
+    return () => {
+      closeSettingsPanel = () => {}
+      disposeCommand()
+      disposeTrigger()
+      disposeSurface()
+    }
+  })
 
   ctx.slots.inject('settings.trigger', () =>
     ctx.slots.register({ name: 'settings.trigger', locale: NS }, TriggerContent))
@@ -275,6 +325,11 @@ export function apply(ctx: ClientContext): void {
   }
   ctx.slots.inject('settings.close', () =>
     ctx.slots.register({ name: 'settings.close', locale: NS }, CloseLabel))
+  // Every surface that shows a settings page renders it through this Factory, which declares `settings.section`.
+  ctx.slots.registerFactory({
+    name: 'settings.section.view', scope: 'root',
+    children: { 'settings.section': { kind: 'list', scope: 'root' } },
+  }, SettingsSectionView)
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'general',
@@ -283,4 +338,13 @@ export function apply(ctx: ClientContext): void {
     locale: NS,
     children: { 'settings.general.item': { kind: 'list', scope: 'root' } },
   }, GeneralSection))
+  // The page's module system applies no plugin update from another Host release; this dialog offers the reload.
+  const releasePromptInjected = (): HostReleasePromptInjected => ({
+    dismissRelease: () => { ctx.modules.entries.dismissRelease() },
+    reloadPage: () => { globalThis.location.reload() },
+    hooks: { releaseChange: ctx.modules.entries.releaseChange },
+  })
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay', id: 'host-release-change', locale: NS, inject: releasePromptInjected,
+  }, HostReleasePrompt))
 }

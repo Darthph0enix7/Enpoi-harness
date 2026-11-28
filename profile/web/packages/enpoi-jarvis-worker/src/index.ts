@@ -9,7 +9,8 @@ import type {} from '@deepseek-ai/dsh-tools'
 import { REMOTE_STREAM_MUX_PATH } from '@deepseek-ai/dsh-api-gateway/stream-protocol'
 import { PEER_WIRE_DESCRIPTORS, policyAllowsModel, withPeerAuth } from '@deepseek-ai/dsh-api-peer'
 import type { PeerModelInfo, PeerRoutingService } from '@deepseek-ai/dsh-api-peer'
-import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
+import { Peer } from '@deepseek-ai/dsh-client-connection'
+import { remoteErrorOf, type PeerScope } from '@deepseek-ai/dsh-typert-protocol'
 import Schema from '@deepseek-ai/schemastery'
 /** The `ws` socket members this carrier uses. */
 interface WsSocket {
@@ -111,6 +112,26 @@ function failure(error: unknown) {
   return { code: remote?.code ?? 'gateway/internal', message: 'Worker peer request refused', details: remote?.details ?? {} }
 }
 
+/**
+ * Peer the worker's in-process gateway calls speak for.
+ *
+ * The pre-merge gateway accepted a peerless in-process request and answered it
+ * as its operator (`request.peer ?? this.operatorPeer()`, an owner principal).
+ * This carrier is the only in-process gateway caller, so it keeps that exact,
+ * narrowest available scope: a single owner Peer owned by the worker composition.
+ * The caller is NOT identified by this Peer — the job-bound bearer still gates
+ * the call through `withPeerAuth`, which PeerService verifies from the request.
+ */
+const callerPeers = new WeakMap<Context, PeerScope>()
+function callerPeer(ctx: Context): PeerScope {
+  let peer = callerPeers.get(ctx)
+  if (peer === undefined) {
+    peer = new Peer(ctx, { principal: { kind: 'owner' } })
+    callerPeers.set(ctx, peer)
+  }
+  return peer
+}
+
 async function request(ctx: Context, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const method = /^\/api\/peer\/([A-Za-z]+)$/u.exec(req.url ?? '')?.[1]
   if (req.method !== 'POST' || method === undefined || !unary.has(method)) { respond(res, 404, {}); return }
@@ -138,7 +159,7 @@ async function request(ctx: Context, req: IncomingMessage, res: ServerResponse):
     }
     rpcId = envelope.rpcId
     const value = await withPeerAuth(req.headers.authorization, () => ctx.typertGateway.invoke({
-      namespace: 'peer', method, args, signal: lifetime.signal,
+      namespace: 'peer', method, args, signal: lifetime.signal, peer: callerPeer(ctx),
     }))
     respond(res, 200, { type: 'server-response', rpcId, result: { ok: true, value } })
   } catch (error) {
@@ -180,7 +201,7 @@ function follow(ctx: Context, req: IncomingMessage, ws: WsSocket): Promise<void>
     streamId = message.streamId
     active = withPeerAuth(req.headers.authorization, async () => {
       try {
-        const stream = await ctx.typertGateway.stream({ namespace: 'peer', method: 'follow', args, signal, uplink: acknowledgements })
+        const stream = await ctx.typertGateway.stream({ namespace: 'peer', method: 'follow', args, signal, uplink: acknowledgements, peer: callerPeer(ctx) })
         for await (const value of stream) if (!send('item', { value })) return
         send('end')
       } catch (error) { send('error', { error: failure(error) }) }

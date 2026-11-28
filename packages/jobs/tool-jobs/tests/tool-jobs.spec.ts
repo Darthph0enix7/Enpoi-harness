@@ -3,7 +3,9 @@ import { Context } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { MessageId, UserMessage } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import AgentRegistry, { emitAgentEvent } from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -11,10 +13,39 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { bindScopeParent, createScope, scopeOf } from '@deepseek-ai/dsh-scope'
 import { JobId } from '@deepseek-ai/dsh-jobs'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
+import { executeModelToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import type { JobAppendOptions, JobHandle, JobHooks, JobOutcome, JobOutputSource, JobSpec, JobView } from '@deepseek-ai/dsh-jobs'
 import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs'
 import { CompletionNoticeOutbox } from '../src/completion-outbox.ts'
 import { publicJob, renderModelDelta, retainedStderrExcerpt, statusLine } from '../src/render.ts'
+
+// The upstream subagent tool no longer runs children as background jobs, so the
+// production `JobKindMap` does not carry this kind. These specs still exercise a
+// value-carrying producer (the `result` read) with a distinct id prefix, and the
+// registry treats every merged kind as an opaque namespace.
+declare module '@deepseek-ai/dsh-jobs' {
+  interface JobKindMap {
+    subagent: 'subagent'
+  }
+}
+
+// The registry issues an opaque `<kind>-<short-uuid>` id (durable identity,
+// upstream). These specs name jobs by the legacy per-context ordinal they were
+// started in, so the uuid source is deterministic and reset per composition:
+// the Nth registration in a test is readable as `<kind>-N`. Nothing about the
+// registry's identity handling is stubbed — only the entropy it draws.
+const uuid = vi.hoisted(() => {
+  let counter = 0
+  return {
+    next: () => String(++counter),
+    reset: () => { counter = 0 },
+  }
+})
+
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:crypto')>()
+  return { ...actual, randomUUID: uuid.next }
+})
 
 const testToolSignal = new AbortController().signal
 
@@ -28,8 +59,11 @@ interface RegistryConfig {
 
 async function setup(config: ToolJobs.Config = {}, registry: RegistryConfig = {}) {
   const ctx = new Context()
+  uuid.reset()
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolExecutor)
   const agentsFiber = await ctx.plugin(AgentRegistry)
   await ctx.plugin(LocalJobRegistry, registry)
   const toolsFiber = await ctx.plugin(ToolJobs, config)
@@ -119,8 +153,14 @@ function producer(overrides: Partial<Omit<JobSpec, 'run' | 'output'> & JobHooks>
 }
 
 let callCounter = 0
-function call(ctx: Context, name: string, args: unknown, agent?: Agent) {
-  return ctx.tools.execute({ signal: testToolSignal, callId: ToolCallId(`call-${++callCounter}`), name, arguments: args, ...agent ? { agent } : {} })
+function call(ctx: Context, name: string, args: unknown, agent?: Agent, signal: AbortSignal = testToolSignal) {
+  return executeModelToolFixture(ctx, {
+    signal,
+    callId: ToolCallId(`call-${++callCounter}`),
+    name,
+    arguments: args,
+    ...agent ? { agent } : {},
+  })
 }
 
 function text(result: { content: { type: string; text?: string }[] }): string {
@@ -149,8 +189,11 @@ describe('tool-jobs setup', () => {
 
   it('serves unowned jobs in a composition without an agent registry', async () => {
     const ctx = new Context()
+    uuid.reset()
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(LocalJobRegistry)
     await ctx.plugin(ToolJobs)
     const p = producer()
@@ -164,8 +207,11 @@ describe('tool-jobs setup', () => {
 
   it('rejects a config whose default wait exceeds the cap', async () => {
     const ctx = new Context()
+    uuid.reset()
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(LocalJobRegistry)
     await expect(ctx.plugin(ToolJobs, { waitTimeoutMs: 100, maxWaitTimeoutMs: 50 }))
@@ -186,8 +232,11 @@ describe('tool-jobs setup', () => {
     // Reports the load outcome as text: a resolved fiber is not safely printable.
     const loadWith = async (maxConsecutiveWakes: number): Promise<string> => {
       const ctx = new Context()
+      uuid.reset()
+      await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(SystemPrompt)
       await ctx.plugin(ToolRuntime)
+      await ctx.plugin(NativeToolExecutor)
       await ctx.plugin(AgentRegistry)
       await ctx.plugin(LocalJobRegistry)
       try {
@@ -312,8 +361,11 @@ describe('tool-jobs setup', () => {
     // Bypasses the schemastery defaults on purpose: apply() must stand on its
     // own `??` fallbacks when embedded programmatically without the schema.
     const ctx = new Context()
+    uuid.reset()
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(LocalJobRegistry)
     ToolJobs.apply(ctx, {})
@@ -744,19 +796,21 @@ describe('job_list', () => {
     const listedValue = listed.value as Array<Record<string, unknown>>
     expect(listedValue).toHaveLength(3)
     expect(listedValue[0]).toMatchObject({ id: 'bash-1', kind: 'bash', label: 'pnpm test', status: 'running' })
-    expect(listedValue[2]).toMatchObject({ id: 'bash-2', kind: 'bash', label: 'build', status: 'completed', detail: 'exit code: 0' })
+    // The registry issues identities from one sequence, not per kind: the
+    // third registration is `bash-3` even though it is the second bash job.
+    expect(listedValue[2]).toMatchObject({ id: 'bash-3', kind: 'bash', label: 'build', status: 'completed', detail: 'exit code: 0' })
     for (const job of listedValue) {
       expect(job).not.toHaveProperty('owner')
       expect(job).not.toHaveProperty('output')
     }
     expect(text(listed)).toBe([
       'bash-1 [bash] running — pnpm test',
-      'subagent-1 [subagent] running — open research',
-      'bash-2 [bash] completed — build',
+      'subagent-2 [subagent] running — open research',
+      'bash-3 [bash] completed — build',
     ].join('\n'))
     // A different caller sees only the unowned job.
     const bob = await fakeAgent(ctx, 'sess-bob')
-    expect(text(await call(ctx, 'job_list', {}, bob))).toBe('subagent-1 [subagent] running — open research')
+    expect(text(await call(ctx, 'job_list', {}, bob))).toBe('subagent-2 [subagent] running — open research')
   })
 })
 
@@ -892,8 +946,11 @@ describe('completion notices across scoped mounts', () => {
    */
   it('delivers one notice from the owning scope when two mounts share the registry', async () => {
     const ctx = new Context()
+    uuid.reset()
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(LocalJobRegistry)
 
@@ -1270,13 +1327,7 @@ describe('completion notices', () => {
     ctx.jobs.start(p.spec)
 
     const aborter = new AbortController()
-    const pending = ctx.tools.execute({
-      signal: aborter.signal,
-      callId: ToolCallId('call-aborted-wait'),
-      name: 'job_output',
-      arguments: { job_id: 'bash-1', wait: true },
-      agent: owner,
-    })
+    const pending = call(ctx, 'job_output', { job_id: 'bash-1', wait: true }, owner, aborter.signal)
     await tick()
     aborter.abort()
     const result = await pending
@@ -1296,13 +1347,7 @@ describe('completion notices', () => {
     ctx.jobs.start(p.spec)
 
     const aborter = new AbortController()
-    const pending = ctx.tools.execute({
-      signal: aborter.signal,
-      callId: ToolCallId('call-abort-then-settle'),
-      name: 'job_output',
-      arguments: { job_id: 'subagent-1', wait: true },
-      agent: owner,
-    })
+    const pending = call(ctx, 'job_output', { job_id: 'subagent-1', wait: true }, owner, aborter.signal)
     await tick()
     // One synchronous span: the registry rejects the aborted wait on a later
     // microtask, and a push producer's settlement lands before that rejection

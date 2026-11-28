@@ -1,5 +1,5 @@
 import type {
-  AssistantMessageNode, ConversationLocation, ConversationNode, ConversationPromptSnapshot,
+  AssistantMessageNode, AssistantTiming, ConversationLocation, ConversationNode, ConversationPromptSnapshot,
   ConversationViewNode, MessageImagesOwnerProps, PartialAssistant, RequestPromptChange,
   RequestView, RunningToolCall, SystemPromptNode, ToolCallBlock,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -15,6 +15,11 @@ export interface TrajectoryRequestHeaderState {
   readonly prompt: ConversationPromptSnapshot
   readonly change?: RequestPromptChange
   readonly location: ConversationLocation
+}
+
+/** In-flight assistant output with the loaded Step start and first token timestamps. */
+export interface TrajectoryPartialAssistant extends PartialAssistant {
+  readonly timing?: Pick<AssistantTiming, 'stepStartTime' | 'firstTokenTime'>
 }
 
 /** One durable revert boundary projected from a `revert/state` log event. */
@@ -68,7 +73,7 @@ export type TrajectoryContribution =
   | {
     readonly kind: 'assistant'
     readonly node?: AssistantMessageNode
-    readonly partial: PartialAssistant | null
+    readonly partial: TrajectoryPartialAssistant | null
     readonly request?: Extract<RequestView, { purpose: 'assistant' }>
   }
   | {
@@ -124,7 +129,7 @@ export interface TrajectorySnapshot {
   readonly eventLocations: ReadonlyMap<number, ConversationLocation>
   readonly requests: readonly RequestView[]
   readonly callSchemas: ReadonlyMap<string, ConversationPromptSnapshot['tools'][number]>
-  readonly partial: PartialAssistant | null
+  readonly partial: TrajectoryPartialAssistant | null
   readonly runningCalls: readonly RunningToolCall[]
   /** Durable revert boundaries in window order, oldest first. */
   readonly reverts?: readonly TrajectoryRevertBoundary[]

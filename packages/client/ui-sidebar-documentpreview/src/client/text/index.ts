@@ -21,6 +21,7 @@ export function textBodyDefinition(title: () => string): DocumentPreviewDefiniti
     loading: 'text-pages',
     wrap: true,
     capabilities: { search: true, gotoLine: true },
+    sourceLines: true,
   }
 }
 

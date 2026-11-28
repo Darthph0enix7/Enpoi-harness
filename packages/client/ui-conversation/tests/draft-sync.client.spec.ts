@@ -161,6 +161,28 @@ describe('draft sync attachments', () => {
     }
   })
 
+  it('pushes a cleared draft without the typing debounce so no ghost reaches another device', async () => {
+    const calls = stubUiState({ updatedAt: 0 })
+    const target = fixture('sent text')
+    const stop = bindDraftSync(target.instance, SESSION)
+    try {
+      await vi.waitFor(() => {
+        expect(calls.some(call => call.method === 'enpoiUiState.put')).toBe(true)
+      }, { timeout: 2_000 })
+      // A successful send clears text and rail together; that clear must reach
+      // the server ahead of the 600 ms typing debounce, or a second device
+      // attaching in the gap would restore an already-sent draft.
+      target.actions.setDraft('')
+      await vi.waitFor(() => {
+        const latest = calls.filter(call => call.method === 'enpoiUiState.put').at(-1)
+        expect(latest?.patch).toMatchObject({ draft: { text: '' } })
+      }, { timeout: 400 })
+    } finally {
+      stop()
+      clearDraftSync(SESSION)
+    }
+  })
+
   it('bounds pushed references to the server record cap, keeps the text, and notices once', async () => {
     const calls = stubUiState({ updatedAt: 0 })
     const overflow = vi.fn()

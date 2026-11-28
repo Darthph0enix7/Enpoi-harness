@@ -9,13 +9,13 @@ import type {
   ModelSelection,
   ModelSelectionProjection,
   ModelSelectionProjectionState,
-} from './types.ts'
+} from '@deepseek-ai/dsh-agent'
 
 const modelSelectionSchema = z.object({
   provider: z.string().min(1),
   model: z.string().min(1),
-  chain: z.string().min(1).optional(),
-  reasoningEffort: z.string().min(1).optional(),
+  chain: z.string().min(1).exactOptional(),
+  reasoningEffort: z.string().min(1).exactOptional(),
 }) as unknown as z.ZodType<ModelSelection>
 
 /**
@@ -62,7 +62,7 @@ function applyModelSelectionProjection(
     ...chain === undefined ? {} : { chain },
     ...(event.data.header.config.reasoningEffort === undefined
       ? {}
-      : { reasoningEffort: String(event.data.header.config.reasoningEffort) }),
+      : { reasoningEffort: event.data.header.config.reasoningEffort }),
   }
   const pending = sameSelection(state.pending, lastUsed) ? null : state.pending
   return sameSelection(state.lastUsed, lastUsed) && pending === state.pending

@@ -100,6 +100,8 @@ export const SUMMARIZER_NO_REGION_CONTENT_CODE = 'SUMMARIZER_NO_REGION_CONTENT'
  * omission instead.
  */
 export const SUMMARIZER_PRIVATE_REASONING_CODE = 'SUMMARIZER_PRIVATE_REASONING'
+/** Exact provider/model pair that receives one summarization request. */
+export type SummaryRoute = Pick<GenerateOptions, 'provider' | 'model'>
 
 /** Tags wrapping the structured summary inside the landed checkpoint node. */
 const SUMMARY_OPEN_TAG = '<compacted-summary>'
@@ -339,27 +341,33 @@ interface MeterFace {
 
 /**
  * Resolve the route the summarizer call is dispatched to: the configured pair,
- * then the latest durable routed request, then the agent options. Exposed so
- * the engine can resolve the same target's window for input framing.
+ * then the route that last answered, the latest durable routed request, then
+ * the agent options. Exposed so the engine can resolve the same target's window
+ * for input framing.
  * @param config - resolved backend configuration (with the seat route applied, when any).
  * @param agent - supplies routed-model history and fallback options.
+ * @param conversation - route recorded on the latest assistant message, when one answered.
  * @returns the concrete provider/model route, or `undefined` when none exists.
  */
 export function resolveSummarizationTarget(
   config: Pick<SummaryConfig, 'summarizationProvider' | 'summarizationModel'>,
   agent: Agent,
-): { provider: string; model: string } | undefined {
+  conversation?: SummaryRoute,
+): SummaryRoute | undefined {
   const latest = agent.session.requestHeader()?.config
   const configured = config.summarizationProvider.length === 0
     ? undefined
     : { provider: config.summarizationProvider, model: config.summarizationModel }
+  const answered = conversation === undefined
+    ? undefined
+    : { provider: conversation.provider, model: conversation.model }
   const agentTarget = agent.options.provider !== undefined
     && agent.options.provider.length > 0
     && agent.options.model !== undefined
     && agent.options.model.length > 0
     ? { provider: agent.options.provider, model: agent.options.model }
     : undefined
-  return configured ?? latest ?? agentTarget
+  return configured ?? answered ?? latest ?? agentTarget
 }
 
 /** Price one replayed message under the token meter's fixed estimator, or a local fallback. */
@@ -769,6 +777,7 @@ function repairClippedToolProtocol(messages: readonly Message[]): {
  * @param agent - supplies routed-model history, fallback model, and session id.
  * @param signal - optional cancellation forwarded to the adapter.
  * @param framing - optional input budget resolved from the summariser's own window.
+ * @param conversation - route used when `config` names no summary target; `undefined` when the conversation has none.
  * @returns safe text-only summary blocks and the exact call envelope and output.
  */
 export async function summarizeWithLlm(
@@ -778,8 +787,9 @@ export async function summarizeWithLlm(
   agent: Agent,
   signal?: AbortSignal,
   framing?: SummarizationFraming,
+  conversation?: SummaryRoute,
 ): Promise<SummaryResult> {
-  const target = resolveSummarizationTarget(config, agent)
+  const target = resolveSummarizationTarget(config, agent, conversation)
   if (target === undefined) {
     throw new Error(
       'no provider/model available for summarization: set both BasicCompactionConfig summarization fields, route one request, or set both AgentOptions fields',
@@ -1039,7 +1049,7 @@ function finishError(finish: FinishReason): Error | undefined {
   switch (finish.kind) {
     case 'error':
     case 'aborted': {
-      return new LlmError(finish.failure.message, finish.failure.code, finish.failure)
+      return LlmError.fromFailure(finish.failure)
     }
     case 'max-tokens': {
       const error = new Error('summarization truncated at the token cap (incomplete checkpoint)') as Error & { code?: string }

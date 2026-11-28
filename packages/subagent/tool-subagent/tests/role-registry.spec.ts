@@ -40,7 +40,10 @@ describe('dsh-tool-subagent settings role registry', () => {
     const parameters = schema?.parameters as
       | { required?: readonly string[]; properties?: Record<string, { description?: string }> }
       | undefined
-    expect(parameters?.required).toContain('role')
+    // `role` stays schema-optional so an omission reaches the tool's live-roster
+    // refusal instead of a generic schema error; the advertised contract is
+    // nonetheless mandatory.
+    expect(parameters?.required ?? []).not.toContain('role')
     expect(parameters?.properties).toHaveProperty('role')
     // The text must leave no escape hatch: REQUIRED, never inferred, no
     // omission path that would have the tool choose the role.

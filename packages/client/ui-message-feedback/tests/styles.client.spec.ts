@@ -85,7 +85,7 @@ describe('MessageFeedbackActions row styles', () => {
     // font size moves the row.
     expect(block('MessageFeedbackActions', '.action')).toMatch(/width:\s*calc\(28px \+ var\(--dsh-content-font-delta, 0px\)\)/)
     expect(block('MessageFeedbackActions', '.action')).toMatch(/height:\s*calc\(28px \+ var\(--dsh-content-font-delta, 0px\)\)/)
-    expect(block('MessageFeedbackActions', '.action svg')).toMatch(/width:\s*calc\(15px \+ var\(--dsh-content-font-delta, 0px\)\)/)
+    expect(block('MessageFeedbackActions', '.action svg')).toMatch(/width:\s*calc\(16px \+ var\(--dsh-content-font-delta, 0px\)\)/)
   })
 
   it('uses the tertiary label colour for recorded rating icons', () => {
@@ -101,15 +101,15 @@ describe('FeedbackDialog layout styles', () => {
     // every stacked member now spaces itself with a positive margin and the
     // card caps at the modal padding box so the content region scrolls instead
     // of pushing a sibling out.
-    expect(block('FeedbackDialog', '.dialog.dialog')).toMatch(/gap:\s*38px/)
+    expect(block('FeedbackDialog', '.dialog.dialog')).toMatch(/gap:\s*24px/)
     expect(block('FeedbackDialog', '.dialog.dialog')).toMatch(/max-height:\s*100%/)
-    expect(block('FeedbackDialog', '.categories')).not.toMatch(/margin-top:\s*-/)
+    expect(block('FeedbackDialog', '.categories')).not.toMatch(/margin(?:-top)?:[^;]*-/)
     expect(block('FeedbackDialog', '.share')).toMatch(/margin:\s*18px 0 0/)
     expect(block('FeedbackDialog', '.scrollArea')).toMatch(/overflow-y:\s*auto/)
     expect(block('FeedbackDialog', '.scrollArea')).toMatch(/min-height:\s*0/)
   })
 
-  it('uses the reviewed text colours and submit-button geometry', () => {
+  it('uses theme text colours and submit-button geometry', () => {
     expect(block('FeedbackDialog', '.chip')).toMatch(/color:\s*var\(--dsw-alias-label-primary\)/)
     expect(block('FeedbackDialog', '.detail::placeholder')).toMatch(/color:\s*var\(--dsw-alias-label-caption\)/)
     expect(block('FeedbackDialog', '.detail')).toContain('border-radius: var(--dsw-radius-lg)')

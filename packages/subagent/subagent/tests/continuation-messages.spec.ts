@@ -86,6 +86,7 @@ describe('continuable settlement content', () => {
       kind: 'subagent-settled',
       form: 'notice',
       summary: boundContextSummary(expected),
+      stopReason,
       senderSessionId: childId,
     })
   })
@@ -187,6 +188,7 @@ describe('continuable settlement content', () => {
       kind: 'subagent-settled',
       form: 'notice',
       summary: boundContextSummary(stated),
+      stopReason: 'completed',
       senderSessionId: childId,
     })
   })

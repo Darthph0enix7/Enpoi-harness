@@ -543,7 +543,17 @@ export function bindDraftSync(
       dirty: true,
     }
     writeRecord(sessionId, local)
-    mirror()
+    // A successful send clears text and rail together. Push that clear at
+    // once instead of debouncing it: an accepting device must not leave the
+    // sent draft on the server for another device to adopt as a ghost.
+    if (snapshot.draft === '' && attachments.length === 0 && !incomplete) {
+      pendingPush = true
+      if (pushTimer !== undefined) {
+        clearTimeout(pushTimer)
+        pushTimer = undefined
+      }
+      flushPush()
+    } else mirror()
   })
 
   void uiStateRpc<unknown>('enpoiUiState.get', { sessionId }).then((result) => {

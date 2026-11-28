@@ -3,6 +3,7 @@ import { describe, it, expect, afterEach } from 'vitest'
 import { render, screen, cleanup } from '@testing-library/react'
 import type { StartedToolCall, ToolResultNode } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ToolCallCommonProps } from '@deepseek-ai/dsh-client-ui-tool/client'
+import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 import { TheMarkTaskCardAdapter, type TheMarkTaskCardAdapterProps } from '../src/client/TheMarkTaskCardAdapter.tsx'
 import { TheMarkTaskCard } from '../src/client/TheMarkTaskCard.tsx'
 import { brandT } from './brand-i18n.client.ts'
@@ -18,6 +19,8 @@ function result(overrides: Partial<ToolResultNode> = {}): ToolResultNode {
     seq: 10,
     time: 1_000,
     callId: 'call_1',
+    name: 'subagent',
+    args: PartialArguments.fromText('{"description":"research the thing"}'),
     call: { name: 'subagent', argsRaw: '{"description":"research the thing"}' },
     callTime: 500,
     content: [{ type: 'text', text: 'started subagent child-1' }],
@@ -76,6 +79,7 @@ describe('TheMarkTaskCard status truth', () => {
       turn: 1,
       step: 1,
       time: 1_000,
+      args: PartialArguments.fromText('{"description":"research the thing"}'),
       argsRaw: '{"description":"research the thing"}',
       subCalls: [],
     }

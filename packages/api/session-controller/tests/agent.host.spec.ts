@@ -1,3 +1,4 @@
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -5,8 +6,8 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { agentPresetProjectionDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
-import SessionStore, { SESSION_FORMAT_VERSION, SessionLogOffset, SessionId } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
+import SessionStore, { SESSION_FORMAT_VERSION, type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
@@ -14,12 +15,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ApiSessionAgentController,
   ApiSessionCwdConflict,
-  ApiSessionNotFound,
   ApiSessionSubagentOwnership,
-  inspectApiSession,
 } from '../src/agent.ts'
-import { installModelSelectionProjection } from '../src/model-selection-projection.ts'
 import { installSessionReadTestServices, testSessionPersistence } from './test-remote.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 const roots: Context[] = []
 
@@ -36,21 +35,23 @@ async function harness(): Promise<{ ctx: Context; agents: ApiSessionAgentControl
   roots.push(ctx)
   await ctx.plugin(TypertRegistry)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
-  installSessionReadTestServices(ctx)
-  ctx.sessionProjections.register(agentPresetProjectionDefinition)
-  installModelSelectionProjection(ctx)
+  await installSessionReadTestServices(ctx)
+  await ctx.sessionProjections.register(agentPresetProjectionDefinition)
   ctx.provide('agentDefaultModel', {
     currentSelection: () => ({ provider: 'fixture', model: 'fixture-model' }),
     saveSelection: () => Promise.resolve(),
   } as never)
-  return { ctx, agents: new ApiSessionAgentController(ctx) }
+  const agents = new ApiSessionAgentController(ctx)
+  agents.initialize()
+  return { ctx, agents }
 }
 
 function header(id: string, cwd: string | null = '/workspace'): SessionHeader {
   return {
     version: SESSION_FORMAT_VERSION,
-    id: SessionId(id),
+    id: brandString<SessionId>(id),
     createdAt: 1,
     isSeeded: false,
     ...(cwd === null ? {} : { cwd }),
@@ -77,65 +78,10 @@ function unpublishedAgent(ctx: Context, meta: SessionHeader): Agent {
 
 describe('ApiSession identity failures', () => {
   it('describes cwd conflicts with and without a recorded cwd', () => {
-    expect(new ApiSessionCwdConflict(SessionId('missing-cwd'), '/wanted', undefined).message)
+    expect(new ApiSessionCwdConflict(brandString<SessionId>('missing-cwd'), '/wanted', undefined).message)
       .toContain('records no cwd')
-    expect(new ApiSessionCwdConflict(SessionId('wrong-cwd'), '/wanted', '/existing').message)
+    expect(new ApiSessionCwdConflict(brandString<SessionId>('wrong-cwd'), '/wanted', '/existing').message)
       .toContain('belongs to "/existing"')
-  })
-
-  it('maps absent and cwd-less point observations to not found', async () => {
-    const ctx = new Context()
-    roots.push(ctx)
-    await ctx.plugin(SessionStore)
-    installSessionReadTestServices(ctx)
-    await expect(inspectApiSession(ctx, SessionId('missing')))
-      .rejects.toBeInstanceOf(ApiSessionNotFound)
-
-    const inspect = vi.fn(() => Promise.resolve(undefined))
-    const stat = vi.fn(() => Promise.resolve(undefined))
-    const disposeMissing = providePersistence(ctx, {
-      list: () => Promise.resolve([]),
-      stat,
-      inspect,
-    })
-    await expect(inspectApiSession(ctx, SessionId('missing'))).rejects.toBeInstanceOf(ApiSessionNotFound)
-    // Absence is decided by the stat preflight; the log itself is never opened.
-    expect(stat).toHaveBeenCalledOnce()
-    expect(inspect).not.toHaveBeenCalled()
-    disposeMissing()
-
-    const listed = header('cwd-less-catalog', null)
-    const disposeListed = providePersistence(ctx, {
-      list: () => Promise.resolve([listed]),
-      inspect: () => Promise.resolve({ meta: listed, events: [] }),
-    })
-    await expect(inspectApiSession(ctx, listed.id)).rejects.toBeInstanceOf(ApiSessionNotFound)
-    disposeListed()
-
-    const catalog = header('cwd-less-inspect')
-    const inspected = header('cwd-less-inspect', null)
-    providePersistence(ctx, {
-      list: () => Promise.resolve([catalog]),
-      inspect: () => Promise.resolve({ meta: inspected, events: [] }),
-    })
-    await expect(inspectApiSession(ctx, catalog.id)).rejects.toBeInstanceOf(ApiSessionNotFound)
-  })
-
-  it('forwards an explicit inspection signal', async () => {
-    const ctx = new Context()
-    roots.push(ctx)
-    await ctx.plugin(SessionStore)
-    installSessionReadTestServices(ctx)
-    const meta = header('signalled-inspection')
-    const inspect = vi.fn(() => Promise.resolve({ meta, inheritedEventCount: SessionLogOffset(0), events: [] }))
-    providePersistence(ctx, {
-      list: () => Promise.resolve([meta]),
-      inspect,
-    })
-    const signal = new AbortController().signal
-
-    await expect(inspectApiSession(ctx, meta.id, signal)).resolves.toEqual({ meta, inheritedEventCount: SessionLogOffset(0), events: [] })
-    expect(inspect).toHaveBeenCalledWith(meta.id, signal)
   })
 })
 
@@ -182,7 +128,7 @@ describe('ApiSession Agent lookup and recovery', () => {
     if (host === undefined) throw new Error('Agent Context resolver was not registered')
 
     await expect(host.resolve(live.id)).resolves.toBe(live.ctx)
-    await expect(host.resolve(SessionId('missing'))).rejects.toMatchObject({ code: 'session/not-found' })
+    await expect(host.resolve(brandString<SessionId>('missing'))).rejects.toMatchObject({ code: 'session/not-found' })
   })
 
   it('returns raced ordinary Agents and ownership failures after resume throws', async () => {
@@ -207,7 +153,7 @@ describe('ApiSession Agent lookup and recovery', () => {
     })
     vi.spyOn(child.ctx.agents, 'resume').mockImplementation(async () => {
       child.ctx.sessions.create(childMeta.id, {
-        meta: { ...childMeta, parentSession: SessionId('parent'), origin: 'subagent' },
+        meta: { ...childMeta, parentSession: brandString<SessionId>('parent'), origin: 'subagent' },
       })
       throw new Error('raced child publication')
     })
@@ -222,7 +168,7 @@ describe('ApiSession Agent lookup and recovery', () => {
       list: () => Promise.resolve([]),
       inspect: vi.fn(),
     })
-    await expect(missing.agents.resolveAgent(SessionId('missing'))).resolves.toMatchObject({
+    await expect(missing.agents.resolveAgent(brandString<SessionId>('missing'))).resolves.toMatchObject({
       error: { code: 'session/not-found' },
     })
 
@@ -379,10 +325,10 @@ describe('ApiSession create or adoption', () => {
     const child = await harness()
     const childCwd = mkdtempSync(join(tmpdir(), 'dsh-session-controller-child-'))
     tempDirs.push(childCwd)
-    const childId = SessionId('create-child-race')
+    const childId = brandString<SessionId>('create-child-race')
     vi.spyOn(child.ctx.agents, 'create').mockImplementation(async () => {
       child.ctx.sessions.create(childId, {
-        meta: { cwd: childCwd, parentSession: SessionId('parent'), origin: 'subagent' },
+        meta: { cwd: childCwd, parentSession: brandString<SessionId>('parent'), origin: 'subagent' },
       })
       throw new Error('raced child creation')
     })
@@ -396,7 +342,7 @@ describe('ApiSession create or adoption', () => {
     tempDirs.push(childCwd)
     const childMeta = {
       ...header('returned-child', childCwd),
-      parentSession: SessionId('parent'),
+      parentSession: brandString<SessionId>('parent'),
       origin: 'subagent' as const,
     }
     const childAgent = unpublishedAgent(child.ctx, childMeta)
@@ -467,7 +413,7 @@ describe('ApiSession create or adoption', () => {
     child.ctx.provide('agentPresets', {
       resolve: () => {
         child.ctx.sessions.create(childMeta.id, {
-          meta: { ...childMeta, parentSession: SessionId('parent'), origin: 'subagent' },
+          meta: { ...childMeta, parentSession: brandString<SessionId>('parent'), origin: 'subagent' },
         })
         return Promise.resolve({ id: 'standard' })
       },
@@ -493,7 +439,40 @@ describe('ApiSession create or adoption', () => {
     tempDirs.push(parent)
     const file = join(parent, 'file')
     writeFileSync(file, 'not a directory')
-    await expect(agents.ensureSession(SessionId('mkdir-failure'), join(file, 'child'), false))
+    await expect(agents.ensureSession(brandString<SessionId>('mkdir-failure'), join(file, 'child'), false))
+      .rejects.toThrow('failed to ensure project directory')
+  })
+})
+
+describe('ApiSession creation', () => {
+  it('rejects a resume that subagent routing adopts before publication', async () => {
+    const child = await harness()
+    const childMeta = header('resume-child-race')
+    providePersistence(child.ctx, {
+      list: () => Promise.resolve([childMeta]),
+      inspect: () => Promise.resolve({ meta: childMeta, events: [] }),
+    })
+    child.ctx.provide('agentPresets', {
+      resolve: () => {
+        child.ctx.sessions.create(childMeta.id, {
+          meta: { ...childMeta, parentSession: brandString<SessionId>('parent'), origin: 'subagent' },
+        })
+        return Promise.resolve({ id: 'standard' })
+      },
+      mount: () => Promise.resolve(),
+    } as never)
+    await expect(child.agents.resolveAgent(childMeta.id)).resolves.toMatchObject({
+      error: { code: 'session/agent-busy' },
+    })
+  })
+
+  it('surfaces directory creation failure', async () => {
+    const { agents } = await harness()
+    const parent = mkdtempSync(join(tmpdir(), 'dsh-session-controller-file-'))
+    tempDirs.push(parent)
+    const file = join(parent, 'file')
+    writeFileSync(file, 'not a directory')
+    await expect(agents.createSession({ cwd: join(file, 'child'), reusable: () => true }))
       .rejects.toThrow('failed to ensure project directory')
   })
 })

@@ -16,6 +16,7 @@ import type {
   SessionControlFrame,
   SessionFollowFrame,
   SessionFollowRequest,
+  SessionEventsPage,
   SessionPage,
   SessionPageRequest,
   SessionProjectionBaseline,
@@ -118,6 +119,12 @@ export type RuntimeRemotes = SessionRemotes & { readonly workspace: WorkspaceRem
 
 export function fakeRemote(api = new FakeApiClient()): RuntimeRemotes {
   return api.sessionRemotes()
+}
+
+/** An observation stream this fake does not drive: iterating it fails loudly instead of hanging a test. */
+// eslint-disable-next-line require-yield
+async function* unavailableObservation(name: string): AsyncGenerator<never, void, undefined> {
+  throw new Error(`session.${name} is unavailable in the fake API`)
 }
 
 export class FakeApiClient {
@@ -306,10 +313,18 @@ export class FakeApiClient {
           this.onOpenWorkspacePath(payload),
         ),
         page: request => this.page(request),
+        // `events` is the non-deprecated name of `page`; the Enpoi client still reads through `page`/`follow`.
+        events: request => this.page(request),
+        // Upstream's Remote read surface (state/wait/observe*) is not driven by this client: refuse loudly if a test reaches it.
+        state: () => Promise.reject(new Error('session state is unavailable in the fake API')),
+        wait: () => Promise.reject(new Error('session wait is unavailable in the fake API')),
+        observeEvent: () => streamHandle(unavailableObservation('observeEvent')),
+        observeProjections: () => streamHandle(unavailableObservation('observeProjections')),
+        observeState: () => streamHandle(unavailableObservation('observeState')),
         projections: payload => this.record(
           'session.projections',
           payload,
-          Promise.resolve(ok({ asOfSeq: -1, values: {} })),
+          Promise.resolve(ok({ kind: 'sequenced' as const, asOfSeq: -1, values: {} })),
         ),
         follow: (request, signal) => streamHandle(this.openFollow(request, signal)),
         control: signal => streamHandle(this.openControl(signal)),
@@ -329,10 +344,10 @@ export class FakeApiClient {
       },
       subagents: {
         prompt: request => this.record('subagents.prompt', request, this.onSubagentPrompt(request)),
-        interruptByParent: (childSessionId, parentSessionId, mode) => this.record(
-          'subagents.interruptByParent',
-          { childSessionId, parentSessionId, mode },
-          this.onSubagentInterrupt({ childSessionId, parentSessionId, mode }),
+        interruptByUser: childSessionId => this.record(
+          'subagents.interruptByUser',
+          { childSessionId },
+          this.onSubagentInterrupt({ childSessionId }),
         ),
       },
       workspace: {
@@ -431,14 +446,14 @@ export class FakeApiClient {
     return response
   }
 
-  private page(request: SessionPageRequest): Promise<RemoteResult<SessionPage>> {
+  private page(request: SessionPageRequest): Promise<RemoteResult<SessionEventsPage>> {
     return this.fetchPage(request)
   }
 
   private async fetchPage(
     request: SessionPageRequest,
     response?: Promise<RemoteResult<SessionPage>>,
-  ): Promise<RemoteResult<SessionPage>> {
+  ): Promise<RemoteResult<SessionEventsPage>> {
     const sessionId = addressSessionId(request.address)
     const payload = request.address.kind === 'session'
       ? {
@@ -458,14 +473,17 @@ export class FakeApiClient {
     const method = request.address.kind === 'session' ? 'session.history' : 'subagent.history'
     const result = await this.record(method, payload, response ?? this.onHistory({
       sessionId,
-      throughSeq: request.throughSeq,
+      ...request.throughSeq === undefined ? {} : { throughSeq: request.throughSeq },
       ...request.beforeSeq === undefined ? {} : { beforeSeq: request.beforeSeq },
       ...request.maxMessages === undefined ? {} : { maxMessages: request.maxMessages },
     }))
     if (!result.ok) return result
     return {
       ok: true,
-      value: pageThrough(result.value, request.throughSeq),
+      value: pageThrough(
+        result.value,
+        request.throughSeq ?? result.value.records.at(-1)?.event.seq ?? -1,
+      ),
     }
   }
 

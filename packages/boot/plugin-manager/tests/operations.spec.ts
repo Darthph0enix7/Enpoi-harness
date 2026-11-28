@@ -8,6 +8,9 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { getDshRuntimeVersion, initProfile, readProfileManifest } from '@deepseek-ai/dsh-app-boot'
 import { anchorPathSpec, readProfileRegistry, runPluginCommand, runProfilePnpm, viewProfilePackage } from '../src/operations.ts'
 
+/** The manifest fields an inspection prints. */
+const VIEW_FIELDS = ['name', 'version', 'description', 'dsh'] as const
+
 /** What execa resolves for a run that settled, including the buffered output the pre-install lookup is read for. */
 interface FakeOutcome {
   exitCode: number | undefined
@@ -169,6 +172,40 @@ function install(dir: string, name: string) {
   writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
 }
 
+it.each(['service', 'cli'] as const)('reports unsupported activation through %s diagnostics without saving any selection changes', async (execution) => {
+  const { dir, context, pnpm } = fixture()
+  pnpm.mutate = (target) => {
+    install(target, 'supported')
+    install(target, 'restricted')
+    writeFileSync(join(target, 'node_modules/restricted/package.json'), JSON.stringify({ name: 'restricted', version: '1',
+      dsh: { bundle: { patch: './cordis.patch.yml', platforms: [process.platform === 'darwin' ? 'win32' : 'darwin'] } } }))
+  }
+  const messages: string[] = []
+  const result = await runPluginCommand(context, ['add', 'restricted'], {
+    execution, outputBytes: 8192, onOutput: (text) => { messages.push(text) },
+  })
+  expect(result.exitCode).toBe(1)
+  expect(result.output).toContain('restricted: Bundle supports Host platforms')
+  expect(result.output).toContain('installed dependencies remain; bundle selection is unchanged')
+  expect(result.output).toContain('dsh plugin remove <package>')
+  expect(readFileSync(result.logPath, 'utf8')).toContain(result.output)
+  expect(messages.join('')).toContain(result.output)
+  expect(readProfileManifest('test', dir).dependencies).toMatchObject({ supported: '1', restricted: '1' })
+  expect(readProfileManifest('test', dir).dsh?.profile?.bundles).toEqual([])
+})
+
+it('preserves malformed platform metadata errors without selecting the installed bundle', async () => {
+  const { dir, context, pnpm } = fixture()
+  pnpm.mutate = (target) => {
+    install(target, 'malformed')
+    writeFileSync(join(target, 'node_modules/malformed/package.json'), JSON.stringify({ name: 'malformed', version: '1',
+      dsh: { bundle: { patch: './cordis.patch.yml', platforms: ['macos'] } } }))
+  }
+  await expect(runProfilePnpm(context, ['add', 'malformed'], { execution: 'service', outputBytes: 8192 }))
+    .rejects.toThrow('dsh.bundle.platforms must be a nonempty list of Node platform names')
+  expect(readProfileManifest('test', dir).dsh?.profile?.bundles).toEqual([])
+})
+
 function installGuarded(dir: string, dependency: string, name = dependency, version = '1.0.0', peer = '>=999.0.0') {
   install(dir, dependency)
   writeFileSync(join(dir, 'node_modules', dependency, 'package.json'), JSON.stringify({
@@ -200,7 +237,7 @@ it.each([
   })
   expect(outcome.exitCode).toBe(1)
   expect(outcome.incompatible).toEqual([
-    { name: 'plugin', version: '1.0.0', runtimeVersion: getDshRuntimeVersion(), peers: { '@deepseek-ai/dsh': '999.0.0' } },
+    { name: 'plugin', version: '1.0.0', runtimeVersion: getDshRuntimeVersion(), requirements: { '@deepseek-ai/dsh': '999.0.0' } },
   ])
   expect(outcome.output).toContain('installation rejected')
   expect(outcome.output).toContain('plugin@1.0.0')
@@ -233,6 +270,19 @@ it.each(['plugin@1.0.0', '@scope/plugin@1.0.0'])('rejects the registry spec %s t
   expect(command.run.mock.calls[0]?.[1] as readonly string[]).toContain('view')
   expect(existsSync(join(dir, 'node_modules'))).toBe(false)
   expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(manifestBefore)
+})
+
+it('rejects a registry spec whose engines.dsh the pre-install lookup denies, ignoring its peers', async () => {
+  const { context, pnpm } = fixture()
+  pnpm.view = () => ({
+    exitCode: 0,
+    stdout: JSON.stringify({ name: 'plugin', version: '1.0.0', engines: { dsh: '999.0.0' }, peerDependencies: { '@deepseek-ai/dsh': '*' } }),
+  })
+  const outcome = await runProfilePnpm(context, ['add', 'plugin@1.0.0'], { execution: 'service', outputBytes: 8192 })
+  expect(outcome).toMatchObject({ exitCode: 1 })
+  expect(outcome.incompatible).toMatchObject([{ name: 'plugin', version: '1.0.0', requirements: { 'engines.dsh': '999.0.0' } }])
+  expect(command.run.mock.calls[0]?.[1] as readonly string[]).toEqual(expect.arrayContaining(['view', 'engines', 'peerDependencies']))
+  expect(command.run).toHaveBeenCalledTimes(1)
 })
 
 it('reads the last match when the registry lookup answers with several versions', async () => {
@@ -350,7 +400,7 @@ it.each([true, false])('rejects incompatible installed manifests before activati
     execution: 'service', outputBytes: 8192, activateNewBundles, onOutput: (text) => { messages.push(text) },
   })
   expect(outcome.exitCode).toBe(1)
-  expect(outcome.incompatible).toMatchObject([{ name: 'incompatible', version: '1.0.0', peers: { '@deepseek-ai/dsh-app-boot': '>=999.0.0' } }])
+  expect(outcome.incompatible).toMatchObject([{ name: 'incompatible', version: '1.0.0', requirements: { '@deepseek-ai/dsh-app-boot': '>=999.0.0' } }])
   expect(outcome.output).toContain('incompatible@1.0.0')
   expect(outcome.output).toContain('installation rejected')
   expect(readFileSync(outcome.logPath, 'utf8')).toContain('incompatible@1.0.0')
@@ -360,6 +410,102 @@ it.each([true, false])('rejects incompatible installed manifests before activati
   // The refused run replaced the installed tree, so the restored lockfile is reinstalled.
   expect(command.run).toHaveBeenLastCalledWith(expect.anything(), ['install', '--frozen-lockfile'], expect.anything())
   expect(outcome.output).toContain('and node_modules')
+})
+
+it.each([
+  ['another package', 'other', '1.1.0'],
+  ['another version', 'extra', '1.0.5'],
+] as const)('undoes a run that installs %s than the caller expects, with its modules', async (_name, name, version) => {
+  const { dir, context, pnpm } = fixture()
+  const manifestBefore = readFileSync(join(dir, 'package.json'), 'utf8')
+  writeFileSync(join(dir, 'pnpm-lock.yaml'), 'original-lock\n')
+  pnpm.mutate = (target) => {
+    installGuarded(target, name, name, version, '*')
+    writeFileSync(join(target, 'pnpm-lock.yaml'), 'changed-lock\n')
+  }
+  const outcome = await runProfilePnpm(context, ['add', `git+https://host.example/g/r.git#${'b'.repeat(40)}`], {
+    execution: 'service', outputBytes: 8192, activateNewBundles: false, expected: { name: 'extra', version: '1.1.0' },
+  })
+  expect(outcome.exitCode).toBe(1)
+  expect(outcome.incompatible).toBeUndefined()
+  expect(outcome.unmet).toBe('unexpected-package')
+  expect(outcome.output).toContain(`${name}@${version} is installed where extra@1.1.0 was expected`)
+  expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(manifestBefore)
+  expect(readFileSync(join(dir, 'pnpm-lock.yaml'), 'utf8')).toBe('original-lock\n')
+  expect(command.run).toHaveBeenLastCalledWith(expect.anything(), ['install', '--frozen-lockfile'], expect.anything())
+})
+
+it('undoes a run that leaves the expected package at another version without changing it', async () => {
+  const { dir, context, pnpm } = fixture()
+  // Adding the saved spec again leaves the dependency as it was.
+  installGuarded(dir, 'extra', 'extra', '1.0.0', '*')
+  pnpm.mutate = () => {}
+  const outcome = await runProfilePnpm(context, ['add', 'extra@1'], {
+    execution: 'service', outputBytes: 8192, activateNewBundles: false, expected: { name: 'extra', version: '1.1.0' },
+  })
+  expect(outcome).toMatchObject({ exitCode: 1, unmet: 'unexpected-package' })
+  expect(outcome.output).toContain('extra@1.0.0 is installed where extra@1.1.0 was expected')
+})
+
+it('undoes a run whose expected package declares no bundle, with its modules', async () => {
+  const { dir, context, pnpm } = fixture()
+  const manifestBefore = readFileSync(join(dir, 'package.json'), 'utf8')
+  writeFileSync(join(dir, 'pnpm-lock.yaml'), 'original-lock\n')
+  pnpm.mutate = (target) => {
+    install(target, 'extra')
+    writeFileSync(join(target, 'node_modules', 'extra', 'package.json'), JSON.stringify({ name: 'extra', version: '1.1.0' }))
+  }
+  const outcome = await runProfilePnpm(context, ['add', `git+https://host.example/g/r.git#${'b'.repeat(40)}`], {
+    execution: 'service', outputBytes: 8192, activateNewBundles: false, expected: { name: 'extra', version: '1.1.0' },
+  })
+  expect(outcome).toMatchObject({ exitCode: 1, unmet: 'not-bundle' })
+  expect(outcome.output).toContain('extra@1.1.0 declares no bundle')
+  expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(manifestBefore)
+  expect(command.run).toHaveBeenLastCalledWith(expect.anything(), ['install', '--frozen-lockfile'], expect.anything())
+})
+
+it('undoes a run whose expected bundle patch cannot load, with its modules', async () => {
+  const { dir, context, pnpm } = fixture()
+  const manifestBefore = readFileSync(join(dir, 'package.json'), 'utf8')
+  writeFileSync(join(dir, 'pnpm-lock.yaml'), 'original-lock\n')
+  pnpm.mutate = (target) => {
+    install(target, 'extra')
+    writeFileSync(join(target, 'node_modules', 'extra', 'package.json'), JSON.stringify({ name: 'extra', version: '1.1.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+    writeFileSync(join(target, 'node_modules', 'extra', 'cordis.patch.yml'), 'insert: [\n')
+  }
+  const outcome = await runProfilePnpm(context, ['add', `git+https://host.example/g/r.git#${'b'.repeat(40)}`], {
+    execution: 'service', outputBytes: 8192, activateNewBundles: false, expected: { name: 'extra', version: '1.1.0' },
+  })
+  expect(outcome.exitCode).toBe(1)
+  expect(outcome.unmet).toBeUndefined()
+  expect(outcome.output).toContain('Cannot validate installed package extra')
+  expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(manifestBefore)
+  expect(command.run).toHaveBeenLastCalledWith(expect.anything(), ['install', '--frozen-lockfile'], expect.anything())
+})
+
+it('reports another package over a missing bundle declaration, and a run that installs nothing as unexpected', async () => {
+  const { context, pnpm } = fixture()
+  const options = { execution: 'service', outputBytes: 8192, activateNewBundles: false, expected: { name: 'extra', version: '1.1.0' } } as const
+  pnpm.mutate = (target) => {
+    install(target, 'other')
+    install(target, 'extra')
+    writeFileSync(join(target, 'node_modules', 'extra', 'package.json'), JSON.stringify({ name: 'extra', version: '1.1.0' }))
+  }
+  expect(await runProfilePnpm(context, ['add', 'extra@1.1.0'], options)).toMatchObject({ exitCode: 1, unmet: 'unexpected-package' })
+  pnpm.mutate = () => {}
+  const empty = await runProfilePnpm(context, ['add', 'extra@1.1.0'], options)
+  expect(empty).toMatchObject({ exitCode: 1, unmet: 'unexpected-package' })
+  expect(empty.output).toContain('extra@1.1.0 is not installed')
+})
+
+it('accepts a run that installs the package the caller expects', async () => {
+  const { context, pnpm } = fixture()
+  pnpm.mutate = (target) => { installGuarded(target, 'extra', 'extra', '1.1.0', '*') }
+  const outcome = await runProfilePnpm(context, ['add', `git+https://host.example/g/r.git#${'b'.repeat(40)}`], {
+    execution: 'service', outputBytes: 8192, activateNewBundles: false, expected: { name: 'extra', version: '1.1.0' },
+  })
+  expect(outcome).toMatchObject({ exitCode: 0 })
+  expect(command.run).toHaveBeenCalledOnce()
 })
 
 it('repairs a profile that had no lockfile without creating one', async () => {
@@ -598,22 +744,50 @@ function runRecord(dir: string): string {
   return join(dir, '.plugin-manager', 'run.json')
 }
 
-/** A run that exits after `ms`, reading the profile's run record while it is still running. */
-function observingChild(dir: string, pid: number, ms = 100) {
+/**
+ * The record an operation writes for the run it started, read once the record
+ * appears. The write follows the run's launch, so a bound this far above one
+ * atomic file write keeps a missing record reporting as the assertion that
+ * names it rather than as a runner timeout.
+ */
+const RECORD_WAIT_MS = 2_000
+
+/**
+ * A run that stays in flight until the test has read the profile's run record,
+ * so the read observes the run and cannot race its end. `spawned` is the
+ * mocked launcher's hand-over: the wait for the record starts when the run
+ * does, not before the operation reached it under a loaded runner.
+ */
+function observingChild(dir: string, pid: number, waitMs = RECORD_WAIT_MS) {
   const stdout = new PassThrough()
   const stderr = new PassThrough()
   const raw = new EventEmitter()
   const observed: { record: string | undefined } = { record: undefined }
+  const spawned = Promise.withResolvers<undefined>()
   const done = new Promise<FakeOutcome>((resolve) => {
-    setTimeout(() => {
-      observed.record = existsSync(runRecord(dir)) ? readFileSync(runRecord(dir), 'utf8') : undefined
+    void spawned.promise.then(async () => {
+      observed.record = await recordedRun(dir, waitMs)
       stdout.end()
       stderr.end()
       raw.emit('exit', 0, null)
       resolve({ exitCode: 0, failed: false, stdout: '', stderr: '' })
-    }, ms)
+    })
   })
-  return { child: Object.assign(done, { stdout, stderr, nodeChildProcess: raw, pid }), observed }
+  return {
+    child: Object.assign(done, { stdout, stderr, nodeChildProcess: raw, pid }),
+    observed,
+    spawned: () => { spawned.resolve(undefined) },
+  }
+}
+
+/** The written run record, or undefined once `waitMs` passes without one. */
+async function recordedRun(dir: string, waitMs: number): Promise<string | undefined> {
+  const deadline = Date.now() + waitMs
+  for (;;) {
+    if (existsSync(runRecord(dir))) return readFileSync(runRecord(dir), 'utf8')
+    if (Date.now() >= deadline) return undefined
+    await new Promise(resolve => setTimeout(resolve, 1))
+  }
 }
 
 it.each([8192, 30])('refuses to run while a run recorded by an exited operation is still active (output bound %i)', async (outputBytes) => {
@@ -667,8 +841,8 @@ it.each(['not json', 'null', '{"pid":0,"grouped":false}', '{"pid":12,"grouped":"
 
 it.each(['cli', 'service'] as const)('records a %s run while it runs and removes the record once it ends', async (execution) => {
   const { dir, context } = fixture()
-  const { child, observed } = observingChild(dir, 4242)
-  command.run.mockImplementationOnce(() => child)
+  const { child, observed, spawned } = observingChild(dir, 4242)
+  command.run.mockImplementationOnce(() => { spawned(); return child })
   const outcome = await runProfilePnpm(context, ['list'], { execution, outputBytes: 8192 })
   expect(outcome.exitCode).toBe(0)
   expect(JSON.parse(observed.record ?? 'null')).toEqual({
@@ -683,7 +857,9 @@ it('records the install that repairs a refused installation', async () => {
   const base = command.run.getMockImplementation() as (...call: unknown[]) => Promise<FakeOutcome> & FakeChild
   const repair = observingChild(dir, 4343)
   command.run.mockImplementation((...call: unknown[]) => {
-    return (call[1] as readonly string[]).includes('--config.lockfile=false') ? repair.child : base(...call)
+    if (!(call[1] as readonly string[]).includes('--config.lockfile=false')) return base(...call)
+    repair.spawned()
+    return repair.child
   })
   const outcome = await runProfilePnpm(context, ['add', 'incompatible'], { execution: 'service', outputBytes: 8192 })
   expect(outcome.exitCode).toBe(1)
@@ -794,10 +970,16 @@ it.each([
 ])('reports launch failures with a complete log: $code', async ({ code, shortMessage, expected }) => {
   const { context } = fixture()
   command.run.mockImplementationOnce(() => result(undefined, '', () => {}, { code, ...shortMessage === undefined ? {} : { shortMessage } }))
-  const outcome = await runProfilePnpm(context, ['root'], { execution: 'service', outputBytes: 4, signal: new AbortController().signal })
+  const messages: string[] = []
+  const outcome = await runProfilePnpm(context, ['root'], {
+    execution: 'service', outputBytes: 4, signal: new AbortController().signal,
+    onOutput: (text) => { messages.push(text) },
+  })
   expect(outcome.exitCode).toBe(expected)
   expect(outcome.truncated).toBe(true)
   expect(readFileSync(outcome.logPath, 'utf8')).toBe(shortMessage ?? 'pnpm failed')
+  // A run that printed nothing still streams the diagnostic its log carries.
+  expect(messages).toEqual([shortMessage ?? 'pnpm failed'])
 })
 
 it('cancels and settles package output when the output consumer fails', async () => {
@@ -893,26 +1075,26 @@ it('asks the registry through pnpm view in the profile directory, without pnpm\'
   const { dir } = fixture()
   const answer = (value: object) => command.run.mockResolvedValueOnce(value as never)
   answer({ exitCode: 0, stdout: '{"name":"x"}', stderr: '', timedOut: false, isCanceled: false })
-  expect(await viewProfilePackage(dir, 'x@^1', { timeoutMs: 5 })).toEqual({ exitCode: 0, stdout: '{"name":"x"}', stderr: '', timedOut: false })
+  expect(await viewProfilePackage(dir, 'x@^1', { fields: VIEW_FIELDS, timeoutMs: 5 })).toEqual({ exitCode: 0, stdout: '{"name":"x"}', stderr: '', timedOut: false })
   expect(command.run).toHaveBeenLastCalledWith('pnpm', ['view', 'x@^1', 'name', 'version', 'description', 'dsh', '--json', '--config.fetch-retries=0'],
     expect.objectContaining({ cwd: dir, timeout: 5, reject: false, stdin: 'ignore' }))
   expect((command.run.mock.lastCall as unknown[])[2]).not.toHaveProperty('cancelSignal')
   // A registry asked by URL goes on the command line; null leaves the choice to pnpm's own configuration.
   answer({ exitCode: 0, stdout: '{"name":"x"}', stderr: '', timedOut: false, isCanceled: false })
-  await viewProfilePackage(dir, 'x', { timeoutMs: 5, registry: 'https://registry.npmmirror.com/' })
+  await viewProfilePackage(dir, 'x', { fields: VIEW_FIELDS, timeoutMs: 5, registry: 'https://registry.npmmirror.com/' })
   expect((command.run.mock.lastCall as unknown[])[1]).toEqual(['view', 'x', 'name', 'version', 'description', 'dsh', '--json', '--registry=https://registry.npmmirror.com/', '--config.fetch-retries=0'])
   answer({ exitCode: 0, stdout: '{"name":"x"}', stderr: '', timedOut: false, isCanceled: false })
-  await viewProfilePackage(dir, 'x', { timeoutMs: 5, registry: null })
+  await viewProfilePackage(dir, 'x', { fields: VIEW_FIELDS, timeoutMs: 5, registry: null })
   expect((command.run.mock.lastCall as unknown[])[1]).toEqual(['view', 'x', 'name', 'version', 'description', 'dsh', '--json', '--config.fetch-retries=0'])
   const signal = AbortSignal.abort()
   answer({ exitCode: undefined, stdout: '', stderr: '', timedOut: true, isCanceled: false })
-  expect(await viewProfilePackage(dir, 'x', { timeoutMs: 5, signal })).toEqual({ exitCode: null, stdout: '', stderr: '', timedOut: true })
+  expect(await viewProfilePackage(dir, 'x', { fields: VIEW_FIELDS, timeoutMs: 5, signal })).toEqual({ exitCode: null, stdout: '', stderr: '', timedOut: true })
   expect((command.run.mock.lastCall as unknown[])[2]).toMatchObject({ cancelSignal: signal })
   answer({ exitCode: undefined, stdout: '', stderr: '', timedOut: false, isCanceled: true })
-  expect(await viewProfilePackage(dir, 'x', { command: 'node', timeoutMs: 5 })).toEqual({ exitCode: null, stdout: '', stderr: '', timedOut: false })
+  expect(await viewProfilePackage(dir, 'x', { command: 'node', fields: VIEW_FIELDS, timeoutMs: 5 })).toEqual({ exitCode: null, stdout: '', stderr: '', timedOut: false })
   expect((command.run.mock.lastCall as unknown[])[0]).toBe('node')
   answer({ exitCode: undefined, stdout: '', stderr: '', timedOut: false, isCanceled: false, code: 'ENOENT', shortMessage: 'spawn pnpm ENOENT' })
-  const missing = await viewProfilePackage(dir, 'x', { timeoutMs: 5 })
+  const missing = await viewProfilePackage(dir, 'x', { fields: VIEW_FIELDS, timeoutMs: 5 })
   expect(missing).toMatchObject({ exitCode: null, timedOut: false })
   expect(missing.cause).toMatchObject({ message: 'spawn pnpm ENOENT', code: 'ENOENT' })
 })
@@ -924,7 +1106,7 @@ it('uses application-owned executable arguments and environment for package oper
   expect(command.run.mock.calls[0]).toEqual([runtime.command, [...runtime.args, 'add', resolve(context.cwd, 'extra')],
     expect.objectContaining({ env: expect.objectContaining(runtime.env) as unknown })])
   command.run.mockResolvedValueOnce(Object.assign({ exitCode: 0, failed: false }, { stdout: '{}', stderr: '', timedOut: false }))
-  await viewProfilePackage(dir, 'example', { ...runtime, timeoutMs: 1000 })
+  await viewProfilePackage(dir, 'example', { ...runtime, fields: VIEW_FIELDS, timeoutMs: 1000 })
   expect(command.run).toHaveBeenLastCalledWith(runtime.command,
     [...runtime.args, 'view', 'example', 'name', 'version', 'description', 'dsh', '--json', '--config.fetch-retries=0'],
     expect.objectContaining({ env: expect.objectContaining(runtime.env) as unknown }))

@@ -1,60 +1,159 @@
 /**
- * The file tree's body: the session's workspace root, listed one level at a time.
+ * The `files` page: a file browser with no file chosen yet.
  *
- * Everything the tree keeps lives in its store, keyed by tab; everything it asks
- * for goes through its injected face. The component itself only decides what to
- * draw for each absolute path and what a gesture means: a directory toggles, a
- * file opens through the owner's `tabActions` for a `file:` viewer to claim, and
- * anything else is shown but refuses to open. The header row is the text
- * preview's: the root's path, directories greyed and the last segment in full
- * ink, then the one control at its end, reload, which drops every listed level
- * and asks again for the expanded ones.
- *
- * Every row also carries its own actions — a 3-dots trigger and a right-click
- * context menu, one `RowMenu` for both — over the profile's fenced `/sidebar/
- * fsops` routes: create, mkdir, rename, delete (to the trash), download, copy
- * path, and copy relative path. Renames and new entries edit inline; a
- * successful mutation re-lists exactly the affected directory through the same
- * `load` the tree already uses, which is its invalidation entry point.
+ * Its header spans the page: the workspace root's path, the tree's reload,
+ * the search-bar toggle, and the directory actions. The pane's navigator fills the page below it and
+ * stays shown, so the page draws no navigator toggle; picking a file leaves this page as
+ * it is and opens the file where the right Sidebar places it by default
+ * (`FileNavigator`).
  */
+import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
-import type { MouseEvent, ReactNode, RefObject } from 'react'
+import type { MouseEvent, ReactNode } from 'react'
 import clsx from 'clsx'
-import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
-import type { PropsLocale, PropsRuntime, PropsStore, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import {
-  FileTypeIcon, IconEllipsisOutlineMedium, IconFolderCloseMedium, IconFolderOpenMedium,
-  IconPlusOutlineMedium, IconRefreshOutlineMedium, classifyFileType,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import { fileAddressFor, pathPartsOf, relativizeToCwd } from '@deepseek-ai/dsh-util-workspace-path'
 import type { WorkspaceDirectoryEntry } from '@deepseek-ai/dsh-api-workspace-files/types'
-import { childPath, parentPath } from './face.ts'
+import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
+import type {
+  InjectFace, PropsLocale, PropsRenderFactories, PropsRenderSlots, PropsRuntime, PropsStore, TranslateNS,
+} from '@deepseek-ai/dsh-client-ui-slots'
+import {
+  FileTypeIcon, IconEllipsisOutlineMedium, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular, classifyFileType,
+  IconPauseOutlineRegular, IconPlayOutlineRegular, IconRefreshOutlineRegular, IconSearchOutlineRegular, PathLabel, Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import type { FilesInjected } from './face.ts'
+import { parentPath } from './face.ts'
+import { fileAddressFor, pathPartsOf, relativizeToCwd } from '@deepseek-ai/dsh-util-workspace-path'
 import { operatorRootOf } from './definition.tsx'
 import { createFsOps, failureMessage, saveDownload } from './fsops.ts'
+import { childPath, type FilesTreeState } from './store.ts'
+import { failureLine } from './workspace-tree.ts'
 import { MENU_LABEL_KEYS, menuItemsOf, menuReducer } from './menu.ts'
 import type { MenuActionId, MenuState, MenuTarget, RowTarget } from './menu.ts'
-import { RowMenu } from './RowMenu.tsx'
-import type { RowMenuItem } from './RowMenu.tsx'
+import { RowMenu, type RowMenuItem } from './RowMenu.tsx'
+import type {} from './FileNavigator.tsx'
 import type {} from './locales.ts'
-import type { FilesTabState, createFilesStore } from './store.ts'
+import type { createFilesStore } from './store.ts'
 import css from './FilesBody.module.css'
 
-/** The body's composed props: the tab it draws, its store, its face, and its copy. */
+/** The page's composed props: the tab it draws, its directory-actions seat, the pane records and the tree's face, and copy. */
 export type FilesBodyProps =
   & PropsRuntime<'sidebar.right.pane.tab'>
+  & PropsRenderSlots<'sidebar.right.tab.files.actions'>
+  & PropsRenderFactories
   & PropsStore<ReturnType<typeof createFilesStore>>
-  & FilesInjected
+  & InjectFace<FilesInjected>
   & PropsLocale<'sidebarFiles'>
+
+/**
+ * The `files` page body.
+ * @param props - composed slot props.
+ * @returns the header above the pane's navigator, or the workspace line.
+ */
+export function FilesBody(props: FilesBodyProps): ReactNode {
+  const {
+    useTabInfo, sessionId, useSessions, useStore, actions, refresh, focus, placeBeside,
+    setAutoRefresh, renderSlot, renderFactorySlot, t, useContextMenu, clearRoot,
+  } = props
+  const { tab, panel } = useTabInfo()
+  const { getTriggerProps } = useContextMenu()
+  const onOpen = useCallback((address: string): void => {
+    if (panel.isFloating) tab.actions.openResource(address)
+    else tab.actions.openResource(address, { paneId: panel.id })
+  }, [tab.actions, panel.id, panel.isFloating])
+  useEffect(
+    () => tab.actions.bindCommands({ refresh: () => { refresh(panel.id) } }),
+    [tab.actions, panel.id, refresh],
+  )
+  const cwd = useSessions(sessions => selectSessionDirectory(sessions, sessionId))
+  const operatorRoot = operatorRootOf(tab.navigation.params)
+  const root = operatorRoot ?? cwd
+  const operator = operatorRoot !== undefined
+  const [manage, setManage] = useState(false)
+  const managing = operator || manage
+  useLayoutEffect(() => {
+    if (root === undefined) clearRoot(panel.id)
+  }, [root, panel.id, clearRoot])
+  // The setting belongs to a listed tree, so there is nothing to set before one.
+  const autoRefresh = useStore((store) => {
+    const tree = store.byPane[panel.id]?.tree
+    return tree?.root === root && (tree?.operator === true) === operator ? tree?.autoRefresh : undefined
+  })
+  const searchBarOpen = useStore(store => store.byPane[panel.id]?.searchBarOpen) === true
+  useEffect(() => root === undefined || managing ? undefined : placeBeside(tab.id), [root, managing, placeBeside, tab.id])
+
+  if (root === undefined) {
+    return (
+      <div className={css.status} data-files-state="no-workspace">
+        <p className={css.statusLine}>{t('noWorkspace')}</p>
+      </div>
+    )
+  }
+  const automatic = autoRefresh ?? true
+  const navigator = managing
+    ? <ManagedTree key={JSON.stringify([root, operator])} {...props} root={root} operator={operator} />
+    : renderFactorySlot('sidebar.files.navigator', { useTabInfo, page: true, onOpen })
+  return (
+    <div className={css.page} data-files-page>
+      <div className={css.header}>
+        <PathLabel path={root} className={css.path} data-files-path
+          {...operator ? {} : getTriggerProps({ kind: 'directory', value: { sessionId, path: root } })} />
+        <span hidden>
+          <button type="button" className={css.tool} aria-label={t('autoRefresh')}
+            aria-pressed={automatic} disabled={autoRefresh === undefined} data-files-auto-refresh
+            title={t(automatic ? 'autoRefresh.disable' : 'autoRefresh.enable')}
+            onClick={() => { setAutoRefresh(panel.id, !automatic) }}>
+            {automatic ? <IconPauseOutlineRegular /> : <IconPlayOutlineRegular />}
+          </button>
+        </span>
+        <Tooltip label={t('reload')} shortcutKeys={tab.refreshShortcut?.keys} side="bottom" delayMs={500}>
+          <button
+            type="button"
+            className={css.tool}
+            aria-label={t('reload')}
+            aria-keyshortcuts={tab.refreshShortcut?.aria}
+            data-files-reload
+            onClick={() => { refresh(panel.id) }}
+          >
+            <IconRefreshOutlineRegular />
+          </button>
+        </Tooltip>
+        {!managing && <Tooltip label={t('search.placeholder')} side="bottom" delayMs={500}>
+          <button
+            type="button"
+            className={css.tool}
+            aria-label={t('search.placeholder')}
+            aria-expanded={searchBarOpen}
+            data-files-search-toggle
+            onClick={(event) => {
+              if (searchBarOpen) {
+                event.currentTarget.focus()
+                actions.searchBarShown(panel.id, false)
+              } else focus(panel.id)
+            }}
+          >
+            <IconSearchOutlineRegular />
+          </button>
+        </Tooltip>}
+        {!operator && <Tooltip label={t('menu.manage')} side="bottom" delayMs={500}>
+          <button type="button" className={css.tool} aria-label={t('menu.manage')} aria-pressed={manage}
+            data-files-manage onClick={() => { setManage(value => !value) }}>
+            <IconEllipsisOutlineMedium />
+          </button>
+        </Tooltip>}
+        {!operator && <div className={css.externalActions}>
+          {renderSlot('sidebar.right.tab.files.actions', { absolutePath: root })}
+        </div>}
+      </div>
+      <div className={css.content} data-files-content data-files-navigator-row>{navigator}</div>
+    </div>
+  )
+}
 
 /** Natural, case-insensitive name order, so `file2` precedes `file10`. */
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 
 /** How long one copy item shows its "copied" label, in ms. */
 const COPIED_MS = 1200
-
-/** How long after the last resize the clipped path re-measures, past the track ride (300ms). */
-const PATH_CLIP_SETTLE_MS = 320
 
 /**
  * Order one level's entries for display: directories first, then everything
@@ -63,79 +162,12 @@ const PATH_CLIP_SETTLE_MS = 320
  * @param entries - the listing as the endpoint returned it.
  * @returns a new array, directories first, then by name within each group.
  */
-export function orderEntries(entries: readonly WorkspaceDirectoryEntry[]): WorkspaceDirectoryEntry[] {
+function orderEntries(entries: readonly WorkspaceDirectoryEntry[]): WorkspaceDirectoryEntry[] {
   return [...entries].sort((left, right) => {
     const group = Number(right.type === 'directory') - Number(left.type === 'directory')
     return group !== 0 ? group : byName.compare(left.name, right.name)
   })
 }
-
-/**
- * Say why a directory could not be listed, in terms of the directory.
- * @param t - namespace-bound translate.
- * @param failure - the settled Remote failure.
- * @returns the line to show under the directory.
- */
-export function failureLine(t: TranslateNS<'sidebarFiles'>, failure: RemoteFailure): string {
-  switch (failure.code) {
-    case 'workspace-file/not-found': return t('error.notFound')
-    case 'workspace-file/outside-workspace': return t('error.outsideWorkspace')
-    case 'workspace-file/not-directory': return t('error.notDirectory')
-    // Carrier and unclassified host failures reach the reader as themselves:
-    // this tree knows nothing useful to add to a transport-level message.
-    default: return t('error.unavailable', { message: failure.message })
-  }
-}
-
-/* jscpd:ignore-start -- the header row is the document preview's (ui-sidebar-documentpreview
-   TextPreview `usePathClipped`), copied because a plugin bundle shares runtime code
-   only through the platform modules. TODO: once the artifact and slot surfaces
-   settle, one copy in ui-primitives could serve every pane header. */
-/**
- * Keep the path row's `data-path-clipped` current: set while the path's
- * text is wider than its box, so the stylesheet fades the clipped start. Read
- * after each commit that can change the path or mount the header, and whenever
- * either box resizes; written to the DOM directly because it changes only how
- * the stylesheet fades what is already rendered.
- *
- * While the frame rides its eased track variables ([data-animating]) the box
- * resizes on every frame; those reads and writes are deferred so the ride's
- * frames stay cheap, and one final measurement lands after it settles.
- */
-function usePathClipped(
-  box: RefObject<HTMLDivElement | null>,
-  text: RefObject<HTMLSpanElement | null>,
-  path: string | undefined,
-): void {
-  useLayoutEffect(() => {
-    const outer = box.current
-    const inner = text.current
-    if (outer === null || inner === null) return undefined
-    const measure = (): void => {
-      if (inner.offsetWidth > outer.clientWidth) outer.dataset.pathClipped = ''
-      else delete outer.dataset.pathClipped
-    }
-    let settle: number | undefined
-    const apply = (): void => {
-      if (document.querySelector('[data-animating]') === null) {
-        settle = undefined
-        measure()
-        return
-      }
-      window.clearTimeout(settle)
-      settle = window.setTimeout(apply, PATH_CLIP_SETTLE_MS)
-    }
-    apply()
-    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(apply)
-    observer?.observe(outer)
-    observer?.observe(inner)
-    return () => {
-      window.clearTimeout(settle)
-      observer?.disconnect()
-    }
-  }, [box, text, path])
-}
-/* jscpd:ignore-end */
 
 /** The row name being renamed in place. */
 interface RenameState {
@@ -161,7 +193,7 @@ interface CreateState {
 
 /** What every level shares: the tab's tree, the gestures, and the inline editors. */
 interface TreeContext {
-  readonly state: FilesTabState
+  readonly state: FilesTreeState
   readonly onToggle: (parent: string, path: string) => void
   readonly onOpen: (path: string) => void
   readonly t: TranslateNS<'sidebarFiles'>
@@ -217,7 +249,7 @@ function CreateRow({ creating, tree }: { creating: CreateState; tree: TreeContex
   return (
     <li className={css.item} data-files-row="create">
       <div className={clsx(css.row, css.rowEditing)}>
-        <span className={css.icon}>{creating.kind === 'directory' ? <IconFolderCloseMedium /> : <IconPlusOutlineMedium />}</span>
+        <span className={css.icon}>{creating.kind === 'directory' ? <IconFolderCloseRegular /> : <IconPlusOutlineRegular />}</span>
         <input
           className={css.editInput}
           value={creating.value}
@@ -279,13 +311,13 @@ function Entry({ parent, entry, tree }: { parent: string; entry: WorkspaceDirect
         {editing !== null
           ? (
             <div className={clsx(css.row, css.rowEditing)}>
-              {expanded ? <IconFolderOpenMedium className={css.icon} /> : <IconFolderCloseMedium className={css.icon} />}
+              {expanded ? <IconFolderOpenRegular className={css.icon} /> : <IconFolderCloseRegular className={css.icon} />}
               <RenameInput editing={editing} tree={tree} />
             </div>
           )
           : (
             <button type="button" className={css.row} aria-expanded={expanded} onClick={() => { tree.onToggle(parent, path) }}>
-              {expanded ? <IconFolderOpenMedium className={css.icon} /> : <IconFolderCloseMedium className={css.icon} />}
+              {expanded ? <IconFolderOpenRegular className={css.icon} /> : <IconFolderCloseRegular className={css.icon} />}
               <span className={css.name}>{entry.name}</span>
             </button>
           )}
@@ -377,29 +409,22 @@ function Level({ path, tree }: { path: string; tree: TreeContext }): ReactNode {
   )
 }
 
-/** The file tree's body: the workspace root and whatever the reader has opened under it. */
-export function FilesBody({
-  useTabInfo, sessionId, useSessions, useStore, actions, start, load, toggle, refresh, setAutoRefresh, t,
-}: FilesBodyProps): ReactNode {
-  const { tab } = useTabInfo()
+/** The fork's fenced file operations, using the same pane and watch ownership as the navigator. */
+function ManagedTree({ useTabInfo, sessionId, root, operator, useStore, attach, hold, reloadLevel,
+  toggle, refresh, scrolled, bodyDrawn, t }: FilesBodyProps & { root: string; operator: boolean }): ReactNode {
+  const { tab, panel } = useTabInfo()
   const { signal, actions: tabActions } = tab
-  const cwd = useSessions(sessions => sessions.byId[sessionId]?.cwd)
-  // The operator document view opens this page with a root override: the tree
-  // then lists the settings document's directory through the fenced fs routes,
-  // not the session workspace. An ordinary open passes no params.
-  const operatorRoot = operatorRootOf(tab.navigation.params)
-  const root = operatorRoot ?? cwd
-  const operator = operatorRoot !== undefined
-  const state = useStore((store) => {
-    const tree = store.byTab[tab.id]
-    return tree !== undefined && tree.root === root && tree.operator === operator ? tree : undefined
+  const state = useStore(store => {
+    const tree = store.byPane[panel.id]?.tree
+    return tree?.root === root && (tree.operator === true) === operator ? tree : undefined
   })
-  const pathRef = useRef<HTMLDivElement>(null)
-  const pathTextRef = useRef<HTMLSpanElement>(null)
-  const bodyRef = useRef<HTMLDivElement>(null)
-  const scrollTopRef = useRef(0)
-  usePathClipped(pathRef, pathTextRef, state?.root)
-
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  const drawBody = useCallback((body: HTMLDivElement | null) => {
+    bodyRef.current = body
+    bodyDrawn(panel.id, tab.contentId, body)
+  }, [bodyDrawn, panel.id, tab.contentId])
+  useLayoutEffect(() => attach(panel.id, tab.id, signal), [attach, panel.id, tab.id, signal])
+  useLayoutEffect(() => hold(panel.id, root, operator), [hold, panel.id, root, operator])
   const [menu, dispatchMenu] = useReducer(menuReducer, null)
   const [editing, setEditing] = useState<RenameState | null>(null)
   const [creating, setCreating] = useState<CreateState | null>(null)
@@ -408,33 +433,6 @@ export function FilesBody({
   // The element Escape/outside-click hands focus back to: the row (or the
   // empty area) whose gesture opened the menu. Not render state.
   const returnFocusRef = useRef<HTMLElement | null>(null)
-
-  // Come back where the reader was: loaded levels outlive the body in the
-  // store, so a remounted tree lays out at its full height before this runs
-  // and the stored offset re-lands exactly. A fresh tree stores 0.
-  const seeded = state !== undefined
-  useLayoutEffect(() => {
-    const body = bodyRef.current
-    if (seeded && body !== null) {
-      body.scrollTop = state.scrollTop
-      scrollTopRef.current = body.scrollTop
-    }
-  }, [seeded])
-  // Scrolling only moves the ref; the store hears about it once, on unmount,
-  // so a scroll neither re-renders the tree nor writes after the owner's
-  // abort has forgotten the bucket.
-  useEffect(() => () => {
-    if (seeded && !signal.aborted) actions.scrolled(tab.id, scrollTopRef.current)
-  }, [seeded, signal, tab.id, actions])
-  useEffect(() => {
-    start(tab.id, root, signal, operator)
-  }, [root, operator, tab.id, signal, start])
-
-  // The header's reload control and the page.refresh command share one
-  // reload: the face re-lists every open level in place, so the rows already
-  // shown and the body's scroll position survive the reread.
-  const reload = useCallback((): void => { refresh(tab.id) }, [refresh, tab.id])
-  useEffect(() => tab.actions.bindCommands({ refresh: reload }), [tab.actions, reload])
 
   const copied = menu?.copied ?? null
   useEffect(() => {
@@ -448,19 +446,12 @@ export function FilesBody({
     returnFocusRef.current?.focus()
   }, [])
 
-  if (root === undefined) {
-    return (
-      <div className={css.status} data-files-state="no-workspace">
-        <p className={css.statusLine}>{t('noWorkspace')}</p>
-      </div>
-    )
-  }
   if (state === undefined) return null
 
   // Mutation reload: re-list exactly the affected directory. `load` is the
   // face's invalidation entry point — it marks the level loading and retires
   // any listing still in flight, so the tree shows the change when it settles.
-  const reloadLevel = (path: string): void => { load(tab.id, path, signal) }
+  const reread = (path: string): void => { reloadLevel(panel.id, root, operator, path) }
   const reportFailure = (error: unknown): void => {
     setNotice(t('error.opFailed', { message: failureMessage(error) }))
   }
@@ -480,7 +471,7 @@ export function FilesBody({
     setNotice(null)
     void fsops.rename(sessionId, path, childPath(parent, name)).then(() => {
       setEditing(null)
-      reloadLevel(parent)
+      reread(parent)
     }).catch((error: unknown) => {
       // Keep the input with what was typed, and say why inline.
       setEditing({ ...pending, error: failureMessage(error) })
@@ -500,7 +491,7 @@ export function FilesBody({
       : fsops.mkdir(sessionId, parent, name)
     void operation.then(() => {
       setCreating(null)
-      reloadLevel(parent)
+      reread(parent)
     }).catch((error: unknown) => {
       setCreating({ ...pending, error: failureMessage(error) })
     })
@@ -508,7 +499,7 @@ export function FilesBody({
 
   const removeRow = (path: string): void => {
     setNotice(null)
-    void fsops.delete(sessionId, path).then(() => { reloadLevel(parentPath(path)) }).catch(reportFailure)
+    void fsops.delete(sessionId, path).then(() => { reread(parentPath(path)) }).catch(reportFailure)
   }
 
   const downloadFile = (path: string): void => {
@@ -555,7 +546,7 @@ export function FilesBody({
     const parent = target.path
     // The inline row lives at the top of the directory's listing: open the
     // directory first when it was collapsed.
-    if (!state.expanded.includes(parent)) toggle(tab.id, parentPath(parent), parent, state.expanded, signal)
+    if (!state.expanded.includes(parent)) toggle(panel.id, parentPath(parent), parent, state.expanded)
     setCreating({ parent, kind, value: '', error: null })
   }
 
@@ -596,7 +587,7 @@ export function FilesBody({
         return
       case 'refresh':
         closeMenu()
-        reload()
+        refresh(panel.id)
         return
     }
   }
@@ -609,7 +600,7 @@ export function FilesBody({
 
   const tree: TreeContext = {
     state,
-    onToggle: (parent, path) => { toggle(tab.id, parent, path, state.expanded, signal) },
+    onToggle: (parent, path) => { toggle(panel.id, parent, path, state.expanded) },
     // A workspace row is under the tree's root, so its address is
     // session-relative; an operator row must keep its absolute path, because
     // the root is not the session workspace.
@@ -628,55 +619,16 @@ export function FilesBody({
     onCreateCancel: () => { setCreating(null) },
   }
 
-  const { directory, name } = pathPartsOf(state.root)
   return (
-    <div className={css.root} data-files-state="tree" data-files-root={state.root}>
-      {/* jscpd:ignore-start -- the text preview's header row; see `usePathClipped`. */}
-      <div className={css.header}>
-        <div ref={pathRef} className={css.path} title={state.root} data-files-path>
-          <span ref={pathTextRef} className={css.pathText}>
-            {directory !== '' && <span className={css.pathDirectory}>{directory}</span>}
-            <span className={css.pathName}>{name}</span>
-          </span>
-        </div>
-        <button
-          type="button"
-          className={css.tool}
-          aria-label={t('reload')}
-          aria-keyshortcuts={tab.refreshShortcut?.aria}
-          title={t('reload')}
-          data-files-reload
-          onClick={reload}
-        >
-          <IconRefreshOutlineMedium />
-        </button>
-        {/* The automatic-reread toggle stays out of the chrome: the tree follows
-            its watches by default, and this control only exists so a reader who
-            needs a frozen view can stop it. Hidden, not unmounted, so the state
-            stays reachable by pointer tests and future chrome. */}
-        <span hidden>
-          <button
-            type="button"
-            className={css.tool}
-            aria-label={t('autoRefresh')}
-            aria-pressed={state.autoRefresh}
-            title={state.autoRefresh ? t('autoRefresh.disable') : t('autoRefresh.enable')}
-            data-files-auto-refresh
-            onClick={() => { setAutoRefresh(tab.id, !state.autoRefresh) }}
-          >
-            <IconRefreshOutlineMedium />
-          </button>
-        </span>
-      </div>
-      {/* jscpd:ignore-end */}
+    <div className={css.managedTree} data-files-state="tree" data-files-root={state.root}>
       <div
-        ref={bodyRef}
+        ref={drawBody}
         className={css.body}
         tabIndex={-1}
         data-files-area
         data-files-body
         onContextMenu={openAreaMenu}
-        onScroll={(event) => { scrollTopRef.current = event.currentTarget.scrollTop }}
+        onScroll={(event) => { scrolled(panel.id, event.currentTarget.scrollTop) }}
       >
         {notice !== null && <div className={css.notice} role="alert" data-files-notice>{notice}</div>}
         <ul className={css.level}><Level path={state.root} tree={tree} /></ul>

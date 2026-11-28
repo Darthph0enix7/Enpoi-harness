@@ -1,5 +1,8 @@
 /** Session commands whose activation policy is explicit at each Remote method. */
 
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
+import { continuationProjectionDefinition, type ContinuationState } from './continuation.ts'
+
 import { modelAvailable } from './catalog.ts'
 import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
@@ -8,9 +11,9 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent, ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
 import { AttachmentError, canonicalDurablePromptParts } from '@deepseek-ai/dsh-attachment'
 import type {
-  AttachmentAdmissionPart, FileAttachmentRef, ImageAttachmentRef,
+  AttachmentAdmissionPart, ImageAttachmentRef,
 } from '@deepseek-ai/dsh-attachment'
-import type { FileUploadReceiptId } from '@deepseek-ai/dsh-client-file-upload/types'
+import type { FileUploadReceiptId, StagedAttachment } from '@deepseek-ai/dsh-client-file-upload/types'
 import type {} from '@deepseek-ai/dsh-client-file-upload'
 import {
   ReasoningEffortId, createUserMessage, freezeMessage,
@@ -35,6 +38,7 @@ import {
   apiSessionSubagentOwnershipError,
   hasApiSessionSubagentOwner,
   inspectApiSession,
+  type ApiSessionCreated,
 } from './agent.ts'
 import type {
   SessionAttachmentRequest,
@@ -79,6 +83,7 @@ import type {
   SessionContextRepairPreviewRequest,
   SessionContextRepairPreviewValue,
   SessionContextRepairReceipt,
+  ExecutionStateProjectionState,
 } from './types.ts'
 import { SessionCommandIndex, referencedImage } from './session-command-index.ts'
 import { truncateUnicodeCodePoints } from './list.ts'
@@ -162,7 +167,12 @@ type PromptContentCandidate =
   | SessionPromptRequest['content'][number]
   | Extract<SessionUpdateQueueRequest['action'], { readonly kind: 'edit' }>['content'][number]
 
-function hasPromptContent(content: readonly PromptContentCandidate[]): boolean {
+/**
+ * Whether prompt content carries non-whitespace text or an attachment.
+ * @param content - submitted or edited prompt parts.
+ * @returns whether any part supplies ordinary prompt content.
+ */
+export function hasPromptContent(content: readonly PromptContentCandidate[]): boolean {
   return content.some(part => part.type !== 'text' || part.text.trim().length > 0)
 }
 
@@ -208,10 +218,16 @@ export class SessionCommandController {
   private readonly contextRepairPreviewMaxPlans: number
   private readonly contextRepairLimits: ContextRepairLimits
   private readonly contextRepairDshHome: string
+  private continuation!: ProjectionHandle<ContinuationState>
+
+  /** Register complete-history empty-prompt eligibility. @returns when command admission is ready. */
+  async initialize(): Promise<void> {
+    this.continuation = await this.ctx.sessionProjections.register(continuationProjectionDefinition)
+  }
 
   /**
    * @param ctx - Host context carrying Agent, model, attachment, title, and Workspace services.
-   * @param agents - sole owner of create, resume, and Session-local model selection.
+   * @param agents - sole owner of create, resume, and Agent composition.
    * @param defaultCwd - project directory used when create names neither a Workspace nor a cwd.
    * @param contextRepair - preview-cache and private-backup policy.
    */
@@ -283,22 +299,23 @@ export class SessionCommandController {
   private async hasPromptRequest(agent: Agent, requestId: SessionRequestId): Promise<boolean> {
     const matches = (message: UserMessage): boolean => {
       const source = message.source
-      return source.kind === 'user' && 'rpcId' in source && source.rpcId === requestId
+      return (source.kind === 'user' || source.kind === 'retry')
+        && 'rpcId' in source && source.rpcId === requestId
     }
     if (agent.inbox.nextTurn.some(matches) || agent.inbox.nextStep.some(matches)) return true
     return (await this.indexFor(agent.session.id)).hasPromptRequest(requestId)
   }
 
   /**
-   * Create or idempotently adopt one ordinary Session.
-   * @param request - requested identity, location, and Agent preset.
-   * @returns the Session identity and resolved preset when configured.
+   * Create one ordinary Session for a new conversation, reusing the named
+   * blank Session while it is an unarchived member of the requested Workspace.
+   * @param request - optional blank Session to reuse, location, and Agent preset.
+   * @returns the created or reused Session identity and its preset when configured.
    */
   async create(request: SessionCreateRequest): Promise<SessionCreateValue> {
     if (request.workspaceId !== undefined && request.cwd !== undefined) {
       throw new RemoteError('gateway/bad-request', 'session.create accepts workspaceId or cwd, not both', {})
     }
-    const sessionId = request.sessionId ?? brandString<SessionId>(`session-${randomUUID()}`)
     let workspace: Workspace | undefined
     if (request.workspaceId !== undefined) {
       workspace = this.ctx.workspaceRegistry.get(request.workspaceId)
@@ -309,17 +326,19 @@ export class SessionCommandController {
       }
     }
     const cwd = workspace?.path ?? request.cwd ?? this.defaultCwd
-    let adopted: Agent
+    let created: ApiSessionCreated
     try {
-      adopted = await this.agents.ensureSession(
-        sessionId,
+      created = await this.agents.createSession({
+        ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
         cwd,
-        request.sessionId !== undefined,
-        request.agentPreset,
-      )
+        ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }),
+        reusable: sessionId => !this.ctx.workspaceRegistry.archivedSessionIds.includes(sessionId)
+          && (workspace === undefined || workspace.sessionIds.includes(sessionId)),
+      })
     } catch (error) {
-      this.rejectCreation(sessionId, error)
+      this.rejectCreation(error)
     }
+    const sessionId = created.agent.id
     if (workspace !== undefined) {
       try {
         await workspace.attachSession(sessionId)
@@ -331,14 +350,13 @@ export class SessionCommandController {
         )
       }
     }
-    const agentPreset = this.agents.presetForSession(adopted.session)
-    return { sessionId, ...(agentPreset === undefined ? {} : { agentPreset }) }
+    return { sessionId, ...(created.agentPreset === undefined ? {} : { agentPreset: created.agentPreset }) }
   }
 
   /**
-   * Validate and install one Session-local model selection; save the default in the background.
+   * Validate and record one Session model selection; save the default in the background.
    * @param request - Session identity and requested model selection.
-   * @returns the normalized selection installed for the Session, without waiting for default persistence.
+   * @returns the normalized selection recorded for the Session, without waiting for default persistence.
    */
   async selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue> {
     const agent = await this.resolveAgent(request.sessionId)
@@ -453,6 +471,7 @@ export class SessionCommandController {
       )
     }
     const seed = buildForkSeed(source.events, boundary)
+    const endSeq = SessionLogOffset(Math.min(boundary + 1, source.persistedEventCount ?? boundary + 1))
     let workspace: Workspace | undefined
     try {
       workspace = await this.forkWorkspace(source.header)
@@ -470,10 +489,10 @@ export class SessionCommandController {
       await this.ctx.agents.create({
         sessionId: childId,
         seed,
+        parentSource: { sessionId: request.sessionId, endSeq },
         inheritedEventCount: SessionLogOffset(boundary + 1),
         meta: {
           ...(source.header.cwd === undefined ? {} : { cwd: source.header.cwd }),
-          parentSession: source.header.id,
           isSeeded: true,
           ...(composition.agentPreset === undefined
             ? {}
@@ -504,39 +523,58 @@ export class SessionCommandController {
   }
 
   /**
-   * Reject empty content, then admit one prompt after Agent and attachment
-   * validation. A prompt carrying a `revertFromSeq` whose anchor is usable
-   * commits a replacement from that anchor through the last surface node (a
-   * failed or empty tail replaces the anchor itself); an unusable boundary
+   * Admit one prompt after Agent and attachment validation; the Remote method
+   * has already validated the content and built the durable message source. An
+   * empty accepted prompt resumes a continuable failed generation instead of
+   * appending a message. A prompt carrying a `revertFromSeq` whose anchor is
+   * usable commits a replacement from that anchor through the last surface node
+   * (a failed or empty tail replaces the anchor itself); an unusable boundary
    * clears and appends plainly instead of rejecting.
-   * @param request - Session identity, prompt content, source metadata, and delivery mode.
+   * @param request - Session identity, prompt content, and delivery mode.
+   * @param source - caller metadata recorded on the accepted ordinary or retry user message.
    * @returns acknowledgement that the Agent accepted the prompt.
    */
-  async prompt(request: SessionPromptRequest): Promise<SessionPromptValue> {
-    if (!hasPromptContent(request.content)) {
-      throw new RemoteError(
-        'gateway/bad-request',
-        'prompt content must include non-whitespace text or an attachment',
-        {},
-      )
-    }
-    const clientTimeZone = request.clientTimeZone === undefined
-      ? undefined
-      : canonicalClientTimeZone(request.clientTimeZone)
-    if (request.clientTimeZone !== undefined && clientTimeZone === undefined) {
-      throw new RemoteError(
-        'session/invalid-time-zone',
-        'clientTimeZone must be UTC or a valid IANA Area/Location name',
-        { value: request.clientTimeZone },
-      )
+  async prompt(request: SessionPromptRequest, suppliedSource?: MessageSource): Promise<SessionPromptValue> {
+    // The Remote method builds the durable source. A direct controller caller
+    // (tests, embedded hosts) omits it; derive the same fork source shape.
+    let messageSource: MessageSource
+    if (suppliedSource === undefined) {
+      const clientTimeZone = request.clientTimeZone === undefined
+        ? undefined
+        : canonicalClientTimeZone(request.clientTimeZone)
+      if (request.clientTimeZone !== undefined && clientTimeZone === undefined) {
+        throw new RemoteError(
+          'session/invalid-time-zone',
+          'clientTimeZone must be UTC or a valid IANA Area/Location name',
+          { value: request.clientTimeZone },
+        )
+      }
+      messageSource = {
+        kind: request.content.length === 0 ? 'retry' : 'user',
+        rpcId: request.requestId,
+        ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
+        ...(request.participant === undefined ? {} : { participant: request.participant }),
+      }
+    } else {
+      messageSource = suppliedSource
     }
     const agent = await this.resolveAgent(request.sessionId)
     if (await this.hasPromptRequest(agent, request.requestId)) return { accepted: true }
-    const source: MessageSource = {
-      kind: 'user',
-      rpcId: request.requestId,
-      ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
-      ...(request.participant === undefined ? {} : { participant: request.participant }),
+    if (request.content.length === 0) {
+      try {
+        return await agent.runMaintenance(() => {
+          const inbox = agent.inbox
+          if (request.mode !== 'queue' || this.continuation.stateOf(agent.session).ending === null
+            || inbox.nextTurn.length > 0 || inbox.nextStep.some(message => message.source.kind === 'user')) {
+            throw new RemoteError('session/agent-busy', 'generation continuation is unavailable', { reason: 'NO_CONTINUABLE_FAILURE_OR_PENDING_INPUT' })
+          }
+          agent.followup(createUserMessage({ content: [], source: messageSource }))
+          return Promise.resolve({ accepted: true as const })
+        })
+      } catch (error: unknown) {
+        if (remoteErrorOf(error) !== undefined) throw error
+        throw new RemoteError('session/agent-busy', 'generation continuation was not accepted', { reason: String(error) })
+      }
     }
     const durablePromptParts = request.content.some(part => part.type === 'image-ref' || part.type === 'file-ref')
     let admitted: SessionPromptRequest['content']
@@ -551,15 +589,18 @@ export class SessionCommandController {
     const hasImage = admitted.some(part => part.type === 'image' || part.type === 'image-ref')
     const admit = async (): Promise<SessionPromptValue> => {
       try {
+        if (await this.hasPromptRequest(agent, request.requestId)) return { accepted: true }
         if (hasImage) {
-          const current = this.agents.selectionFor(agent).current
-          const model = await this.ctx.llm.resolveModelInfo(current.provider, current.model)
-          if (model.inputModalities !== undefined && !model.inputModalities.includes('image')) {
-            throw new RemoteError(
-              'session/attachment-invalid',
-              `Model "${current.model}" does not support image input.`,
-              { reason: 'MODEL_DOES_NOT_SUPPORT_IMAGES' },
-            )
+          const current = agent.model.current()
+          if (current !== undefined) {
+            const model = await this.ctx.llm.resolveModelInfo(current.provider, current.model)
+            if (model.inputModalities !== undefined && !model.inputModalities.includes('image')) {
+              throw new RemoteError(
+                'session/attachment-invalid',
+                `Model "${current.model}" does not support image input.`,
+                { reason: 'MODEL_DOES_NOT_SUPPORT_IMAGES' },
+              )
+            }
           }
         }
         const admission = resolvePromptFileReceipts(
@@ -567,7 +608,8 @@ export class SessionCommandController {
           receiptId => this.ctx.fileUploads.resolve(agent, receiptId),
         )
         const content = await this.ctx.attachments.admitPromptContent(admission.content)
-        const message: UserMessage = createUserMessage({ content, source })
+        if (await this.hasPromptRequest(agent, request.requestId)) return { accepted: true }
+        const message: UserMessage = createUserMessage({ content, source: messageSource })
         if (this.ctx.agents.get(agent.id) !== agent) {
           throw new RemoteError(
             'session/not-found',
@@ -643,6 +685,7 @@ export class SessionCommandController {
         }
         binding.commit()
       } catch (error) {
+        if (await this.hasPromptRequest(agent, request.requestId)) return { accepted: true }
         if (remoteErrorOf(error) !== undefined) throw error
         if (error instanceof AttachmentError) {
           throw attachmentRemoteError(error)
@@ -662,8 +705,8 @@ export class SessionCommandController {
   }
 
   /**
-   * Read one durable image after proving the Session log references it.
-   * @param request - Session and attachment identities used for authorization.
+   * Read one durable image using the supplied reference without consulting Session history.
+   * @param request - image reference and gateway permission scope; Session existence is not checked.
    * @returns the durable attachment reference and base64-encoded bytes.
    */
   async attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue> {
@@ -671,7 +714,7 @@ export class SessionCommandController {
     let ref: ImageAttachmentRef | undefined
     if (attached !== undefined) {
       // Live Session: the derived index already covers every durable event.
-      ref = (await this.indexFor(attached.id)).referencedImage(String(request.attachmentId))
+      ref = (await this.indexFor(attached.id)).referencedImage(String(request.attachment.attachmentId))
     } else {
       let source: SessionReadState
       try {
@@ -686,7 +729,7 @@ export class SessionCommandController {
           {},
         )
       }
-      ref = referencedImage(source.events, String(request.attachmentId))
+      ref = referencedImage(source.events, String(request.attachment.attachmentId))
     }
     if (ref === undefined) {
       throw new RemoteError(
@@ -741,7 +784,7 @@ export class SessionCommandController {
       }
       agent = found.agent
     }
-    if (hasApiSessionSubagentOwner(this.ctx, agent.session, agent)) {
+    if (hasApiSessionSubagentOwner(agent.session)) {
       const identity = this.ctx.sessionProjections
         .snapshot(agent.session, ['subagent'])
         .values.subagent
@@ -808,7 +851,7 @@ export class SessionCommandController {
         { sessionId: request.sessionId },
       )
     }
-    if (hasApiSessionSubagentOwner(this.ctx, agent.session, agent)) {
+    if (hasApiSessionSubagentOwner(agent.session)) {
       throw apiSessionSubagentOwnershipError(request.sessionId)
     }
     // Absent intent keeps the pre-intent wire behaviour: stop everything.
@@ -1409,7 +1452,7 @@ export class SessionCommandController {
         reason: 'pending-inbox',
       })
     }
-    const state = this.ctx.sessionProjections.stateOf(agent.session, 'executionState')
+    const state = this.ctx.sessionProjections.stateOf(agent.session, 'executionState') as ExecutionStateProjectionState | undefined
     if (state === undefined) {
       throw new RemoteError('session/context-repair-busy', 'the execution-state projection is unavailable', {
         sessionId: agent.session.id,
@@ -1999,16 +2042,12 @@ export class SessionCommandController {
     return found.agent
   }
 
-  private rejectCreation(sessionId: SessionId, error: unknown): never {
+  private rejectCreation(error: unknown): never {
     if (remoteErrorOf(error) !== undefined) throw error
-    if (error instanceof Error && error.name === 'SessionAlreadyOwnedError') {
-      throw new RemoteError('session/writer-held', error.message, { sessionId })
-    }
     if (error instanceof ApiSessionPresetConflict) {
       throw new RemoteError('agent-preset/conflict', error.message, {
         sessionId: error.sessionId,
         requestedPreset: error.requestedPreset,
-        ...(error.existingPreset === undefined ? {} : { existingPreset: error.existingPreset }),
       })
     }
     if (error instanceof ApiSessionCwdConflict) {
@@ -2021,7 +2060,7 @@ export class SessionCommandController {
     if (error instanceof ApiSessionSubagentOwnership) {
       throw apiSessionSubagentOwnershipError(error.sessionId)
     }
-    throw new RemoteError('gateway/internal', `failed to create session "${sessionId}": ${String(error)}`, {})
+    throw new RemoteError('gateway/internal', `failed to create session: ${String(error)}`, {})
   }
 
   private async readSessionStateOrNotFound(sessionId: SessionId): Promise<SessionReadState> {
@@ -2272,14 +2311,15 @@ function reject(code: RemoteErrorCode, message: string, details: object): never 
   throw new RemoteError(code, message, details)
 }
 
+/** Replace each file part with the file or image its staged receipt names. */
 function resolvePromptFileReceipts(
   content: SessionPromptRequest['content'],
-  stagedFile: (receiptId: FileUploadReceiptId) => FileAttachmentRef | undefined,
+  staged: (receiptId: FileUploadReceiptId) => StagedAttachment | undefined,
 ): { readonly content: AttachmentAdmissionPart[]; readonly receiptIds: readonly FileUploadReceiptId[] } {
   const receiptIds = new Set<FileUploadReceiptId>()
   const resolved = content.map((part): AttachmentAdmissionPart => {
     if (part.type !== 'file') return part
-    const attachment = stagedFile(part.receiptId)
+    const attachment = staged(part.receiptId)
     if (attachment === undefined) {
       throw new RemoteError(
         'session/attachment-invalid',
@@ -2288,7 +2328,7 @@ function resolvePromptFileReceipts(
       )
     }
     receiptIds.add(part.receiptId)
-    return { type: 'file', attachment }
+    return attachment
   })
   return { content: resolved, receiptIds: [...receiptIds] }
 }

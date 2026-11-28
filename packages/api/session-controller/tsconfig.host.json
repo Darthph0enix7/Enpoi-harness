@@ -9,6 +9,7 @@
     "src/index.ts",
     "src/types.ts",
     "src/remote-events.ts",
+    "src/session-resource.ts",
     "src/agent.ts",
     "src/assistant-stream.ts",
     "src/catalog.ts",
@@ -18,6 +19,12 @@
     "src/execution-state.ts",
     "src/file-references.ts",
     "src/history.ts",
+    "src/history/controller.ts",
+    "src/history/listener.ts",
+    "src/history/assistant-stream.ts",
+    "src/state/controller.ts",
+    "src/state/listener.ts",
+    "src/web/controller.ts",
     "src/list.ts",
     "src/media-references.ts",
     "src/model-selection-projection.ts",
@@ -31,7 +38,8 @@
     "src/surface-view.ts",
     "src/verify-types.ts",
     "src/archived-session-gate.ts",
-    "src/skill-catalog.ts"
+    "src/skill-catalog.ts",
+    "src/continuation.ts"
   ],
   "references": [
     { "path": "../../../vendor/cordis" },
@@ -46,6 +54,7 @@
     { "path": "../../client/file-upload/tsconfig.host.json" },
     { "path": "../../client/connection/tsconfig.host.json" },
     { "path": "../../interaction/permission-presets" },
+    { "path": "../../interaction/user-approval" },
     { "path": "../../jobs/jobs" },
     { "path": "../../fs/fs" },
     { "path": "../../llm/llm" },
@@ -64,6 +73,11 @@
     { "path": "../../util/values" },
     { "path": "../../typert/protocol" },
     { "path": "../../typert/registry" },
-    { "path": "../../workspace/workspace" }
+    { "path": "../../workspace/workspace" },
+    { "path": "../gateway/tsconfig.host.json" },
+    { "path": "../../util/timeout" },
+    { "path": "../remote-access/tsconfig.host.json" },
+    { "path": "../../session/working-directory" },
+    { "path": "../../util/brand" }
   ]
 }

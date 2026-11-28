@@ -6,6 +6,7 @@ export const zh = {
   'detail.aria': '审批详情',
   escalation: '工具 {toolName} 请求越权执行',
   reject: '拒绝',
+  allow: '允许',
   allowOnce: '允许一次',
   allowAlways: '始终允许',
   allowAll: '全部允许 {label}',
@@ -22,9 +23,94 @@ export const en = {
   'detail.aria': 'Approval details',
   escalation: 'Tool {toolName} requests privileged execution',
   reject: 'Reject',
+  allow: 'Allow',
   allowOnce: 'Allow once',
   allowAlways: 'Always allow',
   allowAll: 'Allow all {label}',
   recommendation: 'Recommendation',
   recommendationHint: 'Advisory only: the model suggests {suggestion} — it is never applied automatically.',
 } satisfies Record<ApprovalKey, string>
+
+/** Japanese copy, checked against the English keys. */
+export const ja = {
+  'waiting': '承認待ち',
+  'detail.aria': '承認の詳細',
+  'escalation': 'ツール {toolName} が特権実行を要求しています',
+  'reject': '拒否',
+  'allow': '許可',
+  'allowOnce': '1 回だけ許可',
+  'allowAlways': '常に許可',
+  'allowAll': '{label} をすべて許可',
+  'recommendation': '推奨',
+  'recommendationHint': '参考のみ: モデルは {suggestion} を推奨しています（自動適用はされません）。',
+} satisfies Record<keyof typeof en, string>
+
+/** Spanish dictionary, checked against the English keys. */
+export const es = {
+  waiting: 'Esperando aprobación',
+  'detail.aria': 'Detalles de aprobación',
+  escalation: 'La herramienta {toolName} solicita ejecución privilegiada',
+  reject: 'Rechazar',
+  allow: 'Permitir',
+  allowOnce: 'permitir una vez',
+  allowAlways: 'Permitir siempre',
+  allowAll: 'Permitir todo {label}',
+  recommendation: 'Recomendación',
+  recommendationHint: 'Solo informativo: el modelo sugiere {suggestion}; nunca se aplica automáticamente.',
+} satisfies Record<keyof typeof en, string>
+
+/** French dictionary, checked against the English keys. */
+export const fr = {
+  waiting: "En attente d'approbation",
+  'detail.aria': "Détails de l'approbation",
+  escalation: "L'outil {toolName} demande une exécution privilégiée",
+  reject: 'Rejeter',
+  allow: 'Autoriser',
+  allowOnce: 'Autoriser une fois',
+  allowAlways: 'Toujours autoriser',
+  allowAll: 'Tout autoriser {label}',
+  recommendation: 'Recommandation',
+  recommendationHint: "À titre indicatif uniquement : le modèle suggère {suggestion} — ce n'est jamais appliqué automatiquement.",
+} satisfies Record<keyof typeof en, string>
+
+/** German dictionary, checked against the English keys. */
+export const de = {
+  waiting: 'Warten auf Genehmigung',
+  'detail.aria': 'Einzelheiten zur Genehmigung',
+  escalation: 'Tool {toolName} fordert privilegierte Ausführung an',
+  reject: 'Ablehnen',
+  allow: 'Erlauben',
+  allowOnce: 'Einmal zulassen',
+  allowAlways: 'Immer zulassen',
+  allowAll: 'Alle {label} zulassen',
+  recommendation: 'Empfehlung',
+  recommendationHint: 'Nur als Hinweis: Das Modell schlägt {suggestion} vor — dies wird niemals automatisch angewendet.',
+} satisfies Record<keyof typeof en, string>
+
+/** Russian dictionary, checked against the English keys. */
+export const ru = {
+  waiting: 'Ожидание одобрения',
+  'detail.aria': 'Детали утверждения',
+  escalation: 'Инструмент {toolName} запрашивает привилегированное выполнение',
+  reject: 'Отклонить',
+  allow: 'Разрешить',
+  allowOnce: 'Разрешить один раз',
+  allowAlways: 'Всегда разрешать',
+  allowAll: 'Разрешить все {label}',
+  recommendation: 'Рекомендация',
+  recommendationHint: 'Только для справки: модель предлагает {suggestion} — автоматически не применяется.',
+} satisfies Record<keyof typeof en, string>
+
+/** Portuguese dictionary, checked against the English keys. */
+export const pt = {
+  waiting: 'Aguardando aprovação',
+  'detail.aria': 'Detalhes de aprovação',
+  escalation: 'A ferramenta {toolName} solicita execução privilegiada',
+  reject: 'Rejeitar',
+  allow: 'Permitir',
+  allowOnce: 'Permitir uma vez',
+  allowAlways: 'Sempre permitir',
+  allowAll: 'Permitir tudo {label}',
+  recommendation: 'Recomendação',
+  recommendationHint: 'Apenas consultivo: o modelo sugere {suggestion} — nunca é aplicado automaticamente.',
+} satisfies Record<keyof typeof en, string>

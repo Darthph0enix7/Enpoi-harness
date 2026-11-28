@@ -48,6 +48,7 @@ function fakeDirectory(selectModel: ReturnType<typeof vi.fn>): Fake {
     () => true,
     catalog,
     projected,
+    () => true,
   )
   return {
     directory,

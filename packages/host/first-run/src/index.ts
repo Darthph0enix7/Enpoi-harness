@@ -21,7 +21,7 @@
  * @module @deepseek-ai/dsh-host-first-run
  */
 
-import type { Context, Volatile } from '@deepseek-ai/cordis'
+import { Context, type Volatile } from '@deepseek-ai/cordis'
 // Empty type imports carry the `settings` and `loader` Context merges for the reads below.
 import type {} from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
@@ -298,7 +298,7 @@ export function apply(ctx: Context, config: Config): void {
   // The marker is an internal fact, not a user-editable setting.
   ctx.effect(() => ctx.settings.configure({ auto: false }, ctx.fiber), 'first-run: hide the seed marker')
   if (!config.enabled || (config.seedVersion.get() ?? '') !== '') return
-  void ctx.root.loader.await()
+  void ctx[Context.root].loader.await()
     .then(() => seedFirstRun(ctx.settings, {
       provider: config.provider,
       model: config.model,

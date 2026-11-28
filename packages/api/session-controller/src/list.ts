@@ -1,12 +1,14 @@
 /** Cold-safe Session list and search projection. */
 
+import { performance } from 'node:perf_hooks'
+import { scheduler } from 'node:timers/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type { ImageAttachmentLimits } from '@deepseek-ai/dsh-attachment'
 import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
-import { SessionQueryError, type SessionSearchCursor } from '@deepseek-ai/dsh-session-query'
+import { SessionQueryError, type SessionRecord, type SessionSearchCursor } from '@deepseek-ai/dsh-session-query'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { z } from 'zod'
 import {
@@ -52,6 +54,8 @@ interface ListOrderRow {
   readonly header: SessionHeader
   /** Attached Session when live; absent for persisted rows. */
   readonly session: Session | undefined
+  /** Persistence format status of a persisted row, when the catalog reported one. */
+  readonly formatStatus?: SessionRecord['formatStatus']
   readonly updatedAt: number
 }
 
@@ -59,15 +63,6 @@ const sessionListMetadataSchema: z.ZodType<SessionListMetadata> = z.object({
   blank: z.boolean(),
   lastPromptAt: z.number().nullable(),
 })
-
-const imageLimitsSchema = z.object({
-  maxImageBytes: z.number().int().positive(),
-  maxImagesPerMessage: z.number().int().positive(),
-  maxMessageImageBytes: z.number().int().positive(),
-  maxImagePixels: z.number().int().positive(),
-  maxImageDimension: z.number().int().positive(),
-  mediaTypes: z.array(z.string()),
-}) as unknown as z.ZodType<ImageAttachmentLimits>
 
 /**
  * Advance the Session-list metadata projection by one committed event.
@@ -87,6 +82,15 @@ export function applySessionListMetadata(
     ? state
     : { blank, lastPromptAt }
 }
+
+const imageLimitsSchema = z.object({
+  maxImageBytes: z.number().int().positive(),
+  maxImagesPerMessage: z.number().int().positive(),
+  maxMessageImageBytes: z.number().int().positive(),
+  maxImagePixels: z.number().int().positive(),
+  maxImageDimension: z.number().int().positive(),
+  mediaTypes: z.array(z.string()),
+}) as unknown as z.ZodType<ImageAttachmentLimits>
 
 /**
  * Return the longest prefix containing at most `maximum` Unicode code points.
@@ -112,11 +116,13 @@ export class ApiSessionList {
 
   /**
    * @param ctx - Host context carrying Session, query, persistence, and projection services.
+   * @param workSliceMs - resolved positive integral list-work budget in milliseconds.
    * @param pageSize - default rows per list page, from the deployment's `listPageSize`.
    */
   constructor(
     private readonly ctx: Context,
-    private readonly pageSize: number,
+    private readonly workSliceMs = 16,
+    private readonly pageSize = 50,
   ) {
     ctx.effect(() => {
       const offCreated = ctx.on('session/created', () => { this.invalidateCache() })
@@ -152,19 +158,36 @@ export class ApiSessionList {
   }
 
   /**
+   * Acquire any projection reader this list depends on. Registrations happen in
+   * the constructor, so this only makes the readiness step explicit for Hosts
+   * that await controller initialization.
+   * @returns when list reads are ready.
+   */
+  initialize(): Promise<void> {
+    return Promise.resolve()
+  }
+
+  /**
    * Build one current attached-Session summary.
+   * Blankness and recency come from `sessionQuery.getListMetadata`; projection
+   * hints carry every summary key computed through `snapshot`. The first call
+   * for a Session computes these projections over its whole in-memory log, and
+   * later calls advance them incrementally. The metadata read and the hint with
+   * the same key come from one cell; the metadata read does not depend on any
+   * other unit's view.
    * @param session - attached Session to summarize.
    * @returns current list metadata and available projections.
    */
   summaryFor(session: Session): SessionSummary {
+    const metadata = this.ctx.sessionQuery.getListMetadata(session)
     const projections = this.projectionsFor(session.header, session)
-    const metadata = projections?.values.sessionListMetadata
     return {
       sessionId: session.id,
       updatedAt: updatedAt(session.header, metadata),
       agentAvailable: this.ctx.agents.get(session.id)?.session === session,
+      formatStatus: 'current',
       running: this.ctx.agents.get(session.id)?.status === 'running',
-      blank: metadata?.blank ?? session.seq === 0,
+      blank: metadata.blank,
       ...listFields(session.header),
       ...(projections === undefined ? {} : { projections }),
     }
@@ -184,10 +207,21 @@ export class ApiSessionList {
    * @param signal - optional cancellation for persistence reads.
    * @returns the page's Session summaries plus a cursor when older rows remain.
    */
-  async list(request: SessionListRequest, signal?: AbortSignal): Promise<SessionListValue> {
+  async list(request: SessionListRequest | AbortSignal = {}, signal?: AbortSignal): Promise<SessionListValue> {
+    if (isAbortSignal(request)) {
+      signal = request
+      request = {}
+    }
     const offset = listOffset(request.cursor)
     const limit = listLimit(request.limit, this.pageSize)
     signal?.throwIfAborted()
+    let yieldDeadline = performance.now() + this.workSliceMs
+    const yieldBetweenRows = async (): Promise<void> => {
+      if (performance.now() < yieldDeadline) return
+      await scheduler.yield()
+      signal?.throwIfAborted()
+      yieldDeadline = performance.now() + this.workSliceMs
+    }
 
     const fetchOrdered = async (): Promise<ListOrderRow[]> => {
       const records = await this.ctx.sessionQuery.listSessions()
@@ -203,14 +237,17 @@ export class ApiSessionList {
             session: live,
             updatedAt: updatedAt(live.header, this.liveListMetadata(live)),
           })
+          await yieldBetweenRows()
           continue
         }
         if (record.header.cwd === undefined) continue
         ordered.push({
           header: record.header,
           session: undefined,
+          ...(record.formatStatus === undefined ? {} : { formatStatus: record.formatStatus }),
           updatedAt: updatedAt(record.header, this.coldListMetadata(record.header)),
         })
+        await yieldBetweenRows()
       }
       ordered.sort((left, right) => right.updatedAt - left.updatedAt)
       return ordered
@@ -249,12 +286,14 @@ export class ApiSessionList {
       }
     }
 
-    const window = orderedRows.slice(offset, offset + limit).map((row) => {
+    const window: SessionSummary[] = []
+    for (const row of orderedRows.slice(offset, offset + limit)) {
       const summary = row.session === undefined
-        ? this.summarizeCold(row.header)
+        ? this.summarizeCold(row)
         : this.summaryFor(row.session)
-      return listRow(summary)
-    })
+      window.push(listRow(summary))
+      await yieldBetweenRows()
+    }
     const nextOffset = offset + window.length
     return {
       items: window,
@@ -292,13 +331,14 @@ export class ApiSessionList {
     }
   }
 
-  private summarizeCold(header: SessionHeader): SessionSummary {
+  private summarizeCold({ header, formatStatus }: { readonly header: SessionHeader; readonly formatStatus?: SessionRecord['formatStatus'] }): SessionSummary {
     const projections = this.projectionsFor(header, undefined)
     const metadata = projections?.values.sessionListMetadata
     return {
       sessionId: header.id,
       updatedAt: updatedAt(header, metadata),
       agentAvailable: false,
+      ...(formatStatus === undefined ? {} : { formatStatus }),
       running: false,
       // A large, metadata-less, or inaccessible cache miss remains unknown and visible.
       blank: metadata?.blank ?? false,
@@ -420,16 +460,21 @@ export class ApiSessionList {
     session: Session | undefined,
   ): SessionProjectionHints | undefined {
     try {
+      // The registry derives the summary key set from its registrations and
+      // hands back one stable set until the key table changes; both faces below
+      // serve only those keys, so a list row cannot carry a unit that declares
+      // itself summary-excluded.
+      const keys = this.ctx.sessionProjections.summaryKeys()
       if (session !== undefined) {
-        // The live registry computed the block for this Session: its watermark
+        // The live registry computes the block for this Session: its watermark
         // shares the sequence space of the Session's baselines and frames.
-        return hintsOf('sequenced', this.ctx.sessionProjections.cachedSnapshot(session))
+        return hintsOf('sequenced', this.ctx.sessionProjections.snapshot(session, keys))
       }
       // A cold row reads the persisted cache by header alone; the cache serves
       // seeded and unseeded lifecycles alike because a listing never seeds a
       // fold. The watermark is the stored record's own.
       const cache = this.ctx.get('sessionProjectionCache')
-      return hintsOf('cached', cache?.cachedSnapshot(header) ?? cache?.cachedPredecessorTitle(header))
+      return hintsOf('cached', cache?.cachedSnapshot(header, keys) ?? cache?.cachedPredecessorTitle(header))
     } catch (error) {
       this.ctx.logger.warn(
         `api-session.list: projection column for "${header.id}" failed; serving the row without it: ${String(error)}`,
@@ -440,7 +485,8 @@ export class ApiSessionList {
 }
 
 /**
- * Wrap one projection block as Session-list hints of the named sequence space.
+ * Wrap one summary projection block as Session-list hints of the named sequence space.
+ * The block is the summary key set's values, not every value the source holds.
  * @param kind - which sequence space the block's watermark belongs to.
  * @param block - the block, or `undefined` when no source served one.
  * @returns the hints, or `undefined` when the block is absent or carries no value.
@@ -450,9 +496,9 @@ function hintsOf(
   block: ProjectionSnapshot | undefined,
 ): SessionProjectionHints | undefined {
   if (block === undefined || Object.keys(block.values).length === 0) return undefined
-  // Listing hints contain every wire value the source currently holds but
-  // remain partial: missing cells and cache rows are never materialized here.
-  return { kind, asOfSeq: block.asOfSeq, values: block.values as SessionProjectionValues }
+  // Listing hints contain every summary wire value the source holds; cached
+  // hints remain partial because missing cache rows are never folded here.
+  return { kind, asOfSeq: block.asOfSeq, values: block.values }
 }
 
 function normalizeSearchQuery(query: string): string {
@@ -499,6 +545,11 @@ function listRow(summary: SessionSummary): SessionSummary {
  * @param cursor - opaque cursor from a previous page; absent starts at zero.
  * @returns the non-negative offset.
  */
+function isAbortSignal(value: SessionListRequest | AbortSignal): value is AbortSignal {
+  return typeof (value as AbortSignal).aborted === 'boolean'
+    && typeof (value as AbortSignal).addEventListener === 'function'
+}
+
 function listOffset(cursor: string | undefined): number {
   if (cursor === undefined) return 0
   if (!/^(0|[1-9]\d*)$/.test(cursor)) {

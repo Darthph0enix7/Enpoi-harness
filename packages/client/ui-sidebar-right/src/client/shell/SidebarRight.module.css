@@ -25,30 +25,45 @@
  * frame and remains below independently floating panels (60). The rail (46)
  * stays above both so the way back in never disappears.
  */
+.session {
+  display: contents;
+}
+
+.session[hidden] {
+  display: none;
+}
+
+@property --dsh-sidebar-right-panel-width {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
 .panel {
+  width: var(--dsh-sidebar-right-panel-width);
+  --dsh-dockkit-dock-layer: 10;
+  --dsh-dockkit-float-layer: 60;
   position: absolute;
   top: 0;
   /* enpoi: the rail owns the far-right strip; the seat writes the offset. */
   right: 44px;
   bottom: 0;
-  z-index: 10;
   display: flex;
   flex-direction: row;
   min-width: 0;
   min-height: 0;
-  /* The sidebar is a fixed-height window: nothing here scrolls; each tab body
-     scrolls inside the surface it was given. */
-  overflow: hidden;
-  /* The same ground as the conversation: this is a column of the page, not a
-   raised surface. The edge is the weight of the kit's split dividers inside
-   (ui-dockkit `.divider`), so the panel's outline and its inner rules match. */
-  background: var(--dsw-alias-bg-base);
-  border-left: 0.5px solid var(--dsw-alias-border-l4);
-  /* One animated value: the frame's --dsh-rightbar-progress drives the slide,
-     the same value the grid track and the centre's rail reservation read. No
-     per-element transform/width transition may run against it — a retarget
-     (spam, a crossed toggle, a moving width target) would diverge from the
-     track and open the seam. */
+  /* Hidden docked items sit past the frame's right edge. Unclipped, they widen
+     the frame's scrollable overflow, and a caret reveal (PageUp in a text field
+     outside macOS) scrolls the `overflow: hidden` frame sideways. `clip` keeps
+     that overflow here without making the panel a scroll container, and does
+     not clip fixed floating children, whose containing block is the viewport. */
+  overflow: clip;
+  pointer-events: none;
+  /* enpoi: one animated value. The frame's --dsh-rightbar-progress drives the
+     slide, the same value the grid track and the centre's rail reservation
+     read. A per-item transform must not run against it — a retarget (spam, a
+     crossed toggle, a moving width target) would diverge from the track and
+     open the seam. */
   transform: translateX(calc(100% * (1 - var(--dsh-rightbar-progress, 0))));
   visibility: hidden;
   transition: visibility 0s linear var(--ds-transition-duration-slow);
@@ -59,28 +74,68 @@
   transition: visibility 0s;
 }
 
-/*
- * Fullscreen is a mode switch, not a slide: the width goes to the viewport in
- * one step (the frame also suppresses its own transitions on the way out), and
- * the box is fixed rather than a column occupant.
- */
-.panel[data-sidebar-right-panel='fullscreen'] {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  border: none;
-  /* The base slide is a track consumer; fullscreen is a mode switch and must
-     not carry that transform. */
+/* enpoi: a floating panel is positioned in viewport coordinates, so a
+   transformed ancestor would become its containing block and carry it off with
+   the column. While one is drawn the box stays put and the docked hosts hide on
+   their own; the panel slide is for the docked presentation only. */
+.panel:has([data-dockkit-float]) {
   transform: none;
-  transition: visibility 0s linear var(--ds-transition-duration-slow);
-
-  /* Electron drag regions are window geometry, not stacking: the conversation
-     title row's and the sidebar top strip's drag bands underneath keep taking
-     the pointer through this overlay, making the first strip's tabs unclickable.
-     The panel appears after both in DOM order, so this subtracts its whole box;
-     the strip rule below restores dragging on the strip's blank run. */
-  -webkit-app-region: no-drag;
+  visibility: visible;
+  transition: none;
 }
+
+/* A split pane slides the full panel width, not its own width. An open panel
+   needs this inherited distance only for items mounting during an animated opening. */
+.panel:not([data-sidebar-right-open]) {
+  --dsh-sidebar-width: var(--dsh-sidebar-right-panel-width);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .panel[data-sidebar-right-opening] {
+    --dsh-sidebar-width: var(--dsh-sidebar-right-panel-width);
+  }
+}
+
+/* A floating panel keeps the box visible (it is fixed in viewport coordinates),
+   so the docked hosts then hide on their own instead of riding the slide. */
+.panel:not([data-sidebar-right-open]):has([data-dockkit-float]) :global([data-dockkit-host='dock']),
+.panel:not([data-sidebar-right-open]):has([data-dockkit-float]) :global([data-dockkit-empty]) {
+  visibility: hidden;
+}
+
+.panel[data-sidebar-right-open] :global([data-dockkit-host='dock']),
+.panel[data-sidebar-right-open] :global([data-dockkit-empty]),
+.panel[data-sidebar-right-open] :global([data-dockkit-divider]) {
+  /* The panel box carries the slide; docked items do not animate against it. */
+  transform: none;
+  visibility: visible;
+  transition: none;
+}
+
+/* An item mounted by the opening has no closed style to slide from; it starts
+   at the closed position like the items already mounted. Only an opening
+   marks the panel, so items that mount while it stays open, or that a
+   Session switch shows, appear in place. */
+@starting-style {
+  .panel[data-sidebar-right-opening] :global([data-dockkit-host='dock']),
+  .panel[data-sidebar-right-opening] :global([data-dockkit-empty]),
+  .panel[data-sidebar-right-opening] :global([data-dockkit-divider]) {
+    transform: translateX(var(--dsh-sidebar-width));
+  }
+}
+
+.panel[data-sidebar-right-panel='fullscreen'] {
+  --dsh-dockkit-dock-layer: 40;
+  right: 0;
+  /* Fullscreen is a mode switch, not a track consumer: it must not inherit the
+     base slide's transform, and its floating panels stay viewport-fixed. */
+  transform: none;
+}
+
+/* Dockkit owns its pane exclusions and marked strip rows. Electron composes
+   their boxes in DOM order: a pane subtracts its box, then a marked strip adds
+   its row back. ui-web excludes controls within that row and body portals;
+   this outer panel declares no additional region. */
 
 /* Windows keeps caption controls above fullscreen file and terminal panels. */
 :global([data-windows-titlebar]) .panel[data-sidebar-right-panel='fullscreen'] {
@@ -104,6 +159,12 @@
 }
 
 :global([data-platform='darwin']) .panel[data-sidebar-right-panel='fullscreen'] .panelBody :global([data-dockkit-cell]):not(:first-child) {
+  --dsh-dockkit-strip-inline-start: 10px;
+}
+
+/* Window fullscreen hides the traffic lights (html[data-fullscreen], desktop
+   preload); the first pane's strip keeps only the ordinary inset. */
+:global([data-platform='darwin'][data-fullscreen]) .panel[data-sidebar-right-panel='fullscreen'] .panelBody {
   --dsh-dockkit-strip-inline-start: 10px;
 }
 
@@ -192,6 +253,17 @@
   }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .panel :global([data-dockkit-host='dock']),
+  .panel :global([data-dockkit-empty]),
+  .panel :global([data-dockkit-divider]),
+  .panel[data-sidebar-right-open] :global([data-dockkit-host='dock']),
+  .panel[data-sidebar-right-open] :global([data-dockkit-empty]),
+  .panel[data-sidebar-right-open] :global([data-dockkit-divider]) {
+    transition: none;
+  }
+}
+
 /* The geometry of a message's action row button (ui-chat MessageIconActions),
    shared with the kit's split control beside it: a 28px circle around a 15px glyph. */
 .iconButton {
@@ -215,8 +287,10 @@
   height: 15px;
 }
 
-.iconButton:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+@media (hover: hover) {
+  .iconButton:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 .iconButton:disabled {
@@ -241,8 +315,21 @@
   overflow: hidden;
 }
 
-/* Title chips and bodies are wrapped per record so the kit can address each
-   occurrence by its data attributes; the title wrapper adds no box. */
+@media (pointer: coarse) {
+  /* Retain the footprint so hiding the control cannot change its room measurement. */
+  .panelBody :global([data-dockkit-split-control]:has(> [data-dockkit-split-blocked])) {
+    visibility: hidden;
+  }
+}
+
+.unavailable {
+  margin: 0;
+  padding: 12px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+}
+
+/* Keep the title's icon and text in dockkit's flex row while retaining occurrence markers. */
 .tabTitle {
   display: contents;
 }
@@ -322,6 +409,16 @@
   transition:
     width var(--ds-transition-duration-slow) var(--ds-ease-in-out),
     opacity var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+}
+
+.panel:not([data-sidebar-right-open]) .editor,
+.panel:not([data-sidebar-right-open]) .editorDivider {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.panel[data-sidebar-right-panel='fullscreen'] .editor[data-sidebar-right-editor-single][data-sidebar-right-editor-open] {
+  z-index: 40;
 }
 
 .editorDivider {
@@ -443,8 +540,12 @@
  * never drawn under the header or the bar.
  */
 :global([data-mobile-frame]) .panel[data-sidebar-right-panel='fullscreen'] {
+  position: fixed;
   top: var(--dsh-mobile-header-height, 0px);
+  right: 0;
   bottom: var(--dsh-mobile-bar-height, 0px);
+  left: 0;
+  z-index: 40;
   /* Compact fullscreen is the whole app, not a slab over the conversation.
      Use the raised surface token so the skin's base ground (which may be
      translucent) cannot let the hero/composer show through the file tree. */
@@ -596,4 +697,92 @@
   padding: 8px 12px;
   font-size: 13px;
   color: var(--dsw-alias-label-secondary);
+}
+
+/*
+ * An open that reveals an existing tab makes the pane holding it glow once
+ * (`flash.ts`), a softer, tighter version of the files navigator card's glow
+ * (ui-sidebar-files FilesBody `.push`): brand-colored in light mode, white in
+ * dark mode. Only a reveal of a tab already on screen glows; a reveal that
+ * switches tabs or expands the column is visible on its own. The
+ * marker alternates between two values with their own keyframes, so a
+ * repeated reveal restarts the glow; the marker goes when the animation ends.
+ * Reduced motion holds the glow steady for the same duration instead of
+ * fading it.
+ *
+ * A floating panel glows outward and keeps its own shadow beneath the glow.
+ * A docked pane fills the column, whose `overflow: clip` would cut an outward
+ * glow, so it glows inward on a pseudo-element at 7: above a CodeBlock's
+ * sticky banner (6) and below the kit's drop hints (10) and tab menu (70).
+ * The pane's cell is its stacking context, so the layer never covers another
+ * pane, a panel, or a portaled menu, and it takes no pointer events.
+ */
+.panel :global([data-dockkit-pane][data-sidebar-right-flash]),
+.panel :global([data-dockkit-float][data-sidebar-right-flash]) {
+  --sidebar-right-flash-color: var(--dsw-specific-sidebar-right-flash);
+  --sidebar-right-flash-ring: color-mix(in srgb, var(--sidebar-right-flash-color) 48%, transparent);
+  --sidebar-right-flash-near: color-mix(in srgb, var(--sidebar-right-flash-color) 16%, transparent);
+  --sidebar-right-flash-far: color-mix(in srgb, var(--sidebar-right-flash-color) 10%, transparent);
+}
+
+.panel :global([data-dockkit-pane][data-sidebar-right-flash]) {
+  position: relative;
+}
+
+.panel :global([data-dockkit-pane][data-sidebar-right-flash])::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  pointer-events: none;
+  --sidebar-right-flash-from:
+    inset 0 0 0 1px var(--sidebar-right-flash-ring),
+    inset 0 2px 4px 0 var(--sidebar-right-flash-near),
+    inset 0 0 10px 0 var(--sidebar-right-flash-far);
+  --sidebar-right-flash-to:
+    inset 0 0 0 1px transparent, inset 0 2px 4px 0 transparent, inset 0 0 10px 0 transparent;
+}
+
+.panel :global([data-dockkit-float][data-sidebar-right-flash]) {
+  --sidebar-right-flash-from:
+    var(--dsw-elevation-prominent),
+    0 0 0 1px var(--sidebar-right-flash-ring),
+    0 2px 4px 0 var(--sidebar-right-flash-near),
+    0 0 10px 0 var(--sidebar-right-flash-far);
+  --sidebar-right-flash-to:
+    var(--dsw-elevation-prominent),
+    0 0 0 1px transparent, 0 2px 4px 0 transparent, 0 0 10px 0 transparent;
+}
+
+.panel :global([data-dockkit-pane][data-sidebar-right-flash])::after,
+.panel :global([data-dockkit-float][data-sidebar-right-flash]) {
+  animation-duration: calc(var(--ds-transition-duration-slow) * 2);
+  animation-timing-function: var(--ds-ease-in-out);
+}
+
+.panel :global([data-dockkit-pane][data-sidebar-right-flash='odd'])::after,
+.panel :global([data-dockkit-float][data-sidebar-right-flash='odd']) {
+  animation-name: flashOdd;
+}
+
+.panel :global([data-dockkit-pane][data-sidebar-right-flash='even'])::after,
+.panel :global([data-dockkit-float][data-sidebar-right-flash='even']) {
+  animation-name: flashEven;
+}
+
+@keyframes flashOdd {
+  from { box-shadow: var(--sidebar-right-flash-from); }
+  to { box-shadow: var(--sidebar-right-flash-to); }
+}
+
+@keyframes flashEven {
+  from { box-shadow: var(--sidebar-right-flash-from); }
+  to { box-shadow: var(--sidebar-right-flash-to); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel :global([data-dockkit-pane][data-sidebar-right-flash])::after,
+  .panel :global([data-dockkit-float][data-sidebar-right-flash]) {
+    animation-timing-function: step-end;
+  }
 }

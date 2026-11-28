@@ -1,13 +1,16 @@
 /**
  * Models settings and product-onboarding plugin, browser half. It registers
  * the Models page, the General section's Setup entry, and the ordered
- * internal-testing and official-DeepSeek onboarding dialogs, whose UI shares
- * this package's modal wrapper. The Host settings and credential contracts
- * stay behind their existing wire APIs.
+ * first-run wizard, preview-notice, and official-DeepSeek onboarding dialogs,
+ * whose UI shares this package's modal wrapper. The Host settings and
+ * credential contracts stay behind their existing wire APIs.
  * Export discipline:
  * packages/client/AGENTS.md.
  */
+import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import type { SyncedConfig } from '@deepseek-ai/dsh-client-config/types'
+import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 // Type-only: pulls the shell's SlotMap merge (the 'settings.section' entry).
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 // Type-only: pulls the settings shell's Context merge (ctx.settingsUi) into
@@ -42,7 +45,7 @@ import { SetupRow } from './SetupRow.tsx'
 import type { SetupRowInjected } from './SetupRow.tsx'
 import { WelcomeNoticeStore } from './welcome-store.ts'
 import { WelcomeWizardStore, WIZARD_SETTINGS_NAMESPACE } from './welcome-wizard.ts'
-import type { WizardAnalysisApi } from './welcome-wizard.ts'
+import type { WizardAnalysisApi, WizardScope } from './welcome-wizard.ts'
 import { analysisApi } from './welcome-rpc.ts'
 import { ModelsSettingsStore } from './store.ts'
 import type { ModelsWire } from './store.ts'
@@ -50,9 +53,9 @@ import { createModelsOperations } from './operations.ts'
 import { createCatalogPickerFace } from './picker-face.ts'
 import type { ModelPickerFace } from './picker-face.ts'
 import { createSettingsSchemaOperations } from './schema-operations.ts'
-import { en, zh, type ModelsKey } from './locales.ts'
+import { en, ja, es, fr, de, ru, pt, zh, type ModelsKey } from './locales.ts'
 import { WELCOME_NOTICE_SETTINGS_NAMESPACE } from '../onboarding-copy.ts'
-import { Config, ONBOARDING_CONFIG_GLOBAL } from '../onboarding-config.ts'
+import type { ModelsConfig } from '../types.ts'
 
 export type { ModelsSectionInjected, ModelsSectionProps } from './ModelsSection.tsx'
 export type { ModelsFooterOwnerProps, ProviderCardExtrasOwnerProps } from './slot-contract.ts'
@@ -67,6 +70,9 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 /** Dictionary namespace owned by this plugin. */
 const NS = 'settings.models'
+
+/** Credential-onboarding choice while the Host sends none; the Host schema default. */
+const ABSENT_CREDENTIAL_ONBOARDING = true
 
 export type {
   ModelsSettingsState, ProviderDirectoryEntry, ProviderRow,
@@ -98,13 +104,16 @@ export const inject = [
  * the ledger, wire its store to the connection, and keep it fresh on every
  * pushed invalidation (settings, credentials, or provider topology).
  * @param ctx - client root context.
+ * @param config - Host-synced credential-onboarding choice, followed live until the official-DeepSeek step mounts.
  */
-export function apply(ctx: ClientContext): void {
-  const page = globalThis as Partial<Record<typeof ONBOARDING_CONFIG_GLOBAL, unknown>>
-  const payload = page[ONBOARDING_CONFIG_GLOBAL]
-  const configured = Config(payload === undefined ? {} : payload)
-  const credentialOnboarding = configured.credentialOnboarding && !('dshDesktop' in globalThis)
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-settings-models: copy dictionaries')
+export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): void {
+  const nativeShell = 'dshDesktop' in globalThis
+  // Whether the official-DeepSeek step opens on its own; the native shell owns its own onboarding.
+  const automatic: ObservableSnapshot<boolean> = {
+    getSnapshot: () => !nativeShell && (config.credentialOnboarding.get() ?? ABSENT_CREDENTIAL_ONBOARDING),
+    subscribe: listener => config.credentialOnboarding.subscribe(listener),
+  }
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-settings-models: copy dictionaries')
 
   const schema = createSettingsSchemaOperations(ctx.settingsSchema)
   // Bound once here, where the Remote namespaces are declared in this plugin's
@@ -117,8 +126,9 @@ export function apply(ctx: ClientContext): void {
   }
   // Bound once here, where the Remote namespaces are declared in this plugin's
   // own `inject`; the cards receive callbacks and never a context.
-  const operations = createModelsOperations(ctx)
-  const controller = new ModelsSettingsStore(ctx, schema, ctx.configForms.describe())
+  const describe = ctx.configForms.describe()
+  const operations = createModelsOperations(ctx, view => { describe.acceptView(view) })
+  const controller = new ModelsSettingsStore(ctx, schema, describe)
   // Registration-time text (the nav label thunk) and the inject faces share
   // one bound translate; copy freshness rides the locale revision.
   const t = ctx.locale.bind(NS) as ModelsSectionInjected['t']
@@ -147,21 +157,20 @@ export function apply(ctx: ClientContext): void {
     controller,
     hooks: { snapshot: controller.store },
     api: wire,
+    operations,
     schema,
     t,
     picker: picker(),
     modelT,
   })
   const deepSeekOnboardingInjected = (): DeepSeekOnboardingInjected => ({
-    automatic: credentialOnboarding,
+    track: (name, attributes) => ctx.get('productAnalytics')?.track(name, attributes),
     controller,
-    hooks: { models: controller.store },
+    hooks: { models: controller.store, automatic },
     operations,
     schema,
     t,
   })
-  // The scope's own memory mode is what keeps a remote browser process-local,
-  // so the store needs no isLoopback branch of its own.
   const welcomeController = new WelcomeNoticeStore(ctx.configForms.get<Record<string, unknown>>(WELCOME_NOTICE_SETTINGS_NAMESPACE))
   const welcomeInjected = (): WelcomeNoticeInjected => ({
     controller: welcomeController,
@@ -185,8 +194,18 @@ export function apply(ctx: ClientContext): void {
   }
   // First-run setup: one store drives the wizard step and the General
   // section's Setup entry, so both surfaces agree on the completion marker.
+  // Upstream keeps every authenticated browser on Host persistence (the fork's
+  // process-local memory scope is gone), so the wizard's host|memory scope
+  // reads through the shared form as `host`; its snapshot and subscription
+  // stay the form's own.
+  const wizardForm = ctx.configForms.get<Record<string, unknown>>(WIZARD_SETTINGS_NAMESPACE)
+  const wizardScope: WizardScope = {
+    getSnapshot: () => ({ ...wizardForm.getSnapshot(), mode: 'host' }),
+    subscribe: listener => wizardForm.subscribe(listener),
+    set: (field, value) => wizardForm.set(field, value),
+  }
   const wizardController = new WelcomeWizardStore(
-    ctx.configForms.get<Record<string, unknown>>(WIZARD_SETTINGS_NAMESPACE),
+    wizardScope,
     wizardAnalysisApi,
     () => { ctx.settingsUi.requestOnboarding() },
   )
@@ -260,7 +279,10 @@ export function apply(ctx: ClientContext): void {
       ctx.remote.$on('credentials/record-updated', refreshModels),
       ctx.remote.$on('credentials/reference-updated', refreshModels),
       ctx.remote.$on('llm/adapters-updated', refreshModels),
-      ctx.on('connection/reset', refreshModels),
+      ctx.on('connection/reset', () => {
+        scheduleHiddenModelsRefresh()
+        refreshModels()
+      }),
     ]
     return () => {
       if (hiddenRefreshTimer !== undefined) clearTimeout(hiddenRefreshTimer)
@@ -300,7 +322,7 @@ export function apply(ctx: ClientContext): void {
     key: 'llm-pi-ai',
     inject: poolExtrasInjected,
   }, PoolProviderCardExtras))
-  if (!('dshDesktop' in globalThis)) ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
+  if (!nativeShell) ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
     name: 'settings.onboarding',
     id: 'welcome-notice',
     order: -100,

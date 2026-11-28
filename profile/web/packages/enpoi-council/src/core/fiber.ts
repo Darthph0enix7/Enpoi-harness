@@ -14,7 +14,6 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { queueHostSubagentPrompt } from '@deepseek-ai/dsh-subagent/internal'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { getBriefService } from 'dsh-enpoi-context-keeper'
@@ -103,7 +102,7 @@ export function estimateTokens(text: string): number {
 // run_code can run a program with direct filesystem/process effects, bounded
 // only by its OS sandbox.
 export const COUNCIL_DENIED_TOOLS = [
-  'send_message',
+  'send_message', 'wait_agent',
   'oracle_review', 'dispatch_task', 'subagent', 'subagent_fork', 'subagent_codex',
   'subagent_claude_code', 'edit', 'write', 'str_replace_editor',
   'plan_mode', 'goal', 'roundtable', 'chorus',
@@ -382,24 +381,24 @@ export async function startSeatFiber(
     opts.seatId,
   )
   const denyTools = [...new Set([...opts.denyTools, ...roleDenies])]
-  const started = await ctx.subagents.startContinuable({
+  // A caller-delivered activation: the seat's completion notice never reaches
+  // the council parent, and the council reads each seat's turn from its log.
+  const started = await ctx.subagents.startActivation({
     provider: 'spawn',
     label: opts.label,
     quiet: true,
-    request: {
-      prompt: [{ type: 'text', text: opts.initialPrompt }],
-      parent,
-      persona: opts.persona,
-      quiet: true,
-      toolFilter: denyTools.length > 0 ? { deny: denyTools } : undefined,
-      ...(personaModel !== undefined ? {
-        agentOptions: {
-          provider: personaModel.provider,
-          model: personaModel.model,
-          ...(opts.chainId !== undefined ? { chain: opts.chainId } : {}),
-        },
-      } : {}),
-    },
+    delivery: 'caller',
+    prompt: [{ type: 'text', text: opts.initialPrompt }],
+    parent,
+    persona: opts.persona,
+    toolFilter: denyTools.length > 0 ? { deny: denyTools } : undefined,
+    ...(personaModel !== undefined ? {
+      agentOptions: {
+        provider: personaModel.provider,
+        model: personaModel.model,
+        ...(opts.chainId !== undefined ? { chain: opts.chainId } : {}),
+      },
+    } : {}),
     signal,
   })
   // Model routing happens at spawn via agentOptions — no extra request/header
@@ -413,7 +412,7 @@ export async function startSeatFiber(
  * @param ctx - context providing the subagent service.
  * @param parent - exact live parent that owns the seat.
  * @param fiber - seat receiving the follow-up.
- * @param promptText - text to queue for the next seat turn.
+ * @param promptText - text delivered as the next seat turn's input.
  * @param signal - cancellation of the enclosing council run.
  * @param timeoutMs - maximum wait for inbox acceptance, in milliseconds.
  * @returns after inbox acceptance; rejects when admission fails, is cancelled, or times out.
@@ -438,13 +437,13 @@ export async function followupSeatFiber(
   try {
     await Promise.race([
       cancelled,
-      queueHostSubagentPrompt(
-        ctx.subagents,
+      // Deliver the next seat prompt as the turn input: an idle seat wakes for
+      // its own turn, a running seat consumes it at the nearest step boundary.
+      ctx.subagents.sendMessage(
         parent,
         fiber.childId,
         [{ type: 'text', text: promptText }],
-        { kind: 'user' },
-        deliverySignal,
+        { signal: deliverySignal },
       ),
     ])
   } finally {

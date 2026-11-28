@@ -82,11 +82,11 @@ function probe(ctx: Context): void {
   if (subagents === undefined) {
     ctx.logger.warn('[enpoi-runtime-probe] seam subagents ABSENT — Phase 2 oracle/worker dispatch blocked (per-seam degradation)')
     results.push('subagents: ABSENT')
-  } else if (typeof subagents.startContinuable !== 'function') {
-    ctx.logger.warn('[enpoi-runtime-probe] seam subagents.startContinuable MISSING — Phase 2 oracle blocked (per-seam degradation)')
-    results.push('subagents.startContinuable: MISSING')
+  } else if (typeof subagents.startActivation !== 'function') {
+    ctx.logger.warn('[enpoi-runtime-probe] seam subagents.startActivation MISSING — Phase 2 oracle blocked (per-seam degradation)')
+    results.push('subagents.startActivation: MISSING')
   } else {
-    results.push('subagents.startContinuable: OK')
+    results.push('subagents.startActivation: OK')
   }
 
   // Seam 3: llm (context keeper) + model-selection (per-persona hot-swap).

@@ -7,7 +7,7 @@ import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deep
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as Cascade from '../../../../profile/web/packages/enpoi-cascade/src/index.ts'
@@ -60,14 +60,14 @@ async function harness() {
     return barrier
   }
 
-  await mountAgentLoopTestDependencies(ctx)
+  await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
   await ctx.plugin(JsonlSessionPersistence, { root })
   const loop = await mountAgentLoopTestHarness(ctx)
   await ctx.plugin(SubagentRuntime)
   await ctx.plugin(Spawn, { providerName: 'spawn' })
   await ctx.plugin(Cascade)
   const model = { provider: 'mock', model: 'mock' }
-  const controller = createSessionTestController(ctx, { defaultModelSelection: () => model, cwd: root })
+  const controller = await createSessionTestController(ctx, { defaultModelSelection: () => model, cwd: root })
   const streamGates: Array<Promise<void>> = []
   const requests: GenerateOptions[] = []
   ctx.llm.registerAdapter(['mock'], new class extends LlmAdapter {
@@ -100,9 +100,9 @@ async function harness() {
     parent, controller, requests, gate, ctx,
     foreignParent: () => createRoot('other-parent'),
     childTurn: (owner = parent) => holdTurn(async () => {
-      const { childId } = await ctx.subagents.startContinuable({
-        provider: 'spawn', label: 'child', request: { parent: owner, prompt: text('child task'), maxDepth: 3 },
-        signal: new AbortController().signal,
+      const { childId } = await ctx.subagents.startActivation({
+        provider: 'spawn', label: 'child', parent: owner, prompt: text('child task'), maxDepth: 3,
+        signal: new AbortController().signal, delivery: 'parent',
       })
       const child = ctx.agents.get(childId)
       if (child === undefined) throw new Error('missing live child')

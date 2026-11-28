@@ -4,6 +4,8 @@ English | [中文](README.zh.md)
 
 The Enpoi Harness is **upstream [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) plus our operator profile**: a curated bundle of providers, orchestration, diagnostics, UI surfaces, and a frozen default skin that turns the all-plugin `dsh` runtime into a working multi-model fleet.
 
+DeepSeek Harness is built on an **everything-is-a-plugin** architecture and powered by [Cordis](https://github.com/cordiverse/cordis); the Enpoi Harness keeps that runtime and composes its profile on top of it.
+
 - Runtime and packages up to `packages/` are upstream, with a small set of fork patches (`patches/`).
 - Everything in `$DSH_HOME/profiles/<name>` (default profile: `web`) is ours: the `dsh-enpoi-*` bundle packages, the default skin, the fleet presets, the gates, and the Creator docs.
 - Documentation for operating the harness: **[docs/creator/](docs/creator/00-index.md)** — start at the index (map + operating rules), then read the one file for the task.
@@ -25,6 +27,8 @@ From a checkout (also how the tests install):
 ```sh
 bash scripts/install.sh --source . --channel stable
 ```
+
+`pnpm run build` prepares the repository artifacts, and `pnpm dsh web` uses those built artifacts without rebuilding when you run the monorepo directly instead of the installer.
 
 ## Channels
 
@@ -50,6 +54,30 @@ dsh update --dry-run          # show the plan without touching anything
 | Diagnostics ledger, verification gates, Creator docs | Desktop/headless bundles, SDKs, benchmarks |
 
 When working on upstream code, follow upstream `AGENTS.md`, `docs/`, and the contributing guide. When working on the harness the operator actually runs, start from `docs/creator/` and keep it in sync with every change.
+
+## Development
+
+Start with the [development guide](docs/development.md) and [architecture documentation](docs/architecture.md).
+
+`pnpm run dev:web` builds, serves, and rebuilds client bundles on source edits in one terminal, and `make help` lists the matching Make targets for Web and Desktop; the guide's application commands section owns the full table.
+
+For agents, follow [AGENTS.md](AGENTS.md).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Citation
+
+```bibtex
+@misc{deepseek-harness2026,
+  title={DeepSeek Harness: Everything is a Plugin},
+  author={DeepSeek-AI},
+  year={2026},
+  publisher={GitHub},
+  howpublished={\url{https://github.com/deepseek-ai/deepseek-harness}},
+}
+```
 
 ## Safety and license
 

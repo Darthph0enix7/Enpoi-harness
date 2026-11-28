@@ -25,6 +25,9 @@ import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type {} from './slot-contract.ts'
 import { ProviderDetailPanel } from './ProviderDetailPanel.tsx'
 import { AddProviderModal } from './AddProviderModal.tsx'
+import { ProviderEditor } from './ProviderEditor.tsx'
+import { CustomProviderCard } from './CustomProviderCard.tsx'
+import type { ModelsOperations } from './operations.ts'
 import { ModelGroupsRow } from './ModelGroupsRow.tsx'
 import { ORCHESTRATION_NS } from './model-groups.ts'
 import { cleanupFailureText, cleanupRemovedRoute } from './route-references.ts'
@@ -32,7 +35,7 @@ import { applyFenced, fencedFailureText } from './fenced-mutate.ts'
 import { refreshRoutesViaPlugin, type ProviderSyncRouteStatusView } from './provider-sync-rpc.ts'
 import type { ModelPickerFace } from './picker-face.ts'
 import { IconSearch, IconServer } from './capability-icons.tsx'
-import { protocolChoices, providerKeyConfigured, type ModelsSettingsStore, type ProviderRow, type ModelsWire } from './store.ts'
+import { protocolChoices, providerKeyConfigured, reasoningLevelChoices, type ModelsSettingsStore, type ProviderRow, type ModelsWire } from './store.ts'
 import { loadHostHeavyManifests, resolveHeavyManifest, useHeavyManifestState } from './heavy-manifest-source.ts'
 import { heavyApi, heavyStatusCache, type HeavyStatusView } from './heavy-rpc.ts'
 import { HeavyDashboardLinks, HeavyStatusDot } from './HeavyProviderStatus.tsx'
@@ -50,6 +53,8 @@ export interface ModelsSectionInjected {
   }
   /** The Remote faces the detail panel and the add modal read and write through. */
   api: ModelsWire
+  /** Shared editor operations if the host plugin contributes the advanced forms. */
+  operations?: ModelsOperations
   /** Settings schema and immutable path callbacks. */
   schema: SettingsSchemaOperations
   /** Section copy. */
@@ -80,17 +85,24 @@ type ModelsSectionFace = InjectFace<ModelsSectionInjected>
  * @returns the master-detail page.
  */
 export function ModelsSection(props: ModelsSectionProps): ReactNode {
-  const { controller, useSnapshot, api, schema, t, renderSlot, picker, modelT } = props
+  const { controller, useSnapshot, api, operations, schema, t, renderSlot, picker, modelT } = props
   if (
     controller === undefined || useSnapshot === undefined || api === undefined
-    || schema === undefined || t === undefined || modelT === undefined
+    || schema === undefined || t === undefined
   ) return null
-  return <Loaded injected={{ controller, useSnapshot, api, schema, t, picker: picker ?? null, modelT }} renderSlot={renderSlot} />
+  const fallbackModelT = ((key: string) => key) as TranslateNS<'model'>
+  return <Loaded injected={{ controller, useSnapshot, api, ...operations === undefined ? {} : { operations }, schema, t, picker: picker ?? null, modelT: modelT ?? fallbackModelT }} renderSlot={renderSlot} />
 }
 
 function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderSlot: ModelsRenderSlot }): ReactNode {
-  const { controller, api, schema, t, picker, modelT } = injected
-  const state = injected.useSnapshot(snapshot => snapshot)
+  const { controller, api, operations, schema, t, picker, modelT } = injected
+  const snapshot = injected.useSnapshot(value => value)
+  const state = {
+    ...snapshot,
+    rows: snapshot.rows.map(row => row.entry.provider === 'deepseek-account'
+      ? { ...row, entry: { ...row.entry, displayName: t('deepSeekAccount') } }
+      : row),
+  }
 
   // The host's `enpoiHeavy.manifests` reply is the single manifest source:
   // one accepted reply replaces the labelled fallback table and re-renders
@@ -101,6 +113,8 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null)
   const [providerSearch, setProviderSearch] = useState('')
   const [addModalOpen, setAddModalOpen] = useState(false)
+  const [editor, setEditor] = useState<{ kind: 'custom' } | { kind: 'advanced'; provider: string } | null>(null)
+  const [editorBusy, setEditorBusy] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<ProviderRow | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
@@ -283,6 +297,16 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
     if (!selectedRow) return undefined
     return state.namespaces.get(selectedRow.entry.settingsNs)
   }, [selectedRow, state.namespaces])
+  const piAi = state.namespaces.get('llm-pi-ai')
+  const advancedRow = editor?.kind === 'advanced'
+    ? configuredRows.find(row => row.entry.provider === editor.provider)
+    : undefined
+  const advancedNamespace = advancedRow && state.namespaces.get(advancedRow.entry.settingsNs)
+  const closeEditor = (changed: boolean): void => {
+    setEditor(null)
+    setEditorBusy(false)
+    if (changed) void controller.load()
+  }
 
   // 0ms pool: cache per-provider model counts so left list does not walk schema.getPath 20× per switch
   const modelCountByProvider = useMemo(() => {
@@ -486,7 +510,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
   /** One sidebar row; shared by the mainstream list and the heavy group. */
   const renderProviderRow = (row: ProviderRow): ReactNode => {
     const isSelected = row.entry.provider === selectedProviderId
-    const isConfigured = providerKeyConfigured(row)
+    const isConfigured = row.accountAvailable === true || providerKeyConfigured(row)
     const modelCount = modelCountByProvider.get(row.entry.provider)
 
     return (
@@ -505,7 +529,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
           className={`${styles['providerStatusDot']} ${
             isConfigured ? styles['statusDotGreen'] : styles['statusDotYellow']
           }`}
-          title={isConfigured ? t('providerConnected') : t('providerMissingKey')}
+          title={row.accountAvailable ? t('accountSignedIn') : isConfigured ? t('providerConnected') : t('providerMissingKey')}
         />
 
         <div className={styles['providerListInfo']}>
@@ -530,8 +554,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
       </div>
     )
   }
-
-  if (state.status === 'loading' && state.rows.length === 0) {
+  if ((state.status === 'idle' || state.status === 'loading') && state.rows.length === 0) {
     return (
       <div className={styles['loadingState']}>
         <div className={styles['spinner']} />
@@ -553,6 +576,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
 
   return (
     <div className={styles['modelsPage']}>
+      {!state.writable && state.status === 'ready' ? <p className={styles['notice']}>{t('readOnly')}</p> : null}
       <div className={styles['masterDetailLayout']}>
         {/* LEFT SIDEBAR: Provider List */}
         <aside className={styles['providersSidebar']}>
@@ -637,6 +661,11 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                 {refreshAll.running ? t('refreshAllRunning') : t('refreshAllAction')}
               </Button>
             </div>
+            {operations !== undefined && piAi !== undefined && protocols.length > 0 && (
+              <Button variant="outline" disabled={!state.writable || state.status !== 'ready'} onClick={() => { setEditor({ kind: 'custom' }) }}>
+                {t('addCustom')}
+              </Button>
+            )}
             {removalWarning !== null && (
               <p className={styles['refreshAllMessage']} data-removal-warning>
                 {removalWarning}
@@ -665,18 +694,35 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
 
         {/* RIGHT MAIN PANEL: Provider Detail */}
         <main className={styles['providerDetailMain']}>
-          {selectedRow && selectedNamespace ? (
-            <ProviderDetailPanel
-              key={selectedRow.entry.provider}
-              row={selectedRow}
-              namespace={selectedNamespace}
-              schema={schema}
-              api={api}
-              t={t}
-              readOnly={!state.writable}
-              onDelete={() => { setHeavyUninstall(false); setDeleteTarget(selectedRow) }}
-              onSaved={(view) => { void controller.applyWritten(view) }}
-            />
+          {selectedRow?.entry.provider === 'deepseek-account' ? (
+            <div className={styles['sectionHeader']}>
+              <h2 className={styles['title']}>{selectedRow.entry.displayName}</h2>
+              <p className={styles['intro']}>{t('accountSignedIn')}</p>
+            </div>
+          ) : selectedRow && selectedNamespace ? (
+            <>
+              {selectedRow.entry.error && <p className={styles['error']} role="alert">{selectedRow.entry.error}</p>}
+              {operations !== undefined && (selectedRow.entry.settingsNs === 'llm-pi-ai' || selectedRow.entry.settingsNs === 'llm-deepseek') && (
+                <Button variant="outline" disabled={state.status !== 'ready'} onClick={() => { setEditor({ kind: 'advanced', provider: selectedRow.entry.provider }) }}>
+                  {t('customized')}
+                </Button>
+              )}
+              <ProviderDetailPanel
+                key={selectedRow.entry.provider}
+                row={selectedRow}
+                namespace={selectedNamespace}
+                schema={schema}
+                api={api}
+                t={t}
+                readOnly={!state.writable}
+                onDelete={() => {
+                  if (controller.store.getSnapshot().status !== 'ready') return
+                  setHeavyUninstall(false)
+                  setDeleteTarget(selectedRow)
+                }}
+                onSaved={(view) => { void controller.applyWritten(view) }}
+              />
+            </>
           ) : (
             <div className={styles['emptyDetail']}>
               <div className={styles['emptyDetailIcon']}>
@@ -687,6 +733,33 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
             </div>
           )}
         </main>
+
+        {operations !== undefined && (
+          <Modal
+            open={editor?.kind === 'custom' ? piAi !== undefined : advancedNamespace !== undefined}
+            title={t(editor?.kind === 'custom' ? 'addCustom' : 'customized')}
+            closeLabel={t('close')}
+            onClose={() => { if (!editorBusy) closeEditor(false) }}
+          >
+            {editor?.kind === 'custom' && piAi !== undefined && <CustomProviderCard
+              taken={state.rows.map(row => row.entry.provider)} protocols={protocols}
+              reasoningLevels={reasoningLevelChoices(piAi, schema)} revision={piAi.revision}
+              operations={operations} t={t} readOnly={!state.writable} onBusyChange={setEditorBusy} onClose={closeEditor}
+            />}
+            {advancedRow && advancedNamespace && <ProviderEditor
+              key={advancedRow.entry.provider}
+              provider={advancedRow.entry.provider} displayName={advancedRow.entry.displayName}
+              namespace={advancedNamespace} schema={schema} settingsPath={advancedRow.entry.settingsPath}
+              {...advancedRow.entry.declared === undefined ? {} : { declared: advancedRow.entry.declared }}
+              {...advancedRow.entry.defaultBaseURL === undefined ? {} : { defaultBaseURL: advancedRow.entry.defaultBaseURL }}
+              {...advancedRow.entry.baseURLEnv === undefined ? {} : { baseURLEnv: advancedRow.entry.baseURLEnv }}
+              {...advancedRow.entry.nativeAuth === undefined ? {} : { nativeAuth: advancedRow.entry.nativeAuth }}
+              {...advancedRow.credential === undefined ? {} : { credential: advancedRow.credential }}
+              {...advancedRow.credentialChecks === undefined ? {} : { credentialChecks: advancedRow.credentialChecks }}
+              operations={operations} t={t} readOnly={!state.writable} onBusyChange={setEditorBusy} onClose={closeEditor}
+            />}
+          </Modal>
+        )}
 
         {/* ADD PROVIDER MODAL */}
         <AddProviderModal

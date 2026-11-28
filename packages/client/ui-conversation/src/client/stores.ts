@@ -2,8 +2,10 @@
 import { defineStore, type EngineStoreHandle } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RestoredDraftAttachment } from './contract/input.ts'
-import { bindDraftSync, clearDraftSync } from './draft-sync.ts'
+import { bindDraftSync, clearDraftSync, type DraftSyncTarget } from './draft-sync.ts'
 import type { ConversationStoreState } from './contract/views.ts'
+import type { DraftInput, DraftSnapshot } from './contract/draft-editor.ts'
+import { parseStoredDraft } from './draft.ts'
 
 const CONVERSATION_STORE_KEY = 'dsh.conversation'
 
@@ -11,7 +13,7 @@ const CONVERSATION_STORE_KEY = 'dsh.conversation'
 type ConversationActions = {
   setDraft: (
     draft: ConversationStoreState,
-    text: string,
+    text: DraftInput,
     attachments?: readonly RestoredDraftAttachment[],
     incomplete?: boolean,
   ) => void
@@ -42,7 +44,7 @@ export function createConversationStore(
     init: (): ConversationStoreState => ({ draft: '', draftAttachments: [], view: null, viewRequest: null }),
     persist: CONVERSATION_STORE_KEY,
     actions: {
-      setDraft: (d, text: string, attachments: readonly RestoredDraftAttachment[] = [], incomplete = false) => {
+      setDraft: (d, text: DraftInput, attachments: readonly RestoredDraftAttachment[] = [], incomplete = false) => {
         d.draft = text
         d.draftAttachments = [...attachments]
         if (incomplete) d.draftAttachmentsIncomplete = true
@@ -61,7 +63,25 @@ export function createConversationStore(
     create(scopeKey?: string) {
       const instance = handle.create(scopeKey)
       if (scopeKey === undefined) return instance
-      const stopSync = bindDraftSync(instance, scopeKey, {
+      const syncTarget: DraftSyncTarget = {
+        getSnapshot: () => {
+          const snapshot = instance.getSnapshot()
+          return {
+            draft: typeof snapshot.draft === 'string' ? snapshot.draft : snapshot.draft.text,
+            draftAttachments: snapshot.draftAttachments,
+            draftAttachmentsIncomplete: snapshot.draftAttachmentsIncomplete,
+          }
+        },
+        actions: {
+          setDraft: (text, attachments, incomplete) => {
+            const current = instance.getSnapshot().draft
+            const nextDraft: DraftInput = typeof current !== 'string' && current.text === text ? current : text
+            instance.actions.setDraft(nextDraft, attachments, incomplete)
+          },
+        },
+        subscribe: listener => instance.subscribe(listener),
+      }
+      const stopSync = bindDraftSync(syncTarget, scopeKey, {
         ...options.onDraftAttachmentOverflow === undefined
           ? {}
           : { onAttachmentOverflow: () => options.onDraftAttachmentOverflow?.(scopeKey as SessionId) },
@@ -77,6 +97,55 @@ export function createConversationStore(
         },
       }
     },
+  }
+}
+
+/**
+ * Read a Session's draft before its input source is published to React.
+ * @param sessionId - Session-scoped persistence suffix.
+ * @returns saved semantic content, or an empty document when storage is absent or invalid.
+ */
+export function readConversationDraft(sessionId: SessionId): DraftSnapshot {
+  return readConversationDraftState(sessionId).draft
+}
+
+/**
+ * Read a Session's persisted semantic draft and durable restored attachments
+ * before its input source is published to React.
+ * @param sessionId - Session-scoped persistence suffix.
+ * @returns saved semantic draft, durable attachments, and sync-incompleteness flag.
+ */
+export function readConversationDraftState(sessionId: SessionId): {
+  readonly draft: DraftSnapshot
+  readonly attachments: readonly RestoredDraftAttachment[]
+  readonly incomplete: boolean
+} {
+  const empty: DraftSnapshot = { text: '', references: [] }
+  if (typeof localStorage === 'undefined') return { draft: empty, attachments: [], incomplete: false }
+  try {
+    const raw = localStorage.getItem(`${CONVERSATION_STORE_KEY}.${sessionId}`)
+    if (raw === null) return { draft: empty, attachments: [], incomplete: false }
+    const stored: unknown = JSON.parse(raw)
+    if (typeof stored !== 'object' || stored === null) return { draft: empty, attachments: [], incomplete: false }
+    const draft = 'draft' in stored ? parseStoredDraft(stored.draft) ?? empty : empty
+    const rawAttachments = 'draftAttachments' in stored && Array.isArray(stored.draftAttachments)
+      ? stored.draftAttachments
+      : []
+    const attachments: RestoredDraftAttachment[] = []
+    for (const entry of rawAttachments) {
+      if (typeof entry !== 'object' || entry === null) continue
+      const candidate = entry as { kind?: unknown; attachment?: unknown }
+      if ((candidate.kind === 'image' || candidate.kind === 'file')
+        && typeof candidate.attachment === 'object' && candidate.attachment !== null
+        && 'attachmentId' in candidate.attachment) {
+        attachments.push(entry as RestoredDraftAttachment)
+      }
+    }
+    const incomplete = 'draftAttachmentsIncomplete' in stored && stored.draftAttachmentsIncomplete === true
+    return { draft, attachments, incomplete }
+  } catch (_error: unknown) {
+    // Unavailable browser storage or malformed JSON has no usable saved draft.
+    return { draft: empty, attachments: [], incomplete: false }
   }
 }
 

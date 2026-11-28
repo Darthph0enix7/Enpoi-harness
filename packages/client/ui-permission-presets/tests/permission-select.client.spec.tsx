@@ -123,7 +123,7 @@ describe('PermissionSelect', () => {
 
   it('shows the Auto review badge and copy, and cycles an Auto value back to read-only', () => {
     const { select } = setup({ selection: { currentValue: 'auto' } })
-    expect(trigger().getAttribute('aria-label')).toBe('访问模式，当前：Auto review EXP')
+    expect(trigger().getAttribute('aria-label')).toBe('访问模式，当前：自动审查 EXP')
     expect(trigger().getAttribute('title'))
       .toBe('无沙箱运行；每次原生工具调用和 PTC 内层调用前由同一模型进行实验性审查。')
     fireEvent.click(trigger())

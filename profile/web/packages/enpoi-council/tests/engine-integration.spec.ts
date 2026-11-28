@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest'
-import { deliverSubagentPrompt } from '@deepseek-ai/dsh-subagent/internal'
 import { appendFileSync } from 'node:fs'
 
 import { runCouncil, CouncilHandoffError } from '../src/core/engine.ts'
@@ -45,7 +44,7 @@ function makeCtx(script: string[], opts: { failSeats?: boolean; failSeatIds?: st
   const truncCounter = new Set<string>()
   const appends: Array<{ type: string; data: unknown }> = []
   const spawnedLabels: string[] = []
-  const spawnedPrompts: Array<{ label: string; persona?: string; prompt: string }> = []
+  const spawnedPrompts: Array<{ label: string; persona?: string; prompt: string; delivery?: string }> = []
   const deliveredPrompts: Array<{ label: string; prompt: string }> = []
 
   const nextText = (): string => {
@@ -98,19 +97,20 @@ function makeCtx(script: string[], opts: { failSeats?: boolean; failSeatIds?: st
     tools: { get: () => undefined },
     agents: { get: () => undefined },
     subagents: {
-      startContinuable: async (spec: { label: string; request?: { prompt?: Array<{ text?: string }>; persona?: string } }) => {
+      startActivation: async (spec: { label: string; delivery?: string; prompt?: Array<{ text?: string }>; persona?: string }) => {
         spawnSeq += 1
         spawnedLabels.push(spec.label)
         spawnedPrompts.push({
           label: spec.label,
-          persona: spec.request?.persona,
-          prompt: spec.request?.prompt?.map(part => part.text ?? '').join('') ?? '',
+          persona: spec.persona,
+          prompt: spec.prompt?.map(part => part.text ?? '').join('') ?? '',
+          delivery: spec.delivery,
         })
         const childId = `child-${String(spawnSeq).padStart(4, '0')}-aaaa-bbbb-cccc-dddddddddddd`
         childLabel.set(childId, spec.label)
-        return { childId }
+        return { childId, name: spec.label, dispose: async () => undefined, result: Promise.resolve({}) }
       },
-      [deliverSubagentPrompt]: async (_parent: object, childId: string, content: Array<{ text?: string }>) => {
+      sendMessage: async (_parent: object, childId: string, content: Array<{ text?: string }>) => {
         deliveredPrompts.push({
           label: childLabel.get(childId) ?? '',
           prompt: content.map(part => part.text ?? '').join(''),
@@ -291,7 +291,7 @@ describe('council engine — scripted full runs', () => {
       refereeJson({}),
       CHAIR,
     ])
-    const followup = vi.spyOn(ctx.subagents, deliverSubagentPrompt)
+    const followup = vi.spyOn(ctx.subagents, 'sendMessage')
     expect(await runCouncil(ctx as never, parent as never, {
       spec: ROUNDTABLE_SPEC, query: 'q', params: BASE_PARAMS, maxRoundsOverride: 1,
       signal: new AbortController().signal,

@@ -1,34 +1,39 @@
 // An enclosing `[data-conversation-scroll]` owns scrolling when present;
 // otherwise this view owns it. Each row subscribes to one stable node key.
 
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual'
 import type {
-  ConversationSnapshot, NodeKey, RenderEntry, RenderMessageImages,
+  ConversationSnapshot, NodeKey, RenderEntry,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
 import { shallowEqual } from '@deepseek-ai/dsh-client-store'
 import {
-  Button, IconChevronDownOutlineRegular, IconWarningOutlineRegular, MarkdownDelegateProvider, Modal, Toast,
+  Button, FenceCodeBlock, IconChevronDownOutlineRegular, IconWarningOutlineRegular, MarkdownDelegateProvider, Modal, Toast,
+  type MarkdownDelegateFenceInfo, type MarkdownMenuTarget,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ChatViewSlotProps, OpenFileOptions } from '../contract/slots.ts'
+import { isAtOrOutside } from '../contract/group-tree.ts'
+import type { ChatFlowHookContext, ChatViewSlotProps, OpenFileOptions } from '../contract/slots.ts'
 import type { ChatSnapshot } from '../contract/snapshot.ts'
-import { PendingSteeringBubble, PendingSubmissionBubble } from './MessageItem.tsx'
-import { ChatNodeSeat } from './ChatNodeSeat.tsx'
-import { ChatGroupSeat } from './ChatGroupSeat.tsx'
-import { maskChatEntries, sameChatEntries, type ChatRenderEntry } from './render-entry.ts'
+import { ChatFlowFrame, VirtualGap } from './ChatNodeSeat.tsx'
+import {
+  isMountedAtTranscriptTail, maskChatEntries, sameChatEntries, type ChatRenderEntry,
+} from './render-entry.ts'
 import {
   buildChatVirtualItems, chatVirtualItemKey, CHAT_VIRTUALIZATION_THRESHOLD,
   CHAT_VIRTUAL_INITIAL_VIEWPORT_HEIGHT, CHAT_VIRTUAL_OVERSCAN,
-  estimateChatVirtualHeight, openTurnProcessTail, type ChatVirtualItem,
+  estimateChatVirtualHeight, type ChatVirtualItem,
 } from './chat-virtual-items.ts'
-import { assertNever } from '@deepseek-ai/dsh-util-values'
+import { markdownLabels } from '../markdown-labels.ts'
 import { TurnNavigator } from './TurnNavigator.tsx'
+import { ChatAside } from './ChatAside.tsx'
 import { mergeTurnRailItems } from './turn-rail-items.ts'
+import { useTextInteraction } from './text-interaction.ts'
 import { useChatScroll } from './use-chat-scroll.ts'
 import type { ChatVirtualWindow } from './use-chat-viewport.ts'
-import { fileMediaUrl, resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
+import { fileMediaUrl, resolveWorkspacePath, sessionFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
+import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
 import css from './ChatView.module.css'
 
 /** Resolved failure text for a user-facing dialog or banner; empty messages keep the locale fallback. */
@@ -50,13 +55,12 @@ function observedInputs(
   let lastInputTurn: number | undefined
   for (const key of order) {
     const node = nodes.get(key)
-    if (node === undefined || (node.kind !== 'user' && node.kind !== 'steering' && node.kind !== 'turn-trigger')) continue
+    if (node === undefined || !isAtOrOutside(node, 'input')) continue
     if (node.location.kind === 'turn' || node.location.kind === 'step') lastInputTurn = node.location.turn.turn
-    if (node.kind === 'turn-trigger') continue
-    const source = (node.data as { readonly source?: unknown }).source as
-      | { readonly kind?: unknown; readonly rpcId?: unknown }
-      | undefined
-    if (source?.kind === 'user' && typeof source.rpcId === 'string') observed.add(source.rpcId)
+    const data: unknown = node.data
+    const source = typeof data === 'object' && data !== null && 'source' in data ? data.source : undefined
+    if (typeof source === 'object' && source !== null && 'kind' in source && source.kind === 'user'
+      && 'rpcId' in source && typeof source.rpcId === 'string') observed.add(source.rpcId)
   }
   return { rpcIds: observed, lastInputTurn }
 }
@@ -93,95 +97,36 @@ function itemTurn(item: ChatVirtualItem | undefined, nodes: ChatSnapshot['nodes'
   return location?.kind === 'turn' || location?.kind === 'step' ? location.turn.turn : null
 }
 
-function ChatVirtualRow({ item, index, measureRef, useChatGroup, ...seatProps }: Omit<ComponentProps<typeof ChatNodeSeat>, 'nodeKey' | 'groupPart'> & {
-  readonly item: ChatVirtualItem
-  readonly index: number | undefined
-  readonly measureRef: ((element: HTMLElement | null) => void) | undefined
-  readonly useChatGroup: ChatViewSlotProps['useChatGroup']
-}) {
-  if (item.kind === 'entry') {
-    switch (item.entry.kind) {
-      case 'node':
-        return <ChatNodeSeat {...seatProps} measureRef={measureRef} dataIndex={index} nodeKey={item.entry.key}
-          {...item.entry.groupPart === undefined ? {} : { groupPart: item.entry.groupPart }} />
-      case 'group':
-        return <ChatGroupSeat {...seatProps} measureRef={measureRef} dataIndex={index}
-          groupKey={item.entry.key} useChatGroup={useChatGroup} visibleMembers={item.entry.visibleMembers} />
-      default:
-        return assertNever(item.entry)
-    }
-  }
-  // An empty opening control follows one local transcript echo, never steering.
-  // All rows share this keyed list so inserting the control keeps the echo mounted.
-  const bubble = 'requestId' in item.input ? (
-    <PendingSubmissionBubble submission={item.input}
-      renderMessageImages={seatProps.renderMessageImages} t={seatProps.t} />
-  ) : (
-    <PendingSteeringBubble content={item.input.content}
-      renderMessageImages={seatProps.renderMessageImages} t={seatProps.t} />
-  )
-  return measureRef === undefined
-    ? bubble
-    : <div ref={measureRef} data-index={index} className={css.flowItem}>{bubble}</div>
-}
-
 /** Stable empty window for snapshots that render the plain list. */
 const EMPTY_VIRTUAL_ITEMS: readonly VirtualItem[] = []
-
-type ChatNodeListProps = Omit<ComponentProps<typeof ChatNodeSeat>, 'nodeKey' | 'groupPart'> & {
-  readonly useChatGroup: ChatViewSlotProps['useChatGroup']
-  readonly items: readonly ChatVirtualItem[]
-  readonly virtualize: boolean
-  readonly virtualItems: readonly VirtualItem[]
-  readonly virtualTotalSize: number
-  readonly scrollMargin: number
-  readonly measureElement: (element: HTMLElement | null) => void
-}
-
-const ChatNodeList = memo(function ChatNodeList({
-  items, virtualize, virtualItems, virtualTotalSize, scrollMargin, measureElement, useChatGroup, ...seatProps
-}: ChatNodeListProps) {
-  const rows = virtualize
-    ? virtualItems.flatMap((virtualItem) => {
-      const item = items[virtualItem.index]
-      return item === undefined ? [] : [(
-        <ChatVirtualRow {...seatProps} useChatGroup={useChatGroup} key={chatVirtualItemKey(item)} item={item}
-          index={virtualItem.index} measureRef={measureElement} />
-      )]
-    })
-    : items.map(item => (
-      <ChatVirtualRow {...seatProps} useChatGroup={useChatGroup} key={chatVirtualItemKey(item)} item={item}
-        index={undefined} measureRef={undefined} />
-    ))
-  const first = virtualItems[0]
-  const last = virtualItems.at(-1)
-  const topPad = first === undefined ? 0 : Math.max(0, first.start - scrollMargin)
-  const bottomPad = last === undefined ? 0 : Math.max(0, virtualTotalSize + scrollMargin - last.end)
-  return (
-    <>
-      {topPad > 0 && (
-        <div className={css.virtualSpacer} data-chat-virtual-spacer="top"
-          style={{ height: `${topPad}px`, marginTop: 0 }} aria-hidden="true" />
-      )}
-      {rows}
-      {bottomPad > 0 && (
-        <div className={css.virtualSpacer} data-chat-virtual-spacer="bottom"
-          style={{ height: `${bottomPad}px`, marginTop: 0 }} aria-hidden="true" />
-      )}
-    </>
-  )
-})
+/** Echoes when the mounted window is away from the true transcript tail. */
+const NO_PENDING_INPUTS: readonly never[] = []
+/** How long fold transitions stay enabled after a Turn stops running. */
+const MOTION_TAIL_MS = 800
 
 /**
  * The chat view slot entry: pure component over the composed props; each
  * ordered business Node crosses the keyed renderer seat.
  */
 export function ChatView({
-  useSession, useChat, useChatNode, useChatNodeProcess, useChatGroup, useConversation, useSessions, useStore, actions, renderSlot,
-  sessionId, openFile, openSkill, openExternalLink, loadOlder, loadThrough, loadImage, inspectCall, chatScroll, forkAt, revertAt,
+  useSession, useChat, useConversation, useSessions, renderSlot,
+  sessionId, openFile, openExternalLink, resolveFilePath, useContextMenu,
+  loadOlder, consumeOlder, loadThrough, loadImage, inspectCall, chatScroll, forkAt, revertAt,
   loadIterationPreviews, restoreIteration,
-  fileMentions, usePresentation, useProjection, t,
+  usePresentation, useProjection, useInteractionIds, dispatchInteraction, t, fileDrag,
 }: ChatViewSlotProps) {
+  const { getTriggerProps } = useContextMenu()
+  const getMarkdownTriggerProps = useCallback((target: MarkdownMenuTarget) => getTriggerProps(() => {
+    switch (target.kind) {
+      case 'file': return { kind: 'file', value: { sessionId, path: resolveFilePath(target.path),
+        ...(target.line === undefined ? {} : { line: target.line }) } }
+      case 'url': return { kind: 'url', value: { sessionId, url: target.url } }
+      case 'image': return { kind: 'image', value: { sessionId, url: target.url,
+        ...(target.name === undefined ? {} : { name: target.name }),
+        ...(target.mediaType === undefined ? {} : { mediaType: target.mediaType }),
+        ...(target.path === undefined ? {} : { path: resolveFilePath(target.path) }) } }
+    }
+  }), [getTriggerProps, resolveFilePath, sessionId])
   const order = useChat(s => s.order)
   const nodeStore = useChat(s => s.nodes)
   const revertFromSeq = useSession(s => s.revertFromSeq)
@@ -228,6 +173,8 @@ export function ChatView({
   const groupedEntries = useConversation(selectGroupedEntries, isCropped ? sameChatEntries : undefined)
   const entries = useMemo<readonly ChatRenderEntry[]>(() => groupedEntries
     ?? visibleOrder.map(key => ({ kind: 'node', key: key as NodeKey })), [groupedEntries, visibleOrder])
+  const deferCompletedTurns = usePresentation(policy => policy.collapseTiming === 'next-input')
+  const transcriptView = usePresentation(policy => policy.mode)
   // The rail's items are accumulated in the Chat snapshot, so this selector is
   // both the data and its change signal: the array identity moves only when a
   // Turn enters, leaves, or changes its preview.
@@ -242,21 +189,50 @@ export function ChatView({
     turnOutline,
     masking ? { anchorSeqOf: key => nodeStore.get(key)?.anchorSeq, isHidden: revertHidden } : undefined,
   ), [turnNavigationItems, turnOutline, masking, nodeStore, revertHidden])
-  const inbox = useProjection('inbox') as unknown as InboxState | undefined
+  const inbox = useProjection('inbox') as InboxState | undefined
   // Workspace root off the session list row: path summaries display relative to it.
   const cwd = useSessions(s => s.byId[sessionId]?.cwd)
+  // The directory the Session works in now: a relative image target resolves from it, as a relative link does.
+  const directory = useSessions(s => selectSessionDirectory(s, sessionId))
   const fileImages = useMemo(() => ({
-    resolve: (path: string) => fileMediaUrl(document.baseURI, resolveWorkspacePath(cwd, path)),
+    fileDrag,
+    resolve: (path: string) => fileMediaUrl(document.baseURI, resolveWorkspacePath(directory, path)),
+    resourceAddress: (path: string) => sessionFileAddress(sessionId, resolveWorkspacePath(directory, path)),
     labels: {
       open: t('image.open'), loading: t('image.loading'), failed: t('image.failed'),
       dialog: t('image.dialog'), close: t('image.close'),
     },
-  }), [cwd, t])
+  }), [directory, t, fileDrag, sessionId])
+  const codeLabels = useMemo(() => markdownLabels(t).code, [t])
+  // Every fence in the flow dispatches by language; the content is the plain
+  // code block, so a language without a layer renders as code without diff rows.
+  const renderCode = useCallback((fence: MarkdownDelegateFenceInfo) => renderSlot('conversation.chat.markdown.fence', fence, {
+    entryKey: fence.lang,
+    children: (
+      <FenceCodeBlock lang={fence.lang} code={fence.code} streaming={fence.streaming} labels={codeLabels} diff={false} />
+    ),
+  }), [renderSlot, codeLabels])
   const running = useSession(s => s.running)
+  // Fold transitions run while a Turn is live, while an input is pending, and briefly after settling.
+  const [motionTail, setMotionTail] = useState(false)
+  useEffect(() => {
+    if (!deferCompletedTurns) {
+      setMotionTail(false)
+      return
+    }
+    if (running) {
+      setMotionTail(true)
+      return
+    }
+    const timer = setTimeout(() => { setMotionTail(false) }, MOTION_TAIL_MS)
+    return () => { clearTimeout(timer) }
+  }, [running, deferCompletedTurns])
   const openState = useSession(s => s.openState)
   const openError = useSession(s => s.openError)
   const hasMore = useSession(s => s.hasMore)
   const loadingOlder = useSession(s => s.loadingOlder)
+  const historyLoadStatus = useSession(s => s.historyLoadStatus)
+  const historyWasPartial = useSession(s => s.historyWasPartial)
   const [fileOpenError, setFileOpenError] = useState<{ path: string; message: string } | null>(null)
   const [fileOpenBusy, setFileOpenBusy] = useState(false)
   // One transient take-back notice owned by this view: an RPC failure or an
@@ -340,10 +316,8 @@ export function ChatView({
     })
     return [...pending, ...local.values()]
   }, [inboxSteering, pendingSubmissions, visibleSubmissions])
-  const renderMessageImages = useCallback<RenderMessageImages>(
-    owner => renderSlot('conversation.message.images', { ...owner, loadImage }),
-    [loadImage, renderSlot],
-  )
+  const deferCollapse = deferCompletedTurns
+    && !pendingInputs.some(item => 'requestId' in item && item.placement === 'transcript')
 
   const firstKey = visibleOrder[0]
   const firstSeq = firstKey === undefined ? null : nodeStore.get(firstKey)?.anchorSeq ?? null
@@ -352,17 +326,24 @@ export function ChatView({
   const steeringId = latestSteering?.source.kind === 'user' && 'rpcId' in latestSteering.source
     ? latestSteering.source.rpcId : latestSteering?.id ?? null
   const scroll = useChatScroll({
-    ready: openState === 'open',
-    order: visibleOrder, firstSeq, lastKey, running, loadingOlder, hasMore, chatScroll, loadOlder, loadThrough,
+    isOpen: openState === 'open',
+    order: visibleOrder, firstSeq, lastKey, running, loadingOlder, historyLoadStatus, hasMore, chatScroll,
+    loadOlder, consumeOlder, loadThrough, deferCompletedTurns,
     lastIsUser: lastKey !== null && nodeStore.get(lastKey)?.kind === 'user',
     steeringId,
     submissionId: visibleSubmissions.at(-1)?.requestId ?? null,
+    submissionSteers: visibleSubmissions.at(-1)?.placement === 'steering',
     loadedTurns: turnNavigationItems,
+    transcriptView,
   })
+  const interactionSurfaceRef = useRef<HTMLDivElement>(null)
+  const interactionIds = useInteractionIds(ids => ids)
+  const textInteraction = useTextInteraction(scroll.columnRef, interactionSurfaceRef, dispatchInteraction, interactionIds)
+  const flowContext = useMemo<ChatFlowHookContext>(() => ({ motion: scroll.motion }), [scroll.motion])
 
   const items = useMemo(
-    () => buildChatVirtualItems(entries, pendingInputs, openTurnProcessTail(entries, nodeStore, lastInputTurn)),
-    [entries, pendingInputs, nodeStore, lastInputTurn],
+    () => buildChatVirtualItems(entries, [], false),
+    [entries],
   )
   const virtualize = items.length > CHAT_VIRTUALIZATION_THRESHOLD
   const getVirtualScrollElement = useCallback(() => {
@@ -454,6 +435,32 @@ export function ChatView({
   // the memoized window keeps the list from re-rendering on unrelated updates.
   const virtualItems = virtualize ? virtualizer.getVirtualItems() : EMPTY_VIRTUAL_ITEMS
   const virtualTotalSize = virtualize ? virtualizer.getTotalSize() : 0
+  const firstVirtual = virtualItems[0]
+  const lastVirtual = virtualItems.at(-1)
+  const topGap = firstVirtual === undefined ? 0 : Math.max(0, firstVirtual.start - virtualScrollMargin)
+  const trailingHeight = lastVirtual === undefined ? 0 : Math.max(0, virtualTotalSize + virtualScrollMargin - lastVirtual.end)
+  const mountedEntries = useMemo(() => virtualize
+    ? virtualItems.flatMap(({ index }) => entries[index] === undefined ? [] : [entries[index]])
+    : entries, [entries, virtualItems, virtualize])
+  const window = useMemo(() => virtualize
+    ? new Map(virtualItems.flatMap(({ index }) => {
+      const entry = entries[index]
+      return entry === undefined ? [] : [[chatAnchorKey(entry), index] as const]
+    })) : undefined, [entries, virtualItems, virtualize])
+  const overrides = useMemo(() => new Map(entries.flatMap(entry =>
+    entry.kind === 'group' && entry.visibleMembers !== undefined ? [[entry.key, entry.visibleMembers] as const] : [])), [entries])
+  const revert = useMemo(() => ({ revertAt: requestRevert, iterationGroups, loadIterationPreviews, restoreIteration }),
+    [requestRevert, iterationGroups, loadIterationPreviews, restoreIteration])
+  // Pending echoes anchor to the true transcript tail: a virtualized window
+  // scrolled away from it must not grow an echo-shaped row at its bottom.
+  const flowPendingInputs = isMountedAtTranscriptTail(entries, mountedEntries)
+    ? pendingInputs
+    : NO_PENDING_INPUTS
+  const lastMounted = mountedEntries.at(-1)
+  const trailingKey = lastMounted === undefined ? undefined : chatAnchorKey(lastMounted)
+  const measure = virtualizer.measureElement
+  const frame = useMemo(() => ({ overrides, window, measure, trailingKey, trailingHeight, revert }),
+    [overrides, window, measure, trailingKey, trailingHeight, revert])
 
   const historyPrefix = (
     <>
@@ -463,69 +470,70 @@ export function ChatView({
           {t('chat.loadError', { message: openError.message, code: openError.code })}
         </div>
       )}
-      {hasMore && (
-        <div className={css.older}>
-          <button type="button" disabled={loadingOlder} onClick={scroll.loadEarlier}>
-            {loadingOlder ? t('loading') : t('chat.loadOlder')}
-          </button>
-        </div>
-      )}
+            {(hasMore || historyWasPartial) && (
+              <div className={css.older} ref={scroll.historyEdgeRef} data-chat-history={historyLoadStatus}>
+                <button type="button" disabled={!hasMore}
+                  onClick={scroll.loadEarlier}>
+                  {([
+                    ['more', t('chat.loadOlder')],
+                    ['loading', t('chat.loadingOlder')],
+                    ['processing', t('chat.processingOlder')],
+                    ['error', t('chat.retryOlder')],
+                    ['start', t('chat.historyStart')],
+                  ] as const).map(([state, label]) => {
+                    const current = !hasMore ? 'start' : loadingOlder ? 'loading'
+                      : historyLoadStatus === 'error' ? 'error'
+                        : scroll.historyInputHeld ? 'more'
+                          : scroll.historyProcessing ? 'processing' : 'more'
+                    return <span key={state} aria-hidden={state !== current}
+                      className={state === current ? undefined : css.historyHidden}>{label}</span>
+                  })}
+                </button>
+              </div>
+            )}
     </>
   )
 
   return (
     <div className={css.frame}>
       {scroll.initialized && (
-        <TurnNavigator
-          items={railItems}
-          activeTurn={scroll.activeTurn}
-          busyTurn={scroll.busyTurn}
-          onNavigate={scroll.navigateToTurn}
-          t={t}
-        />
+        <TurnNavigator items={railItems} activeTurn={scroll.activeTurn} busyTurn={scroll.busyTurn}
+          onNavigate={scroll.navigateToTurn} t={t} />
       )}
+      <ChatAside renderSlot={renderSlot} />
       <div className={css.root} data-chat-following-tail={scroll.followingTail ? '' : undefined}>
         <div ref={scroll.listRef} className={css.scroll}>
           <div ref={scroll.columnRef} className={css.column} data-chat-flow=""
-            {...virtualize ? { 'data-chat-virtual': '' } : {}}>
-            {virtualize
-              ? <div ref={virtualPrefixRef} className={css.virtualPrefix}>{historyPrefix}</div>
-              : historyPrefix}
-            <MarkdownDelegateProvider openExternalLink={openExternalLink} openFile={requestOpenFile} fileImages={fileImages}>
-              <ChatNodeList
-                items={items}
-                virtualize={virtualize}
-                virtualItems={virtualItems}
-                virtualTotalSize={virtualTotalSize}
-                scrollMargin={virtualScrollMargin}
-                measureElement={virtualizer.measureElement}
-                nodeStore={nodeStore}
-                useChatGroup={useChatGroup}
-                useChatNode={useChatNode}
-                useChatNodeProcess={useChatNodeProcess}
-                usePresentation={usePresentation}
-                useStore={useStore}
-                actions={actions}
-                cwd={cwd}
-                openFile={requestOpenFile}
-                openSkill={openSkill}
-                inspectCall={inspectCall}
-                forkAt={forkAt}
-                revertAt={requestRevert}
-                iterationGroups={iterationGroups}
-                loadIterationPreviews={loadIterationPreviews}
-                restoreIteration={restoreIteration}
-                loadImage={loadImage}
-                renderMessageImages={renderMessageImages}
-                fileMentions={fileMentions}
-                renderSlot={renderSlot}
-                t={t}
-              />
+            data-chat-virtual={virtualize ? '' : undefined}
+            data-chat-motion={deferCompletedTurns && scroll.initialized
+              && (running || motionTail || pendingInputs.length > 0) ? '' : undefined}>
+            {virtualize ? <div ref={virtualPrefixRef} className={css.virtualPrefix}>{historyPrefix}</div> : historyPrefix}
+            <VirtualGap side="top" height={topGap} />
+            <MarkdownDelegateProvider
+              getTriggerProps={getMarkdownTriggerProps}
+              openFile={requestOpenFile}
+              openExternalLink={openExternalLink}
+              fileImages={fileImages}
+              renderCode={renderCode}
+            >
+              <ChatFlowFrame.Provider value={frame}>{renderSlot('conversation.chat.flow', {
+                entries: mountedEntries, pendingInputs: flowPendingInputs, lastInputTurn, deferCollapse,
+                cwd, openFile: requestOpenFile, inspectCall, forkAt, loadImage,
+              }, { hookContext: flowContext })}</ChatFlowFrame.Provider>
             </MarkdownDelegateProvider>
+            <div ref={interactionSurfaceRef} className={css.textInteraction} data-text-interaction-surface=""
+              aria-hidden={textInteraction.active === null}>
+              {textInteraction.active !== null && renderSlot('conversation.chat.text-interaction', {
+                trigger: textInteraction.active.trigger, readText: textInteraction.readText,
+                dismiss: textInteraction.dismiss, clearSelection: textInteraction.clearSelection,
+              }, { entryKey: textInteraction.active.id })}
+            </div>
             {/* No pending placeholders: questions (ui-user-questions) and approvals
                 (ApprovalPanel) both take over the composer, so a flow card would
                 double-render the same wait. */}
           </div>
+          {/* Fold room is reclaimed by viewport scroll, content-growth, and display-mode policies. */}
+          <div className={css.turnSpacer} data-chat-turn-spacer aria-hidden="true" />
         </div>
       </div>
       {!scroll.followingTail && (
@@ -536,7 +544,7 @@ export function ChatView({
             aria-label={t('chat.toBottom')}
             onClick={scroll.returnToBottom}
           >
-            <IconChevronDownOutlineRegular />
+            <IconChevronDownOutlineRegular size={16} />
           </button>
         </div>
       )}

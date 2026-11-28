@@ -54,12 +54,13 @@ DEFAULT world; the agent's pulls are session-scoped and durable.
   outside the default world that nobody else holds disconnects. A session-created
   pull reconnects on the session's next turn (`reconcileSessionWorld`).
 - **Surface**: a server's `mcp__<server>__*` tools are absent unless the server
-  is in that session's world (default world or a pull) — the
-  `system-prompt/assemble` filter — and the pre-execute listener is the
-  execution backstop (disabled-not-pulled first, then on-demand-unmounted, then
-  session-scoped-off). The drop is logged (`[enpoi-capabilities] mcp world
-  surface: …`), and the harness's own tool-registry message records the
-  additions/removals — model-visible ⟺ logged.
+  is in that session's world (default world or a pull) — the live scoped
+  `tools.restrict()` deny set refreshed at each turn boundary — and the
+  pre-execute listener is the execution backstop (disabled-not-pulled first,
+  then on-demand-unmounted, then session-scoped-off). The wire list and the
+  prompt text are kept in lockstep by the assemble pass, and the harness's own
+  tool-registry message records the additions/removals — model-visible ⟺
+  logged.
 - **The `mcp` tool** (one tool, three actions): `list` (the servers available
   to THIS session: mode `always-on | on-demand`, switch `enabled | default-off`,
   state `mounted | available | unavailable`, reason, tool count; a switched-off

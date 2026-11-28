@@ -1,8 +1,8 @@
 /** Pure history response builders for assembled Session tests. */
 import { SESSION_FORMAT_VERSION, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type {
-  SessionAssistantStreamBaseline, SessionFollowFrame, SessionFollowRequest, SessionHistoryRecord, SessionPage,
-  SessionProjectionBaseline, SessionRevertFold,
+  SessionAssistantStreamBaseline, SessionEventsPage, SessionFollowFrame, SessionFollowRequest, SessionHistoryRecord,
+  SessionPage, SessionProjectionBaseline, SessionRevertFold,
 } from '../../src/types.ts'
 import { historyRecordLastSeq } from '../../src/client/sessions/history-records.ts'
 import { historyValue } from '../event-script.client.ts'
@@ -53,10 +53,11 @@ export function hostRevertFold(
  * @param throughSeq - inclusive final sequence.
  * @returns the page without records beyond the cursor.
  */
-export function pageThrough(page: ScriptedPage, throughSeq: number): SessionPage {
+export function pageThrough(page: ScriptedPage, throughSeq: number): SessionEventsPage {
   const records = page.records.filter(record => historyRecordLastSeq(record) <= throughSeq)
   return {
     ...page,
+    cursor: throughSeq,
     revert: page.revert ?? hostRevertRecordsFold(records, throughSeq),
     records,
   }

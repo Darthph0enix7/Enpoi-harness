@@ -4,11 +4,13 @@
  *
  * The tool plugins register their usage guidance as static system-prompt
  * sections (`tool:jobs`, `tool:goal`, `tool:session-query`, …). The
- * `system-prompt/assemble` listener in `index.ts` already narrows the wire tool
- * list per scope (B1b capability strip, then delegated-child advertisement
- * honesty), but the section TEXT stayed untouched — so a council debater was
- * told to `job_output`/`session_search`/`create_goal` even though none of those
- * tools was on its advertised surface, then burned calls and a reasoning cycle.
+ * `system-prompt/assemble` listener in `index.ts` narrows the SECTION TEXT to
+ * the step's advertised tools; the wire list itself is selected upstream from
+ * `ToolsService.view(agent).visible`, which the capabilities plugin narrows
+ * through a live scoped `tools.restrict()` (B1b capability/policy/seat/MCP
+ * surface). Before the prompt-honesty pass, a council debater was told to
+ * `job_output`/`session_search`/`create_goal` even though none of those tools
+ * was on its advertised surface, then burned calls and a reasoning cycle.
  *
  * This module keeps those two halves in lockstep: a section may only name a
  * tool the surface actually advertises. The filter runs on the assembled

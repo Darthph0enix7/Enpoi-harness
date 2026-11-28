@@ -94,11 +94,15 @@ import type { PoolFailureClass } from './pool.ts'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { PiAiModelCatalogFacts } from './catalog.ts'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
-import { toPiContext } from './context.ts'
+import { requestImageTarget, toPiContext } from './context.ts'
+import { resolveImageRequestBudget } from './image-policy.ts'
 import type { PiReplayTarget } from './replay.ts'
+import type { PiAiRequestHeaderContext } from './types.ts'
 import { createModels, getSupportedThinkingLevels } from './models.ts'
 import { captureResponse } from './response-capture.ts'
 import { toStreamChunks } from './stream.ts'
+import { bindThinkingToPrefix } from './prefix-binding.ts'
+import type { PrefixDigests } from './prefix-binding.ts'
 
 /** One resolution's frozen view: the profiles and the collection built from them. */
 interface PiAiSnapshot {
@@ -166,6 +170,16 @@ export interface PiAiAdapterOptions {
    * Authorization header instead of failing.
    */
   resolveApiKey: (provider: string, profile: ResolvedPiAiProviderProfile) => Promise<string | undefined>
+  /**
+   * Waterfall hook preparing request-owned headers for one inference call,
+   * excluding model discovery. Non-TypeError messages become public
+   * diagnostics and must exclude secrets; TypeError details and non-Error
+   * values are replaced with safe guidance.
+   * @param request - immutable routing metadata from the prepared call.
+   * @param headers - request-owned headers initialized from the profile.
+   * @returns headers to pass to pi-ai after applying Harness attribution.
+   */
+  prepareHeaders?: (request: PiAiRequestHeaderContext, headers: Headers) => Headers
   /**
    * Multi-credential pool engine for routes declaring `pool`. When absent,
    * pooled profiles fail with a configuration diagnostic instead of routing.
@@ -337,13 +351,46 @@ function advertisedInput(
   return [...advertised]
 }
 
-/** Merge deployment headers while removing case-insensitive attribution collisions. */
-function requestHeaders(headers: Readonly<Record<string, string>> | undefined): Record<string, string> {
-  const attribution = attributionHeaders()
-  const reserved = new Set(Object.keys(attribution).map(name => name.toLowerCase()))
-  return {
-    ...Object.fromEntries(Object.entries(headers ?? {}).filter(([name]) => !reserved.has(name.toLowerCase()))),
-    ...attribution,
+/** Safe diagnostic for a header contributor failure. */
+function requestHeaderDiagnostic(error: unknown): string {
+  if (error instanceof TypeError) {
+    return 'TypeError during header preparation; check the contributing plugin\'s header names, values, and configuration'
+  }
+  return error instanceof Error
+    ? error.message
+    : 'the contributing plugin threw a non-Error value; throw an Error with a safe diagnostic'
+}
+
+/**
+ * Prepare request-owned headers without allowing contributors to replace
+ * attribution. Contributors run as one waterfall before attribution is
+ * applied, so a listener can edit routing/dynamic headers but never spoof the
+ * Harness identity.
+ */
+function requestHeaders(
+  configured: Readonly<Record<string, string>> | undefined,
+  options: GenerateOptions<string>,
+  baseURL: string,
+  prepare: PiAiAdapterOptions['prepareHeaders'],
+): Record<string, string> {
+  try {
+    const initial = new Headers()
+    for (const [name, value] of Object.entries(configured ?? {})) initial.set(name, value)
+    const request: PiAiRequestHeaderContext = Object.freeze({
+      provider: options.provider,
+      model: options.model,
+      baseURL,
+      ...options.sessionId === undefined ? {} : { sessionId: options.sessionId },
+      ...options.purpose === undefined ? {} : { purpose: options.purpose },
+    })
+    const headers = prepare === undefined ? initial : prepare(request, initial)
+    for (const [name, value] of Object.entries(attributionHeaders())) headers.set(name, value)
+    return Object.fromEntries(headers)
+  } catch (error) {
+    throw new LlmError(
+      `pi-ai request header preparation failed for provider "${options.provider}": ${requestHeaderDiagnostic(error)}`,
+      'REQUEST_HEADERS', { cause: error },
+    )
   }
 }
 
@@ -414,6 +461,13 @@ export class PiAiAdapter extends LlmAdapter {
 
   constructor(private readonly config: PiAiAdapterOptions) {
     super()
+  }
+
+  override imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef) {
+    const snapshot = this.current()
+    const selected = this.modelOf(snapshot, provider, model)
+    const profile = this.profileOf(snapshot, provider)
+    return requestImageTarget(image, resolveImageRequestBudget(selected, profile))
   }
 
   /**
@@ -650,20 +704,26 @@ export class PiAiAdapter extends LlmAdapter {
       const onReplayDegrade = (reason: string): void => {
         this.config.onReplayDegrade?.({ provider: options.provider, model: options.model, reason })
       }
+      const prefixDigests: PrefixDigests = new Map()
       const context = attachments === undefined
-        ? toPiContext(routedOptions, replayTarget, undefined, onReplayDegrade)
+        ? toPiContext(routedOptions, replayTarget, undefined, onReplayDegrade, prefixDigests)
         : await toPiContext({ ...routedOptions, signal: watchdog.signal }, replayTarget, {
           attachments,
           resolveImageAccess: ref => this.config.resolveImageAccess?.(attachments, ref),
           maxRequestImageBytes: profile.maxRequestImageBytes,
-          requestImagePolicy: {
-            maxPixels: profile.requestImagePixelBudget,
-            maxBytes: profile.requestImageMaxBytes,
-          },
+          requestImagePolicy: resolveImageRequestBudget(model, profile),
           ...plan === undefined
             ? {}
             : { nativeMediaTokens: new Set(plan.files.map(file => file.token)) },
-        }, onReplayDegrade)
+        }, onReplayDegrade, prefixDigests)
+      // Anthropic binds a signed thinking block to the request prefix it was
+      // generated under; drop stale signed thinking before sending, and record
+      // the digest this request was prefixed with on its response.
+      const manualThinking = model.reasoning && reasoning !== undefined && reasoning !== 'off'
+        && (model as Model<'anthropic-messages'>).compat?.forceAdaptiveThinking !== true
+      const bound = bindThinkingToPrefix(context, model.api, prefixDigests, manualThinking, () => {})
+      const sentContext = bound.context
+      const responseDigest = bound.digest
       // Routing-affinity routes (opencode Zen Go) require the conversation's
       // session identity on a dedicated header; static deployment headers stay
       // deployment-owned and the Harness attribution still wins collisions.
@@ -683,7 +743,9 @@ export class PiAiAdapter extends LlmAdapter {
       const sessionHeader = profile.sessionHeader === undefined || options.sessionId === undefined
         ? {}
         : { [profile.sessionHeader]: String(options.sessionId) }
-      const commonHeaders = requestHeaders({ ...sessionHeader, ...profile.headers })
+      const commonHeaders = requestHeaders(
+        { ...sessionHeader, ...profile.headers }, options, model.baseUrl, this.config.prepareHeaders,
+      )
       const commonOptions = {
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
@@ -745,10 +807,10 @@ export class PiAiAdapter extends LlmAdapter {
           onStreamActivity: () => { watchdog.pulse(); reportAttemptActivity(options.signal) },
           activitySignal: signal,
         })
-        return toStreamChunks(snapshot.models.streamSimple(model, context, {
+        return toStreamChunks(snapshot.models.streamSimple(model, sentContext, {
           ...attemptOptions(apiKeyOverride, identityId, capture.fetch),
           signal,
-        }), model.contextWindow, signal, model.id, capture.facts)[Symbol.asyncIterator]()
+        }), model.contextWindow, signal, model.id, capture.facts, responseDigest)[Symbol.asyncIterator]()
       }
 
       // Pool rotation is internal to one stream settlement. Only the identity

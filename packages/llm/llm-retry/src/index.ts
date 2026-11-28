@@ -19,8 +19,9 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import type { LlmFailure, ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
-import type {} from '@deepseek-ai/dsh-session-projection'
-import { RetryId } from './brand.ts'
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { RetryId } from './brand.ts'
 import {
   applyRetryGuardEvent,
   applyRetryGuardLiveEvent,
@@ -265,12 +266,6 @@ function cancellableDelay(delayMs: number, signal: AbortSignal): Promise<boolean
   })
 }
 
-/**
- * Install provider-routed normal or unbounded request recovery.
- * @param ctx - plugin context that owns the listener and active waits.
- * @param config - empty executor config; provider registrations own policy.
- * @param internals - non-serializable deterministic hooks for tests.
- */
 interface RetryStateEntry {
   retry: number
   retryId: RetryId
@@ -303,9 +298,18 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
   }
 }
 
-export function apply(ctx: Context, config: Config = {}, internals: RetryInternals = {}): void {
+/**
+ * Install provider-routed normal or unbounded request recovery.
+ * Recovery admitted during activation awaits projection registration. A
+ * registration failure propagates; cancellation or disposal suppresses retries.
+ * @param ctx - plugin context that owns the listener and active waits.
+ * @param config - empty executor config; provider registrations own policy.
+ * @param internals - non-serializable deterministic hooks for tests.
+ * @returns when recovery listeners and their projection are ready.
+ */
+export async function apply(ctx: Context, config: Config = {}, internals: RetryInternals = {}): Promise<void> {
   validateConfig(config)
-  ctx.sessionProjections.register({
+  const llmRetryProjection = ctx.sessionProjections.register({
     key: 'llmRetry',
     stateVersion: 1,
     stateSchema: llmRetryStateSchema,
@@ -319,13 +323,14 @@ export function apply(ctx: Context, config: Config = {}, internals: RetryInterna
       return { ...state, [key]: { retry: event.data.retry, retryId: event.data.retryId } }
     },
   })
-  ctx.sessionProjections.register({
+  const retryGuardProjection = ctx.sessionProjections.register({
     key: 'llmRetryGuard',
     stateVersion: 1,
     stateSchema: retryGuardStateSchema,
     init: () => emptyRetryGuardState(),
     apply: applyRetryGuardEvent,
   })
+  const projectionReady = Promise.all([llmRetryProjection, retryGuardProjection])
   const random = internals.random ?? Math.random
   const monotonicNow = internals.now ?? (() => performance.now())
   const lifetime = new AbortController()
@@ -357,7 +362,6 @@ export function apply(ctx: Context, config: Config = {}, internals: RetryInterna
     signal: AbortSignal,
   ): Promise<RequestErrorAction> {
     const fusedSignal = AbortSignal.any([signal, lifetime.signal])
-    if (fusedSignal.aborted) return
     const eventData: LlmRetryEventData = policy.mode === 'normal'
       ? {
         retryId,
@@ -389,6 +393,7 @@ export function apply(ctx: Context, config: Config = {}, internals: RetryInterna
   }
 
   function assertGuardAllows(
+    guardProjection: ProjectionHandle<RetryGuardState>,
     agent: Agent,
     failure: LlmFailure,
     provider: string,
@@ -400,9 +405,8 @@ export function apply(ctx: Context, config: Config = {}, internals: RetryInterna
     // Cancellation and disposal own the outcome; the guard must not turn them
     // into a quota error or spend another request.
     if (signal.aborted || lifetime.signal.aborted) return
-    const state = ctx.sessionProjections.stateOf(agent.session, 'llmRetryGuard')
     const usage = retryGuardUsage(
-      state ?? emptyRetryGuardState(),
+      guardProjection.stateOf(agent.session),
       liveTimings.get(agent.session),
       monotonicNow(),
     )
@@ -419,11 +423,12 @@ export function apply(ctx: Context, config: Config = {}, internals: RetryInterna
     if (MANDATORY_TERMINAL_CODES.has(failure.code)) return undefined
     if (policy === undefined) return next()
     if (policy.guard.terminalCodes.includes(failure.code)) return undefined
+    const [llmRetryProjectionHandle, retryGuardProjectionHandle] = await projectionReady
+    if (signal.aborted || ctx.fiber.uid === null || lifetime.signal.aborted) return
     if (policy.mode === 'always') {
-      if (signal.aborted || lifetime.signal.aborted) return
       // The guard owns the step's quota before any downstream recovery can
       // accept another request.
-      assertGuardAllows(agent, failure, provider, model, policy, 0, signal)
+      assertGuardAllows(retryGuardProjectionHandle, agent, failure, provider, model, policy, 0, signal)
       const fusedSignal = AbortSignal.any([signal, lifetime.signal])
       // The loop and plugin lifetime stay open until delegated recovery settles.
       // An abort then wins before the decision or fallback can mutate later state.
@@ -436,19 +441,19 @@ export function apply(ctx: Context, config: Config = {}, internals: RetryInterna
         )
       }
       if (downstream.type === 'decision' && downstream.decision?.kind === 'retry') {
-        assertGuardAllows(agent, failure, provider, model, policy, 0, signal)
+        assertGuardAllows(retryGuardProjectionHandle, agent, failure, provider, model, policy, 0, signal)
         return downstream.decision
       }
     } else if (!policy.retryableCodes.includes(failure.code)) {
       // This policy will not reissue, so a downstream decision owns the failure;
       // the guard still blocks a downstream retry that would exceed the quota.
       const action = await next()
-      if (action?.kind === 'retry') assertGuardAllows(agent, failure, provider, model, policy, 0, signal)
+      if (action?.kind === 'retry') assertGuardAllows(retryGuardProjectionHandle, agent, failure, provider, model, policy, 0, signal)
       return action
     }
 
     const policyKey = retryPolicyKey(policy)
-    const retryState = ctx.sessionProjections.stateOf(agent.session, 'llmRetry') as LlmRetryState
+    const retryState = llmRetryProjectionHandle.stateOf(agent.session)
     const previous = retryState[retryStateKey(provider, policyKey)]
     const previousRetry = previous?.retry ?? 0
     const hintMs = providerResetHint(failure)
@@ -463,16 +468,16 @@ export function apply(ctx: Context, config: Config = {}, internals: RetryInterna
     }
     if (budgetExhausted) {
       const action = await next()
-      if (action?.kind === 'retry') assertGuardAllows(agent, failure, provider, model, policy, 0, signal)
+      if (action?.kind === 'retry') assertGuardAllows(retryGuardProjectionHandle, agent, failure, provider, model, policy, 0, signal)
       return action
     }
     const retry = previousRetry + 1
-    const retryId = previous?.retryId ?? RetryId(randomUUID())
+    const retryId = previous?.retryId ?? brandString<RetryId>(randomUUID())
     const delayMs = hintMs !== undefined && hintMs <= policy.maxDelayMs
       ? hintedDelay(policy, retry, hintMs, random)
       // An over-cap hint under always mode keeps the unbounded-retry guarantee.
       : localDelay(policy, retry, random)
-    assertGuardAllows(agent, failure, provider, model, policy, delayMs, signal)
+    assertGuardAllows(retryGuardProjectionHandle, agent, failure, provider, model, policy, delayMs, signal)
 
     return backoff(agent, turn, step, failure, provider, policy, policyKey, retry, retryId, delayMs, signal)
   }
@@ -494,4 +499,5 @@ export function apply(ctx: Context, config: Config = {}, internals: RetryInterna
     lifetime.abort(new Error('llm-retry plugin disposed'))
     await Promise.allSettled([...active])
   }, 'llm-retry: abort and drain active recovery')
+  await projectionReady
 }

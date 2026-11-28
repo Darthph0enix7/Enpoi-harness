@@ -1,7 +1,9 @@
-# The summary seat uses a larger-context model so its 1,800-token cap still
-# leaves input budget for the source index instruction and current tool schemas.
-# With 1,100 tokens of headroom on the routed model, a 1,000-token request
-# output reservation lowers the proactive trigger to 6,282 tokens.
+# The summary output cap inherits the 1,800-token headroom. A 1,000-token
+# request output reservation lowers the proactive trigger to 5,980 tokens.
+
+
+- id: agent-instructions
+  disabled: true
 
 - id: llm-deepseek
   name: '@deepseek-ai/dsh-llm-deepseek-api-key'
@@ -17,11 +19,8 @@
   name: '@deepseek-ai/dsh-compaction-basic'
   config:
     thresholdRatio: 0.8
-    headroomTokens: 1100
+    headroomTokens: 1800
     retainTokens: 20
-    maxTokens: 1800
-    summarizationProvider: deepseek-official
-    summarizationModel: deepseek-v4-summary
 
 - insert:
     - id: llm-replay
@@ -32,7 +31,12 @@
             name: DeepSeek
             models:
               - id: deepseek-v4-flash
-                contextWindow: 8382
+                contextWindow: 8792
                 defaultMaxTokens: 1000
-              - id: deepseek-v4-summary
-                contextWindow: 20000
+    - id: compaction-working-directory
+      name: '../../../packages/test-support/session-snapshot/tests/fixtures/compaction-working-directory.ts'
+
+# Fixed-budget compaction scenario: keep the recorded tool set, whose token counts the thresholds were tuned to.
+- id: tool-fs
+  config:
+    applyPatch: false

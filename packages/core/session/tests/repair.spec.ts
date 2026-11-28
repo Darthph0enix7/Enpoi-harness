@@ -1,14 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { ToolCallId , createMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
-import {
-  interruptedTurnClosers as repairInterruptedTurn,
-  SessionSeq,
-  TOOL_APPROVAL_DENIED,
-  TOOL_APPROVAL_EXPIRED,
-  TOOL_APPROVAL_NOT_DECIDED,
-  TOOL_NOT_STARTED,
-  TOOL_OUTCOME_UNKNOWN,
-} from '../src/index.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { type ToolCallId , createMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
+import { interruptedTurnClosers as repairInterruptedTurn, SessionSeq, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN, ToolCallRecovery } from '../src/index.ts'
 import { openTurnClosers as closeOpenTurn, type OpenTurnCloseCause } from '../src/repair.ts'
 import type { SessionEvent as LogicalSessionEvent, SurfaceEvent } from '../src/index.ts'
 
@@ -42,40 +35,69 @@ function openTurnClosers(events: readonly SessionEvent[], cause: OpenTurnCloseCa
 const userTurnStart = (turn: number, seq: number): SessionEvent =>
   ({ type: 'turn/start', seq, time: seq, data: { turn } })
 
-/**
- * An open turn with one recorded `tool/call` (so it counts as started) plus
- * the given approval audit events. The call starts at seq 3, so audit events
- * append at seq 4+.
- */
-function startedCallWithApprovals(...audit: SessionEvent[]): SessionEvent[] {
-  return [
-    userTurnStart(1, 0),
-    { type: 'step/start', seq: 1, time: 1, data: { turn: 1, step: 1 } },
-    { type: 'assistant/message', seq: 2, time: 2, data: {
-      turn: 1, step: 1,
+function liveToolRequests(): LogicalSessionEvent<'assistant/message'> {
+  return {
+    type: 'assistant/message', seq: SessionSeq(21), time: 110, surfaceOp: 'append',
+    data: {
+      turn: 3, step: 2, stream: [],
       message: createMessage({
-        role: 'assistant',
+        role: 'assistant', source: { kind: 'model', provider: 'mock', model: 'mock' },
         content: [
-          { type: 'tool-call', id: ToolCallId('call-1'), name: 'bash', arguments: '{}' },
+          { type: 'tool-call', id: brandString<ToolCallId>('started'), name: 'bash', arguments: '{}' },
+          { type: 'tool-call', id: brandString<ToolCallId>('pending'), name: 'bash', arguments: '{}' },
         ],
-        source: {
-          kind: 'model',
-          ...{ provider: 'mock', model: 'mock' },
-        },
       }),
-    } },
-    { type: 'tool/call', seq: 3, time: 3, data: { turn: 1, step: 1, callId: ToolCallId('call-1'), name: 'bash', arguments: '{}' } },
-    ...audit,
-  ]
+    },
+  }
 }
 
-/** The `approval/asked` + `approval/decided` audit pair for `startedCallWithApprovals`. */
-function approvalPair(outcome: string): SessionEvent[] {
-  return [
-    { type: 'approval/asked', seq: 4, time: 4, data: { id: 'approval-1', toolName: 'bash', callId: ToolCallId('call-1') } },
-    { type: 'approval/decided', seq: 5, time: 5, data: { id: 'approval-1', outcome } },
-  ]
-}
+describe('ToolCallRecovery', () => {
+  it('observes a live step without earlier history and retains repairs until their commits arrive', () => {
+    const recovery = new ToolCallRecovery()
+    expect(recovery.results()).toEqual([])
+    recovery.observe({ type: 'step/start', seq: SessionSeq(20), time: 100, data: { turn: 3, step: 2 } })
+    recovery.observe(liveToolRequests())
+    recovery.observe({
+      type: 'tool/call', seq: SessionSeq(22), time: 120,
+      data: { turn: 3, step: 2, callId: brandString<ToolCallId>('started'), name: 'bash', arguments: '{}' },
+    })
+
+    const results = recovery.results()
+    expect(results.map(event => ({
+      seq: event.seq, time: event.time, turn: event.data.turn, step: event.data.step,
+      callId: event.data.message.toolCallId, code: event.data.error?.code, sourceEventSeqs: event.sourceEventSeqs,
+    }))).toEqual([
+      { seq: 23, time: 120, turn: 3, step: 2, callId: 'started', code: TOOL_OUTCOME_UNKNOWN, sourceEventSeqs: [22] },
+      { seq: 24, time: 120, turn: 3, step: 2, callId: 'pending', code: TOOL_NOT_STARTED, sourceEventSeqs: undefined },
+    ])
+    expect(recovery.results()).toEqual(results)
+    for (const [index, event] of results.entries()) {
+      recovery.observe(event)
+      expect(recovery.results()).toEqual(results.slice(index + 1))
+    }
+  })
+
+  it.each([
+    { kind: 'replacement', turn: 3, step: 2 },
+    { kind: 'other turn', turn: 2, step: 2 },
+    { kind: 'other step', turn: 3, step: 1 },
+  ])('does not acknowledge a pending call with $kind result reusing its id', ({ kind, turn, step }) => {
+    const recovery = new ToolCallRecovery()
+    recovery.observe(liveToolRequests())
+    recovery.observe({
+      type: 'tool/result', seq: SessionSeq(22), time: 120,
+      surfaceOp: kind === 'replacement' ? { op: 'replace', startSeq: SessionSeq(10), endSeq: SessionSeq(10) } : 'append',
+      ...kind === 'replacement' ? { sourceEventSeqs: [SessionSeq(10)] } : {},
+      data: {
+        turn, step,
+        message: createToolResultMessage({ callId: brandString<ToolCallId>('started'), content: [{ type: 'text', text: 'old result' }], isError: false }),
+      },
+    })
+
+    expect(recovery.results().map(event => event.data.message.toolCallId)).toEqual([brandString<ToolCallId>('started'), brandString<ToolCallId>('pending')])
+  })
+
+})
 
 const causes: OpenTurnCloseCause[] = [{ kind: 'interrupted' }, { kind: 'forked' }]
 
@@ -115,13 +137,13 @@ describe.each(causes)('openTurnClosers (cause %o)', (cause) => {
     const events: SessionEvent[] = [
       userTurnStart(2, 0),
       { type: 'step/start', seq: 1, time: 1, data: { turn: 2, step: 1 } },
-      { type: 'assistant/message', seq: 2, time: 2, data: {
+      { type: 'assistant/message', seq: 2, time: 2, surfaceOp: 'append', data: {
         turn: 2, step: 1,
         message: createMessage({
           role: 'assistant',
           content: [
             { type: 'text', text: 'calling a tool' },
-            { type: 'tool-call', id: ToolCallId('call-1'), name: 'bash', arguments: '{}' },
+            { type: 'tool-call', id: brandString<ToolCallId>('call-1'), name: 'bash', arguments: '{}' },
           ],
           source: {
             kind: 'model',
@@ -140,9 +162,9 @@ describe.each(causes)('openTurnClosers (cause %o)', (cause) => {
       step: 1,
       message: {
         id: `${cause.kind}-tool-result-call-1-3`,
-        source: { callId: ToolCallId('call-1') },
+        source: { callId: brandString<ToolCallId>('call-1') },
         role: 'tool',
-        toolCallId: ToolCallId('call-1'),
+        toolCallId: brandString<ToolCallId>('call-1'),
         isError: true,
       },
       error: { code: TOOL_NOT_STARTED },
@@ -158,12 +180,12 @@ describe.each(causes)('openTurnClosers (cause %o)', (cause) => {
     const events: SessionEvent[] = [
       userTurnStart(2, 0),
       { type: 'step/start', seq: 1, time: 1, data: { turn: 2, step: 1 } },
-      { type: 'assistant/message', seq: 2, time: 2, data: {
+      { type: 'assistant/message', seq: 2, time: 2, surfaceOp: 'append', data: {
         turn: 2, step: 1,
         message: createMessage({
           role: 'assistant',
           content: [
-            { type: 'tool-call', id: ToolCallId('call-1'), name: 'bash', arguments: '{}' },
+            { type: 'tool-call', id: brandString<ToolCallId>('call-1'), name: 'bash', arguments: '{}' },
           ],
           source: {
             kind: 'model',
@@ -171,10 +193,10 @@ describe.each(causes)('openTurnClosers (cause %o)', (cause) => {
           },
         }),
       } },
-      { type: 'tool/result', seq: 3, time: 3, data: {
+      { type: 'tool/result', seq: 3, time: 3, surfaceOp: 'append', data: {
         turn: 2, step: 1,
         message: createToolResultMessage({
-          callId: ToolCallId('call-1'),
+          callId: brandString<ToolCallId>('call-1'),
           content: [{ type: 'text', text: 'ok' }],
           isError: false,
         }),
@@ -189,12 +211,12 @@ describe.each(causes)('openTurnClosers (cause %o)', (cause) => {
     const events: SessionEvent[] = [
       userTurnStart(2, 0),
       { type: 'step/start', seq: 1, time: 1, data: { turn: 2, step: 1 } },
-      { type: 'assistant/message', seq: 2, time: 2, data: {
+      { type: 'assistant/message', seq: 2, time: 2, surfaceOp: 'append', data: {
         turn: 2, step: 1,
         message: createMessage({
           role: 'assistant',
           content: [
-            { type: 'tool-call', id: ToolCallId('call-1'), name: 'bash', arguments: '{}' },
+            { type: 'tool-call', id: brandString<ToolCallId>('call-1'), name: 'bash', arguments: '{}' },
           ],
           source: {
             kind: 'model',
@@ -217,12 +239,12 @@ describe.each(causes)('openTurnClosers (cause %o)', (cause) => {
     const events: SessionEvent[] = [
       userTurnStart(1, 0),
       { type: 'step/start', seq: 1, time: 1, data: { turn: 1, step: 1 } },
-      { type: 'assistant/message', seq: 2, time: 2, data: {
+      { type: 'assistant/message', seq: 2, time: 2, surfaceOp: 'append', data: {
         turn: 1, step: 1,
         message: createMessage({
           role: 'assistant',
           content: [
-            { type: 'tool-call', id: ToolCallId('old-call'), name: 'bash', arguments: '{}' },
+            { type: 'tool-call', id: brandString<ToolCallId>('old-call'), name: 'bash', arguments: '{}' },
           ],
           source: {
             kind: 'model',
@@ -230,10 +252,10 @@ describe.each(causes)('openTurnClosers (cause %o)', (cause) => {
           },
         }),
       } },
-      { type: 'tool/result', seq: 3, time: 3, data: {
+      { type: 'tool/result', seq: 3, time: 3, surfaceOp: 'append', data: {
         turn: 1, step: 1,
         message: createToolResultMessage({
-          callId: ToolCallId('old-call'),
+          callId: brandString<ToolCallId>('old-call'),
           content: [],
           isError: false,
         }),
@@ -242,12 +264,12 @@ describe.each(causes)('openTurnClosers (cause %o)', (cause) => {
       { type: 'turn/end', seq: 5, time: 5, data: { turn: 1, reason: { kind: 'completed' } } },
       userTurnStart(2, 6),
       { type: 'step/start', seq: 7, time: 7, data: { turn: 2, step: 1 } },
-      { type: 'assistant/message', seq: 8, time: 8, data: {
+      { type: 'assistant/message', seq: 8, time: 8, surfaceOp: 'append', data: {
         turn: 2, step: 1,
         message: createMessage({
           role: 'assistant',
           content: [
-            { type: 'tool-call', id: ToolCallId('new-call'), name: 'bash', arguments: '{}' },
+            { type: 'tool-call', id: brandString<ToolCallId>('new-call'), name: 'bash', arguments: '{}' },
           ],
           source: {
             kind: 'model',
@@ -266,13 +288,13 @@ describe.each(causes)('openTurnClosers (cause %o)', (cause) => {
     const events: SessionEvent[] = [
       userTurnStart(1, 0),
       { type: 'step/start', seq: 1, time: 1, data: { turn: 1, step: 1 } },
-      { type: 'assistant/message', seq: 2, time: 2, data: {
+      { type: 'assistant/message', seq: 2, time: 2, surfaceOp: 'append', data: {
         turn: 1, step: 1,
         message: createMessage({
           role: 'assistant',
           content: [
-            { type: 'tool-call', id: ToolCallId('call-a'), name: 'bash', arguments: '{}' },
-            { type: 'tool-call', id: ToolCallId('call-b'), name: 'bash', arguments: '{}' },
+            { type: 'tool-call', id: brandString<ToolCallId>('call-a'), name: 'bash', arguments: '{}' },
+            { type: 'tool-call', id: brandString<ToolCallId>('call-b'), name: 'bash', arguments: '{}' },
           ],
           source: {
             kind: 'model',
@@ -281,10 +303,10 @@ describe.each(causes)('openTurnClosers (cause %o)', (cause) => {
         }),
       } },
       // call-a got answered before the cut; call-b did not.
-      { type: 'tool/result', seq: 3, time: 3, data: {
+      { type: 'tool/result', seq: 3, time: 3, surfaceOp: 'append', data: {
         turn: 1, step: 1,
         message: createToolResultMessage({
-          callId: ToolCallId('call-a'),
+          callId: brandString<ToolCallId>('call-a'),
           content: [],
           isError: false,
         }),
@@ -300,12 +322,12 @@ describe.each(causes)('openTurnClosers (cause %o)', (cause) => {
     const events: SessionEvent[] = [
       userTurnStart(1, 0),
       { type: 'step/start', seq: 1, time: 1, data: { turn: 1, step: 1 } },
-      { type: 'assistant/message', seq: 2, time: 2, data: {
+      { type: 'assistant/message', seq: 2, time: 2, surfaceOp: 'append', data: {
         turn: 1, step: 1,
         message: createMessage({
           role: 'assistant',
           content: [
-            { type: 'tool-call', id: ToolCallId('call-1'), name: 'bash', arguments: '{}' },
+            { type: 'tool-call', id: brandString<ToolCallId>('call-1'), name: 'bash', arguments: '{}' },
           ],
           source: {
             kind: 'model',
@@ -313,7 +335,7 @@ describe.each(causes)('openTurnClosers (cause %o)', (cause) => {
           },
         }),
       } },
-      { type: 'tool/call', seq: 3, time: 3, data: { turn: 1, step: 1, callId: ToolCallId('call-1'), name: 'bash', arguments: '{}' } },
+      { type: 'tool/call', seq: 3, time: 3, data: { turn: 1, step: 1, callId: brandString<ToolCallId>('call-1'), name: 'bash', arguments: '{}' } },
     ]
     const closers = openTurnClosers(events, cause)
     expect(closers.map(e => e.type)).toEqual(['tool/result', 'step/end', 'turn/end'])
@@ -330,129 +352,13 @@ describe.each(causes)('openTurnClosers (cause %o)', (cause) => {
     expect(result.data.message.content[0].text).toContain('first verify external state or ask the user')
   })
 
-  it('states an undecided approval as not executed instead of an unknown outcome', () => {
-    const events: SessionEvent[] = [
-      userTurnStart(1, 0),
-      { type: 'step/start', seq: 1, time: 1, data: { turn: 1, step: 1 } },
-      { type: 'assistant/message', seq: 2, time: 2, data: {
-        turn: 1, step: 1,
-        message: createMessage({
-          role: 'assistant',
-          content: [
-            { type: 'tool-call', id: ToolCallId('call-1'), name: 'interrupt_agent', arguments: '{}' },
-          ],
-          source: {
-            kind: 'model',
-            ...{ provider: 'mock', model: 'mock' },
-          },
-        }),
-      } },
-      { type: 'tool/call', seq: 3, time: 3, data: { turn: 1, step: 1, callId: ToolCallId('call-1'), name: 'interrupt_agent', arguments: '{}' } },
-      // The approval ask was recorded; the crash left no decision.
-      { type: 'approval/asked', seq: 4, time: 4, data: {
-        id: 'approval-1', toolName: 'interrupt_agent', callId: ToolCallId('call-1'), reason: 'operator policy asks for interrupt_agent',
-      } },
-    ]
-    const closers = openTurnClosers(events, cause)
-    const result = closers[0]!
-    expect(result.type === 'tool/result' && result.data.error).toEqual({
-      name: 'ToolApprovalNotDecidedError', code: TOOL_APPROVAL_NOT_DECIDED,
-    })
-    if (result.type !== 'tool/result' || result.data.message.content[0]?.type !== 'text') {
-      throw new Error('expected a text tool result')
-    }
-    expect(result.data.message.content[0].text).toContain('approval')
-    expect(result.data.message.content[0].text).toContain('not executed')
-    // The call still began in the log, so the result cites its tool/call seq.
-    expect((result as SurfaceEvent).sourceEventSeqs).toEqual([3])
-  })
-
-  it.each(['allowed-once', 'allowed-always', 'allowed-always-broad'])(
-    'keeps an unknown outcome once a granting approval was decided (%s)',
-    (outcome) => {
-      const result = openTurnClosers(startedCallWithApprovals(...approvalPair(outcome)), cause)[0]!
-      expect(result.type === 'tool/result' && result.data.error).toEqual({
-        name: 'ToolOutcomeUnknownError', code: TOOL_OUTCOME_UNKNOWN,
-      })
-      // The call still began, so the result cites its tool/call seq.
-      expect((result as SurfaceEvent).sourceEventSeqs).toEqual([3])
-    },
-  )
-
-  it('states a rejected approval as a denied, not-executed recovery', () => {
-    const result = openTurnClosers(startedCallWithApprovals(...approvalPair('rejected')), cause)[0]!
-    expect(result.type === 'tool/result' && result.data.error).toEqual({
-      name: 'ToolApprovalDeniedError', code: TOOL_APPROVAL_DENIED,
-    })
-    if (result.type !== 'tool/result' || result.data.message.content[0]?.type !== 'text') {
-      throw new Error('expected a text tool result')
-    }
-    expect(result.data.message.content[0].text).toContain('rejected')
-    expect(result.data.message.content[0].text).toContain('not executed')
-    expect((result as SurfaceEvent).sourceEventSeqs).toEqual([3])
-  })
-
-  it.each(['cancelled', 'unavailable'])(
-    'states a %s approval gate as an expired, not-executed recovery',
-    (outcome) => {
-      const result = openTurnClosers(startedCallWithApprovals(...approvalPair(outcome)), cause)[0]!
-      expect(result.type === 'tool/result' && result.data.error).toEqual({
-        name: 'ToolApprovalExpiredError', code: TOOL_APPROVAL_EXPIRED,
-      })
-      if (result.type !== 'tool/result' || result.data.message.content[0]?.type !== 'text') {
-        throw new Error('expected a text tool result')
-      }
-      expect(result.data.message.content[0].text).toContain('laps')
-      expect(result.data.message.content[0].text).toContain('not executed')
-      expect((result as SurfaceEvent).sourceEventSeqs).toEqual([3])
-    },
-  )
-
-  it('keeps an unknown outcome for an approval outcome outside the known vocabulary', () => {
-    // A future granting outcome this reader does not know must not be treated
-    // as proof the call never began.
-    const result = openTurnClosers(startedCallWithApprovals(...approvalPair('some-future-grant')), cause)[0]!
-    expect(result.type === 'tool/result' && result.data.error).toEqual({
-      name: 'ToolOutcomeUnknownError', code: TOOL_OUTCOME_UNKNOWN,
-    })
-  })
-
-  it('classifies undecided approvals per call, not per step', () => {
-    const events: SessionEvent[] = [
-      userTurnStart(1, 0),
-      { type: 'step/start', seq: 1, time: 1, data: { turn: 1, step: 1 } },
-      { type: 'assistant/message', seq: 2, time: 2, data: {
-        turn: 1, step: 1,
-        message: createMessage({
-          role: 'assistant',
-          content: [
-            { type: 'tool-call', id: ToolCallId('ask-call'), name: 'interrupt_agent', arguments: '{}' },
-            { type: 'tool-call', id: ToolCallId('run-call'), name: 'bash', arguments: '{}' },
-          ],
-          source: {
-            kind: 'model',
-            ...{ provider: 'mock', model: 'mock' },
-          },
-        }),
-      } },
-      { type: 'tool/call', seq: 3, time: 3, data: { turn: 1, step: 1, callId: ToolCallId('ask-call'), name: 'interrupt_agent', arguments: '{}' } },
-      { type: 'tool/call', seq: 4, time: 4, data: { turn: 1, step: 1, callId: ToolCallId('run-call'), name: 'bash', arguments: '{}' } },
-      { type: 'approval/asked', seq: 5, time: 5, data: { id: 'approval-1', toolName: 'interrupt_agent', callId: ToolCallId('ask-call') } },
-    ]
-    const results = openTurnClosers(events, cause).filter((event): event is Extract<LogicalSessionEvent, { type: 'tool/result' }> => event.type === 'tool/result')
-    expect(results.map(result => [result.data.message.source.callId, result.data.error?.code])).toEqual([
-      ['ask-call', TOOL_APPROVAL_NOT_DECIDED],
-      ['run-call', TOOL_OUTCOME_UNKNOWN],
-    ])
-  })
-
   it('handles tool/call without a matching assistant/message entry gracefully', () => {
     // A raw tool/call with no assistant-registered pending call has nothing to
     // answer; repair still closes the step and turn without synthesizing a result.
     const events: SessionEvent[] = [
       userTurnStart(1, 0),
       { type: 'step/start', seq: 1, time: 1, data: { turn: 1, step: 1 } },
-      { type: 'tool/call', seq: 2, time: 2, data: { turn: 1, step: 1, callId: ToolCallId('orphan'), name: 'bash', arguments: '{}' } },
+      { type: 'tool/call', seq: 2, time: 2, data: { turn: 1, step: 1, callId: brandString<ToolCallId>('orphan'), name: 'bash', arguments: '{}' } },
     ]
     const closers = openTurnClosers(events, cause)
     // No pending calls → no synthetic tool/result, just step/end + turn/end.
@@ -471,7 +377,7 @@ describe('openTurnClosers model-visible wording', () => {
         message: createMessage({
           role: 'assistant',
           content: [
-            { type: 'tool-call', id: ToolCallId('call-1'), name: 'bash', arguments: '{}' },
+            { type: 'tool-call', id: brandString<ToolCallId>('call-1'), name: 'bash', arguments: '{}' },
           ],
           source: {
             kind: 'model',
@@ -481,7 +387,7 @@ describe('openTurnClosers model-visible wording', () => {
       } },
     ]
     if (started) {
-      events.push({ type: 'tool/call', seq: 3, time: 3, data: { turn: 1, step: 1, callId: ToolCallId('call-1'), name: 'bash', arguments: '{}' } })
+      events.push({ type: 'tool/call', seq: 3, time: 3, data: { turn: 1, step: 1, callId: brandString<ToolCallId>('call-1'), name: 'bash', arguments: '{}' } })
     }
     return events
   }
@@ -518,32 +424,6 @@ describe('openTurnClosers model-visible wording', () => {
     ],
   ])('cause %o, started=%s pins its exact text', (cause, started, text) => {
     expect(resultText(openTurnClosers(openCall(started), cause))).toBe(text)
-  })
-
-  // The denied and lapsed-gate texts are model-visible too: pinned verbatim.
-  it.each([
-    [
-      { kind: 'interrupted' } satisfies OpenTurnCloseCause,
-      'rejected',
-      "The tool call's approval was rejected, so the tool was not executed. Do not retry it unless the user changes that decision.",
-    ],
-    [
-      { kind: 'interrupted' } satisfies OpenTurnCloseCause,
-      'unavailable',
-      "The tool call's approval gate lapsed without a decision, so the tool was not executed. Retry it if it is still needed.",
-    ],
-    [
-      { kind: 'forked' } satisfies OpenTurnCloseCause,
-      'rejected',
-      "The history inherited by this branch records this tool call's approval being rejected before the fork point, so the tool was not executed. Do not retry it unless the user changes that decision.",
-    ],
-    [
-      { kind: 'forked' } satisfies OpenTurnCloseCause,
-      'cancelled',
-      "The history inherited by this branch records this tool call's approval gate lapsing without a decision before the fork point, so the tool was not executed. Retry it if it is still needed.",
-    ],
-  ])('cause %o, decided-but-denied/expired outcome %s pins its exact text', (cause, outcome, text) => {
-    expect(resultText(openTurnClosers(startedCallWithApprovals(...approvalPair(outcome)), cause))).toBe(text)
   })
 
   it('shares the error codes across causes: they state the same call lifecycle fact', () => {

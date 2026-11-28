@@ -1,6 +1,6 @@
 /**
- * Lifecycle-edge publication for both subagent shapes: the contained emitter,
- * the one-shot run observer, and the continuable Activation observer.
+ * Lifecycle-edge publication: the contained emitter and the continuable
+ * Activation observer.
  *
  * The public payload contracts ({@link SubagentRunInfo},
  * {@link SubagentRunEndInfo}) live in `./types.ts` with the rest of the seam's
@@ -28,7 +28,7 @@ import type {
 } from '@deepseek-ai/dsh-session'
 import { finalAssistantOutput, joinedAssistantText } from './assistant-output.ts'
 import { SubagentRunId } from './types.ts'
-import type { SubagentResult, SubagentRun, SubagentRunEndInfo, SubagentRunInfo } from './types.ts'
+import type { SubagentResult, SubagentRunEndInfo, SubagentRunInfo } from './types.ts'
 
 /**
  * The structured reason one epoch stopped before finishing. The code is the
@@ -73,6 +73,18 @@ export interface ActivationTerminal {
   readonly lastSuccessfulOperation?: ActivationOperationRef
   /** Last public (text-only) assistant content in the epoch, when one exists. */
   readonly lastPublicText?: string
+  /**
+   * The structured result captured for a requested output schema. A one-shot
+   * provider reports it on its `SubagentResult`, and the merged notice keeps
+   * delivering it to the parent after the child is gone.
+   */
+  readonly structured?: unknown
+  /**
+   * Provider-authored failure detail for a non-`completed` result. Unlike
+   * {@link failure}, it is untrusted prose, presented as evidence rather than a
+   * routing code.
+   */
+  readonly diagnostic?: string
 }
 
 /**
@@ -95,8 +107,11 @@ export interface ActivationObserver {
    * @param joinTurns - join every assistant message of the epoch instead of
    *   selecting the last one, for an epoch the harness continued after an
    *   output-budget truncation.
+   * @param failed - the manager recorded a live failure that no later
+   *   committed turn ending superseded (for example a first `turn/start`
+   *   append failure), so the log alone would report the wrong reason.
    */
-  capture(child: Agent, joinTurns?: boolean): void
+  capture(child: Agent, joinTurns?: boolean, failed?: boolean): void
   /**
    * Whether this epoch's latest settled turn was cut off by the model's output
    * budget. The owning registry asks before releasing a quiescent child, so a
@@ -174,45 +189,6 @@ export function createLifecycleEmitter(
 }
 
 /**
- * Emit the start/end lifecycle pair for one accepted one-shot run.
- * @param emit - the contained lifecycle emitter.
- * @param provider - the provider that established the run.
- * @param parent - the delegating parent keying scoped dispatch.
- * @param run - the published run whose settlement closes the pair.
- * @returns the same run, unchanged.
- */
-export function observeRun(
-  emit: LifecycleEmitter,
-  provider: string,
-  parent: Agent,
-  run: SubagentRun,
-): SubagentRun {
-  const identity = {
-    runId: SubagentRunId(randomUUID()),
-    provider,
-    id: run.id,
-    local: run.localAgent !== undefined,
-  }
-  // Attach the terminal observer before dispatching start. Promise reactions
-  // still run after this synchronous start emission, preserving start → end.
-  void run.result.then(
-    (result) => {
-      emit('subagent/end', {
-        ...identity,
-        stopReason: result.stopReason,
-        // Omit the field when no output exists, matching continuable epochs.
-        ...result.output.length === 0 ? {} : { lastAssistantMessage: result.output },
-      }, parent)
-    },
-    () => {
-      emit('subagent/end', { ...identity, stopReason: 'error' }, parent)
-    },
-  )
-  emit('subagent/start', identity, parent)
-  return run
-}
-
-/**
  * Build the observer for one continuable Activation's residency epoch. Observers
  * see the same vocabulary as a one-shot run, so a child's start and settlement
  * remain observable without exposing whether the manager materialized, woke, or
@@ -221,6 +197,10 @@ export function observeRun(
  * @param provider - the provider name recorded in the durable descriptor.
  * @param childId - the durable child session id.
  * @param parent - the exact live direct parent keying scoped dispatch.
+ * @param parentSessionId - durable direct-parent id reported on the lifecycle
+ *   edge; defaults to {@link parent}'s own Session. A nested child's scoped
+ *   dispatch still keys by the tree root `parent`, so the caller supplies the
+ *   creator id explicitly.
  * @returns the observer whose edges this epoch publishes.
  */
 export function createActivationObserver(
@@ -228,8 +208,15 @@ export function createActivationObserver(
   provider: string,
   childId: SessionId,
   parent: Agent,
+  parentSessionId: SessionId = parent.session.id,
 ): ActivationObserver {
-  const identity = { runId: SubagentRunId(randomUUID()), provider, id: childId, local: true }
+  const identity = {
+    runId: SubagentRunId(randomUUID()),
+    provider,
+    parentSessionId,
+    id: childId,
+    local: true,
+  }
   // A cold resume replays earlier turns, so this epoch's telemetry must come
   // from the suffix it actually produced — never the whole session, which
   // would report a previous epoch's answer when this one opened no turn.
@@ -256,7 +243,7 @@ export function createActivationObserver(
       boundary = child.session.seq
       emit('subagent/start', identity, parent)
     },
-    capture: (child: Agent, joinTurns = false): void => {
+    capture: (child: Agent, joinTurns = false, failed = false): void => {
       // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
       const own = child.session.snapshotEvents(boundary)
       const output = (joinTurns ? joinedAssistantText(own) : finalAssistantOutput(own)) ?? undefined
@@ -265,7 +252,7 @@ export function createActivationObserver(
       const lastSuccessfulOperation = lastSuccessfulOperationOf(own)
       const lastPublicText = lastPublicTextOf(own)
       captured = {
-        stopReason: epochStopReasonOf(consumed),
+        stopReason: failed ? 'error' : epochStopReasonOf(consumed),
         ...output === undefined ? {} : { output },
         ...failure === undefined ? {} : { failure },
         ...lastSuccessfulOperation === undefined ? {} : { lastSuccessfulOperation },
@@ -304,7 +291,7 @@ export function createActivationObserver(
  * @returns its terminal stop reason; `completed` only for an epoch that both
  *   closed cleanly and had nothing left to run.
  */
-function epochStopReason(events: readonly SessionEvent[]): SubagentResult['stopReason'] {
+export function epochStopReason(events: readonly SessionEvent[]): SubagentResult['stopReason'] {
   return epochStopReasonOf(foldConsumedWork(events))
 }
 

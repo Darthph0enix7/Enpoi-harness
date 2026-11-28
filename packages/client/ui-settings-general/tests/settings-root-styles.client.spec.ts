@@ -1,4 +1,4 @@
-/** Settings shell box-model guards read as CSS text; jsdom has no layout. */
+/** Settings shell box-model and launcher-carrier guards read as CSS text; jsdom has no layout. */
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
@@ -25,5 +25,11 @@ describe('settings scroll box model', () => {
     for (const selector of ['.mobileDetail *', '.mobileList *', '.options *', '.content *']) {
       expect(css).toContain(selector)
     }
+  })
+
+  it('keeps the indicator carrier full-width without inspecting account state', () => {
+    expect(css).toMatch(/\.triggerRow\s*\{[^}]*width: 100%;[^}]*margin: 4px 0;/)
+    expect(css).not.toContain('data-signed-out')
+    expect(css).toMatch(/\.triggerRow\.railRow\s*\{[^}]*width: 36px;/)
   })
 })

@@ -4,8 +4,22 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  width: calc(100% + 4px);
-  margin: 4px -2px;
+  width: 100%;
+  margin: 4px 0;
+}
+
+/* The notice row takes no height: its content floats above the sidebar list at
+   the row's full width, so status indicators in the trigger row do not narrow it. */
+.noticeRow {
+  position: relative;
+  height: 0;
+}
+
+.notice {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 1;
 }
 
 .triggerRow.railRow {
@@ -18,15 +32,17 @@
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--dsh-sidebar-label-gap);
   width: auto;
   height: 42px;
   margin: 0;
-  padding: 0 10px 0 8px;
+  padding: 0 calc(var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset));
   box-sizing: border-box;
   border: none;
   border-radius: 12px;
   background: transparent;
+  border-inline: var(--dsh-sidebar-paint-inset) solid transparent;
+  background-clip: padding-box;
   cursor: pointer;
   overflow: hidden;
   color: var(--dsw-alias-label-primary);
@@ -35,8 +51,10 @@
   line-height: 22px;
 }
 
-.trigger:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+@media (hover: hover) {
+  .trigger:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 /* Rail trigger: the same 36x36 box and 12px rounding as the other rail
@@ -49,6 +67,8 @@
   justify-content: center;
   gap: 0;
   padding: 0;
+  border-inline: 0;
+  background-clip: border-box;
 }
 
 .triggerLabel {
@@ -67,14 +87,15 @@
   justify-content: center;
 }
 
+/* The full-viewport overlay blocks background clicks above the painted mask too. */
 .mask {
   position: absolute;
-  inset: 0;
+  inset: var(--dsh-frame-chrome-top, 0px) 0 0;
   background: var(--dsw-alias-bg-mask-1);
   backdrop-filter: var(--dsw-mask-blur);
 }
 
-/* Panel (figma Settings 501:29947): r20, adaptive width from mobile up to
+/* Panel (figma Settings 501:29947): adaptive width from mobile up to
    1200px. One height for every section, taken from the viewport rather than the
    content: sections differ by hundreds of pixels (a settings list against the
    composition editor), and a content-sized panel would resize under the
@@ -84,10 +105,10 @@
   z-index: 1;
   display: flex;
   width: min(1200px, calc(100vw - 32px));
-  height: min(860px, calc(100dvh - 40px));
+  height: min(860px, calc(100dvh - 2 * max(20px, var(--dsh-frame-overlay-top, 20px))));
   max-height: calc(100dvh - 40px);
   max-width: 100vw;
-  border-radius: 20px;
+  border-radius: var(--dsw-radius-panel);
   overflow: hidden;
   background: var(--dsw-alias-bg-layer-2);
   box-shadow: var(--dsw-shadow-lv3);
@@ -100,10 +121,15 @@
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 }
 
-/* Nav rail (figma .Setting-nav 501:29958): 190 wide, pad (16,10,16,12),
+.panel:focus {
+  outline: none;
+}
+
+/* Nav rail (figma .Setting-nav 501:29958): 190 wide, pad (18,10,18,12),
    subtle border separating from content. */
 .nav {
-  flex: none;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -122,11 +148,13 @@
   color: var(--dsw-alias-label-primary);
 }
 
-/* Cell stack (figma 501:29961): gap 3. */
+/* Cell stack (figma 501:29961): gap 4, scrolls when nav exceeds rail height. */
 .navList {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 /* Nav cell (figma .Setting-nav-cell 501:29962): r10, pad
@@ -151,8 +179,10 @@
   transition: background 120ms ease;
 }
 
-.navCell:hover {
-  background: var(--dsw-specific-sidebar-nav-item-hover);
+@media (hover: hover) {
+  .navCell:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 .navCell.active {
@@ -161,6 +191,7 @@
 }
 
 .navIcon {
+  display: flex;
   flex: none;
 }
 
@@ -182,7 +213,6 @@
 
 /* Header (figma .Header 501:29981): h48, close right. */
 .header {
-  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -203,6 +233,7 @@
 
 /* Close button (figma .Icon_container 501:29982): 26x26, r26. */
 .close {
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -217,13 +248,16 @@
   transition: background 120ms ease;
 }
 
-.close:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+@media (hover: hover) {
+  .close:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 /* Options area: full flex height, scrolls. */
 .options {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   padding: 0 20px 20px;
   overflow-y: auto;
@@ -231,7 +265,7 @@
 
 /* Responsive Mobile / Narrow Screen Breakpoint */
 @media (max-width: 768px) {
-  .panel {
+  :global(html:not([data-windows-titlebar]):not([data-platform='darwin'])) .panel {
     flex-direction: column;
     width: 100vw;
     height: 100dvh;
@@ -240,7 +274,7 @@
     max-width: 100vw;
   }
 
-  .nav {
+  :global(html:not([data-windows-titlebar]):not([data-platform='darwin'])) .nav {
     width: 100%;
     height: auto;
     flex-direction: row;
@@ -252,18 +286,23 @@
     gap: 6px;
   }
 
-  .navTitle {
+  :global(html:not([data-windows-titlebar]):not([data-platform='darwin'])) .navTitle {
     display: none;
   }
 
-  .navList {
+  :global(html:not([data-windows-titlebar]):not([data-platform='darwin'])) .navList {
     flex-direction: row;
     overflow-x: auto;
     gap: 4px;
     width: 100%;
+    scrollbar-width: none;
   }
 
-  .navCell {
+  :global(html:not([data-windows-titlebar]):not([data-platform='darwin'])) .navList::-webkit-scrollbar {
+    display: none;
+  }
+
+  :global(html:not([data-windows-titlebar]):not([data-platform='darwin'])) .navCell {
     white-space: nowrap;
     padding: 6px 10px;
     height: 32px;
@@ -271,12 +310,12 @@
     font-size: 12px;
   }
 
-  .header {
+  :global(html:not([data-windows-titlebar]):not([data-platform='darwin'])) .header {
     height: 40px;
     padding: 4px 10px;
   }
 
-  .options {
+  :global(html:not([data-windows-titlebar]):not([data-platform='darwin'])) .options {
     padding: 0 10px 14px;
   }
 }
@@ -449,7 +488,6 @@
 .mobileDetail[hidden] {
   display: none;
 }
-
 /* Visually-hidden text seat (close button accessible name from slot content). */
 .hiddenLabel {
   position: absolute;

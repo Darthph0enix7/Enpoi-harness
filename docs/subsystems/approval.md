@@ -22,10 +22,14 @@ type ApprovalRequestId = Branded<'ApprovalRequestId'>
 
 ```ts type-equiv
 /**
- * Closed approval outcomes: a one-shot grant, explicit rejection, withdrawn
- * request, or unavailable answerer. Callers fail closed on `unavailable`.
+ * Closed approval outcomes: a one-shot grant, the DEFAULT standing
+ * allow-always decision, the answerer's explicit BROAD standing decision (the
+ * card's separate "allow all" action, offered only when the asker supplies
+ * {@link ApprovalRequestEvent.broadAllow}), explicit rejection, withdrawn
+ * request, or unavailable answerer. Both standing outcomes grant the call;
+ * the asker decides what each pin covers. Callers fail closed on `unavailable`.
  */
-type ApprovalOutcome = 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'
+type ApprovalOutcome = 'allowed-once' | 'allowed-always' | 'allowed-always-broad' | 'rejected' | 'cancelled' | 'unavailable'
 ```
 
 ## Per-session policy

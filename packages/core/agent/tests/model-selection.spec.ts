@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import {
   agentEvents,
@@ -21,6 +22,8 @@ const INPUT = createUserMessage({
   content: [{ type: 'text', text: 'continue' }],
   source: { kind: 'user' },
 })
+/** Route the loop would announce for a step; this spec asserts no notice is appended, so it stays constant. */
+const STEP_SELECTION: ModelSelection = { provider: 'alpha', model: 'a1' }
 
 function createAgent(): Agent {
   return { session: Session.create(SessionId('model-selection')) } as Agent
@@ -28,6 +31,7 @@ function createAgent(): Agent {
 
 async function switchHarness(current: ModelSelection, previous?: ModelSelection) {
   const ctx = new Context()
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   const selection: ModelSelectionRef = { current, assembled: undefined }
   const dispose = installModelSelection(ctx, selection)
@@ -56,7 +60,7 @@ async function preStep(
 ) {
   return agentEvents(ctx, agent).waterfall(
     'agent/pre-step',
-    { turn: 1, step, messages: offered, signal },
+    { turn: 1, step, messages: offered, signal, modelSelection: STEP_SELECTION },
     () => Promise.resolve({ kind: 'enter' as const, messages }),
   )
 }
@@ -64,6 +68,7 @@ async function preStep(
 describe('installModelSelection()', () => {
   it('snapshots prompt variables and request routing together, then disposes its listeners', async () => {
     const ctx = new Context()
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     const selection: ModelSelectionRef = { current: undefined, assembled: undefined }
     const dispose = installModelSelection(ctx, selection)
@@ -147,7 +152,7 @@ describe('installModelSelection()', () => {
     await ctx.systemPrompt.assemble()
     const rejected = await agentEvents(ctx, agent).waterfall(
       'agent/pre-step',
-      { turn: 1, step: 1, messages: [], signal: SIGNAL },
+      { turn: 1, step: 1, messages: [], signal: SIGNAL, modelSelection: STEP_SELECTION },
       () => Promise.resolve({ kind: 'reject' as const }),
     )
     expect(rejected).toEqual({ kind: 'reject' })
@@ -162,6 +167,7 @@ describe('installModelSelection()', () => {
 
   it('routes an assigned model group with the selection and clears an inherited group', async () => {
     const ctx = new Context()
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     const selection: ModelSelectionRef = { current: undefined, assembled: undefined }
     installModelSelection(ctx, selection)

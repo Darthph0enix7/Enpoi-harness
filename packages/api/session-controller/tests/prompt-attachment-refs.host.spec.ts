@@ -92,7 +92,7 @@ async function harness(): Promise<{
   }) as never)
   const store = new PromptReferenceStore(ctx)
   void store
-  const controller = createSessionTestController(ctx, defaults)
+  const controller = await createSessionTestController(ctx, defaults)
   const session = ctx.sessions.create(sessionId, { meta: header })
   const followup = vi.fn()
   const agent = {} as Agent
@@ -391,7 +391,7 @@ describe('durable prompt references', () => {
       }
     }
     const store = new HostBackedStore(ctx)
-    const controller = createSessionTestController(ctx, defaults)
+    const controller = await createSessionTestController(ctx, defaults)
     const session = ctx.sessions.create(sessionId, { meta: header })
     const followup = vi.fn()
     const steer = vi.fn()

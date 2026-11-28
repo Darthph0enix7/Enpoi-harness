@@ -50,7 +50,10 @@ function childOf(events: readonly SessionEvent[]): Agent {
 function terminalOf(events: readonly SessionEvent[]) {
   const emitted: string[] = []
   const emit: LifecycleEmitter = (name) => { emitted.push(name) }
-  const observer = createActivationObserver(emit, 'spawn', CHILD, {} as Agent)
+  // The merged lifecycle payload carries the durable direct-parent session id,
+  // so the observer reads the parent's session identity even here.
+  const parent = { session: { id: SessionId('diagnostic-parent') } } as Agent
+  const observer = createActivationObserver(emit, 'spawn', CHILD, parent)
   const child = childOf(events)
   observer.start(child)
   observer.capture(child)

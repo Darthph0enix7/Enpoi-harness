@@ -102,6 +102,11 @@ export function apply(ctx: Context): void {
     return ctx.goals.get(state.agent)
   }
 
+  /** Whether a goal may receive automatic rounds. */
+  function drivable(goal: GoalView | undefined): goal is GoalView {
+    return goal !== undefined && goal.phase === 'active' && goal.activation === 'armed'
+  }
+
   /** Whether this exact lifecycle is quiescent with no competing prompt. */
   function readyToDrive(state: DriverState): boolean {
     return ctx.fiber.state === FiberState.ACTIVE
@@ -165,7 +170,7 @@ export function apply(ctx: Context): void {
     }
 
     const goal = currentGoal(state)
-    if (goal === undefined || goal.phase !== 'active' || goal.activation !== 'armed') return
+    if (!drivable(goal)) return
     // The delegation guidance tells the model to end its turn while it waits
     // for delegated results, so a round started now would only wait for them
     // and spend the allowance. Every goal mutation requests a checkpoint, so
@@ -348,6 +353,13 @@ export function apply(ctx: Context): void {
             return
           }
           if (event.data.reason.kind !== 'aborted') return
+          const abortReason = event.data.reason.reason
+          // Agent disposal aborts the round without a pause decision, so continuation
+          // is only disarmed and the durable phase stays active, as on driver unload.
+          if (abortReason.kind === 'disposed') {
+            disarm(state)
+            return
+          }
           if (state.attempt?.phase === 'claimed' || state.attempt?.phase === 'admitted') {
             state.attempt.cancelled = true
           }

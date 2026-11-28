@@ -4,11 +4,12 @@
  * @module @deepseek-ai/dsh-compaction-basic
  */
 
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { CompactionEngine, ManualCompactionError } from '@deepseek-ai/dsh-compaction'
 import type { CompactionResult, CompactionTrigger } from '@deepseek-ai/dsh-compaction'
-import type { Session, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { EpochHeader, Session, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import {
   CONTEXT_WINDOW_EXCEEDED_CODE,
@@ -16,13 +17,15 @@ import {
   isRequestSizeFailure,
   LlmError,
 } from '@deepseek-ai/dsh-llm'
-import type { LlmCallConfig, LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
+import type { LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
-import type { CommandId } from '@deepseek-ai/dsh-commands/brand'
+import type { CommandId } from '@deepseek-ai/dsh-commands/types'
 // Type-only: makes the optional sibling services available to `ctx.get()`.
 import type {} from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 import type {} from '@deepseek-ai/dsh-tools'
+import { answeredRouteProjectionDefinition } from './answered-route.ts'
+import type { AnsweredRoute } from './answered-route.ts'
 import {
   applySettingsOverrides,
   resolveCompactSpec,
@@ -44,7 +47,7 @@ import {
   summarizationFailureCause,
   summarizeWithLlm,
 } from './summarizer.ts'
-import type { SummarizationInput, SummarizationFraming, SummaryConfig, SummaryResult } from './summarizer.ts'
+import type { SummarizationInput, SummarizationFraming, SummaryConfig, SummaryResult, SummaryRoute } from './summarizer.ts'
 import type {
   BasicCompactionConfig,
   ModelCompactPolicyConfig,
@@ -163,15 +166,16 @@ function circuitOpenError(key: string, state: SummarizerRouteState): HarnessErro
   )
 }
 
+/** Detach a route that names both provider and model; any other value is no route. */
+function completeRoute(route: { provider?: string; model?: string } | undefined): SummaryRoute | undefined {
+  if (route?.provider === undefined || route.provider.length === 0
+    || route.model === undefined || route.model.length === 0) return undefined
+  return { provider: route.provider, model: route.model }
+}
+
 /** Resolve the exact provider/model durably routed for the latest request. */
-function routedTarget(
-  session: Session,
-): Pick<LlmCallConfig, 'provider' | 'model'> | undefined {
-  const config = session.requestHeader()?.config
-  if (config === undefined || config.provider.length === 0 || config.model.length === 0) {
-    return undefined
-  }
-  return { provider: config.provider, model: config.model }
+function routedTarget(session: Session): SummaryRoute | undefined {
+  return completeRoute(session.requestHeader()?.config)
 }
 
 /**
@@ -185,12 +189,8 @@ function routedTarget(
  * @param info - resolved model capacity for the routed target.
  * @returns the output tokens one request reserves in the same window.
  */
-function reservedCompletionTokens(
-  agent: Agent,
-  info: Pick<LlmResolvedModelInfo, 'defaultMaxTokens'>,
-): number {
-  const configured = agent.session.requestHeader()?.config.maxTokens
-  return configured ?? info.defaultMaxTokens ?? 0
+function reservedCompletionTokens(header: EpochHeader, defaultMaxTokens: number | undefined): number {
+  return header.config.maxTokens ?? defaultMaxTokens ?? 0
 }
 
 /**
@@ -283,15 +283,16 @@ function isCompactionCheckpointNode(session: Session, seq: SessionSeq): boolean 
   })
 }
 
-/** Resolve the conversation target used to select an optional policy override. */
-function conversationTarget(
-  agent: Agent,
-): Pick<LlmCallConfig, 'provider' | 'model'> | undefined {
-  const routed = routedTarget(agent.session)
-  if (routed !== undefined) return routed
-  if (agent.options.provider === undefined || agent.options.provider.length === 0
-    || agent.options.model === undefined || agent.options.model.length === 0) return undefined
-  return { provider: agent.options.provider, model: agent.options.model }
+/**
+ * Resolve the route that summarizes the conversation and selects its policy
+ * override. The route that last answered already accepted this history; the
+ * latest header may name a route whose only request overflowed.
+ * @param agent - supplies the latest header and the live fallback options.
+ * @param answered - route recorded on the latest assistant message; `null` before the first one.
+ * @returns the first complete route among `answered`, the latest header, and the agent options.
+ */
+function conversationTarget(agent: Agent, answered: AnsweredRoute): SummaryRoute | undefined {
+  return completeRoute(answered ?? undefined) ?? routedTarget(agent.session) ?? completeRoute(agent.options)
 }
 
 const thresholdRatioSchema = z.number()
@@ -333,7 +334,7 @@ const modelPolicy: z<ModelCompactPolicyConfig> = z.object({
  * token meter.
  */
 export class BasicCompactionEngine extends CompactionEngine {
-  static inject = ['llm', 'tokenMeter', 'sessions']
+  static inject = ['llm', 'tokenMeter', 'sessions', 'sessionProjections']
 
   static Config: z<BasicCompactionConfig> = z.object({
     thresholdRatio: thresholdRatioSchema,
@@ -367,6 +368,8 @@ export class BasicCompactionEngine extends CompactionEngine {
   private readonly warnedPressureReliefTargets = new Set<string>()
   private readonly overflowRetries = new WeakMap<Agent, number>()
   private readonly overflowAgents = new WeakMap<Session, Agent>()
+  /** Registered at construction; `summarize()` awaits it, so no read precedes readiness. */
+  private readonly answeredRoute: Promise<ProjectionHandle<AnsweredRoute>>
   /** Consecutive summariser failures per session route, and whether its circuit is open. */
   private readonly summarizerRoutes = new WeakMap<Session, Map<string, SummarizerRouteState>>()
   /**
@@ -379,7 +382,13 @@ export class BasicCompactionEngine extends CompactionEngine {
   constructor(ctx: Context, config: BasicCompactionConfig = {}) {
     super(ctx)
     this.config = resolveConfig(config)
+    this.answeredRoute = this.ctx.sessionProjections.register(answeredRouteProjectionDefinition)
     if (this.config.auto) this._registerAutomaticCompaction()
+  }
+
+  /** Fail plugin activation when the answered-route projection cannot register. */
+  protected async [Service.init](): Promise<void> {
+    await this.answeredRoute
   }
 
   /**
@@ -420,6 +429,30 @@ export class BasicCompactionEngine extends CompactionEngine {
     ctx.on('agent/status', ({ agent, status }) => {
       if (status === 'idle') this.overflowRetries.delete(agent)
     })
+
+    // Prepend wraps routing listeners: await their final selection while the
+    // committed header still identifies the model that can summarize the history.
+    ctx.on('agent/request', async ({ agent, signal }, next) => {
+      const config = await next()
+      const previous = agent.session.requestHeader()
+      if (signal.aborted || previous === undefined || config.provider === '' || config.model === ''
+        || (previous.config.provider === config.provider && previous.config.model === config.model)) return config
+      try {
+        const header = { ...previous, config }
+        const result = await this.compactPressure(agent, header, signal, true)
+        if (result !== null) logResult(result, 'model switch')
+      } catch (error: unknown) {
+        signal.throwIfAborted()
+        const message = error instanceof Error ? error.message : String(error)
+        throw new LlmError(
+          `Cannot switch to ${config.provider}/${config.model}: context compaction failed: ${message}. `
+          + 'The previous request model is preserved; retry or select a model with a larger context window.',
+          'MODEL_SWITCH_COMPACTION_FAILED',
+          { cause: error },
+        )
+      }
+      return config
+    }, { prepend: true })
 
     // A successful response starts a fresh overflow-recovery sequence even
     // when tool calls continue the same turn into another request.
@@ -510,7 +543,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     agent: Agent,
     signal?: AbortSignal,
   ): Promise<SummaryResult> {
-    const target = conversationTarget(agent)
+    const target = conversationTarget(agent, (await this.answeredRoute).stateOf(agent.session))
     const settings = this.effectiveConfig()
     const config: SummaryConfig = target === undefined
       ? settings
@@ -528,7 +561,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     if (preferredRoute === undefined) {
       // No route at all is a configuration failure, not a route fault: never
       // count it toward a circuit or hide its actionable message.
-      return summarizeWithLlm(this.ctx, preferred, input, agent, signal)
+      return summarizeWithLlm(this.ctx, preferred, input, agent, signal, undefined, target)
     }
     const fallback: SummaryConfig | undefined = target === undefined
       ? undefined
@@ -568,6 +601,7 @@ export class BasicCompactionEngine extends CompactionEngine {
       const invocation = await this.summarizerInvocation(
         active,
         agent,
+        target,
         settings.summarizerUnknownWindowTokens,
         signal,
       )
@@ -578,6 +612,7 @@ export class BasicCompactionEngine extends CompactionEngine {
         agent,
         signal,
         invocation.framing,
+        target,
       )
       activeState.failures = 0
       activeState.open = false
@@ -618,6 +653,7 @@ export class BasicCompactionEngine extends CompactionEngine {
    * attempted route, including the escalated session route.
    * @param config - requested summary route and configured generation cap.
    * @param agent - supplies routed-model history, fallback model, and session id.
+   * @param conversation - route that last answered, used when no seat names a route.
    * @param unknownWindowTokens - conservative replay budget for an unresolved window.
    * @param signal - optional cancellation forwarded to the adapter.
    * @returns the route's effective config and its replay framing.
@@ -625,6 +661,7 @@ export class BasicCompactionEngine extends CompactionEngine {
   private async summarizerInvocation(
     config: SummaryConfig,
     agent: Agent,
+    conversation: SummaryRoute | undefined,
     unknownWindowTokens: number,
     signal?: AbortSignal,
   ): Promise<{ config: SummaryConfig; framing: SummarizationFraming }> {
@@ -634,7 +671,7 @@ export class BasicCompactionEngine extends CompactionEngine {
       inputBudgetTokens: unknownWindowTokens,
       unknownWindow: true,
     }
-    const target = resolveSummarizationTarget(config, agent)
+    const target = resolveSummarizationTarget(config, agent, conversation)
     if (target === undefined) return { config, framing: conservative }
     try {
       const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
@@ -747,50 +784,70 @@ export class BasicCompactionEngine extends CompactionEngine {
     trigger: CompactionTrigger,
     signal: AbortSignal,
   ): Promise<CompactionResult | null> {
-    const target = routedTarget(agent.session)
-    if (target === undefined) return null
-    const policy = resolveTargetPolicy(this.effectiveConfig(), target)
-    const meter = this.ctx.tokenMeter
-    let measurement = meter.measure(agent.session)
+    const header = agent.session.requestHeader()
+    if (header === undefined || routedTarget(agent.session) === undefined) return null
     switch (trigger) {
-      case 'context-overflow':
-        break
       case 'pressure':
-        break
+        return this.compactPressure(agent, header, signal, false)
+      case 'context-overflow': {
+        // Overflow always qualifies; land the model-free pass, then attempt the
+        // one balanced reduction a safe range allows.
+        const target = header.config
+        const meter = this.ctx.tokenMeter
+        // Pruning is optional so compaction-basic remains independently composable.
+        this.ctx.get('toolResultPruner')?.pruneSession(agent.session)
+        const measurement = meter.measure(agent.session)
+        const range = selectCompactableRange(
+          agent.session,
+          measurement,
+          0,
+          this.pinLeading(agent.session),
+        )
+        if (range === null) {
+          // Overflow ignores the pressure non-relief circuit and always attempts
+          // the one balanced reduction it can. When no safe range exists, say so
+          // and let the original provider overflow error stand rather than
+          // reporting a silent success.
+          this.ctx.logger.warn(
+            'context-overflow compaction: no safe replacement range for '
+            + `${target.provider}/${target.model}; the original request error stands`,
+          )
+          return null
+        }
+        return this.compactRegion(range.start, range.end, agent, signal)
+      }
       /* v8 ignore next -- closed-union exhaustiveness guard */
       default:
         assertNever(trigger, 'compaction trigger')
     }
+  }
 
+  /**
+   * Price the proposed header and compact under its pressure policy. A model
+   * switch requires the remaining history to land below the new route's
+   * threshold, so a failed or insufficient compaction is a switch refusal.
+   * The step-pressure checkpoint-only guard does not apply to a switch: the
+   * previous route re-summarises a checkpoint when that can clear the
+   * destination threshold, still bounded by `compactionRetries`, and a failed
+   * or non-shrinking summary refuses the switch instead of committing a stub.
+   * @param agent - agent whose surface is measured.
+   * @param header - proposed or current durable request envelope.
+   * @param signal - live turn cancellation signal.
+   * @param requireBelowThreshold - whether a switch must prove the result below threshold.
+   * @returns the latest summary compaction result, or `null` when no summary ran.
+   */
+  private async compactPressure(
+    agent: Agent,
+    header: EpochHeader,
+    signal: AbortSignal,
+    requireBelowThreshold: boolean,
+  ): Promise<CompactionResult | null> {
+    const target = header.config
+    const policy = resolveTargetPolicy(this.effectiveConfig(), target)
+    const meter = this.ctx.tokenMeter
+    let measurement = meter.measure(agent.session, header)
     // Pruning is optional so compaction-basic remains independently composable.
-    // Overflow always qualifies; pressure first resolves the routed model's
-    // capacity and checks its target-specific threshold.
     const prune = this.ctx.get('toolResultPruner')
-
-    if (trigger === 'context-overflow') {
-      if (prune !== undefined) {
-        prune.pruneSession(agent.session)
-        measurement = meter.measure(agent.session)
-      }
-      const range = selectCompactableRange(
-        agent.session,
-        measurement,
-        0,
-        this.pinLeading(agent.session),
-      )
-      if (range === null) {
-        // Overflow ignores the pressure non-relief circuit and always attempts
-        // the one balanced reduction it can. When no safe range exists, say so
-        // and let the original provider overflow error stand rather than
-        // reporting a silent success.
-        this.ctx.logger.warn(
-          'context-overflow compaction: no safe replacement range for '
-          + `${target.provider}/${target.model}; the original request error stands`,
-        )
-        return null
-      }
-      return this.compactRegion(range.start, range.end, agent, signal)
-    }
 
     const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
     assertNoActiveCompaction(agent.session, 'automatic pressure compaction')
@@ -806,7 +863,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     const spec = resolveCompactSpec(
       policy,
       promptBudget,
-      reservedCompletionTokens(agent, info),
+      reservedCompletionTokens(header, info.defaultMaxTokens),
     )
     if (measurement.totalTokens < spec.thresholdTokens) {
       this.nonReliefSelections.delete(agent.session)
@@ -818,7 +875,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     if (prune !== undefined) {
       const beforePruneTokens = measurement.totalTokens
       prune.pruneSession(agent.session)
-      measurement = meter.measure(agent.session)
+      measurement = meter.measure(agent.session, header)
       // Successful prune progress invalidates the previous range's proof even
       // when pressure remains above threshold.
       /* v8 ignore else -- an unchanged prune leaves the prior non-relief proof valid. */
@@ -842,9 +899,11 @@ export class BasicCompactionEngine extends CompactionEngine {
       if (range === null) {
         this.nonReliefSelections.delete(agent.session)
         /* v8 ignore else -- concrete replacement preserves a compactable checkpoint; subclass hooks cannot mutate it. */
-        if (result === null) return null
-        /* v8 ignore next -- paired with the defensive post-success branch above. */
-        break
+        if (result === null && !requireBelowThreshold) return null
+        throw new Error(
+          'no safe compaction range can reduce context below threshold '
+          + `(${measurement.totalTokens} estimated tokens >= threshold ${spec.thresholdTokens})`,
+        )
       }
       // A checkpoint-only range re-summarises derived content (loss compounds)
       // and a range whose removal still leaves the surface above threshold
@@ -855,7 +914,15 @@ export class BasicCompactionEngine extends CompactionEngine {
       const rangeTokens = pricedRangeTokens(measurement.nodes, range.start, range.end)
       const projectedTokens = measurement.totalTokens - rangeTokens
       const checkpointOnly = isCheckpointOnlyRange(agent.session, measurement.nodes, range.start, range.end)
-      const nonRelieving = checkpointOnly || projectedTokens >= spec.thresholdTokens
+      // The checkpoint-only guard is a step-pressure retry economy: replacing a
+      // replacement yields a like-sized replacement, so paying for it compounds
+      // loss without relieving pressure. A model switch is an explicit operator
+      // request for a different route's window, so the previous route may
+      // re-summarise a checkpoint when removing it can actually clear the
+      // destination threshold (`projectedTokens < thresholdTokens`); a
+      // checkpoint-only range that still cannot clear it stays non-relieving.
+      const checkpointNonRelief = checkpointOnly && !requireBelowThreshold
+      const nonRelieving = checkpointNonRelief || projectedTokens >= spec.thresholdTokens
       const proof: NonReliefSelectionState = {
         targetKey,
         thresholdTokens: spec.thresholdTokens,
@@ -880,11 +947,21 @@ export class BasicCompactionEngine extends CompactionEngine {
           + `${range.start}-${range.end} (${rangeTokens} removable of ${measurement.totalTokens} tokens;`
           + ` projected ${projectedTokens} >= threshold ${spec.thresholdTokens})`,
         )
+        // A switch must prove the destination is below threshold; an unchanged
+        // non-relieving range cannot get there, so refusing is the only honest
+        // answer (returning a partial result would commit the destination over
+        // capacity).
+        if (requireBelowThreshold) {
+          throw new Error(
+            'no safe compaction range can reduce context below threshold '
+            + `(${measurement.totalTokens} estimated tokens >= threshold ${spec.thresholdTokens})`,
+          )
+        }
         return result
       } else {
         this.nonReliefSelections.set(agent.session, proof)
       }
-      if (checkpointOnly || (attempt > 0 && nonRelieving)) {
+      if (checkpointNonRelief || (attempt > 0 && nonRelieving)) {
         this.warnCannotRelieve(targetKey, {
           totalTokens: measurement.totalTokens,
           thresholdTokens: spec.thresholdTokens,
@@ -892,13 +969,25 @@ export class BasicCompactionEngine extends CompactionEngine {
           retainTokens: spec.retainTokens,
           checkpointOnly,
         })
+        if (requireBelowThreshold) {
+          throw new Error(
+            'no safe compaction range can reduce context below threshold '
+            + `(${measurement.totalTokens} estimated tokens >= threshold ${spec.thresholdTokens})`,
+          )
+        }
         return result
       }
-      result = await this.compactRegion(range.start, range.end, agent, signal)
+      // A model switch may not paper a failed or non-shrinking summary over
+      // with a mechanical stub: the previous route keeps the session intact,
+      // so a refused switch (MODEL_SWITCH_COMPACTION_FAILED) is the safe
+      // outcome. Step pressure keeps the stub so the session stays promptable.
+      result = await this.compactRegion(range.start, range.end, agent, signal, {
+        allowMechanicalFallback: !requireBelowThreshold,
+      })
       // A successful compaction is progress: the next cheap pass must re-prove
       // any non-relief instead of inheriting the previous range's suppression.
       this.nonReliefSelections.delete(agent.session)
-      measurement = meter.measure(agent.session)
+      measurement = meter.measure(agent.session, header)
       if (measurement.totalTokens < spec.thresholdTokens) return result
     }
 
@@ -936,6 +1025,9 @@ export class BasicCompactionEngine extends CompactionEngine {
    * @param end - inclusive last surface-node seq.
    * @param agent - owner of the target session, used by the summarizer.
    * @param signal - optional summarization cancellation signal.
+   * @param options - transaction switches; `allowMechanicalFallback` defaults to
+   *   `true` and stays `false` for model-switch compaction, where a failed
+   *   summary must refuse the switch instead of committing a mechanical stub.
    * @returns the successful durable compaction result.
    */
   override async compactRegion(
@@ -943,6 +1035,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     end: SessionSeq,
     agent: Agent,
     signal?: AbortSignal,
+    options: { allowMechanicalFallback?: boolean } = {},
   ): Promise<CompactionResult> {
     return compactSurfaceRegion(
       this.regionDependencies(),
@@ -950,7 +1043,11 @@ export class BasicCompactionEngine extends CompactionEngine {
       start,
       end,
       agent,
-      { owner: 'current-turn', stability: 'whole-surface', allowMechanicalFallback: true },
+      {
+        owner: 'current-turn',
+        stability: 'whole-surface',
+        allowMechanicalFallback: options.allowMechanicalFallback ?? true,
+      },
       signal,
     )
   }

@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest'
-import { deliverSubagentPrompt } from '@deepseek-ai/dsh-subagent/internal'
 
 import { runCouncil } from '../src/core/engine.ts'
 import { parseFactSheets, serviceEvidenceQueue } from '../src/core/broker.ts'
@@ -86,12 +85,12 @@ function makeCtx(script: string[]) {
     tools: { get: () => undefined },
     agents: { get: () => undefined },
     subagents: {
-      startContinuable: async (spec: { label: string; request?: { prompt?: Array<{ text?: string }> } }) => {
+      startActivation: async (spec: { label: string; delivery?: string; prompt?: Array<{ text?: string }> }) => {
         spawnSeq += 1
-        spawnedPrompts.push(spec.request?.prompt?.map(p => p.text ?? '').join('') ?? '')
-        return { childId: `child-${String(spawnSeq).padStart(4, '0')}-aaaa-bbbb-cccc-dddddddddddd` }
+        spawnedPrompts.push(spec.prompt?.map(p => p.text ?? '').join('') ?? '')
+        return { childId: `child-${String(spawnSeq).padStart(4, '0')}-aaaa-bbbb-cccc-dddddddddddd`, name: spec.label, dispose: async () => undefined, result: Promise.resolve({}) }
       },
-      [deliverSubagentPrompt]: async () => undefined,
+      sendMessage: async () => undefined,
       drainContinuableChildren: vi.fn(async () => undefined),
     },
     logger: { warn: vi.fn(), info: vi.fn() },
@@ -360,7 +359,7 @@ describe('broker miss is named and recoverable', () => {
       },
       agents: { get: () => undefined },
       subagents: {
-        startContinuable: async () => ({ childId: 'child-broker-scaled-timeout' }),
+        startActivation: async () => ({ childId: 'child-broker-scaled-timeout', name: 'broker', dispose: async () => undefined, result: Promise.resolve({}) }),
         drainContinuableChildren: vi.fn(async () => undefined),
       },
       logger: { warn: vi.fn(), info: vi.fn() },

@@ -19,7 +19,7 @@ async function harness(pageSize?: number): Promise<{ ctx: Context; remote: TestS
   await ctx.plugin(AgentLoop)
   return {
     ctx,
-    remote: createSessionTestRemote(ctx, {
+    remote: await createSessionTestRemote(ctx, {
       defaultModelSelection: () => ({ provider: 'p', model: 'm' }),
       cwd: '/tmp',
       ...(pageSize === undefined ? {} : { listPageSize: pageSize }),
@@ -124,8 +124,10 @@ describe('session.list windowing', () => {
     expect(row?.projections?.values.agentPreset).toBe('minimal')
     expect(row?.projections?.values.sessionListMetadata).toEqual({ blank: false, lastPromptAt: 6 })
     expect('contextLens' in (row?.projections?.values ?? {})).toBe(false)
-    // The Context Insights dashboard reads contextTimeline from list rows.
-    expect(row?.projections?.values.contextTimeline).toEqual([{ huge: 'y'.repeat(2048) }])
+    // The Context Insights dashboard reads contextTimeline from list rows. The projection key is
+    // supplied by the dsh-context dashboard integration, not the core projection map, so read it reflectively.
+    expect('contextTimeline' in (row?.projections?.values ?? {})).toBe(true)
+    expect(Reflect.get(row?.projections?.values ?? {}, 'contextTimeline')).toEqual([{ huge: 'y'.repeat(2048) }])
     expect('titleInput' in (row?.projections?.values ?? {})).toBe(false)
   })
 

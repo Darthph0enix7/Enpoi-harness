@@ -25,10 +25,11 @@ import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-subagent'
+import type {} from '@deepseek-ai/dsh-user-approval/types'
 import type { SubagentRunEndInfo, SubagentRunId, SubagentRunInfo } from '@deepseek-ai/dsh-subagent'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { z } from 'zod'
-import type { ExecutionStateProjectionState, SessionDigestFailure, SessionDigestInjection, SessionDigestRequest, SessionDigestSubagent, SessionDigestToolCall, SessionDigestValue, SessionExecutionStateValue, SessionLatch, SessionModelSelection, SessionParticipantAction, SessionPendingApproval, SessionPendingAsk, SessionQuestionItem, SessionTurnTerminal } from './types.ts'
+import type { ExecutionStateProjectionState, ModelSelectionProjectionState, SessionDigestFailure, SessionDigestInjection, SessionDigestRequest, SessionDigestSubagent, SessionDigestToolCall, SessionDigestValue, SessionExecutionStateValue, SessionLatch, SessionModelSelection, SessionParticipantAction, SessionPendingApproval, SessionPendingAsk, SessionQuestionItem, SessionTurnTerminal } from './types.ts'
 
 /** Bounded reverse window the digest scans for tool traffic, injections, and the spawn catalog. */
 const DIGEST_SCAN_EVENTS = 1000
@@ -391,7 +392,7 @@ export class SessionExecutionStateReader {
 
   /** The durable latch projection for one attached Session. */
   private requireProjection(session: Session): ExecutionStateProjectionState {
-    const state = this.ctx.sessionProjections.stateOf(session, 'executionState')
+    const state = this.ctx.sessionProjections.stateOf(session, 'executionState') as ExecutionStateProjectionState | undefined
     if (state === undefined) {
       throw new RemoteError(
         'gateway/internal',
@@ -429,7 +430,7 @@ export class SessionExecutionStateReader {
     for (const id of scopes) {
       const session = this.ctx.sessions.get(id)
       if (session === undefined) continue
-      const state = id === sessionId ? projection : this.ctx.sessionProjections.stateOf(session, 'executionState')
+      const state = id === sessionId ? projection : this.ctx.sessionProjections.stateOf(session, 'executionState') as ExecutionStateProjectionState | undefined
       if (state === undefined) continue
       for (const ask of state.pendingApprovals) {
         asks.push({
@@ -457,7 +458,7 @@ export class SessionExecutionStateReader {
 
   /** The Session's current selection: durable selection first, deployment default last. */
   private modelOf(session: Session): SessionModelSelection | undefined {
-    const state = this.ctx.sessionProjections.stateOf(session, 'modelSelection')
+    const state = this.ctx.sessionProjections.stateOf(session, 'modelSelection') as ModelSelectionProjectionState | undefined
     const picked = state === undefined ? undefined : state.pending ?? state.lastUsed ?? undefined
     if (picked !== undefined) return selectionOf(picked)
     return selectionOf(this.ctx.agentDefaultModel.currentSelection())

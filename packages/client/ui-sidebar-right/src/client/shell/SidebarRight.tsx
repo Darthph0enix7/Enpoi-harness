@@ -9,9 +9,11 @@
  *
  * The panel stays mounted while collapsed, translated off the frame's right
  * edge, so opening and closing are one gesture in both presentations: a slide
- * from and to that edge. Normal presentation moves the frame's tracks with
- * the panel. A fullscreen opening reserves its underlying track only after
- * the panel covers the frame, without animating those hidden columns.
+ * from and to that edge. An item mounted by the opening, such as the first tab
+ * of an empty column, starts at that edge, so it joins the slide. Normal
+ * presentation moves the frame's tracks with the panel. A fullscreen opening
+ * reserves its underlying track only after the panel covers the frame, without
+ * animating those hidden columns.
  *
  * The editor pane and its divider live inside the panel box, as one flex row:
  * the pane keeps its preferred width, the seam its 5px divider, and the docked
@@ -40,30 +42,30 @@
  * domain follows each session's store commits, including sessions off screen.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode, RefObject } from 'react'
-import { createPortal } from 'react-dom'
+import type { CSSProperties, ReactNode, RefObject } from 'react'
+import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { IconChevronLeftOutlineRegular, Tooltip, useBackHandler } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
   HostObservable, InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore,
 } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '../contract/slots.ts'
-import type { DockIntents, DockMode, FloatRect, TabId, TabRecord, TabRenderer } from '@deepseek-ai/dsh-client-ui-dockkit'
-import { canSplit, dockPaneIds, DockSurface, findContentTab, findPaneContentTab, FloatLayer, getPane } from '@deepseek-ai/dsh-client-ui-dockkit'
+import type { DockIntents, DockMode, DockSurfaceProps, FloatRect, TabId, TabRecord, TabRenderer } from '@deepseek-ai/dsh-client-ui-dockkit'
+import { canSplit, dockPaneIds, DockLayout, findContentTab, findPaneContentTab, getPane } from '@deepseek-ai/dsh-client-ui-dockkit'
 import type { HalvesFit, LayoutState, PaneId } from '@deepseek-ai/dsh-client-ui-dockkit'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { GUIDE_KIND, pageAddress } from '../contract/seed.ts'
+import { GUIDE_KIND, isContentTab, pageAddress } from '../contract/seed.ts'
 import { dockLabels } from '../labels.ts'
 import { clampEditorWidth, EDITOR_WIDTH_MIN, resolveRailOpen } from '../rail.ts'
 import type { SidebarRightRailState } from '../rail.ts'
-import type { SidebarRightOpenTabOptions } from '../service.ts'
+import type { SidebarRightFlash, SidebarRightOpenTabOptions } from '../service.ts'
 import type { SidebarRightRailItem, SidebarRightTabDefinition } from '../tab-registry.ts'
 import type { createSidebarRightStore, SurfaceState } from '../stores.ts'
 import { canCloseTab } from '../stores.ts'
 import type { TabOccurrence } from '../tab-domain.ts'
 import type { SidebarRightTabNavigation } from '../contract/slots.ts'
 import type { TabHookContext } from '../tab-info.ts'
-import { closeWithPaneFocus, openWithPaneFocus } from './close-focus.ts'
+import { flashPane } from './flash.ts'
 import { seatLeaveReports } from './leave-report.ts'
 import css from './SidebarRight.module.css'
 
@@ -71,7 +73,7 @@ import css from './SidebarRight.module.css'
 type Store = PropsStore<ReturnType<typeof createSidebarRightStore>>
 
 /** The child seats this component renders. */
-type Children = PropsRenderSlots<'sidebar.right.pane.tab' | 'sidebar.right.pane.tab.title' | 'sidebar.right.tab.menu.item'>
+type Children = PropsRenderSlots<'sidebar.right.pane.tab' | 'sidebar.right.pane.tab.title'>
 
 /** What the panel reports to the frame: drawn or not, and whether it wants a track. */
 export interface SidebarRightPresentation {
@@ -94,27 +96,21 @@ export interface SidebarRightInjected {
    */
   readonly syncPresentation: (presentation: SidebarRightPresentation) => void
   /**
-   * Publish this seat's session, actions, and the store's surfaces to `ctx.sidebarRight`.
+   * Record this seat's room rule for `ctx.sidebarRight`'s splits, replacing its previous one.
    *
-   * The service is root-scoped and cannot read a per-entry store, so the only
-   * honest source is the mounted seat. Held for as long as the seat is mounted.
-   * @param binding - what a command needs to act on this session, and what a tab's own action needs to act on its.
-   * @returns a release callback.
+   * The docking kit measures its panes after it renders; the seat forwards each
+   * reading, and the service applies it when it splits this seat's Session.
+   * @param canSplitPane - whether two working halves of a docked pane would fit; unmeasured panes fit.
    */
-  readonly bindService: (binding: {
-    sessionId: SessionId
-    actions: Store['actions']
-    /** Every session's surface as last committed; the mounted one is `surfaces[sessionId]`. */
-    surfaces: Readonly<Record<string, SurfaceState>>
-    /** The room rule's verdict for a docked pane, as the kit last measured it. */
-    canSplitPane: (paneId: PaneId) => boolean
-    /** Commit a keyboard/menu close and retain focus on a surviving visible pane. */
-    closeWithFocus: (paneId: PaneId, close: () => void) => void
-    /** Commit a page operation and focus the pane it selects. */
-    openWithFocus: (open: () => PaneId | undefined) => void
-    /** Fullscreen is forced by the compact shell or room fallback; toggling it collapses instead of switching mode. */
-    autoFullscreen?: boolean
-  }) => () => void
+  readonly measureRoom: (canSplitPane: (paneId: PaneId) => boolean) => void
+  /**
+   * Record whether the frame width this seat renders at presents an expanded panel fullscreen automatically.
+   *
+   * The fullscreen command reads the latest report: while it holds, the command
+   * closes the panel instead of switching its recorded mode.
+   * @param autoFullscreen - whether the frame is narrower than the automatic fullscreen width.
+   */
+  readonly reportAutoFullscreen: (autoFullscreen: boolean) => void
   /**
    * The navigation face's `openTab`, for the strip's add control: a new tab is
    * the guide opened by kind, through the same path as every other open.
@@ -146,6 +142,7 @@ export interface SidebarRightInjected {
   /** Close through the resource owner's cleanup handler. */
   readonly closeTab: (tabId: TabId) => void
   readonly hooks: {
+    readonly contextMenuTarget: HostObservable<ContextMenuTarget | null>
     readonly shortcuts: HostObservable<readonly ShortcutCatalogEntry[]>
     readonly tabTypes: HostObservable<readonly SidebarRightTabDefinition[]>
     /** One entry per page kind offering a guide box; what the rail draws. */
@@ -154,6 +151,8 @@ export interface SidebarRightInjected {
     readonly rail: HostObservable<SidebarRightRailState>
     /** Compact-only presentation: whether the operator explicitly opened a surface. */
     readonly compactOpen: HostObservable<boolean>
+    /** This Session's latest request to make the pane holding a revealed tab glow. */
+    readonly flash: HostObservable<SidebarRightFlash | undefined>
   }
   readonly keyedHooks: {
     readonly tabNavigation: (key: string) => HostObservable<SidebarRightTabNavigation>
@@ -179,12 +178,15 @@ interface PanelProps {
   readonly renderSlot: Children['renderSlot']
   readonly openTab: SidebarRightInjected['openTab']
   readonly closeTab: SidebarRightInjected['closeTab']
+  readonly getTabTriggerProps: NonNullable<DockSurfaceProps['getTabTriggerProps']>
+  readonly tabMenuOpen: boolean
   readonly splitPane: SidebarRightInjected['splitPane']
   readonly toggleFullscreen: SidebarRightInjected['toggleFullscreen']
   readonly shortcuts: readonly ShortcutCatalogEntry[]
   readonly useTabTypes: RightbarSeatProps['useTabTypes']
   readonly useTabNavigation: RightbarSeatProps['useTabNavigation']
   readonly useStore: Store['useStore']
+  readonly useFlash: RightbarSeatProps['useFlash']
   readonly occurrence: SidebarRightInjected['occurrence']
   readonly fullscreen: boolean
   /** This seat's view is the selected Conversation. */
@@ -228,6 +230,10 @@ export function intentsFor(sessionId: SessionId, actions: Store['actions'], open
   }
 }
 
+function retainsBody(tab: TabRecord, definition: SidebarRightTabDefinition | undefined): boolean {
+  return definition !== undefined && (definition.keepMounted === true || isContentTab(tab))
+}
+
 /** One tab's slot dispatch: which seat, and what to render when no type registered. */
 interface TabSlotProps extends Pick<PanelProps, 'renderSlot' | 'occurrence' | 'useTabTypes' | 'useTabNavigation' | 'useStore' | 'fullscreen' | 'active' | 'retainTab' | 'shortcuts'> {
   readonly tab: TabRecord
@@ -243,8 +249,8 @@ function TabSlot({
 }: TabSlotProps): ReactNode {
   const { id, signal, tabActions } = occurrence(tab)
   const definition = useTabTypes(types => types.find(definition => definition.kind === tab.kind))
-  const retained = seat === 'sidebar.right.pane.tab' && definition?.keepMounted === true
-  useLayoutEffect(() => (retained ? retainTab(tab.id, signal) : undefined), [retained, retainTab, tab.id, signal])
+  const retained = seat === 'sidebar.right.pane.tab' && retainsBody(tab, definition)
+  useLayoutEffect(() => retained ? retainTab(tab.id, signal) : undefined, [retained, retainTab, tab.id, signal])
   const hookContext = useMemo((): TabHookContext => ({
     tabId: tab.id,
     shortcuts,
@@ -258,9 +264,10 @@ function TabSlot({
   }), [tab.id, seat, fullscreen, active, signal, tabActions, useStore, useTabNavigation, shortcuts])
   const content = renderSlot(seat, {}, { entryKey: definition?.id ?? tab.kind, fallback, hookContext })
   return seat === 'sidebar.right.pane.tab.title'
-    ? <span className={css.tabTitle} data-sidebar-right-tab={tab.id} data-sidebar-right-occurrence={id}>{content}</span>
+    ? <span key={id} className={css.tabTitle} data-sidebar-right-tab={tab.id} data-sidebar-right-occurrence={id}>{content}</span>
     : (
       <div
+        key={id}
         className={css.tabBody}
         data-sidebar-right-tab={tab.id}
         data-sidebar-right-occurrence={id}
@@ -348,23 +355,26 @@ function BottomTerminalGlyph(): ReactNode {
  * collapse control and the panel has no header of its own.
  */
 function PanelChrome({
-  fullscreen, autoFullscreen, actions, sessionId, onCloseForced, t,
+  fullscreen, autoFullscreen, actions, sessionId, onCloseForced, shortcuts, t,
 }: {
   readonly fullscreen: boolean
   readonly autoFullscreen: boolean
   readonly actions: Store['actions']
   readonly sessionId: SessionId
   readonly onCloseForced: (() => void) | undefined
+  readonly shortcuts: readonly ShortcutCatalogEntry[]
   readonly t: RightbarSeatProps['t']
 }): ReactNode {
   const next: DockMode = fullscreen ? 'push' : 'fullscreen'
   const modeLabel = fullscreen ? t('chrome.exitFullscreen') : t('chrome.toFullscreen')
+  const fullscreenShortcut = shortcuts.find(entry => entry.id === 'pane.fullscreen.toggle')
   return (
-    <Tooltip label={modeLabel} side="bottom" delayMs={500}>
+    <Tooltip label={modeLabel} shortcutKeys={fullscreenShortcut?.keys} side="bottom" delayMs={500}>
       <button
         type="button"
         className={css.iconButton}
         aria-label={modeLabel}
+        aria-keyshortcuts={fullscreenShortcut?.aria}
         data-sidebar-right-mode={next}
         onClick={() => {
           if (fullscreen && autoFullscreen) {
@@ -388,7 +398,7 @@ function PanelChrome({
  * never hides, with or without the panel.
  */
 export function Rail({
-  items, active, fullscreen, autoFullscreen, actions, sessionId, onSelect, onCloseForced, t,
+  items, active, fullscreen, autoFullscreen, actions, sessionId, onSelect, onCloseForced, shortcuts = [], t,
 }: {
   readonly items: readonly SidebarRightRailItem[]
   readonly active: string | undefined
@@ -401,6 +411,7 @@ export function Rail({
   readonly onSelect: (kind: string) => void
   /** A forced fullscreen close clears the rail intent as well as collapsing. */
   readonly onCloseForced?: (() => void) | undefined
+  readonly shortcuts?: readonly ShortcutCatalogEntry[]
   readonly t: RightbarSeatProps['t']
 }): ReactNode {
   // enpoi: the rail's stylesheet reserves its 44px strip on the centre column
@@ -459,6 +470,7 @@ export function Rail({
             actions={actions}
             sessionId={sessionId}
             onCloseForced={onCloseForced}
+            shortcuts={shortcuts}
             t={t}
           />
         )}
@@ -495,23 +507,53 @@ interface EditorSplit {
  */
 function SidebarPanel(panel: PanelProps & {
   readonly width: number
+  readonly mobile: boolean
   readonly panelRef: RefObject<HTMLDivElement>
   readonly editor: EditorSplit
 }): ReactNode {
-  const { sessionId, surface, actions, t, renderSlot, openTab, width, reportRoom, fullscreen, panelRef, editor } = panel
+  const { sessionId, surface, actions, t, openTab, width, mobile, reportRoom, fullscreen, panelRef, editor } = panel
   const { expanded } = surface.layout
+  const types = panel.useTabTypes(value => value)
+  const flash = panel.useFlash(value => value)
+  // Each request plays at most once, and only on screen: the request current
+  // when the panel mounts, or one arriving while its Session is hidden, is
+  // already past. Hiding the Session ends a glow in progress.
+  const played = useRef(flash?.serial)
+  // The glow is DOM-only: the docking kit owns the pane elements it marks.
+  useLayoutEffect(() => {
+    if (flash === undefined || flash.serial === played.current) return undefined
+    played.current = flash.serial
+    return panel.active ? flashPane(panelRef.current, flash) : undefined
+  }, [flash, panel.active, panelRef])
+  // True from the render that opens the on-screen panel until a transition in
+  // it ends, the panel closes, or it leaves the screen, which cancels the
+  // slide; the stylesheet starts items mounted meanwhile at the closed position.
+  const [opened, setOpened] = useState(expanded)
+  const [opening, setOpening] = useState(false)
+  if (opened !== expanded) {
+    setOpened(expanded)
+    setOpening(expanded && panel.active)
+  } else if (opening && !panel.active) {
+    setOpening(false)
+  }
+  const panelWidth = fullscreen ? (mobile ? '100%' : 'calc(100vw + 1px)') : `${Math.max(0, width - RAIL_WIDTH)}px`
   return (
     <div
       ref={panelRef}
       className={css.panel}
-      style={{ right: fullscreen ? 0 : RAIL_WIDTH, width: fullscreen ? '100%' : Math.max(0, width - RAIL_WIDTH) }}
+      style={{
+        right: fullscreen ? 0 : RAIL_WIDTH,
+        width: panelWidth,
+        '--dsh-sidebar-right-panel-width': panelWidth,
+      } as CSSProperties}
+      data-sidebar-right-session={sessionId}
       data-sidebar-right-panel={fullscreen ? 'fullscreen' : 'push'}
       data-sidebar-right-open={expanded || undefined}
+      data-sidebar-right-opening={opening || undefined}
       data-sidebar-right-single={editor.single || undefined}
-      // Off-edge is out of reach: the stylesheet's visibility flip takes the
-      // hidden box out of the tab order, and this takes it out of the
-      // accessibility tree.
-      aria-hidden={!expanded || undefined}
+      onTransitionEnd={opening ? () => { setOpening(false) } : undefined}
+      // Dockkit hides individual docked hosts; floating descendants remain accessible.
+      aria-hidden={(!expanded && surface.layout.floats.length === 0) || undefined}
     >
       {(editor.mounted || editor.single) && (
         <EditorPane
@@ -536,7 +578,7 @@ function SidebarPanel(panel: PanelProps & {
         data-sidebar-right-body
         data-sidebar-right-body-single={editor.single || undefined}
       >
-        <DockSurface
+        <DockLayout
           state={surface.layout}
           canSplit={canSplit(surface.layout) && dockPaneIds(surface.layout).length < 2}
           hideSplitWhenBlocked
@@ -548,8 +590,10 @@ function SidebarPanel(panel: PanelProps & {
           labels={dockLabels(t)}
           renderTab={bodiesFor(panel)}
           renderTabTitle={titlesFor(panel)}
-          renderTabMenuItems={(tab, dismiss) =>
-            renderSlot('sidebar.right.tab.menu.item', { tab, dismiss })}
+          active={panel.active}
+          keepMounted={tab => retainsBody(tab, types.find(type => type.kind === tab.kind))}
+          getTabTriggerProps={panel.getTabTriggerProps}
+          tabMenuOpen={panel.tabMenuOpen}
           onRoom={reportRoom}
         />
       </div>
@@ -686,25 +730,6 @@ function EditorDivider({ width, open, live, onPreview, onCommit }: {
   )
 }
 
-/** Portal the floating layer out of whichever seat rendered it. */
-function Floats(panel: PanelProps): ReactNode {
-  const { sessionId, surface, actions, t, openTab } = panel
-  if (surface.layout.floats.length === 0) return null
-  return createPortal(
-    <div className={css.floatHost} data-sidebar-right-float-host>
-      <FloatLayer
-        state={surface.layout}
-        canCloseTab={tabId => canCloseTab(surface, tabId)}
-        intents={intentsFor(sessionId, actions, openTab, panel.closeTab, panel.splitPane)}
-        labels={dockLabels(t)}
-        renderTab={bodiesFor(panel)}
-        renderTabTitle={titlesFor(panel)}
-      />
-    </div>,
-    document.body,
-  )
-}
-
 // enpoi: geometry of the rail and the editor pane beside the panel.
 /** Width of the always-visible rail, in px; mirrors the stylesheet. */
 const RAIL_WIDTH = 44
@@ -724,19 +749,24 @@ const EDITOR_RESIZE_MARKER = 'data-sidebar-right-editor-resizing'
 
 /**
  * The right column's occupant: the rail (always), the panel it opens, the
- * editor pane beside the panel, and the floating layer. It is also where the
- * frame learns the panel's presentation, and where `ctx.sidebarRight` learns
- * which session it is acting on, because this is the seat that knows both.
+ * editor pane beside the panel, and stable tab containers, docked or floating.
+ * It is also where the frame learns the panel's presentation, because this is
+ * the seat that knows it. `ctx.sidebarRight` names the on-screen Session
+ * itself; this seat reports only what it renders with: the room its kit
+ * measured and the automatic fullscreen rule of its frame width.
  */
 export function RightbarSeat({
-  sessionId, width, canShow, mobile, useStore, actions, t, renderSlot, syncPresentation, bindService, openTab, closeTab,
-  selectKind, setEditorWidth, setOpen, setCompactOpen, useTabTypes, useTabNavigation, useRail, useRailItems,
-  useCompactOpen, occurrence, retainTab, active, useShortcuts, splitPane, toggleFullscreen,
+  sessionId, width, viewportWidth = 1440, canShow, mobile = false, useStore, actions, t, renderSlot,
+  syncPresentation, measureRoom, reportAutoFullscreen, openTab, closeTab,
+  useContextMenu, useContextMenuTarget, selectKind, setEditorWidth, setOpen, setCompactOpen,
+  useTabTypes, useTabNavigation, useRail, useRailItems, useCompactOpen, useFlash,
+  occurrence, retainTab, active, useShortcuts, splitPane, toggleFullscreen,
 }: RightbarSeatProps): ReactNode {
+  const { getTriggerProps } = useContextMenu()
+  const getTabTriggerProps: PanelProps['getTabTriggerProps'] = (tab, paneId, handlers) =>
+    getTriggerProps({ kind: 'tab', value: { sessionId, tab, paneId } }, handlers)
   // One store instance per session, so this map holds this session's surface.
-  // The binding published below serves the public face's commands on the
-  // mounted session; a tab's own actions route through the controller's
-  // adopted stores instead.
+  const tabMenuOpen = useContextMenuTarget(target => target?.kind === 'tab' && target.value.sessionId === sessionId)
   const shortcuts = useShortcuts(entries => entries)
   const surfaces = useStore(state => state.bySession)
   const surface = surfaces[sessionId]
@@ -766,14 +796,15 @@ export function RightbarSeat({
   // A push that cannot claim its normal column falls back to the fullscreen
   // overlay instead of collapsing the panel or resetting the operator's mode.
   const overlayFallback = shown && !mobile && !canShow
-  const fullscreen = mobile || presentedSurface?.layout.mode === 'fullscreen' || overlayFallback
-  const forcedFullscreen = mobile || overlayFallback
+  const autoFullscreen = mobile || viewportWidth < 768 || !canShow
+  const fullscreen = autoFullscreen || presentedSurface?.layout.mode === 'fullscreen'
+  const forcedFullscreen = mobile || overlayFallback || viewportWidth < 768
   const panelRef = useRef<HTMLDivElement | null>(null)
-  // The kit's room-rule readings, kept in a ref: the service reads them at
-  // call time through the binding, and a reading never re-renders anything.
-  const room = useRef<ReadonlyMap<PaneId, HalvesFit>>(new Map())
-  const reportRoom = useCallback((fits: ReadonlyMap<PaneId, HalvesFit>): void => { room.current = fits }, [])
-  const track = shown && !mobile && !overlayFallback
+  // A reading never re-renders anything: the service applies it when it splits.
+  const reportRoom = useCallback((fits: ReadonlyMap<PaneId, HalvesFit>): void => {
+    measureRoom(paneId => fits.get(paneId)?.row !== false)
+  }, [measureRoom])
+  const track = shown && !mobile && !overlayFallback && !(viewportWidth < 768)
   const closeForced = useCallback(() => {
     if (mobile) {
       setCompactOpen(false)
@@ -817,6 +848,9 @@ export function RightbarSeat({
     // Compact boot and compact close are presentation events; they must not
     // adopt the host's desktop `expanded` or write it back.
     if (mobile) return
+    // A retained background Session view must not open, close, or seed itself
+    // while it is hidden: its surface is preserved for the switch back.
+    if (!active) return
     if (surface === undefined) {
       if (openIntent && litKind !== undefined && litDefinition !== undefined) {
         const address = pageAddress(litKind)
@@ -843,7 +877,7 @@ export function RightbarSeat({
     } else if (surface.layout.expanded) {
       actions.setExpanded(sessionId, false)
     }
-  }, [actions, litDefinition, litKind, mobile, openIntent, sessionId, surface])
+  }, [actions, active, litDefinition, litKind, mobile, openIntent, sessionId, surface])
 
   // Touch devices: the back gesture leaves fullscreen before it touches
   // browser history. A viewport-derived, compact, or room-fallback fullscreen
@@ -853,11 +887,22 @@ export function RightbarSeat({
     else actions.setMode(sessionId, 'push')
   }, shown && fullscreen)
 
+  // Read only when the fullscreen command runs, after this commit has settled.
+  useLayoutEffect(() => { reportAutoFullscreen(autoFullscreen) }, [reportAutoFullscreen, autoFullscreen])
+
+  // The open/close slide needs no pulse of its own: the shell's window drag
+  // watcher (ui-web) measures the marked rows every frame the surface moves and
+  // sets the recall mark itself (electron#32341).
+
   // The seat's identity for the leave reports: one token per mounted seat.
   const seatToken = useMemo(() => Symbol('rightbar-seat'), [])
   // Fullscreen leaves the previous column report in force until its own slide
   // completes. Normal presentation and zero-duration transitions report before paint.
   useLayoutEffect(() => {
+    // A global main panel (or a background Session view) hides this seat; the
+    // frame already hid the column, and reporting the hidden state here would
+    // collapse the retained track the returning panel must find unchanged.
+    if (!active) return
     // A session the seat just switched to has no surface yet, and the layout
     // effect above opens it before paint; reporting the interim no-surface state
     // would hand the frame a collapse it would have to take back in the same
@@ -881,7 +926,7 @@ export function RightbarSeat({
     }
     reportWhenCovered()
     return () => { disposed = true }
-  }, [sessionId, shown, track, fullscreen, syncPresentation, surface, openIntent, canShow])
+  }, [sessionId, shown, track, fullscreen, syncPresentation, surface, openIntent, canShow, active])
   // Leaving is part of that report: a seat that unmounts with its session must
   // hand the track back rather than leave one sized for a surface nobody draws.
   // The report is keyed by this seat and deferred a microtask, so a replacement
@@ -895,17 +940,6 @@ export function RightbarSeat({
     }
   }, [seatToken, syncPresentation])
 
-  // Republished on every committed change: the service's readers answer from the
-  // last commit, and its commands act on the session actually on screen.
-  useEffect(
-    () => active
-      ? bindService({ sessionId, actions, surfaces, autoFullscreen: forcedFullscreen,
-        closeWithFocus: (paneId, close) => { closeWithPaneFocus(document, sessionId, paneId, close) },
-        openWithFocus: (open) => { openWithPaneFocus(document, sessionId, open) },
-        canSplitPane: paneId => room.current.get(paneId)?.row !== false })
-      : undefined,
-    [bindService, sessionId, actions, surfaces, forcedFullscreen, active],
-  )
   // The Tab domain is not synced here: the controller adopted this session's
   // store as the runtime minted it and reconciles on the store's own commits,
   // on screen or not.
@@ -956,8 +990,9 @@ export function RightbarSeat({
     ? Math.min(Math.max(0, previewWidth ?? railState.editorWidth), splitPreviewWidth)
     : 0
   const panel: PanelProps | undefined = presentedSurface === undefined ? undefined : {
-    sessionId, actions, t, renderSlot, surface: presentedSurface, openTab, closeTab, useTabTypes, useTabNavigation,
-    useStore, occurrence, fullscreen, reportRoom, active, retainTab, shortcuts, splitPane, toggleFullscreen,
+    sessionId, actions, t, renderSlot, surface: presentedSurface, openTab, closeTab,
+    getTabTriggerProps, tabMenuOpen, useTabTypes, useTabNavigation,
+    useStore, useFlash, occurrence, fullscreen, reportRoom, active, retainTab, shortcuts, splitPane, toggleFullscreen,
   }
   return (
     <>
@@ -973,6 +1008,7 @@ export function RightbarSeat({
           sessionId={sessionId}
           onSelect={selectKind}
           onCloseForced={closeForced}
+          shortcuts={shortcuts}
           t={t}
         />
       )}
@@ -980,6 +1016,7 @@ export function RightbarSeat({
         <SidebarPanel
           {...panel}
           width={width}
+          mobile={mobile}
           panelRef={panelRef}
           editor={{
             tab: editorTab, mounted: editorMounted, open: editorOpen, live: editorLive,
@@ -989,7 +1026,6 @@ export function RightbarSeat({
           }}
         />
       )}
-      {panel !== undefined && <Floats {...panel} />}
     </>
   )
 }

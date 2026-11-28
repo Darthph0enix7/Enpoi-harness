@@ -13,6 +13,7 @@ import type {
   ImageAttachmentLimits,
   ImageAttachmentRef,
   ImageRequestTarget,
+  PromptContentPart,
   RequestImageAttachment,
   SaveFileAttachment,
   SaveFileStreamAttachment,
@@ -96,7 +97,7 @@ export async function verifyDurablePromptRefsExist(
 ): Promise<void> {
   for (const part of parts) {
     signal?.throwIfAborted()
-    if (part.type === 'image-ref') {
+    if (part.type === 'image-ref' || (part.type === 'image' && 'attachment' in part)) {
       if (!await store.imageExists(part.attachment, signal)) {
         const id = String(part.attachment.attachmentId)
         const name = part.attachment.name
@@ -117,6 +118,28 @@ export async function verifyDurablePromptRefsExist(
         )
       }
     }
+  }
+}
+
+/** Whether one admission part still carries encoded image bytes. */
+function isEncodedImage(part: AttachmentAdmissionPart): part is Extract<PromptContentPart, { readonly type: 'image' }> {
+  return part.type === 'image' && !('attachment' in part)
+}
+
+/** Whether one admission part references an image an earlier upload stored. */
+function isStoredImage(
+  part: AttachmentAdmissionPart,
+): part is Extract<AttachmentAdmissionPart, { readonly type: 'image'; readonly encodedBytes: number }> {
+  return part.type === 'image' && 'attachment' in part
+}
+
+/** Refuse one message whose images exceed the configured count or aggregate byte limit. */
+function assertMessageImages(limits: ImageAttachmentLimits, count: number, bytes: number): void {
+  if (count > limits.maxImagesPerMessage) {
+    throw new AttachmentError('Image batch exceeds the configured image-count limit.', 'TOO_MANY_IMAGES')
+  }
+  if (bytes > limits.maxMessageImageBytes) {
+    throw new AttachmentError('Image batch exceeds the configured aggregate image-byte limit.', 'IMAGES_TOO_LARGE')
   }
 }
 
@@ -153,16 +176,10 @@ export abstract class AttachmentStore extends Service {
    * @returns durable references in the exact input order.
    */
   protected validateImageBatch(inputs: readonly SaveImageAttachment[]): void {
-    const { maxImagesPerMessage, maxMessageImageBytes, mediaTypes } = this.imageLimits
-    if (inputs.length > maxImagesPerMessage) {
-      throw new AttachmentError('Image batch exceeds the configured image-count limit.', 'TOO_MANY_IMAGES')
-    }
-    const totalBytes = inputs.reduce((sum, input) => sum + input.data.byteLength, 0)
-    if (totalBytes > maxMessageImageBytes) {
-      throw new AttachmentError('Image batch exceeds the configured aggregate image-byte limit.', 'IMAGES_TOO_LARGE')
-    }
+    const limits = this.imageLimits
+    assertMessageImages(limits, inputs.length, inputs.reduce((sum, input) => sum + input.data.byteLength, 0))
     for (const input of inputs) {
-      if (!mediaTypes.includes(input.mediaType)) {
+      if (!limits.mediaTypes.includes(input.mediaType)) {
         throw new AttachmentError(`Image type ${input.mediaType} is not accepted by this deployment.`, 'UNSUPPORTED_IMAGE_TYPE')
       }
     }
@@ -184,12 +201,15 @@ export abstract class AttachmentStore extends Service {
 
   /**
    * Admit one Host prompt and replace each uploaded image with its durable
-   * reference. Text and durable image/file citations pass through unchanged.
-   * Uploads and citations are charged together against the per-message image
-   * count, aggregate image bytes, media types, and file-reference count; a
-   * durable object cited more than once is refused. A prompt without image
+   * reference. Text, durable file references, durable image citations, and
+   * already stored images pass through unchanged. Every image part counts
+   * toward `maxImagesPerMessage` and `maxMessageImageBytes`; a stored image
+   * counts the bytes of the upload that stored it, and a citation its recorded
+   * bytes. Uploads and citations are charged together, media types and the
+   * file-reference count are checked, and a durable object cited more than
+   * once is refused. Refused content starts no writes; a prompt without image
    * parts performs no storage operation.
-   * @param content - prompt parts in message order after file receipt resolution.
+   * @param content - prompt parts in message order after upload receipt resolution.
    * @returns admitted prompt parts in the same order as `content`.
    * @throws AttachmentError when the image batch, a citation, or the
    *   file-reference count is refused.
@@ -199,9 +219,8 @@ export abstract class AttachmentStore extends Service {
   ): Promise<AdmittedPromptContentPart[]> {
     this.validatePromptReferences(content)
     await verifyDurablePromptRefsExist(this, content)
-    const refs = content.some(part => part.type === 'image')
-      ? await admitEncodedImages(this, content.filter(part => part.type === 'image'))
-      : []
+    const encoded = content.filter(isEncodedImage)
+    const refs = encoded.length === 0 ? [] : await admitEncodedImages(this, encoded)
     let next = 0
     return content.map((part): AdmittedPromptContentPart => {
       switch (part.type) {
@@ -209,7 +228,9 @@ export abstract class AttachmentStore extends Service {
         case 'image-ref': return { type: 'image', attachment: part.attachment }
         case 'file':
         case 'file-ref': return { type: 'file', attachment: part.attachment }
-        case 'image': return { type: 'image', attachment: refs[next++] as ImageAttachmentRef }
+        case 'image': return 'attachment' in part
+          ? { type: 'image', attachment: part.attachment }
+          : { type: 'image', attachment: refs[next++] as ImageAttachmentRef }
       }
     })
   }
@@ -227,18 +248,18 @@ export abstract class AttachmentStore extends Service {
     const imageRefs = content.filter(
       (part): part is Extract<AttachmentAdmissionPart, { type: 'image-ref' }> => part.type === 'image-ref',
     )
-    // Upload-only prompts keep the saveImages batch validation; a citation
-    // additionally charges the uploads so the combined batch respects the
-    // same per-message budgets.
-    if (imageRefs.length > 0) {
+    // A prompt of fresh uploads alone keeps the saveImages batch validation;
+    // a citation or an image stored by an earlier upload additionally charges
+    // the complete image batch so it respects the same per-message budgets.
+    const uploads = content.filter(isEncodedImage)
+    const stored = content.filter(isStoredImage)
+    if (imageRefs.length > 0 || stored.length > 0) {
       const { maxImagesPerMessage, maxMessageImageBytes, mediaTypes } = this.imageLimits
-      const uploads = content.filter(
-        (part): part is Extract<AttachmentAdmissionPart, { type: 'image' }> => part.type === 'image',
-      )
-      if (uploads.length + imageRefs.length > maxImagesPerMessage) {
+      if (uploads.length + stored.length + imageRefs.length > maxImagesPerMessage) {
         throw new AttachmentError('Image batch exceeds the configured image-count limit.', 'TOO_MANY_IMAGES')
       }
       const imageBytes = uploads.reduce((sum, part) => sum + encodedBase64Bytes(part.data), 0)
+        + stored.reduce((sum, part) => sum + part.encodedBytes, 0)
         + imageRefs.reduce((sum, part) => sum + part.attachment.bytes, 0)
       if (imageBytes > maxMessageImageBytes) {
         throw new AttachmentError('Image batch exceeds the configured aggregate image-byte limit.', 'IMAGES_TOO_LARGE')
@@ -314,8 +335,8 @@ export abstract class AttachmentStore extends Service {
   abstract saveImage(input: SaveImageAttachment): Promise<ImageAttachmentRef>
 
   /**
-   * Read one image and verify that bytes still match the recorded reference.
-   * @param ref - durable reference from the session log.
+   * Read one image and verify its ID, format, byte length, and dimensions against the supplied reference.
+   * @param ref - supplied image reference; name and originalDimensions are preserved without file verification.
    * @param signal - optional cancellation for backend read and verification work.
    * @returns the verified bytes and normalized attachment reference.
    * @throws the signal reason when aborted, or a storage error when verification fails.
@@ -398,7 +419,7 @@ export abstract class AttachmentStore extends Service {
    * Read and verify one verbatim stored file as bounded chunks. Providers must
    * not collect the complete file in memory. Backends without verbatim file
    * reads keep this default rejection.
-   * @param ref - durable reference from the session log.
+   * @param ref - durable file reference from the session log.
    * @param signal - optional cancellation for backend reads and verification work.
    * @returns exact file bytes in order; integrity failures reject the iteration.
    */
@@ -428,9 +449,9 @@ export abstract class AttachmentStore extends Service {
   /**
    * Generate or read one deterministic model-request version from the stored normalized image.
    * @param ref - durable provider-independent normalized attachment reference.
-   * @param target - route-chosen dimensions and byte target; an unmet byte target yields the smallest ladder output.
+   * @param target - route-chosen maximum dimensions, hard byte limit, and preferred byte target.
    * @param signal - optional cancellation.
-   * @returns request bytes and the cache/upload identity covering every transform input.
+   * @returns request bytes within the hard limit, actual encoded dimensions, and a cache/upload identity covering every transform input.
    */
   readImageRequest(
     ref: ImageAttachmentRef,

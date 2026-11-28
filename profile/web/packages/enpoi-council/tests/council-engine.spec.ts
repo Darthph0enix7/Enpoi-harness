@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { deliverSubagentPrompt } from '@deepseek-ai/dsh-subagent/internal'
 import {
   BROKER_KEPT_TOOLS,
   COUNCIL_DENIED_TOOLS,
@@ -22,10 +21,10 @@ it('cancels an unaccepted seat follow-up on timeout without aborting the council
   const observed = Promise.withResolvers<AbortSignal>()
   const ctx = {
     subagents: {
-      [deliverSubagentPrompt]: async (_parent: object, _id: SessionId, _content: object[], _source: object, deliverySignal: AbortSignal) => {
-        observed.resolve(deliverySignal)
-        await new Promise<void>(resolve => deliverySignal.addEventListener('abort', () => resolve(), { once: true }))
-        deliverySignal.throwIfAborted()
+      sendMessage: async (_parent: object, _id: SessionId, _content: object[], options: { signal: AbortSignal }) => {
+        observed.resolve(options.signal)
+        await new Promise<void>(resolve => options.signal.addEventListener('abort', () => resolve(), { once: true }))
+        options.signal.throwIfAborted()
       },
     },
   }

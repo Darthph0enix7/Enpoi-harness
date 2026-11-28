@@ -76,7 +76,7 @@ export function AgentSelect({ load, select, useAgentPresetSeat, t }: AgentSelect
       className={css.trigger}
       aria-haspopup={sheetMode ? 'dialog' : 'menu'}
       aria-expanded={open}
-      title={state.error ?? t('seatHint')}
+      title={(typeof state.error === 'string' ? state.error : state.error?.reason) ?? t('seatHint')}
       disabled={state.busy}
       data-agent-trigger
       onClick={() => { setOpen(value => !value) }}

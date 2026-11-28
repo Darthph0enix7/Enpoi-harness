@@ -6,7 +6,8 @@ import {
 } from '@deepseek-ai/dsh-api-gateway/client'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { streamHandle } from '@deepseek-ai/dsh-remote-mock'
-import { LlmAttemptId } from '@deepseek-ai/dsh-llm'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { LlmAttemptId } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session/types'
 import type { RemoteResult, RemoteStreamHandle } from '@deepseek-ai/dsh-typert-protocol'
 import {
@@ -25,7 +26,7 @@ import type {
   SessionFollowFrame,
   SessionFollowRequest,
   SessionHistoryRecord,
-  SessionPage,
+  SessionEventsPage,
   SessionPageRequest,
   SessionWireEvent,
 } from '../src/types.ts'
@@ -45,8 +46,9 @@ function entry(seq: number): SessionEventEntry {
   return { type: 'event', event: { type: 'turn/start', seq, time: seq, data: { turn: seq } } }
 }
 
-function page(records: readonly SessionHistoryRecord[], hasMore = false): SessionPage {
-  return { records, hasMore, revert: emptyRevertFold() }
+function page(records: readonly SessionHistoryRecord[], hasMore = false): SessionEventsPage {
+  const cursor = records.at(-1)?.event?.seq ?? -1
+  return { cursor, records, hasMore, revert: emptyRevertFold(cursor) }
 }
 
 function snapshot(
@@ -85,7 +87,7 @@ function sessionClient(remote: SessionTransportRemote): SessionRemotes {
     commands: { execute: () => Promise.reject(new Error('stream tests never run commands')) },
     subagents: {
       prompt: () => Promise.reject(new Error('stream tests never prompt a subagent')),
-      interruptByParent: () => Promise.reject(new Error('stream tests never interrupt a subagent')),
+      interruptByUser: () => Promise.reject(new Error('stream tests never interrupt a subagent')),
     },
   }
 }
@@ -104,7 +106,7 @@ class ScriptedSessionRemote implements SessionTransportRemote {
 
   constructor(
     private readonly generations: FollowGeneration[],
-    private readonly pages: RemoteResult<SessionPage>[],
+    private readonly pages: RemoteResult<SessionEventsPage>[],
     private readonly controlFrames: readonly SessionControlFrame[] = [],
     private readonly holdControl = true,
   ) {}
@@ -128,7 +130,7 @@ class ScriptedSessionRemote implements SessionTransportRemote {
     }
   }
 
-  page(request: SessionPageRequest): Promise<RemoteResult<SessionPage>> {
+  page(request: SessionPageRequest): Promise<RemoteResult<SessionEventsPage>> {
     this.pageRequests.push(request)
     const result = this.pages.shift()
     if (result === undefined) throw new Error('no scripted Session page')
@@ -299,7 +301,7 @@ describe('Session Client stream adapters', () => {
     }
   })
   it('opts into assistant notifications and publishes the reconnect baseline plus live frame', async () => {
-    const attemptId = LlmAttemptId('transport-attempt')
+    const attemptId = brandString<LlmAttemptId>('transport-attempt')
     const baseline: SessionAssistantStreamBaseline = {
       revision: 2,
       activeAttempt: {
@@ -328,7 +330,7 @@ describe('Session Client stream adapters', () => {
     await stream.open({})
     await vi.waitFor(() => { expect(changes).toHaveLength(2) })
 
-    expect(remote.followRequests).toEqual([{ address: ADDRESS, assistantStream: true }])
+    expect(remote.followRequests).toEqual([{ address: ADDRESS, activate: true, assistantStream: true }])
     expect(changes).toMatchObject([
       { type: 'replace', page: { assistantStream: baseline } },
       { type: 'assistant-stream', frame },
@@ -371,7 +373,7 @@ describe('Session Client stream adapters', () => {
   it('rejects an Assistant frame that arrives before the opening baseline', async () => {
     const remote = new ScriptedSessionRemote([{
       frames: [assistantFrame({
-        type: 'start', attemptId: LlmAttemptId('pre-opening-attempt'),
+        type: 'start', attemptId: brandString<LlmAttemptId>('pre-opening-attempt'),
         revision: 1, startedAfterSeq: -1, turn: 1, step: 1,
       })],
     }], [])
@@ -385,14 +387,14 @@ describe('Session Client stream adapters', () => {
         code: 'gateway/internal',
         message: 'session event stream emitted an entry before its opening cursor',
       })
-      expect(remote.followRequests).toEqual([{ address: ADDRESS, assistantStream: true }])
+      expect(remote.followRequests).toEqual([{ address: ADDRESS, activate: true, assistantStream: true }])
     } finally {
       await stream.dispose()
     }
   })
 
   it('rebaselines after a transient assistant revision gap without advancing the durable cursor', async () => {
-    const attemptId = LlmAttemptId('gapped-attempt')
+    const attemptId = brandString<LlmAttemptId>('gapped-attempt')
     const start: SessionAssistantStreamFrame = {
       type: 'start', attemptId, revision: 1, startedAfterSeq: -1,
       turn: 1, step: 1,
@@ -443,7 +445,7 @@ describe('Session Client stream adapters', () => {
   })
 
   it('rebaselines when a replacement Agent lifecycle restarts at revision one', async () => {
-    const attemptId = LlmAttemptId('replacement-lifecycle-attempt')
+    const attemptId = brandString<LlmAttemptId>('replacement-lifecycle-attempt')
     const previous: SessionAssistantStreamBaseline = {
       revision: 2,
       activeAttempt: {
@@ -550,7 +552,7 @@ describe('Session Client stream adapters', () => {
     await stream.prepend({ beforeSeq: 2, maxMessages: 500, turnWindow: { minMessages: 50, minTurns: 2 } })
 
     expect(remote.followRequests).toEqual([{
-      address: ADDRESS, assistantStream: true, maxMessages: 500, turnWindow: { minMessages: 50, minTurns: 2 },
+      address: ADDRESS, activate: true, assistantStream: true, maxMessages: 500, turnWindow: { minMessages: 50, minTurns: 2 },
     }])
     expect(remote.pageRequests).toEqual([
       { address: ADDRESS, throughSeq: 4, beforeSeq: 2, maxMessages: 500, turnWindow: { minMessages: 50, minTurns: 2 } },
@@ -588,8 +590,8 @@ describe('Session Client stream adapters', () => {
     await vi.waitFor(() => { expect(remote.followRequests).toHaveLength(2) })
 
     expect(remote.followRequests).toEqual([
-      { address: ADDRESS, assistantStream: true, maxMessages: 500, turnWindow: { minMessages: 50, minTurns: 2 } },
-      { address: ADDRESS, assistantStream: true, maxMessages: 500, turnWindow: { minMessages: 50, minTurns: 2 } },
+      { address: ADDRESS, activate: true, assistantStream: true, maxMessages: 500, turnWindow: { minMessages: 50, minTurns: 2 } },
+      { address: ADDRESS, activate: true, assistantStream: true, maxMessages: 500, turnWindow: { minMessages: 50, minTurns: 2 } },
     ])
     expect(remote.pageRequests).toEqual([])
     expect(changes.map(change => change.type)).toEqual(['replace', 'append', 'replace'])
@@ -619,8 +621,8 @@ describe('Session Client stream adapters', () => {
     finish.resolve(undefined)
     await vi.waitFor(() => { expect(remote.followRequests).toHaveLength(2) })
     expect(remote.followRequests).toEqual([
-      { address: ADDRESS, assistantStream: true },
-      { address: ADDRESS, assistantStream: true },
+      { address: ADDRESS, activate: true, assistantStream: true },
+      { address: ADDRESS, activate: true, assistantStream: true },
     ])
     expect(remote.pageRequests).toEqual([])
     await stream.dispose()
@@ -672,7 +674,7 @@ describe('Session Client stream adapters', () => {
       value: { projections: {} },
     }
     const update: SessionControlFrame = {
-      type: 'projection', sessionId: 'session-1' as never, key: 'title', value: 'updated', seq: 1,
+      type: 'projection', sessionId: 'session-1' as never, changes: [{ key: 'title', val: 'updated' }], seq: 1,
     }
     const remote = new ScriptedSessionRemote([], [], [baseline, update])
     const accept = vi.fn<(frame: SessionControlFrame) => void>()

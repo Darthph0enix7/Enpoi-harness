@@ -1,6 +1,7 @@
 /** Translate Messages events while preserving block order and cumulative usage. */
 
-import { STREAM_CLOSED_CODE, LlmError, POLICY_REFUSAL_CODE, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { STREAM_CLOSED_CODE, LlmError, POLICY_REFUSAL_CODE, type ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, FinishReason, LlmFailure, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
 import { object, replayState } from './replay.ts'
 import type { ReplayBlock } from './replay.ts'
@@ -75,6 +76,15 @@ function refusalFinish(evidence: { readonly reason: string; readonly explanation
   return { type: 'finish', reason: { kind: 'error', failure } }
 }
 
+/** Map an upstream `refusal` stop's details onto the field-agnostic refusal evidence. */
+function refusalEvidence(details: unknown): { readonly reason: string; readonly explanation?: string } {
+  const explanation = typeof details === 'object' && details !== null && 'explanation' in details ? details.explanation : undefined
+  return {
+    reason: 'content safety review',
+    ...typeof explanation === 'string' && explanation.length > 0 ? { explanation } : {},
+  }
+}
+
 function startBlock(event: Record<string, unknown>, index: number): Block {
   const native = object(event.content_block)
   let content: Block['content']
@@ -86,7 +96,7 @@ function startBlock(event: Record<string, unknown>, index: number): Block {
       replay = { type: 'reasoning', ...native.signature === undefined ? {} : { signature: string(native.signature) } }
       break
     case 'tool_use':
-      content = { type: 'tool-call', id: ToolCallId(string(native.id)), name: string(native.name), arguments: JSON.stringify(object(native.input)) }
+      content = { type: 'tool-call', id: brandString<ToolCallId>(string(native.id)), name: string(native.name), arguments: JSON.stringify(object(native.input)) }
       if (!content.id || !content.name) return malformed('empty tool identity')
       replay = { type: 'tool-call' }
       break
@@ -149,6 +159,7 @@ export async function* translate(
   }
   let started = false
   let reason: FinishReason | undefined
+  let refusal: { readonly reason: string; readonly explanation?: string } | undefined
   try {
     for await (const event of events) {
       if (event.type === 'error') {
@@ -166,11 +177,11 @@ export async function* translate(
       }
       // Structured refusal evidence is terminal before any stop-reason mapping.
       // The translator owns this chunk so accumulated provider usage survives.
-      const refusal = providerRefusal(event)
-      if (refusal !== undefined) {
+      const structuredRefusal = providerRefusal(event)
+      if (structuredRefusal !== undefined) {
         absorbUsage(usage, event)
         yield finalUsage()
-        yield refusalFinish(refusal)
+        yield refusalFinish(structuredRefusal)
         return
       }
       if (event.type === 'message_start') {
@@ -208,9 +219,17 @@ export async function* translate(
         }
       } else if (event.type === 'message_delta') {
         const delta = object(event.delta)
-        if (delta.stop_reason != null) reason = stopReason(delta.stop_reason)
+        if (delta.stop_reason === 'refusal') refusal = refusalEvidence(delta.stop_details)
+        else if (delta.stop_reason != null) reason = stopReason(delta.stop_reason)
         if (event.usage !== undefined) updateUsage(usage, event.usage)
       } else {
+        // A `refusal` stop is Enpoi's terminal policy refusal: report the billed
+        // usage, then settle with the refusal finish instead of a new retry.
+        if (refusal !== undefined) {
+          yield finalUsage()
+          yield refusalFinish(refusal)
+          return
+        }
         if (reason === undefined || [...blocks.values()].some(block => !block.closed)) return malformed('message_stop without settled blocks and stop reason')
         // A completed response must carry something a consumer can retain:
         // non-empty text or a tool call. Reasoning and usage do not count, so an

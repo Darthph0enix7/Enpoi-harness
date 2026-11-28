@@ -7,10 +7,9 @@ import SessionStore, { SESSION_FORMAT_VERSION, Session, SessionId, SessionSeq } 
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { CompactionId, compactCheckpointSource } from '@deepseek-ai/dsh-compaction'
-import { CommandId } from '@deepseek-ai/dsh-commands/brand'
-import * as CompactionInvariant from '@deepseek-ai/dsh-compaction/invariant'
-import InvariantRegistry from '@deepseek-ai/dsh-invariants'
-import JsonlSessionPersistence from '../../../session/session-persistence-jsonl/src/index.ts'
+import { CommandId } from '@deepseek-ai/dsh-commands'
+import { JsonlSessionPersistence } from '../../../session/session-persistence-jsonl/src/index.ts'
+import { mountCompactionInvariant } from './compaction-invariant.ts'
 
 const roots: string[] = []
 const contexts: Context[] = []
@@ -91,8 +90,7 @@ describe('compaction cold reopen', () => {
     contexts.push(cold)
     await cold.plugin(SessionStore)
     await cold.plugin(JsonlSessionPersistence, { root, compression: 'zstd' })
-    await cold.plugin(InvariantRegistry)
-    await cold.plugin(CompactionInvariant)
+    mountCompactionInvariant(cold)
     const reader = await cold.sessionPersistence.open(fixture.header.id, 'read')
     let decoded: readonly SessionEvent[]
     try {

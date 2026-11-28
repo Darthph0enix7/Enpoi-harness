@@ -11,8 +11,10 @@ import type {
   ChatLocationNodeIndex, ChatNodeProcessSource, ChatNodeSource, ChatNodeStore, ChatSnapshot,
   ChatTurnNavigationIndex, ChatTurnProcessPresentation, LegacyConversationSlice, TurnNavigationItem,
 } from '../contract/snapshot.ts'
-import { TURN_PROCESS_INDEPENDENT_KINDS } from '../contract/turn-process.ts'
+import { isAtOrOutside } from '../contract/group-tree.ts'
+import { locationCoordinates } from './common.ts'
 import { sessionRecallLabels, skillInvocationName } from './event-projection.ts'
+import { GroupTreeSegments } from './group-tree-segments.ts'
 import { sameTurnNavigationItem, turnNavigationItem } from './turn-navigation.ts'
 import { ChatTurnProcessProjector } from './turn-process-presentation.ts'
 
@@ -112,7 +114,11 @@ class MutableChatNodeStore implements ChatNodeStore {
   private readonly turnProcesses = new ChatTurnProcessProjector()
   private readonly sources = new Map<string, MutableChatSource<ChatConversationViewNode | undefined>>()
   private readonly processSources = new Map<string, MutableChatSource<ChatTurnProcessPresentation | undefined>>()
+  private readonly bottomSources = new Map<string, MutableChatSource<boolean>>()
+  /** Bottom membership: the latest loaded exchange. */
+  private readonly exchanges = new GroupTreeSegments('exchange')
   private readonly dirtyKeys = new Set<string>()
+  private readonly dirtyBottomKeys = new Set<string>()
   private readonly dirtyProcessKeys = new Set<string>()
   private readonly turnKinds = new Map<number, Map<string, TurnKindNodes>>()
   private readonly dirtyTurnKinds = new Set<TurnKindNodes>()
@@ -135,6 +141,28 @@ class MutableChatNodeStore implements ChatNodeStore {
     if (source !== undefined && source.listenerCount === 0) this.sources.delete(key)
     const process = this.processSources.get(key)
     if (process !== undefined && process.listenerCount === 0) this.processSources.delete(key)
+    const bottom = this.bottomSources.get(key)
+    if (bottom !== undefined && bottom.listenerCount === 0) this.bottomSources.delete(key)
+  }
+
+  bottomSource(key: string): ObservableSnapshot<boolean> {
+    return cachedSource(this.bottomSources, key, () => new MutableChatSource(() => {
+      const node = this.get(key) as ChatNode | undefined
+      return node !== undefined && isVisibleChatNode(node)
+        && this.exchanges.inLatest(locationCoordinates(node.location).turn)
+    }, `[ui-chat] node bottom source ${key}`))
+  }
+
+  /**
+   * Settle the latest exchange for the loaded Turns and mark the Nodes of
+   * Turns that entered or left it.
+   * @param turnOrder - loaded Turns in ascending timeline order.
+   * @param locations - current Chat Location index.
+   */
+  settleBottom(turnOrder: readonly number[], locations: ChatLocationNodeIndex): void {
+    for (const turn of this.exchanges.settle(turnOrder)) {
+      for (const key of locations.getTurn(turn)) this.dirtyBottomKeys.add(key)
+    }
   }
 
   turnDataSource<Kind extends ChatNodeKind>(turn: number, kind: Kind): ObservableSnapshot<readonly ChatNodeDataMap[Kind][]> {
@@ -187,6 +215,7 @@ class MutableChatNodeStore implements ChatNodeStore {
       this.byKey.set(node.key, node)
       if (previous.get(node.key) !== node) {
         this.updateTurnKind(previous.get(node.key), node)
+        this.exchanges.track(previous.get(node.key), node)
         this.dirtyKeys.add(node.key)
         this.dirtyProcessKeys.add(node.key)
       }
@@ -194,6 +223,7 @@ class MutableChatNodeStore implements ChatNodeStore {
     }
     for (const key of previous.keys()) {
       this.updateTurnKind(previous.get(key), undefined)
+      this.exchanges.track(previous.get(key), undefined)
       this.dirtyKeys.add(key)
       this.dirtyProcessKeys.add(key)
     }
@@ -206,6 +236,7 @@ class MutableChatNodeStore implements ChatNodeStore {
     for (const node of nodes) {
       if (this.byKey.get(node.key) === node) continue
       this.updateTurnKind(this.byKey.get(node.key), node)
+      this.exchanges.track(this.byKey.get(node.key), node)
       this.byKey.set(node.key, node)
       this.dirtyKeys.add(node.key)
       this.dirtyProcessKeys.add(node.key)
@@ -230,12 +261,15 @@ class MutableChatNodeStore implements ChatNodeStore {
 
   publish(): void {
     const dirty = [...this.dirtyKeys]
+    const dirtyBottom = new Set([...this.dirtyBottomKeys, ...dirty])
     const dirtyProcesses = [...this.dirtyProcessKeys]
     const dirtyTurnKinds = [...this.dirtyTurnKinds]
     this.dirtyKeys.clear()
+    this.dirtyBottomKeys.clear()
     this.dirtyProcessKeys.clear()
     this.dirtyTurnKinds.clear()
     for (const key of dirty) this.sources.get(key)?.publish()
+    for (const key of dirtyBottom) this.bottomSources.get(key)?.publish()
     for (const key of dirtyProcesses) this.processSources.get(key)?.publish()
     for (const collection of dirtyTurnKinds) collection.publish()
   }
@@ -396,12 +430,6 @@ function stepKey(turn: number, step: number): string {
   return `${turn}:${step}`
 }
 
-function locationCoordinates(location: ConversationLocation): { turn?: number; step?: number } {
-  if (location.kind === 'step') return { turn: location.turn.turn, step: location.step.step }
-  if (location.kind === 'turn') return { turn: location.turn.turn }
-  return {}
-}
-
 function locationTurnStatus(location: ConversationLocation): string | undefined {
   return location.kind === 'turn' || location.kind === 'step' ? location.turn.status : undefined
 }
@@ -443,7 +471,7 @@ function turnProcessPresentations(
     if (location.kind !== 'turn' && location.kind !== 'step') continue
     const current: TurnProcessPresentation = presentations.get(location.turn.turn) ?? {}
     const controlAnchor = current.control?.data.controlAnchorSeq
-    if ((node.kind === 'user' || node.kind === 'turn-trigger' || node.kind === 'steering')
+    if (isAtOrOutside(node, 'input')
       && controlAnchor !== undefined
       && (controlAnchor === location.turn.start?.seq || node.anchorSeq < controlAnchor)) {
       presentations.set(location.turn.turn, {
@@ -452,7 +480,7 @@ function turnProcessPresentations(
       })
       continue
     }
-    if (TURN_PROCESS_INDEPENDENT_KINDS.has(node.kind)) continue
+    if (isAtOrOutside(node, 'turn')) continue
     presentations.set(location.turn.turn, {
       ...current,
       earliestProcessAnchor: Math.min(current.earliestProcessAnchor ?? node.anchorSeq, node.anchorSeq),
@@ -483,7 +511,7 @@ function presentationPosition(
   const openingInputAnchor = presentation.openingInputAnchor
   if (openingInputAnchor !== undefined
     && node.anchorSeq < openingInputAnchor
-    && !TURN_PROCESS_INDEPENDENT_KINDS.has(node.kind)) {
+    && !isAtOrOutside(node, 'turn')) {
     return { anchor: openingInputAnchor, rank: 2, originalAnchor: node.anchorSeq }
   }
   if (presentation.control !== undefined && node.key === presentation.control.key) {
@@ -518,6 +546,425 @@ export function orderedVisibleChatNodes(
       || leftPosition.originalAnchor - rightPosition.originalAnchor
       || left.key.localeCompare(right.key)
   })
+}
+
+/** Compare two presentation positions, then the Node key. */
+function comparePositions(
+  left: PresentationPosition,
+  leftKey: string,
+  right: PresentationPosition,
+  rightKey: string,
+): number {
+  return left.anchor - right.anchor
+    || left.rank - right.rank
+    || left.originalAnchor - right.originalAnchor
+    || leftKey.localeCompare(rightKey)
+}
+
+function samePosition(left: PresentationPosition, right: PresentationPosition): boolean {
+  return left.anchor === right.anchor
+    && left.rank === right.rank
+    && left.originalAnchor === right.originalAnchor
+}
+
+/**
+ * Ordering-relevant identity of one visible Node: every Node property
+ * `orderedVisibleChatNodes` reads through `turnProcessPresentations` and
+ * `presentationPosition`. A content-only publication leaves it unchanged.
+ */
+function orderSignature(node: ChatConversationViewNode): string {
+  const candidate = node as ChatNode
+  const location = node.location
+  const coordinates = locationCoordinates(location)
+  const startSeq = location.kind === 'turn' || location.kind === 'step'
+    ? location.turn.start?.seq
+    : undefined
+  const control = candidate.kind === 'turn-process'
+    ? `${String(candidate.data.turn)}:${String(candidate.data.controlAnchorSeq)}`
+    : ''
+  return `${node.anchorSeq}\u0000${candidate.kind}\u0000${node.groupTree ?? ''}\u0000${location.kind}`
+    + `\u0000${coordinates.turn ?? ''}\u0000${coordinates.step ?? ''}\u0000${startSeq ?? ''}\u0000${control}`
+}
+
+/** The Turn whose opening/process placement a Node joins, if it has one. */
+function anchorTurnOf(node: ChatConversationViewNode): number | undefined {
+  const location = node.location
+  return location.kind === 'turn' || location.kind === 'step' ? location.turn.turn : undefined
+}
+
+/** The Turn whose process control a synthetic control Node owns, if it is one. */
+function controlTurnOf(node: ChatConversationViewNode): number | undefined {
+  const candidate = node as ChatNode
+  return candidate.kind === 'turn-process' ? candidate.data.turn : undefined
+}
+
+function samePresentation(
+  left: TurnProcessPresentation | undefined,
+  right: TurnProcessPresentation | undefined,
+): boolean {
+  if (left === right) return true
+  if (left === undefined || right === undefined) return false
+  return left.control?.key === right.control?.key
+    && left.openingInputAnchor === right.openingInputAnchor
+    && left.earliestProcessAnchor === right.earliestProcessAnchor
+}
+
+function makePresentation(
+  control: ChatNode<'turn-process'> | undefined,
+  openingInputAnchor: number | undefined,
+  earliestProcessAnchor: number | undefined,
+): TurnProcessPresentation {
+  return {
+    ...control !== undefined ? { control } : {},
+    ...openingInputAnchor !== undefined ? { openingInputAnchor } : {},
+    ...earliestProcessAnchor !== undefined ? { earliestProcessAnchor } : {},
+  }
+}
+
+function isEmptyPresentation(presentation: TurnProcessPresentation): boolean {
+  return presentation.control === undefined
+    && presentation.openingInputAnchor === undefined
+    && presentation.earliestProcessAnchor === undefined
+}
+
+function addMember(members: Map<number, Set<string>>, turn: number, key: string): void {
+  let set = members.get(turn)
+  if (set === undefined) {
+    set = new Set()
+    members.set(turn, set)
+  }
+  set.add(key)
+}
+
+function removeMember(members: Map<number, Set<string>>, turn: number, key: string): void {
+  const set = members.get(turn)
+  if (set === undefined) return
+  set.delete(key)
+  if (set.size === 0) members.delete(turn)
+}
+
+interface OrderChange {
+  readonly key: string
+  readonly previous?: PresentationPosition
+  readonly next?: PresentationPosition
+}
+
+/**
+ * Visible Chat presentation order maintained incrementally.
+ *
+ * `orderedVisibleChatNodes` is a pure full sort: filtering, the per-Turn
+ * process presentation, and a comparison over the whole list. Running it on
+ * every structural append is quadratic over a long transcript. This keeps the
+ * same order incrementally:
+ *
+ * - every visible Node carries its order signature and presentation position;
+ * - per-Turn presentation aggregates (control Node, opening-input anchor,
+ *   earliest process anchor) are refreshed only for Turns an upsert touches;
+ * - a monotone append updates the aggregate directly (max/min), so the common
+ *   streaming append costs one position lookup and a binary-search splice;
+ * - any real reordering re-sorts only the contiguous span whose old or new
+ *   anchor lies between the changed positions (and only then).
+ *
+ * `replace` (history reload, branch adoption, revert) still performs the full
+ * sort, which is the structural rewrite case.
+ */
+class IncrementalVisibleOrder {
+  private current: readonly string[] = EMPTY_KEYS
+  private readonly visible = new Map<string, ChatConversationViewNode>()
+  private readonly signatures = new Map<string, string>()
+  /** Store insertion rank, the tie-breaker the full sort uses for a control Node. */
+  private readonly ordinals = new Map<string, number>()
+  private readonly positions = new Map<string, PresentationPosition>()
+  private readonly anchorMembers = new Map<number, Set<string>>()
+  private readonly controlMembers = new Map<number, Set<string>>()
+  private readonly presentations = new Map<number, TurnProcessPresentation>()
+  private nextOrdinal = 0
+
+  /** @returns the current visible order; identity is stable while it does not move. */
+  keys(): readonly string[] {
+    return this.current
+  }
+
+  /** Rebuild from a complete Node set (the structural-rewrite path). */
+  reset(nodes: readonly ChatConversationViewNode[]): readonly string[] {
+    this.visible.clear()
+    this.signatures.clear()
+    this.ordinals.clear()
+    this.positions.clear()
+    this.anchorMembers.clear()
+    this.controlMembers.clear()
+    this.presentations.clear()
+    this.nextOrdinal = 0
+    const visibleNodes: ChatConversationViewNode[] = []
+    for (const node of nodes) {
+      // Ordinals mirror the store's key insertion order, the full sort's
+      // tie-break for competing control Nodes, even while a node is hidden.
+      this.assignOrdinal(node.key)
+      if (!isVisibleChatNode(node as ChatNode)) continue
+      this.attach(node)
+      visibleNodes.push(node)
+    }
+    const presentations = turnProcessPresentations(visibleNodes)
+    this.presentations.clear()
+    for (const [turn, presentation] of presentations) this.presentations.set(turn, presentation)
+    const order = orderedVisibleChatNodes(visibleNodes).map(node => node.key)
+    for (const node of visibleNodes) {
+      this.positions.set(node.key, presentationPosition(node, this.presentations))
+    }
+    this.current = order
+    return order
+  }
+
+  /**
+   * Fold one upsert batch into the visible order.
+   * @param nodes - the Nodes the builder just installed in its store.
+   * @returns whether the published order identity moved.
+   */
+  update(nodes: readonly ChatConversationViewNode[]): boolean {
+    if (nodes.length === 0) return false
+    const rescanTurns = new Set<number>()
+    const aggregateTurns = new Set<number>()
+    const removed = new Set<string>()
+    let mutated = false
+    for (const node of nodes) {
+      const key = node.key
+      this.assignOrdinal(key)
+      const previous = this.visible.get(key)
+      const visibleNow = isVisibleChatNode(node as ChatNode)
+      if (previous === undefined && !visibleNow) continue
+      const previousSignature = previous === undefined ? undefined : this.signatures.get(key)
+      const nextSignature = visibleNow ? orderSignature(node) : undefined
+      if (previousSignature === nextSignature) continue
+      mutated = true
+      if (previous === undefined) {
+        // A pure addition can only widen the Turn aggregate, so max/min move
+        // without rescanning the Turn.
+        this.attach(node)
+        const controlTurn = controlTurnOf(node)
+        if (controlTurn !== undefined) {
+          // A new control changes the gating of every member's placement.
+          rescanTurns.add(controlTurn)
+          const anchorTurn = anchorTurnOf(node)
+          if (anchorTurn !== undefined) rescanTurns.add(anchorTurn)
+        } else {
+          const turn = this.bumpAggregate(node)
+          if (turn !== undefined) aggregateTurns.add(turn)
+        }
+        continue
+      }
+      this.detach(previous, rescanTurns)
+      if (visibleNow) this.attach(node, rescanTurns)
+      else removed.add(key)
+    }
+    if (!mutated) return false
+
+    const recomputed = new Set<number>([...aggregateTurns])
+    for (const turn of rescanTurns) {
+      if (this.recomputePresentation(turn)) recomputed.add(turn)
+    }
+
+    const candidates = new Set<string>()
+    for (const turn of recomputed) {
+      for (const key of this.anchorMembers.get(turn) ?? EMPTY_KEYS) candidates.add(key)
+    }
+    for (const node of nodes) {
+      if (this.visible.has(node.key)) candidates.add(node.key)
+    }
+    const changes: OrderChange[] = []
+    for (const key of candidates) {
+      const node = this.visible.get(key)
+      if (node === undefined) continue
+      const next = presentationPosition(node, this.presentations)
+      const previous = this.positions.get(key)
+      if (previous === undefined) changes.push({ key, next })
+      else if (!samePosition(previous, next)) changes.push({ key, previous, next })
+    }
+    for (const key of removed) {
+      const previous = this.positions.get(key)
+      if (previous !== undefined) changes.push({ key, previous })
+    }
+    if (changes.length === 0) return false
+
+    let low = Infinity
+    let high = -Infinity
+    const changedPositions = new Map<string, PresentationPosition>()
+    for (const change of changes) {
+      if (change.previous !== undefined) {
+        if (change.previous.anchor < low) low = change.previous.anchor
+        if (change.previous.anchor > high) high = change.previous.anchor
+      }
+      if (change.next !== undefined) {
+        if (change.next.anchor < low) low = change.next.anchor
+        if (change.next.anchor > high) high = change.next.anchor
+        changedPositions.set(change.key, change.next)
+      }
+    }
+    const start = this.lowerBound(low)
+    const end = this.upperBound(high)
+    const span: string[] = []
+    for (let index = start; index < end; index += 1) {
+      const key = this.current[index]
+      if (key === undefined || removed.has(key)) continue
+      span.push(key)
+    }
+    for (const change of changes) {
+      if (change.previous === undefined && change.next !== undefined) span.push(change.key)
+    }
+    const positionOf = (key: string): PresentationPosition => {
+      const position = changedPositions.get(key) ?? this.positions.get(key)
+      // Every ordered key had a stored position before this update.
+      if (position === undefined) throw new Error(`chat order lost the position of "${key}"`)
+      return position
+    }
+    span.sort((left, right) => comparePositions(
+      positionOf(left), left, positionOf(right), right,
+    ))
+    const previousOrder = this.current
+    const nextOrder = [...this.current.slice(0, start), ...span, ...this.current.slice(end)]
+    if (!sameReferences(nextOrder, previousOrder)) this.current = nextOrder
+    for (const [key, position] of changedPositions) this.positions.set(key, position)
+    for (const key of removed) this.positions.delete(key)
+    return this.current !== previousOrder
+  }
+
+  private assignOrdinal(key: string): void {
+    if (this.ordinals.has(key)) return
+    this.ordinals.set(key, this.nextOrdinal)
+    this.nextOrdinal += 1
+  }
+
+  private attach(node: ChatConversationViewNode, affected?: Set<number>): void {
+    const key = node.key
+    this.visible.set(key, node)
+    this.signatures.set(key, orderSignature(node))
+    this.assignOrdinal(key)
+    const anchorTurn = anchorTurnOf(node)
+    if (anchorTurn !== undefined) {
+      addMember(this.anchorMembers, anchorTurn, key)
+      affected?.add(anchorTurn)
+    }
+    const controlTurn = controlTurnOf(node)
+    if (controlTurn !== undefined) {
+      addMember(this.controlMembers, controlTurn, key)
+      affected?.add(controlTurn)
+    }
+  }
+
+  private detach(node: ChatConversationViewNode, affected: Set<number>): void {
+    const key = node.key
+    this.visible.delete(key)
+    this.signatures.delete(key)
+    const anchorTurn = anchorTurnOf(node)
+    if (anchorTurn !== undefined) {
+      removeMember(this.anchorMembers, anchorTurn, key)
+      affected.add(anchorTurn)
+    }
+    const controlTurn = controlTurnOf(node)
+    if (controlTurn !== undefined) {
+      removeMember(this.controlMembers, controlTurn, key)
+      affected.add(controlTurn)
+    }
+  }
+
+  /** Fold one added Node into its Turn presentation without a member scan. */
+  private bumpAggregate(node: ChatConversationViewNode): number | undefined {
+    const turn = anchorTurnOf(node)
+    if (turn === undefined) return undefined
+    const location = node.location
+    if (location.kind !== 'turn' && location.kind !== 'step') return undefined
+    const presentation = this.presentations.get(turn)
+    const controlAnchor = presentation?.control?.data.controlAnchorSeq
+    if (isAtOrOutside(node as ChatNode, 'input') && controlAnchor !== undefined
+      && (controlAnchor === location.turn.start?.seq || node.anchorSeq < controlAnchor)) {
+      const openingInputAnchor = Math.max(presentation?.openingInputAnchor ?? node.anchorSeq, node.anchorSeq)
+      if (openingInputAnchor === presentation?.openingInputAnchor) return undefined
+      this.presentations.set(turn, makePresentation(
+        presentation?.control, openingInputAnchor, presentation?.earliestProcessAnchor,
+      ))
+      return turn
+    }
+    if (isAtOrOutside(node as ChatNode, 'turn')) return undefined
+    const earliestProcessAnchor = Math.min(presentation?.earliestProcessAnchor ?? node.anchorSeq, node.anchorSeq)
+    if (earliestProcessAnchor === presentation?.earliestProcessAnchor) return undefined
+    this.presentations.set(turn, makePresentation(
+      presentation?.control, presentation?.openingInputAnchor, earliestProcessAnchor,
+    ))
+    return turn
+  }
+
+  /** Recompute one Turn's presentation from its members; @returns whether it moved. */
+  private recomputePresentation(turn: number): boolean {
+    const previous = this.presentations.get(turn)
+    const control = this.controlFor(turn)
+    const controlAnchor = control?.data.controlAnchorSeq
+    let openingInputAnchor: number | undefined
+    let earliestProcessAnchor: number | undefined
+    for (const key of this.anchorMembers.get(turn) ?? EMPTY_KEYS) {
+      const node = this.visible.get(key) as ChatNode | undefined
+      if (node === undefined) continue
+      const location = node.location
+      if (location.kind !== 'turn' && location.kind !== 'step') continue
+      if (isAtOrOutside(node, 'input') && controlAnchor !== undefined
+        && (controlAnchor === location.turn.start?.seq || node.anchorSeq < controlAnchor)) {
+        openingInputAnchor = Math.max(openingInputAnchor ?? node.anchorSeq, node.anchorSeq)
+        continue
+      }
+      if (isAtOrOutside(node, 'turn')) continue
+      earliestProcessAnchor = Math.min(earliestProcessAnchor ?? node.anchorSeq, node.anchorSeq)
+    }
+    const next = makePresentation(control, openingInputAnchor, earliestProcessAnchor)
+    if (isEmptyPresentation(next)) {
+      if (previous === undefined) return false
+      this.presentations.delete(turn)
+      return true
+    }
+    if (previous === undefined) {
+      this.presentations.set(turn, next)
+      return true
+    }
+    const changed = !samePresentation(previous, next)
+    this.presentations.set(turn, next)
+    return changed
+  }
+
+  private controlFor(turn: number): ChatNode<'turn-process'> | undefined {
+    let winner: ChatNode<'turn-process'> | undefined
+    let winnerOrdinal = -Infinity
+    for (const key of this.controlMembers.get(turn) ?? EMPTY_KEYS) {
+      const node = this.visible.get(key)
+      if (node === undefined || (node as ChatNode).kind !== 'turn-process') continue
+      const ordinal = this.ordinals.get(key) ?? -Infinity
+      if (ordinal >= winnerOrdinal) {
+        winnerOrdinal = ordinal
+        winner = node as ChatNode<'turn-process'>
+      }
+    }
+    return winner
+  }
+
+  private lowerBound(anchor: number): number {
+    let low = 0
+    let high = this.current.length
+    while (low < high) {
+      const middle = (low + high) >>> 1
+      const position = this.positions.get(this.current[middle] as string)
+      if (position !== undefined && position.anchor < anchor) low = middle + 1
+      else high = middle
+    }
+    return low
+  }
+
+  private upperBound(anchor: number): number {
+    let low = 0
+    let high = this.current.length
+    while (low < high) {
+      const middle = (low + high) >>> 1
+      const position = this.positions.get(this.current[middle] as string)
+      if (position !== undefined && position.anchor <= anchor) low = middle + 1
+      else high = middle
+    }
+    return low
+  }
 }
 
 function referenceMessageSeq(node: ChatConversationViewNode): number | undefined {
@@ -838,20 +1285,22 @@ const EMPTY_CONTRIBUTION: LegacyContribution = {
 function legacyContribution(raw: ChatConversationViewNode): LegacyContribution {
   const node = raw as ChatNode
   // Content-free settled Assistants remain in the finalized compatibility
-  // stream so StatsPills preserves its pre-assembly step counts; hidden running
-  // attempts have no final Node to contribute.
+  // stream so the composer stats pills keep their pre-assembly step counts;
+  // hidden running attempts have no final Node to contribute.
   if (raw.visibility !== 'visible' && node.kind !== 'assistant-step') return EMPTY_CONTRIBUTION
   switch (node.kind) {
     case 'user':
     case 'steering':
     case 'context':
     case 'command':
-    case 'compaction':
     case 'turn-error':
     case 'turn-max-tokens':
     case 'max-tokens-continuation':
     case 'unknown':
       return { anchorSeq: node.anchorSeq, nodes: [node.data], partial: null, running: null }
+    case 'compaction':
+      return node.data.kind === 'compaction-progress' ? EMPTY_CONTRIBUTION
+        : { anchorSeq: node.anchorSeq, nodes: [node.data], partial: null, running: null }
     case 'assistant-step': {
       const data = node.data
       if (data.status === 'running') {
@@ -911,7 +1360,7 @@ function sameContribution(left: LegacyContribution | undefined, right: LegacyCon
     && sameReferences(left.nodes, right.nodes)
 }
 
-/** Incremental compatibility projection for StatsPills and legacy top-level snapshot fields. */
+/** Incremental compatibility projection for the composer stats pills and legacy top-level snapshot fields. */
 class LegacySliceBuilder {
   private readonly contributions = new Map<string, LegacyContribution>()
   private readonly finalizedContributions = new Map<string, LegacyContribution>()
@@ -1073,6 +1522,7 @@ export class ChatSnapshotBuilder implements ConversationViewBuilder<ChatConversa
   private readonly legacy = new LegacySliceBuilder()
   private readonly referenceLabels = new ReferenceLabelProjector()
   private readonly skillNames = new SkillNameProjector()
+  private readonly visibleOrder = new IncrementalVisibleOrder()
   private order: readonly string[] = EMPTY_KEYS
   private latestGroupInput: ConversationGroupInput<ChatConversationViewNode>
   private readonly readGroupNode = (key: NodeKey): ChatConversationViewNode | undefined => this.store.get(key)
@@ -1100,9 +1550,10 @@ export class ChatSnapshotBuilder implements ConversationViewBuilder<ChatConversa
   }): ChatSnapshot {
     const nodes = this.skillNames.replace(this.referenceLabels.replace(input.nodes))
     this.store.replace(nodes)
-    this.order = orderedVisibleChatNodes(nodes).map(node => node.key)
+    this.order = this.visibleOrder.reset(nodes)
     this.locations.rebuild(this.order, this.store)
     this.store.replaceProcesses(this.order, this.locations)
+    this.store.settleBottom(input.timeline.turnOrder, this.locations)
     this.navigation.rebuild(input.timeline, this.locations, this.store)
     this.timeline = input.timeline
     this.latestGroupInput = {
@@ -1134,6 +1585,7 @@ export class ChatSnapshotBuilder implements ConversationViewBuilder<ChatConversa
         || previous.kind !== node.kind
         || previous.anchorSeq !== node.anchorSeq
         || previous.visibility !== node.visibility
+        || previous.groupTree !== node.groupTree
         || locationIdentity(previous.location) !== locationIdentity(node.location)
       structural ||= nodeStructural
       if (!nodeStructural) contentOnly.push(node)
@@ -1145,14 +1597,16 @@ export class ChatSnapshotBuilder implements ConversationViewBuilder<ChatConversa
       }
     }
     this.store.upsert(upserts)
+    const previousOrder = this.order
+    this.visibleOrder.update(upserts)
+    this.order = this.visibleOrder.keys()
     let changedTurnOrders: readonly number[] = EMPTY_TURNS
-    if (structural) {
-      const next = orderedVisibleChatNodes(this.store.values()).map(node => node.key)
-      this.order = sameReferences(this.order, next) ? this.order : next
+    if (structural || this.order !== previousOrder) {
       changedTurnOrders = this.locations.rebuild(this.order, this.store)
     }
     this.locations.touch(contentOnly)
     this.store.updateProcesses(processTurns, this.locations)
+    this.store.settleBottom(input.timeline.turnOrder, this.locations)
     if (structural || input.timeline !== this.timeline) {
       this.navigation.rebuild(input.timeline, this.locations, this.store)
     } else {

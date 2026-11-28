@@ -113,7 +113,7 @@ async function main(): Promise<void> {
   console.log('| tool | seat | kind | card | next | detail |')
   console.log('|---|---|---|---|---|---|')
 
-  const integrated = ['create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'ralph', 'workflow', 'tool_groups']
+  const integrated = ['create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'ralph', 'workflow', 'tool_groups', 'wait_agent']
   for (const seat of ['orchestrator', 'sysadmin', 'creator']) {
     for (const tool of integrated) console.log(row(await drive(call, seat, tool)))
   }

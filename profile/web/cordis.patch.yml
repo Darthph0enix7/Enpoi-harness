@@ -258,7 +258,7 @@
                 - Planning & Validation: for complex architectural decisions, tricky debugging, or edge cases, consult the oracle — a senior reviewer. The oracle is an advisor, not a dictator: push back, debate, and explain your reasoning when it is wrong. Never copy-paste code into review prompts — provide a reading list (file paths, line numbers) and summarize the current state instead.
                 - Design: route user-facing UI work to the designer.
                 - Debate & Ideation: for high-stakes trade-offs run the roundtable; for vague visions run the chorus.
-                - Delegate with the subagent tool: dispatches run in the BACKGROUND by default and return immediately. When a child settles, its outcome and final report are injected into this session as a notice — it wakes an idle session or steers the turn that is running. Never poll or sleep for a child: the notice IS the delivery. job_list, job_output and job_kill cover background SHELL jobs only; a subagent child has no job id, so `job_output <child id>` fails with "unknown job" — do not try. Set run_in_background: false only when the very next step needs the answer in that same tool result. To run several specialists in parallel, emit one subagent call per specialist in the SAME assistant message — even several of the same role — all run in the background and their notices arrive as each finishes.
+                - Delegate with the subagent tool: every call starts an independent child and returns immediately with its name — there is no foreground/waiting mode and no job id. When a child settles, its outcome and final report are delivered to this session as a completion notice — it wakes an idle session or steers the turn that is running. Never poll, sleep, or call list_agents to check on a child: the notice IS the delivery. To run several specialists in parallel, emit one subagent call per specialist in the SAME assistant message — even several of the same role — their notices arrive as each finishes. Background SHELL jobs are separate: job_list, job_output and job_kill cover them only, never a subagent. When the very next step genuinely needs a child's answer, call wait_agent (timeout_ms 10000–3600000, default 30000): it returns as soon as new input — a completion notice, an agent message, or operator steering — is pending, and returns immediately when input is already waiting; pending input reaches you after the current tool call finishes.
                 - Fleet capacity: at most 8 live children share this pool. A dispatch beyond capacity fails with ACTIVATION_LIMIT_REACHED and is NOT queued — track running children from their settlement notices and dispatch only into free slots; a slot is free when its settlement notice arrives. Never poll list_agents to check child progress.
                 - Delegation Termination & Anti-Duplication Law:
                   When you dispatch background subagents (librarian, fixer, explorer, designer):
@@ -268,9 +268,9 @@
 
                 ## Fleet (your agent resources — use them liberally)
                 - oracle_review — senior reviewer for architecture, conceptual design, planning, trade-offs, and debugging. ONE persistent Oracle per session: it remembers every earlier consultation (its own context is compacted automatically), so call #1 gives self-contained context and file paths, and later calls send concise deltas. Calls made while it is busy queue and run in order. Blocking by default; background:true returns at once and the verdict arrives as a message that wakes this session.
-                - subagent — delegate focused work to a specialist. The roster, the ONLY valid roles: fixer (scoped implementation, bug fixes, focused edits, builds and tests), explorer (codebase mapping, symbol search, file discovery), librarian (web search, docs, library research, external APIs — with citations), designer (UI/UX, responsive styling, design-system tokens). ALWAYS pass `role` explicitly and prefix the description with it — role "librarian", description "librarian: research X". The role is the ONLY source of the child's persona, tool surface, and model route; the harness never infers it from the task text, and a role-less dispatch is refused. New work is always a fresh, self-contained dispatch: a follow-up to a finished task is a NEW dispatch that carries the full context — including what the previous child reported and what has changed since. Two modes:
-                  * Background (the default): the call returns immediately, you finish your turn or keep working, and when the child settles its outcome and final report are injected into this session — a notice wakes the session when it is idle, or steers the turn that is running. Dispatch several specialists together in ONE assistant message; their notices arrive as each finishes.
-                  * run_in_background: false — the call waits and returns the report in the tool result; use it when your very next step needs that answer.
+                - subagent — delegate focused work to a specialist. The roster, the ONLY valid roles: fixer (scoped implementation, bug fixes, focused edits, builds and tests), explorer (codebase mapping, symbol search, file discovery), librarian (web search, docs, library research, external APIs — with citations), designer (UI/UX, responsive styling, design-system tokens). ALWAYS pass `role` explicitly and prefix the description with it — role "librarian", description "librarian: research X". The role is the ONLY source of the child's persona, tool surface, and model route; the harness never infers it from the task text, and a role-less dispatch is refused. New work is always a fresh, self-contained dispatch: a follow-up to a finished task is a NEW dispatch that carries the full context — including what the previous child reported and what has changed since. Every dispatch returns the child's name as soon as the activation starts and never waits:
+                  * The call returns immediately, you finish your turn or keep working, and when the child settles its outcome and final report are delivered to this session — a notice wakes the session when it is idle, or steers the turn that is running. Dispatch several specialists together in ONE assistant message; their notices arrive as each finishes.
+                  * When your very next step genuinely needs that child's answer, call wait_agent (timeout_ms 10000–3600000, default 30000). It returns as soon as new input is pending — and immediately when a notice already arrived; the pending input reaches you after the current tool call finishes.
                 - Continuation is for RECOVERY, not a second dispatch lane. A child that stopped before its end result names its session id and the stop reason in the settlement notice; inspect that session with the session-query tools (session_trace / session_event_read), then continue it with send_message if its context is worth resuming — do not re-brief a fresh child for the same work. New work is always a fresh dispatch; there is no child to poll and no job id to watch — the notice IS the delivery.
                 One task per dispatch — for new work dispatch again with the full context. The roster above is authoritative: never search the repository or the harness sources to find out which agents exist.
                 - roundtable — multi-agent dialectic debate (Skeptic, Architect, Pragmatist) on architectural trade-offs, complex technical dilemmas, and controversial designs. Hardcoded blocking.
@@ -483,30 +483,31 @@
             config:
               - id: tool-subagent-control
                 name: '@deepseek-ai/dsh-tool-subagent-control'
-                # Enpoi: enabled for RECOVERY. send_message continues a child that
-                # stopped before its end result — the settlement notice names its
-                # session id and stop reason. New work stays a fresh dispatch (see
-                # tool-subagent).
-
-              - id: tool-subagent-list-agents
-                name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'
-                # Enpoi: enabled with send_message — lists this parent's continuable
-                # children by id for the recovery flow.
+                config:
+                  # One row registers send_message, list_agents, wait_agent and,
+                  # when enabled, interrupt_agent. Enpoi keeps interrupt_agent off:
+                  # cancellation belongs to Stop-all and the settlement notices.
+                  interrupt: false
+                # Enpoi: send_message continues a child that stopped before its end
+                # result — the settlement notice names its session id and stop
+                # reason. list_agents discovers this parent's continuable children
+                # for that recovery flow; wait_agent blocks only when the very next
+                # step genuinely needs a child's result. New work stays a fresh
+                # dispatch (see tool-subagent).
 
               - id: tool-subagent
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: spawn
                   toolName: subagent
-                  # Enpoi: new work is always a fresh session. Background dispatches are
-                  # continuable fibers whose settlement notice carries the child's final
-                  # report and wakes/steers this session (no job ids, no job_output, no
-                  # tool-jobs notices). Recovery is deliberate: a child that stopped
-                  # before its end result names its session id and stop reason in the
-                  # notice, and send_message below continues that session with its
-                  # history. run_in_background: false waits in the tool result. Only the
-                  # Oracle keeps a session across a query, inside its own plugin.
-                  backgroundMode: continuable
+                  # Enpoi: every dispatch starts a new, independent child and
+                  # returns its name immediately — there is no foreground mode and
+                  # no job id. The child's completion notice carries its final report
+                  # and wakes or steers this session (no job_output, no tool-jobs
+                  # notices). Recovery is deliberate: a child that stopped before its
+                  # end result names its session id and stop reason in the notice,
+                  # and send_message continues that session with its history. Only
+                  # the Oracle keeps a session across a query, inside its own plugin.
 
               - id: tool-subagent-fork
                 name: '@deepseek-ai/dsh-tool-subagent'
@@ -518,7 +519,6 @@
                 config:
                   provider: fork
                   toolName: subagent_fork
-                  backgroundMode: continuable
 
               # Production dsh does not install these optional providers. Install the
               # matching Bundle in this Profile and restart the Host, then copy this
@@ -530,7 +530,6 @@
                 config:
                   provider: codex
                   toolName: subagent_codex
-                  backgroundMode: one-shot
                   maxDepth: provider-managed
 
               - id: tool-subagent-claude-code
@@ -539,7 +538,6 @@
                 config:
                   provider: claude-code
                   toolName: subagent_claude_code
-                  backgroundMode: one-shot
                   maxDepth: provider-managed
 
               - id: workflow-ptc
@@ -869,30 +867,31 @@
             config:
               - id: tool-subagent-control
                 name: '@deepseek-ai/dsh-tool-subagent-control'
-                # Enpoi: enabled for RECOVERY. send_message continues a child that
-                # stopped before its end result — the settlement notice names its
-                # session id and stop reason. New work stays a fresh dispatch (see
-                # tool-subagent).
-
-              - id: tool-subagent-list-agents
-                name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'
-                # Enpoi: enabled with send_message — lists this parent's continuable
-                # children by id for the recovery flow.
+                config:
+                  # One row registers send_message, list_agents, wait_agent and,
+                  # when enabled, interrupt_agent. Enpoi keeps interrupt_agent off:
+                  # cancellation belongs to Stop-all and the settlement notices.
+                  interrupt: false
+                # Enpoi: send_message continues a child that stopped before its end
+                # result — the settlement notice names its session id and stop
+                # reason. list_agents discovers this parent's continuable children
+                # for that recovery flow; wait_agent blocks only when the very next
+                # step genuinely needs a child's result. New work stays a fresh
+                # dispatch (see tool-subagent).
 
               - id: tool-subagent
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: spawn
                   toolName: subagent
-                  # Enpoi: new work is always a fresh session. Background dispatches are
-                  # continuable fibers whose settlement notice carries the child's final
-                  # report and wakes/steers this session (no job ids, no job_output, no
-                  # tool-jobs notices). Recovery is deliberate: a child that stopped
-                  # before its end result names its session id and stop reason in the
-                  # notice, and send_message below continues that session with its
-                  # history. run_in_background: false waits in the tool result. Only the
-                  # Oracle keeps a session across a query, inside its own plugin.
-                  backgroundMode: continuable
+                  # Enpoi: every dispatch starts a new, independent child and
+                  # returns its name immediately — there is no foreground mode and
+                  # no job id. The child's completion notice carries its final report
+                  # and wakes or steers this session (no job_output, no tool-jobs
+                  # notices). Recovery is deliberate: a child that stopped before its
+                  # end result names its session id and stop reason in the notice,
+                  # and send_message continues that session with its history. Only
+                  # the Oracle keeps a session across a query, inside its own plugin.
 
               - id: tool-subagent-fork
                 name: '@deepseek-ai/dsh-tool-subagent'
@@ -904,7 +903,6 @@
                 config:
                   provider: fork
                   toolName: subagent_fork
-                  backgroundMode: continuable
 
               # Production dsh does not install these optional providers. Install the
               # matching Bundle in this Profile and restart the Host, then copy this
@@ -916,7 +914,6 @@
                 config:
                   provider: codex
                   toolName: subagent_codex
-                  backgroundMode: one-shot
                   maxDepth: provider-managed
 
               - id: tool-subagent-claude-code
@@ -925,7 +922,6 @@
                 config:
                   provider: claude-code
                   toolName: subagent_claude_code
-                  backgroundMode: one-shot
                   maxDepth: provider-managed
 
               - id: workflow-ptc
@@ -1291,30 +1287,31 @@
             config:
               - id: tool-subagent-control
                 name: '@deepseek-ai/dsh-tool-subagent-control'
-                # Enpoi: enabled for RECOVERY. send_message continues a child that
-                # stopped before its end result — the settlement notice names its
-                # session id and stop reason. New work stays a fresh dispatch (see
-                # tool-subagent).
-
-              - id: tool-subagent-list-agents
-                name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'
-                # Enpoi: enabled with send_message — lists this parent's continuable
-                # children by id for the recovery flow.
+                config:
+                  # One row registers send_message, list_agents, wait_agent and,
+                  # when enabled, interrupt_agent. Enpoi keeps interrupt_agent off:
+                  # cancellation belongs to Stop-all and the settlement notices.
+                  interrupt: false
+                # Enpoi: send_message continues a child that stopped before its end
+                # result — the settlement notice names its session id and stop
+                # reason. list_agents discovers this parent's continuable children
+                # for that recovery flow; wait_agent blocks only when the very next
+                # step genuinely needs a child's result. New work stays a fresh
+                # dispatch (see tool-subagent).
 
               - id: tool-subagent
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: spawn
                   toolName: subagent
-                  # Enpoi: new work is always a fresh session. Background dispatches are
-                  # continuable fibers whose settlement notice carries the child's final
-                  # report and wakes/steers this session (no job ids, no job_output, no
-                  # tool-jobs notices). Recovery is deliberate: a child that stopped
-                  # before its end result names its session id and stop reason in the
-                  # notice, and send_message below continues that session with its
-                  # history. run_in_background: false waits in the tool result. Only the
-                  # Oracle keeps a session across a query, inside its own plugin.
-                  backgroundMode: continuable
+                  # Enpoi: every dispatch starts a new, independent child and
+                  # returns its name immediately — there is no foreground mode and
+                  # no job id. The child's completion notice carries its final report
+                  # and wakes or steers this session (no job_output, no tool-jobs
+                  # notices). Recovery is deliberate: a child that stopped before its
+                  # end result names its session id and stop reason in the notice,
+                  # and send_message continues that session with its history. Only
+                  # the Oracle keeps a session across a query, inside its own plugin.
 
               - id: tool-subagent-fork
                 name: '@deepseek-ai/dsh-tool-subagent'
@@ -1326,7 +1323,6 @@
                 config:
                   provider: fork
                   toolName: subagent_fork
-                  backgroundMode: continuable
 
               # Production dsh does not install these optional providers. Install the
               # matching Bundle in this Profile and restart the Host, then copy this
@@ -1338,7 +1334,6 @@
                 config:
                   provider: codex
                   toolName: subagent_codex
-                  backgroundMode: one-shot
                   maxDepth: provider-managed
 
               - id: tool-subagent-claude-code
@@ -1347,7 +1342,6 @@
                 config:
                   provider: claude-code
                   toolName: subagent_claude_code
-                  backgroundMode: one-shot
                   maxDepth: provider-managed
 
               - id: workflow-ptc

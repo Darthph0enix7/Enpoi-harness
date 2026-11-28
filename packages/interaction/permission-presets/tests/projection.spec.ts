@@ -9,18 +9,19 @@
  * registry, and removes the projection key on unload (HMR safety).
  */
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
 import PermissionPresetService from '@deepseek-ai/dsh-permission-presets'
 import { AUTO_PRESET } from '@deepseek-ai/dsh-permission-presets'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import { omitsGeneratedPage } from '../../../settings/settings/tests/live-config.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 async function harness(options: {
   withPermission?: boolean
@@ -28,8 +29,9 @@ async function harness(options: {
   ctx?: Context
 } = {}): Promise<{ ctx: Context; session: Session }> {
   const ctx = options.ctx ?? new Context()
-  await ctx.plugin(SessionStore)
-  await ctx.plugin(SessionProjectionRegistry)
+  onTestFinished(() => ctx.fiber.dispose())
+  await mountAgentLoopTestDependencies(ctx)
+  await mountAgentLoopTestHarness(ctx)
   await ctx.plugin(CommandRuntime)
   ctx.provide('shell', {
     sandboxMode: 'workspace-write',
@@ -39,7 +41,8 @@ async function harness(options: {
   })
   await ctx.plugin(ApprovalService)
   if (options.withPermission !== false) await ctx.plugin(PermissionPresetService, options.config ?? {})
-  return { ctx, session: ctx.sessions.create(SessionId('perm-projected')) }
+  const { agent } = await ctx.agents.create({ sessionId: brandString<SessionId>('perm-projected') })
+  return { ctx, session: agent.session }
 }
 
 /** Mint a scoped agent over a live session (the command executor's addressing shape). */
@@ -60,9 +63,6 @@ describe('permissions projection unit', () => {
   it('serves only the pinned new-session current value', async () => {
     const { ctx, session } = await harness()
     const value = ctx.sessionProjections.snapshot(session).values.permissions
-    // Upstream moved the option list from the projection value to the
-    // `permissionPresets.catalog()` RPC; the projection carries only the
-    // pinned current value. The client reads options from the catalog.
     expect(value).toEqual({ currentValue: 'workspace-write' })
     expect(value).not.toHaveProperty('options')
   })
@@ -78,13 +78,12 @@ describe('permissions projection unit', () => {
     expect(permissionChanges).toHaveLength(3)
     expect(permissionChanges.at(-1)).toMatchObject({ key: 'permissions', value: { currentValue: 'danger-full-access' } })
     session.append('turn/start', { turn: 1 })
-    expect(changes).toHaveLength(3)
+    expect(changes.filter(change => change.key === 'permissions')).toEqual(permissionChanges)
   })
 
   it('projects custom as a current value when the knobs match no preset', async () => {
     const { ctx, session } = await harness()
     session.append('sandbox/mode', { mode: 'read-only' })
-    session.append('approval/policy', { policy: 'never' })
     const value = ctx.sessionProjections.snapshot(session).values.permissions
     expect(value).toEqual({ currentValue: 'custom' })
   })
@@ -97,22 +96,22 @@ describe('permissions projection unit', () => {
     ctx.on('permission-presets/catalog-changed', () => { notifications.push(notifications.length + 1) })
 
     expect(ctx.permissionPresets.catalog().options.map(option => option.value))
-      .toEqual(['read-only', 'workspace-write', 'danger-full-access', 'system-analysis'])
+      .toEqual(['workspace-write', 'danger-full-access'])
     const fiber = await mountAuto(ctx)
     expect(ctx.permissionPresets.catalog().options.map(option => option.value))
-      .toEqual(['read-only', 'workspace-write', 'danger-full-access', 'system-analysis', AUTO_PRESET])
+      .toEqual(['workspace-write', 'danger-full-access', AUTO_PRESET])
     expect(session.seq).toBe(beforeSeq)
     expect(ctx.sessionProjections.snapshot(session)).toEqual(beforeProjection)
 
     await fiber.dispose()
     expect(ctx.permissionPresets.catalog().options.map(option => option.value))
-      .toEqual(['read-only', 'workspace-write', 'danger-full-access', 'system-analysis'])
+      .toEqual(['workspace-write', 'danger-full-access'])
     expect(session.seq).toBe(beforeSeq)
     expect(ctx.sessionProjections.snapshot(session)).toEqual(beforeProjection)
 
     const reinstalled = await mountAuto(ctx)
     expect(ctx.permissionPresets.catalog().options.map(option => option.value))
-      .toEqual(['read-only', 'workspace-write', 'danger-full-access', 'system-analysis', AUTO_PRESET])
+      .toEqual(['workspace-write', 'danger-full-access', AUTO_PRESET])
     expect(notifications).toEqual([1, 2, 3])
     await reinstalled.dispose()
     expect(notifications).toEqual([1, 2, 3, 4])
@@ -155,7 +154,7 @@ describe('/permission command', () => {
     const listed = await ctx.commands.execute(agent, '/permission', [], new AbortController().signal)
     expect(listed?.result).toEqual({
       kind: 'success',
-      text: 'current preset workspace-write (available: read-only, workspace-write, danger-full-access, system-analysis, auto)',
+      text: 'current preset workspace-write (available: workspace-write, danger-full-access, auto)',
     })
     const switched = await ctx.commands.execute(agent, '/permission auto', [], new AbortController().signal)
     expect(switched?.result).toEqual({ kind: 'success', text: 'preset auto' })
@@ -168,11 +167,12 @@ describe('/permission command', () => {
     const execution = await ctx.commands.execute(agent, '/permission danger-full-access', [], new AbortController().signal)
     expect(execution?.result).toEqual({ kind: 'success', text: 'preset danger-full-access' })
     expect(ctx.permissionPresets.current(session)).toBe('danger-full-access')
-    // Enpoi Harness: approval policy now surfaces via runtime-context snapshot, not an injected user message
-    expect(inject).not.toHaveBeenCalled()
-    expect(session.snapshotEvents().filter(event => event.type === 'permission/preset').at(-1)?.data).toEqual({ preset: 'danger-full-access' })
-    expect(session.snapshotEvents().filter(event => event.type === 'sandbox/mode').at(-1)?.data).toEqual({ mode: 'danger-full-access' })
-    expect(session.snapshotEvents().filter(event => event.type === 'approval/policy').at(-1)?.data).toEqual({ policy: 'never' })
+    expect(inject.mock.calls[0]?.[0]).toMatchObject({
+      content: [{
+        type: 'text',
+        text: 'The user changed the approval policy from "ask the user for approval" to "never ask the user for approval".',
+      }],
+    })
     const run = session.snapshotEvents().find(event => event.type === 'command/run')
     expect(run?.data).toMatchObject({ name: 'permission', args: ' danger-full-access' })
   })
@@ -183,7 +183,7 @@ describe('/permission command', () => {
     const execution = await ctx.commands.execute(agent, '/permission', [], new AbortController().signal)
     expect(execution?.result).toEqual({
       kind: 'success',
-      text: 'current preset workspace-write (available: read-only, workspace-write, danger-full-access, system-analysis)',
+      text: 'current preset workspace-write (available: workspace-write, danger-full-access)',
     })
     expect(session.snapshotEvents().filter(event => event.type === 'permission/preset')).toHaveLength(1)
   })
@@ -199,7 +199,7 @@ describe('/permission command', () => {
     // preset`, which the row's own title already says.
     expect(execution?.result).toEqual({
       kind: 'error',
-      text: 'unknown preset "yolo" (available: read-only, workspace-write, danger-full-access, system-analysis)',
+      text: 'unknown preset "yolo" (available: workspace-write, danger-full-access)',
     })
     expect(session.snapshotEvents().filter(event =>
       event.type !== 'command/run' && event.type !== 'command/done')).toEqual(before)

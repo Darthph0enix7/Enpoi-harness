@@ -2,741 +2,324 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  position: relative;
   min-width: 0;
+}
+
+.modelTrigger,
+.effortTrigger {
   box-sizing: border-box;
-  /* Popover escapes without being clipped by an ancestor that reuses overflow. */
-  overflow: visible;
-}
-
-/* Compact variant (Watchtower persona rows): same materials, smaller geometry. */
-.compactRoot .modelTrigger {
-  height: 22px;
-  padding: 0 8px;
-  font-size: 11px;
-  max-width: 150px;
-}
-
-.compactRoot .effortTrigger {
-  height: 22px;
-  padding: 0 7px;
-  font-size: 10px;
-  gap: 3px;
-}
-
-.compactRoot .effortTrigger .triggerIcon svg,
-.compactRoot .modelTrigger .chevronIcon svg {
-  width: 10px;
-  height: 10px;
-}
-
-.compactRoot .effortText {
-  max-width: 64px;
-}
-
-.compactRoot .pickerPopover {
-  width: min(280px, calc(100vw - 16px));
-  max-width: calc(100vw - 16px);
-  max-height: 280px;
-}
-
-.compactRoot .effortPopover {
-  top: calc(100% + 4px);
-  bottom: auto;
-  right: 0;
-  z-index: 150;
-}
-
-/* Model Button on the Composer Input Bar */
-.modelTrigger {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  max-width: min(280px, 35cqw);
+  max-width: min(360px, 100%);
   height: 28px;
   padding: 0 10px;
-  box-sizing: border-box;
-  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
+  border: .5px solid var(--dsw-alias-border-l2-darkmode-thin);
   border-radius: 999px;
-  corner-shape: round;
-  outline: none;
   background: var(--dsw-specific-input-major);
   color: var(--dsw-alias-label-primary);
+  font: inherit;
   font-size: 12px;
-  line-height: 20px;
-  font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
-  transition:
-    background 120ms ease,
-    border-color 120ms ease,
-    color 120ms ease;
-  user-select: none;
 }
 
-.modelTrigger:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover);
-  border-color: var(--dsw-alias-border-l3);
-  color: var(--dsw-alias-label-primary);
-}
-
-/* An ambiguous selection needs room for the provider suffix; extend the cap
-   only for that state so the ordinary trigger keeps its compact seat. */
-.modelTriggerAmbiguous {
-  max-width: min(280px, 50cqw);
-}
-
-.modelTriggerActive {
-  background: var(--dsw-alias-state-business-tertiary);
-  border-color: var(--dsw-alias-state-business-primary);
-  color: var(--dsw-alias-state-business-primary);
-}
-
-.modelTrigger:focus-visible,
-.effortTrigger:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: -1px;
-}
-
-.modelTrigger:disabled {
+.modelTrigger:disabled,
+.effortTrigger:disabled {
   color: var(--dsw-alias-label-dimmed);
   cursor: default;
 }
 
-.modelNameLabel {
-  flex: 1 1 0;
+.compactRoot .modelTrigger,
+.compactRoot .effortTrigger {
+  max-width: 150px;
+  height: 22px;
+  padding-inline: 8px;
+  font-size: 11px;
+}
+
+.chevronIcon,
+.chainTriggerIcon,
+.chainRowIcon,
+.checkIcon {
+  flex-shrink: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.checkIcon { color: var(--dsw-alias-state-business-primary); }
+.modelTrigger > svg { flex: none; }
+
+.modelNameLabel,
+.effortText,
+.modelNameText,
+.cellValue,
+.triggerProvider,
+.providerTag,
+.ruleTag {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* Ambiguous selection: the provider rides beside the model name in the same
-   quiet secondary ink the rows use, and yields width to the model name. */
+.effortText,
 .triggerProvider {
   flex: 0 1 auto;
-  min-width: 0;
-  max-width: 60%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 42%;
   color: var(--dsw-alias-label-secondary);
-  font-weight: 450;
 }
 
-.triggerProvider::after {
-  content: '·';
-  margin-inline-start: 4px;
-  opacity: 0.7;
-}
+.triggerProvider::after { content: ' ·'; }
 
-/* Conditional Reasoning Effort Button on the Input Bar */
-.effortTrigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 9px;
-  max-width: 140px;
-  box-sizing: border-box;
-  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
-  border-radius: 999px;
-  corner-shape: round;
-  outline: none;
-  background: var(--dsw-specific-input-major);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11.5px;
-  line-height: 20px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    background 120ms ease,
-    border-color 120ms ease,
-    color 120ms ease;
-  user-select: none;
-}
-
-.effortTrigger:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-  border-color: var(--dsw-alias-border-l3);
-}
-
-.effortTriggerActive {
-  background: var(--dsw-alias-state-business-tertiary);
-  border-color: var(--dsw-alias-state-business-primary);
-  color: var(--dsw-alias-state-business-primary);
-}
-
-.triggerIcon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  line-height: 0;
-  opacity: 0.8;
-}
-
-.effortText {
-  white-space: nowrap;
-  max-width: 80px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.chevronIcon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  line-height: 0;
-  opacity: 0.6;
-  transition: transform 120ms ease;
-}
-
-.chevronOpen {
-  transform: rotate(180deg);
-}
-
-/* Main Model Picker Pop-Up Window: MenuSurface owns the glass material; this
-   card owns placement, geometry, and the scroll viewport. */
 .pickerPopover {
-  /* Portaled to body: fixed viewport coordinates come from the component's
-     measured placement (see ModelSelect.tsx); z matches the Menu primitive's
-     portal layer. */
+  box-sizing: border-box;
+  position: fixed;
+  position-anchor: var(--dsh-model-anchor);
+  top: max(12px, var(--dsh-frame-overlay-top, 12px));
+  left: 12px;
+  right: anchor(right);
+  bottom: calc(anchor(top) + 8px);
+  align-self: safe end;
+  justify-self: safe end;
   z-index: 1100;
   display: flex;
   flex-direction: column;
-  width: min(380px, calc(100vw - 32px));
-  max-width: calc(100vw - 32px);
-  max-height: min(470px, calc(100vh - 110px));
+  width: min(420px, calc(100vw - 24px));
+  height: fit-content;
+  max-height: min(420px, calc(100dvh - 96px));
   overflow: hidden;
-  box-sizing: border-box;
   padding: 0;
+  margin: 0;
   border: 0;
   border-radius: var(--dsw-radius-lg);
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
   box-shadow: var(--dsw-elevation-prominent);
-  /* Elevated surface: scrollbars follow the l2 rung, matching the Menu card. */
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
   color: var(--dsw-alias-label-primary);
 }
 
-/* Effort Selector Dropdown */
-.effortPopover {
-  right: 0;
-  bottom: calc(100% + 8px);
-  z-index: 60;
-  display: flex;
-  flex-direction: column;
-  width: 190px;
-  padding: 4px;
-  box-sizing: border-box;
-  border: 0;
-  border-radius: var(--dsw-radius-md);
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
-  box-shadow: var(--dsw-elevation-prominent);
+.settingsMenu { width: min(240px, calc(100vw - 24px)); }
+
+.pickerScrollable,
+.paneBody {
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
-.effortItem {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 10px;
-  border: none;
-  border-radius: var(--dsw-radius-sm);
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  text-align: start;
-  cursor: pointer;
-  transition: background 100ms ease, color 100ms ease;
-}
+.paneBody { padding: 4px; }
 
-.effortItem:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-}
-
-.effortItem:focus-visible,
-.clearSearchBtn:focus-visible,
-.starBtn:focus-visible,
-.modelRowMain:focus-visible,
-.groupHeaderToggle:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  /* Inset ring: the popover clips its own rounded edge, so an outer ring would
-     lose its first pixels. */
-  outline-offset: -2px;
-}
-
-.effortItemSelected {
-  background: var(--dsw-alias-state-business-tertiary);
-  color: var(--dsw-alias-state-business-primary);
-  font-weight: 500;
-}
-
-/* Top Search Bar */
 .searchHeader {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-  padding: 8px 12px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
-  box-sizing: border-box;
+  gap: 4px;
+  flex: none;
+  padding: 4px 8px;
+  border-bottom: .5px solid var(--dsw-alias-border-l1);
 }
 
-.searchIcon {
-  color: var(--dsw-alias-label-caption);
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-}
-
-.searchInput {
+.searchHeader .searchInput {
   flex: 1;
   min-width: 0;
-  border: none;
-  outline: none;
+  height: auto;
+  border-color: transparent;
   background: transparent;
-  color: var(--dsw-alias-label-primary);
-  font-size: 13px;
-  line-height: 18px;
 }
 
-.searchInput::placeholder {
-  color: var(--dsw-alias-label-caption);
-}
+.searchInput input { font-size: 12px; }
 
-.clearSearchBtn {
-  flex-shrink: 0;
-  border: none;
+.clearSearchBtn,
+.starBtn,
+.retry {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  min-width: 24px;
+  min-height: 24px;
+  border: 0;
+  border-radius: var(--dsw-radius-xs);
   background: transparent;
   color: var(--dsw-alias-label-secondary);
-  font-size: 15px;
+  font: inherit;
   cursor: pointer;
-  padding: 0 4px;
-  border-radius: var(--dsw-radius-xs);
-  line-height: 1;
 }
 
-.clearSearchBtn:hover {
-  color: var(--dsw-alias-label-primary);
+.starBtnActive { color: var(--dsw-alias-state-warn-primary); }
+.starBtn:disabled { cursor: default; }
+
+.status,
+.warning,
+.error,
+.emptyState {
+  padding: 8px 10px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
-/* Scrollable Container — themed glass scrollbar (matches old liquid-glass). */
-.pickerScrollable {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  max-height: 380px;
-  box-sizing: border-box;
-  padding: 4px;
-  overscroll-behavior: contain;
-  /* Glass theme scrollbars: reserve gutter so rows don't shift, but keep themed thumb. */
-  scrollbar-gutter: stable;
-  /* Themed thin scrollbar — ui-theme rebind, no browser default grey. */
-  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
-  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
-  --dsh-scrollbar-width: 6px;
-}
-
-/* Section / Group Header */
-.groupSection {
-  margin-bottom: 4px;
-  min-width: 0;
-}
-
-.groupHeader {
+.warning,
+.error {
   display: flex;
   align-items: center;
-  gap: 4px;
-  min-width: 0;
+  justify-content: space-between;
+  gap: 8px;
 }
 
-/* The toggle is the full header hit area. It never carries width:100% beside
-   horizontal padding, so its trailing chevron cannot cross the scrollport
-   edge (the previous content-box width plus padding overran it). */
+.warning { color: var(--dsw-alias-state-warn-primary); }
+.error { color: var(--dsw-alias-state-error-primary); }
+
+.groupSection { min-width: 0; position: relative; }
+.groupStart { position: absolute; inset: 0 auto auto 0; width: 1px; height: 1px; pointer-events: none; }
+.groupHeader {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  padding-inline: 4px;
+}
+
+.groupHeader[data-stuck] { background: var(--dsw-alias-bg-layer-2); }
+
 .groupHeaderToggle {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 6px;
   flex: 1 1 auto;
   min-width: 0;
   padding: 6px 8px;
-  box-sizing: border-box;
   border: none;
   border-radius: var(--dsw-radius-sm);
   background: transparent;
   color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+  text-align: start;
   font-size: 11px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   cursor: pointer;
-  user-select: none;
-  text-align: start;
-}
-
-.groupHeaderToggle:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-}
-
-.groupIcon {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.favoriteIcon {
-  color: var(--dsw-alias-state-warn-primary);
-}
-
-.dragHandle {
-  flex-shrink: 0;
-  color: var(--dsw-alias-label-caption);
-  cursor: grab;
-  padding: 2px;
-  line-height: 1;
-  display: flex;
-  align-items: center;
-  opacity: 0.6;
-  transition: opacity 120ms ease;
-}
-
-.dragHandle:hover {
-  opacity: 1;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.groupTitleText {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .groupBadge {
-  flex-shrink: 0;
-  font-size: 10px;
+  flex: none;
   padding: 1px 5px;
   border-radius: 999px;
-  corner-shape: round;
   background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-secondary);
-  font-weight: 500;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .groupChevron {
-  display: flex;
-  align-items: center;
   flex-shrink: 0;
   margin-inline-start: auto;
-  color: var(--dsw-alias-label-caption);
   transition: transform 120ms ease;
 }
 
-.groupChevronExpanded {
-  transform: rotate(90deg);
-}
+.groupChevronExpanded { transform: rotate(90deg); }
+.dragHandle { display: inline-flex; flex: none; color: var(--dsw-alias-label-caption); cursor: grab; }
+.groupBody { margin: 0 4px 4px 10px; padding-inline-start: 4px; border-inline-start: .5px solid var(--dsw-alias-border-l1); }
 
-/* Offset Nested Model List (Visually distinct from Group Header) */
-.groupBody {
-  margin-inline-start: 6px;
-  padding-inline-start: 8px;
-  border-inline-start: 0.5px solid var(--dsw-alias-border-l1);
-  margin-top: 2px;
-  margin-bottom: 4px;
-  min-width: 0;
-}
-
-/* Model Row Item - content-visibility for large lists (800+ models) */
 .modelRow {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   min-width: 0;
   width: 100%;
-  margin: 1px 0;
-  padding: 0;
-  border: none;
-  border-radius: var(--dsw-radius-sm);
-  background: transparent;
-  color: var(--dsw-alias-label-primary);
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 450;
-  text-align: start;
-  box-sizing: border-box;
-  transition: background 100ms ease, color 100ms ease;
+  border-radius: var(--dsw-radius-md);
   content-visibility: auto;
-  /* auto preserves intrinsic width so the right edge never clips to 0. */
   contain-intrinsic-size: auto 34px;
 }
 
-.modelRow:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-
-/* The selectable area is its own button: the star stays a sibling, so the
-   row's accessible name stays clean and no button nests inside another. */
-.modelRowMain {
+.modelRowMain,
+.effortItem,
+.cell {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex: 1 1 auto;
   min-width: 0;
-  padding: 6px 8px;
-  border: none;
-  border-radius: inherit;
+  gap: 6px;
+  min-height: 34px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
   background: transparent;
   color: inherit;
   font: inherit;
+  font-size: 13px;
   text-align: start;
   cursor: pointer;
 }
 
-.modelRowSelected {
-  background: var(--dsw-alias-state-business-tertiary);
-  color: var(--dsw-alias-state-business-primary);
-}
-
-.modelRowSelected:hover {
-  background: var(--dsw-alias-state-business-tertiary);
-}
-
-.modelRowLeft {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.modelNameText {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.modelRowRight {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 7px;
-  flex: 0 1 auto;
-  min-width: 0;
-}
-
-/* Provider tag shown only for a name/id collision across providers. It yields
-   ellipsis before the fixed-size capacity tag and check mark. */
-.providerTag {
-  min-width: 0;
-  max-width: 96px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
-  font-weight: 450;
-}
-
-/* Context Size Tag */
-.contextTag {
-  font-size: 11px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-weight: 500;
-  color: var(--dsw-alias-label-tertiary);
-  background: var(--dsw-alias-interactive-bg-hover);
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  padding: 1.5px 5px;
+.modelRowMain { flex: 1 1 auto; }
+.modelRowMain:disabled, .modelRowDisabled { opacity: .55; cursor: default; }
+.modelRowDisabled .modelRowMain { cursor: default; }
+.modelNameText { flex: 1 1 auto; }
+.providerTag { flex: 0 1 auto; max-width: 28%; color: var(--dsw-alias-label-tertiary); font-size: 11px; }
+.contextTag, .ruleTag, .dynamicTag {
+  padding: 2px 4px;
   border-radius: var(--dsw-radius-xs);
-  letter-spacing: -0.02em;
-  flex-shrink: 0;
-  line-height: 1;
-}
-
-/* Rule-state tag: the engine's reason for a hidden or pinned row (muted, compact) */
-.ruleTag {
-  font-size: 10.5px;
-  font-weight: 500;
+  background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-secondary);
-  background: var(--dsw-alias-interactive-bg-hover);
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  padding: 1.5px 5px;
-  border-radius: var(--dsw-radius-xs);
-  letter-spacing: -0.01em;
-  flex-shrink: 0;
-  line-height: 1;
-  max-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* Hidden-by-rule row revealed by an explicit search: dimmed and not clickable */
-.modelRowHidden {
-  opacity: 0.45;
-  cursor: default;
-  padding: 6px 8px;
-}
-
-/* A retired (disabled) or member-less group: visible, never selectable. */
-.modelRowDisabled {
-  opacity: 0.45;
-  cursor: default;
-  padding: 6px 8px;
-}
-
-.modelRowDisabled:hover,
-.modelRowHidden:hover {
-  background: transparent;
-  color: var(--dsw-alias-label-primary);
-}
-
-/* Selector-backed group: its members resolve from the live catalogue. */
-.dynamicTag {
   font-size: 10px;
-  font-weight: 500;
-  color: var(--dsw-alias-label-secondary);
-  background: var(--dsw-alias-interactive-bg-hover);
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  padding: 1px 4px;
-  border-radius: var(--dsw-radius-xs);
-  letter-spacing: 0.01em;
-  flex-shrink: 0;
-  line-height: 1.2;
 }
 
-/* Star Favorite Button (Monochrome Vector Star) */
-.starBtn {
-  flex-shrink: 0;
-  border: none;
-  background: transparent;
-  padding: 2px;
-  cursor: pointer;
-  color: var(--dsw-alias-label-caption);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  line-height: 1;
-  transition: color 120ms ease, transform 120ms ease;
-  border-radius: var(--dsw-radius-xs);
+.ruleTag { max-width: 27%; }
+.contextTag { flex: none; font-family: var(--dsw-font-mono, monospace); }
+.badgedName { display: inline-flex; align-items: center; max-width: 100%; gap: 4px; vertical-align: baseline; }
+.badgedNameText { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.badge { flex: none; }
+.effortItem, .cell { width: 100%; }
+.effortItem { justify-content: space-between; }
+.cellValue { flex: 1 1 auto; text-align: end; color: var(--dsw-alias-label-tertiary); }
+.cell svg { flex: none; }
+.modelRowMain[data-highlighted]:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+
+@media (hover: hover) {
+  .modelTrigger:hover:not(:disabled), .effortTrigger:hover:not(:disabled), .cell:hover,
+  .modelRowMain:hover:not(:disabled), .effortItem:hover:not(:disabled), .groupHeaderToggle:hover,
+  .starBtn:hover:not(:disabled), .clearSearchBtn:hover, .retry:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
-.starBtn:hover {
-  color: var(--dsw-alias-label-primary);
-  transform: scale(1.15);
+.modelRowMain:focus-visible,
+.groupHeaderToggle:focus-visible,
+.effortItem:focus-visible,
+.cell:focus-visible,
+.starBtn:focus-visible,
+.clearSearchBtn:focus-visible,
+.retry:focus-visible,
+.modelTrigger:focus-visible:not([data-selection-focus]),
+.effortTrigger:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
 }
 
-.starBtnActive {
-  color: var(--dsw-alias-state-warn-primary);
-}
+.modelTrigger[data-selection-focus] { outline: none; }
+.sheetContent { padding: 0 4px 4px; }
+.sheetPane { min-width: 0; }
+.sheetPane .searchHeader { position: sticky; top: 0; z-index: 2; background: var(--dsw-alias-bg-layer-2); }
+.sheetPane .groupHeader { position: static; }
 
-.checkIcon {
-  flex-shrink: 0;
-  color: var(--dsw-alias-state-business-primary);
-  display: flex;
-  align-items: center;
-}
-
-.emptyState {
-  padding: 20px 12px;
-  text-align: center;
-  color: var(--dsw-alias-label-caption);
-  font-size: 12px;
-}
-
-.dragOver {
-  border-top: 2px solid var(--dsw-alias-state-business-primary);
-}
-
-/* Model-group rows keep the section glyph beside the label, in the same
-   secondary tone as the other section marks. */
-.chainTriggerIcon,
-.chainRowIcon {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.chainRowIcon {
-  margin-inline-end: 2px;
-}
-
-/* ── Phone sheet presentation ──
-   Inside the Sheet the search header pins to the top of the scroll region and
-   every row reaches the 44px touch floor. Desktop popovers are untouched. */
-.sheetContent {
-  padding: 0 4px 4px;
-}
-
-.sheetContent .searchHeader {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--dsw-alias-bg-layer-2);
-}
-
-.sheetContent .pickerScrollable {
-  max-height: none;
-}
-
-/* Coarse pointers: every actionable row and header reaches the 44px touch
-   floor, including the desktop popover on a touch tablet. */
 @media (pointer: coarse) {
   .modelRow,
   .modelRowMain,
   .groupHeaderToggle,
-  .effortItem {
-    min-height: 44px;
-  }
-
-  .starBtn {
-    width: 44px;
-    height: 44px;
-  }
-
+  .effortItem,
+  .cell,
   .modelTrigger,
   .effortTrigger {
     min-height: 44px;
-    padding-top: 0;
-    padding-bottom: 0;
   }
-
-  .searchHeader {
-    min-height: 44px;
-  }
-
-  .clearSearchBtn {
-    width: 44px;
-    height: 44px;
-  }
-
-  /* HTML5 drag ordering has no touch gesture; the handles would only be noise. */
-  .dragHandle {
-    display: none;
-  }
+  .starBtn, .clearSearchBtn { width: 44px; height: 44px; }
+  .dragHandle { display: none; }
+  .searchInput input { font-size: 16px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .modelTrigger,
-  .effortTrigger,
-  .chevronIcon,
-  .groupChevron,
   .modelRow,
-  .effortItem,
-  .starBtn,
-  .dragHandle {
-    transition: none;
-  }
-
-  .starBtn:hover {
-    transform: none;
-  }
+  .groupChevron { transition: none; }
 }

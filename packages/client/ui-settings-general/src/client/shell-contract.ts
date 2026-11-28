@@ -7,17 +7,20 @@
  * The settings SLOT types (what registrants contribute) stay in ui-settings.
  */
 import type { ConnectionState } from '@deepseek-ai/dsh-client-connection/client'
+import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { DeviceSnapshot } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
-  HostObservable, InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore,
+  HostObservable, InjectFace, PropsLocale, PropsRenderFactories, PropsRenderSlots, PropsRuntime, PropsStore,
 } from '@deepseek-ai/dsh-client-ui-slots'
 import type { createSettingsShellStore } from './shell-store.ts'
 // Type-only: pulls ui-sidebar's SlotMap merge (the 'sidebar.settings' entry)
 // into every program that sees this contract.
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
+// Type-only: pulls ui-layout's SlotMap merge (the 'settings.surface' entry).
+import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 // Type-only: pulls the settings slot declarations the shell renders into.
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
-import type { DesktopUpdateView } from './desktop-update-bridge.ts'
+import type { DesktopUpdateView } from '../types.ts'
 
 /** One nav row projected from a settings.section registration's options. */
 export interface SettingsSectionRow {
@@ -40,6 +43,8 @@ export interface SettingsOnboardingStep {
 export type SettingsRootInjected = {
   /** Clear the explicit onboarding request once the requested flow ran. */
   clearOnboardingRequest: () => void
+  /** Request an explicit onboarding step from the sidebar launcher. */
+  requestOnboardingStep?: (stepId: string) => void
   /** Request the current shell-owned update action. */
   openDesktopUpdate: () => void
   /**
@@ -52,11 +57,12 @@ export type SettingsRootInjected = {
   reconnect: () => void
   hooks: {
     /**
-     * Explicit reopen request raised through the `settingsUi` service: the
-     * coordinator mounts the onboarding chain from its first step even with a
-     * retained conversation.
+     * Explicit reopen request raised through the `settingsUi` service or the
+     * launcher's `openOnboarding(stepId)` callback.
      */
-    onboardingRequest: HostObservable<{ requested: boolean }>
+    onboardingRequest: HostObservable<{ requested: boolean; stepId?: string }>
+    /** Live shortcut catalog for the Settings trigger tooltip and launcher props. */
+    shortcuts: HostObservable<readonly ShortcutCatalogEntry[]>
     /** Shared Electron status for both sidebar locations. */
     desktopUpdate: HostObservable<DesktopUpdateView>
     /** The adaptive classifier: the phone presentation replaces the modal. */
@@ -85,21 +91,24 @@ export type SettingsRootComponentProps =
   PropsRuntime<'sidebar.settings'>
   & PropsStore<ReturnType<typeof createSettingsShellStore>>
   & PropsRenderSlots<
+    | 'settings.launcher'
+    | 'settings.notice'
     | 'settings.trigger'
     | 'settings.header'
     | 'settings.action'
     | 'settings.close'
-    | 'settings.section'
+    | 'settings.section.icon'
     | 'settings.onboarding'
   >
+  & PropsRenderFactories
   & InjectFace<SettingsRootInjected>
   & PropsLocale<'settings'>
 
-/** Sidebar slide-over seat: only the launcher/trigger children exist there. */
+/** Sidebar slide-over seat: only the launcher/notice/trigger children exist there. */
 export type SettingsTriggerComponentProps =
   PropsRuntime<'sidebar.settings'>
   & PropsStore<ReturnType<typeof createSettingsShellStore>>
-  & PropsRenderSlots<'settings.launcher' | 'settings.trigger'>
+  & PropsRenderSlots<'settings.launcher' | 'settings.notice' | 'settings.trigger'>
   & InjectFace<SettingsRootInjected>
   & PropsLocale<'settings'>
 
@@ -111,9 +120,10 @@ export type SettingsSurfaceComponentProps =
     | 'settings.header'
     | 'settings.action'
     | 'settings.close'
-    | 'settings.section'
+    | 'settings.section.icon'
     | 'settings.onboarding'
   >
+  & PropsRenderFactories
   & InjectFace<SettingsRootInjected>
   & PropsLocale<'settings'>
 

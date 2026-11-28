@@ -6,7 +6,7 @@
  * @module
  */
 
-import type { FetchLike, Transport } from '@modelcontextprotocol/client'
+import type { AuthProvider, FetchLike, Transport } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
@@ -17,6 +17,7 @@ import type { Config, StreamableHttpConfig } from './index.ts'
 /** Validated credential redaction and admission settings. */
 export interface HeaderPolicy {
   names: ReadonlySet<string>
+  /** Minimum accepted length of a credential header and its authorization payload. */
   minimum: number
 }
 
@@ -66,7 +67,7 @@ function trackHeaders(headers: Headers, policy: HeaderPolicy, redactor: SecretRe
  * @param sessionId - Exact executing or discovery session.
  * @param policy - Validated header policy.
  * @param fallbackRedactor - Redactor for discovery outside a tool or resource call.
- * @returns Normalized dynamic headers, or none when not required.
+ * @returns Normalized dynamic headers, or none when none were supplied.
  */
 export async function resolveDynamicHeaders(
   config: StreamableHttpConfig,
@@ -93,8 +94,8 @@ export async function resolveDynamicHeaders(
   return undefined
 }
 
-/** Optional dynamic header resolution and secret tracking for HTTP transports. */
-export interface CreateTransportOptions {
+/** Per-call header seam and credential tracking for Streamable HTTP transports. */
+export interface TransportHardening {
   /** Lookup for the optional host-side `mcpHeaderProvider` service. */
   getHeaderProvider?: () => McpHeaderProvider | undefined
   /** Owning agent scope fallback for optional dynamic HTTP headers. */
@@ -105,6 +106,14 @@ export interface CreateTransportOptions {
   headerPolicy?: HeaderPolicy
   /** Headers authorized for one lazy connection's generation. */
   boundHeaders?: Headers
+}
+
+/** OAuth callbacks plus optional hardening for one Streamable HTTP transport. */
+export interface CreateTransportOptions extends TransportHardening {
+  /** Optional OAuth request wrapper that binds each request to the active grant. */
+  oauthFetch?: FetchLike
+  /** Optional passive OAuth token and refresh callbacks. */
+  authProvider?: AuthProvider
 }
 
 /**
@@ -119,13 +128,16 @@ function buildChildEnv(extra: Record<string, string>): Record<string, string> {
 
 /**
  * Create an MCP transport from the resolved plugin config.
- * HTTP requests, including SSE, send only to the configured endpoint and never follow redirects.
+ *
+ * Every Streamable HTTP request, including the SSE GET and DELETE, is sent to
+ * the configured endpoint with `redirect: 'error'`; a redirect can therefore
+ * never move a request (or its credentials) to another origin.
  *
  * @param config - Resolved plugin config discriminated on `transport`.
- * @param options - Optional dynamic header provider lookup and secret tracker.
- * @returns A connected-ready MCP Transport (stdio or Streamable HTTP).
+ * @param options - optional OAuth wrapper/callbacks and per-call header hardening.
+ * @returns an unstarted MCP transport (stdio or Streamable HTTP).
  */
-export function createTransport(config: Config, options?: CreateTransportOptions): Transport {
+export function createTransport(config: Config, options: CreateTransportOptions = {}): Transport {
   switch (config.transport) {
     case 'stdio':
       return new StdioClientTransport({
@@ -136,15 +148,17 @@ export function createTransport(config: Config, options?: CreateTransportOptions
       })
     case 'streamable-http': {
       const destination = new URL(config.url).href
-      const getHeaderProvider = options?.getHeaderProvider
-      const boundHeaders = options?.boundHeaders
+      const { oauthFetch, authProvider, getHeaderProvider, boundHeaders } = options
       const required = config.requireDynamicHeaders === true || config.lazyConnect === true
-      const policy = options?.headerPolicy ?? resolveHeaderPolicy(config)
-      const fallbackRedactor = options?.redactor ?? new SecretRedactor()
+      const policy = options.headerPolicy ?? resolveHeaderPolicy(config)
+      const fallbackRedactor = options.redactor ?? new SecretRedactor()
       const requestInit = { headers: config.headers, redirect: 'error' } as const
       const httpFetch: FetchLike = async (input, init) => {
-        if (new URL(input).href !== destination) throw new Error('MCP request destination does not match the configured endpoint')
-        const session = currentMcpSessionId() ?? (required ? undefined : options?.scopeSessionId)
+        const requestUrl = typeof input === 'string' ? input : input.href
+        if (new URL(requestUrl).href !== destination) {
+          throw new Error('MCP request destination does not match the configured endpoint')
+        }
+        const session = currentMcpSessionId() ?? (required ? undefined : options.scopeSessionId)
         const dynamicHeaders = boundHeaders ?? (getHeaderProvider === undefined || (required && session === undefined) ? undefined
           : await resolveDynamicHeaders(config, getHeaderProvider(), session, policy, fallbackRedactor))
         init?.signal?.throwIfAborted()
@@ -160,9 +174,14 @@ export function createTransport(config: Config, options?: CreateTransportOptions
         } else if (required) {
           throw new Error('MCP request headers unavailable')
         }
-        return fetch(destination, { ...init, ...(headers === undefined ? {} : { headers }), redirect: requestInit.redirect })
+        const request: RequestInit = { ...init, redirect: requestInit.redirect, ...(headers === undefined ? {} : { headers }) }
+        return oauthFetch === undefined ? fetch(destination, request) : oauthFetch(destination, request)
       }
-      return new StreamableHTTPClientTransport(new URL(destination), { requestInit, fetch: httpFetch })
+      return new StreamableHTTPClientTransport(new URL(destination), {
+        requestInit,
+        fetch: httpFetch,
+        ...authProvider === undefined ? {} : { authProvider, onInsufficientScope: 'throw' as const },
+      })
     }
   }
 }

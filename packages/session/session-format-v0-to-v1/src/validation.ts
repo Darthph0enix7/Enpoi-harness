@@ -13,7 +13,7 @@ import type {
   SessionFormatJsonValue,
 } from '@deepseek-ai/dsh-session-format'
 import { OPAQUE_FORK_V0_EVENT_TYPES, RELEASED_V0_EVENT_DISPOSITIONS } from './dispositions.ts'
-import { assertReleasedPayloadSemantics } from './payload-validation.ts'
+import { assertReleasedPayloadSemantics, SUBAGENT_DESCRIPTOR_VERSIONS } from './payload-validation.ts'
 import { assertReleasedV0Keys, releasedV0Record } from './validation-helpers.ts'
 
 const HEADER_REQUIRED = ['version', 'id', 'createdAt', 'isSeeded', 'delegationDepth'] as const
@@ -198,11 +198,9 @@ export function assertReleasedEventPayload(event: SessionFormatEvent, version: 0
     )
   }
   const data = releasedV0Record(event.data, `${event.type} ${event.seq} data`)
-  // Retired descriptor v2 payloads are upgraded by the installed subagent
-  // reader; v0 admits them the same way instead of refusing the whole Session.
-  const retiredDescriptorVersion = event.type === 'subagent/descriptor'
-    && (data['version'] === 2 || data['version'] === 3)
-  if (event.type === 'subagent/descriptor' && !retiredDescriptorVersion) {
+  // Retired descriptor payloads are upgraded by the installed subagent
+  // reader; v0 admits every writer version instead of refusing the Session.
+  if (event.type === 'subagent/descriptor' && !SUBAGENT_DESCRIPTOR_VERSIONS.some(known => known === data['version'])) {
     const descriptorVersion = sessionFormatCount(data['version'], `${event.type} ${event.seq} version`)
     if (version === 0) {
       throw new SessionFormatUnsupportedMigrationError(

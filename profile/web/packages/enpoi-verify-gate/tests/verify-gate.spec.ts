@@ -154,7 +154,7 @@ describe('failure classification', () => {
 
 describe('control/dispatch-plane exclusion (D3)', () => {
   it('lists the orchestration control surfaces and not the verification surfaces', () => {
-    for (const tool of ['subagent', 'task', 'create_goal', 'get_goal', 'update_goal', 'send_message', 'interrupt_agent', 'list_agents']) {
+    for (const tool of ['subagent', 'task', 'create_goal', 'get_goal', 'update_goal', 'send_message', 'interrupt_agent', 'list_agents', 'wait_agent']) {
       expect(CONTROL_PLANE_TOOLS.has(tool)).toBe(true)
     }
     for (const tool of ['bash', 'pwsh', 'str_replace_editor', 'edit', 'write', 'read', 'grep']) {

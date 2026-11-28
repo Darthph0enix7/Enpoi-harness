@@ -1,4 +1,4 @@
-/** Cold Session history pagination and live-event source. */
+/** Shared Session history pagination, address validation and wire conversion. */
 
 import { Buffer } from 'node:buffer'
 import type { Context } from '@deepseek-ai/cordis'
@@ -24,10 +24,10 @@ import type {
   SessionAddress,
   SessionAssistantStreamFrame,
   SessionEventEntry,
-  SessionFollowRequest,
+  SessionEventsPage,
   SessionFollowFrame,
+  SessionFollowRequest,
   SessionHistoryRecord,
-  SessionPage,
   SessionPageRequest,
   SessionProjectionBaseline,
   SessionProjectionValues,
@@ -43,7 +43,8 @@ import {
   type RevertFoldState,
 } from './revert-fold.ts'
 
-const DEFAULT_MAX_MESSAGES = 50
+/** Message budget applied when a history request omits `maxMessages`. */
+export const DEFAULT_MAX_MESSAGES = 50
 const MESSAGE_TYPES = new Set(['user/message', 'assistant/message'])
 /** Bound on cached per-Session revert folds (cold readers never notify disposal). */
 const REVERT_FOLD_CACHE_MAX = 32
@@ -142,11 +143,8 @@ export class SessionHistoryController {
    * @param signal - caller cancellation for persistence reads.
    * @returns a contiguous event page.
    */
-  async page(request: SessionPageRequest, signal: AbortSignal): Promise<SessionPage> {
+  async page(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage> {
     validatePageRequest(request)
-    const throughSeq: SessionSeqCursor = request.throughSeq === -1
-      ? -1
-      : SessionSeq(request.throughSeq)
     const beforeSeq = request.beforeSeq === undefined
       ? undefined
       : SessionLogOffset(request.beforeSeq)
@@ -154,6 +152,9 @@ export class SessionHistoryController {
     signal.throwIfAborted()
     const sourceLog = source.events
     const sourceCursor: SessionSeqCursor = sourceLog.at(-1)?.seq ?? -1
+    const throughSeq: SessionSeqCursor = request.throughSeq === undefined
+      ? sourceCursor
+      : request.throughSeq === -1 ? -1 : SessionSeq(request.throughSeq)
     if (throughSeq > sourceCursor) {
       throw new RemoteError(
         'gateway/bad-request',
@@ -174,6 +175,7 @@ export class SessionHistoryController {
     )
     const records = pageRecords(page.events)
     return {
+      cursor: throughSeq,
       records,
       hasMore: page.hasMore,
       revert: this.revertFoldAt(addressId(request.address), sourceLog, throughSeq),
@@ -677,9 +679,10 @@ function projectionBlock(
 }
 
 function validatePageRequest(request: SessionPageRequest): void {
-  if (!Number.isSafeInteger(request.throughSeq)
-    || request.throughSeq < -1
-    || Object.is(request.throughSeq, -0)) {
+  if (request.throughSeq !== undefined
+    && (!Number.isSafeInteger(request.throughSeq)
+      || request.throughSeq < -1
+      || Object.is(request.throughSeq, -0))) {
     throw new RemoteError('gateway/bad-request', 'throughSeq must be an integer greater than or equal to -1', {})
   }
   if (request.beforeSeq !== undefined
@@ -697,7 +700,11 @@ function validateFollowAfterSeq(afterSeq: SessionSeqCursor | undefined): void {
   }
 }
 
-function validateHistoryWindow(request: Pick<SessionPageRequest, 'maxMessages' | 'turnWindow'>): void {
+/**
+ * Reject an invalid message budget or turn window.
+ * @param request - history window fields.
+ */
+export function validateHistoryWindow(request: Pick<SessionPageRequest, 'maxMessages' | 'turnWindow'>): void {
   if (request.maxMessages !== undefined
     && (!Number.isSafeInteger(request.maxMessages) || request.maxMessages <= 0)) {
     throw new RemoteError('gateway/bad-request', 'maxMessages must be a positive safe integer', {})
@@ -714,11 +721,23 @@ function validateHistoryWindow(request: Pick<SessionPageRequest, 'maxMessages' |
   }
 }
 
-function addressId(address: SessionAddress): SessionId {
+/**
+ * Select the Session whose log an address names.
+ * @param address - ordinary Session or direct-subagent address.
+ * @returns the Session whose log the address reads.
+ */
+export function addressId(address: SessionAddress): SessionId {
   return address.kind === 'session' ? address.sessionId : address.childSessionId
 }
 
-function validateAddress(
+/**
+ * Reject an address that does not match the observed Session.
+ * @param address - ordinary Session or direct-subagent address.
+ * @param header - observed Session header.
+ * @param inheritedEventCount - observed fork-inherited event count.
+ * @param projections - observed projections; subagent addresses require them.
+ */
+export function validateAddress(
   address: SessionAddress,
   header: SessionHeader,
   inheritedEventCount: SessionLogOffsetType,
@@ -759,7 +778,13 @@ function validateAddress(
   }
 }
 
-function rejectNotFound(address: SessionAddress): never {
+/**
+ * Reject a missing Session using its address-specific error.
+ * @param address - ordinary Session or direct-subagent address.
+ * @returns never; this operation always throws.
+ * @throws RemoteError `session/not-found` or `subagent/not-found`.
+ */
+export function rejectNotFound(address: SessionAddress): never {
   if (address.kind === 'session') {
     throw new RemoteError('session/not-found', `session "${address.sessionId}" not found`, { sessionId: address.sessionId })
   }
@@ -769,7 +794,16 @@ function rejectNotFound(address: SessionAddress): never {
   })
 }
 
-function paginate(
+/**
+ * Cut one message-aligned backwards page from a contiguous event prefix.
+ * @param events - contiguous events starting at seq 0.
+ * @param beforeSeq - exclusive upper offset of an older page.
+ * @param maxMessages - message budget.
+ * @param throughSeq - inclusive log cut.
+ * @param turnWindow - optional turn-boundary stop rule.
+ * @returns the page events and whether older events remain.
+ */
+export function paginate(
   events: readonly SessionEvent[],
   beforeSeq: SessionLogOffsetType | undefined,
   maxMessages: number,
@@ -811,7 +845,12 @@ function wireHeader(header: SessionHeader): SessionWireHeader {
   return { ...header }
 }
 
-function entryFor(event: SessionEvent): SessionEventEntry {
+/**
+ * Convert a committed event to its wire entry.
+ * @param event - committed Session event.
+ * @returns the wire event entry.
+ */
+export function entryFor(event: SessionEvent): SessionEventEntry {
   return {
     type: 'event',
     // Session.append validates and freezes event data as JSON before publication.
@@ -819,7 +858,11 @@ function entryFor(event: SessionEvent): SessionEventEntry {
   }
 }
 
-/** Encode one bounded logical page without changing its pagination cut. */
-function pageRecords(events: readonly SessionEvent[]): SessionHistoryRecord[] {
+/**
+ * Encode one bounded logical page without changing its pagination cut.
+ * @param events - page events.
+ * @returns the wire records.
+ */
+export function pageRecords(events: readonly SessionEvent[]): SessionHistoryRecord[] {
   return events.map(entryFor)
 }

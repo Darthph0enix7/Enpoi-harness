@@ -224,7 +224,7 @@ describe('enpoi-oracle persistent child (C8)', () => {
     await waitFor(() => harness.prompts.length === 1)
     expect(harness.spawns).toHaveLength(1)
     expect(harness.prompts[0]!.childId).toBe(harness.spawns[0]!.childId)
-    expect(harness.prompts[0]!.source).toEqual({ kind: 'user' })
+    expect(harness.prompts[0]!.source).toMatchObject({ kind: 'agent-message', form: 'relay' })
     expect(harness.prompts[0]!.content).toContain('--- NEW OPERATOR QUERY ---')
     expect(harness.prompts[0]!.content).toContain('now check the retry path')
     harness.settle(harness.prompts[0]!.childId, harness.prompts[0]!.messageId, VERDICT)

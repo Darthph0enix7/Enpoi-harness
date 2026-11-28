@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import { RetryId } from '../src/brand.ts'
 import { applyRetryGuardLiveEvent, retryGuardUsage } from '../src/guard.ts'
+import type { RetryGuardState } from '../src/guard.ts'
 import * as retry from '../src/index.ts'
 
 let context: Context | undefined
@@ -14,6 +16,29 @@ afterEach(async () => {
   await context?.fiber.dispose()
   context = undefined
 })
+
+/**
+ * Retain the guard projection handle the plugin registers so this spec reads
+ * state through the same handle the source uses.
+ * @param ctx - context whose projection registry receives the plugin's unit.
+ * @returns a getter for the awaited guard handle.
+ */
+function captureGuardHandle(ctx: Context): () => ProjectionHandle<RetryGuardState> {
+  let captured: ProjectionHandle<RetryGuardState> | undefined
+  const register = ctx.sessionProjections.register.bind(ctx.sessionProjections)
+  const spy = vi.spyOn(ctx.sessionProjections, 'register')
+  spy.mockImplementation((definition) => {
+    const ready = register(definition)
+    void ready.then((handle) => {
+      if (definition.key === 'llmRetryGuard') captured = handle as ProjectionHandle<RetryGuardState>
+    })
+    return ready
+  })
+  return () => {
+    if (captured === undefined) throw new Error('llmRetryGuard projection was not registered')
+    return captured
+  }
+}
 
 async function projectionContext(): Promise<Context> {
   const ctx = new Context()
@@ -40,11 +65,12 @@ describe('llm-retry guard projection', () => {
     session.append('assistant/attempt', { turn: 1, step: 1, stream: [] })
 
     const seqBefore = session.seq
+    const guardState = captureGuardHandle(ctx)
     await ctx.plugin(Object.assign((inner: Context) => {
       retry.apply(inner, {})
     }, { inject: retry.inject }))
 
-    const first = ctx.sessionProjections.stateOf(session, 'llmRetryGuard')
+    const first = guardState().stateOf(session)
     expect(first).toEqual({
       turn: 1,
       step: 1,
@@ -56,7 +82,7 @@ describe('llm-retry guard projection', () => {
       noWorkMs: 300_050,
       failedAttempts: 1,
     })
-    expect(retryGuardUsage(first!, undefined, 0)).toEqual({
+    expect(retryGuardUsage(first, undefined, 0)).toEqual({
       elapsedMs: 300_050,
       noWorkMs: 300_050,
       failedAttempts: 1,
@@ -94,7 +120,7 @@ describe('llm-retry guard projection', () => {
       }],
     })
 
-    const second = ctx.sessionProjections.stateOf(session, 'llmRetryGuard')
+    const second = guardState().stateOf(session)
     expect(second).toMatchObject({
       lastAttemptMs: 100,
       lastAttemptContent: true,
@@ -104,7 +130,7 @@ describe('llm-retry guard projection', () => {
 
     vi.setSystemTime(1_300_500)
     session.append('assistant/attempt', { turn: 1, step: 1, stream: [] })
-    const third = ctx.sessionProjections.stateOf(session, 'llmRetryGuard')
+    const third = guardState().stateOf(session)
     expect(third).toMatchObject({
       lastAttemptMs: 300,
       lastAttemptContent: false,
@@ -116,6 +142,7 @@ describe('llm-retry guard projection', () => {
   it('resets the guard fold at step and turn boundaries', async () => {
     const ctx = await projectionContext()
     const session = ctx.sessions.create(SessionId('retry-guard-boundaries'))
+    const guardState = captureGuardHandle(ctx)
     await ctx.plugin(Object.assign((inner: Context) => {
       retry.apply(inner, {})
     }, { inject: retry.inject }))
@@ -123,10 +150,10 @@ describe('llm-retry guard projection', () => {
     session.append('turn/start', { turn: 1 })
     session.append('step/start', { turn: 1, step: 1 })
     session.append('assistant/attempt', { turn: 1, step: 1, stream: [] })
-    expect(ctx.sessionProjections.stateOf(session, 'llmRetryGuard')).toMatchObject({ failedAttempts: 1 })
+    expect(guardState().stateOf(session)).toMatchObject({ failedAttempts: 1 })
 
     session.append('step/end', { turn: 1, step: 1 })
-    expect(ctx.sessionProjections.stateOf(session, 'llmRetryGuard')).toEqual({
+    expect(guardState().stateOf(session)).toEqual({
       lastAttemptMs: 0,
       lastAttemptContent: false,
       noWorkMs: 0,
@@ -134,7 +161,7 @@ describe('llm-retry guard projection', () => {
     })
 
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-    expect(ctx.sessionProjections.stateOf(session, 'llmRetryGuard')).toMatchObject({ failedAttempts: 0 })
+    expect(guardState().stateOf(session)).toMatchObject({ failedAttempts: 0 })
   })
 
   it('takes the larger monotonic observation without losing durable time', () => {

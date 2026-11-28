@@ -32,7 +32,7 @@ async function rpcHarness(): Promise<{ controller: SessionController; sessionId:
     list: () => Promise.resolve([header]),
     inspect: () => Promise.resolve({ meta: header, events }),
   }) as never)
-  const controller = createSessionTestController(ctx, defaults)
+  const controller = await createSessionTestController(ctx, defaults)
   const session = ctx.sessions.create(sessionId, { meta: header })
   const v1 = session.append('user/message', createUserMessage({
     content: [{ type: 'text', text: 'v1' }],

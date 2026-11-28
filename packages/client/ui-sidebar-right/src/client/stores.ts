@@ -29,14 +29,14 @@
 import { defineStore, type EngineStoreHandle, type EngineStoreInstance } from '@deepseek-ai/dsh-client-store'
 import { clearSidebarLayout, readSidebarLayout, writeSidebarLayout } from './persistence.ts'
 import type {
-  DockMode, DockZone, FloatRect, History, LayoutOp, LayoutState, Mint, PaneId, SplitId, TabId, TabRecord,
+  DockMode, DockZone, FloatRect, History, LayoutOp, LayoutState, Mint, PaneId, PlannedTab, SplitId, TabId, TabRecord,
 } from '@deepseek-ai/dsh-client-ui-dockkit'
 import {
   activeDockPaneId, createInitialState, dockPaneIds, EMPTY_HISTORY, findContentTab, findPaneContentTab, findTabPane,
   getPane, planDropTab, planDuplicateTab, planFloatTab, planOpenContent, planPlaceTab, planResizeSplit, planSetExpanded,
   planSetMode, planSettle, planSplitPane, planUnfloatPane, record, replay, stepBack, stepForward,
 } from '@deepseek-ai/dsh-client-ui-dockkit'
-import type { SidebarRightTabNavigation } from './contract/slots.ts'
+import type { SidebarRightDestination, SidebarRightTabNavigation } from './contract/slots.ts'
 import { GUIDE_KIND, pageAddress, type SidebarRightSeed } from './contract/seed.ts'
 import type { SurfaceEnvelope, SurfacePersistence, StoredSurface } from './surface-storage.ts'
 
@@ -97,7 +97,7 @@ export interface OpenContentIntent {
   readonly paneId?: PaneId
   /** Split the target pane and put new content alone in the new pane. */
   readonly preferNewPane?: boolean
-  /** Take this tab's pane and slot, and close it in the same entry. */
+  /** Land new content in this tab's place and close it in the same entry; a reveal keeps it. See `SidebarRightPlacement.replaceTab`. */
   readonly replaceTab?: TabId
   /** Resource tabs reveal an existing identity by default; `false` permits duplicates. Pages always deduplicate within the target pane. */
   readonly revealIfOpened?: boolean
@@ -108,6 +108,63 @@ export interface OpenContentIntent {
    * Resource opens beside the panel use this; page opens do not.
    */
   readonly editor?: boolean
+  /** Settle in this host instead, ignoring every placement field above; see `SidebarRightOpenResourceOptions.destination`. */
+  readonly destination?: SidebarRightDestination
+}
+
+/**
+ * First tab showing (kind, contentId) in one host: docked panes in visual
+ * order, or floating panels from the bottom of the stack.
+ * @param state - current layout.
+ * @param destination - the host searched.
+ * @param contentId - the content identity.
+ * @param kind - the claimed kind.
+ * @returns the tab, or `undefined` when that host shows no such content.
+ */
+export function findHostContentTab(
+  state: LayoutState, destination: SidebarRightDestination, contentId: string, kind: string,
+): TabId | undefined {
+  const panes = destination === 'sidebar' ? dockPaneIds(state) : state.floats
+  for (const paneId of panes) {
+    const found = findPaneContentTab(state, paneId, contentId, kind)
+    if (found !== undefined) return found
+  }
+  return undefined
+}
+
+/**
+ * Plan an open into an explicit host: reveal the copy already there, else move
+ * one copy from the other host, else open a new tab there. A move keeps the
+ * tab record, so its occurrence survives the commit.
+ * @param state - current layout.
+ * @param mint - id source for a new tab or floating pane.
+ * @param intent - the claimed content and its host.
+ * @param destination - the host.
+ * @returns the operations plus the tab they settle on.
+ */
+function planOpenIn(state: LayoutState, mint: Mint, intent: OpenContentIntent, destination: SidebarRightDestination): PlannedTab {
+  const { kind, contentId, title } = intent
+  const other = destination === 'sidebar' ? 'float' : 'sidebar'
+  const here = findHostContentTab(state, destination, contentId, kind)
+  const there = here === undefined ? findHostContentTab(state, other, contentId, kind) : undefined
+  if (destination === 'sidebar') {
+    const expand = planSetExpanded(state, true)
+    if (here !== undefined) return { ops: [...expand, { type: 'focusTab', tabId: here }], tabId: here }
+    const paneId = activeDockPaneId(state)
+    if (there !== undefined) return { ops: [...expand, ...planUnfloatPane(state, findTabPane(state, there).id, paneId)], tabId: there }
+    const opened = planOpenContent(state, mint, { kind, contentId, title, paneId, revealIfOpened: false })
+    return { ops: [...expand, ...opened.ops], tabId: opened.tabId }
+  }
+  if (here !== undefined) return { ops: [{ type: 'focusTab', tabId: here }], tabId: here }
+  if (there !== undefined) return { ops: planFloatTab(state, mint, there).ops, tabId: there }
+  // A new floating tab passes through the default docked pane inside this one
+  // entry, seated just after that pane's active tab so the pane's selection is
+  // what it was once the tab leaves; no state between the two is ever committed.
+  const paneId = activeDockPaneId(state)
+  const pane = getPane(state, paneId)
+  const index = pane.activeTabId === undefined ? 0 : pane.tabs.indexOf(pane.activeTabId) + 1
+  const opened = planOpenContent(state, mint, { kind, contentId, title, paneId, index, revealIfOpened: false })
+  return { ops: [...opened.ops, ...planFloatTab(state, mint, opened.tabId).ops], tabId: opened.tabId }
 }
 
 /** A mint that counts, so the surface can carry its position forward. */
@@ -342,25 +399,33 @@ export function createSidebarRightStore(
         })
       },
       // One entry carries the whole open: revealing the column (an open behind
-      // a collapsed panel is not an open), focusing or seating the tab, and
-      // closing the tab it replaces. `settled` reports the tab the planner
-      // landed on, synchronously, because actions return nothing.
+      // a collapsed panel is not an open) unless it reveals or replaces a
+      // floating tab, focusing or seating the tab, and closing the tab new
+      // content replaces. `settled` reports the tab the planner landed on,
+      // synchronously, because actions return nothing.
       openContent: (d, sessionId: string, intent, settled) => {
         let editorTabId: TabId | undefined
         d.bySession = seat(d, sessionId, (s) => {
           const next = advance(s, (state, mint) => {
-            const { kind, contentId, title, replaceTab: replace } = intent
-            const ops: LayoutOp[] = [...planSetExpanded(state, true)]
-            // A replaced tab lends its pane and slot; one that floats cannot (a
-            // floating pane holds one tab), so the new tab lands as if unplaced.
+            if (intent.destination !== undefined) {
+              const planned = planOpenIn(state, mint, intent, intent.destination)
+              settled(planned.tabId)
+              return planned.ops
+            }
+            const { kind, contentId, title } = intent
+            // A `replaceTab` tab that has closed since names no place, as the controller reads it.
+            const replace = intent.replaceTab !== undefined && state.tabs[intent.replaceTab] !== undefined ? intent.replaceTab : undefined
+            // A docked replaced tab lends its pane and slot; a floating one is
+            // replaced in its panel below, because a floating pane holds one tab.
             const replaced = replace === undefined ? undefined : findTabPane(state, replace)
-            const lent = replace !== undefined && replaced !== undefined && replaced.host === 'dock' ? replaced : undefined
+            const lent = replaced?.host === 'dock' ? replaced : undefined
             const paneId = lent?.id ?? intent.paneId
             const index = lent === undefined || replace === undefined ? undefined : lent.tabs.indexOf(replace)
-            // A page is unique per pane, not per surface: the pane it would land
-            // in may already show it, which is then the tab this open settles on.
-            // The same page in another pane never draws the open away — the kit's
-            // cross-pane reveal is for resources only.
+            // A page is unique per pane, not per surface: the replaced tab's pane,
+            // docked or floating, or the pane it would land in may already show
+            // it, which is then the tab this open settles on. The same page in
+            // another pane never draws the open away — the kit's cross-pane
+            // reveal is for resources only.
             const page = contentId === pageAddress(kind)
             // enpoi: the editor pane's open reveals the same record wherever it sits —
             // it draws a resource tab, not a pane — and never focuses it, so the
@@ -368,9 +433,26 @@ export function createSidebarRightStore(
             // `revealIfOpened: false` still permits a second copy.
             const editor = intent.editor === true && !page
             const activeBefore = editor ? getPane(state, paneId ?? activeDockPaneId(state)).activeTabId : undefined
+            const held = page ? panePage(state, replaced?.id ?? paneId ?? activeDockPaneId(state), kind) : undefined
             const revealed = page
-              ? panePage(state, paneId ?? activeDockPaneId(state), kind)
+              ? held
               : intent.revealIfOpened === false ? undefined : findContentTab(state, contentId, kind)
+            // New content replacing a floating tab takes its place in the same
+            // pane, at its rectangle and stacking index, without expanding the column.
+            if (!editor && replace !== undefined && revealed === undefined && replaced?.host === 'float') {
+              const tab = { id: mint('tab'), kind, contentId, title }
+              settled(tab.id)
+              return [
+                { type: 'closeTab', tabId: replace },
+                { type: 'insertPane', pane: { ...replaced, tabs: [tab.id], activeTabId: tab.id }, tabs: [tab],
+                  attach: { mode: 'float', index: state.floats.indexOf(replaced.id) } },
+                { type: 'focusTab', tabId: tab.id },
+              ]
+            }
+            // A reveal of a floating tab raises its panel and leaves the column as it is.
+            const ops: LayoutOp[] = !editor && revealed !== undefined && findTabPane(state, revealed).host === 'float'
+              ? []
+              : [...planSetExpanded(state, true)]
             // enpoi: neither an editor open nor a page open splits — the editor pane
             // owns the record, and a page is unique per pane already. A plain
             // resource open may prefer a pane of its own.
@@ -403,7 +485,8 @@ export function createSidebarRightStore(
             if (editor && revealed === undefined && activeBefore !== undefined && activeBefore !== planned.tabId) {
               ops.push({ type: 'focusTab', tabId: activeBefore })
             }
-            if (replace !== undefined && replace !== planned.tabId) ops.push({ type: 'closeTab', tabId: replace })
+            // A reveal keeps the replaced tab; only new content takes its place.
+            if (replace !== undefined && revealed === undefined) ops.push({ type: 'closeTab', tabId: replace })
             if (editor) editorTabId = planned.tabId
             settled(planned.tabId)
             return ops
@@ -464,14 +547,16 @@ export function createSidebarRightStore(
         d.bySession = seat(d, sessionId, s =>
           advance(s, (state, mint) => planFloatTab(state, mint, tabId, rect).ops, seed))
       },
-      // A floating pane holds one tab; docking it back lands in the active
-      // docked pane, and only a page is subject to the merge rule there.
+      // A floating pane holds one tab; docking it back expands the column and
+      // lands in the active docked pane, and only a page is subject to the
+      // merge rule there.
       unfloatPane: (d, sessionId: string, paneId: PaneId) => {
         d.bySession = seat(d, sessionId, s => advance(s, (state) => {
           const floated = getPane(state, paneId).tabs[0]
           const plan = (): readonly LayoutOp[] => planUnfloatPane(state, paneId)
           /* v8 ignore next -- a floating pane holds exactly one tab. */
-          return floated === undefined ? plan() : arriving(state, floated, activeDockPaneId(state), plan)
+          const ops = floated === undefined ? plan() : arriving(state, floated, activeDockPaneId(state), plan)
+          return [...planSetExpanded(state, true), ...ops]
         }, seed))
       },
       moveFloat: (d, sessionId: string, paneId: PaneId, x: number, y: number) => {

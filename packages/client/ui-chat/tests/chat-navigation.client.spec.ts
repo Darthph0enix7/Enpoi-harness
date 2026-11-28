@@ -28,6 +28,9 @@ function harness() {
     firstSeq: null,
     hasMore: false,
     loadingOlder: false,
+    historyLoadStatus: 'idle',
+    isOpen: true,
+    consumeOlder: () => true,
     loadOlder: vi.fn(),
     loadThrough: vi.fn(() => Promise.resolve()),
   }

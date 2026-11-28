@@ -136,7 +136,8 @@ type ProjectionFrame = Extract<SessionControlFrame, { type: 'projection' }>
 /** Frames for one projection key. */
 function keyFrames(frames: readonly SessionControlFrame[], key: string): ProjectionFrame[] {
   return frames.filter(
-    (frame): frame is ProjectionFrame => frame.type === 'projection' && frame.key === key,
+    (frame): frame is ProjectionFrame => frame.type === 'projection'
+      && frame.changes.some(change => change.key === key),
   )
 }
 
@@ -145,7 +146,7 @@ async function openControl(ctx: Context): Promise<{
   readonly frames: SessionControlFrame[]
   readonly close: () => Promise<void>
 }> {
-  const proxy = createSessionTestRemote(ctx, {
+  const proxy = await createSessionTestRemote(ctx, {
     defaultModelSelection: () => ({ provider: 'p', model: 'm' }),
     cwd: '/tmp',
   })
@@ -176,10 +177,10 @@ describe('Remote-origin projection pushes', () => {
     try {
       // A real host RPC: `session.rename` appends `session/title` through the
       // title service — no agent turn runs.
-      const renamed = await createSessionTestRemote(ctx, {
+      const renamed = await (await createSessionTestRemote(ctx, {
         defaultModelSelection: () => ({ provider: 'p', model: 'm' }),
         cwd: '/tmp',
-      }).rename(request({ sessionId: session.id, title: 'Renamed by RPC' }))
+      })).rename(request({ sessionId: session.id, title: 'Renamed by RPC' }))
       expect(renamed.ok).toBe(true)
       if (!renamed.ok) return
 
@@ -189,8 +190,7 @@ describe('Remote-origin projection pushes', () => {
       expect(keyFrames(control.frames, 'title')[0]).toEqual({
         type: 'projection',
         sessionId: session.id,
-        key: 'title',
-        value: 'Renamed by RPC',
+        changes: [{ key: 'title', val: 'Renamed by RPC' }],
         seq: renamed.value.seq,
       })
 
@@ -201,17 +201,17 @@ describe('Remote-origin projection pushes', () => {
       expect(keyFrames(control.frames, 'title')).toHaveLength(1)
 
       // The next RPC write pushes exactly one more replacement frame.
-      const second = await createSessionTestRemote(ctx, {
+      const second = await (await createSessionTestRemote(ctx, {
         defaultModelSelection: () => ({ provider: 'p', model: 'm' }),
         cwd: '/tmp',
-      }).rename(request({ sessionId: session.id, title: 'Renamed again' }))
+      })).rename(request({ sessionId: session.id, title: 'Renamed again' }))
       expect(second.ok).toBe(true)
       if (!second.ok) return
       await vi.waitFor(() => {
         expect(keyFrames(control.frames, 'title')).toHaveLength(2)
       })
       expect(keyFrames(control.frames, 'title')[1]).toMatchObject({
-        value: 'Renamed again',
+        changes: [{ key: 'title', val: 'Renamed again' }],
         seq: second.value.seq,
       })
     } finally {
@@ -241,8 +241,7 @@ describe('Remote-origin projection pushes', () => {
       expect(keyFrames(control.frames, 'test/cap-override')[0]).toEqual({
         type: 'projection',
         sessionId: session.id,
-        key: 'test/cap-override',
-        value: { skills: { 'tier1-workflow': false }, tools: {}, mcp: {} },
+        changes: [{ key: 'test/cap-override', val: { skills: { 'tier1-workflow': false }, tools: {}, mcp: {} } }],
         seq,
       })
 

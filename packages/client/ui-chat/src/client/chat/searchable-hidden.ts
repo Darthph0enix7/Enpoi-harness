@@ -1,40 +1,45 @@
-import { useCallback, useEffect, useLayoutEffect, type MutableRefObject, type RefCallback } from 'react'
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 
 /**
- * Apply searchable hidden state without unmounting a stable subtree, and
- * optionally hand the same element to a second consumer (a virtualizer's
- * measurement ref) without adding a wrapper element.
+ * Optional visibility operation; its caller owns cancellation and eventually commits the attribute.
+ * @param element - stable subtree root.
+ * @param hidden - desired hidden state.
+ * @param commit - apply the final visibility before reporting the operation complete.
+ */
+export type HiddenTransition = (element: HTMLElement, hidden: boolean, commit: () => void) => void
+
+/**
+ * Apply searchable hidden state without unmounting a stable subtree.
  * @param hidden - whether the subtree is currently hidden.
- * @param reveal - callback for browser find's `beforematch` reveal.
- * @param elementRef - caller-owned ref the merged callback keeps current.
- * @param measure - optional additional ref invoked with the same element.
- * @returns the merged callback ref for the stable subtree root.
+ * @param reveal - callback for browser find's beforematch reveal.
+ * @param transition - optional caller-owned visibility operation; otherwise apply synchronously.
+ * @returns ref for the stable subtree root.
  */
 export function useSearchableHidden(
   hidden: boolean,
   reveal: () => void,
-  elementRef: MutableRefObject<HTMLDivElement | null>,
-  measure?: (element: HTMLDivElement | null) => void,
-): RefCallback<HTMLDivElement> {
-  const setRef = useCallback((element: HTMLDivElement | null) => {
-    elementRef.current = element
-    measure?.(element)
-  }, [elementRef, measure])
+  transition?: HiddenTransition,
+): RefObject<HTMLDivElement> {
+  const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    const element = elementRef.current
+    const element = ref.current
     if (element === null) return
     if (hidden && element.contains(element.ownerDocument.activeElement)) {
       reveal()
       return
     }
-    if (hidden) element.setAttribute('hidden', 'until-found')
-    else element.removeAttribute('hidden')
-  }, [hidden, reveal, elementRef, setRef])
+    const commit = (): void => {
+      if (hidden) element.setAttribute('hidden', 'until-found')
+      else element.removeAttribute('hidden')
+    }
+    if (transition === undefined) commit()
+    else transition(element, hidden, commit)
+  }, [hidden, reveal, transition])
   useEffect(() => {
-    const element = elementRef.current
+    const element = ref.current
     if (element === null) return
     element.addEventListener('beforematch', reveal)
     return () => { element.removeEventListener('beforematch', reveal) }
-  }, [reveal, elementRef, setRef])
-  return setRef
+  }, [reveal])
+  return ref
 }

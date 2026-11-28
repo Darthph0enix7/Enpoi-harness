@@ -64,6 +64,7 @@ export const CONTROL_PLANE_TOOLS: ReadonlySet<string> = new Set([
   'send_message',
   'interrupt_agent',
   'list_agents',
+  'wait_agent',
 ])
 
 /** Why one tool result is classified as a verification failure. */

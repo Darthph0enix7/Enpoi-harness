@@ -52,7 +52,7 @@ async function harness(): Promise<{ root: string; remote: TestSessionRemote; ctx
   const ctx = new Context()
   await ctx.plugin(SessionStore)
   await ctx.plugin(AgentRegistry)
-  const remote = createSessionTestRemote(ctx, {
+  const remote = await createSessionTestRemote(ctx, {
     defaultModelSelection: () => ({ provider: 'mock', model: 'mock' }),
     cwd: '/tmp',
     wireLogRoot: root,

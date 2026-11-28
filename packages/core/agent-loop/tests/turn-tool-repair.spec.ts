@@ -8,8 +8,10 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import SessionStore, { SessionId, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
-import ToolRuntime, { defineContentToolFixture, TOOL_RUNTIME_SCHEDULER } from '@deepseek-ai/dsh-tools'
+import ToolRuntime from '@deepseek-ai/dsh-tools'
+import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -29,6 +31,7 @@ async function harness(adapter: MockAdapter) {
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt, { personaPrefix: '' })
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolExecutor)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(AgentLoop, { agents: [] })
   ctx.llm.registerAdapter(['mock'], adapter)
@@ -77,58 +80,6 @@ function recoveryCodes(agent: Agent): (string | undefined)[] {
 }
 
 describe('turn-end tool-batch closure', () => {
-  it('records one synthetic result for the call left running when the step fails, and the next request carries both', async () => {
-    const adapter = new MockAdapter([
-      multiCall([
-        { id: 'c1', name: 'echo', args: { id: '1' } },
-        { id: 'c2', name: 'echo', args: { id: '2' } },
-      ]),
-      textResponse('done'),
-    ])
-    const ctx = await harness(adapter)
-    ctx.tools.register(echoTool())
-    // The registry contains expected failures as results; replace its internal
-    // view only to inject the scheduler invariant violation this boundary must
-    // contain after the first call's result already committed.
-    const scheduler = ctx.tools[TOOL_RUNTIME_SCHEDULER]
-    const dispatch = scheduler.dispatch.bind(scheduler)
-    scheduler.dispatch = exec => exec.callId === ToolCallId('c2')
-      ? Promise.reject(new Error('scheduler exploded'))
-      : dispatch(exec)
-
-    const agent = await ctx.agentLoop.create(SessionId('turn-tool-repair-failure'), { provider: 'mock', model: 'mock' })
-    send(agent, 'go')
-    await agent.whenIdle()
-
-    const ending = agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')
-    expect(ending?.type === 'turn/end' && ending.data.reason).toMatchObject({
-      kind: 'error',
-      error: { message: 'scheduler exploded', code: 'UNKNOWN' },
-    })
-    // One real result for c1, exactly one synthetic result for c2.
-    const results = toolResults(agent)
-    expect(results).toHaveLength(2)
-    expect(results.map(data => data.message.toolCallId)).toEqual(['c1', 'c2'])
-    expect(results[0]?.error).toBeUndefined()
-    expect(results[1]?.error).toEqual({
-      name: 'ToolOutcomeUnknownError',
-      code: TOOL_OUTCOME_UNKNOWN,
-    })
-    expect(results[1]?.message.id.startsWith('interrupted-tool-result-c2-')).toBe(true)
-    expect(recoveryCodes(agent)).toEqual([TOOL_OUTCOME_UNKNOWN])
-
-    // The next request carries both results, in call order, right after the batch.
-    send(agent, 'next')
-    await agent.whenIdle()
-    expect(adapter.requests).toHaveLength(2)
-    const messages = adapter.requests[1]!.messages
-    const batchIndex = messages.findIndex(message =>
-      message.role === 'assistant' && message.content.some(block => block.type === 'tool-call'))
-    expect(batchIndex).toBeGreaterThanOrEqual(0)
-    expect(messages.slice(batchIndex + 1, batchIndex + 3).map(message =>
-      message.role === 'tool' ? message.toolCallId : message.role)).toEqual(['c1', 'c2'])
-  })
-
   it('adds nothing when cancellation already recorded a result for every call', async () => {
     const adapter = new MockAdapter([
       multiCall([

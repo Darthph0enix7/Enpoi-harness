@@ -115,6 +115,7 @@ interface Coordinates {
   readonly turn?: number
   readonly step?: number
   readonly session?: true
+  location: ConversationLocation | undefined
 }
 
 interface StepDraft {
@@ -147,6 +148,8 @@ interface SurfaceState {
   readonly firstSurfaceByTurn: Map<number, number>
   /** Armed revert boundary: opening messages at or after it are hidden. */
   revertFromSeq: number | null
+  /** A loaded event changed membership and can affect an earlier, not yet loaded page. */
+  rewritesHistory: boolean
 }
 
 const SESSION_LOCATION = { kind: 'session' } as const
@@ -158,6 +161,7 @@ function emptySurfaceState(): SurfaceState {
     openingByTurn: new Map(),
     firstSurfaceByTurn: new Map(),
     revertFromSeq: null,
+    rewritesHistory: false,
   }
 }
 
@@ -169,7 +173,7 @@ function changesTurnActivity(event: SessionEventLike): boolean {
 /** Shared empty result for the append hot path. */
 const EMPTY_CHANGED_SEQS: ReadonlySet<number> = new Set()
 
-/** Whether prepending this page needs a complete replay instead of a standalone fold. */
+/** Whether prepending this page needs a complete replay instead of a standalone fold (Enpoi: conservative). */
 function needsSurfaceReplay(entries: readonly SessionEventLikeEntry[]): boolean {
   for (const { event } of entries) {
     if (event.type === 'assistant/live-chunk') continue
@@ -191,11 +195,13 @@ function applySurfaceEvent(
 ): void {
   if (event.type === 'assistant/live-chunk') return
   if (event.type === 'revert/state') {
+    state.rewritesHistory = true
     const fromSeq = (event.data as { readonly fromSeq?: unknown }).fromSeq
     state.revertFromSeq = typeof fromSeq === 'number' ? fromSeq : null
     return
   }
   if (event.type === 'revert/branch') {
+    state.rewritesHistory = true
     // The branch switch is log-only: it re-activates the target branch's
     // original records and shadows the displaced branch span.
     const data = event.data as {
@@ -240,6 +246,7 @@ function applySurfaceEvent(
   // Compaction checkpoints and other model-only rewrites leave the human
   // transcript for the Turn intact, so its status must stay visible.
   if (sourceKind === 'user') {
+    state.rewritesHistory = true
     for (const seq of state.nodes) {
       if (seq >= op.startSeq && seq <= op.endSeq) state.nodes.delete(seq)
     }
@@ -249,14 +256,19 @@ function applySurfaceEvent(
 
 function payloadCoordinates(event: SessionEventLike): Coordinates {
   const data = event.data as unknown as { turn?: unknown; step?: unknown }
-  if (data.turn === null) return { session: true }
+  if (data.turn === null) return { session: true, location: undefined }
   const turn = Number.isSafeInteger(data.turn) && (data.turn as number) >= 0
     ? data.turn as number
     : undefined
   const step = Number.isSafeInteger(data.step) && (data.step as number) >= 0
     ? data.step as number
     : undefined
-  return { ...turn === undefined ? {} : { turn }, ...step === undefined ? {} : { step } }
+  if (turn === undefined) return step === undefined
+    ? { location: undefined }
+    : { step, location: undefined }
+  return step === undefined
+    ? { turn, location: undefined }
+    : { turn, step, location: undefined }
 }
 
 function sameReferences<T>(left: readonly T[], right: readonly T[]): boolean {
@@ -289,8 +301,8 @@ function sameLocation(left: ConversationLocation | undefined, right: Conversatio
 /** Session-owned Turn/Step timeline and event-to-Location index. */
 export class ConversationLocationIndex {
   private coordinates = new Map<number, Coordinates>()
-  private locations = new Map<number, ConversationLocation>()
   private seqsByTurn = new Map<number, Set<number>>()
+  private readonly stepsByTurn = new Map<number, Map<number, StepLocation>>()
   private timeline: ConversationTimelineSnapshot = { turnOrder: [], turns: new Map() }
   private readonly turnDataStores = new Map<number, MutableLocationDataStore>()
   private readonly stepDataStores = new Map<string, MutableLocationDataStore>()
@@ -381,7 +393,7 @@ export class ConversationLocationIndex {
    * @returns current Location, falling back to session when it has no Turn/Step affinity.
    */
   locationOf(event: SessionEventLike): ConversationLocation {
-    return this.locations.get(event.seq) ?? SESSION_LOCATION
+    return this.coordinates.get(event.seq)?.location ?? SESSION_LOCATION
   }
 
   /**
@@ -390,7 +402,7 @@ export class ConversationLocationIndex {
    * @returns seqs whose resolved Location changed.
    */
   rebuild(entries: readonly SessionEventLikeEntry[]): ReadonlySet<number> {
-    const previousLocations = this.locations
+    const previousCoordinates = this.coordinates
     const { coordinates, turns, currentTurn, currentStep, surface } = this.foldEvents(entries)
     this.surface = surface
 
@@ -421,20 +433,26 @@ export class ConversationLocationIndex {
     this.timeline = sameMap && turnOrder === this.timeline.turnOrder
       ? this.timeline
       : { turnOrder, turns: nextTurns }
+    this.stepsByTurn.clear()
+    for (const [number, turn] of this.timeline.turns) {
+      this.stepsByTurn.set(number, new Map(turn.steps.map(step => [step.step, step])))
+    }
     this.coordinates = coordinates
-    this.locations = new Map()
     this.seqsByTurn = new Map()
     for (const { event } of entries) {
-      const coordinates = this.coordinates.get(event.seq)
-      if (coordinates?.turn !== undefined) this.indexTurnSeq(coordinates.turn, event.seq)
-      this.locations.set(event.seq, this.resolve(event.seq))
+      const coords = this.coordinates.get(event.seq) as Coordinates
+      if (coords.turn !== undefined) this.indexTurnSeq(coords.turn, event.seq)
+      coords.location = this.resolve(event.seq)
     }
     this.currentTurn = currentTurn
     this.currentStep = currentStep
 
     const changed = new Set<number>()
     for (const { event } of entries) {
-      if (!sameLocation(previousLocations.get(event.seq), this.locations.get(event.seq))) {
+      if (!sameLocation(
+        previousCoordinates.get(event.seq)?.location,
+        this.coordinates.get(event.seq)?.location,
+      )) {
         changed.add(event.seq)
       }
     }
@@ -454,14 +472,15 @@ export class ConversationLocationIndex {
   prependOlder(entries: readonly SessionEventLikeEntry[]): ReadonlySet<number> | undefined {
     if (entries.length === 0) return new Set()
     for (const { event } of entries) {
-      if (this.locations.has(event.seq) || this.coordinates.has(event.seq)) return undefined
+      if (this.coordinates.has(event.seq)) return undefined
     }
+    if (needsSurfaceReplay(entries)) return undefined
     const folded = this.foldEvents(entries)
     if (folded.currentTurn !== undefined || folded.currentStep !== undefined) return undefined
-    // A replacement, branch switch, or revert boundary may shadow or restore
-    // records already in the loaded window; only a complete replay can resolve
-    // it. Append-only pages merge into the existing surface state.
-    if (needsSurfaceReplay(entries)) return undefined
+    // Either side of a page seam can contain rewrites. In particular, a
+    // branch replacement in the newer window can hide an opening message
+    // that was not loaded until this prepend.
+    if (this.surface.rewritesHistory || folded.surface.rewritesHistory) return undefined
     const orderedDrafts = [...folded.turns.values()].sort((left, right) => left.firstSeq - right.firstSeq)
     for (const draft of orderedDrafts) {
       if (this.timeline.turns.has(draft.turn)) return undefined
@@ -473,15 +492,17 @@ export class ConversationLocationIndex {
     const turns = new Map(this.timeline.turns)
     const prepended: number[] = []
     for (const draft of orderedDrafts) {
-      turns.set(draft.turn, this.materializeTurn(draft, undefined))
+      const turnLocation = this.materializeTurn(draft, undefined)
+      turns.set(draft.turn, turnLocation)
+      this.stepsByTurn.set(draft.turn, new Map(turnLocation.steps.map(step => [step.step, step])))
       prepended.push(draft.turn)
       this.changedTurns.add(draft.turn)
     }
     this.timeline = { turnOrder: [...prepended, ...this.timeline.turnOrder], turns }
-    for (const [seq, coordinates] of folded.coordinates) {
-      this.coordinates.set(seq, coordinates)
-      if (coordinates.turn !== undefined) this.indexTurnSeq(coordinates.turn, seq)
-      this.locations.set(seq, this.resolve(seq))
+    for (const [seq, coords] of folded.coordinates) {
+      this.coordinates.set(seq, coords)
+      if (coords.turn !== undefined) this.indexTurnSeq(coords.turn, seq)
+      coords.location = this.resolve(seq)
     }
     return new Set()
   }
@@ -548,6 +569,7 @@ export class ConversationLocationIndex {
       coordinates.set(event.seq, {
         ...turn === undefined ? {} : { turn },
         ...turn === undefined || step === undefined ? {} : { step },
+        location: undefined,
       })
       applySurfaceEvent(surface, event, turn)
       if (turn !== undefined) turnDraft(turn, event.seq)
@@ -654,6 +676,7 @@ export class ConversationLocationIndex {
     this.coordinates.set(event.seq, {
       turn: turnNumber,
       ...stepNumber === undefined ? {} : { step: stepNumber },
+      location: this.coordinates.get(event.seq)?.location,
     })
     this.indexTurnSeq(turnNumber, event.seq)
 
@@ -661,7 +684,8 @@ export class ConversationLocationIndex {
     let steps = previousTurn?.steps ?? []
     if (event.type === 'step/start' || event.type === 'step/end') {
       const number = event.data.step
-      const previousStep = steps.find(candidate => candidate.step === number)
+      const indexedSteps = this.stepsByTurn.get(turnNumber) ?? new Map<number, StepLocation>()
+      const previousStep = indexedSteps.get(number)
       const candidate: StepLocation = {
         turn: turnNumber,
         step: number,
@@ -671,6 +695,8 @@ export class ConversationLocationIndex {
         data: this.stepData(turnNumber, number),
       }
       const nextStep = sameStep(previousStep, candidate) ? previousStep as StepLocation : candidate
+      indexedSteps.set(number, nextStep)
+      this.stepsByTurn.set(turnNumber, indexedSteps)
       const index = steps.findIndex(step => step.step === number)
       steps = index < 0
         ? [...steps, nextStep]
@@ -698,9 +724,10 @@ export class ConversationLocationIndex {
 
     const changed = new Set<number>()
     for (const seq of this.seqsByTurn.get(turnNumber) ?? []) {
-      const previous = this.locations.get(seq)
+      const coordinates = this.coordinates.get(seq) as Coordinates
+      const previous = coordinates.location
       const next = this.resolve(seq)
-      this.locations.set(seq, next)
+      coordinates.location = next
       if (!sameLocation(previous, next)) changed.add(seq)
     }
 
@@ -715,16 +742,15 @@ export class ConversationLocationIndex {
   }
 
   /**
-   * Index one non-boundary tail event without rescanning the window.
+   * Index one non-boundary tail event without scanning the window or the Turn's Steps.
    * @param event - contiguous appended event.
    * @returns seqs whose immutable Location reference changed.
    */
   appendNonBoundary(event: SessionEventLike): ReadonlySet<number> {
     const explicit = payloadCoordinates(event)
     if (explicit.session === true) {
-      this.coordinates.set(event.seq, {})
+      this.coordinates.set(event.seq, { location: SESSION_LOCATION })
       applySurfaceEvent(this.surface, event, undefined)
-      this.locations.set(event.seq, SESSION_LOCATION)
       return changesTurnActivity(event) ? this.refreshTurnActivity() : EMPTY_CHANGED_SEQS
     }
     if (explicit.turn !== undefined) {
@@ -734,13 +760,15 @@ export class ConversationLocationIndex {
     }
     const turn = explicit.turn ?? this.currentTurn
     const step = explicit.step ?? (turn === this.currentTurn ? this.currentStep : undefined)
-    this.coordinates.set(event.seq, {
+    const coordinates: Coordinates = explicit.turn !== undefined && explicit.step !== undefined ? explicit : {
       ...turn === undefined ? {} : { turn },
       ...turn === undefined || step === undefined ? {} : { step },
-    })
+      location: undefined,
+    }
+    this.coordinates.set(event.seq, coordinates)
     if (turn !== undefined) this.indexTurnSeq(turn, event.seq)
     applySurfaceEvent(this.surface, event, turn)
-    this.locations.set(event.seq, this.resolve(event.seq))
+    coordinates.location = this.resolve(event.seq)
     return changesTurnActivity(event) ? this.refreshTurnActivity() : EMPTY_CHANGED_SEQS
   }
 
@@ -761,7 +789,10 @@ export class ConversationLocationIndex {
     }
     if (turns === undefined) return changed
     this.timeline = { turnOrder: this.timeline.turnOrder, turns }
-    for (const seq of changed) this.locations.set(seq, this.resolve(seq))
+    for (const seq of changed) {
+      const coords = this.coordinates.get(seq)
+      if (coords !== undefined) coords.location = this.resolve(seq)
+    }
     return changed
   }
 
@@ -778,7 +809,6 @@ export class ConversationLocationIndex {
         if (seqs?.size === 0) this.seqsByTurn.delete(turn)
       }
       this.coordinates.delete(event.seq)
-      this.locations.delete(event.seq)
     }
   }
 
@@ -789,18 +819,23 @@ export class ConversationLocationIndex {
   insertAssistantSettlement(
     event: SessionEvent<'assistant/message'> | SessionEvent<'assistant/attempt'>,
   ): void {
-    this.coordinates.set(event.seq, {
+    const coordinates: Coordinates = {
       turn: event.data.turn,
       step: event.data.step,
-    })
+      location: undefined,
+    }
+    this.coordinates.set(event.seq, coordinates)
     this.indexTurnSeq(event.data.turn, event.seq)
-    this.locations.set(event.seq, this.resolve(event.seq))
+    coordinates.location = this.resolve(event.seq)
   }
 
   private indexTurnSeq(turn: number, seq: number): void {
-    const current = this.seqsByTurn.get(turn) ?? new Set<number>()
+    let current = this.seqsByTurn.get(turn)
+    if (current === undefined) {
+      current = new Set<number>()
+      this.seqsByTurn.set(turn, current)
+    }
     current.add(seq)
-    this.seqsByTurn.set(turn, current)
   }
 
   private turnData(turn: number): ConversationLocationDataStore<ConversationTurnDataMap> {
@@ -842,7 +877,7 @@ export class ConversationLocationIndex {
     const turn = this.timeline.turns.get(coordinates.turn)
     if (turn === undefined) return UNRESOLVED_LOCATION
     if (coordinates.step === undefined) return { kind: 'turn', turn }
-    const step = turn.steps.find(candidate => candidate.step === coordinates.step)
+    const step = this.stepsByTurn.get(coordinates.turn)?.get(coordinates.step)
     return step === undefined ? { kind: 'turn', turn } : { kind: 'step', turn, step }
   }
 }

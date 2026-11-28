@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry, { type Agent, type AgentCancelCause, type CancelOptions, type InboxTarget } from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { type Agent, type AgentCancelCause, type CancelOptions, type InboxTarget, type Model } from '@deepseek-ai/dsh-agent'
 import { createInboxStub } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
@@ -65,6 +65,7 @@ async function temporaryRoot(prefix: string): Promise<string> {
 
 class RepairTestAgent implements Agent {
   readonly options = { provider: 'fixture', model: 'fixture-model' }
+  readonly model: Model = { current: () => undefined, select: () => {} }
   readonly inbox = createInboxStub()
   status: 'idle' | 'running' = 'idle'
 
@@ -136,7 +137,7 @@ describe('context repair backup ancestor durability', () => {
       resolveCurrentLog: async (id: SessionId) => (id === store.header.id ? store.artifactPath : undefined),
     } as never)
 
-    const controller = createSessionTestController(ctx, {
+    const controller = await createSessionTestController(ctx, {
       defaultModelSelection: () => ({ provider: 'fixture', model: 'fixture-model' }),
       cwd: '/tmp',
       contextRepairBackupRoot: nestedBackupRoot,

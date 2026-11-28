@@ -17,9 +17,13 @@ const unusedStandard = {
   useSessions: () => '',
   useSessionStatus: () => undefined,
   useSessionRetainInfo: () => undefined,
+  useSessionAccess: () => true,
   useWorkspaces: () => undefined,
+  useWorkspaceAccess: () => true,
+  useRemoteAccess: () => true,
+  useContextMenu: () => undefined,
   useResource: () => undefined,
-} as unknown as Pick<MobileSurfacesProps, 'useSessions' | 'useSessionStatus' | 'useSessionRetainInfo' | 'useWorkspaces' | 'useResource'>
+} as unknown as Pick<MobileSurfacesProps, 'useSessions' | 'useSessionStatus' | 'useSessionRetainInfo' | 'useSessionAccess' | 'useWorkspaces' | 'useWorkspaceAccess' | 'useRemoteAccess' | 'useContextMenu' | 'useResource'>
 
 function mountSurfaces(
   presentation: 'bar' | 'more',

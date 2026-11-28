@@ -88,6 +88,7 @@ export const turnMaxTokensDefinition: ConversationNodeDefinition<TurnMaxTokensSt
     }
     return chatNode(context, 'turn-max-tokens', noticeAnchor(context, state.seq), node, {
       visibility: state.continued ? 'hidden' : 'visible',
+      groupTree: 'turn',
     })
   },
 }

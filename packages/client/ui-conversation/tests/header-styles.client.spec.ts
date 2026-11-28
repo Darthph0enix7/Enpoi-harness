@@ -1,9 +1,5 @@
 /**
- * The view switch's touch contract as CSS text. jsdom has no layout and no
- * media-query evaluation, so these read the declarations that make the
- * Chat/Trajectory/… strip a real phone control: one 44px-high target per mode,
- * equal columns that cannot overflow the header at 320px, and first-tap
- * activation without a hover dependency.
+ * The view switch's touch geometry and conversation navigation spacing as CSS text.
  */
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -12,11 +8,12 @@ import { describe, expect, it } from 'vitest'
 const css = readFileSync(
   fileURLToPath(new URL('../src/client/skeleton/ConversationRoot.module.css', import.meta.url)),
   'utf8',
-).replace(/\/\*[\s\S]*?\*\//g, ' ')
+)
+const strippedCss = css.replace(/\/\*[\s\S]*?\*\//g, ' ')
 
 /** Declarations of one flat rule, wherever it sits (top level or media body). */
 function declarations(selector: string): string[] {
-  const rule = new RegExp(`(?:^|[{}])\\s*${selector.replace(/[.[\]():*+^$\\]/g, '\\$&')}\\s*\\{([^{}]*)\\}`).exec(css)
+  const rule = new RegExp(`(?:^|[{}])\\s*${selector.replace(/[.[\]():*+^$\\]/g, '\\$&')}\\s*\\{([^{}]*)\\}`).exec(strippedCss)
   if (rule === null) throw new Error(`ConversationRoot.module.css has no \`${selector}\` rule`)
   return (rule[1] ?? '').split(';').map(part => part.trim()).filter(Boolean)
 }
@@ -25,14 +22,14 @@ function declarations(selector: string): string[] {
 function mediaBodies(marker: string): string[] {
   const bodies: string[] = []
   const pattern = new RegExp(`@media\\s*${marker}\\s*\\{`, 'gu')
-  for (const match of css.matchAll(pattern)) {
+  for (const match of strippedCss.matchAll(pattern)) {
     const start = (match.index ?? 0) + match[0].length
     let depth = 1
-    for (let index = start; index < css.length; index += 1) {
-      if (css[index] === '{') depth += 1
-      else if (css[index] === '}') {
+    for (let index = start; index < strippedCss.length; index += 1) {
+      if (strippedCss[index] === '{') depth += 1
+      else if (strippedCss[index] === '}') {
         depth -= 1
-        if (depth === 0) { bodies.push(css.slice(start, index)); break }
+        if (depth === 0) { bodies.push(strippedCss.slice(start, index)); break }
       }
     }
   }
@@ -55,8 +52,8 @@ describe('ConversationRoot.view switch touch geometry', () => {
       'cursor: pointer',
     ]))
     // No rule may hide the strip until a pointer hover; touch has no hover.
-    expect(/\.tab[^{}]*\bhover\b[^{}]*\{[^{}]*display:\s*none/u.test(css)).toBe(false)
-    expect(/@media\s*\(hover:\s*hover\)/u.test(css)).toBe(false)
+    expect(/\.tab[^{}]*\bhover\b[^{}]*\{[^{}]*display:\s*none/u.test(strippedCss)).toBe(false)
+    expect(/@media\s*\(hover:\s*hover\)[^{]*\{[^}]*\.tab\b/u.test(strippedCss)).toBe(false)
   })
 
   it('keeps the strip inside the header at every width', () => {
@@ -100,5 +97,39 @@ describe('ConversationRoot.view switch touch geometry', () => {
     expect(header).toEqual(expect.arrayContaining(['padding-top: 4px']))
     // The strip still spans both grid columns.
     expect(declarations('.tabs')).toEqual(expect.arrayContaining(['grid-column: 1 / -1']))
+  })
+})
+
+describe('conversation header geometry', () => {
+  it('removes the extra tab inset only in narrow Web windows', () => {
+    const narrow = /@media \(max-width: 767px\) \{([\s\S]*?)\n\}/.exec(css)?.[1]
+    expect(narrow).toContain(':global(html:not([data-platform])) .tabs')
+    expect(narrow).toContain('padding-left: 0')
+  })
+
+  it('keeps the single-line header at the shared 76px height', () => {
+    expect(css.match(/\.header\s*\{([^}]*)\}/)?.[1]).toContain('min-height: 76px')
+    expect(css.match(/\.viewTabs\s*\{([^}]*)\}/)?.[1]).toContain('min-height: 25px')
+    // The tab's 35px press target sits 10px above its 25px row through a negative top margin.
+    expect(css.match(/\.tab\s*\{([^}]*)\}/)?.[1]).toContain('min-height: 35px')
+    expect(css.match(/\.tab\s*\{([^}]*)\}/)?.[1]).toContain('margin: -10px calc(-1 * var(--dsh-tab-hit-inline)) 0')
+    expect(css.match(/\.tab\s*\{([^}]*)\}/)?.[1]).toContain('padding: 10px var(--dsh-tab-hit-inline) 9px')
+  })
+
+  it('clips overflowing title actions and fades them inside the gap before the next control', () => {
+    const cluster = css.match(/\.titleCluster\s*\{([^}]*)\}/)?.[1]
+    expect(cluster).toContain('overflow: clip')
+    expect(cluster).toContain('--title-cluster-fade: 20px')
+    expect(cluster).toContain('margin: -4px calc(-1 * var(--title-cluster-fade)) -4px -4px')
+    expect(cluster).toContain('padding: 4px var(--title-cluster-fade) 4px 4px')
+    expect(cluster).toContain('mask-image: linear-gradient(to left, transparent calc(0.3 * var(--title-cluster-fade)), #000 var(--title-cluster-fade))')
+    expect(css.match(/^\.headerUtilities\s*\{([^}]*)\}/m)?.[1]).toContain('margin-left: 20px')
+    expect(css.match(/\.titleCluster:has\(\+ \.headerUtilities:empty\)\s*\{([^}]*)\}/)?.[1]).toContain('--title-cluster-fade: 8px')
+    expect(css.match(/^\.headerCorner\s*\{([^}]*)\}/m)?.[1]).toContain('margin-left: 8px')
+  })
+
+  it('uses 32px between view labels without changing the action gap', () => {
+    expect(css.match(/\.viewTabs\s*\{([^}]*)\}/)?.[1]).toContain('gap: 32px')
+    expect(css.match(/\.tabs\s*\{([^}]*)\}/)?.[1]).toContain('gap: 16px 20px')
   })
 })

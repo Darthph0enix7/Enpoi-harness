@@ -1,10 +1,7 @@
 /** Browser caller for generic Connection unary RPC channels. */
 
-import {
-  RpcId,
-  type ClientRequest,
-  type RpcId as RpcIdType,
-} from '../rpc.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { ClientRequest, RpcId as RpcIdType } from '../rpc.ts'
 import type { ClientConnectionRpc, ConnectionRpcResult } from '../rpc.ts'
 import { randomUuid } from './random-uuid.ts'
 import { installSettingsDescribe } from './settings-describe.ts'
@@ -52,8 +49,8 @@ export function createWebConnectionRpc(
   return {
     async call(channel, endpoint, payload, signal) {
       assertTarget(channel, endpoint)
-      // Only the argument-less read shares the page cache; a caller passing
-      // options (e.g. redaction) keeps its own transport.
+      // Only the argument-less read shares the page cache; explicit options
+      // (such as redaction) keep their own transport.
       const args = (payload as { args?: unknown } | null | undefined)?.args
       const argumentless = args === undefined
         || (typeof args === 'object' && args !== null && !Array.isArray(args) && Object.keys(args).length === 0)
@@ -66,7 +63,7 @@ export function createWebConnectionRpc(
         }
         return { ok: true, value }
       }
-      const rpcId = RpcId(randomUuid())
+      const rpcId = brandString<RpcIdType>(randomUuid())
       const message: ClientRequest = {
         type: 'client-request',
         rpcId,
@@ -278,7 +275,7 @@ function parseConnectionResponse(value: unknown): {
   if (!isRecord(result)) throw new TypeError('connection: invalid server-response result')
   if (result.ok === true) {
     return {
-      rpcId: RpcId(value.rpcId),
+      rpcId: brandString<RpcIdType>(value.rpcId),
       result: { ok: true, value: result.value },
     }
   }
@@ -290,7 +287,7 @@ function parseConnectionResponse(value: unknown): {
     throw new TypeError('connection: invalid server-response failure')
   }
   return {
-    rpcId: RpcId(value.rpcId),
+    rpcId: brandString<RpcIdType>(value.rpcId),
     result: {
       ok: false,
       error: { code: error.code, message: error.message, details: error.details },

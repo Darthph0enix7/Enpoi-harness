@@ -75,6 +75,7 @@ describe('MCP HTTP redirect policy', () => {
       transport: 'streamable-http', serverName: 'redirect-fixture', url: `${origin}/mcp?fixture=1`,
       headers: headers ?? {}, ...(lazyConnect === undefined ? {} : { lazyConnect }),
       toolCallTimeoutMs: 1000, failOnStartupError: false,
+      closeTimeoutMs: 5_000, expandTemplates: false, toolLoading: 'eager', catalogDescriptionMaxLength: 160,
     }
     const transport = createTransport(config, options)
     if (!(transport instanceof StreamableHTTPClientTransport)) throw new Error('Expected Streamable HTTP transport')

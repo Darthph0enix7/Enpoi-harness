@@ -9,50 +9,20 @@
 }
 
 .row {
-  position: relative;
   overflow: hidden;
 }
 
 /* The uncapped body scrolls with the conversation; keep its collapse toggle
    reachable. Compact Markdown code banners stay in flow below this header. */
-.root[data-expanded] [data-open] [data-disclosure-row] {
+.root[data-expanded] [data-open] [data-disclosure-header] {
   position: sticky;
   top: 0;
   z-index: 1;
   background: var(--dsw-alias-bg-base);
 }
 
-.root[data-state='running'] .row::after {
-  content: '';
-  position: absolute;
-  inset-block: 0;
-  left: -100%;
-  width: 100%;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    color-mix(in srgb, var(--dsw-alias-bg-base) 60%, transparent) 55%,
-    transparent 100%
-  ) no-repeat;
-  background-size: 300px 100%;
-  animation: dsh-reasoning-row-sweep 2.6s ease-out infinite;
-  pointer-events: none;
-}
-
-/* The sweep moves on the compositor: `left` would relayout the row every
-   frame. The 300px gradient band rides a full-row track from off-left to
-   off-right, so the visible start/end match the old layout animation. */
-@keyframes dsh-reasoning-row-sweep {
-  0% { transform: translateX(0); }
-  90%, 100% { transform: translateX(200%); }
-}
-
 .leading {
   flex-shrink: 0;
-}
-
-.chevron {
-  color: var(--dsw-alias-label-secondary);
 }
 
 .title {
@@ -75,7 +45,6 @@
   min-width: 0;
   overflow: hidden;
   flex: 1 1 auto;
-  color: var(--dsw-alias-label-tertiary);
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
   white-space: nowrap;
@@ -105,16 +74,6 @@
   /* Indent under the title, which starts at leading (16 + delta) + gap 6. */
   padding: 4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px));
   min-width: 0;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .root[data-state='running'] .row::after {
-    animation: none;
-    /* Keep the static running band the old layout animation left at its origin. */
-    left: 0;
-    width: 300px;
-    transform: none;
-  }
 }
 
 /* Coarse pointers: the collapsed reasoning row is a one-line 44px tap target

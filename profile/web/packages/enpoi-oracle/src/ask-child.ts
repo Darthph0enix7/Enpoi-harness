@@ -22,7 +22,6 @@ import type { ContentBlock, MessageId } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent, SessionId, SessionSeq, TurnEndReason } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import type { SubagentRunEndInfo } from '@deepseek-ai/dsh-subagent'
-import { queueHostSubagentPrompt } from '@deepseek-ai/dsh-subagent/internal'
 
 /** Terminal outcome of one asked child turn. */
 export interface ChildTurnResult {
@@ -349,13 +348,8 @@ export async function askChild(
   content: ContentBlock[],
   options: ChildTurnOptions,
 ): Promise<ChildTurnResult> {
-  const messageId = await queueHostSubagentPrompt(
-    ctx.subagents,
-    parent,
-    childId,
-    content,
-    { kind: 'user' },
-    options.signal,
-  )
+  // Deliver as the child's turn input through the subagent tree; an idle child
+  // wakes for its own turn, a running child consumes it at the next step.
+  const messageId = await ctx.subagents.sendMessage(parent, childId, content, { signal: options.signal })
   return waitForChildMessageTurn(ctx, childId, messageId, options)
 }

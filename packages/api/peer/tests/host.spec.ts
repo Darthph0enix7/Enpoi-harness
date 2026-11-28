@@ -14,7 +14,7 @@ import SessionQueryEngine, { type SessionObservationOptions } from '@deepseek-ai
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { LlmAdapter, ToolCallId, type GenerateOptions, type LlmModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
-import { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
+import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import ApprovalService, { type ApprovalRequest } from '@deepseek-ai/dsh-user-approval'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'

@@ -111,7 +111,7 @@ async function harness(): Promise<Harness> {
     saveSelection: async () => {},
   } as never)
   const adapter = new ScriptedAdapter()
-  const remote = createSessionTestRemote(ctx, {
+  const remote = await createSessionTestRemote(ctx, {
     defaultModelSelection: () => ({ provider: 'scripted', model: 'mock' }),
     cwd: root,
   })
@@ -134,7 +134,6 @@ async function startWorkingChild(
 ): Promise<{ readonly child: AgentHandle; readonly hold: HeldStream }> {
   const child = await test.ctx.agents.create({
     sessionId: brandString<SessionId>(childId),
-    parentAgent: test.parent,
     agentOptions: { provider: 'scripted', model: 'mock' },
     meta: { parentSession: test.sessionId, origin: 'subagent', delegationDepth: 1, cwd: test.root },
   })
@@ -475,7 +474,6 @@ describe('session digest', () => {
     const childId = brandString<SessionId>('settled-child')
     const child = await ctx.agents.create({
       sessionId: childId,
-      parentAgent: test.parent,
       agentOptions: { provider: 'scripted', model: 'mock' },
       meta: { parentSession: sessionId, origin: 'subagent', delegationDepth: 1, cwd: test.root },
     })

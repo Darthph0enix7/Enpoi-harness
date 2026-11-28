@@ -24,7 +24,11 @@ describe('SetupRow', () => {
       useSessions: unusedHook,
       useSessionStatus: unusedHook,
       useSessionRetainInfo: unusedHook,
+      useSessionAccess: unusedHook,
       useWorkspaces: unusedHook,
+      useWorkspaceAccess: unusedHook,
+      useRemoteAccess: unusedHook,
+      useContextMenu: unusedHook,
     }
     render(<SetupRow {...props} />)
     expect(screen.getByText(en.wizSetupNav)).toBeDefined()

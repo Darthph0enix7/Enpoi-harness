@@ -246,14 +246,35 @@ interface SessionFeedbackRecordRequest {
   readonly text?: string
   /** Category the human filed the remark under. */
   readonly category?: FeedbackCategory
+  /**
+   * Which optional payload sections the human shared; an absent member means
+   * true, so the defaults are all-on. Present only when a surface exposes the
+   * checkboxes.
+   */
+  readonly share?: {
+    readonly systemInfo?: boolean
+    readonly context?: boolean
+    readonly session?: boolean
+    /** The human's own message; false keeps it out of the endpoint payload. */
+    readonly message?: boolean
+  }
+  /**
+   * Whether the record pipeline submits to the endpoint after triage; absent
+   * means true. The local record always happens regardless.
+   */
+  readonly submit?: boolean
 }
 ```
 
 ```ts type-equiv
-/** Stable postcondition of a recorded remark. */
+/** Stable postcondition of a recorded remark, plus what the pipeline did with it. */
 interface SessionFeedbackRecordValue {
   /** The remark is appended to the Session log; flushing follows the Session's own schedule. */
   readonly recorded: true
+  /** The endpoint's id when the payload was submitted; null when submission was skipped or failed. */
+  readonly submitted: { readonly id: string } | null
+  /** The triage answer when the isolated session produced one; null otherwise. */
+  readonly analysis: import('@deepseek-ai/dsh-feedback-collect/types').FeedbackTriage | null
 }
 ```
 
@@ -313,6 +334,24 @@ Either unrecorded rating opens the Session's feedback dialog, the `feedback-dial
 - The Web controller does not consume feedback log events, so a second tab's rating becomes visible on reconnect or on the next conflict reply rather than immediately.
 - The dialog does not pre-check `maxNoteBytes`; an oversized description for a message fails on submit with `note-too-large` rather than while typing. A Session remark has no size bound, as the `/feedback` command never had one.
 - `sessionFeedback.record` serves live Sessions only and answers `session-not-found` otherwise; the dialog reports that failure when its Session retires while it is open.
+
+## Feedback in exported Session logs
+
+This section is for consumers that select rated Sessions from exported logs. The [OTel backend](../../packages/session/session-telemetry-otel/README.md#use-this-package) owns the record fields and the feedback that releases a log prefix; the [session-telemetry subsystem](session-telemetry.md) owns deduplication, and [the redact waterfall](session-telemetry.md#session-telemetryrecord--waterfall) owns how exported `data` can differ from the canonical log. The feedback-specific `data` fields are:
+
+| Event | Target | `data` | Meaning |
+|---|---|---|---|
+| `feedback/record` | Whole Session | `text?`, `category?` | One immutable remark. `/feedback <text>` records only `text`; the Web dialog records the selected `category` and the entered `text`, each optional; a record with neither field is valid. |
+| `feedback/message-put` | One assistant message | `sessionId`, and `item` with `messageId`, `rating`, `note?`, `category?`, `version`, `createdAt`, `updatedAt` | Complete current value after a creation or edit |
+| `feedback/message-delete` | One assistant message | `sessionId`, `messageId` | Retraction of the current value |
+
+Derive feedback with these rules:
+
+1. When counting a Session's own feedback, exclude feedback events whose `seq` is below `session.seed_length`, which only seeded Sessions carry, and `feedback/message-*` events whose `data.sessionId` differs from the record's `sessionId`. Keep every other event, including the inherited prefix, for the rules below.
+2. Group `feedback/message-put` by `data.item.messageId` and `feedback/message-delete` by `data.messageId` within one Session; the event with the highest `seq` is the current value, and a `feedback/message-delete` there means no current feedback. Earlier puts remain as edit history.
+3. The rated reply is the append-origin `assistant/message` whose `data.message.id` equals `data.item.messageId`; in a seeded Session it can lie in the inherited prefix. Its `data.turn` identifies the turn, and the events up to it reproduce the conversation state.
+
+The services and events record no actor. Host plugins and runtime extensions can call `sessionFeedback.record` and `messageFeedback.put` or append these events directly, and Client plugins can call the same Remotes, so exported feedback fields can contain plugin-written state. Each appended feedback event of the Session itself also authorizes the release of the prefix that ends at it. Text content does not establish who wrote a value; recognition rules for specific plugins belong to the consumer's tooling.
 
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 

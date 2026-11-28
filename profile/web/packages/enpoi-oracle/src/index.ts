@@ -41,7 +41,6 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, ReasoningEffortId, type ContentBlock, type ContextFormed, type MessageId } from '@deepseek-ai/dsh-llm'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { SubagentCatalogEntry } from '@deepseek-ai/dsh-subagent'
-import { queueHostSubagentPrompt } from '@deepseek-ai/dsh-subagent/internal'
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     /** Enpoi Oracle: the delivered verdict (background, timeout handoff, or waking consult). */
@@ -125,8 +124,10 @@ export const ORACLE_TOOL_FILTER = {
   // `.filter(name => ctx.tools.get(name) !== undefined)` guard dropped every
   // tool registered outside this plugin's context and silently left the child
   // with the full main surface (verified live: 29 tools).
-  // NOTE: `run_code` is never named — the PTC presentation transport is
-  // reserved and `tools.restrict()` throws when a filter names it.
+  // NOTE: `run_code` is not named here — the PTC presentation transport is
+  // reserved, and `tools.restrict()` rejects it in `allow`. A role's explicit
+  // `run_code: deny` is merged into this deny list at spawn by
+  // `configuredRoleToolDenies` below; `deny` is the supported transport veto.
   deny: [
     // The Oracle MAY delegate: it can spawn subagents (fixer/explorer/…)
     // and use the request_evidence broker — judgment work only, no mutations
@@ -136,7 +137,7 @@ export const ORACLE_TOOL_FILTER = {
     'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'plan_mode', 'goal',
     'ralph', 'workflow', 'job_output', 'job_list', 'job_kill',
     'ask_user_question',
-    'send_message', 'interrupt_agent', 'list_agents',
+    'send_message', 'interrupt_agent', 'list_agents', 'wait_agent',
     // Harness authoring is the creator seat's own surface; the seat guard
     // refuses it to an orchestrator/sysadmin-parented oracle child. `review_run`
     // stays available: the Oracle IS a reviewer seat (REVIEW_ROLES /
@@ -1261,32 +1262,35 @@ function registerOracleTools(ctx: Context, root: Context, bounds: OracleBounds):
       let messageId: MessageId | null = null
       const startedAt = Date.now()
       try {
-        const started = await ctx.subagents.startContinuable({
+        // Caller delivery keeps the research child off the parent inbox; the
+        // evidence turn is read from the child's own log.
+        const started = await ctx.subagents.startActivation({
           provider: 'spawn',
           label: `evidence request: ${question.slice(0, 50)}`,
           quiet: true,
-          request: {
-            prompt: [{ type: 'text', text: `TARGET: ${target}\nQUESTION: ${question}\n\nProduce the FACT SHEET now.` }],
-            parent: requester,
-            persona: EVIDENCE_RESEARCH_PERSONA,
-            quiet: true,
-            toolFilter: {
-              deny: [...new Set([
-                ...EVIDENCE_CHILD_DENY,
-                ...configuredRoleToolDenies(
-                  readOrchestrationDocument(ctx.get('settings') as SettingsDocumentReader | undefined),
-                  retrievedBy,
-                ),
-              ])],
-            },
-            ...(personaModel !== undefined ? {
-              agentOptions: { provider: personaModel.provider, model: personaModel.model },
-            } : {}),
+          delivery: 'caller',
+          prompt: [{ type: 'text', text: `TARGET: ${target}\nQUESTION: ${question}\n\nProduce the FACT SHEET now.` }],
+          parent: requester,
+          persona: EVIDENCE_RESEARCH_PERSONA,
+          toolFilter: {
+            deny: [...new Set([
+              ...EVIDENCE_CHILD_DENY,
+              ...configuredRoleToolDenies(
+                readOrchestrationDocument(ctx.get('settings') as SettingsDocumentReader | undefined),
+                retrievedBy,
+              ),
+            ])],
           },
+          ...(personaModel !== undefined ? {
+            agentOptions: { provider: personaModel.provider, model: personaModel.model },
+          } : {}),
           signal: exec.signal,
         })
         childId = started.childId
-        messageId = started.messageId
+        // `spawn` is a local provider: its activation always accepts the initial
+        // prompt and returns the inbox message id (the type is optional only for
+        // external backends, which this row never uses).
+        messageId = started.messageId!
         const turn = await waitForChildMessageTurn(ctx, childId, messageId, {
           signal: exec.signal,
           deadline: startedAt + bounds.backgroundTimeoutMs,
@@ -1494,32 +1498,36 @@ async function consult(
           ...(carryId && chainId !== undefined ? { chain: chainId } : {}),
         }
       : undefined
-    const started = await ctx.subagents.startContinuable({
+    // Caller delivery: the consultation result is read from the Oracle child's
+    // own log, never delivered as a parent notice.
+    const started = await ctx.subagents.startActivation({
       provider: 'spawn',
       label: ORACLE_LABEL,
       quiet: true,
-      request: {
-        prompt: content,
-        parent,
-        persona: ORACLE_PERSONA,
-        quiet: true,
-        toolFilter: {
-          deny: [...new Set([
-            ...ORACLE_TOOL_FILTER.deny,
-            ...configuredRoleToolDenies(doc, 'oracle'),
-          ])],
-        },
-        ...(agentOptions !== undefined ? { agentOptions } : {}),
+      delivery: 'caller',
+      prompt: content,
+      parent,
+      persona: ORACLE_PERSONA,
+      toolFilter: {
+        deny: [...new Set([
+          ...ORACLE_TOOL_FILTER.deny,
+          ...configuredRoleToolDenies(doc, 'oracle'),
+        ])],
       },
+      ...(agentOptions !== undefined ? { agentOptions } : {}),
       signal,
     })
     childId = started.childId
-    messageId = started.messageId
+    // Local spawn activation: the initial prompt is always accepted, so the
+    // optional id (external-only in the type) is present here.
+    messageId = started.messageId!
     children.set(parentId, { childId, route: identity, lastHumanSeq, wbHash: whiteboardHash, briefHash })
   } else {
     const current = state
     childId = current.childId
-    messageId = await queueHostSubagentPrompt(ctx.subagents, parent, childId, content, { kind: 'user' }, signal)
+    // Follow-up consultation: the persistent Oracle child wakes on this prompt
+    // as its next turn input, with its full history intact.
+    messageId = await ctx.subagents.sendMessage(parent, childId, content, { signal })
     children.set(parentId, {
       ...current,
       lastHumanSeq,
@@ -1630,7 +1638,7 @@ export const EVIDENCE_CHILD_DENY = [
   'bash', 'edit', 'write', 'str_replace_editor', 'todo_write', 'plan_mode', 'goal',
   'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'workflow', 'ralph',
   'job_output', 'job_list', 'job_kill', 'skill', 'ask_user_question', 'memory_save',
-  'memory_search', 'memory_rescind', 'memory_confirm', 'interrupt_agent', 'list_agents',
+  'memory_search', 'memory_rescind', 'memory_confirm', 'interrupt_agent', 'list_agents', 'wait_agent',
   // Harness authoring (seat guard) and reviewer-exec (the research child is not
   // a reviewer seat): refused at execution, so absent from the catalog.
   'plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query', 'review_run',

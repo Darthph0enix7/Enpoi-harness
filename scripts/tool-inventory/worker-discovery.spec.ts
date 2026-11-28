@@ -10,6 +10,7 @@ import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-test
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { executeModelToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { expect, it, vi } from 'vitest'
 import { PeerJobBindingStore } from '../../packages/api/peer/src/job-bindings.ts'
 import type { PeerAlias } from '../../packages/api/peer/src/types.ts'
@@ -98,7 +99,7 @@ it('loads the release roster before peer binds a job and runs it only with live 
     expect(requests).toBe(0)
 
     const agent = await ctx.agentLoop.create(SessionId('worker-job'), { provider: 'mock', model: 'mock' })
-    const noBinding = await ctx.tools.execute({ name, arguments: { q: 'example' }, agent,
+    const noBinding = await executeModelToolFixture(ctx, { name, arguments: { q: 'example' }, agent,
       callId: ToolCallId('unbound'), signal: new AbortController().signal })
     expect(noBinding.error?.message).toBe('MCP tool request failed.')
     expect(requests).toBe(0)
@@ -124,7 +125,7 @@ it('loads the release roster before peer binds a job and runs it only with live 
     expect(model).not.toContain('untrusted')
     expect(await bindings.revoke(agent.session.id)).toBe(true)
     const before = requests
-    const revoked = await ctx.tools.execute({ name, arguments: { q: 'example' }, agent,
+    const revoked = await executeModelToolFixture(ctx, { name, arguments: { q: 'example' }, agent,
       callId: ToolCallId('revoked'), signal: new AbortController().signal })
     expect(revoked.error?.message).toBe('MCP tool request failed.')
     expect(requests).toBe(before)

@@ -3,33 +3,41 @@
  *
  * Two sources meet here. The standard `useResource` hook gives the file's
  * metadata — its version — and this type's
- * own store holds the content it read through its face. A Host-reported change is
- * announced, not applied: reloading under a reader would lose their place, so
- * the bar waits for a click. A failed metadata frame — the file gone, its
- * workspace unknown — takes the same bar's place over the pages already loaded,
- * with the same reload. One toolbar row carries everything: the path, the
- * display-type menu, the selected renderer's own segment
- * ({@link DocumentRendererCommands} and the keyed document-toolbar seat), and
- * the host quick actions (reload, download, copy path, copy content, go to
- * line, find, wrap). Actions that do not fit collapse behind `⋯` rather than
- * wrapping; go-to-line and the host-owned find open themed popovers, never a
- * browser prompt.
+ * own store holds the content it read through its face. Metadata changes reload
+ * the current preview while automatic refresh is enabled; when paused, a
+ * Host-reported change is announced, not applied: reloading under a reader
+ * would lose their place, so the bar waits for a click. A failed metadata frame
+ * — the file gone, its workspace unknown — takes the same bar's place over the
+ * pages already loaded, with the same reload. One toolbar row carries
+ * everything: the path, the display-type menu, the selected renderer's own
+ * segment ({@link DocumentRendererCommands} and the keyed document-toolbar
+ * seat), the host quick actions (reload, download, copy path, copy content, go
+ * to line, find, wrap), the file handoff, and the navigator toggle. Actions that
+ * do not fit collapse behind `⋯` rather than wrapping; go-to-line and the
+ * host-owned find open themed popovers, never a browser prompt.
+ *
+ * Every state renders inside `PreviewFrame`, which places the workspace
+ * navigator and its header toggle from the files Factories, in docked and
+ * floating panes. Both render empty when unregistered and stay mounted across
+ * loading states. A document layer handling Escape calls `preventDefault()` to
+ * keep the navigator from also closing.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent, ReactNode, RefObject } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import clsx from 'clsx'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRenderFactories, PropsRenderSlots, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   FileTypeIcon, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconCloseOutlineMedium, IconCopyOutlineMedium,
   IconDownloadOutlineMedium, IconEllipsisOutlineMedium, IconLinkOutlineMedium, IconListPenOutlineMedium,
-  IconRefreshOutlineMedium, IconSearchOutlineMedium, Menu, Tooltip, classifyFileType,
+  IconNowrapFillRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconRefreshOutlineMedium, IconRefreshOutlineRegular,
+  IconSearchOutlineMedium, IconWrapFillRegular, Menu, Tooltip, classifyFileType,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { pathPartsOf, sessionFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
+import { pathPartsOf } from '@deepseek-ai/dsh-util-workspace-path'
 import type { TextInjected } from './face.ts'
-import { failureLine } from './failure-line.ts'
-import { IconNowrapFill16, IconWrapFill16 } from './icons.tsx'
+import { emptyFailureRecourse, failureLine } from './failure-line.ts'
 import { LoadingIndicator } from './LoadingIndicator.tsx'
+import { PreviewFrame } from './PreviewFrame.tsx'
 import { hostFileOf } from './rpc.ts'
 import type { TextStore } from './store.ts'
 import type { DocumentContent, DocumentDiffParams, DocumentRendererCommands } from './document/contract.ts'
@@ -40,7 +48,7 @@ import {
   extensionOf, readViewerPrefs, rememberViewerByExtension,
 } from './document/viewer-prefs.ts'
 import { PLAIN_BODY_ID } from './text/index.ts'
-import { findLinesOf, loadedPages, lastLineLoaded, scrollToLine } from './text/lines.ts'
+import { clearLineMark, findLinesOf, loadedPages, lastLineLoaded, markLine, scrollToLine } from './text/lines.ts'
 import { copyPlainText, downloadSessionFile } from './quick-actions.ts'
 import css from './TextPreview.module.css'
 
@@ -61,108 +69,6 @@ const TOOL_ID: Record<ToolbarActionId, string> = {
   wrap: 'wrap',
 }
 
-/** Keep the path fade in sync with whether its full text fits the header row. */
-function usePathClipped(
-  box: RefObject<HTMLDivElement | null>,
-  text: RefObject<HTMLSpanElement | null>,
-  path: string,
-  shown: boolean,
-): void {
-  useLayoutEffect(() => {
-    const outer = box.current
-    const inner = text.current
-    if (outer === null || inner === null) return undefined
-    const apply = (): void => {
-      if (inner.offsetWidth > outer.clientWidth) outer.dataset.textpreviewPathClipped = ''
-      else delete outer.dataset.textpreviewPathClipped
-    }
-    apply()
-    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(apply)
-    observer?.observe(outer)
-    observer?.observe(inner)
-    return () => { observer?.disconnect() }
-  }, [box, text, path, shown])
-}
-
-/** The header's path: directories greyed, the final segment in full ink, faded when clipped; click to edit and navigate. */
-function HeaderPath({ pathRef, pathTextRef, path, onNavigate, t }: {
-  pathRef: RefObject<HTMLDivElement>
-  pathTextRef: RefObject<HTMLSpanElement>
-  path: string
-  onNavigate?: (newPath: string) => void
-  t: TranslateNS<'sidebarDocumentPreview'>
-}): ReactNode {
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(path)
-  const inputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    setDraft(path)
-  }, [path])
-
-  useEffect(() => {
-    if (editing) {
-      inputRef.current?.focus()
-      inputRef.current?.select()
-    }
-  }, [editing])
-
-  const submit = (): void => {
-    setEditing(false)
-    const trimmed = draft.trim()
-    if (trimmed !== '' && trimmed !== path) {
-      onNavigate?.(trimmed)
-    }
-  }
-
-  if (editing) {
-    return (
-      <div className={css.path} data-textpreview-path-editing>
-        <input
-          ref={inputRef}
-          type="text"
-          className={css.pathInput}
-          value={draft}
-          aria-label={t('path.aria')}
-          onChange={(e) => { setDraft(e.target.value) }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault()
-              submit()
-            } else if (e.key === 'Escape') {
-              e.preventDefault()
-              setEditing(false)
-              setDraft(path)
-            }
-          }}
-          onBlur={submit}
-        />
-      </div>
-    )
-  }
-
-  const { directory, name } = pathPartsOf(path)
-  return (
-    <div
-      ref={pathRef}
-      className={clsx(css.path, onNavigate !== undefined && css.pathClickable)}
-      title={path}
-      data-textpreview-path
-      onClick={() => {
-        if (onNavigate !== undefined) {
-          setDraft(path)
-          setEditing(true)
-        }
-      }}
-    >
-      <span ref={pathTextRef} className={css.pathText}>
-        {directory !== '' && <span className={css.pathDirectory}>{directory}</span>}
-        <span className={css.pathName}>{name}</span>
-      </span>
-    </div>
-  )
-}
-
 /** Private registration inputs; the framework binds the registry source to useDocumentPreviews. */
 export interface TextPreviewInjected extends TextInjected {
   readonly hooks: { readonly documentPreviews: ObservableSnapshot<readonly DocumentPreviewDefinition[]> }
@@ -179,7 +85,11 @@ export interface TextPreviewInjected extends TextInjected {
 /** The body's composed props: the tab, its navigation, the shared store and face, and copy. */
 export type TextPreviewProps =
   & PropsRuntime<'sidebar.right.pane.tab'>
-  & PropsRenderSlots<'sidebar.right.tab.document' | 'sidebar.right.tab.document.action' | 'sidebar.right.tab.document.actions' | 'sidebar.right.tab.document.unpreviewable' | 'sidebar.right.tab.document.toolbar'>
+  & PropsRenderSlots<
+    | 'sidebar.right.tab.document' | 'sidebar.right.tab.document.action' | 'sidebar.right.tab.document.actions'
+    | 'sidebar.right.tab.document.unpreviewable' | 'sidebar.right.tab.document.toolbar'
+  >
+  & PropsRenderFactories
   & PropsStore<TextStore>
   & InjectFace<TextPreviewInjected>
   & PropsLocale<'sidebarDocumentPreview'>
@@ -191,10 +101,11 @@ export type TextPreviewProps =
  */
 export function TextPreview({
   useTabInfo, useResource, useStore, actions, loadPage, reloadPages,
-  loadAll, reloadAll, prepareRenderer, useDocumentPreviews, renderSlot, readAllText, t,
-  addResource, setResources,
+  loadAll, reloadAll, prepareRenderer, useDocumentPreviews, renderSlot, renderFactorySlot, readAllText, t,
+  addResource, setResources, useContextMenu, sessionId,
 }: TextPreviewProps): ReactNode {
-  const { tab } = useTabInfo()
+  const { tab, panel } = useTabInfo()
+  const { getTriggerProps } = useContextMenu()
   const { navigation, signal } = tab
   const meta = useResource<'file'>(tab.contentId)
   const canRead = meta.status !== 'none'
@@ -253,11 +164,7 @@ export function TextPreview({
     commandsRef.current = value
     setCommandsReady(bound)
   }, [])
-  const pathRef = useRef<HTMLDivElement | null>(null)
-  const pathTextRef = useRef<HTMLSpanElement | null>(null)
-  // The single toolbar row: the header measures itself and moves trailing
-  // controls behind the overflow menu instead of wrapping.
-  const headerRef = useRef<HTMLDivElement | null>(null)
+  const toolsRef = useRef<HTMLDivElement | null>(null)
   const [collapsed, setCollapsed] = useState(0)
   const [moreOpen, setMoreOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -277,8 +184,10 @@ export function TextPreview({
     const timer = window.setTimeout(() => { setFlash(null) }, 2500)
     return () => { window.clearTimeout(timer) }
   }, [flash])
-  const displayPath = meta.value?.absolutePath ?? current?.complete?.absolutePath ?? file.path
-  usePathClipped(pathRef, pathTextRef, displayPath, state !== undefined)
+  const absolutePath = meta.value?.absolutePath ?? current?.complete?.absolutePath
+  const displayPath = absolutePath ?? file.path
+  // Contributions that hand the file to the Host wait for its Host path.
+  const fileOwner = absolutePath === undefined ? undefined : { absolutePath }
   // Every tab of this type is a `file` resource address, so its params are the
   // `file` type's; the union is narrowed on the one field read, not validated.
   const line = navigation.params !== undefined && 'line' in navigation.params ? navigation.params.line : undefined
@@ -309,19 +218,30 @@ export function TextPreview({
   }, [started, tab.id, file, signal, loadPage, loadAll, prepareRenderer, canRead, mode, selected, meta.value?.version])
 
   // Come back where the reader was once there is content to scroll: on a remount,
-  // after a reload rebuilt the content, or after the selected renderer changed.
-  // Scroll writes preserve both identities, so they never re-land.
+  // after a reload rebuilt the content, after the selected renderer changed, or
+  // after another text page arrived. The offset only moves down to the remembered
+  // one, and the next page is read while the remembered offset lies past the
+  // loaded pages. A line navigation not answered yet positions the body itself.
+  // Scroll writes preserve every identity here, so they never re-land.
   useEffect(() => {
     const body = scrollportRef.current
-    if (hasContent && body !== null && state !== undefined) body.scrollTop = state.scrollTop
-  }, [hasContent, selected?.id])
+    if (!hasContent || body === null || state === undefined) return
+    if (mode === 'text-pages' && line !== undefined && current?.revision !== navigation.revision) return
+    body.scrollTop = Math.max(body.scrollTop, state.scrollTop)
+    if (mode === 'text-pages' && body.scrollTop + 1 < state.scrollTop && current !== undefined
+      && !current.eof && !current.loading && current.failure === undefined && canRead) {
+      loadPage(tab.id, file, loadedThrough + 1, signal, meta.value?.version)
+    }
+  }, [hasContent, selected?.id, pages, current?.revision])
 
   // Answer a navigation once: a line the pages do not reach yet loads the next
   // page (again, until the pages cover it or the file ends); a line they hold
-  // is scrolled to and marked. A renderer that offers `gotoLine` is told where
-  // to land once it declared content loaded; one that does not still opens,
-  // with the line surfaced as a hint instead of being silently dropped. The
-  // store remembers the answer, so a remount restores the reader's place.
+  // is scrolled to and marked with a fading band. A renderer that offers
+  // `gotoLine` is told where to land once it declared content loaded; one that
+  // does not still opens, with the line surfaced as a hint instead of being
+  // silently dropped (while a text-pages viewer without sourceLines answers
+  // without moving). The store remembers the answer, so a remount restores
+  // the reader's place.
   useEffect(() => {
     const body = scrollportRef.current
     if (current === undefined || body === null || current.revision === navigation.revision) return
@@ -349,8 +269,8 @@ export function TextPreview({
       actions.navigated(tab.id, navigation.revision)
       return
     }
-    if (mode !== 'text-pages') {
-      setLineHint(line)
+    if (mode !== 'text-pages' || selected?.sourceLines !== true) {
+      setLineHint(mode === 'text-pages' ? null : line)
       actions.navigated(tab.id, navigation.revision)
       return
     }
@@ -361,8 +281,9 @@ export function TextPreview({
       }
       return
     }
-    const landed = scrollToLine(body, line)
-    if (!landed && line <= loadedThrough) return
+    const row = scrollToLine(body, line)
+    if (row === undefined && line <= loadedThrough) return
+    if (row !== undefined) markLine(body, row, line)
     actions.navigated(tab.id, navigation.revision)
     // Recorded here as well as by the scroll event, so the store holds the
     // landing before any later navigation reads it.
@@ -390,7 +311,7 @@ export function TextPreview({
   const maxCollapsed = Math.max(toolbarActions.length - 1, 0)
   const collapsedNow = Math.min(collapsed, maxCollapsed)
   useLayoutEffect(() => {
-    const header = headerRef.current
+    const header = toolsRef.current?.parentElement ?? null
     if (header === null) return undefined
     const measure = (): void => {
       const overflowing = header.scrollWidth > header.clientWidth + 1
@@ -419,8 +340,8 @@ export function TextPreview({
   // Only dependencies join the invalidation group: the file's own metadata
   // move is announced by the bar above, never applied under the reader.
   const set = useCallback((addresses: readonly string[]) => {
-    setResources(tab.id, addresses, signal)
-  }, [setResources, tab.id, signal])
+    setResources(tab.id, [tab.contentId, ...addresses], signal)
+  }, [setResources, tab.id, tab.contentId, signal])
   useEffect(() => {
     set([])
   }, [set, selected?.id])
@@ -441,6 +362,26 @@ export function TextPreview({
     if (current === undefined || loaded.length === 0) return undefined
     return { kind: 'text', pages: loaded, text: loaded.filter(page => page.lines > 0).map(page => page.text).join('\n'), eof: current.eof }
   }, [mode, loaded, current?.complete, current?.eof, current?.loadRevision, rendererReload, actions, tab.id])
+
+  const observedVersion = meta.value?.version
+  // A renderer-owned body (the CodeMirror editor) watches disk itself and owns
+  // its own change banner, so the shared bar never doubles that signal.
+  const changed = mode !== 'renderer' && ((current?.version !== undefined && observedVersion !== undefined
+    && observedVersion !== current.version && observedVersion !== current.observedVersion)
+    || state?.resourcesDirty === true)
+  const reload = useCallback((): void => {
+    if (!canRead) return
+    if (mode === 'text-pages') reloadPages(tab.id, file, signal, observedVersion)
+    else if (mode === 'bytes-complete') reloadAll(tab.id, file, signal, observedVersion)
+    // A renderer-owned body owns its reload: the content channel is the one
+    // path so a dirty editor confirms before the outer refresh.
+    else if (content !== undefined && content.kind === 'renderer') content.reload()
+    else rendererReload()
+  }, [canRead, mode, reloadPages, reloadAll, rendererReload, content, tab.id, file, signal, observedVersion])
+  useEffect(() => tab.actions.bindCommands({ refresh: reload }), [tab.actions, reload])
+  useEffect(() => {
+    if (state?.autoRefresh && changed && current !== undefined && !current.loading && meta.status === 'live') reload()
+  }, [state?.autoRefresh, changed, current?.loading, meta.status, reload])
 
   // Related-resource invalidation is owned by the loaded revision: an HTML
   // asset or a conversion dependency changed under what is displayed, so the
@@ -512,61 +453,47 @@ export function TextPreview({
     )
   }, [content, file, readAllText])
 
-  const handleNavigatePath = useCallback((newPath: string) => {
-    const trimmed = newPath.trim()
-    if (!trimmed) return
-    const address = trimmed.startsWith('dsh-resource://')
-      ? trimmed
-      : sessionFileAddress(file.sessionId, trimmed)
-    tab.actions.openResource(address)
-  }, [file.sessionId, tab.actions])
+  const frame = {
+    path: displayPath,
+    pathTrigger: getTriggerProps({ kind: 'file', value: { sessionId, path: displayPath, paneId: panel.id, ...(line === undefined ? {} : { line }) } }),
+    useTabInfo,
+    renderFactorySlot,
+  }
+  const handoff = fileOwner !== undefined && renderSlot('sidebar.right.tab.document.actions', fileOwner)
 
   // A known binary suffix with no matching renderer never reads: no plain-text
-  // fallback, no viewer control, only the path and the unsupported line.
+  // fallback, no viewer control, only the path, the unsupported line, and the
+  // contributions that hand the file to the Host.
   if (selected === undefined && unviewable) {
     const { name: unsupportedName } = pathPartsOf(displayPath)
     return (
-      <div className={css.preview} data-textpreview-state="unsupported" data-textpreview-url={tab.contentId}>
-        <div className={css.header}>
-          <HeaderPath pathRef={pathRef} pathTextRef={pathTextRef} path={displayPath} onNavigate={handleNavigatePath} t={t} />
-        </div>
+      <PreviewFrame {...frame} handoff={handoff} data-textpreview-state="unsupported" data-textpreview-url={tab.contentId}>
         <div className={css.body} data-textpreview-body>
           <div className={css.empty} data-textpreview-unsupported>
             <FileTypeIcon kind={classifyFileType(unsupportedName)} size={36} className={css.emptyIcon} />
             <p className={css.emptyLine}>{t('unsupportedFile')}</p>
+            {fileOwner !== undefined && renderSlot('sidebar.right.tab.document.unpreviewable', fileOwner)}
           </div>
         </div>
-      </div>
+      </PreviewFrame>
     )
   }
   if (state === undefined || selected === undefined) {
     return (
-      <div className={css.status} data-textpreview-state="loading">
-        {meta.status === 'none'
-          ? <p className={css.statusLine}>{t('resourceUnavailable')}</p>
-          : <LoadingIndicator className={css.statusLine} label={t('loading')} />}
-      </div>
+      <PreviewFrame {...frame} handoff={handoff} data-textpreview-state="loading">
+        <div className={css.status}>
+          {meta.status === 'none'
+            ? <p className={css.statusLine}>{t('resourceUnavailable')}</p>
+            : <LoadingIndicator label={t('loading')} />}
+        </div>
+      </PreviewFrame>
     )
   }
   const next = loadedThrough + 1
   const { name } = pathPartsOf(displayPath)
-  const observedVersion = meta.value?.version
-  // A renderer-owned body (the CodeMirror editor) watches disk itself and owns
-  // its own change banner, so the shared bar never doubles that signal.
-  const changed = mode !== 'renderer' && current?.version !== undefined && observedVersion !== undefined
-    && observedVersion !== current.version && observedVersion !== current.observedVersion
   const loadNext = (): void => {
     if (!canRead || current?.loading || current?.eof) return
     loadPage(tab.id, file, next, signal, meta.value?.version)
-  }
-  const reload = (): void => {
-    if (!canRead) return
-    if (mode === 'text-pages') reloadPages(tab.id, file, signal, meta.value?.version)
-    else if (mode === 'bytes-complete') reloadAll(tab.id, file, signal, meta.value?.version)
-    // A renderer-owned body owns its reload: the content channel is the one
-    // path so a dirty editor confirms before the outer refresh.
-    else if (content !== undefined && content.kind === 'renderer') content.reload()
-    else rendererReload()
   }
 
   const labelOf = (id: ToolbarActionId): string => {
@@ -588,7 +515,7 @@ export function TextPreview({
       case 'copyContent': return <IconCopyOutlineMedium size={14} />
       case 'gotoLine': return <IconListPenOutlineMedium size={14} />
       case 'find': return <IconSearchOutlineMedium size={14} />
-      case 'wrap': return state.wrap ? <IconNowrapFill16 /> : <IconWrapFill16 />
+      case 'wrap': return state.wrap ? <IconNowrapFillRegular /> : <IconWrapFillRegular />
     }
   }
   const runAction = (id: ToolbarActionId): void => {
@@ -599,16 +526,21 @@ export function TextPreview({
       case 'copyContent': quickCopyContent(); return
       case 'gotoLine': setGotoOpen(true); return
       case 'find': openFind(); return
-      case 'wrap': actions.toggledWrap(tab.id); return
+      case 'wrap':
+        actions.toggledWrap(tab.id)
+        // Wrapping reflows the lines under a line mark without resizing its scrollport.
+        if (scrollportRef.current !== null) clearLineMark(scrollportRef.current)
+        return
     }
   }
   const toolbarButton = (id: ToolbarActionId): ReactNode => (
-    <Tooltip key={id} label={labelOf(id)} side="bottom" delayMs={500}>
+    <Tooltip key={id} label={labelOf(id)} shortcutKeys={id === 'reload' ? tab.refreshShortcut?.keys : undefined} side="bottom" delayMs={500}>
       <button
         type="button"
         className={css.tool}
         aria-pressed={id === 'wrap' ? state.wrap : undefined}
         aria-label={id === 'wrap' ? t('wrap.aria') : labelOf(id)}
+        aria-keyshortcuts={id === 'reload' ? tab.refreshShortcut?.aria : undefined}
         data-textpreview-tool={TOOL_ID[id]}
         onClick={() => { runAction(id) }}
       >
@@ -621,7 +553,7 @@ export function TextPreview({
     const total = findMatches.length
     setFindIndex(current => (total === 0 ? 0 : (current + delta + total) % total))
   }
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+  const handleKeyDown = (event: globalThis.KeyboardEvent | KeyboardEvent<HTMLDivElement>): void => {
     if (!(event.metaKey || event.ctrlKey)) return
     const key = event.key.toLowerCase()
     if (key === 'f' && selected.capabilities?.search === true) {
@@ -634,129 +566,156 @@ export function TextPreview({
       setGotoOpen(true)
     }
   }
+  const keyDownRef = useRef<(event: globalThis.KeyboardEvent) => void>(handleKeyDown)
+  keyDownRef.current = handleKeyDown
+  useEffect(() => {
+    const root = toolsRef.current?.closest('[data-textpreview-state]')
+    if (root === null || root === undefined) return undefined
+    const listener = (event: Event): void => { keyDownRef.current(event as globalThis.KeyboardEvent) }
+    root.addEventListener('keydown', listener)
+    return () => { root.removeEventListener('keydown', listener) }
+  }, [selected?.id])
   const visibleActions = toolbarActions.slice(0, toolbarActions.length - collapsedNow)
   const hiddenActions = toolbarActions.slice(toolbarActions.length - collapsedNow)
 
+  const changeOrErrorBanner = meta.failure !== undefined && hasContent
+    ? (
+      // The file's metadata failed — gone, or its workspace unknown — which
+      // outranks a pending change; the pages already read stay under it.
+      // With nothing read the body's own failure already says it, so the
+      // bar would only repeat the same line.
+      <p className={css.changed} data-textpreview-meta-failed={meta.failure.code}>
+        <span>{failureLine(t, meta.failure)}</span>
+        <button
+          type="button"
+          className={css.action}
+          data-textpreview-reload-now
+          onClick={reload}
+        >
+          {t('reloadNow')}
+        </button>
+      </p>
+    )
+    : changed ? (
+      <p className={css.changed} data-textpreview-changed>
+        <span>{t('changed')}</span>
+        <button
+          type="button"
+          className={css.action}
+          data-textpreview-reload-now
+          onClick={reload}
+        >
+          {t('reloadNow')}
+        </button>
+      </p>
+    ) : null
+
+  const lineHintBanner = lineHint !== null ? (
+    <p className={css.changed} data-textpreview-line-hint={lineHint}>
+      <span>{t('lineHint', { line: String(lineHint) })}</span>
+    </p>
+  ) : null
+
   return (
-    <div
-      className={css.preview}
+    <PreviewFrame
+      {...frame}
       data-textpreview-state="text"
       data-textpreview-url={tab.contentId}
       data-document-preview={selected.id}
-      onKeyDown={handleKeyDown}
-    >
-      {meta.failure !== undefined && hasContent
-        ? (
-          // The file's metadata failed — gone, or its workspace unknown — which
-          // outranks a pending change; the pages already read stay under it.
-          // With nothing read the body's own failure already says it, so the
-          // bar would only repeat the same line.
-          <p className={css.changed} data-textpreview-meta-failed={meta.failure.code}>
-            <span>{failureLine(t, meta.failure)}</span>
-            <button
-              type="button"
-              className={css.action}
-              data-textpreview-reload-now
-              onClick={reload}
-            >
-              {t('reloadNow')}
-            </button>
-          </p>
-        )
-        : changed && (
-          <p className={css.changed} data-textpreview-changed>
-            <span>{t('changed')}</span>
-            <button
-              type="button"
-              className={css.action}
-              data-textpreview-reload-now
-              onClick={reload}
-            >
-              {t('reloadNow')}
-            </button>
-          </p>
-        )}
-      {lineHint !== null && (
-        <p className={css.changed} data-textpreview-line-hint={lineHint}>
-          <span>{t('lineHint', { line: String(lineHint) })}</span>
-        </p>
+      banner={changeOrErrorBanner !== null || lineHintBanner !== null ? (
+        <>
+          {changeOrErrorBanner}
+          {lineHintBanner}
+        </>
+      ) : undefined}
+      tools={(
+        <>
+          {candidates.length > 1
+            && (
+              <Menu
+                open={menuOpen}
+                anchor={(
+                  <button type="button" className={clsx(css.tool, css.viewerTool)} aria-label={t('openWith')} title={selected.title()} data-document-viewer-menu onClick={() => { setMenuOpen(value => !value) }}>
+                    {selected.title()}
+                  </button>
+                )}
+                items={candidates.map(candidate => ({ id: candidate.id, label: candidate.title() }))}
+                selectedId={selected.id}
+                onSelect={(id) => {
+                  // Leaving the comparison is an explicit display choice: the
+                  // navigation that requested it is cleared in the same gesture,
+                  // so the picked renderer is what the pane shows.
+                  if (diffRequested !== undefined) tab.actions.openResource(tab.contentId, { params: {} })
+                  actions.selected(tab.id, id)
+                  rememberViewerByExtension(file.path, id)
+                  setMenuOpen(false)
+                }}
+                onClose={() => { setMenuOpen(false) }}
+                align="end"
+                portal
+                dense
+              />
+            )}
+          {renderSlot('sidebar.right.tab.document.toolbar', { rendererId: selected.id, compact: collapsed > 0 }, {
+            entryKey: selected.id, hookContext: useTabInfo, fallback: null,
+          })}
+          {content !== undefined && renderSlot('sidebar.right.tab.document.action', { content }, {
+            entryKey: selected.id, hookContext: useTabInfo,
+          })}
+          <div ref={toolsRef} className={css.tools} data-textpreview-tools>
+            {visibleActions.map(toolbarButton)}
+            {flash !== null && <span className={css.action} data-textpreview-flash>{t(flash)}</span>}
+            {hiddenActions.length > 0 && (
+              <Menu
+                open={moreOpen}
+                anchor={(
+                  <button
+                    type="button"
+                    className={css.tool}
+                    aria-label={t('more')}
+                    title={t('more')}
+                    data-textpreview-more
+                    onClick={() => { setMoreOpen(value => !value) }}
+                  >
+                    <IconEllipsisOutlineMedium size={14} />
+                  </button>
+                )}
+                items={hiddenActions.map(id => ({ id, label: labelOf(id) }))}
+                onSelect={(id) => { setMoreOpen(false); runAction(id as ToolbarActionId) }}
+                onClose={() => { setMoreOpen(false) }}
+                align="end"
+                portal
+                dense
+              />
+            )}
+          </div>
+          <span hidden>
+            <Tooltip label={t(state.autoRefresh ? 'autoRefresh.disable' : 'autoRefresh.enable')} side="bottom" delayMs={500}>
+              <button type="button" className={css.tool} aria-label={t('autoRefresh')}
+                aria-pressed={state.autoRefresh} data-textpreview-tool="auto-refresh"
+                onClick={() => { actions.toggledAutoRefresh(tab.id) }}>
+                {state.autoRefresh ? <IconPauseOutlineRegular /> : <IconPlayOutlineRegular />}
+              </button>
+            </Tooltip>
+          </span>
+          {/* The pane's own dismiss route: the dock's tab strip is hidden in the
+              product, so a preview opened beside a page (the editor pane) would
+              otherwise have no close anywhere. Closing the record closes the
+              pane and its parked tab together. */}
+          <button
+            type="button"
+            className={css.tool}
+            aria-label={t('close')}
+            title={t('close')}
+            data-textpreview-close
+            onClick={() => { tab.actions.close() }}
+          >
+            <IconCloseOutlineMedium size={14} />
+          </button>
+        </>
       )}
-      <div className={css.header} ref={headerRef} data-textpreview-toolbar>
-        <HeaderPath pathRef={pathRef} pathTextRef={pathTextRef} path={displayPath} onNavigate={handleNavigatePath} t={t} />
-        {candidates.length > 1
-          && (
-            <Menu
-              open={menuOpen}
-              anchor={(
-                <button type="button" className={clsx(css.tool, css.viewerTool)} aria-label={t('openWith')} title={selected.title()} data-document-viewer-menu onClick={() => { setMenuOpen(value => !value) }}>
-                  {selected.title()}
-                </button>
-              )}
-              items={candidates.map(candidate => ({ id: candidate.id, label: candidate.title() }))}
-              selectedId={selected.id}
-              onSelect={(id) => {
-                // Leaving the comparison is an explicit display choice: the
-                // navigation that requested it is cleared in the same gesture,
-                // so the picked renderer is what the pane shows.
-                if (diffRequested !== undefined) tab.actions.openResource(tab.contentId, { params: {} })
-                actions.selected(tab.id, id)
-                rememberViewerByExtension(file.path, id)
-                setMenuOpen(false)
-              }}
-              onClose={() => { setMenuOpen(false) }}
-              align="end"
-              portal
-              dense
-            />
-          )}
-        {renderSlot('sidebar.right.tab.document.toolbar', { rendererId: selected.id, compact: collapsed > 0 }, {
-          entryKey: selected.id, hookContext: useTabInfo, fallback: null,
-        })}
-        {content !== undefined && renderSlot('sidebar.right.tab.document.action', { content }, {
-          entryKey: selected.id, hookContext: useTabInfo,
-        })}
-        <div className={css.tools} data-textpreview-tools>
-          {visibleActions.map(toolbarButton)}
-          {flash !== null && <span className={css.action} data-textpreview-flash>{t(flash)}</span>}
-          {hiddenActions.length > 0 && (
-            <Menu
-              open={moreOpen}
-              anchor={(
-                <button
-                  type="button"
-                  className={css.tool}
-                  aria-label={t('more')}
-                  title={t('more')}
-                  data-textpreview-more
-                  onClick={() => { setMoreOpen(value => !value) }}
-                >
-                  <IconEllipsisOutlineMedium size={14} />
-                </button>
-              )}
-              items={hiddenActions.map(id => ({ id, label: labelOf(id) }))}
-              onSelect={(id) => { setMoreOpen(false); runAction(id as ToolbarActionId) }}
-              onClose={() => { setMoreOpen(false) }}
-              align="end"
-              portal
-              dense
-            />
-          )}
-        </div>
-        {/* The pane's own dismiss route: the dock's tab strip is hidden in the
-            product, so a preview opened beside a page (the editor pane) would
-            otherwise have no close anywhere. Closing the record closes the
-            pane and its parked tab together. */}
-        <button
-          type="button"
-          className={css.tool}
-          aria-label={t('close')}
-          title={t('close')}
-          data-textpreview-close
-          onClick={() => { tab.actions.close() }}
-        >
-          <IconCloseOutlineMedium size={14} />
-        </button>
-      </div>
+      handoff={handoff}
+    >
       {gotoOpen && (
         <div className={css.popover} role="dialog" aria-label={t('gotoLine')} data-textpreview-popover="goto">
           <IconListPenOutlineMedium size={14} className={css.popoverIcon} />
@@ -860,7 +819,11 @@ export function TextPreview({
           /* v8 ignore next -- callback refs bind the scrollport during commit, before user input. */
           if (body === null) return
           if (event.target !== body) return
-          actions.scrolled(tab.id, body.scrollTop)
+          // Shorter or emptied content pins the body to its end below the remembered
+          // offset; that clamp is layout, not the reader, so the offset survives it.
+          const clamped = body.scrollTop >= body.scrollHeight - body.clientHeight - 1
+            && body.scrollTop < state.scrollTop
+          if (!clamped) actions.scrolled(tab.id, body.scrollTop)
           if (mode === 'text-pages' && current?.failure === undefined && body.clientHeight > 0
             && body.scrollTop + body.clientHeight >= body.scrollHeight - 1) loadNext()
         }}
@@ -890,20 +853,27 @@ export function TextPreview({
             </p>
           )
           : (
-            // With no content, retry the selected renderer's read; metadata
-            // observation remains owned by the resource provider.
+            // With no content, the failure names its recourse: retry the
+            // selected renderer's read when a second read may resolve it, hand
+            // a file this preview cannot render to the unpreviewable
+            // contributions, and offer nothing for a path with nothing to show.
+            // Metadata observation remains owned by the resource provider.
             <div className={css.empty} data-textpreview-failed={current.failure.code}>
               <FileTypeIcon kind={classifyFileType(name)} size={36} className={css.emptyIcon} />
               <p className={css.emptyLine}>{failureLine(t, current.failure)}</p>
-              <button
-                type="button"
-                className={css.retry}
-                data-textpreview-retry
-                onClick={reload}
-              >
-                <IconRefreshOutlineMedium size={14} />
-                {t('retry')}
-              </button>
+              {emptyFailureRecourse(current.failure) === 'open' && fileOwner !== undefined
+                && renderSlot('sidebar.right.tab.document.unpreviewable', fileOwner)}
+              {emptyFailureRecourse(current.failure) === 'retry' && (
+                <button
+                  type="button"
+                  className={css.retry}
+                  data-textpreview-retry
+                  onClick={reload}
+                >
+                  <IconRefreshOutlineRegular size={14} />
+                  {t('retry')}
+                </button>
+              )}
             </div>
           ))}
         {mode === 'text-pages' && current !== undefined && loaded.length > 0 && !current.eof && current.failure === undefined && (
@@ -918,6 +888,6 @@ export function TextPreview({
           </button>
         )}
       </div>
-    </div>
+    </PreviewFrame>
   )
 }

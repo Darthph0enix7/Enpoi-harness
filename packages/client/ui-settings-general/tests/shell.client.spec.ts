@@ -11,11 +11,12 @@ import { createClientTest, type TestClient, webApp } from '@deepseek-ai/dsh-clie
 import { inject } from '../src/client/index.ts'
 import type { SettingsRootInjected } from '../src/client/shell-contract.ts'
 import { SettingsSurfaceSlot, SettingsTriggerSlot } from '../src/client/SettingsRoot.tsx'
-import type { DesktopUpdatePresentation } from '../src/client/desktop-update-bridge.ts'
+import type { DesktopUpdatePresentation } from '../src/types.ts'
 
 const SELF = '@deepseek-ai/dsh-client-ui-settings-general'
 const SIDEBAR = '@deepseek-ai/dsh-client-ui-sidebar'
 const it = createClientTest({ roster: webApp })
+const withoutSettingsAccess = createClientTest({ roster: webApp }, { access: action => action !== 'settings/describe' })
 /** The whole roster's first boot pays the cold module transform of every plugin package. */
 const COLD_BOOT_TIMEOUT_MS = 60_000
 
@@ -27,28 +28,28 @@ function injectedOf(c: TestClient): SettingsRootInjected {
 /** The sidebar seat keeps only launch chrome; the root surface owns the panel. */
 const SIDEBAR_CHILD_SPECS = {
   'settings.launcher': { kind: 'single', scope: 'root' },
+  'settings.notice': { kind: 'single', scope: 'root' },
   'settings.trigger': { kind: 'single', scope: 'root' },
 } as const
-/** The stable root surface owns the dialog chrome, mounted section, and onboarding. */
+/** The stable root surface owns the dialog chrome, section icons, and onboarding. */
 const SURFACE_CHILD_SPECS = {
   'settings.header': { kind: 'single', scope: 'root' },
   'settings.action': { kind: 'list', scope: 'root' },
   'settings.close': { kind: 'single', scope: 'root' },
-  'settings.section': { kind: 'list', scope: 'root' },
+  'settings.section.icon': { kind: 'list', scope: 'root', inline: true },
   'settings.onboarding': { kind: 'list', scope: 'root' },
 } as const
 const SIDEBAR_CHILD_NAMES = Object.keys(SIDEBAR_CHILD_SPECS) as Array<keyof typeof SIDEBAR_CHILD_SPECS>
 const SURFACE_CHILD_NAMES = Object.keys(SURFACE_CHILD_SPECS) as Array<keyof typeof SURFACE_CHILD_SPECS>
 
 /**
- * Section ids the web-app roster registers, in nav order: this package, then
- * ui-settings-models, ui-settings-plugins, ui-agent-preset, and the fork's
- * ui-brand-enpoi sections (orchestration, permissions, dynamic).
- * ui-settings-unarchive-sessions was deleted upstream, and its archived-sessions
- * section is superseded by the workspace archived filter.
+ * Section ids the web-app roster registers, in nav order: this package,
+ * ui-settings-models, ui-plugin-manager, ui-agent-preset, the fork's
+ * ui-brand-enpoi sections (orchestration, permissions, dynamic), and
+ * remote-connection.
  */
 const PRODUCT_SECTIONS: readonly string[] = [
-  'general', 'models', 'plugins', 'agent-presets', 'orchestration', 'permissions', 'dynamic',
+  'general', 'models', 'plugins', 'agent-presets', 'orchestration', 'permissions', 'dynamic', 'remote-connection',
 ]
 /** Onboarding steps the web-app roster registers, in coordinator order; all come from ui-settings-models. */
 const PRODUCT_ONBOARDING: readonly { id: string; order: number }[] = [
@@ -86,9 +87,10 @@ describe('ui-settings-general shell', () => {
   }, COLD_BOOT_TIMEOUT_MS)
 
   it('declares its services', () => {
-    // The merged settings contract moves the shared mirror to `configForms`
-    // and brings the shortcut registry in for the shell's command hooks.
-    expect(inject).toEqual(['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts'])
+    // The merged settings contract moves the shared mirror to `configForms`,
+    // brings the shortcut registry in for the shell's command hooks, and adds
+    // modules/remoteAccess for release prompts and access gating.
+    expect(inject).toEqual(['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts', 'modules', 'remoteAccess'])
   })
 
   it('occupies the sidebar trigger seat and the stable root surface with split children', async ({ start }) => {
@@ -97,6 +99,11 @@ describe('ui-settings-general shell', () => {
     expect(c.ctx.slots.entries('settings.surface').map(entry => entry.component)).toEqual([SettingsSurfaceSlot])
     for (const name of SIDEBAR_CHILD_NAMES) expect(c.ctx.slots.spec(name)).toEqual(SIDEBAR_CHILD_SPECS[name])
     for (const name of SURFACE_CHILD_NAMES) expect(c.ctx.slots.spec(name)).toEqual(SURFACE_CHILD_SPECS[name])
+  }, COLD_BOOT_TIMEOUT_MS)
+
+  withoutSettingsAccess('leaves sidebar.settings unoccupied while the current Peer may not read the settings description', async ({ start }) => {
+    const c = await start()
+    expect(c.ctx.slots.entries('sidebar.settings')).toEqual([])
   }, COLD_BOOT_TIMEOUT_MS)
 
   it('projects the section ledger: product sections in order, defaults for bare rows, stable snapshots', async ({ start }) => {
@@ -123,6 +130,20 @@ describe('ui-settings-general shell', () => {
     off()
   })
 
+  it('shows Account first only while signed in and removes it on sign-out', async ({ start }) => {
+    const c = await start()
+    const { sections } = injectedOf(c).hooks
+    await c.mock.streams.opened('account/watch', 1)
+    expect(sections.getSnapshot().map(row => row.id)).toEqual(PRODUCT_SECTIONS)
+    c.mock.streams.push('account/watch', { type: 'snapshot', state: { status: 'credential-stored', attempt: null } })
+    await vi.waitFor(() => {
+      expect(sections.getSnapshot().map(row => row.id)).toEqual(['account', ...PRODUCT_SECTIONS])
+    })
+    c.mock.streams.push('account/watch', { type: 'snapshot', state: { status: 'credential-stored', attempt: null } })
+    await vi.waitFor(() => { expect(sections.getSnapshot().filter(row => row.id === 'account')).toHaveLength(1) })
+    c.mock.streams.push('account/watch', { type: 'snapshot', state: { status: 'signed-out', attempt: null } })
+    await vi.waitFor(() => { expect(sections.getSnapshot().map(row => row.id)).toEqual(PRODUCT_SECTIONS) })
+  })
   it('projects the roster Connection control without copying its state; reconnect opens a new $events generation', async ({ start }) => {
     const c = await start()
     const injected = injectedOf(c)

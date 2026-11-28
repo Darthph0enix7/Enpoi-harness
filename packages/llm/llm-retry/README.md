@@ -83,13 +83,6 @@ The executor is built on one rule: **durable before wait, open-step boundaries.*
 |---|---|
 | [`src/index.ts`](src/index.ts) | The function plugin: waterfall listener, policy lookup, backoff, durable event appends |
 | [`src/guard.ts`](src/guard.ts) | Durable step-clock and failed no-work accounting for the quota guard, folded from existing session events |
-| [`src/history.ts`](src/history.ts) | Durable retry-history lookup from the session log |
-| [`src/types.ts`](src/types.ts) | Browser-safe `llm/retry` and `llm/retry-started` event payload types |
-| [`src/brand.ts`](src/brand.ts) | The `RetryId` brand shared by the event payloads |
-
-### Recovery flow
-
-A failed step arrives on the waterfall with the provider and policy that actually served it. A mandatory terminal code ends immediately. Always mode settles downstream recovery first and honors a downstream `retry` decision; normal mode first checks that the failure code is eligible and the budget is not exhausted. Before scheduling, the guard combines the durable fold with process-local monotonic timing and evaluates elapsed and failed no-work time plus the proposed delay; a reached limit throws the terminal failure instead of another request. The plugin computes the delay — for `RATE_LIMIT`, the provider reset when it fits the cap, jittered upward; otherwise local bounded exponential backoff with symmetric jitter — appends the `llm/retry` event, waits on a cancellable timer, appends `llm/retry-started`, and returns `{ kind: 'retry' }`. The loop then re-runs the failed step inside the same open turn over the same durable history.
 
 ### Waterfall composition
 
@@ -153,6 +146,5 @@ These limits define where the executor stops and future work begins. They are cu
 This Dev Note is non-authoritative working context: notes for maintainers and open questions. Shipped behavior and accepted rationale live in the sections above, the package code, and the linked Agent Notes.
 
 - Retry numbers continue only across events with the same provider and complete policy key, so a route replacement with different limits, code membership, or backoff starts its own history; the key includes every behavior-affecting field and sorts normal-mode codes because eligibility uses set membership.
-- The separately published `./invariant` companion validates each scheduled retry against the session log — naming the current open turn and latest closed step, matching the failed request's durable provider, and requiring each `llm/retry-started` event to name one prior scheduled attempt with the same retry id, turn, step, and retry number.
 
 </details>

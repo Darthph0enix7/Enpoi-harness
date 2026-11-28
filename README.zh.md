@@ -4,6 +4,8 @@
 
 Enpoi Harness 是**上游 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) 加上我们的运维配置组合**：一个集成了模型服务商、多智能体编排、诊断系统、UI 界面与默认主题的定制分发版，将全插件架构的 `dsh` 运行时转变为开箱即用的多模型智能体集群。
 
+DeepSeek Harness 采用**一切皆插件**（everything-is-a-plugin）的架构，并由 [Cordis](https://github.com/cordiverse/cordis) 驱动；Enpoi Harness 保留该运行时，并在其上组合我们的运维配置。
+
 - `packages/` 之前的基础运行时与包基于上游，并维护一组精简的 fork 补丁（`patches/`）。
 - `$DSH_HOME/profiles/<name>`（默认 profile：`web`）下的所有内容均为自研：包括 `dsh-enpoi-*` 系列插件包、默认主题、预设角色席位、校验门禁以及 Creator 文档。
 - 运维与开发文档：**[docs/creator/](docs/creator/00-index.md)** —— 从索引页面（架构图与操作规范）开始，按需阅读对应专题文件。
@@ -25,6 +27,8 @@ curl -fsSL https://raw.githubusercontent.com/Darthph0enix7/enpoi-harness/stable/
 ```sh
 bash scripts/install.sh --source . --channel stable
 ```
+
+`pnpm run build` 用于准备仓库构建产物，`pnpm dsh web` 则直接使用这些已构建产物、无需重新构建——适用于直接运行 monorepo 而非使用安装脚本的场景。
 
 ## 更新通道
 
@@ -50,6 +54,30 @@ dsh update --dry-run          # show the plan without touching anything
 | 诊断账本、验证门禁、Creator 开发者文档 | 桌面端/无头运行打包、SDK 与基准测试 |
 
 在修改上游代码时，请遵循上游的 `AGENTS.md`、`docs/` 及贡献指南。在维护实际运行的 harness 功能时，请以 `docs/creator/` 为准，并在任何改动后同步更新文档。
+
+## 开发
+
+请先阅读[开发指南](docs/development.zh.md)与[架构文档](docs/architecture.zh.md)。
+
+`pnpm run dev:web` 会在一个终端里完成构建、启动，并在源码修改时重建 client bundle；`make help` 列出 Web 与 Desktop 对应的 Make target。完整表格见开发指南的「应用命令」一节。
+
+面向 agent：请遵循 [AGENTS.md](AGENTS.md)。
+
+## 参与贡献
+
+参见 [CONTRIBUTING.zh.md](CONTRIBUTING.zh.md)。
+
+## 引用
+
+```bibtex
+@misc{deepseek-harness2026,
+  title={DeepSeek Harness: Everything is a Plugin},
+  author={DeepSeek-AI},
+  year={2026},
+  publisher={GitHub},
+  howpublished={\url{https://github.com/deepseek-ai/deepseek-harness}},
+}
+```
 
 ## 安全与许可证
 

@@ -71,6 +71,8 @@ import type {
   LlmConfigurableProvider,
 } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-fs'
+import type { PiAiRequestHeaderContext } from './types.ts'
+export type { PiAiRequestHeaderContext } from './types.ts'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
 import { PiAiAdapter } from './adapter.ts'
 import { authContextFrom, credentialStoreFrom } from './auth.ts'
@@ -130,6 +132,25 @@ export type { PoolEngineOptions, PoolFailureClass } from './pool.ts'
 
 export const name = 'llm-pi-ai'
 export const inject = ['llm']
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /**
+     * Prepare headers for one pi-ai inference call, excluding model discovery.
+     * Listeners run synchronously and must call next(); they may edit only the
+     * request-owned headers and must not retain them. Throws fail the call with
+     * REQUEST_HEADERS before inference I/O. Harness attribution wins afterward.
+     * Non-TypeError messages are user-visible and must exclude secrets. TypeError
+     * details and non-Error values are replaced with safe guidance.
+     * @mode waterfall
+     * @param request - immutable routing metadata from the exact prepared call.
+     * @param headers - fresh profile headers, shared only within this dispatch.
+     * @param next - continue header preparation through the remaining listeners.
+     * @returns headers passed to pi-ai after Harness attribution is applied.
+     */
+    'llm-pi-ai/request-headers'(request: PiAiRequestHeaderContext, headers: Headers, next: () => Headers): Headers
+  }
+}
 
 const NS = 'llm-pi-ai'
 
@@ -284,6 +305,7 @@ export function apply(ctx: Context, config: Config): void {
     // and a composition without one simply leaves rotations unrecorded.
     attemptRecords: () => ctx.get('sessions') as AttemptRecordSink | undefined,
     auth,
+    prepareHeaders: (request, headers) => ctx.waterfall('llm-pi-ai/request-headers', request, headers, () => headers),
     resolveAttachments: () => ctx.get('attachments'),
     resolveImageAccess: (attachments, ref) => resolveImageAttachmentAccess(
       attachments,

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import AgentRegistry, { type Agent, type AgentCancelCause, type CancelOptions, type InboxTarget } from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { type Agent, type AgentCancelCause, type CancelOptions, type InboxTarget, type Model } from '@deepseek-ai/dsh-agent'
 import { createInboxStub, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { CompactionId } from '@deepseek-ai/dsh-compaction'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -14,7 +14,7 @@ import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import SessionStore, { SESSION_FORMAT_VERSION, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import { ApprovalRequestId } from '@deepseek-ai/dsh-user-approval/types'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
-import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import type { Session, SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import SessionController from '../src/index.ts'
@@ -63,6 +63,7 @@ async function temporaryRoot(prefix: string): Promise<string> {
 /** A fake live Agent whose maintenance fence has the real public semantics the capability relies on. */
 class OperatorTestAgent implements Agent {
   readonly options = { provider: 'fixture', model: 'fixture-model' }
+  readonly model: Model = { current: () => undefined, select: () => {} }
   readonly inbox = createInboxStub()
   status: 'idle' | 'running' = 'idle'
   private maintenance: Promise<undefined> | undefined
@@ -177,7 +178,7 @@ async function harness(
     },
   }
   ctx.provide('sessionPersistence', persistence as never)
-  const controller = createSessionTestController(ctx, {
+  const controller = await createSessionTestController(ctx, {
     defaultModelSelection: () => ({ provider: 'fixture', model: 'fixture-model' }),
     cwd: '/tmp',
     contextRepairBackupRoot: backupRoot,
@@ -953,7 +954,7 @@ describe('real AgentLoop composition', () => {
     const persistenceRoot = await temporaryRoot('dsh-context-repair-real-persistence-')
     const backupRoot = await temporaryRoot('dsh-context-repair-real-backup-')
     await ctx.plugin(JsonlSessionPersistence, { root: persistenceRoot, compression: 'zstd' })
-    const controller = createSessionTestController(ctx, {
+    const controller = await createSessionTestController(ctx, {
       defaultModelSelection: () => ({ provider: 'fixture', model: 'fixture-model' }),
       cwd: '/tmp',
       contextRepairBackupRoot: backupRoot,

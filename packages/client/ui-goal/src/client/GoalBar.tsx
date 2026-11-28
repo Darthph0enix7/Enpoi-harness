@@ -1,20 +1,19 @@
 /**
  * GoalBar: the goal indicator docked above the message composer (input dock
  * strip). A present goal shows a goal glyph, a phase label, the truncated
- * objective, and icon actions — resume when active-disarmed, paused, or
- * blocked and the round budget still has capacity, edit (inline form in the
- * same strip), and clear. Goals
- * are created by the agent through its goal tool, not here: loading
- * (undefined), no goal (null), and complete goals render nothing. Durable state
- * arrives as the projected whole snapshot; process-local activation arrives
- * through the injected activation hook.
+ * objective, and icon actions — edit (inline form in the same strip), clear,
+ * then pause when armed (disabled until activation is known) or resume when
+ * active-disarmed, paused, or blocked and the round budget still has capacity.
+ * Goals are created by the agent through its goal tool, not here: loading (undefined), no goal
+ * (null), and complete goals render nothing. Durable state arrives as the projected whole snapshot;
+ * process-local activation arrives through the injected activation hook.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { GoalActivation, GoalSnapshot } from '@deepseek-ai/dsh-goal/client'
 import {
   IconCheckOutlineRegular, IconCloseOutlineRegular, IconEditOutlineRegular, IconGoalOutlineRegular,
-  IconPauseOutlineRegular, IconPlayOutlineRegular, IconTrashOutlineRegular, Tooltip,
+  IconPauseOutlineRegular, IconPlayOutlineRegular, IconTrashOutlineRegular, InlineEditor, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { GoalActionResult, GoalBarActions, GoalBarInjected } from './slots.ts'
@@ -95,18 +94,13 @@ export function GoalBar({ goal, activation, roundsStarted, onEdit, onPause, onRe
   if (editing) {
     return (
       <div className={css.dock} data-goal-bar>
-        <div className={css.bar}>
-          <input
-            className={css.objectiveInput}
-            type="text"
-            aria-label={t('objective.aria')}
+        <div className={`${css.bar} ${css.editBar}`}>
+          <InlineEditor
             value={draft}
-            onChange={(e) => { setDraft(e.target.value) }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void handleEdit()
-              if (e.key === 'Escape') setEditing(false)
-            }}
-            autoFocus
+            label={t('objective.aria')}
+            onChange={setDraft}
+            onSave={() => { void handleEdit() }}
+            onCancel={() => { setEditing(false) }}
           />
           {actionError !== null && <span className={css.error} role="alert">{actionError}</span>}
           <div className={css.actions}>
@@ -143,8 +137,8 @@ export function GoalBar({ goal, activation, roundsStarted, onEdit, onPause, onRe
   // The goal service resumes only while its round budget has capacity. An
   // unknown round count cannot prove that, so no control claims it.
   const hasRoundCapacity = roundsStarted !== undefined && roundsStarted < goal.maxGoalRounds
-  const showResume = hasRoundCapacity
-    && (RESUMABLE_PHASES.has(goal.phase) || (goal.phase === 'active' && activation === 'disarmed'))
+  const resume = RESUMABLE_PHASES.has(goal.phase) || (goal.phase === 'active' && activation === 'disarmed')
+  const toggleLabel = t(resume ? 'action.resume' : 'action.pause')
   return (
     <div className={css.dock} data-goal-bar>
       <div className={css.bar} title={title}>
@@ -153,20 +147,6 @@ export function GoalBar({ goal, activation, roundsStarted, onEdit, onPause, onRe
         <span className={css.objective}>{goal.objective}</span>
         {actionError !== null && <span className={css.error} role="alert">{actionError}</span>}
         <div className={css.actions}>
-          {goal.phase === 'active' && activation === 'armed' && (
-            <Tooltip portal label={t('action.pause')} side="bottom" delayMs={500}>
-              <button type="button" className={css.iconBtn} disabled={pending} onClick={() => { void runAction(onPause) }} aria-label={t('action.pause')}>
-                <IconPauseOutlineRegular size={14} />
-              </button>
-            </Tooltip>
-          )}
-          {showResume && (
-            <Tooltip portal label={t('action.resume')} side="bottom" delayMs={500}>
-              <button type="button" className={css.iconBtn} disabled={pending} onClick={() => { void runAction(onResume) }} aria-label={t('action.resume')}>
-                <IconPlayOutlineRegular size={14} />
-              </button>
-            </Tooltip>
-          )}
           <Tooltip portal label={t('action.edit')} side="bottom" delayMs={500}>
             <button
               type="button"
@@ -183,6 +163,18 @@ export function GoalBar({ goal, activation, roundsStarted, onEdit, onPause, onRe
               <IconTrashOutlineRegular size={14} />
             </button>
           </Tooltip>
+          {/* Until activation arrives, an active goal keeps a disabled pause so edit and clear stay in place. */}
+          {(!resume || hasRoundCapacity) && <Tooltip portal label={toggleLabel} side="bottom" delayMs={500}>
+            <button
+              type="button"
+              className={css.iconBtn}
+              disabled={pending || (!resume && activation === undefined)}
+              onClick={() => { void runAction(resume ? onResume : onPause) }}
+              aria-label={toggleLabel}
+            >
+              {resume ? <IconPlayOutlineRegular size={14} /> : <IconPauseOutlineRegular size={14} />}
+            </button>
+          </Tooltip>}
         </div>
       </div>
     </div>

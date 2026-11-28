@@ -18,6 +18,10 @@ import { math } from 'micromark-extension-math'
 import { cjkFriendlyStrong } from './cjkFriendlyStrong.ts'
 import { mathCompatibility } from './mathCompatibility.ts'
 import { mathTextGuard } from './mathTextGuard.ts'
+import { windowsPathDestinations } from './windows-path-destinations.ts'
+
+/** GFM strikethrough requires `~~`; a single `~` stays literal, as in ranges such as `10~20`. */
+const gfmOptions = { singleTilde: false }
 
 /**
  * Parse GFM markdown (the streaming arm's grammar: no math, so incomplete
@@ -27,8 +31,8 @@ import { mathTextGuard } from './mathTextGuard.ts'
  */
 export function parseGfm(text: string): Root {
   return recoverLocalImages(fromMarkdown(text, {
-    extensions: [gfm(), cjkFriendlyStrong()],
-    mdastExtensions: [gfmFromMarkdown()],
+    extensions: [gfm(gfmOptions), cjkFriendlyStrong()],
+    mdastExtensions: [gfmFromMarkdown(), windowsPathDestinations()],
   }), text)
 }
 
@@ -44,7 +48,7 @@ export function parseGfmWithMath(text: string): Root {
     // so extension combination tries it first (later extensions prepend their
     // constructs) as the sole acceptor of `$…$`. A guarded rejection then falls
     // through to upstream, which refuses every one-dollar span.
-    extensions: [gfm(), cjkFriendlyStrong(), mathCompatibility(), math({ singleDollarTextMath: false }), mathTextGuard()],
-    mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()],
+    extensions: [gfm(gfmOptions), cjkFriendlyStrong(), mathCompatibility(), math({ singleDollarTextMath: false }), mathTextGuard()],
+    mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown(), windowsPathDestinations()],
   }), text)
 }

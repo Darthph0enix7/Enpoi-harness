@@ -1,40 +1,45 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { type ToolCallId, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { carrierKeyOf, createScope } from '@deepseek-ai/dsh-scope'
 import type { Scope } from '@deepseek-ai/dsh-scope'
-import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore, { Session, type SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ApprovalService, { ApprovalOutcome, ApprovalRequest, hasOpenTurn, setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
+import ApprovalService, { ApprovalOutcome, ApprovalRequest, setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 
-/**
- * A minimal Agent stand-in — the service only reaches `agent.session.append`
- * and indexed log reads. Seeded inside an open turn by default (request()'s
- * turn-enclosure precondition); pass `seed` to stage idle/closed logs.
- * Returns the recorded audit appends alongside the fake.
- */
-function fakeAgent(seed: Array<{ type: string }> = [{ type: 'turn/start' }, { type: 'user/message' }]): { agent: Agent; appended: Array<{ type: string; data: Record<string, unknown> }> } {
+// Keep the Agent structural while exercising committed events on a real managed Session.
+function fakeAgent(ctx: Context, seed: Array<{ type: 'turn/start' | 'turn/end' | 'user/message' }> = [{ type: 'turn/start' }, { type: 'user/message' }]): { agent: Agent; appended: Array<{ type: string; data: Record<string, unknown> }> } {
   const appended: Array<{ type: string; data: Record<string, unknown> }> = []
-  const events: Array<{ type: string; data?: Record<string, unknown> }> = [...seed]
-  const agent = {
-    session: {
-      get seq() { return events.length },
-      eventAt: (seq: number) => events[seq],
-      append: (type: string, data: Record<string, unknown>) => {
-        const event = { type, data }
-        events.push(event)
-        appended.push(event)
-        return event as unknown as SessionEvent
-      },
-    },
-  } as unknown as Agent
-  return { agent, appended }
+  const session = ctx.sessions.create()
+  for (const event of seed) {
+    switch (event.type) {
+      case 'turn/start': session.append('turn/start', { turn: 1 }); break
+      case 'turn/end': session.append('turn/end', { turn: 1, reason: { kind: 'completed' } }); break
+      case 'user/message': session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'seed' }] }), { surfaceOp: 'append' }); break
+    }
+  }
+  ctx.on('session/event', (subject, event) => {
+    if (subject === session && (event.type === 'approval/asked' || event.type === 'approval/decided')) {
+      appended.push({ type: event.type, data: { ...event.data } })
+    }
+  })
+  return { agent: { session } as Agent, appended }
+}
+
+async function context(): Promise<Context> {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionProjectionRegistry)
+  return ctx
 }
 
 async function mounted(): Promise<Context> {
-  const ctx = new Context()
+  const ctx = await context()
   await ctx.plugin(ApprovalService)
   return ctx
 }
@@ -43,20 +48,10 @@ function requestOf(agent: Agent, overrides: Partial<ApprovalRequest> = {}): Appr
   return { agent, toolName: 'echo', ...overrides }
 }
 
-describe('hasOpenTurn', () => {
-  it('folds turn boundaries for forwarders that must not dispatch into an idle session', () => {
-    expect(hasOpenTurn(fakeAgent([]).agent.session)).toBe(false)
-    expect(hasOpenTurn(fakeAgent([{ type: 'user/message' }]).agent.session)).toBe(false)
-    expect(hasOpenTurn(fakeAgent([{ type: 'turn/start' }, { type: 'user/message' }]).agent.session)).toBe(true)
-    expect(hasOpenTurn(fakeAgent([{ type: 'turn/start' }, { type: 'turn/end' }]).agent.session)).toBe(false)
-    expect(hasOpenTurn(fakeAgent([{ type: 'turn/start' }, { type: 'turn/end' }, { type: 'turn/start' }]).agent.session)).toBe(true)
-  })
-})
-
 describe('ApprovalService.request', () => {
   it('throws before appending anything when no turn has ever opened (idle ask)', async () => {
     const ctx = await mounted()
-    const { agent, appended } = fakeAgent([])
+    const { agent, appended } = fakeAgent(ctx, [])
 
     await expect(ctx.approval.request(requestOf(agent))).rejects.toThrow(/outside an open turn/)
     expect(appended).toHaveLength(0)
@@ -64,100 +59,17 @@ describe('ApprovalService.request', () => {
 
   it('throws between turns — a closed turn does not satisfy the enclosure precondition', async () => {
     const ctx = await mounted()
-    const { agent, appended } = fakeAgent([{ type: 'turn/start' }, { type: 'turn/end' }])
+    const { agent, appended } = fakeAgent(ctx, [{ type: 'turn/start' }, { type: 'turn/end' }])
 
     await expect(ctx.approval.request(requestOf(agent))).rejects.toThrow(/outside an open turn/)
     expect(appended).toHaveLength(0)
   })
 
-  it('bounds a pending ask: an answerer that never settles resolves unavailable and cancels the ask', async () => {
-    const ctx = new Context()
-    await ctx.plugin(ApprovalService, { answerTimeoutMs: 5 })
-    const { agent, appended } = fakeAgent()
-    // A registered-but-silent answerer models an attached client that walked away.
-    let dispatched: { readonly signal?: AbortSignal } | undefined
-    ctx.on('approval/request', (request) => {
-      dispatched = request
-      return new Promise<ApprovalOutcome>(() => {})
-    })
-
-    await expect(ctx.approval.request(requestOf(agent))).resolves.toBe('unavailable')
-
-    const decided = appended.find(event => event.type === 'approval/decided')
-    expect(decided?.data).toMatchObject({ outcome: 'unavailable' })
-    expect(appended.map(event => event.type)).toEqual(['approval/asked', 'approval/decided'])
-    // A settled ask must not stay answerable: the dispatch signal aborts so a
-    // forwarded presentation (the browser's approval card) is cancelled too.
-    expect(dispatched?.signal?.aborted).toBe(true)
-  })
-
-  it('keeps the caller object untouched but dispatches a service-owned lifetime signal', async () => {
-    const ctx = new Context()
-    await ctx.plugin(ApprovalService, { answerTimeoutMs: 0 })
-    const { agent } = fakeAgent()
-    let received: ApprovalRequest | undefined
-    ctx.on('approval/request', (request) => {
-      received = request
-      return Promise.resolve<ApprovalOutcome>('allowed-once')
-    })
-    const request = requestOf(agent)
-
-    await expect(ctx.approval.request(request)).resolves.toBe('allowed-once')
-
-    // Every dispatched ask carries its own settle signal, even when no bounded
-    // wait does; the caller's object is borrowed and never mutated.
-    expect(received).not.toBe(request)
-    expect(received).toMatchObject({ agent, toolName: 'echo' })
-    expect(received?.signal).toBeInstanceOf(AbortSignal)
-    expect(request.signal).toBeUndefined()
-    // The settle signal is aborted once the ask is decided, which is how every
-    // other client showing it is told to dismiss.
-    expect(received?.signal?.aborted).toBe(true)
-  })
-
-  it('aborts the forwarded ask lifetime when an answerer settles it (settle broadcast)', async () => {
-    const ctx = new Context()
-    await ctx.plugin(ApprovalService, { answerTimeoutMs: 0 })
-    const { agent } = fakeAgent()
-    let dispatched: ApprovalRequest | undefined
-    const answer = Promise.withResolvers<ApprovalOutcome>()
-    ctx.on('approval/request', (request) => {
-      dispatched = request
-      return answer.promise
-    })
-
-    const pending = ctx.approval.request(requestOf(agent))
-    await Promise.resolve()
-    expect(dispatched?.signal?.aborted).toBe(false)
-    answer.resolve('allowed-once')
-
-    await expect(pending).resolves.toBe('allowed-once')
-    expect(dispatched?.signal?.aborted).toBe(true)
-  })
-
-  it('aborts the forwarded ask lifetime when the caller cancels', async () => {
-    const ctx = new Context()
-    await ctx.plugin(ApprovalService, { answerTimeoutMs: 0 })
-    const { agent } = fakeAgent()
-    let dispatched: ApprovalRequest | undefined
-    ctx.on('approval/request', (request) => {
-      dispatched = request
-      return new Promise<ApprovalOutcome>(() => {})
-    })
-    const controller = new AbortController()
-
-    const pending = ctx.approval.request(requestOf(agent, { signal: controller.signal }))
-    controller.abort()
-
-    await expect(pending).resolves.toBe('cancelled')
-    expect(dispatched?.signal?.aborted).toBe(true)
-  })
-
   it('fails closed to unavailable when nobody listens, auditing the asked/decided pair', async () => {
     const ctx = await mounted()
-    const { agent, appended } = fakeAgent()
+    const { agent, appended } = fakeAgent(ctx)
 
-    const outcome = await ctx.approval.request(requestOf(agent, { callId: ToolCallId('call-1'), reason: 'hook says ask' }))
+    const outcome = await ctx.approval.request(requestOf(agent, { callId: brandString<ToolCallId>('call-1'), reason: 'hook says ask' }))
 
     expect(outcome).toBe('unavailable')
     expect(appended.map(e => e.type)).toEqual(['approval/asked', 'approval/decided'])
@@ -169,16 +81,16 @@ describe('ApprovalService.request', () => {
 
   it('omits absent optional fields from the asked audit event', async () => {
     const ctx = await mounted()
-    const { agent, appended } = fakeAgent()
+    const { agent, appended } = fakeAgent(ctx)
 
     await ctx.approval.request(requestOf(agent))
 
     expect(Object.keys(appended[0]?.data ?? {}).sort()).toEqual(['id', 'toolName'])
   })
 
-  it('borrows the caller fields for scoped dispatch and never mutates the request', async () => {
+  it('borrows the exact readonly request for scoped dispatch and audit', async () => {
     const ctx = await mounted()
-    const { agent, appended } = fakeAgent()
+    const { agent, appended } = fakeAgent(ctx)
     let scope!: Scope
     const scopeFiber = await ctx.plugin(Object.assign((inner: Context) => {
       scope = createScope(inner, agent)
@@ -192,22 +104,13 @@ describe('ApprovalService.request', () => {
     })
     const request = requestOf(agent, {
       toolName: 'scoped-tool',
-      callId: ToolCallId('scoped-call'),
+      callId: brandString<ToolCallId>('scoped-call'),
       reason: 'scoped reason',
     })
 
     await expect(ctx.approval.request(request)).resolves.toBe('allowed-once')
     expect(carrier).toBe(agent)
-    expect(received).toMatchObject({
-      agent,
-      toolName: 'scoped-tool',
-      callId: 'scoped-call',
-      reason: 'scoped reason',
-    })
-    // The dispatched request carries the ask's own cancellation signal; the
-    // caller's object is never mutated.
-    expect(received?.signal).toBeInstanceOf(AbortSignal)
-    expect(request.signal).toBeUndefined()
+    expect(received).toBe(request)
     expect(appended).toHaveLength(2)
     expect(appended[0]?.data).toMatchObject({
       toolName: 'scoped-tool',
@@ -220,10 +123,9 @@ describe('ApprovalService.request', () => {
   })
 
   it('contains an approval/asked observer throw after append and still completes the pair', async () => {
-    const ctx = new Context()
-    await ctx.plugin(SessionStore)
+    const ctx = await context()
     await ctx.plugin(ApprovalService)
-    const session = ctx.sessions.create(SessionId('asked-observer-throw'))
+    const session = ctx.sessions.create(brandString<SessionId>('asked-observer-throw'))
     session.append('turn/start', { turn: 1 })
     const agent = { session } as unknown as Agent
     const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
@@ -243,10 +145,9 @@ describe('ApprovalService.request', () => {
   })
 
   it('contains an approval/decided observer throw after append and still resolves', async () => {
-    const ctx = new Context()
-    await ctx.plugin(SessionStore)
+    const ctx = await context()
     await ctx.plugin(ApprovalService)
-    const session = ctx.sessions.create(SessionId('decided-observer-throw'))
+    const session = ctx.sessions.create(brandString<SessionId>('decided-observer-throw'))
     session.append('turn/start', { turn: 1 })
     const agent = { session } as unknown as Agent
     const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
@@ -268,20 +169,15 @@ describe('ApprovalService.request', () => {
   it('propagates an append failure that prevented audit log growth', async () => {
     const ctx = await mounted()
     const failure = new Error('append failed before log growth')
-    const agent = {
-      session: {
-        seq: 1,
-        eventAt: () => ({ type: 'turn/start' }),
-        append: () => { throw failure },
-      },
-    } as unknown as Agent
+    const { agent } = fakeAgent(ctx)
+    vi.spyOn(agent.session, 'append').mockImplementation(() => { throw failure })
 
     await expect(ctx.approval.request(requestOf(agent))).rejects.toBe(failure)
   })
 
   it('returns the first answering listener outcome (single decision slot)', async () => {
     const ctx = await mounted()
-    const { agent } = fakeAgent()
+    const { agent } = fakeAgent(ctx)
     let secondRan = false
     ctx.on('approval/request', () => Promise.resolve<ApprovalOutcome>('allowed-once'))
     ctx.on('approval/request', () => {
@@ -295,7 +191,7 @@ describe('ApprovalService.request', () => {
 
   it('lets a non-owning listener delegate via next() down to the fail-closed default', async () => {
     const ctx = await mounted()
-    const { agent } = fakeAgent()
+    const { agent } = fakeAgent(ctx)
     ctx.on('approval/request', (_req, next) => next())
 
     await expect(ctx.approval.request(requestOf(agent))).resolves.toBe('unavailable')
@@ -303,8 +199,8 @@ describe('ApprovalService.request', () => {
 
   it('dispatches to global and matching agent-scoped listeners, never a foreign scope', async () => {
     const ctx = await mounted()
-    const { agent: agentA } = fakeAgent()
-    const { agent: agentB } = fakeAgent()
+    const { agent: agentA } = fakeAgent(ctx)
+    const { agent: agentB } = fakeAgent(ctx)
     let scopeA!: Scope
     let scopeB!: Scope
     const scopesFiber = await ctx.plugin(Object.assign((inner: Context) => {
@@ -334,7 +230,7 @@ describe('ApprovalService.request', () => {
 
   it('keys the scoped dispatch carrier to the exact request agent', async () => {
     const ctx = await mounted()
-    const { agent } = fakeAgent()
+    const { agent } = fakeAgent(ctx)
     let scope!: Scope
     const scopeFiber = await ctx.plugin(Object.assign((inner: Context) => {
       scope = createScope(inner, agent)
@@ -354,7 +250,7 @@ describe('ApprovalService.request', () => {
 
   it('contains a throwing answerer as unavailable', async () => {
     const ctx = await mounted()
-    const { agent, appended } = fakeAgent()
+    const { agent, appended } = fakeAgent(ctx)
     ctx.on('approval/request', () => Promise.reject(new Error('transport died')))
 
     await expect(ctx.approval.request(requestOf(agent))).resolves.toBe('unavailable')
@@ -363,7 +259,7 @@ describe('ApprovalService.request', () => {
 
   it('normalizes a rogue non-vocabulary answer to unavailable', async () => {
     const ctx = await mounted()
-    const { agent } = fakeAgent()
+    const { agent } = fakeAgent(ctx)
     // A JS answerer can return anything; the seam must not leak it into
     // callers' closed-union switches.
     ctx.on('approval/request', () => Promise.resolve('yolo' as ApprovalOutcome))
@@ -373,7 +269,7 @@ describe('ApprovalService.request', () => {
 
   it('settles cancelled immediately on an already-aborted signal without asking anyone', async () => {
     const ctx = await mounted()
-    const { agent, appended } = fakeAgent()
+    const { agent, appended } = fakeAgent(ctx)
     let asked = false
     ctx.on('approval/request', () => {
       asked = true
@@ -390,7 +286,7 @@ describe('ApprovalService.request', () => {
 
   it('resolves cancelled when the signal aborts mid-question and discards the late answer', async () => {
     const ctx = await mounted()
-    const { agent, appended } = fakeAgent()
+    const { agent, appended } = fakeAgent(ctx)
     let settleLate: ((outcome: ApprovalOutcome) => void) | undefined
     ctx.on('approval/request', () => new Promise<ApprovalOutcome>((resolve) => { settleLate = resolve }))
     const controller = new AbortController()
@@ -408,7 +304,7 @@ describe('ApprovalService.request', () => {
 
   it('discards a late REJECTION after abort without an unhandled rejection', async () => {
     const ctx = await mounted()
-    const { agent } = fakeAgent()
+    const { agent } = fakeAgent(ctx)
     let rejectLate: ((error: Error) => void) | undefined
     ctx.on('approval/request', () => new Promise<ApprovalOutcome>((_resolve, reject) => { rejectLate = reject }))
     const controller = new AbortController()
@@ -424,7 +320,7 @@ describe('ApprovalService.request', () => {
 
   it('resolves the answer when the signal never aborts', async () => {
     const ctx = await mounted()
-    const { agent } = fakeAgent()
+    const { agent } = fakeAgent(ctx)
     ctx.on('approval/request', () => Promise.resolve<ApprovalOutcome>('rejected'))
     const controller = new AbortController()
 
@@ -433,7 +329,7 @@ describe('ApprovalService.request', () => {
 
   it('issues a fresh id per request', async () => {
     const ctx = await mounted()
-    const { agent, appended } = fakeAgent()
+    const { agent, appended } = fakeAgent(ctx)
 
     await ctx.approval.request(requestOf(agent))
     await ctx.approval.request(requestOf(agent))
@@ -445,7 +341,7 @@ describe('ApprovalService.request', () => {
 
   it('drops a disposed plugin listener from the chain (HMR safety)', async () => {
     const ctx = await mounted()
-    const { agent } = fakeAgent()
+    const { agent } = fakeAgent(ctx)
     const fiber = await ctx.plugin((inner: Context) => {
       inner.on('approval/request', () => Promise.resolve<ApprovalOutcome>('allowed-once'))
     })
@@ -458,22 +354,23 @@ describe('ApprovalService.request', () => {
 
 describe('approval policy (the approval/policy fold)', () => {
   const NEVER_SENTENCE = 'Approval prompts are disabled in this session: actions that require approval are rejected automatically — do not request sandbox escalation (do not set `sandbox_permissions`).'
-  const ASK_SENTENCE = 'Approval policy: ask. Operations that require approval may ask through the configured answerers; without an available answerer, the request fails closed.'
+  const ASK_SENTENCE = 'Approval prompts are enabled in this session: operations that require approval may ask through the configured answerers; without an available answerer, the request fails closed.'
 
   /**
    * An agent stand-in over a REAL Session — gate and context fold real events;
    * the opened turn satisfies request()'s enclosure precondition.
    */
-  function sessionAgent(id: string): { agent: Agent; session: Session } {
-    const session = Session.create(SessionId(id))
+  function sessionAgent(ctx: Context, id: string): { agent: Agent; session: Session } {
+    const session = ctx.sessions.create(brandString<SessionId>(id))
     session.append('turn/start', { turn: 1 })
     const agent = { id, session } as unknown as Agent
     return { agent, session }
   }
 
-  it('folds to the last event, or undefined without one', () => {
-    const service = new ApprovalService(new Context(), {})
-    const { session } = sessionAgent('sess-fold')
+  it('folds to the last event, or undefined without one', async () => {
+    const ctx = await mounted()
+    const service = ctx.approval
+    const { session } = sessionAgent(ctx, 'sess-fold')
     expect(service.overrideOf(session)).toBeUndefined()
     setApprovalPolicy(session, 'never')
     setApprovalPolicy(session, 'ask')
@@ -490,30 +387,29 @@ describe('approval policy (the approval/policy fold)', () => {
     expect(append).not.toHaveBeenCalled()
   })
 
-  it('defaults a schema-less construction to ask (the ?? narrows the optional TYPE)', async () => {
-    // Direct construction bypasses the plugin schema (the SystemPrompt-test
-    // precedent for covering a defaulted Config field's type-narrowing ??).
-    const ctx = new Context()
-    const service = new ApprovalService(ctx, {})
-    const { agent } = sessionAgent('sess-bare-config')
+  it('defaults an omitted policy to ask', async () => {
+    const ctx = await mounted()
+    const service = ctx.approval
+    service.config = {}
+    const { agent } = sessionAgent(ctx, 'sess-bare-config')
     ctx.on('approval/request', () => Promise.resolve<ApprovalOutcome>('allowed-once'))
     await expect(service.request({ agent, toolName: 'echo' })).resolves.toBe('allowed-once')
   })
 
   it('contains an answerer that throws SYNCHRONOUSLY as unavailable', async () => {
-    const ctx = new Context()
+    const ctx = await context()
     await ctx.plugin(ApprovalService)
-    const { agent } = sessionAgent('sess-syncthrow')
+    const { agent } = sessionAgent(ctx, 'sess-syncthrow')
     ctx.on('approval/request', () => { throw new Error('sync bug') })
     await expect(ctx.approval.request({ agent, toolName: 'echo' })).resolves.toBe('unavailable')
   })
 
   it('a never config rejects deterministically without consulting any answerer', async () => {
-    const ctx = new Context()
+    const ctx = await context()
     await ctx.plugin(ApprovalService, { policy: 'never' })
     const consulted = vi.fn()
     ctx.on('approval/request', (_req, next) => { consulted(); return next() })
-    const { agent, session } = sessionAgent('sess-gate-1')
+    const { agent, session } = sessionAgent(ctx, 'sess-gate-1')
     await expect(ctx.approval.request({ agent, toolName: 'bash' })).resolves.toBe('rejected')
     expect(consulted).not.toHaveBeenCalled()
     // The audit pair still lands on the session log.
@@ -522,10 +418,10 @@ describe('approval policy (the approval/policy fold)', () => {
   })
 
   it('the gate decides FIRST even against an answerer registered before the service (prepend)', async () => {
-    const ctx = new Context()
+    const ctx = await context()
     ctx.on('approval/request', () => Promise.resolve<ApprovalOutcome>('allowed-once'))
     await ctx.plugin(ApprovalService, { policy: 'never' })
-    const { agent } = sessionAgent('sess-gate-2')
+    const { agent } = sessionAgent(ctx, 'sess-gate-2')
     await expect(ctx.approval.request({ agent, toolName: 'bash' })).resolves.toBe('rejected')
   })
 
@@ -533,21 +429,21 @@ describe('approval policy (the approval/policy fold)', () => {
     // Cordis prepend unshifts ahead of every existing listener, including any gate LISTENER the
     // service could register — which is exactly why the 'never' decision lives inside request()
     // instead. This eager grant would bypass a listener-based gate and therefore must never run.
-    const ctx = new Context()
+    const ctx = await context()
     await ctx.plugin(ApprovalService, { policy: 'never' })
     const consulted = vi.fn()
     ctx.on('approval/request', () => { consulted(); return Promise.resolve<ApprovalOutcome>('allowed-once') }, { prepend: true })
-    const { agent, appended } = fakeAgent()
+    const { agent, appended } = fakeAgent(ctx)
     await expect(ctx.approval.request(requestOf(agent))).resolves.toBe('rejected')
     expect(consulted).not.toHaveBeenCalled()
     expect(appended.map(e => e.type)).toEqual(['approval/asked', 'approval/decided'])
   })
 
   it('a session override outranks the configured default, in both directions', async () => {
-    const ctx = new Context()
+    const ctx = await context()
     await ctx.plugin(ApprovalService, { policy: 'never' })
     ctx.on('approval/request', () => Promise.resolve<ApprovalOutcome>('allowed-once'))
-    const { agent, session } = sessionAgent('sess-gate-3')
+    const { agent, session } = sessionAgent(ctx, 'sess-gate-3')
     expect(ctx.approval.overrideOf(session)).toBeUndefined()
     setApprovalPolicy(session, 'ask')
     expect(ctx.approval.overrideOf(session)).toBe('ask')
@@ -557,9 +453,9 @@ describe('approval policy (the approval/policy fold)', () => {
   })
 
   it('queues a live policy switch for the next model step', async () => {
-    const ctx = new Context()
+    const ctx = await context()
     await ctx.plugin(ApprovalService)
-    const { agent, session } = sessionAgent('sess-policy-notice')
+    const { agent, session } = sessionAgent(ctx, 'sess-policy-notice')
     const inject = vi.fn<Agent['inject']>()
     const liveAgent = { ...agent, inject } as Agent
 
@@ -567,18 +463,31 @@ describe('approval policy (the approval/policy fold)', () => {
     ctx.approval.setPolicy(liveAgent, 'never')
 
     expect(ctx.approval.overrideOf(session)).toBe('never')
-    // Enpoi Harness: the policy surfaces via the runtime-context snapshot
-    // (next test), never as an injected user message — an injected notice
-    // would persist in history and pollute the model context on every turn.
-    expect(inject).not.toHaveBeenCalled()
+    expect(inject).toHaveBeenCalledOnce()
+    expect(inject.mock.calls[0]?.[0]).toMatchObject({
+      content: [{
+        type: 'text',
+        text: 'The user changed the approval policy from "ask the user for approval" to "never ask the user for approval".',
+      }],
+      source: { kind: 'user-approval' },
+    })
+
+    ctx.approval.setPolicy(liveAgent, 'ask')
+
+    expect(inject.mock.calls[1]?.[0]).toMatchObject({
+      content: [{
+        type: 'text',
+        text: 'The user changed the approval policy from "never ask the user for approval" to "ask the user for approval".',
+      }],
+    })
   })
 
   it('contributes the complete current ask or never policy as cache-safe context', async () => {
-    const ctx = new Context()
+    const ctx = await context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ApprovalService)
-    const askAgent = sessionAgent('sess-sect-ask').agent
-    const { agent: neverAgent, session } = sessionAgent('sess-sect-never')
+    const askAgent = sessionAgent(ctx, 'sess-sect-ask').agent
+    const { agent: neverAgent, session } = sessionAgent(ctx, 'sess-sect-never')
     setApprovalPolicy(session, 'never')
     const contextFor = async (context: object) =>
       (await ctx.systemPrompt.assemble(context)).contexts.find(entry => entry.name === 'approval:policy')?.text
@@ -589,10 +498,10 @@ describe('approval policy (the approval/policy fold)', () => {
   })
 
   it('reflects the latest durable switch in cache-safe context and stays byte-stable while unchanged', async () => {
-    const ctx = new Context()
+    const ctx = await context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ApprovalService)
-    const { agent, session } = sessionAgent('sess-context-switch')
+    const { agent, session } = sessionAgent(ctx, 'sess-context-switch')
     const contextFor = async () =>
       (await ctx.systemPrompt.assemble({ agent })).contexts.find(entry => entry.name === 'approval:policy')?.text
     expect(await contextFor()).toBe(ASK_SENTENCE)
@@ -605,10 +514,10 @@ describe('approval policy (the approval/policy fold)', () => {
   })
 
   it('disposes the runtime-context contribution with the service', async () => {
-    const ctx = new Context()
+    const ctx = await context()
     await ctx.plugin(SystemPrompt)
     const fiber = await ctx.plugin(ApprovalService)
-    const { agent } = sessionAgent('sess-hmr-service-live')
+    const { agent } = sessionAgent(ctx, 'sess-hmr-service-live')
     const contextFor = async () =>
       (await ctx.systemPrompt.assemble({ agent })).contexts.find(context => context.name === 'approval:policy')
     expect(await contextFor()).toBeDefined()

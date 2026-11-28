@@ -354,7 +354,8 @@ export function SubagentSessionsBody({
     const ambiguous = new Set<SessionId>()
     for (const [parentSessionId, projection] of Object.entries(projections)) {
       for (const entry of projection.values.subagentCatalog ?? []) {
-        if (ambiguous.has(entry.id)) continue
+        // An external child is run by another harness and has no durable session to browse (upstream opens none either).
+        if (entry.mode === 'external' || ambiguous.has(entry.id)) continue
         const existing = map.get(entry.id)
         if (existing === undefined) {
           map.set(entry.id, { parentSessionId: parentSessionId as SessionId, childSessionId: entry.id, mode: entry.mode })

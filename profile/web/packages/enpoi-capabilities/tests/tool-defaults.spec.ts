@@ -67,6 +67,7 @@ const MAIN_SEATS = ['orchestrator', 'sysadmin', 'creator'] as const
 /** Tools whose shipped row is allow and that no seat table restricts. */
 const INTEGRATED_ALLOW = [
   'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'ralph', 'workflow', 'tool_groups',
+  'wait_agent',
 ] as const
 
 /** Tools the seat table restricts to the creator seat. */

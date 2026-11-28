@@ -11,12 +11,13 @@ import { chromium, type Browser, type Locator, type Page } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type {} from '@deepseek-ai/dsh-workspace-changes'
 import { deriveReplayScript, parseSessionLog } from '@deepseek-ai/dsh-llm-replay'
+import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 import {
   assertFinalWorkspaceSnapshot, captureExpandedTurnProcessAria, compareOrRefreshGolden,
   fixtureUserPrompts, launchWebScaffold, recordFixture, watchConsole,
   webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
-import { connectFreshWorkspaceZh, ZH_BROWSER_LOCALE } from './support.ts'
+import { connectFreshWorkspaceZh, expandOwningTurnProcess, openSettings, ZH_BROWSER_LOCALE } from './support.ts'
 
 const DIR = fileURLToPath(new URL('../../../snapshots/web/changed-files-turn', import.meta.url))
 const FIXTURE = join(DIR, 'session.v3.jsonl')
@@ -42,6 +43,7 @@ describe('web e2e: a git workspace turn ends with its changed files', () => {
   let tripwire: ReturnType<typeof watchConsole>
   let cwd: string
   let replayRoot: string | undefined
+  let releasePreparations: (() => void) | undefined
 
   beforeAll(async () => {
     let replayOverride: string | undefined
@@ -50,11 +52,12 @@ describe('web e2e: a git workspace turn ends with its changed files', () => {
       replayOverride = join(replayRoot, 'replay.override.json')
       const script = deriveReplayScript(parseSessionLog(await readFile(FIXTURE, 'utf8')))
       // Recorded absolute paths must follow each isolated Session's working directory.
-      const cwdToken = '{{fromRequest:Your working directory is ([^\\n]+)\\.}}'
+      const cwdToken = '{{fromRequest:Current working directory: "([^"]+)"}}'
       await writeFile(replayOverride, JSON.stringify(script).replaceAll('{{cwd}}', JSON.stringify(cwdToken).slice(1, -1)))
     }
     scaffold = await launchWebScaffold({
-      compareReplaySession: true,
+      developerTools: false,
+      compareReplaySession: MODE === 'refresh' ? true : 'read-only',
       extraOverlayPath: fileURLToPath(new URL('./changed-files-turn.overlay.yml', import.meta.url)),
       ...(replayOverride === undefined ? {} : { replayFixture: FIXTURE, replayOverride }),
     })
@@ -70,6 +73,7 @@ describe('web e2e: a git workspace turn ends with its changed files', () => {
   })
 
   afterAll(async () => {
+    releasePreparations?.()
     try {
       await browser?.close()
     } finally {
@@ -84,10 +88,77 @@ describe('web e2e: a git workspace turn ends with its changed files', () => {
   it('records the edited, created, and shell-appended files with their line counts', async () => {
     if (MODE !== 'record') expect(fixtureUserPrompts(await readFile(FIXTURE, 'utf8'))).toEqual([PROMPT])
     const settled = scaffold.whenTurnSettled()
+    const preparations = ['edit', 'write'].map(name => ({
+      name, callId: '', args: new PartialArguments(), ready: Promise.withResolvers<{ callId: string }>(),
+      release: Promise.withResolvers<undefined>(), held: false,
+      contentField: name === 'write' ? 'content' : 'old_string',
+      contentReady: Promise.withResolvers<undefined>(), contentRelease: Promise.withResolvers<undefined>(),
+      contentHeld: false,
+    }))
+    const names = new Map<string, string>()
+    const dispose = scaffold.ctx.on('llm/stream', async function* (_options, next) {
+      for await (const chunk of next()) {
+        yield chunk
+        if (chunk.type !== 'tool-call-delta') continue
+        if (chunk.name !== undefined) names.set(chunk.id, chunk.name)
+        const preparation = preparations.find(value => value.name === names.get(chunk.id))
+        if (preparation === undefined || preparation.contentHeld || chunk.argumentsDelta.length === 0) continue
+        if (preparation.callId === '') preparation.callId = chunk.id
+        if (preparation.callId !== chunk.id) continue
+        preparation.args.append(chunk.argumentsDelta)
+        if (!preparation.held) {
+          if (!preparation.args.complete('file_path')) continue
+          preparation.held = true
+          preparation.ready.resolve({ callId: chunk.id })
+          await preparation.release.promise
+        }
+        if (!preparation.args.has(preparation.contentField) || preparation.args.complete(preparation.contentField)) continue
+        const length = preparation.args.stringLength(preparation.contentField)
+        if (length === undefined || length === 0) continue
+        preparation.contentHeld = true
+        preparation.contentReady.resolve(undefined)
+        await preparation.contentRelease.promise
+      }
+    }, { prepend: true })
+    releasePreparations = () => {
+      releasePreparations = undefined
+      for (const preparation of preparations) {
+        preparation.release.resolve(undefined)
+        preparation.contentRelease.resolve(undefined)
+      }
+      dispose()
+    }
     const input = page.locator('[data-composer-input]').first()
     await input.fill(PROMPT)
     await input.press('Enter')
-    const sessionId = await settled
+    const observations = preparations.map(async (preparation) => {
+      const { callId } = await Promise.race([
+        preparation.ready.promise,
+        settled.then(() => { throw new Error(`No ${preparation.name} argument prefix was streamed`) }),
+      ])
+      const row = page.locator(`[data-chat-call-id="${callId}"] [data-state="preparing"]`)
+      await row.waitFor({ state: 'attached' })
+      await expandOwningTurnProcess(page, row)
+      const argumentPath = preparation.args.text('file_path')
+      if (argumentPath === undefined) throw new Error('held preparation has no string file_path')
+      await row.getByText(argumentPath, { exact: true }).waitFor()
+      expect(await row.getByRole('button').count()).toBe(0)
+      expect(await row.locator('[aria-expanded]').count()).toBe(0)
+      expect(await row.locator('pre').count()).toBe(0)
+      expect(await row.getByText(/^\d+KB$/).count()).toBe(0)
+      await compareOrRefreshGolden(join(DIR, `preparing-${preparation.name}.expected.md`), await row.ariaSnapshot(), MODE)
+      preparation.release.resolve(undefined)
+      await Promise.race([
+        preparation.contentReady.promise,
+        settled.then(() => { throw new Error(`No open ${preparation.name} content prefix was streamed`) }),
+      ])
+      await row.getByText('1KB', { exact: true }).waitFor()
+      expect(await row.locator('[aria-expanded]').count()).toBe(0)
+      expect(await row.locator('pre').count()).toBe(0)
+      await compareOrRefreshGolden(join(DIR, `preparing-${preparation.name}-content.expected.md`), await row.ariaSnapshot(), MODE)
+      preparation.contentRelease.resolve(undefined)
+    })
+    const [sessionId] = await Promise.all([settled, ...observations]).finally(() => { releasePreparations?.() })
     const session = scaffold.ctx.agents.get(sessionId)?.session
     if (session?.header.cwd === undefined) throw new Error('changed-files Session has no workspace')
     cwd = session.header.cwd
@@ -109,13 +180,25 @@ describe('web e2e: a git workspace turn ends with its changed files', () => {
     expect(await readFile(join(cwd, 'notes.txt'), 'utf8')).toBe('start\ndone\n')
 
     const card = page.locator('[data-changed-files]')
+    expect(await card.count()).toBe(0)
+    const header = page.locator('header').filter({ has: page.locator('[data-conversation-header-leading]') })
+    expect(await header.getByRole('tablist').count()).toBe(0)
+    const compactHeight = await header.evaluate(element => element.getBoundingClientRect().height)
+    expect(compactHeight).toBeLessThan(60)
+    await openSettings(page, 'zh')
+    const settings = page.getByRole('dialog', { name: '设置' })
+    await settings.getByRole('switch', { name: '显示代码工作视图' }).click()
+    await expect.poll(() => settings.getByRole('switch', { name: '显示代码工作视图' }).getAttribute('aria-checked')).toBe('true')
+    await settings.getByRole('button', { name: '关闭', exact: true }).click()
+    await header.getByRole('tablist').waitFor({ state: 'visible' })
+    expect(await header.evaluate(element => element.getBoundingClientRect().height)).toBeGreaterThan(compactHeight)
     await card.waitFor({ state: 'visible' })
     expect(await card.getByText('已编辑 4 个文件', { exact: true }).count()).toBe(1)
-    expect(await card.getByRole('listitem').count()).toBe(3)
-    expect(await card.getByRole('button', { name: '展开全部 4 个改动文件' }).count()).toBe(1)
-    // The card header opens the first listed file's comparison and each row its
-    // own; app.local is first, so its opener names the header and the first row.
-    expect(await card.getByRole('button', { name: '查看 app.local 的改动' }).count()).toBe(2)
+    expect(await card.getByRole('listitem').count()).toBe(4)
+    expect(await card.getByRole('button', { name: '展开全部 4 个改动文件' }).count()).toBe(0)
+    // The header opens the first listed file's comparison and each row its own.
+    expect(await card.getByRole('button', { name: '在侧边栏查看本轮改动' }).count()).toBe(1)
+    expect(await card.getByRole('button', { name: '查看 app.local 的改动' }).count()).toBe(1)
     expect(await card.getByRole('button', { name: '查看 notes.txt 的改动' }).count()).toBe(1)
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])
@@ -133,7 +216,7 @@ describe('web e2e: a git workspace turn ends with its changed files', () => {
     // git holds no snapshot for it. The retired review pane's file picker is
     // gone; the header and rows are the only entry, so the ignored comparison
     // is reached through the header itself.
-    await card.getByRole('button', { name: '查看 app.local 的改动' }).first().click()
+    await card.getByRole('button', { name: '在侧边栏查看本轮改动' }).click()
     await diff.waitFor({ state: 'visible' })
     await expect.poll(() => diff.locator('[data-diff-file]').getAttribute('data-diff-file')).toBe('app.local')
     await expect.poll(() => drawn(diff)).toEqual(['add:1+mode=demo'])

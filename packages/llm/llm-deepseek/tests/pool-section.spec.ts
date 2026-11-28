@@ -1,7 +1,7 @@
 /** The `llm-deepseek` settings entry accepts the profile's volatile pool section. */
 import { isVolatile } from '@deepseek-ai/cosmokit'
 import { expect, it } from 'vitest'
-import { Config as ApiKeyConfig, plainOptions as apiKeyOptions, resolveAdapterOptions as apiKeyResolve } from '@deepseek-ai/dsh-llm-deepseek-api-key'
+import { Config as ApiKeyConfig, plainOptions as apiKeyOptions, resolveAdapterOptions as apiKeyResolve } from '@deepseek-ai/dsh-llm-deepseek-api-key/src/config.ts'
 import { Config as ProtocolConfig } from '../src/index.ts'
 
 /** The exact section shape the serverlocal profile stores under `llm-deepseek:`. */

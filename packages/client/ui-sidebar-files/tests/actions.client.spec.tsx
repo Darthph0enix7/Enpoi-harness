@@ -57,6 +57,12 @@ async function mountActions() {
   const server = fakeServer()
   vi.stubGlobal('fetch', server.fetch)
   const mounted = mountBody()
+  // The page's default navigator is the searchable upstream tree; the fork's
+  // row operations live in its management tree, which the header's manage
+  // control reveals in place without changing the root.
+  await act(async () => {
+    fireEvent.click(mounted.view.container.querySelector<HTMLElement>('[data-files-manage]')!)
+  })
   // Watch-first contract: the root lists only once its watch reports ready.
   await act(async () => { await mounted.script.watches.ready(ROOT) })
   return { ...mounted, server }

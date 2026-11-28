@@ -5,11 +5,11 @@
  * close label, sections) arrives from registrants through slots; accessible
  * names resolve from localized content (trigger: shell locale; dialog:
  * aria-labelledby the title node; close: visually-hidden slot text). Modal
- * open state and the active section id are component-local viewing state;
+ * open state and the active section id belong to the declared owner store;
  * the onboarding coordinator mounts exactly one ordered registrant while the
  * sessions-derived empty-Hero fact or an explicit reopen request is active.
- * Visible dialog chrome belongs
- * to the step, so a mounted-but-deciding step paints nothing here.
+ * Visible dialog chrome belongs to the step, so a mounted-but-deciding step
+ * paints nothing here.
  *
  * One body-portalled surface serves both modes: desktop chrome is the centered
  * panel and nav rail; compact chrome is a full-screen list -> detail page whose
@@ -22,16 +22,17 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom'
 import clsx from 'clsx'
 import {
-  ConnectionIndicator, IconArchiveOutlineMedium, IconChevronLeftOutlineRegular, IconChevronRightOutlineRegular,
-  IconCloseOutlineMedium, IconDataOutlineMedium,
-  IconPersonalizationOutlineMedium, IconSettingsOutlineMedium, useBackHandler, useLayoutMode, useModalLayer,
+  ConnectionIndicator, Tooltip, useBackHandler, useLayoutMode, useModalLayer,
+  IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconChevronLeftOutlineRegular,
+  IconChevronRightOutlineRegular, IconCloseOutlineMedium, IconCloseOutlineRegular,
+  IconDataOutlineMedium, IconPersonalizationOutlineMedium, IconRemoteConnectionOutlineMedium,
+  IconSettingsOutlineMedium, IconUserOutlineMedium,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ConnectionIndicatorState } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
   SettingsRootComponentProps, SettingsSectionRow, SettingsSurfaceComponentProps, SettingsTriggerComponentProps,
 } from './shell-contract.ts'
 import {
-  IconAgentPresetStroke16,
   IconDynamicStroke16,
   IconOrchestrationStroke16,
   IconPermissionsStroke16,
@@ -47,19 +48,22 @@ const CONNECTING_MIN_VISIBLE_MS = 800
 
 /** Nav glyph by section id; unknown ids fall back to the settings gear. */
 function navIcon(id: string) {
-  if (id === 'models') return <IconDataOutlineMedium className={css.navIcon} size={16} />
-  if (id === 'agent-presets') return <IconAgentPresetStroke16 className={css.navIcon} size={16} />
-  if (id === 'orchestration') return <IconOrchestrationStroke16 className={css.navIcon} size={16} />
-  if (id === 'permissions') return <IconPermissionsStroke16 className={css.navIcon} size={16} />
-  if (id === 'dynamic') return <IconDynamicStroke16 className={css.navIcon} size={16} />
-  if (id === 'plugins') return <IconPersonalizationOutlineMedium className={css.navIcon} size={16} />
-  if (id === 'archived-sessions') return <IconArchiveOutlineMedium className={css.navIcon} size={16} />
-  return <IconSettingsOutlineMedium className={css.navIcon} size={16} />
+  if (id === 'account') return <IconUserOutlineMedium size={16} />
+  if (id === 'models') return <IconDataOutlineMedium size={16} />
+  if (id === 'agent-presets') return <IconAgentPresetOutlineMedium size={16} />
+  if (id === 'orchestration') return <IconOrchestrationStroke16 size={16} />
+  if (id === 'permissions') return <IconPermissionsStroke16 size={16} />
+  if (id === 'dynamic') return <IconDynamicStroke16 size={16} />
+  if (id === 'plugins') return <IconPersonalizationOutlineMedium size={16} />
+  if (id === 'archived-sessions') return <IconArchiveOutlineMedium size={16} />
+  if (id === 'remote-connection') return <IconRemoteConnectionOutlineMedium size={16} />
+  return <IconSettingsOutlineMedium size={16} />
 }
 
 type SettingsSurfaceProps = {
   rows: readonly SettingsSectionRow[]
   renderSlot: SettingsRootComponentProps['renderSlot']
+  renderFactorySlot: SettingsRootComponentProps['renderFactorySlot']
   activeId: string | undefined
   compact: boolean
   onSelect: (id: string) => void
@@ -77,7 +81,7 @@ type SettingsSurfaceProps = {
  * screen-reader users.
  */
 function SettingsSurface({
-  rows, renderSlot, activeId, compact, onSelect, onBack, onClose, t,
+  rows, renderSlot, renderFactorySlot, activeId, compact, onSelect, onBack, onClose, t,
 }: SettingsSurfaceProps) {
   // Desktop falls back to the first row if the requested section vanished;
   // compact uses the store's exact id so undefined stays the list step.
@@ -134,7 +138,7 @@ function SettingsSurface({
                 className={css.mobileControl}
                 aria-label={active === undefined ? t('close') : t('back')}
                 data-settings-mobile-control=""
-                data-modal-autofocus
+                data-modal-autofocus=""
                 onClick={active === undefined ? onClose : onBack}
               >
                 {active === undefined ? <IconCloseOutlineMedium size={16} /> : <IconChevronLeftOutlineRegular size={16} />}
@@ -146,7 +150,8 @@ function SettingsSurface({
             </header>
           ) : (
             <nav className={css.nav}>
-              <div className={css.navTitle} id={titleId}>{renderSlot('settings.header', {})}</div>
+              <div className={css.navTitle} id={titleId} tabIndex={-1}
+                data-modal-autofocus={activeSectionId === undefined ? '' : undefined}>{renderSlot('settings.header', {})}</div>
               <div className={css.navList}>
                 {rows.map(row => (
                   <button
@@ -154,9 +159,15 @@ function SettingsSurface({
                     type="button"
                     className={clsx(css.navCell, row.id === activeSectionId && css.active)}
                     aria-current={row.id === activeSectionId ? 'true' : undefined}
+                    data-modal-autofocus={row.id === activeSectionId ? '' : undefined}
+                    onFocus={(event) => { event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }}
                     onClick={() => { onSelect(row.id) }}
                   >
-                    {navIcon(row.id)}
+                    <span className={css.navIcon} aria-hidden="true">
+                      {renderSlot('settings.section.icon', { size: 16, active: row.id === activeSectionId }, {
+                        only: row.id, fallback: navIcon(row.id),
+                      })}
+                    </span>
                     <span className={css.navLabel}>{row.label}</span>
                   </button>
                 ))}
@@ -168,8 +179,8 @@ function SettingsSurface({
           {!compact && (
             <div key="desktop-header" className={css.header}>
               <div className={css.actions}>{renderSlot('settings.action', {})}</div>
-              <button type="button" className={css.close} data-modal-autofocus onClick={onClose}>
-                <IconCloseOutlineMedium size={14} />
+              <button type="button" className={css.close} onClick={onClose}>
+                <IconCloseOutlineRegular size={14} />
                 <span className={css.hiddenLabel}>{renderSlot('settings.close', {})}</span>
               </button>
             </div>
@@ -184,7 +195,11 @@ function SettingsSurface({
                   data-settings-mobile-row={row.id}
                   onClick={() => { onSelect(row.id) }}
                 >
-                  {navIcon(row.id)}
+                  <span className={css.navIcon} aria-hidden="true">
+                    {renderSlot('settings.section.icon', { size: 16, active: false }, {
+                      only: row.id, fallback: navIcon(row.id),
+                    })}
+                  </span>
                   <span className={css.mobileRowLabel}>{row.label}</span>
                   <IconChevronRightOutlineRegular size={14} />
                 </button>
@@ -199,7 +214,7 @@ function SettingsSurface({
             data-settings-scroll={!compact || active !== undefined ? '' : undefined}
             hidden={compact && active === undefined}
           >
-            {active !== undefined && renderSlot('settings.section', { close: onClose }, { only: active.id })}
+            {activeSectionId !== undefined && renderFactorySlot('settings.section.view', { id: activeSectionId, close: onClose })}
           </div>
         </div>
       </div>
@@ -227,12 +242,15 @@ export type SettingsRootPlacement = {
 export function SettingsRoot(props: SettingsRootComponentProps & SettingsRootPlacement) {
   const {
     wide, reconnect, useConnectionState, useConnectionDiagnosis, useSections, useOnboardingSteps,
-    useOnboardingRequest, useSessions, renderSlot, t,
-    useDesktopUpdate, openDesktopUpdate, publishOpenSection, clearOnboardingRequest, useStore, actions,
+    useOnboardingRequest, useSessions, renderSlot, renderFactorySlot, t,
+    useDesktopUpdate, openDesktopUpdate, publishOpenSection, clearOnboardingRequest, requestOnboardingStep,
+    useStore, actions, useShortcuts,
     triggerOnly = false, surfaceOnly = false,
   } = props
   const { open, activeId } = useStore(state => state)
+  const shortcut = useShortcuts(rows => rows.find(row => row.id === 'settings.open'))
   const { close, openSection } = actions
+  const [localRequestedOnboarding, setLocalRequestedOnboarding] = useState<string | undefined>()
   const [completedOnboarding, setCompletedOnboarding] = useState<ReadonlySet<string>>(() => new Set())
   const [showRecovery, setShowRecovery] = useState(false)
   const [holdConnecting, setHoldConnecting] = useState(false)
@@ -270,35 +288,42 @@ export function SettingsRoot(props: SettingsRootComponentProps & SettingsRootPla
   const connectionDiagnosis = sanitizeConnectionDiagnosis(useConnectionDiagnosis(state => state))
   const previousConnectionState = useRef(connectionState)
   const onboardingSteps = useOnboardingSteps(s => s)
-  const onboardingRequested = useOnboardingRequest(snapshot => snapshot.requested)
+  const { requested: onboardingRequested, stepId: requestedStepId } = useOnboardingRequest(snapshot => snapshot)
+  const requestedOnboarding = requestedStepId ?? localRequestedOnboarding
   const onboardingActive = useSessions((state) => {
     const main = Object.values(state.byId)
       .find(session => (session.retainedBy.mainView ?? 0) > 0)
     return state.phase === 'ready' && (main === undefined || main.blank)
   }) || onboardingRequested
-  const onboardingStep = onboardingActive
-    ? (onboardingRequested
-      // An explicit request always starts the chain at its first step: the
-      // process-local completed set records earlier mounts, not the flow the
-      // operator just asked for.
-      ? onboardingSteps[0]
-      : onboardingSteps.find(step => !completedOnboarding.has(step.id)))
-    : undefined
+  const onboardingStep = requestedOnboarding !== undefined
+    ? onboardingSteps.find(step => step.id === requestedOnboarding)
+    : onboardingActive
+      ? (onboardingRequested
+        // An explicit request always starts the chain at its first step: the
+        // process-local completed set records earlier mounts, not the flow the
+        // operator just asked for.
+        ? onboardingSteps[0]
+        : onboardingSteps.find(step => !completedOnboarding.has(step.id)))
+      : undefined
 
   useEffect(() => {
     if (onboardingActive) return
     setCompletedOnboarding(new Set())
   }, [onboardingActive])
 
-  // An explicit request takes over the screen; the settings modal yields so
-  // the wizard (which sits below the shared modal layer) is visible and
-  // clickable. Guarded on the rising edge: a request that never clears cannot
-  // keep the panel shut.
+  // An onboarding step owns the viewport and marks `#root` inert. When a step
+  // appears while the Settings panel is open, or when an explicit reopen
+  // request rises, close the Settings modal so `#root` inertness and the modal
+  // layer do not fight.
+  const onboardingStepSeen = useRef(onboardingStep)
   const previousOnboardingRequest = useRef(false)
   useEffect(() => {
-    if (onboardingRequested && !previousOnboardingRequest.current) close()
+    const appeared = onboardingStepSeen.current === undefined && onboardingStep !== undefined
+    onboardingStepSeen.current = onboardingStep
+    const requestedNow = onboardingRequested && !previousOnboardingRequest.current
     previousOnboardingRequest.current = onboardingRequested
-  }, [onboardingRequested, close])
+    if (requestedNow || (appeared && open)) close()
+  }, [onboardingStep, onboardingRequested, open, close])
 
   useLayoutEffect(() => {
     const previous = previousConnectionState.current
@@ -338,12 +363,13 @@ export function SettingsRoot(props: SettingsRootComponentProps & SettingsRootPla
   }, [connectionState])
 
   const completeOnboardingStep = useCallback((id: string) => {
+    setLocalRequestedOnboarding(undefined)
     setCompletedOnboarding((previous) => {
       if (previous.has(id)) return previous
       return new Set([...previous, id])
     })
-    if (onboardingRequested) clearOnboardingRequest()
-  }, [onboardingRequested, clearOnboardingRequest])
+    if (onboardingRequested || requestedStepId !== undefined) clearOnboardingRequest()
+  }, [onboardingRequested, requestedStepId, clearOnboardingRequest])
 
   let connectionIndicator: ConnectionIndicatorState | undefined
   if (connectionState === 'disconnected' && connectionDiagnosis !== undefined) {
@@ -358,47 +384,67 @@ export function SettingsRoot(props: SettingsRootComponentProps & SettingsRootPla
     connectionIndicator = 'recovered'
   }
 
+  const openSettings = (sectionId?: string): void => {
+    if (sectionId === undefined) actions.open()
+    else actions.openSection(sectionId)
+  }
+
   return (
     <>
       {!surfaceOnly && (
-        <div className={clsx(css.triggerRow, !wide && css.railRow)}>
-          <button
-            ref={triggerButton}
-            type="button"
-            className={clsx(css.trigger, !wide && css.rail)}
-            aria-label={t('trigger')}
-            aria-haspopup="dialog"
-            aria-expanded={open}
-            data-dsh-tour="settings"
-            onClick={() => { actions.open() }}
-          >
-            {renderSlot('settings.trigger', { wide })}
-          </button>
-          <ConnectionIndicator
-            state={wide && desktopUpdate.presentation?.phase !== 'installing' ? connectionIndicator : undefined}
-            disconnectedLabel={t('connection.error')}
-            connectingLabel={t('connection.connecting')}
-            recoveredLabel={t('connection.connected')}
-            reconnectActionLabel={t('connection.reconnect')}
-            restartActionLabel={t('connection.restart')}
-            onReconnect={reconnect}
-            diagnosis={connectionDiagnosis === undefined ? undefined : {
-              text: connectionDiagnosis,
-              stoppedLabel: t('connection.stopped'),
-              detailsLabel: t('connection.details'),
-              reloadInstruction: t('connection.reloadInstruction'),
-              reloadLabel: t('connection.reload'),
-              onReload: () => { window.location.reload() },
-            }}
-          />
-          <DesktopUpdateIndicator wide={wide} hidden={connectionIndicator !== undefined && desktopUpdate.presentation?.phase !== 'installing'}
-            t={t} view={desktopUpdate} onOpen={openDesktopUpdate} />
-        </div>
+        <>
+          <div className={css.noticeRow} hidden={!wide}><div className={css.notice}>{renderSlot('settings.notice', { openSettings })}</div></div>
+          <div className={clsx(css.triggerRow, !wide && css.railRow)}>
+            {renderSlot('settings.launcher', {
+              wide, settingsOpen: open, openSettings,
+              ...(shortcut?.keys.length ? { settingsShortcut: { keys: shortcut.keys, aria: shortcut.aria } } : {}),
+              openOnboarding: (id) => {
+                close()
+                setLocalRequestedOnboarding(id)
+                requestOnboardingStep?.(id)
+              },
+            }, { fallback: <Tooltip disabled={open} label={t('trigger')} shortcutKeys={shortcut?.keys}>
+              <button
+                ref={triggerButton}
+                type="button"
+                className={clsx(css.trigger, !wide && css.rail)}
+                aria-label={t('trigger')}
+                aria-keyshortcuts={shortcut?.aria}
+                aria-haspopup="dialog"
+                aria-expanded={open}
+                data-dsh-tour="settings"
+                onClick={() => { actions.open() }}
+              >
+                {renderSlot('settings.trigger', { wide })}
+              </button>
+            </Tooltip> })}
+            <ConnectionIndicator
+              state={wide && desktopUpdate.presentation?.phase !== 'installing' ? connectionIndicator : undefined}
+              disconnectedLabel={t('connection.error')}
+              connectingLabel={t('connection.connecting')}
+              recoveredLabel={t('connection.connected')}
+              reconnectActionLabel={t('connection.reconnect')}
+              restartActionLabel={t('connection.restart')}
+              onReconnect={reconnect}
+              diagnosis={connectionDiagnosis === undefined ? undefined : {
+                text: connectionDiagnosis,
+                stoppedLabel: t('connection.stopped'),
+                detailsLabel: t('connection.details'),
+                reloadInstruction: t('connection.reloadInstruction'),
+                reloadLabel: t('connection.reload'),
+                onReload: () => { window.location.reload() },
+              }}
+            />
+            <DesktopUpdateIndicator wide={wide} hidden={connectionIndicator !== undefined && desktopUpdate.presentation?.phase !== 'installing'}
+              t={t} view={desktopUpdate} onOpen={openDesktopUpdate} />
+          </div>
+        </>
       )}
       {!triggerOnly && open && createPortal((
         <SettingsSurface
           rows={rows}
           renderSlot={renderSlot}
+          renderFactorySlot={renderFactorySlot}
           activeId={activeId}
           compact={compact}
           onSelect={actions.select}
@@ -412,6 +458,7 @@ export function SettingsRoot(props: SettingsRootComponentProps & SettingsRootPla
           renders null, so nothing paints or blocks while it decides. */}
       {!triggerOnly && onboardingStep !== undefined && renderSlot('settings.onboarding', {
         stepId: onboardingStep.id,
+        explicit: requestedOnboarding !== undefined,
         complete: () => { completeOnboardingStep(onboardingStep.id) },
         openSection,
       }, { only: onboardingStep.id })}

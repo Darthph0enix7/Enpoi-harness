@@ -23,8 +23,14 @@ export const CHANGES_DIFF_ROUTE = CHANGES_DIFF_PATH.slice(1)
 /** Browser-relative form of {@link CHANGES_OPEN_PATH}. */
 export const CHANGES_OPEN_ROUTE = CHANGES_OPEN_PATH.slice(1)
 
-/** The summary fields the route serves; the Host keeps the working directory and snapshot ids to itself. */
-export type ChangesSummary = Pick<WorkspaceChangesSummary, 'turn' | 'files' | 'total' | 'added' | 'deleted'>
+/** Resource-address prefix of a turn's review tab in the right Sidebar. */
+export const CHANGES_REVIEW_ADDRESS = 'dsh-resource://changes-review/session/'
+
+/**
+ * The summary fields the route serves; the Host keeps the snapshot ids to itself. `cwd` is the directory the
+ * turn started in, which the listed paths are relative to; the Session may work elsewhere by the time it is read.
+ */
+export type ChangesSummary = Pick<WorkspaceChangesSummary, 'turn' | 'cwd' | 'files' | 'total' | 'added' | 'deleted'>
 
 /** The comparison the route serves, as the Host computed it. */
 export type ChangesDiff = WorkspaceFileDiff
@@ -49,12 +55,12 @@ export function isChangedFile(value: unknown): value is WorkspaceChangedFile {
 /**
  * Validate a summary read from the summary route.
  * @param value - decoded JSON.
- * @returns whether the value identifies a turn, a complete file list, the total count, and the line totals.
+ * @returns whether the value identifies a turn, its directory, a complete file list, the total count, and the line totals.
  */
 export function isChangesSummary(value: unknown): value is ChangesSummary {
   if (!isRecord(value)) return false
-  const { turn, files, total, added, deleted } = value
-  return Number.isSafeInteger(turn) && (turn as number) >= 1 && Number.isSafeInteger(total)
+  const { turn, cwd, files, total, added, deleted } = value
+  return Number.isSafeInteger(turn) && (turn as number) >= 1 && typeof cwd === 'string' && Number.isSafeInteger(total)
     && Number.isSafeInteger(added) && Number.isSafeInteger(deleted)
     && Array.isArray(files) && files.every(isChangedFile)
 }
@@ -121,4 +127,45 @@ export function changesDiffUrl(sessionId: SessionId, seq: number, index: number)
  */
 export function changedFileUrl(sessionId: SessionId, seq: number, index: number): string {
   return `${CHANGES_OPEN_ROUTE}?${new URLSearchParams({ sessionId, seq: String(seq), index: String(index) })}`
+}
+
+/**
+ * Coordinates of one turn's review: the viewed Session, the announcing event,
+ * and the turn it summarized.
+ */
+export interface ChangesReviewCoordinates {
+  sessionId: SessionId
+  seq: number
+  /** The summarized turn, carried for the tab title. */
+  turn: number
+}
+
+/**
+ * The right-Sidebar address of one turn's review. The Session and the event
+ * sequence identify the content; the turn rides along for the tab title.
+ * @param coordinates - viewed Session, announcing event, and turn.
+ * @returns a `dsh-resource://changes-review/session/…` address.
+ */
+export function changesReviewAddress(coordinates: ChangesReviewCoordinates): string {
+  const { sessionId, seq, turn } = coordinates
+  return `${CHANGES_REVIEW_ADDRESS}${encodeURIComponent(sessionId)}/${seq}/${turn}`
+}
+
+/**
+ * Read the coordinates back out of a review address.
+ * @param address - a resource address.
+ * @returns the coordinates, or undefined for any other address.
+ */
+export function parseChangesReviewAddress(address: string): ChangesReviewCoordinates | undefined {
+  if (!address.startsWith(CHANGES_REVIEW_ADDRESS)) return undefined
+  const parts = address.slice(CHANGES_REVIEW_ADDRESS.length).split('/')
+  if (parts.length !== 3) return undefined
+  const [sessionId, seq, turn] = parts as [string, string, string]
+  if (sessionId === '' || !/^\d+$/.test(seq) || !/^[1-9]\d*$/.test(turn)) return undefined
+  try {
+    return { sessionId: decodeURIComponent(sessionId) as SessionId, seq: Number(seq), turn: Number(turn) }
+  } catch {
+    // A malformed percent sequence is not an address this package minted.
+    return undefined
+  }
 }

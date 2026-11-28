@@ -22,6 +22,7 @@ const VOCABULARY = new Set([
   'session_search', 'session_event_search', 'session_event_read', 'session_event_trace', 'session_trace',
   'create_goal', 'get_goal', 'update_goal',
   'workflow', 'ralph',
+  'send_message', 'list_agents', 'wait_agent', 'interrupt_agent',
   'peer_status', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel',
   'diagnostics_report', 'session_debug',
 ])

@@ -9,9 +9,6 @@
   ],
   "references": [
     {
-      "path": "../../runtime-diagnostics/invariants"
-    },
-    {
       "path": "../store"
     },
     {
@@ -19,6 +16,9 @@
     },
     {
       "path": "../ui-primitives"
+    },
+    {
+      "path": "../ui-session-status/tsconfig.client.json"
     },
     {
       "path": "../ui-sidebar"

@@ -56,12 +56,6 @@ function webSetupFace(ctx: ClientContext): WebSetupFace | undefined {
 /** The Host operations the Models page and its cards invoke. */
 export interface ModelsOperations {
   /**
-   * Read one credential reference's state.
-   * @param ref - credential reference name.
-   * @returns the state, or undefined when the reference is unknown or the read was refused.
-   */
-  describeCredential(ref: string): Promise<CredentialInfo | undefined>
-  /**
    * Store one credential literal under its reference.
    * @param ref - credential reference name.
    * @param value - the literal to store.
@@ -74,6 +68,12 @@ export interface ModelsOperations {
    * @returns the refusal message, or undefined once removed.
    */
   removeCredential(ref: string): Promise<string | undefined>
+  /**
+   * Read one credential reference's state.
+   * @param ref - credential reference name.
+   * @returns the state, or undefined when the reference is unknown or the read was refused.
+   */
+  describeCredential(ref: string): Promise<CredentialInfo | undefined>
   /**
    * Apply path operations to one settings namespace.
    * @param ns - settings namespace identity.
@@ -102,14 +102,11 @@ export interface ModelsOperations {
  * Bind the page's Host operations to the plugin's own Remote namespaces.
  * @param ctx - the page plugin's context, which declares `remote.credentials`,
  * `remote.llm`, and `remote.settings` in its own `inject`.
+ * @param acceptView - fold the committed settings view into the page's shared mirror.
  * @returns the callbacks the section and its cards are injected with.
  */
-export function createModelsOperations(ctx: ClientContext): ModelsOperations {
+export function createModelsOperations(ctx: ClientContext, acceptView?: (view: SettingsNamespaceView) => void): ModelsOperations {
   return {
-    describeCredential: async (ref) => {
-      const response = await ctx.remote.credentials.describe([ref])
-      return response.ok ? response.value[ref] : undefined
-    },
     storeCredential: async (ref, value) => {
       const response = await ctx.remote.credentials.set(ref, value)
       return response.ok ? undefined : response.error.message
@@ -118,9 +115,16 @@ export function createModelsOperations(ctx: ClientContext): ModelsOperations {
       const response = await ctx.remote.credentials.unset(ref)
       return response.ok ? undefined : response.error.message
     },
+    describeCredential: async (ref) => {
+      const response = await ctx.remote.credentials.describe([ref])
+      return response.ok ? response.value[ref] : undefined
+    },
     writeSettings: async (ns, ops, expectedRevision) => {
       const response = await ctx.remote.settings.mutate(ns, ops, expectedRevision)
-      if (response.ok) return { kind: 'written', view: response.value }
+      if (response.ok) {
+        acceptView?.(response.value)
+        return { kind: 'written', view: response.value }
+      }
       const { code, message } = response.error
       return code === 'settings/conflict' ? { kind: 'conflict', message } : { kind: 'refused', message }
     },

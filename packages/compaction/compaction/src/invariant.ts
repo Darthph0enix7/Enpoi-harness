@@ -1,21 +1,24 @@
-/** Package-owned compaction log-stream invariants. @module @deepseek-ai/dsh-compaction/invariant */
+/**
+ * Compaction log-stream validation: a pure replay validator (no runtime plugin). Upstream removed the
+ * runtime invariants service; Enpoi keeps this validator because context repair and checkpoint
+ * amendments must reject an invalid planned compaction stream before anything is committed.
+ * @module @deepseek-ai/dsh-compaction/invariant
+ */
 
-import type { Context } from '@deepseek-ai/cordis'
 import { isReplacementSurfaceEvent, SessionSeq } from '@deepseek-ai/dsh-session'
-import type { Session, SessionEvent, SurfaceOp } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SurfaceOp } from '@deepseek-ai/dsh-session'
 import { SurfaceManager, type SessionMessageProjection } from '@deepseek-ai/dsh-session/surface'
-import type { InvariantFailure, InvariantInstaller } from '@deepseek-ai/dsh-invariants'
 import type { CompactionId } from './brand.ts'
 import { isCompactCheckpointSource } from './checkpoint.ts'
 import type { CompactionCheckpointSource } from './checkpoint.ts'
 import type {} from './types.ts'
 
-const PACKAGE_NAME = '@deepseek-ai/dsh-compaction'
-
-/** Cordis companion plugin name. */
-export const name = 'compaction-invariant'
-/** Service required before the companion can reserve package ownership. */
-export const inject = ['invariants']
+/**
+ * Reporter for a violated compaction contract.
+ * @param message - violated contract without any prefix.
+ * @returns never because reporting a violation throws.
+ */
+export type InvariantFailure = (message: string) => never
 
 interface CompactionTrace {
   compactionId: CompactionId
@@ -384,59 +387,3 @@ export function validateCompactionEvents(
 ): void {
   replayEvents(createTrace(projections), events, fail)
 }
-
-/** Install compaction start/summary/end checks. */
-// Event owners keep precommit staging local so their vocabularies never move into a central helper.
-/* jscpd:ignore-start */
-const install: InvariantInstaller = Object.assign((ctx: Context, fail: InvariantFailure) => {
-  const traces = new WeakMap<Session, SessionTrace>()
-  const staged = new WeakMap<SessionEvent, { session: Session; transition: CompactionTransition }>()
-  const seed = (session: Session): SessionTrace => {
-    const trace = createTrace(ctx.sessions.messageProjections)
-    traces.set(session, trace)
-    // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-    replayEvents(trace, session.snapshotEvents(), fail)
-    return trace
-  }
-  const traceFor = (session: Session): SessionTrace => traces.get(session) ?? seed(session)
-
-  for (const session of ctx.sessions.list()) seed(session)
-  ctx.on('session/created', (session) => { seed(session) }, { global: true })
-  ctx.on('session/event', (session, event) => {
-    const trace = traceFor(session)
-    validateTurnBoundary(trace, event, fail)
-    const changedTurn = applyTurnBoundary(trace, event)
-    if (!changedTurn && event.type !== 'session/end-seed'
-      && event.type !== 'compaction/start'
-      && event.type !== 'compaction/summary'
-      && event.type !== 'compaction/end') {
-      trace.surfaceEvents.push(event)
-      return
-    }
-    if (!changedTurn) {
-      const candidate = staged.get(event)
-      /* v8 ignore next -- internal/dispatch stages every compaction event */
-      if (candidate === undefined || candidate.session !== session) return fail('compaction event published without pre-commit validation')
-      staged.delete(event)
-      trace.compaction = applyCompactionTransition(candidate.transition)
-    }
-    trace.surfaceEvents.push(event)
-  }, { global: true })
-  ctx.on('internal/dispatch', (_mode, eventName, args) => {
-    if (eventName !== 'session/event') return
-    const [session, event] = args as [Session, SessionEvent]
-    const trace = traceFor(session)
-    validateTurnBoundary(trace, event, fail)
-    const transition = validateCompactionEvent(trace, event, fail)
-    if (transition !== undefined) staged.set(event, { session, transition })
-  }, { global: true })
-}, { inject: ['sessions'] })
-/* jscpd:ignore-end */
-
-/**
- * Register the compact invariant companion.
- * @param ctx - Cordis context carrying the invariant service.
- * @returns the installed registration's disposer after setup succeeds.
- */
-export const apply = (ctx: Context): Promise<() => void> =>
-  Promise.resolve(ctx.invariants.register(PACKAGE_NAME, install))

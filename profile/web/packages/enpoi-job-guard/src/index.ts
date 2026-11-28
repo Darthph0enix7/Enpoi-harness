@@ -62,7 +62,8 @@ export const MIN_AUDIT_MAX_BYTES = 128
 export const Config: Schema<Config> = Schema.object({
   requireBinding: Schema.boolean().default(true),
   requirePinnedRoute: Schema.boolean().default(true),
-  allowedTools: Schema.array(Schema.string().min(1)),
+  // Absent must stay absent (vendored schemastery materializes a missing array as []); the config digest feeds the worker profile hash.
+  allowedTools: Schema.array(Schema.string().min(1)).extra('default', undefined),
   toolCapabilities: Schema.dict(Schema.string().min(1)).default({}),
   defaultCapability: Schema.string().min(1),
   maxSteps: Schema.natural().min(1).default(DEFAULT_MAX_STEPS),

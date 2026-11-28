@@ -1,21 +1,26 @@
-# Proactive compaction with a bounded message budget. The summary seat uses a
-# larger-context model so its 1,800-token cap still leaves input budget for the
-# source index instruction and the current tool schemas.
+# Proactive compaction with a bounded message budget.
+
+- id: agent-instructions
+  disabled: true
 
 - id: llm-deepseek
   config:
     models:
       - id: deepseek-v4-flash
-        contextWindow: 8382
+        contextWindow: 8792
         maxTokens: 1000
-      - id: deepseek-v4-summary
-        contextWindow: 20000
 
 - id: compaction-basic
   config:
     thresholdRatio: 0.8
-    headroomTokens: 1100
+    headroomTokens: 1800
     retainTokens: 20
-    maxTokens: 1800
-    summarizationProvider: deepseek-official
-    summarizationModel: deepseek-v4-summary
+
+- insert:
+    - id: compaction-working-directory
+      name: '../../../packages/test-support/session-snapshot/tests/fixtures/compaction-working-directory.ts'
+
+# Fixed-budget compaction scenario: keep the recorded tool set, whose token counts the thresholds were tuned to.
+- id: tool-fs
+  config:
+    applyPatch: false

@@ -34,6 +34,9 @@ const SHARED_DENY = [
   'send_message',
   'interrupt_agent',
   'list_agents',
+  // `wait_agent` is control-plane: a delegated child reports with send_message,
+  // never by parking on another agent's inbox.
+  'wait_agent',
   // Board mutations belong to the main session; the whiteboard plugin refuses
   // every child mutation, so the child catalog drops them instead of offering
   // a tool that can only error. `whiteboard_read` stays in the keep list.
@@ -497,13 +500,13 @@ describe('dsh-tool-subagent per-child tool filter', () => {
     )
     const result = await callSubagent(ctx, { description: 'Do the thing', prompt: 'work', role: 'explorer' })
     expect(result.isError).toBe(true)
-    expect(text(result)).toContain('does not support the "toolFilter" capability')
+    expect(text(result)).toContain('does not support child tool scoping')
   })
 
   it('refuses a filter-less provider even when no filter is configured', async () => {
     const ctx = await setup({ provider: 'mock' }, { capabilities: { toolFilter: false } })
     const result = await callSubagent(ctx, { description: 'Do the thing', prompt: 'work', role: 'explorer' })
     expect(result.isError).toBe(true)
-    expect(text(result)).toContain('does not support the "toolFilter" capability')
+    expect(text(result)).toContain('does not support child tool scoping')
   })
 })

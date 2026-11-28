@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
+import type { DraftInput } from '../contract/draft-editor.ts'
 import type { RestoredDraftAttachment } from '../contract/input.ts'
 import type { ConversationSessionSlotProps } from '../contract/slots.ts'
 import { conversationPhase } from '../contract/snapshot.ts'
@@ -6,6 +7,16 @@ import { resolveActiveView } from '../view-selection.ts'
 import css from './ConversationRoot.module.css'
 
 const NO_ATTACHMENTS: readonly RestoredDraftAttachment[] = []
+
+interface StoredDraft {
+  draft: DraftInput
+  attachments: readonly RestoredDraftAttachment[]
+  incomplete: boolean
+}
+
+function draftTextOf(draft: DraftInput): string {
+  return typeof draft === 'string' ? draft : draft.text
+}
 
 function sameRestoredAttachments(
   left: readonly RestoredDraftAttachment[],
@@ -22,13 +33,13 @@ function sameRestoredAttachments(
 
 /**
  * Renders the active Session view inside the resident scrollport and keeps
- * the input draft mirrored while blank Hero chrome is visible.
+ * the input draft persisted while blank Hero chrome is visible.
  * @param props - Strict Session input/store, view ledger, and render shares.
  * @returns the active view area, or null while the Session remains blank.
  */
 export function DefaultConversationViews({
   view, useSession, useConversation, useConversationViews, useInput, inputActions, useStore, actions,
-  renderSlot, bindDraftMirror, openView, useInspectCall,
+  renderSlot, bindDraftPersistence, openView, useInspectCall,
 }: ConversationSessionSlotProps) {
   const tabs = useConversationViews(value => value)
   const inspectCall = useInspectCall(value => value)
@@ -41,43 +52,35 @@ export function DefaultConversationViews({
   const storedAttachments = useStore(s => s.draftAttachments ?? NO_ATTACHMENTS)
   const storedIncomplete = useStore(s => s.draftAttachmentsIncomplete === true)
   const viewRequest = useStore(s => s.viewRequest ?? null)
-  const lastSeeded = useRef<{
-    draft: string
-    attachments: readonly RestoredDraftAttachment[]
-    incomplete: boolean
-  } | null>(null)
+  const lastAligned = useRef<StoredDraft | null>(null)
+  const applyingSeed = useRef(false)
 
   // The mount seed and a later server-side adoption (a draft synced from
-  // another device) both fill an empty or unedited seeded composer — text,
-  // durable restored attachments, and sync-incompleteness flag — so a
-  // reverted message's media survives reload. User-edited drafts are never
-  // overwritten, so in-progress work always wins.
-  useEffect(() => {
+  // another device) both fill an empty composer or one aligned to its last
+  // persisted value. The sync binding has already decided which revision won.
+  // Do not replace browser picks that are not represented in that binding.
+  useLayoutEffect(() => {
     if (inputState.restoringDraftAttachments === true
-      || inputState.phase === 'adjudicating' || inputState.phase === 'submitting') return
-    if (lastSeeded.current !== null && inputState.draft !== lastSeeded.current.draft) {
-      lastSeeded.current = null
+      || inputState.phase === 'adjudicating' || inputState.phase === 'submitting' || inputState.phase === 'sending') return
+    const next = { draft: storedDraft, attachments: storedAttachments, incomplete: storedIncomplete }
+    const aligned = lastAligned.current
+    const matches = (value: StoredDraft): boolean => inputState.draft === draftTextOf(value.draft)
+      && inputState.attachmentIds.length === value.attachments.length
+      && (inputState.incompleteDraftAttachments === true) === value.incomplete
+    if (aligned?.draft === storedDraft && sameRestoredAttachments(aligned.attachments, storedAttachments)
+      && aligned.incomplete === storedIncomplete) return
+    if (aligned === null && matches(next)) {
+      lastAligned.current = next
+      return
     }
-    const emptyComposer = inputState.draft === ''
-      && inputState.attachmentIds.length === 0
-      && (storedDraft !== '' || storedAttachments.length > 0 || (storedIncomplete && inputState.incompleteDraftAttachments !== true))
-    const uneditedSeedUpdate = lastSeeded.current !== null
-      && inputState.draft === lastSeeded.current.draft
-      && inputState.attachmentIds.length === lastSeeded.current.attachments.length
-      && (storedDraft !== lastSeeded.current.draft
-        || !sameRestoredAttachments(storedAttachments, lastSeeded.current.attachments)
-        || storedIncomplete !== lastSeeded.current.incomplete)
-    if (emptyComposer || uneditedSeedUpdate) {
-      lastSeeded.current = {
-        draft: storedDraft,
-        attachments: storedAttachments,
-        incomplete: storedIncomplete,
-      }
-      inputActions.restoreDraft(
-        storedDraft,
-        storedAttachments,
-        storedIncomplete ? { incompleteAttachments: true } : undefined,
-      )
+    const emptyComposer = inputState.draft === '' && inputState.attachmentIds.length === 0
+    if (!emptyComposer && (aligned === null || !matches(aligned))) return
+    lastAligned.current = next
+    applyingSeed.current = true
+    try {
+      inputActions.restoreDraft(storedDraft, storedAttachments, { incompleteAttachments: storedIncomplete })
+    } finally {
+      applyingSeed.current = false
     }
   }, [
     storedDraft,
@@ -91,19 +94,16 @@ export function DefaultConversationViews({
     inputActions,
   ])
 
-  useEffect(() => {
-    const unmirror = bindDraftMirror((draft, attachments, incomplete) => {
-      const seed = lastSeeded.current
-      if (seed !== null && draft === seed.draft && sameRestoredAttachments(attachments, seed.attachments)
-        && (incomplete === true) === seed.incomplete) return
-      // A local change (including an attachment-only edit) is not a new seed.
-      lastSeeded.current = null
+  useLayoutEffect(() => {
+    const unbindDraftPersistence = bindDraftPersistence((draft, attachments = NO_ATTACHMENTS, incomplete = false) => {
+      if (applyingSeed.current) return
+      lastAligned.current = { draft, attachments, incomplete }
       actions.setDraft(draft, attachments, incomplete)
     })
-    return () => { unmirror() }
-    // The machine mirror pushes editor changes into the store; store-to-editor
-    // adoption is the seed effect above.
-  }, [actions])
+    inputActions.persistDraft()
+    return () => { unbindDraftPersistence() }
+    // The Session input owns content before this persistence writer is attached.
+  }, [inputActions])
 
   if (session.blank && conversationPhase(session, conversation) === 'blank') return null
   const viewId = view ?? active?.id

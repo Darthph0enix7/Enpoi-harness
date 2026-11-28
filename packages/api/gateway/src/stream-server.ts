@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { Deque } from '@deepseek-ai/dsh-deque'
-import { RemoteError, remoteErrorOf, type PeerScope } from '@deepseek-ai/dsh-typert-protocol'
+import { RemoteError, remoteErrorOf, type PeerScope, type RemoteUplinkWindow } from '@deepseek-ai/dsh-typert-protocol'
 import WebSocket, { WebSocketServer, type RawData } from 'ws'
 import {
   parseRemoteStreamClientMessage,
@@ -18,7 +18,7 @@ import {
  * Open one validated Remote stream for a decoded wire request on behalf of one
  * Peer. `uplink` carries the Client's items; `control` cancels the logical
  * stream, and aborting it with a Remote failure as the reason delivers that
- * failure to the Client.
+ * failure to the Client. `window` describes this stream's complete-frame inbox budget.
  */
 export type RemoteStreamOpener = (
   endpoint: string,
@@ -26,6 +26,7 @@ export type RemoteStreamOpener = (
   uplink: AsyncIterable<unknown>,
   peer: PeerScope,
   control: AbortController,
+  window: RemoteUplinkWindow,
 ) => Promise<AsyncIterable<unknown>>
 
 /** The opener one socket uses: its Peer is fixed at upgrade time. */
@@ -34,6 +35,7 @@ type BoundStreamOpener = (
   payload: unknown,
   uplink: AsyncIterable<unknown>,
   control: AbortController,
+  window: RemoteUplinkWindow,
 ) => Promise<AsyncIterable<unknown>>
 
 /** Convert an invocation or carrier failure to a stable wire value. */
@@ -50,9 +52,30 @@ function streamAuthorizationStorage(): AsyncLocalStorage<string | undefined> {
   return created
 }
 
+/** Carrier options for {@link RemoteStreamMuxServer}. */
+export interface RemoteStreamMuxServerOptions {
+  /** Interval between WebSocket Ping control frames. */
+  readonly heartbeatIntervalMs: number
+  /** Buffered uplink frame bytes one logical stream may hold before it fails. */
+  readonly streamInboxBytes: number
+  /** Queued, unwritten downlink bytes one connection may hold before its streams pause reading their sources. */
+  readonly streamOutboxBytes: number
+  /** Whether accepted connections negotiate the `permessage-deflate` extension. */
+  readonly compression: boolean
+  /** Time since the last Pong or inbound message after which a socket is terminated. */
+  readonly heartbeatTimeoutMs: number
+  /** Per-socket backlog above which the carrier closes instead of growing Host memory. */
+  readonly maxBufferedBytes: number
+}
+
 /** Own the no-server WebSocket acceptor and every active logical stream. */
 export class RemoteStreamMuxServer {
-  private readonly server = new WebSocketServer({ noServer: true })
+  private readonly server: WebSocketServer
+  private readonly heartbeatIntervalMs: number
+  private readonly streamInboxBytes: number
+  private readonly streamOutboxBytes: number
+  private readonly compression: boolean
+  private readonly maxBufferedBytes: number
   private readonly connections = new Set<Promise<void>>()
   private readonly lastPongAt = new WeakMap<WebSocket, number>()
   private readonly applicationHeartbeat = new WeakSet<WebSocket>()
@@ -63,25 +86,29 @@ export class RemoteStreamMuxServer {
   /**
    * @param open - Gateway stream dispatcher.
    * @param failure - Gateway error-to-wire mapper.
-   * @param heartbeatIntervalMs - interval between WebSocket Ping control frames
-   * (and application heartbeat frames for capable Clients); 0 disables both.
-   * @param streamInboxBytes - buffered uplink frame bytes one logical stream may hold before it fails.
-   * @param heartbeatTimeoutMs - time since the last Pong or message after which a socket is terminated.
-   * @param maxBufferedBytes - per-socket backlog above which the carrier closes instead of growing memory.
+   * @param options - heartbeat interval/timeout, uplink inbox bound, downlink backlog bounds, and compression setting for accepted connections.
    */
   constructor(
     private readonly open: RemoteStreamOpener,
     private readonly failure: RemoteStreamFailureMapper,
-    private readonly heartbeatIntervalMs: number,
-    private readonly streamInboxBytes: number,
-    heartbeatTimeoutMs: number,
-    private readonly maxBufferedBytes: number,
+    options: RemoteStreamMuxServerOptions,
   ) {
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs
+    this.streamInboxBytes = options.streamInboxBytes
+    this.streamOutboxBytes = options.streamOutboxBytes
+    this.compression = options.compression
+    this.maxBufferedBytes = options.maxBufferedBytes
     // A liveness deadline shorter than two Ping intervals would terminate
     // healthy sockets before the first response cycle can complete.
     this.heartbeatTimeoutMs = this.heartbeatIntervalMs > 0
-      ? Math.max(heartbeatTimeoutMs, this.heartbeatIntervalMs * 2)
-      : heartbeatTimeoutMs
+      ? Math.max(options.heartbeatTimeoutMs, this.heartbeatIntervalMs * 2)
+      : options.heartbeatTimeoutMs
+    this.server = new WebSocketServer({
+      noServer: true,
+      // `ws` ignores its own `threshold` option while context takeover is
+      // enabled, so the mux decides per frame in send().
+      perMessageDeflate: options.compression ? { zlibDeflateOptions: { level: 1 } } : false,
+    })
   }
 
   /**
@@ -101,12 +128,11 @@ export class RemoteStreamMuxServer {
       const release = bindPeer(websocket, peer)
       if (release === undefined) return
       this.lastPongAt.set(websocket, Date.now())
-      websocket.on('pong', () => { this.lastPongAt.set(websocket, Date.now()) })
-      websocket.on('message', () => { this.lastPongAt.set(websocket, Date.now()) })
+      const alive = (): void => { this.lastPongAt.set(websocket, Date.now()) }
       if (requestsApplicationHeartbeat(req.url)) this.applicationHeartbeat.add(websocket)
       this.startHeartbeat()
-      const bound: BoundStreamOpener = (endpoint, payload, uplink, control) =>
-        this.open(endpoint, payload, uplink, peer, control)
+      const bound: BoundStreamOpener = (endpoint, payload, uplink, control, window) =>
+        this.open(endpoint, payload, uplink, peer, control, window)
       const connection = new RemoteStreamMuxConnection(
         websocket,
         bound,
@@ -114,13 +140,17 @@ export class RemoteStreamMuxServer {
         this.streamInboxBytes,
         this.maxBufferedBytes,
         authorization,
+        this.streamOutboxBytes,
+        this.compression,
+        alive,
       )
-      const done = connection.run()
-      this.connections.add(done)
-      void done.then(() => {
-        this.connections.delete(done)
-        void release()
+      const done = connection.run().catch((error: unknown) => {
+        console.error('[api-gateway] Remote stream connection failed:', error)
+      }).then(async () => { await release() }).catch((error: unknown) => {
+        console.error('[api-gateway] Remote stream scope cleanup failed:', error)
       })
+      this.connections.add(done)
+      void done.then(() => { this.connections.delete(done) })
     })
   }
 
@@ -177,9 +207,17 @@ interface ActiveStream {
   done: Promise<void>
 }
 
+/**
+ * One WebSocket's logical streams. Every downlink frame enters one connection-wide write queue at the moment its
+ * stream's source produces it, so frames leave in production order across streams; a stream does not wait for its
+ * own previous frame to be written. Only the connection backlog pauses sources.
+ */
 class RemoteStreamMuxConnection {
   private readonly streams = new Map<string, ActiveStream>()
   private writes = Promise.resolve()
+  /** Encoded bytes queued and not yet written. */
+  private queuedBytes = 0
+  private drained: PromiseWithResolvers<void> | undefined
 
   constructor(
     private readonly socket: WebSocket,
@@ -188,13 +226,26 @@ class RemoteStreamMuxConnection {
     private readonly streamInboxBytes: number,
     private readonly maxBufferedBytes: number,
     private readonly authorization: string | undefined,
+    private readonly streamOutboxBytes: number,
+    private readonly compression: boolean,
+    private readonly alive: () => void,
   ) {}
 
+  /**
+   * Serve frames until the socket closes. A Pong, any received frame, and a
+   * downlink write that does not complete at once count as peer activity, so
+   * a congested link that delays the Pong behind data keeps its socket. A
+   * frame above the compression threshold deflates asynchronously, so its
+   * completion always counts; a write that completes at once proves nothing
+   * about the peer and does not count.
+   */
   async run(): Promise<void> {
     const closed = new Promise<void>((resolve) => {
       this.socket.once('close', resolve)
       this.socket.once('error', () => { this.socket.terminate() })
+      this.socket.on('pong', this.alive)
       this.socket.on('message', (data, isBinary) => {
+        this.alive()
         if (isBinary) {
           this.socket.close(1003, 'text messages required')
           return
@@ -207,6 +258,9 @@ class RemoteStreamMuxConnection {
       })
     })
     await closed
+    // Sources paused on the backlog resume and observe their stop.
+    this.drained?.resolve()
+    this.drained = undefined
     const active = [...this.streams.values()]
     for (const stream of active) stream.stop(new Error('Remote stream socket closed'))
     await Promise.all(active.map(stream => stream.done))
@@ -278,10 +332,21 @@ class RemoteStreamMuxConnection {
     let outcome: { readonly failed: false } | { readonly failed: true; readonly error: unknown }
     try {
       await streamAuthorizationStorage().run(this.authorization, async () => {
-        const source = await this.open(endpoint, payload, active.inbox, active.abort)
+        const source = await this.open(endpoint, payload, active.inbox, active.abort, {
+          maxBytes: this.streamInboxBytes,
+          frameOverheadBytes: Buffer.byteLength(JSON.stringify({ type: 'item', streamId, value: null }), 'utf8') - 'null'.length,
+        })
+        let written: Promise<void> = Promise.resolve()
+        let writeFailure: { readonly error: unknown } | undefined
         for await (const value of source) {
-          await this.send({ type: 'item', streamId, value })
+          if (writeFailure !== undefined) throw writeFailure.error
+          written = this.send({ type: 'item', streamId, value })
+          written.catch((error: unknown) => { writeFailure ??= { error } })
+          await this.backlogDrained(active.abort.signal)
+          // A cancelled stream stops at once; it does not wait for other streams to drain the connection backlog.
+          if (active.abort.signal.aborted) break
         }
+        if (!active.abort.signal.aborted) await written
       })
       outcome = { failed: false }
     } catch (error) {
@@ -320,16 +385,44 @@ class RemoteStreamMuxConnection {
     }
   }
 
+  /**
+   * Resolve once the connection backlog is within its bound, the socket has closed, or the stream is cancelled.
+   * @param signal - the waiting stream's cancellation.
+   */
+  private async backlogDrained(signal: AbortSignal): Promise<void> {
+    while (this.queuedBytes > this.streamOutboxBytes && this.socket.readyState === WebSocket.OPEN && !signal.aborted) {
+      this.drained ??= Promise.withResolvers<void>()
+      const cancelled = Promise.withResolvers<void>()
+      const onAbort = (): void => { cancelled.resolve() }
+      signal.addEventListener('abort', onAbort, { once: true })
+      await Promise.race([this.drained.promise, cancelled.promise])
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  /**
+   * Queue one frame behind every frame queued before it on this connection.
+   * @throws Error synchronously when the frame is not JSON serializable; nothing is queued.
+   */
   private send(message: RemoteStreamServerMessage): Promise<void> {
     let text: string
     try {
       text = JSON.stringify(message)
     } catch (cause) {
-      return Promise.reject(new Error('api gateway: Remote stream item is not JSON serializable', { cause }))
+      throw new Error('api gateway: Remote stream item is not JSON serializable', { cause })
+    }
+    const bytes = Buffer.byteLength(text, 'utf8')
+    this.queuedBytes += bytes
+    const settled = (): void => {
+      this.queuedBytes -= bytes
+      if (this.queuedBytes > this.streamOutboxBytes) return
+      this.drained?.resolve()
+      this.drained = undefined
     }
     const frameBytes = Buffer.byteLength(text, 'utf8')
     const delivery = this.writes.then(() => new Promise<void>((resolve, reject) => {
       if (this.socket.readyState !== WebSocket.OPEN) {
+        settled()
         reject(new Error('api gateway: Remote stream socket is closed'))
         return
       }
@@ -337,6 +430,7 @@ class RemoteStreamMuxConnection {
         // No backlog can fit a single frame larger than the whole ceiling.
         // Reject the frame so its pump can deliver a failure for the logical
         // stream instead of discarding the physical generation.
+        settled()
         reject(new Error(
           `api gateway: Remote stream frame exceeded ${String(this.maxBufferedBytes)} buffered bytes`,
         ))
@@ -346,14 +440,28 @@ class RemoteStreamMuxConnection {
         // A Client that cannot drain the downlink would otherwise grow Host
         // memory without bound. Close with an existing carrier-failure code so
         // the ordinary reconnect policy (with its climbing backoff) applies.
+        settled()
         this.socket.close(1011, 'Remote stream backpressure exceeded')
         reject(new Error('api gateway: Remote stream backpressure exceeded'))
         return
       }
-      this.socket.send(text, (error) => {
-        if (error) reject(error)
-        else resolve()
+      let queued = false
+      this.socket.send(text, {
+        compress: this.compression && text.length >= 1024,
+      }, (error) => {
+        settled()
+        if (error) {
+          reject(error)
+          return
+        }
+        if (queued) this.alive()
+        resolve()
       })
+      // Read after send(): buffered bytes mean the write did not complete at
+      // once, so its completion counts as peer activity. For a compressed frame
+      // the buffered bytes include ws's deflate queue, not just the TCP send
+      // buffer.
+      queued = this.socket.bufferedAmount > 0
     }))
     this.writes = delivery.catch(() => undefined)
     return delivery
@@ -504,22 +612,4 @@ function rawText(data: RawData): string {
   if (Array.isArray(data)) return Buffer.concat(data).toString('utf8')
   if (data instanceof ArrayBuffer) return Buffer.from(data).toString('utf8')
   return Buffer.from(data).toString('utf8')
-}
-
-/**
- * Reject an upgrade without transferring socket ownership to ws.
- * @param socket - carrier socket that receives the HTTP rejection.
- * @param status - authentication or browser-trust rejection status.
- */
-export function rejectRemoteStreamUpgrade(socket: Duplex, status: 401 | 403): void {
-  const reason = status === 401 ? 'Unauthorized' : 'Forbidden'
-  const body = reason.toLowerCase()
-  socket.end([
-    `HTTP/1.1 ${String(status)} ${reason}`,
-    'Connection: close',
-    'Content-Type: text/plain; charset=utf-8',
-    `Content-Length: ${String(Buffer.byteLength(body))}`,
-    '',
-    body,
-  ].join('\r\n'))
 }

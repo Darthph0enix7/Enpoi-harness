@@ -272,9 +272,15 @@ export async function captureWorker(artifact = false): Promise<Capture> {
       if (found === undefined) throw new Error('worker agent is missing')
       return found
     }
-    const execute = (name: string, signal: AbortSignal = AbortSignal.timeout(2500)) => agent().ctx.tools.execute({
-      name, arguments: { query: 'fixture' }, callId: brandString<ToolCallId>(randomUUID()), agent: agent(), signal,
-    })
+    const execute = async (name: string, signal: AbortSignal = AbortSignal.timeout(2500)) => {
+      const batch = await agent().ctx.tools.execute({
+        calls: [{ type: 'tool-call', id: brandString<ToolCallId>(randomUUID()), name, arguments: JSON.stringify({ query: 'fixture' }) }],
+        agent: agent(), signal,
+      })
+      const outcome = batch.results[0]
+      if (outcome === undefined) throw new Error(`tool batch omitted a result for ${name}`)
+      return outcome.result
+    }
     const ok = (value: Awaited<ReturnType<typeof execute>>) => !('error' in value)
     const until = async (predicate: () => boolean): Promise<void> => {
       for (let i = 0; i < 200; i++) { if (predicate()) return; await delay(10) }

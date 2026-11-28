@@ -10,7 +10,8 @@
 import z from '@deepseek-ai/schemastery'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { STREAM_CUT_CODE } from './assembler.ts'
-import { EMPTY_RESPONSE_CODE, STREAM_CLOSED_CODE } from './error.ts'
+import { EMPTY_RESPONSE_CODE, RETRY_CODE_CHOICES, STREAM_CLOSED_CODE } from './error.ts'
+import type { BuiltinLlmFailureCode } from './error.ts'
 
 const DEFAULT_MAX_RETRIES = 5
 const DEFAULT_INITIAL_DELAY_MS = 500
@@ -33,7 +34,7 @@ export const POLICY_REFUSAL_CODE = 'POLICY_REFUSAL'
 /** Terminal failure code for a chain whose eligible links have already failed. */
 export const MODEL_CHAIN_EXHAUSTED_CODE = 'MODEL_CHAIN_EXHAUSTED'
 
-const DEFAULT_RETRYABLE_CODES = Object.freeze([
+const DEFAULT_RETRYABLE_CODES: readonly (BuiltinLlmFailureCode | typeof STREAM_CUT_CODE)[] = Object.freeze([
   EMPTY_RESPONSE_CODE,
   // A stream cut (truncated tool-call arguments, or a truncated answer) is a
   // provider-side failure, so a retried step restarts cleanly on the next link.
@@ -132,9 +133,11 @@ export interface ResolvedAlwaysRetryPolicy extends ResolvedRetryBackoff {
 /** Immutable provider policy captured when its adapter route is registered. */
 export type ResolvedRetryPolicy = ResolvedNormalRetryPolicy | ResolvedAlwaysRetryPolicy
 
+// Field bounds live in the schema so settings forms can read them; resolveRetryPolicy
+// additionally enforces the cross-field rules no field bound expresses.
 const backoffSchema: z<BackoffConfig> = z.object({
-  initialDelayMs: z.number().max(MAX_TIMER_DELAY_MS).default(DEFAULT_INITIAL_DELAY_MS),
-  maxDelayMs: z.number().max(MAX_TIMER_DELAY_MS).default(DEFAULT_MAX_DELAY_MS),
+  initialDelayMs: z.number().min(Number.MIN_VALUE).max(MAX_TIMER_DELAY_MS).default(DEFAULT_INITIAL_DELAY_MS),
+  maxDelayMs: z.number().min(Number.MIN_VALUE).max(MAX_TIMER_DELAY_MS).default(DEFAULT_MAX_DELAY_MS),
   jitterRatio: z.number().min(0).max(1).default(DEFAULT_JITTER_RATIO),
 })
 
@@ -149,7 +152,10 @@ const guardSchema: z<RetryGuardConfig> = z.object({
 const normalPolicySchema: z<NormalRetryPolicyConfig> = z.object({
   mode: z.const('normal').required(),
   maxRetries: z.number().step(1).min(0).max(Number.MAX_SAFE_INTEGER).default(DEFAULT_MAX_RETRIES),
-  retryableCodes: z.array(z.string()).default([...DEFAULT_RETRYABLE_CODES]),
+  // The constant branches publish the built-in choices to settings forms; the
+  // string branch admits codes that other providers raise.
+  retryableCodes: z.array(z.union([...RETRY_CODE_CHOICES.map(code => z.const(code)), z.string().min(1)]))
+    .min(1).default([...DEFAULT_RETRYABLE_CODES]),
   backoff: backoffSchema,
   guard: guardSchema,
 })

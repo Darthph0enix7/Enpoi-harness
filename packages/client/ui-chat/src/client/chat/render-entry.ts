@@ -23,11 +23,30 @@ export function maskChatEntries(
   return grouped.entries.flatMap<ChatRenderEntry>((entry) => {
     if (entry.kind === 'node') return visibleKeys.has(entry.key) ? [entry] : []
     const members = grouped.groupSource(entry.key).getSnapshot()?.members
-    if (members === undefined) return []
+    // A group root can publish one frame before its snapshot. Keep the group
+    // (fail open) instead of dropping every one of its live members; the next
+    // publication applies the mask. A member inside a revert range can flash
+    // for that single frame, which is the cheaper failure: without the members
+    // there is nothing to mask, and hiding the root costs the whole live group.
+    if (members === undefined) return [entry]
     const visibleMembers = members.filter(member => visibleKeys.has(member.key))
     if (visibleMembers.length === 0) return []
     return visibleMembers.length === members.length ? [entry] : [{ ...entry, visibleMembers }]
   })
+}
+
+/**
+ * Whether the mounted render entries reach the transcript tail. Pending
+ * submission echoes belong after the true tail; under virtualization a window
+ * scrolled away from the tail must not grow a tail-shaped echo at its bottom.
+ * @param entries - the complete render list.
+ * @param mounted - the entries currently rendered (the window when virtualized).
+ * @returns whether the last rendered entry is the transcript's last entry.
+ */
+export function isMountedAtTranscriptTail(
+  entries: readonly ChatRenderEntry[], mounted: readonly ChatRenderEntry[],
+): boolean {
+  return entries.at(-1) === mounted.at(-1)
 }
 
 /**

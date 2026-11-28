@@ -2,9 +2,8 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { Context, FiberState, Service, resolveConfig } from '@deepseek-ai/cordis'
-import { entryListSchema, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
-import yaml from 'js-yaml'
+import { Context, FiberState, Service } from '@deepseek-ai/cordis'
+import { parseEntryYaml, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import type { Entry, EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-hmr'
 import { composeEntries, loadProfileDirectory, readProfilePatches, reconcileProfilePatches, type Profile } from '@deepseek-ai/dsh-app-boot'
@@ -133,17 +132,30 @@ export class ConfigEditor extends Service {
   configuration(): Array<{ entry: Entry; inherited: Record<string, unknown>; override: Record<string, unknown> }> {
     const profile = this.ownerContext.profileContext
     const loaded = loadProfileDirectory('dsh', profile.dir, profile.installAnchor)
+    const entries = this.entries()
+    // An own config key can replace inherited config even when its value is undefined.
+    const overridden = new Set(loaded.patches.filter(patch => patch.insert === undefined && Object.hasOwn(patch, 'config')).map(patch => patch.id))
+    const composed = new Map<string, EntryOptions>()
+    if (entries.some(entry => !overridden.has(entry.options.id))) {
+      for (const row of flatten(composeEntries([...loaded.layers.map(layer => layer.patches), loaded.patches]))) {
+        if (!composed.has(row.id)) composed.set(row.id, row)
+      }
+    }
+    // Both values depend only on the composed profile and the entry id, so each
+    // id is composed once per profile generation and cloned per read.
     let values = this.valuesByProfile.get(loaded)
     if (values === undefined) {
       values = new Map()
       this.valuesByProfile.set(loaded, values)
     }
-    return this.entries().map((entry) => {
+    return entries.map((entry) => {
       const id = entry.options.id
       let entryValues = values.get(id)
       if (entryValues === undefined) {
         entryValues = {
-          inherited: this.inherited(entry, loaded),
+          inherited: overridden.has(id)
+            ? this.inherited(entry, loaded)
+            : structuredClone((composed.get(id)?.config ?? {}) as Record<string, unknown>),
           override: structuredClone((loaded.patches.findLast(
             row => row.id === id && row.config !== undefined,
           )?.config ?? {}) as Record<string, unknown>),
@@ -228,17 +240,17 @@ export class ConfigEditor extends Service {
         document.add(document.createNode({ insert: [{ id: row.id, name: row.name, config: row.config }] }))
         const profile = this.ownerContext.profileContext
         const loaded = loadProfileDirectory('dsh', profile.dir, profile.installAnchor)
-        const patches = readProfilePatches('dsh', profile, { ...loaded, patches: yaml.load(String(document), { schema: entryListSchema }) as PatchOptions[] })
+        const patches = readProfilePatches('dsh', profile, { ...loaded, patches: parseEntryYaml(String(document)) as PatchOptions[] })
         const effective = flatten(composeEntries([patches])).find(candidate => candidate.id === row.id)
         if (effective === undefined || !isDeepStrictEqual(effective.config ?? {}, row.config)) {
           throw new Error(`config-editor: inserted row "${row.id}" did not compose as declared`)
         }
         await writeFileAtomic(path, String(document), { mode: 0o600 })
         try {
-          await reconcileProfilePatches(this.ownerContext.root, patches, 'dsh', [row.id])
+          await reconcileProfilePatches(this.ownerContext[Context.root], patches, 'dsh', [row.id])
         } catch (error) {
           await writeFileAtomic(path, before, { mode: 0o600 })
-          await reconcileProfilePatches(this.ownerContext.root, readProfilePatches('dsh', profile), 'dsh')
+          await reconcileProfilePatches(this.ownerContext[Context.root], readProfilePatches('dsh', profile), 'dsh')
           throw error
         }
       })
@@ -295,15 +307,15 @@ export class ConfigEditor extends Service {
         if (!found) throw new Error(`config-editor: profile row "${id}" is not removable from this document`)
         const profile = this.ownerContext.profileContext
         const loaded = loadProfileDirectory('dsh', profile.dir, profile.installAnchor)
-        const patches = readProfilePatches('dsh', profile, { ...loaded, patches: yaml.load(String(document), { schema: entryListSchema }) as PatchOptions[] })
+        const patches = readProfilePatches('dsh', profile, { ...loaded, patches: parseEntryYaml(String(document)) as PatchOptions[] })
         const remaining = flatten(composeEntries([patches])).find(candidate => candidate.id === id)
         if (remaining !== undefined) throw new Error(`config-editor: row "${id}" is still composed by another layer`)
         await writeFileAtomic(path, String(document), { mode: 0o600 })
         try {
-          await reconcileProfilePatches(this.ownerContext.root, patches, 'dsh')
+          await reconcileProfilePatches(this.ownerContext[Context.root], patches, 'dsh')
         } catch (error) {
           await writeFileAtomic(path, before, { mode: 0o600 })
-          await reconcileProfilePatches(this.ownerContext.root, readProfilePatches('dsh', profile), 'dsh')
+          await reconcileProfilePatches(this.ownerContext[Context.root], readProfilePatches('dsh', profile), 'dsh')
           throw error
         }
       })
@@ -345,7 +357,7 @@ export class ConfigEditor extends Service {
         const probe = structuredClone((entry.options.config ?? {}) as Record<string, unknown>)
         if (isDeepStrictEqual(candidateOf(probe, loadInherited()), probe)) return
         const beforePatches = readProfilePatches('dsh', this.ownerContext.profileContext)
-        await reconcileProfilePatches(this.ownerContext.root, beforePatches, 'dsh')
+        await reconcileProfilePatches(this.ownerContext[Context.root], beforePatches, 'dsh')
         if (!this.entries().includes(entry)) throw new Error('Configuration entry changed during reload')
         const current = structuredClone((entry.options.config ?? {}) as Record<string, unknown>)
         const inherited = loadInherited()
@@ -353,8 +365,7 @@ export class ConfigEditor extends Service {
         if (isDeepStrictEqual(next, current)) return
         const fiber = entry.fiber
         if (fiber.state !== FiberState.ACTIVE) throw new Error('Configuration plugin is no longer active')
-        const resolved: unknown = fiber.ctx.waterfall(fiber, 'internal/config', next, () => next)
-        resolveConfig(fiber.runtime as NonNullable<typeof fiber.runtime>, resolved)
+        fiber.resolveConfig(next)
         let before: string
         try { before = await readFile(path, 'utf8') }
         catch (error) {
@@ -387,17 +398,17 @@ export class ConfigEditor extends Service {
         } })
         const profile = this.ownerContext.profileContext
         const loaded = loadProfileDirectory('dsh', profile.dir, profile.installAnchor)
-        const patches = readProfilePatches('dsh', profile, { ...loaded, patches: yaml.load(String(document), { schema: entryListSchema }) as PatchOptions[] })
+        const patches = readProfilePatches('dsh', profile, { ...loaded, patches: parseEntryYaml(String(document)) as PatchOptions[] })
         const effective = flatten(composeEntries([patches])).find(row => row.id === entry.options.id)
         if (!isDeepStrictEqual(effective?.config ?? {}, next)) {
           throw new Error(`Configuration for "${entry.options.id}" is overridden by a home patch or command-line overlay`)
         }
         await writeFileAtomic(path, String(document), { mode: 0o600 })
         try {
-          await reconcileProfilePatches(this.ownerContext.root, patches, 'dsh', [entry.options.id])
+          await reconcileProfilePatches(this.ownerContext[Context.root], patches, 'dsh', [entry.options.id])
         } catch (error) {
           await writeFileAtomic(path, before, { mode: 0o600 })
-          await reconcileProfilePatches(this.ownerContext.root, beforePatches, 'dsh')
+          await reconcileProfilePatches(this.ownerContext[Context.root], beforePatches, 'dsh')
           throw error
         }
       })

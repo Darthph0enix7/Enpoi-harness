@@ -3,14 +3,13 @@
  * dependencies activate and exposes the mount operation used by the web boot
  * kernel after the complete client roster settles.
  */
-import { createElement, useLayoutEffect, useState, type ReactNode } from 'react'
-import { flushSync } from 'react-dom'
-import { createRoot, hydrateRoot, type Root } from 'react-dom/client'
+import { createElement, type ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import { createSlotRenderer } from './scoped-slots.tsx'
-import { buildRenderApp } from './app.tsx'
 import { RootErrorBoundary } from './root-boundary.tsx'
 import { SlotRegistry } from './registry.ts'
+import { UiRenderer } from './renderer.ts'
+import type { OwnerOf, SlotMap } from '@deepseek-ai/dsh-client-ui-slots'
 
 export { SlotRegistry } from './registry.ts'
 export type { RootOwnerProps } from './registry.ts'
@@ -50,23 +49,11 @@ declare module '@deepseek-ai/cordis' {
 }
 
 /** Services required before application assembly. */
-export const inject: string[] = []
+export const inject: string[] = ['modules']
 
 interface BootSnapshot {
   className: string
   html: string
-}
-
-/** Hydrate the kernel-owned loading DOM before replacing it with the application. */
-function BootHandoff(props: { app: () => ReactNode; boot: BootSnapshot }): ReactNode {
-  const [ready, setReady] = useState(false)
-  useLayoutEffect(() => { setReady(true) }, [])
-  if (ready) return props.app()
-  return createElement('div', {
-    className: props.boot.className,
-    'data-dsh-boot': '',
-    dangerouslySetInnerHTML: { __html: props.boot.html },
-  })
 }
 
 /** Render the application factory inside React so its failures land in the boundary. */
@@ -85,64 +72,83 @@ function mountFallback(boot: BootSnapshot | undefined): ReactNode {
 }
 
 /**
- * Mount React while preserving the framework-free boot DOM through hydration.
- * Both arms sit under the root boundary, so a fatal render error keeps a
- * visible surface mounted instead of collapsing the page to its background.
- */
-function mountApp(container: HTMLElement, app: () => ReactNode): Root {
-  const boot = container.querySelector<HTMLElement>(':scope > [data-dsh-boot]')
-  if (boot !== null) {
-    const snapshot = { className: boot.className, html: boot.innerHTML }
-    return hydrateRoot(container, createElement(
-      RootErrorBoundary,
-      { fallback: mountFallback(snapshot) },
-      createElement(BootHandoff, { app, boot: snapshot }),
-    ))
-  }
-  const root = createRoot(container)
-  flushSync(() => {
-    root.render(createElement(
-      RootErrorBoundary,
-      { fallback: mountFallback(undefined) },
-      createElement(Application, { app }),
-    ))
-  })
-  return root
-}
-
-/**
  * Install the slot renderer and provide the application mount face.
  * @param ctx - Plugin context.
  */
 export function apply(ctx: Context): void {
   const slots = new SlotRegistry(ctx)
   slots.install(createSlotRenderer())
-  ctx.reflect.provide('uiRenderer', {
+  let activeBootSnapshot: BootSnapshot | undefined
+  const wrappedSlots = Object.create(slots) as SlotRegistry
+  const wrappedRenderSlot: SlotRegistry['renderSlot'] = <K extends keyof SlotMap & string>(
+    key: K,
+    owner: OwnerOf<K>,
+  ) => {
+    if (key === 'root') {
+      return createElement(
+        RootErrorBoundary,
+        { fallback: mountFallback(activeBootSnapshot) },
+        createElement(Application, { app: () => slots.renderSlot(key, owner) }),
+      )
+    }
+    return slots.renderSlot(key, owner)
+  }
+  wrappedSlots.renderSlot = wrappedRenderSlot
+  const wrappedCtx = Object.create(ctx, { slots: { value: wrappedSlots } }) as Context
+  const renderer = new UiRenderer(wrappedCtx)
+  let pendingCancel: (() => void) | undefined
+  let disposed = false
+  const service: UiRendererService = {
     mount: (container: HTMLElement): (() => void) => {
-      let root: Root | undefined
-      const attach = (): void => {
-        if (root !== undefined) return
-        root = mountApp(container, buildRenderApp({ ctx }))
+      if (disposed) return renderer.mount(container)
+      if (pendingCancel !== undefined) throw new Error('renderer: application is already mounted')
+      const boot = container.querySelector<HTMLElement>(':scope > [data-dsh-boot]')
+      activeBootSnapshot = boot === null ? undefined : { className: boot.className, html: boot.innerHTML }
+      if (slots.entries('root').length > 0) {
+        try {
+          const innerUnmount = renderer.mount(container)
+          return () => {
+            innerUnmount()
+            activeBootSnapshot = undefined
+          }
+        } catch (error) {
+          activeBootSnapshot = undefined
+          throw error
+        }
       }
       // Renderer replacement (a rebuilt-entry reload) remounts through a fresh
       // SlotRegistry while the shell's 'root' registration is still being
       // re-applied by its own fiber: rendering now would trip the renderSlot
       // boot-order guard inside React and unmount the whole application. Wait
       // for the declaration instead; the first boot has it registered already.
-      let unsubscribe = (): void => {}
-      if (slots.entries('root').length > 0) {
-        attach()
-      } else {
-        unsubscribe = slots.subscribe('root', () => {
-          if (slots.entries('root').length === 0) return
-          unsubscribe()
-          attach()
-        })
-      }
-      return () => {
+      let innerUnmount: (() => void) | undefined
+      let unmounted = false
+      const unsubscribe = slots.subscribe('root', () => {
+        if (unmounted || disposed || slots.entries('root').length === 0) return
         unsubscribe()
-        root?.unmount()
+        if (pendingCancel === cancelPending) pendingCancel = undefined
+        innerUnmount = renderer.mount(container)
+      })
+      const cancelPending = (): void => {
+        unsubscribe()
+        if (pendingCancel === cancelPending) pendingCancel = undefined
+      }
+      pendingCancel = cancelPending
+      return () => {
+        unmounted = true
+        cancelPending()
+        innerUnmount?.()
+        activeBootSnapshot = undefined
       }
     },
-  })
+  }
+  ctx.effect(function* () {
+    yield ctx.effect(() => () => {
+      disposed = true
+      pendingCancel?.()
+      renderer.dispose()
+      activeBootSnapshot = undefined
+    }, 'ui-renderer: application lifetime')
+    yield ctx.reflect.provide('uiRenderer', service)
+  }, 'ui-renderer: service lifetime')
 }

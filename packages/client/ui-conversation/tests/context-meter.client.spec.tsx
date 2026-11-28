@@ -81,6 +81,20 @@ describe('ContextMeter', () => {
     expect(view.queryByRole('dialog')).toBeNull()
   })
 
+  it('renders its reading tooltip outside the composer subtree', () => {
+    vi.useFakeTimers()
+    try {
+      const view = meter({ contextPressure: { pressureTokens: 32_000, contextWindow: 128_000 } })
+      fireEvent.pointerEnter(view.getByRole('button', { name: '上下文已用 25%' }))
+      act(() => { vi.advanceTimersByTime(200) })
+      const tooltip = view.getByRole('tooltip')
+      expect(view.container.contains(tooltip)).toBe(false)
+      expect(document.body.contains(tooltip)).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('lets each locale own the headline word order around the reading', () => {
     const values = {
       contextPressure: { pressureTokens: 32_000, contextWindow: 128_000 },
