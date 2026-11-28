@@ -154,9 +154,9 @@ describe.skipIf(process.platform === 'win32')('Web sidebar terminal', () => {
       .toBe('rgb(21, 21, 23)')
     expect(await defaults()).toEqual(applicationDefaults)
     await command(page, "printf '\\033]110\\007\\033]111\\007\\033]112\\007'")
-    await expect.poll(defaults).toEqual({ foreground: 'rgb(249, 250, 251)', background: 'rgb(21, 21, 23)' })
+    await expect.poll(defaults).toEqual({ foreground: 'rgb(249, 250, 251)', background: 'rgba(21, 21, 23, 0)' })
     await selectTerminalTheme(page, 'Light')
-    await expect.poll(defaults).toEqual({ foreground: 'rgb(15, 17, 21)', background: 'rgb(255, 255, 255)' })
+    await expect.poll(defaults).toEqual({ foreground: 'rgb(15, 17, 21)', background: 'rgba(255, 255, 255, 0)' })
 
     const cursorColors = () => screen.locator('.xterm-cursor').evaluate((cursor) => {
       const style = getComputedStyle(cursor)
@@ -219,15 +219,20 @@ describe.skipIf(process.platform === 'win32')('Web sidebar terminal', () => {
       }
     })
 
+    // enpoi: the emulator paints transparent over the surface fill (the fork's
+    // look); the transparent background keeps the surface's channels so xterm's
+    // contrast floor still measures the real surface, and the underlay stays
+    // fully transparent so the glass shows through.
+    const UNDERLAY = 'rgba(0, 0, 0, 0)'
     const light = await readColors()
-    expect(light.viewport).toBe(light.surface)
-    expect(light.underlay).toBe(light.surface)
+    expect(light.viewport).toBe('rgba(255, 255, 255, 0)')
+    expect(light.underlay).toBe(UNDERLAY)
     await terminal.screenshot({ path: `${shots}/theme-light.png`, animations: 'disabled' })
     await selectTerminalTheme(page, 'Dark')
     await expect.poll(async () => (await readColors()).viewport).not.toBe(light.viewport)
     const dark = await readColors()
-    expect(dark.viewport).toBe(dark.surface)
-    expect(dark.underlay).toBe(dark.surface)
+    expect(dark.viewport).toBe('rgba(21, 21, 23, 0)')
+    expect(dark.underlay).toBe(UNDERLAY)
     expect(dark.foreground).not.toBe(light.foreground)
     await terminal.screenshot({ path: `${shots}/theme-dark.png`, animations: 'disabled' })
     await selectTerminalTheme(page, 'Light')

@@ -28,8 +28,9 @@ it('preserves indexed, extended and default application colors while updating DS
   h.theme.update('#151517', '#f9fafb')
   expect(h.options.theme).toMatchObject({
     red: '#00ff00', foreground: '#abcdef', background: '#123456', cursor: '#aa0000',
-    selectionBackground: '#f9fafb', selectionForeground: '#151517',
   })
+  expect(h.options.theme).not.toHaveProperty('selectionBackground')
+  expect(h.options.theme).not.toHaveProperty('selectionForeground')
   expect(h.options.theme?.extendedAnsi?.[0]).toBe('#ff0000')
   expect(h.options.theme?.extendedAnsi?.[239]).toBe('#123456')
   const previous = h.options.theme
@@ -53,7 +54,7 @@ it('restores selected entries, all indexed colors and special colors to the curr
   expect(h.options.theme).not.toHaveProperty('green')
   for (const code of [110, 111, 112]) h.send(code)
   expect(h.theme.cursor).toBe('#f9fafb')
-  expect(h.options.theme).toMatchObject({ background: '#151517', foreground: '#f9fafb', cursor: '#f9fafb' })
+  expect(h.options.theme).toMatchObject({ background: 'rgba(21, 21, 23, 0)', foreground: '#f9fafb', cursor: '#f9fafb' })
 })
 
 it.each([
@@ -81,5 +82,5 @@ it('ignores invalid palette indices without losing valid pairs in the same comma
   h.send(4, '-1;#ffffff;256;#ffffff;x;#ffffff;1.5;#ffffff;;#ffffff;01;#010203')
   h.theme.update('#000000', '#ffffff')
   expect(h.options.theme?.red).toBe('#010203')
-  expect(Object.keys(h.options.theme!)).toHaveLength(8)
+  expect(Object.keys(h.options.theme!)).toHaveLength(5)
 })

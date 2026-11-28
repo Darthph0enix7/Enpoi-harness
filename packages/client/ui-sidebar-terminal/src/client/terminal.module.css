@@ -1,7 +1,13 @@
-.root { display: flex; flex: 1; flex-direction: column; box-sizing: border-box; height: 100%; min-height: 0; padding-top: 8px; color: var(--dsw-alias-label-primary); font-size: 13px; }
-.screen { flex: 1; min-height: 0; min-width: 0; overflow: hidden; padding: 8px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); }
-.screen :global(.xterm) { height: 100%; }
-.screen :global(.xterm-viewport) { background: var(--dsw-alias-bg-base); }
+.root { display: flex; flex: 1; flex-direction: column; box-sizing: border-box; height: 100%; min-height: 0; color: var(--dsw-alias-label-primary); font-size: 13px; }
+/* enpoi: the fork's terminal page tab row. The rail presentation hides the
+   docking kit's strip, so the terminal page draws its own chips here. */
+.tabs { display: flex; flex: none; align-items: center; gap: 2px; height: 34px; padding: 0 6px; border-bottom: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-base); user-select: none; }
+.screen { flex: 1; min-height: 0; min-width: 0; overflow: hidden; padding: 6px 8px 4px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); }
+/* enpoi: the fork's host geometry; the emulator itself paints transparent. */
+.screen :global(.xterm),
+.screen :global(.xterm-viewport),
+.screen :global(.xterm-screen) { height: 100% !important; }
+.screen :global(.xterm-viewport) { background: transparent; }
 .status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 5px 12px; background: var(--dsw-alias-bg-l2); }
 .error { margin: 0; padding: 10px 12px; overflow-wrap: anywhere; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-l2); }
 .empty { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 16px; min-height: 0; padding: 24px; overflow: auto; text-align: center; }

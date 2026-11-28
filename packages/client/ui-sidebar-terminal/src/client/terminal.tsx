@@ -29,14 +29,104 @@ function clampDockHeight(px: number, viewportHeight: number): number {
 /** Standard sidebar owner share plus terminal model and localized copy. */
 export type TerminalBodyProps = PropsRuntime<'sidebar.right.pane.tab'> & PropsLocale<'sidebarTerminal'> & InjectFace<TerminalBodyInjected>
 
+/** Sidebar tab-strip chip status: the same running/connecting/ended vocabulary the dock uses. */
+function chipStatus(state: TerminalViewState | undefined): string {
+  if (state?.info?.state === 'exited') return 'exited'
+  if (state?.issue !== undefined || state?.phase === 'failed') return 'error'
+  if (state?.info?.state === 'running') return 'running'
+  return 'connecting'
+}
+
+/** One chip of the terminal page's own tab strip; its own hook keeps its name and dot live. */
+function TerminalChip({ terminalKey, active, useTerminal, t, onActivate, onClose }: {
+  readonly terminalKey: string
+  readonly active: boolean
+  readonly useTerminal: TerminalBodyProps['useTerminal']
+  readonly t: TerminalBodyProps['t']
+  readonly onActivate: () => void
+  readonly onClose: () => void
+}): ReactNode {
+  const title = useTerminal(terminalKey, state => state?.info?.title ?? state?.title) ?? t('title')
+  const status = chipStatus(useTerminal(terminalKey))
+  return (
+    <div className={active ? `${dockCss.tab} ${dockCss.tabActive}` : dockCss.tab} data-enpoi-terminal-tab-row={terminalKey}>
+      <button
+        type="button"
+        className={dockCss.tabPick}
+        data-enpoi-terminal-tab={terminalKey}
+        aria-pressed={active}
+        onClick={onActivate}
+      >
+        <span className={dockCss.dot} data-status={status} aria-hidden="true" />
+        <span className={dockCss.tabTitle}>{title}</span>
+      </button>
+      <button
+        type="button"
+        className={dockCss.tabClose}
+        aria-label={t('dockClose', { title })}
+        data-enpoi-terminal-close={terminalKey}
+        onClick={onClose}
+      >
+        <IconCloseFillRegular size={12} />
+      </button>
+    </div>
+  )
+}
+
+/**
+ * enpoi: the terminal page's tab row. The rail presentation hides the docking
+ * kit's strip, so the page owns the list, the close controls and the new control
+ * exactly as the fork's terminal page did. Every chip is one sidebar terminal
+ * occurrence in this Session.
+ */
+function TerminalTabs({ tabs, activeId, useTerminal, openTerminal, closeTerminal, activateTerminal, t }: {
+  readonly tabs: readonly string[]
+  readonly activeId: string
+  readonly useTerminal: TerminalBodyProps['useTerminal']
+  readonly openTerminal: TerminalBodyProps['openTerminal']
+  readonly closeTerminal: TerminalBodyProps['closeTerminal']
+  readonly activateTerminal: TerminalBodyProps['activateTerminal']
+  readonly t: TerminalBodyProps['t']
+}): ReactNode {
+  return (
+    <div className={css.tabs} data-enpoi-terminal-tabbar="panel">
+      <div className={dockCss.tabList}>
+        {tabs.map(terminalKey => (
+          <TerminalChip
+            key={terminalKey}
+            terminalKey={terminalKey}
+            active={terminalKey === activeId}
+            useTerminal={useTerminal}
+            t={t}
+            onActivate={() => { activateTerminal(terminalKey) }}
+            onClose={() => { closeTerminal(terminalKey) }}
+          />
+        ))}
+      </div>
+      <Tooltip label={t('newTab')} side="bottom" delayMs={400}>
+        <button
+          type="button"
+          className={dockCss.iconButton}
+          aria-label={t('newTab')}
+          data-enpoi-terminal-new="panel"
+          onClick={openTerminal}
+        >
+          <IconPlusOutlineMedium size={14} />
+        </button>
+      </Tooltip>
+    </div>
+  )
+}
+
 /**
  * Render the retained terminal with the application theme.
- * @param props - sidebar occurrence, model lookup and translated copy.
- * @returns the terminal screen and any pending or exceptional state.
+ * @param props - sidebar occurrence, model lookup, tab list and translated copy.
+ * @returns the terminal tab strip, the screen and any pending or exceptional state.
  */
-export function TerminalBody({ useTabInfo, useTerminal, useTheme, view, t }: TerminalBodyProps): ReactNode {
+export function TerminalBody({ useTabInfo, useTerminal, useTerminalTabs, useTheme, view, openTerminal, closeTerminal, activateTerminal, t }: TerminalBodyProps): ReactNode {
   const { tab } = useTabInfo()
   const theme = useTheme(value => value)
+  const tabs = useTerminalTabs(list => list)
   const model = view(tab.id)
   const state = useTerminal(tab.id)
   useEffect(() => model.mount(), [model])
@@ -46,7 +136,17 @@ export function TerminalBody({ useTabInfo, useTerminal, useTheme, view, t }: Ter
     onClick={() => { tab.actions.openTab('terminal', { replaceTab: true }) }}>
     {t('new')}
   </Button>
+  const strip = <TerminalTabs
+    tabs={tabs}
+    activeId={tab.id}
+    useTerminal={useTerminal}
+    openTerminal={openTerminal}
+    closeTerminal={closeTerminal}
+    activateTerminal={activateTerminal}
+    t={t}
+  />
   if (state.issue === 'missingTerminal') return <section className={css.root} data-sidebar-terminal>
+    {strip}
     <div className={css.empty}>
       <svg width="36" height="36" viewBox="0 0 28 28" fill="none" aria-hidden="true">
         <rect x="3" y="5" width="22" height="19" rx="3" fill="#17191d" />
@@ -68,6 +168,7 @@ export function TerminalBody({ useTabInfo, useTerminal, useTheme, view, t }: Ter
   const readOnly = state.phase === 'connected' && state.info?.state === 'running' && !state.writable
   return (
     <section className={css.root} data-sidebar-terminal>
+      {strip}
       {(status !== undefined || retry || readOnly) && <div className={css.status} role="status">
         {status}
         {readOnly && <>{t('readonly')} <Button variant="outline" size="sm" onClick={() => { model.connect() }}>{t('control')}</Button></>}
@@ -116,9 +217,14 @@ export function TerminalScreen({ state, model, visible, label, theme }: Terminal
 
   useLayoutEffect(() => {
     const node = element.current!
+    // enpoi: the fork's look — a transparent emulator over the surface fill and
+    // xterm's stock translucent selection. The contrast floor stays: the merged
+    // product follows a light scheme too, where stock bright ANSI would vanish.
     const xterm = new Terminal({
-      minimumContrastRatio: 4.5, cursorBlink: true, fontSize: current.current.fontSize, fontFamily: current.current.fontFamily,
+      minimumContrastRatio: 4.5, allowTransparency: true, cursorBlink: true,
+      fontSize: current.current.fontSize, fontFamily: current.current.fontFamily,
       scrollback: current.current.state.environment?.scrollback ?? 0,
+      theme: { background: 'rgba(0, 0, 0, 0)' },
     })
     const addon = new FitAddon()
     xterm.loadAddon(addon)

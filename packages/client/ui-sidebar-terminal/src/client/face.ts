@@ -14,7 +14,15 @@ export interface TerminalInjected {
 
 /** The terminal screen follows the resolved application theme through a framework hook. */
 export interface TerminalBodyInjected extends TerminalInjected {
-  readonly hooks: { readonly theme: HostObservable<ThemeSnapshot> }
+  readonly hooks: {
+    readonly theme: HostObservable<ThemeSnapshot>
+    /** Keys of every terminal tab open in this Session, in tab order. */
+    readonly terminalTabs: HostObservable<readonly string[]>
+  }
+  /** enpoi: the in-page tab strip's own controls (the rail presentation hides the kit strip). */
+  readonly openTerminal: () => void
+  readonly closeTerminal: (key: string) => void
+  readonly activateTerminal: (key: string) => void
 }
 
 declare module '@deepseek-ai/dsh-client-ui-sidebar-right/client' {

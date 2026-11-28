@@ -71,11 +71,11 @@ async function mountPlugin() {
   const tabsIn = vi.fn(() => [...sidebarTabs])
   const closeIn = vi.fn((_sessionId: SessionId, tabId: string) => { sidebarTabs.splice(sidebarTabs.findIndex(tab => tab.id === tabId), 1) })
   const openTabs = createSnapshotStore<readonly SidebarRightOpenTab[]>([])
-  const commandTarget = vi.fn(), openTabFromTarget = vi.fn()
+  const commandTarget = vi.fn(), openTabFromTarget = vi.fn(), focus = vi.fn()
   const commands: ShortcutCommand[] = []
   ctx.provide('webTerminals', terminals as never)
   ctx.provide('sidebarRight', {
-    tabDomain: { occurrence }, openTabIn, tabsIn, closeIn, openTabs, commandTarget, openTabFromTarget,
+    tabDomain: { occurrence }, openTabIn, tabsIn, closeIn, openTabs, focus, commandTarget, openTabFromTarget,
     registerCloseHandler: (kind: string, handler: SidebarRightCloseHandler) => { expect(kind).toBe('terminal'); closeHandler = handler; return () => { closeHandler = undefined } },
   } as never)
   ctx.provide('slots', {
@@ -95,7 +95,7 @@ async function mountPlugin() {
   const fiber = await ctx.plugin({ inject, apply })
   return {
     tabs, entries, dictionaries, terminals, model, occurrence, openTabIn, tabsIn, closeIn, sidebarTabs, openTabs, theme,
-    commandTarget, openTabFromTarget, commands, represented, rosterListeners, releaseRoster,
+    commandTarget, openTabFromTarget, commands, represented, rosterListeners, releaseRoster, focus,
     setAdopted(next: boolean) { adopted = next },
     emitTheme() { ctx.emit('theme/change', theme) },
     get closeHandler() { return closeHandler },
@@ -157,9 +157,15 @@ it('registers terminal views and the agent terminal opener without recovery or c
     h.setParams(undefined)
     h.closeHandler(sessionId, { id: 'new-tab', contentId: 'sidebar://terminal/new' } as Parameters<SidebarRightCloseHandler>[1])
     expect(h.terminals.close).toHaveBeenLastCalledWith(sessionId, 'new-tab', 'sidebar://terminal/new', undefined)
+    expect(face.hooks.terminalTabs.getSnapshot()).toEqual([])
+    face.openTerminal()
+    expect(h.openTabIn).toHaveBeenLastCalledWith(sessionId, 'terminal')
+    face.activateTerminal('tab')
+    expect(h.focus).toHaveBeenLastCalledWith('tab')
+    face.closeTerminal('tab')
+    expect(h.closeIn).toHaveBeenLastCalledWith(sessionId, 'tab')
     expect(h.terminals.recover).not.toHaveBeenCalled()
     expect(h.terminals.retryClose).not.toHaveBeenCalled()
-    expect(h.openTabIn).not.toHaveBeenCalled()
   } finally {
     await h.dispose()
   }

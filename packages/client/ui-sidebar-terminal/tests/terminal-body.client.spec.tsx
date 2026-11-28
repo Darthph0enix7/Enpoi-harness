@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** Terminal startup, title editing and xterm's screen lifetime. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import type { ITheme } from '@xterm/xterm'
 import type { ThemeSnapshot } from '@deepseek-ai/dsh-client-ui-theme/client'
@@ -78,6 +78,7 @@ const titleSurfaces = [
 function mount(initial: TerminalViewState | undefined = idle, dictionary = en) {
   let state: TerminalViewState | undefined = initial
   let visible = true
+  let terminalTabs: readonly string[] = ['tab']
   let theme: ThemeSnapshot = {
     preference: 'light', fontSizes: { text: 14, code: 11, terminal: 13 }, fontFamilies: { text: '', code: '', terminal: '' },
     active: { id: 'light', colorScheme: 'light', tokens: {} }, themes: [], revision: 0,
@@ -88,17 +89,23 @@ function mount(initial: TerminalViewState | undefined = idle, dictionary = en) {
     rename: vi.fn(async () => {}), connect: vi.fn(), write: vi.fn(), resize: vi.fn(), acknowledge: vi.fn(),
   }
   const openTab = vi.fn()
+  const openTerminal = vi.fn()
+  const closeTerminal = vi.fn()
+  const activateTerminal = vi.fn()
   const tab = () => ({ tab: { id: 'tab', title: 'Terminal', visible, actions: { openTab } } })
   // The test supplies the owner and model hooks consumed here; the remaining slot props are framework-owned.
   const props = {
     view: () => model,
     useTerminal: (_key: string, select?: (value: TerminalViewState | undefined) => unknown) => select === undefined ? state : select(state),
+    useTerminalTabs: (select: (value: readonly string[]) => unknown) => select(terminalTabs),
     useTheme: (select: (value: ThemeSnapshot) => unknown) => select(theme),
     useTabInfo: tab, t: makeTranslate(dictionary),
+    openTerminal, closeTerminal, activateTerminal,
   } as unknown as TerminalBodyProps
   const view = render(<TerminalBody {...props} />)
   return {
-    view, props, model, detach, openTab,
+    view, props, model, detach, openTab, openTerminal, closeTerminal, activateTerminal,
+    setTabs(next: readonly string[]) { terminalTabs = next; view.rerender(<TerminalBody {...props} />) },
     changeTheme(next: Partial<ThemeSnapshot> = {}) {
       theme = { ...theme, ...next, revision: theme.revision + 1 }
       view.rerender(<TerminalBody {...props} />)
@@ -114,7 +121,7 @@ it('mounts automatic startup and offers retry only when startup fails', () => {
   expect(h.model.mount).toHaveBeenCalledOnce()
   expect(h.view.getByRole('status').textContent).toBe(en.loading)
   expect(h.view.queryByRole('combobox')).toBeNull()
-  expect(h.view.queryByRole('button')).toBeNull()
+  expect(h.view.queryByRole('button', { name: en.retry })).toBeNull()
   h.update({ ...idle, phase: 'failed', error: 'unavailable' })
   expect(h.view.getByRole('alert').textContent).toContain('unavailable')
   fireEvent.click(h.view.getByRole('button', { name: en.retry }))
@@ -126,17 +133,34 @@ it('mounts automatic startup and offers retry only when startup fails', () => {
   expect(h.view.getByRole('status').textContent).toBe(en.creating)
   h.update({ ...idle, phase: 'closing' })
   expect(h.view.queryByRole('status')).toBeNull()
-  expect(h.view.queryByRole('button')).toBeNull()
+  expect(h.view.queryByRole('button', { name: en.retry })).toBeNull()
   h.update(undefined)
   expect(h.view.container.childElementCount).toBe(0)
   expect(h.model.mount).toHaveBeenCalledOnce()
+})
+
+it('lists every terminal tab with a new control, per-chip activation and per-chip close', () => {
+  const h = mount({ ...idle, info, phase: 'connected', writable: true })
+  h.setTabs(['tab', 'second'])
+  const strip = h.view.container.querySelector<HTMLElement>('[data-enpoi-terminal-tabbar="panel"]')!
+  expect(strip).not.toBeNull()
+  const chips = strip.querySelectorAll<HTMLElement>('[data-enpoi-terminal-tab-row]')
+  expect([...chips].map(chip => chip.dataset.enpoiTerminalTabRow)).toEqual(['tab', 'second'])
+  expect(strip.querySelector('[data-enpoi-terminal-tab="tab"]')!.getAttribute('aria-pressed')).toBe('true')
+  fireEvent.click(strip.querySelector('[data-enpoi-terminal-tab="second"]')!)
+  expect(h.activateTerminal).toHaveBeenLastCalledWith('second')
+  fireEvent.click(strip.querySelector('[data-enpoi-terminal-close="second"]')!)
+  expect(h.closeTerminal).toHaveBeenLastCalledWith('second')
+  fireEvent.click(strip.querySelector('[data-enpoi-terminal-new="panel"]')!)
+  expect(h.openTerminal).toHaveBeenCalledOnce()
 })
 
 it('shows only the terminal screen while connected and detaches on unmount', () => {
   const h = mount({ ...idle, info, phase: 'connected', writable: true })
   expect(h.view.getByRole('textbox', { name: en.title })).toBeDefined()
   expect(h.view.queryByRole('status')).toBeNull()
-  expect(h.view.queryByRole('button')).toBeNull()
+  expect(h.view.queryByRole('button', { name: en.retry })).toBeNull()
+  expect(h.view.queryByRole('button', { name: en.newTab })).toBeDefined()
   expect(h.view.queryByRole('combobox')).toBeNull()
   expect(h.view.queryByRole('heading')).toBeNull()
   expect(h.view.queryByText('/workspace')).toBeNull()
@@ -260,7 +284,7 @@ it('updates screen, cursor and selection colors without replacing the terminal o
   const h = mount({ ...idle, info, phase: 'connected', writable: true })
   const terminal = fake.terminals[0]!
   expect(terminal.options.theme).toMatchObject({
-    background: colors.backgroundColor, foreground: colors.color, cursor: colors.color, selectionForeground: colors.backgroundColor,
+    background: 'rgba(255, 255, 255, 0)', foreground: colors.color, cursor: colors.color, cursorAccent: colors.backgroundColor,
   })
   const appliedTheme = terminal.options.theme
   h.changeTheme()
@@ -269,8 +293,7 @@ it('updates screen, cursor and selection colors without replacing the terminal o
   colors.color = 'rgb(231, 233, 238)'
   h.changeTheme()
   expect(terminal.options.theme).toEqual({
-    background: colors.backgroundColor, foreground: colors.color, cursor: colors.color, cursorAccent: colors.backgroundColor,
-    selectionBackground: colors.color, selectionForeground: colors.backgroundColor, selectionInactiveBackground: colors.color,
+    background: 'rgba(23, 25, 29, 0)', foreground: colors.color, cursor: colors.color, cursorAccent: colors.backgroundColor,
   })
   expect(fake.terminals).toEqual([terminal])
   expect(terminal.reset).not.toHaveBeenCalled()
@@ -390,7 +413,8 @@ it.each(titleSurfaces)('badges agent control in the $name and, after takeover, a
   const h = mount({ ...idle, info: agentInfo })
   const chip = () => surface.wrap(<TerminalTitle {...h.props} />)
   const title = render(chip())
-  const hint = (text: string) => title.getByText(text).closest('[title]')?.getAttribute('title')
+  const inside = within(title.container)
+  const hint = (text: string) => inside.getByText(text).closest('[title]')?.getAttribute('title')
   expect(title.container.textContent).toBe(`${en['badge.agent']}bash`)
   expect(hint(en['badge.agent'])).toBe(`${en['badge.agentHint']} ${en['badge.workspaceWriteHint']}`)
   h.update({ ...idle, info: { ...agentInfo, control: 'user' } })
@@ -414,7 +438,7 @@ it.each(titleSurfaces)('renames from the $name pointer target, preserving draggi
   const title = render(<div onPointerDown={outer} onClick={outer} onDoubleClick={outer} onKeyDown={outer}>
     {surface.wrap(<TerminalTitle {...h.props} />)}
   </div>)
-  fireEvent.pointerDown(title.getByText('Saved terminal'))
+  fireEvent.pointerDown(within(title.container).getByText('Saved terminal'))
   expect(outer).toHaveBeenCalledOnce()
   outer.mockClear()
   fireEvent.doubleClick(title.container.querySelector(surface.selector)!)

@@ -440,7 +440,8 @@ export class TerminalController extends TypertRemoteService {
       : (await this.shells(agent, signal)).find(candidate => candidate.path === request.shellPath)
     if (shell === undefined) throw new Error('Selected shell is not available in this execution environment')
     return {
-      argv: [shell.path, ...shell.args], env: { DSH_SESSION_ID: agent.id },
+      // enpoi: the fork's terminal exported a truecolor COLORTERM; keep the person's own shell seeing the same environment.
+      argv: [shell.path, ...shell.args], env: { COLORTERM: 'truecolor', DSH_SESSION_ID: agent.id },
       info: { id: request.id, shell, title: shell.name, cwd, cols: request.cols, rows: request.rows, state: 'running', exitCode: null, origin: 'user', control: 'user' },
     }
   }

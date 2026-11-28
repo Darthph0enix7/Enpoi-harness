@@ -104,6 +104,41 @@ export function apply(ctx: Context): void {
     getSnapshot: () => ctx.theme.getTheme(),
     subscribe: listener => ctx.on('theme/change', listener),
   }
+  // enpoi: the terminal page draws its own tab strip. The rail presentation hides
+  // the docking kit's strip, so the terminal's several occurrences need a visible
+  // list, a new control and per-chip activation here. Membership follows the
+  // sidebar inventory; each chip reads its own live terminal state for its name.
+  const tabLists = new Map<SessionId, TerminalBodyInjected['hooks']['terminalTabs']>()
+  const terminalTabs = (sessionId: SessionId): TerminalBodyInjected['hooks']['terminalTabs'] => {
+    let hook = tabLists.get(sessionId)
+    if (hook === undefined) {
+      let cached: readonly string[] = []
+      let signature: string | undefined
+      hook = {
+        getSnapshot: () => {
+          const next = ctx.sidebarRight.tabsIn(sessionId)
+            .filter(tab => tab.kind === 'terminal')
+            .map(tab => tab.id as string)
+          const current = next.join('\u0000')
+          if (current !== signature) {
+            signature = current
+            cached = next
+          }
+          return cached
+        },
+        subscribe: listener => ctx.sidebarRight.openTabs.subscribe(() => { listener() }),
+      }
+      tabLists.set(sessionId, hook)
+    }
+    return hook
+  }
+  const bodyInject = (sessionId: SessionId): TerminalBodyInjected => ({
+    ...inject(sessionId),
+    hooks: { theme, terminalTabs: terminalTabs(sessionId) },
+    openTerminal: () => { ctx.sidebarRight.openTabIn(sessionId, 'terminal') },
+    closeTerminal: (key) => { ctx.sidebarRight.closeIn(sessionId, key as TabId) },
+    activateTerminal: (key) => { ctx.sidebarRight.focus(key as TabId) },
+  })
   ctx.effect(() => ctx.slots.inject('sidebar.right.tab.guide.entry', () => ctx.slots.register({
     name: 'sidebar.right.tab.guide.entry', key: id, locale: namespace,
     inject: (sessionId): TerminalGuideInjected => ({
@@ -114,7 +149,7 @@ export function apply(ctx: Context): void {
   }, TerminalGuide)), 'ui-sidebar-terminal.guide')
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register(
     { name: 'sidebar.right.pane.tab', key: id, locale: namespace,
-      inject: (sessionId): TerminalBodyInjected => ({ ...inject(sessionId), hooks: { theme } }),
+      inject: bodyInject,
     }, LazyTerminalBody,
   )), 'ui-sidebar-terminal.body')
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register(

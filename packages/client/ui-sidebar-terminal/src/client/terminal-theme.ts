@@ -8,6 +8,7 @@ const specialKeys = ['foreground', 'background', 'cursor'] as const
 /** Keep program color overrides separate from the DSH defaults used by OSC resets. */
 export class TerminalTheme implements IDisposable {
   private defaults: ITheme = {}
+  private lastBackground: string | undefined
   private readonly indexed = new Map<number, string>()
   private readonly special = new Map<(typeof specialKeys)[number], string>()
   private readonly subscriptions: IDisposable[]
@@ -55,11 +56,14 @@ export class TerminalTheme implements IDisposable {
    * @param foreground - resolved DSH text color.
    */
   update(background: string, foreground: string): void {
-    if (this.defaults.background === background && this.defaults.foreground === foreground) return
-    this.defaults = {
-      background, foreground, cursor: foreground, cursorAccent: background,
-      selectionBackground: foreground, selectionForeground: background, selectionInactiveBackground: foreground,
-    }
+    if (this.defaults.foreground === foreground && this.lastBackground === background) return
+    this.lastBackground = background
+    // enpoi: the fork's look — the emulator paints transparent over the surface
+    // fill, keeps xterm's own translucent selection, and only the cursor takes
+    // the application ink so it stays visible in either color scheme. The
+    // transparent background keeps the surface's channels so xterm's contrast
+    // floor still measures against the real surface instead of assuming black.
+    this.defaults = { background: transparentOf(background), foreground, cursor: foreground, cursorAccent: background }
     this.apply()
   }
 
@@ -77,6 +81,17 @@ export class TerminalTheme implements IDisposable {
     }
     this.terminal.options.theme = theme
   }
+}
+
+/** The surface color with zero alpha: xterm paints it transparent but still measures contrast against its channels. */
+function transparentOf(background: string): string {
+  const rgb = /rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/u.exec(background)
+  if (rgb !== null) return `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, 0)`
+  const hex = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})/iu.exec(background)
+  if (hex !== null) {
+    return `rgba(${Number.parseInt(hex[1]!, 16)}, ${Number.parseInt(hex[2]!, 16)}, ${Number.parseInt(hex[3]!, 16)}, 0)`
+  }
+  return 'rgba(0, 0, 0, 0)'
 }
 
 function colorIndex(value: string): number | undefined {
