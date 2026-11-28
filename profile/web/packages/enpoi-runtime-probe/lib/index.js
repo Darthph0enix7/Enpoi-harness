@@ -44,11 +44,11 @@ function probe(ctx) {
   if (subagents === void 0) {
     ctx.logger.warn("[enpoi-runtime-probe] seam subagents ABSENT \u2014 Phase 2 oracle/worker dispatch blocked (per-seam degradation)");
     results.push("subagents: ABSENT");
-  } else if (typeof subagents.startContinuable !== "function") {
-    ctx.logger.warn("[enpoi-runtime-probe] seam subagents.startContinuable MISSING \u2014 Phase 2 oracle blocked (per-seam degradation)");
-    results.push("subagents.startContinuable: MISSING");
+  } else if (typeof subagents.startActivation !== "function") {
+    ctx.logger.warn("[enpoi-runtime-probe] seam subagents.startActivation MISSING \u2014 Phase 2 oracle blocked (per-seam degradation)");
+    results.push("subagents.startActivation: MISSING");
   } else {
-    results.push("subagents.startContinuable: OK");
+    results.push("subagents.startActivation: OK");
   }
   const llm = ctx.get("llm");
   if (llm === void 0 || typeof llm.stream !== "function") {

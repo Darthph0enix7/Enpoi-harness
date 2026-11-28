@@ -34,7 +34,7 @@ import {
 } from './presets.js'
 
 export const name = 'enpoi-preset-authoring'
-export const inject = ['webServer', 'webRuntime']
+export const inject = ['webServer']
 
 export const Config = Schema.object({})
 

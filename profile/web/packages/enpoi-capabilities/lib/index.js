@@ -1378,9 +1378,12 @@ var init_policy = __esm({
       // Fleet recovery (doc 07): the orchestrator continues a child that stopped
       // before its end result — the settlement notice names its session id and
       // reason. Messaging and listing its own children is core orchestration;
-      // stopping a child stays an ask, like killing a background job.
+      // stopping a child stays an ask, like killing a background job. `wait_agent`
+      // is the explicit block-on-input tool beside them: it only waits for the
+      // next inbox delivery and has no side effect.
       send_message: "allow",
       list_agents: "allow",
+      wait_agent: "allow",
       interrupt_agent: "ask",
       // The whiteboard is permanent core orchestrator context (doc 66 §3c/§67 §B):
       // its five per-feature asks fold into ONE family policy (the curated
@@ -1759,6 +1762,7 @@ var init_rpc = __esm({
 import { createUserMessage as createUserMessage2 } from "@deepseek-ai/dsh-llm";
 import { hasOpenTurn } from "@deepseek-ai/dsh-user-approval";
 import Schema from "@deepseek-ai/schemastery";
+import { RUN_CODE_NAME } from "@deepseek-ai/dsh-tools";
 import { readOrchestrationDocument } from "dsh-enpoi-contracts";
 
 // src/types.ts
@@ -21783,6 +21787,37 @@ function stripUnavailableToolGuidance(sections, advertised, vocabulary) {
   return keptSections;
 }
 
+// src/surface.ts
+init_policy();
+function surfaceDenySet(input2) {
+  const deny = /* @__PURE__ */ new Set();
+  const protectedCapabilities = input2.protectedCapabilities ?? PROTECTED_CAPABILITIES;
+  for (const [id, enabled] of Object.entries(input2.capabilityTools)) {
+    if (enabled === false && !protectedCapabilities.has(id)) deny.add(id);
+  }
+  const kept = new Set(advertisedToolNames(input2.universe, input2.approvalPolicy, {
+    agent: input2.role,
+    config: input2.config,
+    sandboxMode: input2.sandboxMode,
+    mcpServerNames: input2.mcpServerNames ?? []
+  }));
+  for (const name2 of input2.universe) {
+    if (!kept.has(name2)) deny.add(name2);
+  }
+  for (const name2 of seatToolDenyFor(input2.role, input2.seatToolDenyDocument)) deny.add(name2);
+  if (input2.sandboxMode === "read-only") {
+    for (const name2 of READ_ONLY_VETO_TOOLS) deny.add(name2);
+  }
+  const hidden = input2.mcpHiddenServers;
+  if (hidden !== void 0 && hidden.size > 0) {
+    for (const name2 of input2.universe) {
+      const server = mcpServerOfToolName(name2);
+      if (server !== void 0 && hidden.has(server)) deny.add(name2);
+    }
+  }
+  return [...deny].sort();
+}
+
 // src/search-nudge.ts
 var SEARCH_LEADING = /^\s*(?:sudo\s+)?(?:rg|grep|find|fd|ls)\b/u;
 var SEARCH_NUDGE_TEXT = "Search hint: this turn has not used the grep or glob tool. For the next search, prefer grep/glob \u2014 they return structured, cheaper results than a shell search; keep bash for pipelines and anything the dedicated tools cannot express.";
@@ -23562,7 +23597,6 @@ function installCompressorOwnership(ctx, store, lookup) {
 
 // src/index.ts
 var publishedCatalog = /* @__PURE__ */ new Map();
-var lastOnDemandSurfaceSignature;
 var name = "enpoi-capabilities";
 var inject = ["tools", "systemPrompt", "settings", "timer"];
 var ORCH_NS = "enpoi-orchestration";
@@ -23760,54 +23794,130 @@ function apply(ctx, config2 = {}) {
     if (session === void 0 || typeof session.id !== "string") return defaults;
     return effectiveCapabilitiesState(defaults, readOverrides(session));
   }
-  const disposeAssemble = ctx.on("system-prompt/assemble", (async (_assembly, context, next) => {
-    const assembled = await next();
-    if (!Array.isArray(assembled.tools)) return assembled;
-    const scopeForCaps = context?.scope;
-    const state = effectiveStateFor(scopeForCaps?.session);
-    const disabled = new Set(
-      Object.entries(state.tools).filter(([id, enabled]) => !enabled && !PROTECTED_CAPABILITIES.has(id)).map(([id]) => id)
-    );
-    let kept = disabled.size === 0 ? assembled.tools : assembled.tools.filter((tool) => !disabled.has(tool.name));
-    const scope = context?.scope;
-    const advertise = new Set(advertisedToolNames(kept.map((tool) => tool.name), readApprovalPolicy(scope)?.policy, {
-      agent: askingAgentOf({ agent: scope }),
-      config: readPermissionConfig(),
-      sandboxMode: readSandboxMode(scope),
-      mcpServerNames: readMcpServerNames() ?? []
-    }));
-    if (advertise.size < kept.length) kept = kept.filter((tool) => advertise.has(tool.name));
-    const scopeSession = scope?.session;
-    if (sessionMountsAccess !== void 0 && scopeSession !== void 0 && typeof scopeSession.id === "string") {
-      const world = sessionMountsAccess.world(scopeSession);
-      const hidden = new Set(
+  const surfaceRestrictions = /* @__PURE__ */ new Map();
+  let surfaceRefreshActive = false;
+  function surfaceUniverse() {
+    try {
+      return ctx.tools.definitions().map((tool) => tool.name);
+    } catch {
+      return [];
+    }
+  }
+  function computeSurfaceDeny(agent) {
+    const session = agent.session;
+    let mcpHiddenServers;
+    if (sessionMountsAccess !== void 0 && typeof session?.id === "string") {
+      const world = sessionMountsAccess.world(session);
+      mcpHiddenServers = new Set(
         Object.entries(sessionMountsAccess.catalog()).filter(([id]) => !world.has(id)).map(([id, def]) => serverNameOf(id, def))
       );
-      if (hidden.size > 0) {
-        const before = kept.length;
-        kept = kept.filter((tool) => {
-          const server = mcpServerOfToolName(tool.name);
-          return server === void 0 || !hidden.has(server);
-        });
-        if (kept.length !== before) {
-          const signature = `session=${scopeSession.id} hidden=[${[...hidden].join(",")}]`;
-          if (signature !== lastOnDemandSurfaceSignature) {
-            lastOnDemandSurfaceSignature = signature;
-            process.stderr.write(`[enpoi-capabilities] mcp world surface: ${signature}
-`);
-          }
-        }
-      }
     }
-    const vocabulary = new Set(ctx.tools.schemas().map((tool) => tool.name));
-    const advertised = new Set(kept.map((tool) => tool.name));
-    const sections = Array.isArray(assembled.sections) ? stripUnavailableToolGuidance(assembled.sections, advertised, vocabulary) : assembled.sections;
-    const toolsChanged = kept !== assembled.tools;
-    const sectionsChanged = sections !== void 0 && sections !== assembled.sections;
-    if (!toolsChanged && !sectionsChanged) return assembled;
-    return { ...assembled, tools: kept, sections };
+    return surfaceDenySet({
+      universe: surfaceUniverse(),
+      capabilityTools: effectiveStateFor(session).tools,
+      role: askingAgentOf({ agent }),
+      config: readPermissionConfig(),
+      approvalPolicy: readApprovalPolicy(agent)?.policy,
+      sandboxMode: readSandboxMode(agent),
+      seatToolDenyDocument: readSeatToolDeny(),
+      mcpServerNames: readMcpServerNames() ?? [],
+      ...mcpHiddenServers !== void 0 ? { mcpHiddenServers } : {}
+    });
+  }
+  function refreshSurfaceRestriction(agent) {
+    if (surfaceRefreshActive) return;
+    const id = typeof agent.id === "string" && agent.id !== "" ? agent.id : agent.session?.id;
+    if (typeof id !== "string" || id === "") return;
+    surfaceRefreshActive = true;
+    try {
+      const previous = surfaceRestrictions.get(id);
+      let deny;
+      try {
+        deny = computeSurfaceDeny(agent);
+      } catch (error62) {
+        process.stderr.write(`[enpoi-capabilities] surface derivation failed for ${id}: ${String(error62)}
+`);
+        return;
+      }
+      const signature = deny.join("\0");
+      if (previous?.signature === signature) return;
+      if (deny.length === 0) {
+        surfaceRestrictions.delete(id);
+        previous?.dispose();
+        return;
+      }
+      const tools = agent.ctx?.tools;
+      if (tools?.restrict === void 0) return;
+      let dispose;
+      try {
+        dispose = tools.restrict({ deny });
+      } catch (error62) {
+        process.stderr.write(`[enpoi-capabilities] surface restriction failed for ${id}: ${String(error62)}
+`);
+        return;
+      }
+      surfaceRestrictions.set(id, { dispose: () => dispose(), signature });
+      previous?.dispose();
+    } finally {
+      surfaceRefreshActive = false;
+    }
+  }
+  function refreshAllSurfaceRestrictions() {
+    const agents = ctx.get("agents");
+    let live2;
+    try {
+      live2 = agents?.list?.() ?? [];
+    } catch {
+      return;
+    }
+    for (const agent of live2) refreshSurfaceRestriction(agent);
+  }
+  function refreshSurfaceForSession(sessionId) {
+    if (typeof sessionId !== "string" || sessionId === "") return;
+    const agents = ctx.get("agents");
+    const agent = agents?.get?.(sessionId) ?? agents?.list?.().find((candidate) => candidate.session?.id === sessionId);
+    if (agent !== void 0) refreshSurfaceRestriction(agent);
+  }
+  ctx.on("agent/created", ((payload) => {
+    if (payload?.agent !== void 0) refreshSurfaceRestriction(payload.agent);
   }));
-  ctx.effect(() => disposeAssemble, "enpoi-capabilities: tool schema strip");
+  ctx.on("agent/status", ((payload) => {
+    if (payload?.status === "running" && payload.agent !== void 0) refreshSurfaceRestriction(payload.agent);
+  }));
+  ctx.on("agent/disposed", ((payload) => {
+    const id = payload?.agent?.id ?? payload?.agent?.session?.id;
+    if (typeof id !== "string") return;
+    const record2 = surfaceRestrictions.get(id);
+    surfaceRestrictions.delete(id);
+    record2?.dispose();
+  }));
+  ctx.on("tools/change", (() => refreshAllSurfaceRestrictions()));
+  ctx.on("session/event", ((session, event) => {
+    if (event?.type === "capabilities/overrides" || event?.type === "mcp/mounts" || event?.type === "sandbox/mode" || event?.type === "approval/policy" || event?.type === "agent-preset/selected") {
+      refreshSurfaceForSession(session?.id);
+    }
+  }));
+  ctx.on("settings/document-updated", ((ns) => {
+    if (String(ns) === ORCH_NS) refreshAllSurfaceRestrictions();
+  }));
+  const disposeAssemble = ctx.on("system-prompt/assemble", (async (_assembly, context, next) => {
+    const assembled = await next();
+    if (!Array.isArray(assembled.sections)) return assembled;
+    const assembleContext = context;
+    const scope = assembleContext?.scope;
+    let advertised;
+    try {
+      const definitions = ctx.tools.definitions(scope, assembleContext?.toolSet);
+      advertised = new Set(definitions.map((tool) => tool.name));
+    } catch {
+      return assembled;
+    }
+    const vocabulary = new Set(ctx.tools.definitions().map((tool) => tool.name));
+    if (scope !== void 0 && ctx.tools.denies(RUN_CODE_NAME, scope)) vocabulary.add(RUN_CODE_NAME);
+    const sections = stripUnavailableToolGuidance(assembled.sections, advertised, vocabulary);
+    return { ...assembled, sections };
+  }));
+  ctx.effect(() => disposeAssemble, "enpoi-capabilities: prompt-surface honesty");
   import("@deepseek-ai/dsh-mcp-client").then(async (mcpClient) => {
     const mounted = /* @__PURE__ */ new Map();
     const mountedPending = /* @__PURE__ */ new Set();

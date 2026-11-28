@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { Readable } from "node:stream";
 import { REMOTE_STREAM_MUX_PATH } from "@deepseek-ai/dsh-api-gateway/stream-protocol";
 import { PEER_WIRE_DESCRIPTORS, policyAllowsModel, withPeerAuth } from "@deepseek-ai/dsh-api-peer";
+import { Peer } from "@deepseek-ai/dsh-client-connection";
 import { remoteErrorOf } from "@deepseek-ai/dsh-typert-protocol";
 import Schema from "@deepseek-ai/schemastery";
 var { WebSocket, WebSocketServer } = createRequire(import.meta.url)("ws");
@@ -74,6 +75,15 @@ function failure(error) {
   const remote = remoteErrorOf(error);
   return { code: remote?.code ?? "gateway/internal", message: "Worker peer request refused", details: remote?.details ?? {} };
 }
+var callerPeers = /* @__PURE__ */ new WeakMap();
+function callerPeer(ctx) {
+  let peer = callerPeers.get(ctx);
+  if (peer === void 0) {
+    peer = new Peer(ctx, { principal: { kind: "owner" } });
+    callerPeers.set(ctx, peer);
+  }
+  return peer;
+}
 async function request(ctx, req, res) {
   const method = /^\/api\/peer\/([A-Za-z]+)$/u.exec(req.url ?? "")?.[1];
   if (req.method !== "POST" || method === void 0 || !unary.has(method)) {
@@ -114,7 +124,8 @@ async function request(ctx, req, res) {
       namespace: "peer",
       method,
       args,
-      signal: lifetime.signal
+      signal: lifetime.signal,
+      peer: callerPeer(ctx)
     }));
     respond(res, 200, { type: "server-response", rpcId, result: { ok: true, value } });
   } catch (error) {
@@ -171,7 +182,7 @@ function follow(ctx, req, ws) {
     streamId = message.streamId;
     active = withPeerAuth(req.headers.authorization, async () => {
       try {
-        const stream = await ctx.typertGateway.stream({ namespace: "peer", method: "follow", args, signal, uplink: acknowledgements });
+        const stream = await ctx.typertGateway.stream({ namespace: "peer", method: "follow", args, signal, uplink: acknowledgements, peer: callerPeer(ctx) });
         for await (const value of stream) if (!send("item", { value })) return;
         send("end");
       } catch (error) {

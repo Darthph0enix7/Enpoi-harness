@@ -57,7 +57,6 @@ import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { readOrchestrationDocument as readOrchestrationDocument2 } from "dsh-enpoi-contracts";
 
 // src/core/fiber.ts
-import { queueHostSubagentPrompt } from "@deepseek-ai/dsh-subagent/internal";
 import { getBriefService } from "dsh-enpoi-context-keeper";
 import { configuredRoleToolDenies, readOrchestrationDocument } from "dsh-enpoi-contracts";
 import * as fs from "node:fs";
@@ -123,6 +122,7 @@ function estimateTokens(text) {
 }
 var COUNCIL_DENIED_TOOLS = [
   "send_message",
+  "wait_agent",
   "oracle_review",
   "dispatch_task",
   "subagent",
@@ -271,24 +271,22 @@ async function startSeatFiber(ctx, parent, opts, signal) {
     opts.seatId
   );
   const denyTools = [.../* @__PURE__ */ new Set([...opts.denyTools, ...roleDenies])];
-  const started = await ctx.subagents.startContinuable({
+  const started = await ctx.subagents.startActivation({
     provider: "spawn",
     label: opts.label,
     quiet: true,
-    request: {
-      prompt: [{ type: "text", text: opts.initialPrompt }],
-      parent,
-      persona: opts.persona,
-      quiet: true,
-      toolFilter: denyTools.length > 0 ? { deny: denyTools } : void 0,
-      ...personaModel !== void 0 ? {
-        agentOptions: {
-          provider: personaModel.provider,
-          model: personaModel.model,
-          ...opts.chainId !== void 0 ? { chain: opts.chainId } : {}
-        }
-      } : {}
-    },
+    delivery: "caller",
+    prompt: [{ type: "text", text: opts.initialPrompt }],
+    parent,
+    persona: opts.persona,
+    toolFilter: denyTools.length > 0 ? { deny: denyTools } : void 0,
+    ...personaModel !== void 0 ? {
+      agentOptions: {
+        provider: personaModel.provider,
+        model: personaModel.model,
+        ...opts.chainId !== void 0 ? { chain: opts.chainId } : {}
+      }
+    } : {},
     signal
   });
   return { seatId: opts.seatId, label: opts.label, childId: started.childId, totalTokens: 0 };
@@ -306,13 +304,13 @@ async function followupSeatFiber(ctx, parent, fiber, promptText, signal, timeout
   try {
     await Promise.race([
       cancelled,
-      queueHostSubagentPrompt(
-        ctx.subagents,
+      // Deliver the next seat prompt as the turn input: an idle seat wakes for
+      // its own turn, a running seat consumes it at the nearest step boundary.
+      ctx.subagents.sendMessage(
         parent,
         fiber.childId,
         [{ type: "text", text: promptText }],
-        { kind: "user" },
-        deliverySignal
+        { signal: deliverySignal }
       )
     ]);
   } finally {

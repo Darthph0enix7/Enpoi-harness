@@ -19,8 +19,9 @@
  */
 
 import type { PermissionPolicyConfig } from './policy'
+import { mcpServerOfToolName } from './mcp-mounts'
 import {
-  READ_ONLY_VETO_TOOLS, advertisedToolNames, mcpServerOfToolName, seatToolDenyFor,
+  READ_ONLY_VETO_TOOLS, advertisedToolNames, seatToolDenyFor,
 } from './policy'
 import { PROTECTED_CAPABILITIES } from './types'
 

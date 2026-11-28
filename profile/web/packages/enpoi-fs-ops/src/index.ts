@@ -49,7 +49,7 @@ import { isSkillName } from '@deepseek-ai/dsh-skill'
 import type { IncomingHttpHeaders } from 'node:http'
 
 export const name = 'enpoi-fs-ops'
-export const inject = ['webServer', 'webRuntime', 'sessions']
+export const inject = ['webServer', 'sessions']
 
 /** Sidebar trash root resolved lazily against `$DSH_HOME` / `~/.dsh`. */
 function trashRoot(): string {

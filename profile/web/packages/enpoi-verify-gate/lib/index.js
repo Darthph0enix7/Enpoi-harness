@@ -15,7 +15,8 @@ var CONTROL_PLANE_TOOLS = /* @__PURE__ */ new Set([
   "update_goal",
   "send_message",
   "interrupt_agent",
-  "list_agents"
+  "list_agents",
+  "wait_agent"
 ]);
 var PREVIEW_CHARS = 200;
 var FAILURE_TEXT_PATTERN = /\[exit code:\s*[1-9][0-9]*\]|\bFAILED\b|AssertionError|Traceback \(most recent call last\)|\b(?:npm|pnpm|yarn) ERR!|\bcommand not found\b|^\s*Error:/;

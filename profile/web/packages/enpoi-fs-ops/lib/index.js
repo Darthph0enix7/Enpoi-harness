@@ -6,7 +6,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { dshHomePath } from "@deepseek-ai/dsh-home-paths";
 import { isSkillName } from "@deepseek-ai/dsh-skill";
 var name = "enpoi-fs-ops";
-var inject = ["webServer", "webRuntime", "sessions"];
+var inject = ["webServer", "sessions"];
 function trashRoot() {
   return dshHomePath("trash", "sidebar");
 }

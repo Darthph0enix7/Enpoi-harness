@@ -77,7 +77,7 @@ function validatePresetInput(input, requireId) {
 
 // src/index.ts
 var name = "enpoi-preset-authoring";
-var inject = ["webServer", "webRuntime"];
+var inject = ["webServer"];
 var Config = Schema.object({});
 function header(headers, name2) {
   const value = headers[name2];
