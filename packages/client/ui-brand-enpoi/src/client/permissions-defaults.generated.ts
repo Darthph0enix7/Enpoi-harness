@@ -18,9 +18,9 @@
  * tool-defaults completeness spec verifies it from the other side.
  */
 
-export const HOST_DEFAULTS_DIGEST = '1628747c68d74be08c167ce9143a5b1bbe1a80cfe09019c3f25c7821a2e88b0d'
+export const HOST_DEFAULTS_DIGEST = '38adc342079e7cfa0161b611858cdc750af06b0c72ea5b0573c4f7f80008d841'
 
-export const MIRROR_SOURCE_DIGEST = '60f179f0925ff3052d98d0c0b75b96f592a4481ae5a4abea5cf83a66bdb1bfd3'
+export const MIRROR_SOURCE_DIGEST = '04cacf7862c770761bbcef2643454e567da839a02433eac53ff3cc7f89bb5e12'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -69,6 +69,7 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'session_trace': 'allow',
   'skill': 'allow',
   'str_replace_editor': 'ask',
+  'structured_output': 'allow',
   'subagent': 'allow',
   'task': 'allow',
   'team_task_create': 'allow',

@@ -198,6 +198,7 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
+  options;
   endpoint;
   headers;
   fetchImpl;
@@ -327,7 +328,7 @@ var PeerClient = class {
    */
   async *followOnce(request, signal) {
     if (signal.aborted) return;
-    const socket = this.webSocketFactory(this.muxUrl());
+    const socket = this.webSocketFactory(this.muxUrl(), this.headers);
     const streamId = `peer-${randomToken()}`;
     const queue = [];
     let wake;
@@ -626,10 +627,10 @@ function decodeFailure(value, endpoint) {
   const details = typeof record.details === "object" && record.details !== null ? record.details : {};
   return new PeerBridgeError(code, message, endpoint, details);
 }
-function defaultWebSocket(url) {
+function defaultWebSocket(url, headers) {
   const ctor = Reflect.get(globalThis, "WebSocket");
   if (ctor === void 0) throw new Error("peer client: no global WebSocket; inject one through PeerClientOptions.webSocket");
-  return new ctor(url);
+  return headers === void 0 || Object.keys(headers).length === 0 ? new ctor(url) : new ctor(url, { headers });
 }
 function messageText(event) {
   if (typeof event === "string") return event;

@@ -150,6 +150,21 @@ describe('PeerClient envelope', () => {
 })
 
 describe('PeerClient follow', () => {
+  it('passes the pairing bearer to the follow socket as connection headers', async () => {
+    const seen: Array<{ url: string; headers?: Record<string, string> }> = []
+    const client = new PeerClient({
+      endpoint: 'https://host:8443',
+      device: 'caller',
+      headers: { authorization: 'Bearer peer-secret' },
+      webSocket: (url, headers) => {
+        seen.push({ url, ...headers === undefined ? {} : { headers: { ...headers } } })
+        return new FakeSocket((socket, id) => socket.end(id))
+      },
+    })
+    await client.followOnce({ target: { kind: 'alias', alias: 'scratch' } }, AbortSignal.timeout(1000)).next().catch(() => undefined)
+    expect(seen[0]).toMatchObject({ url: 'wss://host:8443/api/remote.mux', headers: { authorization: 'Bearer peer-secret' } })
+  })
+
   it('bounds explicit gap retries when snapshots repeat without forward progress', async () => {
     let generations = 0
     const client = new PeerClient({ endpoint: 'https://host', device: 'caller', backoff: { initialMs: 1, maxMs: 1, factor: 1 },

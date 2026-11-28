@@ -170,6 +170,49 @@ describe('real composition: scope filter + plugin', () => {
     }
   })
 
+  it('a mid-session seat switch lifts the previous seat filter instead of intersecting it', async () => {
+    const ctx = await setup()
+    const scopes: Array<ReturnType<typeof createScope>> = []
+    try {
+      const session = fakeAgentSession('session-seat-switch')
+      const agent = { id: 'agent-seat-switch', session }
+      ctx.provide('agents', { get: (id: string) => id === session.id ? agent : undefined } as never)
+      const projections = { stateOf: () => undefined }
+      const settings = { get: () => undefined }
+      for (const name of ['plugin_manager', 'cordis_inspect']) ctx.tools.register(fixtureTool(name) as never)
+      const mountSeat = async (seat: 'orchestrator' | 'creator') => {
+        const scope = createScope(ctx, {})
+        scopes.push(scope)
+        await scope.ctx.plugin({
+          name: `tool-groups-seat-${seat}`,
+          inject: ['tools', 'systemPrompt'],
+          apply(probeCtx: any) { apply(probeCtx, { seat }, { projections, settings, log: () => {} }) },
+        } as never)
+      }
+      // Production retains one instance per preset generation. Start on the
+      // orchestrator generation, whose filter must hide the creator group.
+      await mountSeat('orchestrator')
+      ctx.emit('agent/created', { agent } as never)
+      expect(ctx.tools.schemas(agent).map(tool => tool.name)).not.toContain('plugin_manager')
+
+      // The switch rebinds the agent to the (already retained) creator
+      // generation, whose instance installs its own filter; the previous
+      // generation's filter must be LIFTED, never intersected.
+      await mountSeat('creator')
+      ctx.emit('session/event', session as never, { type: 'agent-preset/selected', data: { agentPreset: 'creator' }, seq: 1 } as never)
+      const after = ctx.tools.schemas(agent).map(tool => tool.name)
+      // The creator seat's own authoring group is present...
+      expect(after).toContain('plugin_manager')
+      expect(after).toContain('cordis_inspect')
+      // ...and the previous orchestrator filter (which denied it) was lifted,
+      // while the creator filter still hides the peer family.
+      expect(after).not.toContain('peer_ask')
+    } finally {
+      for (const scope of scopes) await scope.dispose()
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('applies an operator-defined custom group through the real registry', async () => {
     const ctx = await setup()
     try {

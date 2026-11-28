@@ -13350,8 +13350,8 @@ function registry() {
 var globalRegistry = globalThis.__zod_globalRegistry;
 
 // ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/compile.js
-var INVALID = Symbol.for("zod.compile.invalid");
-var FALLBACK_FLAG = Symbol.for("zod.compile.fallback");
+var INVALID = /* @__PURE__ */ Symbol.for("zod.compile.invalid");
+var FALLBACK_FLAG = /* @__PURE__ */ Symbol.for("zod.compile.fallback");
 var ZodCompileAsyncError = class extends Error {
   constructor(message = "z.compile does not support async refinements, transforms, or checks") {
     super(message);
@@ -17131,7 +17131,7 @@ var nonoptionalProcessor = (schema, ctx, _json, params) => {
   const seen = ctx.seen.get(schema);
   seen.ref = def.innerType;
 };
-var UNREPRESENTABLE_DEFAULT = Symbol();
+var UNREPRESENTABLE_DEFAULT = /* @__PURE__ */ Symbol();
 function serializeDefaultValue(value, schema, ctx, json2, params) {
   let unrepresentable = false;
   const serialized = JSON.stringify(value, (_, val) => {
@@ -19895,7 +19895,7 @@ function fromJSONSchema(schema, params) {
 }
 
 // ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/visit.js
-var RESOLVING = Symbol("z.visit/resolving");
+var RESOLVING = /* @__PURE__ */ Symbol("z.visit/resolving");
 function visit(schema, fnOrHandlers) {
   const fn = typeof fnOrHandlers === "function" ? fnOrHandlers : (node2, rewritten) => {
     const h = fnOrHandlers[node2._zod.def.type];
@@ -20142,6 +20142,11 @@ var TOOL_GROUPS_TOOL = "tool_groups";
 var TOOL_GROUPS_MENU_ORDER = 2950;
 var CHANGE_EVENT = "tool-groups/change";
 var PRESET_SELECTED_EVENT = "agent-preset/selected";
+var liveAgentRestrictions = /* @__PURE__ */ new Map();
+function restrictionKeyOf(agent) {
+  const id = agent.session?.id;
+  return typeof id === "string" && id.length > 0 ? id : void 0;
+}
 function scopeInstaller(ctx) {
   const scopes = /* @__PURE__ */ new WeakMap();
   return {
@@ -20151,9 +20156,26 @@ function scopeInstaller(ctx) {
         scope = createScope(ctx, agent);
         scopes.set(agent, scope);
       }
-      return scope.ctx.tools.restrict({ deny: [...deny] });
+      const dispose = scope.ctx.tools.restrict({ deny: [...deny] });
+      const key = restrictionKeyOf(agent);
+      if (key === void 0) return dispose;
+      const previous = liveAgentRestrictions.get(key);
+      let live = true;
+      const record2 = {
+        dispose: () => {
+          if (!live) return;
+          live = false;
+          if (liveAgentRestrictions.get(key) === record2) liveAgentRestrictions.delete(key);
+          dispose();
+        }
+      };
+      liveAgentRestrictions.set(key, record2);
+      previous?.dispose();
+      return record2.dispose;
     },
     release(agent) {
+      const key = restrictionKeyOf(agent);
+      if (key !== void 0) liveAgentRestrictions.get(key)?.dispose();
       const scope = scopes.get(agent);
       if (scope === void 0) return;
       scopes.delete(agent);
@@ -20509,8 +20531,8 @@ function mount(ctx, config2, seams) {
       return;
     }
     if (event.type === PRESET_SELECTED_EVENT) {
-      const state = states.get(session.id);
-      if (state !== void 0) safeEnsure(state.agent);
+      const live = states.get(session.id)?.agent ?? ctx.get("agents")?.get?.(session.id);
+      if (live !== void 0) safeEnsure(live);
     }
   });
 }

@@ -329,6 +329,18 @@ describe('resolution order (Oracle-amended)', () => {
     }
   })
 
+  it('structured_output ships allowed so Ralph/workflow completions never card', () => {
+    // A structured child must call structured_output to finish. Leaving it on
+    // the unknown-tools ask parks an unattended Ralph round (or a workflow
+    // agent({schema})) on an approval card for its own completion.
+    const config: PermissionPolicyConfig = { defaults: { unknownTools: 'ask' } }
+    expect(SHIPPED_TOOL_DEFAULTS.structured_output).toBe('allow')
+    expect(resolvePolicy({ toolName: 'structured_output', agent: 'orchestrator', config }))
+      .toMatchObject({ kind: 'allow', source: 'matrix:global' })
+    // An operator row still outranks it.
+    expect(resolvePolicy({ toolName: 'structured_output', config: { tools: { structured_output: 'deny' } } }).kind).toBe('deny')
+  })
+
   it('the whiteboard is one permanent family policy (all five tools ship allowed)', () => {
     // Operator decision 2026-09-26: the per-feature asks (read/write/pin/
     // unpin grants) fold into one shipped family policy; the curated

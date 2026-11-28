@@ -81,7 +81,7 @@ export interface PeerClientOptions {
   readonly harnessVersion?: string
   readonly schemaDigest?: string
   readonly fetch?: typeof fetch
-  readonly webSocket?: (url: string) => PeerWebSocket
+  readonly webSocket?: (url: string, headers?: Readonly<Record<string, string>>) => PeerWebSocket
   readonly backoff?: PeerBackoff
   readonly maxReconnects?: number
   readonly pageSize?: number
@@ -486,7 +486,7 @@ export class PeerClient {
   private readonly endpoint: string
   private readonly headers: Readonly<Record<string, string>>
   private readonly fetchImpl: typeof fetch
-  private readonly webSocketFactory: (url: string) => PeerWebSocket
+  private readonly webSocketFactory: (url: string, headers?: Readonly<Record<string, string>>) => PeerWebSocket
   private readonly backoff: PeerBackoff
   private readonly maxReconnects: number | undefined
   private readonly pageSize: number
@@ -690,7 +690,10 @@ export class PeerClient {
    */
   async *followOnce(request: { readonly target: PeerTarget; readonly maxMessages?: number }, signal: AbortSignal): AsyncGenerator<PeerFollowFrame> {
     if (signal.aborted) return
-    const socket = this.webSocketFactory(this.muxUrl())
+    // The follow stream is authenticated by the SAME bearer the unary calls use:
+    // the gateway hands the upgrade request's Authorization header to the peer
+    // host, and Node's WebSocket accepts it as the per-connection header set.
+    const socket = this.webSocketFactory(this.muxUrl(), this.headers)
     const streamId = `peer-${randomToken()}`
     const queue: WireFrame[] = []
     let wake: (() => void) | undefined
@@ -997,10 +1000,16 @@ function decodeFailure(value: unknown, endpoint: string): PeerBridgeError {
   return new PeerBridgeError(code, message, endpoint, details)
 }
 
-function defaultWebSocket(url: string): PeerWebSocket {
-  const ctor = Reflect.get(globalThis, 'WebSocket') as (new (url: string) => PeerWebSocket) | undefined
+function defaultWebSocket(url: string, headers?: Readonly<Record<string, string>>): PeerWebSocket {
+  const ctor = Reflect.get(globalThis, 'WebSocket') as
+    | (new (url: string, options?: { headers?: Readonly<Record<string, string>> }) => PeerWebSocket)
+    | undefined
   if (ctor === undefined) throw new Error('peer client: no global WebSocket; inject one through PeerClientOptions.webSocket')
-  return new ctor(url)
+  // Node's built-in WebSocket accepts per-connection headers as its second
+  // argument; a browser WebSocket ignores an options object it cannot honor.
+  // Without the bearer the host refuses the follow upgrade ('peer authentication
+  // failed'), which surfaced as a queued prompt that could never be followed.
+  return headers === undefined || Object.keys(headers).length === 0 ? new ctor(url) : new ctor(url, { headers })
 }
 
 function messageText(event: unknown): string | undefined {

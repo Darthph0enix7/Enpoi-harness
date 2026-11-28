@@ -289,6 +289,14 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   create_goal: 'allow', get_goal: 'allow', update_goal: 'allow',
   exit_plan_mode: 'allow',
   ralph: 'allow', workflow: 'allow',
+  // The child-scoped completion tool a structured subagent MUST call to finish
+  // (a Ralph round, or any workflow `agent(prompt, { schema })`). It only
+  // records the child's report on that child's own scope — no filesystem,
+  // network, or fleet effect — so an ask here parks an unattended Ralph or
+  // workflow loop on an approval card for its own completion. Observed live:
+  // a Ralph round child forwarded an approval card for `structured_output`
+  // (matched rule: defaults) before the loop could complete.
+  structured_output: 'allow',
   // On-demand tool groups: list/attach/detach session-scoped tool families.
   // Attach/detach only decide which advertised rows this session MAY call —
   // every row keeps its own policy — and both directions are reversible.

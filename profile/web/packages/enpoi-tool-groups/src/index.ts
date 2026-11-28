@@ -96,6 +96,28 @@ export interface ToolGroupsSeams {
   readonly log?: (line: string) => void
 }
 
+/**
+ * The one live presentation filter per agent, shared by every preset mount in
+ * this process.
+ *
+ * A preset switch REBINDS the agent's scope parent to the new preset's
+ * retained generation (`agent-preset-registry` `bind()`); the old generation
+ * stays mounted because other Sessions still use it. The old filter is a
+ * `tools.restrict()` effect on the agent's own tool layer, so it outlives the
+ * switch and intersects the new seat's filter — a creator group attached after
+ * an orchestrator switch stayed denied by the orchestrator's filter. A
+ * module-level registry (all generation mounts evaluate this same module) lets
+ * whichever instance installs for the agent first lift the previous one, so a
+ * switch leaves exactly one seat's filter on that agent.
+ */
+const liveAgentRestrictions = new Map<string, { dispose: () => void }>()
+
+/** Stable identity for one agent (its session id). */
+function restrictionKeyOf(agent: Agent): string | undefined {
+  const id = (agent.session as { id?: unknown } | undefined)?.id
+  return typeof id === 'string' && id.length > 0 ? id : undefined
+}
+
 /** The default installer: one plugin-owned scope per agent, restrictions keyed by the agent. */
 function scopeInstaller(ctx: Context): RestrictionInstaller {
   const scopes = new WeakMap<Agent, Scope>()
@@ -104,15 +126,32 @@ function scopeInstaller(ctx: Context): RestrictionInstaller {
       let scope = scopes.get(agent)
       if (scope === undefined) {
         // Tagged with the AGENT key: `tools.restrict` then lands on that
-        // agent's own layer, so the filter covers this session alone. The
-        // scope is owned by this plugin instance, so a preset switch disposes
-        // the old filter with the old mount instead of leaving it intersecting.
+        // agent's own layer, so the filter covers this session alone.
         scope = createScope(ctx, agent)
         scopes.set(agent, scope)
       }
-      return scope.ctx.tools.restrict({ deny: [...deny] })
+      const dispose = scope.ctx.tools.restrict({ deny: [...deny] })
+      const key = restrictionKeyOf(agent)
+      if (key === undefined) return dispose
+      // Lift any filter a previous preset mount installed for this agent BEFORE
+      // publishing the new one, so the two never intersect.
+      const previous = liveAgentRestrictions.get(key)
+      let live = true
+      const record = {
+        dispose: () => {
+          if (!live) return
+          live = false
+          if (liveAgentRestrictions.get(key) === record) liveAgentRestrictions.delete(key)
+          dispose()
+        },
+      }
+      liveAgentRestrictions.set(key, record)
+      previous?.dispose()
+      return record.dispose
     },
     release(agent) {
+      const key = restrictionKeyOf(agent)
+      if (key !== undefined) liveAgentRestrictions.get(key)?.dispose()
       const scope = scopes.get(agent)
       if (scope === undefined) return
       scopes.delete(agent)
@@ -620,10 +659,17 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
       if (state !== undefined) safeEnsure(state.agent)
       return
     }
-    // A preset switch mounts a fresh plugin instance; re-ensure through it.
+    // A preset switch rebinds the agent to the new preset's retained
+    // generation, which already has its own mounted instance — that instance
+    // never saw `agent/created` for this agent, so it has no state to re-ensure
+    // and the first turn after the switch would keep the OLD seat's filter.
+    // Resolve the live agent and install THIS instance's seat filter now (the
+    // module-level registry lifts the previous one), so the first turn after a
+    // switch already sees the new tool surface.
     if ((event.type as string) === PRESET_SELECTED_EVENT) {
-      const state = states.get(session.id)
-      if (state !== undefined) safeEnsure(state.agent)
+      const live = states.get(session.id)?.agent
+        ?? (ctx.get('agents') as { get?: (id: string) => Agent | undefined } | undefined)?.get?.(session.id)
+      if (live !== undefined) safeEnsure(live)
     }
   })
 }
