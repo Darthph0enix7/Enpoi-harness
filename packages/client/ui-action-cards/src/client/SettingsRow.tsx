@@ -33,9 +33,8 @@ export function SettingsRow({ useCardSettings, setEnabled, t }:
   const [failed, setFailed] = useState(false)
   return <div className={css.row}>
     <div>
-      <div className={css.title}>{t('settings.title')}</div>
-      <div className={css.description}>
-        <span>{t('settings.description')}</span>
+      <div className={css.titleRow}>
+        <div className={css.title}>{t('settings.title')}</div>
         <Tooltip label={t('settings.details')} side="bottom" delayMs={300} maxWidth={300} portal openOnClick>
           <Button variant="ghost" size="sm" className={css.infoButton} aria-label={t('settings.detailsLabel')}>
             <IconInfoOutlineRegular size={11} aria-hidden="true" />

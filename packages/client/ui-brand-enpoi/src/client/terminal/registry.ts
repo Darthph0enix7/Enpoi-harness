@@ -91,7 +91,17 @@ async function call<T>(method: string, payload: unknown): Promise<T> {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
   })
-  const body = await response.json() as TerminalApiResponse<T>
+  // The fence answers non-JSON bodies (401/403 text, proxy error pages); a raw
+  // JSON.parse failure would hide the actual status from the terminal UI.
+  const text = await response.text()
+  let body: TerminalApiResponse<T> | undefined
+  if (text !== '') {
+    try { body = JSON.parse(text) as TerminalApiResponse<T> } catch { body = undefined }
+  }
+  if (body === undefined) {
+    const reason = response.statusText === '' ? '' : ` ${response.statusText}`
+    throw new Error(`Terminal ${method} failed (HTTP ${response.status}${reason})`)
+  }
   if (!body.ok) throw new Error(body.error.message)
   return body.value
 }

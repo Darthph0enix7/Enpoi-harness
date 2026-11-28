@@ -12,6 +12,12 @@
   line-height: 20px;
 }
 
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .description {
   display: flex;
   align-items: center;

@@ -32,7 +32,6 @@ it('shows the accepted value with its copy and writes a toggle', async () => {
   const { props, setEnabled } = fixture()
   render(<SettingsRow {...props} />)
   expect(screen.getByText(en['settings.title'])).toBeTruthy()
-  expect(screen.getByText(en['settings.description'])).toBeTruthy()
   expect(screen.queryByText(en['settings.details'])).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: en['settings.detailsLabel'] }))
   expect(screen.getByRole('tooltip').textContent).toBe(en['settings.details'])

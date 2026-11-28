@@ -703,7 +703,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
             <>
               {selectedRow.entry.error && <p className={styles['error']} role="alert">{selectedRow.entry.error}</p>}
               {operations !== undefined && (selectedRow.entry.settingsNs === 'llm-pi-ai' || selectedRow.entry.settingsNs === 'llm-deepseek') && (
-                <Button variant="outline" disabled={state.status !== 'ready'} onClick={() => { setEditor({ kind: 'advanced', provider: selectedRow.entry.provider }) }}>
+                <Button variant="outline" className={styles['customizedEntry']} disabled={state.status !== 'ready'} onClick={() => { setEditor({ kind: 'advanced', provider: selectedRow.entry.provider }) }}>
                   {t('customized')}
                 </Button>
               )}

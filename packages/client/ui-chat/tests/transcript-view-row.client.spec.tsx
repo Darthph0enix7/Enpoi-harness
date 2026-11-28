@@ -73,14 +73,12 @@ describe('TranscriptViewRow', () => {
   })
 
   it.each([
-    [en, 'Work details', 'When to Collapse Work Details',
-      'Choose when to automatically collapse work details', 'On completion', 'On next message'],
-    [zh, '工作步骤展示', '工作步骤收起时机', '选择何时自动收起工作步骤', '回答结束后', '下次有新消息时'],
-  ] as const)('selects either collapse timing independently with localized labels (%s)', (dictionary, detailTitle, title, description, completion, nextInput) => {
+    [en, 'Work details', 'When to Collapse Work Details', 'On completion', 'On next message'],
+    [zh, '工作步骤展示', '工作步骤收起时机', '回答结束后', '下次有新消息时'],
+  ] as const)('selects either collapse timing independently with localized labels (%s)', (dictionary, detailTitle, title, completion, nextInput) => {
     const b = mount('standard', dictionary)
     const titleElement = screen.getByText(title)
     expect(screen.getByText(detailTitle).compareDocumentPosition(titleElement) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
-    expect(screen.getByText(description)).toBeDefined()
     expect(screen.getAllByRole('button')).toHaveLength(3)
     const trigger = screen.getByRole('button', { name: completion })
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
@@ -98,13 +96,12 @@ describe('TranscriptViewRow', () => {
   })
 
   it.each([
-    [en, 'Replies After Collapse', 'Choose which assistant replies stay visible when work details collapse', 'All replies', 'Final answer only'],
-    [zh, '收起后显示的回复', '工作步骤收起后，保留哪些助手回复', '全部回复', '仅最终回答'],
-  ] as const)('selects which replies stay visible below collapse timing (%s)', (dictionary, title, description, all, final) => {
+    [en, 'Replies After Collapse', 'All replies', 'Final answer only'],
+    [zh, '收起后显示的回复', '全部回复', '仅最终回答'],
+  ] as const)('selects which replies stay visible below collapse timing (%s)', (dictionary, title, all, final) => {
     const b = mount('standard', dictionary)
     const timingTitle = dictionary === en ? 'When to Collapse Work Details' : '工作步骤收起时机'
     expect(screen.getByText(timingTitle).compareDocumentPosition(screen.getByText(title)) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
-    expect(screen.getByText(description)).toBeDefined()
     fireEvent.click(screen.getByRole('button', { name: all }))
     expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual([all, final])
     fireEvent.click(screen.getByRole('menuitem', { name: final }))

@@ -1,10 +1,10 @@
 /**
  * enpoi: fork-only host half of the browser terminal surfaces. It registers
  * the fenced JSON API (open/close/list) and the one WebSocket upgrade that
- * streams PTY output and accepts input, resize, and kill frames. The trust
- * fence is the composition's `connection` service, the same one every other
- * browser-facing route uses, so the routes are reachable only from a trusted
- * same-host page.
+ * streams PTY output and accepts input, resize, and kill frames. Admission is
+ * the WebServer route policy (`auth: 'required'`): the same Host/Origin fence
+ * and credential verification every other browser-facing route uses, so the
+ * routes are reachable only from a trusted operator page.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
@@ -39,18 +39,8 @@ import type {
 /** Cordis function-plugin name. */
 export const name = 'enpoi-terminal'
 
-/** Required host services: the route carrier and the browser trust fence. */
-export const inject = ['webServer', 'connection']
-
-/** Trust surface consumed here; the browser-side connection package owns the full type. */
-interface FencedConnection {
-  requestRejection(request: IncomingMessage): 401 | 403 | undefined
-}
-
-/** The composition's connection service (typed locally: its package is browser-side). */
-function connectionOf(ctx: Context): FencedConnection {
-  return Reflect.get(ctx, 'connection') as FencedConnection
-}
+/** Required host service: the route carrier (its route policy fences admission). */
+export const inject = ['webServer']
 
 /**
  * Plugin configuration: the deployment-varying terminal tunables. Wire
@@ -191,10 +181,10 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: ENPOI_TERMINAL_API_PATH,
-    handler: async (req, res) => {
-      const rejection = connectionOf(ctx).requestRejection(req)
-      if (rejection !== undefined) {
-        sendJson(res, rejection, { ok: false, error: { code: rejection === 401 ? 'unauthorized' : 'forbidden', message: 'refused by the browser trust fence' } })
+    auth: 'required',
+    handler: async (req, res, peer) => {
+      if (peer?.principal.kind !== 'owner') {
+        sendJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'owner access required' } })
         return
       }
       if (req.method !== 'POST') {
@@ -230,10 +220,10 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.effect(() => ctx.webServer.registerUpgrade({
     path: ENPOI_TERMINAL_WS_PATH,
-    handler: (req, socket, head) => {
-      const rejection = connectionOf(ctx).requestRejection(req)
-      if (rejection !== undefined) {
-        rejectUpgrade(socket, rejection)
+    auth: 'required',
+    handler: (req, socket, head, peer) => {
+      if (peer?.principal.kind !== 'owner') {
+        rejectUpgrade(socket, 403)
         return
       }
       const key = new URL(String(req.url), 'http://localhost').searchParams.get('key')
