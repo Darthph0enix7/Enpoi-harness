@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-tencent-meeting",
   "description": "Tencent Meeting plugin: the official tmeet with its skill, and account connection from the Plugins page",
-  "version": "0.1.7-enpoi.2",
+  "version": "0.2.3-enpoi.1",
   "icon": "./icon.svg",
   "publishConfig": {
     "access": "public"

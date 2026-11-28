@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-client-ui-agent-team",
   "description": "Web shared task board for a subagent tree",
-  "version": "0.1.7-enpoi.2",
+  "version": "0.2.3-enpoi.1",
   "publishConfig": {
     "access": "public"
   },

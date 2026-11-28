@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-client-remote-connection",
   "description": "QR login, private login links, and owner-approved browser pairing",
-  "version": "0.1.7-enpoi.2",
+  "version": "0.2.3-enpoi.1",
   "publishConfig": {
     "access": "public"
   },

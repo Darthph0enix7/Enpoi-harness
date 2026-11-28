@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-host-update-engine",
   "description": "Dependency-free delta update engine: manifest hashing, the total preservation/classification matrix, embedded 3-way merge, staged apply with journal and qualified verification",
-  "version": "0.1.7-enpoi.2",
+  "version": "0.2.3-enpoi.1",
   "publishConfig": {
     "access": "public"
   },

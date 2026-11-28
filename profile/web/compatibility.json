@@ -1,3 +1,9 @@
 {
-  "dsh-compressor@0.1.0": ["0.1.7-enpoi.2"]
+  "dsh-compressor@0.1.0": [
+    "0.1.7-enpoi.2",
+    "0.2.3-enpoi.1"
+  ],
+  "dsh-fast@0.2.14": [
+    "0.2.3-enpoi.1"
+  ]
 }
