@@ -57,12 +57,8 @@ async function mountActions() {
   const server = fakeServer()
   vi.stubGlobal('fetch', server.fetch)
   const mounted = mountBody()
-  // The page's default navigator is the searchable upstream tree; the fork's
-  // row operations live in its management tree, which the header's manage
-  // control reveals in place without changing the root.
-  await act(async () => {
-    fireEvent.click(mounted.view.container.querySelector<HTMLElement>('[data-files-manage]')!)
-  })
+  // The searchable navigator is the one Files view; the fork's row operations
+  // live in its row menu, so no mode switch is needed.
   // Watch-first contract: the root lists only once its watch reports ready.
   await act(async () => { await mounted.script.watches.ready(ROOT) })
   return { ...mounted, server }
@@ -127,7 +123,7 @@ describe('row menu and file actions', () => {
     const menu = document.querySelector('[role="menu"]')!
     expect(fireEvent.contextMenu(menu)).toBe(false)
     fireEvent.click(item('open'))
-    expect(tabActions.openResource).toHaveBeenCalledWith(fileAddressFor(SESSION, ROOT, `${ROOT}/README.md`))
+    expect(tabActions.openResource).toHaveBeenCalledWith(fileAddressFor(SESSION, ROOT, `${ROOT}/README.md`), { paneId: 'pane-1' })
     expect(document.querySelector('[role="menu"]')).toBeNull()
   })
 

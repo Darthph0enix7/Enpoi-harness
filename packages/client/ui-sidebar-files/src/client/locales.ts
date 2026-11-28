@@ -20,7 +20,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 /** Simplified Chinese dictionary and key-set source of truth. */
 export const zh = {
-  'menu.manage': '管理文件',
   'shortcut.noSession': '请先选择会话',
   'type.label': '文件',
   'guide.title': '工作区文件',
@@ -112,7 +111,6 @@ const management = {
   'create.folderPlaceholder': 'New folder name',
   'error.emptyName': 'Name cannot be empty.',
   'error.opFailed': 'Operation failed: {message}',
-  'menu.manage': 'Manage files',
 }
 
 /** English dictionary, checked against the Chinese key set. */

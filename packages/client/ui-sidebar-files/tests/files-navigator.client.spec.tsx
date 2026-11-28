@@ -163,7 +163,8 @@ describe('FileNavigator beside a preview', () => {
     expect(h.onOpen).toHaveBeenCalledExactlyOnceWith(B)
     expect(h.tabActions.openResource).not.toHaveBeenCalled()
     fireEvent.contextMenu(row)
-    expect(h.view.queryByRole('menuitem')).toBeNull()
+    // A row's right-click opens the fork's file menu; it never opens the file.
+    expect(h.view.queryAllByRole('menuitem').length).toBeGreaterThan(0)
     expect(h.onOpen).toHaveBeenCalledTimes(1)
   })
 

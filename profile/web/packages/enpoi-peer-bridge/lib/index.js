@@ -92,6 +92,9 @@ function defaultNoticesPath(dshHome) {
   return `${dshHome.replace(/\/+$/u, "")}/peer-bridge/asks.jsonl`;
 }
 
+// src/peer-client.ts
+import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION } from "@deepseek-ai/dsh-api-peer";
+
 // src/caller-version.ts
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -168,8 +171,9 @@ var PeerBridgeError = class extends Error {
     this.endpoint = endpoint;
   }
 };
-var SCHEMA_DIGEST = "599b07e200d7a174273a735675729383f40e6edfa3fdfc9afb2842dd8e106d86";
-var METHODS_DIGEST = "43cd7b31db35f5a557e10ec65debe4b3308e11597cf17a1656a0145fe2a4e87e";
+var SCHEMA_DIGEST = PEER_SCHEMA_DIGEST;
+var METHODS_DIGEST = PEER_METHODS_DIGEST;
+var PROTOCOL_VERSION = WIRE_PROTOCOL_VERSION;
 var DEFAULT_BACKOFF = { initialMs: 250, maxMs: 4e3, factor: 2 };
 var REPAIR_PAGE_LIMIT = 20;
 var GAP_RECONNECT_LIMIT = 3;
@@ -206,7 +210,7 @@ var PeerClient = class {
   async handshake() {
     const schemaDigest = this.options.schemaDigest ?? SCHEMA_DIGEST;
     const value = await this.rpc("handshake", {
-      protocolVersion: 1,
+      protocolVersion: PROTOCOL_VERSION,
       harnessVersion: this.options.harnessVersion ?? resolveCallerHarnessVersion(),
       schemaDigest,
       device: this.options.device

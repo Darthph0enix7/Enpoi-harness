@@ -17,6 +17,7 @@
  * @module dsh-enpoi-peer-bridge/peer-client
  */
 
+import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION } from '@deepseek-ai/dsh-api-peer'
 import { resolveCallerHarnessVersion } from './caller-version.js'
 
 /** One structured peer failure, mirroring the harness `RemoteError` surface. */
@@ -440,9 +441,12 @@ export interface PeerExportFetchValue {
   readonly contentBase64: string
 }
 
-// Baseline from packages/api/peer/src/wire-schema.ts for the standalone caller.
-const SCHEMA_DIGEST = '599b07e200d7a174273a735675729383f40e6edfa3fdfc9afb2842dd8e106d86'
-const METHODS_DIGEST = '43cd7b31db35f5a557e10ec65debe4b3308e11597cf17a1656a0145fe2a4e87e'
+// The shared wire identity, imported from the harness peer package so this
+// caller cannot drift from the protocol it dials. A hardcoded copy drifted
+// once already (schema digest 599b07e2… vs 6ff884b2…).
+const SCHEMA_DIGEST = PEER_SCHEMA_DIGEST
+const METHODS_DIGEST = PEER_METHODS_DIGEST
+const PROTOCOL_VERSION = WIRE_PROTOCOL_VERSION
 
 /** Peer participant attribution sent on every peer-originated call. */
 export interface PeerParticipant {
@@ -505,7 +509,7 @@ export class PeerClient {
   async handshake(): Promise<PeerHandshakeValue> {
     const schemaDigest = this.options.schemaDigest ?? SCHEMA_DIGEST
     const value = await this.rpc<PeerHandshakeValue>('handshake', {
-      protocolVersion: 1,
+      protocolVersion: PROTOCOL_VERSION,
       harnessVersion: this.options.harnessVersion ?? resolveCallerHarnessVersion(),
       schemaDigest,
       device: this.options.device,

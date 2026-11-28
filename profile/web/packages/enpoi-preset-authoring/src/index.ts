@@ -216,7 +216,13 @@ function findPreset(editor: ConfigEditorFace, id: string): { entry: EntryFace; c
 }
 
 export function apply(ctx: Context, _config: PresetAuthoringConfig): void {
-  const trustedHosts = (ctx.get('webRuntime') as { trustedHosts?: readonly string[] } | undefined)?.trustedHosts ?? []
+  // The merged web app exposes the trusted authorities as `webStartup`; `webRuntime` is the pre-merge name.
+  const hostsOf = (value: unknown): readonly string[] =>
+    typeof value === 'string' ? [value] : Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
+  const trustedHosts = (() => {
+    const startup = hostsOf((ctx.get('webStartup') as { trustedHosts?: unknown } | undefined)?.trustedHosts)
+    return startup.length > 0 ? startup : hostsOf((ctx.get('webRuntime') as { trustedHosts?: unknown } | undefined)?.trustedHosts)
+  })()
 
   const api: Record<string, (payload: unknown) => Promise<unknown>> = {
     'presets.list': async () => {

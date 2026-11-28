@@ -8,26 +8,34 @@
  * README describes its behavior, search included.
  */
 import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, KeyboardEvent, ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import type { CSSProperties, KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import clsx from 'clsx'
 import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
 import type { UseSidebarRightTabInfo } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { TreeEntry } from './FileTree.tsx'
 import type { FactoryComponentPropsOf, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  Button, IconCloseOutlineRegular, IconEyeOffOutlineRegular, IconEyeOutlineRegular, IconInfoOutlineRegular, IconSearchOutlineRegular,
-  StateDot, Tooltip,
+  Button, IconCloseOutlineRegular, IconEllipsisOutlineMedium, IconEyeOffOutlineRegular, IconEyeOutlineRegular, IconInfoOutlineRegular,
+  IconSearchOutlineRegular, StateDot, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
+import { fileAddressFor, pathPartsOf, relativizeToCwd } from '@deepseek-ai/dsh-util-workspace-path'
 import type { FilesInjected } from './face.ts'
+import { parentPath } from './face.ts'
 import type { SidebarFilesKey } from './locales.ts'
 import { SearchSettings } from './SearchSettings.tsx'
 import { defaultSearchPreferences, type ExclusionRule, type WorkspaceSearchPreferences } from './search-rules.ts'
-import { DEFAULT_NAVIGATOR_WIDTH, PUSH_FROM, locateFile, navigatorGeometry, relativeFileOf, type createFilesStore } from './store.ts'
+import {
+  DEFAULT_NAVIGATOR_WIDTH, PUSH_FROM, childPath, locateFile, navigatorGeometry, relativeFileOf, type createFilesStore,
+} from './store.ts'
 import type { FilesSearchResult } from './store.ts'
 import { failureLine, parentOf, searchDirectories, treeRootOf, workspaceDirectories, workspaceEntries } from './workspace-tree.ts'
 import { FILL_BELOW } from './navigator-layout.ts'
+import { createFsOps, failureMessage, saveDownload } from './fsops.ts'
+import { MENU_LABEL_KEYS, menuItemsOf, menuReducer } from './menu.ts'
+import type { MenuActionId, MenuState, MenuTarget, RowTarget } from './menu.ts'
+import { RowMenu } from './RowMenu.tsx'
+import treeCss from './FileTree.module.css'
 import css from './FilesBody.module.css'
 
 /** What a navigator occurrence is drawn for. */
@@ -38,6 +46,10 @@ export interface FileNavigatorInput {
   readonly page: boolean
   /** Ask the containing plugin to open a file. @param address - the file's resource address. */
   readonly onOpen: (address: string) => void
+  /** Root override for the operator document view; absent for the session workspace. */
+  readonly root?: string | undefined
+  /** List the operator document directory through the fenced routes instead of the workspace Remote. */
+  readonly operator?: boolean | undefined
 }
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -162,40 +174,151 @@ function SearchFailure({ failure, onRetry, t }: {
 }
 
 /**
+ * The navigator's per-row operations, handed to the tree's local `accessory`
+ * Component through context: only a row menu trigger is drawn from there, so
+ * the tree stays a controlled component and the navigator owns the menu.
+ */
+interface RowOpsContextValue {
+  readonly t: TranslateNS<'sidebarFiles'>
+  /** The row whose menu is open, so its trigger can mark itself expanded. */
+  readonly activePath: string | undefined
+  readonly openDots: (event: MouseEvent<HTMLButtonElement>, entry: TreeEntry) => void
+  /** Whether a file row has an opener, so its operations are offered only where the row is. */
+  readonly canOpenEntry: (entry: TreeEntry) => boolean
+}
+
+const RowOpsContext = createContext<RowOpsContextValue | null>(null)
+
+/**
+ * The tree's row accessory: the 3-dots that opens the same menu as right-click.
+ * @param props.entry - the row's entry.
+ * @returns the trigger, or nothing for an entry with no operations.
+ */
+function RowAccessory({ entry }: { readonly entry: TreeEntry }): ReactNode {
+  const ops = useContext(RowOpsContext)
+  const kind = entry.meta?.kind
+  if (ops === null || (kind !== 'file' && kind !== 'directory')) return null
+  if (kind === 'file' && !ops.canOpenEntry(entry)) return null
+  return (
+    <button
+      type="button"
+      className={treeCss.rowAction}
+      aria-label={ops.t('menu.trigger')}
+      title={ops.t('menu.trigger')}
+      aria-haspopup="menu"
+      aria-expanded={ops.activePath === entry.path}
+      data-files-actions
+      onClick={(event) => { ops.openDots(event, entry) }}
+    >
+      <IconEllipsisOutlineMedium />
+    </button>
+  )
+}
+
+/** The row name being renamed in place. */
+interface RenameState {
+  /** The row's key. */
+  readonly path: string
+  /** The edited basename, as typed. */
+  readonly value: string
+  /** The host failure to show inline, if any. */
+  readonly error: string | null
+}
+
+/** The inline new-entry row inside one directory's listing. */
+interface CreateState {
+  /** The directory key the entry is created in. */
+  readonly parent: string
+  /** Whether the inline row creates a file or a directory. */
+  readonly kind: 'file' | 'directory'
+  /** The typed basename. */
+  readonly value: string
+  /** The host failure to show inline, if any. */
+  readonly error: string | null
+}
+
+/** How long one copy item shows its "copied" label, in ms. */
+const COPIED_MS = 1200
+
+/**
+ * Put text on the clipboard. The async Clipboard API exists only in a secure
+ * context; the product is also served over plain HTTP on the tailnet, so fall
+ * back to the selection-based command there instead of silently failing.
+ * @param text - the text to copy.
+ * @returns after the copy was attempted.
+ */
+function copyToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard !== undefined) return navigator.clipboard.writeText(text)
+  return new Promise<void>((resolve, reject) => {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    try {
+      if (document.execCommand('copy')) resolve()
+      else reject(new Error('copy command was refused'))
+    } catch (error) {
+      reject(error instanceof Error ? error : new Error(String(error)))
+    } finally {
+      area.remove()
+    }
+  })
+}
+
+/**
  * The navigator Factory's component.
  * @param props - the tab it is drawn for, the pane's store records, the tree's face, and copy.
  * @returns the navigator, or nothing while hidden or without a workspace.
  */
 export function FileNavigator({
-  useTabInfo, page, onOpen, sessionId, useSessions, useStore, actions, useRowWidth, useCanOpen, useSearchPreferences,
-  attach, placeBeside, hold, toggle, scrolled, bodyDrawn, currentDrawn, navigatorDrawn,
-  setQuery, toggleSearch, retrySearch, setSearchPreferences, searchDrawn, t, renderFactorySlot, useContextMenu,
+  useTabInfo, page, onOpen, root: rootOverride, operator = false, sessionId, useSessions, useStore, actions, useRowWidth, useCanOpen,
+  useSearchPreferences, attach, placeBeside, hold, toggle, scrolled, bodyDrawn, currentDrawn, navigatorDrawn, setQuery, toggleSearch,
+  retrySearch, setSearchPreferences, searchDrawn, t, renderFactorySlot, reloadLevel, refresh,
 }: FactoryComponentPropsOf<'sidebar.files.navigator'>): ReactNode {
   const { tab, panel } = useTabInfo()
-  const { getTriggerProps } = useContextMenu()
   const paneId = panel.id
-  // The tree is rooted at the directory the Session works in; the face searches again when it changes.
+  const listingOperator = operator
+  // The tree is rooted at the directory the Session works in, or the operator
+  // document view's own root; the face searches again when it changes.
   const cwd = useSessions(sessions => selectSessionDirectory(sessions, sessionId))
+  const treeRoot = rootOverride ?? cwd
   const state = useStore(store => store.byPane[paneId])
   const rowWidth = useRowWidth(paneId)
   const canOpen = useCanOpen(check => check)
   const open = page || state?.open === true
   // Measured by the face; the viewport rule is CSS's, read again when a file opens.
   const mode = navigatorMode(rowWidth)
-  const tree = state?.tree?.root === cwd ? state?.tree : undefined
+  const tree = state?.tree?.root === treeRoot && (state?.tree?.operator === true) === listingOperator ? state?.tree : undefined
   // The face resolves every key to a source, so the renderer never reports one unavailable.
   /* v8 ignore next -- the fallback only satisfies the keyed hook's optional snapshot type. */
   const preferences: WorkspaceSearchPreferences = useSearchPreferences(cwd ?? '') ?? defaultSearchPreferences()
   const { showHidden } = preferences
   const query = state?.query ?? ''
-  const searchBarOpen = !page || state?.searchBarOpen === true
-  const search = state?.search
+  const searchBarOpen = !listingOperator && (!page || state?.searchBarOpen === true)
+  const search = listingOperator ? undefined : state?.search
   const pending = search?.pending === true
   const result = search?.result
   const found = result?.kind === 'found' ? result : undefined
   const [dragging, setDragging] = useState(false)
   const [draft, setDraft] = useState<readonly ExclusionRule[] | undefined>(undefined)
   const settings = draft !== undefined
+  const [menu, dispatchMenu] = useReducer(menuReducer, null)
+  const [editing, setEditing] = useState<RenameState | null>(null)
+  const [creating, setCreating] = useState<CreateState | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const fsops = useMemo(createFsOps, [])
+  // The element Escape/outside-click hands focus back to: the row (or the empty
+  // area) whose gesture opened the menu. Not render state.
+  const returnFocusRef = useRef<HTMLElement | null>(null)
+  const copied = menu?.copied ?? null
+  useEffect(() => {
+    if (copied === null) return undefined
+    const timer = setTimeout(() => { dispatchMenu({ type: 'copied-clear' }) }, COPIED_MS)
+    return () => { clearTimeout(timer) }
+  }, [copied])
   const drag = useRef<{ readonly x: number; readonly width: number } | undefined>(undefined)
   const input = useRef<HTMLInputElement | null>(null)
   const trigger = useRef<HTMLButtonElement | null>(null)
@@ -219,8 +342,9 @@ export function FileNavigator({
 
   useEffect(() => attach(paneId, tab.id, tab.signal), [attach, paneId, tab.id, tab.signal])
   // Only a navigator that can draw a tree keeps the workspace command on its tab.
-  useEffect(() => page || cwd === undefined ? undefined : placeBeside(tab.id), [page, cwd, placeBeside, tab.id])
-  useEffect(() => cwd === undefined || !open ? undefined : hold(paneId, cwd), [cwd, open, paneId, hold])
+  useEffect(() => page || treeRoot === undefined ? undefined : placeBeside(tab.id), [page, treeRoot, placeBeside, tab.id])
+  useEffect(() => treeRoot === undefined || !open ? undefined : hold(paneId, treeRoot, listingOperator),
+    [treeRoot, listingOperator, open, paneId, hold])
 
   const relativePath = tree === undefined ? undefined : relativeFileOf(tab.contentId, sessionId, tree.root)
   const location = useMemo(
@@ -251,17 +375,17 @@ export function FileNavigator({
   // not on every measure of the row or render of the host.
   const view = useMemo(() => {
     if (tree === undefined) return undefined
+    // An operator root is not the session workspace: its files keep their
+    // absolute address, exactly as the operator document view opens them.
+    const addressRoot = listingOperator ? undefined : tree.root
     return {
       root: treeRootOf(tree.root),
       expanded: tree.expanded,
       onToggle: (entry: TreeEntry) => { toggle(paneId, parentOf(tree, entry.path), entry.path, tree.expanded) },
-      onOpen: (entry: TreeEntry) => { onOpen(fileAddressFor(sessionId, tree.root, entry.path)) },
-      canOpen: (entry: TreeEntry) => canOpen(fileAddressFor(sessionId, tree.root, entry.path)),
-      rowTriggerProps: (entry: TreeEntry, kind: 'file' | 'directory') => getTriggerProps(kind === 'directory'
-        ? { kind, value: { sessionId, path: entry.path } }
-        : { kind, value: { sessionId, path: entry.path, paneId } }),
+      onOpen: (entry: TreeEntry) => { onOpen(fileAddressFor(sessionId, addressRoot, entry.path)) },
+      canOpen: (entry: TreeEntry) => canOpen(fileAddressFor(sessionId, addressRoot, entry.path)),
     }
-  }, [tree, paneId, sessionId, toggle, canOpen, onOpen, getTriggerProps])
+  }, [tree, paneId, sessionId, toggle, canOpen, onOpen, listingOperator])
   // The results keep their own expansion; every other gesture acts as on the tree.
   const resultView = useMemo(() => view === undefined || resultTree === undefined ? undefined : {
     ...view,
@@ -271,16 +395,188 @@ export function FileNavigator({
   const closeSettings = useCallback((rules: readonly ExclusionRule[], refocus: boolean) => {
     setDraft(undefined)
     if (refocus) trigger.current?.focus()
-    if (cwd !== undefined && rules !== preferences.rules) setSearchPreferences(cwd, { rules })
-  }, [cwd, preferences.rules, setSearchPreferences])
+    if (treeRoot !== undefined && rules !== preferences.rules) setSearchPreferences(treeRoot, { rules })
+  }, [treeRoot, preferences.rules, setSearchPreferences])
 
-  if (cwd === undefined || !open) return null
+  // The fork's row operations over the one searchable tree: create, rename,
+  // delete (to the trash), download, and copy path. Only a workspace tree has
+  // them; the operator document view's fenced listing is read-only.
+  const reread = useCallback((path: string): void => {
+    if (tree !== undefined) reloadLevel(paneId, tree.root, listingOperator, path)
+  }, [tree, reloadLevel, paneId, listingOperator])
+  const reportFailure = useCallback((error: unknown): void => {
+    setNotice(t('error.opFailed', { message: failureMessage(error) }))
+  }, [t])
+  const commitRename = useCallback((pending: RenameState): void => {
+    const name = pending.value.trim()
+    if (name === '') {
+      setEditing({ ...pending, error: t('error.emptyName') })
+      return
+    }
+    const parent = parentPath(pending.path)
+    if (name === pathPartsOf(pending.path).name) {
+      setEditing(null)
+      return
+    }
+    setNotice(null)
+    void fsops.rename(sessionId, pending.path, childPath(parent, name)).then(() => {
+      setEditing(null)
+      reread(parent)
+    }).catch((error: unknown) => {
+      setEditing({ ...pending, error: failureMessage(error) })
+    })
+  }, [fsops, sessionId, t, reread])
+  const commitCreate = useCallback((pending: CreateState): void => {
+    const name = pending.value.trim()
+    if (name === '') {
+      setCreating({ ...pending, error: t('error.emptyName') })
+      return
+    }
+    setNotice(null)
+    const operation = pending.kind === 'file'
+      ? fsops.create(sessionId, pending.parent, name)
+      : fsops.mkdir(sessionId, pending.parent, name)
+    void operation.then(() => {
+      setCreating(null)
+      reread(pending.parent)
+    }).catch((error: unknown) => {
+      setCreating({ ...pending, error: failureMessage(error) })
+    })
+  }, [fsops, sessionId, t, reread])
+  const removeRow = useCallback((path: string): void => {
+    setNotice(null)
+    void fsops.delete(sessionId, path).then(() => { reread(parentPath(path)) }).catch(reportFailure)
+  }, [fsops, sessionId, reread, reportFailure])
+  const downloadFile = useCallback((path: string): void => {
+    setNotice(null)
+    void fsops.download(sessionId, path).then((payload) => { saveDownload(payload) }).catch(reportFailure)
+  }, [fsops, sessionId, reportFailure])
+  const copyText = useCallback((action: 'copy-path' | 'copy-relative', target: MenuTarget): void => {
+    if (tree === undefined) return
+    setNotice(null)
+    const relative = relativizeToCwd(target.path, tree.root)
+    const text = action === 'copy-path' ? childPath(tree.root, relative) : relative
+    void copyToClipboard(text).then(() => {
+      dispatchMenu({ type: 'copied', action })
+    }).catch(reportFailure)
+  }, [tree, reportFailure])
+  const closeMenu = useCallback((): void => {
+    dispatchMenu({ type: 'close' })
+    returnFocusRef.current?.focus()
+  }, [])
+  const openRowMenu = useCallback((event: MouseEvent<HTMLElement>, target: RowTarget): void => {
+    event.preventDefault()
+    event.stopPropagation()
+    returnFocusRef.current = event.currentTarget.querySelector<HTMLElement>('button') ?? event.currentTarget
+    dispatchMenu({ type: 'open', target, x: event.clientX, y: event.clientY, align: 'start' })
+  }, [])
+  const openDotsMenu = useCallback((event: MouseEvent<HTMLButtonElement>, entry: TreeEntry): void => {
+    const kind = entry.meta?.kind
+    if (kind !== 'file' && kind !== 'directory') return
+    event.stopPropagation()
+    const rect = event.currentTarget.getBoundingClientRect()
+    returnFocusRef.current = event.currentTarget.closest('li')?.querySelector<HTMLElement>('button') ?? null
+    dispatchMenu({ type: 'open', target: { kind, path: entry.path }, x: rect.right, y: rect.bottom + 2, align: 'end' })
+  }, [])
+  const openAreaMenu = useCallback((event: MouseEvent<HTMLDivElement>): void => {
+    if (listingOperator || tree === undefined || search !== undefined) return
+    event.preventDefault()
+    returnFocusRef.current = event.currentTarget
+    dispatchMenu({ type: 'open', target: { kind: 'root', path: tree.root }, x: event.clientX, y: event.clientY, align: 'start' })
+  }, [listingOperator, tree, search])
+  const beginCreate = useCallback((target: MenuTarget, kind: 'file' | 'directory'): void => {
+    if (tree === undefined) return
+    setNotice(null)
+    const parent = target.path
+    // The inline row lives at the top of the directory's listing: open the
+    // directory first when it was collapsed.
+    if (parent !== tree.root && !tree.expanded.includes(parent)) {
+      toggle(paneId, parentOf(tree, parent), parent, tree.expanded)
+    }
+    setCreating({ parent, kind, value: '', error: null })
+  }, [tree, toggle, paneId])
+  const handleMenuSelect = useCallback((id: MenuActionId, current: MenuState): void => {
+    const target = current.target
+    switch (id) {
+      case 'delete':
+        dispatchMenu({ type: 'ask-delete' })
+        return
+      case 'delete-confirm':
+        closeMenu()
+        removeRow(target.path)
+        return
+      case 'open':
+        onOpen(fileAddressFor(sessionId, listingOperator ? undefined : tree?.root, target.path))
+        closeMenu()
+        return
+      case 'download':
+        downloadFile(target.path)
+        closeMenu()
+        return
+      case 'rename':
+        setEditing({ path: target.path, value: pathPartsOf(target.path).name, error: null })
+        closeMenu()
+        return
+      case 'copy-path':
+      case 'copy-relative':
+        copyText(id, target)
+        return
+      case 'new-file':
+      case 'new-folder':
+        beginCreate(target, id === 'new-file' ? 'file' : 'directory')
+        closeMenu()
+        return
+      case 'refresh':
+        closeMenu()
+        refresh(paneId)
+        return
+    }
+  }, [beginCreate, closeMenu, copyText, downloadFile, listingOperator, onOpen, refresh, removeRow, sessionId, tree])
+  const onRenameChange = useCallback((path: string, value: string): void => {
+    setEditing(pending => pending !== null && pending.path === path ? { ...pending, value, error: null } : pending)
+  }, [])
+  const onRenameCommit = useCallback((path: string): void => {
+    if (editing !== null && editing.path === path) commitRename(editing)
+  }, [editing, commitRename])
+  const onRenameCancel = useCallback((): void => { setEditing(null) }, [])
+  const onCreateChange = useCallback((parent: string, value: string): void => {
+    setCreating(pending => pending !== null && pending.parent === parent ? { ...pending, value, error: null } : pending)
+  }, [])
+  const onCreateCommit = useCallback((parent: string): void => {
+    if (creating !== null && creating.parent === parent) commitCreate(creating)
+  }, [creating, commitCreate])
+  const onCreateCancel = useCallback((): void => { setCreating(null) }, [])
+  const rowContextMenu = useCallback((entry: TreeEntry, kind: 'file' | 'directory') => {
+    if (listingOperator) return undefined
+    return (event: MouseEvent<HTMLElement>): void => { openRowMenu(event, { kind, path: entry.path }) }
+  }, [listingOperator, openRowMenu])
+  const treeOps = useMemo(() => ({
+    renaming: editing ?? undefined,
+    creating: creating ?? undefined,
+    onRenameChange,
+    onRenameCommit,
+    onRenameCancel,
+    onCreateChange,
+    onCreateCommit,
+    onCreateCancel,
+    rowContextMenu,
+  }), [editing, creating, onRenameChange, onRenameCommit, onRenameCancel, onCreateChange, onCreateCommit, onCreateCancel, rowContextMenu])
+  const activePath = menu !== null && menu.target.kind !== 'root' ? menu.target.path : undefined
+  const opsContext = useMemo(() => ({
+    t,
+    activePath,
+    openDots: openDotsMenu,
+    canOpenEntry: (entry: TreeEntry): boolean => tree !== undefined
+      && canOpen(fileAddressFor(sessionId, listingOperator ? undefined : tree.root, entry.path)),
+  }), [t, activePath, openDotsMenu, tree, canOpen, sessionId, listingOperator])
+
+  if (treeRoot === undefined || !open) return null
   const geometry = navigatorGeometry(rowWidth, state?.width ?? DEFAULT_NAVIGATOR_WIDTH)
   // The page's tree always fills the page; a preview's follows its row.
   const shown = page ? undefined : mode
   const clamp = (next: number): number => Math.min(Math.max(next, geometry.minimum), geometry.maximum)
   const clear = (): void => {
-    setQuery(paneId, cwd, '')
+    setQuery(paneId, treeRoot, '')
     input.current?.focus()
   }
   return (
@@ -292,7 +588,7 @@ export function FileNavigator({
       data-files-navigator={paneId}
       data-files-navigator-mode={shown}
       data-files-state="tree"
-      data-files-root={cwd}
+      data-files-root={treeRoot}
       onKeyDown={(event) => {
         moveAlongRows(event)
         // A settings panel keeps its own Escape; a menu or anything else that prevented it keeps it too.
@@ -370,12 +666,12 @@ export function FileNavigator({
             autoComplete="off"
             spellCheck={false}
             data-files-search
-            onChange={(event) => { setQuery(paneId, cwd, event.target.value) }}
+            onChange={(event) => { setQuery(paneId, treeRoot, event.target.value) }}
           />
           <Tooltip label={t('search.showHidden')} side="bottom" portal>
             <button type="button" className={clsx(css.tool, css.searchTool)} aria-pressed={preferences.showHidden}
               aria-label={t('search.showHidden')} data-files-show-hidden
-              onClick={() => { setSearchPreferences(cwd, { showHidden: !preferences.showHidden }) }}>
+              onClick={() => { setSearchPreferences(treeRoot, { showHidden: !preferences.showHidden }) }}>
               {preferences.showHidden ? <IconEyeOutlineRegular /> : <IconEyeOffOutlineRegular />}
             </button>
           </Tooltip>
@@ -399,10 +695,13 @@ export function FileNavigator({
         className={css.body}
         tabIndex={-1}
         data-files-body
+        data-files-area
         data-files-view={resultsShown ? 'search' : 'tree'}
         aria-busy={pending}
         onScroll={(event) => { scrolled(paneId, event.currentTarget.scrollTop) }}
+        onContextMenu={openAreaMenu}
       >
+        {notice !== null && <div className={css.notice} role="alert" data-files-notice>{notice}</div>}
         {view === undefined || entries === undefined || directories === undefined
           ? <p className={css.note} data-files-row="loading">{t('loading')}</p>
           : search !== undefined
@@ -418,12 +717,32 @@ export function FileNavigator({
                   <SearchNotes result={found} t={t} />
                 </>
               )
-            : renderFactorySlot('sidebar.files.tree', { ...view, entries, directories, current: location?.current, currentRef })}
+            : (
+              <RowOpsContext.Provider value={opsContext}>
+                {renderFactorySlot(
+                  'sidebar.files.tree',
+                  { ...view, ...treeOps, entries, directories, current: location?.current, currentRef },
+                  { slots: { accessory: RowAccessory } },
+                )}
+              </RowOpsContext.Provider>
+            )}
       </div>
+      {menu !== null && (
+        <RowMenu
+          menu={menu}
+          items={menuItemsOf(menu).map(id => ({
+            id,
+            label: menu.copied === id ? t('copied') : t(MENU_LABEL_KEYS[id]),
+            danger: id === 'delete' || id === 'delete-confirm',
+          }))}
+          onSelect={(id) => { handleMenuSelect(id, menu) }}
+          onClose={closeMenu}
+        />
+      )}
       {searchBarOpen && draft !== undefined && (
         <SearchSettings rules={draft} trigger={trigger} onChange={setDraft}
           respectGitignore={preferences.respectGitignore}
-          onRespectGitignore={(respectGitignore) => { setSearchPreferences(cwd, { respectGitignore }) }}
+          onRespectGitignore={(respectGitignore) => { setSearchPreferences(treeRoot, { respectGitignore }) }}
           onClose={(refocus) => { closeSettings(draft, refocus) }} t={t} />
       )}
     </aside>

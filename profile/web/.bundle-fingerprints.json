@@ -63,8 +63,8 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-fs-ops": {
-      "sourceInputs": "0fb980bb9498a2129ca4c50c7b56f1ec65bc303d1bed316ee61912cc31ac421c",
-      "outputSha": "910c55a3cd0371a17e0e18ed9e6bec814126c3bcb29b12e25e0170380df0f9bf",
+      "sourceInputs": "afcc027d1c59ea8e5bcac5170220235910c1ada850006c7e2e5a2c404e0c3955",
+      "outputSha": "7365f47feb7049a5951ff9356316e50030ce1789a0f5313aaa35db593a5316bb",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-git": {
@@ -108,8 +108,8 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-peer-bridge": {
-      "sourceInputs": "a6b93918e879d8640234f91f2d4ecbc478e29fb0c5241a8069ae7c5c1905aa9a",
-      "outputSha": "8bf8bcb723a741d79fdcd4dffb0e2305eec7ec158958e342e16ad965159eb344",
+      "sourceInputs": "b89f03364078dd8a7690b30c0e43cffa8cf8184fd8f226f5963a868c823f91b6",
+      "outputSha": "880b2ec25280a5acab4f388badefc3faf469fd021513adae8a12f9205fc5e626",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-peer-routing": {

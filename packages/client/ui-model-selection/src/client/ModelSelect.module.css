@@ -1,15 +1,22 @@
 .root {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+  /* The effort popover escapes the pill; never let an ancestor clip it. */
+  overflow: visible;
+}
+
+.modelTrigger {
+  /* Publish the anchor name the picker popover's position-anchor refers to.
+     Only the model trigger owns it: the effort pill anchors its own local
+     popover, so a shared name would make the browser pick either button. */
+  anchor-name: var(--dsh-model-anchor);
 }
 
 .modelTrigger,
 .effortTrigger {
-  /* Publish the anchor name the popover's position-anchor refers to. Without
-     it the fixed panel has no resolvable anchor and falls to the top-left. */
-  anchor-name: var(--dsh-model-anchor);
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
@@ -104,6 +111,23 @@
 }
 
 .settingsMenu { width: min(240px, calc(100vw - 24px)); }
+
+/* Effort ladder: a small card above the effort pill, right edges aligned. */
+.effortPopover {
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  width: 190px;
+  max-width: calc(100vw - 24px);
+  padding: 4px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
+}
 
 .pickerScrollable,
 .paneBody {
@@ -221,7 +245,7 @@
   transition: transform 120ms ease;
 }
 
-.groupChevronExpanded { transform: rotate(90deg); }
+.groupChevronExpanded { transform: rotate(180deg); }
 .dragHandle { display: inline-flex; flex: none; color: var(--dsw-alias-label-caption); cursor: grab; }
 .groupBody { margin: 0 4px 4px 10px; padding-inline-start: 4px; border-inline-start: .5px solid var(--dsw-alias-border-l1); }
 
@@ -276,6 +300,11 @@
 .badge { flex: none; }
 .effortItem, .cell { width: 100%; }
 .effortItem { justify-content: space-between; }
+.effortItemSelected {
+  background: var(--dsw-alias-state-business-tertiary);
+  color: var(--dsw-alias-state-business-primary);
+  font-weight: 500;
+}
 .cellValue { flex: 1 1 auto; text-align: end; color: var(--dsw-alias-label-tertiary); }
 .cell svg { flex: none; }
 .modelRowMain[data-highlighted]:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }

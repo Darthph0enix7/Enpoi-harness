@@ -5,7 +5,7 @@ import type { TeamProjection, TeamTaskView, TeamTaskId } from '@deepseek-ai/dsh-
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import {
   HoverCard, HoverCardGroup, IconChevronDownOutlineRegular,
-  StateDot, Tooltip, type StateDotState,
+  StateDot, Switch, Tooltip, type StateDotState,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRenderFactories, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-session-panel/client'
@@ -14,12 +14,21 @@ import { NS, type TeamKey } from './locales.ts'
 import type { createTeamBoardStore } from './team-board-store.ts'
 import css from './TeamBoard.module.css'
 
+/** Mode operations injected beside the task list (root Sessions only). */
+export interface TeamModeActions {
+  /** Save the selection; null means success, otherwise the string describes the failure. */
+  selectTeamMode?: (enabled: boolean) => Promise<string | null>
+  /** Open the Session-targeted confirmation shown when disabling after model use. */
+  requestDisableConfirmation?: () => void
+}
+
 /** Full props of the shared tasks section body. */
 export type TeamBoardProps =
   PropsRuntime<'conversation.session.panel.section'>
   & PropsRenderFactories
   & PropsStore<ReturnType<typeof createTeamBoardStore>>
   & PropsLocale<typeof NS>
+  & TeamModeActions
 
 /** Tasks the list shows before its fold control holds the rest back. */
 const FOLD_LIMIT = 5
@@ -133,23 +142,56 @@ function TaskRow({ task, rootId, expanded, onToggle, renderFactorySlot, t }: Pic
  * @param props - Session values, the `agentTeam` projection, the fold store, and copy.
  * @returns the task list with any board failure, or null with neither.
  */
-export function TeamBoard({ sessionId, useProjection, useStore, actions, renderFactorySlot, t }: TeamBoardProps) {
+export function TeamBoard({
+  sessionId, useProjection, useStore, actions, renderFactorySlot, selectTeamMode, requestDisableConfirmation, t,
+}: TeamBoardProps) {
   const team = useProjection('agentTeam')
+  const modelSelection = useProjection('modelSelection')
   const unfolded = useStore(state => state.unfolded)
   const [expandedTaskId, setExpandedTaskId] = useState<TeamTaskId | null>(null)
+  const [modePending, setModePending] = useState(false)
+  const [modeFailure, setModeFailure] = useState<string | null>(null)
   const ordered = useMemo(() => team?.enabled === true ? listOrder(visibleTasks(team)) : NO_TASKS, [team])
-  if (!team?.enabled) return null
-  if (ordered.length === 0 && team.failure === undefined) return null
+  // The projection arrives for root Sessions only; a child sees no switch.
+  if (team === undefined) return null
+  const enabled = team.enabled === true
+  // A selection made since the mode was enabled costs cache reuse to turn off,
+  // so that path asks first; a fresh board disables silently.
+  const changeMode = (next: boolean): void => {
+    if (next === false && modelSelection !== undefined && modelSelection.lastUsed !== null) {
+      requestDisableConfirmation?.()
+      return
+    }
+    if (selectTeamMode === undefined) return
+    setModePending(true)
+    setModeFailure(null)
+    void selectTeamMode(next).then(
+      (failure) => { if (failure !== null) setModeFailure(t('mode.failed', { message: failure })) },
+      (error: unknown) => { setModeFailure(t('mode.failed', { message: error instanceof Error ? error.message : String(error) })) },
+    ).finally(() => { setModePending(false) })
+  }
   // Folding holds back two tasks or more, since the fold control takes a row itself.
   const foldable = ordered.length > FOLD_LIMIT + 1
   const tasks = foldable && !unfolded ? ordered.slice(0, FOLD_LIMIT) : ordered
   const label = unfolded ? t('list.less') : t('list.more', { count: ordered.length - FOLD_LIMIT })
   return (
     <div className={css.board} data-team-panel="">
+      <div className={css.modeRow} data-team-mode="">
+        <span className={css.modeLabel}>{t('mode.label')}</span>
+        <Switch
+          className={css.modeSwitch}
+          checked={enabled}
+          disabled={modePending || selectTeamMode === undefined}
+          label={t('mode.label')}
+          onChange={changeMode}
+        />
+      </div>
+      {modeFailure !== null && <p className={css.modeError} role="alert">{modeFailure}</p>}
+      {!enabled && <p className={css.modeDescription}>{t('mode.description')}</p>}
       {team.failure !== undefined && (
         <div className={css.error} role="alert"><StateDot state="error" />{t('failure', { message: team.failure })}</div>
       )}
-      {tasks.length > 0 && (
+      {enabled && tasks.length > 0 && (
         // Moving between rows swaps their hover cards without another dwell.
         <HoverCardGroup>
           <ul className={css.tasks}>
@@ -165,7 +207,7 @@ export function TeamBoard({ sessionId, useProjection, useStore, actions, renderF
           </ul>
         </HoverCardGroup>
       )}
-      {foldable && renderFactorySlot('conversation.session.panel.fold', {
+      {enabled && foldable && renderFactorySlot('conversation.session.panel.fold', {
         expanded: unfolded,
         label,
         name: t('list.foldName', { label }),

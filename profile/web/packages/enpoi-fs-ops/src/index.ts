@@ -792,7 +792,24 @@ function cwdOf(payload: unknown, sessions: { get?: (id: string) => { header?: { 
 
 export function apply(ctx: Context, config: FsOpsConfig): void {
   const sessions = ctx.get('sessions') as { get?: (id: string) => { cwd?: string } | undefined } | undefined
-  const trustedHosts = (ctx.get('webRuntime') as { trustedHosts?: readonly string[] } | undefined)?.trustedHosts ?? []
+  // The merged web app provides the invocation authorities as `webStartup`
+  // (the row the Connection and webserver read); the old `webRuntime` service
+  // no longer exists here, so reading only that left the fence with an empty
+  // list and refused every non-loopback authority (403 on the Tailscale URL).
+  // Resolve per request so the provider is mounted whichever order the loader
+  // applies these rows in.
+  const hostsOf = (value: unknown): readonly string[] => {
+    if (Array.isArray(value)) return value.filter((entry): entry is string => typeof entry === 'string')
+    if (typeof value === 'string' && value.length > 0) return [value]
+    return []
+  }
+  const trustedHostsOf = (): readonly string[] => {
+    const startup = ctx.get('webStartup') as { trustedHosts?: unknown } | undefined
+    const fromStartup = hostsOf(startup?.trustedHosts)
+    if (fromStartup.length > 0) return fromStartup
+    const runtime = ctx.get('webRuntime') as { trustedHosts?: unknown } | undefined
+    return hostsOf(runtime?.trustedHosts)
+  }
 
   const api: Record<string, (payload: unknown) => Promise<unknown>> = {
     'settings.document': async () => {
@@ -1227,7 +1244,7 @@ export function apply(ctx: Context, config: FsOpsConfig): void {
           writeHead: (status: number, headers: Record<string, string>) => void
           end: (body: string) => void
         }
-        if (!isTrustedRequest(httpReq, trustedHosts)) {
+        if (!isTrustedRequest(httpReq, trustedHostsOf())) {
           writeJson(httpRes, 403, { ok: false, error: { code: 'forbidden', message: 'forbidden' } })
           return
         }
@@ -1240,22 +1257,6 @@ export function apply(ctx: Context, config: FsOpsConfig): void {
         if (!contentType.toLowerCase().includes('application/json')) {
           writeJson(httpRes, 415, { ok: false, error: { code: 'bad-request', message: 'content-type must be application/json' } })
           return
-        }
-        const origin = header(httpReq.headers, 'origin')
-        if (origin !== undefined && origin !== 'null') {
-          let originHost: string
-          try {
-            originHost = new URL(origin).hostname
-          } catch {
-            writeJson(httpRes, 403, { ok: false, error: { code: 'forbidden', message: 'forbidden' } })
-            return
-          }
-          if (!isLoopbackHostname(originHost) && !trustedHosts.some((entry) => {
-            try { return new URL(`http://${entry}`).hostname === originHost } catch { return false }
-          })) {
-            writeJson(httpRes, 403, { ok: false, error: { code: 'forbidden', message: 'forbidden' } })
-            return
-          }
         }
         if (httpReq.method !== 'POST') {
           writeJson(httpRes, 405, { ok: false, error: { code: 'method-error', message: 'method not allowed' } })

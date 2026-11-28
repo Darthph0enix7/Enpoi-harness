@@ -578,7 +578,18 @@ function cwdOf(payload, sessions) {
 }
 function apply(ctx, config) {
   const sessions = ctx.get("sessions");
-  const trustedHosts = ctx.get("webRuntime")?.trustedHosts ?? [];
+  const hostsOf = (value) => {
+    if (Array.isArray(value)) return value.filter((entry) => typeof entry === "string");
+    if (typeof value === "string" && value.length > 0) return [value];
+    return [];
+  };
+  const trustedHostsOf = () => {
+    const startup = ctx.get("webStartup");
+    const fromStartup = hostsOf(startup?.trustedHosts);
+    if (fromStartup.length > 0) return fromStartup;
+    const runtime = ctx.get("webRuntime");
+    return hostsOf(runtime?.trustedHosts);
+  };
   const api = {
     "settings.document": async () => {
       const document = settingsDocument(ctx);
@@ -954,7 +965,7 @@ function apply(ctx, config) {
       handler: async (req, res) => {
         const httpReq = req;
         const httpRes = res;
-        if (!isTrustedRequest(httpReq, trustedHosts)) {
+        if (!isTrustedRequest(httpReq, trustedHostsOf())) {
           writeJson(httpRes, 403, { ok: false, error: { code: "forbidden", message: "forbidden" } });
           return;
         }
@@ -962,26 +973,6 @@ function apply(ctx, config) {
         if (!contentType.toLowerCase().includes("application/json")) {
           writeJson(httpRes, 415, { ok: false, error: { code: "bad-request", message: "content-type must be application/json" } });
           return;
-        }
-        const origin = header(httpReq.headers, "origin");
-        if (origin !== void 0 && origin !== "null") {
-          let originHost;
-          try {
-            originHost = new URL(origin).hostname;
-          } catch {
-            writeJson(httpRes, 403, { ok: false, error: { code: "forbidden", message: "forbidden" } });
-            return;
-          }
-          if (!isLoopbackHostname(originHost) && !trustedHosts.some((entry) => {
-            try {
-              return new URL(`http://${entry}`).hostname === originHost;
-            } catch {
-              return false;
-            }
-          })) {
-            writeJson(httpRes, 403, { ok: false, error: { code: "forbidden", message: "forbidden" } });
-            return;
-          }
         }
         if (httpReq.method !== "POST") {
           writeJson(httpRes, 405, { ok: false, error: { code: "method-error", message: "method not allowed" } });

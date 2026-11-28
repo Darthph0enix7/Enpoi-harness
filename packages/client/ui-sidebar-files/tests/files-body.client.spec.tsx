@@ -56,7 +56,7 @@ describe('FilesBody', () => {
     expect(view.container.querySelector('[data-files-state="tree"]')?.getAttribute('data-files-root')).toBe(OPERATOR)
     expect(names(view.container)).toEqual([`${OPERATOR}/cordis.patch.yml`])
     fireEvent.click(view.container.querySelector(`[data-files-path="${OPERATOR}/cordis.patch.yml"] button`)!)
-    expect(tabActions.openResource).toHaveBeenCalledWith(fileAddressFor(SESSION, undefined, `${OPERATOR}/cordis.patch.yml`))
+    expect(tabActions.openResource).toHaveBeenCalledWith(fileAddressFor(SESSION, undefined, `${OPERATOR}/cordis.patch.yml`), { paneId: 'pane-1' })
   })
 
   it('switches listing mode at the same path and releases the tree when there is no root', async () => {
@@ -93,11 +93,10 @@ describe('FilesBody', () => {
     const page = view.container.querySelector('[data-files-page]')!
     const header = page.firstElementChild!
     expect(header.querySelector('[data-files-path]')?.getAttribute('title')).toBe(ROOT)
-    // Reload and search are the upstream navigator's header; Manage is the
-    // merged page's door to the fork's row operations (create, rename, delete,
-    // download, copy), which the searchable tree does not carry.
+    // Reload and search are the navigator's header controls; the fork's row
+    // operations live in the searchable tree's row menu instead of a toggle.
     expect([...header.querySelectorAll('button:not([data-files-auto-refresh])')].map(button => button.getAttribute('aria-label')))
-      .toEqual([zh.reload, zh['search.placeholder'], zh['menu.manage']])
+      .toEqual([zh.reload, zh['search.placeholder']])
     const content = page.querySelector('[data-files-content]')!
     // The filled layout's rule finds the row the navigator covers by this attribute.
     expect(content.hasAttribute('data-files-navigator-row')).toBe(true)
@@ -477,13 +476,15 @@ describe('failureLine', () => {
 })
 
 
-it('opens the clicked file menu in its pane without activating the file', async () => {
+it('opens the row menu in its pane without activating the file', async () => {
   const h = mountBody()
   await act(() => h.script.watches.ready(ROOT))
   await act(() => h.script.settle({ ok: true, value: ROOT_LEVEL }))
   const row = h.view.container.querySelector(`[data-files-path="${ROOT}/README.md"] button`)!
   fireEvent.contextMenu(row, { clientX: 45, clientY: 56 })
-  expect(h.shared.openMenu).toHaveBeenCalledWith({ kind: 'file', value: { sessionId: SESSION, path: `${ROOT}/README.md`, paneId: 'pane-1' } }, { x: 45, y: 56 })
+  // The searchable tree's own rows use the fork's file menu, not the shared target menu.
+  expect(document.querySelector('[role="menu"]')).not.toBeNull()
+  expect(h.shared.openMenu).not.toHaveBeenCalled()
   expect(h.tabActions.openResource).not.toHaveBeenCalled()
 })
 
@@ -493,8 +494,9 @@ it('opens menus for a collapsed folder and the root without expanding or activat
   await act(() => h.script.settle({ ok: true, value: ROOT_LEVEL }))
   const folder = h.view.getByRole('button', { name: 'src' })
   fireEvent.contextMenu(folder, { clientX: 20, clientY: 30 })
-  expect(h.shared.openMenu).toHaveBeenLastCalledWith({ kind: 'directory', value: { sessionId: SESSION, path: `${ROOT}/src` } }, { x: 20, y: 30 })
+  expect(document.querySelector('[role="menu"]')).not.toBeNull()
   expect(folder.getAttribute('aria-expanded')).toBe('false')
+  // The header's path keeps the shared directory menu for the root.
   fireEvent.contextMenu(h.view.container.querySelector('[data-path-label]')!, { clientX: 10, clientY: 15 })
   expect(h.shared.openMenu).toHaveBeenLastCalledWith({ kind: 'directory', value: { sessionId: SESSION, path: ROOT } }, { x: 10, y: 15 })
   expect(h.tabActions.openResource).not.toHaveBeenCalled()

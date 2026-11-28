@@ -133,3 +133,39 @@
   line-height: 18px;
   overflow-wrap: anywhere;
 }
+
+/* Teamwork mode lives with the board it controls: one switch, one explanation. */
+.modeRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 6px;
+}
+
+.modeLabel {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modeSwitch {
+  flex: none;
+}
+
+.modeDescription,
+.modeError {
+  margin: 0 6px 6px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.modeError {
+  color: var(--dsw-alias-state-error-primary);
+}

@@ -1,8 +1,23 @@
 import { describe, expect, it } from 'vitest'
+import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST } from '@deepseek-ai/dsh-api-peer'
 import { PeerBridgeError, PeerClient, type PeerFollowFrame, type PeerWebSocket } from '../src/peer-client.ts'
 import { FakeSocket, rpcResponse, SNAPSHOT } from './helpers.ts'
 
 describe('PeerClient envelope', () => {
+  it('reports the harness peer package\'s wire identity, not a hardcoded copy', async () => {
+    const requests: Record<string, unknown>[] = []
+    const client = new PeerClient({
+      endpoint: 'https://host', device: 'caller',
+      fetch: async (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as { payload: { args: { request: Record<string, unknown> } } }
+        requests.push(body.payload.args.request)
+        return rpcResponse({ protocolVersion: 1, harnessVersion: 'host', schemaDigest: PEER_SCHEMA_DIGEST,
+          methodsDigest: PEER_METHODS_DIGEST, hostDevice: 'h', capabilities: [], pairings: [] })
+      },
+    })
+    await client.handshake()
+    expect(requests[0]).toMatchObject({ schemaDigest: PEER_SCHEMA_DIGEST, protocolVersion: 1 })
+  })
   it('compares both digests without refusing the host and preserves its instance identity', async () => {
     const warnings: string[] = []
     const client = new PeerClient({

@@ -21,5 +21,8 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-api-peer": "workspace:*"
   }
 }

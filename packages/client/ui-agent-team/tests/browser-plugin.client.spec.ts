@@ -2,10 +2,9 @@ import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { RemoteError, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
-import { TeamModePane, TeamModeToggle, type TeamModePaneInjected } from '../src/client/TeamModeToggle.tsx'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
-import { TeamBoard, TeamProgress } from '../src/client/TeamBoard.tsx'
+import { TeamBoard, TeamProgress, type TeamModeActions } from '../src/client/TeamBoard.tsx'
 import { TeamCommandRow } from '../src/client/TeamCommandRow.tsx'
 import { TeamDisableConfirmation, type TeamDisableConfirmationInjected } from '../src/client/TeamDisableConfirmation.tsx'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
@@ -44,7 +43,10 @@ describe('task-board browser plugin', () => {
       options: { id: 'shared-tasks', order: 250 },
       locale: 'agent-team',
     })
-    expect(b.entry()!.inject).toBeUndefined()
+    const injected = b.entry()!.inject as unknown as (id: SessionId) => TeamModeActions
+    const mode = injected(brandString<SessionId>('no-remote'))
+    expect(mode.requestDisableConfirmation).toBeTypeOf('function')
+    await expect(mode.selectTeamMode?.(true)).resolves.toBe('Task board is unavailable')
     expect(resolveSlotLabel(b.entry()!.options.label)).toBe('Shared tasks')
     expect(b.progress()).toMatchObject({ options: { key: 'shared-tasks' }, locale: 'agent-team' })
     expect(b.ctx.slots.entries('conversation.session.header.actions')).toHaveLength(0)
@@ -73,45 +75,28 @@ describe('task-board browser plugin', () => {
     await b.fiber.dispose()
   })
 
-  it('registers the summary and settings pane when Agent Teams arrives and reports each execution outcome', async () => {
+  it('injects the board switch callbacks and reports each execution outcome', async () => {
     const b = await bench()
-    b.ctx.slots.register({
-      name: 'conversation.input.model',
-      children: {
-        'conversation.input.model.options': { kind: 'list', scope: 'session' },
-        'conversation.input.model.pane': { kind: 'keyed', scope: 'session' },
-      },
-    } as never, () => null)
-    const entry = () => b.ctx.slots.entries('conversation.input.model.options')
-      .find(candidate => candidate.component === TeamModeToggle)
-    const page = () => b.ctx.slots.entries('conversation.input.model.pane')
-      .find(candidate => candidate.component === TeamModePane)
-    expect(entry()).toBeUndefined()
-    expect(page()).toBeUndefined()
     const setEnabled = vi.fn<Context['remote']['agentTeams']['setEnabled']>()
     new TestRemote(b.ctx, { agentTeams: { setEnabled } })
-    await vi.waitFor(() => { expect(entry()).toBeDefined(); expect(page()).toBeDefined() })
-    expect(entry()).toMatchObject({ options: { id: 'agent-team' }, locale: 'agent-team' })
-    expect(entry()!.inject).toBeUndefined()
-    expect(page()).toMatchObject({ options: { key: 'agent-team' }, locale: 'agent-team' })
-    const injected = page()!.inject as (sessionId: SessionId) => Record<string, unknown>
-    const value: object = injected(brandString<SessionId>('chosen-session'))
-    const mode = value as TeamModePaneInjected
+    const overlayEntry = () => b.ctx.slots.entries('shell.overlay').find(candidate => candidate.component === TeamDisableConfirmation)
+    await vi.waitFor(() => { expect(overlayEntry()).toBeDefined() })
+    const injected = b.entry()!.inject as unknown as (sessionId: SessionId) => TeamModeActions
+    const mode = injected(brandString<SessionId>('chosen-session'))
     setEnabled.mockResolvedValueOnce({ ok: true, value: undefined })
-    await expect(mode.selectTeamMode(true)).resolves.toBeNull()
+    await expect(mode.selectTeamMode?.(true)).resolves.toBeNull()
     expect(setEnabled).toHaveBeenLastCalledWith('chosen-session', true)
     setEnabled.mockResolvedValueOnce({ ok: true, value: undefined })
-    await expect(mode.selectTeamMode(false)).resolves.toBeNull()
+    await expect(mode.selectTeamMode?.(false)).resolves.toBeNull()
     expect(setEnabled).toHaveBeenLastCalledWith('chosen-session', false)
     setEnabled.mockResolvedValueOnce({ ok: false, error: new RemoteError('gateway/internal', 'connection failed', {}) })
-    await expect(mode.selectTeamMode(true)).resolves.toBe('connection failed')
-    const overlayEntry = () => b.ctx.slots.entries('shell.overlay').find(candidate => candidate.component === TeamDisableConfirmation)
+    await expect(mode.selectTeamMode?.(true)).resolves.toBe('connection failed')
     const overlayValue: object = overlayEntry()!.inject!()
     const overlay = overlayValue as TeamDisableConfirmationInjected
     const request = overlay.hooks.disableRequest
     expect(request.getSnapshot()).toBeNull()
     const beforeConfirmation = setEnabled.mock.calls.length
-    mode.requestDisableConfirmation()
+    mode.requestDisableConfirmation?.()
     expect(request.getSnapshot()).toEqual({ sessionId: 'chosen-session' })
     expect(setEnabled).toHaveBeenCalledTimes(beforeConfirmation)
     overlay.cancelDisable(brandString<SessionId>('other-session'))
@@ -121,10 +106,9 @@ describe('task-board browser plugin', () => {
     expect(setEnabled).toHaveBeenLastCalledWith('chosen-session', false)
     overlay.cancelDisable(brandString<SessionId>('chosen-session'))
     expect(request.getSnapshot()).toBeNull()
-    mode.requestDisableConfirmation()
+    mode.requestDisableConfirmation?.()
     await b.fiber.dispose()
-    expect(entry()).toBeUndefined()
-    expect(page()).toBeUndefined()
+    expect(b.entry()).toBeUndefined()
     expect(overlayEntry()).toBeUndefined()
     expect(request.getSnapshot()).toBeNull()
   })

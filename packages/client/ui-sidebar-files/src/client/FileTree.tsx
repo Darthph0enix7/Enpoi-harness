@@ -9,11 +9,11 @@
  * query to highlight, it marks each occurrence of the query inside a name.
  */
 import { memo, useMemo } from 'react'
-import type { ReactNode } from 'react'
+import type { MouseEvent, ReactNode } from 'react'
 import clsx from 'clsx'
 import type { FactoryComponentPropsOf } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ContextMenuTriggerProps } from '@deepseek-ai/dsh-client-ui-context-menu/client'
-import { FileTypeIcon, classifyFileType, IconFolderCloseRegular, IconFolderOpenRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { FileTypeIcon, classifyFileType, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from './locales.ts'
 import { matchRanges } from './search-tree.ts'
 import css from './FileTree.module.css'
@@ -109,6 +109,36 @@ export interface FileTreeInput {
    * @returns the handlers spread onto the row's button.
    */
   readonly rowTriggerProps?: ((entry: TreeEntry, kind: 'file' | 'directory') => ContextMenuTriggerProps) | undefined
+  /**
+   * The contextual menu a row's own surface opens, which right-clicking the
+   * row (or its accessory) reaches. The handler owns preventing the browser
+   * menu; a row whose kind has none keeps the browser's.
+   * @param entry - the caller's entry, or the directory the tree added.
+   * @param kind - the kind the tree resolved for the row.
+   * @returns the handler spread onto the row's list item.
+   */
+  readonly rowContextMenu?: ((entry: TreeEntry, kind: 'file' | 'directory') => ((event: MouseEvent<HTMLElement>) => void) | undefined) | undefined
+  /** The one row being renamed in place, with the edited basename and any inline error. */
+  readonly renaming?: { readonly path: string; readonly value: string; readonly error: string | null } | undefined
+  /** The edited basename as typed. @param path - the row's key. @param value - the text. */
+  readonly onRenameChange?: ((path: string, value: string) => void) | undefined
+  /** Commit the rename. @param path - the row's key. */
+  readonly onRenameCommit?: ((path: string) => void) | undefined
+  /** Cancel the rename and leave the row as it was. */
+  readonly onRenameCancel?: (() => void) | undefined
+  /** The inline new-entry row, drawn first under the directory it is created in. */
+  readonly creating?: {
+    readonly parent: string
+    readonly kind: 'file' | 'directory'
+    readonly value: string
+    readonly error: string | null
+  } | undefined
+  /** The new basename as typed. @param parent - the directory key. @param value - the text. */
+  readonly onCreateChange?: ((parent: string, value: string) => void) | undefined
+  /** Commit the new entry. @param parent - the directory key. */
+  readonly onCreateCommit?: ((parent: string) => void) | undefined
+  /** Cancel the new entry and draw the directory as it was. */
+  readonly onCreateCancel?: (() => void) | undefined
 }
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -216,22 +246,107 @@ function Name({ name, highlight }: { name: string; highlight: string | undefined
   return <span className={css.name}>{parts}</span>
 }
 
+/** The row's inline rename input, pre-filled and selected. */
+function RenameInput({ path, value, error, input, t }: {
+  readonly path: string
+  readonly value: string
+  readonly error: string | null
+  readonly input: FileTreeInput
+  readonly t: FactoryComponentPropsOf<'sidebar.files.tree'>['t']
+}): ReactNode {
+  return (
+    <>
+      <input
+        className={css.editInput}
+        value={value}
+        autoFocus
+        aria-label={t('menu.rename')}
+        data-files-rename
+        onFocus={(event) => { event.currentTarget.select() }}
+        onChange={(event) => { input.onRenameChange?.(path, event.currentTarget.value) }}
+        onClick={(event) => { event.stopPropagation() }}
+        onKeyDown={(event) => {
+          event.stopPropagation()
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            input.onRenameCommit?.(path)
+          } else if (event.key === 'Escape') {
+            event.preventDefault()
+            input.onRenameCancel?.()
+          }
+        }}
+      />
+      {error !== null && <span className={css.editError} data-files-error>{error}</span>}
+    </>
+  )
+}
+
+/** The inline new-file / new-folder row, drawn first under its directory. */
+function CreateRow({ parent, kind, value, error, input, t }: {
+  readonly parent: string
+  readonly kind: 'file' | 'directory'
+  readonly value: string
+  readonly error: string | null
+  readonly input: FileTreeInput
+  readonly t: FactoryComponentPropsOf<'sidebar.files.tree'>['t']
+}): ReactNode {
+  return (
+    <li className={css.item} data-files-row="create">
+      <div className={clsx(css.row, css.rowEditing)}>
+        <span className={css.icon}>{kind === 'directory' ? <IconFolderCloseRegular /> : <IconPlusOutlineRegular />}</span>
+        <input
+          className={css.editInput}
+          value={value}
+          autoFocus
+          aria-label={kind === 'directory' ? t('menu.newFolder') : t('menu.newFile')}
+          placeholder={kind === 'directory' ? t('create.folderPlaceholder') : t('create.filePlaceholder')}
+          data-files-create
+          onChange={(event) => { input.onCreateChange?.(parent, event.currentTarget.value) }}
+          onKeyDown={(event) => {
+            event.stopPropagation()
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              input.onCreateCommit?.(parent)
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              input.onCreateCancel?.()
+            }
+          }}
+        />
+        {error !== null && <span className={css.editError} data-files-error>{error}</span>}
+      </div>
+    </li>
+  )
+}
+
 /** One entry's row, and its children when it is an expanded directory. */
 function Entry({ node, tree }: { node: TreeNode; tree: TreeContext }): ReactNode {
-  const { input, Accessory } = tree
+  const { input, Accessory, t } = tree
   const { entry, kind } = node
   const hidden = entry.meta?.hidden === true && css.hidden
   const label = <Name name={entry.name} highlight={input.highlight} />
+  const renaming = input.renaming?.path === entry.path ? input.renaming : undefined
   if (kind === 'directory') {
     const expanded = tree.expanded.has(entry.path)
     return (
-      <li className={css.item} data-files-entry="directory" data-files-path={entry.path}>
-        <div className={css.row}>
-          <button type="button" className={clsx(css.action, hidden)} aria-expanded={expanded} onClick={() => { input.onToggle(entry, !expanded) }}
-            {...input.rowTriggerProps?.(entry, 'directory')}>
-            {expanded ? <IconFolderOpenRegular className={css.icon} /> : <IconFolderCloseRegular className={css.icon} />}
-            {label}
-          </button>
+      <li className={css.item} data-files-entry="directory" data-files-path={entry.path}
+        onContextMenu={input.rowContextMenu?.(entry, 'directory')}>
+        <div className={clsx(css.row, renaming !== undefined && css.rowEditing)}>
+          {renaming !== undefined
+            ? (
+              <>
+                {expanded ? <IconFolderOpenRegular className={css.icon} /> : <IconFolderCloseRegular className={css.icon} />}
+                <RenameInput path={entry.path} value={renaming.value} error={renaming.error} input={input} t={t} />
+              </>
+            )
+            : (
+              <button type="button" className={clsx(css.action, hidden)} aria-expanded={expanded}
+                onClick={() => { input.onToggle(entry, !expanded) }}
+                {...input.rowTriggerProps?.(entry, 'directory')}>
+                {expanded ? <IconFolderOpenRegular className={css.icon} /> : <IconFolderCloseRegular className={css.icon} />}
+                {label}
+              </button>
+            )}
           <div className={css.accessory}><Accessory entry={entry} /></div>
         </div>
         {expanded && <ul className={css.level}><Level path={entry.path} tree={tree} /></ul>}
@@ -241,15 +356,25 @@ function Entry({ node, tree }: { node: TreeNode; tree: TreeContext }): ReactNode
   if (kind === 'file' && input.canOpen?.(entry) !== false) {
     const current = entry.path === input.current
     return (
-      <li className={css.item} data-files-entry="file" data-files-path={entry.path}>
-        <div className={clsx(css.row, current && css.current)}>
-          <button type="button" className={clsx(css.action, hidden)} aria-current={current || undefined}
-            ref={current ? input.currentRef : undefined}
-            {...input.rowTriggerProps?.(entry, 'file')}
-            onClick={() => { input.onOpen(entry) }}>
-            <FileTypeIcon kind={classifyFileType(entry.name)} size={16} className={css.fileIcon} />
-            {label}
-          </button>
+      <li className={css.item} data-files-entry="file" data-files-path={entry.path}
+        onContextMenu={input.rowContextMenu?.(entry, 'file')}>
+        <div className={clsx(css.row, current && css.current, renaming !== undefined && css.rowEditing)}>
+          {renaming !== undefined
+            ? (
+              <>
+                <FileTypeIcon kind={classifyFileType(entry.name)} size={16} className={css.fileIcon} />
+                <RenameInput path={entry.path} value={renaming.value} error={renaming.error} input={input} t={t} />
+              </>
+            )
+            : (
+              <button type="button" className={clsx(css.action, hidden)} aria-current={current || undefined}
+                ref={current ? input.currentRef : undefined}
+                {...input.rowTriggerProps?.(entry, 'file')}
+                onClick={() => { input.onOpen(entry) }}>
+                <FileTypeIcon kind={classifyFileType(entry.name)} size={16} className={css.fileIcon} />
+                {label}
+              </button>
+            )}
           <div className={css.accessory}><Accessory entry={entry} /></div>
         </div>
       </li>
@@ -258,7 +383,10 @@ function Entry({ node, tree }: { node: TreeNode; tree: TreeContext }): ReactNode
   // A file the caller refuses is listed like anything else that does not open.
   const file = kind === 'file'
   return (
-    <li className={css.item} data-files-entry={kind} data-files-path={entry.path}>
+    <li className={css.item} data-files-entry={kind} data-files-path={entry.path}
+      // Neither a file nor a directory: no row menu, and the browser's own
+      // menu stays suppressed like every other row's.
+      onContextMenu={(event) => { event.preventDefault(); event.stopPropagation() }}>
       <div className={clsx(css.row, css.inactive)}>
         <span className={clsx(css.action, hidden, css.other)} aria-disabled="true" title={tree.t(file ? 'entry.noViewer' : 'entry.other')}>
           {file && <FileTypeIcon kind={classifyFileType(entry.name)} size={16} className={css.fileIcon} />}
@@ -275,16 +403,28 @@ const NO_ENTRIES: readonly never[] = []
 
 /** One directory's rows: a loading line until it is listed, then its entries and notes. */
 function Level({ path, tree }: { path: string; tree: TreeContext }): ReactNode {
-  const { t } = tree
-  const state = tree.input.directories?.[path]
+  const { t, input } = tree
+  const state = input.directories?.[path]
   const level = tree.levels.get(path) ?? NO_ENTRIES
   // The order reads only each child's name and whether it is a directory, so
   // it is kept while those are unchanged; the rows draw this render's entries.
   const sortKey = JSON.stringify(level.map(node => [node.kind === 'directory', node.entry.name]))
   const order = useMemo(() => orderOf(level), [sortKey])
-  if (state?.loading === true) return <li className={css.note} data-files-row="loading">{t('loading')}</li>
+  const creating = input.creating?.parent === path ? input.creating : undefined
+  const createRow = creating === undefined
+    ? null
+    : <CreateRow parent={creating.parent} kind={creating.kind} value={creating.value} error={creating.error} input={input} t={t} />
+  if (state?.loading === true) {
+    return (
+      <>
+        {createRow}
+        <li className={css.note} data-files-row="loading">{t('loading')}</li>
+      </>
+    )
+  }
   return (
     <>
+      {createRow}
       {state?.failure !== undefined && <li className={css.note} data-files-row="failed">{state.failure}</li>}
       {level.length === 0 && state?.failure === undefined && state?.omitted !== 'unmatched' && (
         state?.omitted === 'hidden'

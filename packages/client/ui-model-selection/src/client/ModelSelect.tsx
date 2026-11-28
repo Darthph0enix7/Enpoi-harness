@@ -1,17 +1,26 @@
-/** Composer model/effort/detail menu and the standalone Fleet Routing picker. */
+/**
+ * Composer model / reasoning-effort seat and the standalone Fleet Routing picker.
+ *
+ * Enpoi layout (the owner's daily driver): ONE model button opens the model
+ * list immediately, and the reasoning effort is a separate pill to its right.
+ * The model list keeps the merged data model: per-session ModelDirectory
+ * catalog, dynamic model groups (chains) from the host projection, favorites,
+ * recents, search, hidden/shown rule pins, duplicate provider tags, and the
+ * inline label slot. The effort pill reads the same adapter-owned ladder the
+ * selection projection carries (a missing adapter default shows as `Default`).
+ */
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
   type CSSProperties, type DragEvent, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import clsx from 'clsx'
 import type { ModelSelection } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
-import { IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular,
-  IconCloseFillRegular, IconDataOutlineRegular, Input, isMobileDevice, MenuSurface, observeStickyMenuGroups,
-  Sheet, StateDot, Tag, Toast, supportsCssAnchorPositioning, useSheetPresentation } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconCloseFillRegular, IconDataOutlineRegular,
+  Input, isMobileDevice, MenuSurface, observeStickyMenuGroups, Sheet, StateDot, Tag, Toast, useSheetPresentation } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import type { ModelDirectoryState } from './directory.ts'
-import type { ModelLabelOwner, ModelMenuControls, ModelMenuPaneRef, ModelSelectInjected } from './slots.ts'
+import type { ModelLabelOwner, ModelSelectInjected } from './slots.ts'
 import { orderModelProviders } from './provider-order.ts'
 import { IconStar, IconGrip, IconChain, IconBrain } from './icons.tsx'
 import { MODEL_GROUPS_CHANGED_EVENT, ensureModelGroups, modelGroupById, pickerModelGroups, refreshModelGroups } from './model-groups.ts'
@@ -32,8 +41,8 @@ export interface ModelSelectOverride {
 }
 
 type Translate = PropsLocale<'model'>['t']
-type Pane = 'root' | 'model' | 'effort' | ModelMenuPaneRef
-type RenderSlots = PropsRenderSlots<'conversation.input.model.label' | 'conversation.input.model.options' | 'conversation.input.model.pane'>
+type Pane = 'model' | 'effort'
+type RenderSlots = PropsRenderSlots<'conversation.input.model.label'>
 type Model = ModelDirectoryState['groups'][number]['models'][number]
 type Row = {
   key: string
@@ -94,8 +103,7 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
   const standalone = scopedRenderSlot === undefined
   const sheet = useSheetPresentation()
   const [open, setOpen] = useState(false)
-  const [pane, setPane] = useState<Pane>('root')
-  const [direct, setDirect] = useState(false)
+  const [pane, setPane] = useState<Pane>('model')
   const [query, setQuery] = useState('')
   const [highlight, setHighlight] = useState<string | null>(null)
   const [searchToggles, setSearchToggles] = useState<SearchCollapseToggles>(() => new Map())
@@ -111,7 +119,6 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
   const menu = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
-  const focusReturn = useRef<Pane | null>(null)
   const typeAhead = useRef({ buffer: '', at: 0 })
   const lastAction = useRef<'load' | 'select'>('load')
   const id = useId()
@@ -120,11 +127,6 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
   }
   const pending = override === undefined ? state.pending : null
   const busy = pending !== null
-  // CSS anchor positioning places the portalled picker where the engine has it.
-  // Older Firefox/WebKit drop `anchor()`, so the fork's measured placement
-  // (right-aligned above the trigger) takes over there.
-  const jsPlacement = open && !sheet && !supportsCssAnchorPositioning()
-  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null)
 
   useEffect(() => {
     const repaint = () => { refresh(value => value + 1) }
@@ -256,20 +258,17 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
     setOpen(false)
     if (focus) queueMicrotask(() => { opener.current?.focus() })
   }
-  const show = (next: Pane, skipRoot = false): void => {
-    resetQuery(); setSelectionFocus(false); setDirect(skipRoot); focusReturn.current = null
-    setPane(next); setOpen(true); reload()
+  // One click opens the model list; the effort pill is its own control.
+  const openPane = (next: Pane, source: HTMLButtonElement): void => {
+    opener.current = source
+    resetQuery()
+    setPane(next)
+    setOpen(true)
+    reload()
   }
-  const drill = (next: Pane): void => { resetQuery(); setPane(next) }
-  const back = (): void => { focusReturn.current = pane; setPane('root') }
   const reportFailure = (text: string): void => { setToast({ id: ++toastSeq.current, text }) }
-  const controls: ModelMenuControls = {
-    locked: locked || busy,
-    dismiss: () => { close(); opener.current?.focus() },
-    reportFailure,
-  }
   const submit = (next: ModelSelection): void => {
-    if (controls.locked) return
+    if (locked || busy) return
     const same = sameRoute(active, next) && (pane !== 'effort' ? !staleEffort : effectiveEffort === next.reasoningEffort)
     if (same) { setSelectionFocus(true); close(true); return }
     if (pane === 'model' && next.chain === undefined) recordRecentModel(next.provider, next.model)
@@ -279,7 +278,7 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
     else opener.current?.focus()
     void (override?.select ?? select)(next).then(result => {
       if (result === true || (result !== undefined && result !== false && result.ok)) {
-        if (!standalone) close(true)
+        close(true)
       } else if (result !== undefined && result !== false) {
         reportFailure(result.error.code === 'session/writer-held' ? t('error.sessionInUse')
           : t('error.action', { message: `${result.error.code}: ${result.error.message}` }))
@@ -299,71 +298,19 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('mousedown', outside) }
   }, [open, sheet])
   useLayoutEffect(() => {
-    if (!jsPlacement) { setMenuPos(null); return }
-    const place = (): void => {
-      const rect = opener.current?.getBoundingClientRect()
-      const panel = menu.current
-      if (rect === undefined || panel === null) return
-      const margin = 12
-      const vw = window.innerWidth
-      const vh = window.innerHeight
-      const lw = panel.offsetWidth
-      const lh = panel.offsetHeight
-      let x = rect.right - lw
-      let y = rect.top - 8 - lh
-      if (lw > 0) x = Math.min(Math.max(x, margin), Math.max(margin, vw - lw - margin))
-      if (lh > 0) y = Math.min(Math.max(y, margin), Math.max(margin, vh - lh - margin))
-      setMenuPos(current => current !== null && current.left === x && current.top === y ? current : { left: x, top: y })
-    }
-    place()
-    // The hidden pre-render is measured in the same commit, so the first paint
-    // is already placed; a short burst catches the opening settle.
-    let frame: number | undefined
-    let remaining = 4
-    const settle = (): void => {
-      frame = undefined
-      place()
-      remaining -= 1
-      if (remaining > 0) frame = requestAnimationFrame(settle)
-    }
-    frame = requestAnimationFrame(settle)
-    const observer = typeof ResizeObserver === 'function' && menu.current !== null
-      ? new ResizeObserver(() => { place() })
-      : undefined
-    if (observer !== undefined && menu.current !== null) observer.observe(menu.current)
-    window.addEventListener('scroll', place, true)
-    window.addEventListener('resize', place)
-    return () => {
-      if (frame !== undefined) cancelAnimationFrame(frame)
-      observer?.disconnect()
-      window.removeEventListener('scroll', place, true)
-      window.removeEventListener('resize', place)
-    }
-  }, [jsPlacement, open, pane, showSearch])
-  useLayoutEffect(() => {
     if (!showSearch) { setQuery(''); setHighlight(null); setSearchToggles(new Map()) }
   }, [showSearch])
   useEffect(() => {
     if (!open) return
-    if (pane === 'root') {
-      const from = focusReturn.current
-      focusReturn.current = null
-      if (from === null) return
-      const cell = typeof from === 'object'
-        ? [...(menu.current?.querySelectorAll<HTMLButtonElement>('[data-model-menu-pane]') ?? [])].find(item => item.dataset.modelMenuPane === from.key)
-        : menu.current?.querySelector<HTMLButtonElement>(`[data-model-cell="${from}"]`)
-      ;(cell ?? opener.current)?.focus()
-    } else if (typeof pane === 'object') {
-      if (!menu.current?.contains(document.activeElement)) {
-        const placed = menu.current?.querySelector<HTMLElement>('[autofocus]')
-        ;(placed ?? menu.current)?.focus()
-      }
-    } else if (pane === 'model' && showSearch && !sheet && !isMobileDevice()) {
-      search.current?.focus()
-    } else if (!sheet) {
-      const checked = menu.current?.querySelector<HTMLElement>('[aria-checked="true"]:not([disabled]), [data-model-selected] button:not([disabled])')
+    if (sheet) return
+    if (pane === 'model') {
+      if (showSearch && !isMobileDevice()) { search.current?.focus(); return }
+      const checked = menu.current?.querySelector<HTMLElement>('[data-model-selected] button:not([disabled]), [aria-checked="true"]:not([disabled])')
       ;(checked ?? pickerNavTargets(menu.current)[0] ?? opener.current)?.focus()
+      return
     }
+    const checked = menu.current?.querySelector<HTMLElement>('[aria-checked="true"]:not([disabled])')
+    ;(checked ?? pickerNavTargets(menu.current)[0] ?? opener.current)?.focus()
   }, [open, pane, showSearch, sheet])
   useEffect(() => {
     if (list.current !== null) return observeStickyMenuGroups(list.current)
@@ -378,11 +325,9 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (!open || event.defaultPrevented || event.nativeEvent.isComposing) return
     const key = event.key
-    const detail = typeof pane === 'object'
-    if (key === 'Escape' || (key === 'Tab' && (event.shiftKey || detail))) {
+    if (key === 'Escape' || (key === 'Tab' && event.shiftKey)) {
       event.preventDefault(); event.stopPropagation()
-      if (pane !== 'root' && !direct && !(key === 'Tab' && detail)) back()
-      else close(true)
+      close(true)
       return
     }
     const input = event.target === search.current
@@ -404,18 +349,12 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
       if (activeRow?.row.route !== undefined) submit(activeRow.row.route)
       return
     }
-    if (detail || (editing && !input)) return
-    const items = pane === 'root'
-      ? [...(menu.current?.querySelectorAll<HTMLButtonElement>('button:is([role="menuitem"], [role="menuitemradio"], [role="switch"]):not([disabled])') ?? [])]
-      : pickerNavTargets(menu.current)
+    if (editing && !input) return
+    const items = pickerNavTargets(menu.current)
     const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null
     if (move !== undefined) {
       event.preventDefault()
-      if (pane !== 'root') { movePickerFocus(menu.current, move); return }
-      const at = focused === null ? -1 : items.indexOf(focused)
-      const next = move === 'first' ? 0 : move === 'last' ? items.length - 1
-        : move === 'next' ? (at + 1) % items.length : at <= 0 ? items.length - 1 : at - 1
-      items[next]?.focus()
+      movePickerFocus(menu.current, move)
     } else if (key === 'Tab' && focused !== null) {
       if (items.includes(focused)) { event.preventDefault(); event.stopPropagation(); focused.click() }
       else if (focused === opener.current) {
@@ -504,7 +443,7 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
                 else toggleGroupCollapsed(section.key)
               }}>
               {section.label}<span className={css.groupBadge} aria-hidden>{section.rows.length}</span>
-              <IconChevronRightOutlineRegular className={clsx(css.groupChevron, shown && css.groupChevronExpanded)} />
+              <IconChevronDownOutlineRegular className={clsx(css.groupChevron, shown && css.groupChevronExpanded)} />
             </button>
           </div>
           {shown && <div role="group" aria-labelledby={`${body}-heading`} id={body} className={css.groupBody}>
@@ -562,33 +501,23 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
       {searching ? standalone ? t('empty.search', { query }) : t('search.empty') : t('empty.models')}
     </div>}
   </>
-
-  const detail = typeof pane === 'object'
-  const menuLabel = detail ? pane.title : t('menu.aria')
-  const renderPanel = (): ReactNode => pane === 'model' ? modelBody : pane === 'effort' ? <div className={clsx(css.paneBody, 'scrollable')}>
+  const effortBody = <div className={clsx(css.paneBody, 'scrollable')}>
     {effortChoices.map(level => <button key={level.id ?? 'default'} type="button" data-model-nav=""
       role={standalone ? undefined : 'menuitemradio'} aria-checked={standalone ? undefined : effectiveEffort === level.id}
-      className={css.effortItem} disabled={locked || busy} onClick={() => {
+      className={clsx(css.effortItem, !standalone && effectiveEffort === level.id && css.effortItemSelected)} disabled={locked || busy}
+      onClick={() => {
         if (active === null) return
         submit({ provider: active.provider, model: active.model, ...active.chain === undefined ? {} : { chain: active.chain },
           ...level.id === undefined ? {} : { reasoningEffort: level.id } })
       }}><span className={css.modelNameText}>{level.name}</span>{pending !== null && active !== null && sameRoute(pending, active) && pending.reasoningEffort === level.id
         ? <StateDot state="ongoing" /> : effectiveEffort === level.id && <IconCheckOutlineRegular />}</button>)}
-  </div> : detail ? <div className={clsx(css.paneBody, 'scrollable')}>
-    {renderSlot?.('conversation.input.model.pane', controls, { entryKey: pane.key })}
-  </div> : <div className={clsx(css.paneBody, 'scrollable')}>
-    <button type="button" role="menuitem" data-model-cell="model" className={css.cell} onClick={() => { drill('model') }}>
-      <span>{t('menu.model')}</span><span className={css.cellValue}>{currentModel === undefined || active === null || chainLabel !== undefined
-        ? modelName : label(active.provider, currentModel, 'menu', true)}</span><IconChevronRightOutlineRegular />
-    </button>
-    {effortName !== undefined && <button type="button" role="menuitem" data-model-cell="effort" className={css.cell} onClick={() => { drill('effort') }}>
-      <span>{t('menu.effort')}</span><span className={css.cellValue}>{effortName}</span><IconChevronRightOutlineRegular />
-    </button>}
-    {renderSlot?.('conversation.input.model.options', { ...controls, openPane: next => { drill(next) } })}
   </div>
 
+  const panelLabel = pane === 'effort' ? t('menu.effort') : t('menu.aria')
+  const renderPanel = (): ReactNode => pane === 'effort' ? effortBody : modelBody
+
   const onBlur = (event: FocusEvent<HTMLDivElement>): void => {
-    if (sheet || (detail && event.relatedTarget === null)) return
+    if (sheet) return
     if (event.relatedTarget instanceof Node && (root.current?.contains(event.relatedTarget) || menu.current?.contains(event.relatedTarget))) return
     if (event.relatedTarget !== null) close()
   }
@@ -596,50 +525,47 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
     onMouseDown={(event) => {
       const target = event.target
       if (sheet || !(target instanceof Element)) return
-      if (target.closest('button') !== null || (!detail && menu.current?.contains(target)
+      if (target.closest('button') !== null || (menu.current?.contains(target)
         && target.closest('a[href], input, select, textarea, [role="button"], [contenteditable], [tabindex], [draggable="true"]') === null)) event.preventDefault()
     }}>
     <button ref={trigger} type="button" className={css.modelTrigger} data-model-trigger style={anchorStyle}
       data-selection-focus={selectionFocus ? '' : undefined} onBlur={() => { setSelectionFocus(false) }}
-      aria-label={triggerAria} aria-haspopup={sheet || standalone ? 'dialog' : 'menu'} aria-expanded={open && opener.current === trigger.current}
-      aria-controls={open && !sheet ? `${id}-menu` : undefined} aria-busy={busy} disabled={locked}
+      aria-label={triggerAria} aria-haspopup={sheet ? 'dialog' : 'menu'} aria-expanded={open && pane === 'model'}
+      aria-controls={open && !sheet && pane === 'model' ? `${id}-menu` : undefined} aria-busy={busy} disabled={locked}
       title={chainLabel ?? (active === null ? modelName : `${activeProvider} · ${currentModel?.name ?? active.model}`)}
       onClick={event => {
         event.stopPropagation()
-        if (open && opener.current === event.currentTarget) { close(); return }
-        opener.current = event.currentTarget
         event.currentTarget.focus()
-        const skipRoot = standalone || (currentModel === undefined && chainLabel === undefined)
-        show(skipRoot ? 'model' : 'root', skipRoot)
+        if (open && pane === 'model') { close(); return }
+        openPane('model', event.currentTarget)
       }}>
       {chainLabel !== undefined ? <IconChain className={css.chainTriggerIcon} aria-hidden /> : !standalone && <IconDataOutlineRegular size={16} />}
       {providerTag !== undefined && <span className={css.triggerProvider}>{providerTag}</span>}
       <span className={css.modelNameLabel}>{currentLabel}</span>
-      {!standalone && effortName !== undefined && <span className={css.effortText}>{effortName}</span>}
       {busy ? <StateDot state="ongoing" /> : <IconChevronDownOutlineRegular className={css.chevronIcon} />}
     </button>
-    {standalone && effortName !== undefined && <button ref={effortTrigger} type="button" className={css.effortTrigger} data-effort-trigger
-      style={anchorStyle} aria-expanded={open && pane === 'effort'} disabled={locked}
+    {effortName !== undefined && <button ref={effortTrigger} type="button" className={css.effortTrigger} data-effort-trigger
+      aria-label={effortName} aria-haspopup={sheet ? 'dialog' : 'menu'} aria-expanded={open && pane === 'effort'}
+      aria-controls={open && !sheet && pane === 'effort' ? `${id}-effort` : undefined}
+      title={t('effort.triggerTitle', { effort: effortName })} disabled={locked}
       onClick={event => {
         event.stopPropagation()
-        if (open && opener.current === event.currentTarget) { close(); return }
-        opener.current = event.currentTarget; show('effort', true)
-      }}><IconBrain aria-hidden /><span className={css.effortText}>{effortName}</span></button>}
-    {open && (sheet ? <Sheet open onClose={() => { close(true) }} title={menuLabel} closeLabel={t('menu.close')}
+        event.currentTarget.focus()
+        if (open && pane === 'effort') { close(); return }
+        openPane('effort', event.currentTarget)
+      }}><IconBrain aria-hidden /><span className={css.effortText}>{effortName}</span>
+      <IconChevronDownOutlineRegular className={css.chevronIcon} />
+    </button>}
+    {open && (sheet ? <Sheet open onClose={() => { close(true) }} title={panelLabel} closeLabel={t('menu.close')}
       surfaceId="ui-model-selection:picker" contentClassName={css.sheetContent ?? ''}>
-      <div ref={menu} className={css.sheetPane} tabIndex={-1}>
-        {!direct && pane !== 'root' && <button type="button" className={css.cell} onClick={back}>{t('menu.aria')}</button>}
-        {renderPanel()}
-      </div>
-    </Sheet> : createPortal(<MenuSurface ref={menu} id={`${id}-menu`} data-model-menu="" data-model-popover=""
-      className={clsx(css.pickerPopover, (detail || pane === 'root' || pane === 'effort') && css.settingsMenu)}
-      style={jsPlacement
-        ? { ...anchorStyle, position: 'fixed', right: 'auto', bottom: 'auto', margin: 0, justifySelf: 'auto', alignSelf: 'auto',
-          ...(menuPos === null ? { visibility: 'hidden', left: 0, top: 0 } : { left: menuPos.left, top: menuPos.top }) }
-        : anchorStyle}
-      role={standalone ? 'dialog' : detail || pane === 'model' ? 'group' : 'menu'}
-      aria-label={menuLabel} aria-busy={busy || state.status === 'loading'}
-      tabIndex={detail ? -1 : undefined}>{renderPanel()}</MenuSurface>, document.body))}
+      <div ref={menu} className={css.sheetPane} tabIndex={-1}>{renderPanel()}</div>
+    </Sheet> : pane === 'effort'
+      ? <MenuSurface ref={menu} id={`${id}-effort`} data-effort-popover="" data-model-menu=""
+        className={css.effortPopover} style={{ position: 'absolute' }}
+        role={standalone ? undefined : 'menu'} aria-label={panelLabel} aria-busy={busy}>{renderPanel()}</MenuSurface>
+      : createPortal(<MenuSurface ref={menu} id={`${id}-menu`} data-model-menu="" data-model-popover="" style={anchorStyle}
+        className={css.pickerPopover} role={standalone ? 'dialog' : 'group'} aria-label={panelLabel}
+        aria-busy={busy || state.status === 'loading'}>{renderPanel()}</MenuSurface>, document.body))}
     {toast !== null && <Toast key={toast.id} text={toast.text} anchor={root.current?.closest<HTMLElement>('[data-composer-card]') ?? null}
       onDone={() => { setToast(null) }} />}
   </div>

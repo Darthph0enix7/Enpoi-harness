@@ -358,7 +358,9 @@ describe('TeamBoard', () => {
       expect(screen.queryByRole('heading')).toBeNull()
       expect(screen.queryByRole('button')).toBeNull()
       expect(screen.queryByRole('region')).toBeNull()
-      expect(document.querySelector('[data-team-panel]')).toBeNull()
+      // The mode switch keeps the section reachable even with no rows.
+      expect(document.querySelector('[data-team-panel]')).not.toBeNull()
+      expect(screen.getByRole('switch')).toBeTruthy()
     }
   })
 
@@ -385,23 +387,25 @@ describe('TeamBoard', () => {
       const alert = screen.getByRole('alert')
       expect(alert.textContent).toBe('任务记录无效：invalid task')
       expect(screen.getAllByRole('alert')).toHaveLength(1)
-      expect(view.container.textContent).toBe(alert.textContent)
+      expect(view.container.textContent).toContain(alert.textContent)
       expect(screen.queryByText(zh.empty)).toBeNull()
       expect(progressText(b.props)).toBe('')
     }
     setProjection(b.sessions, SESSION, { enabled: false, tasks: [], failure: 'invalid task' })
-    expect(view.container.childElementCount).toBe(0)
+    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false')
+    expect(screen.queryByText('invalid task')).toBeNull()
   })
 
-  it('renders nothing for empty or deleted-only tasks even when members exist', () => {
+  it('shows the mode switch but no task rows for empty or deleted-only tasks', () => {
     const b = bench()
-    const view = render(<TeamBoard {...b.props} />)
+    render(<TeamBoard {...b.props} />)
     for (const tasks of [[], [{ ...task, status: 'deleted' as const }]]) {
       setProjectionSnapshot(b.sessions, SESSION, { state: 'ready', error: null, values: {
         agentTeam: { enabled: true, tasks },
         subagentCatalog: [{ id: WORKER, createdAt: 0, seq: SessionSeq(0), mode: 'continuable', label: 'Worker' }],
       } })
-      expect(view.container.childElementCount).toBe(0)
+      expect(document.querySelector('[data-team-panel]')).not.toBeNull()
+      expect(screen.queryAllByRole('listitem')).toHaveLength(0)
     }
   })
 
