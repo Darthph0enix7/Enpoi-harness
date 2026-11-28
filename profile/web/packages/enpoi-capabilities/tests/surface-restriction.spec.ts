@@ -134,7 +134,7 @@ describe('surfaceDenySet', () => {
 
   it('applies the shipped SHIPPED_SEAT_TOOL_DENY when no override names the seat', () => {
     const deny = surfaceDenySet({ ...base, role: 'orchestrator' })
-    expect(deny).toEqual(expect.arrayContaining(['plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query']))
+    expect(deny).toEqual(expect.arrayContaining(['plugin_manager', 'cordis_inspect']))
     // The creator seat keeps the group (the attach rule lives in tool-groups).
     expect(surfaceDenySet({ ...base, role: 'creator' })).not.toContain('plugin_manager')
   })

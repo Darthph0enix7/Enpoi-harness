@@ -118,7 +118,7 @@ async function main(): Promise<void> {
     for (const tool of integrated) console.log(row(await drive(call, seat, tool)))
   }
   for (const seat of ['orchestrator', 'sysadmin', 'creator']) {
-    for (const tool of ['plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query']) {
+    for (const tool of ['plugin_manager', 'cordis_inspect']) {
       console.log(row(await drive(call, seat, tool)))
     }
   }

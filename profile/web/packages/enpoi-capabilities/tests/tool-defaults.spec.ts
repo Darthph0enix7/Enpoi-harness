@@ -6,7 +6,7 @@
  * session (approval 'ask', workspace-write sandbox). The proof the operator
  * asked for: the integrated tools resolve ALLOW and reach `next()` with NO
  * approval card, while the sensitive set still asks, and the seat table still
- * denies plugin_manager / cordis_inspect_* on orchestrator and sysadmin.
+ * denies plugin_manager / cordis_inspect on orchestrator and sysadmin.
  */
 
 import { describe, expect, it, vi } from 'vitest'
@@ -71,7 +71,7 @@ const INTEGRATED_ALLOW = [
 ] as const
 
 /** Tools the seat table restricts to the creator seat. */
-const CREATOR_ONLY = ['plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query'] as const
+const CREATOR_ONLY = ['plugin_manager', 'cordis_inspect'] as const
 
 describe('newly allowed integrated tools reach next() with no approval card', () => {
   for (const seat of MAIN_SEATS) {
@@ -86,7 +86,7 @@ describe('newly allowed integrated tools reach next() with no approval card', ()
     })
   }
 
-  it('allows plugin_manager and cordis_inspect_* on the creator seat without a card', async () => {
+  it('allows plugin_manager and cordis_inspect on the creator seat without a card', async () => {
     const { call } = harness()
     for (const tool of CREATOR_ONLY) {
       const next = vi.fn(async () => ({ kind: 'allow' }))

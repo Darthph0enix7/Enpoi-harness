@@ -21,9 +21,12 @@
 # Trust: this preset has shell and filesystem access. Treat a session on it as
 # shell access to the harness home and repo.
 #
-# Toolset: deliberately minimal — edit/write + read + search + bash + cordis
-# inspection + skill loading. No subagents, no workflows, no web, no compaction,
-# no planning, no todo — keep the surface small so the model stays on harness.
+# Toolset: the common operator surface PLUS the creator trio (`plugin_manager`
+# and `cordis_inspect`). The live composition is the `preset-creator` row in
+# ../../cordis.patch.yml; this snapshot must not claim a narrower surface. The
+# creator is the ONE seat that may inspect the Cordis runtime and manage
+# plugins; orchestrator/sysadmin and every delegated child have those tools
+# denied at both the presentation and pre-execute boundaries.
 
 - id: persona
   name: '@deepseek-ai/dsh-persona'

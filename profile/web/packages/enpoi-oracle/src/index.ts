@@ -142,7 +142,13 @@ export const ORACLE_TOOL_FILTER = {
     // refuses it to an orchestrator/sysadmin-parented oracle child. `review_run`
     // stays available: the Oracle IS a reviewer seat (REVIEW_ROLES /
     // descriptor persona), and `subagent` stays by design (its own researchers).
-    'plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query',
+    'plugin_manager', 'cordis_inspect',
+    // dsh-fast diagnostics card: root-session instrumentation only; a
+    // delegated child reports once through its settlement notice.
+    'fast_report',
+    // Agent Teams board controls belong to generic workers; a reviewer child
+    // is not a teammate.
+    'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
   ],
 }
 
@@ -1641,5 +1647,8 @@ export const EVIDENCE_CHILD_DENY = [
   'memory_search', 'memory_rescind', 'memory_confirm', 'interrupt_agent', 'list_agents', 'wait_agent',
   // Harness authoring (seat guard) and reviewer-exec (the research child is not
   // a reviewer seat): refused at execution, so absent from the catalog.
-  'plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query', 'review_run',
+  'plugin_manager', 'cordis_inspect', 'review_run',
+  // Root-session diagnostics and Team board controls never belong to a
+  // one-shot research errand child.
+  'fast_report', 'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
 ]

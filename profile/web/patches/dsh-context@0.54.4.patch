@@ -1,0 +1,18 @@
+diff --git a/lib/index.js b/lib/index.js
+index c45056181db0f9000e28b22f9a4f052f9e495509..9b44ba523d5cb415ea1a4bb9e059acaf7ecd8192 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -2019,11 +2019,11 @@
+ 		const original = register.attributedOriginal ?? register;
+ 		if (typeof original !== "function") return;
+ 		const instance = tools;
+-		const wrappedRegister = function(definition) {
++		const wrappedRegister = function(definition, ...rest) {
+ 			const toolName = definition?.name;
+ 			let owner = lastReader?.fiber.name;
+ 			if (!owner || owner === "root" || owner === self) owner = callerPackageFrom((/* @__PURE__ */ new Error()).stack);
+-			const dispose = original.call(this, definition);
++			const dispose = original.call(this, definition, ...rest);
+ 			if (typeof toolName === "string" && owner && owner !== "root" && owner !== self && owner !== selfPackage) {
+ 				live.set(toolName, owner);
+ 				if (typeof dispose === "function") return () => {

@@ -34,7 +34,7 @@
 import { writeFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
-import { SHARED_CHILD_DENY, SHARED_CHILD_KEEP, listRoleRegistry } from '@deepseek-ai/dsh-tool-subagent/src/index.ts'
+import { ROLE_CHILD_ALLOW, SHARED_CHILD_DENY, SHARED_CHILD_KEEP, listRoleRegistry } from '@deepseek-ai/dsh-tool-subagent/src/index.ts'
 // The workspace source is the implementation this repo is changing; the
 // installed profile package is a build artifact and may lag it.
 import { childToolFilter } from '../../../../../packages/subagent/tool-subagent/src/index.ts'
@@ -57,6 +57,13 @@ import sysadminInventory from './fixtures/tool-inventory/expected-sysadmin.json'
 const PARENT_SEATS = ['orchestrator', 'sysadmin', 'creator'] as const
 type ParentSeat = (typeof PARENT_SEATS)[number]
 
+/** Live names that are registration-conditional and may be absent from fixtures. */
+const LIVE_CONDITIONAL_TOOLS: readonly string[] = [
+  'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
+  // Registered by plan-mode but advertised only once a plan-mode step is active.
+  'exit_plan_mode',
+]
+
 /** The first-party registry a child can inherit, from the canonical inventory. */
 const REGISTRY: readonly string[] = [...new Set([
   ...orchestratorInventory.tools,
@@ -66,7 +73,34 @@ const REGISTRY: readonly string[] = [...new Set([
   // Registered by enpoi-capabilities whenever a confining executor exists; the
   // preset inventory fixtures are captured without one.
   'review_run',
+  // Upstream's Agent Teams board controls are registered only while Team mode
+  // is on, so a shipped fixture captured with Team off cannot carry them. They
+  // still belong to the child-surface universe (a future fence must name them).
+  ...LIVE_CONDITIONAL_TOOLS,
 ])].sort()
+
+/**
+ * Every tool name the merged runtime actually advertised on a root seat
+ * (TOOLS.md live `session.requestSnapshot` capture), plus the creator-only
+ * `plugin_manager`. This is the rename tripwire: regenerated fixtures that
+ * lose one of these names (an upstream rename nobody taught the fences) fail
+ * the guard instead of silently shrinking the universe.
+ */
+const LIVE_OBSERVED_TOOLS: readonly string[] = [
+  'ask_user_question', 'bash', 'chorus', 'compressor_retrieve', 'cordis_inspect',
+  'council_list', 'council_register', 'create_goal', 'custom_research-fetch',
+  'custom_research-verify', 'edit', 'exit_plan_mode', 'fast_report', 'get_goal', 'glob',
+  'grep', 'job_kill', 'job_list', 'job_output', 'list_agents', 'mcp', 'memory_confirm',
+  'memory_rescind', 'memory_save', 'memory_search', 'oracle_review', 'plugin_manager',
+  'present', 'ralph', 'read', 'read_image', 'request_evidence', 'roundtable', 'send_message',
+  'session_event_read', 'session_event_search', 'session_search', 'skill', 'subagent',
+  'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update', 'todo_write',
+  'interrupt_agent',
+  'tool_groups', 'update_goal', 'wait_agent', 'web_fetch', 'whiteboard_forget',
+  'whiteboard_pin', 'whiteboard_read', 'whiteboard_unpin', 'whiteboard_write', 'workflow',
+  'write',
+].sort()
+
 
 /** One child role fixture: how its catalog is composed at spawn. */
 interface ChildRoleFixture {
@@ -326,23 +360,56 @@ describe('child surfaces vs execution refusals', () => {
   })
 
   it('keeps the creator trio and review_run out of every worker surface by name', () => {
-    const seatGuardTools = ['plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query']
+    const seatGuardTools = ['plugin_manager', 'cordis_inspect']
     // The shared worker floor (generic delegation).
-    for (const tool of [...seatGuardTools, 'review_run']) {
+    for (const tool of [...seatGuardTools, 'review_run', 'fast_report']) {
       expect(SHARED_CHILD_DENY, `shared floor must name ${tool}`).toContain(tool)
     }
     // The Oracle child keeps review_run (reviewer seat) but never harness authoring.
-    for (const tool of seatGuardTools) expect(ORACLE_TOOL_FILTER.deny).toContain(tool)
+    for (const tool of [...seatGuardTools, 'fast_report']) expect(ORACLE_TOOL_FILTER.deny).toContain(tool)
     expect(ORACLE_TOOL_FILTER.deny).not.toContain('review_run')
     // The evidence research child is a worker on both counts.
-    for (const tool of [...seatGuardTools, 'review_run']) {
+    for (const tool of [...seatGuardTools, 'review_run', 'fast_report']) {
       expect(EVIDENCE_CHILD_DENY, `evidence fence must name ${tool}`).toContain(tool)
     }
     // Every council seat (debaters, arbiters, broker) is fenced from both.
-    for (const tool of [...seatGuardTools, 'review_run']) {
+    for (const tool of [...seatGuardTools, 'review_run', 'fast_report']) {
       expect(COUNCIL_DENIED_TOOLS, `council fence must name ${tool}`).toContain(tool)
       expect(councilBrokerDeny, `broker fence must name ${tool}`).toContain(tool)
     }
+  })
+
+  it('pins the renamed cordis_inspect and keeps every live tool name in the universe', () => {
+    // The fork's pair is gone upstream; the singular name is the one every
+    // fence must carry. A stale pair in the universe is itself a defect.
+    expect(REGISTRY).toContain('cordis_inspect')
+    expect(REGISTRY).not.toContain('cordis_inspect_list')
+    expect(REGISTRY).not.toContain('cordis_inspect_query')
+    const fixtureNames = new Set([
+      ...orchestratorInventory.tools,
+      ...sysadminInventory.tools,
+      ...creatorInventory.tools,
+    ])
+    for (const name of LIVE_OBSERVED_TOOLS) {
+      if (LIVE_CONDITIONAL_TOOLS.includes(name)) {
+        expect(REGISTRY, `conditional live tool ${name} must stay in the universe`).toContain(name)
+        continue
+      }
+      expect(fixtureNames, `${name} disappeared from the regenerated seat fixtures`).toContain(name)
+    }
+  })
+
+  it('pins the Explorer to its read-only allowlist, not a deny-only floor', () => {
+    const allow = (ROLE_CHILD_ALLOW as Readonly<Record<string, readonly string[]>>).explorer
+    expect(allow, 'explorer must carry an explicit allowlist').toBeDefined()
+    for (const tool of ['bash', 'read', 'glob', 'grep', 'read_image', 'skill', 'memory_search', 'memory_save', 'todo_write']) {
+      expect(allow, `explorer lost ${tool}`).toContain(tool)
+    }
+    for (const tool of ['edit', 'write', 'str_replace_editor', 'council_register', 'request_evidence', 'mcp', 'tool_groups', 'fast_report', 'present', 'job_kill']) {
+      expect(allow, `explorer must not hold ${tool}`).not.toContain(tool)
+    }
+    // Team board controls arrive only through the chosen role surface below.
+    for (const tool of LIVE_CONDITIONAL_TOOLS) expect(allow).not.toContain(tool)
   })
 
   it('cannot re-surface a refused tool through a stored role allowlist', () => {

@@ -9,8 +9,8 @@ First determine whether a capability belongs on Host or Client, then query the r
 
 ## Standard workflow
 
-1. Call `cordis_inspect_list` to obtain the Providers, methods, and schemas currently registered on Host and Client.
-2. Select the smallest set of `cordis_inspect_query` calls needed to read the exact Services, Events, Builtins, Slots, Theme tokens, or Tools that the implementation will use.
+1. Call `cordis_inspect` with no `query` to obtain the Providers, methods, and schemas currently registered on Host and Client.
+2. Select the smallest set of `cordis_inspect` calls (with `query: {platform, provider, method, input}`) needed to read the exact Services, Events, Builtins, Slots, Theme tokens, or Tools that the implementation will use.
 3. For a new Plugin, design its first Package. To modify an existing Plugin, first use `cordis_inspect_self(pluginId, packageId)` to read the base source and diagnostics.
 4. Write plain JavaScript in `code.host`, `code.client`, or both, then call `cordis_define`.
 5. Call `cordis_run` with the final `pluginId` and `packageId` returned by define.
@@ -23,8 +23,8 @@ Do not wait in the same turn for user approval or asynchronous browser results. 
 
 | Tool | Use it when | Do not |
 | --- | --- | --- |
-| `cordis_inspect_list` | Discover current Host/Client Providers and method schemas in one call; refresh after the runtime capability directory changes | Hard-code Provider names and skip list; treat a manifest as business data |
-| `cordis_inspect_query` | Confirm exact Service methods, Event modes, Builtins, Slots, tokens, or Tool schemas before writing code | Use it instead of calling a real Service from the Plugin; assume a Client query will finish without a responding page |
+| `cordis_inspect` (no query) | Discover current Host/Client Providers and method schemas in one call; refresh after the runtime capability directory changes | Hard-code Provider names and skip list; treat a manifest as business data |
+| `cordis_inspect` (with query) | Confirm exact Service methods, Event modes, Builtins, Slots, tokens, or Tool schemas before writing code | Use it instead of calling a real Service from the Plugin; assume a Client query will finish without a responding page |
 | `cordis_inspect_self` | List current Plugins, inspect version pointers, or read exact Package source and runtime diagnostics | Fetch all source just to build a list; use it to modify or start a Plugin |
 | `cordis_define` | Create a Plugin's first version or append an immutable Package to an existing Plugin; let the user preview the code first | Expect define to execute `apply`, request approval, or update current |
 | `cordis_run` | Activate an exact Package; use `run` for first activation, restart, or rollback, and `update` to switch versions | Use `run` to switch versions implicitly; treat pending or starting as success |
@@ -47,7 +47,7 @@ Prefer the capability closest to the data owner. If Slot props already provide t
 
 ## Provider navigation
 
-Select methods from the actual `cordis_inspect_list` result. Common initial methods include:
+Select methods from the actual `cordis_inspect` directory result. Common initial methods include:
 
 - `Service.listService`: without `service`, returns every callable Service with its purpose and exact method signatures. Query the selected `service` again for access rules, structured method descriptions/parameters/returns, and only its referenced types.
 - `Event.listEvents`: without `event`, returns every Event with its purpose, dispatch mode, and exact listener signature. Query the selected `event` again for its structured listener contract and only its referenced types; a Waterfall listener must call `next()`.

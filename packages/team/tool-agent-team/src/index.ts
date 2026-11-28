@@ -30,7 +30,7 @@ The Team Lead and all teammates share the same working directory and filesystem.
 
 Use the names returned by subagent, subagent_fork, or list_agents as owner when assigning or filtering shared tasks. The root can reassign tasks to itself or any continuable descendant; other agents claim ready tasks themselves. Shared-task workflow is list, get, claim with the current revision, perform the work, then complete. Task readiness never starts an owner. The root agent must wait for required teammates before giving the final answer.
 
-Task changes do not end wait_agent calls, add inbox messages, or start idle agents. Use send_message when another agent needs to act on a task.`
+Task changes do not end wait_agent calls, add inbox messages, or start idle agents. Teammates claim and complete their own shared tasks on the board. A teammate's report is its closing message, delivered once to the parent as the settlement notice — do not send a second copy. The Lead may use send_message only when an agent must act outside its current task.`
 
 /** One shared task, matching the public `TeamTaskView`. */
 const TASK_VIEW_SCHEMA = {

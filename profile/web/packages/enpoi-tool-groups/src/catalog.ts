@@ -229,7 +229,7 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     preAttach: ['creator'],
     seats: ['creator'],
     enabled: true,
-    members: ['cordis_inspect_list', 'cordis_inspect_query', 'plugin_manager'],
+    members: ['cordis_inspect', 'plugin_manager'],
   },
 ])
 

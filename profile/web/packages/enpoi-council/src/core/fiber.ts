@@ -128,9 +128,13 @@ export const COUNCIL_DENIED_TOOLS = [
   // advertise pass turns reviewer-aware; a council seat's protocol is
   // deliberation, not workspace test execution.
   'plugin_manager',
-  'cordis_inspect_list',
-  'cordis_inspect_query',
+  'cordis_inspect',
   'review_run',
+  // Root-session-only instrumentation and Team board controls: a council seat
+  // deliberates on the shared board/prompt, never on the operator's diagnostics
+  // card or another session's Team tasks.
+  'fast_report',
+  'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
 ]
 
 // Evidence fencing: deliberation seats additionally lose ALL retrieval tools.

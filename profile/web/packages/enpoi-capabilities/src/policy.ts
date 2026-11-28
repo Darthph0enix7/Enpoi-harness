@@ -142,7 +142,7 @@ const REVIEW_CHILD_PERSONA = /^you are the (?:oracle|reviewer|critic|referee|cha
  * The presentation layer is the primary mechanism: the `creator` tool group in
  * the `enpoi-tool-groups` catalog belongs to the Creator seat alone
  * (`seats: ['creator']`) and pre-attaches nowhere, so orchestrator and sysadmin
- * never SEE `plugin_manager` or the two `cordis_inspect_*` tools — the group is
+ * never SEE `plugin_manager` or `cordis_inspect` — the group is
  * omitted from their advertised surface (their menu carries a seat-only notice
  * instead of an attach state; `groupVisibleTo`/`denyNames` in
  * `enpoi-tool-groups/catalog`). This table
@@ -156,8 +156,8 @@ const REVIEW_CHILD_PERSONA = /^you are the (?:oracle|reviewer|critic|referee|cha
  * seat's shipped list when it names one.
  */
 export const SHIPPED_SEAT_TOOL_DENY: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  orchestrator: Object.freeze(['plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query']),
-  sysadmin: Object.freeze(['plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query']),
+  orchestrator: Object.freeze(['plugin_manager', 'cordis_inspect']),
+  sysadmin: Object.freeze(['plugin_manager', 'cordis_inspect']),
 })
 
 /** Read one plain record from an unknown value. */
@@ -240,6 +240,9 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   // Read-only introspection: an unattended peer/driver run must be able to look
   // at its own session, diagnostics, and history without parking on an ask
   // nobody is there to answer (observed live: session_debug parked a turn).
+  // `fast_report` is the dsh-fast SESSION performance card (/fast): a root-only
+  // diagnostics read with no recipient parameter, but it is still denied to
+  // every delegated child so the settlement notice remains the single report.
   // Mutations keep their policy — registering a council, writing the board, or
   // any execution still asks.
   session_debug: 'allow', diagnostics_report: 'allow', fast_report: 'allow',
@@ -289,8 +292,14 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   tool_groups: 'allow',
   // Harness introspection is read-only. The creator tool group keeps it off
   // the orchestrator and sysadmin advertised surfaces; this default decides
-  // the creator seat (and any future seat that advertises the tools).
-  cordis_inspect_list: 'allow', cordis_inspect_query: 'allow',
+  // the creator seat (and any future seat that advertises the tool). Upstream
+  // merged the fork's list/query pair into this single `cordis_inspect`.
+  cordis_inspect: 'allow',
+  // Agent Teams board controls are conditional on the session's Team mode, so
+  // they only reach a model that opted in; the operations are session-scoped
+  // task-board writes, never a cross-session or filesystem effect. A child
+  // that is a generic Team worker gets them through its role allowlist.
+  team_task_create: 'allow', team_task_get: 'allow', team_task_list: 'allow', team_task_update: 'allow',
   // Harness authoring: the creator tool group presents it to the creator seat
   // alone, and the seat table in this file backs that absence at pre-execute
   // (orchestrator/sysadmin get the seat denial if a call somehow arrives). The

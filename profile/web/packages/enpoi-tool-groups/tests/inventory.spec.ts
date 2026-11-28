@@ -50,6 +50,19 @@ describe('tool-inventory fixtures', () => {
     for (const preset of PRESETS) {
       const fixture = readFixture(preset)
       expect(fixture.preset, `${preset} fixture names another preset`).toBe(preset)
+      // Two legitimate capture provenances: the isolated keyless runner (fresh
+      // artifact/source receipts) and a live sandbox request-snapshot capture
+      // (used while the central keyless recapture is blocked by the pending
+      // presentation decision/an isolated-runner row failure). Both are real
+      // model-request lists; neither may be stale.
+      if (fixture.captureMethod === 'live-sandbox-snapshot') {
+        expect(fixture.stale, `${preset}: live capture must not be marked stale`).not.toBe(true)
+        expect(String(fixture.captureSource), `${preset}: live capture needs a source`).toMatch(/requestSnapshot/u)
+        const names = fixture.tools as string[] | undefined
+        expect(Array.isArray(names) && names.length > 0, `${preset} fixture has no tools`).toBe(true)
+        expect(new Set(names).size, `${preset} fixture has duplicate names`).toBe(names!.length)
+        continue
+      }
       if (fixture.stale === true) {
         if (!DEV_BLOCKED) {
           expect.fail(
