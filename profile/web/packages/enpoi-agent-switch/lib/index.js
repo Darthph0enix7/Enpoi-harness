@@ -1,4 +1,4 @@
-// ../../node_modules/js-yaml/dist/js-yaml.mjs
+// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/js-yaml/dist/js-yaml.mjs
 function getDefaultExportFromCjs(x) {
   return x && x.__esModule && Object.prototype.hasOwnProperty.call(x, "default") ? x["default"] : x;
 }

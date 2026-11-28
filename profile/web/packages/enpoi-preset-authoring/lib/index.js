@@ -185,7 +185,11 @@ function findPreset(editor, id) {
   return found === void 0 ? void 0 : { entry: found, config: entryConfig(found) };
 }
 function apply(ctx, _config) {
-  const trustedHosts = ctx.get("webRuntime")?.trustedHosts ?? [];
+  const hostsOf = (value) => typeof value === "string" ? [value] : Array.isArray(value) ? value.filter((entry) => typeof entry === "string") : [];
+  const trustedHosts = (() => {
+    const startup = hostsOf(ctx.get("webStartup")?.trustedHosts);
+    return startup.length > 0 ? startup : hostsOf(ctx.get("webRuntime")?.trustedHosts);
+  })();
   const api = {
     "presets.list": async () => {
       const editor = requireEditor(ctx);
