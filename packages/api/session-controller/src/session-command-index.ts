@@ -88,7 +88,7 @@ export class SessionCommandIndex {
    * @param inheritedEventCount - number of leading events inherited from a parent.
    */
   private recordPromptMessage(
-    message: { readonly id: string; readonly source: { readonly kind: string } & Record<string, unknown> },
+    message: { readonly id: string; readonly source: object },
     seq: number,
     inheritedEventCount: number,
   ): void {
@@ -96,7 +96,7 @@ export class SessionCommandIndex {
     this.promptMessageIds.add(message.id)
     // A copied input is not a new request in the child, even if later reinserted there.
     if (seq < inheritedEventCount) return
-    const source = message.source
+    const source = message.source as { readonly kind?: unknown; readonly rpcId?: unknown }
     if ((source.kind === 'user' || source.kind === 'retry')
       && typeof source.rpcId === 'string') {
       this.promptRequestIds.add(source.rpcId)
