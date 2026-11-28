@@ -1,28 +1,14 @@
 /*
- * enpoi: the terminal page and the bottom dock's terminal chrome. Tab chips
- * follow the sidebar's own tab vocabulary (capsule active state, quiet
- * closes) using the shared tokens; no literal colors.
+ * enpoi: the bottom terminal dock's chrome; rendered in the frame overlay
+ * layer. Tab chips follow the sidebar's tab vocabulary using shared tokens.
  */
-.root {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-}
-
-/* The tab row: chips shrink and scroll; the controls keep their width. */
 .tabBar {
   display: flex;
-  flex: none;
+  flex: 1 1 auto;
   align-items: center;
   gap: 2px;
-  height: 34px;
-  padding: 0 6px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l4);
-  background: var(--dsw-alias-bg-base);
-  user-select: none;
+  min-width: 0;
+  height: 100%;
 }
 
 .tabList {
@@ -164,17 +150,24 @@
   height: 100%;
 }
 
-.banner {
+.status {
+  display: flex;
   flex: none;
-  padding: 5px 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l4);
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: var(--dsw-alias-bg-l2);
 }
 
-.banner[data-enpoi-terminal-banner='error'] {
-  color: var(--dsw-alias-label-caption, #e5716f);
+.error {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-l2);
 }
 
 .empty {
@@ -192,16 +185,6 @@
   margin: 0;
 }
 
-/* Deferred emulator chunk: the tab strip stays visible while it arrives. */
-.lazyPending {
-  display: flex;
-  flex: 1 1 auto;
-  align-items: center;
-  justify-content: center;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-}
-
 .newButton {
   padding: 5px 12px;
   color: var(--dsw-alias-label-primary);
@@ -217,12 +200,7 @@
   background: var(--dsw-alias-interactive-bg-active);
 }
 
-/* enpoi: the bottom dock's own shell, rendered in the frame overlay layer. The
-   frame's registered tracks place it exactly on the conversation's glass box at
-   every frame — no JS follower can lag the moving column — and it rides in and
-   out on one transform transition (the component keeps it mounted and marks the
-   open state), so a reopen mid-ride retargets smoothly instead of restarting an
-   animation. */
+/* The dock's own shell, placed on the conversation's glass box at every frame. */
 .dock {
   position: fixed;
   bottom: 0;
@@ -242,8 +220,6 @@
     visibility 0s linear var(--ds-transition-duration-slow);
 }
 
-/* Out of reach while parked: the frame overlay's child rule grants pointer
-   events to the open dock only. */
 .dock:not([data-enpoi-bottom-dock-open]) {
   pointer-events: none;
 }
@@ -300,14 +276,6 @@
   font-size: 12px;
 }
 
-.dockBar .tabBar {
-  flex: 1 1 auto;
-  height: 100%;
-  padding: 0;
-  border-bottom: none;
-  background: transparent;
-}
-
 .dockBody {
   display: flex;
   flex: 1 1 auto;
@@ -316,18 +284,14 @@
 }
 
 /*
- * enpoi: while the dock is open, the conversation column gives up the dock's
- * height (margin, so the transcript squeezes rather than being covered). The
- * marker and the variable come from the dock component itself.
+ * While the dock is open, the conversation column gives up the dock's height
+ * (margin, so the transcript squeezes rather than being covered).
  */
 :global(body[data-enpoi-bottom-dock-open] div:has(+ [data-rightbar-col])) {
   margin-bottom: var(--enpoi-bottom-dock-height, 0px);
   transition: margin-bottom var(--ds-transition-duration-slow) var(--ds-ease-in-out);
 }
 
-/* A handle gesture writes heights at pointer cadence; the margin pauses with
-   it so the column edge stays under the pointer (the component marks the body
-   for the whole gesture). */
 :global(body[data-enpoi-bottom-dock-resizing]) div:has(+ [data-rightbar-col]) {
   transition: none;
 }

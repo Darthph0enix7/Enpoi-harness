@@ -11,6 +11,12 @@ English | [中文](README.zh.md)
 
 Choose an installed shell from the right sidebar's Start page to run commands in the Session's current working directory. Rename terminals in their tabs and recover retained processes after reloading the page. Collapse the sidebar to keep commands running; close a terminal tab to request process termination. Tab completion follows the shell configuration. Commands use the execution environment’s system-user permissions independently of Agent permissions; see [user-terminal execution](../../api/terminal-controller/README.md#use-this-package).
 
+The package also renders the Enpoi bottom terminal dock, a `shell.overlay`
+occupant toggled by the right sidebar's rail control. The dock keeps its own
+occurrences over the same terminal controller and persists only its
+presentation (open state, height, per-Session tabs); shell processes, screen
+recovery, bindings across reloads and idle reclamation stay the controller's.
+
 ## Table of Contents
 
 - [Use this package](#use-this-package)

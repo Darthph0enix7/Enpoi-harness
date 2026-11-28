@@ -12,9 +12,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import { PluginArtworkTerminal } from '@deepseek-ai/dsh-client-ui-primitives'
 import { TerminalGuide, type TerminalGuideInjected } from './TerminalGuide.tsx'
-import { LazyTerminalBody } from './LazyTerminalBody.tsx'
+import { LazyTerminalBody, LazyTerminalDock } from './LazyTerminalSurface.tsx'
 import { TerminalTitle } from './TerminalTitle.tsx'
 import { AgentTerminalOpener, type AgentTerminalOpenerInjected } from './AgentTerminalOpener.tsx'
+import type { TerminalDockInjected } from './dock-contract.ts'
+import { TerminalDock as TerminalDockStore, TERMINAL_DOCK_TOGGLE_EVENT } from './dock.ts'
 // import { TerminalRecovery, type TerminalRecoveryInjected } from './TerminalRecovery.tsx'
 // import { TerminalCleanup, type TerminalCleanupInjected } from './TerminalCleanup.tsx'
 import type { TerminalBodyInjected, TerminalInjected } from './face.ts'
@@ -31,11 +33,17 @@ export function apply(ctx: Context): void {
   // let disposed = false
   // const recovered = new Map<SessionId, Promise<void>>()
   // ctx.effect(() => () => { disposed = true; recovered.clear() }, 'ui-sidebar-terminal.lifetime')
+  const dock = new TerminalDockStore()
+  const composeHolds = (): { sessionId: SessionId; tabId: string; contentId: string }[] => [
+    ...ctx.sidebarRight.openTabs.getSnapshot().filter(tab => tab.kind === 'terminal'),
+    ...dock.allTabs(),
+  ]
   ctx.effect(() => {
-    const sync = (): void => { ctx.webTerminals.retainTabs(ctx.sidebarRight.openTabs.getSnapshot().filter(tab => tab.kind === 'terminal')) }
+    const sync = (): void => { ctx.webTerminals.retainTabs(composeHolds()) }
     const unsubscribe = ctx.sidebarRight.openTabs.subscribe(sync)
+    const unsubscribeDock = dock.state.subscribe(sync)
     sync()
-    return () => { unsubscribe(); ctx.webTerminals.retainTabs([]) }
+    return () => { unsubscribe(); unsubscribeDock(); ctx.webTerminals.retainTabs([]) }
   }, 'ui-sidebar-terminal.window-holds')
   const target = (sessionId: SessionId, key: string): SidebarRightTabParamsMap['terminal'] | undefined =>
     ctx.sidebarRight.tabDomain.occurrence(sessionId, { id: key as TabId }).navigation.getSnapshot().params
@@ -49,6 +57,18 @@ export function apply(ctx: Context): void {
     return ctx.webTerminals.view(sessionId, key, contentId, terminalId(sessionId, key),
       params !== undefined && 'shellPath' in params ? params.shellPath : undefined)
   }
+  const dockView = (modelKey: string) => {
+    const split = modelKey.indexOf('\u0000')
+    const sessionId = modelKey.slice(0, split) as SessionId
+    const key = modelKey.slice(split + 1)
+    const contentId = dock.session(sessionId).tabs.find(tab => tab.key === key)?.contentId ?? `${sessionId}:dock:${key}`
+    return ctx.webTerminals.view(sessionId, key, contentId)
+  }
+  ctx.effect(() => {
+    const toggle = (): void => { dock.toggle() }
+    window.addEventListener(TERMINAL_DOCK_TOGGLE_EVENT, toggle)
+    return () => { window.removeEventListener(TERMINAL_DOCK_TOGGLE_EVENT, toggle) }
+  }, 'ui-sidebar-terminal.dock-toggle')
   const namespace = 'sidebarTerminal'
   const id = '@deepseek-ai/dsh-client-ui-sidebar-terminal'
   const t = ctx.locale.bind(namespace)
@@ -141,6 +161,25 @@ export function apply(ctx: Context): void {
       return watch
     },
   }, AgentTerminalOpener)), 'ui-sidebar-terminal.agent-terminals')
+  // enpoi: the bottom terminal dock renders in the frame overlay and keeps its
+  // own occurrences; the rail's bottom-terminal control dispatches the toggle.
+  const dockFace: TerminalDockInjected = {
+    hooks: { dock: dock.state, theme },
+    keyedHooks: { dockTerminal: key => key === '' ? undefined : dockView(key).state },
+    view: dockView,
+    openTab: (sessionId) => { dock.open(sessionId) },
+    closeTab: (sessionId, key) => {
+      const closed = dock.close(sessionId, key)
+      if (closed !== undefined) ctx.webTerminals.close(sessionId, key, closed.contentId)
+    },
+    activateTab: (sessionId, key) => { dock.activate(sessionId, key) },
+    toggleDock: () => { dock.toggle() },
+    setDockHeight: (px) => { dock.setHeight(px) },
+  }
+  ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay', id: 'enpoi-bottom-terminal', order: 10, locale: namespace,
+    inject: (): TerminalDockInjected => dockFace,
+  }, LazyTerminalDock)), 'ui-sidebar-terminal.dock')
   // ctx.effect(() => ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
   //   name: 'conversation.session.header.actions', id, locale: namespace,
   //   inject: (sessionId): TerminalRecoveryInjected => ({

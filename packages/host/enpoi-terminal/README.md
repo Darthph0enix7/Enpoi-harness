@@ -48,7 +48,11 @@ The plugin row takes a validated `Config`; every field defaults to the shipped v
 
 ## Composition
 
-The row lives in [`@deepseek-ai/dsh-web-app`](../../bundle/web-app/cordis.patch.yml) as `id: enpoi-terminal`. It requires the `webServer` route carrier and the `connection` trust fence; the shell comes from `$SHELL` (or `/bin/bash`; `COMSPEC`/`powershell.exe` on Windows) unless `config.shell` overrides it.
+This package is **no longer mounted** by the Enpoi composition. The browser terminals
+(including the bottom dock, ported into `@deepseek-ai/dsh-client-ui-sidebar-terminal`)
+now run on `@deepseek-ai/dsh-api-terminal-controller`, which adds process/screen
+recovery across reloads, Agent-shared terminals and sandbox-aware shells. The
+source is retained only until the fork transport is retired from the workspace.
 
 ## Model Experience
 
