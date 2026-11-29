@@ -675,6 +675,28 @@ function matchBashPattern(pattern, subCommand) {
   const rx = new RegExp(`^${p.replace(/[.*+?^${}()|[\]\\]/g, (ch) => ch === "*" ? "[\\s\\S]*" : `\\${ch}`)}$`);
   return rx.test(normalized);
 }
+function referencesAttachmentStore(text, dshHome) {
+  if (typeof text !== "string" || text.trim().length === 0) return false;
+  const normalized = text.replace(/\\/g, "/");
+  if (ATTACHMENT_STORE_SEGMENT.test(normalized)) return true;
+  if (ATTACHMENT_STORE_OBJECT_SEGMENT.test(normalized)) return true;
+  if (DSH_HOME_ATTACHMENT_SEGMENT.test(normalized)) return true;
+  if (HOME_DSH_ATTACHMENT_SEGMENT.test(normalized)) return true;
+  if (TILDE_DSH_ATTACHMENT_SEGMENT.test(normalized)) return true;
+  if (dshHome !== void 0) {
+    const root = dshHome.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (root !== "" && (normalized === `${root}/attachments` || normalized.includes(`${root}/attachments/`))) {
+      return true;
+    }
+  }
+  return false;
+}
+function attachmentStorePathRefusal(toolName, filePath, dshHome) {
+  if (!ATTACHMENT_STORE_PATH_TOOLS.includes(toolName)) return void 0;
+  if (filePath === void 0 || filePath.trim().length === 0) return void 0;
+  if (!referencesAttachmentStore(filePath, dshHome)) return void 0;
+  return `tool ${toolName} targets the durable attachment store; attachment objects are session state and must not be edited, replaced, or deleted`;
+}
 function mcpServerNameOf(id, def) {
   return typeof def?.serverName === "string" && def.serverName !== "" ? def.serverName : id.replace(/-mcp$/, "");
 }
@@ -757,6 +779,13 @@ function patternAsk(pattern, reason, source) {
   };
 }
 function decideSubCommand(sub, config2, agent) {
+  if (referencesAttachmentStore(sub)) {
+    return {
+      kind: "deny",
+      reason: "bash command references the durable attachment store; attachment objects are session state and must not be modified",
+      source: "policy:attachment-store"
+    };
+  }
   const agentCfg = agent !== void 0 ? config2.agents?.[agent] : void 0;
   const agentPatterns = agentCfg?.bashPatterns;
   if (agentPatterns !== void 0) {
@@ -1050,6 +1079,17 @@ function reviewerSeatOf(agent, readCurrentPreset) {
 function resolvePolicy(input2) {
   const { toolName, command, sandboxMode } = input2;
   const agent = input2.agent ?? "(unknown)";
+  const attachmentRefusal = attachmentStorePathRefusal(toolName, input2.filePath, input2.dshHome);
+  if (attachmentRefusal !== void 0) {
+    return { kind: "deny", reason: attachmentRefusal, source: "policy:attachment-store" };
+  }
+  if (toolName === "bash" && command !== void 0 && command.trim().length > 0 && referencesAttachmentStore(command, input2.dshHome)) {
+    return {
+      kind: "deny",
+      reason: "bash command references the durable attachment store; attachment objects are session state and must not be modified",
+      source: "policy:attachment-store"
+    };
+  }
   if (sandboxMode === "read-only" && MUTATION_TOOLS.has(toolName)) {
     return { kind: "deny", reason: `read-only session: ${toolName} mutations are blocked`, source: "session:read-only" };
   }
@@ -1264,7 +1304,7 @@ function standingGrantRecord(id, proposal, createdAt) {
     createdAt
   };
 }
-var READ_ONLY_VETO_TOOLS, MUTATION_TOOLS, FULL_ACCESS_ASK_REASON, REVIEW_RUN_TOOL, REVIEW_ROLES, REVIEW_CHILD_LABEL_PREFIXES, REVIEW_CHILD_PERSONA, SHIPPED_SEAT_TOOL_DENY, SHIPPED_SEAT_TOOL_POLICY, SHIPPED_TOOL_DEFAULTS, SHIPPED_TOOL_DEFAULT_EXEMPTIONS, SHIPPED_BASH_PATTERNS, HEREDOC_WORD_END, SAFE_ENV_TEMPLATE, CREDENTIAL_PATH, DATA_COMMANDS, FILE_ARG_COMMANDS, FILE_VALUE_FLAGS, PATTERN_FIRST_COMMANDS, HIDDEN_SURFACE, DANGER_VERB_SET, SHELL_INTERPRETERS, INLINE_INTERPRETERS, SOURCE_BUILTINS, OPAQUE_EXECUTORS, VERSION_HELP_FLAGS, MAX_WRAPPER_DEPTH, MAX_ANALYSIS_CHARS, MAX_SUBSTITUTION_DEPTH, WRAPPER_VALUE_FLAGS, COMMAND_WRAPPERS;
+var READ_ONLY_VETO_TOOLS, MUTATION_TOOLS, FULL_ACCESS_ASK_REASON, REVIEW_RUN_TOOL, REVIEW_ROLES, REVIEW_CHILD_LABEL_PREFIXES, REVIEW_CHILD_PERSONA, SHIPPED_SEAT_TOOL_DENY, SHIPPED_SEAT_TOOL_POLICY, SHIPPED_TOOL_DEFAULTS, SHIPPED_TOOL_DEFAULT_EXEMPTIONS, SHIPPED_BASH_PATTERNS, HEREDOC_WORD_END, SAFE_ENV_TEMPLATE, CREDENTIAL_PATH, DATA_COMMANDS, FILE_ARG_COMMANDS, FILE_VALUE_FLAGS, PATTERN_FIRST_COMMANDS, ATTACHMENT_STORE_PATH_TOOLS, ATTACHMENT_STORE_SEGMENT, ATTACHMENT_STORE_OBJECT_SEGMENT, DSH_HOME_ATTACHMENT_SEGMENT, HOME_DSH_ATTACHMENT_SEGMENT, TILDE_DSH_ATTACHMENT_SEGMENT, HIDDEN_SURFACE, DANGER_VERB_SET, SHELL_INTERPRETERS, INLINE_INTERPRETERS, SOURCE_BUILTINS, OPAQUE_EXECUTORS, VERSION_HELP_FLAGS, MAX_WRAPPER_DEPTH, MAX_ANALYSIS_CHARS, MAX_SUBSTITUTION_DEPTH, WRAPPER_VALUE_FLAGS, COMMAND_WRAPPERS;
 var init_policy = __esm({
   "src/policy.ts"() {
     "use strict";
@@ -1474,6 +1514,18 @@ var init_policy = __esm({
       }
     ]);
     SHIPPED_BASH_PATTERNS = [
+      // Durable attachment-store rail (2026-11-29). An image/file blob under
+      // `$DSH_HOME/attachments` is content-addressed session state: deleting or
+      // rewriting one leaves every retained reference pointing at a missing
+      // object, and the next provider request fails with "Attachment object is
+      // missing". These patterns carry the intent for the Permissions page; the
+      // matcher-backed command check in `referencesAttachmentStore` also catches
+      // spellings a whole-command glob cannot (it runs before these rules).
+      { pattern: "* *dsh/attachments*", policy: "deny" },
+      { pattern: "* *DSH_HOME*attachments*", policy: "deny" },
+      { pattern: "* *HOME*attachments*", policy: "deny" },
+      { pattern: "* *attachments/v1/objects*", policy: "deny" },
+      { pattern: "* *attachments/v1/tmp*", policy: "deny" },
       { pattern: "git *", policy: "allow" },
       { pattern: "rm", policy: "ask" },
       { pattern: "rm *", policy: "ask" },
@@ -1570,6 +1622,16 @@ var init_policy = __esm({
       "--exclude-from"
     ]);
     PATTERN_FIRST_COMMANDS = /* @__PURE__ */ new Set(["grep", "egrep", "fgrep", "rg", "sed", "awk"]);
+    ATTACHMENT_STORE_PATH_TOOLS = Object.freeze([
+      "write",
+      "edit",
+      "str_replace_editor"
+    ]);
+    ATTACHMENT_STORE_SEGMENT = /(?:^|[/\\'"`\s])\.dsh[\\/]attachments(?:[\\/'"`\s]|$)/i;
+    ATTACHMENT_STORE_OBJECT_SEGMENT = /(?:^|[/\\'"`\s])attachments[\\/]v1[\\/](?:objects|tmp|files|file-objects)(?:[\\/'"`\s]|$)/i;
+    DSH_HOME_ATTACHMENT_SEGMENT = /\$(?:\{DSH_HOME\}|DSH_HOME)[\\/]attachments(?:[\\/'"`\s]|$)/i;
+    HOME_DSH_ATTACHMENT_SEGMENT = /\$(?:\{HOME\}|HOME)[\\/]\.dsh[\\/]attachments(?:[\\/'"`\s]|$)/i;
+    TILDE_DSH_ATTACHMENT_SEGMENT = /(?:^|[/\\'"`\s])~[\\/]\.dsh[\\/]attachments(?:[\\/'"`\s]|$)/i;
     HIDDEN_SURFACE = /\$\(|`|\bbash\s+-c\b|\bsh\s+-c\b|\beval\b|\bxargs\b|-exec(?:dir)?\b|<\(|<</;
     DANGER_VERB_SET = /* @__PURE__ */ new Set([
       "rm",
@@ -1783,6 +1845,7 @@ var init_rpc = __esm({
 // src/index.ts
 import { createUserMessage as createUserMessage2 } from "@deepseek-ai/dsh-llm";
 import { hasOpenTurn } from "@deepseek-ai/dsh-user-approval";
+import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import Schema from "@deepseek-ai/schemastery";
 import { RUN_CODE_NAME } from "@deepseek-ai/dsh-tools";
 import { readOrchestrationDocument } from "dsh-enpoi-contracts";
@@ -24829,6 +24892,10 @@ ${rows.map(renderMountRow).join("\n")}`;
       delegated: isDelegated,
       config: config3,
       sandboxMode: readSandboxMode(exec.agent),
+      // The shipped attachment-store rail needs the mutating file tool's
+      // target path and the resolved home for a custom store location.
+      filePath: typeof exec.arguments?.file_path === "string" ? exec.arguments.file_path : typeof exec.arguments?.path === "string" ? exec.arguments.path : void 0,
+      dshHome: resolveDshHome(),
       mcpServerNames: readMcpServerNames() ?? []
     });
     if (decision.kind === "allow") return await next();

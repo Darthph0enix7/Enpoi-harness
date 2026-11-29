@@ -356,6 +356,18 @@ export const SHIPPED_TOOL_DEFAULT_EXEMPTIONS: readonly { prefix: string; except?
  * that server's surface.
  */
 export const SHIPPED_BASH_PATTERNS: BashPattern[] = [
+  // Durable attachment-store rail (2026-11-29). An image/file blob under
+  // `$DSH_HOME/attachments` is content-addressed session state: deleting or
+  // rewriting one leaves every retained reference pointing at a missing
+  // object, and the next provider request fails with "Attachment object is
+  // missing". These patterns carry the intent for the Permissions page; the
+  // matcher-backed command check in `referencesAttachmentStore` also catches
+  // spellings a whole-command glob cannot (it runs before these rules).
+  { pattern: '* *dsh/attachments*', policy: 'deny' },
+  { pattern: '* *DSH_HOME*attachments*', policy: 'deny' },
+  { pattern: '* *HOME*attachments*', policy: 'deny' },
+  { pattern: '* *attachments/v1/objects*', policy: 'deny' },
+  { pattern: '* *attachments/v1/tmp*', policy: 'deny' },
   { pattern: 'git *', policy: 'allow' },
   { pattern: 'rm', policy: 'ask' },
   { pattern: 'rm *', policy: 'ask' },
@@ -1124,6 +1136,81 @@ export function matchBashPattern(pattern: string, subCommand: string): boolean {
   return rx.test(normalized)
 }
 
+/**
+ * Mutating file tools whose path argument can reach the durable attachment
+ * store. `read`/`read_image`/`grep`/`glob` are deliberately absent: reading an
+ * existing object is harmless, while rewriting or unlinking one breaks every
+ * retained image reference that a later model request replays.
+ */
+export const ATTACHMENT_STORE_PATH_TOOLS: readonly string[] = Object.freeze([
+  'write',
+  'edit',
+  'str_replace_editor',
+])
+
+/** A path segment spelling the versioned attachment store under a DSH home. */
+const ATTACHMENT_STORE_SEGMENT = /(?:^|[/\\'"`\s])\.dsh[\\/]attachments(?:[\\/'"`\s]|$)/i
+/** The content-addressed object/temp/file directories, even in a relative spelling. */
+const ATTACHMENT_STORE_OBJECT_SEGMENT =
+  /(?:^|[/\\'"`\s])attachments[\\/]v1[\\/](?:objects|tmp|files|file-objects)(?:[\\/'"`\s]|$)/i
+/** `$DSH_HOME/attachments` and `${DSH_HOME}/attachments` shell spellings. */
+const DSH_HOME_ATTACHMENT_SEGMENT = /\$(?:\{DSH_HOME\}|DSH_HOME)[\\/]attachments(?:[\\/'"`\s]|$)/i
+/** `$HOME/.dsh/attachments` and `${HOME}/.dsh/attachments` shell spellings. */
+const HOME_DSH_ATTACHMENT_SEGMENT =
+  /\$(?:\{HOME\}|HOME)[\\/]\.dsh[\\/]attachments(?:[\\/'"`\s]|$)/i
+/** `~/.dsh/attachments` spellings, including a leading quote or path separator. */
+const TILDE_DSH_ATTACHMENT_SEGMENT = /(?:^|[/\\'"`\s])~[\\/]\.dsh[\\/]attachments(?:[\\/'"`\s]|$)/i
+
+/**
+ * Whether one command or path argument names the durable attachment store.
+ * This is a textual rail, not path resolution: it recognizes the default
+ * `~/.dsh/attachments` store, the versioned `attachments/v1` directories, the
+ * documented `$DSH_HOME`/`$HOME` spellings, and (when supplied) an exact
+ * resolved DSH home. A command that merely mentions the word "attachments" is
+ * not enough; the segment must be the store path.
+ * @param text - a raw shell command or a tool path argument.
+ * @param dshHome - optional resolved harness home for a custom store location.
+ * @returns true when the text references the attachment store.
+ */
+export function referencesAttachmentStore(text: string, dshHome?: string): boolean {
+  if (typeof text !== 'string' || text.trim().length === 0) return false
+  const normalized = text.replace(/\\/g, '/')
+  if (ATTACHMENT_STORE_SEGMENT.test(normalized)) return true
+  if (ATTACHMENT_STORE_OBJECT_SEGMENT.test(normalized)) return true
+  if (DSH_HOME_ATTACHMENT_SEGMENT.test(normalized)) return true
+  if (HOME_DSH_ATTACHMENT_SEGMENT.test(normalized)) return true
+  if (TILDE_DSH_ATTACHMENT_SEGMENT.test(normalized)) return true
+  if (dshHome !== undefined) {
+    const root = dshHome.replace(/\\/g, '/').replace(/\/+$/, '')
+    if (root !== '' && (normalized === `${root}/attachments` || normalized.includes(`${root}/attachments/`))) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * The shipped attachment-store denial for a mutating file tool: `write`,
+ * `edit`, and `str_replace_editor` may not target a durable attachment blob.
+ * Deleting or rewriting an object leaves retained `image`/`file` references
+ * pointing at a nonexistent blob, which wedges every later request with
+ * "Attachment object is missing".
+ * @param toolName - the resolved wire tool name.
+ * @param filePath - the tool's path argument, when present.
+ * @param dshHome - optional resolved harness home.
+ * @returns a denial reason, or `undefined` when the call is not store-directed.
+ */
+export function attachmentStorePathRefusal(
+  toolName: string,
+  filePath: string | undefined,
+  dshHome?: string,
+): string | undefined {
+  if (!ATTACHMENT_STORE_PATH_TOOLS.includes(toolName)) return undefined
+  if (filePath === undefined || filePath.trim().length === 0) return undefined
+  if (!referencesAttachmentStore(filePath, dshHome)) return undefined
+  return `tool ${toolName} targets the durable attachment store; attachment objects are session state and must not be edited, replaced, or deleted`
+}
+
 function policyToDecision(policy: PermissionPolicy, subject: string, source: string): PolicyDecision {
   if (policy === 'deny') return { kind: 'deny', reason: `operator policy denies ${subject}`, source }
   if (policy === 'ask') return { kind: 'ask', reason: `operator policy asks for ${subject} — approve once or always`, source, grantTier: 'tool' }
@@ -1324,6 +1411,17 @@ function decideSubCommand(
   config: PermissionPolicyConfig,
   agent: string | undefined,
 ): PolicyDecision {
+  // Shipped attachment-store rail: it outranks allow patterns because a
+  // single deleted object wedges every later request that replays the image.
+  // Unlike the danger-list verbs this is not an approval prompt; the store is
+  // session state, not a user file the operator could consent to destroy.
+  if (referencesAttachmentStore(sub)) {
+    return {
+      kind: 'deny',
+      reason: 'bash command references the durable attachment store; attachment objects are session state and must not be modified',
+      source: 'policy:attachment-store',
+    }
+  }
   const agentCfg = agent !== undefined ? config.agents?.[agent] : undefined
   // Explicit precedence: agent patterns > agent tools.bash > operator patterns
   // > operator deny > shipped non-catchall rules > operator ask > operator
@@ -1730,6 +1828,19 @@ export interface PolicyResolutionInput {
   config: PermissionPolicyConfig
   /** Effective sandbox mode; 'read-only' vetoes mutations. */
   sandboxMode?: string
+  /**
+   * The target filesystem path of a mutating file tool (`write`, `edit`,
+   * `str_replace_editor`), when the caller knows it. Used by the shipped
+   * attachment-store rail so a session cannot rewrite or delete a durable
+   * image/file blob whose reference other turns still replay.
+   */
+  filePath?: string
+  /**
+   * Resolved `$DSH_HOME` when the caller knows it. The attachment rail still
+   * recognizes the default `~/.dsh/attachments` and environment-variable
+   * spellings without it; this makes a custom home exact.
+   */
+  dshHome?: string
   /** Mounted MCP server names (catalog `serverName ?? id - '-mcp'`) for the wildcard ladder. */
   mcpServerNames?: readonly string[]
 }
@@ -1854,7 +1965,25 @@ export function resolvePolicy(input: PolicyResolutionInput): PolicyDecision {
   const { toolName, command, sandboxMode } = input
   const agent = input.agent ?? '(unknown)'
 
-  // 0. read-only session veto (mutations cannot run in a read-only session).
+  // 0. shipped durable-attachment-store rail. A blob under
+  // `$DSH_HOME/attachments` backs every retained image/file reference, so
+  // mutating or deleting one is never safe; deny before any allow pattern can
+  // resolve the call. The whole-command form additionally applies a caller-
+  // supplied resolved DSH home to a custom store location.
+  const attachmentRefusal = attachmentStorePathRefusal(toolName, input.filePath, input.dshHome)
+  if (attachmentRefusal !== undefined) {
+    return { kind: 'deny', reason: attachmentRefusal, source: 'policy:attachment-store' }
+  }
+  if (toolName === 'bash' && command !== undefined && command.trim().length > 0
+    && referencesAttachmentStore(command, input.dshHome)) {
+    return {
+      kind: 'deny',
+      reason: 'bash command references the durable attachment store; attachment objects are session state and must not be modified',
+      source: 'policy:attachment-store',
+    }
+  }
+
+  // read-only session veto (mutations cannot run in a read-only session).
   if (sandboxMode === 'read-only' && MUTATION_TOOLS.has(toolName)) {
     return { kind: 'deny', reason: `read-only session: ${toolName} mutations are blocked`, source: 'session:read-only' }
   }

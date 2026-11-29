@@ -6,6 +6,7 @@ import {
   dangerVerbOfPattern, SHIPPED_TOOL_DEFAULTS, advertisedToolNames,
   isFullAccessMode, FULL_ACCESS_ASK_REASON,
   REVIEW_RUN_TOOL, REVIEW_ROLES, SHIPPED_SEAT_TOOL_DENY, SHIPPED_SEAT_TOOL_POLICY, seatToolDenyFor, type PermissionPolicyConfig,
+  referencesAttachmentStore, attachmentStorePathRefusal, ATTACHMENT_STORE_PATH_TOOLS,
 } from '../src/policy'
 import { buildReviewRunCommand, reviewRunTimeoutMs, shellQuote, validateReviewTarget } from '../src/review-run'
 
@@ -17,6 +18,57 @@ describe('compound command splitting', () => {
     expect(splitCompoundCommand('echo "a && b" && rm x')).toEqual(['echo "a && b"', 'rm x'])
     expect(splitCompoundCommand('grep "a; b" file')).toEqual(['grep "a; b" file'])
     expect(splitCompoundCommand('ls\nrm x')).toEqual(['ls', 'rm x'])
+  })
+})
+
+describe('durable attachment-store rail', () => {
+  const object = '9b2d5e93b3a3fab982009d73ad709f98ead62ae31b7a03b0f96ebd29db6850a5'
+
+  it('recognizes the default, versioned, env-var, and custom-home spellings', () => {
+    expect(referencesAttachmentStore(`rm -f "$HOME/.dsh/attachments/v1/objects/9b/${object}"`)).toBe(true)
+    expect(referencesAttachmentStore('cat ~/.dsh/attachments/v1/objects/x')).toBe(true)
+    expect(referencesAttachmentStore('cat ${DSH_HOME}/attachments/v1/objects/x')).toBe(true)
+    expect(referencesAttachmentStore('cat $DSH_HOME/attachments/v1/tmp/x')).toBe(true)
+    expect(referencesAttachmentStore('cat attachments/v1/objects/x')).toBe(true)
+    expect(referencesAttachmentStore('/srv/agents/attachments/v1/objects/x', '/srv/agents')).toBe(true)
+    // A repo directory that merely contains the word is not the store.
+    expect(referencesAttachmentStore('grep -r attachments docs/')).toBe(false)
+    expect(referencesAttachmentStore('/home/adam/Jarvis_V2/docs/attachments.md')).toBe(false)
+  })
+
+  it('denies bash that references the store, even when an allow pattern would match', () => {
+    const command = `shred -u "$HOME/.dsh/attachments/v1/objects/9b/${object}"`
+    expect(resolvePolicy({ toolName: 'bash', command, config: EMPTY })).toMatchObject({
+      kind: 'deny', source: 'policy:attachment-store',
+    })
+    // The whole-command precheck also catches a path assigned without a space,
+    // which a whole-command glob cannot express.
+    const assignment = `p="$HOME/.dsh/attachments/v1/objects/9b/${object}"; rm -f "$p"`
+    expect(resolvePolicy({ toolName: 'bash', command: assignment, config: EMPTY })).toMatchObject({
+      kind: 'deny', source: 'policy:attachment-store',
+    })
+    // A custom DSH home supplied by the caller is exact.
+    expect(resolvePolicy({
+      toolName: 'bash', command: 'rm -f /srv/agents/attachments/v1/objects/x', dshHome: '/srv/agents', config: EMPTY,
+    })).toMatchObject({ kind: 'deny', source: 'policy:attachment-store' })
+    // Unrelated destructive commands keep their ordinary ask/allow behavior.
+    expect(resolvePolicy({ toolName: 'bash', command: 'rm -rf /tmp/scratch', config: EMPTY }).kind).toBe('ask')
+    expect(resolvePolicy({ toolName: 'bash', command: 'echo hello', config: EMPTY }).kind).toBe('allow')
+  })
+
+  it('denies write/edit/str_replace_editor paths inside the store', () => {
+    for (const toolName of ATTACHMENT_STORE_PATH_TOOLS) {
+      expect(resolvePolicy({
+        toolName, filePath: `/home/adam/.dsh/attachments/v1/objects/9b/${object}`, config: EMPTY,
+      })).toMatchObject({ kind: 'deny', source: 'policy:attachment-store' })
+    }
+    expect(attachmentStorePathRefusal('write', '~/.dsh/attachments/v1/tmp/x')).toBeDefined()
+    expect(attachmentStorePathRefusal('write', '/home/adam/Jarvis_V2/.state/wake-shot.png')).toBeUndefined()
+    // Reads are not mutating tools.
+    expect(attachmentStorePathRefusal('read', '/home/adam/.dsh/attachments/v1/objects/x')).toBeUndefined()
+    expect(resolvePolicy({
+      toolName: 'write', filePath: '/home/adam/Jarvis_V2/docs/attachments.md', config: EMPTY,
+    }).kind).toBe('allow')
   })
 })
 

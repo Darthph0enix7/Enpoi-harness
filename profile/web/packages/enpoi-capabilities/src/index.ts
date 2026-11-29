@@ -19,6 +19,7 @@ import type { Context, Volatile } from '@deepseek-ai/cordis'
 import type { ContextFormed, GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { hasOpenTurn } from '@deepseek-ai/dsh-user-approval'
+import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -1908,6 +1909,12 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
       delegated: isDelegated,
       config,
       sandboxMode: readSandboxMode(exec.agent),
+      // The shipped attachment-store rail needs the mutating file tool's
+      // target path and the resolved home for a custom store location.
+      filePath: typeof exec.arguments?.file_path === 'string'
+        ? exec.arguments.file_path
+        : typeof exec.arguments?.path === 'string' ? exec.arguments.path : undefined,
+      dshHome: resolveDshHome(),
       mcpServerNames: readMcpServerNames() ?? [],
     })
     if (decision.kind === 'allow') return await next()
