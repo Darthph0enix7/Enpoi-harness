@@ -190,6 +190,24 @@ const OPTIONAL_RUNTIME_PACKAGES = new Set<string>([
   '@deepseek-ai/dsh-host-webserver',
   '@deepseek-ai/dsh-web-app',
   '@deepseek-ai/dsh-session-persistence-jsonl',
+  // The vendored app's build links only the packages its compiled entry
+  // imports statically (scripts/build-enpoi-tui.sh). Every other blessed
+  // package is host-provided or reached through the attached Host: absence in
+  // the app closure is the shipped shape, not a version mismatch. Keeping them
+  // here stops a packaged launch from reporting `(missing)` drift while the CI
+  // tree (where the dev peers are installed) still catches a real absence.
+  '@deepseek-ai/dsh-cordis-host-runner',
+  '@deepseek-ai/dsh-persona',
+  '@deepseek-ai/dsh-settings',
+  '@deepseek-ai/dsh-storage',
+  '@deepseek-ai/dsh-storage-domain',
+  '@deepseek-ai/dsh-storage-json',
+  '@deepseek-ai/dsh-workspace',
+  '@deepseek-ai/dsh-terminal',
+  '@deepseek-ai/dsh-terminal-bash',
+  '@deepseek-ai/dsh-tool-bash-persistent',
+  '@deepseek-ai/dsh-tool-cordis',
+  '@deepseek-ai/dsh-tool-subagent',
   // Never resolved from this package at run time: the standalone entry loads
   // them from the installed dsh by realpath (./host-dsh.ts), and a profile
   // has no copy of them (peers are not auto-installed there).

@@ -44,6 +44,18 @@ const enpoiOnly = Object.fromEntries(UPSTREAM_BLESSED_PACKAGES.map(packageName =
 assert.deepEqual(upstreamDrift(enpoiOnly), [])
 assert.equal(upstreamDriftSummary(enpoiOnly), undefined)
 assert.deepEqual(installedUpstreamLines(enpoiOnly), ['0.2.3-enpoi.1'])
+// The vendored app links only its static import closure; every blessed package
+// outside it is host-provided or reached through the attached Host. A packaged
+// launch must not warn about those absences.
+const packagedClosure = { ...enpoiOnly }
+for (const missing of [
+  'dsh-agent-preset-registry', 'dsh-ptc-runtime-node', 'dsh-cordis-host-runner',
+  'dsh-host-webserver', 'dsh-persona', 'dsh-settings', 'dsh-storage',
+  'dsh-storage-domain', 'dsh-storage-json', 'dsh-workspace', 'dsh-web-app',
+  'dsh-terminal', 'dsh-terminal-bash', 'dsh-tool-bash-persistent', 'dsh-tool-cordis',
+  'dsh-tool-subagent', 'dsh-launch-environment',
+]) packagedClosure[`@deepseek-ai/${missing}`] = undefined
+assert.equal(upstreamDriftSummary(packagedClosure), undefined)
 // The primary line must itself be a validated line. Without this, dropping
 // the primary from UPSTREAM_VALIDATED_VERSIONS still passes the prefix match
 // and upstreamDrift() (which inspects the INSTALLED versions, not the
