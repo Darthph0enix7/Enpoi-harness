@@ -227,6 +227,17 @@ stamp_install_complete "$PREFIX/harness/0.1.7-enpoi.2.60" "0.1.7-enpoi.2.60" "aa
   })
 })
 
+describe.skipIf(win32)('installer bin dir isolation', () => {
+  it('honors DSH_BIN_DIR and marks it explicit so an update never falls back to ~/.local/bin', () => {
+    const isolated = join(scratch(), 'isolated-bin')
+    const result = runLib(`
+printf 'BIN=[%s] EXPLICIT=[%s]\\n' "$BIN_DIR" "$BIN_DIR_EXPLICIT"
+`, { DSH_BIN_DIR: isolated })
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain(`BIN=[${isolated}] EXPLICIT=[1]`)
+  })
+})
+
 describe.skipIf(win32)('repair settings detection', () => {
   it.each([
     ['profiles/web/settings.yaml', 0], ['settings.yaml', 0], ['settings.yaml.imported', 1],

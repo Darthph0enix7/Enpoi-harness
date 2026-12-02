@@ -117,8 +117,9 @@ PROFILE_TOKEN="${DSH_PROFILE_TOKEN:-${GH_TOKEN:-${GITHUB_TOKEN:-}}}"
 PROFILE_SOURCE_REQUIRED=0
 PROFILE_STAGE=""
 DEFAULT_PROFILE_SOURCE="${DSH_DEFAULT_PROFILE_SOURCE:-https://github.com/Darthph0enix7/dsh-enpoi-web-profile.git}"
-BIN_DIR=""
+BIN_DIR="${DSH_BIN_DIR:-}"
 BIN_DIR_EXPLICIT=0
+[ -n "$BIN_DIR" ] && BIN_DIR_EXPLICIT=1
 SERVICE_UNIT=""
 SERVICE_INSTALL=1
 SERVICE_INSTALL_EXPLICIT=0
@@ -804,7 +805,8 @@ Options:
   --clean             remove failed builds, incomplete trees, and temporary
                       staging files (keeps complete builds and all user data)
   --prefix DIR        install root (default: $HOME/.dsh)
-  --bin-dir DIR       where the `dsh` shim goes (default: $HOME/.local/bin)
+  --bin-dir DIR       where the `dsh` shim goes (default: $HOME/.local/bin;
+                      env DSH_BIN_DIR; use an isolated dir for tests)
   --channel NAME      stable | beta (default: stable)
   --source SRC        explicit source build: local directory, local tarball,
                       or tarball/archive URL. Without it (and without
