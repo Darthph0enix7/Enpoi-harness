@@ -43,7 +43,8 @@ link_workspace() {
   local target="$ROOT/$dir"
   [ -d "$target" ] || { echo "build-enpoi-tui: missing workspace package $name at $dir" >&2; exit 1; }
   mkdir -p "node_modules/@deepseek-ai"
-  ln -sfn "$target" "node_modules/@deepseek-ai/$name"
+  # Relative links survive the staged/tarred release tree.
+  ln -sfn "$(realpath --relative-to="node_modules/@deepseek-ai" "$target")" "node_modules/@deepseek-ai/$name"
 }
 
 link_workspace cordis vendor/cordis
