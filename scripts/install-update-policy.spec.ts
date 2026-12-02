@@ -53,11 +53,16 @@ interface Fixture {
 }
 
 /** A real prebuilt tarball (tree base version) plus curl/git/pnpm stubs. */
-function releaseFixture(): Fixture {
+function releaseFixture(options: { embeddedCommit?: string } = {}): Fixture {
   const root = scratch()
   const treeTop = join(root, 'stage-tree', `dsh-harness-${RELEASE_VERSION}`)
   write(join(treeTop, 'package.json'), JSON.stringify({ name: 'dsh-harness', version: RELEASE_BASE }))
   write(join(treeTop, 'PRESENT'), 'prebuilt\n')
+  // Every release tree carries its client build environment; the installer
+  // records this commit as the installed identity.
+  write(join(treeTop, '.dsh-build', 'client-build-environment.json'), JSON.stringify({
+    environment: { DSH_CLIENT_COMMIT_HASH: options.embeddedCommit ?? RELEASE_COMMIT },
+  }))
 
   const tarball = join(root, 'asset.tar.gz')
   const packed = spawnSync('tar', ['-czf', tarball, '-C', join(root, 'stage-tree'), `dsh-harness-${RELEASE_VERSION}`], {
@@ -227,6 +232,27 @@ describe.skipIf(win32)('prebuilt-only update policy', () => {
     expect(existsSync(join(tree, 'PRESENT'))).toBe(true)
     expect(existsSync(join(tree, '.dsh-install-complete'))).toBe(true)
     expect(readFileSync(join(tree, '.dsh-install-complete'), 'utf8')).toContain(RELEASE_COMMIT)
+  })
+
+  it('records the artifact embedded commit when the release tag does not resolve', () => {
+    const artifactCommit = 'c0ffee1234567890000000000000000000000000'
+    const fixture = releaseFixture({ embeddedCommit: artifactCommit })
+    const prefix = join(fixture.root, 'prefix')
+    const logFile = join(fixture.root, 'install.log')
+    // A synthetic tag has no ref: git answers nothing and the API lookup fails,
+    // so RELEASE_COMMIT stays empty. The update's channel head is still known
+    // and must not become the installed commit.
+    const result = runLib(prepareBody('TARGET_COMMIT="$FAKE_HEAD_COMMIT"'), {
+      ...baseEnv(fixture, prefix, logFile),
+      FAKE_RELEASE_COMMIT: '',
+    })
+
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain(`PREPARE_RC=0 VERSION=${RELEASE_VERSION} PREBUILT=1`)
+    const tree = join(prefix, 'harness', RELEASE_VERSION)
+    const marker = readFileSync(join(tree, '.dsh-install-complete'), 'utf8')
+    expect(marker).toContain(artifactCommit)
+    expect(marker).not.toContain(HEAD_COMMIT)
   })
 
   it('fails with publish/--source guidance when the channel has no published release', () => {

@@ -1,6 +1,6 @@
 /** Runtime plugin trees shared by Agents selecting one preset revision. */
 import { Context, type Fiber } from '@deepseek-ai/cordis'
-import { EntryTree, type EntryChange, type EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
+import { EntryTree, ModuleNotFoundError, type EntryChange, type EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import { prepareProfileEntries } from '@deepseek-ai/dsh-app-boot'
 import type { PresetDefinition } from './definition.ts'
 import { scopeOf, type ScopeKey } from '@deepseek-ai/dsh-scope'
@@ -188,6 +188,68 @@ function mountDetail(error: unknown): string {
   ].join('\n')
 }
 
+/** Module-resolution failures that mean "this tree does not provide that plugin". */
+const MISSING_MODULE_CODES = new Set([
+  'ERR_MODULE_NOT_FOUND',
+  'ERR_PACKAGE_PATH_NOT_EXPORTED',
+  'ERR_UNSUPPORTED_DIR_IMPORT',
+  'MODULE_NOT_FOUND',
+])
+
+/** Whether an import failed because the specifier (package or subpath) is absent. */
+function missingModule(error: unknown): boolean {
+  if (error instanceof ModuleNotFoundError) return true
+  const code = (error as { code?: unknown } | undefined)?.code
+  return typeof code === 'string' && MISSING_MODULE_CODES.has(code)
+}
+
+/** A package specifier the Loader resolves by name (not a builtin, path, or URL). */
+function isPackageSpecifier(name: string): boolean {
+  return !name.startsWith('cordis:')
+    && !name.startsWith('.')
+    && !name.startsWith('/')
+    && !name.startsWith('file:')
+    && !/^[A-Za-z]:[\\/]/u.test(name)
+}
+
+/**
+ * Drop an enabled row that names a plugin this release no longer provides.
+ *
+ * A preset is user data merged from an older release; a retired package or
+ * subpath would otherwise leave the entry "never started" and make the whole
+ * preset unusable, which rejects every `session/create` that selects it. A
+ * missing module is a stale reference, not a runtime fault, so it degrades to
+ * one warning and a disabled row. Import errors that are not resolution
+ * failures still propagate: those are real plugin defects.
+ * @param tree - the tree about to mount the rows.
+ * @param rows - rows after profile compatibility admission.
+ * @param ctx - scope context supplying `baseUrl` and the logger.
+ * @returns rows safe to mount, with missing-module rows disabled.
+ */
+async function tolerateMissingModules(tree: EntryTree, rows: EntryOptions[], ctx: Context): Promise<EntryOptions[]> {
+  const prepared: EntryOptions[] = []
+  for (const row of rows) {
+    let next = row
+    if (!row.disabled && isPackageSpecifier(row.name)) {
+      try {
+        // Importing here is what the mount does moments later; a successful
+        // module is cached, and this is the only way to tell a stale reference
+        // apart from a plugin whose own code throws while loading.
+        await tree.import(row.name)
+      } catch (error) {
+        if (!missingModule(error)) throw error
+        ctx.logger.warn('agent preset row %s (%s) is not provided by this release; mounting it disabled', row.id, row.name)
+        next = { ...row, disabled: true }
+      }
+    }
+    if (next.group && Array.isArray(next.config)) {
+      next = { ...next, config: await tolerateMissingModules(tree, next.config as EntryOptions[], ctx) }
+    }
+    prepared.push(next)
+  }
+  return prepared
+}
+
 /** Load and audit one revision under its registry-owned scope.
  *
  * Failed rows and root-realm service leaks reject the mount. Rows waiting for
@@ -195,7 +257,9 @@ function mountDetail(error: unknown): string {
  * finishes, and the registry re-audits them after the Host tree settles.
  * Inside a profile, compatibility policy decides admission first: a row whose
  * plugin the profile denies mounts disabled, so the audit reads it as
- * intentionally inactive instead of reporting a failed import.
+ * intentionally inactive instead of reporting a failed import. A row naming a
+ * package export this release no longer ships is likewise mounted disabled
+ * with a warning, so an old user preset cannot break session creation.
  * @param ctx Scope context inheriting the declaring Loader's resolution base.
  * @param id Preset identity.
  * @param plugins Declared Cordis entry list.
@@ -206,7 +270,8 @@ export async function mountPreset(ctx: Context, id: string, plugins: PresetDefin
   await ctx.fiber.await()
   const tree = new PresetTree(ctx)
   ctx.effect(() => () =>{  tree.root.stop() }, 'agent-preset.tree')
-  await tree.root.update(prepareProfileEntries(ctx, plugins as EntryOptions[], ctx.baseUrl))
+  const rows = await tolerateMissingModules(tree, prepareProfileEntries(ctx, plugins as EntryOptions[], ctx.baseUrl), ctx)
+  await tree.root.update(rows)
   const audit = await auditRows(tree)
   const leaked = leakedServices(ctx, ctx.fiber)
   if (audit.failed.length > 0) throw new Error(audit.failed.join('\n'))

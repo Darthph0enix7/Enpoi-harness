@@ -17,8 +17,8 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-catalog-rules": {
-      "sourceInputs": "631a62a30ce65a38c46fef61d702d2fa9aa1da1af617fcb90ea69572d7d162a3",
-      "outputSha": "fd641411ee9aa4352cb1cc3838f104dee0732b8110d2c09a8565fafcb5c84e1c",
+      "sourceInputs": "cd5955999ca9cc8e93937654202b5f1be62c3912e4ae0c79af1a6067423b0bc0",
+      "outputSha": "420f7d8d27f0e782448ea32b5b9ed1410a6678a8316eda7417b43e98f2ba61ae",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-commandcode-provider": {

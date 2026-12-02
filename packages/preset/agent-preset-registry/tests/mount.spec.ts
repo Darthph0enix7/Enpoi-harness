@@ -58,6 +58,27 @@ it('preserves individual causes of import and plugin failures', async () => {
   await expect(mountPreset(ctx, 'unscoped', [])).rejects.toThrow('requires a scope')
 })
 
+it('mounts a row whose package export this release no longer provides as disabled with a warning', async () => {
+  const ctx = await harness()
+  onTestFinished(() => ctx.fiber.dispose())
+  // `@deepseek-ai/dsh-agent-preset-registry` exports `.` but not `./list-agents`;
+  // importing the missing subpath throws ERR_PACKAGE_PATH_NOT_EXPORTED. An old
+  // user preset can still name such a row, and it must not break session creation.
+  await declare(ctx, {
+    id: 'legacy',
+    plugins: [
+      { id: 'stale-subpath', name: '@deepseek-ai/dsh-agent-preset-registry/list-agents' },
+      { id: 'stale-package', name: '@deepseek-ai/dsh-missing-preset-plugin' },
+    ],
+  })
+  const rows = await ctx.agentPresets.list()
+  expect(rows.find(row => row.id === 'legacy')?.broken).toBeUndefined()
+  const warnings = ctx.logger.buffer
+    .filter(message => message.type === 'warn')
+    .map(message => String(message.args[0]))
+  expect(warnings.filter(line => line.includes('is not provided by this release'))).toHaveLength(2)
+})
+
 it('does not replace the declaring Loader entry subtree or persist runtime tree changes', async () => {
   const ctx = await harness()
   onTestFinished(() => ctx.fiber.dispose())

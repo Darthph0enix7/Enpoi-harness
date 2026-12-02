@@ -273,6 +273,28 @@ export function normalizeImportedSection(ns: string, values: unknown): unknown {
   return normalized
 }
 
+/**
+ * Union a legacy provider's model rows into the current list by model id.
+ *
+ * Rows already present keep the current record (with its discovered or edited
+ * fields); legacy-only rows are appended, so a user-added model from the old
+ * file survives. Non-object or id-less legacy rows are appended unchanged.
+ * @param legacy - one legacy provider profile.
+ * @param current - the provider's current form value, when present.
+ * @returns the legacy profile with a merged `models` list.
+ */
+function mergeModelList(legacy: unknown, current: unknown): unknown {
+  if (!isPlainObject(legacy) || !Array.isArray(legacy.models)) return legacy
+  const currentModels = isPlainObject(current) && Array.isArray(current.models) ? current.models : []
+  if (currentModels.length === 0) return legacy
+  const known = new Set(
+    currentModels.flatMap(model => isPlainObject(model) && typeof model.id === 'string' ? [model.id] : []),
+  )
+  const missing = legacy.models.filter(model =>
+    !(isPlainObject(model) && typeof model.id === 'string' && known.has(model.id)))
+  return { ...legacy, models: [...currentModels, ...missing] }
+}
+
 /** One legacy entry the running composition refused. */
 interface ImportRejection {
   readonly section: string
@@ -350,7 +372,7 @@ export class SettingsForms extends Service {
         // Import the rest of the section first, then each dict entry on its
         // own: one rejected provider must not drop every sibling.
         const rest: Record<string, unknown> = { ...values as Record<string, unknown> }
-        delete rest[field]
+        Reflect.deleteProperty(rest, field)
         if (Object.keys(rest).length > 0) await this.importOne(ns, section, rest, rejections)
         for (const [entry, value] of Object.entries(container)) {
           await this.importOne(ns, section, { [field]: { [entry]: value } }, rejections, entry)
@@ -367,6 +389,28 @@ export class SettingsForms extends Service {
     this.ownerContext.logger.info('settings: imported %s into profile %s', imported, profile.name)
   }
 
+  /**
+   * Keep a populated provider model list and add only the legacy entries it
+   * does not carry.
+   *
+   * `models` is a volatile array, and the generic merge replaces arrays wholesale.
+   * A stale `settings.yaml` snapshot would therefore shrink a live catalogue
+   * (the reported 1,516 → 1,406). The current form value already holds the
+   * discovered and user-adopted rows, so the import unions by model id instead:
+   * current rows keep their fields, and a legacy row the current list lacks is
+   * appended. An empty current list imports the legacy list unchanged.
+   */
+  private preservePopulatedModels(ns: string, values: unknown): unknown {
+    if (ns !== 'llm-pi-ai' || !isPlainObject(values) || !isPlainObject(values.providers)) return values
+    const current = this.describe().find(row => row.ns === ns)?.value
+    if (!isPlainObject(current) || !isPlainObject(current.providers)) return values
+    const providers: Record<string, unknown> = {}
+    for (const [id, legacy] of Object.entries(values.providers)) {
+      providers[id] = mergeModelList(legacy, current.providers[id])
+    }
+    return { ...values, providers }
+  }
+
   /** Apply one legacy section (or one entry of it), recording a visible rejection instead of aborting the import. */
   private async importOne(
     ns: string,
@@ -376,7 +420,7 @@ export class SettingsForms extends Service {
     entry?: string,
   ): Promise<void> {
     try {
-      await this.update(ns, (values ?? {}) as object)
+      await this.update(ns, this.preservePopulatedModels(ns, values ?? {}) as object)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       rejections.push({ section, ns, ...(entry === undefined ? {} : { entry }), error: message })

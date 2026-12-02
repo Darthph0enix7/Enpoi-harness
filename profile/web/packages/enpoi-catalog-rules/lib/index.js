@@ -438,6 +438,24 @@ function evaluateVisibility(entries, rules) {
   }
   return { decisions: Object.freeze(decisions), warnings: Object.freeze(warnings) };
 }
+var STALE_PIN = /^manual (hidden|visible) pin ".+" matches no catalogue entry$/u;
+function summarizeDisciplineWarnings(warnings) {
+  const staleDetails = [];
+  const other = [];
+  for (const warning of warnings) (STALE_PIN.test(warning) ? staleDetails : other).push(warning);
+  if (staleDetails.length === 0) return { staleDetails, other };
+  const hidden = staleDetails.filter((warning) => warning.startsWith("manual hidden pin")).length;
+  const visible = staleDetails.length - hidden;
+  const counts = [
+    hidden === 0 ? "" : `${String(hidden)} manual hidden pin${hidden === 1 ? "" : "s"}`,
+    visible === 0 ? "" : `${String(visible)} manual visible pin${visible === 1 ? "" : "s"}`
+  ].filter((part) => part !== "");
+  return {
+    summary: `${String(staleDetails.length)} stale manual model pin${staleDetails.length === 1 ? "" : "s"} match no catalogue entry (${counts.join(", ")}); set debug logging for details`,
+    staleDetails,
+    other
+  };
+}
 function visibilityKeys(entries, rules) {
   const hidden = /* @__PURE__ */ new Set();
   const gated = /* @__PURE__ */ new Set();
@@ -697,12 +715,19 @@ function apply(ctx) {
   );
   const emitted = /* @__PURE__ */ new Set();
   const emitWarnings = () => {
+    const fresh = [];
     for (const warning of engine.warnings()) {
       if (emitted.has(warning)) continue;
       emitted.add(warning);
-      process.stderr.write(`[enpoi-catalog-rules] ${warning}
-`);
+      fresh.push(warning);
     }
+    if (fresh.length === 0) return;
+    const { summary, staleDetails, other } = summarizeDisciplineWarnings(fresh);
+    for (const warning of staleDetails) ctx.logger.debug(`[enpoi-catalog-rules] ${warning}`);
+    for (const warning of other) process.stderr.write(`[enpoi-catalog-rules] ${warning}
+`);
+    if (summary !== void 0) process.stderr.write(`[enpoi-catalog-rules] ${summary}
+`);
   };
   let lastPublished;
   const publishResolved = () => {

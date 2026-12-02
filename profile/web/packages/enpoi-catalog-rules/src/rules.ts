@@ -816,6 +816,45 @@ export function evaluateVisibility(entries: readonly CatalogEntry[], rules: Pars
   return { decisions: Object.freeze(decisions), warnings: Object.freeze(warnings) }
 }
 
+/** Stale-pin warnings collapsed into one boot line plus per-pin debug details. */
+export interface DisciplineWarningSummary {
+  /** One-line summary for the stale manual pins, absent when there are none. */
+  summary?: string
+  /** Per-pin details to log at debug. */
+  staleDetails: string[]
+  /** Warnings that stay one-per-line (malformed rules, stale hide rules). */
+  other: string[]
+}
+
+const STALE_PIN = /^manual (hidden|visible) pin ".+" matches no catalogue entry$/u
+
+/**
+ * Collapse the per-pin "matches no catalogue entry" warnings into one stable
+ * summary line, leaving every other discipline warning untouched.
+ *
+ * A home with hundreds of stale hidden pins otherwise prints hundreds of boot
+ * lines that say nothing actionable. The pins remain available at debug level.
+ * @param warnings - the visibility report's warnings.
+ * @returns the summary line, the per-pin details, and the remaining warnings.
+ */
+export function summarizeDisciplineWarnings(warnings: readonly string[]): DisciplineWarningSummary {
+  const staleDetails: string[] = []
+  const other: string[] = []
+  for (const warning of warnings) (STALE_PIN.test(warning) ? staleDetails : other).push(warning)
+  if (staleDetails.length === 0) return { staleDetails, other }
+  const hidden = staleDetails.filter(warning => warning.startsWith('manual hidden pin')).length
+  const visible = staleDetails.length - hidden
+  const counts = [
+    hidden === 0 ? '' : `${String(hidden)} manual hidden pin${hidden === 1 ? '' : 's'}`,
+    visible === 0 ? '' : `${String(visible)} manual visible pin${visible === 1 ? '' : 's'}`,
+  ].filter(part => part !== '')
+  return {
+    summary: `${String(staleDetails.length)} stale manual model pin${staleDetails.length === 1 ? '' : 's'} match no catalogue entry (${counts.join(', ')}); set debug logging for details`,
+    staleDetails,
+    other,
+  }
+}
+
 /** Before/after effect of a proposed rules edit on the current catalogue. */
 export interface RulesDiff {
   /** `provider/model` keys the edit would newly hide. */

@@ -2713,8 +2713,12 @@ install_tree() { # installs $VERSION into $PREFIX/harness/${TREE_DIR_NAME:-$VERS
   if [ "$PREBUILT" = 1 ]; then
     # The tree arrived fully built and checksum-verified from the release
     # workflow: no dependency install, no compilation, no toolchain required.
-    # The release tag's own commit is the build identity when it resolved.
-    BUILD_COMMIT="${RELEASE_COMMIT:-${TARGET_COMMIT:-}}"
+    # The artifact's embedded build commit is the truth. The tag can be
+    # synthetic/unpublished (its commit then resolves to nothing), and the
+    # channel head is a different commit entirely; recording either would lie
+    # about which source produced these bytes.
+    BUILD_COMMIT="$(tree_env_commit "$HARNESS")"
+    [ -n "$BUILD_COMMIT" ] || BUILD_COMMIT="${RELEASE_COMMIT:-${TARGET_COMMIT:-}}"
     [ -n "$BUILD_COMMIT" ] || resolve_build_commit
     stamp_install_complete "$HARNESS" "$VERSION" "$BUILD_COMMIT" || return 1
     if [ -n "$displaced" ]; then rm -rf "$displaced" || true; fi
@@ -6522,7 +6526,10 @@ delta_finalize_tree() { # staging to
   rm -f "$staging.journal.json" "$staging.owner"
   TREE_DIR_NAME="$to"
   HARNESS="$target"
-  BUILD_COMMIT="${RELEASE_COMMIT:-${TARGET_COMMIT:-}}"
+  # A delta/applied tree also carries its own client build environment; prefer
+  # it over the tag/channel-head fallback for the same reason as stage_prebuilt.
+  BUILD_COMMIT="$(tree_env_commit "$HARNESS")"
+  [ -n "$BUILD_COMMIT" ] || BUILD_COMMIT="${RELEASE_COMMIT:-${TARGET_COMMIT:-}}"
   [ -n "$BUILD_COMMIT" ] || resolve_build_commit
   stamp_install_complete "$HARNESS" "$to" "$BUILD_COMMIT" || return 1
   return 0

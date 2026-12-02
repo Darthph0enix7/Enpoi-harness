@@ -23,7 +23,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
 import {
-  buildResolvedVisibility, diffRules, evaluateVisibility, isGated, isRecord, parseRulesDocument, resolvePrivacy, withHiddenPins, withShownPins,
+  buildResolvedVisibility, diffRules, evaluateVisibility, isGated, isRecord, parseRulesDocument, resolvePrivacy, summarizeDisciplineWarnings,
+  withHiddenPins, withShownPins,
   type CatalogEntry, type ParsedRules, type RulesDiff, type VisibilityDecision, type VisibilityReport,
 } from './rules.ts'
 import {
@@ -201,11 +202,19 @@ export function apply(ctx: Context): void {
   )
   const emitted = new Set<string>()
   const emitWarnings = (): void => {
+    const fresh: string[] = []
     for (const warning of engine.warnings()) {
       if (emitted.has(warning)) continue
       emitted.add(warning)
-      process.stderr.write(`[enpoi-catalog-rules] ${warning}\n`)
+      fresh.push(warning)
     }
+    if (fresh.length === 0) return
+    const { summary, staleDetails, other } = summarizeDisciplineWarnings(fresh)
+    // Stale pins are data hygiene, not a boot fault: one summary line, with the
+    // per-pin detail available only at debug level.
+    for (const warning of staleDetails) ctx.logger.debug(`[enpoi-catalog-rules] ${warning}`)
+    for (const warning of other) process.stderr.write(`[enpoi-catalog-rules] ${warning}\n`)
+    if (summary !== undefined) process.stderr.write(`[enpoi-catalog-rules] ${summary}\n`)
   }
   /**
    * Publish the compact resolved map the picker reads. The map is derived, so

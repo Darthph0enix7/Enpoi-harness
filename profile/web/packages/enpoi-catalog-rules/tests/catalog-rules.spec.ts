@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { readCatalogue } from '../src/catalogue.ts'
 import {
   decideVisibility, describePredicate, diffRules, evaluatePredicate, evaluateVisibility,
-  formatHiddenReason, globMatches, parseRulesDocument, resolvePrivacy, withHiddenPins, withShownPins,
+  formatHiddenReason, globMatches, parseRulesDocument, resolvePrivacy, summarizeDisciplineWarnings,
+  withHiddenPins, withShownPins,
   type CatalogEntry, type ParsedRules,
 } from '../src/rules.ts'
 
@@ -338,4 +339,14 @@ describe('enpoi-catalog-rules visible clause', () => {
     expect(selector.hide).toHaveLength(1)
     expect(selector.hide[0]!.when).toEqual({ visible: true })
   })
+})
+
+it('collapses stale manual pins into one summary while keeping other warnings per line', () => {
+  const hidden = Array.from({ length: 321 }, (_, index) => `manual hidden pin "p/m${String(index)}" matches no catalogue entry`)
+  const warnings = [...hidden, 'manual visible pin "p/gone" matches no catalogue entry', 'hide rule "x" (kind: tools) matched no catalogue entries — nothing is hidden by it']
+  const summary = summarizeDisciplineWarnings(warnings)
+  expect(summary.summary).toBe('322 stale manual model pins match no catalogue entry (321 manual hidden pins, 1 manual visible pin); set debug logging for details')
+  expect(summary.staleDetails).toHaveLength(322)
+  expect(summary.other).toEqual(['hide rule "x" (kind: tools) matched no catalogue entries — nothing is hidden by it'])
+  expect(summarizeDisciplineWarnings([]).summary).toBeUndefined()
 })

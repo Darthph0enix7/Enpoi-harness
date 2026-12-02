@@ -491,7 +491,10 @@ it('imports legacy pi-ai providers per entry and keeps a rejected sibling visibl
     '',
   ].join('\n'))
   const restored = await start()
-  await vi.waitFor(() => { expect(restored.settings.describe().some(row => row.ns === 'llm-pi-ai')).toBe(true) })
+  await vi.waitFor(() => {
+    const row = restored.settings.describe().find(candidate => candidate.ns === 'llm-pi-ai')
+    expect(Object.keys((row?.value as { providers?: Record<string, unknown> } | undefined)?.providers ?? {})).toEqual(['good'])
+  })
   const row = restored.settings.describe().find(candidate => candidate.ns === 'llm-pi-ai')!
   const value = row.value as { providers: Record<string, { models: Array<{ reasoningEfforts: Record<string, unknown> }> }> }
   expect(Object.keys(value.providers)).toEqual(['good'])
@@ -499,6 +502,50 @@ it('imports legacy pi-ai providers per entry and keeps a rejected sibling visibl
   await vi.waitFor(() => { expect(existsSync(`${legacy}.imported.rejected.json`)).toBe(true) })
   const rejected = JSON.parse(readFileSync(`${legacy}.imported.rejected.json`, 'utf8')) as unknown[]
   expect(rejected).toContainEqual(expect.objectContaining({ ns: 'llm-pi-ai', entry: 'bad' }))
+})
+
+it('unions a stale legacy provider snapshot into the current discovered model list', async () => {
+  const providerSchema = z.object({
+    providers: z.dict(z.object({
+      displayName: z.string().required(),
+      models: z.array(z.object({ id: z.string().required() })).default([]),
+    })).default({}).volatile(),
+  })
+  const { ctx, home, profile, start } = await fixture({
+    extraEntries: [{ id: 'llm-pi-ai', name: 'cordis:llm-pi-ai' }],
+    builtins: { 'llm-pi-ai': { Config: providerSchema, apply: () => {} } },
+  })
+  // The live route already discovered two models; the legacy file predates one
+  // of them and carries a user-added one the live list lacks.
+  writeFileSync(profile.patchPath, JSON.stringify([{ id: 'llm-pi-ai', config: {
+    providers: { good: { displayName: 'Good', models: [{ id: 'discovered-1' }, { id: 'discovered-2' }] } },
+  } }]))
+  await ctx.fiber.dispose()
+  writeFileSync(join(home, 'settings.yaml'), [
+    'llm-pi-ai:',
+    '  providers:',
+    '    good:',
+    '      displayName: Good',
+    '      models:',
+    '        - id: discovered-1',
+    '        - id: user-added',
+    '    fresh:',
+    '      displayName: Fresh',
+    '      models:',
+    '        - id: f1',
+    '',
+  ].join('\n'))
+  const restored = await start()
+  await vi.waitFor(() => {
+    const row = restored.settings.describe().find(candidate => candidate.ns === 'llm-pi-ai')
+    expect(Object.keys((row?.value as { providers?: Record<string, unknown> } | undefined)?.providers ?? {})).toEqual(['good', 'fresh'])
+  })
+  const row = restored.settings.describe().find(candidate => candidate.ns === 'llm-pi-ai')!
+  const value = row.value as { providers: Record<string, { models: Array<{ id: string }> }> }
+  // Current rows keep their order and fields; only the legacy-only row is added.
+  expect(value.providers.good!.models.map(model => model.id)).toEqual(['discovered-1', 'discovered-2', 'user-added'])
+  // A provider absent from the live configuration imports its legacy list as-is.
+  expect(value.providers.fresh!.models.map(model => model.id)).toEqual(['f1'])
 })
 
 it('describes an entry whose required field only the profile supplies, and reports a failed refresh instead of crashing', async () => {

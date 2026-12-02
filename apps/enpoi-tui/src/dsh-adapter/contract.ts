@@ -19,7 +19,19 @@ import { fileURLToPath } from 'node:url'
 import { ADAPTER_TYPE_PACKAGES, HOST_MODULES, HOST_PACKAGE, HOST_TYPE_PACKAGES } from './host-contract.js'
 
 /** Primary validated upstream line (newest). */
-export const UPSTREAM_VALIDATED_VERSION = '0.2.2-rc.5'
+export const UPSTREAM_VALIDATED_VERSION = '0.2.3-enpoi.1'
+
+/**
+ * The shipped ENPOI harness numbers its own patch line (`0.2.3-enpoi.N`), so a
+ * later republish of the same upstream base stays inside the validated family
+ * without another TUI release.
+ */
+const ENPOI_VALIDATED_LINE = /^0\.2\.3-enpoi\.\d+(?:\.\d+)*$/u
+
+/** Whether an installed harness version is a validated ENPOI patch line. */
+export function isEnpoiValidatedVersion(version: string | undefined): boolean {
+  return version !== undefined && ENPOI_VALIDATED_LINE.test(version)
+}
 
 /**
  * The host CLI package whose installation `/update` aligns with the TUI.
@@ -108,6 +120,7 @@ export const UPSTREAM_VALIDATED_VERSIONS = [
   '0.2.2-rc.3',
   '0.2.2-rc.4',
   '0.2.2-rc.5',
+  '0.2.3-enpoi.1',
 ] as const
 
 /**
@@ -188,14 +201,14 @@ const OPTIONAL_RUNTIME_PACKAGES = new Set<string>([
 ])
 
 /** Supported upstream prerelease channels in ascending precedence order. */
-export type UpstreamPrereleaseChannel = 'alpha' | 'beta' | 'rc'
+export type UpstreamPrereleaseChannel = 'alpha' | 'beta' | 'rc' | 'enpoi'
 
 /** A parsed upstream prerelease version, e.g. `0.1.2-alpha.1` → `[0, 1, 2, 'alpha', 1]`. */
 export type UpstreamVersionTuple = readonly [number, number, number, UpstreamPrereleaseChannel, number]
 
-/** Parse an upstream prerelease version; undefined when unparseable. */
+/** Parse an upstream prerelease version (including `-enpoi.N`); undefined when unparseable. */
 export function parseUpstreamVersion(version: string | undefined): UpstreamVersionTuple | undefined {
-  const match = /^(\d+)\.(\d+)\.(\d+)-(alpha|beta|rc)\.(\d+)$/u.exec(version ?? '')
+  const match = /^(\d+)\.(\d+)\.(\d+)-(alpha|beta|rc|enpoi)\.(\d+)$/u.exec(version ?? '')
   return match === null
     ? undefined
     : [Number(match[1]), Number(match[2]), Number(match[3]), match[4] as UpstreamPrereleaseChannel, Number(match[5])]
@@ -207,7 +220,7 @@ export function compareVersions(a: UpstreamVersionTuple, b: UpstreamVersionTuple
     if (a[index] > b[index]) return 1
     if (a[index] < b[index]) return -1
   }
-  const channelRank: Record<UpstreamPrereleaseChannel, number> = { alpha: 0, beta: 1, rc: 2 }
+  const channelRank: Record<UpstreamPrereleaseChannel, number> = { alpha: 0, beta: 1, rc: 2, enpoi: 3 }
   const channelOrder = channelRank[a[3]] - channelRank[b[3]]
   return channelOrder !== 0 ? channelOrder : a[4] - b[4]
 }
@@ -364,7 +377,7 @@ export function upstreamDrift(
       const installedMajor = Number((installed ?? '').split('.')[0])
       matches = installedMajor === frameworkMajor
     } else {
-      matches = installed !== undefined && validated.has(installed)
+      matches = installed !== undefined && (validated.has(installed) || isEnpoiValidatedVersion(installed))
     }
     if (!matches) {
       drift.push({
