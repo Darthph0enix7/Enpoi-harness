@@ -36,6 +36,7 @@ The files below live in this skill's base directory, which the `skill` tool repo
 | Create, change, or migrate an agent preset; choose Host or preset placement | `references/compositions.md` |
 | Upgrade a plugin or profile to a newer DSH release | `references/upgrading.md` |
 | Loader patch dialect | `references/composition-reference.md` |
+| Explain or operate scheduled automation tasks and Remote connection | `references/automation.md` |
 | Installable plugin packages, one table per package group | `references/packages.md` |
 | Write a DSH tool definition, skill, or multi-step workflow | `references/tool-design.md` |
 | UI plugin template | `templates/decoration/package.json`, `templates/decoration/cordis.patch.yml`, `templates/decoration/index.js`, `templates/decoration/client.js`, `templates/decoration/locale`, `templates/decoration/docs/DETAIL.md`, `templates/decoration/docs/preview.svg`, `templates/decoration/icon.svg` |

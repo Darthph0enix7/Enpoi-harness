@@ -31,6 +31,8 @@ export interface PackageOperationContext {
 
 /** Output and cancellation policy for one pnpm operation. */
 export interface PackageOperationOptions {
+  /** Name the profile's workspace root explicitly for add/remove (pnpm-workspace.yaml present). */
+  readonly workspaceRoot?: boolean
   /** The pnpm executable name or path; resolved through `PATH` like the `dsh plugin` command. Defaults to `pnpm`. */
   command?: string
   /** Prefix arguments for an application-owned executable. */
@@ -302,6 +304,9 @@ function bundleComponentManifests(manifest: ProfileManifest, dir: string, anchor
  * Service output is bounded; CLI output uses inherited descriptors.
  * The diagnostic file is closed on return or rejection, including preparation and spawn failures.
  */
+/** pnpm's own completion line; printed after its work, before some builds linger. */
+const PNPM_COMPLETION_LINE = /Done in .+ using pnpm/
+
 export async function runProfilePnpm(
   context: PackageOperationContext, args: readonly string[], options: PackageOperationOptions,
 ): Promise<PackageResult> {
@@ -383,7 +388,14 @@ export async function runProfilePnpm(
   // run is killed: a lifecycle script outlives the pnpm process that started it.
   // The CLI keeps the caller's process group, so an interrupt still reaches it.
   const grouped = leadsOwnGroup(options.execution)
-  const child = execa(options.command ?? 'pnpm', [...options.args ?? [], ...args.map(arg => anchorPathSpec(arg, context.cwd))], {
+  const effectiveArgs = [
+    ...options.args ?? [],
+    ...args.map(arg => anchorPathSpec(arg, context.cwd)),
+    // Appended, not inserted after the command: pnpm accepts the flag anywhere
+    // and the caller's argument list stays the stable shape tests and logs read.
+    ...options.workspaceRoot === true ? ['--workspace-root'] : [],
+  ]
+  const child = execa(options.command ?? 'pnpm', effectiveArgs, {
     cwd: dir, env: environment, extendEnv: false, reject: false,
     stdout: options.execution === 'cli' ? 'inherit' : 'pipe',
     stderr: options.execution === 'cli' ? 'inherit' : 'pipe',
@@ -401,6 +413,14 @@ export async function runProfilePnpm(
   /** The first failure a reading hit before that cut, which the run still reports. */
   let failure: Error | undefined
   let idleTimer: NodeJS.Timeout | undefined
+  /**
+   * pnpm prints its completion line when the work is done, then can stay alive
+   * (an observed lingering child with no more output). The line is the run's
+   * completion: stop waiting for the process and report success. A short grace
+   * lets the final chunk flush before the tree is killed.
+   */
+  let completed = false
+  let completionTimer: NodeJS.Timeout | undefined
   /** The silence bound: a captured run that stops printing without exiting is terminated, never awaited. */
   const armIdle = (): void => {
     if (control.settled || options.idleTimeoutMs === undefined) return
@@ -420,6 +440,10 @@ export async function runProfilePnpm(
         await writes
         options.onOutput?.(bytes.toString('utf8'), kind)
         append(bytes)
+        if (!completed && PNPM_COMPLETION_LINE.test(bytes.toString('utf8'))) {
+          completed = true
+          completionTimer = setTimeout(() => { if (!control.settled) child.kill() }, 250)
+        }
       }
     } catch (error) {
       // A reading this call cut short is not a failure the run hit, and the run has
@@ -451,6 +475,7 @@ export async function runProfilePnpm(
     await Promise.race([exited, settled])
     control.settled = true
     clearTimeout(idleTimer)
+    clearTimeout(completionTimer)
     // A stalled run stops its whole tree first, so the caller's rollback and lock
     // release happen only after the scripts it started stopped writing.
     if (control.stalled) await awaitTreeGone({ pid: child.pid, grouped })
@@ -477,14 +502,14 @@ export async function runProfilePnpm(
     const [completion] = await settled
     if (completion.status === 'rejected') throw completion.reason
     const result = completion.value
-    exitCode = result.exitCode ?? (result.code === 'ENOENT' ? 127 : 1)
+    exitCode = completed ? 0 : (result.exitCode ?? (result.code === 'ENOENT' ? 127 : 1))
     if (control.stalled) {
       const notice = `dsh: pnpm printed nothing for ${String(options.idleTimeoutMs)}ms and was terminated\n`
       await log.write(notice)
       options.onOutput?.(notice, 'stderr')
       append(Buffer.from(notice))
     }
-    if (result.failed && output.length === 0) {
+    if (result.failed && !completed && output.length === 0) {
       const diagnostic = result.shortMessage ?? 'pnpm failed'
       await log.write(diagnostic)
       // The run printed nothing, so this diagnostic is the whole of its captured output; stream it as such.
@@ -577,6 +602,7 @@ export async function runProfilePnpm(
   } finally {
     control.settled = true
     clearTimeout(idleTimer)
+    clearTimeout(completionTimer)
     // This process saw the run end, so no successor has to wait for it.
     await rm(runRecordPath(dir), { force: true })
     await log.close()

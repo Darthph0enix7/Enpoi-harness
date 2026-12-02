@@ -77,6 +77,7 @@ function sidebarStubs(): SidebarStubs {
 
 interface RemoteStubInput {
   schedule?: object
+  agentPresets?: object
   $on: (event: 'schedule/changed', listener: () => void) => () => void
 }
 
@@ -103,6 +104,7 @@ async function baseContext(
   new RemoteStub(ctx, remote.$on)
   await ctx.plugin({ apply(provider: Context) {
     provider.provide('remote.schedule', (remote.schedule ?? {}) as never)
+    provider.provide('remote.agentPresets', (remote.agentPresets ?? { list: async () => ({ ok: true, value: { presets: [] } }) }) as never)
   } }).await()
   ctx.provide('uiWorkspace', { openSession: vi.fn(), startSession: vi.fn() } as never)
   ctx.provide('sidebarRightTabs', { register: sidebar.register } as never)
@@ -205,8 +207,8 @@ describe('ui-schedule browser half', () => {
 
   it('declares only the services used by registration', () => {
     expect(inject).toEqual([
-      'slots', 'locale', 'remote', 'remote.schedule', 'conversation', 'uiConversation', 'uiWorkspace', 'sessions',
-      'workspaces', 'sidebarRightTabs', 'sidebarRight', 'remoteAccess',
+      'slots', 'locale', 'remote', 'remote.schedule', 'remote.agentPresets', 'conversation', 'uiConversation',
+      'uiWorkspace', 'sessions', 'workspaces', 'sidebarRightTabs', 'sidebarRight', 'remoteAccess',
     ])
   })
 

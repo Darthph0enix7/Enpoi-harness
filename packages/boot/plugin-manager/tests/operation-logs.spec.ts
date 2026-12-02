@@ -46,3 +46,21 @@ it('closes the pnpm log when the profile manifest cannot be parsed', async () =>
   const { fd } = observed.logs[0]!
   expect(() => fstatSync(fd)).toThrow(expect.objectContaining({ code: 'EBADF' }))
 })
+
+it('treats pnpm\'s completion line as the run end instead of waiting for a lingering child', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'manager-completion-'))
+  onTestFinished(() => { rmSync(home, { recursive: true, force: true }) })
+  const dir = join(home, 'profiles', 'test')
+  const installAnchor = join(home, 'package.json')
+  writeFileSync(installAnchor, '{}\n')
+  initProfile(dir, [])
+  const fake = join(home, 'fake-pnpm.sh')
+  writeFileSync(fake, '#!/bin/sh\necho "Done in 1s using pnpm"\nsleep 30\n', { mode: 0o755 })
+  const started = Date.now()
+  const result = await runProfilePnpm({ home, profile: 'test', installAnchor, cwd: home }, ['install'], {
+    execution: 'service', outputBytes: 4096, activateNewBundles: false,
+    command: fake, idleTimeoutMs: 600_000,
+  })
+  expect(result.exitCode).toBe(0)
+  expect(Date.now() - started).toBeLessThan(5_000)
+})

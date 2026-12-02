@@ -25,6 +25,7 @@ This directory is the Creator's knowledge base: everything needed to diagnose, c
 | [16-jarvis-worker-profile.md](16-jarvis-worker-profile.md) | Isolated worker profile, exact knowledge-tool manifest, release seeding, pairing, systemd confinement, evidence, and drill. | Preparing or verifying a disposable Jarvis worker deployment. |
 | [17-enpoi-tui.md](17-enpoi-tui.md) | The vendored terminal front door: source/launcher, Host attach, `~/.dsh-tui` state, screens/commands, model-chain WAIT rows, re-import, known Web-only gaps. | A TUI behaviour, launcher, parity, or re-import question. |
 | [18-divergences-and-upstream-sync.md](18-divergences-and-upstream-sync.md) | The `ENPOI-DIVERGENCES.md` register (D19–D46), port-vs-adopt protocol, and the upstream/TUI sync checklist. | Merging upstream or deciding whether to adopt an upstream surface. |
+| [19-automation-and-remote-connection.md](19-automation-and-remote-connection.md) | Automation tasks in plain words (task = scheduled prompt; agent = target preset; model = target route; where runs land; unattended approvals), the `schedule_*` schema, the example→creator flow, and the Remote connection (QR/token/pairing) surface. | Creating or debugging an automation task, or explaining browser sign-in. |
 
 ## The rules (non-negotiable)
 

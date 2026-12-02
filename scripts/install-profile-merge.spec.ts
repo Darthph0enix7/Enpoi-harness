@@ -57,17 +57,17 @@ function fixture(name: string, content: string): string {
   return path
 }
 
-function runBash(call: string, shipped: string, live: string): { status: number; output: string } {
+function runBash(call: string, shipped: string, live: string, extraEnv: Record<string, string> = {}): { status: number; output: string } {
   const script = ['export DSH_INSTALL_LIB_ONLY=1', '. "$INSTALL_SH" 2>/dev/null', 'VERBOSE=1', call].join('\n')
   const result = spawnSync('bash', ['-c', script], {
-    env: { ...process.env, INSTALL_SH: installSh, SHIPPED: shipped, LIVE: live },
+    env: { ...process.env, INSTALL_SH: installSh, SHIPPED: shipped, LIVE: live, ...extraEnv },
     encoding: 'utf8',
   })
   return { status: result.status ?? -1, output: `${result.stdout ?? ''}${result.stderr ?? ''}` }
 }
 
-function runPatchMerge(shipped: string, live: string) {
-  return runBash('merge_profile_patch "$SHIPPED" "$LIVE" 2>&1', shipped, live)
+function runPatchMerge(shipped: string, live: string, extraEnv: Record<string, string> = {}) {
+  return runBash('merge_profile_patch "$SHIPPED" "$LIVE" 2>&1', shipped, live, extraEnv)
 }
 
 function runPackageMerge(shipped: string, live: string) {
@@ -364,6 +364,156 @@ describe('additive profile patch merge', () => {
     expect(result.status).toBe(0)
     expect(readFileSync(live, 'utf8')).toBe(before)
     expect(existsSync(`${live}.backup-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}`)).toBe(false)
+  })
+})
+
+describe('shipped-default three-way upgrade', () => {
+  const PREVIOUS = `# previous shipped template
+- id: subagent
+  name: "@deepseek-ai/dsh-subagent"
+  config:
+    maxDepth: 2
+
+- id: tool-todo
+  name: "@deepseek-ai/dsh-tool-todo"
+  config:
+    allowParallelInProgress: false
+
+- id: enpoi-orchestration
+  name: dsh-enpoi-capabilities
+  config:
+    parameters:
+      keeper:
+        structuralDistanceK: 24
+    customTools:
+      - id: research-verify
+        name: Research verify (old)
+`
+
+  const SHIPPED = `# new shipped template
+- id: subagent
+  name: "@deepseek-ai/dsh-subagent"
+  config:
+    maxDepth: 3
+
+- id: tool-todo
+  name: "@deepseek-ai/dsh-tool-todo"
+  config:
+    allowParallelInProgress: true
+
+- id: enpoi-orchestration
+  name: dsh-enpoi-capabilities
+  config:
+    parameters:
+      keeper:
+        structuralDistanceK: 48
+    customTools:
+      - id: research-verify
+        name: Research verify (new)
+`
+
+  it('upgrades an untouched row and section from the previous shipped default', () => {
+    const previous = fixture('previous.patch.yml', PREVIOUS)
+    const shipped = fixture('next.patch.yml', SHIPPED)
+    const live = fixture('live.patch.yml', PREVIOUS)
+    const defaults = join(root, 'defaults-upgrade.json')
+    const result = runPatchMerge(shipped, live, {
+      PREVIOUS_SHIPPED_PATCH: previous, SHIPPED_DEFAULTS_FILE: defaults,
+    })
+    expect(result.status).toBe(0)
+    const merged = readFileSync(live, 'utf8')
+    expect(merged).toContain('maxDepth: 3')
+    expect(merged).not.toContain('maxDepth: 2')
+    expect(merged).toContain('allowParallelInProgress: true')
+    expect(merged).toContain('structuralDistanceK: 48')
+    expect(merged).toContain('name: Research verify (new)')
+    expect(existsSync(defaults)).toBe(true)
+  })
+
+  it('keeps a user-edited row and still upgrades an untouched sibling', () => {
+    const previous = fixture('previous-edited.patch.yml', PREVIOUS)
+    const shipped = fixture('next-edited.patch.yml', SHIPPED)
+    const liveTemplate = PREVIOUS.replace('maxDepth: 2', 'maxDepth: 9')
+    const live = fixture('live-edited.patch.yml', liveTemplate)
+    const result = runPatchMerge(shipped, live, {
+      PREVIOUS_SHIPPED_PATCH: previous, SHIPPED_DEFAULTS_FILE: join(root, 'defaults-edited.json'),
+    })
+    expect(result.status).toBe(0)
+    const merged = readFileSync(live, 'utf8')
+    // The operator's subagent row survives; its untouched neighbour upgrades.
+    expect(merged).toContain('maxDepth: 9')
+    expect(merged).not.toContain('maxDepth: 3')
+    expect(merged).toContain('allowParallelInProgress: true')
+    expect(merged).toContain('structuralDistanceK: 48')
+  })
+
+  it('uses the recorded shipped fingerprint on later updates', () => {
+    const previous = fixture('previous-record.patch.yml', PREVIOUS)
+    const shipped = fixture('next-record.patch.yml', SHIPPED)
+    const live = fixture('live-record.patch.yml', PREVIOUS)
+    const defaults = join(root, 'defaults-record.json')
+    expect(runPatchMerge(shipped, live, {
+      PREVIOUS_SHIPPED_PATCH: previous, SHIPPED_DEFAULTS_FILE: defaults,
+    }).status).toBe(0)
+    expect(readFileSync(live, 'utf8')).toContain('maxDepth: 3')
+    // Next release changes the same row again; the recorded default (v2) is
+    // the baseline even without a previous tree.
+    const nextShipped = fixture('next2.patch.yml', SHIPPED.replace('maxDepth: 3', 'maxDepth: 4'))
+    expect(runPatchMerge(nextShipped, live, { SHIPPED_DEFAULTS_FILE: defaults }).status).toBe(0)
+    expect(readFileSync(live, 'utf8')).toContain('maxDepth: 4')
+  })
+
+  it('never upgrades an operator-owned row even when the previous copy matched', () => {
+    const previous = fixture('previous-operator.patch.yml', `- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      plan: standard
+`)
+    const shipped = fixture('next-operator.patch.yml', `- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      plan: upgraded
+`)
+    const live = fixture('live-operator.patch.yml', `- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      plan: standard
+`)
+    expect(runPatchMerge(shipped, live, {
+      PREVIOUS_SHIPPED_PATCH: previous, SHIPPED_DEFAULTS_FILE: join(root, 'defaults-operator.json'),
+    }).status).toBe(0)
+    expect(readFileSync(live, 'utf8')).toContain('plan: standard')
+    expect(readFileSync(live, 'utf8')).not.toContain('plan: upgraded')
+  })
+})
+
+describe('profile tree shipped-default refresh', () => {
+  function writeTree(rootDir: string, files: Record<string, string>): void {
+    for (const [rel, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(rootDir, rel)), { recursive: true })
+      writeFileSync(join(rootDir, rel), content)
+    }
+  }
+
+  it('upgrades an untouched shipped file, keeps an edited one, and parks the new copy', () => {
+    const previous = join(root, 'previous-tree')
+    const shipped = join(root, 'shipped-tree')
+    const live = join(root, 'live-tree')
+    writeTree(previous, { 'skills/demo/SKILL.md': 'old skill', 'scripts/hook.mjs': 'old script' })
+    writeTree(shipped, { 'skills/demo/SKILL.md': 'new skill', 'scripts/hook.mjs': 'new script' })
+    writeTree(live, { 'skills/demo/SKILL.md': 'old skill', 'scripts/hook.mjs': 'operator edit' })
+    const result = runBash(
+      'copy_profile_tree "$SHIPPED" "$LIVE" refresh 2>&1', shipped, live,
+      { PREVIOUS_SHIPPED_PROFILE: previous },
+    )
+    expect(result.status).toBe(0)
+    expect(readFileSync(join(live, 'skills/demo/SKILL.md'), 'utf8')).toBe('new skill')
+    expect(readFileSync(join(live, 'scripts/hook.mjs'), 'utf8')).toBe('operator edit')
+    expect(readdirSync(join(live, 'scripts')).some(name => name.startsWith('hook.mjs.dsh-shipped-'))).toBe(true)
+    expect(readFileSync(join(live, '.shipped-files.tsv'), 'utf8')).toContain('skills/demo/SKILL.md')
   })
 })
 

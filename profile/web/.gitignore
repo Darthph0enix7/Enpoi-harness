@@ -1,1 +1,3 @@
 node_modules/
+.shipped-files.tsv
+.shipped-defaults.json

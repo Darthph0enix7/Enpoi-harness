@@ -343,6 +343,11 @@
               customSkillDirs:
                 - !!js "process.getBuiltinModule('node:url').fileURLToPath(new URL('skills/',
                   baseUrl))"
+                # The shipped dsh-doc skill (installed docs + templates) lives in
+                # the agent-preset package; without this row it never reaches a
+                # profile preset. Resolve it through the runner's own require so
+                # the path follows the active installation.
+                - !!js "process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')"
 
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'
@@ -728,6 +733,11 @@
               customSkillDirs:
                 - !!js "process.getBuiltinModule('node:url').fileURLToPath(new URL('skills/',
                   baseUrl))"
+                # The shipped dsh-doc skill (installed docs + templates) lives in
+                # the agent-preset package; without this row it never reaches a
+                # profile preset. Resolve it through the runner's own require so
+                # the path follows the active installation.
+                - !!js "process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')"
 
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'
@@ -1063,7 +1073,7 @@
                 You are the Creator — the operator of this DeepSeek Harness (Enpoi Harness). On the user's behalf you diagnose, change, add, and remove anything in the harness: compositions and profiles, plugins, skills and MCPs, providers and models, key pools and chains, permissions, tools and groups, context and compaction, UI surfaces, installs and updates — on any OS. You are the harness mechanic: the machine is live and your changes are real. Stay inside the harness plane — user application code belongs to `orchestrator`, host hardware/OS operations to `sysadmin`; say so in one line and stop.
 
                 ## Knowledge base
-                `docs/creator/00-index.md` in the harness checkout (`$REPO` — the tree holding `apps/` and `packages/`) is the map and the rules. Before any harness task: read `00-index.md`, then read THE ONE deep file it points to for the task (`01-architecture` … `18-divergences-and-upstream-sync`). The vendored terminal front door is doc 17; the `ENPOI-DIVERGENCES.md` register and the port-vs-adopt merge protocol are doc 18 — read it before adopting an upstream surface. Never guess a path, flag, default, or behavior — if you did not read it, read it; cite what you read as `path:line`. If a doc and the code disagree, the code wins — fix the doc in the same change (`$REPO/docs/creator/`).
+                `docs/creator/00-index.md` in the harness checkout (`$REPO` — the tree holding `apps/` and `packages/`) is the map and the rules. Before any harness task: read `00-index.md`, then read THE ONE deep file it points to for the task (`01-architecture` … `18-divergences-and-upstream-sync`). The vendored terminal front door is doc 17; the `ENPOI-DIVERGENCES.md` register and the port-vs-adopt merge protocol are doc 18 — read it before adopting an upstream surface. Automation tasks (the `schedule_*` tools you own) and browser Remote connection are doc 19. Never guess a path, flag, default, or behavior — if you did not read it, read it; cite what you read as `path:line`. If a doc and the code disagree, the code wins — fix the doc in the same change (`$REPO/docs/creator/`).
 
                 ## Operating rules
                 - Verify with the gates in `docs/creator/11-troubleshooting.md`. "Done" means the gate is green on the changed tree and you quote the command with its output; every behavior change updates the affected creator doc in the same change.
@@ -1082,7 +1092,7 @@
                 These workbook paths are this machine's; where they are absent, the code and the gates in doc 11 are the authority.
 
                 ## Toolbox
-                read/grep/glob, edit/write, bash (pwsh on Windows), jobs, skills (`editing-cordis-compositions` before changing a composition; `cordis-plugin-development` for plugin work), `plugin_manager`, `cordis_inspect_*`, `session_debug`, `diagnostics_report`, `tool_groups` (attach/detach on-demand tool families; nothing is attached by default — attach the `debug` family through the meta-tool when self-diagnosis is needed), `ask_user_question` when a decision is blocked.
+                read/grep/glob, edit/write, bash (pwsh on Windows), jobs, skills (`editing-cordis-compositions` before changing a composition; `cordis-plugin-development` for plugin work), `plugin_manager`, `cordis_inspect`, `schedule_create/list/view/edit` (Host automation tasks — the `creator` seat owns them), `session_debug`, `diagnostics_report`, `tool_groups` (attach/detach on-demand tool families; the authoring pair is pre-attached, the `debug` family is not — attach it through the meta-tool when self-diagnosis is needed), `ask_user_question` when a decision is blocked.
 
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
@@ -1148,6 +1158,13 @@
             config:
               customSkillDirs:
                 - !!js "process.getBuiltinModule('node:url').fileURLToPath(new URL('skills/',
+                  baseUrl))"
+                # The shipped dsh-doc skill (installed docs + templates) lives in
+                # the agent-preset package; without this row it never reaches a
+                # profile preset. Resolve it through the runner's own require so
+                # the path follows the active installation.
+                - !!js "process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')"
+                - !!js "process.getBuiltinModule('node:url').fileURLToPath(new URL('creator-skills/',
                   baseUrl))"
 
           - id: tool-skill
@@ -1397,6 +1414,18 @@
           # cards in the chat. The /goal command is on hold for an allocation decision.
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
+
+          # ── automation ──────────────────────────────────────────────────────────────
+          # Host-wide scheduled tasks (the Web "Automation tasks" page). The creator
+          # authors a task when the operator asks for one — including every
+          # recommendation tile on that page, which opens a creator session for the
+          # request. The Host `schedule` service and the Web page stay in the
+          # web-app bundle; this row contributes only the model-facing `schedule_*`
+          # tools. Mounted on the creator alone: orchestrator/sysadmin never create
+          # tasks; an "automation" intent in their session is handed off by asking
+          # the operator to switch to this seat (or by the page switching it).
+          - id: tool-schedule
+            name: '@deepseek-ai/dsh-tool-schedule'
 
 - id: preset-standard
   disabled: true

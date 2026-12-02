@@ -262,7 +262,8 @@ function resolveToolGroups(document, options = {}) {
 }
 function preAttachFor(catalog, seat) {
   const override = catalog.seats.get(seat);
-  const candidates = override ?? catalog.groups.filter((group) => group.preAttach.includes(seat)).map((group) => group.id);
+  const mandatory = catalog.groups.filter((group) => group.preAttach.includes(seat)).map((group) => group.id);
+  const candidates = override === void 0 ? mandatory : [...override, ...mandatory];
   return sortGroupIds(candidates.filter((id) => {
     const group = catalog.byId.get(id);
     return group !== void 0 && group.enabled && groupVisibleTo(group, seat);
@@ -536,6 +537,21 @@ var init_catalog = __esm({
         seats: ["creator"],
         enabled: true,
         members: ["cordis_inspect", "plugin_manager"]
+      },
+      {
+        id: "automation",
+        label: "Automation tasks",
+        purpose: "create, list, view, and edit Host-wide scheduled tasks",
+        // Static so the creator always has the scheduler beside its authoring tools.
+        // The seat restriction keeps the family out of the orchestrator/sysadmin
+        // prompt menu: an automation intent there is handed off to the creator,
+        // which owns task authoring (the Web page opens a creator Session for its
+        // recommendation tiles and "create in a session" entry).
+        mode: "static",
+        preAttach: [],
+        seats: ["creator"],
+        enabled: true,
+        members: ["schedule_create", "schedule_edit", "schedule_list", "schedule_view"]
       }
     ]);
     GROUP_ORDER = SHIPPED_TOOL_GROUPS.map((group) => group.id);

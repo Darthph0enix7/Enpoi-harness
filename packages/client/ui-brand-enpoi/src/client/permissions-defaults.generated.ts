@@ -18,9 +18,9 @@
  * tool-defaults completeness spec verifies it from the other side.
  */
 
-export const HOST_DEFAULTS_DIGEST = '38adc342079e7cfa0161b611858cdc750af06b0c72ea5b0573c4f7f80008d841'
+export const HOST_DEFAULTS_DIGEST = 'baf4dbe4d60c33da9a13e553abdfdea424d853869ca0b6ddc41d52f502b3c38d'
 
-export const MIRROR_SOURCE_DIGEST = '04cacf7862c770761bbcef2643454e567da839a02433eac53ff3cc7f89bb5e12'
+export const MIRROR_SOURCE_DIGEST = '1241acf67cbc30fc68bb39b7931e337404db01677e922264a17b5276a9ccd104'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -60,6 +60,10 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'request_evidence': 'allow',
   'roundtable': 'allow',
   'run_code': 'allow',
+  'schedule_create': 'allow',
+  'schedule_edit': 'allow',
+  'schedule_list': 'allow',
+  'schedule_view': 'allow',
   'send_message': 'allow',
   'session_debug': 'allow',
   'session_event_read': 'allow',
@@ -227,6 +231,16 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     mode: 'on-demand',
     members: Object.freeze(['cordis_inspect', 'plugin_manager']),
     preAttach: Object.freeze(['creator']),
+    seats: Object.freeze(['creator']),
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'automation',
+    label: 'Automation tasks',
+    purpose: 'create, list, view, and edit Host-wide scheduled tasks',
+    mode: 'static',
+    members: Object.freeze(['schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view']),
+    preAttach: Object.freeze([]),
     seats: Object.freeze(['creator']),
     enabled: true,
   }),

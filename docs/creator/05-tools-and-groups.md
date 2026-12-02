@@ -10,9 +10,9 @@ The captured rosters in `scripts/tool-inventory/expected-<preset>.json` record w
 |---|---|---|
 | orchestrator | Captured; count and artifact receipt in fixture | `scripts/tool-inventory/expected-orchestrator.json` |
 | sysadmin | Captured; count and artifact receipt in fixture | `scripts/tool-inventory/expected-sysadmin.json` |
-| creator | Captured; harness-authoring trio pre-attached | `scripts/tool-inventory/expected-creator.json` |
+| creator | Captured; harness-authoring pair + automation tools | `scripts/tool-inventory/expected-creator.json` |
 
-The captured counts are 50 tools for orchestrator, 50 for sysadmin, and 53 for creator; the creator's extra three are the `creator` group's authoring trio. The eight-tool `peer` family is on-demand and detached for every seat, so no `peer_*` name appears in any fixture and none of the three counts includes one.
+The exact counts live in the fixtures, not in this file: a shipped tool-surface change (for example a new group member) must recapture all three. The creator carries the `creator` group's two harness-authoring tools plus the `automation` group's four `schedule_*` tools; `peer` and `debug` are on-demand and detached unless an operator pre-attaches them, so no `peer_*` name appears in a shipped fixture.
 
 Capture requires a current host build, verified profile-bundle fingerprints, and a validated client build record. Set `DSH_KEYLESS_INVENTORY_CAPTURE=1` to run it and `DSH_TOOL_INVENTORY_WRITE=1` to update fixtures after reviewing the printed tool differences. Requests are restricted to the test server's own port; this is a test guard, not an OS sandbox. The receipt records profile source/output fingerprints, external package artifacts, selected host artifacts, and the client build record. HEAD is informational, not a freshness condition. `DSH_INVENTORY_DEV_BLOCKED=1` permits only the development assertion for explicitly stale fixtures; it is not release evidence.
 
@@ -38,9 +38,10 @@ The shipped group catalog is data (`packages/enpoi-tool-groups/src/catalog.ts:86
 | `recall` | static | session_event_read, session_event_search, session_search |
 | `peer` | on-demand | peer_status, peer_sessions, peer_models, peer_switch_model, peer_ask, peer_asks, peer_answer, peer_cancel |
 | `debug` | on-demand | diagnostics_report, session_debug, session_event_trace, session_trace |
-| `creator` | on-demand | cordis_inspect_list, cordis_inspect_query, plugin_manager (pre-attached to the `creator` seat only) |
+| `creator` | on-demand | cordis_inspect, plugin_manager (pre-attached to the `creator` seat only) |
+| `automation` | static | schedule_create, schedule_edit, schedule_list, schedule_view (seat `creator` only) |
 
-The `creator` group also declares `seats: ['creator']`, so orchestrator and sysadmin can neither see nor attach it. The `peer` family is on-demand for every seat: it declares no `seats` restriction and an empty `preAttach`, so a fresh session starts with all eight tools detached, and only an operator `seats.<seat>.preAttach` entry starts one attached. `peer_models` is read-only discovery; `peer_switch_model` mutates the remote session's next-turn route. Anything not named by a group is never denied by the filter — it fails open (`catalog.ts:497-525`). `tool_groups` itself is never a group member (`index.ts:54-55`). `run_code` is a reserved presentation transport and cannot be filtered (`catalog.ts:482-495`).
+The `creator` group also declares `seats: ['creator']`, so orchestrator and sysadmin can neither see nor attach it. The `automation` group is static and seat-restricted the same way: the creator always has the scheduler, and no other seat advertises it (the `schedule_*` rows are also mounted only on `preset-creator`). The `peer` family is on-demand for every seat: it declares no `seats` restriction and an empty `preAttach`, so a fresh session starts with all eight tools detached, and only an operator `seats.<seat>.preAttach` entry starts one attached. `peer_models` is read-only discovery; `peer_switch_model` mutates the remote session's next-turn route. Anything not named by a group is never denied by the filter — it fails open (`catalog.ts:497-525`). `tool_groups` itself is never a group member (`index.ts:54-55`). `run_code` is a reserved presentation transport and cannot be filtered (`catalog.ts:482-495`).
 
 ## 2. The `tool_groups` meta-tool
 
@@ -55,10 +56,10 @@ Registered by `enpoi-tool-groups` for every agent of the preset that mounts it (
 A seat is a preset/agent identity. `Config.seat` defaults to `'default'` (`index.ts:44-52`). Resolution:
 
 - Operator override: `enpoi-orchestration.toolGroups.seats.<seat>.preAttach` (string[]).
-- Else the union of each group's own `preAttach` entries for that seat (`preAttachFor`, `catalog.ts:410-425`).
+- Else the union of each group's own `preAttach` entries for that seat (`preAttachFor`, `catalog.ts`). A group that names the seat in `preAttach` is part of the seat's purpose, so an operator override ADDS to it rather than replacing it; an old override such as `creator: [debug]` can no longer strip the creator's authoring tools.
 - Unknown ids are ignored and disabled groups dropped; order follows the catalog.
-- Shipped group defaults: the `creator` group carries `preAttach: ['creator']`, so only the creator seat starts with its harness-authoring trio attached; `peer` and `debug` declare `preAttach: []` and every other seat starts detached (`catalog.ts`). Operator `seats.<seat>.preAttach` entries override this.
-- An operator seat entry replaces the group-level `preAttach` union, so an explicit empty list is how a seat opts out of any future group default (`preAttachFor`, `catalog.ts:410-425`). Read the profile document before asserting a seat's set; an operator override always wins.
+- Shipped group defaults: the `creator` group carries `preAttach: ['creator']`, so only the creator seat starts with its harness-authoring pair attached; `peer` and `debug` declare `preAttach: []` and every other seat starts detached (`catalog.ts`). An operator `seats.<seat>.preAttach` entry adds to that set.
+- An operator seat entry is unioned with the mandatory group-level names; it cannot strip a seat's own authoring surface. Read the profile document before asserting a seat's set; an operator override still adds groups and can disable a whole group with `groups.<id>.enabled: false`.
 - A delegated child carries the **parent's** preset; its real seat is read from its `subagent/descriptor` label — `roundtable seat: pragmatist`, `council chair: …`, etc. (`seatOfAgent`, `index.ts:300-338`; `seatOfDescriptorLabel`, `catalog.ts:464-483`). An unrecognized label falls back to the mount seat.
 
 ## 4. Hiding vs advertising
@@ -136,3 +137,20 @@ The operator surface is the **Capabilities Control Center** right-sidebar tab (`
 ### Goal tools
 
 `create_goal` requires `objective` and optionally takes `max_goal_rounds`; `update_goal` requires `goal_id`, `revision`, and `action` (`edit`, `pause`, `resume`, `complete`, `blocked`), with `objective` and `max_goal_rounds` valid only with `edit` and `blocked_reason` only with `blocked`; `get_goal` takes no parameters. Create, edit, pause, and resume require a direct human root request; complete and blocked also accept the exact current goal round, and blocked from an automatic continuation is rejected until the configured number of goal rounds has started (`packages/goal/tool-goal/src/index.ts:196-338`).
+
+## 11. What changed versus upstream (tool groups)
+
+Upstream has no `enpoi-tool-groups`: a preset ships one fixed `config.plugins` list and every tool in it is advertised for the life of the session. The fork adds the catalog + filter on top:
+
+| Concern | Upstream | Enpoi fork |
+|---|---|---|
+| Group catalog | none | `packages/enpoi-tool-groups/src/catalog.ts` — static and on-demand families as data |
+| Visibility | the mounted composition | deny-only `tools.restrict({ deny })` per agent; static groups always presented, on-demand groups presented only while attached |
+| Attach state | n/a | durable `tool-groups/change` session event + `toolGroups` projection; restored on resume |
+| Meta-tool | n/a | `tool_groups` list/attach/detach (next-turn effect) |
+| Seat scope | none | group `seats` + per-seat `preAttach`; the creator's authoring/automation families are invisible to other seats |
+| Permissions UI | tool rows only | permission families are derived from the group catalog (`enpoi-capabilities`) |
+| Scheduler tools | `standard`/`ptc`/`cordis` presets carry `@deepseek-ai/dsh-tool-schedule` (disabled in this profile) | only the creator mounts `tool-schedule`; the Web page opens a creator Session for the "create in a session" entry and recommendation tiles |
+| Off switch | edit the composition | `enpoi-orchestration.toolGroups` (`enabled`, `members`, `mode`, `seats`, `preAttach`) |
+
+Upstream facts are in `packages/bundle/web-app/presets/{standard,ptc}.patch.yml`; the fork's catalog is the source of truth for the table above. A fork/upstream sync must keep the filter fail-open, the seat restriction on the creator family, and the `automation`/`schedule_*` wiring documented in 19.

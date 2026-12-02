@@ -3071,7 +3071,19 @@ copy_profile_tree() { # src dst mode(seed|refresh)
   # config-editor document), device-patches/, node_modules/, backups.
   # Profile-shipped fish/ and systemd/ files are re-seeded when their content
   # changed: a stale function or unit must not survive an update silently.
+  #
+  # Every other shipped file follows the same user-edit rule as the patch rows:
+  # `.shipped-files.tsv` records the shipped hash of each file handled here. On
+  # refresh a file whose live bytes still match that recorded default (or, on an
+  # install predating the record, match the version being replaced) is replaced
+  # with the new shipped copy; a file the operator edited is kept and the new
+  # shipped copy is parked beside it with one warning. Without a verifiable
+  # baseline the live file is kept, never clobbered.
   local src="$1" dst="$2" mode="${3:-seed}" rel d copied=0 last_note hb_interval
+  local manifest="$dst/.shipped-files.tsv" want have base ts backup always_copy next_manifest
+  local file_hash
+  next_manifest="$manifest.tmp.$$"
+  : > "$next_manifest" 2>/dev/null || next_manifest=""
   hb_interval="$(heartbeat_interval)"
   last_note="$SECONDS"
   while IFS= read -r -d '' rel; do
@@ -3091,6 +3103,7 @@ copy_profile_tree() { # src dst mode(seed|refresh)
       .backup-*|.backup-*/*) continue;;
       settings.yaml|device-patches|device-patches/*) continue;;
       fresh-settings.yaml|presets|presets/*) continue;;
+      .shipped-files.tsv|.shipped-defaults.json) continue;;
       # Serverlocal operator units and docs are quarantined out of the shipped
       # profile under docs/serverlocal/; a stale copy in an old tree is ignored.
       systemd|systemd/*|docs/serverlocal|docs/serverlocal/*) continue;;
@@ -3131,7 +3144,39 @@ copy_profile_tree() { # src dst mode(seed|refresh)
       mkdir -p "$d" || return 1
     else
       mkdir -p "$(dirname "$d")" || return 1
-      cp -p "$src/$rel" "$d" || return 1
+      # Build outputs and bookkeeping describe this installation, not operator
+      # content: they always follow the shipped copy.
+      case "$rel" in
+        lib|lib/*|*/lib|*/lib/*|*.tsbuildinfo|.bundle-fingerprints.json|.pnpm-deps.hash|.dsh-foreign-links) always_copy=1;;
+        *) always_copy=0;;
+      esac
+      want="$(sha256_of "$src/$rel" 2>/dev/null || true)"
+      if [ "$mode" = refresh ] && [ "$always_copy" = 0 ] && [ -f "$d" ] && ! cmp -s "$src/$rel" "$d"; then
+        have="$(sha256_of "$d" 2>/dev/null || true)"
+        base=""
+        if [ -f "$manifest" ]; then
+          base="$(awk -F '\t' -v rel="$rel" '$2 == rel { print $1; exit }' "$manifest" 2>/dev/null || true)"
+        fi
+        if [ -z "$base" ] && [ -n "${PREVIOUS_SHIPPED_PROFILE:-}" ] && [ -f "$PREVIOUS_SHIPPED_PROFILE/$rel" ]; then
+          base="$(sha256_of "$PREVIOUS_SHIPPED_PROFILE/$rel" 2>/dev/null || true)"
+        fi
+        if [ -n "$have" ] && [ -n "$base" ] && [ "$have" = "$base" ]; then
+          cp -p "$src/$rel" "$d" || return 1
+          log "profile refresh: upgraded $rel (shipped default changed)"
+        else
+          ts="$(date +%Y%m%d-%H%M%S)"
+          backup="$d.dsh-shipped-$ts"
+          [ -e "$backup" ] && backup="$backup-$$"
+          if cp -p "$src/$rel" "$backup" 2>/dev/null; then
+            warn "$d has local edits and was kept; the updated $rel is at $backup and lives in the profile tree at $src"
+          else
+            warn "$d has local edits and was kept; the updated $rel lives in the profile tree at $src"
+          fi
+        fi
+      else
+        cp -p "$src/$rel" "$d" || return 1
+      fi
+      [ -n "$want" ] && [ -n "$next_manifest" ] && printf '%s\t%s\n' "$want" "$rel" >> "$next_manifest"
       # Seed mode only (refresh keeps the live patch above): a fresh home must
       # not inherit the live device's wizard marker, settings rows, or
       # orchestration state.
@@ -3149,6 +3194,14 @@ copy_profile_tree() { # src dst mode(seed|refresh)
       esac
     fi
   done < <( cd "$src" && find . -mindepth 1 -print0 )
+  if [ -n "$next_manifest" ] && [ -s "$next_manifest" ]; then
+    if sort -k2 "$next_manifest" > "$manifest.new.$$" 2>/dev/null; then
+      mv "$manifest.new.$$" "$manifest" 2>/dev/null || rm -f "$manifest.new.$$"
+    fi
+    rm -f "$next_manifest"
+  elif [ -n "$next_manifest" ]; then
+    rm -f "$next_manifest"
+  fi
   return 0
 }
 
@@ -3265,14 +3318,159 @@ seed_profile_home() { # stage
 PROFILE_PATCH_OPERATOR_ROWS="agent-default-model llm-pi-ai ui-settings-general ui-settings-models ui-theme"
 PROFILE_PATCH_OPERATOR_SECTIONS="capabilities mcpServers mcpStatus personas roles councils chains catalogRules uiPreferences permissions whiteboard toolGroups"
 
+# Upgrade shipped defaults that the operator never edited, before the additive
+# merge runs. A row/section counts as untouched only when its current bytes
+# match the shipped default this installer recorded on the previous run
+# (`.shipped-defaults.json`) or, for an install that predates that record, the
+# shipped profile of the version being replaced. Those rows take the new
+# shipped bytes; an edited row keeps the operator's bytes and its new shipped
+# default is only recorded as the next baseline. Operator-state rows/sections
+# are never considered. Without a baseline the live document is left untouched,
+# which preserves the old behaviour for an unverifiable file. Never fails the
+# update.
+upgrade_profile_shipped_defaults() { # shipped live baseline [previous-shipped]
+  local shipped="$1" live="$2" baseline="$3" previous="${4:-}"
+  local node_bin="${NODE:-}"
+  [ -n "$node_bin" ] || node_bin="$(command -v node 2>/dev/null || true)"
+  [ -n "$node_bin" ] || { log "shipped defaults: no Node.js; live rows left untouched"; return 0; }
+  [ -s "$shipped" ] && [ -s "$live" ] || return 0
+  local program out rc
+  program="$(mktemp)" || return 0
+  cat > "$program" <<'NODE_DEFAULTS'
+const fs = require('fs')
+const crypto = require('crypto')
+const [shippedPath, livePath, baselinePath, previousPath] = process.argv.slice(2)
+const OPERATOR_ROWS = new Set('agent-default-model llm-pi-ai ui-settings-general ui-settings-models ui-theme'.split(' '))
+const OPERATOR_SECTIONS = new Set(
+  'capabilities mcpServers mcpStatus personas roles councils chains catalogRules uiPreferences permissions whiteboard toolGroups'.split(' '),
+)
+const read = (path) => {
+  if (!path) return null
+  try { return fs.readFileSync(path, 'utf8') } catch { return null }
+}
+const trivia = (line) => /^\s*$/.test(line) || /^\s*#/.test(line)
+const contentLength = (lines) => {
+  let end = lines.length
+  while (end > 0 && trivia(lines[end - 1])) end -= 1
+  return end
+}
+const digest = (lines) => crypto.createHash('sha256')
+  .update(lines.slice(0, contentLength(lines)).join('\n')).digest('hex')
+
+function parseUnits(text) {
+  const lines = text.split('\n')
+  const units = []
+  let i = 0
+  while (i < lines.length) {
+    if (!/^- /.test(lines[i])) { i += 1; continue }
+    let end = i + 1
+    while (end < lines.length && !/^- /.test(lines[end])) end += 1
+    const id = /^- id:\s*(\S+)/.exec(lines[i])
+    if (id !== null) {
+      units.push({ key: `row:${id[1]}`, start: i, lines: lines.slice(i, end) })
+    } else if (/^- insert:\s*$/.test(lines[i])) {
+      let j = i + 1
+      while (j < end) {
+        const nested = /^    - id:\s*(\S+)/.exec(lines[j])
+        if (nested === null) { j += 1; continue }
+        let nestedEnd = j + 1
+        while (nestedEnd < end && !/^    - id:/.test(lines[nestedEnd])) nestedEnd += 1
+        units.push({ key: `row:${nested[1]}`, start: j, lines: lines.slice(j, nestedEnd) })
+        j = nestedEnd
+      }
+    }
+    i = end
+  }
+  const orchestration = lines.findIndex(line => /^- id:\s*enpoi-orchestration\s*$/.test(line))
+  if (orchestration >= 0) {
+    let orchestrationEnd = orchestration + 1
+    while (orchestrationEnd < lines.length && !/^- /.test(lines[orchestrationEnd])) orchestrationEnd += 1
+    let j = orchestration + 1
+    while (j < orchestrationEnd) {
+      const key = /^    ([A-Za-z0-9_@./-]+):/.exec(lines[j])
+      if (key === null) { j += 1; continue }
+      let sectionEnd = j + 1
+      while (sectionEnd < orchestrationEnd
+        && !/^    [A-Za-z0-9_@./-]+:/.test(lines[sectionEnd])
+        && !/^  [A-Za-z0-9_@./-]+:/.test(lines[sectionEnd])) sectionEnd += 1
+      units.push({ key: `section:${key[1]}`, start: j, lines: lines.slice(j, sectionEnd) })
+      j = sectionEnd
+    }
+  }
+  return { lines, units }
+}
+
+const shippedText = read(shippedPath)
+const liveText = read(livePath)
+if (shippedText === null || liveText === null) process.exit(0)
+const shipped = parseUnits(shippedText)
+const live = parseUnits(liveText)
+const previousText = read(previousPath)
+const previous = previousText === null ? null : parseUnits(previousText)
+const liveByKey = new Map(live.units.map(unit => [unit.key, unit]))
+const previousByKey = new Map((previous === null ? [] : previous.units).map(unit => [unit.key, unit]))
+let recorded = {}
+try {
+  const parsed = JSON.parse(read(baselinePath) ?? '{}')
+  if (parsed !== null && typeof parsed === 'object' && parsed.entries !== null
+    && typeof parsed.entries === 'object') recorded = parsed.entries
+} catch { recorded = {} }
+const next = {}
+const replacements = []
+for (const unit of shipped.units) {
+  if (unit.key === 'row:enpoi-orchestration') continue
+  const separator = unit.key.indexOf(':')
+  const kind = unit.key.slice(0, separator)
+  const name = unit.key.slice(separator + 1)
+  if (kind === 'row' && OPERATOR_ROWS.has(name)) continue
+  if (kind === 'section' && OPERATOR_SECTIONS.has(name)) continue
+  const shippedHash = digest(unit.lines)
+  if (!liveByKey.has(unit.key)) { next[unit.key] = shippedHash; continue }
+  const liveUnit = liveByKey.get(unit.key)
+  let baseline = recorded[unit.key]
+  if (baseline === undefined && previousByKey.has(unit.key)) {
+    baseline = digest(previousByKey.get(unit.key).lines)
+  }
+  if (baseline !== undefined && digest(liveUnit.lines) === baseline && shippedHash !== baseline) {
+    replacements.push({
+      unit: liveUnit,
+      length: contentLength(liveUnit.lines),
+      lines: unit.lines.slice(0, contentLength(unit.lines)),
+    })
+  }
+  next[unit.key] = shippedHash
+}
+if (replacements.length > 0) {
+  const lines = [...live.lines]
+  for (const replacement of replacements.sort((left, right) => right.unit.start - left.unit.start)) {
+    lines.splice(replacement.unit.start, replacement.length, ...replacement.lines)
+  }
+  fs.writeFileSync(livePath, lines.join('\n'))
+}
+fs.writeFileSync(baselinePath, `${JSON.stringify({ version: 1, entries: next }, null, 2)}\n`)
+for (const replacement of replacements) console.log(`upgraded ${replacement.unit.key}`)
+NODE_DEFAULTS
+  out="$("$node_bin" "$program" "$shipped" "$live" "$baseline" "$previous" 2>&1)"; rc=$?
+  rm -f "$program"
+  if [ "$rc" != 0 ]; then
+    warn "shipped defaults: upgrade pre-pass failed (exit $rc); live rows left untouched${out:+: $out}"
+    return 0
+  fi
+  if [ -n "$out" ]; then
+    while IFS= read -r line; do log "shipped defaults: $line"; done <<< "$out"
+  fi
+  return 0
+}
+
 # Additive-only merge of the shipped profile patch into the live document.
 # Shipped top-level rows and shipped sections of the orchestration row that the
-# live file lacks are appended; existing live rows are never modified or
-# removed. A top-of-file `# dsh-ignore: id1, id2` comment opts those shipped ids
-# out, like a live `disabled: true` row. Any parse doubt leaves the live file
-# byte-identical and warns. The function returns 0 in every outcome — a failed
-# merge never fails an update — and a successful merge keeps a timestamped
-# backup next to the live file.
+# live file lacks are appended. A shipped default that was upgraded by
+# `upgrade_profile_shipped_defaults` is already live; every other existing live
+# row is never modified or removed here. A top-of-file `# dsh-ignore: id1, id2`
+# comment opts those shipped ids out, like a live `disabled: true` row. Any
+# parse doubt leaves the live file byte-identical and warns. The function
+# returns 0 in every outcome — a failed merge never fails an update — and a
+# successful merge keeps a timestamped backup next to the live file.
 merge_profile_patch() { # shipped live
   local shipped="$1" live="$2" tmp="$2.merge-$$" summary="$2.merge-$$.summary" rc added_n=0 backup ts
   if [ ! -s "$shipped" ]; then
@@ -3283,6 +3481,9 @@ merge_profile_patch() { # shipped live
     warn "profile patch merge: live patch is missing ($live); left untouched"
     return 0
   fi
+  local defaults_record="${SHIPPED_DEFAULTS_FILE:-$(dirname "$live")/.shipped-defaults.json}"
+  local previous_shipped="${PREVIOUS_SHIPPED_PATCH:-}"
+  upgrade_profile_shipped_defaults "$shipped" "$live" "$defaults_record" "$previous_shipped"
   awk -v o_rows="$PROFILE_PATCH_OPERATOR_ROWS" -v o_sections="$PROFILE_PATCH_OPERATOR_SECTIONS" '
 function trimid(s) { sub(/^[[:space:]]*- id:[[:space:]]*/, "", s); sub(/[[:space:]]+$/, "", s); return s }
 function blockend(from, to,   e) {
@@ -3729,7 +3930,14 @@ refresh_profile_merges() {
   if [ "$NO_PROFILE_MERGE" = 1 ]; then
     log "profile merge: skipped (--no-profile-merge)"
   else
-    merge_profile_patch "$shipped/cordis.patch.yml" "$PROFILE_DIR/cordis.patch.yml"
+    # The version being replaced still holds the shipped profile it installed.
+    # It is the true "previous shipped default" for an install that predates
+    # `.shipped-defaults.json`, so an untouched shipped row can upgrade on the
+    # first update that carries this rule.
+    local previous_shipped="$PREFIX/harness/current/profile/$PROFILE/cordis.patch.yml"
+    [ -f "$previous_shipped" ] && [ ! "$previous_shipped" -ef "$shipped/cordis.patch.yml" ] || previous_shipped=""
+    PREVIOUS_SHIPPED_PATCH="$previous_shipped" \
+      merge_profile_patch "$shipped/cordis.patch.yml" "$PROFILE_DIR/cordis.patch.yml"
   fi
   merge_profile_package_json "$shipped/package.json" "$PROFILE_DIR/package.json"
   merge_profile_workspace_patched_dependencies "$shipped/pnpm-workspace.yaml" "$PROFILE_DIR/pnpm-workspace.yaml"
@@ -3830,6 +4038,12 @@ prepare_profile() {
   fi
   resolve_home
   [ -f "$PROFILE_DIR/package.json" ] && mode=refresh
+  # The shipped profile of the version being replaced is the baseline an
+  # install that predates `.shipped-files.tsv` can still verify against.
+  PREVIOUS_SHIPPED_PROFILE=""
+  if [ -n "${PREFIX:-}" ] && [ -d "$PREFIX/harness/current/profile/$PROFILE" ]; then
+    PREVIOUS_SHIPPED_PROFILE="$PREFIX/harness/current/profile/$PROFILE"
+  fi
   log "profile seed: $PROFILE_DIR ($mode)"
   if ! copy_profile_tree "$PROFILE_STAGE" "$PROFILE_DIR" "$mode"; then
     warn "profile seed did not complete for $PROFILE_DIR"

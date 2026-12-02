@@ -280,6 +280,17 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   // unattended run must not park on the unknown-tools ask for it. Availability
   // (per-role tools.available / restrict) still gates which agents hold it.
   present: 'allow',
+  // Host-wide automation tasks (the Web "Automation tasks" page). The tools are
+  // mounted only on the creator seat (the `automation` tool group), and their
+  // own guidance authorizes a change only at the operator's explicit request.
+  // Reading the catalog is always safe. Create/edit are allow so the flow the
+  // operator just asked for does not park on a redundant card; the policy
+  // engine can still raise any of them to `ask` from the Permissions UI.
+  // A scheduled occurrence is a normal Session prompt: the tools it calls obey
+  // the same per-tool policy, so an unattended run still honours `ask` rows for
+  // bash and other destructive verbs.
+  schedule_list: 'allow', schedule_view: 'allow',
+  schedule_create: 'allow', schedule_edit: 'allow',
   // Integrated session/orchestration state (operator decision 2026-10-02):
   // goals, planning mode, and the delegation drivers act on this session's own
   // state or on child sessions the same agent already spawns — no filesystem,

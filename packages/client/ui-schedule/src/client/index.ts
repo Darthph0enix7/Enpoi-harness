@@ -77,9 +77,16 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 /** Required services for catalogs, ambient Session marks, the right Sidebar, Remote queries, linked-Session navigation, and access. */
 export const inject = [
-  'slots', 'locale', 'remote', 'remote.schedule', 'conversation', 'uiConversation', 'uiWorkspace', 'sessions',
-  'workspaces', 'sidebarRightTabs', 'sidebarRight', 'remoteAccess',
+  'slots', 'locale', 'remote', 'remote.schedule', 'remote.agentPresets', 'conversation', 'uiConversation',
+  'uiWorkspace', 'sessions', 'workspaces', 'sidebarRightTabs', 'sidebarRight', 'remoteAccess',
 ]
+
+/**
+ * Preset that authors automation tasks. The Enpoi profile ships a `creator`
+ * seat with the `schedule_*` tools; an Upstream roster without it falls back to
+ * the configured default so the page still opens a Session.
+ */
+const AUTOMATION_PRESET = 'creator'
 
 async function settle<T>(call: () => Promise<RemoteResult<T>>): Promise<RemoteResult<T> | undefined> {
   try { return await call() }
@@ -217,8 +224,27 @@ export function apply(ctx: ClientContext): void {
     }, ScheduleTaskTabTitle))
     // New and every recommendation open a new conversation with a request in its
     // composer, appended to the draft of a reused blank conversation.
+    // Automation authoring belongs to the creator seat: it is the only seat with
+    // the `schedule_*` tools. Read the roster once at mount and remember whether
+    // this deployment has that seat; a click then opens immediately, and an
+    // Upstream deployment without it keeps the configured default.
+    let automationPreset: string | undefined
+    void (async () => {
+      try {
+        const result = await ctx.remote.agentPresets.list()
+        if (result.ok && result.value.presets.some(preset => preset.id === AUTOMATION_PRESET)) {
+          automationPreset = AUTOMATION_PRESET
+        }
+      } catch (_error: unknown) {
+        // No roster: the default Session is the only safe target.
+      }
+    })()
     const startWithPrompt = (prompt: string): void => {
-      ctx.uiWorkspace.startSession(undefined, { prompt, whenDraftExists: 'append' })
+      ctx.uiWorkspace.startSession(undefined, {
+        prompt,
+        whenDraftExists: 'append',
+        ...(automationPreset === undefined ? {} : { agentPreset: automationPreset }),
+      })
     }
     yield ctx.slots.inject('main', () => ctx.slots.register({
       name: 'main',

@@ -1232,7 +1232,14 @@ export class PluginManager extends TypertRemoteService {
       execution: 'service', ...this.profile.packageManager ?? { command: this.pnpmCommand },
       signal: signal === undefined ? this.abort.signal : AbortSignal.any([this.abort.signal, signal]),
       outputBytes: this.outputBytes, activateNewBundles: false, idleTimeoutMs: this.idleTimeoutMs,
-      lookupTimeoutMs: this.inspectTimeoutMs, ...expected === undefined ? {} : { expected },
+      lookupTimeoutMs: this.inspectTimeoutMs,
+      // A profile is its own pnpm workspace root (pnpm-workspace.yaml ships to
+      // support the bundled plugins). pnpm refuses a plain add/remove in a
+      // workspace root with ERR_PNPM_ADDING_TO_ROOT, so the runner names the
+      // root explicitly; a profile without a workspace file keeps the flag off.
+      workspaceRoot: (args[0] === 'add' || args[0] === 'remove')
+        && existsSync(join(this.profile.dir, 'pnpm-workspace.yaml')),
+      ...expected === undefined ? {} : { expected },
       onOutput: (text, stream) => {
         this.ownerContext.emit('plugin-manager/install-log', { ...identity, jobId, argv, cwd, stream, text })
       },

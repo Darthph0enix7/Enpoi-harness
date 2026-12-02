@@ -191,12 +191,15 @@ describe('tool-group catalog', () => {
     expect(byId.get('recall')?.seats).toBeUndefined()
     expect(byId.get('recall')?.enabled).toBe(true)
     expect(byId.get('creator')?.members).toEqual(CREATOR)
-    // Only the Creator seat's own authoring trio pre-attaches; peer and debug
-    // stay detached so every other fresh session starts with the base surface.
+    // The Creator authoring family is static and seat-restricted, so it is
+    // always presented to the creator and never to the other seats; peer and
+    // debug stay detached so every other fresh session starts with the base surface.
     expect(byId.get('peer')?.preAttach).toEqual([])
     expect(byId.get('debug')?.preAttach).toEqual([])
-    expect(byId.get('creator')?.preAttach).toEqual(['creator'])
+    expect(byId.get('creator')?.mode).toBe('on-demand')
     expect(byId.get('creator')?.seats).toEqual(['creator'])
+    expect(byId.get('automation')?.mode).toBe('static')
+    expect(byId.get('automation')?.seats).toEqual(['creator'])
     // Core is the everyday surface; every shipped member is registered nowhere else.
     expect(byId.get('core')?.members.length).toBe(13)
   })
@@ -329,9 +332,9 @@ describe('tool-group catalog', () => {
     expect(fresh.byId.get('debug')?.preAttach).toEqual([])
     // An explicit operator override still wins, including an empty one.
     const overridden = catalogWith({ toolGroups: { seats: { creator: { preAttach: ['debug'] } } } })
-    expect(preAttachFor(overridden, 'creator')).toEqual(['debug'])
+    expect(preAttachFor(overridden, 'creator')).toEqual(['debug', 'creator'])
     const emptied = catalogWith({ toolGroups: { seats: { creator: { preAttach: [] } } } })
-    expect(preAttachFor(emptied, 'creator')).toEqual([])
+    expect(preAttachFor(emptied, 'creator')).toEqual(['creator'])
     expect(preAttachFor(emptied, 'orchestrator')).toEqual([])
   })
 
@@ -519,7 +522,7 @@ describe('tool-group operator overrides', () => {
         seats: { creator: { preAttach: ['house'] } },
       },
     }, { roster: ROSTER })
-    expect(preAttachFor(seated, 'creator')).toEqual(['house'])
+    expect(preAttachFor(seated, 'creator')).toEqual(['creator', 'house'])
     expect(preAttachFor(seated, 'orchestrator')).toEqual([])
   })
 

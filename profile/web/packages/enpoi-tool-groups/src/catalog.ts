@@ -231,6 +231,21 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     enabled: true,
     members: ['cordis_inspect', 'plugin_manager'],
   },
+  {
+    id: 'automation',
+    label: 'Automation tasks',
+    purpose: 'create, list, view, and edit Host-wide scheduled tasks',
+    // Static so the creator always has the scheduler beside its authoring tools.
+    // The seat restriction keeps the family out of the orchestrator/sysadmin
+    // prompt menu: an automation intent there is handed off to the creator,
+    // which owns task authoring (the Web page opens a creator Session for its
+    // recommendation tiles and "create in a session" entry).
+    mode: 'static',
+    preAttach: [],
+    seats: ['creator'],
+    enabled: true,
+    members: ['schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view'],
+  },
 ])
 
 /** Stable catalog order used for deterministic attached lists. */
@@ -455,9 +470,14 @@ export function resolveToolGroups(
  */
 export function preAttachFor(catalog: ResolvedToolGroups, seat: string): string[] {
   const override = catalog.seats.get(seat)
-  const candidates = override ?? catalog.groups
+  // A group that names this seat in `preAttach` is part of the seat's own
+  // purpose (the Creator's authoring trio), so an operator pre-attach override
+  // adds to it instead of replacing it. Otherwise an old override such as
+  // `creator: [debug]` would silently strip the tools the seat exists for.
+  const mandatory = catalog.groups
     .filter(group => group.preAttach.includes(seat))
     .map(group => group.id)
+  const candidates = override === undefined ? mandatory : [...override, ...mandatory]
   return sortGroupIds(candidates.filter((id) => {
     const group = catalog.byId.get(id)
     return group !== undefined && group.enabled && groupVisibleTo(group, seat)
