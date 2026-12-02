@@ -98,6 +98,15 @@ export interface BuiltinChain {
   links?: BuiltinChainLink[]
   /** Live selectors evaluated against the catalogue. */
   selectors?: BuiltinChainSelector[]
+  /**
+   * Frozen cold-start members used only while the selectors match nothing.
+   * A fresh home boots before provider discovery has populated the catalogue,
+   * so a selector-only group would otherwise resolve to zero links and the LLM
+   * runtime would fail open to a single model for the first requests. These
+   * defaults cover that window; as soon as the catalogue refreshes and the
+   * selectors match, the live matches replace them (they are never merged).
+   */
+  fallbackLinks?: BuiltinChainLink[]
   /** Per-link attempt budget. */
   attempts?: number
   /** Cut policy. */
@@ -132,14 +141,30 @@ const BuiltinChainLinkSchema = Schema.object({
 })
 
 /** Schema of one built-in group. */
-const BuiltinChainSchema = Schema.object({
+export const BuiltinChainSchema = Schema.object({
   label: Schema.string(),
   links: Schema.array(BuiltinChainLinkSchema).default([]),
   selectors: Schema.array(BuiltinChainSelectorSchema).default([]),
+  fallbackLinks: Schema.array(BuiltinChainLinkSchema).default([]),
   attempts: Schema.natural().min(1),
   onCut: Schema.union(['failover', 'continue'] as const),
   disabled: Schema.boolean().default(false),
 })
+
+/**
+ * The Free group's known members from the last discovery pass, frozen as
+ * cold-start defaults. On a fresh home the hourly catalogue has not loaded
+ * yet, so the selector matches nothing for the first few seconds; these links
+ * keep the group routable (and its failover/chain-wait behaviour) until the
+ * live catalogue answers, at which point the selector's own matches replace
+ * them. They are only a FALLBACK: an explicit settings row or any live match
+ * always wins.
+ */
+export const SHIPPED_FREE_FALLBACK_LINKS: readonly BuiltinChainLink[] = Object.freeze([
+  Object.freeze({ provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free' }),
+  Object.freeze({ provider: 'kilo', model: 'nvidia/nemotron-3-ultra-550b-a55b:free' }),
+  Object.freeze({ provider: 'kilo', model: 'nvidia/nemotron-3.5-lightning:free' }),
+])
 
 /**
  * The shipped `free` group. Price is the meaning: `zeroPrice` keeps
@@ -149,6 +174,10 @@ const BuiltinChainSchema = Schema.object({
  * selector re-evaluates against the hourly models.dev catalogue, so new free
  * tool-capable routes join without an operator edit (`adopt: true`), while
  * `visible` keeps hidden manual pins and unknown visibility out.
+ *
+ * {@link SHIPPED_FREE_FALLBACK_LINKS} fills the boot window before the first
+ * catalogue load: the selector is authoritative once it has matches, and the
+ * fallback is ignored then.
  */
 export const SHIPPED_FREE_CHAIN: BuiltinChain = Object.freeze({
   label: 'Free',
@@ -162,6 +191,7 @@ export const SHIPPED_FREE_CHAIN: BuiltinChain = Object.freeze({
     }),
     adopt: true,
   })]),
+  fallbackLinks: SHIPPED_FREE_FALLBACK_LINKS as BuiltinChainLink[],
   disabled: false,
 })
 
@@ -310,6 +340,12 @@ export interface ModelChain {
   links: ReadonlyArray<Readonly<ModelChainLink>>
   /** Group selectors evaluated at resolve time (explicit links stay first). */
   selectors?: ReadonlyArray<Readonly<ChainSelector>>
+  /**
+   * Cold-start members appended only when explicit links plus selectors yield
+   * nothing. Live matches replace them, so a frozen default never shadows the
+   * catalogue once it is available.
+   */
+  fallbackLinks?: ReadonlyArray<Readonly<ModelChainLink>>
   /** Per-link attempt budget declared by the operator (absent = caller default). */
   attempts?: number
   /** Cut policy (absent = caller's `failover` default). */
@@ -407,6 +443,17 @@ export interface ModelChainsService {
    */
   resolve(id: string): ModelChain | undefined
   /**
+   * Resolve one chain id, waiting (bounded) for the catalogue while a declared
+   * selector group has no matches yet. A fresh home starts discovery after the
+   * first request arrives; the runtime calls this so that first request still
+   * gets the group's links instead of fail-opening to a single model. Unknown,
+   * disabled, and non-selector ids answer immediately.
+   * @param id - chain id.
+   * @param options - wait bound and caller abort signal.
+   * @returns the resolved chain, or `undefined` when it stays empty or the wait elapses.
+   */
+  resolveWhenReady?(id: string, options?: ChainReadinessOptions): Promise<ModelChain | undefined>
+  /**
    * Whether one chain id names a declared, enabled group even when it has no
    * usable links right now. A selector group can be declared before the
    * catalogue it matches has loaded; config writes use this to keep such a
@@ -424,6 +471,17 @@ export interface ModelChainsService {
   preview(id: string): ChainPreview | undefined
 }
 
+/** Options for a bounded wait on catalogue readiness. */
+export interface ChainReadinessOptions {
+  /** Longest wait before giving up and letting the caller fail open. */
+  timeoutMs?: number
+  /** Caller abort signal; a Stop must end the wait immediately. */
+  signal?: AbortSignal
+}
+
+/** Default bounded wait for a selector group still waiting on discovery. */
+export const DEFAULT_CHAIN_READINESS_TIMEOUT_MS = 10_000
+
 /** Optional construction seams (ctx-bound in production, fakes in tests). */
 export interface ModelChainsResolverOptions {
   /** Selector expander; absent leaves selector chains on their explicit links only. */
@@ -435,6 +493,12 @@ export interface ModelChainsResolverOptions {
    * built-in entirely; an id only here resolves without any settings write.
    */
   builtinChains?: Record<string, unknown>
+  /**
+   * Await the next catalogue change. Resolves `true` when the catalogue moved
+   * (the caller re-resolves) or `false` when the bound elapsed or the signal
+   * aborted. Absent disables {@link ModelChainsService.resolveWhenReady}.
+   */
+  waitForCatalogueChange?: (timeoutMs: number, signal?: AbortSignal) => Promise<boolean>
 }
 
 /** Whether one value is a non-array object. */
@@ -517,6 +581,29 @@ function parseChainRaw(
   if (dropped > 0) {
     warn(`[enpoi-model-chains] chain "${id}": dropped ${dropped} malformed link(s) — provider and model are required\n`)
   }
+  const rawFallback = raw.fallbackLinks
+  if (rawFallback !== undefined && !Array.isArray(rawFallback)) {
+    warn(`[enpoi-model-chains] chain "${id}": fallbackLinks is not an array — ignored\n`)
+  }
+  const fallbackLinks: ModelChainLink[] = []
+  let droppedFallback = 0
+  for (const candidate of Array.isArray(rawFallback) ? rawFallback : []) {
+    if (!isRecord(candidate)) {
+      droppedFallback += 1
+      continue
+    }
+    const provider = nonEmptyString(candidate.provider)
+    const model = nonEmptyString(candidate.model)
+    if (provider === undefined || model === undefined) {
+      droppedFallback += 1
+      continue
+    }
+    const effort = nonEmptyString(candidate.effort)
+    fallbackLinks.push(Object.freeze({ provider, model, ...(effort !== undefined ? { effort } : {}) }))
+  }
+  if (droppedFallback > 0) {
+    warn(`[enpoi-model-chains] chain "${id}": dropped ${droppedFallback} malformed fallback link(s) — provider and model are required\n`)
+  }
   const selectors: ChainSelector[] = []
   let droppedSelectors = 0
   if (raw.selectors !== undefined) {
@@ -536,7 +623,7 @@ function parseChainRaw(
       }
     }
   }
-  if (links.length === 0 && selectors.length === 0) {
+  if (links.length === 0 && selectors.length === 0 && fallbackLinks.length === 0) {
     warn(`[enpoi-model-chains] chain "${id}" has no usable links or selectors — ignored\n`)
     return undefined
   }
@@ -553,6 +640,7 @@ function parseChainRaw(
       ...(label !== undefined ? { label } : {}),
       links: Object.freeze(links),
       ...(selectors.length > 0 ? { selectors: Object.freeze(selectors) } : {}),
+      ...(fallbackLinks.length > 0 ? { fallbackLinks: Object.freeze(fallbackLinks) } : {}),
       ...(attempts !== undefined ? { attempts } : {}),
       ...(onCut !== undefined ? { onCut } : {}),
     }),
@@ -846,6 +934,12 @@ export class ModelChainsResolver implements ModelChainsService {
         for (const link of matches) add(link)
       }
     })
+    // Cold-start default: only when neither explicit links nor any selector
+    // produced a member. Once discovery populates the catalogue the selectors
+    // answer and these frozen links are never reached.
+    if (links.length === 0 && chain.fallbackLinks !== undefined) {
+      for (const link of chain.fallbackLinks) add(link)
+    }
     if (candidates.length > 0) {
       const names = candidates.map(linkKey).join(', ')
       warnings.push(`[enpoi-model-chains] chain "${chain.id}": ${String(candidates.length)} new selector match(es) awaiting adoption (adopt: false): ${names}\n`)
@@ -909,6 +1003,40 @@ export class ModelChainsResolver implements ModelChainsService {
     const frozenLinks = Object.freeze(expanded.links.map(link => Object.freeze(link)))
     this.lastResolved.set(key, frozenLinks)
     return Object.freeze({ ...chain, links: frozenLinks })
+  }
+
+  /**
+   * Resolve one chain, waiting in bounded steps for the catalogue while a
+   * declared selector group is still empty. The empty result is never cached
+   * at the resolver level (selectors already re-expand on every resolve), and
+   * each catalogue change gets a fresh resolve; the wait ends as soon as a
+   * member appears, the timeout elapses, or the caller aborts.
+   * @param id - chain id.
+   * @param options - wait bound and caller abort signal.
+   * @returns the resolved chain, or `undefined` when it stays empty.
+   */
+  async resolveWhenReady(id: string, options: ChainReadinessOptions = {}): Promise<ModelChain | undefined> {
+    const immediate = this.resolve(id)
+    if (immediate !== undefined) return immediate
+    if (!this.declared(id)) return undefined
+    const wait = this.options.waitForCatalogueChange
+    if (wait === undefined) return undefined
+    const timeoutMs = Math.max(0, options.timeoutMs ?? DEFAULT_CHAIN_READINESS_TIMEOUT_MS)
+    const deadline = performance.now() + timeoutMs
+    const signal = options.signal
+    while (signal?.aborted !== true) {
+      const remaining = deadline - performance.now()
+      if (remaining <= 0) return undefined
+      const moved = await wait(remaining, signal)
+      if (!moved || signal?.aborted === true) return undefined
+      // A sibling catalogue listener refreshes `catalogRules`; yield one
+      // microtask so this resolve expands against the refreshed view.
+      this.invalidateResolvedGroups()
+      await Promise.resolve()
+      const resolved = this.resolve(id)
+      if (resolved !== undefined) return resolved
+    }
+    return undefined
   }
 
   /**
@@ -1004,6 +1132,30 @@ export function apply(ctx: Context, config: Config = {}): void {
   const resolver = new ModelChainsResolver(() => readRawChains(ctx), {
     expandSelector: expander,
     builtinChains: builtinChainsOf(config),
+    waitForCatalogueChange: (timeoutMs, signal) => new Promise<boolean>((resolve) => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const listen = (event: 'settings/document-updated' | 'settings/updated'): (() => boolean) =>
+        ctx.on(event, ((ns: unknown) => {
+          if (String(ns) !== CATALOG_NS) return
+          finish(true)
+        }) as never)
+      const offDocument = listen('settings/document-updated')
+      const offUpdated = listen('settings/updated')
+      const onAbort = (): void => { finish(false) }
+      const finish = (moved: boolean): void => {
+        if (settled) return
+        settled = true
+        if (timer !== undefined) clearTimeout(timer)
+        offDocument()
+        offUpdated()
+        signal?.removeEventListener('abort', onAbort)
+        resolve(moved)
+      }
+      timer = setTimeout(() => { finish(false) }, timeoutMs)
+      signal?.addEventListener('abort', onAbort, { once: true })
+      if (signal?.aborted === true) finish(false)
+    }),
   })
   /**
    * Publish the resolved-group projection the clients render from. The value
@@ -1038,6 +1190,11 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.provide('modelChains', {
     resolve: (id: string) => {
       const resolved = resolver.resolve(id)
+      publishResolvedGroups()
+      return resolved
+    },
+    resolveWhenReady: async (id: string, options?: ChainReadinessOptions) => {
+      const resolved = await resolver.resolveWhenReady(id, options)
       publishResolvedGroups()
       return resolved
     },

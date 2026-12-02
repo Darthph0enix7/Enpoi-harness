@@ -171,3 +171,73 @@ describe('enpoi-model-chains adoption and preview', () => {
     expect(write.mock.calls.map(call => String(call[0])).some(line => line.includes('catalogRules service absent'))).toBe(true)
   })
 })
+
+describe('enpoi-model-chains bounded catalogue readiness', () => {
+  /** A resolver whose selector expands against a mutable catalogue link list. */
+  function makeReadyResolver(
+    initial: Record<string, unknown>,
+    links: Array<{ provider: string; model: string }>,
+    waitForCatalogueChange?: (timeoutMs: number) => Promise<boolean>,
+  ) {
+    const catalogue = { links }
+    const resolver = new ModelChainsResolver(() => initial, {
+      expandSelector: () => ({ links: catalogue.links }),
+      ...(waitForCatalogueChange === undefined ? {} : { waitForCatalogueChange: (timeoutMs: number) => waitForCatalogueChange(timeoutMs) }),
+      warn: () => {},
+    })
+    return { catalogue, resolver }
+  }
+
+  it('waits for discovery, then resolves the group instead of failing open', async () => {
+    const { catalogue, resolver } = makeReadyResolver(
+      { free: { selectors: [{ when: { zeroPrice: true }, adopt: true }] } },
+      [],
+      async () => {
+        // Simulate the discovery pass landing after the request arrives.
+        catalogue.links = [
+          { provider: 'kilo', model: 'one:free' },
+          { provider: 'kilo', model: 'two:free' },
+        ]
+        return true
+      },
+    )
+    const resolved = await resolver.resolveWhenReady('free', { timeoutMs: 1_000 })
+    expect(resolved?.links.map(link => `${link.provider}/${link.model}`)).toEqual(['kilo/one:free', 'kilo/two:free'])
+  })
+
+  it('returns immediately for an already-resolvable group without waiting', async () => {
+    let waits = 0
+    const { resolver } = makeReadyResolver(
+      { free: { selectors: [{ when: { zeroPrice: true } }] } },
+      [{ provider: 'kilo', model: 'live:free' }],
+      async () => { waits += 1; return true },
+    )
+    expect((await resolver.resolveWhenReady('free', { timeoutMs: 1_000 }))?.links).toHaveLength(1)
+    expect(waits).toBe(0)
+  })
+
+  it('returns immediately for an unknown id and gives up when the wait elapses', async () => {
+    let waits = 0
+    const { resolver } = makeReadyResolver(
+      { free: { selectors: [{ when: { zeroPrice: true } }] } },
+      [],
+      async () => { waits += 1; return false },
+    )
+    expect(await resolver.resolveWhenReady('ghost', { timeoutMs: 1_000 })).toBeUndefined()
+    expect(waits).toBe(0)
+    expect(await resolver.resolveWhenReady('free', { timeoutMs: 1_000 })).toBeUndefined()
+    expect(waits).toBe(1)
+  })
+
+  it('serves the frozen fallback immediately on a cold catalogue', async () => {
+    const { resolver } = makeReadyResolver(
+      { free: { selectors: [{ when: { zeroPrice: true } }], fallbackLinks: [
+        { provider: 'kilo', model: 'seed-a:free' },
+        { provider: 'kilo', model: 'seed-b:free' },
+      ] } },
+      [],
+    )
+    const resolved = await resolver.resolveWhenReady('free', { timeoutMs: 1_000 })
+    expect(resolved?.links.map(link => link.model)).toEqual(['seed-a:free', 'seed-b:free'])
+  })
+})

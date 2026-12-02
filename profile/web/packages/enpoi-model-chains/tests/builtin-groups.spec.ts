@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CatalogRulesEngine } from 'dsh-enpoi-catalog-rules'
 import {
   apply, builtinChainsOf, Config, ModelChainsResolver, ROUTE_HEALTH_ARTIFACT,
-  SHIPPED_BUILTIN_CHAINS, SHIPPED_FREE_CHAIN,
+  SHIPPED_BUILTIN_CHAINS, SHIPPED_FREE_CHAIN, SHIPPED_FREE_FALLBACK_LINKS,
   type SelectorExpander,
 } from '../src/index.ts'
 
@@ -41,6 +41,11 @@ describe('shipped built-in inventory', () => {
     // The schema normalizes the default (an empty `links` array materializes).
     expect(Config({}).builtinChains).toMatchObject({ free: SHIPPED_FREE_CHAIN })
     expect(Config({}).builtinChains?.free.links).toEqual([])
+    // Cold-start defaults: the last discovery's known Free members. They are a
+    // fallback only, so the live selector still owns the group once it answers.
+    expect(Config({}).builtinChains?.free.fallbackLinks).toEqual(SHIPPED_FREE_FALLBACK_LINKS)
+    expect(SHIPPED_FREE_FALLBACK_LINKS.length).toBeGreaterThanOrEqual(2)
+    expect(SHIPPED_FREE_FALLBACK_LINKS.every(link => link.provider === 'kilo')).toBe(true)
     expect(SHIPPED_FREE_CHAIN.label).toBe('Free')
     expect(SHIPPED_FREE_CHAIN.disabled).toBe(false)
     // Price is the meaning: no id/name matching, and an unknown price cannot
@@ -55,7 +60,7 @@ describe('shipped built-in inventory', () => {
       },
       adopt: true,
     }])
-    expect(JSON.stringify(SHIPPED_FREE_CHAIN)).not.toMatch(/idGlob|nameGlob|provider/)
+    expect(JSON.stringify(SHIPPED_FREE_CHAIN.selectors)).not.toMatch(/idGlob|nameGlob|provider/)
   })
 
   it('validates a cordis.yml override of the inventory', () => {
@@ -68,6 +73,7 @@ describe('shipped built-in inventory', () => {
       label: 'Local',
       links: [{ provider: 'p', model: 'm' }],
       selectors: [],
+      fallbackLinks: [],
       disabled: false,
     })
     // A malformed group is refused at load instead of shipping a broken group.
@@ -167,7 +173,9 @@ describe('built-in group resolution', () => {
   it('declares a selector group even before the catalogue matches it', () => {
     // The free group is declared, so a seat write during first boot keeps its
     // `chain` reference instead of treating the empty selector as retired.
-    const { resolver } = makeResolver({}, { links: [] })
+    // A group with no fallback stays un-routable until the catalogue answers.
+    const selectorOnly = { free: { selectors: SHIPPED_FREE_CHAIN.selectors ?? [] } }
+    const { resolver } = makeResolver({}, { links: [], builtin: selectorOnly })
     expect(resolver.resolve('free')).toBeUndefined()
     expect(resolver.declared('free')).toBe(true)
     expect(resolver.declared('stable')).toBe(false)
@@ -175,6 +183,17 @@ describe('built-in group resolution', () => {
     // A disabled group is declared but not routable: the reference is retired.
     const retired = makeResolver({ free: { disabled: true, links: [{ provider: 'p', model: 'm' }] } })
     expect(retired.resolver.declared('free')).toBe(false)
+  })
+
+  it('serves the frozen Free members while discovery is still loading', () => {
+    // A fresh home: the catalogue is empty when the first prompt arrives.
+    const { resolver } = makeResolver({}, { links: [] })
+    const cold = resolver.resolve('free')
+    expect(cold?.links).toEqual(SHIPPED_FREE_FALLBACK_LINKS)
+    expect(cold!.links.length).toBeGreaterThanOrEqual(2)
+    // Discovery completes: live matches replace the fallback, never merge.
+    const warm = makeResolver({}, { links: [{ provider: 'groq', model: 'free-tool' }] })
+    expect(warm.resolver.resolve('free')?.links).toEqual([{ provider: 'groq', model: 'free-tool' }])
   })
 })
 

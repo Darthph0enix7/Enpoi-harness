@@ -276,6 +276,12 @@ export interface Config {
   chainRetryInitialDelayMs?: number
   /** Ceiling for one local backoff between chain passes, default ~30 s. */
   chainRetryMaxDelayMs?: number
+  /**
+   * Longest a request waits for a declared selector group whose catalogue is
+   * still loading before falling open to its own model, default 10 s. Set `0`
+   * to disable the wait.
+   */
+  chainReadinessTimeoutMs?: number
 }
 
 /** Runtime schema for {@link Config}. */
@@ -287,6 +293,7 @@ export const Config: Schema<Config> = Schema.object({
   chainRetryBudgetMs: Schema.natural().default(2 * 60_000),
   chainRetryInitialDelayMs: Schema.natural().default(2_000),
   chainRetryMaxDelayMs: Schema.natural().default(30_000),
+  chainReadinessTimeoutMs: Schema.natural().default(10_000),
 })
 
 /**
@@ -1018,6 +1025,8 @@ export class LlmRuntime extends TypertRemoteService {
   private readonly chainRetryInitialDelayMs: number
   /** Ceiling for one local backoff between chain passes. */
   private readonly chainRetryMaxDelayMs: number
+  /** Longest wait for a declared selector group whose catalogue is still loading. */
+  private readonly chainReadinessTimeoutMs: number
 
   constructor(ctx: Context, config: Partial<Config> = {}) {
     super(ctx, 'llm')
@@ -1025,6 +1034,7 @@ export class LlmRuntime extends TypertRemoteService {
     this.chainRetryBudgetMs = config.chainRetryBudgetMs ?? 2 * 60_000
     this.chainRetryInitialDelayMs = config.chainRetryInitialDelayMs ?? 2_000
     this.chainRetryMaxDelayMs = config.chainRetryMaxDelayMs ?? 30_000
+    this.chainReadinessTimeoutMs = config.chainReadinessTimeoutMs ?? 10_000
   }
 
   /**
@@ -2148,7 +2158,7 @@ export class LlmRuntime extends TypertRemoteService {
     options: GenerateOptions,
     prepared?: PreparedDispatch,
   ): AsyncGenerator<StreamChunk> {
-    const chain = options.chain === undefined ? undefined : this.resolveChain(options.chain)
+    const chain = options.chain === undefined ? undefined : await this.resolveChain(options.chain, options.signal)
     if (chain === undefined) {
       yield* this.adapterStream(options, prepared)
       return
@@ -2158,10 +2168,14 @@ export class LlmRuntime extends TypertRemoteService {
 
   /**
    * Resolve one carried group id through the optional `modelChains` service.
-   * Missing service, unknown id, and an id whose links are all unusable are
-   * fail-open: one stderr warning and today's single-model dispatch.
+   * A declared selector group whose catalogue is still loading is awaited up
+   * to `chainReadinessTimeoutMs` so the first request on a fresh home still
+   * runs with the group's links. Missing service, unknown id, and an id whose
+   * links are all unusable are fail-open: one stderr warning and today's
+   * single-model dispatch. The group is re-resolved on every request; an empty
+   * resolution is never cached.
    */
-  private resolveChain(id: string): ResolvedModelChain | undefined {
+  private async resolveChain(id: string, signal?: AbortSignal): Promise<ResolvedModelChain | undefined> {
     const service = this.ctx.get('modelChains') as ModelChainResolver | undefined
     if (service === undefined || typeof service.resolve !== 'function') {
       warnChainFailOpen(id, 'no model-chains service is mounted')
@@ -2169,7 +2183,9 @@ export class LlmRuntime extends TypertRemoteService {
     }
     let resolved: ResolvedModelChain | undefined
     try {
-      resolved = service.resolve(id)
+      resolved = typeof service.resolveWhenReady === 'function' && this.chainReadinessTimeoutMs > 0
+        ? await service.resolveWhenReady(id, { timeoutMs: this.chainReadinessTimeoutMs, ...(signal === undefined ? {} : { signal }) })
+        : service.resolve(id)
     } catch (error: unknown) {
       warnChainFailOpen(id, `resolving the group failed (${error instanceof Error ? error.message : String(error)})`)
       return undefined

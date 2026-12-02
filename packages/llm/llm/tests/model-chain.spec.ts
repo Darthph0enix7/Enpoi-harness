@@ -1850,6 +1850,38 @@ describe('model-group failover', () => {
     expect(stderr.text()).toContain('[model-chain] empty: the group declares no usable links')
   })
 
+  it('awaits a selector group still loading its catalogue and fails over on the first request', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0, chainReadinessTimeoutMs: 1_000 })
+    const failing = new FailingAdapter(new LlmError('cold link is down', 'RATE_LIMIT'))
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], failing)
+    ctx.llm.registerAdapter(['chain-b'], answering)
+    // A fresh home: the synchronous resolve is empty while discovery runs; the
+    // readiness seam answers the same group once the catalogue lands.
+    let ready = false
+    const chain = group('free', ['chain-a', 'm-a'], ['chain-b', 'm-b'])
+    const resolveWhenReady = vi.fn(async () => {
+      ready = true
+      return chain
+    })
+    ctx.provide('modelChains', {
+      resolve: () => ready ? chain : undefined,
+      resolveWhenReady,
+    })
+    captureStderr()
+
+    const chunks = await collect(ctx.llm.stream({ provider: 'chain-a', model: 'm-a', chain: 'free', messages: [] }))
+
+    expect(resolveWhenReady).toHaveBeenCalledTimes(1)
+    const finish = chunks.at(-1)
+    if (finish?.type !== 'finish') throw new Error('expected a finish chunk')
+    expect(finish.reason.kind).toBe('stop')
+    expect(finish.answeringLink).toEqual({ provider: 'chain-b', model: 'm-b' })
+    expect(failing.calls).toHaveLength(1)
+    expect(answering.calls.map(call => call.provider)).toEqual(['chain-b'])
+  })
+
   it('records the link that answered in the wire capture', async () => {
     const target = await mkdtemp(join(tmpdir(), 'dsh-wire-chain-'))
     const previousLog = process.env.DSH_WIRE_LOG

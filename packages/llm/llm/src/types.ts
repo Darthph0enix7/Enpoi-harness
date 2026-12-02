@@ -991,6 +991,17 @@ export interface ModelChainResolver {
    * @returns the ordered group, or `undefined` for an unknown id.
    */
   resolve(id: string): ResolvedModelChain | undefined
+  /**
+   * Resolve one group id, waiting (bounded) while a declared selector group is
+   * still waiting on its catalogue. The runtime calls this for a request's
+   * first attempt so a fresh home does not fail open to a single model before
+   * discovery populates the group. A service without it keeps the synchronous
+   * {@link resolve} behavior.
+   * @param id - group id carried by {@link GenerateOptions.chain}.
+   * @param options - wait bound and caller abort signal.
+   * @returns the ordered group, or `undefined` when it stays empty.
+   */
+  resolveWhenReady?(id: string, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<ResolvedModelChain | undefined>
 }
 
 /** User input for one LLM request; it has no durable Session identity or source. */
