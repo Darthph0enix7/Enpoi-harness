@@ -24,7 +24,9 @@ fi
 cd "$APP"
 
 # 1. Full install for the compiler (tsx/typescript/tsdown); the 664 MB dev tree
-#    is transient and never shipped.
+#    is transient and never shipped. Start clean: a previous --prod prune leaves
+#    pnpm's install state thinking the dev tree is present.
+rm -rf node_modules
 pnpm install --frozen-lockfile --ignore-scripts
 
 if [ "$COMPILE" = 1 ]; then
