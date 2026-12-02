@@ -15,21 +15,34 @@
 import { isLoopbackHostname } from './loopback-hostname.ts'
 import type { ConnectionTrustRequest } from './rpc.ts'
 
+type TrustedNetworkClassifier = (hostname: string) => boolean
+
 /**
- * Trusted-network classifiers contributed by an authentication provider. Each
- * receives the request's real `Host` hostname (never a forwarded header) and
- * may accept it as a source the deployment owns; presence of any classifier
- * widens the Host fence, so only a provider that has decided the network is a
- * credential installs one.
+ * Shared registry key. A built package can expose more than one evaluated copy
+ * of this module: the package root resolves to the bundled `lib/index.js` while
+ * a deep `.../src/api-request-trust.ts` specifier resolves to the type-stripped
+ * source. A module-local `Set` would then separate the classifier installed by
+ * the authentication provider from the fence that must honor it, silently
+ * disabling the tailnet bypass. Keying the registry on `globalThis` makes every
+ * copy of this module in the process agree on one set.
  */
-const TRUSTED_NETWORK_CLASSIFIERS = new Set<(hostname: string) => boolean>()
+const TRUSTED_NETWORK_CLASSIFIERS_KEY = '__dshTrustedNetworkClassifiers'
+
+interface TrustedNetworkRegistryCarrier {
+  [TRUSTED_NETWORK_CLASSIFIERS_KEY]?: Set<TrustedNetworkClassifier>
+}
+
+const trustedNetworkCarrier = globalThis as TrustedNetworkRegistryCarrier
+const TRUSTED_NETWORK_CLASSIFIERS: Set<TrustedNetworkClassifier> =
+  trustedNetworkCarrier[TRUSTED_NETWORK_CLASSIFIERS_KEY]
+  ?? (trustedNetworkCarrier[TRUSTED_NETWORK_CLASSIFIERS_KEY] = new Set<TrustedNetworkClassifier>())
 
 /**
  * Add a Host classifier to the browser-trust fence for this plugin's lifetime.
  * @param classifier - receives a normalized `Host` hostname; true admits that source.
  * @returns disposer withdrawing the classifier.
  */
-export function registerTrustedNetworkClassifier(classifier: (hostname: string) => boolean): () => void {
+export function registerTrustedNetworkClassifier(classifier: TrustedNetworkClassifier): () => void {
   TRUSTED_NETWORK_CLASSIFIERS.add(classifier)
   let registered = true
   return () => {
@@ -209,5 +222,12 @@ function isSameAuthorityOrigin(origin: string, host: string): boolean {
       : undefined
   if (scheme === undefined) return false
   const hostUrl = parseAuthority(host, scheme)
-  return hostUrl !== undefined && originUrl.host === hostUrl.host
+  if (hostUrl === undefined) return false
+  if (originUrl.host === hostUrl.host) return true
+  // A TLS-terminating tailnet proxy may strip the public port from Host (an
+  // `https` serve on the default 443, or a forwarder that rewrites the
+  // authority) while the browser keeps it in Origin. For a trusted-network Host
+  // the same trusted hostname on another port is still the operator's own URL,
+  // so accept it; a foreign hostname never matches this test.
+  return isTrustedNetworkHost(hostUrl.hostname) && originUrl.hostname === hostUrl.hostname
 }

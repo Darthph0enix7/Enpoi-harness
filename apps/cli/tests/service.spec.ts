@@ -122,14 +122,18 @@ describe('tailnet exposure', () => {
       8443,
     )).toEqual({
       httpsPort: 8443,
-      trustedHosts: ['100.101.102.103:3080', 'testhost:3080', 'testhost.tail1234.ts.net:8443'],
+      trustedHosts: [
+        '100.101.102.103', '100.101.102.103:3080',
+        'testhost', 'testhost:3080',
+        'testhost.tail1234.ts.net', 'testhost.tail1234.ts.net:8443',
+      ],
     })
     // A logged-out CLI has no address and no name: nothing to expose.
     expect(parseTailnetExposure(undefined, undefined, 'testhost', 8443)).toBeUndefined()
     expect(parseTailnetExposure('192.168.1.5\n', 'not json', 'testhost', 8443)).toBeUndefined()
     // The FQDN alone still yields the HTTPS authority.
     expect(parseTailnetExposure(undefined, '{"Self":{"DNSName":"only.tail.ts.net."}}', 'testhost', 9443))
-      .toEqual({ httpsPort: 9443, trustedHosts: ['testhost:3080', 'only.tail.ts.net:9443'] })
+      .toEqual({ httpsPort: 9443, trustedHosts: ['testhost', 'testhost:3080', 'only.tail.ts.net', 'only.tail.ts.net:9443'] })
     expect(tailnetHttpsPort('9443')).toBe(9443)
     expect(tailnetHttpsPort('abc')).toBe(8443)
     expect(tailnetHttpsPort('0')).toBe(8443)

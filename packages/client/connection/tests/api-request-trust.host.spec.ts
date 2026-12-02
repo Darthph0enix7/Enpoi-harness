@@ -186,6 +186,33 @@ describe('trusted-network classifier contributions', () => {
     expect(isTrustedApiRequest(request({ host: 'box.tailnet-abc.ts.net' }), [])).toBe(false)
   })
 
+  it('accepts a trusted-network Origin whose port a proxy stripped or a serve added', () => {
+    // `tailscale serve --https` can forward `Host` without the public port
+    // (the default 443 case) while the browser keeps it in Origin, or the
+    // reverse. The hostname is the operator's own MagicDNS name in both.
+    const dispose = registerTrustedNetworkClassifier(host => host.endsWith('.ts.net'))
+    try {
+      expect(isTrustedApiRequest(request({
+        host: 'box.tailnet-abc.ts.net', origin: 'https://box.tailnet-abc.ts.net:8446',
+      }), [])).toBe(true)
+      expect(isTrustedApiRequest(request({
+        host: 'box.tailnet-abc.ts.net:8446', origin: 'https://box.tailnet-abc.ts.net',
+      }), [])).toBe(true)
+      expect(isTrustedApiRequest(request({
+        host: 'box.tailnet-abc.ts.net:8446', origin: 'https://box.tailnet-abc.ts.net:8446',
+      }), [])).toBe(true)
+      // A different tailnet hostname or a foreign domain is still cross-origin.
+      expect(isTrustedApiRequest(request({
+        host: 'box.tailnet-abc.ts.net:8446', origin: 'https://other.tailnet-abc.ts.net:8446',
+      }), [])).toBe(false)
+      expect(isTrustedApiRequest(request({
+        host: 'box.tailnet-abc.ts.net:8446', origin: 'https://evil.example:8446',
+      }), [])).toBe(false)
+    } finally {
+      dispose()
+    }
+  })
+
   it('never lets a throwing or absent classifier authorize a Host', () => {
     const dispose = registerTrustedNetworkClassifier(() => { throw new Error('classifier unavailable') })
     try {

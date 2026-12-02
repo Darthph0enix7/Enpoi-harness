@@ -311,8 +311,12 @@ const TAILNET_IPV4 = /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./
 
 /**
  * Build the tailnet authorities this install must trust from the CLI's own
- * output. The plain `:3080` authorities cover the tailnet-IP forwarder; the
- * `fqdn:<https-port>` authority covers `tailscale serve --https`.
+ * output. Port-less entries accept the authority on any port, so they cover
+ * `tailscale serve --https` on the default 443 (where a browser URL and the
+ * forwarded `Host` carry no port) and on any custom port; the explicit
+ * `:3080` entries cover the tailnet-IP forwarder and `<fqdn>:<https-port>`
+ * covers the HTTPS serve on its configured port. Both forms are emitted so a
+ * serve that strips the port and one that preserves it are both admitted.
  * @param ipOutput - `tailscale ip -4` stdout, when the CLI answered.
  * @param statusJson - `tailscale status --json` stdout, when the CLI answered.
  * @param hostname - this machine's hostname.
@@ -350,9 +354,9 @@ export function parseTailnetExposure(
   if (ip === undefined && fqdn === undefined) return undefined
   const short = shortHostName(hostname)
   const trustedHosts: string[] = []
-  if (ip !== undefined) trustedHosts.push(`${ip}:${String(MANAGED_PORT)}`)
-  if (short !== undefined) trustedHosts.push(`${short}:${String(MANAGED_PORT)}`)
-  if (fqdn !== undefined) trustedHosts.push(`${fqdn}:${String(httpsPort)}`)
+  if (ip !== undefined) trustedHosts.push(ip, `${ip}:${String(MANAGED_PORT)}`)
+  if (short !== undefined) trustedHosts.push(short, `${short}:${String(MANAGED_PORT)}`)
+  if (fqdn !== undefined) trustedHosts.push(fqdn, `${fqdn}:${String(httpsPort)}`)
   return { httpsPort, trustedHosts }
 }
 

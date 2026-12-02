@@ -57,7 +57,7 @@ export { API_PATH } from './api-path.ts'
 // (`dsh-better-sidebar`). Client plugins still consume the derived trust state
 // through Cordis rather than importing these.
 export { isLoopbackHostname } from './loopback-hostname.ts'
-export { isTrustedApiRequest } from './api-request-trust.ts'
+export { isTrustedApiRequest, registerTrustedNetworkClassifier } from './api-request-trust.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'client-connection'

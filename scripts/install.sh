@@ -5023,22 +5023,37 @@ tailnet_dns_name() { # -> this node's MagicDNS FQDN without the trailing dot, em
   printf '%s' "$name"
 }
 
+trusted_host_present() { # path authority -> 0 when a --trusted-host argument names exactly it
+  local path="$1" authority="$2" escaped
+  escaped="$(printf '%s' "$authority" | sed 's/[][\\.^$*+?(){}|]/\\&/g')"
+  grep -qF -- "--trusted-host $authority " "$path" 2>/dev/null \
+    || grep -qE -- "--trusted-host[[:space:]]+$escaped\$" "$path" 2>/dev/null \
+    || grep -qF -- "<string>$authority</string>" "$path" 2>/dev/null
+}
+
 patch_systemd_trusted_hosts() { # path ip host [extra-authority] -> 0 changed, 2 already, 1 no usable ExecStart
   local path="$1" ip="$2" host="$3" extra="${4:-}" tmp
   tmp="${path}.dsh-tailnet.$$"
   if ! awk -v ip="$ip" -v host="$host" -v extra="$extra" '
       BEGIN {
-        ipflag = "--trusted-host " ip ":3080"
-        hostflag = "--trusted-host " host ":3080"
-        extraflag = extra == "" ? "" : "--trusted-host " extra
+        # Emit both the exact `host:port` authority and its port-less form: a
+        # tailscale serve can preserve the public port in Host or strip it (the
+        # default 443 case), and a port-less entry admits either.
+        ipflag = ip ":3080"; hostflag = host ":3080"
+        extrabase = extra
+        sub(/:[0-9]+$/, "", extrabase)
         done = 0
       }
       /^ExecStart=/ && done == 0 {
         if ($0 ~ /\\[ \t]*$/) exit 1
         line = $0
-        if (index(line, ipflag) == 0) line = line " " ipflag
-        if (index(line, hostflag) == 0) line = line " " hostflag
-        if (extraflag != "" && index(line, extraflag) == 0) line = line " " extraflag
+        padded = " " line " "
+        if (index(padded, " " ipflag " ") == 0) line = line " --trusted-host " ipflag
+        if (index(padded, " " ip " ") == 0) line = line " --trusted-host " ip
+        if (index(padded, " " hostflag " ") == 0) line = line " --trusted-host " hostflag
+        if (index(padded, " " host " ") == 0) line = line " --trusted-host " host
+        if (extra != "" && index(padded, " " extra " ") == 0) line = line " --trusted-host " extra
+        if (extrabase != "" && index(padded, " " extrabase " ") == 0) line = line " --trusted-host " extrabase
         print line
         done = 1
         next
@@ -5063,18 +5078,28 @@ patch_plist_trusted_hosts() { # path ip host [extra-authority] -> 0 changed, 2 a
   tmp="${path}.dsh-tailnet.$$"
   if ! awk -v ip="$ip" -v host="$host" -v extra="$extra" '
       BEGIN {
+        # Emit both the exact and port-less forms, like the systemd patch.
         ipv = ip ":3080"; hostv = host ":3080"
+        extrabase = extra
+        sub(/:[0-9]+$/, "", extrabase)
         seenextra = extra == "" ? 1 : 0
-        seenip = 0; seenhost = 0; done = 0
+        seenextrabase = extrabase == "" ? 1 : 0
+        seenip = 0; seenhost = 0; seenipbare = 0; seenhostbare = 0; done = 0
       }
       {
         if (index($0, "<string>" ipv "</string>") > 0) seenip = 1
+        if (index($0, "<string>" ip "</string>") > 0) seenipbare = 1
         if (index($0, "<string>" hostv "</string>") > 0) seenhost = 1
+        if (index($0, "<string>" host "</string>") > 0) seenhostbare = 1
         if (seenextra == 0 && index($0, "<string>" extra "</string>") > 0) seenextra = 1
+        if (seenextrabase == 0 && index($0, "<string>" extrabase "</string>") > 0) seenextrabase = 1
         if (done == 0 && index($0, "</array>") > 0) {
           if (seenip == 0) { print "    <string>--trusted-host</string>"; print "    <string>" ipv "</string>" }
+          if (seenipbare == 0) { print "    <string>--trusted-host</string>"; print "    <string>" ip "</string>" }
           if (seenhost == 0) { print "    <string>--trusted-host</string>"; print "    <string>" hostv "</string>" }
+          if (seenhostbare == 0) { print "    <string>--trusted-host</string>"; print "    <string>" host "</string>" }
           if (seenextra == 0) { print "    <string>--trusted-host</string>"; print "    <string>" extra "</string>" }
+          if (seenextrabase == 0) { print "    <string>--trusted-host</string>"; print "    <string>" extrabase "</string>" }
           done = 1
         }
         print
@@ -5225,7 +5250,7 @@ ensure_tailnet_linux() { # ip host
   fqdn="$(tailnet_dns_name)"
   extra=""
   [ -n "$fqdn" ] && extra="$fqdn:$port"
-  flags="--trusted-host $ip:3080 --trusted-host $host:3080${extra:+ --trusted-host $extra}"
+  flags="--trusted-host $ip:3080 --trusted-host $host:3080${extra:+ --trusted-host $extra} --trusted-host $ip --trusted-host $host${extra:+ --trusted-host ${extra%%:*}}"
   tailscale_bin="$(command -v tailscale 2>/dev/null || true)"
   if [ -z "$unit" ] || ! service_unit_present "$unit"; then
     TAILNET_TRUST_STATUS="no managed web unit (add $flags manually)"
@@ -5259,9 +5284,11 @@ ensure_tailnet_linux() { # ip host
         ;;
     esac
   else
-    if grep -qF -- "--trusted-host $ip:3080" "$path" 2>/dev/null \
-      && grep -qF -- "--trusted-host $host:3080" "$path" 2>/dev/null \
-      && { [ -z "$extra" ] || grep -qF -- "--trusted-host $extra" "$path" 2>/dev/null; }; then
+    if trusted_host_present "$path" "$ip:3080" \
+      && trusted_host_present "$path" "$ip" \
+      && trusted_host_present "$path" "$host:3080" \
+      && trusted_host_present "$path" "$host" \
+      && { [ -z "$extra" ] || { trusted_host_present "$path" "$extra" && trusted_host_present "$path" "${extra%%:*}"; }; }; then
       TAILNET_TRUST_STATUS="operator-managed $unit, already configured"
       substep_info "tailnet: operator-managed $unit already trusts $ip and $host${extra:+ and $extra}"
     else
@@ -5280,7 +5307,7 @@ ensure_tailnet_darwin() { # ip host
   fqdn="$(tailnet_dns_name)"
   extra=""
   [ -n "$fqdn" ] && extra="$fqdn:$port"
-  flags="--trusted-host $ip:3080 --trusted-host $host:3080${extra:+ --trusted-host $extra}"
+  flags="--trusted-host $ip:3080 --trusted-host $host:3080${extra:+ --trusted-host $extra} --trusted-host $ip --trusted-host $host${extra:+ --trusted-host ${extra%%:*}}"
   if command -v tailscale >/dev/null 2>&1; then
     if tailscale serve --bg --tcp=3080 tcp://127.0.0.1:3080 >/dev/null 2>&1; then
       TAILNET_SERVE_STATUS="configured"
@@ -5332,9 +5359,11 @@ ensure_tailnet_darwin() { # ip host
         ;;
     esac
   else
-    if grep -qF -- "<string>$ip:3080</string>" "$plist" 2>/dev/null \
-      && grep -qF -- "<string>$host:3080</string>" "$plist" 2>/dev/null \
-      && { [ -z "$extra" ] || grep -qF -- "<string>$extra</string>" "$plist" 2>/dev/null; }; then
+    if trusted_host_present "$plist" "$ip:3080" \
+      && trusted_host_present "$plist" "$ip" \
+      && trusted_host_present "$plist" "$host:3080" \
+      && trusted_host_present "$plist" "$host" \
+      && { [ -z "$extra" ] || { trusted_host_present "$plist" "$extra" && trusted_host_present "$plist" "${extra%%:*}"; }; }; then
       TAILNET_TRUST_STATUS="operator-managed $unit, already configured"
       substep_info "tailnet: operator-managed $unit already trusts $ip and $host${extra:+ and $extra}"
     else
