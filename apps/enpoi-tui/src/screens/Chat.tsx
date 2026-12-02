@@ -1164,6 +1164,9 @@ export function Chat({
   const kernelVersion = React.useMemo(() => installedKernelVersion(), [])
 
   const launchpadShown = launchpadOpen && launchpadVisible()
+  React.useEffect(() => {
+    if (!launchpadShown && launchpadEditorOpen) setLaunchpadEditorOpen(false)
+  }, [launchpadShown, launchpadEditorOpen])
   /**
    * 落地页之上是否盖着一个参数选择器（第五版：参数行四段各自可点，点开的
    * 是聊天页同一套 /model · /effort · /plan · /permission overlay）。这时

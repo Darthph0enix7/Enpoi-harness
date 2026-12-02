@@ -1031,6 +1031,14 @@ export function Launchpad({
       event.stopImmediatePropagation()
       return
     }
+    // 展开编辑器（与聊天页 composer 同一快捷键 Ctrl+Shift+E）：落地页没有
+    // PromptInput，但保留同一条键盘入口，鼠标也可点右边「展开」。
+    if (onExpandEditor !== undefined && expandEditorDisabled !== true
+      && actionMatches('expandEditor', input, key)) {
+      onExpandEditor()
+      event.stopImmediatePropagation()
+      return
+    }
     // 第七版：Continue 的专属快捷键（keymap 的 `continue` 动作，默认 Alt+R，
     // 可经 /settings → Shortcuts 重映射）。只在这一屏生效（聊天页不绑这条）；
     // actions 里没有 continue（无可继续会话）时不放假动作——按下即忽略。

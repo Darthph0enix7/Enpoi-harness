@@ -2922,7 +2922,6 @@ const dict = {
   'launchpad-affordance-workspace': { zh: '工作区', en: 'Workspace' },
   'launchpad-affordance-plan': { zh: '计划', en: 'Plan' },
   'launchpad-affordance-plan-on': { zh: '计划：开', en: 'Plan: on' },
-  'launchpad-affordance-panel': { zh: '侧栏', en: 'Panel' },
   'launchpad-editor-title': { zh: '草稿编辑器 · ⤢', en: 'Draft editor · ⤢' },
   'launchpad-editor-hint': { zh: 'Enter 换行 · Ctrl+Enter 发送 · Esc 收起', en: 'Enter newline · Ctrl+Enter send · Esc close' },
   // 内核选择器：行标签、不可选原因、切换重启提示。
