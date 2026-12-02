@@ -75,6 +75,29 @@ async function withClient<T>(run: (client: EnpoiClient) => Promise<T>): Promise<
   }
 }
 
+// ── remoteConnection/* ───────────────────────────────────────────────────
+
+/** Advertised address and browser sign-in prerequisites from the Host. */
+export interface HostRemoteConnectionStatus {
+  readonly url: string
+  readonly availability: 'available' | 'unreachable-host' | 'untrusted-host'
+  readonly loginUrlAllowed: boolean
+  readonly ticket: string
+  readonly pollIntervalMs: number
+  /** Pending pairing requests, when the Host exposes the pairing surface. */
+  readonly pairingRequests?: number
+}
+
+/**
+ * Read the same owner-scoped `remoteConnection/status` the Web settings page
+ * polls. QR invitations and pairing approvals stay browser-only; this is the
+ * terminal front door's read-only view of the advertised deployment.
+ * @returns the Host's advertised URL, availability and token-login state.
+ */
+export async function readRemoteConnection(): Promise<HostRemoteConnectionStatus> {
+  return await hostRpc<HostRemoteConnectionStatus>('remoteConnection/status', { id: null })
+}
+
 // ── settings/* ───────────────────────────────────────────────────────────
 
 /** One path-addressed settings edit, exactly the wire `SettingsPathOpView`. */

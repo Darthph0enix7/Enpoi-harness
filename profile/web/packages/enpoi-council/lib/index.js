@@ -62,11 +62,16 @@ import { configuredRoleToolDenies, readOrchestrationDocument } from "dsh-enpoi-c
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
-var LOG_FILE = path.join(os.homedir(), ".dsh", "logs", "enpoi-council.log");
+function councilLogFile() {
+  const configured = process.env.DSH_HOME?.trim();
+  const home = configured !== void 0 && configured !== "" ? configured : path.join(os.homedir(), ".dsh");
+  return path.join(home, "logs", "enpoi-council.log");
+}
 function councilDiag(msg) {
   try {
-    fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
-    fs.appendFileSync(LOG_FILE, `[${(/* @__PURE__ */ new Date()).toISOString()}] ${msg}
+    const file2 = councilLogFile();
+    fs.mkdirSync(path.dirname(file2), { recursive: true });
+    fs.appendFileSync(file2, `[${(/* @__PURE__ */ new Date()).toISOString()}] ${msg}
 `);
     return true;
   } catch (error62) {

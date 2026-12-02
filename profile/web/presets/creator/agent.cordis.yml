@@ -56,6 +56,10 @@
 
       Load the `editing-cordis-compositions` skill before writing or changing a composition.
 
+      The full harness knowledge base is `docs/creator/00-index.md`; the vendored terminal
+      front door is doc 17 and the `ENPOI-DIVERGENCES.md` register is doc 18. Before adopting
+      an upstream surface, read the register and port the fork invariant instead.
+
 - id: agent-instructions
   name: '@deepseek-ai/dsh-agent-instructions'
   config:

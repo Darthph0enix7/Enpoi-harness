@@ -16,7 +16,7 @@
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
@@ -30,14 +30,25 @@ import { capturePre, capturePost, type PendingCapture } from './capture'
 export const name = 'enpoi-file-revert'
 export const inject = ['tools', 'fs', 'sessions', 'sessionPersistence', 'timer']
 
-const FILE_HISTORY_ROOT = join(homedir(), '.dsh', 'file-history')
-const TRASH_ROOT = join(homedir(), '.dsh', 'trash')
-const DIAG_LOG = join(homedir(), '.dsh', 'logs', 'enpoi-file-revert.log')
+/**
+ * The harness home. `$DSH_HOME` is authoritative (an isolated or rehearsal
+ * Host must never write the live `~/.dsh`); `~/.dsh` is only the default for a
+ * plain install. Resolved per call so a changed environment is honoured.
+ * @returns the absolute harness-home path.
+ */
+function harnessHome(): string {
+  const configured = process.env.DSH_HOME?.trim()
+  return configured !== undefined && configured !== '' ? configured : join(homedir(), '.dsh')
+}
+
+function fileHistoryRoot(): string { return join(harnessHome(), 'file-history') }
+function trashRoot(): string { return join(harnessHome(), 'trash') }
+function diagLog(): string { return join(harnessHome(), 'logs', 'enpoi-file-revert.log') }
 
 function diag(msg: string): void {
   try {
-    mkdirSync(join(homedir(), '.dsh', 'logs'), { recursive: true })
-    appendFileSync(DIAG_LOG, `[${new Date().toISOString()}] ${msg}\n`)
+    mkdirSync(dirname(diagLog()), { recursive: true })
+    appendFileSync(diagLog(), `[${new Date().toISOString()}] ${msg}\n`)
   } catch { /* best-effort */ }
 }
 
@@ -93,7 +104,7 @@ interface SessionRevertState {
 export function apply(ctx: Context, config: FileRevertLoaderConfig | FileRevertConfig): void {
   const resolved = plainConfig(config) as FileRevertConfig
   diag(`apply: mounted (maxSnapshotBytes=${resolved.maxSnapshotBytes}, gcIntervalMs=${resolved.gcIntervalMs})`)
-  const blobStore = new BlobStore(join(FILE_HISTORY_ROOT, 'blobs'))
+  const blobStore = new BlobStore(join(fileHistoryRoot(), 'blobs'))
   void blobStore.init()
   const pendingCaptures = new Map<string, PendingCapture>()
   const sessionStates = new Map<string, SessionRevertState>()
@@ -105,7 +116,7 @@ export function apply(ctx: Context, config: FileRevertLoaderConfig | FileRevertC
     if (m === undefined) {
       // The constructor already runs init(); calling it again double-loaded
       // every record (duplicate toolSeqs broke span aggregation).
-      m = new MutationManifest(join(FILE_HISTORY_ROOT, sessionId, 'manifest.jsonl'))
+      m = new MutationManifest(join(fileHistoryRoot(), sessionId, 'manifest.jsonl'))
       manifests.set(sessionId, m)
     }
     return m
@@ -116,8 +127,8 @@ export function apply(ctx: Context, config: FileRevertLoaderConfig | FileRevertC
     if (e === undefined) {
       e = new RevertExecutor({
         blobStore,
-        trashRoot: TRASH_ROOT,
-        walFile: join(FILE_HISTORY_ROOT, sessionId, 'wal.jsonl'),
+        trashRoot: trashRoot(),
+        walFile: join(fileHistoryRoot(), sessionId, 'wal.jsonl'),
       })
       void e.init()
       executors.set(sessionId, e)
@@ -631,7 +642,7 @@ async function recoverUnsealedIntents(
 ): Promise<void> {
   try {
     const { readdir } = await import('node:fs/promises')
-    const sessions = await readdir(FILE_HISTORY_ROOT, { withFileTypes: true })
+    const sessions = await readdir(fileHistoryRoot(), { withFileTypes: true })
     for (const entry of sessions) {
       if (!entry.isDirectory()) continue
       const executor = executorFor(entry.name)
@@ -672,11 +683,11 @@ async function runGc(
   // its live snapshots would be swept. Read every manifest.jsonl from disk.
   const live = new Set<string>()
   const { readdir, readFile } = await import('node:fs/promises')
-  const sessions = await readdir(FILE_HISTORY_ROOT, { withFileTypes: true })
+  const sessions = await readdir(fileHistoryRoot(), { withFileTypes: true })
   for (const entry of sessions) {
     if (!entry.isDirectory()) continue
     try {
-      const raw = await readFile(join(FILE_HISTORY_ROOT, entry.name, 'manifest.jsonl'), 'utf8')
+      const raw = await readFile(join(fileHistoryRoot(), entry.name, 'manifest.jsonl'), 'utf8')
       for (const line of raw.split('\n')) {
         if (line.length === 0) continue
         try {

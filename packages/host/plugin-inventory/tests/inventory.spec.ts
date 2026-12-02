@@ -8,7 +8,7 @@ import { PluginPackages, readPluginMeta, type RuntimeResolution } from '@deepsee
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import { remoteMethods } from '@deepseek-ai/dsh-typert-protocol'
 import type { AgentPresetRegistry } from '@deepseek-ai/dsh-agent-preset-registry'
-import PluginInventoryGateway from '../src/index.ts'
+import PluginInventoryGateway, { readPluginInventory } from '../src/index.ts'
 
 const contexts: Context[] = []
 const roots: string[] = []
@@ -136,6 +136,23 @@ describe('PluginInventoryGateway', () => {
       expect(readPluginMeta('local-plugin/feature', baseUrl)).toBeUndefined()
       expectUnlinked()
     }
+  })
+
+  it('answers without preset rows when a preset mount never settles', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(Loader)
+    ctx.provide('agentPresets', {
+      compositionInventory: () => new Promise(() => {}),
+    } as unknown as AgentPresetRegistry)
+    const started = Date.now()
+    const snapshot = await readPluginInventory(ctx, { presetTimeoutMs: 20 })
+    expect(Date.now() - started).toBeLessThan(1_000)
+    // The Loader entries stay available; a wedged roster only drops its own
+    // composition rows instead of holding the whole inventory (and the
+    // Plugins page) on a loading state forever.
+    expect(snapshot.agentPresets).toBeUndefined()
+    expect(snapshot.entries).toEqual([])
   })
 
   it('publishes one direct list method under the pluginInventory namespace', async () => {

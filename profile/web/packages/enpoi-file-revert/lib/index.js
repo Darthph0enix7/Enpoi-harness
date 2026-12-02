@@ -1,7 +1,7 @@
 // src/index.ts
 import Schema from "@deepseek-ai/schemastery";
 import { homedir } from "node:os";
-import { join as join4 } from "node:path";
+import { dirname as dirname2, join as join4 } from "node:path";
 import { randomUUID as randomUUID2, createHash as createHash2 } from "node:crypto";
 import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync2 } from "node:fs";
 
@@ -665,13 +665,23 @@ async function capturePost(ctx, exec, result, pendingCaptures, manifestFor, blob
 // src/index.ts
 var name = "enpoi-file-revert";
 var inject = ["tools", "fs", "sessions", "sessionPersistence", "timer"];
-var FILE_HISTORY_ROOT = join4(homedir(), ".dsh", "file-history");
-var TRASH_ROOT = join4(homedir(), ".dsh", "trash");
-var DIAG_LOG = join4(homedir(), ".dsh", "logs", "enpoi-file-revert.log");
+function harnessHome() {
+  const configured = process.env.DSH_HOME?.trim();
+  return configured !== void 0 && configured !== "" ? configured : join4(homedir(), ".dsh");
+}
+function fileHistoryRoot() {
+  return join4(harnessHome(), "file-history");
+}
+function trashRoot() {
+  return join4(harnessHome(), "trash");
+}
+function diagLog() {
+  return join4(harnessHome(), "logs", "enpoi-file-revert.log");
+}
 function diag2(msg) {
   try {
-    mkdirSync2(join4(homedir(), ".dsh", "logs"), { recursive: true });
-    appendFileSync2(DIAG_LOG, `[${(/* @__PURE__ */ new Date()).toISOString()}] ${msg}
+    mkdirSync2(dirname2(diagLog()), { recursive: true });
+    appendFileSync2(diagLog(), `[${(/* @__PURE__ */ new Date()).toISOString()}] ${msg}
 `);
   } catch {
   }
@@ -697,7 +707,7 @@ var Config = Schema.object({
 function apply(ctx, config) {
   const resolved = plainConfig(config);
   diag2(`apply: mounted (maxSnapshotBytes=${resolved.maxSnapshotBytes}, gcIntervalMs=${resolved.gcIntervalMs})`);
-  const blobStore = new BlobStore(join4(FILE_HISTORY_ROOT, "blobs"));
+  const blobStore = new BlobStore(join4(fileHistoryRoot(), "blobs"));
   void blobStore.init();
   const pendingCaptures = /* @__PURE__ */ new Map();
   const sessionStates = /* @__PURE__ */ new Map();
@@ -706,7 +716,7 @@ function apply(ctx, config) {
   function manifestFor(sessionId) {
     let m = manifests.get(sessionId);
     if (m === void 0) {
-      m = new MutationManifest(join4(FILE_HISTORY_ROOT, sessionId, "manifest.jsonl"));
+      m = new MutationManifest(join4(fileHistoryRoot(), sessionId, "manifest.jsonl"));
       manifests.set(sessionId, m);
     }
     return m;
@@ -716,8 +726,8 @@ function apply(ctx, config) {
     if (e === void 0) {
       e = new RevertExecutor({
         blobStore,
-        trashRoot: TRASH_ROOT,
-        walFile: join4(FILE_HISTORY_ROOT, sessionId, "wal.jsonl")
+        trashRoot: trashRoot(),
+        walFile: join4(fileHistoryRoot(), sessionId, "wal.jsonl")
       });
       void e.init();
       executors.set(sessionId, e);
@@ -1059,7 +1069,7 @@ async function applyConflictResolution(ctx, request, executorFor, _blobStore, st
 async function recoverUnsealedIntents(ctx, executorFor, manifestFor) {
   try {
     const { readdir: readdir2 } = await import("node:fs/promises");
-    const sessions = await readdir2(FILE_HISTORY_ROOT, { withFileTypes: true });
+    const sessions = await readdir2(fileHistoryRoot(), { withFileTypes: true });
     for (const entry of sessions) {
       if (!entry.isDirectory()) continue;
       const executor = executorFor(entry.name);
@@ -1091,11 +1101,11 @@ async function recoverUnsealedIntents(ctx, executorFor, manifestFor) {
 async function runGc(manifests, executors, blobStore, ttlMs) {
   const live2 = /* @__PURE__ */ new Set();
   const { readdir: readdir2, readFile: readFile5 } = await import("node:fs/promises");
-  const sessions = await readdir2(FILE_HISTORY_ROOT, { withFileTypes: true });
+  const sessions = await readdir2(fileHistoryRoot(), { withFileTypes: true });
   for (const entry of sessions) {
     if (!entry.isDirectory()) continue;
     try {
-      const raw = await readFile5(join4(FILE_HISTORY_ROOT, entry.name, "manifest.jsonl"), "utf8");
+      const raw = await readFile5(join4(fileHistoryRoot(), entry.name, "manifest.jsonl"), "utf8");
       for (const line of raw.split("\n")) {
         if (line.length === 0) continue;
         try {

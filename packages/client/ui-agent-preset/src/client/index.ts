@@ -1,12 +1,12 @@
 /**
- * Agent-preset surface plugin, browser half — the roster surfaces: a chip on
- * the new-session screen for the session about to start, the input-card picker
- * that shows and switches a session's preset (Enpoi Harness), a read-only
- * label in the session header, and a settings section that lists the roster
+ * Agent-preset surface plugin, browser half — the roster surfaces: the
+ * input-card picker that shows and switches a session's preset (Enpoi
+ * Harness), a read-only label in the session header, and a settings section
+ * that lists the roster
  * (selection, the new-task default, a read-only view of each declared
  * composition, and the way into Creator mode).
  *
- * Coding Tools (General settings) hide PTC and Minimal from the hero menu
+ * Coding Tools (General settings) hide PTC and Minimal from the picker menu
  * and Settings roster when off. Hidden saved defaults fall back to Standard;
  * the existing gate clears staged choices while existing sessions keep their composition.
  */
@@ -32,7 +32,6 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { AgentPresetLabel } from './AgentPresetLabel.tsx'
 import { CreatePluginMenuItem } from './CreatePluginMenuItem.tsx'
 import type { AgentPresetLabelInjected } from './AgentPresetLabel.tsx'
-import { AgentPresetSeat } from './AgentPresetSeat.tsx'
 import type { AgentPresetSeatInjected } from './AgentPresetSeat.tsx'
 import { AgentSelect } from './AgentSelect.tsx'
 import { AgentPresetSection } from './AgentPresetSection.tsx'
@@ -65,8 +64,8 @@ export const inject = [
 ]
 
 /**
- * Mount the roster surfaces: hero chip, input-card picker, header label,
- * settings section.
+ * Mount the roster surfaces: input-card picker, header label, settings
+ * section. The upstream hero chip is intentionally not registered (D45).
  * @param ctx - the browser plugin context.
  */
 export function apply(ctx: ClientContext): void {
@@ -227,13 +226,9 @@ export function apply(ctx: ClientContext): void {
 
     scope.effect(() => {
       creatorDraft = startCreatorDraft
-      const chip = scope.slots.register({
-        name: 'conversation.hero.agentPreset',
-        locale: 'settings.agentPreset',
-        inject: seatInjected,
-      }, AgentPresetSeat)
-      // Enpoi Harness: the input-card agent picker — always visible, shows the
-      // session's live preset, switches mid-session (idle sessions only).
+      // Enpoi divergence D45: the fork's input-card picker is the ONLY preset
+      // control. Upstream also renders its hero chip beside the workspace name;
+      // that duplicate is deliberately not registered here.
       const agentSelect = scope.slots.register({
         name: 'conversation.input.agent',
         locale: 'settings.agentPreset',
@@ -249,11 +244,10 @@ export function apply(ctx: ClientContext): void {
       }, AgentPresetLabel)
       return () => {
         creatorDraft = undefined
-        chip()
         agentSelect()
         label()
       }
-    }, 'ui-agent-preset: new-session chip, input picker and header label')
+    }, 'ui-agent-preset: input picker and header label')
 
     // Composer gesture: an unclaimed Tab cycles this session's preset in
     // roster order (Shift+Tab previous). An open completion menu owns Tab
@@ -312,8 +306,8 @@ export function apply(ctx: ClientContext): void {
   }
 
   // A committed preset write reloads the profile config; the section refreshes
-  // its own roster, and the picker surfaces (hero chip, composer picker,
-  // header label) must read the new roster too — which no settings push covers.
+  // its own roster, and the picker surfaces (composer picker, header label)
+  // must read the new roster too — which no settings push covers.
   const refreshPresetSeats = (): void => {
     void unboundSeat.load()
     for (const seat of seats.values) void seat.load()

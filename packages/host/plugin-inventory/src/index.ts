@@ -19,6 +19,44 @@ import type {
 export type * from './types.ts'
 
 /**
+ * How long one inventory read waits for the agent-preset roster to settle
+ * before answering without its composition rows. A wedged or slow preset mount
+ * must not leave the whole Plugins page on its loading skeleton: the roster is
+ * diagnostic detail, while the Loader entries and management availability are
+ * what the page needs to list anything.
+ */
+export const PRESET_INVENTORY_TIMEOUT_MS = 5_000
+
+/** Options for one inventory read. */
+export interface ReadPluginInventoryOptions {
+  /** Bound for the preset roster; defaults to {@link PRESET_INVENTORY_TIMEOUT_MS}. */
+  readonly presetTimeoutMs?: number
+}
+
+/**
+ * Resolve a promise, or `undefined` when it outlives the bound or rejects.
+ * The losing promise keeps its own handlers, so a late rejection is never
+ * reported as unhandled.
+ * @param promise - work whose completion is not worth blocking a read on.
+ * @param timeoutMs - upper bound in milliseconds.
+ * @returns the settled value, or undefined on timeout/failure.
+ */
+async function settlementWithin<T>(promise: Promise<T>, timeoutMs: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => { resolve(undefined) }, timeoutMs)
+    timer.unref?.()
+  })
+  try {
+    return await Promise.race([promise, timeout])
+  } catch {
+    return undefined
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/**
  * Brand an existing Loader-tree entry id at the owning boundary.
  * @param value - the entry id as the Loader tree spells it.
  * @returns the same id as the inventory's branded entry id.
@@ -79,7 +117,10 @@ export default PluginInventoryGateway
  * @param ctx Context with the Loader service.
  * @returns Current inventory with optional display metadata and no separate runtime cache.
  */
-export async function readPluginInventory(ctx: Context): Promise<PluginInventorySnapshot> {
+export async function readPluginInventory(
+  ctx: Context,
+  options: ReadPluginInventoryOptions = {},
+): Promise<PluginInventorySnapshot> {
   const entries: PluginInventoryEntry[] = []
   const packages = ctx.get('pluginPackages')
   for (const entry of ctx.loader.entries()) {
@@ -104,7 +145,14 @@ export async function readPluginInventory(ctx: Context): Promise<PluginInventory
   const presets = ctx.get('agentPresets')
   const management = ctx.get('pluginManager') === undefined ? {} : { managementAvailable: true }
   if (presets === undefined) return { entries, ...management }
-  const agentPresets: AgentPresetPluginGroup[] = (await presets.compositionInventory()).map(
+  const compositions = await settlementWithin(
+    presets.compositionInventory(),
+    options.presetTimeoutMs ?? PRESET_INVENTORY_TIMEOUT_MS,
+  )
+  // A slow preset mount is diagnostic detail, not a reason to hide the bundle
+  // list: answer with the Loader entries and management availability instead.
+  if (compositions === undefined) return { entries, ...management }
+  const agentPresets: AgentPresetPluginGroup[] = compositions.map(
     composition => ({
       ...composition,
       rows: composition.rows.map(({ fiberState, ...row }) => {

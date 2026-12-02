@@ -25,7 +25,17 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as os from 'node:os'
 
-const LOG_FILE = path.join(os.homedir(), '.dsh', 'logs', 'enpoi-council.log')
+/**
+ * The council diagnostic log under the harness home. `$DSH_HOME` wins so an
+ * isolated Host (rehearsal, worker) never appends to the live `~/.dsh`; the
+ * default is the plain-install `~/.dsh`. Resolved per call.
+ * @returns the absolute log path.
+ */
+function councilLogFile(): string {
+  const configured = process.env.DSH_HOME?.trim()
+  const home = configured !== undefined && configured !== '' ? configured : path.join(os.homedir(), '.dsh')
+  return path.join(home, 'logs', 'enpoi-council.log')
+}
 /**
  * Append to the council diagnostic log without affecting the run.
  * @param msg - the diagnostic line to append.
@@ -33,8 +43,9 @@ const LOG_FILE = path.join(os.homedir(), '.dsh', 'logs', 'enpoi-council.log')
  */
 export function councilDiag(msg: string): boolean {
   try {
-    fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true })
-    fs.appendFileSync(LOG_FILE, `[${new Date().toISOString()}] ${msg}\n`)
+    const file = councilLogFile()
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.appendFileSync(file, `[${new Date().toISOString()}] ${msg}\n`)
     return true
   } catch (error) {
     return false

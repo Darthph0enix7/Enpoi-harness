@@ -10,7 +10,7 @@
 
 export type HostSettingsPageId =
   | 'permissions' | 'roles' | 'models' | 'capabilities' | 'tool-groups'
-  | 'skills' | 'mcp' | 'plugins' | 'theme' | 'update'
+  | 'skills' | 'mcp' | 'plugins' | 'theme' | 'update' | 'remote'
   | AdvancedHostSettingsPageId
 
 export type AdvancedHostSettingsPageId =
@@ -33,6 +33,7 @@ export const HOST_SETTINGS_PAGES: readonly {
   { id: 'plugins', label: 'Plugins', description: 'plugin bundles and their enable/disable switches' },
   { id: 'theme', label: 'Theme', description: 'Host theme, skins and wallpaper' },
   { id: 'update', label: 'Update', description: 'version, update channel and update check' },
+  { id: 'remote', label: 'Remote', description: 'advertised access address, token login and pairing state' },
 ]
 
 export const ADVANCED_HOST_SETTINGS_PAGES: readonly { readonly id: AdvancedHostSettingsPageId; readonly label: string }[] = [

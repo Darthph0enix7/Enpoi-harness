@@ -10,6 +10,7 @@ import { chmodSync, existsSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { IPty } from 'node-pty'
+import { homedir, userInfo } from 'node:os'
 import type { WebSocket } from 'ws'
 import { hostLocale, terminalText, type HostLocale } from './locales.ts'
 import type { TerminalClientFrame, TerminalServerFrame } from './shared.ts'
@@ -137,10 +138,16 @@ export interface TerminalOpenResult {
   readonly spawned: boolean
 }
 
-/** Default shell for the running platform. */
+/**
+ * Default login shell for the running platform. `$SHELL` wins because it is
+ * the operator's explicit choice; a service manager that starts the Host with
+ * a minimal environment leaves it unset, so the account's passwd shell is the
+ * fallback rather than `/bin/bash` (which would ignore a fish/zsh setup).
+ * @returns the shell path to spawn.
+ */
 export function defaultShell(): string {
   if (process.platform === 'win32') return process.env.COMSPEC ?? 'powershell.exe'
-  return process.env.SHELL ?? '/bin/bash'
+  return process.env.SHELL?.trim() || userInfo().shell || '/bin/bash'
 }
 
 /** Clamp the client's grid into a range a PTY accepts. */
@@ -205,7 +212,10 @@ export class TerminalRegistry {
         cols,
         rows,
         cwd,
-        env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+        // Keep the operator's full environment (profile, conda, language) and
+        // only add what an xterm needs; HOME is set from the account when a
+        // service manager supplied an environment without it.
+        env: { ...process.env, HOME: process.env.HOME ?? homedir(), TERM: 'xterm-256color', COLORTERM: 'truecolor' },
       })
     } catch (error) {
       throw new TerminalHostError('spawn-failed', error instanceof Error ? error.message : String(error), 500)

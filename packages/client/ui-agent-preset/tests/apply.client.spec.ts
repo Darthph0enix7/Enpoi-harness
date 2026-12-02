@@ -1,9 +1,9 @@
 /**
- * Registration: the settings section, the new-session chip, the input-card
- * agent picker, and the header label all come from one apply, and each defers
- * until the slot it fills has been declared. A pushed settings change refreshes
- * the surfaces that are already showing, so a default set from one converges
- * the other.
+ * Registration: the settings section, the input-card agent picker, and the
+ * header label all come from one apply, and each defers until the slot it fills
+ * has been declared. The upstream hero chip is deliberately not registered
+ * (divergence D45) so the new-session screen shows ONE preset control. A
+ * pushed settings change refreshes the surfaces that are already showing.
  */
 
 import { Context } from '@deepseek-ai/cordis'
@@ -22,7 +22,6 @@ import type { AgentPresetLabelInjected } from '../src/client/AgentPresetLabel.ts
 import { AgentSelect } from '../src/client/AgentSelect.tsx'
 import { AgentPresetSection } from '../src/client/AgentPresetSection.tsx'
 import type { AgentPresetSectionInjected } from '../src/client/AgentPresetSection.tsx'
-import { AgentPresetSeat } from '../src/client/AgentPresetSeat.tsx'
 import type { AgentPresetSeatInjected } from '../src/client/AgentPresetSeat.tsx'
 import { AgentPresetSeatController } from '../src/client/seat-store.ts'
 import { CreatePluginMenuItem, type CreatePluginMenuItemInjected } from '../src/client/CreatePluginMenuItem.tsx'
@@ -522,7 +521,7 @@ describe('ui-agent-preset apply', () => {
     expect(calls.length - before).toBe(2)
   })
 
-  it('registers the new-session chip, the input-card picker and the header label, and drops all on disposal', async () => {
+  it('registers the input-card picker and the header label (never the hero chip) and drops both on disposal', async () => {
     const { ctx, slots } = await bench()
     declareRoot(slots)
     const conversation = declareConversation(slots)
@@ -532,8 +531,9 @@ describe('ui-agent-preset apply', () => {
     const fiber = ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply })
     await fiber.await()
 
-    const chip = slots.entries('conversation.hero.agentPreset')[0]!
-    expect(chip.component).toBe(AgentPresetSeat)
+    // D45: the composer picker is the only preset control on the new-session
+    // screen; upstream's hero chip beside the workspace must not register.
+    expect(slots.entries('conversation.hero.agentPreset')).toHaveLength(0)
     // Enpoi Harness: the mid-session picker registers on the input slot.
     const picker = slots.entries('conversation.input.agent')[0]!
     expect(picker.component).toBe(AgentSelect)
@@ -577,7 +577,7 @@ describe('ui-agent-preset apply', () => {
     conversation()
   })
 
-  it('moves the chip when the default changes on the settings surface', async () => {
+  it('moves the composer picker when the default changes on the settings surface', async () => {
     const { ctx, slots, moveDefault, remote } = await bench()
     declareRoot(slots)
     const conversation = declareConversation(slots)
@@ -586,8 +586,8 @@ describe('ui-agent-preset apply', () => {
     ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
 
-    const chip = slots.entries('conversation.hero.agentPreset')[0]!
-    const seat = (chip.inject as unknown as () => AgentPresetSeatInjected)()
+    const picker = slots.entries('conversation.input.agent')[0]!
+    const seat = (picker.inject as unknown as () => AgentPresetSeatInjected)()
     await seat.load()
     expect(seat.hooks.agentPresetSeat.getSnapshot().current).toBe('standard')
 
@@ -629,7 +629,7 @@ describe('ui-agent-preset apply', () => {
     ctx.provide('sessions', sessions as never)
     ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
-    const injectSeat = slots.entries('conversation.hero.agentPreset')[0]!
+    const injectSeat = slots.entries('conversation.input.agent')[0]!
       .inject as unknown as (sessionId: SessionId) => AgentPresetSeatInjected
     const first = injectSeat(brandString<SessionId>('s1'))
     const same = injectSeat(brandString<SessionId>('s1'))
@@ -668,7 +668,7 @@ describe('ui-agent-preset apply', () => {
       ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
       const feature = ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply })
       await feature.await()
-      const seat = (slots.entries('conversation.hero.agentPreset')[0]!
+      const seat = (slots.entries('conversation.input.agent')[0]!
         .inject as unknown as (sessionId: SessionId) => AgentPresetSeatInjected)(brandString<SessionId>('s1'))
       await seat.load()
       expect(seat.hooks.agentPresetSeat.getSnapshot().current).toBe('')
@@ -738,7 +738,7 @@ describe('ui-agent-preset apply', () => {
     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
     const section = (slots.entries('settings.section')[0]!
       .inject as unknown as () => AgentPresetSectionInjected)()
-    const seat = (slots.entries('conversation.hero.agentPreset')[0]!
+    const seat = (slots.entries('conversation.input.agent')[0]!
       .inject as unknown as (sessionId: SessionId) => AgentPresetSeatInjected)(brandString<SessionId>('s1'))
     await Promise.all([section.load(), seat.load()])
 
@@ -791,7 +791,7 @@ describe('ui-agent-preset apply', () => {
     ctx.provide('sessions', sessions as never)
     ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
-    const injectSeat = slots.entries('conversation.hero.agentPreset')[0]!
+    const injectSeat = slots.entries('conversation.input.agent')[0]!
       .inject as unknown as (sessionId?: SessionId) => AgentPresetSeatInjected
     const chip = injectSeat()
 
@@ -824,7 +824,7 @@ describe('ui-agent-preset apply', () => {
     ctx.provide('sessions', sessions as never)
     ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
-    const chip = (slots.entries('conversation.hero.agentPreset')[0]!
+    const chip = (slots.entries('conversation.input.agent')[0]!
       .inject as unknown as (sessionId: SessionId) => AgentPresetSeatInjected)(brandString<SessionId>('s1'))
 
     await chip.load()
@@ -850,7 +850,7 @@ describe('ui-agent-preset apply', () => {
     ctx.provide('sessions', sessions as never)
     ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
-    const chip = (slots.entries('conversation.hero.agentPreset')[0]!
+    const chip = (slots.entries('conversation.input.agent')[0]!
       .inject as unknown as (sessionId: SessionId) => AgentPresetSeatInjected)(brandString<SessionId>('s1'))
 
     await chip.load()
@@ -891,7 +891,7 @@ describe('ui-agent-preset apply', () => {
     })
     const feature = ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply })
     await feature.await()
-    const injectSeat = slots.entries('conversation.hero.agentPreset')[0]!
+    const injectSeat = slots.entries('conversation.input.agent')[0]!
       .inject as (sessionId?: SessionId) => AgentPresetSeatInjected & Record<string, unknown>
     const chip = injectSeat(SessionId('s1'))
     await chip.load()
@@ -940,7 +940,7 @@ describe('ui-agent-preset apply', () => {
       ctx.provide('sessions', sessions as never)
       ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
       await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
-      const injectSeat = slots.entries('conversation.hero.agentPreset')[0]!
+      const injectSeat = slots.entries('conversation.input.agent')[0]!
         .inject as (sessionId?: SessionId) => AgentPresetSeatInjected & Record<string, unknown>
       const chip = injectSeat(source === 'unbound' ? undefined : brandString<SessionId>('s1'))
       await chip.load()
@@ -978,7 +978,7 @@ describe('ui-agent-preset apply', () => {
       }) as never)
       b.ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
       await b.ctx.plugin({ inject: [...inject], apply }).await()
-      const chip = (b.slots.entries('conversation.hero.agentPreset')[0]!
+      const chip = (b.slots.entries('conversation.input.agent')[0]!
         .inject as (sessionId: SessionId) => AgentPresetSeatInjected & Record<string, unknown>)(brandString<SessionId>('s1'))
       await chip.load()
       const selecting = chip.select('minimal')
@@ -1102,7 +1102,7 @@ describe('ui-agent-preset apply', () => {
       }) as never)
       b.ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
       await b.ctx.plugin({ inject: [...inject], apply }).await()
-      const chip = (b.slots.entries('conversation.hero.agentPreset')[0]!.inject as (id: SessionId) => AgentPresetSeatInjected & Record<string, unknown>)(brandString<SessionId>('blank'))
+      const chip = (b.slots.entries('conversation.input.agent')[0]!.inject as (id: SessionId) => AgentPresetSeatInjected & Record<string, unknown>)(brandString<SessionId>('blank'))
       await chip.load()
       expect(chip.hooks.agentPresetSeat.getSnapshot().current).toBe(preset)
       await b.setDeveloperTools(false)
@@ -1175,7 +1175,7 @@ describe('ui-agent-preset apply', () => {
     ctx.provide('uiWorkspace', uiWorkspace as never)
     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
     const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
-    const injectSeat = slots.entries('conversation.hero.agentPreset')[0]!
+    const injectSeat = slots.entries('conversation.input.agent')[0]!
       .inject as unknown as (sessionId?: SessionId) => AgentPresetSeatInjected
     const seat = injectSeat()
 
@@ -1215,7 +1215,7 @@ describe('ui-agent-preset apply', () => {
     ctx.provide('uiWorkspace', uiWorkspace as never)
     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
     const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
-    const injectSeat = slots.entries('conversation.hero.agentPreset')[0]!
+    const injectSeat = slots.entries('conversation.input.agent')[0]!
       .inject as unknown as (sessionId?: SessionId) => AgentPresetSeatInjected
     const seat = injectSeat(brandString<SessionId>('s1'))
 
@@ -1260,7 +1260,7 @@ describe('ui-agent-preset apply', () => {
     ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
     const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
-    const injectSeat = slots.entries('conversation.hero.agentPreset')[0]!
+    const injectSeat = slots.entries('conversation.input.agent')[0]!
       .inject as unknown as (sessionId?: SessionId) => AgentPresetSeatInjected
     const unboundSeat = injectSeat()
 
@@ -1341,7 +1341,7 @@ async function analyticsBench(
   const track = vi.fn()
   b.ctx.provide('productAnalytics', { enabled: true, track } as never)
   await b.ctx.plugin({ inject: [...inject], apply }).await()
-  const seat = (b.slots.entries('conversation.hero.agentPreset')[0]!.inject as
+  const seat = (b.slots.entries('conversation.input.agent')[0]!.inject as
     (sessionId?: SessionId) => AgentPresetSeatInjected & Record<string, unknown>)(
     bound === undefined ? undefined : brandString<SessionId>('blank'))
   await seat.load()
@@ -1786,7 +1786,7 @@ describe('composer Tab cycling', () => {
     b.ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
     const fiber = b.ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply })
     await fiber.await()
-    const chip = (b.slots.entries('conversation.hero.agentPreset')[0]!
+    const chip = (b.slots.entries('conversation.input.agent')[0]!
       .inject as unknown as () => AgentPresetSeatInjected)()
     await chip.load()
     try {

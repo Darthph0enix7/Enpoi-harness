@@ -36,6 +36,7 @@ import {
   readCapabilities,
   readCapabilityToggles,
   readModelCatalog,
+  readRemoteConnection,
   recordField,
   setCapabilityOverride,
   setCapabilityToggle,
@@ -49,6 +50,7 @@ import {
   type HostPluginBundle,
   type HostToolGroupList,
   type HostSkillRow,
+  type HostRemoteConnectionStatus,
   type ModelCatalogView,
   type SettingsNamespaceView,
   type SettingsPathOp,
@@ -88,6 +90,7 @@ interface HostSettingsData {
   readonly bundles: readonly HostPluginBundle[]
   readonly update?: HostUpdateStatus
   readonly updateRun?: HostUpdateRun | null
+  readonly remote?: HostRemoteConnectionStatus
   readonly errors: readonly string[]
 }
 
@@ -194,6 +197,7 @@ async function loadData(sessionId: string): Promise<HostSettingsData> {
     readCapabilityToggles(),
     listCouncils(),
     readHostUpdateRun(),
+    readRemoteConnection(),
   ] as const)
   const errors: string[] = []
   const value = <T,>(index: number, fallback: T): T => {
@@ -215,8 +219,9 @@ async function loadData(sessionId: string): Promise<HostSettingsData> {
   const capToggles = value<HostCapabilityToggles | undefined>(10, undefined)
   const councils = value<readonly EffectiveCouncilRow[]>(11, [])
   const updateRun = value<HostUpdateRun | null>(12, null)
+  const remote = value<HostRemoteConnectionStatus | undefined>(13, undefined)
   const uniqueErrors = [...new Set(errors)]
-  return { orch, theme, roles, councils, caps, skills, catalog, chains, toolGroups, capToggles, bundles, update, updateRun, errors: uniqueErrors }
+  return { orch, theme, roles, councils, caps, skills, catalog, chains, toolGroups, capToggles, bundles, update, updateRun, remote, errors: uniqueErrors }
 }
 
 function RowLine({ row, selected, width }: { row: Row; selected: boolean; width: number }): React.ReactNode {
@@ -904,6 +909,43 @@ export function HostSettings({
     return rows
   }, [data?.update, data?.updateRun, onOpenUpdate, run, ask])
 
+  /**
+   * Remote page — the same `remoteConnection/status` the Web settings section
+   * reads. It is read-only here: a QR invitation needs a camera and a browser,
+   * and pairing approval belongs on the Web card. The page keeps the terminal
+   * front door honest about which address other devices would be told to use.
+   */
+  const remoteRows = React.useMemo<Row[]>(() => {
+    const remote = data?.remote
+    if (remote === undefined) return []
+    const availability = remote.availability === 'available'
+      ? 'reachable and trusted'
+      : remote.availability === 'untrusted-host'
+        ? 'reachable but not a trusted Host'
+        : 'loopback-only; configure --public-url for another device'
+    return [
+      { id: 'remote-url', label: 'Access address', detail: remote.url },
+      {
+        id: 'remote-available',
+        label: 'Remote sign-in',
+        detail: availability,
+        tone: remote.availability === 'available' ? 'success' as const : 'warning' as const,
+      },
+      {
+        id: 'remote-token',
+        label: 'Token login',
+        detail: remote.loginUrlAllowed ? 'available for this address' : 'disabled for this address',
+      },
+      { id: 'remote-ticket', label: 'Invitation', detail: remote.ticket },
+      {
+        id: 'remote-note',
+        label: 'QR login and pairing',
+        detail: 'generate, scan and approve in Web → Settings → Remote connection',
+        tone: 'subtle' as const,
+      },
+    ]
+  }, [data?.remote])
+
   const pageRows: readonly Row[] = page === 'permissions' ? permissionRows
     : page === 'roles' ? roleRows
       : page === 'models' ? modelRows
@@ -913,6 +955,7 @@ export function HostSettings({
               : page === 'mcp' ? mcpRows
                 : page === 'plugins' ? pluginRows
                   : page === 'theme' ? themeRows
+                    : page === 'remote' ? remoteRows
                     : updateRows
 
   const selectable = data === undefined ? [] : pageRows.filter(row => row.header !== true)
@@ -1082,7 +1125,9 @@ export function HostSettings({
         </Box>
       )
     }
-    const pageErrors = (data?.errors ?? []).filter(error => page === 'update' || !/updateCheck/u.test(error))
+    const pageErrors = (data?.errors ?? []).filter(error =>
+      (page === 'update' || !/updateCheck/u.test(error))
+      && (page === 'remote' || !/remoteConnection/u.test(error)))
     if (data !== undefined && pageErrors.length > 0 && pageRows.length === 0) {
       return (
         <Box flexDirection="column">
