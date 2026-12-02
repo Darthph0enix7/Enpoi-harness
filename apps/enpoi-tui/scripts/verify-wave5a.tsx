@@ -133,7 +133,7 @@ check('side panel split threshold', !canSplit(84) && canSplit(85))
 const wide = await footerLines(120, { open: false, onToggle: () => {} })
 check('wide footer shows the Ctrl+B side-panel tab', wide.some(line => line.includes('▸ Ctrl+B')))
 const narrow = await footerLines(80, { open: false, onToggle: () => {} })
-check('narrow footer still shows the Ctrl+B tab (drawer)', narrow.some(line => line.includes('▸ Ctrl+B')))
+check('narrow footer still shows the Ctrl+B tab (no drawer, widen notice)', narrow.some(line => line.includes('▸ Ctrl+B')))
 const both40 = await footerLines(40, { open: false, onToggle: () => {} }, { label: 'Update 0.1.7-enpoi.2.199', onClick: () => {} })
 check('40-col footer keeps the update badge and the Ctrl+B tab together',
   both40.some(line => line.includes('Ctrl+B')) && both40.some(line => /↑ (?:Upd|Update)/u.test(line)),

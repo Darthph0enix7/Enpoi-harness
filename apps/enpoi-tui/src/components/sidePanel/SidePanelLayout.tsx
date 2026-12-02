@@ -49,9 +49,6 @@ import type { SidePanelSplit } from './dimensions.js'
 
 export interface SidePanelLayoutProps {
   readonly geometry: SidePanelSplit | null
-  /** Too narrow to split: draw the panel as a right-edge drawer over the
-   *  transcript instead of silently doing nothing on Ctrl+B. */
-  readonly overlay?: SidePanelSplit | null
   readonly focus: SidePanelFocus
   /** Right-column content (PanelBar + PanelHost + hint). */
   readonly side: React.ReactNode
@@ -131,7 +128,6 @@ function DividerColumn({
 
 export function SidePanelLayout({
   geometry,
-  overlay = null,
   focus,
   side,
   onActivateChat,
@@ -145,9 +141,7 @@ export function SidePanelLayout({
   const rows = parentSize.rows
   const screenRows = parentSize.screenRows ?? parentSize.rows
   const split = geometry !== null
-  const drawer = !split && overlay !== null
-  const drawerColumns = overlay?.panel ?? 0
-  const panelColumns = geometry?.panel ?? drawerColumns
+  const panelColumns = geometry?.panel ?? 0
   const chatEdges = React.useMemo(
     () => ({ left: outerEdges.left, right: 0 }),
     [outerEdges.left],
@@ -197,46 +191,25 @@ export function SidePanelLayout({
           onResize={onResize}
         />
       )}
-      {(split || drawer) && (
-        /* ONE stable position for the panel subtree. Split and drawer differ
-           only in wrapper props, never in tree shape: crossing the width
-           threshold resizes in place instead of unmounting the panel, so the
-           active tab, scroll offset and expanded tree nodes survive. */
+      {split && (
+        /* The panel exists only in split mode. Below the split threshold the
+           controller reports geometry=null and nothing renders here — the
+           pre-6A behaviour (no right-edge drawer, no blue overlay). Because
+           the open state lives in the live store, widening the terminal
+           brings the same split back with its tab/scroll/expanded state. */
         <Box
-          {...(split
-            ? {
-                flexDirection: 'column' as const,
-                width: panelColumns,
-                flexShrink: 0,
-                overflow: 'hidden' as const,
-                onClick: onActivatePanel,
-                /* Ownership fences both directions; nested noSelect gutters
-                   and copyRegion sources retain their existing semantics. */
-                selectionPane: paneId + '-panel',
-                selectionPaneViewport: true,
-              }
-            : {
-                position: 'absolute' as const,
-                top: 0,
-                // Bleed through the page-margin columns on the right: the
-                // drawer is a terminal-edge surface, and stopping at the
-                // content box left the chat's right gutter/transcript visible
-                // in the last cells. `opaque` fills every cell (not just the
-                // ones the panel writes) so nothing behind shows through.
-                right: -Math.max(0, outerEdges.right),
-                width: drawerColumns + Math.max(0, outerEdges.right),
-                // Stop above the last two chrome rows so the transcript
-                // footer (and its ▸ Ctrl+B tab) stays visible.
-                height: Math.max(1, rows - 2),
-                flexDirection: 'column' as const,
-                overflow: 'hidden' as const,
-                opaque: true,
-                backgroundColor: 'surface' as const,
-                onClick: (event: { stopImmediatePropagation(): void }) => event.stopImmediatePropagation(),
-              })}
+          flexDirection="column"
+          width={panelColumns}
+          flexShrink={0}
+          overflow="hidden"
+          onClick={onActivatePanel}
+          /* Ownership fences both directions; nested noSelect gutters and
+             copyRegion sources retain their existing semantics. */
+          selectionPane={paneId + '-panel'}
+          selectionPaneViewport
         >
           <SurfaceEdgesContext.Provider value={panelEdges}>
-            <TerminalSizeContext.Provider value={split ? panelSize : { columns: drawerColumns, rows, screenRows }}>
+            <TerminalSizeContext.Provider value={panelSize}>
               {side}
             </TerminalSizeContext.Provider>
           </SurfaceEdgesContext.Provider>

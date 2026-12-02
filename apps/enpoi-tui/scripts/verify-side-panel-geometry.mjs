@@ -13,7 +13,6 @@ import {
   PANEL_MIN_COLUMNS,
   DIVIDER_COLUMNS,
   DEFAULT_PANEL_COLUMNS,
-  OVERLAY_MAX_COLUMNS,
   DEFAULT_RATIO,
   ZOOM_TARGET_RATIO,
   RESIZE_STEP_COLUMNS,
@@ -22,7 +21,6 @@ import {
   ratioRange,
   clampRatio,
   resolveDefaultSplit,
-  resolveSidePanelOverlay,
   resolveSplit,
   resolveZoom,
   resolveSidePanelGeometry,
@@ -40,11 +38,10 @@ assert.equal(CHAT_MIN_COLUMNS, 56)
 assert.equal(PANEL_MIN_COLUMNS, 28)
 assert.equal(DIVIDER_COLUMNS, 1)
 assert.equal(DEFAULT_PANEL_COLUMNS, 36)
-assert.equal(OVERLAY_MAX_COLUMNS, 40)
 assert.equal(DEFAULT_RATIO, 0.68)
 assert.equal(ZOOM_TARGET_RATIO, 0.20)
 assert.equal(RESIZE_STEP_COLUMNS, 4)
-pass('constants (56 / 28 / 1 / 36 / 40 / 0.68 / 0.20 / 4)')
+pass('constants (56 / 28 / 1 / 36 / 0.68 / 0.20 / 4)')
 
 // --- canSplit boundary ---------------------------------------------------
 assert.equal(canSplit(84), false, '84 must not split')
@@ -174,7 +171,7 @@ pass('minimum width 85 resolves to the 56/28 split')
   pass('nudgeRatio alternating steps return to the start ratio')
 }
 
-// --- compact default width + narrow-terminal drawer ---------------------
+// --- compact default width; no narrow-terminal drawer -------------------
 {
   const { panel } = resolveDefaultSplit(120)
   assert.ok(panel >= 34 && panel <= 40, 'default panel stays compact (34-40 cols)')
@@ -183,10 +180,12 @@ pass('minimum width 85 resolves to the 56/28 split')
   pass('resolveDefaultSplit(120) -> compact 36-column panel')
 }
 {
-  assert.deepEqual(resolveSidePanelOverlay(80), { chat: 40, panel: 40 })
-  assert.deepEqual(resolveSidePanelOverlay(40), { chat: 0, panel: 40 })
-  assert.deepEqual(resolveSidePanelOverlay(30), { chat: 0, panel: 30 })
-  pass('resolveSidePanelOverlay caps at 40 and never exceeds the content width')
+  // Below the split floor the geometry is simply null — the 6A/10 drawer was
+  // removed. There is no overlay resolver left to paint over the transcript.
+  for (const cols of [84, 70, 40, 20]) {
+    assert.equal(resolveSidePanelGeometry({ columns: cols, open: true, zoom: false, ratio: 0.68 }), null)
+  }
+  pass('below the split floor geometry is null (no drawer overlay)')
 }
 
 console.log('OK: side-panel geometry ' + total + ' checks passed.')

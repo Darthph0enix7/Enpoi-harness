@@ -26,10 +26,6 @@ export const DIVIDER_COLUMNS = 1
  *  taking ~32% of a 200-column screen; a user resize replaces it. */
 export const DEFAULT_PANEL_COLUMNS = 36
 
-/** Widest the narrow-terminal drawer grows before it simply fills the
- *  content width (Ctrl+B when the two-column split does not fit). */
-export const OVERLAY_MAX_COLUMNS = 40
-
 /** Chat fraction of the content width when the user has not resized. */
 export const DEFAULT_RATIO = 0.68
 
@@ -112,16 +108,6 @@ export function resolveSidePanelGeometry(
   const { columns, open, zoom, ratio } = input
   if (!open || !canSplit(columns)) return null
   return zoom ? resolveZoom(columns) : resolveSplit(columns, ratio)
-}
-
-/**
- * Narrow-terminal drawer: the panel covers the right edge of the transcript
- * when the terminal is too narrow for a two-column split. Returns the panel
- * width in content columns (never wider than the content itself).
- */
-export function resolveSidePanelOverlay(columns: number): SidePanelSplit {
-  const panel = Math.max(1, Math.min(columns, OVERLAY_MAX_COLUMNS))
-  return { chat: Math.max(0, columns - panel), panel }
 }
 
 /** Keyboard resize: shift the chat fraction by deltaColumns worth of

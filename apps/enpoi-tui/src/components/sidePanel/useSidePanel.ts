@@ -45,7 +45,6 @@ import {
   DEFAULT_RATIO,
   nudgeRatio,
   resolveSidePanelGeometry,
-  resolveSidePanelOverlay,
   resolveSplit,
   RESIZE_STEP_COLUMNS,
   type SidePanelSplit,
@@ -79,12 +78,9 @@ export interface SidePanelController {
   readonly split: boolean
   readonly chatColumns: number
   readonly panelColumns: number
-  /** Whether a split COULD render right now (setting + width + mode). */
+  /** Whether the split COULD render right now (setting + width + mode). */
   readonly splitAvailable: boolean
-  /** Too narrow to split: the panel renders as a drawer over the transcript. */
-  readonly overlay: boolean
-  readonly overlayColumns: number
-  /** Either presentation can render right now. */
+  /** The split can render right now (same as {@link splitAvailable}). */
   readonly available: boolean
   readonly open: boolean
   readonly zoom: boolean
@@ -188,22 +184,18 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
     : enabledPanelIds[0]
 
   const splitAvailable = fullscreen && !editorOpen && splitEnabled && canSplit(columns)
-  const overlayAvailable = fullscreen && !editorOpen && splitEnabled && !canSplit(columns)
-  const available = splitAvailable || overlayAvailable
-  const overlay = openSetting && overlayAvailable
+  // Below the split threshold the side panel simply does not show (the
+  // pre-6A behaviour). `open` is kept in the live store across the resize, so
+  // widening the terminal brings the SAME split back with its state intact.
+  const available = splitAvailable
   const open = openSetting && available
   const geometry = React.useMemo(
-    () => resolveSidePanelGeometry({ columns, open: open && !overlay, zoom, ratio }),
-    [columns, open, overlay, zoom, ratio],
+    () => resolveSidePanelGeometry({ columns, open, zoom, ratio }),
+    [columns, open, zoom, ratio],
   )
   const split = geometry !== null
-  const overlayGeometry = React.useMemo(
-    () => (overlay ? resolveSidePanelOverlay(columns) : undefined),
-    [overlay, columns],
-  )
-  const overlayColumns = overlayGeometry?.panel ?? 0
   const chatColumns = geometry?.chat ?? columns
-  const panelColumns = geometry?.panel ?? overlayColumns
+  const panelColumns = geometry?.panel ?? 0
 
   const focusChat = React.useCallback(() => setFocus('chat'), [])
   const focusPanel = React.useCallback(() => setFocus('panel'), [])
@@ -218,7 +210,9 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
         ? 'Side panel is disabled in /settings.'
         : editorOpen
           ? 'Close the draft editor to open the side panel.'
-          : 'The side panel needs a fullscreen session.')
+          : !fullscreen
+            ? 'The side panel needs a fullscreen session.'
+            : 'Widen the terminal to show the side panel.')
       return
     }
     if (!getSidePanelOpen()) {
@@ -232,7 +226,7 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
     }
     applySidePanelOpen(false)
     setFocus('chat')
-  }, [available, splitEnabled, editorOpen, onUnavailable, focus])
+  }, [available, splitEnabled, editorOpen, fullscreen, onUnavailable, focus])
 
   const toggleOpen = React.useCallback(() => {
     const next = !getSidePanelOpen()
@@ -313,14 +307,17 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
   const handleKey = React.useCallback((input: string, key: SidePanelKeyFlags, event?: SidePanelKeyEventLike): boolean => {
     const stop = () => event?.stopImmediatePropagation?.()
     if (actionMatches('sidePanel', input, key)) {
-      // Never silently ignore the toggle: below the split threshold it opens
-      // the drawer; when the panel cannot render at all it says why.
+      // Never silently ignore the toggle. Below the split threshold the panel
+      // does not show at all (no drawer), so say how to bring it back; when it
+      // cannot render for another reason, say why.
       if (!available) {
         onUnavailable?.(!splitEnabled
           ? 'Side panel is disabled in /settings.'
           : editorOpen
             ? 'Close the draft editor to open the side panel.'
-            : 'The side panel needs a fullscreen session.')
+            : !fullscreen
+              ? 'The side panel needs a fullscreen session.'
+              : 'Widen the terminal to show the side panel.')
         stop()
         return true
       }
@@ -341,7 +338,7 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
     // 展开 / 窄屏）不拦：PanelHost 已卸载、dispatchKey 必然落空，可见的
     // 输入框只有主输入框/全屏编辑器。其余会改草稿的组合（Ctrl+W/U/K/Z、
     // Alt+Backspace 等）仍照旧放行，属既有行为，不在本次范围。
-    if ((split || overlay) && actionMatches('paste', input, key)) {
+    if (split && actionMatches('paste', input, key)) {
       if (activePanelId !== undefined) runtime.dispatchKey(activePanelId, input, key)
       stop()
       return true
@@ -412,7 +409,7 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
     // keyboard while focused (Phase 3 dispatches to the active panel first).
     stop()
     return true
-  }, [available, splitEnabled, editorOpen, onUnavailable, split, overlay, focus, activePanelId, runtime, toggleSmart, toggleZoom, cyclePanel, nudge, helpOpen])
+  }, [available, splitEnabled, editorOpen, fullscreen, onUnavailable, split, focus, activePanelId, runtime, toggleSmart, toggleZoom, cyclePanel, nudge, helpOpen])
 
   // ctx.tuiPanels 的 UI 通道（设计文档 §18.2）：bridge 只在 Chat 挂载期间
   // 有消费者（open() 无消费者时向插件返回 false）；请求在本地启用集合里
@@ -452,8 +449,6 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
     chatColumns,
     panelColumns,
     splitAvailable,
-    overlay,
-    overlayColumns,
     available,
     open,
     zoom,

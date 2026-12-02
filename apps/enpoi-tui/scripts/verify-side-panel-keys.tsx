@@ -37,7 +37,7 @@ const [{ PassThrough, Writable }, React, { Terminal: XTerm }, ui, { useSidePanel
   import('../src/components/sidePanel/PanelStore.js'),
 ])
 const { render, AlternateScreen, Box, Text, useInput } = ui
-const { applySidePanelOpen, applySidePanelRatio, setTemporarySidePanelHidden } = prefs
+const { applySidePanelOpen, applySidePanelRatio, getSidePanelOpen, setTemporarySidePanelHidden } = prefs
 const { settled, viewportLines } = termTest
 
 // `sidePanel.panels` defaults to `*`, which derives the tab list from the
@@ -71,9 +71,10 @@ let chatKeyCount = 0
 let lastHandled = -1 // -1 none yet, 1 handled by panel, 0 fell through
 let exposedHandleKey: ((input: string, key: Record<string, boolean | undefined>) => boolean) | undefined
 let exposedFocus = ''
+let notices: string[] = []
 
 function Harness({ columns, fullscreen, editorOpen }: { columns: number; fullscreen: boolean; editorOpen: boolean }): React.ReactNode {
-  const sp = useSidePanel({ columns, fullscreen, editorOpen })
+  const sp = useSidePanel({ columns, fullscreen, editorOpen, onUnavailable: reason => notices.push(reason) })
   const [, bump] = React.useState(0)
   exposedHandleKey = sp.handleKey
   exposedFocus = sp.focus
@@ -117,6 +118,7 @@ async function openSession(columns: number, fullscreen = true, editorOpen = fals
   applySidePanelRatio(0.68)
   chatKeyCount = 0
   lastHandled = -1
+  notices = []
   const term = new XTerm({ cols: COLS, rows: ROWS, scrollback: 0, allowProposedApi: true })
   const stdout = new FakeStdout(term)
   const stdin = new FakeStdin()
@@ -252,6 +254,19 @@ async function press(session: Session, bytes: string, expectState: string): Prom
   check('e: ctrl+b after Esc re-focuses the panel', s.state().includes('split=1 focus=panel zoom=0 active=todo chat=83'), s.state())
   await press(s, '\x02', 'split=0 focus=chat zoom=0 active=todo chat=120')
   check('e: ctrl+b from panel focus closes and returns to chat', s.state().includes('split=0 focus=chat zoom=0 active=todo chat=120 avail=1 handled=1'), s.state())
+  await s.close()
+}
+
+// --- g. below the split floor: no drawer, Ctrl+B gives a widen notice ------
+{
+  const s = await openSession(70, true, false, true)
+  check('g: 70 cols pre-opened -> no split, no drawer (avail=0)', s.state().includes('split=0 focus=chat zoom=0 active=todo chat=70 avail=0'), s.state())
+  await press(s, '\x02', 'handled=1')
+  check('g: Ctrl+B below threshold is consumed (not a silent no-op)', s.state().includes('handled=1') && chatKeyCount === 0, s.state())
+  check('g: Ctrl+B below threshold tells the user to widen the terminal',
+    notices.some(reason => reason.toLowerCase().includes('widen the terminal')), JSON.stringify(notices))
+  check('g: the pre-opened state survives (widen will show the same split)', getSidePanelOpen() === true, String(getSidePanelOpen()))
+  check('g: no state move while narrow', s.state().includes('split=0 focus=chat') && s.state().includes('chat=70'), s.state())
   await s.close()
 }
 

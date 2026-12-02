@@ -271,7 +271,7 @@ function assertSplitFrame(name: string, frame: Frame, geo: { chat: number; panel
 }
 
 // --- 6. below the 85-column split floor: geometry=null is a byte-identical
-// passthrough (the drawer is Chat's absolute overlay, not SidePanelLayout).
+// passthrough. There is no drawer/overlay: the panel simply does not show.
 {
   const bare = await mountTree(84, <ChatFake width={84} />)
   const bareLines = bare.lines()
@@ -281,6 +281,30 @@ function assertSplitFrame(name: string, frame: Frame, geo: { chat: number; panel
   check('84 cols: geometry=null renders identical to no SidePanelLayout', JSON.stringify(bareLines) === JSON.stringify(wrappedLines),
     JSON.stringify(bareLines) + ' vs ' + JSON.stringify(wrappedLines))
   await wrapped.app.unmount()
+}
+
+// --- 6b. cross the split floor: 120 -> 70 -> 120 restores the open split ---
+// The open state lives in the live store, so narrowing below 85 hides the
+// panel without closing it; widening brings the SAME split back (state kept).
+{
+  const frame = await mountSplit(120, true)
+  const before = frame.lines()
+  frame.stdout.columns = 70
+  frame.term.resize(70, ROWS)
+  frame.stdout.emit('resize')
+  await sleep(120)
+  const narrow = frame.lines()
+  check('resize: 70 cols shows no side-panel column (no drawer)',
+    !narrow.some(line => line.includes('待办')) && narrow.some(line => line.includes('chat-body')),
+    JSON.stringify(narrow.slice(0, 3)))
+  frame.stdout.columns = 120
+  frame.term.resize(120, ROWS)
+  frame.stdout.emit('resize')
+  await sleep(120)
+  const after = frame.lines().map(l => l.slice(0, 120))
+  check('resize: 120 -> 70 -> 120 restores the open split with state', JSON.stringify(after) === JSON.stringify(before),
+    'after=' + JSON.stringify(after.slice(0, 3)) + ' before=' + JSON.stringify(before.slice(0, 3)))
+  await frame.app.unmount()
 }
 
 // --- 7. resize oracle: 120 -> 100 -> 120 equals a fresh 120 frame ---------

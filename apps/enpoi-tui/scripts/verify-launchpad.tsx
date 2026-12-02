@@ -677,7 +677,7 @@ for (const brand of ['claude', 'codex'] as const) {
   const ev: Ev[] = []
   const firstRun = await openLaunchpad(ev, { firstRun: true })
   check('A8 firstRun=true 时 Tips 换成首启文案（且不再有平时那句）',
-    await settled(() => firstRun.screen().includes('第一次用 dsh-TUI')
+    await settled(() => firstRun.screen().includes('第一次用 ENPOI Harness')
       && !firstRun.screen().includes('输入 / 看全部命令')),
     firstRun.screen().slice(0, 200))
   firstRun.close()
@@ -2311,12 +2311,12 @@ await checkPaletteCardGeometry(60, '窄终端（cardWidth = columns - 4）')
   // 首启句优先级最高：不参与轮换，点击不切。
   const ev: Ev[] = []
   const s = await openLaunchpad(ev, { firstRun: true })
-  await settled(() => s.screen().includes('第一次用 dsh-TUI'))
-  await s.click('第一次用 dsh-TUI')
+  await settled(() => s.screen().includes('第一次用 ENPOI Harness'))
+  await s.click('第一次用 ENPOI Harness')
   // 固定窗:首启不轮换 无事件可观测（不切本身是被测语义），等一拍再读屏。
   await new Promise(resolve => setTimeout(resolve, 150))
   check('L5 首启句不参与轮换（点击后仍是那一句，不切到别的 Tip）',
-    s.screen().includes('第一次用 dsh-TUI') && !s.screen().includes('Ctrl+V 直接粘贴'),
+    s.screen().includes('第一次用 ENPOI Harness') && !s.screen().includes('Ctrl+V 直接粘贴'),
     s.screen().slice(0, 160))
   s.close()
 }

@@ -296,7 +296,7 @@ export function LogoV2({
   const [themeName] = useTheme()
   /** 终端真底色（Sixel 不透明衬底；见渲染处的注释）。 */
   const theme = getTheme(themeName)
-  const { columns } = useTerminalSize()
+  const { columns, rows } = useTerminalSize()
 
   const wordmarkRGB = parseRGB(theme.accent) ?? BRAND
   const wordmarkShimmerRGB = parseRGB(theme.accentShimmer) ?? ICE
@@ -319,8 +319,13 @@ export function LogoV2({
   const [dailyEgg] = React.useState<SplashEgg | null>(() => (egg === undefined ? pickSplashEgg() : egg))
   const titleFont = resolveSplashTitleFont(font, brand, dailyEgg)
 
-  // 窄终端阶梯：鲸鱼 + 大字 → 纯大字 → 纯鲸鱼 → 一行纯文字（阈值随字体字身宽度变）。
-  const splash = resolveSplashLayout(columns, { whale, font: titleFont })
+  // 窄终端阶梯：鲸鱼 + 大字 → 大字逐级缩小（两行全尺寸 → 两行紧凑 →
+  // 单行全尺寸 → 单行紧凑 → 单行迷你）→ 一行纯文字（只有 <40 列或 <14 行
+  // 才到最后一档；阈值随字体字身宽度变）。
+  const splash = resolveSplashLayout(columns, { whale, font: titleFont, rows })
+  /** 实际参与渲染的标题档：缩小档自带更矮的字形与更窄的字身。 */
+  const displayFont = splash.title.font
+  const singleLineTitle = splash.title.singleLine
   /**
    * 上下排布（落地页）时立绘与词标**不共行**，宽轴那套「谁挤掉谁」的判定不适用：
    * 立绘只看自己放不放得下（盒宽）。照并排阈值走会在 55–96 列这一大段把立绘判掉，
@@ -514,7 +519,7 @@ export function LogoV2({
   // 两者一起保证画出来的列数相等（见 splashFonts 的 tagline 契约；声明了
   // 固定字距的 shadow 例外：两行同字距、不再等宽，见下方金字塔路径）。
   // 节日彩蛋换的就是这里的两排词（`titleFont` 已按当天词对重解字距）。
-  const { top: fontTop, bottom, topKerning, bottomKerning, bottomIndent } = titleFont.tagline
+  const { top: fontTop, bottom, topKerning, bottomKerning, bottomIndent } = displayFont.tagline
   // 品牌词对经 withTagline 重解后 fontTop 即品牌上排词（含彩蛋日的钉顶）。
   const top = fontTop
   // 大字配色按字体/品牌解析（运行时 `palette`（扩展缝）最优先）：
@@ -541,7 +546,7 @@ export function LogoV2({
           : { base: LAVENDER_BRIGHT, start: LAVENDER_BRIGHT, mid: LAVENDER_SOFT, end: LAVENDER_PALE, flash: LAVENDER_FLASH })
       : undefined
   const brandBase = brandLadder?.base ?? wordmarkRGB
-  const bevelShade = titleFont.id === 'bevel'
+  const bevelShade = displayFont.id === 'bevel'
     ? {
         from: interpolateColor(brandBase, { r: 255, g: 255, b: 255 }, 0.45),
         to: interpolateColor(brandBase, { r: 24, g: 18, b: 12 }, 0.55),
@@ -553,19 +558,19 @@ export function LogoV2({
   // 上到右下走完色阶。起点两轮提亮（用户反馈"还是暗"）：深底直接从亮档
   // #E68A69 起步 → #EFA97E → 奶油橙 #FBD6B0（官方正色 #D77757 明度中等、
   // 压深底发闷，只留给浅底当起点）；浅底 #D77757 → #E68A69 → #EFA97E。
-  const titleFrom = titleFont.palette?.from
+  const titleFrom = displayFont.palette?.from
     ?? bevelShade?.from
     ?? brandLadder?.start
     ?? wordmarkRGB
-  const titleTopTo = titleFont.palette?.to
+  const titleTopTo = displayFont.palette?.to
     ?? bevelShade?.to
     ?? brandLadder?.mid
     ?? taglineRGB
-  const titleBottomFrom = titleFont.palette?.from
+  const titleBottomFrom = displayFont.palette?.from
     ?? bevelShade?.from
     ?? brandLadder?.mid
     ?? taglineRGB
-  const titleBottomTo = titleFont.palette?.to
+  const titleBottomTo = displayFont.palette?.to
     ?? bevelShade?.to
     ?? brandLadder?.end
     ?? PALE
@@ -577,22 +582,24 @@ export function LogoV2({
   // so the narrow line is centred by the renderer instead of padded by the
   // equal-width solver. Shadow keeps its explicit fixed-kerning treatment.
   const uniformBrand = true
-  const fixedKerning = titleFont.uniformKerning !== undefined
+  const fixedKerning = displayFont.uniformKerning !== undefined
   const centeredTitle = (uniformBrand && align === 'center') || fixedKerning
-  const topInk = paintedWidth(titleFont, top, topKerning)
-  const bottomInk = paintedWidth(titleFont, bottom, bottomKerning)
+  const topInk = paintedWidth(displayFont, top, topKerning)
+  const bottomInk = paintedWidth(displayFont, bottom, bottomKerning)
   const topIndent = centeredTitle ? Math.max(0, Math.round((bottomInk - topInk) / 2)) : 0
   const bottomShift = centeredTitle
     ? Math.max(0, Math.round((topInk - bottomInk) / 2))
     : (uniformBrand ? 0 : bottomIndent)
-  const bigDeepSeek = renderBigText(titleFont, top, t, titleFrom, titleTopTo, flash, 60, topKerning, topIndent)
-  const bigHarness = renderBigText(titleFont, bottom, t, titleBottomFrom, titleBottomTo, flash, 60, bottomKerning, bottomShift)
+  const bigDeepSeek = renderBigText(displayFont, top, t, titleFrom, titleTopTo, flash, 60, topKerning, topIndent)
+  const bigHarness = singleLineTitle
+    ? []
+    : renderBigText(displayFont, bottom, t, titleBottomFrom, titleBottomTo, flash, 60, bottomKerning, bottomShift)
   // 立绘槽位的**唯一真源**：文字列的实际行数。full = 词标 1 + 两排大字 +
   // 两排之间空 1 行 + 模型/目录/提示 3 行；minimal = 只有两排大字 + 空行
   //（信息行整块不画，见 chrome prop）。槽位与它等高，图片既不压过文字列
   // 也不留一截在下面（实机反馈「超出去、不和谐」）；大字换字体/换词时也
   // 自动跟着变，不写死数字。
-  const textColumnRows = bigDeepSeek.length + bigHarness.length + (chrome === 'minimal' ? 1 : 5)
+  const textColumnRows = bigDeepSeek.length + bigHarness.length + (chrome === 'minimal' ? (singleLineTitle ? 0 : 1) : 5)
 
   return (
     <Box
@@ -702,7 +709,7 @@ export function LogoV2({
                     {row.replace(/\s+$/u, '')}
                   </Text>
                 ))}
-                <Box height={1} />
+                {!singleLineTitle && <Box height={1} />}
                 {bigHarness.map((row, index) => (
                   <Text key={`h-${index}`} wrap="truncate-end">
                     {row.replace(/\s+$/u, '')}

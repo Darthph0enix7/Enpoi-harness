@@ -10,7 +10,7 @@
  * Run: node --import tsx/esm scripts/verify-splash-layout.ts
  */
 import { bigTextWidth, renderBigText } from '../src/components/bigfont.js'
-import { COLUMN_GAP, WHALE_BOX_WIDTH, resolveSplashLayout } from '../src/components/splashLayout.js'
+import { COLUMN_GAP, WHALE_BOX_WIDTH, resolveSplashLayout, resolveSplashTitle } from '../src/components/splashLayout.js'
 import { resolveLaunchpadLayout } from '../src/components/launchpadLayout.js'
 import { SPLASH_FONTS, pickSplashFont, resolveSplashTitleFont, splashFontById, withTagline } from '../src/components/splashFonts.js'
 
@@ -91,10 +91,15 @@ for (const font of SPLASH_FONTS) {
       const widest = Math.max(inkTop, inkBottom) + Math.max(topKerning, bottomKerning)
       const narrowTop = inkTop + topKerning
       if (widest > narrowTop) {
+        // 宽行放不下时降到更小的块体档（紧凑/单行）而不是硬画宽行；只有
+        // 连迷你档都放不下才纯文字。断言选中档的宽度确实在可用宽度内。
         const between = resolveSplashLayout(narrowTop + COLUMN_GAP, { whale: true, font: wordFont })
-        check(`[${label}] 上排放下而下排放不下时降级（不截宽行)`, between.showBigTitle === false, JSON.stringify(between))
+        check(`[${label}] 上排放下而下排放不下时降级到放得下的档（不截宽行)`,
+          between.title.tier === 'plain' || between.title.width <= narrowTop + COLUMN_GAP, JSON.stringify(between))
         const launchpad = resolveLaunchpadLayout(narrowTop + COLUMN_GAP, 60, { whale: true, font: wordFont })
-        check(`[${label}] 启动页按较宽行预算标题高度`, launchpad.showBigTitle === false, JSON.stringify(launchpad))
+        check(`[${label}] 启动页按选中缩小档预算标题高度`,
+          launchpad.showBigTitle === between.showBigTitle && launchpad.titleTier === between.title.tier,
+          JSON.stringify(launchpad))
       }
       const fits = resolveSplashLayout(widest, { whale: false, font: wordFont })
       check(`[${label}] 宽行放得下时才画大字`, fits.showBigTitle === true, JSON.stringify(fits))
@@ -173,19 +178,23 @@ const titleWidth = inkWidth + font.tagline.topKerning
 const bothWidth = titleWidth + COLUMN_GAP + WHALE_BOX_WIDTH
 const paintedWidth = (f: typeof font): number =>
   bigTextWidth(f, f.tagline.top, f.tagline.topKerning) + f.tagline.topKerning
-const tier = (l: { showWhale: boolean; showBigTitle: boolean; showPlainTitle: boolean }): string =>
-  `${l.showWhale ? 'W' : ''}${l.showBigTitle ? 'T' : ''}${l.showPlainTitle ? 'P' : ''}`
+const tier = (l: { showWhale: boolean; showBigTitle: boolean; showPlainTitle: boolean; title: { tier: string } }): string =>
+  `${l.showWhale ? 'W' : ''}${l.showBigTitle ? 'T' : ''}${l.showPlainTitle ? 'P' : ''}:${l.title.tier}`
+// 新阶梯：全尺寸两行 → 两行紧凑 → 单行 → 单行紧凑 → 单行迷你 → 纯文字。
+// 本表用基准款（bold）钉死阈值；缩小档的具体宽度随字体字身走。
+const fullTitle = resolveSplashTitle(Infinity, { font })
+const compactTitle = resolveSplashTitle(WHALE_BOX_WIDTH, { font })
 const ladder: readonly (readonly [number, boolean, string])[] = [
-  [bothWidth + 30, true, 'WT'],
-  [bothWidth, true, 'WT'],
-  [bothWidth - 1, true, 'T'],
-  [titleWidth, true, 'T'],
-  [titleWidth - 1, true, 'W'],
-  [WHALE_BOX_WIDTH, true, 'W'],
-  [WHALE_BOX_WIDTH - 1, true, 'P'],
-  [20, true, 'P'],
-  [titleWidth - 1, false, 'P'],
-  [bothWidth + 30, false, 'T'],
+  [bothWidth + 30, true, 'WT:full'],
+  [bothWidth, true, 'WT:full'],
+  [bothWidth - 1, true, 'T:full'],
+  [titleWidth, true, 'T:full'],
+  [fullTitle.width - 1, true, 'T:' + compactTitle.tier],
+  [WHALE_BOX_WIDTH, true, 'T:' + compactTitle.tier],
+  [WHALE_BOX_WIDTH - 1, true, 'P:plain'],
+  [20, true, 'P:plain'],
+  [fullTitle.width - 1, false, 'T:' + compactTitle.tier],
+  [bothWidth + 30, false, 'T:full'],
 ]
 for (const [width, whale, expected] of ladder) {
   const actual = tier(resolveSplashLayout(width, { whale, font }))
@@ -211,9 +220,9 @@ check(
 )
 // 卡在阈值的两侧：恰好等于画出来的宽度才放大字，少一列就不放——否则末字会被 `…` 吃掉。
 check(
-  `恰好 ${paintedWidth(font)} 列放大字、${paintedWidth(font) - 1} 列不放`,
-  resolveSplashLayout(paintedWidth(font), { whale: false, font }).showBigTitle &&
-    !resolveSplashLayout(paintedWidth(font) - 1, { whale: false, font }).showBigTitle,
+  `恰好 ${fullTitle.width} 列用全尺寸大字、少一列降到紧凑档（仍然是大字）`,
+  resolveSplashLayout(fullTitle.width, { whale: false, font }).title.tier === 'full' &&
+    resolveSplashLayout(fullTitle.width - 1, { whale: false, font }).showBigTitle,
 )
 
 // ── ⑤ 按天轮换 ────────────────────────────────────────────────────────────

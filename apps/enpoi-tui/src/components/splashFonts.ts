@@ -424,6 +424,54 @@ export function resolveSplashTitleFont(
   return withTagline(font, words.top, egg?.bottom ?? words.bottom, { uniform: true })
 }
 
+/** 窄终端阶梯的小号字体参数（行数 + 相对字身宽度）。 */
+export interface SplashFontScale {
+  /** 目标行数（少于原字体）；字形与 fallback 都缩到这么多行。 */
+  readonly rows: number
+  /** 目标字身宽度相对原字身的比例（0–1）。 */
+  readonly widthFactor: number
+}
+
+/**
+ * 由任意一款内置字体派生出**同一风格的小号字体**：按像素中心采样同时压
+ * 行数与字身宽度，再用该字体自己的字距规则重解标题。窄终端阶梯用它把
+ * `ENPOI`/`HARNESS` 的块体字一步步缩小，而不是在放不下时直接掉成一行
+ * 纯文本——品牌字形即使在 40 列上下也尽量留着。
+ *
+ * 派生字体不进 `SPLASH_FONT_TABLE`（不是用户可选款），只由 `splashLayout`
+ * 在渲染/预算时临时生成；`renderBigText` 按 `fallback.length` 决定画布行数，
+ * 所以 3 行/2 行的小号字体不需要第二套画布。
+ * @param font - 基准字体（内置 5 行款）。
+ * @param scale - 目标行数与宽度比例。
+ * @returns 同 id、同配色、缩小后的字体描述符。
+ */
+export function scaledSplashFont(font: SplashFont, scale: SplashFontScale): SplashFont {
+  const sourceRows = font.fallback.length
+  const targetRows = Math.max(2, Math.min(scale.rows, sourceRows))
+  const targetWidth = Math.max(2, Math.round(font.glyphWidth * scale.widthFactor))
+  if (targetRows === sourceRows && targetWidth === font.glyphWidth) return font
+  const shrink = (rows: GlyphRows): GlyphRows => {
+    const cells = rows.map(row => [...row])
+    const height = cells.length
+    const width = cells[0]?.length ?? 0
+    return Array.from({ length: targetRows }, (_, y) => {
+      const sy = Math.min(height - 1, Math.max(0, Math.round((y + 0.5) * height / targetRows - 0.5)))
+      return Array.from({ length: targetWidth }, (_, x) => {
+        const sx = Math.min(width - 1, Math.max(0, Math.round((x + 0.5) * width / targetWidth - 0.5)))
+        return cells[sy]?.[sx] ?? '·'
+      }).join('')
+    })
+  }
+  const derived: SplashFont = {
+    ...font,
+    glyphWidth: targetWidth,
+    glyphs: Object.fromEntries(Object.entries(font.glyphs).map(([ch, rows]) => [ch, shrink(rows)])),
+    fallback: shrink(font.fallback),
+  }
+  // 重解字距：固定字距款（shadow）保持它自己的档，其余走同字距预算。
+  return withTagline(derived, font.tagline.top, font.tagline.bottom, { uniform: true })
+}
+
 /** 半立体的配色不再静态写死：LogoV2 按主题 accent 派生亮/暗两档（金属受光），
  * 蓝主题出蓝金属、橙主题出橙金属——静态灰阶在任何主题下都像没上色。 */
 

@@ -1,5 +1,4 @@
-import { bigTextWidth } from './bigfont.js'
-import { WHALE_BOX_WIDTH } from './splashLayout.js'
+import { resolveSplashTitle, WHALE_BOX_WIDTH, type SplashTitleTier } from './splashLayout.js'
 import { WHALE_ART_ROWS } from './splashArtRows.js'
 import type { SplashFont } from './splashFonts.js'
 
@@ -51,8 +50,6 @@ const DEFAULT_ART_ROWS = WHALE_ART_ROWS
  * 槽高就是大字块的行数。两处一漂移，预算就重新和渲染分叉。
  */
 export const BIG_TITLE_ROWS = 11
-/** 只留文字的档位：一行纯标题。 */
-const PLAIN_TITLE_ROWS = 1
 
 /** 输入框卡片占的行数：边框 2 + 输入 1（第三版：参数行移出框外）。 */
 export const CARD_ROWS = 3
@@ -113,6 +110,10 @@ export interface LaunchpadLayout {
   readonly showBigTitle: boolean
   /** 大字放不下、立绘也放不下：退化成一行纯文字标题。 */
   readonly showPlainTitle: boolean
+  /** 块体标题的缩小档（两行全尺寸 / 紧凑 / 单行 / 单行紧凑 / 单行迷你 / 纯文字）。 */
+  readonly titleTier: SplashTitleTier
+  /** 块体标题占的行数（两行 = 2×字高+1，单行 = 字高，纯文字 = 1）。 */
+  readonly titleRows: number
   /** 头部整块是否渲染。 */
   readonly showHero: boolean
   /** 键帽按钮行（框下成组行的第二行，右对齐）。 */
@@ -167,13 +168,13 @@ export function resolveLaunchpadLayout(
   },
 ): LaunchpadLayout {
   const { font } = options
-  // 与 resolveSplashLayout 同一套阈值：末尾那一格字距也算进去，否则恰好卡阈值
-  // 时 Ink 会把最后一个字形换成省略号。品牌与节日词对按两行中较宽者判断。
-  const titleWidth = Math.max(
-    bigTextWidth(font, font.tagline.top, font.tagline.topKerning) + font.tagline.topKerning,
-    bigTextWidth(font, font.tagline.bottom, font.tagline.bottomKerning) + font.tagline.bottomKerning,
-  )
-  const showBigTitle = columns >= titleWidth
+  // 与 resolveSplashLayout 同一套宽度判定：块体标题逐级缩小（两行全尺寸 →
+  // 两行紧凑 → 单行 → 单行紧凑 → 单行迷你），只有 <40 列才纯文字。
+  // **不把整屏行数传进去**：矮屏由下面的 stage 阶梯整块撤（立绘 → …），
+  // 若这里也按总行数判纯文字，阶梯会先撤成「大字」却画成纯文字，档位与
+  // 预算自相矛盾。极矮终端（LogoV2 渲染层）仍会按 <14 行走纯文字。
+  const title = resolveSplashTitle(columns, { font })
+  const showBigTitle = title.tier !== 'plain'
   const artBox = WHALE_BOX_WIDTH
   const wantsArt = options.whale || options.whaleGirl === true
   // 上下排布：立绘只看自己放不放得下，不再和词标抢同一行的宽度。
@@ -184,7 +185,7 @@ export function resolveLaunchpadLayout(
   // 上下排布时头部 = 立绘 + 间隔 1 + 大字；退化档位取各自实际行数。
   // 立绘行数按**当天上场的形态**算（鲸鱼 13 / 娘与吉祥物 15），不写死。
   const artRows = showWhale ? (options.artRows ?? DEFAULT_ART_ROWS) : 0
-  const titleRows = showBigTitle ? BIG_TITLE_ROWS : PLAIN_TITLE_ROWS
+  const titleRows = title.rows
   const heroRows = showHero ? (artRows > 0 ? artRows + 1 + titleRows : titleRows) : 0
   // 头部整块（含根盒 marginTop）实际占的行数：阶梯与 totalRows 都按它算。
   const heroBlockRows = showHero ? heroRows + HERO_TOP_MARGIN : 0
@@ -247,6 +248,8 @@ export function resolveLaunchpadLayout(
     showWhale: showWhale && !dropArt,
     showBigTitle,
     showPlainTitle: showBigTitle ? false : showPlainTitle || dropArt,
+    titleTier: title.tier,
+    titleRows,
     showHero,
     showHints,
     showTip,

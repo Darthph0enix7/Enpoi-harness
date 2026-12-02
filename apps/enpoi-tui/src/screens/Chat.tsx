@@ -2038,7 +2038,6 @@ export function Chat({
   // a ref keeps this identity-stable callback fresh anyway.
   const sidePanelRef = React.useRef<{
     split: boolean
-    overlay: boolean
     enabledPanelIds: readonly string[]
     openPanel: (id: string, opts?: { focus?: boolean }) => void
     /** 切到整屏前把键盘交还聊天：从整屏返回时不会**落在面板里**吞掉输入。 */
@@ -2050,7 +2049,7 @@ export function Chat({
     const sidePanel = sidePanelRef.current
     // Split mode: open the jobs side panel at the requested job (the focus
     // lane carries the id; a fresh nonce refocuses even for the same id).
-    if (sidePanel !== null && (sidePanel.split || sidePanel.overlay) && sidePanel.enabledPanelIds.includes('jobs')) {
+    if (sidePanel !== null && sidePanel.split && sidePanel.enabledPanelIds.includes('jobs')) {
       if (typeof focusId === 'string' && focusId !== '') jobsFocusStore.request(focusId)
       sidePanel.openPanel('jobs', { focus: true })
       return
@@ -2074,7 +2073,7 @@ export function Chat({
    *  dashboard ↔ detail 二级路由自己管）；窄屏 / inline 保留整屏形态。 */
   const openSubagentDashboard = React.useCallback((): void => {
     const sidePanel = sidePanelRef.current
-    if (sidePanel !== null && (sidePanel.split || sidePanel.overlay) && sidePanel.enabledPanelIds.includes('agents')) {
+    if (sidePanel !== null && sidePanel.split && sidePanel.enabledPanelIds.includes('agents')) {
       sidePanel.openPanel('agents', { focus: true })
       return
     }
@@ -2113,7 +2112,7 @@ export function Chat({
   const exitAgentView = React.useCallback((source: AgentViewSource): void => {
     setAgentView(null)
     const sidePanel = sidePanelRef.current
-    const panelReturn = (sidePanel !== null && (sidePanel.split || sidePanel.overlay) && sidePanel.enabledPanelIds.includes('agents'))
+    const panelReturn = (sidePanel !== null && sidePanel.split && sidePanel.enabledPanelIds.includes('agents'))
     if (source.kind === 'agents-dashboard') {
       if (source.panel === true && panelReturn) sidePanel.openPanel('agents', { focus: true })
       else setSubagentDashboardOpen(true)
@@ -5343,7 +5342,7 @@ export function Chat({
    * 的同一条静默路径）。
    */
   const btwPanelOnScreen =
-    sidePanel.enabledPanelIds.includes('btw') && (sidePanel.split || sidePanel.overlay) && sidePanel.activePanelId === 'btw'
+    sidePanel.enabledPanelIds.includes('btw') && sidePanel.split && sidePanel.activePanelId === 'btw'
   /**
    * 浮层是否真的占着屏幕（因而可以接管输入）。渲染门与所有「让位 / 暂停
    * 输入」的判定都读这一个值：`btwOverlayOpen` 只是「想要浮层」，分栏重新
@@ -8256,9 +8255,6 @@ export function Chat({
           左栏拿到 chatColumns 的 TerminalSizeContext 覆盖与出血边界。 */}
       <SidePanelLayout
         geometry={sidePanel.geometry}
-        overlay={sidePanel.overlay
-          ? { chat: Math.max(0, terminalColumns - sidePanel.overlayColumns), panel: sidePanel.overlayColumns }
-          : null}
         focus={sidePanel.focus}
         onActivateChat={sidePanel.focusChat}
         onActivatePanel={sidePanel.focusPanel}

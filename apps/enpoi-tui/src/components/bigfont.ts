@@ -30,7 +30,7 @@ export interface GlyphMetrics {
 const WORD_GAP = 2
 /** 扫光窗口宽度（列）。 */
 const SWEEP_WINDOW = 8
-/** 一行字画几行。 */
+/** 字体表的默认行数；派生的小号字体（窄终端阶梯）自带更少的行。 */
 const ROWS = 5
 
 const esc = (rgb: Rgb): string => foregroundOpenCode(`rgb(${rgb.r},${rgb.g},${rgb.b})`)
@@ -97,7 +97,10 @@ export function renderBigText(
   const pulse = (Math.sin(time / (stepMs * 2)) + 1) / 2
 
   const rows: string[] = []
-  for (let row = 0; row < ROWS; row++) {
+  // 内置款都是 5 行；窄终端阶梯派生的紧凑款带 3 行、迷你款带 2 行，
+  // 字形与 fallback 的行数就是画布行数（两者恒等，见 splashFonts 契约）。
+  const rowCount = font.fallback.length > 0 ? font.fallback.length : ROWS
+  for (let row = 0; row < rowCount; row++) {
     let out = ''
     let current = ''
     let x = 0

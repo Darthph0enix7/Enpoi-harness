@@ -343,8 +343,8 @@ export function StatusLine({
    *  footer this seam found: no extra Box, no gap, no flex change. */
   pluginFields?: readonly TuiStatusFieldEntry[]
   /** A clickable right-edge tab for the side panel. Always supplied (except
-   *  the minimal UI): below the split threshold it opens the compact drawer,
-   *  so Ctrl+B is never a dead control. */
+   *  the minimal UI): below the split threshold it notifies the user to widen
+   *  the terminal (there is no drawer), so Ctrl+B is never a dead control. */
   sidePanelTab?: {
     readonly open: boolean
     readonly onToggle: () => void
@@ -922,7 +922,8 @@ const selectionBadge = formatSelectionBadge(channel.selection)
       : null
 
   // A side-panel tab is the row's right edge: last in and drop-late. It is
-  // present at every width now that the narrow layout opens a drawer.
+  // present at every width; below the split threshold it explains how to
+  // bring the panel back instead of painting a drawer.
   const panelTabPart: FieldPart | undefined = sidePanelTab === undefined
     ? undefined
     : {

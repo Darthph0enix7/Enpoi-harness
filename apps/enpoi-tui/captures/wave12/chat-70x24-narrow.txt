@@ -1,0 +1,24 @@
+
+
+  ✦ ENPOI Harness  v0.1.0-enpoi.1
+           █████  ██╗  █╗  ████╗   ████╗    █╗
+           █╔═╝   █║╚█╗█║  █╔══╝  █║  ██    █║
+           ═════  ╚╝ ╚══╝  ═╝      ════╝    ╚╝
+
+   █╗ ██   ████╗   ████╗  ██╗  █╗  █████   █████   █████
+   █╔═██   █╔═██   █╔═██  █║╚█╗█║  █╔═╝    ═══██   ═══██
+   ═╝ ╚═   ═╝ ╚═   ═╝ ╚═  ╚╝ ╚══╝  ═════   ═════   ═════
+  Free
+  /home/adam/tui-12-rt/workspace
+  Tip: /restart relaunches the process and resumes this session · /ti…
+
+    Explore the uncharted!
+
+
+  ╭────────────────────────────────────────────────────────────────╮
+  Sessions ❯                                                       ⛶
+
+  ╰────────────────────────────────────────────────────────────────╯
+   Free · Orchestrator · Workspace Write · workspace       ▸ Ctrl+B
+
+
