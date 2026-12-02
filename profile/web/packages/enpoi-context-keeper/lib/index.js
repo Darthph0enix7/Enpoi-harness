@@ -581,10 +581,15 @@ function keeperEnabled(ctx) {
     return true;
   }
 }
-var DEFAULT_KEEPER_ROUTE = { provider: "kilo", model: "baidu/ernie-5.5-flash-preview:free" };
+var DEFAULT_KEEPER_ROUTE = {
+  provider: "kilo",
+  model: "baidu/ernie-5.5-flash-preview:free",
+  chain: "free"
+};
 var Config = Schema.object({
   provider: live(Schema.string().default(DEFAULT_KEEPER_ROUTE.provider)),
   model: live(Schema.string().default(DEFAULT_KEEPER_ROUTE.model)),
+  chain: live(Schema.string().default(DEFAULT_KEEPER_ROUTE.chain)),
   fallbackProvider: live(Schema.string()),
   fallbackModel: live(Schema.string()),
   leaseMs: live(Schema.number().default(45e3)),
@@ -745,20 +750,20 @@ function resolveKeeperRoute(ctx, config) {
     const entry = doc?.personas?.["keeper"];
     const chain = resolveChainSnapshot(ctx, entry?.chain);
     if (chain !== void 0) {
-      const active = entry !== void 0 && entry.provider && entry.model ? {
+      const active2 = entry !== void 0 && entry.provider && entry.model ? {
         provider: entry.provider,
         model: entry.model,
         ...entry.reasoningEffort ? { effort: entry.reasoningEffort } : {}
       } : { ...chain.links[0] };
       const links = [
-        active,
-        ...chain.links.filter((link) => !(link.provider === active.provider && link.model === active.model))
+        active2,
+        ...chain.links.filter((link) => !(link.provider === active2.provider && link.model === active2.model))
       ];
       return {
-        provider: active.provider,
-        model: active.model,
+        provider: active2.provider,
+        model: active2.model,
         ...fallback,
-        ...active.effort ? { reasoningEffort: active.effort } : {},
+        ...active2.effort ? { reasoningEffort: active2.effort } : {},
         chainId: chain.id,
         chainLinks: links
       };
@@ -773,10 +778,20 @@ function resolveKeeperRoute(ctx, config) {
     }
   } catch {
   }
+  const provider = config.provider ?? DEFAULT_KEEPER_ROUTE.provider;
+  const model = config.model ?? DEFAULT_KEEPER_ROUTE.model;
+  const configChain = resolveChainSnapshot(ctx, config.chain);
+  if (configChain === void 0) return { provider, model, ...fallback };
+  const active = { provider, model };
   return {
-    provider: config.provider ?? DEFAULT_KEEPER_ROUTE.provider,
-    model: config.model ?? DEFAULT_KEEPER_ROUTE.model,
-    ...fallback
+    provider,
+    model,
+    ...fallback,
+    chainId: configChain.id,
+    chainLinks: [
+      active,
+      ...configChain.links.filter((link) => !(link.provider === provider && link.model === model))
+    ]
   };
 }
 function keeperAttempts(route) {
