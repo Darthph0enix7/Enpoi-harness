@@ -119,18 +119,25 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
 }
 
 /**
- * The oldest supported Node.js: `import.meta.main` exists since 22.18, so any
- * older runtime would otherwise install and exit without running `runCli`.
+ * The supported Node.js range, mirroring the workspace `engines.node`
+ * (`^24.22.3 || >=26.13.1`). A runtime outside it is unsupported even when it
+ * is newer (Node 25 is not LTS and not covered by CI).
  */
-const MINIMUM_NODE = [22, 19] as const
+const SUPPORTED_NODE = '^24.22.3 || >=26.13.1'
 
-/** Exit loudly when the running Node.js predates the supported floor. */
+/** Whether `process.versions.node` matches the supported engine range. */
+function nodeSupported(version: string): boolean {
+  const [major = 0, minor = 0, patch = 0] = version.split('.').map(Number)
+  if (major === 24) return minor > 22 || (minor === 22 && patch >= 3)
+  if (major === 26) return minor > 13 || (minor === 13 && patch >= 1)
+  return major > 26
+}
+
+/** Exit loudly when the running Node.js is outside the supported range. */
 function assertSupportedNode(): void {
-  const [major = 0, minor = 0] = process.versions.node.split('.').map(Number)
-  const [minimumMajor, minimumMinor] = MINIMUM_NODE
-  if (major > minimumMajor || (major === minimumMajor && minor >= minimumMinor)) return
+  if (nodeSupported(process.versions.node)) return
   process.stderr.write(
-    `dsh: Node.js ${process.versions.node} is unsupported: dsh requires Node.js >=${minimumMajor}.${minimumMinor}\n`,
+    `dsh: Node.js ${process.versions.node} is unsupported: dsh requires ${SUPPORTED_NODE}\n`,
   )
   process.exit(1)
 }
