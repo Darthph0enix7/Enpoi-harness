@@ -2,9 +2,10 @@
  * Launch the vendored ENPOI Harness TUI for `dsh tui`.
  *
  * The TUI is a separate, self-contained client (apps/enpoi-tui) that attaches
- * to an already-running Host over the Remote transport. `dsh tui` keeps the
- * historical profile boot reachable as `dsh --profile tui`; the bare command is
- * routed here so an installed release opens the ENPOI launchpad directly.
+ * to an already-running Host over the Remote transport. `dsh tui` is the one
+ * terminal surface: the old attach-only `tui` profile was removed, so the bare
+ * command is routed here and an installed release opens the ENPOI launchpad
+ * directly.
  * @module @deepseek-ai/dsh/enpoi-tui
  */
 
@@ -38,14 +39,13 @@ export async function runEnpoiTui(args: readonly string[]): Promise<number> {
   const bin = resolveEnpoiTuiBin()
   if (bin === undefined) {
     process.stderr.write(
-      'dsh tui: the ENPOI TUI is not present in this tree. Reinstall the release, ' +
-      'or run `dsh --profile tui` for the attach-only profile client.\n',
+      'dsh tui: the ENPOI TUI is not present in this tree. Reinstall the release.\n',
     )
     return 1
   }
   const child = spawn(process.execPath, [bin, ...args], { stdio: 'inherit', env: process.env })
   return await new Promise<number>((resolveExit, rejectExit) => {
     child.once('error', rejectExit)
-    child.once('close', code => { resolveExit(code ?? 1) })
+    child.once('close', (code) => { resolveExit(code ?? 1) })
   })
 }

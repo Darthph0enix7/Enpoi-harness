@@ -23,11 +23,8 @@ export const PROFILE_TEMPLATES: Record<string, ProfileTemplate> = {
   'sdk-minimal': {
     bundles: ['@deepseek-ai/dsh-sdk-minimal'],
   },
-  // The terminal client: client-only, attaches to an existing Web Host, and
-  // never composes an agent, provider, session writer, or listener.
-  tui: {
-    bundles: ['@deepseek-ai/dsh-tui-app'],
-  },
+  // The terminal surface is the vendored ENPOI TUI (`dsh tui`), not a shipped
+  // profile bundle; the old attach-only `tui` profile/app was removed.
 }
 
 /**
@@ -40,6 +37,9 @@ export const INSTALLATION_OWNED_PROFILE_TUPLES: Readonly<Record<string, readonly
 
 /** Bundles an earlier release shipped and the installation no longer carries; app-boot removes them from profiles. */
 export const RETIRED_BUNDLES: ReadonlySet<string> = new Set([
+  // The attach-only terminal profile was replaced by the vendored ENPOI TUI
+  // (`dsh tui`); remove it from a profile that still lists it.
+  '@deepseek-ai/dsh-tui-app',
   // The Web composition mounts Schedule itself
   // ([upgrade guide](../../../../docs/upgrade-guide/v0.2.0-rc.2/schedule-bundle-retired/guide.md)).
   '@deepseek-ai/dsh-experimental-schedule-bundle',

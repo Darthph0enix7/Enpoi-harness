@@ -55,8 +55,8 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
 
   switch (invocation.mode) {
     case 'profile': {
-      // `dsh tui` opens the vendored ENPOI Harness TUI; `dsh --profile tui`
-      // keeps the historical attach-only profile client reachable.
+      // `dsh tui` opens the vendored ENPOI Harness TUI, the only terminal
+      // surface in this release.
       if (process.argv[2] === 'tui' && invocation.profile === 'tui' && invocation.patches.length === 0 && invocation.fromDefaultProfile === undefined) {
         const { runEnpoiTui } = await import('./enpoi-tui.ts')
         process.exit(await runEnpoiTui(invocation.args))

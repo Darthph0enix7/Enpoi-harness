@@ -115,7 +115,6 @@
     "@deepseek-ai/dsh-tool-web": "workspace:*",
     "@deepseek-ai/dsh-tool-workflow": "workspace:*",
     "@deepseek-ai/dsh-tool-workspace-dependencies": "workspace:*",
-    "@deepseek-ai/dsh-tui-app": "workspace:*",
     "@deepseek-ai/dsh-web-app": "workspace:*",
     "@deepseek-ai/dsh-web-fetch-jina": "workspace:*",
     "@deepseek-ai/dsh-web-search-brave": "workspace:*",

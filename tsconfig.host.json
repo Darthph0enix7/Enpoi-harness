@@ -363,8 +363,6 @@
     { "path": "./packages/host/first-run" },
     { "path": "./packages/boot/config-editor" },
     { "path": "./packages/client/connection/tsconfig.host.json" },
-    { "path": "./packages/client/tui" },
-    { "path": "./packages/bundle/tui-app" },
     { "path": "./packages/skill/skill-office" },
     { "path": "./packages/connector/feishu" },
     { "path": "./packages/skill/tool-workspace-dependencies" },
