@@ -1,6 +1,6 @@
 /** Shared profile package operations used by dsh plugin and the running manager. */
 import { once } from 'node:events'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, mkdtemp, open, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { execa } from 'execa'
@@ -418,9 +418,39 @@ export async function runProfilePnpm(
    * (an observed lingering child with no more output). The line is the run's
    * completion: stop waiting for the process and report success. A short grace
    * lets the final chunk flush before the tree is killed.
+   *
+   * The line can be split across reads, and a locale/wording change can drop
+   * it entirely, so completion is decided from the accumulated tail and from
+   * two structural facts as well: the lockfile was rewritten by this run after
+   * its process exited, or the process exited and output has been idle.
    */
   let completed = false
   let completionTimer: NodeJS.Timeout | undefined
+  let completionWatch: NodeJS.Timeout | undefined
+  let completionTail = ''
+  let lastOutputAt = Date.now()
+  const lockfilePath = join(dir, 'pnpm-lock.yaml')
+  const lockfileStamp = (): number | undefined => {
+    try { return statSync(lockfilePath).mtimeMs } catch { return undefined }
+  }
+  const lockfileBefore = lockfileStamp()
+  const childExited = (): boolean => {
+    const node = child.nodeChildProcess as { exitCode?: number | null } | undefined
+    return node?.exitCode !== undefined && node.exitCode !== null
+  }
+  const markComplete = (): void => {
+    if (completed || control.settled) return
+    completed = true
+    completionTimer = setTimeout(() => { if (!control.settled) child.kill() }, 250)
+  }
+  const completionProbe = (): void => {
+    if (completed || control.settled) return
+    if (PNPM_COMPLETION_LINE.test(completionTail)) { markComplete(); return }
+    if (!childExited()) return
+    const stamp = lockfileStamp()
+    if (stamp !== undefined && stamp !== lockfileBefore) { markComplete(); return }
+    if (Date.now() - lastOutputAt >= 750) markComplete()
+  }
   /** The silence bound: a captured run that stops printing without exiting is terminated, never awaited. */
   const armIdle = (): void => {
     if (control.settled || options.idleTimeoutMs === undefined) return
@@ -440,10 +470,9 @@ export async function runProfilePnpm(
         await writes
         options.onOutput?.(bytes.toString('utf8'), kind)
         append(bytes)
-        if (!completed && PNPM_COMPLETION_LINE.test(bytes.toString('utf8'))) {
-          completed = true
-          completionTimer = setTimeout(() => { if (!control.settled) child.kill() }, 250)
-        }
+        completionTail = (completionTail + bytes.toString('utf8')).slice(-8192)
+        lastOutputAt = Date.now()
+        completionProbe()
       }
     } catch (error) {
       // A reading this call cut short is not a failure the run hit, and the run has
@@ -464,7 +493,14 @@ export async function runProfilePnpm(
   for (const collector of collectors) void collector.catch(() => { /* reported through `failure` and the settled readings */ })
   // Inherited descriptors hand pnpm the terminal, so there is no captured output
   // for a silence bound to observe: it would fire on a healthy run.
-  if (collectors.length > 0) armIdle()
+  if (collectors.length > 0) {
+    armIdle()
+    // Structural completion fallback: a run that lingers without printing the
+    // completion line is still done once its process exited and the lockfile
+    // write or a quiet interval says so.
+    completionWatch = setInterval(completionProbe, 250)
+    completionWatch.unref?.()
+  }
   let exitCode: number
   try {
     await recordRun(dir, { pid: child.pid, grouped })
@@ -476,6 +512,7 @@ export async function runProfilePnpm(
     control.settled = true
     clearTimeout(idleTimer)
     clearTimeout(completionTimer)
+    clearInterval(completionWatch)
     // A stalled run stops its whole tree first, so the caller's rollback and lock
     // release happen only after the scripts it started stopped writing.
     if (control.stalled) await awaitTreeGone({ pid: child.pid, grouped })
@@ -603,6 +640,7 @@ export async function runProfilePnpm(
     control.settled = true
     clearTimeout(idleTimer)
     clearTimeout(completionTimer)
+    clearInterval(completionWatch)
     // This process saw the run end, so no successor has to wait for it.
     await rm(runRecordPath(dir), { force: true })
     await log.close()

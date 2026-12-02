@@ -117,6 +117,11 @@ function result(
 
 /** A child that printed once and never exits on its own: only the silence bound can end it. */
 function silentChild(output: string, exitCode?: number) {
+  return silentChunks([output], exitCode)
+}
+
+/** A child that prints in separate reads and never exits on its own: only the completion line ends it. */
+function silentChunks(chunks: readonly string[], exitCode?: number) {
   const stdout = new PassThrough()
   const stderr = new PassThrough()
   const raw = new EventEmitter()
@@ -128,7 +133,10 @@ function silentChild(output: string, exitCode?: number) {
     exit.resolve({ exitCode, failed: exitCode !== 0 })
     return true
   }
-  stdout.write(output)
+  chunks.forEach((chunk, index) => {
+    if (index === 0) stdout.write(chunk)
+    else setTimeout(() => { stdout.write(chunk) }, index * 5)
+  })
   return Object.assign(exit.promise, { stdout, stderr, kill, nodeChildProcess: raw })
 }
 
@@ -888,6 +896,16 @@ it('settles a run whose pipes stay open past the process exit', async () => {
   // The pipes never ended on their own, so the run settled by cutting them here.
   expect(child.stdout.destroyed).toBe(true)
   expect(child.stderr.destroyed).toBe(true)
+  expect(outcome.timedOut).toBeUndefined()
+})
+
+it('recognises a completion line split across reads and stops a lingering child', async () => {
+  const { context } = fixture()
+  command.run.mockImplementationOnce(() => silentChunks(['Done in ', '1s using pnpm\n']))
+  const outcome = await runProfilePnpm(context, ['add', './extra'], {
+    execution: 'service', outputBytes: 100, idleTimeoutMs: 2_000, activateNewBundles: false,
+  })
+  expect(outcome).toMatchObject({ exitCode: 0 })
   expect(outcome.timedOut).toBeUndefined()
 })
 

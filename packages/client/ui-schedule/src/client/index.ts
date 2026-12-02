@@ -225,26 +225,45 @@ export function apply(ctx: ClientContext): void {
     // New and every recommendation open a new conversation with a request in its
     // composer, appended to the draft of a reused blank conversation.
     // Automation authoring belongs to the creator seat: it is the only seat with
-    // the `schedule_*` tools. Read the roster once at mount and remember whether
-    // this deployment has that seat; a click then opens immediately, and an
-    // Upstream deployment without it keeps the configured default.
-    let automationPreset: string | undefined
-    void (async () => {
-      try {
-        const result = await ctx.remote.agentPresets.list()
-        if (result.ok && result.value.presets.some(preset => preset.id === AUTOMATION_PRESET)) {
-          automationPreset = AUTOMATION_PRESET
+    // the `schedule_*` tools. Read the roster once at mount and keep the promise
+    // plus its result; a click before the read settles waits for it (and reuses
+    // the same read) instead of opening the default Session. An Upstream roster
+    // without the seat keeps the configured default.
+    let rosterRead: Promise<string | undefined> | undefined
+    let rosterSettled = false
+    let rosterPreset: string | undefined
+    const createRosterRead = (): Promise<string | undefined> => {
+      rosterRead ??= (async () => {
+        try {
+          const result = await ctx.remote.agentPresets.list()
+          if (result.ok && result.value.presets.some(preset => preset.id === AUTOMATION_PRESET)) {
+            return AUTOMATION_PRESET
+          }
+        } catch (_error: unknown) {
+          // No roster: the default Session is the only safe target.
         }
-      } catch (_error: unknown) {
-        // No roster: the default Session is the only safe target.
-      }
-    })()
-    const startWithPrompt = (prompt: string): void => {
+        return undefined
+      })().then((preset) => {
+        rosterSettled = true
+        rosterPreset = preset
+        return preset
+      })
+      return rosterRead
+    }
+    void createRosterRead()
+    const openWithPrompt = (preset: string | undefined, prompt: string): void => {
       ctx.uiWorkspace.startSession(undefined, {
         prompt,
         whenDraftExists: 'append',
-        ...(automationPreset === undefined ? {} : { agentPreset: automationPreset }),
+        ...(preset === undefined ? {} : { agentPreset: preset }),
       })
+    }
+    const startWithPrompt = (prompt: string): void => {
+      if (rosterSettled) {
+        openWithPrompt(rosterPreset, prompt)
+        return
+      }
+      void createRosterRead().then((preset) => { openWithPrompt(preset, prompt) })
     }
     yield ctx.slots.inject('main', () => ctx.slots.register({
       name: 'main',

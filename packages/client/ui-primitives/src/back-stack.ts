@@ -46,6 +46,15 @@ export class BackStack {
   private currentDepth = 0
   private sequence = 0
   private listening = false
+  /**
+   * Depths this stack stepped back to programmatically, in call order. The
+   * `history.back()` that closes a surface is asynchronous, so a surface
+   * opened in the same commit as that close pushes a new record before the
+   * echo arrives; without this queue the echo would pop the new surface. An
+   * entry older than a moment is a stale record (a pushState may cancel the
+   * pending traversal), so it is discarded rather than swallowing a real back.
+   */
+  private echoDepths: { depth: number; at: number }[] = []
 
   /**
    * Open a surface: push its history record and register its dismissal.
@@ -93,6 +102,7 @@ export class BackStack {
   clear(): void {
     this.entries = []
     this.currentDepth = 0
+    this.echoDepths = []
     this.detach()
   }
 
@@ -105,6 +115,7 @@ export class BackStack {
     // steps off the current history position.
     if (index !== this.entries.length) return
     this.currentDepth -= 1
+    this.echoDepths.push({ depth: this.currentDepth, at: Date.now() })
     window.history.back()
   }
 
@@ -114,7 +125,23 @@ export class BackStack {
     const record = typeof state === 'object' && state !== null ? state as Record<string, unknown> : undefined
     const rawDepth = record?.[BACK_SURFACE_DEPTH_KEY]
     const nextDepth = typeof rawDepth === 'number' ? rawDepth : 0
-    if (nextDepth === this.currentDepth) return // echo of this stack's own history.back()
+    while (this.echoDepths.length > 0) {
+      const head = this.echoDepths[0]
+      if (head === undefined || Date.now() - head.at <= 1000) break
+      this.echoDepths.shift()
+    }
+    const echo = this.echoDepths[0]
+    if (nextDepth === this.currentDepth) {
+      if (echo !== undefined && echo.depth === nextDepth) this.echoDepths.shift()
+      return // echo of this stack's own history.back()
+    }
+    // The arrival of a record this stack stepped back to. It can land after a
+    // surface opened in the same commit pushed its own record, so it must not
+    // dismiss that newer surface.
+    if (echo !== undefined && nextDepth === echo.depth) {
+      this.echoDepths.shift()
+      return
+    }
     if (nextDepth > this.currentDepth) {
       this.currentDepth = nextDepth // forward: the surface the record belonged to stays closed
       return

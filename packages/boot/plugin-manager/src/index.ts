@@ -1182,6 +1182,16 @@ export class PluginManager extends TypertRemoteService {
       if (result.packageResult.exitCode !== 0 || result.packageResult.timedOut === true) {
         throw new Error(result.packageResult.output)
       }
+      // `pnpm remove` can leave a local/linked package's node_modules entry (a
+      // stale `node_modules/@local/<name>` symlink after a retried install)
+      // behind. Once the manifest no longer declares the dependency, the entry
+      // is not install state: remove it so the next install starts clean.
+      try {
+        const after = readProfileManifest('dsh', this.profile.dir)
+        const declared = (['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'] as const)
+          .some(field => Object.hasOwn((after as Record<string, unknown>)[field] ?? {}, name))
+        if (!declared) await rm(join(this.profile.dir, 'node_modules', name), { recursive: true, force: true })
+      } catch { /* a destroyed profile is pnpm's error to report, not this cleanup's */ }
       this.installedFrom.delete(name)
       Object.assign(result, await this.configure(() => this.publishAndReload()))
     }, { stage: 'remove', target: name }, 'remove')

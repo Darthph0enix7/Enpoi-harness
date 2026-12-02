@@ -429,10 +429,14 @@ describe('ui-schedule browser half', () => {
       expect(chip.hooks.catalog).toBe(body.hooks.catalog)
       const panel = injectedFace(ctx.slots.entries('main')[0]!, undefined as never) as TaskManagerInjected
       expect(Object.keys(managerLocales).sort()).toEqual(['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh'])
+      let calls = 0
       for (const [language, dictionary] of Object.entries(managerLocales)) {
         expect(dictionary['host.createPrompt']).not.toContain('\n')
         ctx.locale.setLocale(language)
         panel.onNewTask()
+        calls += 1
+        // The roster read is shared: the first click waits for it, later ones reuse it.
+        await vi.waitFor(() => expect(startSession).toHaveBeenCalledTimes(calls))
         expect(startSession).toHaveBeenLastCalledWith(undefined, {
           prompt: dictionary['host.createPrompt'], whenDraftExists: 'append',
         })
@@ -461,16 +465,47 @@ describe('ui-schedule browser half', () => {
     await fiber.await()
     try {
       const panel = injectedFace(ctx.slots.entries('main')[0]!, undefined as never) as TaskManagerInjected
+      let calls = 0
       for (const dictionary of Object.values(managerLocales)) {
         const prompts = Object.entries(dictionary).filter(([key]) => key.startsWith('recommend.') && key.endsWith('.prompt'))
         expect(prompts).toHaveLength(8)
         for (const [, prompt] of prompts) {
           expect(prompt).not.toContain('\n')
           panel.onUseRecommendation(prompt)
+          calls += 1
+          await vi.waitFor(() => expect(startSession).toHaveBeenCalledTimes(calls))
           expect(startSession).toHaveBeenLastCalledWith(undefined, { prompt, whenDraftExists: 'append' })
         }
       }
       expect(startSession).toHaveBeenCalledTimes(64)
+    } finally {
+      await fiber.dispose()
+      owner()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('waits for the preset roster instead of opening the default Session on an early click', async () => {
+    const deferred = Promise.withResolvers<{ ok: true; value: { presets: { id: string }[] } }>()
+    const ctx = await baseContext({ $on: () => () => {}, agentPresets: { list: () => deferred.promise } })
+    const owner = ctx.slots.register({
+      name: 'root',
+      children: { main: { kind: 'keyed', scope: 'root' } },
+    } as never, Empty)
+    const startSession = vi.spyOn(ctx.uiWorkspace, 'startSession')
+    const fiber = ctx.plugin({ inject: [...inject], apply })
+    await fiber.await()
+    try {
+      const panel = injectedFace(ctx.slots.entries('main')[0]!, undefined as never) as TaskManagerInjected
+      panel.onNewTask()
+      // The roster has not answered: no default Session may be opened yet.
+      await Promise.resolve()
+      expect(startSession).not.toHaveBeenCalled()
+      deferred.resolve({ ok: true, value: { presets: [{ id: 'creator' }] } })
+      await vi.waitFor(() => expect(startSession).toHaveBeenCalledTimes(1))
+      expect(startSession).toHaveBeenLastCalledWith(undefined, {
+        prompt: expect.any(String), whenDraftExists: 'append', agentPreset: 'creator',
+      })
     } finally {
       await fiber.dispose()
       owner()

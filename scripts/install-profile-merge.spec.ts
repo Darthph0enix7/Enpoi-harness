@@ -488,6 +488,71 @@ describe('shipped-default three-way upgrade', () => {
     expect(readFileSync(live, 'utf8')).toContain('plan: standard')
     expect(readFileSync(live, 'utf8')).not.toContain('plan: upgraded')
   })
+
+  const PRESET_PREVIOUS = `- insert:
+    - id: preset-creator
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: creator
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              suffix: |-
+                Old persona text.
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+`
+  const PRESET_LIVE = PRESET_PREVIOUS.replace('Old persona text.', 'Operator persona text.')
+  const PRESET_SHIPPED = PRESET_PREVIOUS
+    .replace('Old persona text.', 'New shipped persona text.')
+    .replace('          - id: tool-bash\n', "          - id: tool-schedule\n            name: '@deepseek-ai/dsh-tool-schedule'\n          - id: tool-bash\n")
+
+  it('delivers a new shipped nested plugin row into a preset whose persona was edited', () => {
+    const previous = fixture('preset-previous.patch.yml', PRESET_PREVIOUS)
+    const shipped = fixture('preset-next.patch.yml', PRESET_SHIPPED)
+    const live = fixture('preset-live.patch.yml', PRESET_LIVE)
+    expect(runPatchMerge(shipped, live, {
+      PREVIOUS_SHIPPED_PATCH: previous, SHIPPED_DEFAULTS_FILE: join(root, 'defaults-preset.json'),
+    }).status).toBe(0)
+    const merged = readFileSync(live, 'utf8')
+    // The operator's field edit wins...
+    expect(merged).toContain('Operator persona text.')
+    expect(merged).not.toContain('New shipped persona text.')
+    expect(merged).not.toContain('Old persona text.')
+    // ...while the newly shipped nested row still arrives in the same preset.
+    expect(merged).toContain('id: tool-schedule')
+    const defaults = JSON.parse(readFileSync(join(root, 'defaults-preset.json'), 'utf8')) as { entries: Record<string, string> }
+    expect(Object.keys(defaults.entries).some(key => key.includes('tool-schedule'))).toBe(true)
+  })
+
+  it('upgrades an untouched nested field and adds a new nested row in the same pass', () => {
+    const previous = fixture('preset-untouched-previous.patch.yml', PRESET_PREVIOUS)
+    const shipped = fixture('preset-untouched-next.patch.yml', PRESET_SHIPPED)
+    const live = fixture('preset-untouched-live.patch.yml', PRESET_PREVIOUS)
+    expect(runPatchMerge(shipped, live, {
+      PREVIOUS_SHIPPED_PATCH: previous, SHIPPED_DEFAULTS_FILE: join(root, 'defaults-preset-untouched.json'),
+    }).status).toBe(0)
+    const merged = readFileSync(live, 'utf8')
+    expect(merged).toContain('New shipped persona text.')
+    expect(merged).toContain('id: tool-schedule')
+  })
+
+  it('never wipes the fingerprint baseline when the shipped patch is empty or malformed', () => {
+    const previous = fixture('baseline-previous.patch.yml', SHIPPED)
+    const live = fixture('baseline-live.patch.yml', SHIPPED)
+    const defaults = join(root, 'defaults-empty-shipped.json')
+    writeFileSync(defaults, `${JSON.stringify({ version: 1, entries: { 'row:subagent': 'recorded-hash' } }, null, 2)}\n`)
+    const before = readFileSync(defaults, 'utf8')
+    // A non-empty file with no parsable top-level entry (comments only).
+    const shipped = fixture('baseline-empty.patch.yml', '# no rows here\n')
+    const result = runPatchMerge(shipped, live, {
+      PREVIOUS_SHIPPED_PATCH: previous, SHIPPED_DEFAULTS_FILE: defaults,
+    })
+    expect(result.status).toBe(0)
+    expect(readFileSync(defaults, 'utf8')).toBe(before)
+    expect(readFileSync(live, 'utf8')).toBe(SHIPPED)
+  })
 })
 
 describe('profile tree shipped-default refresh', () => {
@@ -514,6 +579,35 @@ describe('profile tree shipped-default refresh', () => {
     expect(readFileSync(join(live, 'scripts/hook.mjs'), 'utf8')).toBe('operator edit')
     expect(readdirSync(join(live, 'scripts')).some(name => name.startsWith('hook.mjs.dsh-shipped-'))).toBe(true)
     expect(readFileSync(join(live, '.shipped-files.tsv'), 'utf8')).toContain('skills/demo/SKILL.md')
+  })
+
+  it('takes the generated-file pattern list from the shipped manifest', () => {
+    const previous = join(root, 'generated-previous')
+    const shipped = join(root, 'generated-shipped')
+    const live = join(root, 'generated-live')
+    writeTree(previous, {
+      'generated-paths.txt': 'generated/*\n',
+      'generated/plugin.js': 'old generated output',
+      'skills/demo/SKILL.md': 'old skill',
+    })
+    writeTree(shipped, {
+      'generated-paths.txt': 'generated/*\n',
+      'generated/plugin.js': 'new generated output',
+      'skills/demo/SKILL.md': 'new skill',
+    })
+    writeTree(live, {
+      'generated/plugin.js': 'operator touched a generated file',
+      'skills/demo/SKILL.md': 'operator edit',
+    })
+    const result = runBash(
+      'copy_profile_tree "$SHIPPED" "$LIVE" refresh 2>&1', shipped, live,
+      { PREVIOUS_SHIPPED_PROFILE: previous },
+    )
+    expect(result.status).toBe(0)
+    // The manifest-declared generated path always follows the release...
+    expect(readFileSync(join(live, 'generated/plugin.js'), 'utf8')).toBe('new generated output')
+    // ...while ordinary shipped content still honours the operator edit.
+    expect(readFileSync(join(live, 'skills/demo/SKILL.md'), 'utf8')).toBe('operator edit')
   })
 })
 

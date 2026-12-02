@@ -120,6 +120,25 @@ describe('BackStack', () => {
     expect(dismiss).not.toHaveBeenCalled()
   })
 
+  it('does not dismiss a surface opened in the same commit as a programmatic close', () => {
+    const stack = new BackStack()
+    const sheet = vi.fn()
+    const panel = vi.fn()
+    const sheetOff = stack.register('sheet', sheet)
+    // The More-sheet selection closes the sheet and opens a panel in one commit.
+    sheetOff()
+    stack.register('panel', panel)
+    // The sheet's asynchronous history.back() echo lands now, below the panel.
+    dispatchState(null)
+    expect(sheet).not.toHaveBeenCalled()
+    expect(panel).not.toHaveBeenCalled()
+    expect(stack.depth()).toBe(1)
+    // A real back press then closes the panel.
+    dispatchState(null)
+    expect(panel).toHaveBeenCalledTimes(1)
+    expect(stack.depth()).toBe(0)
+  })
+
   it('dismisses the top surface through dismissTop and steps off its record', () => {
     const stack = new BackStack()
     expect(stack.dismissTop()).toBe(false)

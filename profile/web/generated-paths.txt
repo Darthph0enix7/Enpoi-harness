@@ -1,0 +1,18 @@
+# Build outputs the profile owns, not operator content.
+#
+# `copy_profile_tree` reads this manifest instead of a hard-coded list: on
+# update every path matching one of these shell globs always follows the
+# shipped copy, even when the live bytes differ (a stale bundle, fingerprint
+# map, or dependency hash is never "operator content"). One glob per line;
+# blank lines and `#` comments are ignored.
+#
+# Keep this list in step with what profile/web/build-plugins.sh and the
+# TypeScript producers emit.
+lib
+lib/*
+*/lib
+*/lib/*
+*.tsbuildinfo
+.bundle-fingerprints.json
+.pnpm-deps.hash
+.dsh-foreign-links

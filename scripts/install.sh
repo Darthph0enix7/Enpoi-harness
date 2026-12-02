@@ -3081,11 +3081,24 @@ copy_profile_tree() { # src dst mode(seed|refresh)
   # baseline the live file is kept, never clobbered.
   local src="$1" dst="$2" mode="${3:-seed}" rel d copied=0 last_note hb_interval
   local manifest="$dst/.shipped-files.tsv" want have base ts backup always_copy next_manifest
-  local file_hash
+  local file_hash generated_patterns rel_pattern
   next_manifest="$manifest.tmp.$$"
   : > "$next_manifest" 2>/dev/null || next_manifest=""
   hb_interval="$(heartbeat_interval)"
   last_note="$SECONDS"
+  # Generated build outputs are declared in one shipped manifest, so a new
+  # generated path cannot silently be mistaken for operator content. An old
+  # tree without the manifest keeps the historical defaults.
+  generated_patterns=""
+  if [ -f "$src/generated-paths.txt" ]; then
+    while IFS= read -r rel || [ -n "$rel" ]; do
+      rel="${rel%%#*}"
+      rel="$(printf '%s' "$rel" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+      [ -n "$rel" ] && generated_patterns="$generated_patterns $rel"
+    done < "$src/generated-paths.txt"
+  fi
+  [ -n "$generated_patterns" ] \
+    || generated_patterns="lib lib/* */lib */lib/* *.tsbuildinfo .bundle-fingerprints.json .pnpm-deps.hash .dsh-foreign-links"
   while IFS= read -r -d '' rel; do
     rel="${rel#./}"
     copied=$((copied + 1))
@@ -3145,11 +3158,15 @@ copy_profile_tree() { # src dst mode(seed|refresh)
     else
       mkdir -p "$(dirname "$d")" || return 1
       # Build outputs and bookkeeping describe this installation, not operator
-      # content: they always follow the shipped copy.
-      case "$rel" in
-        lib|lib/*|*/lib|*/lib/*|*.tsbuildinfo|.bundle-fingerprints.json|.pnpm-deps.hash|.dsh-foreign-links) always_copy=1;;
-        *) always_copy=0;;
-      esac
+      # content: they always follow the shipped copy. The glob list comes from
+      # the shipped generated-paths.txt manifest.
+      always_copy=0
+      for rel_pattern in $generated_patterns; do
+        case "$rel" in
+          $rel_pattern) always_copy=1; break;;
+        esac
+      done
+      unset rel_pattern
       want="$(sha256_of "$src/$rel" 2>/dev/null || true)"
       if [ "$mode" = refresh ] && [ "$always_copy" = 0 ] && [ -f "$d" ] && ! cmp -s "$src/$rel" "$d"; then
         have="$(sha256_of "$d" 2>/dev/null || true)"
@@ -3356,6 +3373,153 @@ const contentLength = (lines) => {
 }
 const digest = (lines) => crypto.createHash('sha256')
   .update(lines.slice(0, contentLength(lines)).join('\n')).digest('hex')
+const indentOf = (line) => /^[ ]*/.exec(line)[0].length
+// A block scalar (`prefix: |-`, `suffix: >-`) is one leaf value: its body must
+// never be parsed as child fields, even when prompt text lines up with an
+// indentation that would otherwise look structural.
+const blockScalar = (line) => /:\s*[|>][+-]?\s*$/.test(line)
+const entryStart = (line) => {
+  const text = line.trimStart()
+  return /^-(?:\s|$)/.test(text) || /^[A-Za-z0-9_@./-]+:/.test(text)
+}
+
+function entryKey(lines, index) {
+  const first = lines[0] ?? ''
+  const text = first.trimStart()
+  const id = /^-\s+id:\s*(\S+)/.exec(text)
+  if (id !== null) return `id:${id[1]}`
+  if (/^-\s+insert:/.test(text)) {
+    const childIndent = indentOf(first) + 2
+    for (let i = 1; i < lines.length; i += 1) {
+      if (indentOf(lines[i]) !== childIndent) continue
+      const nested = /^-\s+id:\s*(\S+)/.exec(lines[i].trimStart())
+      if (nested !== null) return `insert:${nested[1]}`
+    }
+    return `insert:#${index}`
+  }
+  const key = /^([A-Za-z0-9_@./-]+):/.exec(text)
+  if (key !== null) return `key:${key[1]}`
+  return `scalar:#${index}`
+}
+
+/**
+ * Split one block (header line plus body) into its direct children at the next
+ * indentation level. Entry lines keep their exact bytes; trailing trivia of the
+ * last entry moves to `tail` so a newly shipped child can be inserted before it.
+ */
+function splitChildren(lines) {
+  const header = lines[0] ?? ''
+  const childIndent = indentOf(header) + 2
+  const prefix = []
+  const entries = []
+  let current = null
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (trivia(line)) {
+      if (current === null) prefix.push(line)
+      else current.lines.push(line)
+      continue
+    }
+    if (indentOf(line) === childIndent && entryStart(line)) {
+      if (current !== null) entries.push(current)
+      current = { key: '', lines: [line] }
+    } else if (current !== null) current.lines.push(line)
+    else prefix.push(line)
+  }
+  if (current !== null) entries.push(current)
+  entries.forEach((entry, index) => { entry.key = entryKey(entry.lines, index) })
+  let tail = []
+  if (entries.length > 0) {
+    const last = entries[entries.length - 1]
+    let keep = last.lines.length
+    while (keep > 1 && trivia(last.lines[keep - 1])) keep -= 1
+    if (keep < last.lines.length) {
+      tail = last.lines.slice(keep)
+      last.lines = last.lines.slice(0, keep)
+    }
+  }
+  return { header, prefix, entries, tail }
+}
+
+function childInfo(lines) {
+  if (blockScalar(lines[0] ?? '')) return { structural: false, split: null }
+  const split = splitChildren(lines)
+  return { structural: split.entries.length > 0, split }
+}
+
+/** Record a fingerprint for every node and nested field of one shipped unit. */
+function collectHashes(key, lines, out) {
+  out[key] = digest(lines)
+  const info = childInfo(lines)
+  if (!info.structural) return
+  for (const child of info.split.entries) collectHashes(`${key}>${child.key}`, child.lines, out)
+}
+
+/**
+ * Three-way merge of one hierarchical node. The baseline is a fingerprint map
+ * (`baseHashes`), so an edited field can keep its bytes while untouched sibling
+ * fields and newly shipped nested rows still arrive. Where both sides changed a
+ * leaf, the operator's bytes win and the conflict is logged.
+ */
+function mergeNode(oursLines, theirsLines, key, baseHashes, hasBaseline) {
+  const oursHash = digest(oursLines)
+  const theirsHash = digest(theirsLines)
+  const baseHash = baseHashes[key]
+  if (baseHash !== undefined) {
+    if (oursHash === baseHash) return theirsLines
+    if (theirsHash === baseHash) return oursLines
+  } else if (!hasBaseline) {
+    // No recorded/previous shipped tree: keep every differing byte, the
+    // pre-existing behaviour for an unverifiable document.
+    return oursLines
+  }
+  const ourInfo = childInfo(oursLines)
+  const theirInfo = childInfo(theirsLines)
+  if (!ourInfo.structural || !theirInfo.structural) {
+    if (theirsHash !== oursHash && (baseHash === undefined || theirsHash !== baseHash)) {
+      console.log(`conflict ${key}: kept operator bytes`)
+    }
+    return oursLines
+  }
+  const our = ourInfo.split
+  const their = theirInfo.split
+  const theirByKey = new Map(their.entries.map(entry => [entry.key, entry]))
+  const ourKeys = new Set(our.entries.map(entry => entry.key))
+  const out = [our.header, ...our.prefix]
+  for (const child of our.entries) {
+    const peer = theirByKey.get(child.key)
+    if (peer === undefined) {
+      out.push(...child.lines)
+      continue
+    }
+    out.push(...mergeNode(child.lines, peer.lines, `${key}>${child.key}`, baseHashes, hasBaseline))
+  }
+  for (const child of their.entries) {
+    if (ourKeys.has(child.key)) continue
+    const childKey = `${key}>${child.key}`
+    if (baseHashes[childKey] !== undefined) {
+      // The operator removed this shipped node; never resurrect it.
+      console.log(`kept operator removal ${childKey}`)
+      continue
+    }
+    if (!hasBaseline) continue
+    if (out.length > 0 && !trivia(out[out.length - 1])) out.push('')
+    out.push(...child.lines)
+    console.log(`added ${childKey}`)
+  }
+  out.push(...our.tail)
+  return out
+}
+
+function writeAtomic(path, text) {
+  const tmp = `${path}.tmp.${process.pid}.${Date.now()}`
+  try {
+    fs.writeFileSync(tmp, text)
+    fs.renameSync(tmp, path)
+  } finally {
+    try { fs.unlinkSync(tmp) } catch { /* already renamed */ }
+  }
+}
 
 function parseUnits(text) {
   const lines = text.split('\n')
@@ -3404,6 +3568,13 @@ const shippedText = read(shippedPath)
 const liveText = read(livePath)
 if (shippedText === null || liveText === null) process.exit(0)
 const shipped = parseUnits(shippedText)
+// An empty or structurally unusable shipped document must never replace the
+// recorded baseline with an empty map: the next update would lose the ability
+// to tell an operator edit from a shipped default.
+if (shipped.units.length === 0) {
+  console.error('shipped template parsed to no entries; baseline and live rows left untouched')
+  process.exit(3)
+}
 const live = parseUnits(liveText)
 const previousText = read(previousPath)
 const previous = previousText === null ? null : parseUnits(previousText)
@@ -3424,30 +3595,33 @@ for (const unit of shipped.units) {
   const name = unit.key.slice(separator + 1)
   if (kind === 'row' && OPERATOR_ROWS.has(name)) continue
   if (kind === 'section' && OPERATOR_SECTIONS.has(name)) continue
-  const shippedHash = digest(unit.lines)
-  if (!liveByKey.has(unit.key)) { next[unit.key] = shippedHash; continue }
+  // The baseline is the shipped default the operator last saw: the previous
+  // installed version tree when present (first update after this rule), else
+  // the fingerprints recorded on the last successful run.
+  const baseHashes = {}
+  if (previousByKey.has(unit.key)) collectHashes(unit.key, previousByKey.get(unit.key).lines, baseHashes)
+  for (const [recordedKey, hash] of Object.entries(recorded)) {
+    if (recordedKey === unit.key || recordedKey.startsWith(`${unit.key}>`)) baseHashes[recordedKey] = hash
+  }
+  const hasBaseline = Object.keys(baseHashes).length > 0
+  collectHashes(unit.key, unit.lines, next)
+  if (!liveByKey.has(unit.key)) continue
   const liveUnit = liveByKey.get(unit.key)
-  let baseline = recorded[unit.key]
-  if (baseline === undefined && previousByKey.has(unit.key)) {
-    baseline = digest(previousByKey.get(unit.key).lines)
+  const merged = mergeNode(liveUnit.lines, unit.lines, unit.key, baseHashes, hasBaseline)
+  const mergedLines = merged.slice(0, contentLength(merged))
+  const liveLines = liveUnit.lines.slice(0, contentLength(liveUnit.lines))
+  if (mergedLines.join('\n') !== liveLines.join('\n')) {
+    replacements.push({ unit: liveUnit, length: contentLength(liveUnit.lines), lines: mergedLines })
   }
-  if (baseline !== undefined && digest(liveUnit.lines) === baseline && shippedHash !== baseline) {
-    replacements.push({
-      unit: liveUnit,
-      length: contentLength(liveUnit.lines),
-      lines: unit.lines.slice(0, contentLength(unit.lines)),
-    })
-  }
-  next[unit.key] = shippedHash
 }
 if (replacements.length > 0) {
   const lines = [...live.lines]
   for (const replacement of replacements.sort((left, right) => right.unit.start - left.unit.start)) {
     lines.splice(replacement.unit.start, replacement.length, ...replacement.lines)
   }
-  fs.writeFileSync(livePath, lines.join('\n'))
+  writeAtomic(livePath, lines.join('\n'))
 }
-fs.writeFileSync(baselinePath, `${JSON.stringify({ version: 1, entries: next }, null, 2)}\n`)
+writeAtomic(baselinePath, `${JSON.stringify({ version: 1, entries: next }, null, 2)}\n`)
 for (const replacement of replacements) console.log(`upgraded ${replacement.unit.key}`)
 NODE_DEFAULTS
   out="$("$node_bin" "$program" "$shipped" "$live" "$baseline" "$previous" 2>&1)"; rc=$?
