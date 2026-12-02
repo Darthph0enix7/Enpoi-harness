@@ -69,9 +69,16 @@ export function stopCapturingEarlyInput(): string {
   if (stdin !== undefined && dataListener !== undefined) {
     stdin.removeListener('data', dataListener)
     dataListener = undefined
-    // Hand the stream back in the paused state Ink expects before it adds
-    // its own `readable` listener. (The 'data' listener was removed above.)
-    try { stdin.pause() } catch { /* revoked TTY */ }
+    // Do NOT pause the stream here. Capture switched it to flowing mode and
+    // left its libuv read handle live; the App adds its own `readable`
+    // listener synchronously right after this call (no event-loop turn in
+    // between, so nothing can be read and discarded), and that listener
+    // returns the stream to paused consumption. Calling pause() first stops
+    // the read handle: when the session is quiet — notably over SSH, where
+    // optional terminal queries are gated off and no query reply wakes the
+    // tty — the later `readable` listener never fires, so the first keystroke
+    // is buffered by the OS and never handled. A query reply used to mask
+    // this in non-SSH sessions by coincidentally completing that read.
   }
   const text = chunks.join('')
   chunks = []

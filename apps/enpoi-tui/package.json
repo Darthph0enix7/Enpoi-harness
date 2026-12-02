@@ -293,7 +293,8 @@
     "verify:mention-providers": "node --import tsx/esm scripts/verify-mention-providers.tsx",
     "verify:activity-ownership": "node --import tsx/esm scripts/verify-activity-ownership.ts",
     "verify:wave5a": "node --import tsx/esm scripts/verify-wave5a.tsx",
-    "verify:cold-start-input-pty": "node --import tsx/esm scripts/verify-cold-start-input-pty.tsx"
+    "verify:cold-start-input-pty": "node --import tsx/esm scripts/verify-cold-start-input-pty.tsx",
+    "verify:ssh-input-pty": "node --import tsx/esm scripts/verify-ssh-input-pty.tsx"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1 || 4.0.5-alpha.2",
