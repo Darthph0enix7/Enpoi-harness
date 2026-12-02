@@ -12,12 +12,15 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, realpathSync } from 'node:fs'
+import {
+  existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync,
+} from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { brandNumber, brandString } from '@deepseek-ai/dsh-brand'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
@@ -34,7 +37,19 @@ import type {
   SessionRequestId,
 } from '@deepseek-ai/dsh-api-session-controller/types'
 import z from '@deepseek-ai/schemastery'
+import { decideWorkerAdmission, reconcileCapacity, type CapacityObservation } from './capacity.ts'
 import { derivePromptDisposition, type PeerPromptDispositionResult } from './disposition.ts'
+import { readWorkspaceFile } from './workspace-file.ts'
+import {
+  classifyTerminal,
+  goalRestartState,
+  turnUsageOf,
+  finalAssistantOf,
+  presentedFilesOf,
+  summarizeResultText,
+  turnMetricsOf,
+  type ResultPresentedFile,
+} from './result.ts'
 import { toPeerRecords } from './exposure.ts'
 import {
   PEER_BUDGET_STOP_REASON,
@@ -82,13 +97,14 @@ import {
   DEFAULT_JOB_BINDINGS_PATH,
   PeerJobBindingStore,
   requireValidJobId,
+  sameLiveJobGeneration,
   validateCreateJob,
   validateExpiryWindow,
   type ValidatedCreateJob,
 } from './job-bindings.ts'
 import { clampTokenCeiling } from './routing-policy.ts'
 import { HARNESS_VERSION } from './version.ts'
-import { PeerAskRegistry } from './registry.ts'
+import { PeerAskRegistry, summarizeApprovalArguments } from './registry.ts'
 import { BoundedFollow, FollowAdmission, followDefaults, untilAborted } from './follow.ts'
 import {
   PEER_METHODS_DIGEST,
@@ -116,6 +132,30 @@ import type {
   PeerExportFetchValue,
   PeerExportListRequest,
   PeerExportListValue,
+  PeerResultArtifact,
+  PeerResultArtifactError,
+  PeerResultFetchRequest,
+  PeerResultFinal,
+  PeerResultFinalPart,
+  PeerResultRequest,
+  PeerResultRunningJob,
+  PeerResultUsage,
+  PeerResultValue,
+  PeerInterruptRequest,
+  PeerInterruptValue,
+  PeerProgressRequest,
+  PeerProgressValue,
+  PeerProgressTool,
+  PeerProgressText,
+  PeerProgressTodo,
+  PeerProgressGoal,
+  PeerProgressGoalRound,
+  PeerHealthValue,
+  PeerHealthRequest,
+  PeerReadyDiagnostics,
+  PeerReadyComposition,
+  PeerReadyMcpSurface,
+  PeerReadySettings,
   PeerFollowFrame,
   PeerFollowAck,
   PeerFollowRequest,
@@ -258,7 +298,13 @@ export const PEER_CAPABILITY_LEDGER: Readonly<Record<PeerCapability, 'served' | 
   'fresh-only-create': 'served',
   'job-binding': 'served',
   'profile-identity': 'served',
+  'worker-capacity': 'served',
   'ready': 'served',
+  'job-result': 'served',
+  'prompt-steer': 'served',
+  'interrupt': 'served',
+  'progress-projection': 'served',
+  'health': 'served',
   'export-root': 'served',
   'shape-digest': 'served',
   'durable-asks': 'served',
@@ -331,6 +377,8 @@ export interface Config {
   readonly askMaxBytes?: number
   /** Maximum UTF-8 bytes in one pending ask record; oversized asks stay local. */
   readonly askRecordMaxBytes?: number
+  /** Milliseconds a worker ask may stay parked before it expires; must be a positive bounded value. */
+  readonly askParkTimeoutMs?: number
   /** Maximum milliseconds one `peer.waitQuiescent` may poll. */
   readonly waitQuiescentMaxMs?: number
   /** Poll interval in milliseconds for `peer.waitQuiescent`. */
@@ -407,6 +455,18 @@ export interface Config {
   readonly exportPathMaxBytes?: number
   /** Maximum byte size readable in one `peer.exportFetch` call (default 8 MiB). */
   readonly exportFetchMaxBytes?: number
+  /** Chunk size for the lossless `peer.result` final response (default 1 MiB). */
+  readonly resultChunkBytes?: number
+  /** Maximum bytes read from one presented file for export (default 16 MiB). */
+  readonly resultArtifactMaxBytes?: number
+  /** Maximum simultaneously active worker roots (default 3; positive). */
+  readonly workerCapacity?: number
+  /** Maximum presented files exported per result (default 64). */
+  readonly resultMaxArtifacts?: number
+  /** Maximum immutable result bundles retained per session (default 128). */
+  readonly resultMaxBundles?: number
+  /** Maximum total bytes in one result bundle (default 64 MiB). */
+  readonly resultMaxBundleBytes?: number
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -433,7 +493,7 @@ interface ObservationView {
   readonly projections: Readonly<Record<string, unknown>> | undefined
 }
 
-const askDefaults = { askLimit: 256, askMaxBytes: 1_048_576, askRecordMaxBytes: 16_384 }
+const askDefaults = { askLimit: 256, askMaxBytes: 1_048_576, askRecordMaxBytes: 16_384, askParkTimeoutMs: 4 * 60 * 60 * 1000 }
 const waitDefaults = { waitQuiescentMaxMs: 10_000, waitQuiescentPollMs: 100 }
 const maxTimerDelayMs = 2_147_483_647
 
@@ -449,6 +509,7 @@ export class PeerService extends TypertRemoteService {
     askLimit: z.number().step(1).min(1).default(askDefaults.askLimit),
     askMaxBytes: z.number().step(1).min(1).default(askDefaults.askMaxBytes),
     askRecordMaxBytes: z.number().step(1).min(1).default(askDefaults.askRecordMaxBytes),
+    askParkTimeoutMs: z.number().step(1).min(1).max(maxTimerDelayMs).default(askDefaults.askParkTimeoutMs),
     waitQuiescentMaxMs: z.number().step(1).min(1).max(maxTimerDelayMs).default(waitDefaults.waitQuiescentMaxMs),
     waitQuiescentPollMs: z.number().step(1).min(1).max(maxTimerDelayMs).default(waitDefaults.waitQuiescentPollMs),
     followQueueMaxItems: z.number().step(1).min(1).default(followDefaults.followQueueMaxItems),
@@ -487,10 +548,18 @@ export class PeerService extends TypertRemoteService {
     exportListMaxScannedEntries: z.number().step(1).min(1).default(4_096),
     exportPathMaxBytes: z.number().step(1).min(1).default(4_096),
     exportFetchMaxBytes: z.number().step(1).min(1).default(8_388_608),
+    resultChunkBytes: z.number().step(1).min(4_096).max(8_388_608).default(1_048_576),
+    resultArtifactMaxBytes: z.number().step(1).min(1).default(16_777_216),
+    workerCapacity: z.number().step(1).min(1).default(3),
+    resultMaxArtifacts: z.number().step(1).min(1).default(64),
+    resultMaxBundles: z.number().step(1).min(1).default(128),
+    resultMaxBundleBytes: z.number().step(1).min(1).default(67_108_864),
   })
 
   /** Fresh host boot identity generated per `PeerService` instance. */
   readonly instanceId: string = randomUUID()
+  /** Process boot time used only for conservative goal restart evidence. */
+  private readonly bootedAt = Date.now()
   /** Pairing table and created-session bindings. */
   readonly pairings: PeerPairingsStore
   /** Ask registry resolving the local-versus-peer answer race. */
@@ -506,6 +575,8 @@ export class PeerService extends TypertRemoteService {
   private readonly followAdmission: FollowAdmission
   private readonly lifetime = new AbortController()
   private readonly stopRequested = new Map<SessionId, number>()
+  /** In-flight worker creates that have reserved capacity but not yet persisted a binding. */
+  private readonly workerReservations = new Set<symbol>()
   private readonly followers = new Map<SessionId, number>()
   private readonly peerActions = new Map<SessionId, PeerParticipantAction>()
   private readonly orphans = new Map<SessionId, ReturnType<typeof setTimeout>>()
@@ -544,6 +615,7 @@ export class PeerService extends TypertRemoteService {
       askLimit: config.askLimit ?? askDefaults.askLimit,
       askMaxBytes: config.askMaxBytes ?? askDefaults.askMaxBytes,
       askRecordMaxBytes: config.askRecordMaxBytes ?? askDefaults.askRecordMaxBytes,
+      askParkTimeoutMs: config.askParkTimeoutMs ?? askDefaults.askParkTimeoutMs,
       waitQuiescentMaxMs: config.waitQuiescentMaxMs ?? waitDefaults.waitQuiescentMaxMs,
       waitQuiescentPollMs: config.waitQuiescentPollMs ?? waitDefaults.waitQuiescentPollMs,
       followQueueMaxItems: config.followQueueMaxItems ?? followDefaults.followQueueMaxItems,
@@ -582,6 +654,12 @@ export class PeerService extends TypertRemoteService {
       exportListMaxScannedEntries: config.exportListMaxScannedEntries ?? 4_096,
       exportPathMaxBytes: config.exportPathMaxBytes ?? 4_096,
       exportFetchMaxBytes: config.exportFetchMaxBytes ?? 8_388_608,
+      resultChunkBytes: config.resultChunkBytes ?? 1_048_576,
+      resultArtifactMaxBytes: config.resultArtifactMaxBytes ?? 16_777_216,
+      workerCapacity: config.workerCapacity ?? 3,
+      resultMaxArtifacts: config.resultMaxArtifacts ?? 64,
+      resultMaxBundles: config.resultMaxBundles ?? 128,
+      resultMaxBundleBytes: config.resultMaxBundleBytes ?? 67_108_864,
     }
     this.pairings = new PeerPairingsStore(this.resolved.pairingsPath, this.resolved.bindingsPath, {
       // A rejected reload keeps the previous valid snapshot; without this sink
@@ -619,6 +697,7 @@ export class PeerService extends TypertRemoteService {
     this.registry = new PeerAskRegistry(ctx, this.pairings, {
       path: this.resolved.asksPath, maxCount: this.resolved.askLimit, maxBytes: this.resolved.askMaxBytes,
       maxRecordBytes: this.resolved.askRecordMaxBytes, maxRequestIdLength: this.resolved.requestIdMaxLength, instanceId: this.instanceId,
+      parkTimeoutMs: this.resolved.askParkTimeoutMs,
     })
     this.registry.install()
     ctx.effect(() => {
@@ -965,6 +1044,10 @@ export class PeerService extends TypertRemoteService {
         : validateCreateJob(request.job, pairing.worker, this.jobValidationBounds(), Date.now(), {
           checkExpiryWindow: false,
         })
+      validateSessionOptions(request)
+      if (request.planMode === true && pairing.worker === undefined) {
+        throw routingForbidden('plan-mode-worker-only', 'plan mode is a worker-contract seam only')
+      }
       const createScope = resolveCreateScope(pairing.create, request)
       const policy = pairing.routing
       const routingRequested = request.provider !== undefined
@@ -1062,6 +1145,7 @@ export class PeerService extends TypertRemoteService {
   ): Promise<PeerCreateValue> {
     let created = true
     let sessionId = request.sessionId
+    let sessionCreatedNow = false
     try {
       if (sessionId !== undefined && await this.sessionExists(sessionId)) {
         if (!this.pairings.isSessionBoundToAlias(pairing.alias, sessionId)) {
@@ -1102,13 +1186,17 @@ export class PeerService extends TypertRemoteService {
           ...createScope.agentPreset === undefined ? {} : { agentPreset: createScope.agentPreset },
         }
         sessionId = (await this.ctx.sessionController.create(createRequest)).sessionId
+        sessionCreatedNow = true
       }
       if (policySelection !== undefined) {
         await this.applySelection(sessionId, policySelection)
       } else if (routingRequested) {
         await this.applySessionRouting(sessionId, request)
       }
+      if (sessionId === undefined) throw new RemoteError('gateway/internal', 'session creation returned no id', {})
+      await this.applySessionOptions(sessionId, request)
     } catch (error) {
+      if (sessionCreatedNow && sessionId !== undefined) await this.disposeCreatedSession(sessionId).catch(() => undefined)
       throw createFailure(error, pairing.alias)
     }
     await this.pairings.bind(
@@ -1127,6 +1215,88 @@ export class PeerService extends TypertRemoteService {
       },
       created,
     }
+  }
+
+  /** Count live worker roots from persisted bindings plus in-flight reservations. */
+  private async reserveWorkerSlot(pairing: PeerPairing): Promise<(() => void) | undefined> {
+    if (pairing.worker === undefined) return undefined
+    if (!this.jobBindings.isAvailable()) {
+      throw new RemoteError('peer/unavailable', 'worker capacity cannot be accounted: job bindings are unavailable', {
+        reason: 'worker-capacity-unavailable', retryable: true,
+      })
+    }
+    // Observe closed leases, then re-read the store and make the admission
+    // decision synchronously. A root persisted or changed while awaiting is
+    // held conservatively; it is never omitted as a stale snapshot.
+    const observed = new Map<string, CapacityObservation>()
+    const atStart = this.jobBindings.all()
+    const now = Date.now()
+    for (const binding of atStart) {
+      const closed = binding.revoked === true || binding.expiresAt <= now
+      observed.set(binding.sessionId, {
+        sessionId: binding.sessionId,
+        ...(binding.revoked === true ? { revoked: true } : {}),
+        expiresAt: binding.expiresAt,
+        quiescent: closed ? await this.isWorkerQuiescent(binding.sessionId) : false,
+      })
+    }
+    const current = this.jobBindings.all()
+    const reconciled = reconcileCapacity(current, observed, Date.now())
+    const decision = decideWorkerAdmission({
+      cap: this.resolved.workerCapacity,
+      reservations: this.workerReservations.size,
+      held: reconciled.held.size,
+      awaiting: reconciled.awaiting,
+    })
+    if (!decision.admit) {
+      throw new RemoteError(
+        'peer/unavailable',
+        decision.awaiting > 0
+          ? 'worker active-root capacity is awaiting external reconciliation; verify old work stopped before retrying'
+          : 'worker active-root capacity reached; retry after an existing job closes',
+        {
+          reason: decision.awaiting > 0 ? 'worker-capacity-awaiting-reconciliation' : 'worker-capacity',
+          retryable: decision.retryable,
+          cap: this.resolved.workerCapacity,
+          active: decision.used,
+        },
+      )
+    }
+    const token = Symbol('worker-slot')
+    this.workerReservations.add(token)
+    return () => { this.workerReservations.delete(token) }
+  }
+
+  /**
+   * Strict quiescence for a closed lease. Every owned surface must be observed:
+   * exact idle latch, observed jobs service with no running/stopping job, live
+   * agent (not running) with an empty queue, and an exact descendant count.
+   * Missing observation or a cold session is not quiescence.
+   */
+  private async isWorkerQuiescent(sessionId: SessionId): Promise<boolean> {
+    let latch = this.hostLatchOf(sessionId)
+    if (latch === undefined) {
+      try {
+        const observation = await this.observe(sessionId)
+        latch = readHostLatch(observation.projections)
+      } catch { return false }
+    }
+    if (latch === undefined || latch.latch !== 'idle'
+      || latch.activeDescendants !== 0 || latch.descendantsExact !== true) return false
+    const jobs = this.ctx.get('jobs') as {
+      list?: (caller: SessionId) => readonly { status: string }[]
+    } | undefined
+    if (typeof jobs?.list !== 'function') return false
+    try {
+      const rows = jobs.list(sessionId)
+      if (!Array.isArray(rows)) return false
+      if (rows.some(job => job.status === 'running' || job.status === 'stopping')) return false
+    } catch { return false }
+    const agent = this.ctx.agents.get(sessionId)
+    if (agent === undefined || agent.status === 'running') return false
+    const inbox = agent.inbox
+    if (inbox.nextTurn.length > 0 || inbox.nextStep.length > 0) return false
+    return true
   }
 
   private async executeKeyedCreate(
@@ -1172,6 +1342,7 @@ export class PeerService extends TypertRemoteService {
           payloadHash: existing.payloadHash,
           instanceId: existing.instanceId,
           ...(profile === undefined ? {} : { profile }),
+          ...(existing.diagnostics === undefined ? {} : { diagnostics: existing.diagnostics }),
         }
       }
       // Crashed after write-ahead prepare: reconcile against the session store.
@@ -1200,6 +1371,7 @@ export class PeerService extends TypertRemoteService {
         }
         const created = request.sessionId === undefined
         let profile: PeerProfileSummary | undefined
+        let diagnostics: PeerReadyDiagnostics | undefined
         try {
           if (policySelection !== undefined) {
             const current = await this.currentSelectionOf(existing.sessionId)
@@ -1209,8 +1381,10 @@ export class PeerService extends TypertRemoteService {
           } else if (routingRequested) {
             await this.applySessionRouting(existing.sessionId, request)
           }
+          await this.applySessionOptions(existing.sessionId, request)
           if (pairing.worker !== undefined) {
             profile = this.describeWorkerProfileOrThrow(existing.sessionId)
+            diagnostics = this.describeWorkerDiagnostics(existing.sessionId)
             ensureSessionExportDir(this.resolved.exportRoot, existing.sessionId)
           }
         } catch (error) {
@@ -1233,6 +1407,7 @@ export class PeerService extends TypertRemoteService {
           sessionId: existing.sessionId,
           created,
           ...(profile === undefined ? {} : { profile }),
+          ...(diagnostics === undefined ? {} : { diagnostics }),
         })
         return {
           target: {
@@ -1265,6 +1440,10 @@ export class PeerService extends TypertRemoteService {
       this.requireProfileIdentityService()
     }
 
+    // Atomic worker active-root reservation: after replay/prepared reconciliation
+    // and before any session side effect. Replays above never reserve again.
+    const releaseSlot = await this.reserveWorkerSlot(pairing)
+    try {
     let created = true
     let targetSessionId: SessionId
     if (request.sessionId !== undefined) {
@@ -1345,6 +1524,7 @@ export class PeerService extends TypertRemoteService {
     }
 
     let profile: PeerProfileSummary | undefined
+    let diagnostics: PeerReadyDiagnostics | undefined
     let sessionCreatedNow = false
     let jobPersisted = false
     try {
@@ -1365,6 +1545,7 @@ export class PeerService extends TypertRemoteService {
       } else if (routingRequested) {
         await this.applySessionRouting(targetSessionId, request)
       }
+      await this.applySessionOptions(targetSessionId, request)
       if (pairing.worker !== undefined) {
         ensureSessionExportDir(this.resolved.exportRoot, targetSessionId)
       }
@@ -1372,9 +1553,10 @@ export class PeerService extends TypertRemoteService {
         await this.persistJobBinding(pairing.alias, targetSessionId, validatedJob, ceiling)
         jobPersisted = true
         profile = this.describeWorkerProfileOrThrow(targetSessionId)
+        diagnostics = this.describeWorkerDiagnostics(targetSessionId)
       }
     } catch (error) {
-      if (sessionCreatedNow && validatedJob !== undefined) {
+      if (sessionCreatedNow) {
         if (jobPersisted) {
           await this.jobBindings.revoke(targetSessionId).catch(() => {
             this.ctx.logger.warn('peer-api: unable to persist revocation of a failed worker create')
@@ -1382,7 +1564,7 @@ export class PeerService extends TypertRemoteService {
         }
         await this.disposeCreatedSession(targetSessionId)
       }
-      if (!created || (sessionCreatedNow && validatedJob !== undefined) || !(await this.sessionExistsSafe(targetSessionId))) {
+      if (!created || sessionCreatedNow || !(await this.sessionExistsSafe(targetSessionId))) {
         await this.inputReceipts.abortPrepared('create', pairing.alias, requestId).catch(() => undefined)
       }
       throw createFailure(error, pairing.alias)
@@ -1404,6 +1586,7 @@ export class PeerService extends TypertRemoteService {
       sessionId: targetSessionId,
       created,
       ...(profile === undefined ? {} : { profile }),
+      ...(diagnostics === undefined ? {} : { diagnostics }),
     })
     return {
       target: {
@@ -1417,6 +1600,10 @@ export class PeerService extends TypertRemoteService {
       payloadHash,
       instanceId: this.instanceId,
       ...(profile === undefined ? {} : { profile }),
+      ...(diagnostics === undefined ? {} : { diagnostics }),
+    }
+    } finally {
+      releaseSlot?.()
     }
   }
 
@@ -1836,6 +2023,66 @@ export class PeerService extends TypertRemoteService {
     }
   }
 
+  /**
+   * Apply the additive per-session W2 options through their owning services.
+   * Tool groups only narrow the seat's visible set; prompt additions are
+   * scoped to this agent. A missing or refusing service fails the create
+   * rather than silently ignoring the hub's request.
+   */
+  private async applySessionOptions(sessionId: SessionId, request: PeerCreateRequest): Promise<void> {
+    if (request.toolGroups === undefined && request.systemAppend === undefined
+      && request.persona === undefined && request.planMode === undefined) return
+    const agent = this.ctx.agents.get(sessionId)
+    if (agent === undefined) {
+      throw new RemoteError('peer/unavailable', 'session agent is unavailable for per-session options', { reason: 'session-agent-unavailable' })
+    }
+    if (request.toolGroups !== undefined) {
+      const control = this.ctx.get('toolGroupControl') as {
+        apply?: (agent: Agent, selection: { attach?: readonly string[], detach?: readonly string[] }) =>
+          Promise<{ readonly attached: readonly string[] } | undefined>
+      } | undefined
+      if (control?.apply === undefined) {
+        throw new RemoteError('peer/unavailable', 'this host has no tool-group control service', { reason: 'tool-groups-unavailable' })
+      }
+      try {
+        const applied = await control.apply(agent, request.toolGroups)
+        if (applied === undefined || !Array.isArray(applied.attached)) {
+          throw new Error('tool-group control returned no proven applied set')
+        }
+      } catch (error) {
+        throw routingForbidden('tool-group-refused', error instanceof Error ? error.message : 'tool group selection refused')
+      }
+    }
+    if (request.planMode === true) {
+      const planRoot = ((this.ctx as unknown as Record<symbol, object | undefined>)[Context.root] ?? this.ctx) as object
+      const planRegistry = (globalThis as Record<symbol, unknown>)[Symbol.for('dsh.plan-mode.controllers')] as
+        | WeakMap<object, { set: (agent: Agent, active: boolean) => 'committed' | 'queued' | 'cancelled' | 'noop' }>
+        | undefined
+      const controller = planRegistry?.get(planRoot)
+      if (controller?.set === undefined) {
+        throw new RemoteError('peer/unavailable', 'this host has no plan-mode controller', { reason: 'plan-mode-unavailable' })
+      }
+      const outcome = controller.set(agent, true)
+      if (outcome === 'cancelled') throw routingForbidden('plan-mode-refused', 'plan mode entry was cancelled')
+    }
+    if (request.systemAppend !== undefined || request.persona !== undefined) {
+      const control = this.ctx.get('peerSessionContext') as {
+        apply?: (agent: Agent, fields: { systemAppend?: string, persona?: string }) => Promise<unknown>
+      } | undefined
+      if (control?.apply === undefined) {
+        throw new RemoteError('peer/unavailable', 'this host has no per-session context service', { reason: 'session-context-unavailable' })
+      }
+      try {
+        await control.apply(agent, {
+          ...(request.systemAppend === undefined ? {} : { systemAppend: request.systemAppend }),
+          ...(request.persona === undefined ? {} : { persona: request.persona }),
+        })
+      } catch (error) {
+        throw routingForbidden('session-context-refused', error instanceof Error ? error.message : 'session context refused')
+      }
+    }
+  }
+
   /** Install one resolved selection on a Session without touching the default. */
   private async applySelection(sessionId: SessionId, selection: PeerModelSelection): Promise<void> {
     await this.ctx.sessionController.selectModel({
@@ -1878,17 +2125,27 @@ export class PeerService extends TypertRemoteService {
     return readModelSelectionProjection(observation.projections)
   }
 
+  /** Refuse a prompt if the live job tuple is not the one captured before awaits. */
+  private assertAcceptedJob(
+    resolved: ResolvedPeerPairing,
+    accepted: { readonly jobId: string, readonly fence: number, readonly expiresAt: number } | undefined,
+  ): void {
+    if (resolved.pairing.worker === undefined) return
+    const current = this.jobBindings.get(resolved.sessionId)
+    if (!sameLiveJobGeneration(accepted, current, Date.now())) {
+      throw new RemoteError('peer/conflict', 'job generation changed before prompt admission', {
+        reason: 'stale-generation',
+      })
+    }
+  }
+
   /**
-   * Admit one queued peer turn into a paired Session with write-ahead payload-bound
-   * receipt persistence.
-   * @param request - target, participant, dedupe id, text content, and hop telemetry.
+   * Queue a prompt on a paired Session or steer its active turn, with a
+   * write-ahead receipt binding the request id to its payload.
+   * @param request - target, participant, request id, delivery mode, content, and hop telemetry.
    * @param signal - carrier cancellation before prompt admission begins.
    * @returns acceptance, incremented hop count, receipt metadata, and disposition.
-   * @throws {@link RemoteError} `peer/hop-limit` only when the pairing
-   * configures a ceiling; `peer/forbidden` with reason `budget` once the
-   * Session's token ceiling is reached; `peer/conflict` (`reason: 'request-id-reuse'`)
-   * when `requestId` is reused with different content; `peer/unavailable` when
-   * the write-ahead receipt cannot be persisted.
+   * @throws {@link RemoteError} on a hop, budget, or authority refusal; conflicting request id or stale work; or a failed receipt write.
    */
   @Remote('prompt')
   async prompt(request: PeerPromptRequest, signal: AbortSignal): Promise<PeerPromptValue> {
@@ -1913,11 +2170,28 @@ export class PeerService extends TypertRemoteService {
         )
       }
       const content = requirePromptContent(request.content)
+      const rawMode: unknown = (request as { readonly mode?: unknown }).mode
+      if (rawMode !== undefined && rawMode !== 'queue' && rawMode !== 'steer') {
+        throw new RemoteError('gateway/bad-request', 'prompt mode must be queue or steer', {})
+      }
+      const mode: 'queue' | 'steer' = rawMode === 'steer' ? 'steer' : 'queue'
+      let expectedTurn: number | undefined
+      if (mode === 'steer') {
+        const agent = this.ctx.agents.get(resolved.sessionId)
+        if (agent?.status !== 'running') {
+          throw new RemoteError('peer/conflict', 'steer requires an active step', { reason: 'steer-requires-active' })
+        }
+        const boundary = this.ctx.agents.turnBoundaryOf(agent.session)
+        if (boundary.openTurnStartSeq === null) {
+          throw new RemoteError('peer/conflict', 'steer requires an open turn', { reason: 'steer-requires-active' })
+        }
+        expectedTurn = boundary.lastTurn
+      }
       if (!this.inputReceipts.isAvailable()) {
         throw receiptUnavailableError('receipt-store-unavailable', 'prompt receipts are unavailable on this host')
       }
       return this.serializeInputOperation(inputReceiptKey('prompt', resolved.pairing.alias, requestId), async () => {
-        const payloadHash = promptPayloadHash(resolved.sessionId, content)
+        const payloadHash = promptPayloadHash(resolved.sessionId, content, mode)
         const existing = this.inputReceipts.get('prompt', resolved.pairing.alias, requestId)
         if (existing !== undefined) {
           if (existing.payloadHash !== payloadHash) {
@@ -1937,13 +2211,17 @@ export class PeerService extends TypertRemoteService {
                 payloadHash,
                 instanceId: existing.instanceId,
                 sessionId: resolved.sessionId,
-                queued: existing.queued ?? true,
+                queued: existing.queued ?? (mode === 'queue'),
+                mode: existing.mode ?? mode,
                 hopCount: existing.hopCount ?? (hopCount + 1),
+                ...(existing.job === undefined ? {} : { job: existing.job }),
+                ...(existing.jobObserved === undefined ? {} : { jobObserved: existing.jobObserved }),
               })
             }
             return {
               accepted: true as const,
-              queued: existing.queued ?? true,
+              queued: existing.queued ?? ((existing.mode ?? 'queue') === 'queue'),
+              mode: existing.mode ?? 'queue',
               hopCount: existing.hopCount ?? (hopCount + 1),
               replayed: true,
               payloadHash: existing.payloadHash,
@@ -1959,6 +2237,10 @@ export class PeerService extends TypertRemoteService {
           this.requireLiveJob(resolved)
           this.describeWorkerProfileOrThrow(resolved.sessionId)
         }
+        const acceptedBinding = this.jobBindings.get(resolved.sessionId)
+        const acceptedJob = acceptedBinding === undefined
+          ? undefined
+          : { jobId: acceptedBinding.jobId, fence: acceptedBinding.fence, expiresAt: acceptedBinding.expiresAt }
         // Refuse new peer spend once the binding's ceiling is reached. The check
         // costs one in-memory lookup for an uncapped Session; an unreadable
         // projection falls through to the Session Controller's own admission, so
@@ -1982,8 +2264,11 @@ export class PeerService extends TypertRemoteService {
             instanceId: this.instanceId,
             sessionId: resolved.sessionId,
             acceptedAt: Date.now(),
-            queued: true,
+            queued: mode === 'queue',
+            mode,
             hopCount: hopCount + 1,
+            ...(acceptedJob === undefined ? {} : { job: acceptedJob }),
+            jobObserved: acceptedJob !== undefined,
           })
         } catch (error) {
           throw receiptUnavailableError(
@@ -1995,7 +2280,8 @@ export class PeerService extends TypertRemoteService {
         const promptRequest: SessionPromptRequest = {
           requestId: peerPromptRpcId(resolved.pairing.alias, requestId),
           sessionId: resolved.sessionId,
-          mode: 'queue',
+          mode,
+          ...(expectedTurn === undefined ? {} : { expectedTurn }),
           content,
           // Durable attribution: the target log's `user/message` carries the peer
           // tag, which is what the host latch's `lastParticipantAction` reports.
@@ -2003,6 +2289,14 @@ export class PeerService extends TypertRemoteService {
         }
         try {
           if (resolved.pairing.worker !== undefined) this.requireLiveJob(resolved)
+          // The Session Controller invokes this after every idempotency,
+          // model, and attachment await, immediately before enqueue. A symbol
+          // keeps it out of the request type and off the wire.
+          Object.defineProperty(promptRequest, Symbol.for('dsh.prompt.host-admission'), {
+            value: () => { this.assertAcceptedJob(resolved, acceptedJob) },
+            enumerable: false,
+            configurable: false,
+          })
           await this.ctx.sessionController.prompt(promptRequest, signal)
         } catch (error) {
           const disp = await this.promptDispositionOf(resolved.sessionId, resolved.pairing.alias, requestId)
@@ -2018,14 +2312,18 @@ export class PeerService extends TypertRemoteService {
           payloadHash,
           instanceId: this.instanceId,
           sessionId: resolved.sessionId,
-          queued: true,
+          queued: mode === 'queue',
+          mode,
           hopCount: hopCount + 1,
+          ...(acceptedJob === undefined ? {} : { job: acceptedJob }),
+          jobObserved: acceptedJob !== undefined,
         })
         this.recordPeerAction(resolved.sessionId, { action: 'prompt', actor: participant, at: Date.now() })
         this.scheduleWatchdog(resolved)
         return {
           accepted: true as const,
-          queued: true,
+          queued: mode === 'queue',
+          mode,
           hopCount: hopCount + 1,
           replayed: false,
           payloadHash,
@@ -2164,7 +2462,7 @@ export class PeerService extends TypertRemoteService {
         throw receiptUnavailableError('job-bindings-unavailable', 'job bindings are unavailable on this host')
       }
       try {
-        return await this.jobBindings.applyUpdate({
+        const value = await this.jobBindings.applyUpdate({
           alias: pairing.alias,
           request: {
             alias: pairing.alias,
@@ -2177,6 +2475,15 @@ export class PeerService extends TypertRemoteService {
           instanceId: this.instanceId,
           jobMaxTtlMs: this.resolved.jobMaxTtlMs,
         })
+        const binding = value.binding
+        // Fence bumps and revocations retire still-pending cards of the old
+        // generation immediately; a later answer cannot execute on the new
+        // generation. An expired update also retires everything.
+        const currentFence = binding.revoked === true || binding.expiresAt <= Date.now()
+          ? undefined
+          : binding.fence
+        this.registry.retireGenerations(binding.sessionId, jobId, currentFence)
+        return value
       } catch (error) {
         if (error instanceof RemoteError) throw error
         throw receiptUnavailableError('job-binding-write-failed', 'unable to persist worker job update', error)
@@ -2241,11 +2548,18 @@ export class PeerService extends TypertRemoteService {
         }
         if (!this.isExportRootAvailable()) missing.push('export-root')
       }
+      const workerDiagnostics = pairing.worker === undefined
+        ? undefined
+        : (() => {
+          const resolved = this.pairings.resolve({ kind: 'alias', alias: pairing.alias })
+          return this.describeWorkerDiagnostics(resolved?.sessionId)
+        })()
       return {
         ready: missing.length === 0,
         missing,
         capabilities: [...this.advertisedCapabilities()],
         ...(profile === undefined ? {} : { profile }),
+        ...(workerDiagnostics === undefined ? {} : { diagnostics: workerDiagnostics }),
         instanceId: this.instanceId,
         version: this.resolved.harnessVersion,
       }
@@ -2315,6 +2629,459 @@ export class PeerService extends TypertRemoteService {
   }
 
   /**
+   * Project the W7 result of one accepted prompt from committed Session state.
+   * Correlates the prompt receipt to its claimed turn; never uses the newest
+   * assistant line. Non-terminal, restarted, expired and revoked states return
+   * honest non-completion instead of inventing a final answer.
+   * @param request - alias, accepted prompt request id, optional session assertion.
+   * @param signal - caller cancellation.
+   * @returns the terminal manifest, or a non-terminal running projection.
+   */
+  @Remote('result')
+  async result(request: PeerResultRequest, signal: AbortSignal): Promise<PeerResultValue> {
+    const { resolved, auth } = this.authenticateTarget({ kind: 'alias', alias: request.alias })
+    if (resolved.pairing.worker !== undefined && auth.via !== 'bearer') throw unauthorizedError()
+    return authenticatedContextStorage.run(auth, () => this.resultOf(request, resolved, signal))
+  }
+
+  /**
+   * Fetch one path only when a stored `peer.result` manifest for the same
+   * alias/request lists it. This fences artifact/final fetches to the result,
+   * not merely to the session export root.
+   * @param request - alias, request id, listed path, optional byte cap.
+   * @returns exact bytes, byte length, and SHA-256 from the export file.
+   */
+  @Remote('resultFetch')
+  resultFetch(request: PeerResultFetchRequest): PeerExportFetchValue {
+    const { resolved, auth } = this.authenticateTarget({ kind: 'alias', alias: request.alias })
+    if (resolved.pairing.worker !== undefined && auth.via !== 'bearer') throw unauthorizedError()
+    return authenticatedContextStorage.run(auth, () => {
+      const requestId = brandString<PeerRequestId>(requireRequestId(request.requestId, 'resultFetch', this.resolved.requestIdMaxLength))
+      if (typeof request.path !== 'string' || Buffer.byteLength(request.path) > this.resolved.exportPathMaxBytes) {
+        throw new RemoteError('gateway/bad-request', 'resultFetch path must be a string within the configured byte cap', {})
+      }
+      if (request.maxBytes !== undefined
+        && (typeof request.maxBytes !== 'number' || !Number.isSafeInteger(request.maxBytes) || request.maxBytes <= 0)) {
+        throw new RemoteError('gateway/bad-request', 'resultFetch maxBytes must be a positive safe integer', {})
+      }
+      const receipt = this.inputReceipts.get('prompt', resolved.pairing.alias, requestId)
+      if (receipt === undefined) throw resultNotFound(requestId)
+      const resultId = resultIdFor(receipt.alias, receipt.sessionId, requestId, receipt.payloadHash)
+      const manifest = this.readResultManifest(receipt.sessionId, resultId)
+      if (manifest === undefined
+        || manifest.alias !== receipt.alias || manifest.requestId !== requestId
+        || manifest.sessionId !== receipt.sessionId || manifest.resultId !== resultId) {
+        throw resultNotFound(requestId)
+      }
+      const prefix = `result/${resultId}/`
+      if (!request.path.startsWith(prefix)) {
+        throw new RemoteError('peer/forbidden', 'resultFetch path is outside the result bundle', {
+          reason: 'result-path-not-allowed',
+        })
+      }
+      const expected = [
+        ...(manifest.final?.parts ?? []),
+        ...manifest.artifacts,
+      ].find(entry => entry.path === request.path)
+      if (expected === undefined) {
+        throw new RemoteError('peer/forbidden', 'resultFetch path is not listed by the stored result manifest', {
+          reason: 'result-path-not-allowed',
+        })
+      }
+      let fetched: PeerExportFetchValue
+      try {
+        fetched = fetchSessionExport(this.resolved.exportRoot, receipt.sessionId, request.path, {
+          maxBytes: this.resolved.exportFetchMaxBytes,
+          ...(request.maxBytes === undefined ? {} : { requestedMaxBytes: request.maxBytes }),
+        })
+      } catch (error) {
+        throw exportIoError(error)
+      }
+      if (fetched.bytes !== expected.bytes || fetched.sha256 !== expected.sha256) {
+        throw new RemoteError('peer/conflict', 'result file bytes do not match the published manifest', {
+          reason: 'result-integrity',
+        })
+      }
+      return fetched
+    })
+  }
+
+  private async resultOf(
+    request: PeerResultRequest,
+    resolved: ResolvedPeerPairing,
+    signal: AbortSignal,
+  ): Promise<PeerResultValue> {
+    const requestId = brandString<PeerRequestId>(requireRequestId(request.requestId, 'result', this.resolved.requestIdMaxLength))
+    const receipt = this.inputReceipts.get('prompt', resolved.pairing.alias, requestId)
+    if (receipt === undefined) throw resultNotFound(requestId)
+    if (request.sessionId !== undefined && request.sessionId !== receipt.sessionId) {
+      throw new RemoteError('peer/forbidden', 'result session does not match the accepted prompt', {
+        reason: 'result-session-mismatch',
+      })
+    }
+    const resultId = resultIdFor(receipt.alias, receipt.sessionId, requestId, receipt.payloadHash)
+    // Unchanged receipt returns the immutable published snapshot, even after
+    // restart or after the source present files changed. Never resample.
+    const existing = this.tryReadResultBundle(receipt.sessionId, resultId, receipt)
+    if (existing !== undefined) return existing
+
+    const observation = await this.observe(receipt.sessionId, signal)
+    const rpcId = peerPromptRpcId(receipt.alias, requestId)
+    const disposition = derivePromptDisposition(observation.events, rpcId)
+    const binding = this.jobBindings.get(receipt.sessionId)
+    const terminal = disposition.terminal
+    const turn = terminal?.turn
+    const metrics = turn === undefined
+      ? { routes: [], hopCount: 0, observed: false } as const
+      : turnMetricsOf(observation.events, turn)
+
+    let status: PeerResultValue['status'] = 'running'
+    let blocked: PeerResultValue['blocked']
+    let failure: PeerResultValue['failure']
+    let cancelReason: PeerResultValue['cancelReason']
+    let isTerminal = false
+    if (disposition.disposition === 'cancelled_before_dispatch') {
+      status = 'cancelled'
+      isTerminal = true
+      cancelReason = { reason: 'cancelled_before_dispatch' }
+    } else if (disposition.disposition === 'terminal' && terminal !== undefined) {
+      const classified = classifyTerminal(disposition.terminalState, terminal)
+      status = classified.status
+      blocked = classified.blocked
+      failure = classified.failure
+      cancelReason = classified.cancelReason
+      isTerminal = true
+    } else if (receipt.instanceId !== this.instanceId) {
+      status = 'blocked'
+      isTerminal = true
+      blocked = {
+        reason: 'restarted',
+        evidence: { receiptInstanceId: receipt.instanceId, hostInstanceId: this.instanceId },
+      }
+    } else if (binding?.revoked === true) {
+      status = 'blocked'
+      isTerminal = true
+      blocked = { reason: 'job-revoked', evidence: { jobId: binding.jobId, fence: binding.fence } }
+    } else if (binding !== undefined && binding.expiresAt <= Date.now()) {
+      status = 'blocked'
+      isTerminal = true
+      blocked = { reason: 'job-expired', evidence: { jobId: binding.jobId, fence: binding.fence, expiresAt: binding.expiresAt } }
+    } else if (resolved.pairing.worker !== undefined && binding === undefined) {
+      status = 'blocked'
+      isTerminal = true
+      blocked = { reason: 'job-missing' }
+    }
+
+    const finalResponse = isTerminal && turn !== undefined
+      ? finalAssistantOf(observation.events, turn)
+      : undefined
+    const usage = this.usageOf(observation.projections)
+    const turnUsage = turnUsageOf(observation.events, turn)
+    const jobObserved = receipt.job !== undefined || receipt.jobObserved === true
+    const base = {
+      terminal: isTerminal,
+      status,
+      alias: receipt.alias,
+      requestId,
+      sessionId: receipt.sessionId,
+      resultId,
+      ...(receipt.job === undefined ? {} : { job: receipt.job }),
+      jobObserved,
+      ...(turn === undefined ? {} : { turn: {
+        turn,
+        ...(terminal === undefined ? {} : { reason: terminal.reason, at: terminal.at }),
+      } }),
+      ...(blocked === undefined ? {} : { blocked }),
+      ...(failure === undefined ? {} : { failure }),
+      ...(cancelReason === undefined ? {} : { cancelReason }),
+      openQuestions: this.registry.pendingFor(receipt.sessionId),
+      ...this.runningJobsOf(receipt.sessionId),
+      usage,
+      turnUsage,
+      routes: metrics.routes,
+      routesObserved: metrics.observed,
+      hopCount: metrics.hopCount,
+      hopsObserved: metrics.observed,
+      ...(metrics.observed ? { hopCountScope: 'observed-turn-attempt-failures' as const } : {}),
+      evidence: {
+        disposition: disposition.disposition,
+        acceptedAt: receipt.acceptedAt,
+        ...(receipt.finalizedAt === undefined ? {} : { finalizedAt: receipt.finalizedAt }),
+        receiptInstanceId: receipt.instanceId,
+        hostInstanceId: this.instanceId,
+        payloadHash: receipt.payloadHash,
+      },
+    } satisfies Omit<PeerResultValue, 'artifacts' | 'artifactErrors' | 'final' | 'summary' | 'summaryTruncated' | 'summarySource' | 'finalUnavailable' | 'publishedAt'>
+
+    if (!isTerminal) {
+      return { ...base, artifacts: [], artifactErrors: [] }
+    }
+
+    const summaryFromFinal = finalResponse === undefined
+      ? undefined
+      : summarizeResultText(finalResponse.text)
+    const summary = summaryFromFinal !== undefined && summaryFromFinal.summary !== ''
+      ? summaryFromFinal
+      : {
+        summary: status === 'completed'
+          ? 'Completed without a text final response.'
+          : status === 'blocked'
+            ? `Blocked: ${blocked?.reason ?? 'unstated'}`
+            : status === 'failed'
+              ? `Failed: ${failure?.code ?? 'unstated'}`
+              : `Cancelled: ${cancelReason?.reason ?? 'unstated'}`,
+        truncated: false,
+      }
+    const workspaceRoot = observation.header.cwd
+    const bundle = this.publishResultBundle({
+      receipt,
+      resultId,
+      base,
+      finalResponse,
+      presented: turn === undefined ? [] : presentedFilesOf(observation.events, turn),
+      workspaceRoot,
+      summary: summary.summary,
+      summaryTruncated: summary.truncated,
+      summarySource: summaryFromFinal !== undefined && summaryFromFinal.summary !== ''
+        ? 'final-text' as const
+        : 'terminal-status' as const,
+      finalUnavailable: finalResponse === undefined ? 'no-assistant-message-for-turn' : undefined,
+    })
+    return bundle
+  }
+
+  /** Session-wide usage projection or an explicit unavailable marker. */
+  private usageOf(projections: Readonly<Record<string, unknown>> | undefined): PeerResultUsage {
+    const observed = readTokenUsageProjection(projections)
+    return observed === undefined
+      ? { unavailable: 'tokenUsage projection is not readable on this host' }
+      : { ...observed, source: 'tokenUsage', scope: 'session' }
+  }
+
+  private runningJobsOf(sessionId: SessionId): { runningJobs: PeerResultRunningJob[], runningJobsObserved: boolean } {
+    const jobs = this.ctx.get('jobs') as {
+      list?: (caller: SessionId) => readonly {
+        id: string, kind: string, label: string, status: string, progress?: string, startedAt: number,
+      }[]
+    } | undefined
+    if (jobs?.list === undefined) return { runningJobs: [], runningJobsObserved: false }
+    try {
+      return {
+        runningJobs: jobs.list(sessionId)
+          .filter(job => job.status === 'running' || job.status === 'stopping')
+          .map(job => ({
+            id: job.id,
+            kind: job.kind,
+            label: job.label,
+            status: job.status,
+            ...(job.progress === undefined ? {} : { progress: job.progress }),
+            startedAt: job.startedAt,
+          })),
+        runningJobsObserved: true,
+      }
+    } catch {
+      return { runningJobs: [], runningJobsObserved: false }
+    }
+  }
+
+  /** Read an already-published bundle without resampling its source files. */
+  private tryReadResultBundle(
+    sessionId: SessionId,
+    resultId: string,
+    receipt: PeerInputReceipt,
+  ): PeerResultValue | undefined {
+    const dir = join(this.resultRoot(sessionId), resultId)
+    let stat
+    try { stat = lstatSync(dir) } catch { return undefined }
+    if (stat.isSymbolicLink()) {
+      throw new RemoteError('peer/forbidden', 'result bundle must not be a symlink', { reason: 'result-bundle-symlink' })
+    }
+    if (!stat.isDirectory()) {
+      throw new RemoteError('peer/conflict', 'result bundle path is not a directory', { reason: 'result-bundle-corrupt' })
+    }
+    const manifest = this.readResultManifest(sessionId, resultId)
+    if (manifest === undefined) {
+      throw new RemoteError('peer/conflict', 'published result bundle has no manifest', { reason: 'result-bundle-corrupt' })
+    }
+    if (manifest.alias !== receipt.alias || manifest.requestId !== receipt.requestId
+      || manifest.sessionId !== receipt.sessionId || manifest.resultId !== resultId
+      || manifest.evidence.payloadHash !== receipt.payloadHash) {
+      throw new RemoteError('peer/conflict', 'result bundle identity does not match the accepted receipt', {
+        reason: 'result-manifest-mismatch',
+      })
+    }
+    return manifest
+  }
+
+  private resultRoot(sessionId: SessionId): string {
+    return join(ensureSessionExportDir(this.resolved.exportRoot, sessionId), 'result')
+  }
+
+  /**
+   * Build one immutable result bundle in a staging directory, then publish it
+   * with a single same-filesystem rename. A concurrent winner or any failure
+   * leaves the prior published bundle untouched.
+   */
+  private publishResultBundle(input: {
+    readonly receipt: PeerInputReceipt
+    readonly resultId: string
+    readonly base: Omit<PeerResultValue, 'artifacts' | 'artifactErrors' | 'final' | 'summary' | 'summaryTruncated' | 'summarySource' | 'finalUnavailable' | 'publishedAt'>
+    readonly finalResponse: NonNullable<ReturnType<typeof finalAssistantOf>> | undefined
+    readonly presented: readonly ResultPresentedFile[]
+    readonly workspaceRoot: string | undefined
+    readonly summary: string
+    readonly summaryTruncated: boolean
+    readonly summarySource: 'final-text' | 'terminal-status'
+    readonly finalUnavailable: string | undefined
+  }): PeerResultValue {
+    const root = this.resultRoot(input.receipt.sessionId)
+    mkdirSync(root, { recursive: true, mode: 0o700 })
+    const published = readdirSync(root, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
+    if (published.length >= this.resolved.resultMaxBundles) {
+      throw new RemoteError('peer/unavailable', 'result bundle count limit reached for this session', {
+        reason: 'result-bundle-limit',
+      })
+    }
+    const stage = join(root, `.staging-${input.resultId}-${randomUUID()}`)
+    mkdirSync(stage, { recursive: true, mode: 0o700 })
+    try {
+      const final = input.finalResponse === undefined
+        ? undefined
+        : this.writeResultFinal(stage, input.resultId, input.finalResponse)
+      const exported = this.exportPresented(stage, input.resultId, input.presented, input.workspaceRoot)
+      const totalBytes = (final?.bytes ?? 0) + exported.artifacts.reduce((sum, artifact) => sum + artifact.bytes, 0)
+      if (totalBytes > this.resolved.resultMaxBundleBytes) {
+        throw new RemoteError('peer/unavailable', 'result bundle exceeds the configured byte cap', {
+          reason: 'result-bundle-too-large',
+        })
+      }
+      const value: PeerResultValue = {
+        ...input.base,
+        ...(final === undefined ? {} : { final }),
+        ...(input.finalUnavailable === undefined ? {} : { finalUnavailable: input.finalUnavailable }),
+        ...(input.summary === '' ? {} : { summary: input.summary }),
+        ...(input.summary === '' ? {} : { summaryTruncated: input.summaryTruncated }),
+        ...(input.summary === '' ? {} : { summarySource: input.summarySource }),
+        artifacts: exported.artifacts,
+        artifactErrors: exported.errors,
+        publishedAt: Date.now(),
+      }
+      writeFileSync(join(stage, 'manifest.json'), JSON.stringify(value), { mode: 0o600 })
+      try {
+        renameSync(stage, join(root, input.resultId))
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code !== 'EEXIST' && code !== 'ENOTEMPTY') throw error
+        rmSync(stage, { recursive: true, force: true })
+        const winner = this.tryReadResultBundle(input.receipt.sessionId, input.resultId, input.receipt)
+        if (winner === undefined) throw error
+        return winner
+      }
+      return value
+    } catch (error) {
+      rmSync(stage, { recursive: true, force: true })
+      throw error
+    }
+  }
+
+  private writeResultFinal(
+    stage: string,
+    resultId: string,
+    response: NonNullable<ReturnType<typeof finalAssistantOf>>,
+  ): PeerResultFinal {
+    const dir = join(stage, 'final')
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const body = Buffer.from(JSON.stringify({
+      turn: response.turn,
+      seq: response.seq,
+      ...(response.messageId === undefined ? {} : { messageId: response.messageId }),
+      content: response.content,
+      text: response.text,
+    }), 'utf8')
+    const parts: PeerResultFinalPart[] = []
+    for (let offset = 0, index = 1; offset < body.byteLength || index === 1; offset += this.resolved.resultChunkBytes, index += 1) {
+      const chunk = body.subarray(offset, Math.min(offset + this.resolved.resultChunkBytes, body.byteLength))
+      const relative = `final/part-${String(index).padStart(4, '0')}.json`
+      writeFileSync(join(stage, relative), chunk, { mode: 0o600 })
+      parts.push({
+        path: `result/${resultId}/${relative}`,
+        bytes: chunk.byteLength,
+        sha256: createHash('sha256').update(chunk).digest('hex'),
+      })
+      if (offset + chunk.byteLength >= body.byteLength) break
+    }
+    return {
+      turn: response.turn,
+      seq: response.seq,
+      ...(response.messageId === undefined ? {} : { messageId: response.messageId }),
+      bytes: body.byteLength,
+      sha256: createHash('sha256').update(body).digest('hex'),
+      mediaType: 'application/json',
+      encoding: 'utf-8-json',
+      parts,
+    }
+  }
+
+  private exportPresented(
+    stage: string,
+    resultId: string,
+    files: readonly ResultPresentedFile[],
+    workspaceRoot: string | undefined,
+  ): { artifacts: PeerResultArtifact[], errors: PeerResultArtifactError[] } {
+    if (files.length === 0) return { artifacts: [], errors: [] }
+    mkdirSync(join(stage, 'present'), { recursive: true, mode: 0o700 })
+    const artifacts: PeerResultArtifact[] = []
+    const errors: PeerResultArtifactError[] = []
+    const seen = new Set<string>()
+    for (const [index, file] of files.slice(0, this.resolved.resultMaxArtifacts).entries()) {
+      const safe = basename(file.path).replace(/[^A-Za-z0-9._-]/gu, '_').replace(/^\.+$/u, 'file') || 'file'
+      let relative = `present/${String(file.seq)}-${String(index)}-${safe}`
+      while (seen.has(relative)) relative = `present/${String(file.seq)}-${String(index)}-x-${safe}`
+      seen.add(relative)
+      const read = readWorkspaceFile(file.path, workspaceRoot, this.resolved.resultArtifactMaxBytes)
+      if ('reason' in read) {
+        errors.push({ name: safe, reason: read.reason })
+        continue
+      }
+      writeFileSync(join(stage, relative), read.bytes, { mode: 0o600 })
+      artifacts.push({
+        path: `result/${resultId}/${relative}`,
+        bytes: read.bytes.byteLength,
+        sha256: createHash('sha256').update(read.bytes).digest('hex'),
+        kind: 'present',
+        fetchable: read.bytes.byteLength <= this.resolved.exportFetchMaxBytes,
+      })
+    }
+    if (files.length > this.resolved.resultMaxArtifacts) {
+      errors.push({ name: '*', reason: 'too-large' })
+    }
+    return { artifacts, errors }
+  }
+
+  private readResultManifest(sessionId: SessionId, resultId: string): PeerResultValue | undefined {
+    let raw: PeerExportFetchValue
+    try {
+      raw = fetchSessionExport(this.resolved.exportRoot, sessionId, `result/${resultId}/manifest.json`, {
+        maxBytes: this.resolved.exportFetchMaxBytes,
+      })
+    } catch (error) {
+      if (error instanceof RemoteError && error.code === 'peer/not-found') return undefined
+      throw error
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(Buffer.from(raw.contentBase64, 'base64').toString('utf8'))
+    } catch {
+      throw new RemoteError('peer/conflict', 'stored result manifest is not valid JSON', { reason: 'result-manifest-corrupt' })
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new RemoteError('peer/conflict', 'stored result manifest is not an object', { reason: 'result-manifest-corrupt' })
+    }
+    return parsed as PeerResultValue
+  }
+
+  /**
    * Stop a paired Session and optionally discard the pairing's pending prompts.
    * @param request - target, participant, and optional queue removal intent.
    * @returns acceptance, whether a turn was active, the immediate stop observation, and the number removed.
@@ -2334,32 +3101,328 @@ export class PeerService extends TypertRemoteService {
         throw new RemoteError('gateway/bad-request', 'cancel dropQueued must be a boolean', {})
       }
       const dropQueued = rawDropQueued ?? (resolved.pairing.worker !== undefined)
-      const agent = this.ctx.agents.get(resolved.sessionId)
-      const active = agent?.status === 'running'
-      const value = this.ctx.sessionController.cancel({ sessionId: resolved.sessionId, participant })
-      const requestedAt = Date.now()
-      let droppedQueued = 0
-      if (dropQueued && agent !== undefined) {
-        const prefix = peerPromptRpcPrefix(resolved.pairing.alias)
-        // Peer prompts are text-only; unlike a Web submission they own no upload receipts.
-        for (const message of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
-          const source = message.source
-          if (source.kind === 'user' && 'rpcId' in source && source.rpcId.startsWith(prefix)
-            && source.participant?.kind === 'peer' && source.participant.device === auth.device
-            && agent.inbox.remove(message.id)) {
-            droppedQueued += 1
+      const value = this.stopTarget(resolved, auth, participant, dropQueued, 'cancel')
+      return value
+    })
+  }
+
+  /**
+   * Interrupt current work without dropping queued input, changing the job
+   * binding, or requesting process termination. Quiescence stays an
+   * observation; the durable session remains available for a follow-up.
+   * @param request - target and participant.
+   * @returns the native stop request observation.
+   */
+  @Remote('interrupt')
+  interrupt(request: PeerInterruptRequest): PeerInterruptValue {
+    const rawRequest: unknown = request
+    if (rawRequest === null || typeof rawRequest !== 'object') {
+      this.authenticateAll(this.pairings.load())
+      throw new RemoteError('gateway/bad-request', 'interrupt requires a request object', {})
+    }
+    const { resolved, auth } = this.authenticateTarget(request.target)
+    return authenticatedContextStorage.run(auth, () => {
+      const participant = requireParticipant(request.participant, auth.device)
+      const value = this.stopTarget(resolved, auth, participant, false, 'interrupt')
+      return { accepted: value.accepted, cancelled: value.cancelled, stopIntent: value.stopIntent }
+    })
+  }
+
+  /**
+   * Report authenticated health counts from local state without probing dependencies.
+   * @param request - authorized pairing alias.
+   * @returns observed route and MCP health counts, with explicit no-observation flags.
+   */
+  @Remote('health')
+  health(request: PeerHealthRequest): PeerHealthValue {
+    const { resolved, auth } = this.authenticateTarget({ kind: 'alias', alias: request.alias })
+    if (resolved.pairing.worker !== undefined && auth.via !== 'bearer') throw unauthorizedError()
+    return authenticatedContextStorage.run(auth, () => {
+      const now = Date.now()
+      const llm = this.ctx.get('llm') as { routeHealth?: () => readonly unknown[] } | undefined
+      let routeRows: readonly unknown[] = []
+      let routesObserved = false
+      try {
+        if (typeof llm?.routeHealth === 'function') {
+          const view = llm.routeHealth()
+          if (Array.isArray(view)) { routeRows = view; routesObserved = true }
+        }
+      } catch { routesObserved = false }
+      const classes = new Map<string, number>()
+      let cooling = 0
+      for (const entry of routeRows) {
+        const row = entry as Record<string, unknown>
+        const cls = typeof row.class === 'string' ? row.class : 'unknown'
+        classes.set(cls, (classes.get(cls) ?? 0) + 1)
+        if (row.cooling === true) cooling += 1
+      }
+      const manager = this.ctx.get('mcpManager') as { list?: () => readonly unknown[] } | undefined
+      const states = new Map<string, number>()
+      let configured = 0
+      let usable = 0
+      let mcpObserved = false
+      try {
+        if (typeof manager?.list === 'function') {
+          const rows = manager.list()
+          if (Array.isArray(rows)) {
+            mcpObserved = true
+            for (const entry of rows) {
+              const row = entry as Record<string, unknown>
+              if (row.configured !== true) continue
+              configured += 1
+              const status = row.status as Record<string, unknown> | undefined
+              const state = typeof status?.state === 'string' ? status.state : 'unknown'
+              states.set(state, (states.get(state) ?? 0) + 1)
+              if (state === 'connected') usable += 1
+            }
           }
         }
+      } catch { mcpObserved = false }
+      return {
+        generatedAt: now,
+        routes: {
+          observed: routesObserved,
+          entries: routeRows.length,
+          cooling,
+          classes: [...classes.entries()].map(([cls, count]) => ({ class: cls, count })),
+        },
+        mcp: {
+          observed: mcpObserved,
+          configured,
+          usable,
+          states: [...states.entries()].map(([state, count]) => ({ state, count })),
+        },
       }
-      this.stopRequested.set(resolved.sessionId, requestedAt)
-      this.recordPeerAction(resolved.sessionId, { action: 'cancel', actor: participant, at: requestedAt })
-      this.clearWatchdog(resolved.sessionId)
-      const latch = this.hostLatchOf(resolved.sessionId)
-      return { accepted: value.accepted, cancelled: active, droppedQueued, stopIntent: {
-        requestedAt, keepInbox: true, turnState: latch?.latch ?? 'unknown', activeDescendants: latch?.activeDescendants ?? 0,
-        descendantsExact: latch?.descendantsExact ?? false, quiescence: 'unknown',
-      } }
     })
+  }
+
+  /**
+   * Read a bounded snapshot from committed Session events and projections without
+   * opening a stream or returning raw tool arguments or uncommitted chunks.
+   * @param request - alias, optional session assertion, and row/text bounds.
+   * @returns recent tools, assistant previews, todos, goal progress, and the committed sequence.
+   */
+  @Remote('progress')
+  async progress(request: PeerProgressRequest): Promise<PeerProgressValue> {
+    const { resolved, auth } = this.authenticateTarget({ kind: 'alias', alias: request.alias })
+    if (resolved.pairing.worker !== undefined && auth.via !== 'bearer') throw unauthorizedError()
+    return authenticatedContextStorage.run(auth, async () => {
+      if (request.sessionId !== undefined && request.sessionId !== resolved.sessionId) {
+        throw new RemoteError('peer/forbidden', 'progress session does not match the alias', {
+          reason: 'result-session-mismatch',
+        })
+      }
+      const bounded = (value: unknown, fallback: number, max: number): number =>
+        typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? Math.min(value, max) : fallback
+      const maxTools = bounded(request.maxTools, 20, 100)
+      const maxTexts = bounded(request.maxTexts, 20, 50)
+      const maxChars = bounded(request.maxChars, 400, 2_000)
+      const observation = await this.observe(resolved.sessionId)
+      const calls = new Map<string, { tool: string, label?: string, turn?: number, step?: number, at: number }>()
+      const tools: PeerProgressTool[] = []
+      const texts: PeerProgressText[] = []
+      let toSeq = 0
+      let omittedTools = false
+      let omittedTexts = false
+      for (const event of observation.events) {
+        toSeq = Math.max(toSeq, event.seq)
+        const data = event.data as Record<string, unknown> | undefined
+        if (event.type === 'tool/call') {
+          const callId = typeof data?.callId === 'string' ? data.callId : undefined
+          const name = typeof data?.name === 'string' ? data.name : undefined
+          if (callId === undefined || name === undefined) continue
+          let label: string | undefined
+          if (typeof data?.arguments === 'string') {
+            try { label = summarizeApprovalArguments(name, JSON.parse(data.arguments)) } catch { label = undefined }
+          }
+          calls.set(callId, {
+            tool: name,
+            ...(label === undefined ? {} : { label }),
+            ...(typeof data?.turn === 'number' ? { turn: data.turn } : {}),
+            ...(typeof data?.step === 'number' ? { step: data.step } : {}),
+            at: event.time,
+          })
+          continue
+        }
+        if (event.type === 'tool/result') {
+          const message = data?.message as Record<string, unknown> | undefined
+          const callId = typeof message?.toolCallId === 'string' ? message.toolCallId : undefined
+          const call = callId === undefined ? undefined : calls.get(callId)
+          if (call === undefined || callId === undefined) continue
+          tools.push({
+            callId,
+            tool: call.tool,
+            ...(call.label === undefined ? {} : { label: call.label }),
+            state: message?.isError === true ? 'error' : 'ok',
+            ...(call.turn === undefined ? {} : { turn: call.turn }),
+            ...(call.step === undefined ? {} : { step: call.step }),
+            startedAt: call.at,
+            finishedAt: event.time,
+            elapsedMs: Math.max(0, event.time - call.at),
+          })
+          calls.delete(callId)
+          continue
+        }
+        if (event.type === 'assistant/message') {
+          const message = data?.message as Record<string, unknown> | undefined
+          const content = Array.isArray(message?.content) ? message.content : []
+          const text = content.map(block => {
+            const part = block as Record<string, unknown>
+            return part.type === 'text' && typeof part.text === 'string' ? part.text : ''
+          }).join('\n')
+          if (text.trim() === '') continue
+          const points = [...text.replace(/\s+/gu, ' ').trim()]
+          const clipped = points.length > maxChars
+          texts.push({
+            ...(typeof data?.turn === 'number' ? { turn: data.turn } : {}),
+            ...(typeof data?.step === 'number' ? { step: data.step } : {}),
+            at: event.time,
+            text: clipped ? `${points.slice(0, maxChars - 3).join('')}...` : points.join(''),
+            truncated: clipped,
+          })
+        }
+      }
+      const now = Date.now()
+      for (const [callId, call] of calls) {
+        tools.push({
+          callId,
+          tool: call.tool,
+          ...(call.label === undefined ? {} : { label: call.label }),
+          state: 'running',
+          ...(call.turn === undefined ? {} : { turn: call.turn }),
+          ...(call.step === undefined ? {} : { step: call.step }),
+          startedAt: call.at,
+          elapsedMs: Math.max(0, now - call.at),
+        })
+      }
+      if (tools.length > maxTools) { omittedTools = true; tools.splice(0, tools.length - maxTools) }
+      if (texts.length > maxTexts) { omittedTexts = true; texts.splice(0, texts.length - maxTexts) }
+      const rawTodos = observation.projections?.todos
+      const todosObserved = Array.isArray(rawTodos) || rawTodos === null
+      const todos: PeerProgressTodo[] | null = Array.isArray(rawTodos)
+        ? rawTodos.flatMap(item => {
+          const todo = item as Record<string, unknown>
+          if (typeof todo.content !== 'string' || todo.content.trim() === '') return []
+          if (todo.status !== 'pending' && todo.status !== 'in_progress' && todo.status !== 'completed') return []
+          return [{ content: todo.content, status: todo.status }]
+        })
+        : null
+      const agent = this.ctx.agents.get(resolved.sessionId)
+      const goals = this.ctx.get('goals') as {
+        get?: (agent: Agent) => {
+          id: string, revision: number, phase: PeerProgressGoal['phase'],
+          activation: PeerProgressGoal['activation'], roundsStarted: number, maxGoalRounds: number,
+          updatedAt: number, blockedReason?: { code: string, message: string },
+        } | undefined
+      } | undefined
+      const liveGoal = agent === undefined ? undefined : goals?.get?.(agent)
+      // The durable goal projection remains readable after a cold restart even
+      // when no live agent owns the resumed session yet. Activation is
+      // process-local; without a live armed goal it is disarmed.
+      const projected = (observation.projections as { goal?: {
+        goal?: { id: string, revision: number, phase: PeerProgressGoal['phase'], maxGoalRounds: number, blockedReason?: { code: string, message: string } }
+        roundsStarted?: number
+        updatedAt?: number
+      } } | undefined)?.goal
+      const rawGoal = liveGoal ?? (projected?.goal === undefined ? undefined : {
+        id: projected.goal.id,
+        revision: projected.goal.revision,
+        phase: projected.goal.phase,
+        activation: 'disarmed' as const,
+        roundsStarted: projected.roundsStarted ?? 0,
+        maxGoalRounds: projected.goal.maxGoalRounds,
+        updatedAt: projected.updatedAt ?? 0,
+        ...(projected.goal.blockedReason === undefined ? {} : { blockedReason: projected.goal.blockedReason }),
+      })
+      const goalRounds: PeerProgressGoalRound[] = []
+      let pendingRound: { goalId: string, revision: number, round: number } | undefined
+      for (const event of observation.events) {
+        const data = event.data as Record<string, unknown> | undefined
+        if (event.type === 'user/message') {
+          const source = data?.source as Record<string, unknown> | undefined
+          if (source?.kind === 'goal' && typeof source.goalId === 'string'
+            && typeof source.revision === 'number' && typeof source.round === 'number') {
+            pendingRound = { goalId: source.goalId, revision: source.revision, round: source.round }
+          }
+          continue
+        }
+        if (event.type !== 'turn/end' || pendingRound === undefined) continue
+        const reason = data?.reason as { kind?: unknown } | undefined
+        goalRounds.push({
+          ...pendingRound,
+          status: typeof reason?.kind === 'string' ? reason.kind : 'unknown',
+          at: event.time,
+          ...(rawGoal === undefined ? {} : { roundsStarted: rawGoal.roundsStarted, maxGoalRounds: rawGoal.maxGoalRounds }),
+        })
+        pendingRound = undefined
+      }
+      const cappedGoalRounds = goalRounds.slice(-20)
+      const goalRoundsTruncated = goalRounds.length > cappedGoalRounds.length
+      const goalBinding = this.jobBindings.get(resolved.sessionId)
+      const restart = goalRestartState(rawGoal, goalBinding?.instanceId, this.instanceId, rawGoal?.updatedAt, this.bootedAt)
+      const goal: PeerProgressGoal | undefined = rawGoal === undefined
+        ? undefined
+        : {
+          id: rawGoal.id,
+          revision: rawGoal.revision,
+          phase: rawGoal.phase,
+          activation: rawGoal.activation,
+          roundsStarted: rawGoal.roundsStarted,
+          maxGoalRounds: rawGoal.maxGoalRounds,
+          ...(rawGoal.blockedReason === undefined ? {} : { blockedReason: rawGoal.blockedReason }),
+          ...restart,
+        }
+      return {
+        alias: resolved.pairing.alias,
+        sessionId: resolved.sessionId,
+        generatedAt: now,
+        ...(observation.events[0] === undefined ? {} : { fromSeq: observation.events[0].seq }),
+        toSeq,
+        truncated: omittedTools || omittedTexts,
+        tools,
+        assistant: texts,
+        todos,
+        todosObserved,
+        ...(goal === undefined ? {} : { goal }),
+        goalObserved: goal !== undefined,
+        goalRounds: cappedGoalRounds,
+        goalRoundsTruncated,
+      }
+    })
+  }
+
+  private stopTarget(
+    resolved: ResolvedPeerPairing,
+    _auth: AuthenticatedPeerContext,
+    participant: PeerParticipant,
+    dropQueued: boolean,
+    action: 'cancel' | 'interrupt',
+  ): PeerCancelValue {
+    const agent = this.ctx.agents.get(resolved.sessionId)
+    const active = agent?.status === 'running'
+    const value = this.ctx.sessionController.cancel({ sessionId: resolved.sessionId, participant })
+    const requestedAt = Date.now()
+    let droppedQueued = 0
+    if (dropQueued && agent !== undefined) {
+      const prefix = peerPromptRpcPrefix(resolved.pairing.alias)
+      // Peer prompts are text-only; unlike a Web submission they own no upload receipts.
+      for (const message of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
+        const source = message.source
+        if (source.kind === 'user' && 'rpcId' in source && source.rpcId.startsWith(prefix)
+          && source.participant?.kind === 'peer'
+          && agent.inbox.remove(message.id)) {
+          droppedQueued += 1
+        }
+      }
+    }
+    this.stopRequested.set(resolved.sessionId, requestedAt)
+    this.recordPeerAction(resolved.sessionId, { action, actor: participant, at: requestedAt })
+    this.clearWatchdog(resolved.sessionId)
+    const latch = this.hostLatchOf(resolved.sessionId)
+    return { accepted: value.accepted, cancelled: active, droppedQueued, stopIntent: {
+      requestedAt, keepInbox: true, turnState: latch?.latch ?? 'unknown', activeDescendants: latch?.activeDescendants ?? 0,
+      descendantsExact: latch?.descendantsExact ?? false, quiescence: 'unknown',
+    } }
   }
 
   /**
@@ -2686,6 +3749,119 @@ export class PeerService extends TypertRemoteService {
       )
     }
     return { hash: described.hash, presetId: described.presetId }
+  }
+
+  /** Map the producer's bounded detail view; never raw schemas/settings values. */
+  private describeWorkerDiagnostics(sessionId?: SessionId): PeerReadyDiagnostics | undefined {
+    const service = this.ctx.get('peerProfileIdentity') as {
+      describeDetail?: (sessionId: SessionId) => unknown
+      describeComposition?: () => unknown
+    } | undefined
+    if (service === undefined) return undefined
+    if (sessionId === undefined) {
+      if (typeof service.describeComposition !== 'function') return undefined
+      const value = service.describeComposition() as { status?: unknown, composition?: unknown } | undefined
+      const composition = this.boundComposition(value?.composition)
+      return composition === undefined ? undefined : { status: 'composition-only', composition }
+    }
+    if (typeof service.describeDetail !== 'function') return undefined
+    const detail = service.describeDetail(sessionId) as {
+      status?: unknown, reason?: unknown, hash?: unknown, presetId?: unknown, configDigest?: unknown,
+      effectiveSurfaceDigest?: unknown, composition?: unknown, toolNames?: unknown, mcp?: unknown, settings?: unknown
+    } | undefined
+    if (detail?.status === 'unavailable') {
+      return { status: 'unavailable', reason: typeof detail.reason === 'string' ? detail.reason : 'identity-unavailable' }
+    }
+    if (detail?.status !== 'verified' || typeof detail.hash !== 'string' || typeof detail.presetId !== 'string'
+      || typeof detail.configDigest !== 'string' || typeof detail.effectiveSurfaceDigest !== 'string') return undefined
+    const composition = this.boundComposition(detail.composition)
+    if (composition === undefined) return undefined
+    return {
+      status: 'verified',
+      hash: detail.hash,
+      presetId: detail.presetId,
+      configDigest: detail.configDigest,
+      effectiveSurfaceDigest: detail.effectiveSurfaceDigest,
+      composition,
+      toolNames: boundStrings(detail.toolNames, 128, 128).values,
+      toolNamesTruncated: boundStrings(detail.toolNames, 128, 128).truncated,
+      mcp: this.boundMcp(detail.mcp),
+      settings: this.boundSettings(detail.settings),
+    }
+  }
+
+  private boundComposition(value: unknown): PeerReadyComposition | undefined {
+    if (value === null || typeof value !== 'object') return undefined
+    const row = value as Record<string, unknown>
+    if (row.status !== 'available' && row.status !== 'unavailable') return undefined
+    if (typeof row.release !== 'string') return undefined
+    const bundles = boundStrings(row.bundles, 32, 128)
+    const status = row.status
+    const reason = typeof row.reason === 'string' ? row.reason : undefined
+    if (status === 'available') {
+      if (typeof row.id !== 'string') return undefined
+      const id = truncateWire(row.id, 128)
+      return { status, id: id.value, idTruncated: id.truncated, release: truncateWire(row.release, 64).value, bundles: bundles.values, bundlesTruncated: bundles.truncated }
+    }
+    return {
+      status, release: truncateWire(row.release, 64).value, bundles: bundles.values, bundlesTruncated: bundles.truncated,
+      ...(reason === undefined ? {} : { reason }),
+    }
+  }
+
+  private boundMcp(value: unknown): PeerReadyMcpSurface {
+    const row = value !== null && typeof value === 'object' ? value as Record<string, unknown> : {}
+    const observed = boundStrings(row.observed, 64, 64)
+    if (row.status !== 'available') {
+      return {
+        status: 'unavailable',
+        ...(typeof row.reason === 'string' ? { reason: row.reason } : {}),
+        observed: observed.values, observedTruncated: observed.truncated,
+      }
+    }
+    const configured = Array.isArray(row.configured) ? row.configured : []
+    const rows = configured.slice(0, 64).flatMap(item => {
+      if (item === null || typeof item !== 'object') return []
+      const server = item as Record<string, unknown>
+      if (typeof server.name !== 'string' || typeof server.configured !== 'boolean'
+        || typeof server.usable !== 'boolean' || typeof server.state !== 'string') return []
+      return [{ name: truncateWire(server.name, 64).value, configured: server.configured, usable: server.usable, state: server.state }]
+    })
+    return {
+      status: 'available',
+      observed: observed.values,
+      observedTruncated: observed.truncated,
+      configured: rows,
+      configuredTruncated: configured.length > rows.length,
+    }
+  }
+
+  private boundSettings(value: unknown): PeerReadySettings {
+    const row = value !== null && typeof value === 'object' ? value as Record<string, unknown> : {}
+    if (row.status !== 'available') {
+      return { status: 'unavailable', ...(typeof row.reason === 'string' ? { reason: row.reason } : {}) }
+    }
+    const namespaces = Array.isArray(row.namespaces) ? row.namespaces : []
+    const rows = namespaces.slice(0, 64).flatMap(item => {
+      if (item === null || typeof item !== 'object') return []
+      const ns = item as Record<string, unknown>
+      return typeof ns.ns === 'string' && typeof ns.revision === 'number'
+        ? [{ ns: truncateWire(ns.ns, 96).value, revision: ns.revision }] : []
+    })
+    const scope = row.scope !== null && typeof row.scope === 'object' ? row.scope as Record<string, unknown> : undefined
+    return {
+      status: 'available',
+      ...(typeof row.revision === 'string' ? { revision: truncateWire(row.revision, 128).value } : {}),
+      ...(typeof row.source === 'string' ? { source: row.source } : {}),
+      namespaces: rows,
+      namespacesTruncated: namespaces.length > rows.length,
+      ...(scope === undefined ? {} : { scope: {
+        kind: typeof scope.kind === 'string' ? scope.kind : 'unknown',
+        ...(typeof scope.namespaceCount === 'number' ? { namespaceCount: scope.namespaceCount } : {}),
+        ...(typeof scope.revisionScope === 'string' ? { revisionScope: scope.revisionScope } : {}),
+        ...(scope.resetsOnRestart === true ? { resetsOnRestart: true } : {}),
+      } }),
+    }
   }
 
   private async persistJobBinding(
@@ -3066,7 +4242,10 @@ export class PeerService extends TypertRemoteService {
     readonly created?: boolean
     readonly profile?: PeerProfileSummary
     readonly queued?: boolean
+    readonly mode?: 'queue' | 'steer'
     readonly hopCount?: number
+    readonly job?: { readonly jobId: string, readonly fence: number, readonly expiresAt: number }
+    readonly jobObserved?: boolean
   }): Promise<void> {
     try {
       await this.inputReceipts.finalize({
@@ -3382,6 +4561,49 @@ function resolveCanonicalPath(targetPath: string): string {
   return suffix.length === 0 ? base : resolve(base, ...suffix)
 }
 
+function validateSessionOptions(request: PeerCreateRequest): void {
+  const groups = request.toolGroups
+  if (groups !== undefined) {
+    if (typeof groups !== 'object' || groups === null || Array.isArray(groups)) {
+      throw new RemoteError('gateway/bad-request', 'toolGroups must be an object', {})
+    }
+    for (const key of Object.keys(groups)) {
+      if (key !== 'attach' && key !== 'detach') {
+        throw new RemoteError('gateway/bad-request', `toolGroups.${key} is not a recognized field`, {})
+      }
+    }
+    for (const field of ['attach', 'detach'] as const) {
+      const values = groups[field]
+      if (values === undefined) continue
+      if (!Array.isArray(values) || values.length > 64) {
+        throw new RemoteError('gateway/bad-request', `toolGroups.${field} must be an array of at most 64 group ids`, {})
+      }
+      const seen = new Set<string>()
+      for (const value of values) {
+        if (typeof value !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/u.test(value)) {
+          throw new RemoteError('gateway/bad-request', `toolGroups.${field} contains an invalid group id`, {})
+        }
+        if (seen.has(value)) throw new RemoteError('gateway/bad-request', `toolGroups.${field} contains a duplicate group id`, {})
+        seen.add(value)
+      }
+    }
+  }
+  if (request.systemAppend !== undefined) {
+    if (typeof request.systemAppend !== 'string' || request.systemAppend.trim() === ''
+      || request.systemAppend.length > 8192 || request.systemAppend.includes('\u0000')) {
+      throw new RemoteError('gateway/bad-request', 'systemAppend must be a non-empty string of at most 8192 characters', {})
+    }
+  }
+  if (request.persona !== undefined) {
+    if (typeof request.persona !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/u.test(request.persona)) {
+      throw new RemoteError('gateway/bad-request', 'persona must be a lower-case role id of at most 32 characters', {})
+    }
+  }
+  if (request.planMode !== undefined && typeof request.planMode !== 'boolean') {
+    throw new RemoteError('gateway/bad-request', 'planMode must be a boolean', {})
+  }
+}
+
 function resolveCreateScope(
   limits: PeerCreateDefaults,
   request: PeerCreateRequest,
@@ -3486,8 +4708,8 @@ function requireAnswer(value: unknown): PeerAnswer {
   }
   const record = value as Record<string, unknown>
   if (record.kind === 'approval') {
-    if (record.outcome !== 'allowed-once' && record.outcome !== 'rejected') {
-      throw new RemoteError('gateway/bad-request', 'approval outcome must be allowed-once or rejected', {})
+    if (record.outcome !== 'allowed-once' && record.outcome !== 'allowed-always-job' && record.outcome !== 'rejected') {
+      throw new RemoteError('gateway/bad-request', 'approval outcome must be allowed-once, allowed-always-job, or rejected', {})
     }
     return { kind: 'approval', outcome: record.outcome }
   }
@@ -3495,4 +4717,31 @@ function requireAnswer(value: unknown): PeerAnswer {
     return { kind: 'question', answer: record.answer as never }
   }
   throw new RemoteError('gateway/bad-request', 'answer kind must be approval or question', {})
+}
+
+/** Stable not-found error for an absent/unretained accepted prompt. */
+function resultNotFound(requestId: string): RemoteError {
+  return new RemoteError('peer/not-found', `no accepted prompt result exists for requestId ${JSON.stringify(requestId)}`, {
+    reason: 'result-not-found',
+  })
+}
+
+/** Stable per-result bundle id from receipt identity, never a user path. */
+function resultIdFor(alias: string, sessionId: string, requestId: string, payloadHash: string): string {
+  return createHash('sha256').update(['w7-result', alias, sessionId, requestId, payloadHash].join('\u0000')).digest('hex')
+}
+
+/** Bound string names with explicit truncation rather than clipping silently. */
+function boundStrings(value: unknown, max: number, maxLength: number): { values: string[], truncated: boolean } {
+  if (!Array.isArray(value)) return { values: [], truncated: false }
+  const names = value.filter((item): item is string => typeof item === 'string')
+  const values = names.slice(0, max).map(name => truncateWire(name, maxLength).value)
+  return { values, truncated: names.length > max || names.slice(0, max).some(name => name.length > maxLength) }
+}
+
+/** Truncate one bounded wire name with an explicit flag. */
+function truncateWire(value: string, max: number): { value: string, truncated: boolean } {
+  return value.length <= max
+    ? { value, truncated: false }
+    : { value: value.slice(0, max), truncated: true }
 }

@@ -7,6 +7,7 @@ import {
   PeerJobBindingStore,
   isValidCredentialRefName,
   jobUpdatePayloadHash,
+  sameLiveJobGeneration,
   validateCreateJob,
 } from '../src/job-bindings.ts'
 import type { PeerAlias, PeerJobBinding, PeerRequestId, PeerWorkerPolicy } from '../src/types.ts'
@@ -237,5 +238,20 @@ describe('PeerJobBindingStore', () => {
       fence: 2,
     })
     expect(badHash).toMatch(/^[0-9a-f]{64}$/u)
+  })
+})
+
+
+describe('sameLiveJobGeneration', () => {
+  it('accepts only the exact live tuple and rejects newer, revoked, expired, or missing bindings', () => {
+    const accepted = { jobId: 'job-1', fence: 1 }
+    const live = { jobId: 'job-1', fence: 1, expiresAt: 10_000 }
+    expect(sameLiveJobGeneration(accepted, live, 5_000)).toBe(true)
+    expect(sameLiveJobGeneration(accepted, { ...live, fence: 2 }, 5_000)).toBe(false)
+    expect(sameLiveJobGeneration({ ...accepted, jobId: 'job-2' }, live, 5_000)).toBe(false)
+    expect(sameLiveJobGeneration(accepted, { ...live, revoked: true }, 5_000)).toBe(false)
+    expect(sameLiveJobGeneration(accepted, { ...live, expiresAt: 5_000 }, 5_000)).toBe(false)
+    expect(sameLiveJobGeneration(undefined, live, 5_000)).toBe(false)
+    expect(sameLiveJobGeneration(accepted, undefined, 5_000)).toBe(false)
   })
 })

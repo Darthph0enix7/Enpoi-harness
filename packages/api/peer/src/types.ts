@@ -14,7 +14,6 @@
 
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
-import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import type { AskUserQuestionAnswer, AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 
@@ -170,10 +169,23 @@ export interface PeerModelSelection {
 
 /** One durable participant action the peer stream surfaces (doc 69 §11.2). */
 export interface PeerParticipantAction {
-  readonly action: 'prompt' | 'steer' | 'cancel' | 'queue-edit' | 'answer' | 'model-change' | 'create'
+  readonly action: 'prompt' | 'steer' | 'cancel' | 'interrupt' | 'queue-edit' | 'answer' | 'model-change' | 'create'
   readonly actor: PeerActor
   readonly at: number
   readonly detail?: string
+}
+
+/** Actual origin of a child-forwarded or plan-review ask. */
+export interface PeerAskOrigin {
+  readonly kind: 'child' | 'plan'
+  /** Session that produced the ask (child session, or root for plan review). */
+  readonly sessionId: string
+  /** Correlated tool call at the origin session. */
+  readonly callId?: string
+  /** Origin agent label (subagent descriptor). */
+  readonly label?: string
+  /** Delegation depth for a child ask. */
+  readonly depth?: number
 }
 
 /** One ask a peer may answer, correlated by the host-minted `askId`. */
@@ -184,12 +196,24 @@ export type PeerPendingAsk =
     readonly toolName: string
     readonly callId?: string
     readonly reason?: string
+    /** Short redacted summary derived from the trusted tool-call log, when correlated. */
+    readonly summary?: string
+    /** Outcomes the hub may return for this approval ask. */
+    readonly choices?: readonly PeerApprovalOutcome[]
+    /** Live job binding at ask creation, when the session is job-bound. */
+    readonly jobId?: string
+    readonly fence?: number
+    readonly origin?: PeerAskOrigin
     readonly since: number
   }
   | {
     readonly kind: 'question'
     readonly askId: PeerAskId
     readonly questions: readonly AskUserQuestionItem[]
+    /** Live job binding at ask creation, when the session is job-bound. */
+    readonly jobId?: string
+    readonly fence?: number
+    readonly origin?: PeerAskOrigin
     readonly since: number
   }
 
@@ -201,7 +225,7 @@ export type PeerAskRecord = PeerPendingAsk & {
   readonly createdAt: number
   readonly state: 'pending' | 'answered' | 'expired' | 'cancelled'
   readonly settledAt?: number
-  readonly settlementReason?: 'host-restarted' | 'local-answer' | 'local-cancelled'
+  readonly settlementReason?: 'host-restarted' | 'local-answer' | 'local-cancelled' | 'park-timeout' | 'generation-ended'
   readonly answeredBy?: { readonly requestId: PeerRequestId; readonly payloadHash: string }
 }
 
@@ -343,8 +367,20 @@ export type PeerCapability =
   | 'job-binding'
   /** Worker `peer.create` and `peer.ready` attest the effective profile identity when mounted. */
   | 'profile-identity'
+  /** Worker active-root capacity: configurable cap with atomic reservation and structured refusals. */
+  | 'worker-capacity'
   /** `peer.ready` reports authenticated readiness, missing capabilities, and runtime identity. */
   | 'ready'
+  /** `peer.result`/`peer.resultFetch`: lossless final result manifest bound to an accepted prompt. */
+  | 'job-result'
+  /** `peer.prompt` accepts `mode:'steer'` only while an active step is running. */
+  | 'prompt-steer'
+  /** `peer.interrupt` stops current work without dropping queued input or revoking the job. */
+  | 'interrupt'
+  /** `peer.progress` exposes a bounded committed tool/assistant/todo snapshot. */
+  | 'progress-projection'
+  /** `peer.health` exposes bounded route/MCP counts without raw diagnostics. */
+  | 'health'
   /** `peer.exportList` and `peer.exportFetch` serve bounded, symlink-safe reads from the session export root. */
   | 'export-root'
   /** `peer.handshake` computes `schemaDigest` from method names plus request and response wire fields. */
@@ -525,6 +561,14 @@ export interface PeerJobBindingsService extends PeerJobBindingReader {
   revoke(sessionId: SessionId): Promise<boolean>
 }
 
+/** Per-session tool-group selection accepted by `peer.create`. */
+export interface PeerToolGroupSelection {
+  /** On-demand groups to attach before the first turn. */
+  readonly attach?: readonly string[]
+  /** Attached groups to detach before the first turn. */
+  readonly detach?: readonly string[]
+}
+
 /** `peer.create` request: bind a fresh or explicitly adopted session to a pairing alias. */
 export interface PeerCreateRequest {
   readonly alias: PeerAlias
@@ -539,6 +583,14 @@ export interface PeerCreateRequest {
   readonly model?: string
   readonly chain?: string
   readonly reasoningEffort?: string
+  /** Per-session attach/detach of native tool groups; never widens the seat's visible set. */
+  readonly toolGroups?: PeerToolGroupSelection
+  /** Trusted hub-authored prompt text appended in the session's agent scope. */
+  readonly systemAppend?: string
+  /** Named role whose persona text is appended in the session's agent scope. */
+  readonly persona?: string
+  /** Enter the native plan-mode selection before the first turn (worker pairings only). */
+  readonly planMode?: boolean
   /**
    * Total-token ceiling for the created session (sum of the four usage
    * buckets). Enforced by the host after each model response: an in-flight
@@ -562,17 +614,23 @@ export interface PeerCreateValue {
   readonly instanceId?: string
   /** Attested profile identity when `peerProfileIdentity` is mounted and the pairing has a `worker` policy. */
   readonly profile?: PeerProfileSummary
+  /** Bounded W10 snapshot captured at acceptance (or absent for older receipts). */
+  readonly diagnostics?: PeerReadyDiagnostics
 }
 
 /**
  * `peer.prompt` request: one inbound turn. Mode is fixed to `queue` so a human
  * message always preempts a peer (doc 69 §8); steer is not part of this API.
  */
+export type PeerPromptMode = 'queue' | 'steer'
+
 export interface PeerPromptRequest {
   readonly target: PeerTarget
   readonly participant: PeerParticipant
   readonly requestId: PeerRequestId
   readonly content: readonly PeerPromptContentPart[]
+  /** `queue` (default/legacy) or an active-step `steer`; steer is refused while idle. */
+  readonly mode?: PeerPromptMode
   /** Telemetry only (doc 69 §9.3): incremented by each forwarding bridge, never enforced unless a ceiling is configured. */
   readonly hopCount?: number
 }
@@ -581,6 +639,7 @@ export interface PeerPromptRequest {
 export interface PeerPromptValue {
   readonly accepted: true
   readonly queued: boolean
+  readonly mode: PeerPromptMode
   readonly hopCount: number
   /** True when `requestId` + payload matched a retained receipt instead of queueing a second turn. */
   readonly replayed?: boolean
@@ -661,12 +720,72 @@ export interface PeerReadyRequest {
   readonly alias: PeerAlias
 }
 
+/** Bounded W10 composition snapshot for one authenticated worker readiness read. */
+export type PeerReadyDiagnostics =
+  | { readonly status: 'composition-only'; readonly composition: PeerReadyComposition }
+  | {
+    readonly status: 'verified'
+    readonly hash: string
+    readonly presetId: string
+    readonly configDigest: string
+    readonly effectiveSurfaceDigest: string
+    readonly composition: PeerReadyComposition
+    readonly toolNames: readonly string[]
+    readonly toolNamesTruncated: boolean
+    readonly mcp: PeerReadyMcpSurface
+    readonly settings: PeerReadySettings
+  }
+  | { readonly status: 'unavailable'; readonly reason: string }
+
+/** Bounded composition names; never raw settings/schemas/endpoints. */
+export interface PeerReadyComposition {
+  readonly status: 'available' | 'unavailable'
+  readonly id?: string
+  readonly idTruncated?: boolean
+  readonly reason?: string
+  readonly release: string
+  readonly bundles: readonly string[]
+  readonly bundlesTruncated: boolean
+}
+
+/** Bounded MCP surface; status only, no diagnostics or endpoints. */
+export interface PeerReadyMcpSurface {
+  readonly status: 'available' | 'unavailable'
+  readonly reason?: string
+  readonly observed: readonly string[]
+  readonly observedTruncated: boolean
+  readonly configured?: readonly {
+    readonly name: string
+    readonly configured: boolean
+    readonly usable: boolean
+    readonly state: string
+  }[]
+  readonly configuredTruncated?: boolean
+}
+
+/** Bounded settings revision metadata, never values or secret slots. */
+export interface PeerReadySettings {
+  readonly status: 'available' | 'unavailable'
+  readonly reason?: string
+  readonly revision?: string
+  readonly source?: string
+  readonly namespaces?: readonly { readonly ns: string, readonly revision: number }[]
+  readonly namespacesTruncated?: boolean
+  readonly scope?: {
+    readonly kind: string
+    readonly namespaceCount?: number
+    readonly revisionScope?: string
+    readonly resetsOnRestart?: boolean
+  }
+}
+
 /** `peer.ready` value: readiness status, missing capabilities, runtime identity, and optional profile. */
 export interface PeerReadyValue {
   readonly ready: boolean
   readonly missing: readonly string[]
   readonly capabilities: readonly PeerCapability[]
   readonly profile?: PeerProfileSummary
+  readonly diagnostics?: PeerReadyDiagnostics
   readonly instanceId: string
   readonly version: string
 }
@@ -704,6 +823,273 @@ export interface PeerExportFetchValue {
   readonly contentBase64: string
 }
 
+/** One committed tool row in the bounded W6 progress projection. */
+export interface PeerProgressTool {
+  readonly callId: string
+  readonly tool: string
+  readonly label?: string
+  readonly state: 'running' | 'ok' | 'error'
+  readonly turn?: number
+  readonly step?: number
+  readonly startedAt: number
+  readonly finishedAt?: number
+  readonly elapsedMs?: number
+}
+
+/** One committed assistant interim text preview. */
+export interface PeerProgressText {
+  readonly turn?: number
+  readonly step?: number
+  readonly at: number
+  readonly text: string
+  readonly truncated: boolean
+}
+
+/** One todo item from the owning projection. */
+export interface PeerProgressTodo {
+  readonly content: string
+  readonly status: 'pending' | 'in_progress' | 'completed'
+}
+
+/** Current native goal state exposed to the hub (W11). */
+export interface PeerProgressGoal {
+  readonly id: string
+  readonly revision: number
+  readonly phase: 'active' | 'paused' | 'blocked' | 'completed'
+  readonly activation: 'armed' | 'disarmed'
+  readonly roundsStarted: number
+  readonly maxGoalRounds: number
+  readonly blockedReason?: { readonly code: string, readonly message: string }
+  /** True only with persisted previous-generation evidence and active/disarmed state. */
+  readonly restarted?: true
+  /** Whether restart evidence was actually observed; false means restart is unproven. */
+  readonly restartObserved: boolean
+  /** Persisted binding owner from a previous host instance, when evidence exists. */
+  readonly previousHostInstance?: string
+}
+
+/** One durable completed goal round derived from committed session events. */
+export interface PeerProgressGoalRound {
+  readonly goalId: string
+  readonly revision: number
+  readonly round: number
+  readonly status: string
+  readonly at: number
+  readonly roundsStarted?: number
+  readonly maxGoalRounds?: number
+}
+
+/** Bounded W6 progress snapshot; no tool arguments or uncommitted chunks. */
+export interface PeerProgressValue {
+  readonly alias: PeerAlias
+  readonly sessionId: SessionId
+  readonly generatedAt: number
+  readonly fromSeq?: number
+  readonly toSeq: number
+  readonly truncated: boolean
+  readonly tools: readonly PeerProgressTool[]
+  readonly assistant: readonly PeerProgressText[]
+  readonly todos: readonly PeerProgressTodo[] | null
+  readonly todosObserved: boolean
+  readonly goal?: PeerProgressGoal
+  readonly goalObserved: boolean
+  readonly goalRounds: readonly PeerProgressGoalRound[]
+  readonly goalRoundsTruncated: boolean
+}
+
+/** `peer.progress` request: bounded committed progress for one paired session. */
+export interface PeerProgressRequest {
+  readonly alias: PeerAlias
+  readonly sessionId?: SessionId
+  readonly maxTools?: number
+  readonly maxTexts?: number
+  readonly maxChars?: number
+}
+
+/** `peer.result` request: correlate one accepted prompt to its committed turn. */
+export interface PeerResultRequest {
+  readonly alias: PeerAlias
+  /** Caller request id sent with `peer.prompt`. */
+  readonly requestId: PeerRequestId
+  /** Optional session assertion; must match the accepted receipt. */
+  readonly sessionId?: SessionId
+}
+
+/** One chunk of the lossless final assistant response in the export root. */
+export interface PeerResultFinalPart {
+  readonly path: string
+  readonly bytes: number
+  readonly sha256: string
+}
+
+/** Full final assistant content written to the export root as verified chunks. */
+export interface PeerResultFinal {
+  readonly turn: number
+  readonly seq: number
+  readonly messageId?: string
+  readonly bytes: number
+  readonly sha256: string
+  readonly mediaType: 'application/json'
+  readonly encoding: 'utf-8-json'
+  /** Concatenate parts in order and parse the UTF-8 JSON. */
+  readonly parts: readonly PeerResultFinalPart[]
+}
+
+/** One `present` artifact copied into the session export root. */
+export interface PeerResultArtifact {
+  readonly path: string
+  readonly bytes: number
+  readonly sha256: string
+  readonly kind: 'present'
+  /** False when the file exceeds the single-fetch cap; bytes/hash still describe the export copy. */
+  readonly fetchable: boolean
+}
+
+/** A present file that could not be exported, with a non-secret reason. */
+export interface PeerResultArtifactError {
+  readonly name: string
+  readonly reason: 'not-regular' | 'symlink' | 'too-large' | 'changed' | 'read-failed'
+    | 'outside-workspace' | 'workspace-unavailable'
+}
+
+/** One running job owned by the result session. */
+export interface PeerResultRunningJob {
+  readonly id: string
+  readonly kind: string
+  readonly label: string
+  readonly status: string
+  readonly progress?: string
+  readonly startedAt: number
+}
+
+/** Honest token usage or an explicit unavailable marker; never invented zeros. */
+export interface PeerResultUsage {
+  readonly inputTokens?: number
+  readonly outputTokens?: number
+  readonly cacheReadTokens?: number
+  readonly cacheWriteTokens?: number
+  readonly source?: 'tokenUsage'
+  /** Token totals are session-wide, not this prompt's turn. */
+  readonly scope?: 'session'
+  readonly unavailable?: string
+}
+
+/** Bounded non-secret evidence attached to a blocked/cancelled result. */
+export interface PeerResultBlockerEvidence {
+  readonly jobId?: string
+  readonly fence?: number
+  readonly expiresAt?: number
+  readonly turn?: number
+  readonly stop?: string
+  readonly reason?: string
+  readonly message?: string
+  readonly receiptInstanceId?: string
+  readonly hostInstanceId?: string
+}
+
+/** Exact per-turn token usage from the correlated turn, or explicit unavailable. */
+export type PeerResultTurnUsage =
+  | {
+    readonly status: 'available'
+    readonly uncachedInputTokens: number
+    readonly outputTokens: number
+    readonly totalTokens: number
+    readonly cacheReadTokens?: number
+    readonly cacheWriteTokens?: number
+    readonly reasoningTokens?: number
+    readonly routes?: readonly { readonly provider: string, readonly model: string }[]
+  }
+  | { readonly status: 'unavailable'; readonly reason: 'no-correlated-turn' | 'incomplete-usage-evidence' }
+
+/** `peer.health` request: authenticated bounded health counts for one alias. */
+export interface PeerHealthRequest {
+  readonly alias: PeerAlias
+}
+
+/** Bounded W12 health aggregate; no raw provider errors, URLs, auth, or settings. */
+export interface PeerHealthValue {
+  readonly generatedAt: number
+  readonly routes: {
+    readonly observed: boolean
+    readonly entries: number
+    readonly cooling: number
+    readonly classes: readonly { readonly class: string, readonly count: number }[]
+  }
+  readonly mcp: {
+    readonly observed: boolean
+    readonly configured: number
+    readonly usable: number
+    readonly states: readonly { readonly state: string, readonly count: number }[]
+  }
+}
+
+/** W7 result manifest projected from committed, fenced Host state. */
+export interface PeerResultValue {
+  readonly terminal: boolean
+  /** `running` is the non-terminal read; the W7 final statuses are the rest. */
+  readonly status: 'running' | 'completed' | 'blocked' | 'failed' | 'cancelled'
+  readonly alias: PeerAlias
+  readonly requestId: PeerRequestId
+  readonly sessionId: SessionId
+  /** Immutable per-result bundle id derived from alias/session/request/receipt hash. */
+  readonly resultId: string
+  readonly publishedAt?: number
+  /** Job tuple observed when the prompt was accepted; never the current fence. */
+  readonly job?: { readonly jobId: string, readonly fence: number, readonly expiresAt: number }
+  /** False when the accepted receipt carried no job observation. */
+  readonly jobObserved: boolean
+  readonly turn?: { readonly turn: number, readonly reason?: string, readonly at?: number }
+  readonly final?: PeerResultFinal
+  readonly finalUnavailable?: string
+  readonly summary?: string
+  readonly summaryTruncated?: boolean
+  readonly summarySource?: 'final-text' | 'terminal-status'
+  readonly blocked?: { readonly reason: string, readonly evidence?: PeerResultBlockerEvidence }
+  readonly failure?: { readonly code: string, readonly message: string, readonly provider?: string, readonly model?: string }
+  readonly cancelReason?: { readonly reason: string, readonly evidence?: PeerResultBlockerEvidence }
+  readonly artifacts: readonly PeerResultArtifact[]
+  readonly artifactErrors: readonly PeerResultArtifactError[]
+  readonly openQuestions: readonly PeerPendingAsk[]
+  readonly runningJobs: readonly PeerResultRunningJob[]
+  readonly runningJobsObserved: boolean
+  readonly usage: PeerResultUsage
+  readonly turnUsage: PeerResultTurnUsage
+  readonly routes: readonly string[]
+  readonly routesObserved: boolean
+  readonly hopCount: number
+  readonly hopsObserved: boolean
+  readonly hopCountScope?: 'observed-turn-attempt-failures'
+  readonly evidence: {
+    readonly disposition: PeerPromptDisposition
+    readonly acceptedAt: number
+    readonly finalizedAt?: number
+    readonly receiptInstanceId: string
+    readonly hostInstanceId: string
+    readonly payloadHash: string
+  }
+}
+
+/** `peer.resultFetch` request: fetch only a path that the stored result manifest lists. */
+export interface PeerResultFetchRequest {
+  readonly alias: PeerAlias
+  readonly requestId: PeerRequestId
+  readonly path: string
+  readonly maxBytes?: number
+}
+
+/** `peer.interrupt` request: stop current work, retain the session and queued input. */
+export interface PeerInterruptRequest {
+  readonly target: PeerTarget
+  readonly participant: PeerParticipant
+}
+
+/** `peer.interrupt` value: the native stop was requested; quiescence is an observation. */
+export interface PeerInterruptValue {
+  readonly accepted: true
+  readonly cancelled: boolean
+  readonly stopIntent: PeerStopIntent
+}
+
 /** `peer.cancel` request: cancel the target's active turn, attributed to the peer. */
 export interface PeerCancelRequest {
   readonly target: PeerTarget
@@ -722,7 +1108,7 @@ export interface PeerCancelValue {
 }
 
 /** Outcomes a peer may grant. A peer never grants `allowed-always` (doc 69 §2). */
-export type PeerApprovalOutcome = Extract<ApprovalOutcome, 'allowed-once' | 'rejected'>
+export type PeerApprovalOutcome = 'allowed-once' | 'allowed-always-job' | 'rejected'
 
 /** One peer answer to a pending ask, discriminated by the ask kind. */
 export type PeerAnswer =
@@ -1122,7 +1508,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     /** Handshake protocol or schema divergence. */
     'peer/version-skew': { readonly expected?: number; readonly received?: number; readonly schemaDigest?: string }
     /** Required receipt durability is unavailable or failed to write before the side effect. */
-    'peer/unavailable': { readonly reason?: string }
+    'peer/unavailable': { readonly reason?: string; readonly retryable?: boolean; readonly cap?: number; readonly active?: number }
     /** Caller-side outcome: the target host could not be reached; the caller owns backoff. */
     'peer/target-unreachable': { readonly endpoint?: string }
   }

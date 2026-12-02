@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { workerBundleDirectory, workerManifest } from './worker-profile.mjs'
 
 const release = fileURLToPath(new URL('..', import.meta.url))
-const unit = fileURLToPath(new URL('../profile/web/systemd/dsh-worker@.service', import.meta.url))
+const unit = fileURLToPath(new URL('../docs/serverlocal/systemd/dsh-worker@.service', import.meta.url))
 const propertyNames = [
   'StateDirectory', 'StateDirectoryMode', 'UMask', 'NoNewPrivileges', 'PrivateUsers', 'ProtectHome', 'BindPaths',
   'BindReadOnlyPaths', 'ProtectSystem', 'PrivateTmp', 'PrivateDevices', 'ProtectKernelTunables', 'ProtectKernelModules',

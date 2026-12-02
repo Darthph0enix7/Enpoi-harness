@@ -267,6 +267,25 @@ export function validateCreateJob(
  * @param maxTtlMs - maximum permitted lifetime in milliseconds.
  * @throws {@link RemoteError} `gateway/bad-request` when expired or beyond max TTL.
  */
+/**
+ * Whether a live binding is the exact generation captured when a prompt was
+ * accepted. A newer fence, revocation, expiry, missing binding, or different
+ * job id is not the original generation.
+ * @param accepted - tuple captured before awaits.
+ * @param current - binding read at admission.
+ * @param now - admission time.
+ * @returns true only for the same live generation.
+ */
+export function sameLiveJobGeneration(
+  accepted: { readonly jobId: string, readonly fence: number } | undefined,
+  current: { readonly jobId: string, readonly fence: number, readonly expiresAt: number, readonly revoked?: boolean } | undefined,
+  now: number,
+): boolean {
+  return accepted !== undefined && current !== undefined
+    && current.revoked !== true && current.expiresAt > now
+    && current.jobId === accepted.jobId && current.fence === accepted.fence
+}
+
 export function validateExpiryWindow(expiresAt: number, now: number, maxTtlMs: number): void {
   if (expiresAt <= now) {
     throw new RemoteError('gateway/bad-request', 'expiresAt must be in the future', {})
@@ -385,6 +404,16 @@ export class PeerJobBindingStore implements PeerJobBindingsService {
     if (entry === undefined) return undefined
     const revokedAt = this.pendingRevocations.get(sessionId)
     return structuredClone(revokedAt === undefined ? entry : { ...entry, revoked: true, revokedAt })
+  }
+
+  /**
+   * Return every persisted binding for capacity accounting. Revoked and expired
+   * records are included deliberately; the caller decides quiescence.
+   * @returns a cloned snapshot of all bindings.
+   */
+  all(): readonly PeerJobBinding[] {
+    this.ensureLoaded()
+    return [...this.bindings.values()].map(binding => structuredClone(binding))
   }
 
   /**

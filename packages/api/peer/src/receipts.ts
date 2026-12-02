@@ -24,6 +24,7 @@ import type {
   PeerInputReceiptPhase,
   PeerModelSelection,
   PeerProfileSummary,
+  PeerReadyDiagnostics,
   PeerPromptContentPart,
   PeerRequestId,
   PeerSelectModelValue,
@@ -269,10 +270,18 @@ export interface PeerInputReceipt {
   readonly created?: boolean
   /** Attested when a worker create finalized. */
   readonly profile?: PeerProfileSummary
+  /** Bounded W10 snapshot captured at create acceptance. */
+  readonly diagnostics?: PeerReadyDiagnostics
   /** Recorded for `kind: 'prompt'`. */
   readonly queued?: boolean
+  /** Recorded for `kind: 'prompt'`; absent is legacy queue. */
+  readonly mode?: 'queue' | 'steer'
   /** Recorded for `kind: 'prompt'`. */
   readonly hopCount?: number
+  /** Job tuple observed when the prompt was accepted. */
+  readonly job?: { readonly jobId: string, readonly fence: number, readonly expiresAt: number }
+  /** True when `job` was observed at acceptance; false for an unbound prompt. */
+  readonly jobObserved?: boolean
 }
 
 /** Input fields required to persist a write-ahead `'prepared'` input receipt. */
@@ -285,7 +294,10 @@ export interface PreparePeerInputReceipt {
   readonly sessionId: SessionId
   readonly acceptedAt: number
   readonly queued?: boolean
+  readonly mode?: 'queue' | 'steer'
   readonly hopCount?: number
+  readonly job?: { readonly jobId: string, readonly fence: number, readonly expiresAt: number }
+  readonly jobObserved?: boolean
 }
 
 /** Input fields required to finalize a persisted input receipt after the side effect succeeds. */
@@ -299,8 +311,12 @@ export interface FinalizePeerInputReceipt {
   readonly finalizedAt: number
   readonly created?: boolean
   readonly profile?: PeerProfileSummary
+  readonly diagnostics?: PeerReadyDiagnostics
   readonly queued?: boolean
+  readonly mode?: 'queue' | 'steer'
   readonly hopCount?: number
+  readonly job?: { readonly jobId: string, readonly fence: number, readonly expiresAt: number }
+  readonly jobObserved?: boolean
 }
 
 /**
@@ -348,6 +364,13 @@ export function createPayloadHash(alias: string, request: PeerCreateRequest): st
       request.model ?? null,
       request.chain ?? null,
       request.reasoningEffort ?? null,
+      request.toolGroups === undefined ? null : {
+        attach: request.toolGroups.attach ?? null,
+        detach: request.toolGroups.detach ?? null,
+      },
+      request.systemAppend ?? null,
+      request.persona ?? null,
+      request.planMode ?? null,
       request.maxTotalTokens ?? null,
       ...(request.job === undefined ? [] : [canonicalCreateJobTuple(request.job)]),
     ]))
@@ -361,12 +384,18 @@ export function createPayloadHash(alias: string, request: PeerCreateRequest): st
  * @param content - validated prompt parts.
  * @returns lowercase hex SHA-256 digest.
  */
-export function promptPayloadHash(sessionId: string, content: readonly PeerPromptContentPart[]): string {
+export function promptPayloadHash(
+  sessionId: string,
+  content: readonly PeerPromptContentPart[],
+  mode: 'queue' | 'steer' = 'queue',
+): string {
   return createHash('sha256')
     .update(JSON.stringify([
       'prompt',
       sessionId,
       content.map(part => [part.type, part.text]),
+      // Legacy/default queue keeps the historical hash; only steer is additive.
+      ...(mode === 'steer' ? ['steer'] : []),
     ]))
     .digest('hex')
 }
@@ -484,7 +513,10 @@ export class PeerInputReceiptStore {
         phase: 'prepared',
         acceptedAt: input.acceptedAt,
         ...(input.queued === undefined ? {} : { queued: input.queued }),
+        ...(input.mode === undefined ? {} : { mode: input.mode }),
         ...(input.hopCount === undefined ? {} : { hopCount: input.hopCount }),
+        ...(input.job === undefined ? {} : { job: input.job }),
+        ...(input.jobObserved === undefined ? {} : { jobObserved: input.jobObserved }),
       }
       await this.commitEntry(entry)
       return entry
@@ -515,8 +547,12 @@ export class PeerInputReceiptStore {
         finalizedAt: input.finalizedAt,
         ...(input.created === undefined ? {} : { created: input.created }),
         ...(input.profile === undefined ? {} : { profile: input.profile }),
+        ...(input.diagnostics === undefined ? {} : { diagnostics: input.diagnostics }),
         ...(input.queued === undefined ? {} : { queued: input.queued }),
+        ...(input.mode === undefined ? {} : { mode: input.mode }),
         ...(input.hopCount === undefined ? {} : { hopCount: input.hopCount }),
+        ...(input.job === undefined ? {} : { job: input.job }),
+        ...(input.jobObserved === undefined ? {} : { jobObserved: input.jobObserved }),
       }
       await this.commitEntry(entry)
       return entry
@@ -648,8 +684,12 @@ function readInputReceipt(value: unknown, subject: string): PeerInputReceipt {
     finalizedAt,
     created,
     profile,
+    diagnostics,
     queued,
+    mode,
     hopCount,
+    job,
+    jobObserved,
   } = r
   if (typeof key !== 'string' || key.length === 0
     || (kind !== 'create' && kind !== 'prompt')
@@ -672,11 +712,29 @@ function readInputReceipt(value: unknown, subject: string): PeerInputReceipt {
   if (profile !== undefined && profileFields === undefined) {
     throw new PeerConfigError(`${subject}.profile must carry hash and presetId`)
   }
+  if (diagnostics !== undefined && (typeof diagnostics !== 'object' || diagnostics === null || Array.isArray(diagnostics))) {
+    throw new PeerConfigError(`${subject}.diagnostics must be an object`)
+  }
   if (queued !== undefined && typeof queued !== 'boolean') {
     throw new PeerConfigError(`${subject}.queued must be a boolean`)
   }
+  if (mode !== undefined && mode !== 'queue' && mode !== 'steer') {
+    throw new PeerConfigError(`${subject}.mode must be queue or steer`)
+  }
   if (hopCount !== undefined && (typeof hopCount !== 'number' || !Number.isSafeInteger(hopCount))) {
     throw new PeerConfigError(`${subject}.hopCount must be a safe integer`)
+  }
+  if (jobObserved !== undefined && typeof jobObserved !== 'boolean') {
+    throw new PeerConfigError(`${subject}.jobObserved must be a boolean`)
+  }
+  if (job !== undefined) {
+    if (typeof job !== 'object' || job === null) throw new PeerConfigError(`${subject}.job must be an object`)
+    const tuple = job as Record<string, unknown>
+    if (typeof tuple.jobId !== 'string' || tuple.jobId.length === 0
+      || typeof tuple.fence !== 'number' || !Number.isSafeInteger(tuple.fence) || tuple.fence <= 0
+      || typeof tuple.expiresAt !== 'number' || !Number.isSafeInteger(tuple.expiresAt)) {
+      throw new PeerConfigError(`${subject}.job must carry a valid job tuple`)
+    }
   }
   if (key !== inputReceiptKey(kind, alias, requestId)) throw new PeerConfigError(`${subject}.key does not match the receipt identity`)
   return {
@@ -693,7 +751,10 @@ function readInputReceipt(value: unknown, subject: string): PeerInputReceipt {
     ...(created === undefined ? {} : { created }),
     ...(profileFields === undefined ? {} : { profile: profileFields }),
     ...(queued === undefined ? {} : { queued }),
+    ...(mode === undefined ? {} : { mode }),
     ...(hopCount === undefined ? {} : { hopCount }),
+    ...(job === undefined ? {} : { job: job as { jobId: string, fence: number, expiresAt: number } }),
+    ...(jobObserved === undefined ? {} : { jobObserved }),
   }
 }
 

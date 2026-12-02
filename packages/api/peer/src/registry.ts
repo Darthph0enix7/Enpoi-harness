@@ -24,11 +24,25 @@ import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
 import type { PeerPairingsStore, ResolvedPeerPairing } from './pairings.ts'
 import { AskStore, copyAskQuestions, type AskStoreOptions, type StoredAsk } from './ask-store.ts'
-import type { PeerAnswer, PeerAnswerValue, PeerAskId, PeerAskRecord, PeerParticipant, PeerPendingAsk, PeerRequestId } from './types.ts'
+import type { PeerAnswer, PeerAnswerValue, PeerApprovalOutcome, PeerAskId, PeerAskOrigin, PeerAskRecord, PeerParticipant, PeerPendingAsk, PeerRequestId } from './types.ts'
+
+type ForwardedApprovalMeta = {
+  readonly origin?: {
+    readonly kind: 'child'
+    readonly sessionId: string
+    readonly rootSessionId?: string
+    readonly label?: string
+    readonly depth?: number
+  }
+  readonly originCallId?: string
+}
 
 type AskDescriptor =
-  | { readonly kind: 'approval'; readonly toolName: string; readonly callId?: string; readonly reason?: string }
-  | { readonly kind: 'question'; readonly questions: readonly AskUserQuestionItem[] }
+  | { readonly kind: 'approval'; readonly toolName: string; readonly callId?: string; readonly reason?: string
+      readonly summary?: string; readonly choices?: readonly ('allowed-once' | 'allowed-always-job' | 'rejected')[]
+      readonly jobId?: string; readonly fence?: number; readonly origin?: PeerAskOrigin }
+  | { readonly kind: 'question'; readonly questions: readonly AskUserQuestionItem[]
+      readonly jobId?: string; readonly fence?: number; readonly origin?: PeerAskOrigin }
 
 /**
  * Tracks asks a peer may answer and resolves the local-versus-peer race.
@@ -36,8 +50,14 @@ type AskDescriptor =
  * effects of the owning fiber.
  */
 export class PeerAskRegistry {
-  private readonly pending = new Map<PeerAskId, (answer: PeerAnswer) => void>()
+  private readonly pending = new Map<PeerAskId, {
+    readonly accept: (answer: PeerAnswer) => void
+    readonly expire: (reason: 'park-timeout' | 'generation-ended') => boolean
+  }>()
+  /** Per-session, per-tool always-allow grants bound to the live job/fence. */
+  private readonly grants = new Map<string, { readonly jobId: string; readonly fence: number; readonly toolName: string }>()
   private readonly store: AskStore
+  private readonly parkTimeoutMs: number
   private disposed = false
   private readonly changeListeners = new Set<(sessionId: SessionId) => void>()
 
@@ -49,9 +69,10 @@ export class PeerAskRegistry {
   constructor(
     private readonly ctx: Context,
     private readonly pairings: PeerPairingsStore,
-    options: AskStoreOptions,
+    options: AskStoreOptions & { readonly parkTimeoutMs?: number },
   ) {
     this.store = new AskStore(options)
+    this.parkTimeoutMs = options.parkTimeoutMs ?? 0
     try {
       this.store.open()
     } catch (error) {
@@ -68,11 +89,18 @@ export class PeerAskRegistry {
         this.raceApproval(request, next), { prepend: true })
       const disposeQuestion = this.ctx.on('user-questions/request', (request: AskUserQuestionRequestEvent, next: () => Promise<AskUserQuestionAnswer>) =>
         this.raceQuestion(request, next), { prepend: true })
+      this.ctx.provide('peerJobGrants', {
+        isGranted: (sessionId: SessionId, toolName: string) => this.isGranted(sessionId, toolName),
+        revoke: (sessionId: SessionId) => { this.revokeGrants(sessionId) },
+      })
+      const disposeDisposed = this.ctx.on('session/disposed', (session: Session) => { this.revokeGrants(session.id) })
       return () => {
         disposeApproval()
         disposeQuestion()
+        disposeDisposed()
         this.disposed = true
         this.pending.clear()
+        this.grants.clear()
         this.changeListeners.clear()
       }
     }, 'peer-api: ask registry')
@@ -113,12 +141,20 @@ export class PeerAskRegistry {
           toolName: ask.toolName,
           ...(ask.callId === undefined ? {} : { callId: ask.callId }),
           ...(ask.reason === undefined ? {} : { reason: ask.reason }),
+          ...(ask.summary === undefined ? {} : { summary: ask.summary }),
+          ...(ask.choices === undefined ? {} : { choices: ask.choices }),
+          ...(ask.jobId === undefined ? {} : { jobId: ask.jobId }),
+          ...(ask.fence === undefined ? {} : { fence: ask.fence }),
+          ...(ask.origin === undefined ? {} : { origin: ask.origin }),
           since: ask.since,
         }
         : {
           kind: 'question',
           askId: ask.askId,
           questions: ask.questions,
+          ...(ask.jobId === undefined ? {} : { jobId: ask.jobId }),
+          ...(ask.fence === undefined ? {} : { fence: ask.fence }),
+          ...(ask.origin === undefined ? {} : { origin: ask.origin }),
           since: ask.since,
         })
     }
@@ -191,8 +227,23 @@ export class PeerAskRegistry {
     if (ask.instanceId !== this.store.options.instanceId) throw conflict(askId, 'stale-generation')
     if (ask.state === 'expired') throw conflict(askId, 'ask-expired')
     if (ask.state !== 'pending') throw conflict(askId, 'ask-already-settled')
-    const settle = this.pending.get(askId)
-    if (settle === undefined) throw conflict(askId, 'ask-expired')
+    // A pending card is valid only for the job generation it was minted for.
+    // Check immediately before the pre-write so a fence bump/revoke/expiry
+    // cannot let a late answer execute on the newer generation.
+    if (ask.jobId !== undefined) {
+      const live = this.liveBinding(ask.sessionId)
+      if (live === undefined || live.jobId !== ask.jobId || live.fence !== ask.fence) {
+        this.expirePending(ask, 'generation-ended')
+        throw conflict(askId, 'stale-generation')
+      }
+    }
+    if (normalized.kind === 'approval' && normalized.outcome === 'allowed-always-job') {
+      if (ask.jobId === undefined || ask.fence === undefined || resolved.pairing.worker === undefined) {
+        throw new RemoteError('peer/forbidden', 'a job-scoped standing approval requires a bound worker job', { reason: 'approval-outcome' })
+      }
+    }
+    const pending = this.pending.get(askId)
+    if (pending === undefined) throw conflict(askId, 'ask-expired')
     if (ask.kind !== normalized.kind) throw new RemoteError('gateway/bad-request', 'answer kind does not match the ask', {})
     try {
       this.store.set({ ...ask, state: 'answered', settledAt: Date.now(), answeredBy: { requestId, payloadHash } })
@@ -200,7 +251,7 @@ export class PeerAskRegistry {
       throw new RemoteError('peer/unavailable', 'unable to persist peer answer', { reason: 'ask-write-failed' }, { cause: error })
     }
     this.pending.delete(askId)
-    settle(normalized)
+    pending.accept(normalized)
     this.notify(ask.sessionId)
     return { accepted: true, settled: true, replayed: false, payloadHash, instanceId: ask.instanceId }
   }
@@ -211,12 +262,59 @@ export class PeerAskRegistry {
   ): Promise<ApprovalOutcome> {
     // Delegate immediately so a peer answer never delays the local chain.
     const local = next()
-    return this.race(request.agent, local, request.signal, () => ({
-      kind: 'approval',
-      toolName: request.toolName,
-      ...(request.callId === undefined ? {} : { callId: request.callId }),
-      ...(request.reason === undefined ? {} : { reason: request.reason }),
-    }), answer => answer.kind === 'approval' ? answer.outcome : undefined)
+    const forwarded = request as ApprovalRequestEvent & ForwardedApprovalMeta
+    const originSessionId = forwarded.origin?.sessionId
+      ?? (request.agent.session.id === forwarded.origin?.rootSessionId ? undefined : request.agent.session.id)
+    const originSession = originSessionId === undefined
+      ? request.agent.session
+      : this.ctx.agents.get(originSessionId as SessionId)?.session
+    const originCallId = forwarded.origin === undefined ? request.callId : forwarded.originCallId
+    const summary = originSession === undefined
+      ? undefined
+      : this.summarizeToolCall(originSession, originCallId, request.toolName)
+    let capturedRoot: SessionId | undefined
+    let capturedBinding: { readonly jobId: string; readonly fence: number } | undefined
+    return this.race(request.agent, local, request.signal, (rootSessionId) => {
+      capturedRoot = rootSessionId
+      capturedBinding = this.liveBinding(rootSessionId)
+      const origin = forwarded.origin !== undefined
+        ? {
+          kind: 'child' as const,
+          sessionId: forwarded.origin.sessionId,
+          ...(forwarded.originCallId === undefined ? {} : { callId: forwarded.originCallId }),
+          ...(forwarded.origin.label === undefined ? {} : { label: forwarded.origin.label }),
+          ...(forwarded.origin.depth === undefined ? {} : { depth: forwarded.origin.depth }),
+        }
+        : request.agent.session.id !== rootSessionId
+          ? {
+            kind: 'child' as const,
+            sessionId: request.agent.session.id,
+            ...(request.callId === undefined ? {} : { callId: request.callId }),
+            ...childDescriptorOf(request.agent.session),
+          }
+          : undefined
+      return {
+        kind: 'approval',
+        toolName: request.toolName,
+        ...(request.callId === undefined ? {} : { callId: request.callId }),
+        ...(request.reason === undefined ? {} : { reason: request.reason }),
+        ...(summary === undefined ? {} : { summary }),
+        choices: capturedBinding !== undefined && this.workerPairingOf(rootSessionId)
+          ? ['allowed-once', 'allowed-always-job', 'rejected']
+          : ['allowed-once', 'rejected'],
+        ...(capturedBinding === undefined ? {} : { jobId: capturedBinding.jobId, fence: capturedBinding.fence }),
+        ...(origin === undefined ? {} : { origin }),
+      }
+    }, (answer) => {
+      if (answer.kind !== 'approval') return undefined
+      if (answer.outcome === 'allowed-always-job') {
+        // Bind the standing grant to exactly the generation the card named.
+        if (capturedBinding === undefined || capturedRoot === undefined) return 'rejected'
+        this.grantFor(capturedRoot, request.toolName, capturedBinding.jobId, capturedBinding.fence)
+        return 'allowed-once'
+      }
+      return answer.outcome
+    })
   }
 
   private raceQuestion(
@@ -226,15 +324,50 @@ export class PeerAskRegistry {
     const local = next()
     // An ask that cannot be attributed to an agent stays local (§9.1 fallback).
     if (request.agent === undefined) return local
-    return this.race(request.agent, local, request.signal,
-      () => ({ kind: 'question', questions: request.questions }), answer => answer.kind === 'question' ? answer.answer : undefined)
+    const forwarded = request as AskUserQuestionRequestEvent & {
+      origin?: { childSessionId: string, label?: string, depth?: number, callId?: string }
+    }
+    return this.race(request.agent, local, request.signal, (rootSessionId) => {
+      const binding = this.liveBinding(rootSessionId)
+      const plan = request.questions.find(question => question.intent?.kind === 'plan-review')
+      const planCallId = plan?.intent !== undefined && 'callId' in plan.intent ? plan.intent.callId : undefined
+      const origin = plan !== undefined
+        ? {
+          kind: 'plan' as const,
+          sessionId: rootSessionId,
+          ...(planCallId === undefined ? {} : { callId: planCallId }),
+        }
+        : forwarded.origin !== undefined
+          ? {
+            kind: 'child' as const,
+            sessionId: forwarded.origin.childSessionId,
+            ...(forwarded.origin.callId === undefined ? {} : { callId: forwarded.origin.callId }),
+            ...(forwarded.origin.label === undefined ? {} : { label: forwarded.origin.label }),
+            ...(forwarded.origin.depth === undefined ? {} : { depth: forwarded.origin.depth }),
+          }
+          : request.agent!.session.id !== rootSessionId
+            ? {
+              kind: 'child' as const,
+              sessionId: request.agent!.session.id,
+              ...((request as AskUserQuestionRequestEvent & { sourceCallId?: string }).sourceCallId === undefined
+                ? {} : { callId: (request as AskUserQuestionRequestEvent & { sourceCallId?: string }).sourceCallId }),
+              ...childDescriptorOf(request.agent!.session),
+            }
+            : undefined
+      return {
+        kind: 'question',
+        questions: request.questions,
+        ...(binding === undefined ? {} : { jobId: binding.jobId, fence: binding.fence }),
+        ...(origin === undefined ? {} : { origin }),
+      }
+    }, answer => answer.kind === 'question' ? answer.answer : undefined)
   }
 
   private async race<T>(
     agent: Agent,
     local: Promise<T>,
     signal: AbortSignal | undefined,
-    describe: () => AskDescriptor,
+    describe: (rootSessionId: SessionId) => AskDescriptor,
     accepted: (answer: PeerAnswer) => T | undefined,
   ): Promise<T> {
     // Attach before asynchronous ancestry lookup so a local rejection remains handled.
@@ -251,14 +384,26 @@ export class PeerAskRegistry {
     if (finishedLocally() || sessionId === undefined || !this.isAvailable() || signal?.aborted === true) return local
     const resolved = this.pairings.exposed(sessionId)
     if (resolved === undefined) return local
-    const descriptor = describe()
+    const descriptor = describe(sessionId)
+    // A worker-root ask must never mint without the live root generation,
+    // even when the local descendant has no binding of its own.
+    if (resolved.pairing.worker !== undefined && this.liveBinding(sessionId) === undefined) {
+      if (descriptor.kind === 'approval') return 'unavailable' as T
+      throw new RemoteError('peer/forbidden', 'a worker ask requires a live job binding', { reason: 'job-required' })
+    }
     const settled = Promise.withResolvers<T>()
     const askId = brandString<PeerAskId>(randomUUID())
     const now = Date.now()
     let ask: StoredAsk
     try {
       const safe = descriptor.kind === 'question'
-        ? { kind: descriptor.kind, questions: copyAskQuestions(descriptor.questions, this.store.options.maxRecordBytes) }
+        ? {
+          kind: descriptor.kind,
+          questions: copyAskQuestions(descriptor.questions, this.store.options.maxRecordBytes),
+          ...(descriptor.jobId === undefined ? {} : { jobId: descriptor.jobId }),
+          ...(descriptor.fence === undefined ? {} : { fence: descriptor.fence }),
+          ...(descriptor.origin === undefined ? {} : { origin: descriptor.origin }),
+        }
         : descriptor
       ask = { ...safe, askId, sessionId, alias: resolved.pairing.alias, device: resolved.pairing.peer,
         instanceId: this.store.options.instanceId, createdAt: now, since: now, state: 'pending' }
@@ -270,10 +415,33 @@ export class PeerAskRegistry {
       this.ctx.logger.warn('peer-api: ask kept local: %s', String(error))
       return local
     }
-    this.pending.set(askId, (answer) => {
-      const value = accepted(answer)
-      if (value !== undefined) settled.resolve(value)
+    const expire = (reason: 'park-timeout' | 'generation-ended'): boolean => {
+      if (!this.pending.delete(askId)) return false
+      try {
+        this.store.set({ ...ask, state: 'expired', settledAt: Date.now(), settlementReason: reason })
+      } catch (error) {
+        this.store.available = false
+        this.ctx.logger.warn('peer-api: ask journal disabled after expiry write failed: %s', String(error))
+      }
+      this.notify(sessionId)
+      // Approval maps expiry to the service's fail-closed outcome so the audit
+      // pair completes; a question has no such sentinel and rejects.
+      if (descriptor.kind === 'approval') settled.resolve('unavailable' as T)
+      else settled.reject(new Error(`peer ask ${reason}`))
+      return true
+    }
+    this.pending.set(askId, {
+      accept: (answer) => {
+        const value = accepted(answer)
+        if (value !== undefined) settled.resolve(value)
+      },
+      expire,
     })
+    let parkTimer: NodeJS.Timeout | undefined
+    if (this.parkTimeoutMs > 0 && Number.isFinite(this.parkTimeoutMs)) {
+      parkTimer = setTimeout(() => { expire('park-timeout') }, this.parkTimeoutMs)
+      parkTimer.unref()
+    }
     const onAbort = (): void => {
       if (this.retire(ask, false)) settled.reject(signal?.reason)
     }
@@ -290,8 +458,107 @@ export class PeerAskRegistry {
     try {
       return await settled.promise
     } finally {
+      if (parkTimer !== undefined) clearTimeout(parkTimer)
       signal?.removeEventListener('abort', onAbort)
     }
+  }
+
+  /**
+   * Read the live job binding for a grant check. An expired or revoked
+   * binding, a different job/fence, or a missing binding denies the grant.
+   */
+  private liveBinding(sessionId: SessionId): { readonly jobId: string; readonly fence: number } | undefined {
+    const bindings = this.ctx.get('peerJobBindings') as {
+      get?: (id: SessionId) => { readonly jobId: string; readonly fence: number; readonly expiresAt: number; readonly revoked?: boolean } | undefined
+    } | undefined
+    const binding = bindings?.get?.(sessionId)
+    if (binding === undefined || binding.revoked === true || binding.expiresAt <= Date.now()) return undefined
+    return { jobId: binding.jobId, fence: binding.fence }
+  }
+
+  /**
+   * Record one job-scoped always-allow for the EXACT generation the card
+   * named. The live binding is re-checked on every later use, so a newer fence
+   * never inherits this grant.
+   */
+  private grantFor(sessionId: SessionId, toolName: string, jobId: string, fence: number): boolean {
+    this.grants.set(`${sessionId}\u0000${toolName}`, { jobId, fence, toolName })
+    return true
+  }
+
+  /** Whether this session's pairing carries a worker policy (job-scoped asks). */
+  private workerPairingOf(sessionId: SessionId): boolean {
+    return this.pairings.exposed(sessionId)?.pairing.worker !== undefined
+  }
+
+  /**
+   * Retire still-pending asks for an old job generation. Called after a
+   * fence bump or revocation so a pending card cannot be answered later and
+   * the waiting tool learns immediately that the generation ended.
+   */
+  retireGenerations(sessionId: SessionId, jobId: string, currentFence: number | undefined): void {
+    for (const ask of this.store.all()) {
+      if (ask.sessionId !== sessionId || ask.jobId !== jobId || ask.state !== 'pending') continue
+      if (currentFence !== undefined && ask.fence === currentFence) continue
+      this.expirePending(ask, 'generation-ended')
+    }
+  }
+
+  /** Mark a pending ask expired and release its waiting tool fail closed. */
+  private expirePending(ask: StoredAsk, reason: 'park-timeout' | 'generation-ended'): void {
+    const pending = this.pending.get(ask.askId)
+    if (pending !== undefined) {
+      pending.expire(reason)
+      return
+    }
+    try {
+      this.store.set({ ...ask, state: 'expired', settledAt: Date.now(), settlementReason: reason })
+    } catch (error) {
+      this.store.available = false
+      this.ctx.logger.warn('peer-api: ask journal disabled after expiry write failed: %s', String(error))
+    }
+    this.notify(ask.sessionId)
+  }
+
+  /** Whether a live job grant covers this session/tool right now. */
+  private isGranted(sessionId: SessionId, toolName: string): boolean {
+    const key = `${sessionId}\u0000${toolName}`
+    const grant = this.grants.get(key)
+    if (grant === undefined) return false
+    const binding = this.liveBinding(sessionId)
+    if (binding === undefined || binding.jobId !== grant.jobId || binding.fence !== grant.fence) {
+      this.grants.delete(key)
+      return false
+    }
+    return true
+  }
+
+  /** Drop every grant for a Session (disposal or job revocation). */
+  private revokeGrants(sessionId: SessionId): void {
+    const prefix = `${sessionId}\u0000`
+    for (const key of this.grants.keys()) if (key.startsWith(prefix)) this.grants.delete(key)
+  }
+
+  /**
+   * Derive a short readable approval summary from the TRUSTED session tool-call
+   * event for `callId`. Model prose is never used. A missing or mismatched call
+   * yields no summary, so the hub can label the ask as insufficiently described.
+   */
+  private summarizeToolCall(session: Session, callId: string | undefined, toolName: string): string | undefined {
+    if (callId === undefined || callId === '') return undefined
+    const events = (session as {
+      ownEvents?: () => readonly { type?: string, data?: Record<string, unknown> }[]
+    }).ownEvents?.() ?? []
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index]
+      if (event?.type !== 'tool/call' || event.data?.callId !== callId || event.data?.name !== toolName) continue
+      const raw = event.data.arguments
+      if (typeof raw !== 'string') return undefined
+      let parsed: unknown
+      try { parsed = JSON.parse(raw) } catch { return undefined }
+      return summarizeApprovalArguments(toolName, parsed)
+    }
+    return undefined
   }
 
   /** Walk the subagent parent chain to the Session a peer actually follows (D1). */
@@ -338,6 +605,104 @@ export class PeerAskRegistry {
   }
 }
 
+/**
+ * Redact likely credential material from a short freeform string. This is a
+ * defence-in-depth filter, not a proof: summaries only ever render allowlisted
+ * structured fields, never raw commands or model prose.
+ */
+function redactSummaryText(text: string, max = 160): string {
+  const redacted = text
+    .replace(/\/\/[^\s/@:]+:[^\s/@]+@/gu, '//[redacted]@')
+    .replace(/\b(?:bearer|basic)\s+[A-Za-z0-9._~+/-]+=*/giu, '[redacted-auth]')
+    .replace(/\b(password|passwd|token|secret|api[_-]?key|authorization|cookie|credential)\s*[:=]\s*["']?[^\s"']+/giu, '$1=[redacted]')
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/gu, '[redacted]')
+    .replace(/\s+/gu, ' ')
+    .trim()
+  return redacted.length <= max ? redacted : `${redacted.slice(0, max - 3)}...`
+}
+
+/** Read one allowlisted string field; non-strings and nested objects are skipped. */
+function safeString(record: Record<string, unknown>, key: string): string | undefined {
+  const value = record[key]
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
+}
+
+/**
+ * Render a bounded, credential-safe approval summary from trusted tool-call
+ * arguments. Only per-tool allowlisted fields are used. Bash never exposes its
+ * freeform command or the model-controlled description; web URLs drop userinfo,
+ * query and fragment; MCP shows only the tool name. Unknown tools and
+ * unsupported fields return undefined (the hub labels the ask as
+ * insufficiently described).
+ */
+export function summarizeApprovalArguments(toolName: string, value: unknown): string | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const args = value as Record<string, unknown>
+  if (toolName === 'bash') {
+    const command = safeString(args, 'command')
+    const verb = command?.trim().split(/\s+/u)[0]
+    if (verb !== undefined && /^[a-z0-9._-]{1,24}$/iu.test(verb)) return `bash: ${verb}`
+    return 'bash: command omitted'
+  }
+  if (toolName === 'web_fetch') {
+    const url = safeString(args, 'url')
+    if (url === undefined) return undefined
+    try {
+      const parsed = new URL(url)
+      const path = parsed.pathname === '/' ? '' : parsed.pathname
+      return redactSummaryText(`web_fetch: ${parsed.host}${path}`)
+    } catch { return undefined }
+  }
+  if (toolName === 'web_search') return 'web_search: query omitted'
+  if (toolName.startsWith('mcp__')) return `mcp: ${toolName}`
+  if (toolName === 'subagent') {
+    const role = safeString(args, 'role')
+    const name = safeString(args, 'name')
+    if (role === undefined && name === undefined) return 'subagent: [details omitted]'
+    const parts = [role === undefined ? undefined : `role=${redactSummaryText(role, 32)}`,
+      name === undefined ? undefined : `name=${redactSummaryText(name, 32)}`].filter(Boolean)
+    return `subagent: ${parts.join(' ')}`
+  }
+  if (toolName === 'skill') {
+    const name = safeString(args, 'name')
+    return name === undefined ? undefined : `skill: ${redactSummaryText(name, 64)}`
+  }
+  if (toolName === 'todo_write') {
+    return Array.isArray(args.todos) ? `todo_write: ${String(args.todos.length)} item(s)` : undefined
+  }
+  const pathTool = toolName === 'read' || toolName === 'write' || toolName === 'edit' || toolName === 'apply_patch'
+  if (pathTool) {
+    const path = safeString(args, 'path') ?? safeString(args, 'file_path')
+    return path === undefined ? undefined : `${toolName}: path=${redactSummaryText(path, 120)}`
+  }
+  if (toolName === 'glob' || toolName === 'grep') {
+    const pattern = safeString(args, 'pattern')
+    const path = safeString(args, 'path')
+    if (pattern === undefined && path === undefined) return undefined
+    return `${toolName}: ${[pattern === undefined ? undefined : `pattern=${redactSummaryText(pattern, 64)}`,
+      path === undefined ? undefined : `path=${redactSummaryText(path, 96)}`].filter(Boolean).join(' ')}`
+  }
+  return undefined
+}
+
+/** Read the subagent label/depth from a child session without trusting model text. */
+function childDescriptorOf(session: Session): { label?: string, depth?: number } {
+  const header = session.header as { readonly delegationDepth?: unknown } | undefined
+  const depth = typeof header?.delegationDepth === 'number' && Number.isSafeInteger(header.delegationDepth)
+    ? header.delegationDepth
+    : undefined
+  let label: string | undefined
+  for (const event of (session as { ownEvents?: () => readonly { type?: string, data?: Record<string, unknown> }[] }).ownEvents?.() ?? []) {
+    if (event.type !== 'subagent/descriptor') continue
+    if (typeof event.data?.label === 'string' && event.data.label.trim() !== '') label = event.data.label.trim()
+    break
+  }
+  return {
+    ...(label === undefined ? {} : { label }),
+    ...(depth === undefined ? {} : { depth }),
+  }
+}
+
 function belongsTo(ask: StoredAsk, resolved: ResolvedPeerPairing): boolean {
   return ask.sessionId === resolved.sessionId && ask.alias === resolved.pairing.alias && ask.device === resolved.pairing.peer
 }
@@ -346,12 +711,12 @@ function conflict(askId: PeerAskId, reason: 'ask-already-settled' | 'ask-expired
   return new RemoteError('peer/conflict', `ask ${JSON.stringify(askId)}: ${reason}`, { askId, reason })
 }
 
-/** Validate one peer approval outcome; a peer may not grant standing access. */
-function validateApprovalOutcome(askId: PeerAskId, outcome: ApprovalOutcome): Extract<ApprovalOutcome, 'allowed-once' | 'rejected'> {
-  if (outcome !== 'allowed-once' && outcome !== 'rejected') {
+/** Validate one peer approval outcome; standing access is job-scoped only. */
+function validateApprovalOutcome(askId: PeerAskId, outcome: PeerApprovalOutcome): 'allowed-once' | 'allowed-always-job' | 'rejected' {
+  if (outcome !== 'allowed-once' && outcome !== 'allowed-always-job' && outcome !== 'rejected') {
     throw new RemoteError(
       'peer/forbidden',
-      `ask ${JSON.stringify(askId)} allows allowed-once or rejected only`,
+      `ask ${JSON.stringify(askId)} allows allowed-once, allowed-always-job, or rejected only`,
       { reason: 'approval-outcome' },
     )
   }

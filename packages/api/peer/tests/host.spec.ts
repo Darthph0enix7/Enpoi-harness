@@ -4090,5 +4090,163 @@ describe('peer hardening P-01 / P-03 / P-05', () => {
       requestId: 'req-worker-1' as never,
       job: { ...baseJob, jobId: 'job-fresh-only-evict' },
     }))).rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'fresh-only-create' } })
+
+  })
+
+  it('W5 admission race: a fence change while the native prompt is suspended is refused at enqueue with no inbox or message commit', async () => {
+    const token = 'w5-race-token'
+    const { ctx, peer } = await authHarness(dir => [
+      'version: 1',
+      'device: serverlocal',
+      'pairings:',
+      '  - alias: worker',
+      '    peer: laptop',
+      '    exposure: answer-only',
+      `    inboundToken: ${token}`,
+      '    create:',
+      '      freshOnly: true',
+      `      cwd: ${join(dir, 'worker')}`,
+      '    worker:',
+      '      allowedCapabilities: [read]',
+      '      maxLimits:',
+      '        maxSteps: 5',
+      '        maxToolCalls: 10',
+      '        maxWallMs: 60000',
+      '        maxTotalTokens: 40000',
+      '      allowedMcpEndpoints: [jarvis-hub]',
+    ].join('\n'), { peerAsFiber: true })
+    ctx.provide('peerProfileIdentity', {
+      describe: () => ({ hash: 'race-hash', presetId: 'worker-ro', toolNames: ['read'], configDigest: 'race-cfg' }),
+    })
+    const job = {
+      jobId: 'job-1', fence: 1, expiresAt: Date.now() + 60_000,
+      capabilities: ['read'], limits: { maxSteps: 5, maxToolCalls: 10 },
+      mcpEndpointId: 'jarvis-hub', credentialRef: 'vault:jarvis-ro',
+    }
+    const created = await withPeerAuth(`Bearer ${token}`, () => peer.create({
+      alias: 'worker' as never, participant: { kind: 'peer', name: 'laptop' }, requestId: 'race-create' as never, job,
+    }))
+    const sessionId = created.target.sessionId
+    const admitted = await withPeerAuth(`Bearer ${token}`, () => peer.prompt({
+      target: { kind: 'alias', alias: 'worker' as never }, participant: { kind: 'peer', name: 'laptop' },
+      requestId: 'race-admitted' as never, content: [{ type: 'text', text: 'admitted before bump' }],
+    }, NEVER_ABORTED))
+    expect(admitted).toMatchObject({ accepted: true, replayed: false })
+
+    const original = ctx.sessionController.prompt.bind(ctx.sessionController)
+    const gate = Promise.withResolvers<void>()
+    const entered = Promise.withResolvers<void>()
+    const spy = vi.spyOn(ctx.sessionController, 'prompt').mockImplementation((async (
+      request: Parameters<typeof original>[0],
+      signal: AbortSignal,
+    ) => {
+      entered.resolve()
+      await gate.promise
+      return original(request, signal)
+    }) as never)
+
+    const pending = withPeerAuth(`Bearer ${token}`, () => peer.prompt({
+      target: { kind: 'alias', alias: 'worker' as never }, participant: { kind: 'peer', name: 'laptop' },
+      requestId: 'race-queued' as never, content: [{ type: 'text', text: 'race queued' }],
+    }, NEVER_ABORTED)).then(() => undefined, (error: unknown) => error)
+    await entered.promise
+    // The host has captured fence 1 and is suspended inside the native prompt,
+    // after its receipt/model/attachment awaits.
+    await withPeerAuth(`Bearer ${token}`, () => peer.jobUpdate({
+      alias: 'worker' as never, requestId: 'race-bump' as never, jobId: 'job-1', fence: 2,
+      expiresAt: Date.now() + 60_000,
+    }))
+    gate.resolve()
+    const error = await pending
+    expect(error).toMatchObject({ code: 'peer/conflict', details: { reason: 'stale-generation' } })
+
+    const agent = ctx.agents.get(sessionId)!
+    const messages = agent.session.snapshotEvents().filter(event => event.type === 'user/message')
+    expect(JSON.stringify(messages)).not.toContain('race-queued')
+    expect(agent.inbox.nextTurn.some(message => JSON.stringify(message).includes('race-queued'))).toBe(false)
+    expect(agent.inbox.nextStep.some(message => JSON.stringify(message).includes('race-queued'))).toBe(false)
+    spy.mockRestore()
+
+    // An already admitted request still replays after the fence change.
+    const replayed = await withPeerAuth(`Bearer ${token}`, () => peer.prompt({
+      target: { kind: 'alias', alias: 'worker' as never }, participant: { kind: 'peer', name: 'laptop' },
+      requestId: 'race-admitted' as never, content: [{ type: 'text', text: 'admitted before bump' }],
+    }, NEVER_ABORTED))
+    expect(replayed).toMatchObject({ accepted: true, replayed: true })
+
+    // Corrected work on the new generation is admitted.
+    const corrected = await withPeerAuth(`Bearer ${token}`, () => peer.prompt({
+      target: { kind: 'alias', alias: 'worker' as never }, participant: { kind: 'peer', name: 'laptop' },
+      requestId: 'race-after' as never, content: [{ type: 'text', text: 'race after' }],
+    }, NEVER_ABORTED))
+    expect(corrected).toMatchObject({ accepted: true, queued: true, replayed: false })
+  })
+
+  it('W10: ready exposes bounded diagnostics and an accepted create replays its old snapshot while settings revision moves', async () => {
+    const token = 'w10-ready-token'
+    const { ctx, peer } = await authHarness(dir => [
+      'version: 1',
+      'device: serverlocal',
+      'pairings:',
+      '  - alias: worker',
+      '    peer: laptop',
+      '    exposure: answer-only',
+      `    inboundToken: ${token}`,
+      '    create:',
+      '      freshOnly: true',
+      `      cwd: ${join(dir, 'worker')}`,
+      '    worker:',
+      '      allowedCapabilities: [read]',
+      '      maxLimits:',
+      '        maxSteps: 5',
+      '        maxToolCalls: 10',
+      '        maxWallMs: 60000',
+      '        maxTotalTokens: 40000',
+      '      allowedMcpEndpoints: [jarvis-hub]',
+    ].join('\n'), { peerAsFiber: true })
+    let revision = 'rev-1'
+    ctx.provide('peerProfileIdentity', {
+      describe: () => ({ hash: 'stable-hash', presetId: 'standard', toolNames: ['read'], configDigest: 'cfg' }),
+      describeComposition: () => ({
+        status: 'composition-only',
+        composition: { status: 'available', id: 'worker', release: 'release-1', bundles: ['base'] },
+      }),
+      describeDetail: () => ({
+        status: 'verified',
+        hash: 'stable-hash', presetId: 'standard', configDigest: 'cfg',
+        effectiveSurfaceDigest: `surface-${revision}`,
+        toolNames: ['read'],
+        composition: { status: 'available', id: 'worker', release: 'release-1', bundles: ['base'] },
+        mcp: { status: 'available', observed: [], configured: [] },
+        settings: {
+          status: 'available', revision, source: 'settings.describe',
+          namespaces: [{ ns: 'shell', revision: 1 }],
+          scope: { kind: 'live-editable-namespaces', namespaceCount: 1, revisionScope: 'process', resetsOnRestart: true },
+        },
+      }),
+    })
+    const before = await withPeerAuth(`Bearer ${token}`, () => peer.ready({ alias: 'worker' as never }))
+    expect(before.diagnostics).toMatchObject({ status: 'composition-only' })
+
+    const job = {
+      jobId: 'w10-job', fence: 1, expiresAt: Date.now() + 60_000,
+      capabilities: ['read'], limits: { maxSteps: 5, maxToolCalls: 10 },
+      mcpEndpointId: 'jarvis-hub', credentialRef: 'vault:jarvis-ro',
+    }
+    const created = await withPeerAuth(`Bearer ${token}`, () => peer.create({
+      alias: 'worker' as never, participant: { kind: 'peer', name: 'laptop' }, requestId: 'w10-create' as never, job,
+    }))
+    expect(created.diagnostics).toMatchObject({
+      status: 'verified', hash: 'stable-hash', settings: { revision: 'rev-1', status: 'available' },
+    })
+    revision = 'rev-2'
+    const replay = await withPeerAuth(`Bearer ${token}`, () => peer.create({
+      alias: 'worker' as never, participant: { kind: 'peer', name: 'laptop' }, requestId: 'w10-create' as never, job,
+    }))
+    expect(replay).toMatchObject({ replayed: true })
+    expect(replay.diagnostics).toMatchObject({ status: 'verified', hash: 'stable-hash', settings: { revision: 'rev-1' } })
+    const after = await withPeerAuth(`Bearer ${token}`, () => peer.ready({ alias: 'worker' as never }))
+    expect(after.diagnostics).toMatchObject({ status: 'verified', hash: 'stable-hash', settings: { revision: 'rev-2' } })
+    expect(JSON.stringify(after.diagnostics)).not.toContain('secret')
   })
 })

@@ -213,20 +213,47 @@ export function copyAskQuestions(value: unknown, maxUnits: number): readonly Ask
   })
 }
 
+function readOrigin(value: unknown): { kind: 'child' | 'plan', sessionId: string, callId?: string, label?: string, depth?: number } {
+  const record = object(value)
+  if (record.kind !== 'child' && record.kind !== 'plan') throw malformed()
+  const sessionId = text(record.sessionId)
+  if (sessionId === '') throw malformed()
+  const callId = record.callId === undefined ? undefined : text(record.callId)
+  if (callId !== undefined && (callId === '' || callId.length > 256)) throw malformed()
+  const label = record.label === undefined ? undefined : text(record.label)
+  if (label !== undefined && label.length > 128) throw malformed()
+  const depth = record.depth === undefined ? undefined : Number(record.depth)
+  if (depth !== undefined && (!Number.isSafeInteger(depth) || depth < 1 || depth > 64)) throw malformed()
+  return {
+    kind: record.kind,
+    sessionId,
+    ...(callId === undefined ? {} : { callId }),
+    ...(label === undefined ? {} : { label }),
+    ...(depth === undefined ? {} : { depth }),
+  }
+}
+
 function readAsk(value: unknown): StoredAsk {
   const r = object(value)
   const { state, kind, settlementReason } = r
   if (state !== 'pending' && state !== 'answered' && state !== 'expired' && state !== 'cancelled') throw malformed()
   if (settlementReason !== undefined && settlementReason !== 'host-restarted'
-    && settlementReason !== 'local-answer' && settlementReason !== 'local-cancelled') throw malformed()
+    && settlementReason !== 'local-answer' && settlementReason !== 'local-cancelled'
+    && settlementReason !== 'park-timeout' && settlementReason !== 'generation-ended') throw malformed()
   const answered = r.answeredBy === undefined ? undefined : object(r.answeredBy)
   if (answered !== undefined && (state !== 'answered' || !/^[a-f0-9]{64}$/u.test(text(answered.payloadHash)))) throw malformed()
   if (state === 'pending' ? r.settledAt !== undefined || settlementReason !== undefined : r.settledAt === undefined) throw malformed()
-  if ((state === 'expired' && settlementReason !== 'host-restarted')
+  if ((state === 'expired' && settlementReason !== 'host-restarted' && settlementReason !== 'park-timeout'
+    && settlementReason !== 'generation-ended')
     || (state === 'cancelled' && settlementReason !== 'local-cancelled')
     || (state === 'answered' && (answered === undefined ? settlementReason !== 'local-answer' : settlementReason !== undefined))) {
     throw malformed()
   }
+  const origin = r.origin === undefined ? undefined : readOrigin(r.origin)
+  const fence = r.fence === undefined ? undefined : Number(r.fence)
+  if (fence !== undefined && (!Number.isSafeInteger(fence) || fence <= 0)) throw malformed()
+  if ((r.jobId === undefined) !== (fence === undefined)) throw malformed()
+  if (r.jobId !== undefined && (typeof r.jobId !== 'string' || r.jobId === '')) throw malformed()
   const createdAt = timestamp(r.createdAt)
   const base: Omit<StoredAsk, 'kind'> = {
     askId: brandString<PeerAskId>(text(r.askId)), sessionId: brandString<SessionId>(text(r.sessionId)),
@@ -237,11 +264,19 @@ function readAsk(value: unknown): StoredAsk {
     ...(answered === undefined ? {} : { answeredBy: {
       requestId: brandString<PeerRequestId>(text(answered.requestId)), payloadHash: text(answered.payloadHash),
     } }),
+    ...(r.jobId === undefined ? {} : { jobId: text(r.jobId) }),
+    ...(fence === undefined ? {} : { fence }),
+    ...(origin === undefined ? {} : { origin }),
   }
   if (kind === 'question') return { ...base, kind, questions: copyAskQuestions(r.questions, Infinity) }
   if (kind !== 'approval') throw malformed()
+  const choices = r.choices === undefined ? undefined : r.choices
+  if (choices !== undefined && (!Array.isArray(choices) || !choices.every(choice =>
+    choice === 'allowed-once' || choice === 'allowed-always-job' || choice === 'rejected'))) throw malformed()
   return { ...base, kind, toolName: text(r.toolName),
     ...(r.callId === undefined ? {} : { callId: text(r.callId) }),
     ...(r.reason === undefined ? {} : { reason: text(r.reason) }),
+    ...(r.summary === undefined ? {} : { summary: text(r.summary) }),
+    ...(choices === undefined ? {} : { choices: choices as readonly ('allowed-once' | 'allowed-always-job' | 'rejected')[] }),
   }
 }

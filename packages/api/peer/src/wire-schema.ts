@@ -176,11 +176,40 @@ const ASK_VARIANTS: NonNullable<PeerWireFieldDescriptor['variants']> = [
   { tag: 'approval', fields: [
     { name: 'kind', type: '"approval"' }, { name: 'askId', type: 'PeerAskId' },
     { name: 'toolName', type: 'string' }, { name: 'callId', type: 'string', optional: true },
-    { name: 'reason', type: 'string', optional: true }, { name: 'since', type: 'number' },
+    { name: 'reason', type: 'string', optional: true }, { name: 'summary', type: 'string', optional: true },
+    { name: 'choices', type: 'string[]', optional: true },
+    { name: 'jobId', type: 'string', optional: true }, { name: 'fence', type: 'number', optional: true },
+    {
+      name: 'origin',
+      type: 'object',
+      optional: true,
+      fields: [
+        { name: 'kind', type: 'child|plan' },
+        { name: 'sessionId', type: 'string' },
+        { name: 'callId', type: 'string', optional: true },
+        { name: 'label', type: 'string', optional: true },
+        { name: 'depth', type: 'number', optional: true },
+      ],
+    },
+    { name: 'since', type: 'number' },
   ] },
   { tag: 'question', fields: [
     { name: 'kind', type: '"question"' }, { name: 'askId', type: 'PeerAskId' },
-    { name: 'questions', type: 'array', fields: QUESTION_FIELDS }, { name: 'since', type: 'number' },
+    { name: 'questions', type: 'array', fields: QUESTION_FIELDS },
+    { name: 'jobId', type: 'string', optional: true }, { name: 'fence', type: 'number', optional: true },
+    {
+      name: 'origin',
+      type: 'object',
+      optional: true,
+      fields: [
+        { name: 'kind', type: 'child|plan' },
+        { name: 'sessionId', type: 'string' },
+        { name: 'callId', type: 'string', optional: true },
+        { name: 'label', type: 'string', optional: true },
+        { name: 'depth', type: 'number', optional: true },
+      ],
+    },
+    { name: 'since', type: 'number' },
   ] },
 ]
 const ASK_JOURNAL_FIELDS: readonly PeerWireFieldDescriptor[] = [
@@ -188,7 +217,7 @@ const ASK_JOURNAL_FIELDS: readonly PeerWireFieldDescriptor[] = [
   { name: 'instanceId', type: 'string' }, { name: 'createdAt', type: 'number' },
   { name: 'state', type: 'pending|answered|expired|cancelled' },
   { name: 'settledAt', type: 'number', optional: true },
-  { name: 'settlementReason', type: 'host-restarted|local-answer|local-cancelled', optional: true },
+  { name: 'settlementReason', type: 'host-restarted|local-answer|local-cancelled|park-timeout|generation-ended', optional: true },
   { name: 'answeredBy', type: 'object', optional: true, fields: [
     { name: 'requestId', type: 'PeerRequestId' }, { name: 'payloadHash', type: 'string' },
   ] },
@@ -274,7 +303,7 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
             tag: 'approval',
             fields: [
               { name: 'kind', type: '"approval"' },
-              { name: 'outcome', type: '"allowed-once" | "rejected"' },
+              { name: 'outcome', type: '"allowed-once" | "allowed-always-job" | "rejected"' },
             ],
           },
           {
@@ -319,6 +348,70 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
     ],
   },
   {
+    method: 'peer.interrupt',
+    mode: 'unary',
+    request: [TARGET_FIELD, PARTICIPANT_FIELD],
+    response: [
+      { name: 'accepted', type: 'true' },
+      { name: 'cancelled', type: 'boolean' },
+      STOP_INTENT,
+    ],
+  },
+  {
+    method: 'peer.progress',
+    mode: 'unary',
+    request: [
+      { name: 'alias', type: 'PeerAlias' },
+      { name: 'sessionId', type: 'SessionId', optional: true },
+      { name: 'maxTools', type: 'number', optional: true },
+      { name: 'maxTexts', type: 'number', optional: true },
+      { name: 'maxChars', type: 'number', optional: true },
+    ],
+    response: [
+      { name: 'alias', type: 'PeerAlias' },
+      { name: 'sessionId', type: 'SessionId' },
+      { name: 'generatedAt', type: 'number' },
+      { name: 'fromSeq', type: 'number', optional: true },
+      { name: 'toSeq', type: 'number' },
+      { name: 'truncated', type: 'boolean' },
+      { name: 'tools', type: 'array', fields: [
+        { name: 'callId', type: 'string' }, { name: 'tool', type: 'string' },
+        { name: 'label', type: 'string', optional: true }, { name: 'state', type: 'running|ok|error' },
+        { name: 'turn', type: 'number', optional: true }, { name: 'step', type: 'number', optional: true },
+        { name: 'startedAt', type: 'number' }, { name: 'finishedAt', type: 'number', optional: true },
+        { name: 'elapsedMs', type: 'number', optional: true },
+      ] },
+      { name: 'assistant', type: 'array', fields: [
+        { name: 'turn', type: 'number', optional: true }, { name: 'step', type: 'number', optional: true },
+        { name: 'at', type: 'number' }, { name: 'text', type: 'string' }, { name: 'truncated', type: 'boolean' },
+      ] },
+      { name: 'todos', type: 'array', optional: true, fields: [
+        { name: 'content', type: 'string' }, { name: 'status', type: 'pending|in_progress|completed' },
+      ] },
+      { name: 'todosObserved', type: 'boolean' },
+      { name: 'goal', type: 'object', optional: true, fields: [
+        { name: 'id', type: 'string' }, { name: 'revision', type: 'number' },
+        { name: 'phase', type: '"active" | "paused" | "blocked" | "completed"' },
+        { name: 'activation', type: '"armed" | "disarmed"' },
+        { name: 'roundsStarted', type: 'number' }, { name: 'maxGoalRounds', type: 'number' },
+        { name: 'blockedReason', type: 'object', optional: true, fields: [
+          { name: 'code', type: 'string' }, { name: 'message', type: 'string' },
+        ] },
+        { name: 'restarted', type: 'boolean', optional: true },
+        { name: 'restartObserved', type: 'boolean' },
+        { name: 'previousHostInstance', type: 'string', optional: true },
+      ] },
+      { name: 'goalObserved', type: 'boolean' },
+      { name: 'goalRounds', type: 'array', fields: [
+        { name: 'goalId', type: 'string' }, { name: 'revision', type: 'number' },
+        { name: 'round', type: 'number' }, { name: 'status', type: 'string' },
+        { name: 'at', type: 'number' }, { name: 'roundsStarted', type: 'number', optional: true },
+        { name: 'maxGoalRounds', type: 'number', optional: true },
+      ] },
+      { name: 'goalRoundsTruncated', type: 'boolean' },
+    ],
+  },
+  {
     method: 'peer.create',
     mode: 'unary',
     request: [
@@ -333,6 +426,18 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
       { name: 'model', type: 'string', optional: true },
       { name: 'chain', type: 'string', optional: true },
       { name: 'reasoningEffort', type: 'string', optional: true },
+      {
+        name: 'toolGroups',
+        type: 'object',
+        optional: true,
+        fields: [
+          { name: 'attach', type: 'string[]', optional: true },
+          { name: 'detach', type: 'string[]', optional: true },
+        ],
+      },
+      { name: 'systemAppend', type: 'string', optional: true },
+      { name: 'persona', type: 'string', optional: true },
+      { name: 'planMode', type: 'boolean', optional: true },
       { name: 'maxTotalTokens', type: 'number', optional: true },
       {
         name: 'job',
@@ -357,6 +462,7 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
       { name: 'payloadHash', type: 'string', optional: true },
       { name: 'instanceId', type: 'string', optional: true },
       { name: 'profile', type: 'object', optional: true, fields: PROFILE_SUMMARY_FIELDS },
+      { name: 'diagnostics', type: 'object', optional: true },
     ],
   },
   {
@@ -389,6 +495,122 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
         ],
       },
       { name: 'truncated', type: 'boolean' },
+    ],
+  },
+  {
+    method: 'peer.health',
+    mode: 'unary',
+    request: [{ name: 'alias', type: 'PeerAlias' }],
+    response: [
+      { name: 'generatedAt', type: 'number' },
+      { name: 'routes', type: 'object', fields: [
+        { name: 'observed', type: 'boolean' }, { name: 'entries', type: 'number' },
+        { name: 'cooling', type: 'number' },
+        { name: 'classes', type: 'array', fields: [
+          { name: 'class', type: 'string' }, { name: 'count', type: 'number' },
+        ] },
+      ] },
+      { name: 'mcp', type: 'object', fields: [
+        { name: 'observed', type: 'boolean' }, { name: 'configured', type: 'number' },
+        { name: 'usable', type: 'number' },
+        { name: 'states', type: 'array', fields: [
+          { name: 'state', type: 'string' }, { name: 'count', type: 'number' },
+        ] },
+      ] },
+    ],
+  },
+  {
+    method: 'peer.result',
+    mode: 'unary',
+    request: [
+      { name: 'alias', type: 'PeerAlias' },
+      { name: 'requestId', type: 'PeerRequestId' },
+      { name: 'sessionId', type: 'SessionId', optional: true },
+    ],
+    response: [
+      { name: 'terminal', type: 'boolean' },
+      { name: 'status', type: 'running|completed|blocked|failed|cancelled' },
+      { name: 'alias', type: 'PeerAlias' },
+      { name: 'requestId', type: 'PeerRequestId' },
+      { name: 'sessionId', type: 'SessionId' },
+      { name: 'resultId', type: 'string' },
+      { name: 'publishedAt', type: 'number', optional: true },
+      { name: 'job', type: 'object', optional: true, fields: [
+        { name: 'jobId', type: 'string' }, { name: 'fence', type: 'number' },
+        { name: 'expiresAt', type: 'number' },
+      ] },
+      { name: 'jobObserved', type: 'boolean' },
+      { name: 'turn', type: 'object', optional: true, fields: [
+        { name: 'turn', type: 'number' }, { name: 'reason', type: 'string', optional: true },
+        { name: 'at', type: 'number', optional: true },
+      ] },
+      { name: 'final', type: 'object', optional: true, fields: [
+        { name: 'turn', type: 'number' }, { name: 'seq', type: 'number' },
+        { name: 'messageId', type: 'string', optional: true },
+        { name: 'bytes', type: 'number' }, { name: 'sha256', type: 'string' },
+        { name: 'mediaType', type: 'string' }, { name: 'encoding', type: 'string' },
+        { name: 'parts', type: 'array', fields: [
+          { name: 'path', type: 'string' }, { name: 'bytes', type: 'number' }, { name: 'sha256', type: 'string' },
+        ] },
+      ] },
+      { name: 'finalUnavailable', type: 'string', optional: true },
+      { name: 'summary', type: 'string', optional: true },
+      { name: 'summaryTruncated', type: 'boolean', optional: true },
+      { name: 'summarySource', type: 'string', optional: true },
+      { name: 'blocked', type: 'object', optional: true, fields: [
+        { name: 'reason', type: 'string' },
+      ] },
+      { name: 'failure', type: 'object', optional: true, fields: [
+        { name: 'code', type: 'string' }, { name: 'message', type: 'string' },
+        { name: 'provider', type: 'string', optional: true }, { name: 'model', type: 'string', optional: true },
+      ] },
+      { name: 'cancelReason', type: 'object', optional: true, fields: [
+        { name: 'reason', type: 'string' },
+      ] },
+      { name: 'artifacts', type: 'array', fields: [
+        { name: 'path', type: 'string' }, { name: 'bytes', type: 'number' },
+        { name: 'sha256', type: 'string' }, { name: 'kind', type: '"present"' },
+        { name: 'fetchable', type: 'boolean' },
+      ] },
+      { name: 'artifactErrors', type: 'array', fields: [
+        { name: 'name', type: 'string' }, { name: 'reason', type: 'string' },
+      ] },
+      { name: 'openQuestions', type: 'array', variants: ASK_VARIANTS },
+      { name: 'runningJobs', type: 'array', fields: [
+        { name: 'id', type: 'string' }, { name: 'kind', type: 'string' }, { name: 'label', type: 'string' },
+        { name: 'status', type: 'string' }, { name: 'progress', type: 'string', optional: true },
+        { name: 'startedAt', type: 'number' },
+      ] },
+      { name: 'runningJobsObserved', type: 'boolean' },
+      { name: 'usage', type: 'object' },
+      { name: 'turnUsage', type: 'object' },
+      { name: 'routes', type: 'string[]' },
+      { name: 'routesObserved', type: 'boolean' },
+      { name: 'hopCount', type: 'number' },
+      { name: 'hopsObserved', type: 'boolean' },
+      { name: 'hopCountScope', type: 'string', optional: true },
+      { name: 'evidence', type: 'object', fields: [
+        { name: 'disposition', type: 'string' }, { name: 'acceptedAt', type: 'number' },
+        { name: 'finalizedAt', type: 'number', optional: true },
+        { name: 'receiptInstanceId', type: 'string' }, { name: 'hostInstanceId', type: 'string' },
+        { name: 'payloadHash', type: 'string' },
+      ] },
+    ],
+  },
+  {
+    method: 'peer.resultFetch',
+    mode: 'unary',
+    request: [
+      { name: 'alias', type: 'PeerAlias' },
+      { name: 'requestId', type: 'PeerRequestId' },
+      { name: 'path', type: 'string' },
+      { name: 'maxBytes', type: 'number', optional: true },
+    ],
+    response: [
+      { name: 'path', type: 'string' },
+      { name: 'bytes', type: 'number' },
+      { name: 'sha256', type: 'string' },
+      { name: 'contentBase64', type: 'string' },
     ],
   },
   {
@@ -601,11 +823,13 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
       PARTICIPANT_FIELD,
       { name: 'requestId', type: 'PeerRequestId' },
       { name: 'content', type: 'array', fields: [{ name: 'type', type: '"text"' }, { name: 'text', type: 'string' }] },
+      { name: 'mode', type: '"queue" | "steer"', optional: true },
       { name: 'hopCount', type: 'number', optional: true },
     ],
     response: [
       { name: 'accepted', type: 'true' },
       { name: 'queued', type: 'boolean' },
+      { name: 'mode', type: '"queue" | "steer"' },
       { name: 'hopCount', type: 'number' },
       { name: 'replayed', type: 'boolean', optional: true },
       { name: 'payloadHash', type: 'string', optional: true },
@@ -624,6 +848,7 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
       { name: 'missing', type: 'string[]' },
       { name: 'capabilities', type: 'PeerCapability[]' },
       { name: 'profile', type: 'object', optional: true, fields: PROFILE_SUMMARY_FIELDS },
+      { name: 'diagnostics', type: 'object', optional: true },
       { name: 'instanceId', type: 'string' },
       { name: 'version', type: 'string' },
     ],
