@@ -75,7 +75,22 @@ link_workspace dsh-http-proxy packages/util/http-proxy
 link_workspace dsh-cmdline packages/boot/cmdline
 link_workspace dsh-agent-instructions packages/context/agent-instructions
 
-# 4. The launcher refuses to start without the compiled entry.
+# 4. Guard the lockfile boundary: every @deepseek-ai/dsh-* under the app must
+#    be one of the links above, never a registry copy. The nested lockfile is
+#    frozen on the older type-only line (0.2.2-rc.5 / sqlite-island
+#    0.1.1-rc.2); without this check a lockfile edit could quietly restore a
+#    second runtime identity that imports its own Cordis. Fail the release.
+if [ -d node_modules/@deepseek-ai ]; then
+  for entry in node_modules/@deepseek-ai/dsh-*; do
+    [ -e "$entry" ] || continue
+    [ -L "$entry" ] || {
+      echo "build-enpoi-tui: registry copy leaked into the runtime closure: $entry" >&2
+      exit 1
+    }
+  done
+fi
+
+# 5. The launcher refuses to start without the compiled entry.
 test -f lib/types/dsh-adapter/host-entry.js || {
   echo "build-enpoi-tui: compiled entry missing at $APP/lib/types/dsh-adapter/host-entry.js" >&2
   exit 1
