@@ -119,6 +119,7 @@ export const KNOWN_DSH_EVENT_TYPES = new Set<string>([
   'permission/preset',
   'llm/retry',
   'llm/retry-started',
+  'llm/chain-waiting',
   'model/selection',
   'compaction/start',
   'compaction/end',

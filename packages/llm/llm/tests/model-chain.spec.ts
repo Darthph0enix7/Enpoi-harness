@@ -12,6 +12,7 @@ import LlmRuntime, {
   FREE_TIER_GATED_CODE,
   FREE_TIER_GATED_EXPLANATION,
   LLM_ATTEMPT_FAILED_EVENT,
+  LLM_CHAIN_WAITING_EVENT,
   LlmAdapter,
   LlmError,
   MODEL_CHAIN_EXHAUSTED_CODE,
@@ -625,7 +626,7 @@ afterEach(() => {
 describe('model-group failover', () => {
   it('re-issues a retryable pre-commit failure on the next link and yields one clean stream', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const failing = new FailingAdapter(new LlmError('link a is down', 'RATE_LIMIT'))
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], failing)
@@ -654,7 +655,7 @@ describe('model-group failover', () => {
 
   it('ignores legacy attempts/onCut keys on a resolved group', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const failing = new FailingAdapter(new LlmError('link a is down', 'RATE_LIMIT'))
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], failing)
@@ -686,7 +687,7 @@ describe('model-group failover', () => {
 
   it('rotates a link whose model is not configured on its provider', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const failing = new FailingAdapter(new LlmError(
       'pi-ai provider "chain-a" has no configured model "stale-model"', 'UNKNOWN_MODEL',
     ))
@@ -712,7 +713,7 @@ describe('model-group failover', () => {
 
   it('dispatches a link with its declared effort over the request effort', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const failing = new EffortFailingAdapter(new LlmError('link a is down', 'RATE_LIMIT'))
     const answering = new EffortScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], failing)
@@ -743,7 +744,7 @@ describe('model-group failover', () => {
 
   it('dispatches a chain link fresh when a prepared call config differs', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const adapter = new CountingEffortAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], adapter)
     provideChains(ctx, id => id === 'prepared-effort' ? {
@@ -774,7 +775,7 @@ describe('model-group failover', () => {
 
   it('reuses a prepared dispatch when the chain link config is identical', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const adapter = new CountingEffortAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], adapter)
     provideChains(ctx, id => id === 'prepared-match' ? {
@@ -802,7 +803,7 @@ describe('model-group failover', () => {
 
   it('runs a fallback link on its own default when it declares no effort and cannot accept the request effort', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const failing = new EffortFailingAdapter(new LlmError('link a is down', 'RATE_LIMIT'))
     const answering = new DefaultOnlyAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], failing)
@@ -828,7 +829,7 @@ describe('model-group failover', () => {
 
   it('inherits the request effort on the active link when the group declares none', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const failing = new EffortFailingAdapter(new LlmError('link a is down', 'RATE_LIMIT'))
     const answering = new EffortScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], failing)
@@ -858,7 +859,7 @@ describe('model-group failover', () => {
 
   it('rejects a link effort the link model does not advertise before provider I/O', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const named = new EffortScriptedAdapter(SCRIPT)
     const fallback = new EffortScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], named)
@@ -900,7 +901,7 @@ describe('model-group failover', () => {
 
   it('does not report an answering link when the request route answered its own link', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], answering)
     ctx.llm.registerAdapter(['chain-b'], new FailingAdapter(new LlmError('must not run', 'RATE_LIMIT')))
@@ -919,7 +920,7 @@ describe('model-group failover', () => {
 
   it('leaves a plain single-model request byte-identical', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     ctx.llm.registerAdapter(['solo'], new ScriptedAdapter(SCRIPT))
     captureStderr()
 
@@ -930,7 +931,7 @@ describe('model-group failover', () => {
 
   it('never rotates a fatal failure and yields that link failure unchanged', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const failing = new FailingAdapter(new LlmError('bad tool schema', 'INVALID_REQUEST'))
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], failing)
@@ -959,7 +960,7 @@ describe('model-group failover', () => {
   it('cuts a hung link at its pre-commit budget and escalates', async () => {
     vi.useFakeTimers()
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const hanging = new HangingAdapter()
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], hanging)
@@ -984,7 +985,7 @@ describe('model-group failover', () => {
   it('keeps an idle-looking link alive past the pre-commit budget on raw provider activity', async () => {
     vi.useFakeTimers()
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const pulsing = new PulsingAdapter(4, 5_000)
     const fallback = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], pulsing)
@@ -1011,7 +1012,7 @@ describe('model-group failover', () => {
 
   it('streams reasoning to the consumer before any answer arrives', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const reasoning = new OpenReasoningThenSilentAdapter()
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], reasoning)
@@ -1042,7 +1043,7 @@ describe('model-group failover', () => {
 
   it('keeps an open reasoning-only link terminal instead of reissuing it', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const reasoning = new OpenReasoningThenFailsAdapter()
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], reasoning)
@@ -1078,7 +1079,7 @@ describe('model-group failover', () => {
 
   it('keeps a closed reasoning block live at index 0 without reissuing', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const reasoning = new ClosedReasoningThenFailsAdapter()
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], reasoning)
@@ -1108,7 +1109,7 @@ describe('model-group failover', () => {
 
   it('never reissues a stream that already committed a partial tool call', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const records: CapturedRecord[] = []
     provideSessions(ctx, records)
     const partial = new PartialToolThenCutAdapter()
@@ -1141,7 +1142,7 @@ describe('model-group failover', () => {
 
   it('never reissues a tool call committed by its block-end', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const toolCall = new ToolBlockEndThenCutAdapter()
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], toolCall)
@@ -1164,7 +1165,7 @@ describe('model-group failover', () => {
 
   it('escalates a pre-answer stream that ends without a terminal finish', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const silentEnd = new SilentEmptyAdapter()
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], silentEnd)
@@ -1188,7 +1189,7 @@ describe('model-group failover', () => {
 
   it('carries a silent link usage into the answering link report', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const silent = new SilentUsageEndAdapter()
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], silent)
@@ -1215,7 +1216,7 @@ describe('model-group failover', () => {
 
   it('terminates a committed answer that ends without a terminal finish', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const silentEnd = new SilentEndAnswerAdapter({ inputTokens: 7, outputTokens: 3, totalTokens: 10 })
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], silentEnd)
@@ -1249,7 +1250,7 @@ describe('model-group failover', () => {
 
   it('terminates a committed answer without usage as STREAM_CUT', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     ctx.llm.registerAdapter(['chain-a'], new SilentEndAnswerAdapter())
     ctx.llm.registerAdapter(['chain-b'], new ScriptedAdapter(SCRIPT))
     provideChains(ctx, id => id === 'silent-no-usage' ? group('silent-no-usage', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
@@ -1268,7 +1269,7 @@ describe('model-group failover', () => {
 
   it('keeps reasoning visible when a cancelled adapter ends silently', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const buffered = new AbortEndAdapter()
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], buffered)
@@ -1304,7 +1305,7 @@ describe('model-group failover', () => {
 
   it('normalizes an ignored pre-aborted caller into an aborted terminal', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const silent = new SilentEmptyAdapter()
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], silent)
@@ -1335,7 +1336,7 @@ describe('model-group failover', () => {
 
   it('emits one cumulative usage report from failed and answering links', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const failed = new UsageThenFailAdapter({ inputTokens: 9_000, outputTokens: 1_000 })
     const answering = new ScriptedAdapter(SCRIPT_WITH_USAGE)
     ctx.llm.registerAdapter(['chain-a'], failed)
@@ -1365,7 +1366,7 @@ describe('model-group failover', () => {
 
   it('emits one cumulative usage report before an exhausted chain failure', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     ctx.llm.registerAdapter(['chain-a'], new UsageThenFailAdapter({
       inputTokens: 3,
       outputTokens: 4,
@@ -1419,7 +1420,7 @@ describe('model-group failover', () => {
 
   it('streams a max-tokens reasoning-only attempt with its usage in order', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const script: StreamChunk[] = [
       { type: 'block-start', index: 0, blockType: 'reasoning' },
       { type: 'reasoning-delta', index: 0, text: 'thinking' },
@@ -1449,7 +1450,7 @@ describe('model-group failover', () => {
 
   it('commits conservatively on a tool-call start and never fails over', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const toolStart = new ToolStartThenFailAdapter()
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], toolStart)
@@ -1475,7 +1476,7 @@ describe('model-group failover', () => {
 
   it('keeps reasoning visible on a caller abort and never fails over', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const reasoning = new OpenReasoningThenSilentAdapter()
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], reasoning)
@@ -1508,7 +1509,7 @@ describe('model-group failover', () => {
 
   it('reports a caller abort without escalating to the next link', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const hanging = new HangingAdapter()
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], hanging)
@@ -1539,7 +1540,7 @@ describe('model-group failover', () => {
 
   it('closes the active link adapter stream when the consumer stops early', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const closing = new ClosingAdapter()
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], closing)
@@ -1570,7 +1571,7 @@ describe('model-group failover', () => {
 
   it('aborts a link before closing it when the consumer stops early', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const adapter = new AbortAwareFinallyAdapter()
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], adapter)
@@ -1604,7 +1605,7 @@ describe('model-group failover', () => {
 
   it('retains route success when the consumer stops right after the terminal chunk', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const adapter = new ScriptedAdapter([
       { type: 'finish', reason: { kind: 'error', failure: { message: 'route down', code: 'SERVER' } } },
     ])
@@ -1641,7 +1642,7 @@ describe('model-group failover', () => {
   it('lets a committed generation outlive the pre-commit budget', async () => {
     vi.useFakeTimers()
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const committed = new CommitThenSilentAdapter(20_000)
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], committed)
@@ -1669,7 +1670,7 @@ describe('model-group failover', () => {
   it('starts a late link with its full silence budget instead of the chain remainder', async () => {
     vi.useFakeTimers()
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     // The first link stays alive for 55s on raw activity, leaving only 5s of
     // the chain budget before the next attempt starts.
     const slowFailure = new PulsingFailAdapter(11, 5_000)
@@ -1702,7 +1703,7 @@ describe('model-group failover', () => {
 
   it('never escalates or cools a policy refusal even when a route policy lists it', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const records: CapturedRecord[] = []
     provideSessions(ctx, records)
     const refused = new class extends FailingAdapter {
@@ -1748,7 +1749,7 @@ describe('model-group failover', () => {
 
   it('never escalates a refusal even when its finish is classified as aborted', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const refusing = new class extends LlmAdapter {
       override async * stream(): AsyncIterable<StreamChunk> {
         yield {
@@ -1785,7 +1786,7 @@ describe('model-group failover', () => {
   it('stops after the overall chain budget and names every attempted link', async () => {
     vi.useFakeTimers()
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const hanging = new HangingAdapter()
     const routes = ['chain-a', 'chain-b', 'chain-c', 'chain-d', 'chain-e']
     ctx.llm.registerAdapter(routes, hanging)
@@ -1814,7 +1815,7 @@ describe('model-group failover', () => {
 
   it('keeps the single-model path with one warning when no chains service is mounted', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['solo'], answering)
     const stderr = captureStderr()
@@ -1833,7 +1834,7 @@ describe('model-group failover', () => {
 
   it('keeps the single-model path for an unknown group and for a group with no usable links', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['solo'], answering)
     provideChains(ctx, id => id === 'empty' ? { id, links: [] } : undefined)
@@ -1855,7 +1856,7 @@ describe('model-group failover', () => {
     process.env.DSH_WIRE_LOG = join(target, 'wire-last.json')
     try {
       const ctx = new Context()
-      await ctx.plugin(LlmRuntime)
+      await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
       ctx.llm.registerAdapter(['chain-a'], new FailingAdapter(new LlmError('link a is down', 'SERVER')))
       ctx.llm.registerAdapter(['chain-b'], new ScriptedAdapter(SCRIPT))
       provideChains(ctx, id => id === 'wired' ? group('wired', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
@@ -1883,7 +1884,7 @@ describe('model-group failover', () => {
 
   it('escalates a closed stream even when the dead link policy does not list STREAM_CLOSED', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const failing = new class extends FailingAdapter {
       override providerRetryPolicy(): ResolvedRetryPolicy {
         // The provider policy alone would not rotate this code; the chain's
@@ -1912,7 +1913,7 @@ describe('model-group failover', () => {
 
   it('names the failed link on the durable record and the chain outcome', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const records: CapturedRecord[] = []
     provideSessions(ctx, records)
     ctx.llm.registerAdapter(['chain-a'], new FailingAdapter(new LlmError('a is down', 'RATE_LIMIT')))
@@ -1951,7 +1952,7 @@ describe('model-group failover', () => {
 
   it('stamps the failed link route on a single-link chain outcome', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     ctx.llm.registerAdapter(['chain-a'], new FailingAdapter(new LlmError('a is down', 'RATE_LIMIT')))
     provideChains(ctx, id => id === 'solo-link' ? group('solo-link', ['chain-a', 'm-a']) : undefined)
     captureStderr()
@@ -1974,7 +1975,7 @@ describe('model-group failover', () => {
 
   it('carries the last attempted link facts on the exhausted chain failure', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     ctx.llm.registerAdapter(['chain-a'], new FailingAdapter(new LlmError('a is down', 'RATE_LIMIT')))
     ctx.llm.registerAdapter(['chain-b'], new FailingAdapter(new LlmError('b is down', 'SERVER', {
       status: 503,
@@ -2005,7 +2006,7 @@ describe('model-group failover', () => {
 
   it('writes one durable attempt record per escalated failure, not per chunk', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const records: CapturedRecord[] = []
     provideSessions(ctx, records)
     ctx.llm.registerAdapter(['chain-a'], new FailingAdapter(new LlmError('a is down', 'RATE_LIMIT')))
@@ -2057,7 +2058,7 @@ describe('model-group failover', () => {
 
   it('carries status, request id, and reset hints on an escalated attempt record', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const records: CapturedRecord[] = []
     provideSessions(ctx, records)
     ctx.llm.registerAdapter(['chain-a'], new FailingAdapter(new LlmError(
@@ -2095,7 +2096,7 @@ describe('model-group failover', () => {
 
   it('writes no attempt record for a committed generation that then failed', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const records: CapturedRecord[] = []
     provideSessions(ctx, records)
     const committed = new class extends LlmAdapter {
@@ -2136,7 +2137,7 @@ describe('model-group failover', () => {
 
   it('names the route on a terminal single-model failure without a chain', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const records: CapturedRecord[] = []
     provideSessions(ctx, records)
     ctx.llm.registerAdapter(['solo'], new FailingAdapter(new LlmError('solo is down', 'SERVER')))
@@ -2158,7 +2159,7 @@ describe('model-group failover', () => {
 
   it('tries the request route first when the group does not name it, then members in order', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const primary = new FailingAdapter(new LlmError('primary is down', 'RATE_LIMIT'))
     const firstMember = new FailingAdapter(new LlmError('first member is down', 'RATE_LIMIT'))
     const secondMember = new ScriptedAdapter(SCRIPT)
@@ -2191,7 +2192,7 @@ describe('model-group failover', () => {
 
   it('does not duplicate a request route already listed in the group', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const failing = new FailingAdapter(new LlmError('named link is down', 'RATE_LIMIT'))
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], failing)
@@ -2216,7 +2217,7 @@ describe('model-group failover', () => {
     ['reasoning-only content', REASONING_ONLY_SCRIPT],
   ] as const)('streams %s live and ends as EMPTY_RESPONSE without reissuing', async (_label, emptyScript) => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const empty = new ScriptedAdapter(emptyScript)
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], empty)
@@ -2255,7 +2256,7 @@ describe('model-group failover', () => {
 
   it('classifies a sign-in wall as AUTH and skips the rest of that provider', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const signedOut = new FailingAdapter(new LlmError(
       '400: {"error":{"code":"PAID_MODEL_AUTH_REQUIRED","message":"You need to sign in to use this model."}}',
       'AUTH',
@@ -2289,7 +2290,7 @@ describe('model-group failover', () => {
 
   it('keeps a condemned provider skipped after another provider fails', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const signedOut = new FailingAdapter(new LlmError('sign in required', 'AUTH'))
     const rateLimited = new FailingAdapter(new LlmError('rate limited', 'RATE_LIMIT'))
     const answering = new ScriptedAdapter(SCRIPT)
@@ -2321,7 +2322,7 @@ describe('model-group failover', () => {
 
   it('skips the rest of a free-tier-gated provider and serves the next provider', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const gated = '403 {"type":"FreeTierError","message":"OpenCode\'s free tier can only be used from within OpenCode"}'
     const failing = new FailingAdapter(new LlmError(
       `${gated} — ${FREE_TIER_GATED_EXPLANATION}`,
@@ -2359,7 +2360,7 @@ describe('model-group failover', () => {
 
   it('escalates a context window overflow to the next (larger) member', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const tooSmall = new FailingAdapter(new LlmError('input exceeds the model context window', CONTEXT_WINDOW_EXCEEDED_CODE))
     const larger = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], tooSmall)
@@ -2391,7 +2392,7 @@ describe('model-group failover', () => {
     captureStderr()
     for (const [adapter, code] of cases) {
       const ctx = new Context()
-      await ctx.plugin(LlmRuntime)
+      await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
       ctx.llm.registerAdapter(['solo'], adapter)
       const chunks = await collect(ctx.llm.stream({ provider: 'solo', model: 'm', messages: [] }))
       const finish = chunks.at(-1)
@@ -2404,7 +2405,7 @@ describe('model-group failover', () => {
 
   it('skips a member whose known context window is smaller than the estimated request', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const tooSmall = new ContextScriptedAdapter(SCRIPT, { 'm-small': 1 })
     const large = new ContextScriptedAdapter(SCRIPT, { 'm-large': 100_000 })
     ctx.llm.registerAdapter(['chain-a'], tooSmall)
@@ -2426,7 +2427,7 @@ describe('model-group failover', () => {
 
   it('skips a member whose input-only cap is smaller than the estimated request', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     // The combined window is ample, but the prompt-side cap is not: the
     // estimate prices input only, so the input cap binds first.
     const capped = new CapacityScriptedAdapter(SCRIPT, {
@@ -2452,7 +2453,7 @@ describe('model-group failover', () => {
 
   it('never filters a member on a default-source context or input cap', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     // Both capacities are execution fallbacks nobody disclosed. The first
     // member must still run instead of being dropped from the chain.
     const assumed = new CapacityScriptedAdapter(SCRIPT, {
@@ -2483,7 +2484,7 @@ describe('model-group failover', () => {
 
   it('tries every member in order when the prefilter finds them all too small', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const first = new ContextScriptedAdapter(SCRIPT, { 'm-a': 1 })
     const second = new ContextScriptedAdapter(SCRIPT, { 'm-b': 1 })
     ctx.llm.registerAdapter(['chain-a'], first)
@@ -2507,7 +2508,7 @@ describe('model-group failover', () => {
 
   it('escalates an identity entitlement gate to the next chain link', async () => {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const failing = new FailingAdapter(new LlmError(
       '403 An active OpenCode Go subscription is required to use Go models.',
       ENTITLEMENT_GATED_CODE,
@@ -2531,5 +2532,152 @@ describe('model-group failover', () => {
     expect(stderr.text()).toContain(
       '[model-chain] entitled: link 1 chain-a/m-a → RETRYABLE (ENTITLEMENT_GATED) → link 2 chain-b/m-b',
     )
+  })
+})
+
+describe('transient chain exhaustion waits', () => {
+  /** Adapter that fails a bounded number of calls, then plays a script. */
+  class FlakyAdapter extends LlmAdapter {
+    readonly calls: GenerateOptions[] = []
+    private remainingFailures: number
+    constructor(private readonly failure: LlmError, private readonly script: StreamChunk[], failures = 1) {
+      super()
+      this.remainingFailures = failures
+    }
+
+    async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+      this.calls.push(options)
+      if (this.remainingFailures > 0) {
+        this.remainingFailures -= 1
+        throw this.failure
+      }
+      yield* this.script
+    }
+  }
+
+  it('waits out a transient pass and answers on the next chain pass', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainRetryBudgetMs: 2_000,
+      chainRetryInitialDelayMs: 10,
+      chainRetryMaxDelayMs: 20,
+      rateLimitCooldownMs: 0,
+    })
+    const records: CapturedRecord[] = []
+    provideSessions(ctx, records)
+    const alwaysLimited = new FailingAdapter(new LlmError('shared pool exhausted', 'RATE_LIMIT'))
+    const secondPass = new FlakyAdapter(new LlmError('shared pool exhausted', 'RATE_LIMIT'), SCRIPT, 1)
+    ctx.llm.registerAdapter(['chain-a'], alwaysLimited)
+    ctx.llm.registerAdapter(['chain-b'], secondPass)
+    provideChains(ctx, id => id === 'refuel' ? group('refuel', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
+    captureStderr()
+
+    const chunks = await collect(ctx.llm.stream(request({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'refuel',
+      messages: [],
+    })))
+
+    expect(chunks).toEqual(answeredBy('chain-b', 'm-b'))
+    expect(alwaysLimited.calls).toHaveLength(2)
+    expect(secondPass.calls).toHaveLength(2)
+    const waiting = records.find(record => record.type === LLM_CHAIN_WAITING_EVENT)
+    expect(waiting?.data).toMatchObject({
+      chain: 'refuel',
+      round: 1,
+      code: 'RATE_LIMIT',
+      provider: 'chain-b',
+      model: 'm-b',
+      attempts: 2,
+      waitMs: 10,
+      message: 'waiting for rate limit (1s)',
+    })
+  })
+
+  it('skips the rest of a provider after three identical transient failures', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const limited = new FailingAdapter(new LlmError('provider-wide limit', 'RATE_LIMIT'))
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], limited)
+    ctx.llm.registerAdapter(['chain-b'], answering)
+    provideChains(ctx, id => id === 'provider-wide' ? group(
+      'provider-wide',
+      ['chain-a', 'm-1'],
+      ['chain-a', 'm-2'],
+      ['chain-a', 'm-3'],
+      ['chain-a', 'm-4'],
+      ['chain-b', 'm-b'],
+    ) : undefined)
+    captureStderr()
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-1',
+      chain: 'provider-wide',
+      messages: [],
+    }))
+
+    expect(chunks).toEqual(answeredBy('chain-b', 'm-b'))
+    expect(limited.calls.map(call => call.model)).toEqual(['m-1', 'm-2', 'm-3'])
+  })
+
+  it('terminates instead of retrying when Retry-After exceeds the retry budget', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainRetryBudgetMs: 1_000,
+      chainRetryInitialDelayMs: 1,
+      chainRetryMaxDelayMs: 2,
+      rateLimitCooldownMs: 0,
+    })
+    const limited = new FailingAdapter(new LlmError('reset in an hour', 'RATE_LIMIT', {
+      providerRetryAfterMs: 3_600_000,
+    }))
+    ctx.llm.registerAdapter(['chain-a'], limited)
+    provideChains(ctx, id => id === 'hinted' ? group('hinted', ['chain-a', 'm-a'], ['chain-a', 'm-b']) : undefined)
+    captureStderr()
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'hinted',
+      messages: [],
+    }))
+
+    expect(limited.calls).toHaveLength(2)
+    const finish = chunks.at(-1)
+    if (finish?.type !== 'finish' || finish.reason.kind !== 'error') throw new Error('expected error finish')
+    expect(finish.reason.failure.code).toBe(MODEL_CHAIN_EXHAUSTED_CODE)
+  })
+
+  it('cancels a chain wait promptly on the caller signal', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainRetryBudgetMs: 10_000,
+      chainRetryInitialDelayMs: 5_000,
+      chainRetryMaxDelayMs: 5_000,
+      rateLimitCooldownMs: 0,
+    })
+    const limited = new FailingAdapter(new LlmError('rate limited', 'RATE_LIMIT'))
+    ctx.llm.registerAdapter(['chain-a'], limited)
+    provideChains(ctx, id => id === 'stoppable' ? group('stoppable', ['chain-a', 'm-a']) : undefined)
+    captureStderr()
+    const controller = new AbortController()
+    const started = Date.now()
+    setTimeout(() => controller.abort(), 20)
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'stoppable',
+      messages: [],
+      signal: controller.signal,
+    }))
+
+    expect(Date.now() - started).toBeLessThan(1_000)
+    const finish = chunks.at(-1)
+    if (finish?.type !== 'finish' || finish.reason.kind !== 'aborted') throw new Error('expected aborted finish')
+    expect(finish.reason.failure.message).toBe('model chain wait cancelled')
   })
 })

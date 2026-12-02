@@ -59,6 +59,7 @@ import {
   readApprovalDecided,
   readAssistantStream,
   readCommandRun,
+  readChainWaiting,
   readCompaction,
   readDispatch,
   readHook,
@@ -653,6 +654,26 @@ function consume(state: FoldState, nodes: TrajNode[], timing: Map<string, StepTi
       open.endSeq = event.seq
       open.status = 'ok'
       state.retries.delete(retryId)
+      return
+    }
+
+    case 'llm/chain-waiting': {
+      const payload = readChainWaiting(event.data)
+      if (payload === undefined) return
+      const node: TrajNode = {
+        ...base,
+        kind: 'retry',
+        turn: state.turn,
+        step: state.step,
+        label: 'WAIT',
+        detail: payload.message,
+        status: 'ok',
+        errorCode: payload.code,
+        attempts: 1,
+        durationMs: payload.waitMs,
+      }
+      state.counts.retries += 1
+      push(state, nodes, node)
       return
     }
 

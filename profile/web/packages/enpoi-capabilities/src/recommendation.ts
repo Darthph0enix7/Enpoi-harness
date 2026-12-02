@@ -85,6 +85,8 @@ export interface RecommendationModelCall {
   /** The route the root session's default model answers on. */
   provider: string
   model: string
+  /** Model group the default selection carried, so the advisory call failovers too. */
+  chain?: string
   /** Deadline for this call; defaults to {@link RECOMMENDATION_TIMEOUT_MS}. */
   timeoutMs?: number
   /**
@@ -229,6 +231,7 @@ export async function requestRecommendation(
     for await (const chunk of call.stream({
       provider: call.provider,
       model: call.model,
+      ...call.chain === undefined ? {} : { chain: call.chain },
       messages: [createUserMessage({
         content: [{ type: 'text', text: prompt.user }],
         source: { kind: 'enpoi-recommendation' },

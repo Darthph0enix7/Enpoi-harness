@@ -553,18 +553,20 @@ export interface PersonaModelConfig {
   provider: string
   model: string
   reasoningEffort?: string
+  chain?: string
 }
 
 export function resolvePersonaModel(ctx: Context, persona: string): PersonaModelConfig | undefined {
   try {
     const doc = readOrchestrationDocument(ctx.get('settings') as SettingsDocumentReader | undefined)
     const key = persona.toLowerCase().replace(/^the\s+/, '').trim()
-    const entry = (doc?.personas as Record<string, { provider?: string; model?: string; reasoningEffort?: string } | null> | undefined)?.[key]
+    const entry = (doc?.personas as Record<string, { provider?: string; model?: string; reasoningEffort?: string; chain?: string } | null> | undefined)?.[key]
     if (entry && entry.provider && entry.model) {
       return {
         provider: entry.provider,
         model: entry.model,
         ...(entry.reasoningEffort ? { reasoningEffort: entry.reasoningEffort } : {}),
+        ...(entry.chain ? { chain: entry.chain } : {}),
       }
     }
   } catch {
@@ -1288,7 +1290,11 @@ function registerOracleTools(ctx: Context, root: Context, bounds: OracleBounds):
             ])],
           },
           ...(personaModel !== undefined ? {
-            agentOptions: { provider: personaModel.provider, model: personaModel.model },
+            agentOptions: {
+              provider: personaModel.provider,
+              model: personaModel.model,
+              ...(personaModel.chain !== undefined ? { chain: personaModel.chain } : {}),
+            },
           } : {}),
           signal: exec.signal,
         })

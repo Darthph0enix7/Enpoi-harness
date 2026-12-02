@@ -128,6 +128,8 @@ type ShownSchemas = Map<string, HistoricalToolSchema>
 interface ReviewSnapshot {
   readonly provider: string
   readonly model: string
+  /** Model group the reviewed conversation rode, when one was logged. */
+  readonly chain?: string
   readonly cwd: string
   /** Retained items in Session order, ending with the pending call. */
   readonly history: readonly HistoricalEntry[]
@@ -566,9 +568,11 @@ function snapshotAutoReview(
     }
     pushCall('ptc-inner', pending.key, exec.name, json(currentPtcStart.event.data.arguments), pending.schema)
   }
+  const chain = (header.config as { chain?: unknown }).chain
   return deepFreeze({
     provider: header.config.provider,
     model: header.config.model,
+    ...typeof chain === 'string' && chain.length > 0 ? { chain } : {},
     cwd,
     history,
     pending,
@@ -683,6 +687,7 @@ async function classifyRisk(
   const options: GenerateOptions = deepFreeze({
     provider: snapshot.provider,
     model: snapshot.model,
+    ...snapshot.chain === undefined ? {} : { chain: snapshot.chain },
     system: REVIEW_POLICY,
     messages: reviewMessages(snapshot),
     temperature: 0,

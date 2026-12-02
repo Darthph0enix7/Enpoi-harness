@@ -1731,10 +1731,11 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
     } | undefined
     if (llm?.stream === undefined) return undefined
     const selection = (ctx.get('agentDefaultModel') as {
-      currentSelection?: () => { provider?: unknown; model?: unknown }
+      currentSelection?: () => { provider?: unknown; model?: unknown; chain?: unknown }
     } | undefined)?.currentSelection?.()
     const provider = selection?.provider
     const model = selection?.model
+    const chain = typeof selection?.chain === 'string' && selection.chain.length > 0 ? selection.chain : 'free'
     if (typeof provider !== 'string' || provider === '' || typeof model !== 'string' || model === '') {
       ctx.logger.debug?.('enpoi-capabilities: no default model selection; forwarded ask keeps the derived recommendation')
       return undefined
@@ -1753,6 +1754,7 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
         stream: options => llm.stream!(options),
         provider,
         model,
+        chain,
         // Routing-affinity: the ask's conversation identity travels with the
         // one-shot so the adapter can stamp the provider's session header.
         ...query.sessionId !== undefined && query.sessionId !== '' ? { sessionId: query.sessionId } : {},

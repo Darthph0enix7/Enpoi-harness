@@ -79,6 +79,12 @@ export interface SessionTitleLlmConfig {
   readonly provider?: string
   /** Optional explicit model id; must be paired with `provider`. */
   readonly model?: string
+  /**
+   * Optional model-group id for the auxiliary title request. Absent inherits
+   * the session's latest request group, then the shipped `free` group, so a
+   * rate-limited free link can fail over instead of failing the title.
+   */
+  readonly chain?: string
 }
 
 /** Validated immutable execution controls. */
@@ -91,6 +97,7 @@ export const SessionTitleLlmConfigFields = {
   timeoutMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).required(),
   provider: z.string(),
   model: z.string(),
+  chain: z.string(),
 }
 
 /** Shared Loader schema with no library defaults. */
@@ -103,6 +110,7 @@ const CONFIG_KEYS: ReadonlySet<string> = new Set([
   'timeoutMs',
   'provider',
   'model',
+  'chain',
 ])
 
 /** Validate one positive integer limit. */
@@ -143,6 +151,9 @@ export function resolveSessionTitleLlmConfig(
     && (typeof value.provider !== 'string' || value.provider.length === 0
       || typeof value.model !== 'string' || value.model.length === 0)) {
     throw new Error('session-title-llm: provider and model overrides must be non-empty strings')
+  }
+  if (value.chain !== undefined && (typeof value.chain !== 'string' || value.chain.length === 0)) {
+    throw new Error('session-title-llm: chain must be a non-empty string when supplied')
   }
   return deepFreeze({ ...value })
 }
@@ -249,6 +260,12 @@ export async function executeSessionTitleLlm(
     throw new Error(`session-title-llm: input is ${inputBytes} bytes, exceeding maxInputBytes ${config.maxInputBytes}`)
   }
   const route = resolveRoute(config, request)
+  // The auxiliary title request is still a model call: it rides the same
+  // group as the conversation (or the shipped free group when the session has
+  // no route yet), so a shared-pool 429 fails over instead of losing the title.
+  const headerChain = (request.session.requestHeader()?.config as { chain?: unknown } | undefined)?.chain
+  const chain = config.chain
+    ?? (typeof headerChain === 'string' && headerChain.length > 0 ? headerChain : 'free')
   const messages: Message[] = [createUserMessage({
     content: [{ type: 'text', text: prepared.input }],
     source: { kind: 'dsh-session-title-llm' },
@@ -264,6 +281,7 @@ export async function executeSessionTitleLlm(
   })
   const options: GenerateOptions = deepFreeze({
     ...call.config,
+    chain,
     messages,
     system: prepared.system,
     sessionId: request.session.id,

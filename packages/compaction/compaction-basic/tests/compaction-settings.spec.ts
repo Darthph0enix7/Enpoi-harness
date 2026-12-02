@@ -420,6 +420,35 @@ describe('summariser seat model groups', () => {
     expect(seatAdapter.lastOptions).toBeUndefined()
   })
 
+  it('inherits the conversation group when the compaction persona is cleared', async () => {
+    const ctx = createContext()
+    const conversationAdapter = new RecordingAdapter(100_000)
+    ctx.llm.registerAdapter([MODEL], conversationAdapter)
+    provideModelChains(ctx, {
+      'conv-free': {
+        id: 'conv-free',
+        links: [{ provider: MODEL, model: MODEL }, { provider: 'backup', model: 'backup-model' }],
+      },
+    })
+    withDocument(ctx, {
+      parameters: { compaction: { thresholdRatio: 0.005, retainTokens: 1 } },
+      // No personas.compaction seat: the summariser inherits the conversation.
+    })
+    const session = conversation(6, 'conversation group '.repeat(20).trim())
+    const owner = { session, options: { provider: MODEL, model: MODEL, chain: 'conv-free' } } as Agent
+
+    const result = await compactable(ctx).compactIfNeeded(owner, 'pressure', SIGNAL)
+
+    expect(result).not.toBeNull()
+    // The inherited route keeps the conversation's group, so a shared-pool 429
+    // can still fail over instead of losing the compaction.
+    expect(conversationAdapter.lastOptions).toMatchObject({
+      provider: MODEL,
+      model: MODEL,
+      chain: 'conv-free',
+    })
+  })
+
   it('ignores legacy attempts/onCut keys on the document and on the resolved group', async () => {
     const ctx = createContext()
     const conversationAdapter = new RecordingAdapter(100_000)

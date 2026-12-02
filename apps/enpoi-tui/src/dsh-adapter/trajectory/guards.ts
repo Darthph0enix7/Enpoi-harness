@@ -123,6 +123,40 @@ export function readRetryStarted(data: unknown): string | undefined {
   return isRecord(data) ? str(data, 'retryId') : undefined
 }
 
+/** An `llm/chain-waiting` payload: a bounded wait between full model-group passes. */
+export interface ChainWaitingPayload {
+  readonly chain: string
+  readonly round: number
+  readonly code: string
+  readonly provider?: string
+  readonly model?: string
+  readonly attempts?: number
+  readonly waitMs: number
+  readonly message: string
+}
+
+/** Narrow an `llm/chain-waiting` payload; `undefined` when the shape does not match. */
+export function readChainWaiting(data: unknown): ChainWaitingPayload | undefined {
+  if (!isRecord(data)) return undefined
+  const chain = str(data, 'chain')
+  const code = str(data, 'code')
+  const message = str(data, 'message')
+  const waitMs = num(data, 'waitMs')
+  const round = num(data, 'round')
+  if (chain === undefined || code === undefined || message === undefined
+    || waitMs === undefined || round === undefined) return undefined
+  return {
+    chain,
+    round,
+    code,
+    provider: str(data, 'provider'),
+    model: str(data, 'model'),
+    attempts: num(data, 'attempts'),
+    waitMs,
+    message,
+  }
+}
+
 /**
  * A `tool/code-dispatch*` / `tool/ptc-dispatch*` payload — the code runner's
  * nested tool calls, and the only source of SUBTOOL rows.

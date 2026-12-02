@@ -295,6 +295,22 @@ function conversationTarget(agent: Agent, answered: AnsweredRoute): SummaryRoute
   return completeRoute(answered ?? undefined) ?? routedTarget(agent.session) ?? completeRoute(agent.options)
 }
 
+/**
+ * Model group the conversation itself rode, when one is still known. A
+ * summariser that inherits the conversation route must inherit the group too:
+ * otherwise a shared-pool rate limit on that one model fails the summary while
+ * the group could have answered. The latest request header wins; a delegated
+ * child that never logged one still carries its creation options.
+ * @param agent - supplies the latest request header and live AgentOptions.
+ * @returns the group id, or undefined when the conversation never carried one.
+ */
+function conversationChain(agent: Agent): string | undefined {
+  const header = agent.session.requestHeader()?.config as { chain?: unknown } | undefined
+  if (typeof header?.chain === 'string' && header.chain.length > 0) return header.chain
+  const options = agent.options as { chain?: unknown }
+  return typeof options.chain === 'string' && options.chain.length > 0 ? options.chain : undefined
+}
+
 const thresholdRatioSchema = z.number()
 const headroomTokensSchema = z.number().step(1).min(0)
 const retainRatioSchema = z.number()
@@ -549,8 +565,14 @@ export class BasicCompactionEngine extends CompactionEngine {
       ? settings
       : resolveTargetPolicy(settings, target)
     const seat = resolveCompactionSeat(this.ctx)
+    const inheritedChain = conversationChain(agent)
+    // No seat: an unconfigured summariser inherits the conversation route, so
+    // it inherits that route's group as well (the cleared-persona residual).
+    // An explicitly configured pair keeps its own route and no foreign group.
     const preferred: SummaryConfig = seat === undefined
-      ? config
+      ? config.summarizationProvider.length === 0 && inheritedChain !== undefined
+        ? { ...config, summarizationChain: inheritedChain }
+        : config
       : {
         ...config,
         summarizationProvider: seat.provider,
@@ -569,6 +591,7 @@ export class BasicCompactionEngine extends CompactionEngine {
         summarizationProvider: target.provider,
         summarizationModel: target.model,
         maxTokens: config.maxTokens,
+        ...inheritedChain === undefined ? {} : { summarizationChain: inheritedChain },
       }
     const preferredKey = routeKey(preferredRoute)
     const fallbackKey = target === undefined ? undefined : routeKey(target)

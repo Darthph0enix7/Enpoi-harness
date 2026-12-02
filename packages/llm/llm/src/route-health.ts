@@ -247,6 +247,17 @@ export class RouteHealthLedger {
   }
 
   /**
+   * Remaining cooldown of one route, in milliseconds.
+   * @param link - provider/model route.
+   * @returns milliseconds until the cooldown ends, or 0 when the route is healthy or expired.
+   */
+  cooldownRemainingMs(link: RouteHealthLink): number {
+    const record = this.records.get(routeKey(link))
+    if (record === undefined) return 0
+    return Math.max(0, record.coolingUntil - this.now())
+  }
+
+  /**
    * The current cooling routes, sorted by `provider/model`. Expired rows are
    * omitted; they stay in memory only until the next attempt on that route.
    * @returns the status view, safe to publish as an artifact.

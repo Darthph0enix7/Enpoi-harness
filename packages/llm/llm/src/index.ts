@@ -259,13 +259,23 @@ export class LlmError extends HarnessError {
  */
 export interface Config {
   /** Cooldown after a completed response that carried no answer (`EMPTY_RESPONSE`), default ~10 min. */
-  emptyResponseCooldownMs: number
+  emptyResponseCooldownMs?: number
   /** Cooldown after an auth/sign-in gate (`AUTH`), default ~6 h. */
-  authCooldownMs: number
+  authCooldownMs?: number
   /** Fallback cooldown after a rate limit with no provider reset hint, default ~60 s. */
-  rateLimitCooldownMs: number
+  rateLimitCooldownMs?: number
   /** Cooldown after a server failure or timeout (`SERVER`/`TIMEOUT`), default ~3 min. */
-  serverCooldownMs: number
+  serverCooldownMs?: number
+  /**
+   * Total wall-clock the request may spend waiting between full chain passes
+   * after every tried link failed on a transient code. `0` disables the wait
+   * and preserves today's immediate `MODEL_CHAIN_EXHAUSTED`; default ~2 min.
+   */
+  chainRetryBudgetMs?: number
+  /** First local backoff between chain passes; doubles per pass, default ~2 s. */
+  chainRetryInitialDelayMs?: number
+  /** Ceiling for one local backoff between chain passes, default ~30 s. */
+  chainRetryMaxDelayMs?: number
 }
 
 /** Runtime schema for {@link Config}. */
@@ -274,6 +284,9 @@ export const Config: Schema<Config> = Schema.object({
   authCooldownMs: Schema.natural().default(6 * 60 * 60_000),
   rateLimitCooldownMs: Schema.natural().default(60_000),
   serverCooldownMs: Schema.natural().default(3 * 60_000),
+  chainRetryBudgetMs: Schema.natural().default(2 * 60_000),
+  chainRetryInitialDelayMs: Schema.natural().default(2_000),
+  chainRetryMaxDelayMs: Schema.natural().default(30_000),
 })
 
 /**
@@ -346,6 +359,77 @@ const CHAIN_PROVIDER_SKIP_CODES: ReadonlySet<string> = new Set([
  * alone; an HTTP status or provider prose never classifies a refusal here.
  */
 const CHAIN_TERMINAL_CODES: ReadonlySet<string> = new Set([POLICY_REFUSAL_CODE])
+
+/**
+ * Failures that may clear on their own. When every link of a chain pass failed
+ * with one of these and the retry budget still has room, the chain waits
+ * (honoring Retry-After and route-health cooldowns) and runs another pass
+ * instead of surfacing `MODEL_CHAIN_EXHAUSTED` immediately. A refusal, a bad
+ * request, or an auth gate is absent: another immediate pass cannot change it.
+ * `PROVIDER_POOL_EXHAUSTED` joins `RATE_LIMIT` because a credential pool also
+ * refuels over time.
+ */
+const CHAIN_TRANSIENT_CODES: ReadonlySet<string> = new Set([
+  'RATE_LIMIT',
+  'QUOTA',
+  ACCOUNT_QUOTA_EXCEEDED_CODE,
+  'SERVER',
+  'TIMEOUT',
+  'PROVIDER_POOL_EXHAUSTED',
+])
+
+/** Failures whose repeated appearance across one provider's members is a provider-wide gate. */
+const CHAIN_PROVIDER_WIDE_CODES: ReadonlySet<string> = new Set([
+  'RATE_LIMIT',
+  'QUOTA',
+  ACCOUNT_QUOTA_EXCEEDED_CODE,
+  'SERVER',
+  'TIMEOUT',
+  'PROVIDER_POOL_EXHAUSTED',
+])
+
+/** Members of one provider that must fail with the same gate before the rest are skipped. */
+const CHAIN_PROVIDER_WIDE_THRESHOLD = 3
+
+/**
+ * Durable session record announcing an operator-visible wait between full
+ * chain passes. It is non-surface and ignorable: a reader that does not know
+ * the type skips it, while TUI/Web status views can render the retry window.
+ */
+export const LLM_CHAIN_WAITING_EVENT = 'llm/chain-waiting'
+
+/** Payload of one {@link LLM_CHAIN_WAITING_EVENT} record. */
+export interface LlmChainWaitingEventData {
+  /** Model group being retried. */
+  readonly chain: string
+  /** 1-based retry pass that just completed. */
+  readonly round: number
+  /** Stable failure code shared by the exhausted links. */
+  readonly code: string
+  /** Provider/model of the last failed link. */
+  readonly provider: string
+  /** Model id of the last failed link. */
+  readonly model: string
+  /** Links attempted in the pass that just failed. */
+  readonly attempts: number
+  /** Milliseconds the chain will wait before the next pass. */
+  readonly waitMs: number
+  /** Epoch milliseconds at which the next pass starts. */
+  readonly waitUntil: number
+  /** Operator-ready status line, e.g. `waiting for rate limit (30s)`. */
+  readonly message: string
+}
+
+/** Human status line for one bounded chain wait. */
+function chainWaitMessage(code: string, waitMs: number): string {
+  const seconds = Math.max(1, Math.ceil(waitMs / 1_000))
+  const reason = code === 'RATE_LIMIT' ? 'rate limit'
+    : code === 'QUOTA' || code === ACCOUNT_QUOTA_EXCEEDED_CODE ? 'quota'
+      : code === 'SERVER' ? 'provider server'
+        : code === 'TIMEOUT' ? 'provider timeout'
+          : 'provider capacity'
+  return `waiting for ${reason} (${seconds}s)`
+}
 
 /**
  * Durable record appended when a request attempt fails before commit and is
@@ -928,10 +1012,19 @@ export class LlmRuntime extends TypertRemoteService {
   private readonly health: RouteHealthLedger
   /** Serialized health view last announced, so an unchanged ledger emits nothing. */
   private routeHealthAnnounced: string | undefined
+  /** Total wait budget for retrying a transiently exhausted chain. */
+  private readonly chainRetryBudgetMs: number
+  /** First local backoff between chain passes. */
+  private readonly chainRetryInitialDelayMs: number
+  /** Ceiling for one local backoff between chain passes. */
+  private readonly chainRetryMaxDelayMs: number
 
   constructor(ctx: Context, config: Partial<Config> = {}) {
     super(ctx, 'llm')
     this.health = new RouteHealthLedger(resolveRouteHealthPolicy(config))
+    this.chainRetryBudgetMs = config.chainRetryBudgetMs ?? 2 * 60_000
+    this.chainRetryInitialDelayMs = config.chainRetryInitialDelayMs ?? 2_000
+    this.chainRetryMaxDelayMs = config.chainRetryMaxDelayMs ?? 30_000
   }
 
   /**
@@ -2117,91 +2210,245 @@ export class LlmRuntime extends TypertRemoteService {
     prepared: PreparedDispatch | undefined,
     chain: ResolvedModelChain,
   ): AsyncGenerator<StreamChunk> {
-    const order = await this.chainAttemptOrder(options, chain)
-    // Monotonic: the overall failover budget must not stretch with a wall-clock
-    // adjustment while links are being tried.
-    const budgetEnd = performance.now() + CHAIN_BUDGET_MS
-    let budgetElapsed = false
-    /** One cumulative report across links; per-link costs stay provider facts. */
+    // Monotonic clocks only: a wall-clock adjustment must not stretch a
+    // failover or retry budget while links are being tried.
+    const retryBudgetEnd = performance.now() + this.chainRetryBudgetMs
+    let retryRound = 0
+    /** One cumulative report across links and passes; per-link costs stay provider facts. */
     let reportedUsage: TokenUsage | undefined
     const attempted: { link: ModelChainLink; failure: LlmFailure }[] = []
-    // A provider condemned by AUTH or the free-tier gate stays condemned for
-    // the rest of this request, even if a later different provider also fails.
-    const skippedProviders = new Set<string>()
-    for (let step = 0; step < order.length; step += 1) {
-      const candidate = order[step]
-      if (candidate === undefined) continue
-      const link = candidate.link
-      const remaining = budgetEnd - performance.now()
-      if (remaining <= 0) {
-        budgetElapsed = true
-        break
-      }
-      // Manual iteration instead of an assignment from `yield*`: the packed
-      // webworker deployment transform only accepts `yield*` in statement
-      // position, and an expression here broke that build.
-      // The chain budget gates whether this link starts; a started link owns
-      // its full silence budget.
-      const controller = new AbortController()
-      const linkStream = this.chainLink(options, prepared, link, CHAIN_LINK_BUDGET_MS, controller)
-      let outcome: ChainLinkOutcome | undefined
-      try {
-        let linkStep = await linkStream.next()
-        while (linkStep.done !== true) {
-          yield linkStep.value
-          linkStep = await linkStream.next()
-        }
-        outcome = linkStep.value
-      } finally {
-        // A consumer that stops before the terminal chunk returns through this
-        // generator: abort first, then close. An adapter's finally can await
-        // the attempt signal, and awaiting its close before aborting deadlocks.
-        if (outcome === undefined) {
-          controller.abort(new LlmError('chain link closed by the consumer', 'ABORTED'))
-          await linkStream.return(CHAIN_LINK_CLOSED)
-        }
-      }
-      reportedUsage = addReportedUsage(reportedUsage, outcome.usage)
-      if (outcome.kind === 'answered') {
-        // A committed attempt that still ended in a failure (an empty answer,
-        // a cut, a provider error) is terminal here, but its route is no less
-        // unhealthy for later requests.
-        const terminal = outcome.finish.reason
-        if (terminal.kind === 'error' || terminal.kind === 'aborted') {
-          this.noteRouteFailure(link, withRoute(terminal.failure, linkRoute(link)))
-        }
-        // One cumulative report precedes the single terminal finish; the held
-        // per-link usage chunks never reach the consumer on their own.
-        if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
-        yield outcome.finish
-        return
-      }
-      const failure = withRoute(outcome.failure, linkRoute(link))
-      attempted.push({ link, failure })
-      this.noteRouteFailure(link, failure)
-      if (CHAIN_PROVIDER_SKIP_CODES.has(failure.code)) skippedProviders.add(link.provider)
-      const nextStep = this.nextChainStep(order, step, skippedProviders)
-      const nextCandidate = nextStep === undefined ? undefined : order[nextStep]
-      const next = nextCandidate?.link
-      if (!outcome.retryable || nextStep === undefined || next === undefined
-        || nextCandidate === undefined || budgetEnd - performance.now() <= 0) {
-        if (outcome.retryable && nextCandidate !== undefined && budgetEnd - performance.now() <= 0) {
+    while (true) {
+      const order = await this.chainAttemptOrder(options, chain)
+      const passStart = attempted.length
+      const budgetEnd = performance.now() + CHAIN_BUDGET_MS
+      let budgetElapsed = false
+      // A provider condemned by AUTH, the free-tier gate, or a repeated
+      // provider-wide transient failure stays condemned for the rest of this
+      // pass. It is cleared before the next pass because the wait may have
+      // repaired the provider.
+      const skippedProviders = new Set<string>()
+      const providerGateCounts = new Map<string, Map<string, number>>()
+      let passTerminal = false
+      for (let step = 0; step < order.length; step += 1) {
+        const candidate = order[step]
+        if (candidate === undefined) continue
+        const link = candidate.link
+        const remaining = budgetEnd - performance.now()
+        if (remaining <= 0) {
           budgetElapsed = true
+          passTerminal = true
+          break
         }
+        // Manual iteration instead of an assignment from `yield*`: the packed
+        // webworker deployment transform only accepts `yield*` in statement
+        // position, and an expression here broke that build.
+        // The chain budget gates whether this link starts; a started link owns
+        // its full silence budget.
+        const controller = new AbortController()
+        const linkStream = this.chainLink(options, prepared, link, CHAIN_LINK_BUDGET_MS, controller)
+        let outcome: ChainLinkOutcome | undefined
+        try {
+          let linkStep = await linkStream.next()
+          while (linkStep.done !== true) {
+            yield linkStep.value
+            linkStep = await linkStream.next()
+          }
+          outcome = linkStep.value
+        } finally {
+          // A consumer that stops before the terminal chunk returns through this
+          // generator: abort first, then close. An adapter's finally can await
+          // the attempt signal, and awaiting its close before aborting deadlocks.
+          if (outcome === undefined) {
+            controller.abort(new LlmError('chain link closed by the consumer', 'ABORTED'))
+            await linkStream.return(CHAIN_LINK_CLOSED)
+          }
+        }
+        reportedUsage = addReportedUsage(reportedUsage, outcome.usage)
+        if (outcome.kind === 'answered') {
+          // A committed attempt that still ended in a failure (an empty answer,
+          // a cut, a provider error) is terminal here, but its route is no less
+          // unhealthy for later requests.
+          const terminal = outcome.finish.reason
+          if (terminal.kind === 'error' || terminal.kind === 'aborted') {
+            this.noteRouteFailure(link, withRoute(terminal.failure, linkRoute(link)))
+          }
+          // One cumulative report precedes the single terminal finish; the held
+          // per-link usage chunks never reach the consumer on their own.
+          if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
+          yield outcome.finish
+          return
+        }
+        const failure = withRoute(outcome.failure, linkRoute(link))
+        attempted.push({ link, failure })
+        this.noteRouteFailure(link, failure)
+        if (CHAIN_PROVIDER_SKIP_CODES.has(failure.code)) skippedProviders.add(link.provider)
+        this.recordProviderWideGate(link.provider, failure.code, providerGateCounts, skippedProviders)
+        const nextStep = this.nextChainStep(order, step, skippedProviders)
+        const nextCandidate = nextStep === undefined ? undefined : order[nextStep]
+        const next = nextCandidate?.link
+        if (!outcome.retryable || nextStep === undefined || next === undefined
+          || nextCandidate === undefined || budgetEnd - performance.now() <= 0) {
+          if (outcome.retryable && nextCandidate !== undefined && budgetEnd - performance.now() <= 0) {
+            budgetElapsed = true
+          }
+          passTerminal = true
+          break
+        }
+        // Durable before the escalation: a debugger or peer can see the attempt
+        // that failed even though only the answering link's chunks reach the
+        // consumer. The record IS the escalation audit; the stderr line stays
+        // for operators tailing a log.
+        this.appendAttemptFailure(options, chain.id, candidate.position, link, failure, next)
+        writeChainEscalation(chain.id, candidate.position, link, nextCandidate.position, next, failure)
+        step = nextStep - 1
+      }
+
+      // Every link in this pass failed with a transient code: wait for the
+      // provider's own reset and run the chain again instead of killing the
+      // turn while a shared upstream pool refuels. A terminal outcome or an
+      // exhausted wait budget keeps today's immediate failure.
+      const passFailures = attempted.slice(passStart)
+      const retryablePass = passFailures.length > 0
+        && passFailures.every(entry => CHAIN_TRANSIENT_CODES.has(entry.failure.code))
+      if (!passTerminal || !retryablePass) {
         if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
         yield chainFailureChunk(chain.id, attempted, budgetElapsed)
         return
       }
-      // Durable before the escalation: a debugger or peer can see the attempt
-      // that failed even though only the answering link's chunks reach the
-      // consumer. The record IS the escalation audit; the stderr line stays
-      // for operators tailing a log.
-      this.appendAttemptFailure(options, chain.id, candidate.position, link, failure, next)
-      writeChainEscalation(chain.id, candidate.position, link, nextCandidate.position, next, failure)
-      step = nextStep - 1
+      const wait = this.chainRetryWaitMs(passFailures, retryRound)
+      const retryRemaining = retryBudgetEnd - performance.now()
+      if (wait === undefined) {
+        if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
+        yield chainFailureChunk(chain.id, attempted, budgetElapsed)
+        return
+      }
+      if (wait >= retryRemaining) {
+        if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
+        yield chainFailureChunk(chain.id, attempted, true)
+        return
+      }
+      const last = passFailures.at(-1)
+      if (last === undefined) {
+        if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
+        yield chainFailureChunk(chain.id, attempted, budgetElapsed)
+        return
+      }
+      this.appendChainWaiting(options, {
+        chain: chain.id,
+        round: retryRound + 1,
+        code: last.failure.code,
+        provider: last.link.provider,
+        model: last.link.model,
+        attempts: passFailures.length,
+        waitMs: wait,
+        waitUntil: Date.now() + wait,
+        message: chainWaitMessage(last.failure.code, wait),
+      })
+      const completed = await this.waitForChainRetry(wait, options.signal)
+      if (!completed) {
+        if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
+        yield {
+          type: 'finish',
+          reason: {
+            kind: 'aborted',
+            failure: {
+              message: 'model chain wait cancelled',
+              code: 'ABORTED',
+            },
+          },
+        }
+        return
+      }
+      retryRound += 1
     }
-    if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
-    yield chainFailureChunk(chain.id, attempted, budgetElapsed)
+  }
+
+  /**
+   * Record one provider-wide transient gate once enough of its members fail
+   * identically. Three members with the same code are a quota/outage on the
+   * provider, not a per-model accident, so the rest of that provider's
+   * members are skipped for this pass instead of being hammered.
+   * @param provider - provider route id of the failed link.
+   * @param code - stable provider-neutral failure code.
+   * @param counts - per-provider, per-code failure counts for this pass.
+   * @param skipped - provider set this pass's link walk skips.
+   */
+  private recordProviderWideGate(
+    provider: string,
+    code: string,
+    counts: Map<string, Map<string, number>>,
+    skipped: Set<string>,
+  ): void {
+    if (!CHAIN_PROVIDER_WIDE_CODES.has(code)) return
+    let byCode = counts.get(provider)
+    if (byCode === undefined) {
+      byCode = new Map()
+      counts.set(provider, byCode)
+    }
+    const next = (byCode.get(code) ?? 0) + 1
+    byCode.set(code, next)
+    if (next >= CHAIN_PROVIDER_WIDE_THRESHOLD) skipped.add(provider)
+  }
+
+  /**
+   * Compute the wait before another full chain pass: the largest of the local
+   * exponential floor, the provider's Retry-After hint, and the remaining
+   * route-health cooldown of any link this pass touched. An absent/invalid
+   * wait returns `undefined`, which keeps the immediate exhaustion path.
+   * @param failures - links that failed in the pass just finished.
+   * @param round - zero-based retry pass number (local floor doubles each pass).
+   * @returns the wait in milliseconds, or `undefined` when no wait applies.
+   */
+  private chainRetryWaitMs(
+    failures: readonly { link: ModelChainLink; failure: LlmFailure }[],
+    round: number,
+  ): number | undefined {
+    if (this.chainRetryBudgetMs <= 0) return undefined
+    const exponent = Math.min(round, 16)
+    let wait = Math.min(this.chainRetryInitialDelayMs * 2 ** exponent, this.chainRetryMaxDelayMs)
+    for (const entry of failures) {
+      const hint = entry.failure.providerRetryAfterMs
+      if (hint !== undefined && Number.isFinite(hint) && hint > 0) wait = Math.max(wait, hint)
+      wait = Math.max(wait, this.health.cooldownRemainingMs(entry.link))
+    }
+    return Number.isFinite(wait) && wait > 0 ? Math.ceil(wait) : undefined
+  }
+
+  /**
+   * Append one durable, ignorable wait record so a TUI/Web status view can show
+   * `waiting for rate limit (n s)` while the chain sleeps.
+   * @param options - the request whose session receives the record.
+   * @param data - the wait facts.
+   */
+  private appendChainWaiting(options: GenerateOptions, data: LlmChainWaitingEventData): void {
+    const sessionId = options.sessionId
+    if (sessionId === undefined) return
+    try {
+      ;(this.ctx.get('sessions') as AttemptRecordSink | undefined)
+        ?.get(sessionId)?.append(LLM_CHAIN_WAITING_EVENT, Object.freeze(data), { ignorable: true })
+    } catch (_unwritableWaitRecord) {
+      // A diagnostics record never changes the request's outcome.
+    }
+  }
+
+  /**
+   * Sleep between chain passes, cancelling immediately on the caller's Stop.
+   * @param waitMs - bounded wait in milliseconds.
+   * @param signal - caller cancellation.
+   * @returns true when the wait completed, false when it was cancelled.
+   */
+  private waitForChainRetry(waitMs: number, signal: AbortSignal | undefined): Promise<boolean> {
+    if (signal?.aborted === true) return Promise.resolve(false)
+    return new Promise<boolean>((resolve) => {
+      const finish = (completed: boolean): void => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+        resolve(completed)
+      }
+      const onAbort = (): void => { finish(false) }
+      const timer = setTimeout(() => { finish(true) }, waitMs)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
   }
 
   /**

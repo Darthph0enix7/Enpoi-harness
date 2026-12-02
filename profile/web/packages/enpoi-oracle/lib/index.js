@@ -530,7 +530,8 @@ function resolvePersonaModel(ctx, persona) {
       return {
         provider: entry.provider,
         model: entry.model,
-        ...entry.reasoningEffort ? { reasoningEffort: entry.reasoningEffort } : {}
+        ...entry.reasoningEffort ? { reasoningEffort: entry.reasoningEffort } : {},
+        ...entry.chain ? { chain: entry.chain } : {}
       };
     }
   } catch {
@@ -1053,7 +1054,11 @@ Produce the FACT SHEET now.` }],
             ])]
           },
           ...personaModel !== void 0 ? {
-            agentOptions: { provider: personaModel.provider, model: personaModel.model }
+            agentOptions: {
+              provider: personaModel.provider,
+              model: personaModel.model,
+              ...personaModel.chain !== void 0 ? { chain: personaModel.chain } : {}
+            }
           } : {},
           signal: exec.signal
         });

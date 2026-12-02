@@ -23541,6 +23541,7 @@ async function requestRecommendation(ask, call) {
       for await (const chunk of call.stream({
         provider: call.provider,
         model: call.model,
+        ...call.chain === void 0 ? {} : { chain: call.chain },
         messages: [createUserMessage({
           content: [{ type: "text", text: prompt.user }],
           source: { kind: "enpoi-recommendation" }
@@ -24979,6 +24980,7 @@ ${rows.map(renderMountRow).join("\n")}`;
     const selection = ctx.get("agentDefaultModel")?.currentSelection?.();
     const provider = selection?.provider;
     const model = selection?.model;
+    const chain = typeof selection?.chain === "string" && selection.chain.length > 0 ? selection.chain : "free";
     if (typeof provider !== "string" || provider === "" || typeof model !== "string" || model === "") {
       ctx.logger.debug?.("enpoi-capabilities: no default model selection; forwarded ask keeps the derived recommendation");
       return void 0;
@@ -24997,6 +24999,7 @@ ${rows.map(renderMountRow).join("\n")}`;
         stream: (options) => llm.stream(options),
         provider,
         model,
+        chain,
         // Routing-affinity: the ask's conversation identity travels with the
         // one-shot so the adapter can stamp the provider's session header.
         ...query.sessionId !== void 0 && query.sessionId !== "" ? { sessionId: query.sessionId } : {},
