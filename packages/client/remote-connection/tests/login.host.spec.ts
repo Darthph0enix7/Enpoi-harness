@@ -37,7 +37,10 @@ function caller(ctx: Context, principal: Principal = { kind: 'owner' }): RemoteC
   return ctx.extend({ invocation }).remoteConnection
 }
 
-async function mount(url = 'https://login.example/ui/', protocol: 'http:' | 'https:' = 'https:', withToken = true) {
+async function mount(
+  url = 'https://login.example/ui/', protocol: 'http:' | 'https:' = 'https:', withToken = true,
+  trustedHosts: string[] = ['login.example', 'other.example', '127.login.example'],
+) {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   const routes: (WebRoute | WebResourceRoute)[] = []
@@ -50,7 +53,7 @@ async function mount(url = 'https://login.example/ui/', protocol: 'http:' | 'htt
     },
   } as WebServer)
   ctx.provide('webApp', { getAdvertisedUrl: () => url })
-  await ctx.plugin(Connection, { trustedHosts: ['login.example', 'other.example', '127.login.example'] })
+  await ctx.plugin(Connection, { trustedHosts })
   if (withToken) await ctx.plugin(Token, { cookieMaxAgeDays: 30, trustTailnet: false, trustLoopback: false })
   const fiber = ctx.plugin(RemoteConnection, RemoteConnection.Config({ ticketLifetimeMs: 120_000, pollIntervalMs: 1000 }))
   await fiber
@@ -104,6 +107,20 @@ async function exchange(route: WebRoute, token: string, headers?: Record<string,
   await route.handler(request('POST', token, headers), res.value)
   return res.state
 }
+
+it('falls back to the upstream loopback and trusted-LAN status when no public URL is set', async () => {
+  // No --public-url: a loopback origin is correctly unreachable from another
+  // device, while a trusted LAN origin is offered normally. Nothing here names
+  // a tailnet, so the page never advertises a stale tailscale address.
+  const loop = await mount('http://127.0.0.1:3185/', 'http:')
+  expect(loop.service.status(null)).toMatchObject({
+    url: 'http://127.0.0.1:3185/', availability: 'unreachable-host',
+  })
+  const lan = await mount('http://192.0.2.30:3185/', 'http:', true, ['192.0.2.30'])
+  expect(lan.service.status(null)).toMatchObject({
+    url: 'http://192.0.2.30:3185/', availability: 'available', loginUrlAllowed: true,
+  })
+})
 
 it('issues a prefix-preserving one-use invitation and a Remote-owned browser cookie', async () => {
   const { ctx, route, service } = await mount()

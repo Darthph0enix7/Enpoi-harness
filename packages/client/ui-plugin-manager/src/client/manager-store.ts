@@ -563,16 +563,20 @@ export function rowKey(entryId: string): string {
  * One bundle as the page shows it: its rows joined with the Host's entries.
  * @param bundle - the Host's bundle.
  * @param plugins - the Host's plugin entries.
+ * @param options - `pending` marks a declared row whose entry has not answered
+ *   yet, so the page can draw it while the entry read is still in flight.
  * @returns the package view.
  */
-export function packageView(bundle: BundleInfo, plugins: readonly PluginInfo[]): PackageView {
+export function packageView(
+  bundle: BundleInfo, plugins: readonly PluginInfo[], options: { readonly pending?: boolean } = {},
+): PackageView {
   const rows = bundle.rows.map((row): PackageRow => {
     const live = row.entryId === undefined ? undefined : plugins.find(plugin => plugin.entryId === row.entryId)
     return {
       rowId: row.rowId,
       moduleName: row.moduleName,
       enabled: live?.enabled ?? false,
-      phase: live?.fiberPhase ?? null,
+      phase: live?.fiberPhase ?? (options.pending === true && row.entryId !== undefined ? 'pending' : null),
       ...live?.diagnostic === undefined ? {} : { diagnostic: live.diagnostic },
       ...row.meta === undefined ? {} : { meta: row.meta },
       ...row.entryId === undefined ? {} : { entryId: row.entryId },
@@ -608,6 +612,20 @@ export function packageView(bundle: BundleInfo, plugins: readonly PluginInfo[]):
  */
 export function sortPackages(packages: readonly PackageView[]): PackageView[] {
   return [...packages].sort((a, b) => shortName(a.name).localeCompare(shortName(b.name)))
+}
+
+/**
+ * Await one Remote read without letting a transport rejection escape, so the
+ * streaming read can let the faster answers draw while a slower one is pending.
+ * @param promise - the Remote call.
+ * @returns its answer, or `{ ok: false }` when the transport rejected.
+ */
+async function settleRead<T>(promise: Promise<T>): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false }> {
+  try {
+    return { ok: true, value: await promise }
+  } catch (_error) {
+    return { ok: false }
+  }
 }
 
 const IDLE_INSTALL: InstallState = {
@@ -1089,8 +1107,10 @@ export class PluginManagerController {
       await this.load()
       if (this.getSnapshot().status !== 'error') await this.checkAllVersions()
     } catch (_error) {
-      // A rejected transport request leaves the cached cards available for retry.
-      this.patch({ status: 'error' })
+      // A rejected transport request leaves cached cards available for retry;
+      // a read that never listed anything shows the error instead of stale
+      // pending rows.
+      this.patch({ status: 'error', ...this.hasCachedInventory ? {} : { packages: [] } })
     } finally {
       // Hold the spinner to its minimum so a fast read does not flash it, then settle.
       const remaining = REFRESH_SPINNER_MIN_MS - (Date.now() - startedAt)
@@ -1114,33 +1134,53 @@ export class PluginManagerController {
         this.rerun = false
         const generation = ++this.generation
         if (this.getSnapshot().status === 'idle') this.patch({ status: 'loading' })
-        // The manager Remote is mounted whether or not the Host manages a
-        // profile; the inventory says whether it does.
-        const inventory = await this.ctx.remote.pluginInventory.list()
+        // Start the three reads together. The cards draw as soon as the bundles
+        // land, with declared rows marked pending, so a slow inventory or entry
+        // read never holds the whole list on its skeleton. A cached list keeps
+        // its own cards until the fresh read replaces them.
+        const bundlesRead = settleRead(this.ctx.remote.pluginManager.listBundles())
+        const inventoryRead = settleRead(this.ctx.remote.pluginInventory.list())
+        const pluginsRead = settleRead(this.ctx.remote.pluginManager.listPlugins())
+
+        const bundleAnswer = await bundlesRead
         if (generation !== this.generation) return
-        if (!inventory.ok) {
-          this.patch({ status: 'error' })
+        if (!bundleAnswer.ok || !bundleAnswer.value.ok) {
+          this.patch({ status: 'error', ...this.hasCachedInventory ? {} : { packages: [] } })
           continue
         }
-        if (inventory.value.managementAvailable !== true) {
+        const bundles = bundleAnswer.value.value
+        if (!this.hasCachedInventory) {
+          this.patch({
+            status: 'ready',
+            refreshStatus: this.getSnapshot().refreshStatus === 'refreshing' ? 'refreshing' : 'idle',
+            packages: sortPackages(bundles.map(bundle => packageView(bundle, [], { pending: true }))),
+          })
+        }
+
+        const inventoryAnswer = await inventoryRead
+        if (generation !== this.generation) return
+        if (!inventoryAnswer.ok || !inventoryAnswer.value.ok) {
+          this.patch({ status: 'error', ...this.hasCachedInventory ? {} : { packages: [] } })
+          continue
+        }
+        if (inventoryAnswer.value.value.managementAvailable !== true) {
           this.hasCachedInventory = false
           this.patch({ status: 'unavailable', packages: [] })
           continue
         }
-        const [bundles, plugins] = await Promise.all([
-          this.ctx.remote.pluginManager.listBundles(),
-          this.ctx.remote.pluginManager.listPlugins(),
-        ])
+
+        const pluginAnswer = await pluginsRead
         if (generation !== this.generation) return
-        if (!bundles.ok || !plugins.ok) {
-          this.patch({ status: 'error' })
+        if (!pluginAnswer.ok || !pluginAnswer.value.ok) {
+          this.patch({ status: 'error', ...this.hasCachedInventory ? {} : { packages: [] } })
           continue
         }
         this.hasCachedInventory = true
+        const plugins = pluginAnswer.value.value
         this.patch({
           status: 'ready',
           refreshStatus: this.getSnapshot().refreshStatus === 'refreshing' ? 'refreshing' : 'idle',
-          packages: sortPackages(bundles.value.map(bundle => packageView(bundle, plugins.value))),
+          packages: sortPackages(bundles.map(bundle => packageView(bundle, plugins))),
         })
         this.dropStaleVersions()
       } while (this.shouldRerun())

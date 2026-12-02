@@ -243,6 +243,26 @@ describe('PluginManagerController', () => {
     expect(plugins.listBundles).toHaveBeenCalledTimes(2)
   })
 
+  it('draws the list as soon as bundles answer, with entry rows pending until the entry read lands', async () => {
+    const inventory = deferred<ReturnType<typeof ok<{ entries: never[]; managementAvailable: boolean }>>>()
+    const entries = deferred<ReturnType<typeof ok<PluginInfo[]>>>()
+    const { state, controller } = bench({
+      inventory: vi.fn().mockReturnValue(inventory.promise),
+      listPlugins: vi.fn().mockReturnValue(entries.promise),
+    })
+    const load = controller.load()
+    await vi.waitFor(() => { expect(state().status).toBe('ready') })
+    // The bundles answered while the inventory and entry reads are still in
+    // flight: the package cards draw, and a declared row that has no entry yet
+    // reads as pending instead of holding the whole page on its skeleton.
+    expect(state().packages).toEqual([packageView(BUNDLE, [], { pending: true })])
+    expect(state().packages[0]?.rows[0]?.phase).toBe('pending')
+    inventory.resolve(ok({ entries: [], managementAvailable: true }))
+    entries.resolve(ok(PLUGINS))
+    await load
+    expect(state().packages).toEqual([packageView(BUNDLE, PLUGINS)])
+  })
+
   it('keeps cached packages while a manual refresh reads and ignores repeated refreshes without a success notice', async () => {
     vi.useFakeTimers()
     onTestFinished(() => { vi.useRealTimers() })
@@ -290,7 +310,9 @@ describe('PluginManagerController', () => {
     expect(state()).toMatchObject({ status: 'ready', refreshStatus: 'refreshing', notice: null })
     expect(state().packages).toBe(packages)
     await vi.advanceTimersByTimeAsync(0)
-    expect(plugins.listBundles).toHaveBeenCalledTimes(2)
+    // The first load and the refused refresh each started a bundle read; the
+    // gated retry is the third, while its cards show the cached list.
+    expect(plugins.listBundles).toHaveBeenCalledTimes(3)
     gate.resolve(ok([BUNDLE]))
     await vi.advanceTimersByTimeAsync(400)
     expect(state().refreshStatus).toBe('idle')
@@ -376,7 +398,9 @@ describe('PluginManagerController', () => {
     plugins.listBundles.mockReturnValueOnce(gate.promise)
     const loading = controller.load()
     await vi.advanceTimersByTimeAsync(0)
-    expect(plugins.listBundles).toHaveBeenCalledOnce()
+    // The failed first refresh already asked the Host once; the read that
+    // follows asks again without waiting for the inventory first.
+    expect(plugins.listBundles).toHaveBeenCalledTimes(2)
     expect(state().refreshStatus).toBe('failed')
     gate.resolve(ok([BUNDLE]))
     await loading

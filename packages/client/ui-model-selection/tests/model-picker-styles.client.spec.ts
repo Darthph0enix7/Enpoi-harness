@@ -4,7 +4,8 @@ import { describe, expect, it } from 'vitest'
 /**
  * Structural contract for the picker stylesheet. A real browser lane owns
  * rendered geometry; these assertions keep the layout primitives that prevent
- * a clipped chevron from regressing.
+ * a clipped effort pill from regressing (Enpoi D46: no trigger chevrons, the
+ * effort text never truncates, the provider tag yields before the model name).
  */
 const css = readFileSync(new URL('../src/client/ModelSelect.module.css', import.meta.url), 'utf8')
 
@@ -30,6 +31,16 @@ function declarations(selector: string): Map<string, string> {
   return rule?.declarations ?? new Map<string, string>()
 }
 
+/** Every declaration that names a selector, later rules winning, across shared comma lists. */
+function mergedDeclarations(selector: string): Map<string, string> {
+  const merged = new Map<string, string>()
+  for (const rule of rulesOf(css)) {
+    if (!rule.selectors.includes(selector)) continue
+    for (const [property, value] of rule.declarations) merged.set(property, value)
+  }
+  return merged
+}
+
 describe('model picker stylesheet layout contract', () => {
   it('uses border-box for every full-width or padded row box', () => {
     for (const [property, value] of declarations('.modelRow')) {
@@ -42,10 +53,21 @@ describe('model picker stylesheet layout contract', () => {
     expect(declarations('.modelRowMain').get('min-width')).toBe('0')
   })
 
-  it('keeps the trailing chevrons unshrinkable and inside the header flow', () => {
+  it('keeps the list group chevron unshrinkable and inside the header flow', () => {
     expect(declarations('.groupChevron').get('flex-shrink')).toBe('0')
-    expect(declarations('.chevronIcon').get('flex-shrink')).toBe('0')
     expect(declarations('.groupChevron').get('margin-inline-start')).toBe('auto')
+  })
+
+  it('never truncates the effort pill and shrinks the provider before the model name', () => {
+    // D46: the trigger carries no chevron class, the effort text is a fixed
+    // (unshrinkable) content pill, and the provider tag has a larger shrink
+    // factor than the model name so the model reads first.
+    expect(rulesOf(css).some(rule => rule.selectors.includes('.chevronIcon'))).toBe(false)
+    const effort = mergedDeclarations('.effortText')
+    expect(effort.get('flex')).toBe('0 0 auto')
+    expect(effort.get('text-overflow')).toBe('clip')
+    expect(mergedDeclarations('.triggerProvider').get('flex')).toBe('0 4 auto')
+    expect(mergedDeclarations('.modelNameLabel').get('flex')).toBe('0 1 auto')
   })
 
   it('draws the popover from elevation and radius tokens without a layout border', () => {

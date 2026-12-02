@@ -87,7 +87,9 @@ function CapabilityTags({ model, t }: { model: ModelContextTarget; t: Translate 
   </>
 }
 
-export function ModelSelect({ locked, available, sessionless, directory, load, select, resolveText, renderSlot: scopedRenderSlot, compact, override, t }:
+export function ModelSelect({
+  locked, available, sessionless, directory, load, select, resolveText, renderSlot: scopedRenderSlot, compact, override, t,
+}:
   Omit<ModelSelectInjected, 'select' | 'resolveText'> & PropsLocale<'model'> & {
     locked: boolean
     select: (selection: ModelSelection) => Promise<RemoteResult<void> | boolean | undefined>
@@ -209,7 +211,7 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
           {!chain.disabled && chain.selectors.length > 0 && <span className={css.dynamicTag}>{t('group.dynamic')}</span>}
         </> }]
     }))
-    const fromRefs = (refs: readonly ModelRef[]): Row[] => refs.flatMap(ref => {
+    const fromRefs = (refs: readonly ModelRef[]): Row[] => refs.flatMap((ref) => {
       const model = matched.get(ref.provider)?.find(item => item.id === ref.modelId)
       const row = model === undefined ? undefined : concrete(ref.provider, model, false)
       return row === undefined ? [] : [row]
@@ -218,7 +220,7 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
     add('__favorites__', t('group.favorites'), fromRefs(favorites))
     if (!searching) add('__recents__', t('group.recent'), fromRefs(recents.filter(ref => !favorites.some(fav => sameModelRef(fav, ref)))))
     for (const group of ordered) {
-      const rows = (matched.get(group.id) ?? []).flatMap(model => {
+      const rows = (matched.get(group.id) ?? []).flatMap((model) => {
         const row = concrete(group.id, model, searching)
         return row === undefined ? [] : [row]
       })
@@ -239,7 +241,8 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
   const modelName = chainLabel ?? currentModel?.name ?? (active === null
     ? override?.placeholder ?? t(waiting ? 'trigger.loading' : 'trigger.fallback')
     : `${activeProvider}/${active.model}`)
-  const providerTag = chainLabel === undefined && active !== null && ambiguous.has(modelRowKey(active.provider, active.model)) ? activeProvider : undefined
+  const providerTag = chainLabel === undefined && active !== null
+    && ambiguous.has(modelRowKey(active.provider, active.model)) ? activeProvider : undefined
   const reasoning = currentModel?.reasoning
   const savedEffort = active?.reasoningEffort
   const staleEffort = currentModel !== undefined && savedEffort !== undefined && !reasoning?.efforts.some(level => level.id === savedEffort)
@@ -276,7 +279,7 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
     setSelectionFocus(true)
     if (standalone) close(true)
     else opener.current?.focus()
-    void (override?.select ?? select)(next).then(result => {
+    void (override?.select ?? select)(next).then((result) => {
       if (result === true || (result !== undefined && result !== false && result.ok)) {
         close(true)
       } else if (result !== undefined && result !== false) {
@@ -409,7 +412,7 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
         aria-label={t(standalone ? 'search.aria' : 'search.placeholder')}
         aria-controls={`${id}-models`} aria-activedescendant={standalone || busy ? undefined : activeId}
         placeholder={t('search.placeholder')} value={query} readOnly={busy}
-        onChange={event => {
+        onChange={(event) => {
           setQuery(event.target.value); setHighlight(null)
           if (event.target.value.trim() === '') setSearchToggles(new Map())
         }} />
@@ -430,12 +433,12 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
         const body = `${id}-section-${encodeURIComponent(section.key)}`
         const shown = expanded(section.key)
         return <section key={section.key} className={css.groupSection} data-menu-group=""
-          onDragOver={drag !== null && 'provider' in drag && section.provider !== undefined ? event => { event.preventDefault() } : undefined}
-          onDrop={event => { drop(event, section) }}>
+          onDragOver={drag !== null && 'provider' in drag && section.provider !== undefined ? (event) => { event.preventDefault() } : undefined}
+          onDrop={(event) => { drop(event, section) }}>
           <span className={css.groupStart} data-menu-group-start="" aria-hidden />
           <div className={css.groupHeader} data-menu-group-heading="">
             {!searching && section.provider !== undefined && <span className={css.dragHandle} draggable aria-hidden title={t('provider.dragReorder')}
-              onDragStart={event => { event.dataTransfer.setData('text/plain', section.key); setDrag({ provider: section.key }) }}
+              onDragStart={(event) => { event.dataTransfer.setData('text/plain', section.key); setDrag({ provider: section.key }) }}
               onDragEnd={() => { setDrag(null) }}><IconGrip /></span>}
             <button type="button" id={`${body}-heading`} className={css.groupHeaderToggle} aria-expanded={shown}
               aria-controls={shown ? body : undefined} onClick={() => {
@@ -471,11 +474,11 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
                 data-model-selected={row.selected ? '' : undefined}
                 data-model-hidden={row.hidden === true ? '' : undefined}
                 data-model-disabled={route === undefined && row.hidden !== true ? '' : undefined}
-                draggable={draggable} onDragStart={draggable ? event => {
+                draggable={draggable} onDragStart={draggable ? (event) => {
                   event.dataTransfer.setData('text/plain', ref.modelId); setDrag({ favorite: ref })
                 } : undefined} onDragEnd={() => { setDrag(null) }}
-                onDragOver={draggable ? event => { event.preventDefault() } : undefined}
-                onDrop={draggable ? event => { drop(event, section, row) } : undefined}>
+                onDragOver={draggable ? (event) => { event.preventDefault() } : undefined}
+                onDrop={draggable ? (event) => { drop(event, section, row) } : undefined}>
                 {route === undefined ? <div className={css.modelRowMain} aria-disabled title={title}>{contents}</div>
                   : <button id={key} type="button" role={standalone ? undefined : 'menuitemradio'} aria-checked={standalone ? undefined : row.selected}
                     aria-label={standalone || row.tagged === true || row.chain === true ? accessible : undefined} title={title}
@@ -509,7 +512,8 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
         if (active === null) return
         submit({ provider: active.provider, model: active.model, ...active.chain === undefined ? {} : { chain: active.chain },
           ...level.id === undefined ? {} : { reasoningEffort: level.id } })
-      }}><span className={css.modelNameText}>{level.name}</span>{pending !== null && active !== null && sameRoute(pending, active) && pending.reasoningEffort === level.id
+      }}><span className={css.modelNameText}>{level.name}</span>
+      {pending !== null && active !== null && sameRoute(pending, active) && pending.reasoningEffort === level.id
         ? <StateDot state="ongoing" /> : effectiveEffort === level.id && <IconCheckOutlineRegular />}</button>)}
   </div>
 
@@ -518,7 +522,8 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
 
   const onBlur = (event: FocusEvent<HTMLDivElement>): void => {
     if (sheet) return
-    if (event.relatedTarget instanceof Node && (root.current?.contains(event.relatedTarget) || menu.current?.contains(event.relatedTarget))) return
+    if (event.relatedTarget instanceof Node
+      && (root.current?.contains(event.relatedTarget) || menu.current?.contains(event.relatedTarget))) return
     if (event.relatedTarget !== null) close()
   }
   return <div ref={root} className={clsx(css.root, compact && css.compactRoot)} onKeyDown={onKeyDown} onBlur={onBlur}
@@ -533,28 +538,29 @@ export function ModelSelect({ locked, available, sessionless, directory, load, s
       aria-label={triggerAria} aria-haspopup={sheet ? 'dialog' : 'menu'} aria-expanded={open && pane === 'model'}
       aria-controls={open && !sheet && pane === 'model' ? `${id}-menu` : undefined} aria-busy={busy} disabled={locked}
       title={chainLabel ?? (active === null ? modelName : `${activeProvider} · ${currentModel?.name ?? active.model}`)}
-      onClick={event => {
+      onClick={(event) => {
         event.stopPropagation()
         event.currentTarget.focus()
         if (open && pane === 'model') { close(); return }
         openPane('model', event.currentTarget)
       }}>
-      {chainLabel !== undefined ? <IconChain className={css.chainTriggerIcon} aria-hidden /> : !standalone && <IconDataOutlineRegular size={16} />}
+      {chainLabel !== undefined
+        ? <IconChain className={css.chainTriggerIcon} aria-hidden />
+        : !standalone && <IconDataOutlineRegular size={16} />}
       {providerTag !== undefined && <span className={css.triggerProvider}>{providerTag}</span>}
       <span className={css.modelNameLabel}>{currentLabel}</span>
-      {busy ? <StateDot state="ongoing" /> : <IconChevronDownOutlineRegular className={css.chevronIcon} />}
+      {busy && <StateDot state="ongoing" />}
     </button>
     {effortName !== undefined && <button ref={effortTrigger} type="button" className={css.effortTrigger} data-effort-trigger
       aria-label={effortName} aria-haspopup={sheet ? 'dialog' : 'menu'} aria-expanded={open && pane === 'effort'}
       aria-controls={open && !sheet && pane === 'effort' ? `${id}-effort` : undefined}
       title={t('effort.triggerTitle', { effort: effortName })} disabled={locked}
-      onClick={event => {
+      onClick={(event) => {
         event.stopPropagation()
         event.currentTarget.focus()
         if (open && pane === 'effort') { close(); return }
         openPane('effort', event.currentTarget)
       }}><IconBrain aria-hidden /><span className={css.effortText}>{effortName}</span>
-      <IconChevronDownOutlineRegular className={css.chevronIcon} />
     </button>}
     {open && (sheet ? <Sheet open onClose={() => { close(true) }} title={panelLabel} closeLabel={t('menu.close')}
       surfaceId="ui-model-selection:picker" contentClassName={css.sheetContent ?? ''}>

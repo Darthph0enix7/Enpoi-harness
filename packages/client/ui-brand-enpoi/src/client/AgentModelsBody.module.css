@@ -110,11 +110,13 @@
   overflow-wrap: anywhere;
 }
 
+/* D46: the picker takes the row's free width (name wraps to its own line
+   first), stays on one line, and its model pill shrinks before the effort. */
 .controls {
   margin-left: auto;
   display: inline-flex;
-  flex: 0 1 auto;
-  flex-wrap: wrap;
+  flex: 1 1 180px;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: flex-end;
   gap: 4px;

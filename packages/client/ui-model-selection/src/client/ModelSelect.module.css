@@ -15,16 +15,18 @@
   anchor-name: var(--dsh-model-anchor);
 }
 
+/* Enpoi D46: chevron-free, content-sized pills. The model pill shrinks first
+   (provider tag before model name); the effort pill never truncates. */
 .modelTrigger,
 .effortTrigger {
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   max-width: min(360px, 100%);
   height: 28px;
-  padding: 0 10px;
+  padding: 0 9px;
   border: .5px solid var(--dsw-alias-border-l2-darkmode-thin);
   border-radius: 999px;
   background: var(--dsw-specific-input-major);
@@ -41,15 +43,19 @@
   cursor: default;
 }
 
+.modelTrigger { flex: 0 1 auto; }
+.effortTrigger { flex: 0 0 auto; max-width: none; }
+
 .compactRoot .modelTrigger,
 .compactRoot .effortTrigger {
-  max-width: 150px;
   height: 22px;
-  padding-inline: 8px;
+  padding-inline: 7px;
+  gap: 4px;
   font-size: 11px;
 }
+.compactRoot .modelTrigger { max-width: 100%; }
+.compactRoot .effortTrigger { max-width: none; }
 
-.chevronIcon,
 .chainTriggerIcon,
 .chainRowIcon,
 .checkIcon {
@@ -73,10 +79,18 @@
   white-space: nowrap;
 }
 
-.effortText,
+/* The model name keeps its width; the provider tag yields first (shrink 4:1). */
+.modelNameLabel { flex: 0 1 auto; }
 .triggerProvider {
-  flex: 0 1 auto;
-  max-width: 42%;
+  flex: 0 4 auto;
+  min-width: 2ch;
+  max-width: 40%;
+  color: var(--dsw-alias-label-secondary);
+}
+.effortText {
+  flex: 0 0 auto;
+  overflow: visible;
+  text-overflow: clip;
   color: var(--dsw-alias-label-secondary);
 }
 
