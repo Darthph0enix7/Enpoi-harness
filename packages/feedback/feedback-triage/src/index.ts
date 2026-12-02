@@ -164,6 +164,8 @@ export interface TriageOptions {
   readonly provider: string
   /** Model id on that route. */
   readonly model: string
+  /** Model group whose links follow the named route on a retryable failure. */
+  readonly chain?: string
   /** Agent preset mounted for the triage session. */
   readonly preset: string
   /** Permission preset enforced for the triage session. */
@@ -222,7 +224,11 @@ export async function runFeedbackTriage(
       sessionId,
       signal: bound,
       meta: { cwd: options.workspace, agentPreset: preset.id },
-      agentOptions: { provider: options.provider, model: options.model },
+      agentOptions: {
+        provider: options.provider,
+        model: options.model,
+        ...options.chain === undefined ? {} : { chain: options.chain },
+      },
       setup: async (agentCtx) => {
         await presets.mount(agentCtx, preset.id)
       },
@@ -297,6 +303,8 @@ export interface Config {
   provider?: string
   /** Model id on that route. */
   model?: string
+  /** Model group whose links follow the named route on a retryable failure. */
+  chain?: string
   /** Agent preset mounted for the triage session. */
   preset?: string
   /** Permission preset enforced for the triage session. */
@@ -313,12 +321,17 @@ export interface Config {
  * arbitrary model. The first-run seed resolves the live choice and writes the
  * same pair.
  */
-export const DEFAULT_TRIAGE_ROUTE = { provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free' } as const
+export const DEFAULT_TRIAGE_ROUTE = {
+  provider: 'kilo',
+  model: 'baidu/ernie-5.5-flash-preview:free',
+  chain: 'free',
+} as const
 
 /** Config schema with the first-run system-analysis defaults. */
 export const Config = Schema.object({
   provider: Schema.string().default(DEFAULT_TRIAGE_ROUTE.provider),
   model: Schema.string().default(DEFAULT_TRIAGE_ROUTE.model),
+  chain: Schema.string().default(DEFAULT_TRIAGE_ROUTE.chain),
   preset: Schema.string().default('sysadmin'),
   permissionPreset: Schema.string().default('system-analysis'),
   timeoutMinutes: Schema.number().min(1).max(60).default(5),
@@ -339,6 +352,7 @@ export class FeedbackTriageSession extends Service implements FeedbackTriageServ
       workspace: triageWorkspacePath(),
       provider: config.provider ?? DEFAULT_TRIAGE_ROUTE.provider,
       model: config.model ?? DEFAULT_TRIAGE_ROUTE.model,
+      chain: config.chain ?? DEFAULT_TRIAGE_ROUTE.chain,
       preset: config.preset ?? 'sysadmin',
       permissionPreset: config.permissionPreset ?? 'system-analysis',
       timeoutMinutes: config.timeoutMinutes ?? 5,

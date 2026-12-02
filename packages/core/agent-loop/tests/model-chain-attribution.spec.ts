@@ -17,6 +17,7 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { resolveChildAgentOptions } from '../../../subagent/subagent/src/child-agent.ts'
 import { MockAdapter, textResponse } from './mock-adapter.ts'
 
 async function harness(adapter: MockAdapter): Promise<Context> {
@@ -136,5 +137,44 @@ describe('runtime escalation attribution', () => {
     const committed = assistantMessage(agent)
     expect(committed.source).toEqual({ kind: 'model', provider: 'mock', model: 'alpha' })
     expect(expandAssistantStream(committed.stream).some(member => 'answeringLink' in member.chunk)).toBe(false)
+  })
+
+  it('gives a delegating child the parent group so it also answers on link 2', async () => {
+    // Link 1 is dead for every request, so the assertion holds no matter how
+    // route health orders the members between the root and child turns.
+    const alphaDown = (answer: string) => (options: { model: string }) => {
+      if (options.model === 'alpha') throw new LlmError('link alpha is down', 'RATE_LIMIT')
+      return textResponse(answer)
+    }
+    const adapter = new MockAdapter([
+      alphaDown('root answer'), alphaDown('root answer'),
+      alphaDown('child answer'), alphaDown('child answer'),
+    ])
+    const ctx = await harness(adapter)
+    ctx.provide('modelChains', deadtest())
+
+    const root = await ctx.agentLoop.create(SessionId('chain-inherit-root'), {
+      provider: 'mock',
+      model: 'alpha',
+      chain: 'deadtest',
+    })
+    send(root)
+    await root.whenIdle()
+    expect(assistantMessage(root).source).toMatchObject({
+      provider: 'mock', model: 'beta', chain: 'deadtest',
+    })
+
+    // This is the exact options a delegated child is created with.
+    const childOptions = resolveChildAgentOptions(root, undefined, 1)
+    expect(childOptions).toMatchObject({ provider: 'mock', model: 'alpha', chain: 'deadtest' })
+    const child = await ctx.agentLoop.create(SessionId('chain-inherit-child'), childOptions)
+    send(child)
+    await child.whenIdle()
+
+    const header = child.session.requestHeader()
+    expect((header?.config as { chain?: string }).chain).toBe('deadtest')
+    expect(assistantMessage(child).source).toMatchObject({
+      provider: 'mock', model: 'beta', chain: 'deadtest',
+    })
   })
 })

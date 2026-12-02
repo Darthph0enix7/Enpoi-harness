@@ -18,7 +18,6 @@ function parentAgent(): Agent {
     session: Session.create(id),
   } as Agent
 }
-
 describe('child Agent options', () => {
   it('inherits the parent effort when no route is supplied', () => {
     expect(resolveChildAgentOptions(parentAgent(), undefined, 1)).toEqual({
@@ -86,6 +85,47 @@ describe('child Agent options', () => {
       maxTokens: 512,
       subagentDepth: 1,
     })
+  })
+
+  it('inherits the parent model group when the child keeps the parent route', () => {
+    const parent = parentAgent()
+    parent.options.chain = 'free'
+
+    expect(resolveChildAgentOptions(parent, undefined, 1)).toMatchObject({
+      provider: 'parent-provider',
+      model: 'parent-model',
+      chain: 'free',
+    })
+    // Pinning the same route explicitly (a persona/default that repeats the
+    // parent pair) is still inheritance, so it keeps the group too.
+    expect(resolveChildAgentOptions(parent, { provider: 'parent-provider', model: 'parent-model' }, 1))
+      .toMatchObject({ chain: 'free' })
+  })
+
+  it('reads the parent model group from the latest logged request header', () => {
+    const parent = parentAgent()
+    // `LlmCallConfig` does not declare the fork's optional group field; assign
+    // through a variable so the structural extra field is accepted.
+    const config = { provider: 'current-provider', model: 'current-model', chain: 'free' }
+    parent.session.append('request/header', {
+      header: { config },
+      reason: 'initial',
+    })
+
+    expect(resolveChildAgentOptions(parent, undefined, 1)).toMatchObject({
+      provider: 'current-provider',
+      model: 'current-model',
+      chain: 'free',
+    })
+  })
+
+  it('drops an unnamed inherited group when the child selects a different route', () => {
+    const parent = parentAgent()
+    parent.options.chain = 'free'
+
+    expect(resolveChildAgentOptions(parent, { model: 'child-model' }, 1).chain).toBeUndefined()
+    // An explicit group on the new route is preserved.
+    expect(resolveChildAgentOptions(parent, { model: 'child-model', chain: 'other' }, 1).chain).toBe('other')
   })
 })
 

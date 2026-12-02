@@ -153,17 +153,25 @@ function keeperEnabled(ctx: Context): boolean {
  * arbitrary model. The first-run seed writes the same pair; the `free` group
  * is attached through `personas.keeper.chain` when the persona is assigned.
  */
-export const DEFAULT_KEEPER_ROUTE = { provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free' } as const
+export const DEFAULT_KEEPER_ROUTE = {
+  provider: 'kilo',
+  model: 'baidu/ernie-5.5-flash-preview:free',
+  chain: 'free',
+} as const
 
 /** Keeper primary/fallback route plus its per-wake budgets (doc 38; live-editable).
  * The primary defaults to the keyless kilo seed a fresh install can reach; a
  * configured machine overrides it through the plugin row or
  * `enpoi-orchestration.personas.keeper`. There is no default fallback: a second
  * link exists only when the operator sets `fallbackProvider` and `fallbackModel`
- * or assigns a chain via `personas.keeper.chain`. */
+ * or assigns a chain via `personas.keeper.chain`. The primary route also names
+ * the shipped `free` group so the keeper rides the same failover group as the
+ * Host default instead of pinning one free upstream. */
 export interface Config {
   provider?: Volatile<string>
   model?: Volatile<string>
+  /** Model group whose links the default route fails over across. */
+  chain?: Volatile<string>
   fallbackProvider?: Volatile<string>
   fallbackModel?: Volatile<string>
   leaseMs?: Volatile<number>
@@ -190,6 +198,7 @@ export interface Config {
 export const Config = Schema.object({
   provider: live(Schema.string().default(DEFAULT_KEEPER_ROUTE.provider)),
   model: live(Schema.string().default(DEFAULT_KEEPER_ROUTE.model)),
+  chain: live(Schema.string().default(DEFAULT_KEEPER_ROUTE.chain)),
   fallbackProvider: live(Schema.string()),
   fallbackModel: live(Schema.string()),
   leaseMs: live(Schema.number().default(45_000)),
@@ -479,10 +488,24 @@ export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute 
   } catch {
     // settings unavailable — fall through to config defaults
   }
+  const provider = config.provider ?? DEFAULT_KEEPER_ROUTE.provider
+  const model = config.model ?? DEFAULT_KEEPER_ROUTE.model
+  // The default Config route names the shipped `free` group, so a keeper wake
+  // without an operator persona still fails over across the Host's default
+  // members instead of pinning one free upstream. A deployment without the
+  // modelChains service keeps the single route (fail-open).
+  const configChain = resolveChainSnapshot(ctx, config.chain)
+  if (configChain === undefined) return { provider, model, ...fallback }
+  const active: RouteChainLink = { provider, model }
   return {
-    provider: config.provider ?? DEFAULT_KEEPER_ROUTE.provider,
-    model: config.model ?? DEFAULT_KEEPER_ROUTE.model,
+    provider,
+    model,
     ...fallback,
+    chainId: configChain.id,
+    chainLinks: [
+      active,
+      ...configChain.links.filter(link => !(link.provider === provider && link.model === model)),
+    ],
   }
 }
 

@@ -125,7 +125,12 @@ describe('enpoi-context-keeper route resolution', () => {
     expect(route.model).toBe(DEFAULT_KEEPER_ROUTE.model)
     expect(route.fallbackProvider).toBeUndefined()
     expect(route.fallbackModel).toBeUndefined()
-    expect(keeperAttempts(route)).toEqual([DEFAULT_KEEPER_ROUTE])
+    // The Config *schema* defaults `chain` to the shipped `free` group; an
+    // unparsed empty object names no group, so the route stays single here.
+    expect(keeperAttempts(route)).toEqual([{
+      provider: DEFAULT_KEEPER_ROUTE.provider,
+      model: DEFAULT_KEEPER_ROUTE.model,
+    }])
   })
 
   it('uses the assigned keeper persona as primary, keeping the config fallback', () => {

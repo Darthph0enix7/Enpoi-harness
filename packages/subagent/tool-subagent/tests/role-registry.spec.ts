@@ -155,6 +155,23 @@ describe('dsh-tool-subagent settings role registry', () => {
     expect(disabled.agentOptions).toBeUndefined()
   })
 
+  it('keeps the parent model group when a persona pins the parent route', async () => {
+    let seen: SubagentStartRequest | undefined
+    const ctx = await setup({
+      provider: 'mock',
+      parentAgentOptions: { provider: 'alpha', model: 'fast-model', chain: 'free' },
+      settingsDocument: {
+        roles: { auditor: { persona: 'You are the Auditor.' } },
+        // This is the shape a shipped persona default takes: a concrete free
+        // route with no group. While it matches the parent route the child
+        // must still ride the parent's group.
+        personas: { auditor: { provider: 'alpha', model: 'fast-model' } },
+      },
+    }, { onStart: (request) => { seen = request } })
+    await callSubagent(ctx, { description: 'Review the parser diff', prompt: 'Task: review', role: 'auditor' })
+    expect(seen?.agentOptions).toEqual({ provider: 'alpha', model: 'fast-model', chain: 'free' })
+  })
+
   it('routes a cleared seat (null) like an absent one instead of crashing the dispatch', async () => {
     const cleared = await captureRequest('Review the parser diff', {
       roles: { auditor: { persona: 'You are the Auditor.' } },

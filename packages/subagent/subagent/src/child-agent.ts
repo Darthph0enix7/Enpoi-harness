@@ -73,12 +73,19 @@ export function parentAgentOptionsForDelegation(parent: Agent): AgentOptions {
     provider: _createdProvider,
     model: _createdModel,
     reasoningEffort: _createdReasoningEffort,
+    chain: _createdChain,
     ...createdOptions
   } = parent.options
+  // The model-group id is route state too: a child that inherits this route
+  // must carry the same group or its own step failover falls back to a single
+  // model. `LlmCallConfig` does not declare the fork's optional field, so read
+  // it through the same structural cast the agent loop uses.
+  const chain = (requestConfig as { chain?: string }).chain
   return {
     ...createdOptions,
     provider: requestConfig.provider,
     model: requestConfig.model,
+    ...chain === undefined ? {} : { chain },
     ...requestConfig.reasoningEffort === undefined
       ? {}
       : { reasoningEffort: requestConfig.reasoningEffort },
@@ -87,10 +94,13 @@ export function parentAgentOptionsForDelegation(parent: Agent): AgentOptions {
 
 /**
  * Resolve the child's `AgentOptions`: the parent's provider/model,
- * reasoning-effort, and maxTokens values unless the request overrides them,
- * stamped with the child's own delegation depth. Changing the route without
- * naming an effort clears the parent's route-owned effort so the selected
- * model resolves its own default.
+ * reasoning-effort, model group, and maxTokens values unless the request
+ * overrides them, stamped with the child's own delegation depth. Changing the
+ * route without naming an effort clears the parent's route-owned effort so the
+ * selected model resolves its own default. The model group follows the
+ * parent's route: an override that leaves the route alone inherits it, while a
+ * child that selects a different provider/model drops an unnamed inherited
+ * group (a group is only meaningful for the route it was resolved against).
  * @param parent - the delegating parent whose route the child inherits.
  * @param requested - per-child overrides, if any.
  * @param childDepth - the resolved delegation depth to stamp.
@@ -116,6 +126,13 @@ export function resolveChildAgentOptions(
   }
   const routeChanged = resolved.provider !== parentProvider || resolved.model !== parentModel
   if (routeChanged && requested?.reasoningEffort === undefined) delete resolved.reasoningEffort
+  // An explicit group always wins; otherwise the child rides the parent's
+  // group only while it still rides the parent's route.
+  const chain = requested?.chain !== undefined
+    ? requested.chain
+    : routeChanged ? undefined : parentOptions.chain
+  if (chain === undefined) delete resolved.chain
+  else resolved.chain = chain
   return resolved
 }
 

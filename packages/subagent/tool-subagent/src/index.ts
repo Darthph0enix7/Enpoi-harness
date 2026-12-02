@@ -201,6 +201,26 @@ function resolveSubagentPersonaModel(
 }
 
 /**
+ * Keep a child on the parent's model group when it still rides the parent's
+ * route. A persona or tool default that pins the same provider/model as the
+ * parent is inheritance, not an independent route, so it must carry the same
+ * group or the child's step failover would silently collapse to one model.
+ * A different route, or an explicit group, is left exactly as configured.
+ * @param options - resolved child route before creation.
+ * @param parentOptions - the parent's route and group.
+ * @returns the child options, with the parent's group added when it applies.
+ */
+function withInheritedChain(
+  options: AgentOptions | undefined,
+  parentOptions: AgentOptions,
+): AgentOptions | undefined {
+  if (options === undefined || options.chain !== undefined) return options
+  if (parentOptions.chain === undefined) return options
+  if (options.provider !== parentOptions.provider || options.model !== parentOptions.model) return options
+  return { ...options, chain: parentOptions.chain }
+}
+
+/**
  * Role-specific personas for delegated subagents. When the delegation resolves
  * a specialist role (librarian, fixer, explorer, designer, oracle, or an
  * operator-defined id), the child receives this persona instead of inheriting
@@ -1259,14 +1279,17 @@ export function apply(ctx: Context, config: Config): void {
         const configuredChildAgentOptions = hasConfiguredLlmSelection(config.agentOptions) && providerRouteDefaults !== undefined
           ? { ...providerRouteDefaults, ...config.agentOptions }
           : config.agentOptions
-        const requestedChildAgentOptions = requestedAgentOptions(
-          configuredChildAgentOptions,
-          modelRequest,
-          modelSelectionEnabled,
-          modelSelectionPolicy,
+        const requestedChildAgentOptions = withInheritedChain(
+          requestedAgentOptions(
+            configuredChildAgentOptions,
+            modelRequest,
+            modelSelectionEnabled,
+            modelSelectionPolicy,
+            parentOptions,
+            ctx.tools.get('list_subagent_models', parent, exec.toolSet) !== undefined,
+          ) ?? resolveSubagentPersonaModel(document?.personas, role, document?.chains),
           parentOptions,
-          ctx.tools.get('list_subagent_models', parent, exec.toolSet) !== undefined,
-        ) ?? resolveSubagentPersonaModel(document?.personas, role, document?.chains)
+        )
         // A role persona route obeys the same Host allowlist as an explicit
         // request when one exists.
         if (hasDelegationModelRequest(modelRequest)
