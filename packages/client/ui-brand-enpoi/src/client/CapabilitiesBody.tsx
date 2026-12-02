@@ -1033,6 +1033,11 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
     if (candidates.length > 0) void refreshSkills(candidates)
     void refreshRoles()
     void refreshCouncils()
+    // A tab that becomes visible may have missed a pushed
+    // `settings/document-updated` (hidden/unmounted while another client
+    // wrote), and the mount freshness gate then paints a stale cache. Re-read
+    // the capability maps whenever this page is revealed.
+    void refreshCapabilities()
   }, [visible, candidates])
   // MCP heartbeat + server catalog re-poll every 15s while the tab is visible.
   useEffect(() => {

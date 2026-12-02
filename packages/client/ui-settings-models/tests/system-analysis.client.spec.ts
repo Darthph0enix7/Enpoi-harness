@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import {
   SystemAnalysisStore,
   clampPct,
@@ -431,3 +432,60 @@ async function loadAndStart(store: SystemAnalysisStore): Promise<void> {
   await store.load()
   await store.start()
 }
+
+describe('system-analysis notice dismissal', () => {
+  /** A minimal durable settings scope over one in-memory object. */
+  function noticeScope(value: Record<string, unknown>) {
+    const set = vi.fn(async (field: string, next: unknown) => { value[field] = next })
+    const form = {
+      getSnapshot: () => ({ status: 'ready', value }),
+      subscribe: () => () => {},
+      set,
+    } as unknown as ConfigForm<Record<string, unknown>>
+    return { form, set, value }
+  }
+
+  it('treats an unmounted analysis route (404) as nothing to offer, not a failed chip', async () => {
+    const { api, status } = fakeApi()
+    status.mockResolvedValueOnce({ ok: false, failure: { kind: 'service', status: 404 } })
+    const store = new SystemAnalysisStore(api)
+    await store.load()
+    expect(store.store.getSnapshot()).toMatchObject({ phase: 'hidden', error: null, errorCode: null })
+    store.dispose()
+  })
+
+  it('persists a dismissed ready notice and keeps later loads hidden', async () => {
+    const { api, status } = fakeApi()
+    const { form, set, value } = noticeScope({})
+    status.mockResolvedValue({ ok: true, value: view({ state: 'succeeded', hasProfile: true, decision: null }) })
+    const store = new SystemAnalysisStore(api, form)
+    await store.load()
+    expect(store.store.getSnapshot().phase).toBe('ready')
+    await store.dismissNotice()
+    expect(set).toHaveBeenCalledWith('systemAnalysisNoticeVersion', '2026-12-01.1')
+    expect(value['systemAnalysisNoticeVersion']).toBe('2026-12-01.1')
+    expect(store.store.getSnapshot()).toMatchObject({ phase: 'hidden', open: false })
+    store.dispose()
+
+    const later = new SystemAnalysisStore(api, form)
+    await later.load()
+    expect(later.store.getSnapshot().phase).toBe('hidden')
+    later.dispose()
+  })
+
+  it('hides a failed notice locally even when the durable write is refused', async () => {
+    const { api, status } = fakeApi()
+    status.mockResolvedValue({ ok: false, failure: { kind: 'service', status: 500 } })
+    const form = {
+      getSnapshot: () => ({ status: 'ready', value: {} }),
+      subscribe: () => () => {},
+      set: vi.fn(async () => { throw new Error('refused') }),
+    } as unknown as ConfigForm<Record<string, unknown>>
+    const store = new SystemAnalysisStore(api, form)
+    await store.load()
+    expect(store.store.getSnapshot().phase).toBe('failed')
+    await store.dismissNotice()
+    expect(store.store.getSnapshot().phase).toBe('hidden')
+    store.dispose()
+  })
+})

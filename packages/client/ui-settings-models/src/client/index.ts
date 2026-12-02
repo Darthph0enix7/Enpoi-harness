@@ -180,8 +180,13 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
   // The frame-wide system-analysis chip owns its own store: it follows the run
   // the wizard's agents step starts, shows the stored profile for the
   // accept/reject decision independently of the wizard, and stays hidden when
-  // nothing needs the operator. Nothing starts without an explicit action.
-  const analysisController = new SystemAnalysisStore(systemAnalysisApi)
+  // nothing needs the operator. The notice shares the durable
+  // `ui-settings-general` scope so its × retires it for later loads. Nothing
+  // starts without an explicit action.
+  const analysisController = new SystemAnalysisStore(
+    systemAnalysisApi,
+    ctx.configForms.get<Record<string, unknown>>(WELCOME_NOTICE_SETTINGS_NAMESPACE),
+  )
   // The wizard's agents step starts the same host run; its adapter wakes the
   // chip store so the progress bar adopts the run the step just began.
   const wizardAnalysisApi: WizardAnalysisApi = {
@@ -227,6 +232,7 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
       accept: () => { void analysisController.accept() },
       reject: () => { void analysisController.reject() },
       dismiss: () => { void analysisController.dismiss() },
+      dismissNotice: () => { void analysisController.dismissNotice() },
       retry: () => { void analysisController.retry() },
     },
     hooks: { analysis: analysisController.store },

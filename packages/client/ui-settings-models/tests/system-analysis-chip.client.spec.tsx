@@ -22,6 +22,7 @@ function mount(initial: Partial<SystemAnalysisState> = {}) {
     open: false,
     text: null,
     busy: false,
+    noticeDismissed: false,
     ...initial,
   })
   const actions = {
@@ -29,6 +30,7 @@ function mount(initial: Partial<SystemAnalysisState> = {}) {
     accept: vi.fn(),
     reject: vi.fn(),
     dismiss: vi.fn(),
+    dismissNotice: vi.fn(),
     retry: vi.fn(),
   }
   const props = {
@@ -96,11 +98,19 @@ describe('SystemAnalysisChip', () => {
     expect(actions.open).toHaveBeenCalledTimes(1)
   })
 
-  it('dismisses the ready chip by accepting, without opening the document', () => {
+  it('dismisses the ready chip through the durable notice marker, without opening the document', () => {
     const { actions } = mount({ phase: 'ready' })
     fireEvent.click(screen.getByRole('button', { name: en.sysAnalysisDismiss }))
-    expect(actions.accept).toHaveBeenCalledTimes(1)
+    expect(actions.dismissNotice).toHaveBeenCalledTimes(1)
+    expect(actions.accept).not.toHaveBeenCalled()
     expect(actions.open).not.toHaveBeenCalled()
+  })
+
+  it('closes a failed notice through the same durable dismiss', () => {
+    const { actions } = mount({ phase: 'failed', error: 'route refused' })
+    fireEvent.click(screen.getByRole('button', { name: en.sysAnalysisDismiss }))
+    expect(actions.dismissNotice).toHaveBeenCalledTimes(1)
+    expect(actions.retry).not.toHaveBeenCalled()
   })
 
   it('renders an unknown host stage verbatim', () => {
@@ -147,8 +157,8 @@ describe('SystemAnalysisChip', () => {
     fireEvent.click(screen.getByRole('button', { name: en.sysAnalysisReject }))
     expect(actions.reject).toHaveBeenCalledTimes(1)
     fireEvent.pointerDown(screen.getByText(/# System profile/u))
-    expect(actions.dismiss).not.toHaveBeenCalled()
+    expect(actions.dismissNotice).not.toHaveBeenCalled()
     fireEvent.pointerDown(document.body)
-    expect(actions.dismiss).toHaveBeenCalledTimes(1)
+    expect(actions.dismissNotice).toHaveBeenCalledTimes(1)
   })
 })

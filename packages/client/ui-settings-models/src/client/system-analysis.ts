@@ -12,6 +12,10 @@
  */
 
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
+import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
+import {
+  SYSTEM_ANALYSIS_NOTICE_FIELD, SYSTEM_ANALYSIS_NOTICE_VERSION,
+} from '../onboarding-copy.ts'
 
 /** One analysis run as the chip renders it. */
 export interface SystemAnalysisView {
@@ -78,6 +82,12 @@ export interface SystemAnalysisState {
   text: string | null
   /** A decision write is in flight. */
   busy: boolean
+  /**
+   * The operator dismissed this notice through the durable one-time marker.
+   * A dismissed notice stays hidden for ready and failed states; an explicit
+   * run the wizard starts still shows its live progress.
+   */
+  noticeDismissed: boolean
 }
 
 /** How often the chip polls a running analysis. */
@@ -181,6 +191,7 @@ export class SystemAnalysisStore {
     open: false,
     text: null,
     busy: false,
+    noticeDismissed: false,
   })
 
   private poll: ReturnType<typeof setInterval> | undefined
@@ -188,20 +199,41 @@ export class SystemAnalysisStore {
   /** Whether this page session already recorded the one-time `seen` marker. */
   private seenRequested = false
 
-  /** @param api - the host analysis calls. */
-  constructor(private readonly api: SystemAnalysisApi) {}
+  /** Stop following the durable notice scope. */
+  private unwatchNotice: (() => void) | undefined
+
+  /**
+   * @param api - the host analysis calls.
+   * @param notice - the durable `ui-settings-general` scope that carries the
+   *   one-time dismissal marker; omitted, the notice has no persistence.
+   */
+  constructor(
+    private readonly api: SystemAnalysisApi,
+    private readonly notice?: ConfigForm<Record<string, unknown>>,
+  ) {
+    if (notice !== undefined) {
+      this.unwatchNotice = notice.subscribe(() => { this.deriveNotice() })
+      this.deriveNotice()
+    }
+  }
 
   /**
    * Read the current state and follow a run already in flight. A stored
    * profile shows the review surface once: this load keeps it visible and
    * fire-and-forget records `seen`, so every later load stays hidden without
-   * touching the files. A machine without a profile stays hidden. Nothing here
-   * starts a run.
+   * touching the files. A machine without a profile stays hidden. A Host that
+   * does not mount the analysis routes (a profile that disables the plugin)
+   * answers 404 and is treated as "nothing to offer" instead of an error
+   * notice. Nothing here starts a run.
    * @returns settlement after the first status answer is applied.
    */
   async load(): Promise<void> {
     const result = await this.api.status()
     if (!result.ok) {
+      if (this.routesMissing(result.failure)) {
+        this.hideUnavailable()
+        return
+      }
       this.fail(result.failure)
       return
     }
@@ -219,6 +251,10 @@ export class SystemAnalysisStore {
   async start(): Promise<void> {
     const result = await this.api.start()
     if (!result.ok) {
+      if (this.routesMissing(result.failure)) {
+        this.hideUnavailable()
+        return
+      }
       this.fail(result.failure)
       return
     }
@@ -255,15 +291,71 @@ export class SystemAnalysisStore {
     await this.accept()
   }
 
+  /**
+   * Dismiss the ready or failed notice for good. The local phase hides at
+   * once (there is nothing left to block the app), and the durable
+   * `ui-settings-general` marker keeps it hidden on later loads. A Host that
+   * refuses the write still leaves this session quiet: the notice is an
+   * advisory, never a gate.
+   * @returns settlement after the local hide; the write is not awaited.
+   */
+  async dismissNotice(): Promise<void> {
+    this.store.update((state) => {
+      state.phase = 'hidden'
+      state.open = false
+      state.text = null
+      state.error = null
+      state.errorCode = null
+      state.noticeDismissed = true
+    })
+    if (this.notice === undefined) return
+    try {
+      await this.notice.set(SYSTEM_ANALYSIS_NOTICE_FIELD, SYSTEM_ANALYSIS_NOTICE_VERSION)
+    } catch {
+      // A refused durable write keeps this session's local hide only.
+    }
+  }
+
   /** Retry a failed run. */
   async retry(): Promise<void> {
     await this.start()
   }
 
-  /** Stop following a running analysis. */
+  /** Stop following a running analysis and the durable notice scope. */
   dispose(): void {
     if (this.poll !== undefined) clearInterval(this.poll)
     this.poll = undefined
+    this.unwatchNotice?.()
+    this.unwatchNotice = undefined
+  }
+
+  /** Whether a failure means the Host does not mount the analysis routes. */
+  private routesMissing(failure: SystemAnalysisFailure): boolean {
+    return failure.kind === 'service' && failure.status === 404
+  }
+
+  /** Treat a Host without the analysis routes as offering nothing. */
+  private hideUnavailable(): void {
+    this.store.update((state) => {
+      state.phase = 'hidden'
+      state.open = false
+      state.text = null
+      state.error = null
+      state.errorCode = null
+    })
+  }
+
+  /** Fold the durable dismissal marker into render state. */
+  private deriveNotice(): void {
+    const dismissed = this.notice?.getSnapshot().value?.[SYSTEM_ANALYSIS_NOTICE_FIELD] === SYSTEM_ANALYSIS_NOTICE_VERSION
+    this.store.update((state) => {
+      state.noticeDismissed = dismissed
+      if (dismissed && state.phase !== 'running' && state.phase !== 'hidden') {
+        state.phase = 'hidden'
+        state.open = false
+        state.text = null
+      }
+    })
   }
 
   /**
@@ -308,7 +400,7 @@ export class SystemAnalysisStore {
         return
       }
       if (view.state === 'failed') {
-        state.phase = 'failed'
+        state.phase = state.noticeDismissed ? 'hidden' : 'failed'
         state.open = false
         return
       }
@@ -316,8 +408,9 @@ export class SystemAnalysisStore {
         // A stored profile pending a decision is the review surface; one that
         // already carries a decision is settled and keeps no chrome. A settled
         // run whose document is gone (rejected, or removed by hand) stays
-        // hidden until the setup wizard starts another run.
-        state.phase = view.hasProfile && view.decision === null ? 'ready' : 'hidden'
+        // hidden until the setup wizard starts another run. A dismissed notice
+        // stays hidden too.
+        state.phase = view.hasProfile && view.decision === null && !state.noticeDismissed ? 'ready' : 'hidden'
         return
       }
       // Idle: nothing to follow here, but the host runner is process-local, so
@@ -326,13 +419,13 @@ export class SystemAnalysisStore {
       // retires it with `seen`. Every other idle (no profile, or already
       // decided or seen) stays hidden; the setup wizard's agents step owns
       // starting a run.
-      state.phase = view.hasProfile && view.decision === null ? 'ready' : 'hidden'
+      state.phase = view.hasProfile && view.decision === null && !state.noticeDismissed ? 'ready' : 'hidden'
     })
   }
 
   private fail(failure: SystemAnalysisFailure): void {
     this.store.update((state) => {
-      state.phase = 'failed'
+      state.phase = state.noticeDismissed ? 'hidden' : 'failed'
       state.open = false
       if (failure.kind === 'transport') {
         state.error = failure.message

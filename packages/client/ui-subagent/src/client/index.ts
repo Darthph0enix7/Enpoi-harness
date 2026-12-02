@@ -5,8 +5,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ComposerChainProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { SubagentHeaderLineage } from './SubagentHeaderLineage.tsx'
 import type { SubagentCatalogInjected } from './SubagentCatalog.tsx'
-import { SubagentsProgress, SubagentsRunningIndicator, SubagentsSection } from './SubagentsSection.tsx'
-import { createSubagentsSectionStore } from './subagents-store.ts'
+import { SubagentCatalogAction } from './SubagentCatalogAction.tsx'
 import {
   SubagentReadOnlyComposer, type SubagentReadOnlyMatch,
 } from './SubagentReadOnlyComposer.tsx'
@@ -58,7 +57,6 @@ function selectReadOnlySubagent(owner: ComposerChainProps): SubagentReadOnlyMatc
  */
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-subagent: dictionaries')
-  const t = ctx.locale.bind(NS)
   ctx.inject(['resources', 'sidebarRightTabs'], (scope) => {
     registerSidebarChat(scope, ctx.locale.bind(NS))
   })
@@ -97,30 +95,21 @@ export function apply(ctx: ClientContext): void {
       inject: catalogActions,
     }, SubagentHeaderLineage),
   )
-  ctx.slots.inject('conversation.session.panel.section', function* () {
-    yield ctx.slots.register({
-      name: 'conversation.session.panel.section',
-      id: 'subagents',
-      // After change requests (100), before shared tasks (250).
-      order: 200,
-      label: () => t('section.title'),
+  // Root Sessions show their descendant count inline in the header actions
+  // band (the pre-merge placement). The upstream Session-panel subagents
+  // section and its running dot are intentionally NOT registered: the inline
+  // dropdown is the one owner-visible catalog surface.
+  ctx.slots.inject(
+    'conversation.session.header.actions',
+    () => ctx.slots.register({
+      name: 'conversation.session.header.actions',
+      id: 'subagent-catalog',
+      // Leads the band, directly after the title crumbs, like the fork.
+      order: -30,
       locale: NS,
-      store: createSubagentsSectionStore(),
       inject: catalogActions,
-    }, SubagentsSection)
-    yield ctx.slots.register({
-      name: 'conversation.session.panel.section.actions',
-      key: 'subagents',
-      locale: NS,
-    }, SubagentsProgress)
-  })
-  ctx.slots.inject('conversation.session.panel.indicator', () => ctx.slots.register({
-    name: 'conversation.session.panel.indicator',
-    id: 'subagents.running',
-    // Below an attention mark, which paints above running dots.
-    order: 10,
-    locale: NS,
-  }, SubagentsRunningIndicator))
+    }, SubagentCatalogAction),
+  )
   ctx.slots.inject(
     'conversation.composer',
     () => ctx.slots.register({

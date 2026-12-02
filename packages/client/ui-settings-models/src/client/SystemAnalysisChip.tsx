@@ -29,6 +29,8 @@ export interface SystemAnalysisChipInjected {
     accept: () => void
     reject: () => void
     dismiss: () => void
+    /** Dismiss the ready/failed notice for good (durable one-time marker). */
+    dismissNotice: () => void
     retry: () => void
   }
   hooks: { analysis: ObservableSnapshot<SystemAnalysisState> }
@@ -85,7 +87,7 @@ export function SystemAnalysisChip({
     if (!state.open) return
     const onPointerDown = (event: PointerEvent): void => {
       if (root.current !== null && event.target instanceof Node && root.current.contains(event.target)) return
-      actions.dismiss()
+      actions.dismissNotice()
     }
     document.addEventListener('pointerdown', onPointerDown)
     return () => { document.removeEventListener('pointerdown', onPointerDown) }
@@ -104,6 +106,16 @@ export function SystemAnalysisChip({
           <header className={css.panelHead}>
             <strong>{t('sysAnalysisTitle')}</strong>
             <span className={css.hint}>{t('sysAnalysisDismissHint')}</span>
+            <button
+              type="button"
+              className={css.readyDismiss}
+              aria-label={t('sysAnalysisDismiss')}
+              title={t('sysAnalysisDismiss')}
+              data-dsh-system-analysis-close
+              onClick={actions.dismissNotice}
+            >
+              ×
+            </button>
           </header>
           <pre className={css.document} data-dsh-system-analysis-document>{state.text ?? ''}</pre>
           <div className={css.panelActions}>
@@ -157,7 +169,7 @@ export function SystemAnalysisChip({
             aria-label={t('sysAnalysisDismiss')}
             title={t('sysAnalysisDismiss')}
             data-dsh-system-analysis-dismiss
-            onClick={actions.accept}
+            onClick={actions.dismissNotice}
           >
             ×
           </button>
@@ -172,6 +184,16 @@ export function SystemAnalysisChip({
             </span>
           </span>
           <Button onClick={actions.retry}>{t('sysAnalysisRetry')}</Button>
+          <button
+            type="button"
+            className={css.readyDismiss}
+            aria-label={t('sysAnalysisDismiss')}
+            title={t('sysAnalysisDismiss')}
+            data-dsh-system-analysis-dismiss
+            onClick={actions.dismissNotice}
+          >
+            ×
+          </button>
         </div>
       )}
     </div>,

@@ -5,6 +5,19 @@ export const WELCOME_NOTICE_SETTINGS_NAMESPACE = 'ui-settings-general'
 export const WELCOME_NOTICE_ACK_FIELD = 'welcomeNoticeVersion'
 
 /**
+ * Field storing the system-analysis notice version the operator dismissed.
+ * The analysis chip is a one-time advisory: its × records this field so a
+ * failed or ignored investigation never re-offers itself on a later load.
+ */
+export const SYSTEM_ANALYSIS_NOTICE_FIELD = 'systemAnalysisNoticeVersion'
+
+/**
+ * Bump only when the analysis notice changes materially. The dismissal is
+ * compared for exact equality, like the welcome notice's acknowledgement.
+ */
+export const SYSTEM_ANALYSIS_NOTICE_VERSION = '2026-12-01.1'
+
+/**
  * Bump only when the notice changes materially and every user should see it
  * again. The acknowledgement is compared for exact equality.
  */

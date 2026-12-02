@@ -6,6 +6,10 @@ export const NS = 'subagent'
 /** Simplified Chinese dictionary (the key-set source of truth). */
 export const zh = {
   'section.title': '子智能体',
+  'action.count.one': '{count} 个子智能体',
+  'action.count.other': '{count} 个子智能体',
+  'action.running.one': '{count} 个运行中',
+  'action.running.other': '{count} 个运行中',
   'indicator.running': '{count} 个子智能体运行中',
   'progress.completed': '{count} 已完成',
   'progress.active': '{count} 进行中',
@@ -58,6 +62,10 @@ export const zh = {
 /** English dictionary, key-identical to the Chinese source of truth. */
 export const en: Record<SubagentKey, string> = {
   'section.title': 'Subagents',
+  'action.count.one': '{count} subagent',
+  'action.count.other': '{count} subagents',
+  'action.running.one': '{count} running',
+  'action.running.other': '{count} running',
   'indicator.running': 'Subagents running: {count}',
   'progress.completed': '{count} completed',
   'progress.active': '{count} in progress',
@@ -113,6 +121,10 @@ export type SubagentKey = keyof typeof zh
 /** Japanese copy, checked against the English keys. */
 export const ja = {
   'section.title': 'サブエージェント',
+  'action.count.one': '{count} 件のサブエージェント',
+  'action.count.other': '{count} 件のサブエージェント',
+  'action.running.one': '{count} 件実行中',
+  'action.running.other': '{count} 件実行中',
   'indicator.running': '実行中のサブエージェント: {count}',
   'progress.completed': '{count}件完了',
   'progress.active': '{count}件進行中',
@@ -165,6 +177,10 @@ export const ja = {
 /** Spanish dictionary, checked against the English keys. */
 export const es = {
   'section.title': 'Subagentes',
+  'action.count.one': '{count} subagente',
+  'action.count.other': '{count} subagentes',
+  'action.running.one': '{count} en ejecución',
+  'action.running.other': '{count} en ejecución',
   'indicator.running': 'Subagentes en ejecución: {count}',
   'progress.completed': '{count} completado',
   'progress.active': '{count} en progreso',
@@ -217,6 +233,10 @@ export const es = {
 /** French dictionary, checked against the English keys. */
 export const fr = {
   'section.title': 'Sous-agents',
+  'action.count.one': '{count} sous-agent',
+  'action.count.other': '{count} sous-agents',
+  'action.running.one': '{count} en cours',
+  'action.running.other': '{count} en cours',
   'indicator.running': 'Sous-agents en cours : {count}',
   'progress.completed': '{count} terminé',
   'progress.active': '{count} en cours',
@@ -269,6 +289,10 @@ export const fr = {
 /** German dictionary, checked against the English keys. */
 export const de = {
   'section.title': 'Subagenten',
+  'action.count.one': '{count} Subagent',
+  'action.count.other': '{count} Subagenten',
+  'action.running.one': '{count} läuft',
+  'action.running.other': '{count} laufen',
   'indicator.running': 'Laufende Subagenten: {count}',
   'progress.completed': '{count} abgeschlossen',
   'progress.active': '{count} in Bearbeitung',
@@ -321,6 +345,10 @@ export const de = {
 /** Russian dictionary, checked against the English keys. */
 export const ru = {
   'section.title': 'Субагенты',
+  'action.count.one': '{count} субагент',
+  'action.count.other': '{count} субагентов',
+  'action.running.one': '{count} выполняется',
+  'action.running.other': '{count} выполняется',
   'indicator.running': 'Выполняется субагентов: {count}',
   'progress.completed': '{count} завершено',
   'progress.active': '{count} в процессе',
@@ -373,6 +401,10 @@ export const ru = {
 /** Portuguese dictionary, checked against the English keys. */
 export const pt = {
   'section.title': 'Subagentes',
+  'action.count.one': '{count} subagente',
+  'action.count.other': '{count} subagentes',
+  'action.running.one': '{count} em execução',
+  'action.running.other': '{count} em execução',
   'indicator.running': 'Subagentes em execução: {count}',
   'progress.completed': '{count} concluído',
   'progress.active': '{count} em andamento',

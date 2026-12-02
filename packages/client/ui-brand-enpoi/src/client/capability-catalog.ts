@@ -31,7 +31,11 @@ export interface CapabilityDescriptor {
   protected?: boolean
 }
 
-/** Invariant I15: infrastructure capabilities an operator toggle cannot disable. */
+/**
+ * Capability ids the drawer refuses to disable: I15 infrastructure plus the
+ * shell. Matches the server's TOGGLE_PROTECTED_CAPABILITIES; permission-level
+ * denial of bash remains available.
+ */
 export const PROTECTED_CAPABILITIES = new Set<string>([
   'enpoi-contracts',
   'enpoi-context-keeper',
@@ -40,6 +44,8 @@ export const PROTECTED_CAPABILITIES = new Set<string>([
   'read',
   'glob',
   'grep',
+  // Server TOGGLE_PROTECTED_CAPABILITIES adds the shell to I15.
+  'bash',
 ])
 
 /** Shipped catalog descriptors for the settings panels (never read by the drawer). */

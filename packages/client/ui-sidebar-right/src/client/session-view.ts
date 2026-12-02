@@ -31,7 +31,13 @@ export class SidebarSessionView {
     private readonly onTabRelease: (view: SidebarSessionView) => void,
   ) {
     this.reference = sessions.retain(sessionId, { source: 'sidebarView', facets: { conversation: true } })
-    void this.reference.ready.catch((error: unknown) => { console.error('Sidebar Session opening failed:', error) })
+    void this.reference.ready.catch((error: unknown) => {
+      // A view withdrawn before its open settles releases the reference; that
+      // abort is expected churn, not an opening failure.
+      if ((error as { readonly name?: string } | undefined)?.name !== 'AbortError') {
+        console.error('Sidebar Session opening failed:', error)
+      }
+    })
   }
 
   /** Whether an initialized retained body still needs this view. */

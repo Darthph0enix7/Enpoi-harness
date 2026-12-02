@@ -13,8 +13,6 @@ import type { ComposerChainProps } from '@deepseek-ai/dsh-client-ui-conversation
 import { apply as applyLocale, inject as localeInject } from '@deepseek-ai/dsh-client-locale/client'
 import { SubagentHeaderLineage } from '../src/client/SubagentHeaderLineage.tsx'
 import type { SubagentCatalogInjected } from '../src/client/SubagentCatalog.tsx'
-import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
-import { en } from '../src/client/locales.ts'
 import {
   SubagentReadOnlyComposer, type SubagentReadOnlyMatch,
 } from '../src/client/SubagentReadOnlyComposer.tsx'
@@ -67,9 +65,7 @@ async function provideSlotFaces(ctx: Context): Promise<void> {
     name: 'root',
     children: {
       'conversation.session.header.lineage': { kind: 'single', scope: 'session' },
-      'conversation.session.panel.section': { kind: 'list', scope: 'session' },
-      'conversation.session.panel.section.actions': { kind: 'keyed', scope: 'session' },
-      'conversation.session.panel.indicator': { kind: 'list', scope: 'session' },
+      'conversation.session.header.actions': { kind: 'list', scope: 'session' },
       'conversation.composer': { kind: 'chain', scope: 'session' },
     },
   } as never, () => null)
@@ -123,7 +119,7 @@ describe('apply', () => {
     ctx.provide('sidebarRightTabs', { register: registerTab } as never)
     await vi.waitFor(() => { expect(registerResource).toHaveBeenCalledOnce() })
     expect(registerTab).toHaveBeenCalledOnce()
-    expect(ctx.slots.entries('conversation.session.panel.section').map(entry => entry.options.id)).toEqual(['subagents'])
+    expect(ctx.slots.entries('conversation.session.header.actions').map(entry => entry.options.id)).toEqual(['subagent-catalog'])
   })
 
   it('reads direct child catalogs sequentially after reading the parent', async () => {
@@ -185,17 +181,15 @@ describe('apply', () => {
       { method: 'refreshProjections', args: [sid('parent')] },
     ])
 
-    // The Session panel section registers with the same business face,
-    // after change requests (100) and before background jobs (300), together
-    // with its progress control beside the title.
-    const sectionEntry = ctx.slots.entries('conversation.session.panel.section')
-      .find(entry => entry.options.id === 'subagents')!
-    expect(sectionEntry.options.order).toBe(200)
-    expect(resolveSlotLabel(sectionEntry.options.label)).toBe(en['section.title'])
-    expect(ctx.slots.entries('conversation.session.panel.section.actions').map(entry => entry.options.key)).toEqual(['subagents'])
-    expect(ctx.slots.entries('conversation.session.panel.indicator')[0]).toMatchObject({ options: { id: 'subagents.running', order: 10 } })
-    const sectionActions = (sectionEntry.inject as (id: SessionId) => SubagentCatalogInjected)(sid('parent'))
-    expect(Object.keys(sectionActions).sort()).toEqual(['openChild', 'openChildAside', 'prepareCatalog', 'refreshProjection'])
+    // The root-session catalog action registers inline in the header actions
+    // band with the same business face — the pre-merge placement. The
+    // upstream Session-panel section is intentionally not registered.
+    const headerEntry = ctx.slots.entries('conversation.session.header.actions')
+      .find(entry => entry.options.id === 'subagent-catalog')!
+    expect(headerEntry.options.order).toBe(-30)
+    expect(ctx.slots.entries('conversation.session.panel.section')).toHaveLength(0)
+    const headerActions = (headerEntry.inject as (id: SessionId) => SubagentCatalogInjected)(sid('parent'))
+    expect(Object.keys(headerActions).sort()).toEqual(['openChild', 'openChildAside', 'prepareCatalog', 'refreshProjection'])
 
     const composerEntry = ctx.slots.entries('conversation.composer')
       .find(entry => entry.component === SubagentReadOnlyComposer)!
