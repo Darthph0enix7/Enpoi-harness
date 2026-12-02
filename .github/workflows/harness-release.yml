@@ -195,6 +195,12 @@ jobs:
       - name: Build official harness (includes build:web)
         run: pnpm run build:official
 
+      # The ENPOI Harness TUI is a self-contained nested pnpm project; build it
+      # against the just-built harness packages and ship only its runtime
+      # closure (the 664 MB dev tree is discarded before staging).
+      - name: Build the vendored ENPOI TUI
+        run: bash scripts/build-enpoi-tui.sh
+
       # Every workspace package a shipped composition mounts by name must be in
       # the CLI's dependency closure: a miss imports fine in a checkout (pnpm
       # links everything) and fails on prebuilt installs — the 2.78

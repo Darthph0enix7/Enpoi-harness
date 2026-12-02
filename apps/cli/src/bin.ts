@@ -55,6 +55,12 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
 
   switch (invocation.mode) {
     case 'profile': {
+      // `dsh tui` opens the vendored ENPOI Harness TUI; `dsh --profile tui`
+      // keeps the historical attach-only profile client reachable.
+      if (process.argv[2] === 'tui' && invocation.profile === 'tui' && invocation.patches.length === 0 && invocation.fromDefaultProfile === undefined) {
+        const { runEnpoiTui } = await import('./enpoi-tui.ts')
+        process.exit(await runEnpoiTui(invocation.args))
+      }
       // Fork: `dsh web` attaches to an already-serving instance before any
       // profile mounts. A non-interactive invocation, `--foreground`, an
       // explicit `--port 0`, help, or a custom `--patch` layer keeps the

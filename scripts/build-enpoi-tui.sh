@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Build the vendored ENPOI Harness TUI (apps/enpoi-tui) for the release tree.
+#
+# The TUI is a self-contained nested pnpm project: it speaks the Host's Remote
+# protocol and is deliberately NOT part of the harness workspace/lockfile, so
+# its peer line cannot force a second copy of the harness packages. After the
+# production install this script links the needed @deepseek-ai workspace
+# packages into the app so the compiled client shares the Host's module
+# identity (one Cordis instance) instead of downloading a registry duplicate.
+#
+# Usage: bash scripts/build-enpoi-tui.sh [--no-compile]
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APP="$ROOT/apps/enpoi-tui"
+COMPILE=1
+[ "${1:-}" = "--no-compile" ] && COMPILE=0
+
+if [ ! -f "$APP/package.json" ]; then
+  echo "build-enpoi-tui: missing $APP/package.json" >&2
+  exit 2
+fi
+
+cd "$APP"
+
+# 1. Full install for the compiler (tsx/typescript/tsdown); the 664 MB dev tree
+#    is transient and never shipped.
+pnpm install --frozen-lockfile --ignore-scripts
+
+if [ "$COMPILE" = 1 ]; then
+  pnpm run compile
+fi
+
+# 2. Drop the dev tree: the shipped closure is the runtime dependencies only.
+rm -rf node_modules
+pnpm install --prod --frozen-lockfile --ignore-scripts
+
+# 3. Link the harness workspace packages the compiled client imports statically.
+#    Relative links survive the release tarball; the packages resolve their own
+#    dependencies from the already-installed harness tree.
+link_workspace() {
+  local name="$1" dir="$2"
+  local target="$ROOT/$dir"
+  [ -d "$target" ] || { echo "build-enpoi-tui: missing workspace package $name at $dir" >&2; exit 1; }
+  mkdir -p "node_modules/@deepseek-ai"
+  ln -sfn "$target" "node_modules/@deepseek-ai/$name"
+}
+
+link_workspace cordis vendor/cordis
+link_workspace schemastery vendor/schemastery
+link_workspace dsh-session packages/core/session
+link_workspace dsh-agent packages/core/agent
+link_workspace dsh-llm packages/llm/llm
+link_workspace dsh-commands packages/interaction/commands
+link_workspace dsh-home-paths packages/util/home-paths
+link_workspace dsh-app-boot packages/boot/app-boot
+link_workspace dsh-atomic-write packages/util/atomic-write
+link_workspace dsh-user-questions packages/interaction/user-questions
+link_workspace dsh-llm-pi-ai packages/llm/llm-pi-ai
+link_workspace dsh-skill packages/skill/skill
+link_workspace dsh-plugin-manager packages/boot/plugin-manager
+link_workspace dsh-deepseek-account packages/account/deepseek-account
+link_workspace dsh-user-approval packages/interaction/user-approval
+link_workspace dsh-scope packages/core/scope
+link_workspace dsh-tool-ask-user packages/interaction/tool-ask-user
+link_workspace dsh-system-prompt packages/core/system-prompt
+link_workspace dsh-session-persistence-jsonl packages/session/session-persistence-jsonl
+link_workspace dsh-http-proxy packages/util/http-proxy
+link_workspace dsh-cmdline packages/boot/cmdline
+link_workspace dsh-agent-instructions packages/context/agent-instructions
+
+# 4. The launcher refuses to start without the compiled entry.
+test -f lib/types/dsh-adapter/host-entry.js || {
+  echo "build-enpoi-tui: compiled entry missing at $APP/lib/types/dsh-adapter/host-entry.js" >&2
+  exit 1
+}
+node --input-type=module -e "await import('./lib/types/index.js')" >/dev/null 2>&1 || {
+  echo "build-enpoi-tui: compiled entry does not load" >&2
+  exit 1
+}
+echo "build-enpoi-tui: ready ($(du -sh node_modules | cut -f1) runtime closure, $(du -sh lib | cut -f1) compiled)"

@@ -1,0 +1,21 @@
+ENPOI Harness TUI (apps/enpoi-tui)
+=================================
+
+This directory vendors the ENPOI Harness terminal client from the
+dsh-TUI fork (https://github.com/ccch1mneyyy/dsh-TUI, MIT), maintained in
+this repository as Darthph0enix7/enpoi-tui.
+
+Upstream copyright and license
+-------------------------------
+dsh-TUI — Copyright (c) chimney and contributors. MIT License; the full
+text is in LICENSE in this directory.
+
+Vendored components
+-------------------
+- vendor/dsh-std — https://github.com/T-Auto/dsh-std (MIT); see
+  vendor/dsh-std/LICENSE.
+- vendor/mathjax-tex-svg — MathJax (Apache-2.0); see
+  vendor/mathjax-tex-svg/LICENSE and NOTICE.
+- vendor/sqlite-island — MIT; see vendor/sqlite-island/package.json.
+
+The harness itself is MIT; see the repository LICENSE at the root.

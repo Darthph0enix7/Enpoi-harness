@@ -4163,6 +4163,16 @@ SHIM
   chmod +x "$tmp" || return 1
   mv "$tmp" "$BIN_DIR/dsh" || return 1
   ln -sfn dsh "$BIN_DIR/ds" 2>/dev/null || true
+  # `enpoi` opens the vendored ENPOI Harness TUI (same as `dsh tui`); the
+  # attach-only profile client stays reachable as `dsh --profile tui`.
+  tmp="$BIN_DIR/.enpoi.tmp.$$"
+  cat > "$tmp" <<'ENPOI'
+#!/usr/bin/env bash
+# enpoi — opens the ENPOI Harness TUI (same as `dsh tui`).
+exec "$(cd "$(dirname "$0")" && pwd)/dsh" tui "$@"
+ENPOI
+  chmod +x "$tmp" || return 1
+  mv "$tmp" "$BIN_DIR/enpoi" || return 1
   return 0
 }
 

@@ -15,7 +15,8 @@
   },
   "type": "module",
   "bin": {
-    "dsh": "lib/bin.js"
+    "dsh": "lib/bin.js",
+    "enpoi": "lib/bin.js"
   },
   "files": [
     "lib/*.js",

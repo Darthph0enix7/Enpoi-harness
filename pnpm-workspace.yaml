@@ -7,6 +7,9 @@ packages:
   - native/system/packages/*
   # Product assemblies over the package tier; apps/cli owns the `dsh` bin.
   - apps/*
+  # The ENPOI TUI is a self-contained nested pnpm project (own frozen lockfile);
+  # the harness workspace must not try to resolve its registry peer closure.
+  - '!apps/enpoi-tui'
   # Private package owning repository-level benchmark dependencies.
   - benchmarks
   - website
