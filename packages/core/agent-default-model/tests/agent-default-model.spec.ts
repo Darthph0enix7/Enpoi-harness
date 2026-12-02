@@ -35,6 +35,33 @@ it('resolves the keyless Kilo baseline when no provider or model is selected', a
   expect(half.agentDefaultModel.currentSelection()).toEqual({ provider: 'acme', model: 'baidu/ernie-5.5-flash-preview:free', chain: 'free' })
 })
 
+it('re-attaches the shipped free group to a stored baseline pair when the registry is mounted', async () => {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  ctx.provide('modelChains', { resolve: () => undefined, declared: () => true })
+  // The persisted seat lost its `chain` because the selector group resolved
+  // no links at write time; the live selection still names the FREE group.
+  await ctx.plugin(DefaultModel, { provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free' })
+  expect(ctx.agentDefaultModel.currentSelection()).toEqual({
+    provider: 'kilo',
+    model: 'baidu/ernie-5.5-flash-preview:free',
+    chain: 'free',
+  })
+
+  // An explicit group and a non-baseline route keep their own meaning.
+  const picked = new Context()
+  onTestFinished(() => picked.fiber.dispose())
+  picked.provide('modelChains', { resolve: () => undefined, declared: () => true })
+  await picked.plugin(DefaultModel, { provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free', chain: 'stable' })
+  expect(picked.agentDefaultModel.currentSelection()).toMatchObject({ chain: 'stable' })
+
+  const other = new Context()
+  onTestFinished(() => other.fiber.dispose())
+  other.provide('modelChains', { resolve: () => undefined, declared: () => true })
+  await other.plugin(DefaultModel, { provider: 'acme', model: 'fast' })
+  expect(other.agentDefaultModel.currentSelection()).toEqual({ provider: 'acme', model: 'fast' })
+})
+
 it('leaves blank fields blank when the deployment disables the baseline', async () => {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())

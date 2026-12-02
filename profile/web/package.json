@@ -39,7 +39,10 @@
     "dsh-enpoi-verify-gate": "workspace:*",
     "dsh-enpoi-whiteboard": "workspace:*",
     "dsh-fast": "0.2.14",
-    "dsh-enpoi-commandcode-provider": "workspace:*"
+    "dsh-enpoi-commandcode-provider": "workspace:*",
+    "dsh-enpoi-peer-carrier": "workspace:*",
+    "dsh-enpoi-peer-identity": "workspace:*",
+    "dsh-enpoi-worker-app": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^26.3.0",

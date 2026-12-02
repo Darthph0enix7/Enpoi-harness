@@ -4,15 +4,16 @@
  * the caller's permission bits, then renames it over the target, so readers
  * observe either the old or the new complete content and a replaced file ends
  * up with exactly the stated mode. `withFileLock` serializes cross-process
- * writers of one file through a `wx`-created `<file>.lock` sibling, so a
- * read-modify-write cycle can never resurrect a state another writer just
- * replaced; readers stay lock-free because the rename commit is atomic. A lock
- * whose recorded holder process no longer exists is taken over.
+ * writers of one file through a `<file>.lock` sibling, so a read-modify-write
+ * cycle can never resurrect a state another writer just replaced; readers stay
+ * lock-free because the rename commit is atomic. A lock whose recorded holder
+ * process no longer exists is taken over, and an incomplete record left by a
+ * crash is reclaimed once it has been unchanged for a bounded grace window.
  * @module @deepseek-ai/dsh-atomic-write
  */
 
 import { createHash, randomBytes } from 'node:crypto'
-import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { link, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { HarnessError } from '@deepseek-ai/dsh-error'
@@ -109,6 +110,16 @@ async function isLockContention(error: unknown, lockPath: string): Promise<boole
   }
 }
 
+/**
+ * How long an incomplete lock record must be unchanged before a contender may
+ * treat it as the residue of a crash between creating the lock and recording
+ * its holder. Atomic creation ({@link createLockRecord}) means a current
+ * release never leaves one, so the window only protects an older writer and a
+ * file copied from another host. It is a protocol invariant, not a deployment
+ * tunable: waiting less would risk reclaiming a lock a slow writer is forming.
+ */
+const INCOMPLETE_LOCK_GRACE_MS = 30_000
+
 /** Whether the holder a `<pid>\n` record names is proven gone: a signal probe finds no such process. */
 function holderExited(record: string): boolean {
   // Any other content is being written or was cut short, which proves nothing about its holder.
@@ -138,19 +149,44 @@ async function readLockRecord(lockPath: string): Promise<string | undefined> {
   }
 }
 
+/** Whether an incomplete lock record has been untouched for the reclaim grace. */
+async function incompleteLockExpired(lockPath: string): Promise<boolean> {
+  try {
+    const info = await stat(lockPath)
+    return Date.now() - info.mtimeMs >= INCOMPLETE_LOCK_GRACE_MS
+  } catch {
+    // A vanished lock has nothing left to reclaim; the next attempt re-reads it.
+    return false
+  }
+}
+
 /**
- * Remove the lock when its recorded holder exited. Contenders that read the
- * same record serialize on a claim file named after it. Under the claim, the
- * claimant re-reads the lock and probes its PID again, and removes it only
- * when it still holds that record and that PID is still gone: the record's
- * holder can no longer release it, and no other contender can remove it
- * without the claim, so a removal never deletes a lock another contender
- * acquired after the dead holder's, including one whose holder reused the PID.
- * @returns Whether this call removed the dead holder's lock.
+ * Whether one lock record is provably reclaimable. A complete `<pid>\n` record
+ * is reclaimable when its holder is proven gone. Any other content is the
+ * residue of a crash between creating the lock and writing its PID, but a
+ * contender cannot tell it from a write in progress, so it is reclaimable only
+ * once its mtime is older than {@link INCOMPLETE_LOCK_GRACE_MS}.
  */
-async function takeOverExitedLock(lockPath: string): Promise<boolean> {
+async function lockRecordIsStale(lockPath: string, record: string): Promise<boolean> {
+  return /^\d+\n$/.test(record)
+    ? holderExited(record)
+    : await incompleteLockExpired(lockPath)
+}
+
+/**
+ * Remove the lock when its record is provably stale. Contenders that read the
+ * same record serialize on a claim file named after it. Under the claim, the
+ * claimant re-reads the lock and re-proves staleness, and removes it only when
+ * it still holds that record and that record is still stale: the holder can no
+ * longer release it, and no other contender can remove it without the claim,
+ * so a removal never deletes a lock another contender acquired after the stale
+ * one — including a fresh incomplete record whose content is identical but
+ * whose mtime restarts the grace window.
+ * @returns Whether this call removed the stale lock.
+ */
+async function takeOverStaleLock(lockPath: string): Promise<boolean> {
   const record = await readLockRecord(lockPath)
-  if (record === undefined || !holderExited(record)) return false
+  if (record === undefined || !await lockRecordIsStale(lockPath, record)) return false
   const claim = `${lockPath}.takeover-${createHash('sha256').update(record).digest('hex').slice(0, 16)}`
   try {
     await writeFile(claim, `${process.pid}\n`, { mode: 0o600, flag: 'wx' })
@@ -161,7 +197,7 @@ async function takeOverExitedLock(lockPath: string): Promise<boolean> {
     throw error
   }
   try {
-    if (await readLockRecord(lockPath) !== record || !holderExited(record)) return false
+    if (await readLockRecord(lockPath) !== record || !await lockRecordIsStale(lockPath, record)) return false
     try {
       await rm(lockPath, { force: true })
     } catch (error) {
@@ -217,6 +253,30 @@ export interface FileLockOptions {
  * writer still held the lock at the wait deadline and the operation did not
  * start, so the caller may retry after that writer finishes.
  */
+/**
+ * Publish the lock with its complete holder record in one step: the record is
+ * written to a random-suffix sibling and hard-linked into place, so the lock
+ * path is either absent or carries a full `<pid>\n` record — never the empty
+ * file a crash between exclusive-create and write used to leave. `link` fails
+ * with `EEXIST` when another writer already owns the lock, which is the same
+ * contention signal an exclusive create gave; the temp inode is removed on
+ * both outcomes. A crash after writing the temp but before the link leaves only
+ * an unused temp sibling, never a lock.
+ * @param lockPath - the `<filename>.lock` path to publish.
+ */
+async function createLockRecord(lockPath: string): Promise<void> {
+  const temp = `${lockPath}.${randomBytes(6).toString('hex')}.tmp`
+  try {
+    await writeFile(temp, `${process.pid}\n`, { mode: 0o600, flag: 'wx' })
+    await link(temp, lockPath)
+  } finally {
+    await rm(temp, { force: true }).catch((error: unknown) => {
+      // A temp this call could not create has nothing to remove.
+      void error
+    })
+  }
+}
+
 export class FileLockError extends HarnessError {
   override readonly code: 'FILE_LOCK_TIMEOUT'
   /** The contended `<filename>.lock` path. */
@@ -232,20 +292,25 @@ export class FileLockError extends HarnessError {
 
 /**
  * Hold the cross-process writer lock for `filename` around one operation. The
- * lock is a `wx`-created sibling (`<filename>.lock`); paired with the
- * rename-based commit of {@link writeFileAtomic}, readers stay lock-free and
- * only writers contend. `EEXIST` is contention directly; an `EPERM` is
- * contention only when a fresh `lstat` confirms the lock path exists, covering
- * Windows exclusive-create behavior. Windows retries one unconfirmed EPERM
- * because the holder can release before the probe; a repeated unconfirmed
- * permission error is rethrown. The lock records its holder's PID. A contender
- * removes the lock and retries at once when no process with that PID exists
- * (`ESRCH`); any other lock, including one whose holder exists under another
- * user (`EPERM`) or whose record is incomplete, is waited for. Contention backs
- * off exponentially and times out after the deadline. A holder whose PID a
- * live process reused keeps its lock until an operator removes it. Takeover
- * proves only that the recorded process exited: an operation that starts other
- * writers must stop them with it or leave its successor a way to find them.
+ * lock is a sibling (`<filename>.lock`) published with its complete PID record
+ * through a temp + hard link, so a contender never observes it empty; paired
+ * with the rename-based commit of {@link writeFileAtomic}, readers stay
+ * lock-free and only writers contend. `EEXIST` is contention directly; an
+ * `EPERM` is contention only when a fresh `lstat` confirms the lock path
+ * exists, covering Windows link/exclusive-create behavior. Windows retries one
+ * unconfirmed EPERM because the holder can release before the probe; a
+ * repeated unconfirmed permission error is rethrown. A contender removes the
+ * lock and retries at once when no process with its recorded PID exists
+ * (`ESRCH`), and reclaims an incomplete record once it has been unchanged for
+ * {@link INCOMPLETE_LOCK_GRACE_MS} — the residue of a crash between creating
+ * the lock and writing the PID, which a boot must not turn into a fatal wait.
+ * Any other lock, including one whose holder exists under another user
+ * (`EPERM`) or whose record is fresh but incomplete, is waited for. Contention
+ * backs off exponentially and times out after the deadline. A holder whose PID
+ * a live process reused keeps its lock until an operator removes it. Takeover
+ * proves only that the recorded process exited or its record is expired: an
+ * operation that starts other writers must stop them with it or leave its
+ * successor a way to find them.
  * PIDs are compared on the contender's host, so writers on other hosts or in
  * other PID namespaces sharing the file are unsupported and could both hold
  * the lock. The parent directory must exist.
@@ -267,16 +332,16 @@ export async function withFileLock<T>(
   for (;;) {
     options?.signal?.throwIfAborted()
     try {
-      await writeFile(lockPath, `${process.pid}\n`, { mode: 0o600, flag: 'wx' })
+      await createLockRecord(lockPath)
       break
     } catch (error) {
       if (!await isLockContention(error, lockPath)) {
-        // Windows can release the competing lock between exclusive create and lstat.
+        // Windows can release the competing lock between the link attempt and lstat.
         if (process.platform !== 'win32'
           || (error as NodeJS.ErrnoException | null)?.code !== 'EPERM'
           || retriedUnconfirmedPermissionError) throw error
         retriedUnconfirmedPermissionError = true
-      } else if (await takeOverExitedLock(lockPath)) continue
+      } else if (await takeOverStaleLock(lockPath)) continue
     }
     if (Date.now() >= deadline) {
       throw new FileLockError(lockPath)

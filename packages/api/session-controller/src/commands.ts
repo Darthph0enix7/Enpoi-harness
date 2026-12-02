@@ -19,7 +19,7 @@ import {
   ReasoningEffortId, createUserMessage, freezeMessage,
 } from '@deepseek-ai/dsh-llm'
 import type { AgentIterationIntent } from '@deepseek-ai/dsh-agent'
-import type { MessageSource } from '@deepseek-ai/dsh-llm'
+import type { MessageAuthority, MessageSource } from '@deepseek-ai/dsh-llm'
 import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionHeader, SessionId, SessionSurface, UserMessage } from '@deepseek-ai/dsh-session'
@@ -29,6 +29,7 @@ import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { RemoteError, remoteErrorOf, type RemoteErrorCode } from '@deepseek-ai/dsh-typert-protocol'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
+import { realpathNormalize } from '@deepseek-ai/dsh-workspace'
 import {
   ApiSessionAgentController,
   ApiSessionCwdConflict,
@@ -340,7 +341,23 @@ export class SessionCommandController {
         })
       }
     }
-    const cwd = workspace?.path ?? request.cwd ?? this.defaultCwd
+    const requestedCwd = workspace?.path ?? request.cwd ?? this.defaultCwd
+    // A remote client that names only a directory still belongs to the
+    // Workspace that owns that directory; otherwise such Sessions surface as
+    // "Ungrouped" beside the same directory's Web-created Sessions.
+    workspace ??= await this.workspaceForCwd(requestedCwd)
+    // A cwd-only create into a directory no Workspace owns is the TUI's normal
+    // path (and a fresh headless deployment has no default Workspace). Register
+    // the directory instead of creating an "Ungrouped" Session beside the same
+    // directory's Web-created Sessions; idempotent for an existing path.
+    if (workspace === undefined && request.workspaceId === undefined) {
+      try {
+        workspace = await this.ctx.workspaceRegistry.create(requestedCwd)
+      } catch {
+        // A path that cannot be a Workspace keeps the old Ungrouped behavior.
+      }
+    }
+    const cwd = workspace?.path ?? requestedCwd
     let created: ApiSessionCreated
     try {
       created = await this.agents.createSession({
@@ -366,6 +383,22 @@ export class SessionCommandController {
       }
     }
     return { sessionId, ...(created.agentPreset === undefined ? {} : { agentPreset: created.agentPreset }) }
+  }
+
+  /**
+   * Resolve the Workspace that owns one directory using the registry's own
+   * canonical path spelling.
+   * @param cwd - requested Session directory, already absolute.
+   * @returns the matching Workspace, or undefined when the directory is unregistered or unresolvable.
+   */
+  private async workspaceForCwd(cwd: string): Promise<Workspace | undefined> {
+    let canonical: string
+    try {
+      canonical = await realpathNormalize(cwd)
+    } catch {
+      return undefined
+    }
+    return this.ctx.workspaceRegistry.list().find(workspace => workspace.path === canonical)
   }
 
   /**
@@ -564,11 +597,13 @@ export class SessionCommandController {
           { value: request.clientTimeZone },
         )
       }
+      const authority: MessageAuthority | undefined = request.content.length === 0 ? undefined : 'unknown'
       messageSource = {
         kind: request.content.length === 0 ? 'retry' : 'user',
         rpcId: request.requestId,
         ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
         ...(request.participant === undefined ? {} : { participant: request.participant }),
+        ...(authority === undefined ? {} : { authority }),
       }
     } else {
       messageSource = suppliedSource
@@ -636,6 +671,12 @@ export class SessionCommandController {
             { sessionId: agent.id },
           )
         }
+        // Host-internal synchronous admission revalidation. It runs after every
+        // idempotency/model/attachment await and before the physical enqueue, so
+        // a changed job/turn cannot commit a message or inbox receipt. The
+        // symbol is process-local and never part of a request type or wire.
+        const admitHost = (request as unknown as Record<symbol, unknown>)[Symbol.for('dsh.prompt.host-admission')]
+        if (typeof admitHost === 'function') admitHost()
         using binding = this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId)
         const revertFromSeq = request.revertFromSeq
         if (typeof revertFromSeq === 'number') {
@@ -699,8 +740,20 @@ export class SessionCommandController {
             agent.followup(message, intent)
           }
         } else {
-          if (request.mode === 'steer') agent.steer(message)
-          else agent.followup(message)
+          if (request.mode === 'steer') {
+            // Strict peer steer revalidates at the synchronous enqueue boundary:
+            // all attachment/receipt awaits above may have outlived the turn.
+            if (request.expectedTurn !== undefined) {
+              const boundary = this.ctx.agents.turnBoundaryOf(agent.session)
+              if (boundary.openTurnStartSeq === null || boundary.lastTurn !== request.expectedTurn) {
+                reject('session/agent-busy', 'steer intended turn is no longer active', {
+                  sessionId: request.sessionId,
+                  reason: 'STEER_TURN_CHANGED',
+                })
+              }
+            }
+            agent.steer(message)
+          } else agent.followup(message)
         }
         binding.commit()
       } catch (error) {
@@ -876,6 +929,10 @@ export class SessionCommandController {
     // Absent intent keeps the pre-intent wire behaviour: stop everything.
     const intent = request.intent ?? 'stop-all'
     const stopIdleTree = intent === 'stop-all' && agent.status === 'idle'
+    // Open the settlement park window at ADMISSION, synchronously before the
+    // cancel can make a child settle: a running parent has no idle-tree event
+    // and its turn/end is too late for a settlement that lands in the cascade.
+    if (intent === 'stop-all') this.ctx.emit('subagent/stop-all-admission', agent)
     agent.cancel(
       {
         kind: 'user',

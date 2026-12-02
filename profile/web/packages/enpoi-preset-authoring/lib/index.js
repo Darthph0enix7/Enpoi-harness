@@ -1,5 +1,55 @@
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __typeError = (msg) => {
+  throw TypeError(msg);
+};
+var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
+var __decoratorStart = (base) => [, , , __create(base?.[__knownSymbol("metadata")] ?? null)];
+var __decoratorStrings = ["class", "method", "getter", "setter", "accessor", "field", "value", "get", "set"];
+var __expectFn = (fn) => fn !== void 0 && typeof fn !== "function" ? __typeError("Function expected") : fn;
+var __decoratorContext = (kind, name2, done, metadata, fns) => ({ kind: __decoratorStrings[kind], name: name2, metadata, addInitializer: (fn) => done._ ? __typeError("Already initialized") : fns.push(__expectFn(fn || null)) });
+var __decoratorMetadata = (array, target) => __defNormalProp(target, __knownSymbol("metadata"), array[3]);
+var __runInitializers = (array, flags, self, value) => {
+  for (var i = 0, fns = array[flags >> 1], n = fns && fns.length; i < n; i++) flags & 1 ? fns[i].call(self) : value = fns[i].call(self, value);
+  return value;
+};
+var __decorateElement = (array, flags, name2, decorators, target, extra) => {
+  var fn, it, done, ctx, access, k = flags & 7, s = !!(flags & 8), p = !!(flags & 16);
+  var j = k > 3 ? array.length + 1 : k ? s ? 1 : 2 : 0, key = __decoratorStrings[k + 5];
+  var initializers = k > 3 && (array[j - 1] = []), extraInitializers = array[j] || (array[j] = []);
+  var desc = k && (!p && !s && (target = target.prototype), k < 5 && (k > 3 || !p) && __getOwnPropDesc(k < 4 ? target : { get [name2]() {
+    return __privateGet(this, extra);
+  }, set [name2](x) {
+    return __privateSet(this, extra, x);
+  } }, name2));
+  k ? p && k < 4 && __name(extra, (k > 2 ? "set " : k > 1 ? "get " : "") + name2) : __name(target, name2);
+  for (var i = decorators.length - 1; i >= 0; i--) {
+    ctx = __decoratorContext(k, name2, done = {}, array[3], extraInitializers);
+    if (k) {
+      ctx.static = s, ctx.private = p, access = ctx.access = { has: p ? (x) => __privateIn(target, x) : (x) => name2 in x };
+      if (k ^ 3) access.get = p ? (x) => (k ^ 1 ? __privateGet : __privateMethod)(x, target, k ^ 4 ? extra : desc.get) : (x) => x[name2];
+      if (k > 2) access.set = p ? (x, y) => __privateSet(x, target, y, k ^ 4 ? extra : desc.set) : (x, y) => x[name2] = y;
+    }
+    it = (0, decorators[i])(k ? k < 4 ? p ? extra : desc[key] : k > 4 ? void 0 : { get: desc.get, set: desc.set } : target, ctx), done._ = 1;
+    if (k ^ 4 || it === void 0) __expectFn(it) && (k > 4 ? initializers.unshift(it) : k ? p ? extra = it : desc[key] = it : target = it);
+    else if (typeof it !== "object" || it === null) __typeError("Object expected");
+    else __expectFn(fn = it.get) && (desc.get = fn), __expectFn(fn = it.set) && (desc.set = fn), __expectFn(fn = it.init) && initializers.unshift(fn);
+  }
+  return k || __decoratorMetadata(array, target), desc && __defProp(target, name2, desc), p ? k ^ 4 ? extra : desc : target;
+};
+var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+var __accessCheck = (obj, member, msg) => member.has(obj) || __typeError("Cannot " + msg);
+var __privateIn = (member, obj) => Object(obj) !== obj ? __typeError('Cannot use the "in" operator on this value') : member.has(obj);
+var __privateGet = (obj, member, getter) => (__accessCheck(obj, member, "read from private field"), getter ? getter.call(obj) : member.get(obj));
+var __privateSet = (obj, member, value, setter) => (__accessCheck(obj, member, "write to private field"), setter ? setter.call(obj, value) : member.set(obj, value), value);
+var __privateMethod = (obj, member, method) => (__accessCheck(obj, member, "access private method"), method);
+
 // src/index.ts
 import Schema from "@deepseek-ai/schemastery";
+import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 
 // src/presets.ts
 var BUILT_IN_PRESET_IDS = /* @__PURE__ */ new Set([
@@ -79,6 +129,52 @@ function validatePresetInput(input, requireId) {
 var name = "enpoi-preset-authoring";
 var inject = ["webServer"];
 var Config = Schema.object({});
+var authoringApi;
+async function authoringCall(operation, payload = {}) {
+  const api = authoringApi;
+  if (api === void 0) {
+    throw new RemoteError("agent-preset-authoring/unavailable", "preset authoring is not mounted", {});
+  }
+  try {
+    return await api(operation, payload);
+  } catch (error) {
+    if (error instanceof PresetError) {
+      throw new RemoteError(`agent-preset-authoring/${error.code}`, error.message, {});
+    }
+    throw error;
+  }
+}
+var _delete_dec, _update_dec, _create_dec, _get_dec, _list_dec, _a, _init;
+var PresetAuthoringRemoteService = class extends (_a = TypertRemoteService, _list_dec = [Remote("list")], _get_dec = [Remote("get")], _create_dec = [Remote("create")], _update_dec = [Remote("update")], _delete_dec = [Remote("delete")], _a) {
+  /** @param ctx - Host context owning the Typert namespace registry. */
+  constructor(ctx) {
+    super(ctx, "presetAuthoring", { namespace: "agentPresetAuthoring" });
+    __runInitializers(_init, 5, this);
+  }
+  async list() {
+    return await authoringCall("presets.list");
+  }
+  async get(request) {
+    return await authoringCall("presets.get", request);
+  }
+  async create(request) {
+    return await authoringCall("presets.create", request);
+  }
+  async update(request) {
+    return await authoringCall("presets.update", request);
+  }
+  async delete(request) {
+    return await authoringCall("presets.delete", request);
+  }
+};
+_init = __decoratorStart(_a);
+__decorateElement(_init, 1, "list", _list_dec, PresetAuthoringRemoteService);
+__decorateElement(_init, 1, "get", _get_dec, PresetAuthoringRemoteService);
+__decorateElement(_init, 1, "create", _create_dec, PresetAuthoringRemoteService);
+__decorateElement(_init, 1, "update", _update_dec, PresetAuthoringRemoteService);
+__decorateElement(_init, 1, "delete", _delete_dec, PresetAuthoringRemoteService);
+__decoratorMetadata(_init, PresetAuthoringRemoteService);
+__publicField(PresetAuthoringRemoteService, "inject", ["typert"]);
 function header(headers, name2) {
   const value = headers[name2];
   return typeof value === "string" ? value : void 0;
@@ -273,6 +369,12 @@ function apply(ctx, _config) {
       return { id };
     }
   };
+  authoringApi = async (operation, payload) => {
+    const handler = api[operation];
+    if (handler === void 0) throw new PresetError("bad-request", `unknown preset operation "${operation}"`, 404);
+    return await handler(payload);
+  };
+  if (ctx.get("typert") !== void 0) ctx.plugin(PresetAuthoringRemoteService);
   ctx.effect(() => {
     const webServer = ctx.get("webServer");
     if (webServer?.register === void 0) return () => {
@@ -341,6 +443,7 @@ function apply(ctx, _config) {
 }
 export {
   Config,
+  PresetAuthoringRemoteService,
   apply,
   inject,
   name

@@ -417,6 +417,79 @@ describe('public summarizer replay integrity', () => {
     expect(replay.messages[2]).toBe(session.deriveEventMessage(session.eventAt(checkpoint)!))
   })
 
+  it('uses Host-stamped authority in both replay and the request-only fallback', async () => {
+    const session = Session.create(SessionId('host-authority'))
+    const owner = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'owner instruction' }],
+      source: { kind: 'user', authority: 'owner' },
+    }), { surfaceOp: 'append' }).seq
+    const derived = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'peer instruction' }],
+      source: { kind: 'user', authority: 'derived', participant: { kind: 'human', name: 'client-label' } },
+    }), { surfaceOp: 'append' }).seq
+    const unknown = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'unknown instruction' }],
+      source: { kind: 'user', authority: 'unknown', participant: { kind: 'human', name: 'client-label' } },
+    }), { surfaceOp: 'append' }).seq
+    const malformed = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'malformed instruction' }],
+      source: { kind: 'user', authority: 'root', participant: { kind: 'human', name: 'client-label' } } as never,
+    }), { surfaceOp: 'append' }).seq
+    const legacyHuman = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'legacy human instruction' }],
+      source: { kind: 'user', participant: { kind: 'human', name: 'legacy' } },
+    }), { surfaceOp: 'append' }).seq
+    const legacyPrincipal = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'legacy principal instruction' }],
+      source: { kind: 'user', rpcId: 'legacy-principal' as never, principal: { kind: 'test-guest', guest: 'subagent' } as never },
+    }), { surfaceOp: 'append' }).seq
+
+    const replay = projectSummarizationReplay(session, [], [owner, derived, unknown, malformed, legacyHuman, legacyPrincipal])
+    expect(replay.sourceIndex?.map(ref => [ref.authorityClass, ref.seq])).toEqual([
+      ['operator', owner],
+      ['derived', derived],
+      ['unverified-user', unknown],
+      ['unverified-user', malformed],
+      ['operator', legacyHuman],
+      ['unverified-user', legacyPrincipal],
+    ])
+    expect(replay.sourceIndex?.[0]?.authority).toContain('authenticated owner-scope instruction')
+    expect(replay.sourceIndex?.[1]?.authority).toContain('host-stamped derived source')
+    expect(replay.sourceIndex?.[2]?.authority).toContain('host-stamped unknown actor')
+    expect(replay.sourceIndex?.[3]?.authority).toContain('malformed host authority marker')
+    expect(replay.sourceIndex?.[4]?.authority).toBe('human operator instruction')
+    expect(replay.sourceIndex?.[5]?.authority).toContain('actor unverified')
+
+    // Request-only fallback (no durable source index) must share the same classifier.
+    const adapter = new RecordingAdapter()
+    const ctx = createContext(adapter)
+    await summarizeWithLlm(ctx, {
+      summarizationProvider: MODEL,
+      summarizationModel: MODEL,
+      maxTokens: 64,
+    }, {
+      messages: [createUserMessage({
+        content: [{ type: 'text', text: 'owner fallback' }],
+        source: { kind: 'user', authority: 'owner' },
+      }), createUserMessage({
+        content: [{ type: 'text', text: 'malformed fallback' }],
+        source: { kind: 'user', authority: 'root', participant: { kind: 'human', name: 'client-label' } } as never,
+      }), createToolResultMessage({
+        callId: ToolCallId('orphan-fallback'),
+        content: [{ type: 'text', text: 'orphan fallback evidence' }],
+        isError: false,
+      })],
+      regionSeqs: [SessionSeq(1), SessionSeq(2), SessionSeq(3)],
+    }, agent(session), SIGNAL)
+    const instruction = adapter.messages.at(-1)
+    const text = instruction?.content[0]?.type === 'text' ? instruction.content[0].text : ''
+    expect(text).toContain('authenticated owner-scope instruction')
+    expect(text).toContain('malformed host authority marker')
+    expect(text).toContain('Authenticated owner scope carries operator authority even without a human participant label.')
+    expect(text).not.toContain('only human operator messages carry authority')
+    expect(text).not.toContain('client-label')
+  })
+
   it('drops a reasoning-only assistant and keeps a reasoning-plus-text public answer', () => {
     const session = Session.create(SessionId('projection-reasoning-only'))
     const empty = session.append('assistant/message', {

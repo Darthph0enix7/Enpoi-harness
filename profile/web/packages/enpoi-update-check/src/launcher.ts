@@ -34,6 +34,7 @@
  * | linux    | `systemd-run`  | `setsid`| `spawn` |
  * | darwin   | `launchctl`    | `setsid`| `spawn` |
  * | other    | `setsid`       | `spawn` | —      |
+ * | win32    | refused (no POSIX `sh`; `launchPlan` is empty) | — | — |
  *
  * `systemd-run --user --wait` keeps the launcher client alive for the whole
  * unit lifetime, so its pid is a usable liveness anchor until the wrapper's
@@ -386,6 +387,10 @@ export function wrapperArgs(input: LaunchPlanInput, environment: LaunchEnvironme
  */
 export function launchPlan(input: LaunchPlanInput, environment: LaunchEnvironment): LaunchPlanStep[] {
   const platform = input.platform ?? process.platform
+  // Every rung ultimately executes the POSIX `sh` wrapper. Native Windows has
+  // no `sh` (and the `dsh` shim is a bash script), so there is no plan to run:
+  // launchUpdater refuses with an explicit message instead of spawning ENOENT.
+  if (platform === 'win32') return []
   const has = input.hasCommand ?? ((command: string) => commandOnPath(command, process.env.PATH))
   const args = wrapperArgs(input, environment)
   const envArgs = [
@@ -487,6 +492,13 @@ export interface LaunchOutcome {
  * @throws Error when even the final rung cannot spawn.
  */
 export function launchUpdater(input: LaunchUpdaterInput): LaunchOutcome {
+  if ((input.platform ?? process.platform) === 'win32') {
+    throw new Error(
+      'enpoi-update-check: launching the updater is unsupported on this OS.'
+      + ' The launch ladder executes a POSIX sh wrapper and the dsh shim is a bash script;'
+      + ' run `dsh update` manually inside WSL 2 (or a native PowerShell update).',
+    )
+  }
   const environment = resolveLaunchEnvironment(input)
   const spawn = input.spawn ?? ((command, args, options) => nodeSpawn(command, [...args], options))
   const plan = launchPlan(input, environment)

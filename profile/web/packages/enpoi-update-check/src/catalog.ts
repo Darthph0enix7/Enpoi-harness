@@ -51,9 +51,9 @@ export interface InstallIdentity {
   readonly commit: string
 }
 
-/** The catalog URL for one channel. */
-export function catalogUrl(channel: string): string {
-  return `${CATALOG_RAW_BASE_URL}/${channel === 'beta' ? 'beta' : 'stable'}.json`
+/** The catalog URL for one channel under `baseUrl` (a self-hosted mirror or a test feed). */
+export function catalogUrl(channel: string, baseUrl: string = CATALOG_RAW_BASE_URL): string {
+  return `${baseUrl.replace(/\/$/, '')}/${channel === 'beta' ? 'beta' : 'stable'}.json`
 }
 
 /**
@@ -166,14 +166,16 @@ export function parseCatalogDocument(value: unknown, channel: string): CatalogEn
  *
  * @param channel - install channel (`stable` or `beta`).
  * @param fetchImpl - fetch implementation (tests inject a stub).
+ * @param baseUrl - catalog base; a deployment mirror or a loopback test feed.
  * @returns the release entries, newest first.
  * @throws Error on a transport failure, non-2xx response, or malformed body.
  */
 export async function fetchCatalog(
   channel: string,
   fetchImpl: typeof fetch = fetch,
+  baseUrl: string = CATALOG_RAW_BASE_URL,
 ): Promise<CatalogEntry[]> {
-  const url = `${catalogUrl(channel)}?t=${Date.now()}`
+  const url = `${catalogUrl(channel, baseUrl)}?t=${Date.now()}`
   const response = await fetchImpl(url, {
     headers: {
       accept: 'application/json',

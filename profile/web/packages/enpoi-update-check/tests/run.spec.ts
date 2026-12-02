@@ -70,7 +70,9 @@ function record(overrides: Partial<UpdateRunRecord> = {}): UpdateRunRecord {
     steps: 9,
     lastLine: '',
     startedAt: '2026-10-13T12:00:00.000Z',
-    pid: 4242,
+    // A PID outside the probe's int32 range: a real live 4242 (which this
+    // host can happen to run) must not make a "dead run" fixture look live.
+    pid: 2_000_000_000,
     logPath: '/nonexistent/run.log',
     result: null,
     launcher: 'setsid',

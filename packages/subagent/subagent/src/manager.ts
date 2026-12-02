@@ -237,6 +237,10 @@ export class SubagentManager {
       }
     })
     ctx.on('subagent/stop-idle-tree', (parent) => { this.stopIdleTree(parent) })
+    // Open the park window at Stop-all ADMISSION, before the cancel cascade and
+    // before the eventual turn/end: a child settling in between must be parked,
+    // not woken/steered into the parent the user just stopped.
+    ctx.on('subagent/stop-all-admission', (parent) => { this.admitStopAll(parent) })
     ctx.on('session/event', (session, event) => {
       if (event.type !== 'turn/start' && event.type !== 'turn/end') return
       const parent = this.ctx.agents.get(session.id)
@@ -290,11 +294,31 @@ export class SubagentManager {
     }
   }
 
-  /** Park later settlements synchronously, before the cascade can interrupt work. */
-  private stopAll(parent: Agent): void {
+  /**
+   * Open the park window when a Stop-all is admitted and the parent still owns
+   * a resident descendant. A Stop-all with nothing live to stop must not open a
+   * window that would park a child created after the press (the previous
+   * turn/end-only rule already ignored that case).
+   */
+  private admitStopAll(parent: Agent): void {
+    for (const activation of this.resident.values()) {
+      if (activationAgent(activation) !== parent && activation.ancestors.includes(parent.id)) {
+        this.openStopWindow(parent)
+        return
+      }
+    }
+  }
+
+  /** Open (or reuse) one parent's Stop-all park window without publishing the cascade. */
+  private openStopWindow(parent: Agent): symbol {
     const window = this.stopAllWindows.get(parent) ?? Symbol()
     this.stopAllWindows.set(parent, window)
-    this.ctx.emit('subagent/stop-all', parent, window)
+    return window
+  }
+
+  /** Park later settlements synchronously, before the cascade can interrupt work. */
+  private stopAll(parent: Agent): void {
+    this.ctx.emit('subagent/stop-all', parent, this.openStopWindow(parent))
   }
 
   /**
@@ -333,6 +357,11 @@ export class SubagentManager {
     // Disposal already stopped the target with a whole-Activation teardown;
     // a second cancel would be a redundant signal on a closing handle.
     if (activation.closing !== undefined) return
+    // Mark the turn as deliberately stopped BEFORE any accepted interrupt work
+    // (including the approval-cancel broadcast), so a watchdog deadline that
+    // fires in the same window cannot claim a stall the human already stopped.
+    // The next `turn/start` clears it.
+    if (activation.kind === 'local') activation.manualStop = true
     // Cancel any approval this child is waiting on before the turn is
     // cancelled, so a forwarded card cannot outlive the interrupt and resolve
     // the tool the parent just stopped.
@@ -1071,6 +1100,7 @@ export class SubagentManager {
         root,
         inputs.ancestors.at(-1) as SessionId,
         () => activation.stallFailure,
+        () => activation.manualStop === true,
       )
       this.observers.set(activation, observer)
       const noticeId = `${childId}#${++this.noticeSeq}`
@@ -1228,6 +1258,9 @@ export class SubagentManager {
     const fire = (): void => {
       timer = undefined
       if (stopped || activation.closing !== undefined) return
+      // A deliberate stop or the watchdog's first fire owns this turn. Late
+      // activity while cancellation unwinds cannot start a second cancellation.
+      if (activation.manualStop === true || activation.stallFailure !== undefined) return
       // Idle means the settlement watcher owns the next transition; the stall
       // deadline bounds a live turn, not the gap before a claim.
       if (child.status !== 'running') return
@@ -1244,6 +1277,13 @@ export class SubagentManager {
         timer = setTimeout(fire, next)
         return
       }
+      // One fire per TURN. This terminates the wedged turn and lets the normal
+      // settlement rail report it as a failed completion (waking an idle
+      // orchestrator). A deliberate continuation is a NEW attempt: the next
+      // `turn/start` clears this marker and re-arms the watchdog, so a
+      // keepInbox continuation is judged on its own activity. There is no
+      // automatic re-arm or invented anti-loop cap. A Stop-all window still
+      // parks the notice because placement checks it before the stop reason.
       activation.stallFailure = { code: 'CHILD_STALLED', recoverable: true }
       this.ctx.logger.warn(
         `subagent "${activation.childId}" produced no durable activity for ${timeout}ms; cancelling the stalled turn`,
@@ -1257,11 +1297,19 @@ export class SubagentManager {
     const arm = (): void => {
       if (stopped || activation.closing !== undefined) return
       clear()
+      if (activation.manualStop === true || activation.stallFailure !== undefined) return
       timer = setTimeout(fire, timeout)
     }
     const offSession = child.ctx.on('session/event', (session, event) => {
       if (session !== child.session) return
-      if (event.type === 'tool/call') {
+      if (event.type === 'turn/start') {
+        // A new turn is a new attempt: previous stall/manual-stop facts do not
+        // describe it. A keepInbox continuation after either therefore settles
+        // cleanly on its own activity.
+        activation.stallFailure = undefined
+        activation.manualStop = false
+        openCalls.clear()
+      } else if (event.type === 'tool/call') {
         openCalls.set(event.data.callId, {
           startedAt: Date.now(),
           budget: budgetOf(event.data.name, event.data.arguments),

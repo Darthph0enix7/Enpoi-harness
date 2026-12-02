@@ -145,4 +145,42 @@ describe('session.list summary payload', () => {
       expect(row?.projections?.values, `attempt ${String(attempt)}`).not.toHaveProperty('imageLimits')
     }
   })
+
+  it('stamps the owning Workspace id and title on each row', async () => {
+    const { ctx } = await harness()
+    const { id } = seedSession(ctx)
+    ctx.provide('workspaceRegistry', {
+      list: () => [{
+        id: 'ws-main',
+        path: '/workspace',
+        title: 'Main workspace',
+        sessionIds: [id],
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }],
+      movedSessions: [],
+      archivedSessionIds: [],
+    } as never)
+
+    const response = await (await remote(ctx)).list({})
+    if (!response.ok) throw new Error('unreachable')
+    const row = response.value.items.find(item => item.sessionId === id)
+    expect(row?.workspaceId).toBe('ws-main')
+    expect(row?.workspaceTitle).toBe('Main workspace')
+  })
+
+  it('reports provider token usage and an explicit unavailable cost', async () => {
+    const { ctx } = await harness()
+    const { id } = seedSession(ctx)
+
+    const response = await (await remote(ctx)).usage({ sessionId: id })
+    if (!response.ok) throw new Error('unreachable')
+    expect(response.value.usage).toEqual({
+      uncachedInputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    })
+    expect(response.value.cost).toMatchObject({ available: false, reason: 'no-pricing-source' })
+  })
 })

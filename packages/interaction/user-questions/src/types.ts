@@ -143,11 +143,23 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
 }
 
 /** Client-safe payload declared for the user-question answerer waterfall. */
+/** Provenance of a locally forwarded child question. */
+export interface UserQuestionOrigin {
+  readonly childSessionId: string
+  readonly label?: string
+  readonly depth?: number
+  readonly callId?: string
+}
+
 export interface AskUserQuestionRequestEvent {
   /** Questions to display. */
   questions: AskUserQuestionItem[]
   /** Agent identity projected to the corresponding Client Context in transit. */
   agent?: Agent
+  /** Provenance for a forwarded child question; absent on ordinary root asks. */
+  origin?: UserQuestionOrigin
+  /** Producing tool call, used by peer origin correlation; not a client wait. */
+  sourceCallId?: ToolCallId
   /** Cancellation lifetime of the pending request. */
   signal?: AbortSignal
   /**

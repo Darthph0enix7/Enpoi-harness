@@ -407,6 +407,15 @@ export interface ModelChainsService {
    */
   resolve(id: string): ModelChain | undefined
   /**
+   * Whether one chain id names a declared, enabled group even when it has no
+   * usable links right now. A selector group can be declared before the
+   * catalogue it matches has loaded; config writes use this to keep such a
+   * reference instead of treating it as retired.
+   * @param id - chain id.
+   * @returns true for a declared, enabled group; false for unknown, disabled, or malformed ids.
+   */
+  declared(id: string): boolean
+  /**
    * Preview one chain id: current resolution, previous resolution, and the
    * candidates an `adopt: false` selector is holding back.
    * @param id - chain id.
@@ -867,6 +876,19 @@ export class ModelChainsResolver implements ModelChainsService {
   }
 
   /**
+   * Whether one chain id is declared and enabled, ignoring whether its
+   * selectors match anything yet. A settings row and a built-in group both
+   * count; a disabled or malformed entry does not.
+   * @param id - chain id.
+   * @returns true for a declared, enabled group.
+   */
+  declared(id: string): boolean {
+    const key = typeof id === 'string' ? id.trim() : ''
+    if (key === '') return false
+    return this.chainOf(key) !== undefined
+  }
+
+  /**
    * Resolve one chain id against the current snapshot.
    * @param id - chain id.
    * @returns the frozen chain, or undefined (unknown/disabled/malformed).
@@ -1019,6 +1041,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       publishResolvedGroups()
       return resolved
     },
+    declared: (id: string) => resolver.declared(id),
     preview: (id: string) => resolver.preview(id),
   })
   const onNamespaceChange = ((ns: unknown) => {

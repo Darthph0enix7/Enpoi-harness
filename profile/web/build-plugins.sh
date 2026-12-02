@@ -166,7 +166,8 @@ build_declarations() {
     echo "     Prebuilt declarations verify from $FINGERPRINT_FILE; edited producer sources need typescript."
     return 1
   fi
-  if ! (cd "$package_dir" && "$NODE_BIN" "$TSC_JS" -p tsconfig.json 2>"$ERRDIR/types-$pkg.err"); then
+  # Keep the last verified declarations intact when type checking fails.
+  if ! (cd "$package_dir" && "$NODE_BIN" "$TSC_JS" -p tsconfig.json --noEmitOnError >"$ERRDIR/types-$pkg.err" 2>&1); then
     echo "FAIL $pkg  — declaration build failed"
     sed -n '1,5p' "$ERRDIR/types-$pkg.err"
     return 1

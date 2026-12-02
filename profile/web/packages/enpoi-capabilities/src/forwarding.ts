@@ -211,6 +211,8 @@ export interface RootAskQuery {
   readonly recommendation?: CardRecommendation
   readonly signal?: AbortSignal
   readonly origin: ForwardingOrigin
+  /** The child tool call that produced this forwarded ask, when known. */
+  readonly originCallId?: string
 }
 
 /** One rail-ceiling query: "would the parent's own policy allow this action?". */
@@ -267,6 +269,14 @@ export interface ForwardingDeps {
    * path, so the park failsafe is opt-in and never guessed.
    */
   isRootIdle?(root: RootHandle): boolean
+  /**
+   * Bind one presented card to the root turn open at dispatch. The host aborts
+   * the returned signal when that exact turn ends (or a different turn starts),
+   * so a late answer resolves `cancelled` instead of authorizing a tool for a
+   * turn that is already over. Absent binds the card only to the child ask's
+   * own lifetime (the pre-fix behaviour).
+   */
+  bindRootTurn?(root: RootHandle): { readonly signal: AbortSignal; release(): void }
   /** Durable park journal; absent keeps parked records live in memory only. */
   parkJournal?: ParkJournal
   /** Park window override; default {@link DEFAULT_PARK_TTL_MS}. */
@@ -296,6 +306,28 @@ export type ChildAskResolution =
   | { readonly kind: 'allow'; readonly reason: string }
   | { readonly kind: 'deny'; readonly reason: string }
 
+/** One caller waiting on a shared batch ask (distinct call id / signal). */
+interface BatchParticipant {
+  readonly resolve: (resolution: ChildAskResolution) => void
+  settled: boolean
+  detach: (() => void) | undefined
+}
+
+/**
+ * One shared card/decision for identical concurrent asks. Every caller keeps
+ * its own cancellation outcome; the shared dispatch is aborted only when the
+ * LAST participant leaves, so one aborted caller never denies the others and no
+ * caller borrows another's signal.
+ */
+interface BatchedAsk {
+  readonly key: string
+  readonly participants: Set<BatchParticipant>
+  readonly controller: AbortController
+  readonly settled: Promise<ChildAskResolution>
+  settle: (resolution: ChildAskResolution) => void
+  done: boolean
+}
+
 /** In-process parked ask: the durable record plus the waiting child's resolution. */
 interface ParkedEntry {
   readonly record: ParkedAskRecord
@@ -310,9 +342,24 @@ interface ParkedEntry {
   settled: boolean
 }
 
-/** The root's turn closed between replay and dispatch: keep the ask parked. */
+/** The root's turn closed between the idle probe and dispatch: keep the ask parked. */
 const REPARK = Symbol('approval-repark')
 type CardResolution = ChildAskResolution | typeof REPARK
+
+/**
+ * Machine-readable discriminator of the approval service's pre-audit refusal
+ * for a session outside an open turn. A namespaced string (not a class
+ * identity) is preserved across duplicate module copies and a mixed-version
+ * profile; an older service that does not emit it simply fails closed. MUST
+ * match `@deepseek-ai/dsh-user-approval`'s `APPROVAL_TURN_CLOSED_CODE`.
+ */
+const APPROVAL_TURN_CLOSED_CODE = 'dsh-user-approval/turn-closed'
+
+/** Whether one dispatch rejection proves the card was never presented. */
+function isApprovalTurnClosed(error: unknown): boolean {
+  return typeof error === 'object' && error !== null
+    && (error as { code?: unknown }).code === APPROVAL_TURN_CLOSED_CODE
+}
 
 /**
  * Marker embedded in every forwarded ask reason. The allow-always grant writer
@@ -754,7 +801,7 @@ interface SubtreeGrant {
  */
 export class ChildApprovalForwarder {
   private readonly grants = new Map<string, SubtreeGrant[]>()
-  private readonly pending = new Map<string, Promise<ChildAskResolution>>()
+  private readonly pending = new Map<string, BatchedAsk>()
   /** Calls an allow resolution made final: child session id → call id → tool name. */
   private readonly allowedCalls = new Map<string, Map<string, string>>()
   /** Parked asks by park id; Map order is park order. */
@@ -911,30 +958,165 @@ export class ChildApprovalForwarder {
 
     // Identical concurrent asks share ONE card (interactive) or one parent
     // decision (Full access); the batch key is per child session, tool, and
-    // call shape.
+    // call shape. Each caller keeps its own call id and cancellation signal.
     const batchKey = `${child.childSessionId}\u0000${input.toolName}\u0000${command ?? stableJson(input.args)}`
     const inFlight = this.pending.get(batchKey)
-    if (inFlight !== undefined) return await inFlight
-    // Idle-parent failsafe: a card cannot be audited or answered while the root
-    // sits between turns, so the ask parks and replays at the root's next turn
-    // start (or expires with a bounded denial). Full access parks too: the
-    // parent policy decides at the root's next turn, not in the idle gap.
-    const run = (this.deps.isRootIdle?.(root) ?? false)
-      ? this.parkAsk(input, root, origin, mode, proposal, rail)
-      : mode === 'full-access'
-        ? this.fullAccessDecision(input, root, origin)
-        : this.askThroughCard(input, root, origin, proposal, rail)
-    // The immediate paths can never return REPARK (only replay asks for it);
-    // normalize defensively so the pending map stays a closed resolution type.
-    const settled: Promise<ChildAskResolution> = run.then(result => result === REPARK
-      ? this.failClosed(child.childSessionId, input.toolName, "the root's turn closed while the ask was being delivered")
-      : result)
-    this.pending.set(batchKey, settled)
-    try {
-      return await settled
-    } finally {
-      this.pending.delete(batchKey)
+    const batch = inFlight ?? this.startBatch(batchKey, input, child, root, origin, mode, proposal, rail)
+    return await this.joinBatch(batch, input)
+  }
+
+  /**
+   * Start the one shared ask for a batch. The shared dispatch uses a dedicated
+   * controller (not any caller's signal): it aborts only when the last
+   * participant leaves, so one aborted caller cannot cancel a card another
+   * caller can still answer.
+   */
+  private startBatch(
+    key: string,
+    input: ChildAskInput,
+    child: NonNullable<ReturnType<typeof delegatedChildOf>>,
+    root: RootHandle,
+    origin: ForwardingOrigin,
+    mode: RootMode,
+    proposal: GrantProposal,
+    rail: RailHit | undefined,
+  ): BatchedAsk {
+    const deferred = Promise.withResolvers<ChildAskResolution>()
+    const controller = new AbortController()
+    const batch: BatchedAsk = {
+      key,
+      participants: new Set(),
+      controller,
+      settled: deferred.promise,
+      settle: (resolution) => {
+        if (batch.done) return
+        batch.done = true
+        deferred.resolve(resolution)
+      },
+      done: false,
     }
+    this.pending.set(key, batch)
+    void this.runBatch(batch, { ...input, signal: controller.signal }, child, root, origin, mode, proposal, rail)
+    return batch
+  }
+
+  /** Run the shared ask and fan its outcome out to every live participant. */
+  private async runBatch(
+    batch: BatchedAsk,
+    input: ChildAskInput,
+    child: NonNullable<ReturnType<typeof delegatedChildOf>>,
+    root: RootHandle,
+    origin: ForwardingOrigin,
+    mode: RootMode,
+    proposal: GrantProposal,
+    rail: RailHit | undefined,
+  ): Promise<void> {
+    let result: CardResolution
+    try {
+      // Idle-parent failsafe: a card cannot be audited or answered while the
+      // root sits between turns, so the ask parks and replays at the root's
+      // next turn start (or expires with a bounded denial). Full access parks
+      // too: the parent policy decides at the root's next turn, not in the gap.
+      const run = (this.deps.isRootIdle?.(root) ?? false)
+        ? this.parkAsk(input, root, origin, mode, proposal, rail)
+        : mode === 'full-access'
+          ? this.fullAccessDecision(input, root, origin)
+          : this.askThroughCard(input, root, origin, proposal, rail)
+      result = await run
+      if (result === REPARK) {
+        // A card dispatch can lose the race with the root's own turn end (the
+        // idle probe and the recommendation call both run before
+        // `approval.request`): the service refuses the audit pair BEFORE
+        // appending anything, so no card was presented and no decision exists.
+        // Park again under the original identity, abort lifetime, and decision.
+        this.deps.report(
+          `re-park: ${input.toolName} from child ${shortId(origin.childSessionId)} (${origin.label}) — the root's `
+          + 'turn closed before the card was dispatched, so the ask was never presented; parking it for the next turn',
+        )
+        const parked = this.parkAsk(input, root, origin, mode, proposal, rail)
+        // The next turn can start AFTER the refusal but BEFORE this park entry
+        // exists, so its `turn/start` trigger was already missed. The entry is
+        // registered synchronously above; re-resolve the current root, validate
+        // it is the same root and now open, and run the same single-flight
+        // replay (a duplicate trigger is coalesced).
+        this.replayIfTurnOpen(root, origin)
+        result = await parked
+      }
+    } catch (error) {
+      result = this.failClosed(
+        child.childSessionId,
+        input.toolName,
+        `the forwarded ask could not be delivered: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    this.finishBatch(batch, result)
+  }
+
+  /**
+   * Re-trigger replay when a root turn opened after a refused dispatch but
+   * before its re-park entry was registered. Only the same root session is
+   * replayed, and only while it is actually open; `replayParked` is single-
+   * flight, so an event and this catch-up cannot dispatch two cards.
+   */
+  private replayIfTurnOpen(root: RootHandle, origin: ForwardingOrigin): void {
+    if (this.deps.isRootIdle === undefined) return
+    const current = this.deps.findRoot(origin.childSessionId)
+    if (current === undefined || current.id !== root.id) return
+    if (this.deps.isRootIdle(current) === true) return
+    this.replayParked(current.id)
+  }
+
+  /** Register one caller on a batch; its own abort resolves that caller only. */
+  private joinBatch(batch: BatchedAsk, input: ChildAskInput): Promise<ChildAskResolution> {
+    if (batch.done) return batch.settled
+    return new Promise<ChildAskResolution>((resolve) => {
+      const signal = input.signal
+      if (signal?.aborted === true) {
+        resolve(this.cancelledAsk(input.toolName, 'the asking turn was aborted before the card was shared'))
+        this.abortBatchIfEmpty(batch)
+        return
+      }
+      const participant: BatchParticipant = { resolve, settled: false, detach: undefined }
+      batch.participants.add(participant)
+      if (signal === undefined) return
+      const onAbort = (): void => {
+        if (participant.settled) return
+        participant.settled = true
+        batch.participants.delete(participant)
+        participant.detach = undefined
+        resolve(this.cancelledAsk(input.toolName, 'the asking turn was aborted while the card was pending'))
+        this.abortBatchIfEmpty(batch)
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      participant.detach = () => signal.removeEventListener('abort', onAbort)
+    })
+  }
+
+  /** Cancel the shared card once no caller can use its answer. */
+  private abortBatchIfEmpty(batch: BatchedAsk): void {
+    if (batch.done || batch.participants.size > 0) return
+    if (!batch.controller.signal.aborted) {
+      batch.controller.abort(new Error('every batched asking turn was aborted'))
+    }
+  }
+
+  /** Resolve the shared outcome to every still-waiting caller exactly once. */
+  private finishBatch(batch: BatchedAsk, resolution: ChildAskResolution): void {
+    if (this.pending.get(batch.key) === batch) this.pending.delete(batch.key)
+    batch.settle(resolution)
+    for (const participant of [...batch.participants]) {
+      batch.participants.delete(participant)
+      if (participant.settled) continue
+      participant.settled = true
+      participant.detach?.()
+      participant.detach = undefined
+      participant.resolve(resolution)
+    }
+  }
+
+  /** The corrective denial a caller sees when its own asking turn aborted. */
+  private cancelledAsk(toolName: string, why: string): ChildAskResolution {
+    return { kind: 'deny', reason: `approval for ${toolName} was cancelled: ${why}` }
   }
 
   /** The shared recommendation query for the card's advisory line. */
@@ -1025,9 +1207,33 @@ export class ChildApprovalForwarder {
   }
 
   /**
-   * Forward the ask as one root-session card and map its outcome. During a
-   * park replay (`reparkOnIdle`) a card that reaches a root whose turn closed
-   * in the meantime re-parks instead of denying an ask the operator never saw.
+   * Dispatch one card on the root, bound to the root turn that is open now.
+   * When that turn ends (or a different turn starts) the binding aborts the
+   * dispatch signal, so a late answer resolves `cancelled` instead of
+   * authorising a tool for a turn that is already over.
+   */
+  private async dispatchRoot(query: RootAskQuery): Promise<ApprovalOutcome> {
+    // A slow advisory model may finish after every caller has cancelled.
+    // Do not append a root approval audit entry or dispatch a card for it.
+    if (query.signal?.aborted === true) return 'cancelled'
+    const binding = this.deps.bindRootTurn?.(query.root)
+    if (binding === undefined) return await this.deps.askRoot(query)
+    const signal = query.signal === undefined
+      ? binding.signal
+      : AbortSignal.any([query.signal, binding.signal])
+    try {
+      return await this.deps.askRoot({ ...query, signal })
+    } finally {
+      binding.release()
+    }
+  }
+
+  /**
+   * Forward the ask as one root-session card and map its outcome. A card that
+   * reaches a root whose turn closed in the meantime rejects with the approval
+   * service's machine-readable pre-audit discriminator (before any audit event
+   * is appended); that re-parks instead of denying an ask the operator never
+   * saw. Every other failure fails closed.
    */
   private async askThroughCard(
     input: ChildAskInput,
@@ -1035,13 +1241,17 @@ export class ChildApprovalForwarder {
     origin: ForwardingOrigin,
     proposal: GrantProposal,
     rail: RailHit | undefined,
-    reparkOnIdle = false,
   ): Promise<CardResolution> {
+    // Every batched caller aborted before dispatch: never append an audit pair
+    // or show a card nobody can use.
+    if (input.signal?.aborted === true) {
+      return this.cancelledAsk(input.toolName, 'the asking turn was aborted before the card was dispatched')
+    }
     const recommendation = await this.cardRecommendation(input, root, origin, rail)
     const reason = forwardedAskReason(origin, input.decision, recommendation, commandOf(input))
     let outcome: ApprovalOutcome
     try {
-      outcome = await this.deps.askRoot({
+      outcome = await this.dispatchRoot({
         root,
         toolName: input.toolName,
         reason,
@@ -1051,12 +1261,17 @@ export class ChildApprovalForwarder {
         ...input.signal !== undefined ? { signal: input.signal } : {},
         recommendation,
         origin,
+        ...input.callId === undefined ? {} : { originCallId: String(input.callId) },
       })
     } catch (error) {
+      // The pre-audit refusal proves nothing was presented, so the ask can be
+      // parked again. Re-parking is opt-in with the idle seam (the host that
+      // owns the park journal and the `turn/start` replay); any other error —
+      // and a host with no park seam — is an arbitrary delivery failure and
+      // fails closed. The discriminator is a namespaced string, so a duplicate
+      // module copy or a mixed-version profile cannot break this test.
+      if (this.deps.isRootIdle !== undefined && isApprovalTurnClosed(error)) return REPARK
       const message = error instanceof Error ? error.message : String(error)
-      // A replay dispatched exactly as the root's turn closed: park again
-      // rather than deny a card the operator never saw.
-      if (reparkOnIdle && message.includes('outside an open turn')) return REPARK
       return this.failClosed(
         origin.childSessionId,
         input.toolName,
@@ -1074,7 +1289,7 @@ export class ChildApprovalForwarder {
       case 'allowed-always-broad': {
         let confirm: ApprovalOutcome
         try {
-          confirm = await this.deps.askRoot({
+          confirm = await this.dispatchRoot({
             root,
             toolName: input.toolName,
             reason: `${FORWARDED_ASK_MARKER} second confirmation: grant "${proposal.broadPattern ?? proposal.pattern ?? input.toolName}" as a `
@@ -1086,6 +1301,7 @@ export class ChildApprovalForwarder {
             secondConfirmation: true,
             ...input.signal !== undefined ? { signal: input.signal } : {},
             origin,
+            ...input.callId === undefined ? {} : { originCallId: String(input.callId) },
           })
         } catch (error) {
           return this.failClosed(
@@ -1300,49 +1516,54 @@ export class ChildApprovalForwarder {
     // bound up front so a later entry cannot expire while an earlier card is
     // answered. A reparked entry re-arms its remaining window.
     for (const entry of entries) this.suspendTimer(entry)
-    for (const entry of entries) {
-      if (this.disposed) return
-      if (entry.settled) continue
-      const root = this.deps.findRoot(entry.record.childSessionId)
-      if (root === undefined) {
-        this.deps.report(`replay: no live root for parked ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)}; failing closed`)
-        this.settleParked(entry, 'resolved', 'unavailable', this.failClosed(
-          entry.record.childSessionId, entry.record.toolName, 'no live parent session to forward to',
-        ))
-        continue
-      }
-      if (this.deps.isRootIdle?.(root) ?? false) {
-        // The root's turn closed before this entry's turn; leave this and every
-        // later entry parked for the next turn start.
-        for (const rest of entries) this.resumeTimer(rest)
-        return
-      }
-      const mode = this.deps.modeOf(root)
-      let resolution: CardResolution
-      if (mode === 'full-access') {
-        resolution = await this.fullAccessDecision(entry.input, root, entry.origin)
-      } else if (mode === 'interactive') {
-        resolution = await this.askThroughCard(entry.input, root, entry.origin, entry.proposal, entry.rail, true)
-      } else {
-        resolution = this.failClosed(
-          entry.record.childSessionId,
-          entry.record.toolName,
-          mode === undefined ? 'parent session mode is unknown' : 'parent runs unattended with approval prompts disabled',
+    try {
+      for (const entry of entries) {
+        if (this.disposed) return
+        if (entry.settled) continue
+        const root = this.deps.findRoot(entry.record.childSessionId)
+        if (root === undefined) {
+          this.deps.report(`replay: no live root for parked ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)}; failing closed`)
+          this.settleParked(entry, 'resolved', 'unavailable', this.failClosed(
+            entry.record.childSessionId, entry.record.toolName, 'no live parent session to forward to',
+          ))
+          continue
+        }
+        if (this.deps.isRootIdle?.(root) ?? false) {
+          // The root's turn closed before this entry's turn; leave this and
+          // every later entry parked for the next turn start.
+          return
+        }
+        const mode = this.deps.modeOf(root)
+        let resolution: CardResolution
+        if (mode === 'full-access') {
+          resolution = await this.fullAccessDecision(entry.input, root, entry.origin)
+        } else if (mode === 'interactive') {
+          resolution = await this.askThroughCard(entry.input, root, entry.origin, entry.proposal, entry.rail)
+        } else {
+          resolution = this.failClosed(
+            entry.record.childSessionId,
+            entry.record.toolName,
+            mode === undefined ? 'parent session mode is unknown' : 'parent runs unattended with approval prompts disabled',
+          )
+        }
+        if (resolution === REPARK) {
+          this.deps.report(`replay: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} re-parks — the root's turn closed before the card was dispatched`)
+          return
+        }
+        // A release (session end/dispose) can land while the card is pending;
+        // that settlement already answered the child, so do not restate it.
+        if (entry.settled) continue
+        this.deps.report(
+          `resolve: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} — `
+          + `${resolution.kind === 'allow' ? 'allowed' : 'denied'} via ${mode === 'full-access' ? 'the parent policy (Full access, no card)' : "the operator's forwarded card"}`,
         )
+        this.settleParked(entry, 'resolved', mode === 'full-access' ? 'full-access' : 'card', resolution)
       }
-      if (resolution === REPARK) {
-        this.deps.report(`replay: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} re-parks — the root's turn closed before the card was dispatched`)
-        for (const rest of entries) this.resumeTimer(rest)
-        return
-      }
-      // A release (session end/dispose) can land while the card is pending;
-      // that settlement already answered the child, so do not restate it.
-      if (entry.settled) continue
-      this.deps.report(
-        `resolve: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} — `
-        + `${resolution.kind === 'allow' ? 'allowed' : 'denied'} via ${mode === 'full-access' ? 'the parent policy (Full access, no card)' : "the operator's forwarded card"}`,
-      )
-      this.settleParked(entry, 'resolved', mode === 'full-access' ? 'full-access' : 'card', resolution)
+    } finally {
+      // Every early exit above (idle turn, re-park, dispose, or an exception
+      // from a seam) must leave each still-parked entry with its original
+      // remaining window; a settled entry is a no-op.
+      for (const entry of entries) this.resumeTimer(entry)
     }
   }
 

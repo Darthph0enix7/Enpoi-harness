@@ -168,12 +168,25 @@ export class AgentDefaultModelConfig extends Service {
   currentSelection(): ModelSelection {
     const reasoningEffort = this.config.reasoningEffort.get()
     const chain = this.config.chain?.get()
+    const baseline = resolveBaseline({
+      provider: this.config.provider.get(),
+      model: this.config.model.get(),
+    }, this.config.baseline.get())
+    // The shipped seat names the keyless free pair. A profile write can drop
+    // its `chain` (the selector group resolves no links until the catalogue
+    // loads), so a stored baseline pair without an explicit group still reads
+    // as the FREE group whenever that registry is mounted. An explicit group
+    // and a non-baseline route are never second-guessed.
+    const implicitFree = chain === undefined
+      && baseline.chain === undefined
+      && baseline.provider === BASELINE_PROVIDER
+      && baseline.model === BASELINE_MODEL
+      && this.ownerContext.get('modelChains') !== undefined
     const resolved = selection({
-      ...resolveBaseline({
-        provider: this.config.provider.get(),
-        model: this.config.model.get(),
-      }, this.config.baseline.get()),
-      ...chain === undefined ? {} : { chain },
+      ...baseline,
+      ...chain !== undefined
+        ? { chain }
+        : implicitFree ? { chain: BASELINE_CHAIN } : {},
       ...reasoningEffort === undefined ? {} : { reasoningEffort },
     })
     this.diagnoseMissingRoute(resolved.provider)

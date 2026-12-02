@@ -386,7 +386,7 @@
 
                     Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
 
-                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+                    The tool catalog stays stable for request-cache purposes: `exit_plan_mode` is admitted from the first step in which plan mode is active and stays admitted for the rest of the Session, while every other tool stays listed across modes. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the rest of the catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
 
                     Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
 
@@ -771,7 +771,7 @@
 
                     Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
 
-                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+                    The tool catalog stays stable for request-cache purposes: `exit_plan_mode` is admitted from the first step in which plan mode is active and stays admitted for the rest of the Session, while every other tool stays listed across modes. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the rest of the catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
 
                     Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
 
@@ -1192,7 +1192,7 @@
 
                     Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
 
-                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+                    The tool catalog stays stable for request-cache purposes: `exit_plan_mode` is admitted from the first step in which plan mode is active and stays admitted for the rest of the Session, while every other tool stays listed across modes. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the rest of the catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
 
                     Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
 
@@ -1425,6 +1425,23 @@
 # feedback-collect/triage/submit pipeline, which posts to the Enpoi endpoint).
 # The fork's contract is explicit: feedback goes to our endpoint, nowhere else.
 - id: session-telemetry-otel
+  disabled: true
+
+# Enpoi divergence D41: Office authoring is OPT-IN and never composed in the
+# ordinary Web/TUI profile. Upstream's web-app bundle mounts `office-kit`,
+# `workspace-dependencies` and the `office` skill; the fork's migration
+# decision (`office-single-skill`) is that Office is activated only for an
+# explicit Office task, never as a general preset capability. Disabling the
+# rows here removes the skill from every skill catalog (model context, Web/TUI
+# skill pages, fresh installs) without deleting the upstream source. The
+# standard/PTC presets that carry `tool-office` are already disabled above, so
+# no `office_*` tool is advertised. On an upstream sync, keep these rows
+# disabled; `office-to-pdf` is unrelated and stays composed.
+- id: office-kit
+  disabled: true
+- id: workspace-dependencies
+  disabled: true
+- id: skill-office
   disabled: true
 
 # Upstream 0.1.6-alpha.2 added right-Sidebar sandboxed Browser tabs (ui-sidebar-browser).

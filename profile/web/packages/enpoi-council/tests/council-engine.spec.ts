@@ -6,6 +6,7 @@ import {
   COUNCIL_KEPT_TOOLS,
   DEBATER_DENIED_TOOLS,
   RETRIEVAL_TOOLS,
+  WEB_RESEARCH_TOOLS,
   councilDenyList,
   estimateTokens,
   followupSeatFiber,
@@ -36,10 +37,20 @@ it('cancels an unaccepted seat follow-up on timeout without aborting the council
   expect(signal.aborted).toBe(false)
 })
 
-describe('evidence fencing (doc 54 §6, Oracle amendment #2)', () => {
-  it('debaters lose ALL retrieval tools — the broker is the only ingress', () => {
+describe('evidence fencing (doc 54 §6, Wave 9 correction)', () => {
+  it('seats keep the read-only research surface — deliberation may research', () => {
+    // D42 overreached by fencing web_fetch / the research pair (and web_search
+    // before it) away from the deliberation tier. The memory policy is
+    // read-only + web_search (+ memory_search + todo): a seat grounds its own
+    // claims instead of routing every lookup through the broker.
     for (const tool of RETRIEVAL_TOOLS) {
-      expect(DEBATER_DENIED_TOOLS).toContain(tool)
+      expect(DEBATER_DENIED_TOOLS).not.toContain(tool)
+    }
+    for (const tool of WEB_RESEARCH_TOOLS) {
+      expect(DEBATER_DENIED_TOOLS).not.toContain(tool)
+    }
+    for (const tool of ['read', 'glob', 'grep', 'read_image', 'web_search', 'web_fetch', 'custom_research-fetch', 'custom_research-verify']) {
+      expect(DEBATER_DENIED_TOOLS).not.toContain(tool)
     }
   })
 
@@ -50,20 +61,28 @@ describe('evidence fencing (doc 54 §6, Oracle amendment #2)', () => {
     }
   })
 
+  it('a council can still opt into the strict broker-only retrieval fence', () => {
+    const fenced = councilDenyList([], { retrieval: false })
+    for (const tool of RETRIEVAL_TOOLS) expect(fenced).toContain(tool)
+    expect(councilDenyList([])).not.toContain('web_search')
+    expect(councilDenyList([])).not.toContain('read')
+  })
+
   it('anti-leak core is intact in both tiers', () => {
     // Seats/referee/chair may NOT run shell commands (2026-09-27: a referee
     // emitted its JSON through a bash heredoc and the pass was lost; a chair
-    // spent ~3 minutes shelling for a ledger that never existed). The broker
-    // tier keeps the research surface; memory_search stays available.
-    for (const t of ['send_message', 'subagent', 'edit', 'write', 'memory_save', 'bash']) {
+    // spent ~3 minutes shelling for a ledger that never existed). The
+    // read-only research surface and memory_search stay available.
+    for (const t of ['send_message', 'wait_agent', 'interrupt_agent', 'list_agents', 'tool_groups', 'present', 'mcp', 'subagent', 'edit', 'write', 'memory_save', 'bash']) {
       expect(DEBATER_DENIED_TOOLS).toContain(t)
     }
-    for (const t of ['send_message', 'subagent', 'edit', 'write', 'memory_save']) {
+    for (const t of ['send_message', 'wait_agent', 'interrupt_agent', 'list_agents', 'tool_groups', 'present', 'mcp', 'subagent', 'edit', 'write', 'memory_save']) {
       expect(COUNCIL_DENIED_TOOLS).toContain(t)
     }
     expect(COUNCIL_DENIED_TOOLS).not.toContain('bash')       // broker keeps its research surface
     expect(COUNCIL_DENIED_TOOLS).not.toContain('memory_search')
     expect(DEBATER_DENIED_TOOLS).not.toContain('memory_search')
+    expect(DEBATER_DENIED_TOOLS).not.toContain('todo_write')
   })
 
   it('never names run_code (reserved PTC transport)', () => {

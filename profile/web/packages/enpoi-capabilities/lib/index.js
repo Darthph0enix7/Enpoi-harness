@@ -95,6 +95,51 @@ var __callDispose = (stack, error62, hasError) => {
   return next();
 };
 
+// src/types.ts
+var PROTECTED_CAPABILITIES, TOGGLE_PROTECTED_CAPABILITIES, KNOWN_CAPABILITIES;
+var init_types = __esm({
+  "src/types.ts"() {
+    "use strict";
+    PROTECTED_CAPABILITIES = /* @__PURE__ */ new Set([
+      "enpoi-contracts",
+      "enpoi-context-keeper",
+      "enpoi-cascade",
+      "enpoi-living-brief",
+      "read",
+      "glob",
+      "grep"
+    ]);
+    TOGGLE_PROTECTED_CAPABILITIES = /* @__PURE__ */ new Set([
+      ...PROTECTED_CAPABILITIES,
+      "bash"
+    ]);
+    KNOWN_CAPABILITIES = [
+      // No MCP descriptors: MCP rows are settings-owned
+      // (`enpoi-orchestration.mcpServers`); a descriptor here would seed a phantom
+      // entry on every device, and a device-specific server (plane-mcp on one
+      // host, UE MCP on another) must never ship as a default.
+      // Skills (Default ON)
+      { id: "tier1-workflow", name: "Tier 1 Guided Workflow", kind: "skill", category: "skills", description: "Guided planning with Oracle supervision", defaultEnabled: true },
+      { id: "tier2-workflow", name: "Tier 2 Ideation Workflow", kind: "skill", category: "skills", description: "Ideation and Roundtable debate planning", defaultEnabled: true },
+      { id: "tier3-workflow", name: "Tier 3 Full Workflow", kind: "skill", category: "skills", description: "Complex implementation with continuous supervision", defaultEnabled: true },
+      // Subagents & Higher-Order Tools (Default ON)
+      { id: "oracle_review", name: "The Oracle (Supervisor)", kind: "tool", category: "supervision", description: "Senior supervisor for architectural reviews and plan verification", defaultEnabled: true },
+      { id: "roundtable", name: "Roundtable Debate", kind: "tool", category: "council", description: "Colosseum dialectic 3-way debate across Skeptic, Architect & Pragmatist", defaultEnabled: true },
+      { id: "chorus", name: "Chorus Brainstorm", kind: "tool", category: "council", description: "Polyphonic brainstorming across Visionary, Experiencer & Integrator", defaultEnabled: true },
+      { id: "fixer", name: "Fixer Worker", kind: "tool", category: "workers", description: "Bounded code implementation and localized bug detection", defaultEnabled: true },
+      { id: "explorer", name: "Explorer Worker", kind: "tool", category: "workers", description: "Codebase mapping and structural pattern discovery", defaultEnabled: true },
+      { id: "librarian", name: "Librarian Worker", kind: "tool", category: "workers", description: "External documentation research and web fetching", defaultEnabled: true },
+      { id: "designer", name: "Designer Worker", kind: "tool", category: "workers", description: "UI/UX design systems, layout, and visual polish", defaultEnabled: true },
+      // Core System Tools (Default ON)
+      { id: "edit", name: "File Editor", kind: "tool", category: "core-tools", description: "Direct filesystem edits and string replacements", defaultEnabled: true },
+      { id: "write", name: "File Writer", kind: "tool", category: "core-tools", description: "File creation and overwrite capabilities", defaultEnabled: true },
+      { id: "bash", name: "Bash Terminal", kind: "tool", category: "core-tools", description: "Terminal command execution in persistent session", defaultEnabled: true },
+      { id: "memory_save", name: "Memory Save", kind: "tool", category: "core-tools", description: "Store durable facts into CBDC memory.db", defaultEnabled: true },
+      { id: "memory_search", name: "Memory Search", kind: "tool", category: "core-tools", description: "Semantic recall across SQLite memory.db", defaultEnabled: true }
+    ];
+  }
+});
+
 // src/policy.ts
 import { configuredRoleToolDenies } from "dsh-enpoi-contracts";
 function isFullAccessMode(approvalPolicy, sandboxMode) {
@@ -1730,16 +1775,22 @@ __export(rpc_exports, {
   EnpoiCapabilitiesService: () => EnpoiCapabilitiesService,
   mountCapabilitiesRemote: () => mountCapabilitiesRemote
 });
-import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
+import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
+function isSettingsConflict(error62) {
+  const code = error62?.code;
+  return code === "SETTINGS_CONFLICT" || code === "settings/conflict";
+}
 function mountCapabilitiesRemote(ctx) {
   ctx.plugin(EnpoiCapabilitiesService);
 }
-var _removeMcpServer_dec, _mcpUnmount_dec, _mcpMount_dec, _mcpMounts_dec, _setCapabilityOverride_dec, _capabilityOverrides_dec, _registeredTools_dec, _mcpTools_dec, _a3, _init, EnpoiCapabilitiesService;
+var ORCHESTRATION_NS2, _removeMcpServer_dec, _mcpUnmount_dec, _mcpMount_dec, _mcpMounts_dec, _setCapabilityOverride_dec, _capabilityOverrides_dec, _setCapabilityToggle_dec, _capabilityToggles_dec, _registeredTools_dec, _mcpTools_dec, _a3, _init, EnpoiCapabilitiesService;
 var init_rpc = __esm({
   "src/rpc.ts"() {
     "use strict";
     init_mcp_tools();
-    EnpoiCapabilitiesService = class extends (_a3 = TypertRemoteService, _mcpTools_dec = [Remote], _registeredTools_dec = [Remote], _capabilityOverrides_dec = [Remote], _setCapabilityOverride_dec = [Remote], _mcpMounts_dec = [Remote], _mcpMount_dec = [Remote], _mcpUnmount_dec = [Remote], _removeMcpServer_dec = [Remote], _a3) {
+    init_types();
+    ORCHESTRATION_NS2 = "enpoi-orchestration";
+    EnpoiCapabilitiesService = class extends (_a3 = TypertRemoteService, _mcpTools_dec = [Remote], _registeredTools_dec = [Remote], _capabilityToggles_dec = [Remote], _setCapabilityToggle_dec = [Remote], _capabilityOverrides_dec = [Remote], _setCapabilityOverride_dec = [Remote], _mcpMounts_dec = [Remote], _mcpMount_dec = [Remote], _mcpUnmount_dec = [Remote], _removeMcpServer_dec = [Remote], _a3) {
       /**
        * @param ctx - owning Host Context (the Typert binding is installed by the base).
        */
@@ -1764,6 +1815,62 @@ var init_rpc = __esm({
         } catch {
           return { tools: [] };
         }
+      }
+      async capabilityToggles() {
+        try {
+          const descriptor = this.orchestrationDescriptor();
+          const value = descriptor?.value;
+          const capabilities = value?.capabilities;
+          return {
+            capabilities: {
+              tools: { ...capabilities?.tools ?? {} },
+              skills: { ...capabilities?.skills ?? {} },
+              mcp: { ...capabilities?.mcp ?? {} }
+            },
+            ...descriptor?.revision === void 0 ? {} : { revision: descriptor.revision }
+          };
+        } catch {
+          return { capabilities: { tools: {}, skills: {}, mcp: {} } };
+        }
+      }
+      async setCapabilityToggle(kind, id, enabled, expectedRevision) {
+        if (kind !== "tools" && kind !== "skills" && kind !== "mcp") {
+          return { ok: false, reason: `unknown capability map "${String(kind)}"` };
+        }
+        if (id === "") return { ok: false, reason: "missing capability id" };
+        if (!enabled && TOGGLE_PROTECTED_CAPABILITIES.has(id)) {
+          throw new RemoteError(
+            "capability/protected",
+            `capability "${id}" is protected and cannot be disabled`,
+            { kind, id }
+          );
+        }
+        const settings = this.ctx.get("settings");
+        if (settings?.mutate === void 0) {
+          return { ok: false, reason: "the settings service is unavailable" };
+        }
+        let revision = expectedRevision;
+        const ops = [{ op: "set", path: ["capabilities", kind, id], value: enabled }];
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          if (revision === void 0) revision = this.orchestrationDescriptor()?.revision;
+          try {
+            await settings.mutate(ORCHESTRATION_NS2, ops, revision);
+            const fresh = this.orchestrationDescriptor()?.revision;
+            return { ok: true, ...fresh === void 0 ? {} : { revision: fresh } };
+          } catch (error62) {
+            if (isSettingsConflict(error62) && attempt < 2) {
+              revision = void 0;
+              continue;
+            }
+            return { ok: false, reason: error62 instanceof Error ? error62.message : String(error62) };
+          }
+        }
+        return { ok: false, reason: "settings write conflicted repeatedly" };
+      }
+      /** The live `enpoi-orchestration` descriptor this service reads and fences against. */
+      orchestrationDescriptor() {
+        const settings = this.ctx.get("settings");
+        return settings?.describe?.().find((entry) => entry.ns === ORCHESTRATION_NS2);
       }
       async capabilityOverrides(sessionId) {
         try {
@@ -1832,6 +1939,8 @@ var init_rpc = __esm({
     _init = __decoratorStart(_a3);
     __decorateElement(_init, 1, "mcpTools", _mcpTools_dec, EnpoiCapabilitiesService);
     __decorateElement(_init, 1, "registeredTools", _registeredTools_dec, EnpoiCapabilitiesService);
+    __decorateElement(_init, 1, "capabilityToggles", _capabilityToggles_dec, EnpoiCapabilitiesService);
+    __decorateElement(_init, 1, "setCapabilityToggle", _setCapabilityToggle_dec, EnpoiCapabilitiesService);
     __decorateElement(_init, 1, "capabilityOverrides", _capabilityOverrides_dec, EnpoiCapabilitiesService);
     __decorateElement(_init, 1, "setCapabilityOverride", _setCapabilityOverride_dec, EnpoiCapabilitiesService);
     __decorateElement(_init, 1, "mcpMounts", _mcpMounts_dec, EnpoiCapabilitiesService);
@@ -1850,42 +1959,8 @@ import Schema from "@deepseek-ai/schemastery";
 import { RUN_CODE_NAME } from "@deepseek-ai/dsh-tools";
 import { readOrchestrationDocument } from "dsh-enpoi-contracts";
 
-// src/types.ts
-var PROTECTED_CAPABILITIES = /* @__PURE__ */ new Set([
-  "enpoi-contracts",
-  "enpoi-context-keeper",
-  "enpoi-cascade",
-  "enpoi-living-brief",
-  "read",
-  "glob",
-  "grep"
-]);
-var KNOWN_CAPABILITIES = [
-  // No MCP descriptors: MCP rows are settings-owned
-  // (`enpoi-orchestration.mcpServers`); a descriptor here would seed a phantom
-  // entry on every device, and a device-specific server (plane-mcp on one
-  // host, UE MCP on another) must never ship as a default.
-  // Skills (Default ON)
-  { id: "tier1-workflow", name: "Tier 1 Guided Workflow", kind: "skill", category: "skills", description: "Guided planning with Oracle supervision", defaultEnabled: true },
-  { id: "tier2-workflow", name: "Tier 2 Ideation Workflow", kind: "skill", category: "skills", description: "Ideation and Roundtable debate planning", defaultEnabled: true },
-  { id: "tier3-workflow", name: "Tier 3 Full Workflow", kind: "skill", category: "skills", description: "Complex implementation with continuous supervision", defaultEnabled: true },
-  // Subagents & Higher-Order Tools (Default ON)
-  { id: "oracle_review", name: "The Oracle (Supervisor)", kind: "tool", category: "supervision", description: "Senior supervisor for architectural reviews and plan verification", defaultEnabled: true },
-  { id: "roundtable", name: "Roundtable Debate", kind: "tool", category: "council", description: "Colosseum dialectic 3-way debate across Skeptic, Architect & Pragmatist", defaultEnabled: true },
-  { id: "chorus", name: "Chorus Brainstorm", kind: "tool", category: "council", description: "Polyphonic brainstorming across Visionary, Experiencer & Integrator", defaultEnabled: true },
-  { id: "fixer", name: "Fixer Worker", kind: "tool", category: "workers", description: "Bounded code implementation and localized bug detection", defaultEnabled: true },
-  { id: "explorer", name: "Explorer Worker", kind: "tool", category: "workers", description: "Codebase mapping and structural pattern discovery", defaultEnabled: true },
-  { id: "librarian", name: "Librarian Worker", kind: "tool", category: "workers", description: "External documentation research and web fetching", defaultEnabled: true },
-  { id: "designer", name: "Designer Worker", kind: "tool", category: "workers", description: "UI/UX design systems, layout, and visual polish", defaultEnabled: true },
-  // Core System Tools (Default ON)
-  { id: "edit", name: "File Editor", kind: "tool", category: "core-tools", description: "Direct filesystem edits and string replacements", defaultEnabled: true },
-  { id: "write", name: "File Writer", kind: "tool", category: "core-tools", description: "File creation and overwrite capabilities", defaultEnabled: true },
-  { id: "bash", name: "Bash Terminal", kind: "tool", category: "core-tools", description: "Terminal command execution in persistent session", defaultEnabled: true },
-  { id: "memory_save", name: "Memory Save", kind: "tool", category: "core-tools", description: "Store durable facts into CBDC memory.db", defaultEnabled: true },
-  { id: "memory_search", name: "Memory Search", kind: "tool", category: "core-tools", description: "Semantic recall across SQLite memory.db", defaultEnabled: true }
-];
-
 // src/state.ts
+init_types();
 function initialCapabilitiesState(globalDefaults) {
   const tools = {};
   const skills = {};
@@ -1955,6 +2030,7 @@ function filterSkillCatalogMessages(messages, disabledSkillIds, published, sessi
 }
 
 // src/enforcement.ts
+init_types();
 init_policy();
 function mountedServerNames(catalog) {
   return Object.entries(catalog ?? {}).map(([id, def]) => mcpServerNameOf(id, def));
@@ -2018,7 +2094,7 @@ function evaluateToolCall(toolName, args, state, mcpCatalog, mcpWorld) {
 init_policy();
 init_mcp_tools();
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/external.js
+// ../../node_modules/zod/v4/classic/external.js
 var external_exports = {};
 __export(external_exports, {
   $brand: () => $brand,
@@ -2281,7 +2357,7 @@ __export(external_exports, {
   xor: () => xor
 });
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/index.js
+// ../../node_modules/zod/v4/core/index.js
 var core_exports2 = {};
 __export(core_exports2, {
   $ZodAny: () => $ZodAny,
@@ -2598,7 +2674,7 @@ __export(core_exports2, {
   withParser: () => withParser
 });
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/util.js
+// ../../node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -3441,7 +3517,7 @@ function constantCatch(value) {
   return fn;
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/core.js
+// ../../node_modules/zod/v4/core/core.js
 var _a;
 var NEVER = /* @__PURE__ */ Object.freeze({
   status: "aborted"
@@ -3563,7 +3639,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/errors.js
+// ../../node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -3755,7 +3831,7 @@ function prettifyError(error62) {
   return lines.join("\n");
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/parse.js
+// ../../node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -3915,7 +3991,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
 };
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync($ZodRealError);
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/regexes.js
+// ../../node_modules/zod/v4/core/regexes.js
 var regexes_exports = {};
 __export(regexes_exports, {
   anyString: () => anyString,
@@ -4087,7 +4163,7 @@ var sha512_hex = /^[0-9a-fA-F]{128}$/;
 var sha512_base64 = /* @__PURE__ */ fixedBase64(86, "==");
 var sha512_base64url = /* @__PURE__ */ fixedBase64url(86);
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/checks.js
+// ../../node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a4;
   inst._zod ?? (inst._zod = {});
@@ -4563,7 +4639,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/doc.js
+// ../../node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -4604,14 +4680,14 @@ ${content.join("\n")}
   }
 };
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/versions.js
+// ../../node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
   patch: 5
 };
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/schemas.js
+// ../../node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a4;
   inst ?? (inst = {});
@@ -7025,7 +7101,7 @@ function handleRefineResult(result, payload, input2, inst) {
   }
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/memoizer.js
+// ../../node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -7302,7 +7378,7 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/index.js
+// ../../node_modules/zod/v4/locales/index.js
 var locales_exports = {};
 __export(locales_exports, {
   ar: () => ar_default,
@@ -7370,7 +7446,7 @@ __export(locales_exports, {
   zhTW: () => zh_TW_default
 });
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ar.js
+// ../../node_modules/zod/v4/locales/ar.js
 var error = () => {
   const Sizable = {
     string: { unit: "\u062D\u0631\u0641", verb: "\u0623\u0646 \u064A\u062D\u0648\u064A" },
@@ -7482,7 +7558,7 @@ function ar_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/az.js
+// ../../node_modules/zod/v4/locales/az.js
 var error2 = () => {
   const Sizable = {
     string: { unit: "simvol", verb: "olmal\u0131d\u0131r" },
@@ -7593,7 +7669,7 @@ function az_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/be.js
+// ../../node_modules/zod/v4/locales/be.js
 function getBelarusianPlural(count, one, few, many) {
   const absCount = Math.abs(count);
   const lastDigit = absCount % 10;
@@ -7762,7 +7838,7 @@ function be_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/bg.js
+// ../../node_modules/zod/v4/locales/bg.js
 var error4 = () => {
   const Sizable = {
     string: { unit: "\u0441\u0438\u043C\u0432\u043E\u043B\u0430", verb: "\u0434\u0430 \u0441\u044A\u0434\u044A\u0440\u0436\u0430" },
@@ -7888,7 +7964,7 @@ function bg_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/bn.js
+// ../../node_modules/zod/v4/locales/bn.js
 var error5 = () => {
   const Sizable = {
     string: { unit: "\u0985\u0995\u09CD\u09B7\u09B0", verb: "\u09A5\u09BE\u0995\u09A4\u09C7 \u09B9\u09AC\u09C7" },
@@ -8002,7 +8078,7 @@ function bn_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ca.js
+// ../../node_modules/zod/v4/locales/ca.js
 var error6 = () => {
   const Sizable = {
     string: { unit: "car\xE0cters", verb: "contenir" },
@@ -8116,7 +8192,7 @@ function ca_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ckb.js
+// ../../node_modules/zod/v4/locales/ckb.js
 var error7 = () => {
   const Sizable = {
     string: { unit: "\u067E\u06CC\u062A", verb: "\u0628\u06CE\u062A" },
@@ -8249,7 +8325,7 @@ function ckb_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/cs.js
+// ../../node_modules/zod/v4/locales/cs.js
 var error8 = () => {
   const Sizable = {
     string: { unit: "znak\u016F", verb: "m\xEDt" },
@@ -8366,7 +8442,7 @@ function cs_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/da.js
+// ../../node_modules/zod/v4/locales/da.js
 var error9 = () => {
   const Sizable = {
     string: { unit: "tegn", verb: "havde" },
@@ -8487,7 +8563,7 @@ function da_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/de.js
+// ../../node_modules/zod/v4/locales/de.js
 var error10 = () => {
   const Sizable = {
     string: { unit: "Zeichen", verb: "zu haben" },
@@ -8601,7 +8677,7 @@ function de_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/el.js
+// ../../node_modules/zod/v4/locales/el.js
 var error11 = () => {
   const Sizable = {
     string: { unit: "\u03C7\u03B1\u03C1\u03B1\u03BA\u03C4\u03AE\u03C1\u03B5\u03C2", verb: "\u03BD\u03B1 \u03AD\u03C7\u03B5\u03B9" },
@@ -8714,7 +8790,7 @@ function el_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/en.js
+// ../../node_modules/zod/v4/locales/en.js
 var error12 = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -8839,7 +8915,7 @@ function en_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/eo.js
+// ../../node_modules/zod/v4/locales/eo.js
 var error13 = () => {
   const Sizable = {
     string: { unit: "karaktrojn", verb: "havi" },
@@ -8954,7 +9030,7 @@ function eo_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/es.js
+// ../../node_modules/zod/v4/locales/es.js
 var error14 = () => {
   const Sizable = {
     string: { unit: "caracteres", verb: "tener" },
@@ -9091,7 +9167,7 @@ function es_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/fa.js
+// ../../node_modules/zod/v4/locales/fa.js
 var error15 = () => {
   const Sizable = {
     string: { unit: "\u06A9\u0627\u0631\u0627\u06A9\u062A\u0631", verb: "\u062F\u0627\u0634\u062A\u0647 \u0628\u0627\u0634\u062F" },
@@ -9211,7 +9287,7 @@ function fa_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/fi.js
+// ../../node_modules/zod/v4/locales/fi.js
 var error16 = () => {
   const Sizable = {
     string: { unit: "merkki\xE4", subject: "merkkijonon" },
@@ -9329,7 +9405,7 @@ function fi_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/fr.js
+// ../../node_modules/zod/v4/locales/fr.js
 var error17 = () => {
   const Sizable = {
     string: { unit: "caract\xE8res", verb: "avoir" },
@@ -9459,7 +9535,7 @@ function fr_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/fr-CA.js
+// ../../node_modules/zod/v4/locales/fr-CA.js
 var error18 = () => {
   const Sizable = {
     string: { unit: "caract\xE8res", verb: "avoir" },
@@ -9572,7 +9648,7 @@ function fr_CA_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/gu.js
+// ../../node_modules/zod/v4/locales/gu.js
 var error19 = () => {
   const Sizable = {
     string: { unit: "\u0A85\u0A95\u0ACD\u0AB7\u0AB0", verb: "\u0AB9\u0ACB\u0AB5\u0ABE \u0A9C\u0ACB\u0A88\u0A8F" },
@@ -9686,7 +9762,7 @@ function gu_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/he.js
+// ../../node_modules/zod/v4/locales/he.js
 var error20 = () => {
   const TypeNames = {
     string: { label: "\u05DE\u05D7\u05E8\u05D5\u05D6\u05EA", gender: "f" },
@@ -9888,7 +9964,7 @@ function he_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/hi.js
+// ../../node_modules/zod/v4/locales/hi.js
 var error21 = () => {
   const Sizable = {
     string: { unit: "\u0905\u0915\u094D\u0937\u0930", verb: "\u0930\u0916\u0928\u0947 \u0915\u0947 \u0932\u093F\u090F" },
@@ -10000,7 +10076,7 @@ function hi_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/hr.js
+// ../../node_modules/zod/v4/locales/hr.js
 var error22 = () => {
   const Sizable = {
     string: { unit: "znakova", verb: "imati" },
@@ -10127,7 +10203,7 @@ function hr_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/hu.js
+// ../../node_modules/zod/v4/locales/hu.js
 var error23 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "legyen" },
@@ -10241,7 +10317,7 @@ function hu_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/hy.js
+// ../../node_modules/zod/v4/locales/hy.js
 function getArmenianPlural(count, one, many) {
   return Math.abs(count) === 1 ? one : many;
 }
@@ -10400,7 +10476,7 @@ function hy_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/id.js
+// ../../node_modules/zod/v4/locales/id.js
 var error25 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "memiliki" },
@@ -10512,7 +10588,7 @@ function id_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/is.js
+// ../../node_modules/zod/v4/locales/is.js
 var error26 = () => {
   const Sizable = {
     string: { unit: "stafi", verb: "a\xF0 hafa" },
@@ -10627,7 +10703,7 @@ function is_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/it.js
+// ../../node_modules/zod/v4/locales/it.js
 var error27 = () => {
   const Sizable = {
     string: { unit: "caratteri", verb: "avere" },
@@ -10741,7 +10817,7 @@ function it_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ja.js
+// ../../node_modules/zod/v4/locales/ja.js
 var error28 = () => {
   const Sizable = {
     string: { unit: "\u6587\u5B57", verb: "\u3067\u3042\u308B" },
@@ -10854,7 +10930,7 @@ function ja_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ka.js
+// ../../node_modules/zod/v4/locales/ka.js
 var error29 = () => {
   const Sizable = {
     string: { unit: "\u10E1\u10D8\u10DB\u10D1\u10DD\u10DA\u10DD", verb: "\u10E3\u10DC\u10D3\u10D0 \u10E8\u10D4\u10D8\u10EA\u10D0\u10D5\u10D3\u10D4\u10E1" },
@@ -10972,7 +11048,7 @@ function ka_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/km.js
+// ../../node_modules/zod/v4/locales/km.js
 var error30 = () => {
   const Sizable = {
     string: { unit: "\u178F\u17BD\u17A2\u1780\u17D2\u179F\u179A", verb: "\u1782\u17BD\u179A\u1798\u17B6\u1793" },
@@ -11088,12 +11164,12 @@ function km_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/kh.js
+// ../../node_modules/zod/v4/locales/kh.js
 function kh_default() {
   return km_default();
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/kn.js
+// ../../node_modules/zod/v4/locales/kn.js
 var error31 = () => {
   const Sizable = {
     string: { unit: "\u0C85\u0C95\u0CCD\u0CB7\u0CB0\u0C97\u0CB3\u0CC1", verb: "\u0CB9\u0CCA\u0C82\u0CA6\u0CB2\u0CC1" },
@@ -11209,7 +11285,7 @@ function kn_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ko.js
+// ../../node_modules/zod/v4/locales/ko.js
 var error32 = () => {
   const Sizable = {
     string: { unit: "\uBB38\uC790", verb: "to have" },
@@ -11326,7 +11402,7 @@ function ko_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/lt.js
+// ../../node_modules/zod/v4/locales/lt.js
 var capitalizeFirstCharacter = (text) => {
   return text.charAt(0).toUpperCase() + text.slice(1);
 };
@@ -11534,7 +11610,7 @@ function lt_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/mk.js
+// ../../node_modules/zod/v4/locales/mk.js
 var error34 = () => {
   const Sizable = {
     string: { unit: "\u0437\u043D\u0430\u0446\u0438", verb: "\u0434\u0430 \u0438\u043C\u0430\u0430\u0442" },
@@ -11649,7 +11725,7 @@ function mk_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ms.js
+// ../../node_modules/zod/v4/locales/ms.js
 var error35 = () => {
   const Sizable = {
     string: { unit: "aksara", verb: "mempunyai" },
@@ -11762,7 +11838,7 @@ function ms_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ne.js
+// ../../node_modules/zod/v4/locales/ne.js
 var error36 = () => {
   const Sizable = {
     string: { unit: "\u0905\u0915\u094D\u0937\u0930", verb: "\u0939\u0941\u0928\u0941\u092A\u0930\u094D\u091B" },
@@ -11874,7 +11950,7 @@ function ne_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/nl.js
+// ../../node_modules/zod/v4/locales/nl.js
 var error37 = () => {
   const Sizable = {
     string: { unit: "tekens", verb: "heeft" },
@@ -11990,7 +12066,7 @@ function nl_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/nn.js
+// ../../node_modules/zod/v4/locales/nn.js
 var error38 = () => {
   const Sizable = {
     string: { unit: "teikn", verb: "\xE5 ha" },
@@ -12104,7 +12180,7 @@ function nn_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/no.js
+// ../../node_modules/zod/v4/locales/no.js
 var error39 = () => {
   const Sizable = {
     string: { unit: "tegn", verb: "\xE5 ha" },
@@ -12218,7 +12294,7 @@ function no_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ota.js
+// ../../node_modules/zod/v4/locales/ota.js
 var error40 = () => {
   const Sizable = {
     string: { unit: "harf", verb: "olmal\u0131d\u0131r" },
@@ -12333,7 +12409,7 @@ function ota_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ps.js
+// ../../node_modules/zod/v4/locales/ps.js
 var error41 = () => {
   const Sizable = {
     string: { unit: "\u062A\u0648\u06A9\u064A", verb: "\u0648\u0644\u0631\u064A" },
@@ -12453,7 +12529,7 @@ function ps_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/pl.js
+// ../../node_modules/zod/v4/locales/pl.js
 var error42 = () => {
   const Sizable = {
     string: { unit: "znak\xF3w", verb: "mie\u0107" },
@@ -12568,7 +12644,7 @@ function pl_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/pt.js
+// ../../node_modules/zod/v4/locales/pt.js
 var error43 = () => {
   const Sizable = {
     string: { unit: "caracteres" },
@@ -12712,7 +12788,7 @@ function pt_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/pt-BR.js
+// ../../node_modules/zod/v4/locales/pt-BR.js
 var error44 = () => {
   const Sizable = {
     string: { unit: "caracteres" },
@@ -12857,7 +12933,7 @@ function pt_BR_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ro.js
+// ../../node_modules/zod/v4/locales/ro.js
 var error45 = () => {
   const Sizable = {
     string: { unit: "caractere", verb: "s\u0103 aib\u0103" },
@@ -12980,7 +13056,7 @@ function ro_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ru.js
+// ../../node_modules/zod/v4/locales/ru.js
 function getRussianPlural(count, one, few, many) {
   const absCount = Math.abs(count);
   const lastDigit = absCount % 10;
@@ -13149,7 +13225,7 @@ function ru_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/sk.js
+// ../../node_modules/zod/v4/locales/sk.js
 var error47 = () => {
   const Sizable = {
     string: { unit: "znakov", verb: "ma\u0165" },
@@ -13266,7 +13342,7 @@ function sk_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/sl.js
+// ../../node_modules/zod/v4/locales/sl.js
 var error48 = () => {
   const Sizable = {
     string: { unit: "znakov", verb: "imeti" },
@@ -13381,7 +13457,7 @@ function sl_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/sv.js
+// ../../node_modules/zod/v4/locales/sv.js
 var error49 = () => {
   const Sizable = {
     string: { unit: "tecken", verb: "att ha" },
@@ -13497,7 +13573,7 @@ function sv_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ta.js
+// ../../node_modules/zod/v4/locales/ta.js
 var error50 = () => {
   const Sizable = {
     string: { unit: "\u0B8E\u0BB4\u0BC1\u0BA4\u0BCD\u0BA4\u0BC1\u0B95\u0BCD\u0B95\u0BB3\u0BCD", verb: "\u0B95\u0BCA\u0BA3\u0BCD\u0B9F\u0BBF\u0BB0\u0BC1\u0B95\u0BCD\u0B95 \u0BB5\u0BC7\u0BA3\u0BCD\u0B9F\u0BC1\u0BAE\u0BCD" },
@@ -13613,7 +13689,7 @@ function ta_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/tg.js
+// ../../node_modules/zod/v4/locales/tg.js
 var error51 = () => {
   const Sizable = {
     string: { unit: "\u0430\u043B\u043E\u043C\u0430\u0442", verb: "\u0434\u043E\u0448\u0442\u0430 \u0431\u043E\u0448\u0430\u0434" },
@@ -13730,7 +13806,7 @@ function tg_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/th.js
+// ../../node_modules/zod/v4/locales/th.js
 var error52 = () => {
   const Sizable = {
     string: { unit: "\u0E15\u0E31\u0E27\u0E2D\u0E31\u0E01\u0E29\u0E23", verb: "\u0E04\u0E27\u0E23\u0E21\u0E35" },
@@ -13846,7 +13922,7 @@ function th_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/tk.js
+// ../../node_modules/zod/v4/locales/tk.js
 var error53 = () => {
   const Sizable = {
     string: { unit: "simwol", verb: "bolmaly" },
@@ -13954,7 +14030,7 @@ function tk_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/tr.js
+// ../../node_modules/zod/v4/locales/tr.js
 var error54 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "olmal\u0131" },
@@ -14065,7 +14141,7 @@ function tr_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/uk.js
+// ../../node_modules/zod/v4/locales/uk.js
 var error55 = () => {
   const Sizable = {
     string: { unit: "\u0441\u0438\u043C\u0432\u043E\u043B\u0456\u0432", verb: "\u043C\u0430\u0442\u0438\u043C\u0435" },
@@ -14179,12 +14255,12 @@ function uk_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ua.js
+// ../../node_modules/zod/v4/locales/ua.js
 function ua_default() {
   return uk_default();
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ur.js
+// ../../node_modules/zod/v4/locales/ur.js
 var error56 = () => {
   const Sizable = {
     string: { unit: "\u062D\u0631\u0648\u0641", verb: "\u06C1\u0648\u0646\u0627" },
@@ -14300,7 +14376,7 @@ function ur_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/uz.js
+// ../../node_modules/zod/v4/locales/uz.js
 var error57 = () => {
   const Sizable = {
     string: { unit: "belgi", verb: "bo\u2018lishi kerak" },
@@ -14414,7 +14490,7 @@ function uz_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/vi.js
+// ../../node_modules/zod/v4/locales/vi.js
 var error58 = () => {
   const Sizable = {
     string: { unit: "k\xFD t\u1EF1", verb: "c\xF3" },
@@ -14528,7 +14604,7 @@ function vi_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/zh-CN.js
+// ../../node_modules/zod/v4/locales/zh-CN.js
 var error59 = () => {
   const Sizable = {
     string: { unit: "\u5B57\u7B26", verb: "\u5305\u542B" },
@@ -14643,7 +14719,7 @@ function zh_CN_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/zh-TW.js
+// ../../node_modules/zod/v4/locales/zh-TW.js
 var error60 = () => {
   const Sizable = {
     string: { unit: "\u5B57\u5143", verb: "\u64C1\u6709" },
@@ -14756,7 +14832,7 @@ function zh_TW_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/yo.js
+// ../../node_modules/zod/v4/locales/yo.js
 var error61 = () => {
   const Sizable = {
     string: { unit: "\xE0mi", verb: "n\xED" },
@@ -14869,7 +14945,7 @@ function yo_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/registries.js
+// ../../node_modules/zod/v4/core/registries.js
 var _a2;
 var $output = /* @__PURE__ */ Symbol("ZodOutput");
 var $input = /* @__PURE__ */ Symbol("ZodInput");
@@ -14919,7 +14995,7 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/compile.js
+// ../../node_modules/zod/v4/core/compile.js
 var INVALID = Symbol.for("zod.compile.invalid");
 var FALLBACK_FLAG = Symbol.for("zod.compile.fallback");
 var ZodCompileAsyncError = class extends Error {
@@ -16521,7 +16597,7 @@ function generateTransformCheck(doc, ctx, schema, accessor) {
   return accessor;
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/api.js
+// ../../node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -17580,7 +17656,7 @@ function _stringFormat(Class2, format, fnOrRegex, _params = {}) {
   return inst;
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/to-json-schema.js
+// ../../node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key of Reflect.ownKeys(source)) {
@@ -18110,7 +18186,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   return finalize(ctx, schema);
 };
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/json-schema-processors.js
+// ../../node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key, value) => {
   if (agg[key] === void 0 || value > agg[key])
     agg[key] = value;
@@ -18858,7 +18934,7 @@ function toJSONSchema(input2, params) {
   return finalize(ctx, input2);
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/json-schema-generator.js
+// ../../node_modules/zod/v4/core/json-schema-generator.js
 var JSONSchemaGenerator = class {
   /** @deprecated Access via ctx instead */
   get metadataRegistry() {
@@ -18936,10 +19012,10 @@ var JSONSchemaGenerator = class {
   }
 };
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/json-schema.js
+// ../../node_modules/zod/v4/core/json-schema.js
 var json_schema_exports = {};
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/schemas.js
+// ../../node_modules/zod/v4/classic/schemas.js
 var schemas_exports2 = {};
 __export(schemas_exports2, {
   ZodAny: () => ZodAny,
@@ -19120,7 +19196,7 @@ __export(schemas_exports2, {
   xor: () => xor
 });
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/checks.js
+// ../../node_modules/zod/v4/classic/checks.js
 var checks_exports2 = {};
 __export(checks_exports2, {
   endsWith: () => _endsWith,
@@ -19155,7 +19231,7 @@ __export(checks_exports2, {
   uppercase: () => _uppercase
 });
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/errors.js
+// ../../node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key, make) {
   Object.defineProperty(proto, key, {
@@ -19201,7 +19277,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/parse.js
+// ../../node_modules/zod/v4/classic/parse.js
 var parse2 = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync2 = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse2 = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -19215,7 +19291,7 @@ var safeDecode2 = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync2 = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync2 = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/schemas.js
+// ../../node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -20680,7 +20756,7 @@ function preprocess(fn, schema) {
   });
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/compat.js
+// ../../node_modules/zod/v4/classic/compat.js
 var ZodIssueCode = {
   invalid_type: "invalid_type",
   too_big: "too_big",
@@ -20706,7 +20782,7 @@ var ZodFirstPartyTypeKind;
 /* @__PURE__ */ (function(ZodFirstPartyTypeKind2) {
 })(ZodFirstPartyTypeKind || (ZodFirstPartyTypeKind = {}));
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/iso.js
+// ../../node_modules/zod/v4/classic/iso.js
 var iso_exports = {};
 __export(iso_exports, {
   ZodISODate: () => ZodISODate,
@@ -20731,7 +20807,7 @@ function duration2(params) {
   return _isoDuration(ZodISODuration, params);
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/from-json-schema.js
+// ../../node_modules/zod/v4/classic/from-json-schema.js
 var z = {
   ...schemas_exports2,
   ...checks_exports2,
@@ -21464,7 +21540,7 @@ function fromJSONSchema(schema, params) {
   return convertSchema(normalized, ctx);
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/visit.js
+// ../../node_modules/zod/v4/core/visit.js
 var RESOLVING = Symbol("z.visit/resolving");
 function visit(schema, fnOrHandlers) {
   const fn = typeof fnOrHandlers === "function" ? fnOrHandlers : (node2, rewritten) => {
@@ -21619,7 +21695,7 @@ function visit(schema, fnOrHandlers) {
   return run(schema);
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/deep-partial.js
+// ../../node_modules/zod/v4/classic/deep-partial.js
 function deepPartial(schema) {
   return visit(schema, {
     object: (s) => s.partial(),
@@ -21631,7 +21707,7 @@ function deepPartial(schema) {
   });
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/in-out.js
+// ../../node_modules/zod/v4/classic/in-out.js
 function withChecks(side, checks) {
   if (!checks?.length)
     return side;
@@ -21661,7 +21737,7 @@ function output(schema) {
   });
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/coerce.js
+// ../../node_modules/zod/v4/classic/coerce.js
 var coerce_exports = {};
 __export(coerce_exports, {
   bigint: () => bigint3,
@@ -21880,6 +21956,7 @@ function stripUnavailableToolGuidance(sections, advertised, vocabulary) {
 
 // src/surface.ts
 init_policy();
+init_types();
 function surfaceDenySet(input2) {
   const deny = /* @__PURE__ */ new Set();
   const protectedCapabilities = input2.protectedCapabilities ?? PROTECTED_CAPABILITIES;
@@ -22317,6 +22394,10 @@ function classifySessionAuthority(header) {
 
 // src/forwarding.ts
 var REPARK = Symbol("approval-repark");
+var APPROVAL_TURN_CLOSED_CODE = "dsh-user-approval/turn-closed";
+function isApprovalTurnClosed(error62) {
+  return typeof error62 === "object" && error62 !== null && error62.code === APPROVAL_TURN_CLOSED_CODE;
+}
 var FORWARDED_ASK_MARKER = "[forwarded child ask]";
 var DEFAULT_PARK_TTL_MS = 10 * 60 * 1e3;
 var MAX_PARKED_ASKS = 32;
@@ -22679,15 +22760,118 @@ var ChildApprovalForwarder = class {
     }
     const batchKey = `${child.childSessionId}\0${input2.toolName}\0${command ?? stableJson(input2.args)}`;
     const inFlight = this.pending.get(batchKey);
-    if (inFlight !== void 0) return await inFlight;
-    const run = this.deps.isRootIdle?.(root) ?? false ? this.parkAsk(input2, root, origin, mode, proposal, rail) : mode === "full-access" ? this.fullAccessDecision(input2, root, origin) : this.askThroughCard(input2, root, origin, proposal, rail);
-    const settled = run.then((result) => result === REPARK ? this.failClosed(child.childSessionId, input2.toolName, "the root's turn closed while the ask was being delivered") : result);
-    this.pending.set(batchKey, settled);
+    const batch = inFlight ?? this.startBatch(batchKey, input2, child, root, origin, mode, proposal, rail);
+    return await this.joinBatch(batch, input2);
+  }
+  /**
+   * Start the one shared ask for a batch. The shared dispatch uses a dedicated
+   * controller (not any caller's signal): it aborts only when the last
+   * participant leaves, so one aborted caller cannot cancel a card another
+   * caller can still answer.
+   */
+  startBatch(key, input2, child, root, origin, mode, proposal, rail) {
+    const deferred = Promise.withResolvers();
+    const controller = new AbortController();
+    const batch = {
+      key,
+      participants: /* @__PURE__ */ new Set(),
+      controller,
+      settled: deferred.promise,
+      settle: (resolution) => {
+        if (batch.done) return;
+        batch.done = true;
+        deferred.resolve(resolution);
+      },
+      done: false
+    };
+    this.pending.set(key, batch);
+    void this.runBatch(batch, { ...input2, signal: controller.signal }, child, root, origin, mode, proposal, rail);
+    return batch;
+  }
+  /** Run the shared ask and fan its outcome out to every live participant. */
+  async runBatch(batch, input2, child, root, origin, mode, proposal, rail) {
+    let result;
     try {
-      return await settled;
-    } finally {
-      this.pending.delete(batchKey);
+      const run = this.deps.isRootIdle?.(root) ?? false ? this.parkAsk(input2, root, origin, mode, proposal, rail) : mode === "full-access" ? this.fullAccessDecision(input2, root, origin) : this.askThroughCard(input2, root, origin, proposal, rail);
+      result = await run;
+      if (result === REPARK) {
+        this.deps.report(
+          `re-park: ${input2.toolName} from child ${shortId(origin.childSessionId)} (${origin.label}) \u2014 the root's turn closed before the card was dispatched, so the ask was never presented; parking it for the next turn`
+        );
+        const parked = this.parkAsk(input2, root, origin, mode, proposal, rail);
+        this.replayIfTurnOpen(root, origin);
+        result = await parked;
+      }
+    } catch (error62) {
+      result = this.failClosed(
+        child.childSessionId,
+        input2.toolName,
+        `the forwarded ask could not be delivered: ${error62 instanceof Error ? error62.message : String(error62)}`
+      );
     }
+    this.finishBatch(batch, result);
+  }
+  /**
+   * Re-trigger replay when a root turn opened after a refused dispatch but
+   * before its re-park entry was registered. Only the same root session is
+   * replayed, and only while it is actually open; `replayParked` is single-
+   * flight, so an event and this catch-up cannot dispatch two cards.
+   */
+  replayIfTurnOpen(root, origin) {
+    if (this.deps.isRootIdle === void 0) return;
+    const current = this.deps.findRoot(origin.childSessionId);
+    if (current === void 0 || current.id !== root.id) return;
+    if (this.deps.isRootIdle(current) === true) return;
+    this.replayParked(current.id);
+  }
+  /** Register one caller on a batch; its own abort resolves that caller only. */
+  joinBatch(batch, input2) {
+    if (batch.done) return batch.settled;
+    return new Promise((resolve) => {
+      const signal = input2.signal;
+      if (signal?.aborted === true) {
+        resolve(this.cancelledAsk(input2.toolName, "the asking turn was aborted before the card was shared"));
+        this.abortBatchIfEmpty(batch);
+        return;
+      }
+      const participant = { resolve, settled: false, detach: void 0 };
+      batch.participants.add(participant);
+      if (signal === void 0) return;
+      const onAbort = () => {
+        if (participant.settled) return;
+        participant.settled = true;
+        batch.participants.delete(participant);
+        participant.detach = void 0;
+        resolve(this.cancelledAsk(input2.toolName, "the asking turn was aborted while the card was pending"));
+        this.abortBatchIfEmpty(batch);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      participant.detach = () => signal.removeEventListener("abort", onAbort);
+    });
+  }
+  /** Cancel the shared card once no caller can use its answer. */
+  abortBatchIfEmpty(batch) {
+    if (batch.done || batch.participants.size > 0) return;
+    if (!batch.controller.signal.aborted) {
+      batch.controller.abort(new Error("every batched asking turn was aborted"));
+    }
+  }
+  /** Resolve the shared outcome to every still-waiting caller exactly once. */
+  finishBatch(batch, resolution) {
+    if (this.pending.get(batch.key) === batch) this.pending.delete(batch.key);
+    batch.settle(resolution);
+    for (const participant of [...batch.participants]) {
+      batch.participants.delete(participant);
+      if (participant.settled) continue;
+      participant.settled = true;
+      participant.detach?.();
+      participant.detach = void 0;
+      participant.resolve(resolution);
+    }
+  }
+  /** The corrective denial a caller sees when its own asking turn aborted. */
+  cancelledAsk(toolName, why) {
+    return { kind: "deny", reason: `approval for ${toolName} was cancelled: ${why}` };
   }
   /** The shared recommendation query for the card's advisory line. */
   recommendationQuery(input2, root, origin, rail) {
@@ -22759,16 +22943,38 @@ var ChildApprovalForwarder = class {
     }
   }
   /**
-   * Forward the ask as one root-session card and map its outcome. During a
-   * park replay (`reparkOnIdle`) a card that reaches a root whose turn closed
-   * in the meantime re-parks instead of denying an ask the operator never saw.
+   * Dispatch one card on the root, bound to the root turn that is open now.
+   * When that turn ends (or a different turn starts) the binding aborts the
+   * dispatch signal, so a late answer resolves `cancelled` instead of
+   * authorising a tool for a turn that is already over.
    */
-  async askThroughCard(input2, root, origin, proposal, rail, reparkOnIdle = false) {
+  async dispatchRoot(query) {
+    if (query.signal?.aborted === true) return "cancelled";
+    const binding = this.deps.bindRootTurn?.(query.root);
+    if (binding === void 0) return await this.deps.askRoot(query);
+    const signal = query.signal === void 0 ? binding.signal : AbortSignal.any([query.signal, binding.signal]);
+    try {
+      return await this.deps.askRoot({ ...query, signal });
+    } finally {
+      binding.release();
+    }
+  }
+  /**
+   * Forward the ask as one root-session card and map its outcome. A card that
+   * reaches a root whose turn closed in the meantime rejects with the approval
+   * service's machine-readable pre-audit discriminator (before any audit event
+   * is appended); that re-parks instead of denying an ask the operator never
+   * saw. Every other failure fails closed.
+   */
+  async askThroughCard(input2, root, origin, proposal, rail) {
+    if (input2.signal?.aborted === true) {
+      return this.cancelledAsk(input2.toolName, "the asking turn was aborted before the card was dispatched");
+    }
     const recommendation = await this.cardRecommendation(input2, root, origin, rail);
     const reason = forwardedAskReason(origin, input2.decision, recommendation, commandOf(input2));
     let outcome;
     try {
-      outcome = await this.deps.askRoot({
+      outcome = await this.dispatchRoot({
         root,
         toolName: input2.toolName,
         reason,
@@ -22777,11 +22983,12 @@ var ChildApprovalForwarder = class {
         ...input2.decision.broadAllow !== void 0 ? { broadAllow: input2.decision.broadAllow } : {},
         ...input2.signal !== void 0 ? { signal: input2.signal } : {},
         recommendation,
-        origin
+        origin,
+        ...input2.callId === void 0 ? {} : { originCallId: String(input2.callId) }
       });
     } catch (error62) {
+      if (this.deps.isRootIdle !== void 0 && isApprovalTurnClosed(error62)) return REPARK;
       const message = error62 instanceof Error ? error62.message : String(error62);
-      if (reparkOnIdle && message.includes("outside an open turn")) return REPARK;
       return this.failClosed(
         origin.childSessionId,
         input2.toolName,
@@ -22799,7 +23006,7 @@ var ChildApprovalForwarder = class {
       case "allowed-always-broad": {
         let confirm;
         try {
-          confirm = await this.deps.askRoot({
+          confirm = await this.dispatchRoot({
             root,
             toolName: input2.toolName,
             reason: `${FORWARDED_ASK_MARKER} second confirmation: grant "${proposal.broadPattern ?? proposal.pattern ?? input2.toolName}" as a standing allowance for child ${shortId(origin.childSessionId)} (${origin.label}, depth ${origin.depth})?`,
@@ -22809,7 +23016,8 @@ var ChildApprovalForwarder = class {
             },
             secondConfirmation: true,
             ...input2.signal !== void 0 ? { signal: input2.signal } : {},
-            origin
+            origin,
+            ...input2.callId === void 0 ? {} : { originCallId: String(input2.callId) }
           });
         } catch (error62) {
           return this.failClosed(
@@ -23003,46 +23211,48 @@ var ChildApprovalForwarder = class {
   async replayEntries(rootSessionId) {
     const entries = [...this.parked.values()].filter((entry) => entry.record.rootSessionId === rootSessionId && !entry.settled).sort((a, b) => a.record.seq - b.record.seq);
     for (const entry of entries) this.suspendTimer(entry);
-    for (const entry of entries) {
-      if (this.disposed) return;
-      if (entry.settled) continue;
-      const root = this.deps.findRoot(entry.record.childSessionId);
-      if (root === void 0) {
-        this.deps.report(`replay: no live root for parked ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)}; failing closed`);
-        this.settleParked(entry, "resolved", "unavailable", this.failClosed(
-          entry.record.childSessionId,
-          entry.record.toolName,
-          "no live parent session to forward to"
-        ));
-        continue;
-      }
-      if (this.deps.isRootIdle?.(root) ?? false) {
-        for (const rest of entries) this.resumeTimer(rest);
-        return;
-      }
-      const mode = this.deps.modeOf(root);
-      let resolution;
-      if (mode === "full-access") {
-        resolution = await this.fullAccessDecision(entry.input, root, entry.origin);
-      } else if (mode === "interactive") {
-        resolution = await this.askThroughCard(entry.input, root, entry.origin, entry.proposal, entry.rail, true);
-      } else {
-        resolution = this.failClosed(
-          entry.record.childSessionId,
-          entry.record.toolName,
-          mode === void 0 ? "parent session mode is unknown" : "parent runs unattended with approval prompts disabled"
+    try {
+      for (const entry of entries) {
+        if (this.disposed) return;
+        if (entry.settled) continue;
+        const root = this.deps.findRoot(entry.record.childSessionId);
+        if (root === void 0) {
+          this.deps.report(`replay: no live root for parked ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)}; failing closed`);
+          this.settleParked(entry, "resolved", "unavailable", this.failClosed(
+            entry.record.childSessionId,
+            entry.record.toolName,
+            "no live parent session to forward to"
+          ));
+          continue;
+        }
+        if (this.deps.isRootIdle?.(root) ?? false) {
+          return;
+        }
+        const mode = this.deps.modeOf(root);
+        let resolution;
+        if (mode === "full-access") {
+          resolution = await this.fullAccessDecision(entry.input, root, entry.origin);
+        } else if (mode === "interactive") {
+          resolution = await this.askThroughCard(entry.input, root, entry.origin, entry.proposal, entry.rail);
+        } else {
+          resolution = this.failClosed(
+            entry.record.childSessionId,
+            entry.record.toolName,
+            mode === void 0 ? "parent session mode is unknown" : "parent runs unattended with approval prompts disabled"
+          );
+        }
+        if (resolution === REPARK) {
+          this.deps.report(`replay: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} re-parks \u2014 the root's turn closed before the card was dispatched`);
+          return;
+        }
+        if (entry.settled) continue;
+        this.deps.report(
+          `resolve: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} \u2014 ${resolution.kind === "allow" ? "allowed" : "denied"} via ${mode === "full-access" ? "the parent policy (Full access, no card)" : "the operator's forwarded card"}`
         );
+        this.settleParked(entry, "resolved", mode === "full-access" ? "full-access" : "card", resolution);
       }
-      if (resolution === REPARK) {
-        this.deps.report(`replay: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} re-parks \u2014 the root's turn closed before the card was dispatched`);
-        for (const rest of entries) this.resumeTimer(rest);
-        return;
-      }
-      if (entry.settled) continue;
-      this.deps.report(
-        `resolve: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} \u2014 ${resolution.kind === "allow" ? "allowed" : "denied"} via ${mode === "full-access" ? "the parent policy (Full access, no card)" : "the operator's forwarded card"}`
-      );
-      this.settleParked(entry, "resolved", mode === "full-access" ? "full-access" : "card", resolution);
+    } finally {
+      for (const entry of entries) this.resumeTimer(entry);
     }
   }
   /**
@@ -23723,6 +23933,7 @@ function installCompressorOwnership(ctx, store, lookup) {
 }
 
 // src/index.ts
+init_types();
 var publishedCatalog = /* @__PURE__ */ new Map();
 var name = "enpoi-capabilities";
 var inject = ["tools", "systemPrompt", "settings", "timer"];
@@ -24751,7 +24962,15 @@ ${rows.map(renderMountRow).join("\n")}`;
       // only and can never answer the ask (the outcome comes from the human).
       ...query.recommendation !== void 0 ? { recommendation: query.recommendation } : {},
       ...query.broadAllow !== void 0 ? { broadAllow: query.broadAllow } : {},
-      ...query.signal !== void 0 ? { signal: query.signal } : {}
+      ...query.signal !== void 0 ? { signal: query.signal } : {},
+      origin: {
+        kind: "child",
+        sessionId: query.origin.childSessionId,
+        rootSessionId: query.origin.rootSessionId,
+        label: query.origin.label,
+        depth: query.origin.depth
+      },
+      ...query.originCallId === void 0 ? {} : { originCallId: query.originCallId }
     });
   }
   async function forwardedRecommendation(query) {
@@ -24793,6 +25012,25 @@ ${rows.map(renderMountRow).join("\n")}`;
     );
   }
   const approvalParks = createApprovalParkJournal();
+  function bindRootTurn(root) {
+    const session = root.agent?.session;
+    const sessionId = typeof session?.id === "string" ? session.id : void 0;
+    const controller = new AbortController();
+    if (sessionId === void 0) return { signal: controller.signal, release: () => {
+    } };
+    const off = ctx.on("session/event", ((candidate, event) => {
+      if (candidate?.id !== sessionId) return;
+      if (event?.type === "turn/end" || event?.type === "turn/start") {
+        controller.abort(new Error("the root turn changed before the forwarded ask was answered"));
+      }
+    }));
+    return {
+      signal: controller.signal,
+      release: () => {
+        off();
+      }
+    };
+  }
   const approvalForwarding = new ChildApprovalForwarder({
     findRoot: liveRootOf,
     modeOf: rootModeOf,
@@ -24804,6 +25042,7 @@ ${rows.map(renderMountRow).join("\n")}`;
       const agent = root.agent;
       return agent?.session === void 0 ? false : !hasOpenTurn(agent.session);
     },
+    bindRootTurn,
     parkJournal: approvalParks,
     report: (line) => process.stderr.write(`[enpoi-capabilities] ${line}
 `),

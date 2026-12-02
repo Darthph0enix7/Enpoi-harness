@@ -1,13 +1,58 @@
+var __create = Object.create;
 var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __knownSymbol = (name2, symbol2) => (symbol2 = Symbol[name2]) ? symbol2 : Symbol.for("Symbol." + name2);
+var __typeError = (msg) => {
+  throw TypeError(msg);
+};
+var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+};
 var __export = (target, all) => {
   for (var name2 in all)
     __defProp(target, name2, { get: all[name2], enumerable: true });
 };
-
-// src/index.ts
-import Schema from "@deepseek-ai/schemastery";
-import { createScope, scopeOf } from "@deepseek-ai/dsh-scope";
-import { readOrchestrationDocument, readSettingsDocument } from "dsh-enpoi-contracts";
+var __decoratorStart = (base) => [, , , __create(base?.[__knownSymbol("metadata")] ?? null)];
+var __decoratorStrings = ["class", "method", "getter", "setter", "accessor", "field", "value", "get", "set"];
+var __expectFn = (fn) => fn !== void 0 && typeof fn !== "function" ? __typeError("Function expected") : fn;
+var __decoratorContext = (kind, name2, done, metadata, fns) => ({ kind: __decoratorStrings[kind], name: name2, metadata, addInitializer: (fn) => done._ ? __typeError("Already initialized") : fns.push(__expectFn(fn || null)) });
+var __decoratorMetadata = (array2, target) => __defNormalProp(target, __knownSymbol("metadata"), array2[3]);
+var __runInitializers = (array2, flags, self, value) => {
+  for (var i = 0, fns = array2[flags >> 1], n = fns && fns.length; i < n; i++) flags & 1 ? fns[i].call(self) : value = fns[i].call(self, value);
+  return value;
+};
+var __decorateElement = (array2, flags, name2, decorators, target, extra) => {
+  var fn, it, done, ctx, access, k = flags & 7, s = !!(flags & 8), p = !!(flags & 16);
+  var j = k > 3 ? array2.length + 1 : k ? s ? 1 : 2 : 0, key = __decoratorStrings[k + 5];
+  var initializers = k > 3 && (array2[j - 1] = []), extraInitializers = array2[j] || (array2[j] = []);
+  var desc = k && (!p && !s && (target = target.prototype), k < 5 && (k > 3 || !p) && __getOwnPropDesc(k < 4 ? target : { get [name2]() {
+    return __privateGet(this, extra);
+  }, set [name2](x) {
+    return __privateSet(this, extra, x);
+  } }, name2));
+  k ? p && k < 4 && __name(extra, (k > 2 ? "set " : k > 1 ? "get " : "") + name2) : __name(target, name2);
+  for (var i = decorators.length - 1; i >= 0; i--) {
+    ctx = __decoratorContext(k, name2, done = {}, array2[3], extraInitializers);
+    if (k) {
+      ctx.static = s, ctx.private = p, access = ctx.access = { has: p ? (x) => __privateIn(target, x) : (x) => name2 in x };
+      if (k ^ 3) access.get = p ? (x) => (k ^ 1 ? __privateGet : __privateMethod)(x, target, k ^ 4 ? extra : desc.get) : (x) => x[name2];
+      if (k > 2) access.set = p ? (x, y) => __privateSet(x, target, y, k ^ 4 ? extra : desc.set) : (x, y) => x[name2] = y;
+    }
+    it = (0, decorators[i])(k ? k < 4 ? p ? extra : desc[key] : k > 4 ? void 0 : { get: desc.get, set: desc.set } : target, ctx), done._ = 1;
+    if (k ^ 4 || it === void 0) __expectFn(it) && (k > 4 ? initializers.unshift(it) : k ? p ? extra = it : desc[key] = it : target = it);
+    else if (typeof it !== "object" || it === null) __typeError("Object expected");
+    else __expectFn(fn = it.get) && (desc.get = fn), __expectFn(fn = it.set) && (desc.set = fn), __expectFn(fn = it.init) && initializers.unshift(fn);
+  }
+  return k || __decoratorMetadata(array2, target), desc && __defProp(target, name2, desc), p ? k ^ 4 ? extra : desc : target;
+};
+var __accessCheck = (obj, member, msg) => member.has(obj) || __typeError("Cannot " + msg);
+var __privateIn = (member, obj) => Object(obj) !== obj ? __typeError('Cannot use the "in" operator on this value') : member.has(obj);
+var __privateGet = (obj, member, getter) => (__accessCheck(obj, member, "read from private field"), getter ? getter.call(obj) : member.get(obj));
+var __privateSet = (obj, member, value, setter) => (__accessCheck(obj, member, "write to private field"), setter ? setter.call(obj, value) : member.set(obj, value), value);
+var __privateMethod = (obj, member, method) => (__accessCheck(obj, member, "access private method"), method);
 
 // src/locales.ts
 function hostLocale(env = process.env) {
@@ -18,233 +63,75 @@ function localeFromPreference(preference, env = process.env) {
   if (typeof preference !== "string" || preference === "") return hostLocale(env);
   return /^zh\b/i.test(preference.replaceAll("_", "-")) ? "zh" : "en";
 }
-var zh = {
-  "group.core.label": "\u6838\u5FC3",
-  "group.core.purpose": "\u65E5\u5E38\u5B9E\u73B0\u6240\u9700\u7684\u5DE5\u5177\u9762",
-  "group.goals.label": "\u76EE\u6807",
-  "group.goals.purpose": "\u521B\u5EFA\u3001\u8BFB\u53D6\u5E76\u66F4\u65B0\u4F1A\u8BDD\u76EE\u6807",
-  "group.plan.label": "\u8BA1\u5212\u6A21\u5F0F",
-  "group.plan.purpose": "\u63D0\u4EA4\u5B9E\u73B0\u8BA1\u5212\u4EE5\u4F9B\u5BA1\u6279",
-  "group.councils.label": "\u59D4\u5458\u4F1A",
-  "group.councils.purpose": "oracle \u8BC4\u5BA1\u3001\u5706\u684C\u8FA9\u8BBA\u4E0E chorus \u5934\u8111\u98CE\u66B4",
-  "group.jobs.label": "\u540E\u53F0\u4EFB\u52A1",
-  "group.jobs.purpose": "\u5217\u51FA\u3001\u8BFB\u53D6\u5E76\u505C\u6B62\u540E\u53F0 shell \u4EFB\u52A1",
-  "group.workflow.label": "\u5DE5\u4F5C\u6D41",
-  "group.workflow.purpose": "\u8FD0\u884C\u786E\u5B9A\u6027\u7684 workflow \u4E0E ralph \u7A0B\u5E8F",
-  "group.reporting.label": "\u62A5\u544A",
-  "group.reporting.purpose": "\u5FEB\u901F\u7684\u7ED3\u6784\u5316\u8FDB\u5EA6\u62A5\u544A",
-  "group.whiteboard.label": "\u767D\u677F",
-  "group.whiteboard.purpose": "\u56FA\u5B9A\u3001\u8BFB\u53D6\u5E76\u9057\u5FD8\u6301\u4E45\u767D\u677F\u7B14\u8BB0",
-  "group.memory.label": "\u8BB0\u5FC6",
-  "group.memory.purpose": "\u4FDD\u5B58\u3001\u641C\u7D22\u3001\u786E\u8BA4\u5E76\u64A4\u56DE\u6301\u4E45\u9879\u76EE\u4E8B\u5B9E",
-  "group.recall.label": "\u56DE\u6EAF",
-  "group.recall.purpose": "\u641C\u7D22\u5E76\u8BFB\u53D6\u672C\u4F1A\u8BDD\u53CA\u5176\u4ED6\u4F1A\u8BDD\u7684\u65E9\u671F\u6D88\u606F",
-  "group.peer.label": "\u5BF9\u7B49\u4E92\u8054",
-  "group.peer.purpose": "\u8DE8\u8BBE\u5907\u5BF9\u7B49\u4F1A\u8BDD\uFF1A\u72B6\u6001\u3001\u6A21\u578B\u3001\u5207\u6362\u3001\u63D0\u95EE\u3001\u56DE\u7B54\u3001\u53D6\u6D88",
-  "group.debug.label": "\u8C03\u8BD5\u4E0E\u53EF\u89C2\u6D4B\u6027",
-  "group.debug.purpose": "\u4F1A\u8BDD\u65E5\u5FD7\u3001\u4E8B\u4EF6\u8F68\u8FF9\u4E0E\u8BCA\u65AD\u68C0\u67E5",
-  "group.creator.label": "\u521B\u5EFA\u8005\uFF08harness \u7F16\u5199\uFF09",
-  "group.creator.purpose": "\u68C0\u67E5\u5E76\u7BA1\u7406 harness \u63D2\u4EF6\u7EC4\u5408"
-};
-var en = {
-  "group.core.label": "Core",
-  "group.core.purpose": "the everyday implementation surface",
-  "group.goals.label": "Goals",
-  "group.goals.purpose": "create, read, and update the session goal",
-  "group.plan.label": "Plan mode",
-  "group.plan.purpose": "submit an implementation plan for approval",
-  "group.councils.label": "Councils",
-  "group.councils.purpose": "oracle review, roundtable debate, and chorus brainstorming",
-  "group.jobs.label": "Jobs",
-  "group.jobs.purpose": "list, read, and stop background shell jobs",
-  "group.workflow.label": "Workflows",
-  "group.workflow.purpose": "run deterministic workflow and ralph programs",
-  "group.reporting.label": "Reporting",
-  "group.reporting.purpose": "fast structured progress reports",
-  "group.whiteboard.label": "Whiteboard",
-  "group.whiteboard.purpose": "pin, read, and forget durable board notes",
-  "group.memory.label": "Memory",
-  "group.memory.purpose": "save, search, confirm, and rescind durable project facts",
-  "group.recall.label": "Recall",
-  "group.recall.purpose": "search and read earlier messages of this and other sessions",
-  "group.peer.label": "Peer interconnect",
-  "group.peer.purpose": "cross-device peer sessions: status, models, switch, ask, answer, cancel",
-  "group.debug.label": "Debug & observability",
-  "group.debug.purpose": "session log, event trace, and diagnostics inspection",
-  "group.creator.label": "Creator (harness authoring)",
-  "group.creator.purpose": "inspect and manage the harness plugin composition"
-};
 function toolGroupText(locale, id, field, fallback) {
   const key = `group.${id}.${field}`;
   const value = (locale === "zh" ? zh : en)[key];
   return value ?? fallback;
 }
+var zh, en;
+var init_locales = __esm({
+  "src/locales.ts"() {
+    "use strict";
+    zh = {
+      "group.core.label": "\u6838\u5FC3",
+      "group.core.purpose": "\u65E5\u5E38\u5B9E\u73B0\u6240\u9700\u7684\u5DE5\u5177\u9762",
+      "group.goals.label": "\u76EE\u6807",
+      "group.goals.purpose": "\u521B\u5EFA\u3001\u8BFB\u53D6\u5E76\u66F4\u65B0\u4F1A\u8BDD\u76EE\u6807",
+      "group.plan.label": "\u8BA1\u5212\u6A21\u5F0F",
+      "group.plan.purpose": "\u63D0\u4EA4\u5B9E\u73B0\u8BA1\u5212\u4EE5\u4F9B\u5BA1\u6279",
+      "group.councils.label": "\u59D4\u5458\u4F1A",
+      "group.councils.purpose": "oracle \u8BC4\u5BA1\u3001\u5706\u684C\u8FA9\u8BBA\u4E0E chorus \u5934\u8111\u98CE\u66B4",
+      "group.jobs.label": "\u540E\u53F0\u4EFB\u52A1",
+      "group.jobs.purpose": "\u5217\u51FA\u3001\u8BFB\u53D6\u5E76\u505C\u6B62\u540E\u53F0 shell \u4EFB\u52A1",
+      "group.workflow.label": "\u5DE5\u4F5C\u6D41",
+      "group.workflow.purpose": "\u8FD0\u884C\u786E\u5B9A\u6027\u7684 workflow \u4E0E ralph \u7A0B\u5E8F",
+      "group.reporting.label": "\u62A5\u544A",
+      "group.reporting.purpose": "\u5FEB\u901F\u7684\u7ED3\u6784\u5316\u8FDB\u5EA6\u62A5\u544A",
+      "group.whiteboard.label": "\u767D\u677F",
+      "group.whiteboard.purpose": "\u56FA\u5B9A\u3001\u8BFB\u53D6\u5E76\u9057\u5FD8\u6301\u4E45\u767D\u677F\u7B14\u8BB0",
+      "group.memory.label": "\u8BB0\u5FC6",
+      "group.memory.purpose": "\u4FDD\u5B58\u3001\u641C\u7D22\u3001\u786E\u8BA4\u5E76\u64A4\u56DE\u6301\u4E45\u9879\u76EE\u4E8B\u5B9E",
+      "group.recall.label": "\u56DE\u6EAF",
+      "group.recall.purpose": "\u641C\u7D22\u5E76\u8BFB\u53D6\u672C\u4F1A\u8BDD\u53CA\u5176\u4ED6\u4F1A\u8BDD\u7684\u65E9\u671F\u6D88\u606F",
+      "group.peer.label": "\u5BF9\u7B49\u4E92\u8054",
+      "group.peer.purpose": "\u8DE8\u8BBE\u5907\u5BF9\u7B49\u4F1A\u8BDD\uFF1A\u72B6\u6001\u3001\u6A21\u578B\u3001\u5207\u6362\u3001\u63D0\u95EE\u3001\u56DE\u7B54\u3001\u53D6\u6D88",
+      "group.debug.label": "\u8C03\u8BD5\u4E0E\u53EF\u89C2\u6D4B\u6027",
+      "group.debug.purpose": "\u4F1A\u8BDD\u65E5\u5FD7\u3001\u4E8B\u4EF6\u8F68\u8FF9\u4E0E\u8BCA\u65AD\u68C0\u67E5",
+      "group.creator.label": "\u521B\u5EFA\u8005\uFF08harness \u7F16\u5199\uFF09",
+      "group.creator.purpose": "\u68C0\u67E5\u5E76\u7BA1\u7406 harness \u63D2\u4EF6\u7EC4\u5408"
+    };
+    en = {
+      "group.core.label": "Core",
+      "group.core.purpose": "the everyday implementation surface",
+      "group.goals.label": "Goals",
+      "group.goals.purpose": "create, read, and update the session goal",
+      "group.plan.label": "Plan mode",
+      "group.plan.purpose": "submit an implementation plan for approval",
+      "group.councils.label": "Councils",
+      "group.councils.purpose": "oracle review, roundtable debate, and chorus brainstorming",
+      "group.jobs.label": "Jobs",
+      "group.jobs.purpose": "list, read, and stop background shell jobs",
+      "group.workflow.label": "Workflows",
+      "group.workflow.purpose": "run deterministic workflow and ralph programs",
+      "group.reporting.label": "Reporting",
+      "group.reporting.purpose": "fast structured progress reports",
+      "group.whiteboard.label": "Whiteboard",
+      "group.whiteboard.purpose": "pin, read, and forget durable board notes",
+      "group.memory.label": "Memory",
+      "group.memory.purpose": "save, search, confirm, and rescind durable project facts",
+      "group.recall.label": "Recall",
+      "group.recall.purpose": "search and read earlier messages of this and other sessions",
+      "group.peer.label": "Peer interconnect",
+      "group.peer.purpose": "cross-device peer sessions: status, models, switch, ask, answer, cancel",
+      "group.debug.label": "Debug & observability",
+      "group.debug.purpose": "session log, event trace, and diagnostics inspection",
+      "group.creator.label": "Creator (harness authoring)",
+      "group.creator.purpose": "inspect and manage the harness plugin composition"
+    };
+  }
+});
 
 // src/catalog.ts
-var SHIPPED_TOOL_GROUPS = Object.freeze([
-  {
-    id: "core",
-    label: "Core",
-    purpose: "the everyday implementation surface",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: [
-      "ask_user_question",
-      "bash",
-      "edit",
-      "glob",
-      "grep",
-      "read",
-      "read_image",
-      "skill",
-      "subagent",
-      "todo_write",
-      "web_search",
-      "write",
-      "present"
-    ]
-  },
-  {
-    id: "goals",
-    label: "Goals",
-    purpose: "create, read, and update the session goal",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["create_goal", "get_goal", "update_goal"]
-  },
-  {
-    id: "plan",
-    label: "Plan mode",
-    purpose: "submit an implementation plan for approval",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["exit_plan_mode"]
-  },
-  {
-    id: "councils",
-    label: "Councils",
-    purpose: "oracle review, roundtable debate, and chorus brainstorming",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["chorus", "council_list", "council_register", "oracle_review", "request_evidence", "roundtable"]
-  },
-  {
-    id: "jobs",
-    label: "Jobs",
-    purpose: "list, read, and stop background shell jobs",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["job_kill", "job_list", "job_output"]
-  },
-  {
-    id: "workflow",
-    label: "Workflows",
-    purpose: "run deterministic workflow and ralph programs",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["ralph", "workflow"]
-  },
-  {
-    id: "reporting",
-    label: "Reporting",
-    purpose: "fast structured progress reports",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["fast_report"]
-  },
-  {
-    id: "whiteboard",
-    label: "Whiteboard",
-    purpose: "pin, read, and forget durable board notes",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["whiteboard_forget", "whiteboard_pin", "whiteboard_read", "whiteboard_unpin", "whiteboard_write"]
-  },
-  {
-    id: "memory",
-    label: "Memory",
-    purpose: "save, search, confirm, and rescind durable project facts",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["memory_confirm", "memory_rescind", "memory_save", "memory_search"]
-  },
-  {
-    // Recall stays static and enabled for EVERY seat: the harness promoted
-    // session_event_search/read and session_search into an always-available
-    // family, so a truncated context is never a dead end. The compaction
-    // instruction and the persona both rely on these tools being callable
-    // without an attach step.
-    id: "recall",
-    label: "Recall",
-    purpose: "search and read earlier messages of this and other sessions",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["session_event_read", "session_event_search", "session_search"]
-  },
-  {
-    id: "peer",
-    label: "Peer interconnect",
-    purpose: "cross-device peer sessions: status, models, switch, ask, answer, cancel",
-    mode: "on-demand",
-    preAttach: [],
-    enabled: true,
-    // Every tool enpoi-peer-bridge registers belongs here, INCLUDING the
-    // read-only `peer_sessions` discovery listing: an ungrouped registration
-    // would stay presented after `detach peer`, so the family could never be
-    // hidden as a whole. The bridge's registration names are pinned against
-    // this list by tests/tool-groups.spec.ts (read from its source keylessly).
-    members: ["peer_status", "peer_sessions", "peer_models", "peer_switch_model", "peer_ask", "peer_asks", "peer_answer", "peer_cancel"]
-  },
-  {
-    id: "debug",
-    label: "Debug & observability",
-    purpose: "session log, event trace, and diagnostics inspection",
-    mode: "on-demand",
-    // Nothing pre-attaches by default: a fresh session starts with every
-    // on-demand family detached and the menu names it as attachable. The
-    // personas advertise self-diagnosis, so a seat attaches the group through
-    // the `tool_groups` meta-tool when it needs the diagnostics surface. An
-    // operator seat override in the document still wins.
-    preAttach: [],
-    enabled: true,
-    members: [
-      "diagnostics_report",
-      "session_debug",
-      "session_event_trace",
-      "session_trace"
-    ]
-  },
-  {
-    id: "creator",
-    label: "Creator (harness authoring)",
-    purpose: "inspect and manage the harness plugin composition",
-    mode: "on-demand",
-    // The Creator seat starts with its authoring trio attached; every other
-    // seat would not even see the group (`seats`). Harness authoring is the
-    // creator's specialty, so orchestrator and sysadmin never SEE the tools —
-    // the group's deny filter removes them from the advertised surface and
-    // their menu carries a seat-only notice instead of an attach state (the
-    // meta-tool listing omits it; the seat guard in `enpoi-capabilities` stays
-    // as the execution backstop). The per-seat menu line is a deliberate
-    // prompt-prefix difference: a cross-agent switch rebuilds the provider's
-    // prefix once; turns within one seat keep the prefix.
-    preAttach: ["creator"],
-    seats: ["creator"],
-    enabled: true,
-    members: ["cordis_inspect", "plugin_manager"]
-  }
-]);
-var GROUP_ORDER = SHIPPED_TOOL_GROUPS.map((group) => group.id);
 function asRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;
 }
@@ -258,6 +145,25 @@ function asStringList(value) {
 }
 function asMode(value) {
   return value === "static" || value === "on-demand" ? value : void 0;
+}
+function migrateOperatorMembers(groupId, members2, options) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const member of members2) {
+    const mapped = RETIRED_MEMBER_ALIASES[member] ?? member;
+    if (mapped !== member) {
+      const key = `${groupId}\0${member}`;
+      if (!migratedMemberWarnings.has(key)) {
+        migratedMemberWarnings.add(key);
+        options.warn?.(`tool group "${groupId}": migrated retired tool "${member}" to "${mapped}" (the merged tool surface registers one cordis_inspect)`);
+      }
+    }
+    if (!seen.has(mapped)) {
+      seen.add(mapped);
+      out.push(mapped);
+    }
+  }
+  return out;
 }
 function validateMembers(groupId, members2, options) {
   const roster = options.roster;
@@ -297,7 +203,8 @@ function resolveToolGroups(document, options = {}) {
   const groups = SHIPPED_TOOL_GROUPS.map((group) => {
     const override = asRecord(groupOverrides?.[group.id]);
     if (override !== void 0) warnMalformed(override, group.id, options);
-    const members2 = asStringList(override?.["members"]);
+    const declaredMembers = asStringList(override?.["members"]);
+    const members2 = declaredMembers === void 0 ? void 0 : migrateOperatorMembers(group.id, declaredMembers, options);
     const mode = asMode(override?.["mode"]) ?? group.mode;
     const seats2 = resolveSeats(override, group.seats);
     return {
@@ -324,7 +231,7 @@ function resolveToolGroups(document, options = {}) {
       options.warn?.(`tool group "${id}": ignored (members must be a non-empty string list)`);
       continue;
     }
-    const members2 = validateMembers(id, declared, options);
+    const members2 = validateMembers(id, migrateOperatorMembers(id, declared, options), options);
     if (members2.length === 0) {
       options.warn?.(`tool group "${id}": ignored (no declared member is in the live tool registry roster)`);
       continue;
@@ -365,6 +272,28 @@ function groupVisibleTo(group, seat) {
   if (group.seats === void 0) return true;
   return seat !== void 0 && group.seats.includes(seat);
 }
+function toolGroupRows(catalog, attached, seat) {
+  return catalog.groups.filter((group) => group.mode === "on-demand" && group.enabled && groupVisibleTo(group, seat)).map((group) => ({
+    id: group.id,
+    label: group.label,
+    purpose: group.purpose,
+    mode: group.mode,
+    enabled: group.enabled,
+    attached: attached.includes(group.id),
+    members: [...group.members]
+  }));
+}
+function toolGroupCatalogRows(catalog, attached, seat) {
+  return catalog.groups.filter((group) => groupVisibleTo(group, seat)).map((group) => ({
+    id: group.id,
+    label: group.label,
+    purpose: group.purpose,
+    mode: group.mode,
+    enabled: group.enabled,
+    attached: group.mode === "on-demand" && attached.includes(group.id),
+    members: [...group.members]
+  }));
+}
 function sortGroupIds(ids) {
   return [...new Set(ids)].sort((left, right) => {
     const leftIndex = GROUP_ORDER.indexOf(left);
@@ -375,11 +304,6 @@ function sortGroupIds(ids) {
     return left.localeCompare(right);
   });
 }
-var COUNCIL_LABEL_SEATS = Object.freeze([
-  [/^council chair:/i, "chair"],
-  [/^council referee:/i, "referee"],
-  [/^council broker:/i, "broker"]
-]);
 function seatOfDescriptorLabel(label) {
   if (typeof label !== "string") return void 0;
   const trimmed = label.trim();
@@ -391,7 +315,6 @@ function seatOfDescriptorLabel(label) {
   }
   return void 0;
 }
-var RESERVED_PRESENTATION_NAMES = /* @__PURE__ */ new Set(["run_code"]);
 function denyNames(catalog, attached) {
   const denied = [];
   const seen = /* @__PURE__ */ new Set();
@@ -447,8 +370,327 @@ function renderMenuText(catalog, attached, pending = [], seat) {
     ...lines
   ].join("\n");
 }
+var SHIPPED_TOOL_GROUPS, GROUP_ORDER, RETIRED_MEMBER_ALIASES, migratedMemberWarnings, COUNCIL_LABEL_SEATS, RESERVED_PRESENTATION_NAMES;
+var init_catalog = __esm({
+  "src/catalog.ts"() {
+    "use strict";
+    init_locales();
+    SHIPPED_TOOL_GROUPS = Object.freeze([
+      {
+        id: "core",
+        label: "Core",
+        purpose: "the everyday implementation surface",
+        mode: "static",
+        preAttach: [],
+        enabled: true,
+        members: [
+          "ask_user_question",
+          "bash",
+          "edit",
+          "glob",
+          "grep",
+          "read",
+          "read_image",
+          "skill",
+          "subagent",
+          "todo_write",
+          "web_search",
+          "write",
+          "present"
+        ]
+      },
+      {
+        id: "goals",
+        label: "Goals",
+        purpose: "create, read, and update the session goal",
+        mode: "static",
+        preAttach: [],
+        enabled: true,
+        members: ["create_goal", "get_goal", "update_goal"]
+      },
+      {
+        id: "plan",
+        label: "Plan mode",
+        purpose: "submit an implementation plan for approval",
+        mode: "static",
+        preAttach: [],
+        enabled: true,
+        members: ["exit_plan_mode"]
+      },
+      {
+        id: "councils",
+        label: "Councils",
+        purpose: "oracle review, roundtable debate, and chorus brainstorming",
+        mode: "static",
+        preAttach: [],
+        enabled: true,
+        members: ["chorus", "council_list", "council_register", "oracle_review", "request_evidence", "roundtable"]
+      },
+      {
+        id: "jobs",
+        label: "Jobs",
+        purpose: "list, read, and stop background shell jobs",
+        mode: "static",
+        preAttach: [],
+        enabled: true,
+        members: ["job_kill", "job_list", "job_output"]
+      },
+      {
+        id: "workflow",
+        label: "Workflows",
+        purpose: "run deterministic workflow and ralph programs",
+        mode: "static",
+        preAttach: [],
+        enabled: true,
+        members: ["ralph", "workflow"]
+      },
+      {
+        id: "reporting",
+        label: "Reporting",
+        purpose: "fast structured progress reports",
+        mode: "static",
+        preAttach: [],
+        enabled: true,
+        members: ["fast_report"]
+      },
+      {
+        id: "whiteboard",
+        label: "Whiteboard",
+        purpose: "pin, read, and forget durable board notes",
+        mode: "static",
+        preAttach: [],
+        enabled: true,
+        members: ["whiteboard_forget", "whiteboard_pin", "whiteboard_read", "whiteboard_unpin", "whiteboard_write"]
+      },
+      {
+        id: "memory",
+        label: "Memory",
+        purpose: "save, search, confirm, and rescind durable project facts",
+        mode: "static",
+        preAttach: [],
+        enabled: true,
+        members: ["memory_confirm", "memory_rescind", "memory_save", "memory_search"]
+      },
+      {
+        // Recall stays static and enabled for EVERY seat: the harness promoted
+        // session_event_search/read and session_search into an always-available
+        // family, so a truncated context is never a dead end. The compaction
+        // instruction and the persona both rely on these tools being callable
+        // without an attach step.
+        id: "recall",
+        label: "Recall",
+        purpose: "search and read earlier messages of this and other sessions",
+        mode: "static",
+        preAttach: [],
+        enabled: true,
+        members: ["session_event_read", "session_event_search", "session_search"]
+      },
+      {
+        id: "peer",
+        label: "Peer interconnect",
+        purpose: "cross-device peer sessions: status, models, switch, ask, answer, cancel",
+        mode: "on-demand",
+        preAttach: [],
+        enabled: true,
+        // Every tool enpoi-peer-bridge registers belongs here, INCLUDING the
+        // read-only `peer_sessions` discovery listing: an ungrouped registration
+        // would stay presented after `detach peer`, so the family could never be
+        // hidden as a whole. The bridge's registration names are pinned against
+        // this list by tests/tool-groups.spec.ts (read from its source keylessly).
+        members: ["peer_status", "peer_sessions", "peer_models", "peer_switch_model", "peer_ask", "peer_asks", "peer_answer", "peer_cancel"]
+      },
+      {
+        id: "debug",
+        label: "Debug & observability",
+        purpose: "session log, event trace, and diagnostics inspection",
+        mode: "on-demand",
+        // Nothing pre-attaches by default: a fresh session starts with every
+        // on-demand family detached and the menu names it as attachable. The
+        // personas advertise self-diagnosis, so a seat attaches the group through
+        // the `tool_groups` meta-tool when it needs the diagnostics surface. An
+        // operator seat override in the document still wins.
+        preAttach: [],
+        enabled: true,
+        members: [
+          "diagnostics_report",
+          "session_debug",
+          "session_event_trace",
+          "session_trace"
+        ]
+      },
+      {
+        id: "creator",
+        label: "Creator (harness authoring)",
+        purpose: "inspect and manage the harness plugin composition",
+        mode: "on-demand",
+        // The Creator seat starts with its authoring trio attached; every other
+        // seat would not even see the group (`seats`). Harness authoring is the
+        // creator's specialty, so orchestrator and sysadmin never SEE the tools —
+        // the group's deny filter removes them from the advertised surface and
+        // their menu carries a seat-only notice instead of an attach state (the
+        // meta-tool listing omits it; the seat guard in `enpoi-capabilities` stays
+        // as the execution backstop). The per-seat menu line is a deliberate
+        // prompt-prefix difference: a cross-agent switch rebuilds the provider's
+        // prefix once; turns within one seat keep the prefix.
+        preAttach: ["creator"],
+        seats: ["creator"],
+        enabled: true,
+        members: ["cordis_inspect", "plugin_manager"]
+      }
+    ]);
+    GROUP_ORDER = SHIPPED_TOOL_GROUPS.map((group) => group.id);
+    RETIRED_MEMBER_ALIASES = Object.freeze({
+      cordis_inspect_list: "cordis_inspect",
+      cordis_inspect_query: "cordis_inspect"
+    });
+    migratedMemberWarnings = /* @__PURE__ */ new Set();
+    COUNCIL_LABEL_SEATS = Object.freeze([
+      [/^council chair:/i, "chair"],
+      [/^council referee:/i, "referee"],
+      [/^council broker:/i, "broker"]
+    ]);
+    RESERVED_PRESENTATION_NAMES = /* @__PURE__ */ new Set(["run_code"]);
+  }
+});
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/external.js
+// src/control-root.ts
+import { Context } from "@deepseek-ai/cordis";
+function toolGroupControlRoot(ctx) {
+  return ctx[Context.root] ?? ctx;
+}
+var init_control_root = __esm({
+  "src/control-root.ts"() {
+    "use strict";
+  }
+});
+
+// src/remote.ts
+var remote_exports = {};
+__export(remote_exports, {
+  ToolGroupsRemoteService: () => ToolGroupsRemoteService,
+  mountToolGroupsRemote: () => mountToolGroupsRemote
+});
+import { brandString } from "@deepseek-ai/dsh-brand";
+import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
+import {
+  readOrchestrationDocument,
+  readSettingsDocument
+} from "dsh-enpoi-contracts";
+function seatOfAgent(agent) {
+  try {
+    const events = agent.session.ownEvents?.() ?? [];
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index];
+      if (event?.type !== "subagent/descriptor") continue;
+      const label = typeof event.data?.label === "string" ? event.data.label : void 0;
+      return seatOfDescriptorLabel(label) ?? (typeof agent.session.header.agentPreset === "string" ? agent.session.header.agentPreset : "orchestrator");
+    }
+  } catch {
+  }
+  return typeof agent.session.header.agentPreset === "string" ? agent.session.header.agentPreset : "orchestrator";
+}
+function mountToolGroupsRemote(ctx) {
+  const root = toolGroupControlRoot(ctx);
+  if (mountedRoots.has(root) || ctx.get("typert") === void 0) return;
+  mountedRoots.add(root);
+  ctx.plugin(ToolGroupsRemoteService);
+}
+var mountedRoots, _set_dec, _list_dec, _a3, _init, ToolGroupsRemoteService;
+var init_remote = __esm({
+  "src/remote.ts"() {
+    "use strict";
+    init_catalog();
+    init_control_root();
+    init_locales();
+    mountedRoots = /* @__PURE__ */ new WeakSet();
+    ToolGroupsRemoteService = class extends (_a3 = TypertRemoteService, _list_dec = [Remote("list")], _set_dec = [Remote("set")], _a3) {
+      /**
+       * @param ctx - Host root context (agents, settings, projections, and the control registry root).
+       */
+      constructor(ctx) {
+        super(ctx, "toolGroupsRemote", { namespace: "toolGroups" });
+        __runInitializers(_init, 5, this);
+      }
+      list(request) {
+        const agent = this.agentOf(request.sessionId);
+        const groups = this.catalog();
+        const seat = seatOfAgent(agent);
+        const attached = this.attachedOf(agent, groups, seat);
+        return {
+          attached: [...attached],
+          groups: toolGroupCatalogRows(groups, attached, seat)
+        };
+      }
+      async set(request) {
+        const agent = this.agentOf(request.sessionId);
+        const handler = this.handlerFor(agent);
+        if (handler === void 0) {
+          throw new RemoteError(
+            "tool-groups/unavailable",
+            `no tool-group control handler is mounted for session "${request.sessionId}"`,
+            { sessionId: request.sessionId, reason: "no-seat-handler" }
+          );
+        }
+        const applied = await handler(agent, {
+          ...request.attach === void 0 ? {} : { attach: request.attach },
+          ...request.detach === void 0 ? {} : { detach: request.detach }
+        });
+        if (applied === void 0) {
+          throw new RemoteError(
+            "tool-groups/unavailable",
+            `tool-group control returned no applied set for session "${request.sessionId}"`,
+            { sessionId: request.sessionId, reason: "no-applied-set" }
+          );
+        }
+        return { attached: [...applied.attached] };
+      }
+      agentOf(sessionId) {
+        const agent = this.ctx.get("agents")?.get(brandString(sessionId));
+        if (agent === void 0) {
+          throw new RemoteError("tool-groups/not-found", `session "${sessionId}" is not live`, { sessionId });
+        }
+        return agent;
+      }
+      catalog() {
+        const settings = this.ctx.get("settings");
+        const preference = readSettingsDocument(settings, "locale")?.["preference"];
+        return resolveToolGroups(readOrchestrationDocument(settings), {
+          locale: localeFromPreference(preference)
+        });
+      }
+      attachedOf(agent, groups, seat) {
+        const projections = this.ctx.get("sessionProjections");
+        try {
+          return projections?.stateOf(agent.session, "toolGroups")?.attached ?? preAttachFor(groups, seat);
+        } catch {
+          return preAttachFor(groups, seat);
+        }
+      }
+      /** The process-global handler registered under this Host root for the Agent's preset. */
+      handlerFor(agent) {
+        const registry2 = globalThis[Symbol.for("dsh.enpoi.toolGroupControl")];
+        const root = toolGroupControlRoot(this.ctx);
+        const preset = typeof agent.session.header.agentPreset === "string" ? agent.session.header.agentPreset : "orchestrator";
+        return registry2?.get(root)?.get(preset);
+      }
+    };
+    _init = __decoratorStart(_a3);
+    __decorateElement(_init, 1, "list", _list_dec, ToolGroupsRemoteService);
+    __decorateElement(_init, 1, "set", _set_dec, ToolGroupsRemoteService);
+    __decoratorMetadata(_init, ToolGroupsRemoteService);
+  }
+});
+
+// src/index.ts
+init_catalog();
+init_control_root();
+init_locales();
+import Schema from "@deepseek-ai/schemastery";
+import { createScope, scopeOf } from "@deepseek-ai/dsh-scope";
+import { listRoleRegistry } from "@deepseek-ai/dsh-tool-subagent";
+import { readOrchestrationDocument as readOrchestrationDocument2, readSettingsDocument as readSettingsDocument2 } from "dsh-enpoi-contracts";
+
+// ../../node_modules/zod/v4/classic/external.js
 var external_exports = {};
 __export(external_exports, {
   $brand: () => $brand,
@@ -711,7 +953,7 @@ __export(external_exports, {
   xor: () => xor
 });
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/index.js
+// ../../node_modules/zod/v4/core/index.js
 var core_exports2 = {};
 __export(core_exports2, {
   $ZodAny: () => $ZodAny,
@@ -1028,7 +1270,7 @@ __export(core_exports2, {
   withParser: () => withParser
 });
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/util.js
+// ../../node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -1609,8 +1851,8 @@ function explicitlyAborted(x, startIndex = 0) {
 }
 function prefixIssues(path, issues) {
   return issues.map((iss) => {
-    var _a3;
-    (_a3 = iss).path ?? (_a3.path = []);
+    var _a4;
+    (_a4 = iss).path ?? (_a4.path = []);
     iss.path.unshift(path);
     return iss;
   });
@@ -1619,17 +1861,17 @@ function unwrapMessage(message) {
   return typeof message === "string" ? message : message?.message;
 }
 function attachSchema(issues, start, inst) {
-  var _a3;
+  var _a4;
   for (let i = start; i < issues.length; i++) {
-    (_a3 = issues[i]).schema ?? (_a3.schema = inst);
+    (_a4 = issues[i]).schema ?? (_a4.schema = inst);
   }
 }
 function finalizeIssue(iss, ctx, config2) {
-  var _a3;
+  var _a4;
   const traits = iss.inst?._zod?.traits;
   if (traits?.has("$ZodType")) {
     if (traits.has("$ZodCheck"))
-      (_a3 = iss).schema ?? (_a3.schema = iss.inst);
+      (_a4 = iss).schema ?? (_a4.schema = iss.inst);
     else
       iss.schema = iss.inst;
   }
@@ -1871,7 +2113,7 @@ function constantCatch(value) {
   return fn;
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/core.js
+// ../../node_modules/zod/v4/core/core.js
 var _a;
 var NEVER = /* @__PURE__ */ Object.freeze({
   status: "aborted"
@@ -1993,7 +2235,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/errors.js
+// ../../node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -2110,7 +2352,7 @@ function formatError(error62, mapper = (issue2) => issue2.message) {
 function treeifyError(error62, mapper = (issue2) => issue2.message) {
   const result = { errors: [] };
   const processError = (error63, path = []) => {
-    var _a3;
+    var _a4;
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
         issue2.errors.map((issues) => processError({ issues }, [...path, ...issue2.path]));
@@ -2142,7 +2384,7 @@ function treeifyError(error62, mapper = (issue2) => issue2.message) {
             curr = curr.properties[el];
           } else {
             curr.items ?? (curr.items = []);
-            (_a3 = curr.items)[el] ?? (_a3[el] = { errors: [] });
+            (_a4 = curr.items)[el] ?? (_a4[el] = { errors: [] });
             curr = curr.items[el];
           }
           if (terminal) {
@@ -2185,7 +2427,7 @@ function prettifyError(error62) {
   return lines.join("\n");
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/parse.js
+// ../../node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -2345,7 +2587,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
 };
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync($ZodRealError);
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/regexes.js
+// ../../node_modules/zod/v4/core/regexes.js
 var regexes_exports = {};
 __export(regexes_exports, {
   anyString: () => anyString,
@@ -2517,12 +2759,12 @@ var sha512_hex = /^[0-9a-fA-F]{128}$/;
 var sha512_base64 = /* @__PURE__ */ fixedBase64(86, "==");
 var sha512_base64url = /* @__PURE__ */ fixedBase64url(86);
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/checks.js
+// ../../node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
-  var _a3;
+  var _a4;
   inst._zod ?? (inst._zod = {});
   inst._zod.def = def;
-  (_a3 = inst._zod).onattach ?? (_a3.onattach = []);
+  (_a4 = inst._zod).onattach ?? (_a4.onattach = []);
 });
 var _whenHasSize = (payload) => {
   const val = payload.value;
@@ -2695,9 +2937,9 @@ var $ZodCheckBigIntFormat = /* @__PURE__ */ $constructor("$ZodCheckBigIntFormat"
   };
 });
 var $ZodCheckMaxSize = /* @__PURE__ */ $constructor("$ZodCheckMaxSize", (inst, def) => {
-  var _a3;
+  var _a4;
   $ZodCheck.init(inst, def);
-  (_a3 = inst._zod.def).when ?? (_a3.when = _whenHasSize);
+  (_a4 = inst._zod.def).when ?? (_a4.when = _whenHasSize);
   inst._zod.check = (payload) => {
     const input2 = payload.value;
     const size = input2.size;
@@ -2715,9 +2957,9 @@ var $ZodCheckMaxSize = /* @__PURE__ */ $constructor("$ZodCheckMaxSize", (inst, d
   };
 });
 var $ZodCheckMinSize = /* @__PURE__ */ $constructor("$ZodCheckMinSize", (inst, def) => {
-  var _a3;
+  var _a4;
   $ZodCheck.init(inst, def);
-  (_a3 = inst._zod.def).when ?? (_a3.when = _whenHasSize);
+  (_a4 = inst._zod.def).when ?? (_a4.when = _whenHasSize);
   inst._zod.check = (payload) => {
     const input2 = payload.value;
     const size = input2.size;
@@ -2735,9 +2977,9 @@ var $ZodCheckMinSize = /* @__PURE__ */ $constructor("$ZodCheckMinSize", (inst, d
   };
 });
 var $ZodCheckSizeEquals = /* @__PURE__ */ $constructor("$ZodCheckSizeEquals", (inst, def) => {
-  var _a3;
+  var _a4;
   $ZodCheck.init(inst, def);
-  (_a3 = inst._zod.def).when ?? (_a3.when = _whenHasSize);
+  (_a4 = inst._zod.def).when ?? (_a4.when = _whenHasSize);
   inst._zod.check = (payload) => {
     const input2 = payload.value;
     const size = input2.size;
@@ -2756,9 +2998,9 @@ var $ZodCheckSizeEquals = /* @__PURE__ */ $constructor("$ZodCheckSizeEquals", (i
   };
 });
 var $ZodCheckMaxLength = /* @__PURE__ */ $constructor("$ZodCheckMaxLength", (inst, def) => {
-  var _a3;
+  var _a4;
   $ZodCheck.init(inst, def);
-  (_a3 = inst._zod.def).when ?? (_a3.when = _whenHasLength);
+  (_a4 = inst._zod.def).when ?? (_a4.when = _whenHasLength);
   inst._zod.check = (payload) => {
     const input2 = payload.value;
     const units = input2.length;
@@ -2778,9 +3020,9 @@ var $ZodCheckMaxLength = /* @__PURE__ */ $constructor("$ZodCheckMaxLength", (ins
   };
 });
 var $ZodCheckMinLength = /* @__PURE__ */ $constructor("$ZodCheckMinLength", (inst, def) => {
-  var _a3;
+  var _a4;
   $ZodCheck.init(inst, def);
-  (_a3 = inst._zod.def).when ?? (_a3.when = _whenHasLength);
+  (_a4 = inst._zod.def).when ?? (_a4.when = _whenHasLength);
   inst._zod.check = (payload) => {
     const input2 = payload.value;
     const units = input2.length;
@@ -2800,9 +3042,9 @@ var $ZodCheckMinLength = /* @__PURE__ */ $constructor("$ZodCheckMinLength", (ins
   };
 });
 var $ZodCheckLengthEquals = /* @__PURE__ */ $constructor("$ZodCheckLengthEquals", (inst, def) => {
-  var _a3;
+  var _a4;
   $ZodCheck.init(inst, def);
-  (_a3 = inst._zod.def).when ?? (_a3.when = _whenHasLength);
+  (_a4 = inst._zod.def).when ?? (_a4.when = _whenHasLength);
   inst._zod.check = (payload) => {
     const input2 = payload.value;
     const units = input2.length;
@@ -2823,10 +3065,10 @@ var $ZodCheckLengthEquals = /* @__PURE__ */ $constructor("$ZodCheckLengthEquals"
   };
 });
 var $ZodCheckStringFormat = /* @__PURE__ */ $constructor("$ZodCheckStringFormat", (inst, def) => {
-  var _a3, _b;
+  var _a4, _b;
   $ZodCheck.init(inst, def);
   if (def.pattern)
-    (_a3 = inst._zod).check ?? (_a3.check = (payload) => {
+    (_a4 = inst._zod).check ?? (_a4.check = (payload) => {
       def.pattern.lastIndex = 0;
       if (def.pattern.test(payload.value))
         return;
@@ -2993,7 +3235,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/doc.js
+// ../../node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -3034,16 +3276,16 @@ ${content.join("\n")}
   }
 };
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/versions.js
+// ../../node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
   patch: 5
 };
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/schemas.js
+// ../../node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
-  var _a3;
+  var _a4;
   inst ?? (inst = {});
   inst._zod.def = def;
   inst._zod.bag = inst._zod.bag || {};
@@ -3056,7 +3298,7 @@ var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
     }
   }
   if (checks.length === 0) {
-    (_a3 = inst._zod).deferred ?? (_a3.deferred = []);
+    (_a4 = inst._zod).deferred ?? (_a4.deferred = []);
     inst._zod.deferred?.push(() => {
       inst._zod.run = inst._zod.parse;
     });
@@ -5455,7 +5697,7 @@ function handleRefineResult(result, payload, input2, inst) {
   }
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/memoizer.js
+// ../../node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -5636,8 +5878,8 @@ var memo = {
     return empty;
   },
   guard(inst) {
-    var _a3;
-    (_a3 = inst._zod).deferred ?? (_a3.deferred = []);
+    var _a4;
+    (_a4 = inst._zod).deferred ?? (_a4.deferred = []);
     inst._zod.deferred.push(() => {
       const base = inst._zod.parse;
       const wrapped = (payload, ctx) => {
@@ -5651,12 +5893,12 @@ var memo = {
     });
   },
   attach(inst) {
-    var _a3;
+    var _a4;
     let isRecursiveInst;
     let rechecked = false;
     let lastCtx;
     let lastBucket;
-    (_a3 = inst._zod).deferred ?? (_a3.deferred = []);
+    (_a4 = inst._zod).deferred ?? (_a4.deferred = []);
     inst._zod.deferred.push(() => {
       const base = inst._zod.parse;
       const wrapped = (payload, ctx) => {
@@ -5732,7 +5974,7 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/index.js
+// ../../node_modules/zod/v4/locales/index.js
 var locales_exports = {};
 __export(locales_exports, {
   ar: () => ar_default,
@@ -5800,7 +6042,7 @@ __export(locales_exports, {
   zhTW: () => zh_TW_default
 });
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ar.js
+// ../../node_modules/zod/v4/locales/ar.js
 var error = () => {
   const Sizable = {
     string: { unit: "\u062D\u0631\u0641", verb: "\u0623\u0646 \u064A\u062D\u0648\u064A" },
@@ -5912,7 +6154,7 @@ function ar_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/az.js
+// ../../node_modules/zod/v4/locales/az.js
 var error2 = () => {
   const Sizable = {
     string: { unit: "simvol", verb: "olmal\u0131d\u0131r" },
@@ -6023,7 +6265,7 @@ function az_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/be.js
+// ../../node_modules/zod/v4/locales/be.js
 function getBelarusianPlural(count, one, few, many) {
   const absCount = Math.abs(count);
   const lastDigit = absCount % 10;
@@ -6192,7 +6434,7 @@ function be_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/bg.js
+// ../../node_modules/zod/v4/locales/bg.js
 var error4 = () => {
   const Sizable = {
     string: { unit: "\u0441\u0438\u043C\u0432\u043E\u043B\u0430", verb: "\u0434\u0430 \u0441\u044A\u0434\u044A\u0440\u0436\u0430" },
@@ -6318,7 +6560,7 @@ function bg_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/bn.js
+// ../../node_modules/zod/v4/locales/bn.js
 var error5 = () => {
   const Sizable = {
     string: { unit: "\u0985\u0995\u09CD\u09B7\u09B0", verb: "\u09A5\u09BE\u0995\u09A4\u09C7 \u09B9\u09AC\u09C7" },
@@ -6432,7 +6674,7 @@ function bn_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ca.js
+// ../../node_modules/zod/v4/locales/ca.js
 var error6 = () => {
   const Sizable = {
     string: { unit: "car\xE0cters", verb: "contenir" },
@@ -6546,7 +6788,7 @@ function ca_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ckb.js
+// ../../node_modules/zod/v4/locales/ckb.js
 var error7 = () => {
   const Sizable = {
     string: { unit: "\u067E\u06CC\u062A", verb: "\u0628\u06CE\u062A" },
@@ -6679,7 +6921,7 @@ function ckb_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/cs.js
+// ../../node_modules/zod/v4/locales/cs.js
 var error8 = () => {
   const Sizable = {
     string: { unit: "znak\u016F", verb: "m\xEDt" },
@@ -6796,7 +7038,7 @@ function cs_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/da.js
+// ../../node_modules/zod/v4/locales/da.js
 var error9 = () => {
   const Sizable = {
     string: { unit: "tegn", verb: "havde" },
@@ -6917,7 +7159,7 @@ function da_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/de.js
+// ../../node_modules/zod/v4/locales/de.js
 var error10 = () => {
   const Sizable = {
     string: { unit: "Zeichen", verb: "zu haben" },
@@ -7031,7 +7273,7 @@ function de_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/el.js
+// ../../node_modules/zod/v4/locales/el.js
 var error11 = () => {
   const Sizable = {
     string: { unit: "\u03C7\u03B1\u03C1\u03B1\u03BA\u03C4\u03AE\u03C1\u03B5\u03C2", verb: "\u03BD\u03B1 \u03AD\u03C7\u03B5\u03B9" },
@@ -7144,7 +7386,7 @@ function el_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/en.js
+// ../../node_modules/zod/v4/locales/en.js
 var error12 = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -7269,7 +7511,7 @@ function en_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/eo.js
+// ../../node_modules/zod/v4/locales/eo.js
 var error13 = () => {
   const Sizable = {
     string: { unit: "karaktrojn", verb: "havi" },
@@ -7384,7 +7626,7 @@ function eo_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/es.js
+// ../../node_modules/zod/v4/locales/es.js
 var error14 = () => {
   const Sizable = {
     string: { unit: "caracteres", verb: "tener" },
@@ -7521,7 +7763,7 @@ function es_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/fa.js
+// ../../node_modules/zod/v4/locales/fa.js
 var error15 = () => {
   const Sizable = {
     string: { unit: "\u06A9\u0627\u0631\u0627\u06A9\u062A\u0631", verb: "\u062F\u0627\u0634\u062A\u0647 \u0628\u0627\u0634\u062F" },
@@ -7641,7 +7883,7 @@ function fa_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/fi.js
+// ../../node_modules/zod/v4/locales/fi.js
 var error16 = () => {
   const Sizable = {
     string: { unit: "merkki\xE4", subject: "merkkijonon" },
@@ -7759,7 +8001,7 @@ function fi_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/fr.js
+// ../../node_modules/zod/v4/locales/fr.js
 var error17 = () => {
   const Sizable = {
     string: { unit: "caract\xE8res", verb: "avoir" },
@@ -7889,7 +8131,7 @@ function fr_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/fr-CA.js
+// ../../node_modules/zod/v4/locales/fr-CA.js
 var error18 = () => {
   const Sizable = {
     string: { unit: "caract\xE8res", verb: "avoir" },
@@ -8002,7 +8244,7 @@ function fr_CA_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/gu.js
+// ../../node_modules/zod/v4/locales/gu.js
 var error19 = () => {
   const Sizable = {
     string: { unit: "\u0A85\u0A95\u0ACD\u0AB7\u0AB0", verb: "\u0AB9\u0ACB\u0AB5\u0ABE \u0A9C\u0ACB\u0A88\u0A8F" },
@@ -8116,7 +8358,7 @@ function gu_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/he.js
+// ../../node_modules/zod/v4/locales/he.js
 var error20 = () => {
   const TypeNames = {
     string: { label: "\u05DE\u05D7\u05E8\u05D5\u05D6\u05EA", gender: "f" },
@@ -8318,7 +8560,7 @@ function he_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/hi.js
+// ../../node_modules/zod/v4/locales/hi.js
 var error21 = () => {
   const Sizable = {
     string: { unit: "\u0905\u0915\u094D\u0937\u0930", verb: "\u0930\u0916\u0928\u0947 \u0915\u0947 \u0932\u093F\u090F" },
@@ -8430,7 +8672,7 @@ function hi_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/hr.js
+// ../../node_modules/zod/v4/locales/hr.js
 var error22 = () => {
   const Sizable = {
     string: { unit: "znakova", verb: "imati" },
@@ -8557,7 +8799,7 @@ function hr_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/hu.js
+// ../../node_modules/zod/v4/locales/hu.js
 var error23 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "legyen" },
@@ -8671,7 +8913,7 @@ function hu_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/hy.js
+// ../../node_modules/zod/v4/locales/hy.js
 function getArmenianPlural(count, one, many) {
   return Math.abs(count) === 1 ? one : many;
 }
@@ -8830,7 +9072,7 @@ function hy_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/id.js
+// ../../node_modules/zod/v4/locales/id.js
 var error25 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "memiliki" },
@@ -8942,7 +9184,7 @@ function id_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/is.js
+// ../../node_modules/zod/v4/locales/is.js
 var error26 = () => {
   const Sizable = {
     string: { unit: "stafi", verb: "a\xF0 hafa" },
@@ -9057,7 +9299,7 @@ function is_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/it.js
+// ../../node_modules/zod/v4/locales/it.js
 var error27 = () => {
   const Sizable = {
     string: { unit: "caratteri", verb: "avere" },
@@ -9171,7 +9413,7 @@ function it_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ja.js
+// ../../node_modules/zod/v4/locales/ja.js
 var error28 = () => {
   const Sizable = {
     string: { unit: "\u6587\u5B57", verb: "\u3067\u3042\u308B" },
@@ -9284,7 +9526,7 @@ function ja_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ka.js
+// ../../node_modules/zod/v4/locales/ka.js
 var error29 = () => {
   const Sizable = {
     string: { unit: "\u10E1\u10D8\u10DB\u10D1\u10DD\u10DA\u10DD", verb: "\u10E3\u10DC\u10D3\u10D0 \u10E8\u10D4\u10D8\u10EA\u10D0\u10D5\u10D3\u10D4\u10E1" },
@@ -9402,7 +9644,7 @@ function ka_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/km.js
+// ../../node_modules/zod/v4/locales/km.js
 var error30 = () => {
   const Sizable = {
     string: { unit: "\u178F\u17BD\u17A2\u1780\u17D2\u179F\u179A", verb: "\u1782\u17BD\u179A\u1798\u17B6\u1793" },
@@ -9518,12 +9760,12 @@ function km_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/kh.js
+// ../../node_modules/zod/v4/locales/kh.js
 function kh_default() {
   return km_default();
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/kn.js
+// ../../node_modules/zod/v4/locales/kn.js
 var error31 = () => {
   const Sizable = {
     string: { unit: "\u0C85\u0C95\u0CCD\u0CB7\u0CB0\u0C97\u0CB3\u0CC1", verb: "\u0CB9\u0CCA\u0C82\u0CA6\u0CB2\u0CC1" },
@@ -9639,7 +9881,7 @@ function kn_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ko.js
+// ../../node_modules/zod/v4/locales/ko.js
 var error32 = () => {
   const Sizable = {
     string: { unit: "\uBB38\uC790", verb: "to have" },
@@ -9756,7 +9998,7 @@ function ko_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/lt.js
+// ../../node_modules/zod/v4/locales/lt.js
 var capitalizeFirstCharacter = (text) => {
   return text.charAt(0).toUpperCase() + text.slice(1);
 };
@@ -9964,7 +10206,7 @@ function lt_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/mk.js
+// ../../node_modules/zod/v4/locales/mk.js
 var error34 = () => {
   const Sizable = {
     string: { unit: "\u0437\u043D\u0430\u0446\u0438", verb: "\u0434\u0430 \u0438\u043C\u0430\u0430\u0442" },
@@ -10079,7 +10321,7 @@ function mk_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ms.js
+// ../../node_modules/zod/v4/locales/ms.js
 var error35 = () => {
   const Sizable = {
     string: { unit: "aksara", verb: "mempunyai" },
@@ -10192,7 +10434,7 @@ function ms_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ne.js
+// ../../node_modules/zod/v4/locales/ne.js
 var error36 = () => {
   const Sizable = {
     string: { unit: "\u0905\u0915\u094D\u0937\u0930", verb: "\u0939\u0941\u0928\u0941\u092A\u0930\u094D\u091B" },
@@ -10304,7 +10546,7 @@ function ne_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/nl.js
+// ../../node_modules/zod/v4/locales/nl.js
 var error37 = () => {
   const Sizable = {
     string: { unit: "tekens", verb: "heeft" },
@@ -10420,7 +10662,7 @@ function nl_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/nn.js
+// ../../node_modules/zod/v4/locales/nn.js
 var error38 = () => {
   const Sizable = {
     string: { unit: "teikn", verb: "\xE5 ha" },
@@ -10534,7 +10776,7 @@ function nn_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/no.js
+// ../../node_modules/zod/v4/locales/no.js
 var error39 = () => {
   const Sizable = {
     string: { unit: "tegn", verb: "\xE5 ha" },
@@ -10648,7 +10890,7 @@ function no_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ota.js
+// ../../node_modules/zod/v4/locales/ota.js
 var error40 = () => {
   const Sizable = {
     string: { unit: "harf", verb: "olmal\u0131d\u0131r" },
@@ -10763,7 +11005,7 @@ function ota_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ps.js
+// ../../node_modules/zod/v4/locales/ps.js
 var error41 = () => {
   const Sizable = {
     string: { unit: "\u062A\u0648\u06A9\u064A", verb: "\u0648\u0644\u0631\u064A" },
@@ -10883,7 +11125,7 @@ function ps_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/pl.js
+// ../../node_modules/zod/v4/locales/pl.js
 var error42 = () => {
   const Sizable = {
     string: { unit: "znak\xF3w", verb: "mie\u0107" },
@@ -10998,7 +11240,7 @@ function pl_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/pt.js
+// ../../node_modules/zod/v4/locales/pt.js
 var error43 = () => {
   const Sizable = {
     string: { unit: "caracteres" },
@@ -11142,7 +11384,7 @@ function pt_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/pt-BR.js
+// ../../node_modules/zod/v4/locales/pt-BR.js
 var error44 = () => {
   const Sizable = {
     string: { unit: "caracteres" },
@@ -11287,7 +11529,7 @@ function pt_BR_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ro.js
+// ../../node_modules/zod/v4/locales/ro.js
 var error45 = () => {
   const Sizable = {
     string: { unit: "caractere", verb: "s\u0103 aib\u0103" },
@@ -11410,7 +11652,7 @@ function ro_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ru.js
+// ../../node_modules/zod/v4/locales/ru.js
 function getRussianPlural(count, one, few, many) {
   const absCount = Math.abs(count);
   const lastDigit = absCount % 10;
@@ -11579,7 +11821,7 @@ function ru_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/sk.js
+// ../../node_modules/zod/v4/locales/sk.js
 var error47 = () => {
   const Sizable = {
     string: { unit: "znakov", verb: "ma\u0165" },
@@ -11696,7 +11938,7 @@ function sk_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/sl.js
+// ../../node_modules/zod/v4/locales/sl.js
 var error48 = () => {
   const Sizable = {
     string: { unit: "znakov", verb: "imeti" },
@@ -11811,7 +12053,7 @@ function sl_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/sv.js
+// ../../node_modules/zod/v4/locales/sv.js
 var error49 = () => {
   const Sizable = {
     string: { unit: "tecken", verb: "att ha" },
@@ -11927,7 +12169,7 @@ function sv_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ta.js
+// ../../node_modules/zod/v4/locales/ta.js
 var error50 = () => {
   const Sizable = {
     string: { unit: "\u0B8E\u0BB4\u0BC1\u0BA4\u0BCD\u0BA4\u0BC1\u0B95\u0BCD\u0B95\u0BB3\u0BCD", verb: "\u0B95\u0BCA\u0BA3\u0BCD\u0B9F\u0BBF\u0BB0\u0BC1\u0B95\u0BCD\u0B95 \u0BB5\u0BC7\u0BA3\u0BCD\u0B9F\u0BC1\u0BAE\u0BCD" },
@@ -12043,7 +12285,7 @@ function ta_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/tg.js
+// ../../node_modules/zod/v4/locales/tg.js
 var error51 = () => {
   const Sizable = {
     string: { unit: "\u0430\u043B\u043E\u043C\u0430\u0442", verb: "\u0434\u043E\u0448\u0442\u0430 \u0431\u043E\u0448\u0430\u0434" },
@@ -12160,7 +12402,7 @@ function tg_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/th.js
+// ../../node_modules/zod/v4/locales/th.js
 var error52 = () => {
   const Sizable = {
     string: { unit: "\u0E15\u0E31\u0E27\u0E2D\u0E31\u0E01\u0E29\u0E23", verb: "\u0E04\u0E27\u0E23\u0E21\u0E35" },
@@ -12276,7 +12518,7 @@ function th_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/tk.js
+// ../../node_modules/zod/v4/locales/tk.js
 var error53 = () => {
   const Sizable = {
     string: { unit: "simwol", verb: "bolmaly" },
@@ -12384,7 +12626,7 @@ function tk_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/tr.js
+// ../../node_modules/zod/v4/locales/tr.js
 var error54 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "olmal\u0131" },
@@ -12495,7 +12737,7 @@ function tr_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/uk.js
+// ../../node_modules/zod/v4/locales/uk.js
 var error55 = () => {
   const Sizable = {
     string: { unit: "\u0441\u0438\u043C\u0432\u043E\u043B\u0456\u0432", verb: "\u043C\u0430\u0442\u0438\u043C\u0435" },
@@ -12609,12 +12851,12 @@ function uk_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ua.js
+// ../../node_modules/zod/v4/locales/ua.js
 function ua_default() {
   return uk_default();
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/ur.js
+// ../../node_modules/zod/v4/locales/ur.js
 var error56 = () => {
   const Sizable = {
     string: { unit: "\u062D\u0631\u0648\u0641", verb: "\u06C1\u0648\u0646\u0627" },
@@ -12730,7 +12972,7 @@ function ur_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/uz.js
+// ../../node_modules/zod/v4/locales/uz.js
 var error57 = () => {
   const Sizable = {
     string: { unit: "belgi", verb: "bo\u2018lishi kerak" },
@@ -12844,7 +13086,7 @@ function uz_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/vi.js
+// ../../node_modules/zod/v4/locales/vi.js
 var error58 = () => {
   const Sizable = {
     string: { unit: "k\xFD t\u1EF1", verb: "c\xF3" },
@@ -12958,7 +13200,7 @@ function vi_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/zh-CN.js
+// ../../node_modules/zod/v4/locales/zh-CN.js
 var error59 = () => {
   const Sizable = {
     string: { unit: "\u5B57\u7B26", verb: "\u5305\u542B" },
@@ -13073,7 +13315,7 @@ function zh_CN_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/zh-TW.js
+// ../../node_modules/zod/v4/locales/zh-TW.js
 var error60 = () => {
   const Sizable = {
     string: { unit: "\u5B57\u5143", verb: "\u64C1\u6709" },
@@ -13186,7 +13428,7 @@ function zh_TW_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/locales/yo.js
+// ../../node_modules/zod/v4/locales/yo.js
 var error61 = () => {
   const Sizable = {
     string: { unit: "\xE0mi", verb: "n\xED" },
@@ -13299,7 +13541,7 @@ function yo_default() {
   };
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/registries.js
+// ../../node_modules/zod/v4/core/registries.js
 var _a2;
 var $output = /* @__PURE__ */ Symbol("ZodOutput");
 var $input = /* @__PURE__ */ Symbol("ZodInput");
@@ -13349,7 +13591,7 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/compile.js
+// ../../node_modules/zod/v4/core/compile.js
 var INVALID = Symbol.for("zod.compile.invalid");
 var FALLBACK_FLAG = Symbol.for("zod.compile.fallback");
 var ZodCompileAsyncError = class extends Error {
@@ -14951,7 +15193,7 @@ function generateTransformCheck(doc, ctx, schema, accessor) {
   return accessor;
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/api.js
+// ../../node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -16010,7 +16252,7 @@ function _stringFormat(Class2, format, fnOrRegex, _params = {}) {
   return inst;
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/to-json-schema.js
+// ../../node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key of Reflect.ownKeys(source)) {
@@ -16056,7 +16298,7 @@ function handleUnrepresentable(schema, ctx, json2, params, message) {
   return true;
 }
 function processSchema(schema, ctx, _params = { path: [], schemaPath: [] }) {
-  var _a3;
+  var _a4;
   const def = schema._zod.def;
   const seen = ctx.seen.get(schema);
   if (seen) {
@@ -16106,7 +16348,7 @@ function processSchema(schema, ctx, _params = { path: [], schemaPath: [] }) {
     delete result.schema.default;
   }
   if (ctx.io === "input" && "_prefault" in result.schema)
-    (_a3 = result.schema).default ?? (_a3.default = result.schema._prefault);
+    (_a4 = result.schema).default ?? (_a4.default = result.schema._prefault);
   delete result.schema._prefault;
   const _result = ctx.seen.get(schema);
   return _result.schema;
@@ -16540,7 +16782,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   return finalize(ctx, schema);
 };
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/json-schema-processors.js
+// ../../node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key, value) => {
   if (agg[key] === void 0 || value > agg[key])
     agg[key] = value;
@@ -17288,7 +17530,7 @@ function toJSONSchema(input2, params) {
   return finalize(ctx, input2);
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/json-schema-generator.js
+// ../../node_modules/zod/v4/core/json-schema-generator.js
 var JSONSchemaGenerator = class {
   /** @deprecated Access via ctx instead */
   get metadataRegistry() {
@@ -17366,10 +17608,10 @@ var JSONSchemaGenerator = class {
   }
 };
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/json-schema.js
+// ../../node_modules/zod/v4/core/json-schema.js
 var json_schema_exports = {};
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/schemas.js
+// ../../node_modules/zod/v4/classic/schemas.js
 var schemas_exports2 = {};
 __export(schemas_exports2, {
   ZodAny: () => ZodAny,
@@ -17550,7 +17792,7 @@ __export(schemas_exports2, {
   xor: () => xor
 });
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/checks.js
+// ../../node_modules/zod/v4/classic/checks.js
 var checks_exports2 = {};
 __export(checks_exports2, {
   endsWith: () => _endsWith,
@@ -17585,7 +17827,7 @@ __export(checks_exports2, {
   uppercase: () => _uppercase
 });
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/errors.js
+// ../../node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key, make) {
   Object.defineProperty(proto, key, {
@@ -17631,7 +17873,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/parse.js
+// ../../node_modules/zod/v4/classic/parse.js
 var parse2 = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync2 = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse2 = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -17645,7 +17887,7 @@ var safeDecode2 = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync2 = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync2 = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/schemas.js
+// ../../node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -19110,7 +19352,7 @@ function preprocess(fn, schema) {
   });
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/compat.js
+// ../../node_modules/zod/v4/classic/compat.js
 var ZodIssueCode = {
   invalid_type: "invalid_type",
   too_big: "too_big",
@@ -19136,7 +19378,7 @@ var ZodFirstPartyTypeKind;
 /* @__PURE__ */ (function(ZodFirstPartyTypeKind2) {
 })(ZodFirstPartyTypeKind || (ZodFirstPartyTypeKind = {}));
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/iso.js
+// ../../node_modules/zod/v4/classic/iso.js
 var iso_exports = {};
 __export(iso_exports, {
   ZodISODate: () => ZodISODate,
@@ -19161,7 +19403,7 @@ function duration2(params) {
   return _isoDuration(ZodISODuration, params);
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/from-json-schema.js
+// ../../node_modules/zod/v4/classic/from-json-schema.js
 var z = {
   ...schemas_exports2,
   ...checks_exports2,
@@ -19894,7 +20136,7 @@ function fromJSONSchema(schema, params) {
   return convertSchema(normalized, ctx);
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/core/visit.js
+// ../../node_modules/zod/v4/core/visit.js
 var RESOLVING = Symbol("z.visit/resolving");
 function visit(schema, fnOrHandlers) {
   const fn = typeof fnOrHandlers === "function" ? fnOrHandlers : (node2, rewritten) => {
@@ -20049,7 +20291,7 @@ function visit(schema, fnOrHandlers) {
   return run(schema);
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/deep-partial.js
+// ../../node_modules/zod/v4/classic/deep-partial.js
 function deepPartial(schema) {
   return visit(schema, {
     object: (s) => s.partial(),
@@ -20061,7 +20303,7 @@ function deepPartial(schema) {
   });
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/in-out.js
+// ../../node_modules/zod/v4/classic/in-out.js
 function withChecks(side, checks) {
   if (!checks?.length)
     return side;
@@ -20091,7 +20333,7 @@ function output(schema) {
   });
 }
 
-// ../../../../../../sandbox/dsh-home/profiles/web/node_modules/zod/v4/classic/coerce.js
+// ../../node_modules/zod/v4/classic/coerce.js
 var coerce_exports = {};
 __export(coerce_exports, {
   bigint: () => bigint3,
@@ -20133,6 +20375,7 @@ var toolGroupsProjection = {
 };
 
 // src/index.ts
+init_catalog();
 var name = "enpoi-tool-groups";
 var inject = ["tools", "systemPrompt"];
 var Config = Schema.object({
@@ -20143,6 +20386,7 @@ var TOOL_GROUPS_MENU_ORDER = 2950;
 var CHANGE_EVENT = "tool-groups/change";
 var PRESET_SELECTED_EVENT = "agent-preset/selected";
 var liveAgentRestrictions = /* @__PURE__ */ new Map();
+var liveContextScopes = /* @__PURE__ */ new Map();
 function restrictionKeyOf(agent) {
   const id = agent.session?.id;
   return typeof id === "string" && id.length > 0 ? id : void 0;
@@ -20288,8 +20532,8 @@ function mount(ctx, config2, seams) {
   ctx.on("tools/change", () => {
     toolRoster = null;
   });
-  const textLocale = () => localeFromPreference(readSettingsDocument(settings, "locale")?.["preference"]);
-  const catalog = () => resolveToolGroups(readOrchestrationDocument(settings), {
+  const textLocale = () => localeFromPreference(readSettingsDocument2(settings, "locale")?.["preference"]);
+  const catalog = () => resolveToolGroups(readOrchestrationDocument2(settings), {
     roster: knownToolNames(),
     locale: textLocale(),
     warn: (message) => {
@@ -20298,7 +20542,7 @@ function mount(ctx, config2, seams) {
       ctx.logger?.warn(`enpoi-tool-groups: ${message}`);
     }
   });
-  const seatOfAgent = (agent) => {
+  const seatOfAgent2 = (agent) => {
     try {
       const events = agent.session.ownEvents?.() ?? [];
       for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -20315,7 +20559,7 @@ function mount(ctx, config2, seams) {
     if (projections === null) return null;
     try {
       const state = projections.stateOf(agent.session, "toolGroups");
-      return state?.attached ?? preAttachFor(groups, seatOfAgent(agent));
+      return state?.attached ?? preAttachFor(groups, seatOfAgent2(agent));
     } catch {
       return null;
     }
@@ -20392,7 +20636,7 @@ function mount(ctx, config2, seams) {
       const appliedSet = new Set(state?.applied ?? []);
       const durable = state === void 0 ? null : plannedAttached(state.agent, groups);
       const pending = durable?.filter((groupId) => !appliedSet.has(groupId)) ?? [];
-      return renderMenuText(groups, appliedSet, pending, seatOfAgent(context.scope));
+      return renderMenuText(groups, appliedSet, pending, seatOfAgent2(context.scope));
     }
   });
   ctx.tools.register({
@@ -20426,16 +20670,8 @@ function mount(ctx, config2, seams) {
       const applied = state.applied ?? [];
       const durable = plannedAttached(agent, groups);
       const attached = durable ?? applied;
-      const seat2 = seatOfAgent(agent);
-      const rows = groups.groups.filter((group) => group.mode === "on-demand" && group.enabled && groupVisibleTo(group, seat2)).map((group) => ({
-        id: group.id,
-        label: group.label,
-        purpose: group.purpose,
-        mode: group.mode,
-        enabled: group.enabled,
-        attached: attached.includes(group.id),
-        members: [...group.members]
-      }));
+      const seat2 = seatOfAgent2(agent);
+      const rows = toolGroupRows(groups, attached, seat2);
       if (action === "list") {
         return { ok: true, action, group: "", attached: [...attached], groups: rows, reason: "" };
       }
@@ -20462,10 +20698,121 @@ function mount(ctx, config2, seams) {
   const membership = resolved.groups.map((group) => `${group.id}${group.enabled ? "" : "(disabled)"}=${group.members.join("|") || "(none)"}`).join(" ");
   log(`[enpoi-tool-groups] effective membership (seat=${seat}): ${membership}
 `);
+  const controlHandler = async (agent, selection) => {
+    if (agent.session.header.agentPreset !== seat) {
+      throw new Error(`tool group control is not available for preset ${JSON.stringify(agent.session.header.agentPreset ?? "default")}`);
+    }
+    const groups = catalog();
+    const durable = plannedAttached(agent, groups);
+    if (durable === null) throw new Error("tool groups are unavailable in this session");
+    const previous = [...durable];
+    let attached = new Set(durable);
+    const sessionSeat = seatOfAgent2(agent);
+    for (const groupId of selection.attach ?? []) {
+      const planned = planGroupAction(groups, attached, "attach", groupId, sessionSeat);
+      if (!planned.ok) throw new Error(planned.reason);
+      attached = new Set(planned.attached);
+    }
+    for (const groupId of selection.detach ?? []) {
+      const planned = planGroupAction(groups, attached, "detach", groupId, sessionSeat);
+      if (!planned.ok) throw new Error(planned.reason);
+      attached = new Set(planned.attached);
+    }
+    const final = groups.groups.filter((group) => attached.has(group.id)).map((group) => group.id);
+    const deny = denyNames(groups, attached);
+    let probe;
+    try {
+      if (deny.length > 0) probe = installer.install(agent, deny);
+    } finally {
+      probe?.();
+    }
+    agent.session.append(CHANGE_EVENT, { attached: final }, { ignorable: true });
+    const state = ensure(agent);
+    const applied = state?.applied;
+    if (applied === null || applied === void 0 || applied.length !== final.length || applied.some((id, index) => id !== final[index])) {
+      try {
+        agent.session.append(CHANGE_EVENT, { attached: previous }, { ignorable: true });
+        safeEnsure(agent);
+      } catch (error62) {
+        throw new Error(`tool group filter failed to install and could not be reverted: ${String(error62)}`);
+      }
+      throw new Error("tool group filter failed to install for the requested set");
+    }
+    return { attached: final };
+  };
+  const controlRegistry = globalThis[Symbol.for("dsh.enpoi.toolGroupControl")] ??= /* @__PURE__ */ new WeakMap();
+  const controlRoot = toolGroupControlRoot(ctx);
+  const handlers = controlRegistry.get(controlRoot) ?? /* @__PURE__ */ new Map();
+  handlers.set(seat, controlHandler);
+  controlRegistry.set(controlRoot, handlers);
+  if (ctx.get("typert") !== void 0) {
+    void Promise.resolve().then(() => (init_remote(), remote_exports)).then((remote) => {
+      try {
+        remote.mountToolGroupsRemote(controlRoot);
+      } catch (error62) {
+        ctx.logger?.warn(`enpoi-tool-groups: toolGroups remote mount failed: ${String(error62)}`);
+      }
+    }).catch((error62) => {
+      ctx.logger?.warn(`enpoi-tool-groups: toolGroups remote module failed to load: ${String(error62)}`);
+    });
+  }
+  const contextHandler = async (agent, fields, record2 = true) => {
+    if (agent.session.header.agentPreset !== seat) {
+      throw new Error(`session context is not available for preset ${JSON.stringify(agent.session.header.agentPreset ?? "default")}`);
+    }
+    const key = restrictionKeyOf(agent);
+    if (key === void 0) throw new Error("session context requires an identified agent");
+    let personaText;
+    if (fields.persona !== void 0) {
+      const role = listRoleRegistry(ctx.get("settings"))[fields.persona];
+      if (role === void 0 || role.persona === void 0 || role.persona.trim() === "") {
+        throw new Error(`persona ${JSON.stringify(fields.persona)} is not an available role persona`);
+      }
+      personaText = role.persona;
+    }
+    const previous = liveContextScopes.get(key);
+    const scope = createScope(ctx, agent);
+    const disposers = [];
+    let committed = false;
+    try {
+      if (personaText !== void 0) {
+        disposers.push(scope.ctx.systemPrompt.section({ name: "peer:persona", order: 10210, text: personaText }));
+      }
+      if (fields.systemAppend !== void 0) {
+        disposers.push(scope.ctx.systemPrompt.section({ name: "peer:system-append", order: 10250, text: fields.systemAppend }));
+      }
+      if (record2) {
+        agent.session.append("peer/session-context", {
+          ...fields.systemAppend === void 0 ? {} : { systemAppend: fields.systemAppend },
+          ...fields.persona === void 0 ? {} : { persona: fields.persona }
+        }, { ignorable: true });
+      }
+      committed = true;
+    } finally {
+      if (!committed) {
+        for (const dispose of disposers) dispose();
+        void scope.dispose();
+      }
+    }
+    liveContextScopes.set(key, {
+      dispose: () => {
+        for (const dispose of disposers) dispose();
+        void scope.dispose();
+        liveContextScopes.delete(key);
+      }
+    });
+    previous?.dispose();
+  };
+  const contextRegistry = globalThis[Symbol.for("dsh.enpoi.peerSessionContext")] ??= /* @__PURE__ */ new WeakMap();
+  const contextHandlers = contextRegistry.get(controlRoot) ?? /* @__PURE__ */ new Map();
+  contextHandlers.set(seat, contextHandler);
+  contextRegistry.set(controlRoot, contextHandlers);
   ctx.on("agent/created", ({ agent }) => {
     safeEnsure(agent);
   });
   ctx.on("agent/disposed", ({ agent }) => {
+    const contextKey = restrictionKeyOf(agent);
+    if (contextKey !== void 0) liveContextScopes.get(contextKey)?.dispose();
     const state = states.get(agent.session.id);
     if (state === void 0) return;
     state.restriction?.();
@@ -20475,7 +20822,7 @@ function mount(ctx, config2, seams) {
   });
   const metaDisabled = () => {
     try {
-      const document = readOrchestrationDocument(settings);
+      const document = readOrchestrationDocument2(settings);
       const capabilities = document?.["capabilities"];
       return capabilities?.tools?.[TOOL_GROUPS_TOOL] === false;
     } catch {
@@ -20490,7 +20837,7 @@ function mount(ctx, config2, seams) {
     const agent = exec.agent;
     const groupId = parsed.group;
     if (agent === void 0 || groupId === void 0 || groupId.length === 0) return void 0;
-    const declared = preAttachFor(catalog(), seatOfAgent(agent));
+    const declared = preAttachFor(catalog(), seatOfAgent2(agent));
     return declared.includes(groupId) ? { kind: "allow" } : void 0;
   };
   const groupCallHint = (exec) => {
@@ -20552,5 +20899,6 @@ export {
   renderMenuText,
   resolveToolGroups,
   seatOfDescriptorLabel,
+  toolGroupRows,
   toolGroupsProjection
 };

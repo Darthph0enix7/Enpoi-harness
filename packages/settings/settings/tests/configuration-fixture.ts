@@ -13,7 +13,16 @@ import DefaultModel from '@deepseek-ai/dsh-agent-default-model'
 import Settings from '../src/index.ts'
 
 export async function configurationFixture(
-  options: { schema?: z; apply?: (ctx: Context, config: unknown) => void; hmr?: boolean; overlay?: string } = {},
+  options: {
+    schema?: z
+    apply?: (ctx: Context, config: unknown) => void
+    hmr?: boolean
+    overlay?: string
+    /** Extra rows inserted into the fixture bundle (for namespaced import tests). */
+    extraEntries?: readonly Record<string, unknown>[]
+    /** Extra loader builtins the extra rows resolve (e.g. `'cordis:llm-pi-ai'`). */
+    builtins?: Record<string, unknown>
+  } = {},
 ) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'settings-config-')))
   const dir = join(home, 'profiles', 'test')
@@ -29,6 +38,7 @@ export async function configurationFixture(
     { id: 'default-model', name: 'cordis:model', config: { provider: 'test', model: 'original' } },
     { id: 'first', name: 'cordis:probe', config: { ordinary: 'fixed', token: 'private' } },
     { id: 'second', name: 'cordis:probe', config: { ordinary: 'second' } },
+    ...(options.extraEntries ?? []),
   ] }]))
   writeFileSync(join(dir, 'cordis.yml'), '[]\n')
   const overlayPath = join(home, 'overlay.patch.yml')
@@ -48,6 +58,7 @@ export async function configurationFixture(
       ctx.provide('appReady', { onReady: (listener: () => void) => { listener(); return () => {} } })
       Object.assign(ctx.loader.builtins, {
         editor: ConfigEditor, settings: Settings, model: DefaultModel, probe: Probe,
+        ...(options.builtins ?? {}),
       })
     })
     onTestFinished(async () => { await ctx.fiber.dispose() })

@@ -44,7 +44,7 @@ async function readBearer(dir, uid, ref) {
     throw unavailable();
   }
 }
-function createHeaderProvider(config, get) {
+function createHeaderProvider(config, get, rootOf) {
   const uid = process.getuid?.();
   if (uid === void 0) throw new Error("Worker MCP credentials require POSIX file ownership");
   const dir = config.secretDir ?? dshHomePath("worker-secrets");
@@ -55,23 +55,41 @@ function createHeaderProvider(config, get) {
   return {
     async headersFor(sessionId, serverId) {
       if (sessionId === void 0 || serverId !== selectedServer) return void 0;
-      const before = get(sessionId);
+      const root = rootOf === void 0 ? sessionId : rootOf(sessionId);
+      if (root === void 0) return void 0;
+      const before = get(root);
       if (before === void 0 || before.revoked === true || before.expiresAt <= Date.now() || before.mcpEndpointId !== selectedServer || before.credentialRef === void 0) return void 0;
       const { credentialRef, jobId, fence } = before;
       if (!FILE_NAME.test(credentialRef) || !/^[!-~]+$/u.test(jobId) || !Number.isSafeInteger(fence) || fence <= 0) throw unavailable();
       const bearer = await readBearer(dir, uid, credentialRef);
       if (bearer === void 0) return void 0;
-      const current = get(sessionId);
+      const current = get(root);
       if (current === void 0 || current.revoked === true || current.expiresAt <= Date.now() || current.jobId !== jobId || current.fence !== fence || current.credentialRef !== credentialRef || current.mcpEndpointId !== selectedServer) return void 0;
       return { Authorization: `Bearer ${bearer}`, "X-Jarvis-Job-ID": jobId, "X-Jarvis-Job-Fence": String(fence) };
     }
   };
 }
 function apply(ctx, config) {
+  const rootOf = (sessionId) => {
+    const sessions = ctx.get("sessions");
+    const agents = ctx.get("agents");
+    let current = sessionId;
+    const seen = /* @__PURE__ */ new Set();
+    for (let depth = 0; depth < 32; depth += 1) {
+      if (seen.has(current)) return void 0;
+      seen.add(current);
+      const session = sessions?.get?.(current) ?? agents?.get?.(current)?.session;
+      if (session === void 0) return void 0;
+      const parent = session.header?.parentSession;
+      if (typeof parent !== "string" || parent === "") return current;
+      current = parent;
+    }
+    return void 0;
+  };
   ctx.provide("mcpHeaderProvider", createHeaderProvider(config, (sessionId) => {
     const bindings = ctx.get("peerJobBindings");
     return bindings?.get(sessionId);
-  }));
+  }, rootOf));
 }
 export {
   Config,

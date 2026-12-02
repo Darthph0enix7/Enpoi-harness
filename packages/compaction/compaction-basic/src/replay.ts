@@ -25,6 +25,7 @@ import type {
 } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SummarizationSourceRef } from './summarizer.ts'
+import { classifyUserMessageSource } from './authority.ts'
 
 /** Labels the deterministic public evidence written in place of a tool protocol. */
 const TOOL_CALL_LABEL = '[tool call evidence]'
@@ -191,33 +192,9 @@ function classifyAuthority(
       }
     case 'user/message': {
       const source = event.data.source
-      if (source.kind === 'compact-checkpoint') {
-        return {
-          text: 'generated compaction checkpoint (derived; never an operator anchor)',
-          conventional: false,
-          authorityClass: 'derived',
-        }
-      }
-      if (source.kind === 'user') {
-        if (source.participant?.kind === 'peer') {
-          return {
-            text: 'peer agent message (derived; never an operator anchor)',
-            conventional: false,
-            authorityClass: 'derived',
-          }
-        }
-        if (source.participant?.kind === 'human') {
-          return {
-            text: 'human operator instruction',
-            conventional: false,
-            authorityClass: 'operator',
-          }
-        }
-        return {
-          text: 'user-role message, actor unverified (task input, not a standing directive)',
-          conventional: true,
-          authorityClass: 'unverified-user',
-        }
+      const shared = classifyUserMessageSource(source)
+      if (shared !== undefined) {
+        return { text: shared.text, conventional: shared.conventional, authorityClass: shared.authorityClass }
       }
       const form = sourceForm(source)
       const formText = form === undefined ? '' : `, form ${form}`

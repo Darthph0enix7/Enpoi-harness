@@ -157,3 +157,13 @@ DEFAULT world; the agent's pulls are session-scoped and durable.
 
 - `dsh-compressor` stores crushed tool outputs under `$DSH_HOME/dsh-compressor/<sha256>` keyed solely by content hash. `enpoi-capabilities` observes `contextCompression/after` and `tools/post-execute` (excluding `read`/`glob`/`grep`/`write`/`edit`/`web_*`/`compressor_retrieve` and pre-existing locators) to record the originating session and its ancestor chain whenever the compressor emits a locator, and enforces ownership at both `tools/pre-execute` and `ctx.tools.guard` so only the emitting session, its ancestors, and its descendants may retrieve it; unauthorized, unknown, and malformed locators receive the same uniform refusal without revealing whether a hash exists elsewhere.
 - The ownership map (`2,048` hashes, `16` owners per hash, `1,024` parent links) persists atomically to `$DSH_HOME/enpoi-capabilities/compressor-ownership.json` so legitimate retrievals and multi-hop parent/child lineage survive restarts without adding a new `SessionEventMap` type or bumping `SESSION_FORMAT_VERSION`, while preserving `spill-policy` bounding and re-spilling.
+
+## Remote capability toggles
+
+`enpoiCapabilities/capabilityToggles` returns the global
+`enpoi-orchestration.capabilities.{tools,skills,mcp}` maps with the settings
+revision; `enpoiCapabilities/setCapabilityToggle(kind, id, enabled,
+expectedRevision?)` writes one toggle through the same revision-fenced
+`settings.mutate` op the Web drawer posts. Protected infrastructure ids cannot
+be disabled. The existing `enpoiCapabilities/*` MCP and override methods are
+unchanged.

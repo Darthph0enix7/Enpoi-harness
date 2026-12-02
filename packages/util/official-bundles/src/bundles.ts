@@ -23,6 +23,11 @@ export const PROFILE_TEMPLATES: Record<string, ProfileTemplate> = {
   'sdk-minimal': {
     bundles: ['@deepseek-ai/dsh-sdk-minimal'],
   },
+  // The terminal client: client-only, attaches to an existing Web Host, and
+  // never composes an agent, provider, session writer, or listener.
+  tui: {
+    bundles: ['@deepseek-ai/dsh-tui-app'],
+  },
 }
 
 /**

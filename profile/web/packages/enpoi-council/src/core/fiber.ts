@@ -7,10 +7,13 @@
  *   - I12 route pinning via personas at spawn
  *   - unconditional deny list (unknown names are no-ops)
  *
- * Evidence fencing (doc 54 §6): DEBATER fibers deny all retrieval tools —
- * their only ingress to facts is the NEED_EVIDENCE text protocol serviced by
- * the broker. BROKER children (explorer/librarian role) keep the research
- * surface and deny everything else.
+ * Evidence fencing (doc 54 §6, corrected Wave 9): the deliberation tier keeps
+ * the READ-ONLY research surface (read/glob/grep/read_image plus web_search/
+ * web_fetch and the custom research pair) so a seat can ground its own claims.
+ * Mutation, shell, fleet control-plane, MCP, tool-group and card surfaces stay
+ * denied. The broker remains available for a typed, cited NEED_EVIDENCE answer;
+ * a council that must deliberate broker-only can still opt into the full
+ * retrieval fence via `councilDenyList(..., { retrieval: false })`.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -102,7 +105,11 @@ export function estimateTokens(text: string): number {
 // run_code can run a program with direct filesystem/process effects, bounded
 // only by its OS sandbox.
 export const COUNCIL_DENIED_TOOLS = [
-  'send_message', 'wait_agent',
+  // Control-plane of the parent fleet never belongs to a deliberating seat.
+  // Upstream's one-row `tool-subagent-control` registers all four names, so
+  // naming only `send_message` (the fork's pre-merge denial) let `list_agents`
+  // and `interrupt_agent` leak into every council catalog after the merge.
+  'send_message', 'wait_agent', 'interrupt_agent', 'list_agents',
   'oracle_review', 'dispatch_task', 'subagent', 'subagent_fork', 'subagent_codex',
   'subagent_claude_code', 'edit', 'write', 'str_replace_editor',
   'plan_mode', 'goal', 'roundtable', 'chorus',
@@ -135,18 +142,40 @@ export const COUNCIL_DENIED_TOOLS = [
   // card or another session's Team tasks.
   'fast_report',
   'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
+  // Session/global tooling and review cards are root-session surfaces: a
+  // council seat must not re-shape its own catalog (the tool_groups meta-tool
+  // would let it attach peer/debug) or emit conversation cards.
+  'tool_groups', 'present',
+  // External MCP capabilities are not part of the deliberation protocol.
+  'mcp', 'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource',
 ]
 
-// Evidence fencing: deliberation seats additionally lose ALL retrieval tools.
-// Their only ingress to facts is the NEED_EVIDENCE protocol (doc 54 §6,
-// Oracle amendment #2 — no DECLARED_READ loophole).
-export const RETRIEVAL_TOOLS = ['read', 'glob', 'grep', 'read_image', 'web_search'] as const
+/**
+ * The web half of the retrieval surface. Wave 9 correction: D42 folded
+ * `web_fetch` and the fork's research pair into the seat fence as "retrieval
+ * holes", but deliberation MUST be able to research. The read-only web tools
+ * are restored to every council seat/referee/chair; the harness policy is
+ * "read-only + web_search (+ memory_search + todo)".
+ */
+export const WEB_RESEARCH_TOOLS = [
+  'web_search', 'web_fetch', 'custom_research-fetch', 'custom_research-verify',
+] as const
+
+/**
+ * The full retrieval surface. The broker child keeps all of it; it is also the
+ * set a `{ retrieval: false }` council fence removes from the deliberation
+ * tier. Upstream additions to retrieval belong here so the optional fence and
+ * the broker stay in agreement.
+ */
+export const RETRIEVAL_TOOLS = [
+  'read', 'glob', 'grep', 'read_image', ...WEB_RESEARCH_TOOLS,
+] as const
 
 /**
  * Tools every council fiber keeps regardless of fencing tier: the pinned
  * whiteboard. Seats are fenced off retrieval and mutation, but the board is
  * shared deliberation context — one seat records a finding the others read —
- * so it is subtracted from every deny composition (debaters, referee, broker,
+ * so it is subtracted from every deny composition (seats, referee, broker,
  * registered-council denies) and survives the seat hand-off.
  */
 export const COUNCIL_KEPT_TOOLS = [
@@ -155,24 +184,35 @@ export const COUNCIL_KEPT_TOOLS = [
 
 const isKeptTool = (name: string): boolean => (COUNCIL_KEPT_TOOLS as readonly string[]).includes(name)
 
-// Deliberation tier (seats, referee, chair) additionally loses ALL retrieval
-// tools AND `bash`. The operator-observed failure (2026-09-27): a referee
-// emitted its JSON through a `cat <<JSON` bash heredoc — the fiber result
-// capture reads assistant text only, so the pass was silently lost — and a
-// chair spent ~3 minutes shelling around for a ledger that never existed.
-// Neither role has any legitimate shell need; their only fact ingress is the
-// NEED_EVIDENCE broker. The broker tier keeps the research surface.
-export const DEBATER_DENIED_TOOLS = [...COUNCIL_DENIED_TOOLS, ...RETRIEVAL_TOOLS, 'bash'].filter(name => !isKeptTool(name))
+// Deliberation tier (seats, referee, chair) keeps the READ-ONLY research
+// surface — filesystem reads and the web tools — but additionally loses
+// `bash`. The operator-observed failure (2026-09-27): a referee emitted its
+// JSON through a `cat <<JSON` bash heredoc — the fiber result capture reads
+// assistant text only, so the pass was silently lost — and a chair spent ~3
+// minutes shelling around for a ledger that never existed. Neither role has a
+// legitimate shell need; `read` + `web_search` cover grounding, and the
+// NEED_EVIDENCE broker stays available. A council that must not touch
+// retrieval at all opts into `councilDenyList(..., { retrieval: false })`.
+export const DEBATER_DENIED_TOOLS = [...COUNCIL_DENIED_TOOLS, 'bash'].filter(name => !isKeptTool(name))
 
 /**
  * The deny list for one fiber: the base list plus every REGISTERED council's
  * tool id (settings-registered councils included), so a seat can never invoke
  * another council — the static list can only name the built-ins.
  * @param registeredCouncilTools - council ids that expose a tool right now.
+ * @param options - `retrieval: false` restores the strict broker-only fence
+ *   (every retrieval tool denied); omitted/true keeps the read-only research
+ *   surface for the deliberation tier.
  * @returns the deny names passed to the subagent toolFilter.
  */
-export function councilDenyList(registeredCouncilTools: readonly string[]): string[] {
-  return [...new Set([...DEBATER_DENIED_TOOLS, ...registeredCouncilTools.filter(id => id !== 'roundtable' && id !== 'chorus')])]
+export function councilDenyList(
+  registeredCouncilTools: readonly string[],
+  options: { readonly retrieval?: boolean } = {},
+): string[] {
+  const base = options.retrieval === false
+    ? [...DEBATER_DENIED_TOOLS, ...RETRIEVAL_TOOLS]
+    : DEBATER_DENIED_TOOLS
+  return [...new Set([...base, ...registeredCouncilTools.filter(id => id !== 'roundtable' && id !== 'chorus')])]
     .filter(name => !isKeptTool(name))
 }
 

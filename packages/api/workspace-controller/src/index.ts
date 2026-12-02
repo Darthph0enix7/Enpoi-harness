@@ -202,6 +202,31 @@ export class WorkspaceController extends TypertRemoteService {
   }
 
   /**
+   * Read the complete current Workspace projection in one call: registered
+   * Workspaces, their ordered Session membership, and the archived and pinned
+   * Session identities the sidebar needs. A non-owner receives only the
+   * Workspaces and Sessions `allows()` admits, matching `follow`'s baseline.
+   * @returns the filtered Workspace baseline.
+   */
+  @Remote('list')
+  list(): WorkspaceBaseline {
+    const access = this.ctx.remoteAccess
+    const value = this.feed.baseline()
+    return {
+      items: value.items
+        .filter(item => access.allows({ kind: 'workspace', id: item.workspaceId }))
+        .map(item => ({
+          ...item,
+          sessionIds: item.sessionIds.filter(sessionId => access.allows({ kind: 'session', id: sessionId })),
+        })),
+      archivedSessionIds: value.archivedSessionIds
+        .filter(sessionId => access.allows({ kind: 'session', id: sessionId })),
+      pinnedSessionIds: value.pinnedSessionIds
+        .filter(sessionId => access.allows({ kind: 'session', id: sessionId })),
+    }
+  }
+
+  /**
    * Stream a complete Workspace baseline followed by ordered increments. A
    * non-owner receives only the Workspaces and Sessions `allows()` admits.
    * When a delivered Workspace is no longer admitted at its next change or

@@ -436,8 +436,8 @@ function isCheckpointMessage(data: { readonly source?: { readonly kind?: string 
  * Whether one user message may consume a leading pin slot. A legacy session
  * recorded human prompts without a participant, so a `user` producer without a
  * peer participant stays pinnable; an upgrade must never silently unpin the
- * original instruction. Authority classification is stricter and requires an
- * authenticated human participant.
+ * original instruction. This preservation rule is not an authority check;
+ * replay classifies authority separately.
  * @param data - the user message's durable data.
  * @returns whether the message keeps the existing leading-pin behavior.
  */

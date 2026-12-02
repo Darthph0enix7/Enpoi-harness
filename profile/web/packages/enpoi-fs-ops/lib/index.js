@@ -1,4 +1,136 @@
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __typeError = (msg) => {
+  throw TypeError(msg);
+};
+var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+};
+var __export = (target, all) => {
+  for (var name2 in all)
+    __defProp(target, name2, { get: all[name2], enumerable: true });
+};
+var __decoratorStart = (base) => [, , , __create(base?.[__knownSymbol("metadata")] ?? null)];
+var __decoratorStrings = ["class", "method", "getter", "setter", "accessor", "field", "value", "get", "set"];
+var __expectFn = (fn) => fn !== void 0 && typeof fn !== "function" ? __typeError("Function expected") : fn;
+var __decoratorContext = (kind, name2, done, metadata, fns) => ({ kind: __decoratorStrings[kind], name: name2, metadata, addInitializer: (fn) => done._ ? __typeError("Already initialized") : fns.push(__expectFn(fn || null)) });
+var __decoratorMetadata = (array, target) => __defNormalProp(target, __knownSymbol("metadata"), array[3]);
+var __runInitializers = (array, flags, self, value) => {
+  for (var i = 0, fns = array[flags >> 1], n = fns && fns.length; i < n; i++) flags & 1 ? fns[i].call(self) : value = fns[i].call(self, value);
+  return value;
+};
+var __decorateElement = (array, flags, name2, decorators, target, extra) => {
+  var fn, it, done, ctx, access, k = flags & 7, s = !!(flags & 8), p = !!(flags & 16);
+  var j = k > 3 ? array.length + 1 : k ? s ? 1 : 2 : 0, key = __decoratorStrings[k + 5];
+  var initializers = k > 3 && (array[j - 1] = []), extraInitializers = array[j] || (array[j] = []);
+  var desc = k && (!p && !s && (target = target.prototype), k < 5 && (k > 3 || !p) && __getOwnPropDesc(k < 4 ? target : { get [name2]() {
+    return __privateGet(this, extra);
+  }, set [name2](x) {
+    return __privateSet(this, extra, x);
+  } }, name2));
+  k ? p && k < 4 && __name(extra, (k > 2 ? "set " : k > 1 ? "get " : "") + name2) : __name(target, name2);
+  for (var i = decorators.length - 1; i >= 0; i--) {
+    ctx = __decoratorContext(k, name2, done = {}, array[3], extraInitializers);
+    if (k) {
+      ctx.static = s, ctx.private = p, access = ctx.access = { has: p ? (x) => __privateIn(target, x) : (x) => name2 in x };
+      if (k ^ 3) access.get = p ? (x) => (k ^ 1 ? __privateGet : __privateMethod)(x, target, k ^ 4 ? extra : desc.get) : (x) => x[name2];
+      if (k > 2) access.set = p ? (x, y) => __privateSet(x, target, y, k ^ 4 ? extra : desc.set) : (x, y) => x[name2] = y;
+    }
+    it = (0, decorators[i])(k ? k < 4 ? p ? extra : desc[key] : k > 4 ? void 0 : { get: desc.get, set: desc.set } : target, ctx), done._ = 1;
+    if (k ^ 4 || it === void 0) __expectFn(it) && (k > 4 ? initializers.unshift(it) : k ? p ? extra = it : desc[key] = it : target = it);
+    else if (typeof it !== "object" || it === null) __typeError("Object expected");
+    else __expectFn(fn = it.get) && (desc.get = fn), __expectFn(fn = it.set) && (desc.set = fn), __expectFn(fn = it.init) && initializers.unshift(fn);
+  }
+  return k || __decoratorMetadata(array, target), desc && __defProp(target, name2, desc), p ? k ^ 4 ? extra : desc : target;
+};
+var __accessCheck = (obj, member, msg) => member.has(obj) || __typeError("Cannot " + msg);
+var __privateIn = (member, obj) => Object(obj) !== obj ? __typeError('Cannot use the "in" operator on this value') : member.has(obj);
+var __privateGet = (obj, member, getter) => (__accessCheck(obj, member, "read from private field"), getter ? getter.call(obj) : member.get(obj));
+var __privateSet = (obj, member, value, setter) => (__accessCheck(obj, member, "write to private field"), setter ? setter.call(obj, value) : member.set(obj, value), value);
+var __privateMethod = (obj, member, method) => (__accessCheck(obj, member, "access private method"), method);
+
+// src/errors.ts
+var FsOpsError;
+var init_errors = __esm({
+  "src/errors.ts"() {
+    "use strict";
+    FsOpsError = class extends Error {
+      constructor(code, message, status = 400) {
+        super(message);
+        this.code = code;
+        this.status = status;
+      }
+    };
+  }
+});
+
+// src/remote.ts
+var remote_exports = {};
+__export(remote_exports, {
+  SidebarFilesService: () => SidebarFilesService,
+  mountSidebarFilesRemote: () => mountSidebarFilesRemote
+});
+import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
+function mountSidebarFilesRemote(ctx, dispatch) {
+  if (ctx.get("typert") === void 0) return;
+  ctx.plugin(SidebarFilesService, dispatch);
+}
+var _write_dec, _stat_dec, _read_dec, _tree_dec, _a, _init, SidebarFilesService;
+var init_remote = __esm({
+  "src/remote.ts"() {
+    "use strict";
+    init_errors();
+    SidebarFilesService = class extends (_a = TypertRemoteService, _tree_dec = [Remote("tree")], _read_dec = [Remote("read")], _stat_dec = [Remote("stat")], _write_dec = [Remote("write")], _a) {
+      /**
+       * @param ctx - owning Host Context.
+       * @param dispatch - the live `/sidebar/fsops` handler table bound to this plugin instance.
+       */
+      constructor(ctx, dispatch) {
+        super(ctx, "sidebarFilesRemote", { namespace: "sidebarFiles" });
+        this.dispatch = dispatch;
+        __runInitializers(_init, 5, this);
+      }
+      tree(request) {
+        return this.run("fs.tree", request);
+      }
+      read(request) {
+        return this.run("fs.read", request);
+      }
+      stat(request) {
+        return this.run("fs.stat", request);
+      }
+      write(request) {
+        return this.run("fs.write", request);
+      }
+      async run(method, payload) {
+        try {
+          return await this.dispatch(method, payload);
+        } catch (error) {
+          if (!(error instanceof FsOpsError)) throw error;
+          if (error.status === 404) throw new RemoteError("fs/not-found", error.message, { reason: error.code });
+          if (error.status === 403) throw new RemoteError("fs/forbidden", error.message, { reason: error.code });
+          if (error.status === 409) throw new RemoteError("fs/conflict", error.message, { reason: error.code });
+          throw new RemoteError("gateway/bad-request", error.message, {});
+        }
+      }
+    };
+    _init = __decoratorStart(_a);
+    __decorateElement(_init, 1, "tree", _tree_dec, SidebarFilesService);
+    __decorateElement(_init, 1, "read", _read_dec, SidebarFilesService);
+    __decorateElement(_init, 1, "stat", _stat_dec, SidebarFilesService);
+    __decorateElement(_init, 1, "write", _write_dec, SidebarFilesService);
+    __decoratorMetadata(_init, SidebarFilesService);
+  }
+});
+
 // src/index.ts
+init_errors();
+init_errors();
 import Schema from "@deepseek-ai/schemastery";
 import { join, dirname, basename, resolve, isAbsolute, relative } from "node:path";
 import { mkdir, rename, stat, writeFile, rm, open, readFile, readdir } from "node:fs/promises";
@@ -494,13 +626,6 @@ function isTrustedRequest(req, trustedHosts) {
     }
   });
 }
-var FsOpsError = class extends Error {
-  constructor(code, message, status = 400) {
-    super(message);
-    this.code = code;
-    this.status = status;
-  }
-};
 function requireString(payload, key) {
   const record = payload;
   const value = record?.[key];
@@ -530,6 +655,12 @@ function requireWorkspacePath(payload, sessions, key = "path") {
   const raw = requireString(payload, key);
   if (isAbsolute(raw)) return resolve(raw);
   return resolve(cwdOf(payload, sessions), raw);
+}
+function optionalWorkspacePath(payload, sessions, key = "path") {
+  const record = payload;
+  const raw = record?.[key];
+  if (typeof raw !== "string" || raw === "") return resolve(cwdOf(payload, sessions));
+  return requireWorkspacePath(payload, sessions, key);
 }
 function requireValidName(name2) {
   if (name2 === "" || name2 === "." || name2 === ".." || name2.includes("/") || name2.includes("\\")) {
@@ -575,6 +706,10 @@ function cwdOf(payload, sessions) {
     throw new FsOpsError("fs-error", "no working directory for this session", 400);
   }
   return cwd;
+}
+function insideWorkspace(cwd, path) {
+  const rel = relative(resolve(cwd), resolve(path));
+  return rel === "" || !rel.startsWith("..") && !isAbsolute(rel);
 }
 function apply(ctx, config) {
   const sessions = ctx.get("sessions");
@@ -673,6 +808,28 @@ function apply(ctx, config) {
       const document = settingsDocument(ctx);
       if (document === void 0 || !insideSettingsRoot(document, path)) {
         throw new FsOpsError("fs-error", `"${path}" is outside the settings document directory`, 400);
+      }
+      let dirents;
+      try {
+        dirents = await readdir(path, { withFileTypes: true });
+      } catch (error) {
+        if (error.code === "ENOENT") {
+          throw new FsOpsError("not-found", `"${path}" does not exist`, 404);
+        }
+        throw new FsOpsError("fs-error", `cannot list "${path}": ${error instanceof Error ? error.message : String(error)}`, 400);
+      }
+      const entries = dirents.slice(0, MAX_LIST_ENTRIES).map((dirent) => {
+        if (dirent.isDirectory()) return { name: dirent.name, type: "directory" };
+        if (dirent.isFile()) return { name: dirent.name, type: "file" };
+        return { name: dirent.name, type: "other" };
+      });
+      return { path, entries, truncated: dirents.length > MAX_LIST_ENTRIES };
+    },
+    "fs.tree": async (payload) => {
+      const cwd = cwdOf(payload, sessions);
+      const path = optionalWorkspacePath(payload, sessions);
+      if (!insideWorkspace(cwd, path)) {
+        throw new FsOpsError("fs-error", `"${path}" is outside the session workspace`, 403);
       }
       let dirents;
       try {
@@ -997,9 +1154,25 @@ function apply(ctx, config) {
       }
     });
   }, "dsh-enpoi-fs-ops: /sidebar/fsops routes");
+  if (ctx.get("typert") !== void 0) {
+    void Promise.resolve().then(() => (init_remote(), remote_exports)).then((remote) => {
+      try {
+        remote.mountSidebarFilesRemote(ctx, async (method, payload) => {
+          const handler = api[method];
+          if (handler === void 0) throw new FsOpsError("not-found", `unknown fsops method "${method}"`, 404);
+          return await handler(payload);
+        });
+      } catch (error) {
+        ctx.logger?.warn?.(`enpoi-fs-ops: sidebarFiles remote mount failed: ${String(error)}`);
+      }
+    }).catch((error) => {
+      ctx.logger?.warn?.(`enpoi-fs-ops: sidebarFiles remote module failed to load: ${String(error)}`);
+    });
+  }
 }
 export {
   Config,
+  FsOpsError,
   apply,
   inject,
   name

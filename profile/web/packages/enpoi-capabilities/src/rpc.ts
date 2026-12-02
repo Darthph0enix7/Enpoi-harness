@@ -8,11 +8,41 @@
  * (dynamically, like the mcp-client mount above it).
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import {
   mcpToolNames, registeredToolNames, removeMcpServerFenced,
-  type McpCatalogSettings, type McpToolsView, type RegisteredToolsView,
+  type McpCatalogSettings, type McpToolsView, type RegisteredToolsView, type SettingsPathOp,
 } from './mcp-tools'
+import { TOGGLE_PROTECTED_CAPABILITIES, type CapabilitiesState } from './types'
+
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface RemoteErrorDetailsMap {
+    /** A protected infrastructure/core capability cannot be switched off. */
+    'capability/protected': { readonly kind: string; readonly id: string }
+  }
+}
+
+/** The orchestration namespace every capability toggle lives in. */
+const ORCHESTRATION_NS = 'enpoi-orchestration'
+
+/** Capability map names accepted by the toggle writer. */
+export type CapabilityToggleKind = 'tools' | 'skills' | 'mcp'
+
+/** Current capability toggles plus the namespace revision they were read at. */
+export interface CapabilityTogglesValue {
+  readonly capabilities: CapabilitiesState
+  /** Settings revision for the conditional write; absent when the service has none. */
+  readonly revision?: number
+}
+
+/** One capability toggle write result. */
+export interface CapabilityToggleResult {
+  readonly ok: boolean
+  /** Fresh namespace revision after a successful write. */
+  readonly revision?: number
+  /** Refusal or conflict detail on failure. */
+  readonly reason?: string
+}
 
 /** The live tool registry as this RPC reads it. */
 interface ToolSchemaSource {
@@ -70,6 +100,91 @@ export class EnpoiCapabilitiesService extends TypertRemoteService {
       // Advisory read: an unavailable registry must not fail the settings page.
       return { tools: [] }
     }
+  }
+
+  /**
+   * The capability toggles the Web Capabilities drawer renders: the global
+   * `enpoi-orchestration.capabilities` maps plus the namespace revision the
+   * drawer's revision-fenced writes use. Failure posture is fail-open: an
+   * absent settings service answers empty maps without a revision.
+   * @returns the global tool/skill/MCP toggles and their settings revision.
+   */
+  @Remote
+  async capabilityToggles(): Promise<CapabilityTogglesValue> {
+    try {
+      const descriptor = this.orchestrationDescriptor()
+      const value = descriptor?.value as { capabilities?: Partial<CapabilitiesState> } | undefined
+      const capabilities = value?.capabilities
+      return {
+        capabilities: {
+          tools: { ...(capabilities?.tools ?? {}) },
+          skills: { ...(capabilities?.skills ?? {}) },
+          mcp: { ...(capabilities?.mcp ?? {}) },
+        },
+        ...(descriptor?.revision === undefined ? {} : { revision: descriptor.revision }),
+      }
+    } catch {
+      return { capabilities: { tools: {}, skills: {}, mcp: {} } }
+    }
+  }
+
+  /**
+   * Toggle one global capability in `enpoi-orchestration.capabilities.<kind>.<id>`
+   * with the same revision-fenced `settings.mutate` op the Web drawer posts.
+   * A protected infrastructure capability is never disabled. A stale
+   * `expectedRevision` re-reads and retries; a changed id is never silently
+   * overwritten.
+   * @param kind - target map (`tools`, `skills`, or `mcp`).
+   * @param id - capability id inside that map.
+   * @param enabled - the new boolean value.
+   * @param expectedRevision - revision the caller read; absent re-reads before writing.
+   * @returns whether the write landed, the fresh revision, or the refusal reason.
+   */
+  @Remote
+  async setCapabilityToggle(
+    kind: CapabilityToggleKind,
+    id: string,
+    enabled: boolean,
+    expectedRevision?: number,
+  ): Promise<CapabilityToggleResult> {
+    if (kind !== 'tools' && kind !== 'skills' && kind !== 'mcp') {
+      return { ok: false, reason: `unknown capability map "${String(kind)}"` }
+    }
+    if (id === '') return { ok: false, reason: 'missing capability id' }
+    if (!enabled && TOGGLE_PROTECTED_CAPABILITIES.has(id)) {
+      throw new RemoteError(
+        'capability/protected',
+        `capability "${id}" is protected and cannot be disabled`,
+        { kind, id },
+      )
+    }
+    const settings = this.ctx.get('settings') as McpCatalogSettings | undefined
+    if (settings?.mutate === undefined) {
+      return { ok: false, reason: 'the settings service is unavailable' }
+    }
+    let revision = expectedRevision
+    const ops: SettingsPathOp[] = [{ op: 'set', path: ['capabilities', kind, id], value: enabled }]
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (revision === undefined) revision = this.orchestrationDescriptor()?.revision
+      try {
+        await settings.mutate(ORCHESTRATION_NS, ops, revision)
+        const fresh = this.orchestrationDescriptor()?.revision
+        return { ok: true, ...(fresh === undefined ? {} : { revision: fresh }) }
+      } catch (error) {
+        if (isSettingsConflict(error) && attempt < 2) {
+          revision = undefined
+          continue
+        }
+        return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+      }
+    }
+    return { ok: false, reason: 'settings write conflicted repeatedly' }
+  }
+
+  /** The live `enpoi-orchestration` descriptor this service reads and fences against. */
+  private orchestrationDescriptor(): { ns: string; revision?: number; value?: unknown } | undefined {
+    const settings = this.ctx.get('settings') as McpCatalogSettings | undefined
+    return settings?.describe?.().find((entry: { ns: string }) => entry.ns === ORCHESTRATION_NS)
   }
 
   /**
@@ -209,6 +324,16 @@ export class EnpoiCapabilitiesService extends TypertRemoteService {
     const settings = this.ctx.get('settings') as McpCatalogSettings | undefined
     return await removeMcpServerFenced(settings, id)
   }
+}
+
+/**
+ * Whether a settings failure is the service's stale-revision refusal.
+ * @param error - error thrown by `settings.mutate`.
+ * @returns true for either conflict spelling.
+ */
+function isSettingsConflict(error: unknown): boolean {
+  const code = (error as { code?: string } | undefined)?.code
+  return code === 'SETTINGS_CONFLICT' || code === 'settings/conflict'
 }
 
 /**

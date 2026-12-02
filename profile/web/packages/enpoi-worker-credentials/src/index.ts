@@ -29,6 +29,7 @@ interface HeaderProvider {
 }
 
 type BindingLookup = (sessionId: string) => WorkerBinding | undefined
+type RootResolver = (sessionId: string) => string | undefined
 
 /** Cordis plugin name. */
 export const name = 'enpoi-worker-credentials'
@@ -84,7 +85,7 @@ async function readBearer(dir: string, uid: number, ref: string): Promise<string
  * @param get - read the current peer job binding for a session.
  * @returns the host-only MCP header provider.
  */
-export function createHeaderProvider(config: Config, get: BindingLookup): HeaderProvider {
+export function createHeaderProvider(config: Config, get: BindingLookup, rootOf?: RootResolver): HeaderProvider {
   const uid = process.getuid?.()
   if (uid === undefined) throw new Error('Worker MCP credentials require POSIX file ownership')
   const dir = config.secretDir ?? dshHomePath('worker-secrets')
@@ -95,14 +96,18 @@ export function createHeaderProvider(config: Config, get: BindingLookup): Header
   return {
     async headersFor(sessionId, serverId) {
       if (sessionId === undefined || serverId !== selectedServer) return undefined
-      const before = get(sessionId)
+      // A descendant may call hub tools under its owning root's fence; an
+      // unknown lineage is refused rather than guessed.
+      const root = rootOf === undefined ? sessionId : rootOf(sessionId)
+      if (root === undefined) return undefined
+      const before = get(root)
       if (before === undefined || before.revoked === true || before.expiresAt <= Date.now()
         || before.mcpEndpointId !== selectedServer || before.credentialRef === undefined) return undefined
       const { credentialRef, jobId, fence } = before
       if (!FILE_NAME.test(credentialRef) || !/^[!-~]+$/u.test(jobId) || !Number.isSafeInteger(fence) || fence <= 0) throw unavailable()
       const bearer = await readBearer(dir, uid, credentialRef)
       if (bearer === undefined) return undefined
-      const current = get(sessionId)
+      const current = get(root)
       if (current === undefined || current.revoked === true || current.expiresAt <= Date.now()
         || current.jobId !== jobId || current.fence !== fence
         || current.credentialRef !== credentialRef || current.mcpEndpointId !== selectedServer) return undefined
@@ -117,8 +122,24 @@ export function createHeaderProvider(config: Config, get: BindingLookup): Header
  * @param config - secret directory and permitted endpoint.
  */
 export function apply(ctx: Context, config: Config): void {
+  const rootOf = (sessionId: string): string | undefined => {
+    const sessions = ctx.get('sessions') as { get?: (id: string) => { header?: { parentSession?: unknown } } | undefined } | undefined
+    const agents = ctx.get('agents') as { get?: (id: string) => { session?: { header?: { parentSession?: unknown } } } | undefined } | undefined
+    let current: string = sessionId
+    const seen = new Set<string>()
+    for (let depth = 0; depth < 32; depth += 1) {
+      if (seen.has(current)) return undefined
+      seen.add(current)
+      const session = sessions?.get?.(current) ?? agents?.get?.(current)?.session
+      if (session === undefined) return undefined
+      const parent = session.header?.parentSession
+      if (typeof parent !== 'string' || parent === '') return current
+      current = parent
+    }
+    return undefined
+  }
   ctx.provide('mcpHeaderProvider', createHeaderProvider(config, sessionId => {
     const bindings = ctx.get('peerJobBindings') as { get: BindingLookup } | undefined
     return bindings?.get(sessionId)
-  }))
+  }, rootOf))
 }

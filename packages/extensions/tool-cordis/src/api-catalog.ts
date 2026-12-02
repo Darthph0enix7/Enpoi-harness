@@ -3064,10 +3064,10 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: '@Remote(\'prompt\') async prompt(request: PeerPromptRequest, signal: AbortSignal): Promise<PeerPromptValue>',
-        description: 'Admit one queued peer turn into a paired Session with write-ahead payload-bound receipt persistence.',
-        parameters: [{ name: 'request', description: 'target, participant, dedupe id, text content, and hop telemetry.' }, { name: 'signal', description: 'carrier cancellation before prompt admission begins.' }],
+        description: 'Queue a prompt on a paired Session or steer its active turn, with a write-ahead receipt binding the request id to its payload.',
+        parameters: [{ name: 'request', description: 'target, participant, request id, delivery mode, content, and hop telemetry.' }, { name: 'signal', description: 'carrier cancellation before prompt admission begins.' }],
         returns: 'acceptance, incremented hop count, receipt metadata, and disposition.',
-        throws: ['{@link RemoteError} `peer/hop-limit` only when the pairing configures a ceiling; `peer/forbidden` with reason `budget` once the Session\'s token ceiling is reached; `peer/conflict` (`reason: \'request-id-reuse\'`) when `requestId` is reused with different content; `peer/unavailable` when the write-ahead receipt cannot be persisted.'],
+        throws: ['{@link RemoteError} on a hop, budget, or authority refusal; conflicting request id or stale work; or a failed receipt write.'],
       },
       {
         signature: '@Remote(\'receipt\') async receipt(request: PeerReceiptRequest): Promise<PeerReceiptValue>',
@@ -3103,10 +3103,40 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'relative path, exact byte length, SHA-256 over the returned bytes, and base64 content.',
       },
       {
+        signature: '@Remote(\'result\') async result(request: PeerResultRequest, signal: AbortSignal): Promise<PeerResultValue>',
+        description: 'Project the W7 result of one accepted prompt from committed Session state. Correlates the prompt receipt to its claimed turn; never uses the newest assistant line. Non-terminal, restarted, expired and revoked states return honest non-completion instead of inventing a final answer.',
+        parameters: [{ name: 'request', description: 'alias, accepted prompt request id, optional session assertion.' }, { name: 'signal', description: 'caller cancellation.' }],
+        returns: 'the terminal manifest, or a non-terminal running projection.',
+      },
+      {
+        signature: '@Remote(\'resultFetch\') resultFetch(request: PeerResultFetchRequest): PeerExportFetchValue',
+        description: 'Fetch one path only when a stored `peer.result` manifest for the same alias/request lists it. This fences artifact/final fetches to the result, not merely to the session export root.',
+        parameters: [{ name: 'request', description: 'alias, request id, listed path, optional byte cap.' }],
+        returns: 'exact bytes, byte length, and SHA-256 from the export file.',
+      },
+      {
         signature: '@Remote(\'cancel\') cancel(request: PeerCancelRequest): PeerCancelValue',
         description: 'Stop a paired Session and optionally discard the pairing\'s pending prompts.',
         parameters: [{ name: 'request', description: 'target, participant, and optional queue removal intent.' }],
         returns: 'acceptance, whether a turn was active, the immediate stop observation, and the number removed.',
+      },
+      {
+        signature: '@Remote(\'interrupt\') interrupt(request: PeerInterruptRequest): PeerInterruptValue',
+        description: 'Interrupt current work without dropping queued input, changing the job binding, or requesting process termination. Quiescence stays an observation; the durable session remains available for a follow-up.',
+        parameters: [{ name: 'request', description: 'target and participant.' }],
+        returns: 'the native stop request observation.',
+      },
+      {
+        signature: '@Remote(\'health\') health(request: PeerHealthRequest): PeerHealthValue',
+        description: 'Report authenticated health counts from local state without probing dependencies.',
+        parameters: [{ name: 'request', description: 'authorized pairing alias.' }],
+        returns: 'observed route and MCP health counts, with explicit no-observation flags.',
+      },
+      {
+        signature: '@Remote(\'progress\') async progress(request: PeerProgressRequest): Promise<PeerProgressValue>',
+        description: 'Read a bounded snapshot from committed Session events and projections without opening a stream or returning raw tool arguments or uncommitted chunks.',
+        parameters: [{ name: 'request', description: 'alias, optional session assertion, and row/text bounds.' }],
+        returns: 'recent tools, assistant previews, todos, goal progress, and the committed sequence.',
       },
       {
         signature: '@Remote(\'answer\') answer(request: PeerAnswerRequest): PeerAnswerValue',
@@ -3878,6 +3908,13 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'request', description: 'attached Session identity and the recent-tool-call budget.' }],
         returns: 'the bounded digest value.',
         throws: ['RemoteError `session/not-found` when no live Session owns the id.'],
+      },
+      {
+        signature: '@Remote(\'usage\') async usage(request: SessionUsageRequest): Promise<SessionUsageValue>',
+        description: 'Read one Session\'s cumulative provider token usage and report whether a currency cost can be projected. The Host\'s public surfaces expose no model price (pricing is adapter-owned catalogue metadata and recorded provider usage carries no billed amount), so the cost member is always an explicit `no-pricing-source` result; callers must not substitute a guessed figure.',
+        parameters: [{ name: 'request', description: 'Session identity to summarize.' }],
+        returns: 'provider token buckets when the Session is addressable, plus the explicit cost availability.',
+        throws: ['RemoteError `session/not-found` when neither a live nor a stored Session owns the id.'],
       },
       {
         signature: '@Remote(\'attachment\') attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue>',
@@ -5867,6 +5904,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the complete resulting pin set, most recently pinned first.',
       },
       {
+        signature: '@Remote(\'list\') list(): WorkspaceBaseline',
+        description: 'Read the complete current Workspace projection in one call: registered Workspaces, their ordered Session membership, and the archived and pinned Session identities the sidebar needs. A non-owner receives only the Workspaces and Sessions `allows()` admits, matching `follow`\'s baseline.',
+        parameters: [],
+        returns: 'the filtered Workspace baseline.',
+      },
+      {
         signature: '@Remote({ mode: \'stream\' }) async *follow(signal: AbortSignal): AsyncIterable<WorkspaceFollowFrame>',
         description: 'Stream a complete Workspace baseline followed by ordered increments. A non-owner receives only the Workspaces and Sessions `allows()` admits. When a delivered Workspace is no longer admitted at its next change or the next order change, the stream sends a `replace` frame with the complete filtered state instead of a `remove`, because a Client never resurrects a removed Workspace; a `remove` frame reports a deletion and reaches only a Client that received that Workspace.',
         parameters: [{ name: 'signal', description: 'generation cancellation.' }],
@@ -6664,6 +6707,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'parent', description: 'exact live Agent authorizing the cascade.' }, { name: 'window', description: 'process-local identity of this stop window, shared by repeat presses.' }],
   },
   {
+    name: 'subagent/stop-all-admission',
+    mode: 'emit',
+    signature: '\'subagent/stop-all-admission\'(parent: Agent): void',
+    summary: 'A user Stop-all was ACCEPTED for a parent, before its turn can end.',
+    description: 'A user Stop-all was ACCEPTED for a parent, before its turn can end. Opens the settlement park window synchronously at cancel admission so a child that settles during the cancel cascade is parked instead of waking/steering the parent it was just stopped with. Distinct from \'subagent/stop-all\', which also publishes the descendant cascade.',
+    parameters: [{ name: 'parent', description: 'exact live ordinary Agent whose Stop-all was accepted.' }],
+  },
+  {
     name: 'subagent/stop-idle-tree',
     mode: 'emit',
     signature: '\'subagent/stop-idle-tree\'(parent: Agent): void',
@@ -7116,6 +7167,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type ApiSessionAgentResult = {\n    readonly agent: Agent;\n} | {\n    readonly error: ApiSessionAgentError;\n};',
   },
   {
+    name: 'ApprovalOrigin',
+    declaration: 'export interface ApprovalOrigin {\n    readonly kind: \'child\';\n    readonly sessionId: string;\n    readonly rootSessionId?: string;\n    readonly label?: string;\n    readonly depth?: number;\n}',
+  },
+  {
     name: 'ApprovalOutcome',
     declaration: 'export type ApprovalOutcome = \'allowed-once\' | \'allowed-always\' | \'allowed-always-broad\' | \'rejected\' | \'cancelled\' | \'unavailable\';',
   },
@@ -7129,7 +7184,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ApprovalRequestEvent',
-    declaration: 'export interface ApprovalRequestEvent {\n    readonly agent: Agent;\n    readonly toolName: string;\n    readonly callId?: ToolCallId;\n    readonly reason?: string;\n    readonly displayReason?: {\n        readonly en: string;\n        readonly [locale: string]: string;\n    };\n    readonly broadAllow?: {\n        readonly label: string;\n    };\n    readonly recommendation?: ApprovalRecommendation;\n    readonly signal?: AbortSignal;\n}',
+    declaration: 'export interface ApprovalRequestEvent {\n    readonly agent: Agent;\n    readonly toolName: string;\n    readonly callId?: ToolCallId;\n    readonly reason?: string;\n    readonly displayReason?: {\n        readonly en: string;\n        readonly [locale: string]: string;\n    };\n    readonly broadAllow?: {\n        readonly label: string;\n    };\n    readonly recommendation?: ApprovalRecommendation;\n    readonly origin?: ApprovalOrigin;\n    readonly originCallId?: string;\n    readonly signal?: AbortSignal;\n}',
   },
   {
     name: 'ArchiveSessionOptions',
@@ -7169,7 +7224,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'AskUserQuestionRequestEvent',
-    declaration: 'export interface AskUserQuestionRequestEvent {\n    questions: AskUserQuestionItem[];\n    agent?: Agent;\n    signal?: AbortSignal;\n    wait?: {\n        callId: ToolCallId;\n        timed?: boolean;\n    };\n}',
+    declaration: 'export interface AskUserQuestionRequestEvent {\n    questions: AskUserQuestionItem[];\n    agent?: Agent;\n    origin?: UserQuestionOrigin;\n    sourceCallId?: ToolCallId;\n    signal?: AbortSignal;\n    wait?: {\n        callId: ToolCallId;\n        timed?: boolean;\n    };\n}',
   },
   {
     name: 'AssembleContext',
@@ -7181,7 +7236,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'AssembledSection',
-    declaration: 'export interface AssembledSection {\n    complete?: boolean;\n    replacement?: string;\n    retire?: boolean;\n    order: number;\n    name: string;\n    text: string;\n    interpolate?: boolean;\n}',
+    declaration: 'export interface AssembledSection {\n    complete?: boolean;\n    replacement?: string;\n    retire?: boolean;\n    order: number;\n    name: string;\n    text: string;\n    interpolate?: boolean;\n    omitWhenEmpty?: boolean;\n}',
   },
   {
     name: 'AssistantMessage',
@@ -8193,7 +8248,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'FinalizePeerInputReceipt',
-    declaration: 'export interface FinalizePeerInputReceipt {\n    readonly kind: PeerInputReceiptKind;\n    readonly alias: PeerAlias;\n    readonly requestId: PeerRequestId;\n    readonly payloadHash: string;\n    readonly instanceId: string;\n    readonly sessionId: SessionId;\n    readonly finalizedAt: number;\n    readonly created?: boolean;\n    readonly profile?: PeerProfileSummary;\n    readonly queued?: boolean;\n    readonly hopCount?: number;\n}',
+    declaration: 'export interface FinalizePeerInputReceipt {\n    readonly kind: PeerInputReceiptKind;\n    readonly alias: PeerAlias;\n    readonly requestId: PeerRequestId;\n    readonly payloadHash: string;\n    readonly instanceId: string;\n    readonly sessionId: SessionId;\n    readonly finalizedAt: number;\n    readonly created?: boolean;\n    readonly profile?: PeerProfileSummary;\n    readonly diagnostics?: PeerReadyDiagnostics;\n    readonly queued?: boolean;\n    readonly mode?: \'queue\' | \'steer\';\n    readonly hopCount?: number;\n    readonly job?: {\n        readonly jobId: string;\n        readonly fence: number;\n        readonly expiresAt: number;\n    };\n    readonly jobObserved?: boolean;\n}',
   },
   {
     name: 'FinishReason',
@@ -9312,6 +9367,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type Message = MessageRoleMap[keyof MessageRoleMap];',
   },
   {
+    name: 'MessageAuthority',
+    declaration: 'export type MessageAuthority = \'owner\' | \'derived\' | \'unknown\';',
+  },
+  {
     name: 'MessageFeedbackDeleteRequest',
     declaration: 'export interface MessageFeedbackDeleteRequest {\n    readonly sessionId: SessionId;\n    readonly messageId: MessageId;\n    readonly ifVersion: MessageFeedbackVersion;\n}',
   },
@@ -9397,7 +9456,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'MessageSourceMap',
-    declaration: 'export interface MessageSourceMap {\n    user: {\n        kind: \'user\';\n        participant?: ParticipantTag;\n    };\n    model: ModelMessageSource;\n    tool: ToolMessageSource;\n    \'system-prompt\': SystemPromptMessageSource;\n}',
+    declaration: 'export interface MessageSourceMap {\n    user: {\n        kind: \'user\';\n        participant?: ParticipantTag;\n        authority?: MessageAuthority;\n    };\n    model: ModelMessageSource;\n    tool: ToolMessageSource;\n    \'system-prompt\': SystemPromptMessageSource;\n}',
   },
   {
     name: 'ModDefinition',
@@ -9673,19 +9732,23 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerApprovalOutcome',
-    declaration: 'export type PeerApprovalOutcome = Extract<ApprovalOutcome, \'allowed-once\' | \'rejected\'>;',
+    declaration: 'export type PeerApprovalOutcome = \'allowed-once\' | \'allowed-always-job\' | \'rejected\';',
   },
   {
     name: 'PeerAskId',
     declaration: 'export type PeerAskId = Branded<\'PeerAskId\'>;',
   },
   {
+    name: 'PeerAskOrigin',
+    declaration: 'export interface PeerAskOrigin {\n    readonly kind: \'child\' | \'plan\';\n    readonly sessionId: string;\n    readonly callId?: string;\n    readonly label?: string;\n    readonly depth?: number;\n}',
+  },
+  {
     name: 'PeerAskRecord',
-    declaration: 'export type PeerAskRecord = PeerPendingAsk & {\n    readonly alias: PeerAlias;\n    readonly sessionId: SessionId;\n    readonly instanceId: string;\n    readonly createdAt: number;\n    readonly state: \'pending\' | \'answered\' | \'expired\' | \'cancelled\';\n    readonly settledAt?: number;\n    readonly settlementReason?: \'host-restarted\' | \'local-answer\' | \'local-cancelled\';\n    readonly answeredBy?: {\n        readonly requestId: PeerRequestId;\n        readonly payloadHash: string;\n    };\n};',
+    declaration: 'export type PeerAskRecord = PeerPendingAsk & {\n    readonly alias: PeerAlias;\n    readonly sessionId: SessionId;\n    readonly instanceId: string;\n    readonly createdAt: number;\n    readonly state: \'pending\' | \'answered\' | \'expired\' | \'cancelled\';\n    readonly settledAt?: number;\n    readonly settlementReason?: \'host-restarted\' | \'local-answer\' | \'local-cancelled\' | \'park-timeout\' | \'generation-ended\';\n    readonly answeredBy?: {\n        readonly requestId: PeerRequestId;\n        readonly payloadHash: string;\n    };\n};',
   },
   {
     name: 'PeerAskRegistry',
-    declaration: 'export class PeerAskRegistry {\n    constructor(private readonly ctx: Context, private readonly pairings: PeerPairingsStore, options: AskStoreOptions);\n    install(): void;\n    onChange(listener: (sessionId: SessionId) => void): () => void;\n    pendingFor(sessionId: SessionId, resolved?: ResolvedPeerPairing): readonly PeerPendingAsk[];\n    isAvailable(): boolean;\n    list(resolved: ResolvedPeerPairing): readonly PeerAskRecord[];\n    answer(resolved: ResolvedPeerPairing, askId: PeerAskId, answer: PeerAnswer, requestId: PeerRequestId, participant?: PeerParticipant): PeerAnswerValue;\n}',
+    declaration: 'export class PeerAskRegistry {\n    constructor(private readonly ctx: Context, private readonly pairings: PeerPairingsStore, options: AskStoreOptions & {\n        readonly parkTimeoutMs?: number;\n    });\n    install(): void;\n    onChange(listener: (sessionId: SessionId) => void): () => void;\n    pendingFor(sessionId: SessionId, resolved?: ResolvedPeerPairing): readonly PeerPendingAsk[];\n    isAvailable(): boolean;\n    list(resolved: ResolvedPeerPairing): readonly PeerAskRecord[];\n    answer(resolved: ResolvedPeerPairing, askId: PeerAskId, answer: PeerAnswer, requestId: PeerRequestId, participant?: PeerParticipant): PeerAnswerValue;\n    retireGenerations(sessionId: SessionId, jobId: string, currentFence: number | undefined): void;\n}',
   },
   {
     name: 'PeerAsksRequest',
@@ -9709,7 +9772,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerCapability',
-    declaration: 'export type PeerCapability = \'state-latch\' | \'derived-latch\' | \'assistant-stream\' | \'answer-routing\' | \'runaway-ceiling\' | \'session-create\' | \'model-discovery\' | \'model-routing-at-create\' | \'model-switch\' | \'model-attribution\' | \'token-ceiling\' | \'create-receipts\' | \'prompt-receipts\' | \'input-disposition\' | \'fresh-only-create\' | \'job-binding\' | \'profile-identity\' | \'ready\' | \'export-root\' | \'shape-digest\' | \'durable-asks\' | \'ask-idempotent-answer\' | \'stop-intent\' | \'cancel-drop-queued\' | \'wait-quiescent\' | \'bounded-follow\' | \'follow-gap-frames\';',
+    declaration: 'export type PeerCapability = \'state-latch\' | \'derived-latch\' | \'assistant-stream\' | \'answer-routing\' | \'runaway-ceiling\' | \'session-create\' | \'model-discovery\' | \'model-routing-at-create\' | \'model-switch\' | \'model-attribution\' | \'token-ceiling\' | \'create-receipts\' | \'prompt-receipts\' | \'input-disposition\' | \'fresh-only-create\' | \'job-binding\' | \'profile-identity\' | \'worker-capacity\' | \'ready\' | \'job-result\' | \'prompt-steer\' | \'interrupt\' | \'progress-projection\' | \'health\' | \'export-root\' | \'shape-digest\' | \'durable-asks\' | \'ask-idempotent-answer\' | \'stop-intent\' | \'cancel-drop-queued\' | \'wait-quiescent\' | \'bounded-follow\' | \'follow-gap-frames\';',
   },
   {
     name: 'PeerChainInfo',
@@ -9729,11 +9792,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerCreateRequest',
-    declaration: 'export interface PeerCreateRequest {\n    readonly alias: PeerAlias;\n    readonly participant: PeerParticipant;\n    readonly requestId?: PeerRequestId;\n    readonly sessionId?: SessionId;\n    readonly workspaceId?: string;\n    readonly cwd?: string;\n    readonly agentPreset?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly chain?: string;\n    readonly reasoningEffort?: string;\n    readonly maxTotalTokens?: number;\n    readonly job?: PeerCreateJobRequest;\n}',
+    declaration: 'export interface PeerCreateRequest {\n    readonly alias: PeerAlias;\n    readonly participant: PeerParticipant;\n    readonly requestId?: PeerRequestId;\n    readonly sessionId?: SessionId;\n    readonly workspaceId?: string;\n    readonly cwd?: string;\n    readonly agentPreset?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly chain?: string;\n    readonly reasoningEffort?: string;\n    readonly toolGroups?: PeerToolGroupSelection;\n    readonly systemAppend?: string;\n    readonly persona?: string;\n    readonly planMode?: boolean;\n    readonly maxTotalTokens?: number;\n    readonly job?: PeerCreateJobRequest;\n}',
   },
   {
     name: 'PeerCreateValue',
-    declaration: 'export interface PeerCreateValue {\n    readonly target: PeerTargetResolved;\n    readonly created: boolean;\n    readonly replayed?: boolean;\n    readonly payloadHash?: string;\n    readonly instanceId?: string;\n    readonly profile?: PeerProfileSummary;\n}',
+    declaration: 'export interface PeerCreateValue {\n    readonly target: PeerTargetResolved;\n    readonly created: boolean;\n    readonly replayed?: boolean;\n    readonly payloadHash?: string;\n    readonly instanceId?: string;\n    readonly profile?: PeerProfileSummary;\n    readonly diagnostics?: PeerReadyDiagnostics;\n}',
   },
   {
     name: 'PeerDeviceName',
@@ -9816,6 +9879,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface PeerHandshakeValue {\n    readonly protocolVersion: PeerProtocolVersion;\n    readonly harnessVersion: string;\n    readonly schemaDigest: string;\n    readonly methodsDigest?: string;\n    readonly hostDevice: PeerDeviceName;\n    readonly instanceId: string;\n    readonly capabilities: readonly PeerCapability[];\n    readonly pairings: readonly PeerPairingSummary[];\n}',
   },
   {
+    name: 'PeerHealthRequest',
+    declaration: 'export interface PeerHealthRequest {\n    readonly alias: PeerAlias;\n}',
+  },
+  {
+    name: 'PeerHealthValue',
+    declaration: 'export interface PeerHealthValue {\n    readonly generatedAt: number;\n    readonly routes: {\n        readonly observed: boolean;\n        readonly entries: number;\n        readonly cooling: number;\n        readonly classes: readonly {\n            readonly class: string;\n            readonly count: number;\n        }[];\n    };\n    readonly mcp: {\n        readonly observed: boolean;\n        readonly configured: number;\n        readonly usable: number;\n        readonly states: readonly {\n            readonly state: string;\n            readonly count: number;\n        }[];\n    };\n}',
+  },
+  {
     name: 'PeerId',
     declaration: 'export type PeerId = Branded<\'PeerId\'>;',
   },
@@ -9825,7 +9896,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerInputReceipt',
-    declaration: 'export interface PeerInputReceipt {\n    readonly key: string;\n    readonly kind: PeerInputReceiptKind;\n    readonly alias: PeerAlias;\n    readonly requestId: PeerRequestId;\n    readonly payloadHash: string;\n    readonly instanceId: string;\n    readonly sessionId: SessionId;\n    readonly phase: PeerInputReceiptPhase;\n    readonly acceptedAt: number;\n    readonly finalizedAt?: number;\n    readonly created?: boolean;\n    readonly profile?: PeerProfileSummary;\n    readonly queued?: boolean;\n    readonly hopCount?: number;\n}',
+    declaration: 'export interface PeerInputReceipt {\n    readonly key: string;\n    readonly kind: PeerInputReceiptKind;\n    readonly alias: PeerAlias;\n    readonly requestId: PeerRequestId;\n    readonly payloadHash: string;\n    readonly instanceId: string;\n    readonly sessionId: SessionId;\n    readonly phase: PeerInputReceiptPhase;\n    readonly acceptedAt: number;\n    readonly finalizedAt?: number;\n    readonly created?: boolean;\n    readonly profile?: PeerProfileSummary;\n    readonly diagnostics?: PeerReadyDiagnostics;\n    readonly queued?: boolean;\n    readonly mode?: \'queue\' | \'steer\';\n    readonly hopCount?: number;\n    readonly job?: {\n        readonly jobId: string;\n        readonly fence: number;\n        readonly expiresAt: number;\n    };\n    readonly jobObserved?: boolean;\n}',
   },
   {
     name: 'PeerInputReceiptKind',
@@ -9838,6 +9909,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'PeerInputReceiptStore',
     declaration: 'export class PeerInputReceiptStore {\n    constructor(readonly path: string = DEFAULT_INPUT_RECEIPTS_PATH, private readonly maxCount: number = 1024, private readonly maxBytes: number = 1048576);\n    tryOpen(): ReceiptLoad;\n    isAvailable(): boolean;\n    get(kind: PeerInputReceiptKind, alias: string, requestId: string): PeerInputReceipt | undefined;\n    find(alias: string, requestId: string, kind?: PeerInputReceiptKind): {\n        readonly receipt?: PeerInputReceipt;\n        readonly ambiguous: boolean;\n    };\n    async prepare(input: PreparePeerInputReceipt): Promise<PeerInputReceipt>;\n    async finalize(input: FinalizePeerInputReceipt): Promise<PeerInputReceipt>;\n    async abortPrepared(kind: PeerInputReceiptKind, alias: string, requestId: string): Promise<void>;\n}',
+  },
+  {
+    name: 'PeerInterruptRequest',
+    declaration: 'export interface PeerInterruptRequest {\n    readonly target: PeerTarget;\n    readonly participant: PeerParticipant;\n}',
+  },
+  {
+    name: 'PeerInterruptValue',
+    declaration: 'export interface PeerInterruptValue {\n    readonly accepted: true;\n    readonly cancelled: boolean;\n    readonly stopIntent: PeerStopIntent;\n}',
   },
   {
     name: 'PeerJobBinding',
@@ -9933,11 +10012,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerParticipantAction',
-    declaration: 'export interface PeerParticipantAction {\n    readonly action: \'prompt\' | \'steer\' | \'cancel\' | \'queue-edit\' | \'answer\' | \'model-change\' | \'create\';\n    readonly actor: PeerActor;\n    readonly at: number;\n    readonly detail?: string;\n}',
+    declaration: 'export interface PeerParticipantAction {\n    readonly action: \'prompt\' | \'steer\' | \'cancel\' | \'interrupt\' | \'queue-edit\' | \'answer\' | \'model-change\' | \'create\';\n    readonly actor: PeerActor;\n    readonly at: number;\n    readonly detail?: string;\n}',
   },
   {
     name: 'PeerPendingAsk',
-    declaration: 'export type PeerPendingAsk = {\n    readonly kind: \'approval\';\n    readonly askId: PeerAskId;\n    readonly toolName: string;\n    readonly callId?: string;\n    readonly reason?: string;\n    readonly since: number;\n} | {\n    readonly kind: \'question\';\n    readonly askId: PeerAskId;\n    readonly questions: readonly AskUserQuestionItem[];\n    readonly since: number;\n};',
+    declaration: 'export type PeerPendingAsk = {\n    readonly kind: \'approval\';\n    readonly askId: PeerAskId;\n    readonly toolName: string;\n    readonly callId?: string;\n    readonly reason?: string;\n    readonly summary?: string;\n    readonly choices?: readonly PeerApprovalOutcome[];\n    readonly jobId?: string;\n    readonly fence?: number;\n    readonly origin?: PeerAskOrigin;\n    readonly since: number;\n} | {\n    readonly kind: \'question\';\n    readonly askId: PeerAskId;\n    readonly questions: readonly AskUserQuestionItem[];\n    readonly jobId?: string;\n    readonly fence?: number;\n    readonly origin?: PeerAskOrigin;\n    readonly since: number;\n};',
   },
   {
     name: 'PeerProfileIdentity',
@@ -9948,6 +10027,34 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface PeerProfileSummary {\n    readonly hash: string;\n    readonly presetId: string;\n}',
   },
   {
+    name: 'PeerProgressGoal',
+    declaration: 'export interface PeerProgressGoal {\n    readonly id: string;\n    readonly revision: number;\n    readonly phase: \'active\' | \'paused\' | \'blocked\' | \'completed\';\n    readonly activation: \'armed\' | \'disarmed\';\n    readonly roundsStarted: number;\n    readonly maxGoalRounds: number;\n    readonly blockedReason?: {\n        readonly code: string;\n        readonly message: string;\n    };\n    readonly restarted?: true;\n    readonly restartObserved: boolean;\n    readonly previousHostInstance?: string;\n}',
+  },
+  {
+    name: 'PeerProgressGoalRound',
+    declaration: 'export interface PeerProgressGoalRound {\n    readonly goalId: string;\n    readonly revision: number;\n    readonly round: number;\n    readonly status: string;\n    readonly at: number;\n    readonly roundsStarted?: number;\n    readonly maxGoalRounds?: number;\n}',
+  },
+  {
+    name: 'PeerProgressRequest',
+    declaration: 'export interface PeerProgressRequest {\n    readonly alias: PeerAlias;\n    readonly sessionId?: SessionId;\n    readonly maxTools?: number;\n    readonly maxTexts?: number;\n    readonly maxChars?: number;\n}',
+  },
+  {
+    name: 'PeerProgressText',
+    declaration: 'export interface PeerProgressText {\n    readonly turn?: number;\n    readonly step?: number;\n    readonly at: number;\n    readonly text: string;\n    readonly truncated: boolean;\n}',
+  },
+  {
+    name: 'PeerProgressTodo',
+    declaration: 'export interface PeerProgressTodo {\n    readonly content: string;\n    readonly status: \'pending\' | \'in_progress\' | \'completed\';\n}',
+  },
+  {
+    name: 'PeerProgressTool',
+    declaration: 'export interface PeerProgressTool {\n    readonly callId: string;\n    readonly tool: string;\n    readonly label?: string;\n    readonly state: \'running\' | \'ok\' | \'error\';\n    readonly turn?: number;\n    readonly step?: number;\n    readonly startedAt: number;\n    readonly finishedAt?: number;\n    readonly elapsedMs?: number;\n}',
+  },
+  {
+    name: 'PeerProgressValue',
+    declaration: 'export interface PeerProgressValue {\n    readonly alias: PeerAlias;\n    readonly sessionId: SessionId;\n    readonly generatedAt: number;\n    readonly fromSeq?: number;\n    readonly toSeq: number;\n    readonly truncated: boolean;\n    readonly tools: readonly PeerProgressTool[];\n    readonly assistant: readonly PeerProgressText[];\n    readonly todos: readonly PeerProgressTodo[] | null;\n    readonly todosObserved: boolean;\n    readonly goal?: PeerProgressGoal;\n    readonly goalObserved: boolean;\n    readonly goalRounds: readonly PeerProgressGoalRound[];\n    readonly goalRoundsTruncated: boolean;\n}',
+  },
+  {
     name: 'PeerPromptContentPart',
     declaration: 'export type PeerPromptContentPart = PeerPromptTextPart;',
   },
@@ -9956,8 +10063,12 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type PeerPromptDisposition = \'queued\' | \'claimed\' | \'cancelled_before_dispatch\' | \'terminal\' | \'unknown\';',
   },
   {
+    name: 'PeerPromptMode',
+    declaration: 'export type PeerPromptMode = \'queue\' | \'steer\';',
+  },
+  {
     name: 'PeerPromptRequest',
-    declaration: 'export interface PeerPromptRequest {\n    readonly target: PeerTarget;\n    readonly participant: PeerParticipant;\n    readonly requestId: PeerRequestId;\n    readonly content: readonly PeerPromptContentPart[];\n    readonly hopCount?: number;\n}',
+    declaration: 'export interface PeerPromptRequest {\n    readonly target: PeerTarget;\n    readonly participant: PeerParticipant;\n    readonly requestId: PeerRequestId;\n    readonly content: readonly PeerPromptContentPart[];\n    readonly mode?: PeerPromptMode;\n    readonly hopCount?: number;\n}',
   },
   {
     name: 'PeerPromptTextPart',
@@ -9965,19 +10076,35 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerPromptValue',
-    declaration: 'export interface PeerPromptValue {\n    readonly accepted: true;\n    readonly queued: boolean;\n    readonly hopCount: number;\n    readonly replayed?: boolean;\n    readonly payloadHash?: string;\n    readonly instanceId?: string;\n    readonly disposition?: PeerPromptDisposition;\n    readonly terminalState?: PeerTerminalOutcome;\n    readonly terminal?: PeerTurnTerminal;\n}',
+    declaration: 'export interface PeerPromptValue {\n    readonly accepted: true;\n    readonly queued: boolean;\n    readonly mode: PeerPromptMode;\n    readonly hopCount: number;\n    readonly replayed?: boolean;\n    readonly payloadHash?: string;\n    readonly instanceId?: string;\n    readonly disposition?: PeerPromptDisposition;\n    readonly terminalState?: PeerTerminalOutcome;\n    readonly terminal?: PeerTurnTerminal;\n}',
   },
   {
     name: 'PeerProtocolVersion',
     declaration: 'export type PeerProtocolVersion = 1;',
   },
   {
+    name: 'PeerReadyComposition',
+    declaration: 'export interface PeerReadyComposition {\n    readonly status: \'available\' | \'unavailable\';\n    readonly id?: string;\n    readonly idTruncated?: boolean;\n    readonly reason?: string;\n    readonly release: string;\n    readonly bundles: readonly string[];\n    readonly bundlesTruncated: boolean;\n}',
+  },
+  {
+    name: 'PeerReadyDiagnostics',
+    declaration: 'export type PeerReadyDiagnostics = {\n    readonly status: \'composition-only\';\n    readonly composition: PeerReadyComposition;\n} | {\n    readonly status: \'verified\';\n    readonly hash: string;\n    readonly presetId: string;\n    readonly configDigest: string;\n    readonly effectiveSurfaceDigest: string;\n    readonly composition: PeerReadyComposition;\n    readonly toolNames: readonly string[];\n    readonly toolNamesTruncated: boolean;\n    readonly mcp: PeerReadyMcpSurface;\n    readonly settings: PeerReadySettings;\n} | {\n    readonly status: \'unavailable\';\n    readonly reason: string;\n};',
+  },
+  {
+    name: 'PeerReadyMcpSurface',
+    declaration: 'export interface PeerReadyMcpSurface {\n    readonly status: \'available\' | \'unavailable\';\n    readonly reason?: string;\n    readonly observed: readonly string[];\n    readonly observedTruncated: boolean;\n    readonly configured?: readonly {\n        readonly name: string;\n        readonly configured: boolean;\n        readonly usable: boolean;\n        readonly state: string;\n    }[];\n    readonly configuredTruncated?: boolean;\n}',
+  },
+  {
     name: 'PeerReadyRequest',
     declaration: 'export interface PeerReadyRequest {\n    readonly alias: PeerAlias;\n}',
   },
   {
+    name: 'PeerReadySettings',
+    declaration: 'export interface PeerReadySettings {\n    readonly status: \'available\' | \'unavailable\';\n    readonly reason?: string;\n    readonly revision?: string;\n    readonly source?: string;\n    readonly namespaces?: readonly {\n        readonly ns: string;\n        readonly revision: number;\n    }[];\n    readonly namespacesTruncated?: boolean;\n    readonly scope?: {\n        readonly kind: string;\n        readonly namespaceCount?: number;\n        readonly revisionScope?: string;\n        readonly resetsOnRestart?: boolean;\n    };\n}',
+  },
+  {
     name: 'PeerReadyValue',
-    declaration: 'export interface PeerReadyValue {\n    readonly ready: boolean;\n    readonly missing: readonly string[];\n    readonly capabilities: readonly PeerCapability[];\n    readonly profile?: PeerProfileSummary;\n    readonly instanceId: string;\n    readonly version: string;\n}',
+    declaration: 'export interface PeerReadyValue {\n    readonly ready: boolean;\n    readonly missing: readonly string[];\n    readonly capabilities: readonly PeerCapability[];\n    readonly profile?: PeerProfileSummary;\n    readonly diagnostics?: PeerReadyDiagnostics;\n    readonly instanceId: string;\n    readonly version: string;\n}',
   },
   {
     name: 'PeerReceipt',
@@ -9998,6 +10125,42 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'PeerRequestId',
     declaration: 'export type PeerRequestId = Branded<\'peer-request-id\'>;',
+  },
+  {
+    name: 'PeerResultArtifact',
+    declaration: 'export interface PeerResultArtifact {\n    readonly path: string;\n    readonly bytes: number;\n    readonly sha256: string;\n    readonly kind: \'present\';\n    readonly fetchable: boolean;\n}',
+  },
+  {
+    name: 'PeerResultArtifactError',
+    declaration: 'export interface PeerResultArtifactError {\n    readonly name: string;\n    readonly reason: \'not-regular\' | \'symlink\' | \'too-large\' | \'changed\' | \'read-failed\' | \'outside-workspace\' | \'workspace-unavailable\';\n}',
+  },
+  {
+    name: 'PeerResultBlockerEvidence',
+    declaration: 'export interface PeerResultBlockerEvidence {\n    readonly jobId?: string;\n    readonly fence?: number;\n    readonly expiresAt?: number;\n    readonly turn?: number;\n    readonly stop?: string;\n    readonly reason?: string;\n    readonly message?: string;\n    readonly receiptInstanceId?: string;\n    readonly hostInstanceId?: string;\n}',
+  },
+  {
+    name: 'PeerResultFetchRequest',
+    declaration: 'export interface PeerResultFetchRequest {\n    readonly alias: PeerAlias;\n    readonly requestId: PeerRequestId;\n    readonly path: string;\n    readonly maxBytes?: number;\n}',
+  },
+  {
+    name: 'PeerResultFinal',
+    declaration: 'export interface PeerResultFinal {\n    readonly turn: number;\n    readonly seq: number;\n    readonly messageId?: string;\n    readonly bytes: number;\n    readonly sha256: string;\n    readonly mediaType: \'application/json\';\n    readonly encoding: \'utf-8-json\';\n    readonly parts: readonly PeerResultFinalPart[];\n}',
+  },
+  {
+    name: 'PeerResultFinalPart',
+    declaration: 'export interface PeerResultFinalPart {\n    readonly path: string;\n    readonly bytes: number;\n    readonly sha256: string;\n}',
+  },
+  {
+    name: 'PeerResultRequest',
+    declaration: 'export interface PeerResultRequest {\n    readonly alias: PeerAlias;\n    readonly requestId: PeerRequestId;\n    readonly sessionId?: SessionId;\n}',
+  },
+  {
+    name: 'PeerResultRunningJob',
+    declaration: 'export interface PeerResultRunningJob {\n    readonly id: string;\n    readonly kind: string;\n    readonly label: string;\n    readonly status: string;\n    readonly progress?: string;\n    readonly startedAt: number;\n}',
+  },
+  {
+    name: 'PeerResultValue',
+    declaration: 'export interface PeerResultValue {\n    readonly terminal: boolean;\n    readonly status: \'running\' | \'completed\' | \'blocked\' | \'failed\' | \'cancelled\';\n    readonly alias: PeerAlias;\n    readonly requestId: PeerRequestId;\n    readonly sessionId: SessionId;\n    readonly resultId: string;\n    readonly publishedAt?: number;\n    readonly job?: {\n        readonly jobId: string;\n        readonly fence: number;\n        readonly expiresAt: number;\n    };\n    readonly jobObserved: boolean;\n    readonly turn?: {\n        readonly turn: number;\n        readonly reason?: string;\n        readonly at?: number;\n    };\n    readonly final?: PeerResultFinal;\n    readonly finalUnavailable?: string;\n    readonly summary?: string;\n    readonly summaryTruncated?: boolean;\n    readonly summarySource?: \'final-text\' | \'terminal-status\';\n    readonly blocked?: {\n        readonly reason: string;\n        readonly evidence?: PeerResultBlockerEvidence;\n    };\n    readonly failure?: {\n        readonly code: string;\n        readonly message: string;\n        readonly provider?: string;\n        readonly model?: string;\n    };\n    readonly cancelReason?: {\n        readonly reason: string;\n        readonly evidence?: PeerResultBlockerEvidence;\n    };\n    readonly artifacts: readonly PeerResultArtifact[];\n    readonly artifactErrors: readonly PeerResultArtifactError[];\n    readonly openQuestions: readonly PeerPendingAsk[];\n    readonly runningJobs: readonly PeerResultRunningJob[];\n    readonly runningJobsObserved:  /* …truncated — full shape in source */',
   },
   {
     name: 'PeerRoutingPolicy',
@@ -10046,6 +10209,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'PeerTokenUsage',
     declaration: 'export interface PeerTokenUsage {\n    readonly inputTokens: number;\n    readonly outputTokens: number;\n    readonly cacheReadTokens: number;\n    readonly cacheWriteTokens: number;\n}',
+  },
+  {
+    name: 'PeerToolGroupSelection',
+    declaration: 'export interface PeerToolGroupSelection {\n    readonly attach?: readonly string[];\n    readonly detach?: readonly string[];\n}',
   },
   {
     name: 'PeerTurnError',
@@ -10233,7 +10400,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PreparePeerInputReceipt',
-    declaration: 'export interface PreparePeerInputReceipt {\n    readonly kind: PeerInputReceiptKind;\n    readonly alias: PeerAlias;\n    readonly requestId: PeerRequestId;\n    readonly payloadHash: string;\n    readonly instanceId: string;\n    readonly sessionId: SessionId;\n    readonly acceptedAt: number;\n    readonly queued?: boolean;\n    readonly hopCount?: number;\n}',
+    declaration: 'export interface PreparePeerInputReceipt {\n    readonly kind: PeerInputReceiptKind;\n    readonly alias: PeerAlias;\n    readonly requestId: PeerRequestId;\n    readonly payloadHash: string;\n    readonly instanceId: string;\n    readonly sessionId: SessionId;\n    readonly acceptedAt: number;\n    readonly queued?: boolean;\n    readonly mode?: \'queue\' | \'steer\';\n    readonly hopCount?: number;\n    readonly job?: {\n        readonly jobId: string;\n        readonly fence: number;\n        readonly expiresAt: number;\n    };\n    readonly jobObserved?: boolean;\n}',
   },
   {
     name: 'PrepareSessionOptions',
@@ -10345,7 +10512,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PromptSection',
-    declaration: 'export interface PromptSection {\n    readonly name: string;\n    readonly order: number;\n    readonly text: string | ((context: AssembleContext) => string);\n    readonly interpolate?: boolean;\n    readonly complete?: boolean;\n    readonly replacement?: string;\n    readonly retirement?: string;\n}',
+    declaration: 'export interface PromptSection {\n    readonly name: string;\n    readonly order: number;\n    readonly text: string | ((context: AssembleContext) => string);\n    readonly interpolate?: boolean;\n    readonly complete?: boolean;\n    readonly replacement?: string;\n    readonly omitWhenEmpty?: boolean;\n    readonly retirement?: string;\n}',
   },
   {
     name: 'PromptSectionOrderName',
@@ -11008,6 +11175,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SessionControlFrame = {\n    readonly type: \'baseline\';\n    readonly value: SessionControlBaseline;\n} | ({\n    readonly type: \'projection\';\n} & SessionProjectionUpdate);',
   },
   {
+    name: 'SessionCostUnavailable',
+    declaration: 'export interface SessionCostUnavailable {\n    readonly available: false;\n    readonly reason: \'no-pricing-source\';\n    readonly detail: string;\n}',
+  },
+  {
     name: 'SessionCreateRequest',
     declaration: 'export interface SessionCreateRequest {\n    readonly workspaceId?: WorkspaceId;\n    readonly cwd?: string;\n    readonly sessionId?: SessionId;\n    readonly agentPreset?: string;\n}',
   },
@@ -11437,7 +11608,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionPromptRequest',
-    declaration: 'export interface SessionPromptRequest {\n    readonly requestId: SessionRequestId;\n    readonly sessionId: SessionId;\n    readonly mode: \'queue\' | \'steer\';\n    readonly content: readonly PromptContentPart[];\n    readonly clientTimeZone?: string;\n    readonly participant?: ParticipantTag;\n    readonly revertFromSeq?: number;\n}',
+    declaration: 'export interface SessionPromptRequest {\n    readonly requestId: SessionRequestId;\n    readonly sessionId: SessionId;\n    readonly mode: \'queue\' | \'steer\';\n    readonly expectedTurn?: number;\n    readonly content: readonly PromptContentPart[];\n    readonly clientTimeZone?: string;\n    readonly participant?: ParticipantTag;\n    readonly revertFromSeq?: number;\n}',
   },
   {
     name: 'SessionPromptValue',
@@ -11665,7 +11836,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionSummary',
-    declaration: 'export interface SessionSummary {\n    readonly agentAvailable: boolean;\n    readonly formatStatus?: \'current\' | \'migration-required\';\n    readonly sessionId: SessionId;\n    readonly updatedAt: number;\n    readonly running: boolean;\n    readonly blank: boolean;\n    readonly parentSessionId?: SessionId;\n    readonly origin?: \'subagent\';\n    readonly cwd?: string;\n    readonly agentPreset?: string;\n    readonly projections?: SessionProjectionHints;\n}',
+    declaration: 'export interface SessionSummary {\n    readonly agentAvailable: boolean;\n    readonly formatStatus?: \'current\' | \'migration-required\';\n    readonly sessionId: SessionId;\n    readonly updatedAt: number;\n    readonly running: boolean;\n    readonly blank: boolean;\n    readonly parentSessionId?: SessionId;\n    readonly origin?: \'subagent\';\n    readonly cwd?: string;\n    readonly workspaceId?: WorkspaceId;\n    readonly workspaceTitle?: string;\n    readonly agentPreset?: string;\n    readonly projections?: SessionProjectionHints;\n}',
   },
   {
     name: 'SessionSurface',
@@ -11746,6 +11917,18 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionUpdateQueueValue',
     declaration: 'export interface SessionUpdateQueueValue {\n    readonly accepted: true;\n}',
+  },
+  {
+    name: 'SessionUsageRequest',
+    declaration: 'export interface SessionUsageRequest {\n    readonly sessionId: SessionId;\n}',
+  },
+  {
+    name: 'SessionUsageTokens',
+    declaration: 'export interface SessionUsageTokens {\n    readonly uncachedInputTokens: number;\n    readonly outputTokens: number;\n    readonly cacheReadTokens: number;\n    readonly cacheWriteTokens: number;\n}',
+  },
+  {
+    name: 'SessionUsageValue',
+    declaration: 'export interface SessionUsageValue {\n    readonly sessionId: SessionId;\n    readonly usage?: SessionUsageTokens;\n    readonly cost: SessionCostUnavailable;\n}',
   },
   {
     name: 'SessionVerifyIssue',
@@ -12637,7 +12820,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ToolPromptSection',
-    declaration: 'export interface ToolPromptSection extends Pick<PromptSection, \'name\' | \'order\' | \'interpolate\'> {\n    readonly text: string | ((tools: readonly ToolDefinition[], scope?: ScopeKey) => string);\n}',
+    declaration: 'export interface ToolPromptSection extends Pick<PromptSection, \'name\' | \'order\' | \'interpolate\' | \'omitWhenEmpty\'> {\n    readonly text: string | ((tools: readonly ToolDefinition[], scope?: ScopeKey) => string);\n}',
   },
   {
     name: 'ToolProviderResult',
@@ -12934,6 +13117,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'UserMessage',
     declaration: 'export interface UserMessage extends MessageBase {\n    readonly role: \'user\';\n}',
+  },
+  {
+    name: 'UserQuestionOrigin',
+    declaration: 'export interface UserQuestionOrigin {\n    readonly childSessionId: string;\n    readonly label?: string;\n    readonly depth?: number;\n    readonly callId?: string;\n}',
   },
   {
     name: 'VerifiedWebhookDelivery',

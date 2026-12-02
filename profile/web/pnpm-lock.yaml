@@ -92,6 +92,12 @@ importers:
       dsh-enpoi-peer-bridge:
         specifier: workspace:*
         version: link:packages/enpoi-peer-bridge
+      dsh-enpoi-peer-carrier:
+        specifier: workspace:*
+        version: link:packages/enpoi-peer-carrier
+      dsh-enpoi-peer-identity:
+        specifier: workspace:*
+        version: link:packages/enpoi-peer-identity
       dsh-enpoi-peer-routing:
         specifier: workspace:*
         version: link:packages/enpoi-peer-routing
@@ -125,6 +131,9 @@ importers:
       dsh-enpoi-whiteboard:
         specifier: workspace:*
         version: link:packages/enpoi-whiteboard
+      dsh-enpoi-worker-app:
+        specifier: workspace:*
+        version: link:packages/enpoi-worker-app
       dsh-fast:
         specifier: 0.2.14
         version: 0.2.14(patch_hash=1c83147d84bee58c1512878f7f669131aac1710890138724a76b4df68d344ba6)
@@ -244,6 +253,10 @@ importers:
         specifier: workspace:*
         version: link:../enpoi-whiteboard
 
+  packages/enpoi-peer-carrier: {}
+
+  packages/enpoi-peer-identity: {}
+
   packages/enpoi-peer-bridge: {}
 
   packages/enpoi-peer-routing:
@@ -294,6 +307,12 @@ importers:
       dsh-enpoi-contracts:
         specifier: workspace:*
         version: link:../enpoi-contracts
+
+  packages/enpoi-worker-app:
+    dependencies:
+      commander:
+        specifier: 15.0.0
+        version: 15.0.0
 
   packages/enpoi-worker-credentials: {}
 
@@ -980,6 +999,10 @@ packages:
     resolution: {integrity: sha512-NUPRluOfOiTKBKvWPtSD4PhFvWCqOi0BGStNWs57X9js7XGTprSmFoz5F0tWhR4WPjNeR9jXqdC7/UpSJTnlRg==}
     engines: {node: '>=18'}
 
+  commander@15.0.0:
+    resolution: {integrity: sha512-z67u4ZhzCL/Tydu1lJARtEZYWbWaN7oYLHbsuzocr6y4N6WZAagG3RQ4FW61V1/0+jImpj293XfrcYnd1qxtPg==}
+    engines: {node: '>=22.12.0'}
+
   convert-source-map@2.0.0:
     resolution: {integrity: sha512-Kvp459HrV2FEJ1CAsi1Ku+MY3kasH19TFykTz2xWmMeq6bk2NU3XXvfJ+Q61m0xktWwt+1HSYf3JZsTms3aRJg==}
 
@@ -1015,7 +1038,7 @@ packages:
     resolution: {integrity: sha512-Kfg3T6d6qhwi/qLVVRNKFxhcGWG7QUNhDjWG3HZw5A6sxws3ZNInCnx67JileueU+UDmRsapIXFLVDMO6MhfqA==}
     engines: {node: '>=20.19.0'}
 
-  dsh-context@0.54.4(patch_hash=e401b489ca848c08d60373e202c921624bd87f73f66f25bdf1f694f86c35e79c):
+  dsh-context@0.54.4:
     resolution: {integrity: sha512-pljLODLiK41N1BiOQPNa/6BwtWtit1WjXTXie67GeWdpRzO67yVFQx4JIyNpGPhKqELeegOBr9M0gvKjUC+b6w==}
     engines: {node: ^22.19.0 || >=24.0.0}
     peerDependencies:
@@ -2154,6 +2177,8 @@ snapshots:
   cac@7.0.0: {}
 
   chai@6.2.2: {}
+
+  commander@15.0.0: {}
 
   convert-source-map@2.0.0: {}
 

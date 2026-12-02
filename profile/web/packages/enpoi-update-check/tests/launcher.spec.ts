@@ -286,6 +286,10 @@ describe('launchPlan', () => {
       .toEqual(['setsid', 'spawn'])
   })
 
+  it('has no rungs on win32 (no POSIX sh; launchUpdater refuses)', () => {
+    expect(planFor(scratch(), { platform: 'win32', hasCommand: () => true }).plan).toEqual([])
+  })
+
   it('orders darwin as launchctl → setsid → spawn', () => {
     const { planInput, plan } = planFor(scratch(), { platform: 'darwin', hasCommand: () => true })
     expect(plan.map(step => step.rung)).toEqual(['launchctl', 'setsid', 'spawn'])
@@ -411,6 +415,16 @@ describe('launchUpdater', () => {
     expect(env[RUN_HOME_ENV]).toBe(join(root, 'home'))
     expect(env.PREFIX).toBe(join(root, 'prefix'))
     expect(env.PATH!.split(delimiter)[0]).toBe(join(root, 'prefix', 'runtime', 'node', 'current', 'bin'))
+  })
+
+  it('refuses cleanly on win32 instead of spawning sh', () => {
+    const root = scratch()
+    const spawn = vi.fn()
+    expect(() => launchUpdater({
+      ...input(root, { platform: 'win32', hasCommand: () => true }),
+      spawn,
+    })).toThrow(/unsupported on this OS.*WSL 2/su)
+    expect(spawn).not.toHaveBeenCalled()
   })
 
   it('throws LaunchEnvironmentError before spawning anything when no runtime resolves', () => {

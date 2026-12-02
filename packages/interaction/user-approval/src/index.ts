@@ -101,6 +101,42 @@ export function hasOpenTurn(session: Session): boolean {
   return false
 }
 
+/**
+ * Machine-readable discriminator on the pre-audit refusal
+ * {@link ApprovalService.request} raises when its session is not inside an open
+ * turn. A namespaced string (not a class identity) survives duplicate module
+ * copies and a mixed-version profile; a consumer that does not know it simply
+ * fails closed, so boot never depends on this export.
+ */
+export const APPROVAL_TURN_CLOSED_CODE = 'dsh-user-approval/turn-closed'
+
+/**
+ * Build the refusal {@link ApprovalService.request} raises when its session is
+ * not inside an open turn. It is thrown BEFORE the `approval/asked` audit event
+ * is appended, so the code proves the card was never presented and no decision
+ * was taken. Callers that can safely retry later (a forwarded child ask parked
+ * for the root's next turn) key on {@link APPROVAL_TURN_CLOSED_CODE} instead of
+ * matching the message, so an unrelated failure can never be mistaken for a
+ * closed turn.
+ */
+export class ApprovalTurnClosedError extends Error {
+  /** The discriminator consumers read; never a class identity. */
+  readonly code = APPROVAL_TURN_CLOSED_CODE
+
+  constructor() {
+    super(
+      'approval.request() outside an open turn: the approval/asked + approval/decided audit pair '
+      + 'must be turn-enclosed (a bare event between turns is crash-tail garbage on reload). '
+      + 'Ask from inside the turn that needs the decision.',
+    )
+    this.name = 'ApprovalTurnClosedError'
+  }
+}
+
+export function approvalTurnClosedError(): Error {
+  return new ApprovalTurnClosedError()
+}
+
 interface ApprovalState {
   policy: ApprovalPolicy | null
   // Mirrors AgentRegistry's turn enclosure without requiring an agent registry.
@@ -277,13 +313,7 @@ export class ApprovalService extends Service {
    */
   async request(req: ApprovalRequest): Promise<ApprovalOutcome> {
     const session = req.agent.session
-    if (!this.approvalStateOf(session).turnOpen) {
-      throw new Error(
-        'approval.request() outside an open turn: the approval/asked + approval/decided audit pair '
-        + 'must be turn-enclosed (a bare event between turns is crash-tail garbage on reload). '
-        + 'Ask from inside the turn that needs the decision.',
-      )
-    }
+    if (!this.approvalStateOf(session).turnOpen) throw approvalTurnClosedError()
     const id = brandString<ApprovalRequestId>(randomUUID())
     session.append('approval/asked', {
       id,

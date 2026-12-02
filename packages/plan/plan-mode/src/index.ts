@@ -192,6 +192,16 @@ export class PlanModeController extends Service {
 
   protected async [Service.init](): Promise<void> {
     const ctx = this.ctx
+    // One host-level proxy for trusted, typed plan-mode selection (worker
+    // create). The controller is preset-agnostic: `set` only appends the
+    // session's plan/mode event, which the agent's own preset instance reads.
+    const registry = ((globalThis as Record<symbol, unknown>)[Symbol.for('dsh.plan-mode.controllers')]
+      ??= new WeakMap<object, PlanModeController>()) as WeakMap<object, PlanModeController>
+    const root = ((this.ctx as unknown as Record<symbol, object | undefined>)[Context.root] ?? this.ctx) as object
+    if (!registry.has(root)) registry.set(root, this)
+    ctx.effect(() => () => {
+      if (registry.get(root) === this) registry.delete(root)
+    }, 'plan-mode: host controller proxy')
     ctx.systemPrompt.section({
       name: 'plan:policy',
       retirement: 'Plan mode is no longer available. Its instructions no longer apply.',

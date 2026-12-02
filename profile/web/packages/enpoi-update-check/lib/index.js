@@ -57,8 +57,8 @@ import { join } from "node:path";
 var CATALOG_SCHEMA_VERSION = 1;
 var CATALOG_RAW_BASE_URL = "https://raw.githubusercontent.com/Darthph0enix7/Enpoi-harness/catalog";
 var CATALOG_FETCH_TIMEOUT_MS = 15e3;
-function catalogUrl(channel) {
-  return `${CATALOG_RAW_BASE_URL}/${channel === "beta" ? "beta" : "stable"}.json`;
+function catalogUrl(channel, baseUrl = CATALOG_RAW_BASE_URL) {
+  return `${baseUrl.replace(/\/$/, "")}/${channel === "beta" ? "beta" : "stable"}.json`;
 }
 var MIN_COMMIT_PREFIX = 7;
 function commitsMatch(left, right) {
@@ -116,8 +116,8 @@ function parseCatalogDocument(value, channel) {
   const releases = document.releases.filter(isCatalogEntry);
   return releases.length === 0 ? null : releases;
 }
-async function fetchCatalog(channel, fetchImpl = fetch) {
-  const url = `${catalogUrl(channel)}?t=${Date.now()}`;
+async function fetchCatalog(channel, fetchImpl = fetch, baseUrl = CATALOG_RAW_BASE_URL) {
+  const url = `${catalogUrl(channel, baseUrl)}?t=${Date.now()}`;
   const response = await fetchImpl(url, {
     headers: {
       accept: "application/json",
@@ -339,6 +339,7 @@ function wrapperArgs(input, environment) {
 }
 function launchPlan(input, environment) {
   const platform = input.platform ?? process.platform;
+  if (platform === "win32") return [];
   const has = input.hasCommand ?? ((command) => commandOnPath(command, process.env.PATH));
   const args = wrapperArgs(input, environment);
   const envArgs = [
@@ -399,6 +400,11 @@ function launchPlan(input, environment) {
   return steps;
 }
 function launchUpdater(input) {
+  if ((input.platform ?? process.platform) === "win32") {
+    throw new Error(
+      "enpoi-update-check: launching the updater is unsupported on this OS. The launch ladder executes a POSIX sh wrapper and the dsh shim is a bash script; run `dsh update` manually inside WSL 2 (or a native PowerShell update)."
+    );
+  }
   const environment = resolveLaunchEnvironment(input);
   const spawn3 = input.spawn ?? ((command, args, options) => nodeSpawn(command, [...args], options));
   const plan = launchPlan(input, environment);
@@ -2163,7 +2169,8 @@ function plainConfig(config) {
 var Config = Schema.object({
   enabled: live(Schema.boolean().default(true)),
   intervalMinutes: live(Schema.number().default(360)),
-  jitterSeconds: live(Schema.number().default(300))
+  jitterSeconds: live(Schema.number().default(300)),
+  catalogBaseUrl: live(Schema.string().default(CATALOG_RAW_BASE_URL))
 });
 function clamp(value, min, max, fallback) {
   const numeric = Number(value);
@@ -2184,9 +2191,11 @@ function apply(ctx, config = {}) {
     const dismissedPath = resolveHome("update-check", "dismissed.json");
     const intervalMinutes = clamp(config.intervalMinutes, 1, 10080, 360);
     const jitterSeconds = clamp(config.jitterSeconds, 0, 3600, 300);
+    const rawCatalogBase = typeof config.catalogBaseUrl === "string" ? config.catalogBaseUrl.trim() : "";
+    const catalogBase = rawCatalogBase === "" ? CATALOG_RAW_BASE_URL : rawCatalogBase;
     const core = new UpdateCheckCore({
       identity,
-      fetchCatalog: (channel) => fetchCatalog(channel),
+      fetchCatalog: (channel) => fetchCatalog(channel, fetch, catalogBase),
       readDismissed: () => readDismissedVersion(dismissedPath),
       writeDismissed: (version) => {
         writeDismissedVersion(dismissedPath, version);

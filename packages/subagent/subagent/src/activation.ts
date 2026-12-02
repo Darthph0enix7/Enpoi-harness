@@ -73,6 +73,14 @@ interface ActivationBase {
    * e.g. the stall watchdog's `CHILD_STALLED`. Set only by this runtime.
    */
   stallFailure?: { code: string; recoverable?: boolean } | undefined
+  /**
+   * A user/ancestor accepted an interrupt for the CURRENT turn. Set
+   * synchronously before the cancel dispatch, cleared by the next `turn/start`
+   * (a keepInbox continuation is a fresh turn with a fresh watchdog). A
+   * manual stop first disables the watchdog; a watchdog that already fired
+   * keeps its diagnostic but the intentional stop suppresses the wake.
+   */
+  manualStop?: boolean | undefined
   /** Stops the stall watchdog's timer and event listeners for this epoch. */
   stall?: { stop: () => void } | undefined
 }
@@ -161,7 +169,16 @@ export function captureLocalResult(activation: LocalActivation): SubagentResult 
   // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
   const events = activation.handle.agent.session.snapshotEvents(activation.outputStart)
   const output = finalAssistantOutput(events) ?? []
-  const stopReason = activation.failureAt === undefined ? epochStopReason(events) : 'error'
+  // A watchdog stall is a harness-recorded failure, not the uninformative
+  // `aborted` turn the cancel left behind: the caller receives `error` so a
+  // stalled child reads as a failed completion. An intentional stop that landed
+  // before capture still reads `aborted` (the stall code stays in the
+  // diagnostic), so placement parks instead of waking.
+  const stopReason = activation.failureAt !== undefined
+    ? 'error'
+    : activation.stallFailure !== undefined
+      ? activation.manualStop === true ? 'aborted' : 'error'
+      : epochStopReason(events)
   const structured = activation.structured
   if (structured !== undefined) {
     const captured = structured.captured()

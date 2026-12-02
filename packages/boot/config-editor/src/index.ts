@@ -36,6 +36,15 @@ export interface ModelChainRegistry {
    * @returns the group when it is routable; `undefined` for unknown, disabled, or malformed ids.
    */
   resolve(id: string): unknown
+  /**
+   * Whether the id names a declared, enabled group even when it currently
+   * resolves no links. A selector-only group can be declared before the
+   * catalogue it matches has loaded, so its first write must not be mistaken
+   * for a retired reference.
+   * @param id - group id a config's `chain` field carries.
+   * @returns true for a declared, enabled group; false otherwise.
+   */
+  declared?(id: string): boolean
 }
 
 /** Whether one value is a non-array object. */
@@ -64,7 +73,11 @@ export function pruneUnusableChains(
     if (typeof value !== 'string' || value.trim() === '') return false
     if (registry === undefined || typeof registry.resolve !== 'function') return false
     try {
-      return registry.resolve(value.trim()) !== undefined
+      if (registry.resolve(value.trim()) !== undefined) return true
+      // A declared selector group may resolve no links until the catalogue it
+      // matches has loaded. Dropping its reference at seed time would persist a
+      // seat with no fallback and never re-add the group later.
+      return typeof registry.declared === 'function' && registry.declared(value.trim()) === true
     } catch {
       // A throwing registry is unusable like an unknown id; the runtime fails open the same way.
       return false

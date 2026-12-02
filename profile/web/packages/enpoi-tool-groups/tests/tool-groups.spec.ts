@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
-  denyNames, groupVisibleTo, planGroupAction, preAttachFor, renderMenuText, resolveToolGroups, seatOfDescriptorLabel, SHIPPED_TOOL_GROUPS,
+  denyNames, groupVisibleTo, planGroupAction, preAttachFor, renderMenuText, resolveToolGroups, seatOfDescriptorLabel, toolGroupRows, SHIPPED_TOOL_GROUPS,
 } from '../src/catalog.js'
 import { applyToolGroupsProjection, toolGroupsProjection } from '../src/projection.js'
 import { apply, TOOL_GROUPS_TOOL } from '../src/index.js'
@@ -415,6 +415,21 @@ describe('tool-group operator overrides', () => {
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).toContain('ghost_tool')
     expect(warnings[0]).toContain('peer')
+  })
+
+  it('migrates retired cordis_inspect_list/query members to cordis_inspect and warns once', () => {
+    const warnings: string[] = []
+    const document = {
+      toolGroups: { groups: { creator: { members: ['cordis_inspect_list', 'cordis_inspect_query'] } } },
+    }
+    const catalog = resolveToolGroups(document, { roster: ROSTER, warn: message => warnings.push(message) })
+    expect(catalog.byId.get('creator')?.members).toEqual(['cordis_inspect'])
+    expect(warnings).toHaveLength(2)
+    expect(warnings.every(message => message.includes('migrated retired tool') && message.includes('cordis_inspect'))).toBe(true)
+    // A second resolve of the same document does not repeat the warnings.
+    const again: string[] = []
+    resolveToolGroups(document, { roster: ROSTER, warn: message => again.push(message) })
+    expect(again).toEqual([])
   })
 
   it('passes operator members through unvalidated when no roster is available (fail open)', () => {
@@ -1101,5 +1116,28 @@ describe('tool_groups per-action policy', () => {
     const debater = fakeAgent('child-4', undefined, 'roundtable seat: skeptic')
     ctx.fire('agent/created', { agent: debater, source: 'fresh' })
     expect(installer.live()?.sort()).toEqual([...PEER, ...DEBUG, ...CREATOR].sort())
+  })
+})
+
+
+describe('toolGroupRows', () => {
+  it('lists only enabled on-demand groups visible to the seat, marking attachment', () => {
+    const catalog = resolveToolGroups({})
+    const onDemand = catalog.groups.find(group => group.mode === 'on-demand')
+    if (onDemand === undefined) throw new Error('shipped catalog has no on-demand group')
+    const rows = toolGroupRows(catalog, [onDemand.id], 'orchestrator')
+    expect(rows.length).toBeGreaterThan(0)
+    expect(rows.every(row => row.mode === 'on-demand' && row.enabled)).toBe(true)
+    expect(rows.find(row => row.id === onDemand.id)?.attached).toBe(true)
+    expect(rows.some(row => row.mode === 'static')).toBe(false)
+  })
+
+  it('hides a seat-restricted group from every other seat', () => {
+    const catalog = resolveToolGroups({})
+    const restricted = catalog.groups.find(group => group.mode === 'on-demand' && group.seats !== undefined)
+    if (restricted === undefined) throw new Error('shipped catalog has no seat-restricted group')
+    const allowedSeat = restricted.seats?.[0] as string
+    expect(toolGroupRows(catalog, [], allowedSeat).some(row => row.id === restricted.id)).toBe(true)
+    expect(toolGroupRows(catalog, [], 'orchestrator').some(row => row.id === restricted.id)).toBe(false)
   })
 })

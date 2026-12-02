@@ -106,6 +106,7 @@ export function apply(ctx: Context, config: Config = {}): void {
           ...question.multi_select !== undefined ? { multiSelect: question.multi_select } : {},
         })),
         ...exec.agent !== undefined ? { agent: exec.agent } : {},
+        ...exec.callId !== undefined ? { sourceCallId: exec.callId } : {},
         signal: exec.signal,
       })
       return {

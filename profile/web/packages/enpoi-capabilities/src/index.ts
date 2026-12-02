@@ -1704,6 +1704,14 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
       ...query.recommendation !== undefined ? { recommendation: query.recommendation } : {},
       ...query.broadAllow !== undefined ? { broadAllow: query.broadAllow } : {},
       ...query.signal !== undefined ? { signal: query.signal } : {},
+      origin: {
+        kind: 'child',
+        sessionId: query.origin.childSessionId,
+        rootSessionId: query.origin.rootSessionId,
+        label: query.origin.label,
+        depth: query.origin.depth,
+      },
+      ...query.originCallId === undefined ? {} : { originCallId: query.originCallId },
     })
   }
 
@@ -1764,6 +1772,31 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
   // under the root's policy at that moment.
   const approvalParks = createApprovalParkJournal()
 
+  /**
+   * Bind one presented card to the root turn that is open at dispatch. The
+   * approval audit pair must be turn-enclosed; aborting on the turn's own end
+   * (or on a newer turn start) makes a late answer resolve `cancelled` instead
+   * of authorising a tool for a turn that is already over. A session that is
+   * gone yields an un-aborted signal, so the card stays bound only to the
+   * child ask's own lifetime (no new failure mode).
+   */
+  function bindRootTurn(root: RootHandle): { signal: AbortSignal; release(): void } {
+    const session = (root.agent as { session?: { id?: unknown } | undefined } | undefined)?.session
+    const sessionId = typeof session?.id === 'string' ? session.id : undefined
+    const controller = new AbortController()
+    if (sessionId === undefined) return { signal: controller.signal, release: () => {} }
+    const off = ctx.on('session/event', ((candidate: { id?: string }, event: { type?: string }) => {
+      if (candidate?.id !== sessionId) return
+      if (event?.type === 'turn/end' || event?.type === 'turn/start') {
+        controller.abort(new Error('the root turn changed before the forwarded ask was answered'))
+      }
+    }) as never)
+    return {
+      signal: controller.signal,
+      release: () => { off() },
+    }
+  }
+
   const approvalForwarding = new ChildApprovalForwarder({
     findRoot: liveRootOf,
     modeOf: rootModeOf,
@@ -1775,6 +1808,7 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
       const agent = root.agent as { session?: Parameters<typeof hasOpenTurn>[0] | undefined } | undefined
       return agent?.session === undefined ? false : !hasOpenTurn(agent.session)
     },
+    bindRootTurn,
     parkJournal: approvalParks,
     report: (line: string) => process.stderr.write(`[enpoi-capabilities] ${line}\n`),
     depthCap: () => {

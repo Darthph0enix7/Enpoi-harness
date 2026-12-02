@@ -263,16 +263,23 @@ export async function seedFirstRun(
   if (!routesPresent || routePresent) {
     const seat = recordOf(settings.describeNamespace('agent-default-model')?.user)
     const seatPatch: Record<string, string> = {}
-    if (!filled(seat?.provider)) seatPatch.provider = options.provider
-    if (!filled(seat?.model)) {
-      seatPatch.model = options.model
-      // Provider/model is the first attempt; the chain is the shipped free
-      // group appended behind it. The runtime starts at the named link and
-      // escalates through the group's selector matches on a retryable failure.
-      // A blank configured group means "no fallback": omit the key instead of
-      // storing an empty group id, and keep a group the operator stored.
-      const storedChain = seat !== undefined && filled(seat.chain) ? seat.chain : options.chain
-      if (storedChain !== '') seatPatch.chain = storedChain
+    const providerFilled = filled(seat?.provider)
+    const modelFilled = filled(seat?.model)
+    if (!providerFilled) seatPatch.provider = options.provider
+    if (!modelFilled) seatPatch.model = options.model
+    // Provider/model is the first attempt; the chain is the shipped free group
+    // appended behind it. The runtime starts at the named link and escalates
+    // through the group's selector matches on a retryable failure. A projection
+    // that already names the seeded pair without a group is the composition's
+    // default, not an operator choice: on the first boot the seed adds the free
+    // group instead of leaving the seat on the bare model. A blank configured
+    // group means "no fallback": omit the key, and keep a group the operator
+    // stored.
+    const storedChain = seat !== undefined && filled(seat.chain) ? seat.chain : undefined
+    if (storedChain === undefined && options.chain !== '') {
+      const ownsSeatRoute = (!providerFilled || seat?.provider === options.provider)
+        && (!modelFilled || seat?.model === options.model || seat?.model === KILO_MODEL_ID)
+      if (ownsSeatRoute) seatPatch.chain = options.chain
     }
     if (Object.keys(seatPatch).length > 0) {
       await settings.update('agent-default-model', seatPatch)

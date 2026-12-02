@@ -29,7 +29,7 @@
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import Schema from '@deepseek-ai/schemastery'
-import { fetchCatalog, readInstallIdentity } from './catalog.js'
+import { CATALOG_RAW_BASE_URL, fetchCatalog, readInstallIdentity } from './catalog.js'
 import { UpdateCheckService } from './remote.js'
 import { UpdateRunController } from './run-service.js'
 import { UpdateCheckCore, startUpdateCheckSchedule } from './service.js'
@@ -65,6 +65,12 @@ export interface Config {
   intervalMinutes?: Volatile<number>
   /** Jitter bound in seconds added to the boot delay and every interval (default 300; clamped to 0–3600). */
   jitterSeconds?: Volatile<number>
+  /**
+   * Catalog base URL (default the published `catalog` branch). A self-hosted
+   * mirror or a loopback test feed sets this without changing install
+   * identity or the run path.
+   */
+  catalogBaseUrl?: Volatile<string>
 }
 
 /**
@@ -76,6 +82,7 @@ export const Config: Schema<Config> = Schema.object({
   enabled: live(Schema.boolean().default(true)),
   intervalMinutes: live(Schema.number().default(360)),
   jitterSeconds: live(Schema.number().default(300)),
+  catalogBaseUrl: live(Schema.string().default(CATALOG_RAW_BASE_URL)),
 })
 
 function clamp(value: unknown, min: number, max: number, fallback: number): number {
@@ -106,10 +113,12 @@ export function apply(ctx: Context, config: Config = {}): void {
     const dismissedPath = resolveHome('update-check', 'dismissed.json')
     const intervalMinutes = clamp(config.intervalMinutes, 1, 10_080, 360)
     const jitterSeconds = clamp(config.jitterSeconds, 0, 3_600, 300)
+    const rawCatalogBase = typeof config.catalogBaseUrl === 'string' ? config.catalogBaseUrl.trim() : ''
+    const catalogBase = rawCatalogBase === '' ? CATALOG_RAW_BASE_URL : rawCatalogBase
 
     const core = new UpdateCheckCore({
       identity,
-      fetchCatalog: channel => fetchCatalog(channel),
+      fetchCatalog: channel => fetchCatalog(channel, fetch, catalogBase),
       readDismissed: () => readDismissedVersion(dismissedPath),
       writeDismissed: version => { writeDismissedVersion(dismissedPath, version) },
       onFailure: message => { ctx.logger.debug(`enpoi-update-check: ${message}`) },

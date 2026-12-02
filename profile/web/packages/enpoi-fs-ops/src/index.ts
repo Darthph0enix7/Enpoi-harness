@@ -45,6 +45,7 @@ import { mkdir, rename, stat, writeFile, rm, open, readFile, readdir } from 'nod
 import type { FileHandle } from 'node:fs/promises'
 import { randomUUID, createHash } from 'node:crypto'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
+import { FsOpsError } from './errors.js'
 import { isSkillName } from '@deepseek-ai/dsh-skill'
 import type { IncomingHttpHeaders } from 'node:http'
 
@@ -657,16 +658,7 @@ function isTrustedRequest(req: TrustRequest, trustedHosts: readonly string[]): b
   })
 }
 
-/** One API failure with its wire code and HTTP status. */
-class FsOpsError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly status = 400,
-  ) {
-    super(message)
-  }
-}
+export { FsOpsError } from './errors.js'
 
 function requireString(payload: unknown, key: string): string {
   const record = payload as Record<string, unknown> | null
@@ -735,6 +727,18 @@ function requireWorkspacePath(
   return resolve(cwdOf(payload, sessions), raw)
 }
 
+/** Like {@link requireWorkspacePath}, but an absent/empty path means the cwd root. */
+function optionalWorkspacePath(
+  payload: unknown,
+  sessions: { get?: (id: string) => { header?: { cwd?: string } } | undefined } | undefined,
+  key = 'path',
+): string {
+  const record = payload as Record<string, unknown> | null
+  const raw = record?.[key]
+  if (typeof raw !== 'string' || raw === '') return resolve(cwdOf(payload, sessions))
+  return requireWorkspacePath(payload, sessions, key)
+}
+
 /** Validate a new entry name: no separators, no '..', not empty, not dot. */
 function requireValidName(name: string): string {
   if (name === '' || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
@@ -788,6 +792,12 @@ function cwdOf(payload: unknown, sessions: { get?: (id: string) => { header?: { 
     throw new FsOpsError('fs-error', 'no working directory for this session', 400)
   }
   return cwd
+}
+
+/** Whether one resolved path is the workspace root or below it. */
+function insideWorkspace(cwd: string, path: string): boolean {
+  const rel = relative(resolve(cwd), resolve(path))
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
 }
 
 export function apply(ctx: Context, config: FsOpsConfig): void {
@@ -923,6 +933,33 @@ export function apply(ctx: Context, config: FsOpsConfig): void {
         if (dirent.isFile()) return { name: dirent.name, type: 'file' as const }
         // A symlink or device reports `other`, matching the workspace listing's
         // vocabulary without following the link out of the granted directory.
+        return { name: dirent.name, type: 'other' as const }
+      })
+      return { path, entries, truncated: dirents.length > MAX_LIST_ENTRIES }
+    },
+
+    'fs.tree': async (payload) => {
+      // Session-workspace directory listing for the explorer tree. The path
+      // resolves like a chat link (relative to the session cwd, or absolute)
+      // but must stay inside the workspace root; only `fs.list` carries the
+      // separate settings-document preview grant.
+      const cwd = cwdOf(payload, sessions)
+      const path = optionalWorkspacePath(payload, sessions)
+      if (!insideWorkspace(cwd, path)) {
+        throw new FsOpsError('fs-error', `"${path}" is outside the session workspace`, 403)
+      }
+      let dirents
+      try {
+        dirents = await readdir(path, { withFileTypes: true })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          throw new FsOpsError('not-found', `"${path}" does not exist`, 404)
+        }
+        throw new FsOpsError('fs-error', `cannot list "${path}": ${error instanceof Error ? error.message : String(error)}`, 400)
+      }
+      const entries = dirents.slice(0, MAX_LIST_ENTRIES).map((dirent) => {
+        if (dirent.isDirectory()) return { name: dirent.name, type: 'directory' as const }
+        if (dirent.isFile()) return { name: dirent.name, type: 'file' as const }
         return { name: dirent.name, type: 'other' as const }
       })
       return { path, entries, truncated: dirents.length > MAX_LIST_ENTRIES }
@@ -1281,4 +1318,23 @@ export function apply(ctx: Context, config: FsOpsConfig): void {
       },
     })
   }, 'dsh-enpoi-fs-ops: /sidebar/fsops routes')
+
+  // Host-plane Remote mirror of the read-only explorer routes. Imported
+  // lazily so the `@Remote` decorator stays out of the unit-test import graph;
+  // the handlers are the same table the fenced HTTP route serves.
+  if (ctx.get('typert') !== undefined) {
+    void import('./remote.js').then((remote) => {
+      try {
+        remote.mountSidebarFilesRemote(ctx, async (method, payload) => {
+          const handler = api[method]
+          if (handler === undefined) throw new FsOpsError('not-found', `unknown fsops method "${method}"`, 404)
+          return await handler(payload)
+        })
+      } catch (error) {
+        ctx.logger?.warn?.(`enpoi-fs-ops: sidebarFiles remote mount failed: ${String(error)}`)
+      }
+    }).catch((error: unknown) => {
+      ctx.logger?.warn?.(`enpoi-fs-ops: sidebarFiles remote module failed to load: ${String(error)}`)
+    })
+  }
 }

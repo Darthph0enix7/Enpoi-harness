@@ -67,12 +67,56 @@ export interface Config {
    * layout is guessed when both this and the launcher value are absent.
    */
   profileDir?: string
+  /**
+   * POSIX shell used to execute manifest install steps. Defaults to
+   * `/bin/bash`; set it on a host whose shell lives elsewhere (for example a
+   * minimal macOS image). Windows is refused regardless: the steps are POSIX
+   * shell and have no supported Windows runner.
+   */
+  shell?: string
+  /**
+   * Arguments prepended to the step command. Defaults to `['-lc']` (login
+   * shell, single command string).
+   */
+  shellArgs?: string[]
 }
 
 /** Schemastery validator for {@link Config}. */
 export const Config: Schema<Config> = Schema.object({
   profileDir: Schema.string(),
+  shell: Schema.string(),
+  shellArgs: Schema.array(Schema.string()),
 })
+
+/**
+ * Build the argv for one manifest step.
+ *
+ * Install steps are POSIX shell fragments; Windows has no supported runner, so
+ * that OS is refused with an explicit message instead of a raw spawn ENOENT.
+ * @param command - the substituted step command.
+ * @param config - shell/shellArgs overrides from the plugin config.
+ * @param platform - platform selector (tests).
+ * @returns the shell argv.
+ * @throws Error on win32 or when a configured shell is not absolute.
+ */
+export function shellInvocation(
+  command: string,
+  config: Pick<Config, 'shell' | 'shellArgs'> = {},
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  if (platform === 'win32') {
+    throw new Error(
+      'enpoi-heavy-providers: provider install steps are unsupported on this OS.'
+      + ' The steps are POSIX shell and Windows has no supported runner; use WSL 2,'
+      + ' or run the provider service yourself and add it with "Use a detected instance".',
+    )
+  }
+  const shell = config.shell?.trim() || '/bin/bash'
+  if (!isAbsolute(shell)) {
+    throw new Error(`enpoi-heavy-providers: config.shell must be an absolute path (got ${JSON.stringify(shell)})`)
+  }
+  return [shell, ...(config.shellArgs ?? ['-lc']), command]
+}
 
 /**
  * The running profile root used to expand manifest paths. Only launcher-owned
@@ -345,10 +389,12 @@ async function cliproxyapiInstallPreflight(dshHome: string): Promise<{ ok: boole
  * @param home - `{home}`/`{config}` placeholder base.
  * @param dshHome - `{dshHome}` placeholder base (the launcher-owned DSH home).
  * @param profileDir - `{profileDir}` placeholder base (the running profile root).
+ * @param config - shell overrides; Windows is refused inside the argv builder.
  * @returns the exit code and bounded output tail.
- * @throws before spawning when the step needs a profile root and none was supplied.
+ * @throws before spawning when the step needs a profile root and none was supplied,
+ *   or when the platform has no supported POSIX shell runner.
  */
-async function runStep(ctx: Context, step: HeavyStep, home: string, dshHome: string, profileDir: string | undefined): Promise<StepOutcome> {
+async function runStep(ctx: Context, step: HeavyStep, home: string, dshHome: string, profileDir: string | undefined, config: Config): Promise<StepOutcome> {
   if (profileDir === undefined && needsProfileDir(step)) {
     throw new Error(
       `Cannot run heavy-provider step "${step.label}": the running profile root is unknown.`
@@ -361,9 +407,12 @@ async function runStep(ctx: Context, step: HeavyStep, home: string, dshHome: str
   if (subprocess === undefined) throw new Error('subprocess seam absent — cannot run install steps')
   const targetCwd = step.cwd === undefined ? home : substitute(step.cwd, home, dshHome, profileDir)
   const actualCwd = existsSync(targetCwd) ? targetCwd : home
+  // Widen the shell support beyond /bin/bash; a POSIX-less OS is refused with
+  // an explicit message before any spawn (see shellInvocation).
+  const argv = shellInvocation(substitute(step.command, home, dshHome, profileDir), config)
   try {
     const handle = subprocess.spawn({
-      argv: ['/bin/bash', '-lc', substitute(step.command, home, dshHome, profileDir)],
+      argv,
       cwd: actualCwd,
       // Host paths travel in the environment, never in the command text:
       // quoting a path is not enough when it can contain `$`, a backtick, or
@@ -386,11 +435,13 @@ async function runStep(ctx: Context, step: HeavyStep, home: string, dshHome: str
     const stderr = handle.collected.stderr?.readFrom(0).text ?? ''
     return { exitCode: outcome.exitCode, output: `${stdout}${stderr}`.slice(-16_384) }
   } catch (error) {
-    // The declared steps are POSIX shell; a host without /bin/bash (plain
-    // Windows) must report that fact instead of a raw spawn error.
+    // The declared steps are POSIX shell; a host without the configured shell
+    // must report that fact instead of a raw spawn error. Windows is refused
+    // earlier, before any spawn.
     throw new Error(
       `could not start (${error instanceof Error ? error.message : String(error)}).`
-      + ' Heavy-provider install steps run as POSIX shell with /bin/bash — on Windows install Git Bash,'
+      + ` Heavy-provider install steps run as POSIX shell with ${config.shell?.trim() || '/bin/bash'};`
+      + ' set the enpoi-heavy-providers shell/shellArgs config if the shell lives elsewhere,'
       + ' or run the service manually and add it with "Use a detected instance".',
     )
   }
@@ -420,7 +471,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   }
   const jobs = new HeavyJobManager({
     dir: join(dshHome, 'cache', 'heavy-jobs'),
-    run: step => runStep(ctx, step, home, dshHome, profileDir),
+    run: step => runStep(ctx, step, home, dshHome, profileDir, config),
   })
   // The client's compiled fallback honors the same operator overlay the host
   // table uses: publish it as a page bootstrap global so the pre-connection
@@ -449,7 +500,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       readInstallPaths: async id => id === CLIPROXYAPI_ID ? cliproxyapiInstallPaths(dshHome) : undefined,
       installPreflight: async id => id === CLIPROXYAPI_ID ? cliproxyapiInstallPreflight(dshHome) : undefined,
       fetchImpl: globalThis.fetch as unknown as FetchLike,
-      runStep: step => runStep(ctx, step, home, dshHome, profileDir),
+      runStep: step => runStep(ctx, step, home, dshHome, profileDir, config),
     }),
     jobs,
     log: line => logger.info(`[enpoi-heavy-providers] ${line}`),

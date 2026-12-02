@@ -185,6 +185,16 @@ declare module '@deepseek-ai/cordis' {
      */
     'subagent/stop-idle-tree'(parent: Agent): void
     /**
+     * A user Stop-all was ACCEPTED for a parent, before its turn can end.
+     * Opens the settlement park window synchronously at cancel admission so a
+     * child that settles during the cancel cascade is parked instead of
+     * waking/steering the parent it was just stopped with. Distinct from
+     * {@link 'subagent/stop-all'}, which also publishes the descendant cascade.
+     * @mode emit
+     * @param parent - exact live ordinary Agent whose Stop-all was accepted.
+     */
+    'subagent/stop-all-admission'(parent: Agent): void
+    /**
      * A user Stop-all has opened the parent settlement park window. The active
      * stop policy may now interrupt live continuable descendants.
      * @mode emit

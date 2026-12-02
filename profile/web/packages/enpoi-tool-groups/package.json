@@ -24,6 +24,7 @@
     "@deepseek-ai/dsh-session-projection": "workspace:*",
     "@deepseek-ai/dsh-system-prompt": "workspace:*",
     "@deepseek-ai/dsh-tools": "workspace:*",
-    "zod": "^3.25.0"
+    "zod": "^3.25.0",
+    "@deepseek-ai/dsh-tool-subagent": "workspace:*"
   }
 }

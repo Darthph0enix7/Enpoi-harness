@@ -10,6 +10,7 @@ import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import { SessionQueryError, type SessionRecord, type SessionSearchCursor } from '@deepseek-ai/dsh-session-query'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
+import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { z } from 'zod'
 import {
   SESSION_SEARCH_RESULT_LIMIT,
@@ -292,12 +293,14 @@ export class ApiSessionList {
     }
 
     const window: SessionSummary[] = []
+    const workspaceOf = this.workspaceIdentity()
     for (const row of orderedRows.slice(offset, offset + limit)) {
       signal?.throwIfAborted()
       const summary = row.session === undefined
         ? this.summarizeCold(row)
         : this.summaryFor(row.session)
-      window.push(listRow(summary))
+      const identity = workspaceOf.get(summary.sessionId)
+      window.push(identity === undefined ? listRow(summary) : { ...listRow(summary), ...identity })
       await yieldBetweenRows()
     }
     signal?.throwIfAborted()
@@ -336,6 +339,34 @@ export class ApiSessionList {
       )
       return undefined
     }
+  }
+
+  /**
+   * Map each accounted Session id to the Workspace identity `workspace.list`
+   * and `workspace.follow` report. Membership is the registry's canonical-cwd
+   * accounting, the same ordered `sessionIds` the Web sidebar renders, so a
+   * row's workspace id always matches the Workspace that lists it. A missing
+   * registry (embedded deployments) yields no identity rather than failing the
+   * list.
+   * @returns detached Session-to-Workspace identity rows.
+   */
+  private workspaceIdentity(): Map<SessionId, {
+    readonly workspaceId: WorkspaceId
+    readonly workspaceTitle: string
+  }> {
+    const identities = new Map<SessionId, { readonly workspaceId: WorkspaceId; readonly workspaceTitle: string }>()
+    try {
+      const registry = this.ctx.get('workspaceRegistry')
+      if (registry === undefined) return identities
+      for (const workspace of registry.list()) {
+        for (const sessionId of workspace.sessionIds) {
+          identities.set(sessionId, { workspaceId: workspace.id, workspaceTitle: workspace.title })
+        }
+      }
+    } catch (error) {
+      this.ctx.logger.warn(`api-session.list: workspace identity failed; serving rows without it: ${String(error)}`)
+    }
+    return identities
   }
 
   private summarizeCold({ header, formatStatus }: { readonly header: SessionHeader; readonly formatStatus?: SessionRecord['formatStatus'] }): SessionSummary {

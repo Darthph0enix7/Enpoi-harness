@@ -94,3 +94,129 @@ describe('prompt request-id idempotency', () => {
     }
   })
 })
+
+
+describe('strict peer steer turn revalidation', () => {
+  it('refuses when the intended turn changed at enqueue and still permits Web steer', async () => {
+    const { ctx, controller, sessionId } = await harness()
+    try {
+      const session = ctx.sessions.get(sessionId)!
+      session.append('turn/start', { turn: 1 } as never)
+      session.append('turn/start', { turn: 2 } as never)
+      const agent = ctx.agents.get(sessionId)! as unknown as { status: string, steer: ReturnType<typeof vi.fn> }
+      agent.status = 'running'
+      const signal = new AbortController().signal
+
+      await expect(controller.prompt({
+        requestId: 'steer-stale' as never,
+        sessionId,
+        mode: 'steer',
+        expectedTurn: 1,
+        content: [{ type: 'text', text: 'stale steer' }],
+      }, signal)).rejects.toMatchObject({ code: 'session/agent-busy', details: { reason: 'STEER_TURN_CHANGED' } })
+      expect(agent.steer).not.toHaveBeenCalled()
+
+      await expect(controller.prompt({
+        requestId: 'steer-current' as never,
+        sessionId,
+        mode: 'steer',
+        expectedTurn: 2,
+        content: [{ type: 'text', text: 'current steer' }],
+      }, signal)).resolves.toEqual({ accepted: true })
+      expect(agent.steer).toHaveBeenCalledTimes(1)
+
+      // Web callers omit expectedTurn; their existing steer behavior is unchanged.
+      await expect(controller.prompt({
+        requestId: 'web-steer' as never,
+        sessionId,
+        mode: 'steer',
+        content: [{ type: 'text', text: 'web steer' }],
+      }, signal)).resolves.toEqual({ accepted: true })
+      expect(agent.steer).toHaveBeenCalledTimes(2)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
+
+describe('host admission callback', () => {
+  it('runs after awaits and before queue or steer enqueue, committing nothing when denied', async () => {
+    const { ctx, controller, sessionId, followup } = await harness()
+    try {
+      const session = ctx.sessions.get(sessionId)!
+      session.append('turn/start', { turn: 2 } as never)
+      const agent = ctx.agents.get(sessionId)! as unknown as { status: string, steer: ReturnType<typeof vi.fn> }
+      agent.status = 'running'
+      const signal = new AbortController().signal
+      const deniedSteer = {
+        requestId: 'admit-steer-denied' as never, sessionId, mode: 'steer' as const, expectedTurn: 2,
+        content: [{ type: 'text' as const, text: 'denied steer' }],
+      }
+      Object.defineProperty(deniedSteer, Symbol.for('dsh.prompt.host-admission'), {
+        value: () => { throw new Error('admission denied') }, enumerable: false,
+      })
+      await expect(controller.prompt(deniedSteer, signal)).rejects.toThrow()
+      expect(agent.steer).not.toHaveBeenCalled()
+
+      const deniedQueue = {
+        requestId: 'admit-queue-denied' as never, sessionId, mode: 'queue' as const,
+        content: [{ type: 'text' as const, text: 'denied queue' }],
+      }
+      Object.defineProperty(deniedQueue, Symbol.for('dsh.prompt.host-admission'), {
+        value: () => { throw new Error('admission denied') }, enumerable: false,
+      })
+      await expect(controller.prompt(deniedQueue, signal)).rejects.toThrow()
+      expect(followup).not.toHaveBeenCalled()
+      expect(session.snapshotEvents().some(event => event.type === 'user/message')).toBe(false)
+
+      const allowedQueue = {
+        requestId: 'admit-queue-ok' as never, sessionId, mode: 'queue' as const,
+        content: [{ type: 'text' as const, text: 'allowed queue' }],
+      }
+      Object.defineProperty(allowedQueue, Symbol.for('dsh.prompt.host-admission'), {
+        value: () => {}, enumerable: false,
+      })
+      await expect(controller.prompt(allowedQueue, signal)).resolves.toEqual({ accepted: true })
+      expect(followup).toHaveBeenCalledTimes(1)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
+
+describe('host admission after attachment await', () => {
+  it('revalidates after the attachment admission await and leaves no queue entry when denied', async () => {
+    const { ctx, controller, sessionId, followup } = await harness()
+    try {
+      const session = ctx.sessions.get(sessionId)!
+      const gate = Promise.withResolvers<void>()
+      const entered = Promise.withResolvers<void>()
+      const original = ctx.attachments.admitPromptContent.bind(ctx.attachments)
+      ctx.attachments.admitPromptContent = async (content: Parameters<typeof original>[0]) => {
+        entered.resolve()
+        await gate.promise
+        return original(content)
+      }
+      let stale = false
+      const request = {
+        requestId: 'admit-attachment' as never, sessionId, mode: 'queue' as const,
+        content: [{ type: 'text' as const, text: 'attachment gated' }],
+      }
+      Object.defineProperty(request, Symbol.for('dsh.prompt.host-admission'), {
+        value: () => { if (stale) throw new Error('stale generation') }, enumerable: false,
+      })
+      const pending = controller.prompt(request, new AbortController().signal)
+      await entered.promise
+      stale = true
+      gate.resolve()
+      await expect(pending).rejects.toThrow()
+      expect(followup).not.toHaveBeenCalled()
+      expect(session.snapshotEvents().some(event => event.type === 'user/message')).toBe(false)
+      ctx.attachments.admitPromptContent = original
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})

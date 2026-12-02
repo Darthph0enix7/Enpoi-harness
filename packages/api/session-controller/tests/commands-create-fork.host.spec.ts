@@ -1,3 +1,6 @@
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -74,6 +77,32 @@ describe('Session creation failures', () => {
     expect(request?.cwd).toBe('/default-workspace')
     expect(Object.keys(request ?? {}).sort()).toEqual(['cwd', 'reusable'])
     await ctx.fiber.dispose()
+  })
+
+  it('attaches a cwd-only creation to the Workspace that owns that directory', async () => {
+    const ctx = await baseContext()
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-session-workspace-')))
+    const sessionId = brandString<SessionId>('session-owned-by-cwd')
+    const attachSession = vi.fn(() => Promise.resolve())
+    const workspace = {
+      id: 'workspace-owning-cwd' as WorkspaceId,
+      path: root,
+      title: 'Owned',
+      sessionIds: [],
+      attachSession,
+    } as unknown as Workspace
+    ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [workspace], archivedSessionIds: [] } as never)
+    const createSession = vi.fn(publishedSession(ctx, sessionId))
+    const controller = new SessionCommandController(ctx, controllerAgents(ctx, { createSession }), '/default')
+    try {
+      const created = await controller.create({ cwd: root })
+      expect(created.sessionId).toBe(sessionId)
+      expect(attachSession).toHaveBeenCalledWith(sessionId)
+      expect(createSession.mock.calls[0]?.[0].cwd).toBe(root)
+    } finally {
+      await ctx.fiber.dispose()
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it('maps missing Workspaces and attachment failures', async () => {

@@ -378,3 +378,32 @@ describe('DSH_HOME routing for trash and editor backups', () => {
     await expect(stat(join(home, '.dsh'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 })
+
+describe('fs.tree', () => {
+  it('lists direct children inside the session workspace', async () => {
+    await mkdir(join(ws, 'src'), { recursive: true })
+    await writeFile(join(ws, 'a.txt'), 'a')
+    const { status, body } = await harness.call('fs.tree', { cwd: ws, path: ws })
+    expect(status).toBe(200)
+    expect(body.value.path).toBe(ws)
+    expect(body.value.entries).toEqual(expect.arrayContaining([
+      { name: 'src', type: 'directory' },
+      { name: 'a.txt', type: 'file' },
+    ]))
+    expect(body.value.truncated).toBe(false)
+  })
+
+  it('defaults an absent path to the session workspace root', async () => {
+    await writeFile(join(ws, 'a.txt'), 'a')
+    const { status, body } = await harness.call('fs.tree', { cwd: ws })
+    expect(status).toBe(200)
+    expect(body.value.path).toBe(ws)
+    expect(body.value.entries).toEqual(expect.arrayContaining([{ name: 'a.txt', type: 'file' }]))
+  })
+
+  it('refuses a directory outside the session workspace', async () => {
+    const { status, body } = await harness.call('fs.tree', { cwd: ws, path: root })
+    expect(status).toBe(403)
+    expect(body.error.code).toBe('fs-error')
+  })
+})

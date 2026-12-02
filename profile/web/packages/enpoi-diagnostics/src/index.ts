@@ -29,6 +29,7 @@ import Schema from '@deepseek-ai/schemastery'
 import { attachLoggerSink, attachPluginLifecycle, attachSessionEvents, IncidentBus } from './capture.js'
 import { fingerprintMessage } from './fingerprint.js'
 import { DiagnosticsService } from './remote.js'
+import { SystemAnalysisService } from './system-analysis.js'
 import { IncidentStore, normalizeSeverity, type Severity } from './store.js'
 import { registerDiagnosticsTool } from './tools.js'
 
@@ -166,6 +167,11 @@ export function apply(ctx: Context, config: Config = {}): void {
     // Operator/agent surfaces. The remote service never blocks a turn; the tool
     // only registers when a tools service is present.
     ctx.plugin(DiagnosticsService, { store, bus })
+    // Owner Remote over the first-run system-analysis singleton: the TUI's
+    // /setup screen reads and drives the same run the Web chip shows. The
+    // service answers `system-analysis/unavailable` when the first-run plugin
+    // is not mounted, so a missing seam never fails diagnostics.
+    ctx.plugin(SystemAnalysisService)
     ctx.inject(['tools'], (toolsCtx: Context) => {
       registerDiagnosticsTool(toolsCtx, { store, bus })
     })
@@ -196,6 +202,7 @@ export { IncidentBus } from './capture.js'
 export { fingerprintMessage, normalizeMessage, MAX_NORMALIZED_CHARS } from './fingerprint.js'
 export { buildReport, DEFAULT_DEGRADE_WINDOW_MS, type DiagnosticsReport } from './report.js'
 export { DiagnosticsService, DIAGNOSTICS_NAMESPACE, type DiagnosticsServiceOptions } from './remote.js'
+export { SystemAnalysisService, SYSTEM_ANALYSIS_NAMESPACE, type SystemAnalysisContextValue, type SystemAnalysisJobView } from './system-analysis.js'
 export {
   listIncidentsFrom,
   listPatternsFrom,

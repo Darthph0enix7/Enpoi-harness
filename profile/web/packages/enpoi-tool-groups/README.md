@@ -71,3 +71,13 @@ all fail **open**: nothing is hidden.
   `dsh-system-prompt` is the follow-up.
 - Subagent children start on the base surface; group inheritance from a parent session is not
   implemented (their own `toolFilter` still intersects on top).
+
+## Remote surface
+
+`toolGroups/list` and `toolGroups/set` expose the same catalogue, durable
+`toolGroups` projection, and per-seat control handler to owner Remote clients
+(the TUI, a worker): `list({ sessionId })` returns the seat-visible enabled
+on-demand groups plus the attached set, and `set({ sessionId, attach?, detach? })`
+appends the same durable `tool-groups/change` event the model-facing
+`tool_groups` tool writes. The namespace is mounted once on the Host root; the
+first preset mount with a Typert binding registers it.

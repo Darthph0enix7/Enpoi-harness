@@ -440,6 +440,18 @@ var ModelChainsResolver = class {
     }
   }
   /**
+   * Whether one chain id is declared and enabled, ignoring whether its
+   * selectors match anything yet. A settings row and a built-in group both
+   * count; a disabled or malformed entry does not.
+   * @param id - chain id.
+   * @returns true for a declared, enabled group.
+   */
+  declared(id) {
+    const key = typeof id === "string" ? id.trim() : "";
+    if (key === "") return false;
+    return this.chainOf(key) !== void 0;
+  }
+  /**
    * Resolve one chain id against the current snapshot.
    * @param id - chain id.
    * @returns the frozen chain, or undefined (unknown/disabled/malformed).
@@ -540,6 +552,7 @@ function apply(ctx, config = {}) {
       publishResolvedGroups();
       return resolved;
     },
+    declared: (id) => resolver.declared(id),
     preview: (id) => resolver.preview(id)
   });
   const onNamespaceChange = ((ns) => {

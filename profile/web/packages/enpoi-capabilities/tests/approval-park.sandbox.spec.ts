@@ -16,7 +16,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import SessionStore, { type Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -72,8 +72,10 @@ interface Sandbox {
   root: ReturnType<typeof sessionView>
   reports: string[]
   askQueries: RootAskQuery[]
+  approvalSignals: AbortSignal[]
   forwarder: ChildApprovalForwarder
   turnStart: () => void
+  turnEnd: () => void
   stop: () => void
 }
 
@@ -85,6 +87,10 @@ async function sandbox(options: {
   parkTtlMs?: number
   parkJournal?: ForwardingDeps['parkJournal']
   rootSeed?: FakeEvent[]
+  /** Simulate the idle probe having seen a turn that closed before dispatch. */
+  raceClosedTurn?: boolean
+  /** Hold the answerer until this settles (for a late human answer). */
+  answerGate?: Promise<unknown>
 }): Promise<Sandbox> {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
@@ -97,7 +103,15 @@ async function sandbox(options: {
   const outcomes = [...options.outcomes ?? []]
   const reports: string[] = []
   const askQueries: RootAskQuery[] = []
-  ctx.on('approval/request', () => Promise.resolve((outcomes.shift() ?? 'rejected') as never))
+  const approvalSignals: AbortSignal[] = []
+  let probes = 0
+  ctx.on('approval/request', (request: { signal?: AbortSignal }) => {
+    if (request.signal !== undefined) approvalSignals.push(request.signal)
+    const outcome = (): unknown => (outcomes.shift() ?? 'rejected')
+    return options.answerGate === undefined
+      ? Promise.resolve(outcome())
+      : options.answerGate.then(outcome)
+  })
   const rootHandle: RootHandle = { id: 'root-1', agent: rootAgent, cwd: '/ws' }
   const forwarder = new ChildApprovalForwarder({
     findRoot: () => rootHandle,
@@ -112,11 +126,32 @@ async function sandbox(options: {
         reason: query.reason,
         displayReason: query.displayReason,
         ...query.recommendation !== undefined ? { recommendation: query.recommendation } : {},
+        // The forwarder's bound signal must reach the service so a card whose
+        // root turn ended resolves `cancelled` and a late answer cannot allow.
+        ...query.signal !== undefined ? { signal: query.signal } : {},
       })
     },
+    // Mirror the production host: bind the card to the root turn open at
+    // dispatch and abort when that turn ends (or another starts).
+    bindRootTurn: (candidate) => {
+      const controller = new AbortController()
+      const sessionId = (candidate.agent as { session?: { id?: string } }).session?.id
+      const off = ctx.on('session/event', (eventSession: { id?: string }, event: { type?: string }) => {
+        if (sessionId === undefined || eventSession?.id !== sessionId) return
+        if (event?.type === 'turn/end' || event?.type === 'turn/start') {
+          controller.abort(new Error('the root turn changed'))
+        }
+      })
+      return { signal: controller.signal, release: off }
+    },
     ...options.recommendation !== undefined ? { recommendation: options.recommendation } : {},
-    // The idle probe is the harness's own exported fold, not a test double.
-    isRootIdle: (candidate) => !hasOpenTurn((candidate.agent as { session: never }).session),
+    // The idle probe is the harness's own exported fold, not a test double. The
+    // race variant returns "not idle" once so the forwarder dispatches a card
+    // into a root whose turn has in fact already closed.
+    isRootIdle: (candidate) => {
+      if (options.raceClosedTurn === true && probes++ === 0) return false
+      return !hasOpenTurn((candidate.agent as { session: never }).session)
+    },
     ...options.parkTtlMs !== undefined ? { parkTtlMs: () => options.parkTtlMs! } : {},
     ...options.parkJournal !== undefined ? { parkJournal: options.parkJournal } : {},
     report: (line) => { reports.push(line) },
@@ -126,8 +161,10 @@ async function sandbox(options: {
     root,
     reports,
     askQueries,
+    approvalSignals,
     forwarder,
     turnStart: () => { root.append('turn/start', { turn: 1 }) },
+    turnEnd: () => { root.append('turn/end', { turn: 1, reason: { kind: 'completed' } }) },
     stop: () => { forwarder.dispose() },
   }
 }
@@ -155,6 +192,57 @@ describe('idle-parent park-and-replay sandbox (real ApprovalService)', () => {
     expect(box.root.types()).toEqual(['turn/start', 'approval/asked', 'approval/decided'])
     expect(box.root.decided()).toEqual(['allowed-once'])
     record('normal-card', { result, rootEvents: box.root.types(), outcomes: box.root.decided() })
+    box.stop()
+  })
+
+  it('turn-close race: the typed refusal re-parks instead of failing closed, then one real card decides', async () => {
+    const box = await sandbox({ mode: 'interactive', outcomes: ['allowed-once'], raceClosedTurn: true })
+    const waiting = box.forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+    })
+    // The probe said "not idle" but the root has no open turn, so the REAL
+    // ApprovalService refused the audit pair before appending anything.
+    await vi.waitFor(() => {
+      expect(box.reports.some(line => line.startsWith('re-park:') && line.includes('never presented'))).toBe(true)
+    })
+    expect(box.root.types()).toEqual([])
+
+    box.turnStart()
+    box.forwarder.replayParked('root-1')
+    expect(await waiting).toMatchObject({ kind: 'allow' })
+    // Exactly one asked/decided pair: no duplicate card, no second decision.
+    expect(box.root.types()).toEqual(['turn/start', 'approval/asked', 'approval/decided'])
+    expect(box.root.decided()).toEqual(['allowed-once'])
+    record('turn-close-race', { rootEvents: box.root.types(), outcomes: box.root.decided() })
+    box.stop()
+  })
+
+  it('a root turn ending while the card is pending cancels it; a late answer cannot allow', async () => {
+    const answerGate = Promise.withResolvers<undefined>()
+    const box = await sandbox({
+      mode: 'interactive',
+      outcomes: ['allowed-once'],
+      answerGate: answerGate.promise,
+    })
+    box.turnStart()
+    const waiting = box.forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+    })
+    await vi.waitFor(() => { expect(box.root.types()).toContain('approval/asked') })
+    const dispatchSignal = box.approvalSignals[0]
+    expect(dispatchSignal?.aborted).toBe(false)
+
+    // The root's turn ends while the card is still pending.
+    box.turnEnd()
+    await vi.waitFor(() => { expect(dispatchSignal?.aborted).toBe(true) })
+
+    // The human clicks Allow afterwards: it must not authorize this (or a new) card.
+    answerGate.resolve(undefined)
+    const result = await waiting
+    expect(result.kind).toBe('deny')
+    expect(box.root.decided()).toEqual(['cancelled'])
+    expect(box.root.types()).toEqual(['turn/start', 'approval/asked', 'turn/end', 'approval/decided'])
+    record('late-answer-after-turn-end', { decided: box.root.decided(), rootEvents: box.root.types() })
     box.stop()
   })
 

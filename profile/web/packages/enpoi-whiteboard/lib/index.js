@@ -1,3 +1,111 @@
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __typeError = (msg) => {
+  throw TypeError(msg);
+};
+var __defNormalProp = (obj, key, value2) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value: value2 }) : obj[key] = value2;
+var __name = (target, value2) => __defProp(target, "name", { value: value2, configurable: true });
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+};
+var __export = (target, all) => {
+  for (var name2 in all)
+    __defProp(target, name2, { get: all[name2], enumerable: true });
+};
+var __decoratorStart = (base) => [, , , __create(base?.[__knownSymbol("metadata")] ?? null)];
+var __decoratorStrings = ["class", "method", "getter", "setter", "accessor", "field", "value", "get", "set"];
+var __expectFn = (fn) => fn !== void 0 && typeof fn !== "function" ? __typeError("Function expected") : fn;
+var __decoratorContext = (kind, name2, done, metadata, fns) => ({ kind: __decoratorStrings[kind], name: name2, metadata, addInitializer: (fn) => done._ ? __typeError("Already initialized") : fns.push(__expectFn(fn || null)) });
+var __decoratorMetadata = (array, target) => __defNormalProp(target, __knownSymbol("metadata"), array[3]);
+var __runInitializers = (array, flags, self, value2) => {
+  for (var i = 0, fns = array[flags >> 1], n = fns && fns.length; i < n; i++) flags & 1 ? fns[i].call(self) : value2 = fns[i].call(self, value2);
+  return value2;
+};
+var __decorateElement = (array, flags, name2, decorators, target, extra) => {
+  var fn, it, done, ctx, access, k = flags & 7, s = !!(flags & 8), p = !!(flags & 16);
+  var j = k > 3 ? array.length + 1 : k ? s ? 1 : 2 : 0, key = __decoratorStrings[k + 5];
+  var initializers = k > 3 && (array[j - 1] = []), extraInitializers = array[j] || (array[j] = []);
+  var desc = k && (!p && !s && (target = target.prototype), k < 5 && (k > 3 || !p) && __getOwnPropDesc(k < 4 ? target : { get [name2]() {
+    return __privateGet(this, extra);
+  }, set [name2](x) {
+    return __privateSet(this, extra, x);
+  } }, name2));
+  k ? p && k < 4 && __name(extra, (k > 2 ? "set " : k > 1 ? "get " : "") + name2) : __name(target, name2);
+  for (var i = decorators.length - 1; i >= 0; i--) {
+    ctx = __decoratorContext(k, name2, done = {}, array[3], extraInitializers);
+    if (k) {
+      ctx.static = s, ctx.private = p, access = ctx.access = { has: p ? (x) => __privateIn(target, x) : (x) => name2 in x };
+      if (k ^ 3) access.get = p ? (x) => (k ^ 1 ? __privateGet : __privateMethod)(x, target, k ^ 4 ? extra : desc.get) : (x) => x[name2];
+      if (k > 2) access.set = p ? (x, y) => __privateSet(x, target, y, k ^ 4 ? extra : desc.set) : (x, y) => x[name2] = y;
+    }
+    it = (0, decorators[i])(k ? k < 4 ? p ? extra : desc[key] : k > 4 ? void 0 : { get: desc.get, set: desc.set } : target, ctx), done._ = 1;
+    if (k ^ 4 || it === void 0) __expectFn(it) && (k > 4 ? initializers.unshift(it) : k ? p ? extra = it : desc[key] = it : target = it);
+    else if (typeof it !== "object" || it === null) __typeError("Object expected");
+    else __expectFn(fn = it.get) && (desc.get = fn), __expectFn(fn = it.set) && (desc.set = fn), __expectFn(fn = it.init) && initializers.unshift(fn);
+  }
+  return k || __decoratorMetadata(array, target), desc && __defProp(target, name2, desc), p ? k ^ 4 ? extra : desc : target;
+};
+var __accessCheck = (obj, member, msg) => member.has(obj) || __typeError("Cannot " + msg);
+var __privateIn = (member, obj) => Object(obj) !== obj ? __typeError('Cannot use the "in" operator on this value') : member.has(obj);
+var __privateGet = (obj, member, getter) => (__accessCheck(obj, member, "read from private field"), getter ? getter.call(obj) : member.get(obj));
+var __privateSet = (obj, member, value2, setter) => (__accessCheck(obj, member, "write to private field"), setter ? setter.call(obj, value2) : member.set(obj, value2), value2);
+var __privateMethod = (obj, member, method) => (__accessCheck(obj, member, "access private method"), method);
+
+// src/remote.ts
+var remote_exports = {};
+__export(remote_exports, {
+  WhiteboardRemoteService: () => WhiteboardRemoteService,
+  mountWhiteboardRemote: () => mountWhiteboardRemote
+});
+import { brandString } from "@deepseek-ai/dsh-brand";
+import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
+function mountWhiteboardRemote(ctx, read) {
+  if (ctx.get("typert") === void 0) return;
+  ctx.plugin(WhiteboardRemoteService, read);
+}
+var _read_dec, _a, _init, WhiteboardRemoteService;
+var init_remote = __esm({
+  "src/remote.ts"() {
+    "use strict";
+    WhiteboardRemoteService = class extends (_a = TypertRemoteService, _read_dec = [Remote("read")], _a) {
+      /**
+       * @param ctx - owning Host Context.
+       * @param read - the same read renderer the `whiteboard_read` tool uses, bound to the configured budget.
+       */
+      constructor(ctx, render) {
+        super(ctx, "whiteboardRemote", { namespace: "enpoiWhiteboard" });
+        this.render = render;
+        __runInitializers(_init, 5, this);
+      }
+      async read(request) {
+        const header = await this.headerOf(request.sessionId);
+        const facts = {
+          sessionId: request.sessionId,
+          ...header.parentSession === void 0 ? {} : { parentSessionId: header.parentSession },
+          ...header.cwd === void 0 ? {} : { projectId: header.cwd }
+        };
+        return this.render(facts, header.cwd ?? process.cwd());
+      }
+      async headerOf(sessionId) {
+        const live2 = this.ctx.get("sessions")?.get(brandString(sessionId));
+        if (live2 !== void 0) return live2.header;
+        const persistence = this.ctx.get("sessionPersistence");
+        const stored = await persistence?.stat?.(sessionId);
+        if (stored === void 0) {
+          throw new RemoteError("gateway/bad-request", `session "${sessionId}" is not available`, {});
+        }
+        return stored.header;
+      }
+    };
+    _init = __decoratorStart(_a);
+    __decorateElement(_init, 1, "read", _read_dec, WhiteboardRemoteService);
+    __decoratorMetadata(_init, WhiteboardRemoteService);
+  }
+});
+
 // src/index.ts
 import Schema from "@deepseek-ai/schemastery";
 import { readOrchestrationDocument } from "dsh-enpoi-contracts";
@@ -633,6 +741,10 @@ function resolvedBoard(settings, facts = {}) {
 }
 function readWhiteboard(ctx, facts = {}) {
   return resolvedBoard(settingsOf(ctx), facts);
+}
+function whiteboardReadValue(ctx, facts, cwd, budgetTokens) {
+  const stored = readWhiteboard(ctx, facts);
+  return boardView(stored, linted(stored, void 0, cwd), budgetTokens);
 }
 function toolCwd(exec) {
   const cwd = exec?.agent?.session?.header?.cwd;
@@ -1282,6 +1394,17 @@ function apply(ctx, config = {}) {
   registerTools(ctx, resolved);
   installInjection(ctx);
   scheduleSessionSweep(ctx, resolved);
+  if (ctx.get("typert") !== void 0) {
+    void Promise.resolve().then(() => (init_remote(), remote_exports)).then((remote) => {
+      try {
+        remote.mountWhiteboardRemote(ctx, (facts, cwd) => whiteboardReadValue(ctx, facts, cwd, resolved.budgetTokens));
+      } catch (error) {
+        ctx.logger?.warn?.(`enpoi-whiteboard: remote mount failed: ${String(error)}`);
+      }
+    }).catch((error) => {
+      ctx.logger?.warn?.(`enpoi-whiteboard: remote module failed to load: ${String(error)}`);
+    });
+  }
   process.stderr.write(`[enpoi-whiteboard] mounted (budget ${resolved.budgetTokens} tokens, ${resolved.maxSessionBoards} session boards max; per-scope board resolved lazily per assembly; runtime-context seam)
 `);
 }
@@ -1292,5 +1415,6 @@ export {
   name,
   readWhiteboard,
   readWhiteboardStore,
-  resolvedBoard
+  resolvedBoard,
+  whiteboardReadValue
 };

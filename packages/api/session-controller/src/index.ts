@@ -7,13 +7,13 @@ import type {} from '@deepseek-ai/dsh-fs'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { errorChain, type ReasoningEffortId, type MessageSource } from '@deepseek-ai/dsh-llm'
+import { errorChain, type MessageAuthority, type ReasoningEffortId, type MessageSource } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-client-file-upload'
 import { canOpenNativePath, nativeFileManager, nativeFileApplications, openNativeFileApplication, openNativeAssociatedPath, revealNativePath } from '@deepseek-ai/dsh-native-command'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import type { SessionInspection } from '@deepseek-ai/dsh-session-persistence'
-import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
+import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { Remote, RemoteError, TypertRemoteService, principalOf } from '@deepseek-ai/dsh-typert-protocol'
 import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
@@ -106,6 +106,9 @@ import type {
   SessionProjectionsValue,
   SessionUpdateQueueRequest,
   SessionUpdateQueueValue,
+  SessionUsageRequest,
+  SessionUsageTokens,
+  SessionUsageValue,
 } from './types.ts'
 
 export type * from './types.ts'
@@ -727,14 +730,22 @@ export class SessionController extends TypertRemoteService {
         { value: request.clientTimeZone },
       )
     }
-    // The caller is recorded only when it is not the owner, so owner messages keep their exact source.
-    const principal = principalOf(this.ctx.invocation)
+    // Principal attribution still omits the owner. Authority instead comes directly
+    // from the admitted invocation, never from the request's participant label.
+    const invocation = this.ctx.invocation
+    const principal = principalOf(invocation)
+    const authority: MessageAuthority | undefined = request.content.length === 0
+      ? undefined
+      : invocation === undefined
+        ? 'unknown'
+        : invocation.peer.principal.kind === 'owner' ? 'owner' : 'derived'
     const source: MessageSource = {
       kind: request.content.length === 0 ? 'retry' : 'user',
       rpcId: request.requestId,
       ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
       ...(request.participant === undefined ? {} : { participant: request.participant }),
       ...(principal === undefined ? {} : { principal }),
+      ...(authority === undefined ? {} : { authority }),
     }
     return this.commands.prompt(request, source)
   }
@@ -793,6 +804,60 @@ export class SessionController extends TypertRemoteService {
   @Remote('digest')
   digest(request: SessionDigestRequest): Promise<SessionDigestValue> {
     return this.execution.digest(request)
+  }
+
+  /**
+   * Read one Session's cumulative provider token usage and report whether a
+   * currency cost can be projected. The Host's public surfaces expose no model
+   * price (pricing is adapter-owned catalogue metadata and recorded provider
+   * usage carries no billed amount), so the cost member is always an explicit
+   * `no-pricing-source` result; callers must not substitute a guessed figure.
+   * @param request - Session identity to summarize.
+   * @returns provider token buckets when the Session is addressable, plus the explicit cost availability.
+   * @throws RemoteError `session/not-found` when neither a live nor a stored Session owns the id.
+   */
+  @Remote('usage')
+  async usage(request: SessionUsageRequest): Promise<SessionUsageValue> {
+    const live = this.ctx.sessions.get(request.sessionId)
+    let usage: SessionUsageTokens | undefined
+    if (live !== undefined) {
+      try {
+        // The token-meter unit is optional and not part of this face's projection
+        // vocabulary; read its wire value structurally.
+        const values = this.ctx.sessionProjections.snapshot(live).values as Record<string, unknown>
+        usage = tokenUsageTokensOf(values['tokenUsage'])
+      } catch {
+        // The token-meter projection is optional; an absent unit leaves usage unknown.
+      }
+    } else {
+      let observed: SessionObservation | undefined
+      try {
+        observed = await this.ctx.sessionQuery.observeSession(request.sessionId, { projectionMode: 'all' })
+        usage = tokenUsageTokensOf((observed.projections?.values as Record<string, unknown> | undefined)?.['tokenUsage'])
+      } catch (error) {
+        if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
+          throw new RemoteError('session/not-found', `session "${request.sessionId}" not found`, {
+            sessionId: request.sessionId,
+          })
+        }
+        throw new RemoteError(
+          'gateway/internal',
+          `session usage unavailable for "${request.sessionId}": ${String(error)}`,
+          {},
+        )
+      } finally {
+        observed?.[Symbol.dispose]()
+      }
+    }
+    return {
+      sessionId: request.sessionId,
+      ...(usage === undefined ? {} : { usage }),
+      cost: {
+        available: false,
+        reason: 'no-pricing-source',
+        detail: 'the Host exposes token usage but no model price or billed cost to Remote callers',
+      },
+    }
   }
 
   /**
@@ -949,6 +1014,24 @@ export class SessionController extends TypertRemoteService {
           assertNever(frame)
       }
     }
+  }
+}
+
+/**
+ * Narrow the token-meter `tokenUsage` wire value to the four disjoint buckets.
+ * @param value - projection value read defensively from the optional unit.
+ * @returns detached buckets, or undefined when the unit is absent or malformed.
+ */
+function tokenUsageTokensOf(value: unknown): SessionUsageTokens | undefined {
+  if (value === null || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  const numbers = ['uncachedInputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'] as const
+  if (!numbers.every(key => typeof record[key] === 'number' && Number.isFinite(record[key]))) return undefined
+  return {
+    uncachedInputTokens: record['uncachedInputTokens'] as number,
+    outputTokens: record['outputTokens'] as number,
+    cacheReadTokens: record['cacheReadTokens'] as number,
+    cacheWriteTokens: record['cacheWriteTokens'] as number,
   }
 }
 

@@ -152,8 +152,11 @@ export interface ParticipantTag {
   readonly device?: string
 }
 
+/** Host-admitted authority for a user-role message; attribution metadata never proves it. */
+export type MessageAuthority = 'owner' | 'derived' | 'unknown'
+
 export interface MessageSourceMap {
-  user: { kind: 'user'; participant?: ParticipantTag }
+  user: { kind: 'user'; participant?: ParticipantTag; authority?: MessageAuthority }
   model: ModelMessageSource
   tool: ToolMessageSource
   'system-prompt': SystemPromptMessageSource

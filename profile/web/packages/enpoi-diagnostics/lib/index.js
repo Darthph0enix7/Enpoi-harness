@@ -1187,6 +1187,64 @@ __decoratorMetadata(_init, DiagnosticsService);
 /** Nothing is injected into the service fiber; the plugin passes its deps. */
 __publicField(DiagnosticsService, "inject", []);
 
+// src/system-analysis.ts
+import { Remote as Remote2, RemoteError as RemoteError2, TypertRemoteService as TypertRemoteService2 } from "@deepseek-ai/dsh-typert-protocol";
+var SYSTEM_ANALYSIS_NAMESPACE = "systemAnalysis";
+var _seen_dec, _reject_dec, _accept_dec, _context_dec, _start_dec, _status_dec, _a2, _init2;
+var SystemAnalysisService = class extends (_a2 = TypertRemoteService2, _status_dec = [Remote2("status")], _start_dec = [Remote2("start")], _context_dec = [Remote2("context")], _accept_dec = [Remote2("accept")], _reject_dec = [Remote2("reject")], _seen_dec = [Remote2("seen")], _a2) {
+  /**
+   * @param ctx - owning Host context (the Service and Gateway bindings are installed by the base).
+   */
+  constructor(ctx) {
+    super(ctx, SYSTEM_ANALYSIS_NAMESPACE);
+    __runInitializers(_init2, 5, this);
+  }
+  /**
+   * The live runner, or a typed refusal when the plugin is not mounted.
+   * @returns the runner published by `first-run-analysis`.
+   * @throws RemoteError `system-analysis/unavailable` when nothing published it.
+   */
+  runner() {
+    const runner = this.ctx.get("firstRunAnalysis");
+    if (runner === void 0) {
+      throw new RemoteError2(
+        "system-analysis/unavailable",
+        "the first-run analysis plugin is not mounted on this Host",
+        { reason: "not-mounted" }
+      );
+    }
+    return runner;
+  }
+  status() {
+    return this.runner().status();
+  }
+  start() {
+    return this.runner().start();
+  }
+  context() {
+    return { text: this.runner().context() };
+  }
+  accept() {
+    return this.runner().accept();
+  }
+  reject() {
+    return this.runner().reject();
+  }
+  seen() {
+    return this.runner().seen();
+  }
+};
+_init2 = __decoratorStart(_a2);
+__decorateElement(_init2, 1, "status", _status_dec, SystemAnalysisService);
+__decorateElement(_init2, 1, "start", _start_dec, SystemAnalysisService);
+__decorateElement(_init2, 1, "context", _context_dec, SystemAnalysisService);
+__decorateElement(_init2, 1, "accept", _accept_dec, SystemAnalysisService);
+__decorateElement(_init2, 1, "reject", _reject_dec, SystemAnalysisService);
+__decorateElement(_init2, 1, "seen", _seen_dec, SystemAnalysisService);
+__decoratorMetadata(_init2, SystemAnalysisService);
+/** The runner is read from the Host context on every call, never captured. */
+__publicField(SystemAnalysisService, "inject", []);
+
 // src/tools.ts
 var DIAGNOSTICS_TOOL_NAME = "diagnostics_report";
 var MAX_LIMIT = 25;
@@ -1442,6 +1500,7 @@ function apply(ctx, config = {}) {
     if (config.captureSessionEvents !== false) attachSessionEvents(ctx, bus);
     if (config.capturePluginLifecycle !== false) attachPluginLifecycle(ctx, bus);
     ctx.plugin(DiagnosticsService, { store, bus });
+    ctx.plugin(SystemAnalysisService);
     ctx.inject(["tools"], (toolsCtx) => {
       registerDiagnosticsTool(toolsCtx, { store, bus });
     });
@@ -1475,6 +1534,8 @@ export {
   MAX_MESSAGE_CHARS,
   MAX_NORMALIZED_CHARS,
   SEVERITIES,
+  SYSTEM_ANALYSIS_NAMESPACE,
+  SystemAnalysisService,
   WINDOWS,
   apply,
   buildReport,

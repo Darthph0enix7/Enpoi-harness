@@ -21,6 +21,17 @@ import {
 import { advertisedToolNames, resolvePolicy, type PermissionPolicyConfig } from '../src/policy'
 
 const ROOT: RootHandle = { id: 'root-1', agent: { fake: 'root-agent' }, cwd: '/ws' }
+
+/**
+ * The approval service's pre-audit refusal, built as a plain error carrying the
+ * namespaced code. No class import: a duplicate module copy or a mixed-version
+ * bundle is represented exactly as the forwarder sees it on the wire.
+ */
+function turnClosedError(): Error {
+  return Object.assign(new Error('approval.request() outside an open turn'), {
+    code: 'dsh-user-approval/turn-closed',
+  })
+}
 /** Minimal origin for the digest-fallback helper test (ids overridden there). */
 const ORIGIN_FOR_DIGEST: ForwardingOrigin = {
   childSessionId: 'child-42', rootSessionId: 'root-1', parentSessionId: 'root-1',
@@ -419,6 +430,161 @@ describe('forwarded card', () => {
     expect(result.kind === 'deny' && result.reason).toContain('could not be delivered')
   })
 
+  it('re-parks and catches up with a turn that opened before the park entry registered', async () => {
+    const journal = memoryJournal()
+    const asks: RootAskQuery[] = []
+    const reports: string[] = []
+    const deps: ForwardingDeps = {
+      findRoot: () => ROOT,
+      modeOf: () => 'interactive',
+      parentAllowsRail: () => false,
+      parentAllowsAsk: () => false,
+      // The first dispatch loses the race and the service refuses the audit
+      // pair before appending anything; the next root turn is already open by
+      // the time the re-park entry exists, so the catch-up replay must fire.
+      askRoot: (query) => {
+        asks.push(query)
+        return asks.length === 1
+          ? Promise.reject(turnClosedError())
+          : Promise.resolve<ApprovalOutcome>('allowed-once')
+      },
+      report: line => reports.push(line),
+      depthCap: () => 1,
+      isRootIdle: () => false,
+      parkJournal: journal.journal,
+    }
+    const forwarder = new ChildApprovalForwarder(deps)
+    const waiting = forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+    })
+    // A duplicate `turn/start` trigger races the catch-up: single-flight replay
+    // must still present exactly one card.
+    forwarder.replayParked('root-1')
+    const result = await waiting
+    expect(result.kind).toBe('allow')
+    expect(reports.some(line => line.startsWith('re-park:') && line.includes('never presented'))).toBe(true)
+    // One refused (never-presented) dispatch plus exactly one presented card.
+    expect(asks).toHaveLength(2)
+    expect(journal.records.filter(record => record.state === 'resolved')).toHaveLength(1)
+    expect(journal.records[0]).toMatchObject({ state: 'resolved', settledVia: 'card', settledWith: 'allow' })
+  })
+
+  it('does not replay a re-parked ask into a different root', async () => {
+    const journal = memoryJournal()
+    const reports: string[] = []
+    let calls = 0
+    const other: RootHandle = { id: 'root-2', agent: { fake: 'other' }, cwd: '/ws' }
+    const deps: ForwardingDeps = {
+      // First resolve is the original root; the catch-up sees a different root.
+      findRoot: () => (calls++ === 0 ? ROOT : other),
+      modeOf: () => 'interactive',
+      parentAllowsRail: () => false,
+      parentAllowsAsk: () => false,
+      askRoot: () => Promise.reject(turnClosedError()),
+      report: line => reports.push(line),
+      depthCap: () => 1,
+      isRootIdle: () => false,
+      parkJournal: journal.journal,
+    }
+    const forwarder = new ChildApprovalForwarder(deps)
+    const waiting = forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+    })
+    await vi.waitFor(() => { expect(journal.records[0]?.state).toBe('parked') })
+    // No card was dispatched into the wrong root; the ask stays parked.
+    expect(reports.some(line => line.startsWith('resolve:'))).toBe(false)
+    forwarder.dispose()
+    expect((await waiting).kind).toBe('deny')
+  })
+
+  it('preserves the park expiry across repeated closure instead of resetting it', async () => {
+    vi.useFakeTimers()
+    try {
+      const journal = memoryJournal()
+      const deps: ForwardingDeps = {
+        findRoot: () => ROOT,
+        modeOf: () => 'interactive',
+        parentAllowsRail: () => false,
+        parentAllowsAsk: () => false,
+        // Every dispatch is refused: each replay re-parks on the SAME window.
+        askRoot: () => Promise.reject(turnClosedError()),
+        report: () => {},
+        depthCap: () => 1,
+        isRootIdle: () => false,
+        parkJournal: journal.journal,
+        parkTtlMs: () => 10_000,
+      }
+      const forwarder = new ChildApprovalForwarder(deps)
+      const waiting = forwarder.forward({
+        agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+      })
+      // Let the initial refusal and catch-up replay settle.
+      for (let tick = 0; tick < 8; tick += 1) await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(4_000)
+      // A second closure at t=4s must keep the original t=10s deadline.
+      forwarder.replayParked('root-1')
+      for (let tick = 0; tick < 8; tick += 1) await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(6_100)
+      const result = await waiting
+      expect(result.kind).toBe('deny')
+      expect(result.kind === 'deny' && result.reason).toContain('park window')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('fails closed on an arbitrary dispatch error instead of re-parking it', async () => {
+    const journal = memoryJournal()
+    const deps: ForwardingDeps = {
+      findRoot: () => ROOT,
+      modeOf: () => 'interactive',
+      parentAllowsRail: () => false,
+      parentAllowsAsk: () => false,
+      askRoot: () => Promise.reject(new Error('the approval service is not composed')),
+      report: () => {},
+      depthCap: () => 1,
+      isRootIdle: () => false,
+      parkJournal: journal.journal,
+    }
+    const result = await new ChildApprovalForwarder(deps).forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+    })
+    expect(result.kind).toBe('deny')
+    expect(result.kind === 'deny' && result.reason).toContain('could not be delivered')
+    expect(journal.records).toHaveLength(0)
+  })
+
+  it('keeps the asking turn abort lifetime when a closure re-parks the ask', async () => {
+    const journal = memoryJournal()
+    const reports: string[] = []
+    const deps: ForwardingDeps = {
+      findRoot: () => ROOT,
+      modeOf: () => 'interactive',
+      parentAllowsRail: () => false,
+      parentAllowsAsk: () => false,
+      askRoot: () => Promise.reject(turnClosedError()),
+      report: line => reports.push(line),
+      depthCap: () => 1,
+      isRootIdle: () => false,
+      parkJournal: journal.journal,
+    }
+    const forwarder = new ChildApprovalForwarder(deps)
+    const controller = new AbortController()
+    const waiting = forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+      signal: controller.signal,
+    })
+    await vi.waitFor(() => { expect(journal.records[0]?.state).toBe('parked') })
+    // The original ask's abort still owns the re-parked wait: one cancellation,
+    // no later replay card.
+    controller.abort()
+    const result = await waiting
+    expect(result.kind).toBe('deny')
+    expect(result.kind === 'deny' && result.reason).toContain('cancelled')
+    expect(journal.records[0]).toMatchObject({ state: 'cancelled', settledVia: 'cancelled', settledWith: 'deny' })
+    expect(reports.some(line => line.includes('aborted while parked'))).toBe(true)
+  })
+
   it('cancels a pending forwarded card when the parent interrupts that child', async () => {
     const asks: RootAskQuery[] = []
     const reports: string[] = []
@@ -445,7 +611,7 @@ describe('forwarded card', () => {
     expect(forwarder.interruptChild('child-1', 'the parent interrupted this child')).toBe(1)
     const result = await pending
     expect(result.kind).toBe('deny')
-    expect(result.kind === 'deny' && result.reason).toContain('cancelled before it was answered')
+    expect(result.kind === 'deny' && result.reason).toContain('was cancelled')
     expect(reports.some(line => line.includes('cancelled 1 pending forwarded approval'))).toBe(true)
     // A later interrupt of the same child is a harmless no-op.
     expect(forwarder.interruptChild('child-1', 'again')).toBe(0)
@@ -459,6 +625,87 @@ describe('forwarded card', () => {
     expect(a.kind).toBe('allow')
     expect(b.kind).toBe('allow')
     expect(f.asks).toHaveLength(1)
+  })
+
+  /** One shared card whose outcome the test resolves explicitly. */
+  function deferredCard() {
+    const asks: RootAskQuery[] = []
+    const card = Promise.withResolvers<ApprovalOutcome>()
+    const deps: ForwardingDeps = {
+      findRoot: () => ROOT,
+      modeOf: () => 'interactive',
+      parentAllowsRail: () => false,
+      parentAllowsAsk: () => false,
+      askRoot: (query) => { asks.push(query); return card.promise },
+      report: () => {},
+      depthCap: () => 1,
+    }
+    return { forwarder: new ChildApprovalForwarder(deps), asks, card }
+  }
+
+  it('gives the second batched caller its own cancellation instead of borrowing the first', async () => {
+    const f = deferredCard()
+    const first = new AbortController()
+    const second = new AbortController()
+    const a = f.forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+      callId: 'call-1', signal: first.signal,
+    })
+    const b = f.forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+      callId: 'call-2', signal: second.signal,
+    })
+    await vi.waitFor(() => { expect(f.asks).toHaveLength(1) })
+    second.abort()
+    const cancelled = await b
+    expect(cancelled.kind).toBe('deny')
+    expect(cancelled.kind === 'deny' && cancelled.reason).toContain('cancelled')
+    expect(f.asks).toHaveLength(1)
+    // The surviving caller still gets the human's answer.
+    f.card.resolve('allowed-once')
+    expect((await a).kind).toBe('allow')
+    expect(f.forwarder.resolvesFinalCall('child-1', 'call-1', 'bash')).toBe(true)
+    expect(f.forwarder.resolvesFinalCall('child-1', 'call-2', 'bash')).toBe(false)
+  })
+
+  it('keeps the shared card answerable when the first batched caller aborts', async () => {
+    const f = deferredCard()
+    const first = new AbortController()
+    const second = new AbortController()
+    const a = f.forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+      callId: 'call-1', signal: first.signal,
+    })
+    const b = f.forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+      callId: 'call-2', signal: second.signal,
+    })
+    await vi.waitFor(() => { expect(f.asks).toHaveLength(1) })
+    first.abort()
+    expect((await a).kind).toBe('deny')
+    // The first caller's abort must not cancel the shared card for the second.
+    expect(f.asks[0]?.signal?.aborted).toBe(false)
+    f.card.resolve('allowed-once')
+    expect((await b).kind).toBe('allow')
+    expect(f.forwarder.resolvesFinalCall('child-1', 'call-1', 'bash')).toBe(false)
+    expect(f.forwarder.resolvesFinalCall('child-1', 'call-2', 'bash')).toBe(true)
+  })
+
+  it('does not dispatch a card after the last caller cancels during its recommendation', async () => {
+    const advisory = Promise.withResolvers<undefined>()
+    const f = fakeDeps({ outcomes: ['allowed-always'], recommendation: () => advisory.promise })
+    const controller = new AbortController()
+    const ask = f.forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+      callId: 'abandoned', signal: controller.signal,
+    })
+    await vi.waitFor(() => { expect(f.recQueries).toHaveLength(1) })
+    controller.abort()
+    expect(await ask).toMatchObject({ kind: 'deny' })
+    advisory.resolve(undefined)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(f.asks).toHaveLength(0)
+    expect(f.forwarder.resolvesFinalCall('child-1', 'abandoned', 'bash')).toBe(false)
   })
 })
 

@@ -1,6 +1,6 @@
 /** Config-schema projection and form edits over Cordis profile patches. */
 import { existsSync } from 'node:fs'
-import { readFile, rename } from 'node:fs/promises'
+import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parse } from 'yaml'
 import { Context, FiberState, Service, resolveConfig, type Fiber } from '@deepseek-ai/cordis'
@@ -231,6 +231,57 @@ const LEGACY_SECTION_ENTRIES: Record<string, string> = {
   shell: process.platform === 'win32' ? 'pwsh-sandbox' : 'bash-sandbox',
 }
 
+/** Namespaces whose top-level dict is imported one entry at a time. */
+const PER_ENTRY_IMPORT: Record<string, string> = {
+  'llm-pi-ai': 'providers',
+}
+
+/**
+ * Rewrite legacy spellings that the current schemas no longer accept, before a
+ * legacy section is validated and persisted. This is deliberately narrow: only
+ * known, lossless renames are applied, so an unknown field still reaches the
+ * schema and its rejection is reported per entry.
+ * @param ns - destination namespace (entry id).
+ * @param values - parsed legacy section.
+ * @returns a detached section with legacy spellings normalized.
+ */
+export function normalizeImportedSection(ns: string, values: unknown): unknown {
+  if (ns !== 'llm-pi-ai' || !isPlainObject(values)) return values
+  const providers = values.providers
+  if (!isPlainObject(providers)) return values
+  const normalized: Record<string, unknown> = { ...values, providers: {} }
+  const nextProviders = normalized.providers as Record<string, unknown>
+  for (const [id, profile] of Object.entries(providers)) {
+    if (!isPlainObject(profile) || !Array.isArray(profile.models)) {
+      nextProviders[id] = profile
+      continue
+    }
+    nextProviders[id] = {
+      ...profile,
+      models: profile.models.map((model) => {
+        if (!isPlainObject(model) || !isPlainObject(model.reasoningEfforts)) return model
+        const efforts: Record<string, unknown> = {}
+        for (const [level, wire] of Object.entries(model.reasoningEfforts)) {
+          // 0.1.x stored the `off` level as a YAML boolean key; the merged
+          // schema spells that level `off`.
+          efforts[level === 'false' ? 'off' : level] = wire
+        }
+        return { ...model, reasoningEfforts: efforts }
+      }),
+    }
+  }
+  return normalized
+}
+
+/** One legacy entry the running composition refused. */
+interface ImportRejection {
+  readonly section: string
+  readonly ns: string
+  /** Rejected provider/entry key, absent for a whole-namespace rejection. */
+  readonly entry?: string
+  readonly error: string
+}
+
 /** Resolve the inherited layers alone, or keep their raw values when required fields arrive only through the profile.
  * @param runtime Plugin runtime owning the Config schema.
  * @param inherited Interpolated config beneath the profile override.
@@ -288,17 +339,56 @@ export class SettingsForms extends Service {
     if (!existsSync(path)) return
     const imported = `${path}.imported`
     await rename(path, imported)
-    const sections = parse(await readFile(imported, 'utf8')) as Record<string, object> | null
-    for (const [section, values] of Object.entries(sections ?? {})) {
+    const sections = parse(await readFile(imported, 'utf8')) as Record<string, unknown> | null
+    const rejections: ImportRejection[] = []
+    for (const [section, raw] of Object.entries(sections ?? {})) {
       const ns = LEGACY_SECTION_ENTRIES[section] ?? section
-      try {
-        await this.update(ns, values)
-      } catch (error) {
-        this.ownerContext.logger.warn('settings: section %s of %s was not imported into entry %s', section, imported, ns)
-        this.ownerContext.logger.warn(error)
+      const values = normalizeImportedSection(ns, raw)
+      const field = PER_ENTRY_IMPORT[ns]
+      const container = field === undefined || !isPlainObject(values) ? undefined : values[field]
+      if (field !== undefined && isPlainObject(container)) {
+        // Import the rest of the section first, then each dict entry on its
+        // own: one rejected provider must not drop every sibling.
+        const rest: Record<string, unknown> = { ...values as Record<string, unknown> }
+        delete rest[field]
+        if (Object.keys(rest).length > 0) await this.importOne(ns, section, rest, rejections)
+        for (const [entry, value] of Object.entries(container)) {
+          await this.importOne(ns, section, { [field]: { [entry]: value } }, rejections, entry)
+        }
+      } else {
+        await this.importOne(ns, section, values, rejections)
       }
     }
+    if (rejections.length > 0) {
+      const report = `${imported}.rejected.json`
+      await writeFile(report, `${JSON.stringify(rejections, null, 2)}\n`)
+      this.ownerContext.logger.warn('settings: %d legacy entr(ies) were not imported; see %s', rejections.length, report)
+    }
     this.ownerContext.logger.info('settings: imported %s into profile %s', imported, profile.name)
+  }
+
+  /** Apply one legacy section (or one entry of it), recording a visible rejection instead of aborting the import. */
+  private async importOne(
+    ns: string,
+    section: string,
+    values: unknown,
+    rejections: ImportRejection[],
+    entry?: string,
+  ): Promise<void> {
+    try {
+      await this.update(ns, (values ?? {}) as object)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      rejections.push({ section, ns, ...(entry === undefined ? {} : { entry }), error: message })
+      this.ownerContext.logger.warn(
+        'settings: %s%s of %s was not imported into entry %s: %s',
+        section,
+        entry === undefined ? '' : `.${entry}`,
+        'settings.yaml.imported',
+        ns,
+        message,
+      )
+    }
   }
 
   /** Register the calling plugin instance's page policy without changing its Config.

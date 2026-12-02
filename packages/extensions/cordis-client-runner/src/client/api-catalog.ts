@@ -99,9 +99,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'a signal aborted by the next navigation or layout disposal; check it before committing UI state.',
       },
       {
-        signature: 'toggleSidebar(): void',
-        description: 'Toggle the sidebar panel (closed ⟷ contract default width).',
-        parameters: [],
+        signature: 'toggleSidebar(open?: boolean): void',
+        description: 'Toggle the sidebar panel (closed ⟷ contract default width), or drive it to an explicit state so a click that races the host width seed still matches what the operator saw.',
+        parameters: [{ name: 'open', description: 'explicit target; omitted flips the current state.' }],
       },
       {
         signature: 'openRightbar(track: boolean, fullscreen: boolean): void',

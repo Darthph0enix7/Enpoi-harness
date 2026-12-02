@@ -17,7 +17,7 @@ import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-j
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import * as SubagentFork from '@deepseek-ai/dsh-subagent-fork-in-process'
 import * as SubagentControl from '@deepseek-ai/dsh-tool-subagent-control'
-import type { ContentBlock, GenerateOptions, MessageId, StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, GenerateOptions, LlmAttemptId, MessageId, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { type ToolCallId, createUserMessage, LlmAdapter, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -4357,6 +4357,48 @@ describe('SubagentRuntime.interrupt', () => {
     await drained
   })
 
+  it('supersedes an unclaimed steered notice when the child resumes while the parent is busy', async () => {
+    const releaseParent = Promise.withResolvers<undefined>()
+    const releaseChild = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([
+      { chunks: textResponse('parent busy'), gate: releaseParent.promise },
+      { chunks: textResponse('child done'), gate: releaseChild.promise },
+      { chunks: textResponse('resumed answer') },
+      { chunks: textResponse('ack') },
+      { chunks: textResponse('ack') },
+    ])
+    const { ctx, parent } = await setupWith(adapter)
+    try {
+      // A parent turn is already running and gated.
+      parent.followup(createUserMessage({ content: message('busy'), source: { kind: 'user' } }))
+      await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+      const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      await vi.waitFor(() => { expect(adapter.requests).toHaveLength(2) })
+
+      // The child finishes while the parent is still busy: the notice is
+      // steered into the busy parent's next step and is NOT claimed yet.
+      releaseChild.resolve(undefined)
+      await vi.waitFor(() => {
+        expect(parent.inbox.nextStep.some(item => item.source.kind === 'subagent-settled')).toBe(true)
+      })
+      const oldNotice = parent.inbox.nextStep.find(item => item.source.kind === 'subagent-settled')!
+      expect(parent.inbox.nextTurn).toEqual([])
+
+      // The child disposes, then is cold-resumed while the parent is still
+      // busy: the newer epoch must retire the unclaimed steered old notice.
+      await waitNoActivation(ctx, started.childId)
+      await ctx.subagents.sendMessage(parent, started.childId, message('continue'), { signal: testSignal })
+      expect(parent.inbox.nextStep.some(item => item.id === oldNotice.id)).toBe(false)
+
+      releaseParent.resolve(undefined)
+      await parent.whenIdle()
+      await vi.waitFor(() => { expect(ctx.agents.get(started.childId)).toBeUndefined() }, { timeout: 5_000 })
+    } finally {
+      releaseParent.resolve(undefined)
+      await ctx.fiber.dispose()
+    }
+  }, 15_000)
+
   it('drops the interrupted epoch notice once the child is resumed with a message', async () => {
     const releaseFirst = Promise.withResolvers<undefined>()
     const releaseResumed = Promise.withResolvers<undefined>()
@@ -4413,6 +4455,26 @@ class HangingAdapter extends LlmAdapter {
   }
 }
 
+/**
+ * Adapter whose first request never answers (the stalled child) and whose later
+ * requests answer normally (the parent woken by the settlement notice).
+ */
+class StallThenWakeAdapter extends LlmAdapter {
+  readonly requests: GenerateOptions[] = []
+  async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.requests.push(options)
+    if (this.requests.length === 1) {
+      await new Promise<never>((_resolve, reject) => {
+        const abort = (): void => { reject(new Error('aborted')) }
+        if (options.signal?.aborted) abort()
+        else options.signal?.addEventListener('abort', abort, { once: true })
+      })
+      return
+    }
+    for (const chunk of textResponse('parent woke on the stall')) yield chunk
+  }
+}
+
 /** Adapter that spaces its chunks so activity is continuous but each gap is short. */
 class PacedAdapter extends LlmAdapter {
   async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
@@ -4446,15 +4508,17 @@ describe('interrupt broadcasts to deployment-held resources', () => {
 
 describe('child stall watchdog', () => {
   it('cancels a child whose provider never returns and reports CHILD_STALLED with its session id', async () => {
-    const { ctx, parent } = await setupWith(new HangingAdapter(), { stallTimeoutMs: 40 })
-    parkParent(ctx, parent)
+    // The stall must wake the idle parent (a failed completion), so the parent
+    // needs an answer after the child's hanging request.
+    const { ctx, parent } = await setupWith(new StallThenWakeAdapter(), { stallTimeoutMs: 40 })
     try {
       const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
       await vi.waitFor(() => {
         expect(settlementNotices(parent)).toHaveLength(1)
       }, { timeout: 5_000 })
       const notice = settlementNotices(parent)[0]!
-      expect(notice.stopReason).toBe('aborted')
+      // A watchdog stall is a failed completion, not a human/parent abort.
+      expect(notice.stopReason).toBe('error')
       expect(notice.text).toContain('(code: CHILD_STALLED)')
       expect(notice.text).toContain(`Its session id is ${started.childId}`)
       await waitNoActivation(ctx, started.childId)
@@ -4462,6 +4526,153 @@ describe('child stall watchdog', () => {
       await ctx.fiber.dispose()
     }
   })
+
+  it('a manual stop accepted before the deadline disables the stall watchdog', async () => {
+    const adapter = new HangingAdapter()
+    const { ctx, parent } = await setupWith(adapter, { stallTimeoutMs: 80 })
+    try {
+      const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      // Accepted interrupt lands first; the watchdog must not claim this turn.
+      ctx.subagents.interrupt(started.childId, { kind: 'user' })
+      await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) }, { timeout: 5_000 })
+      const notice = settlementNotices(parent)[0]!
+      expect(notice.stopReason).toBe('aborted')
+      expect(notice.text).not.toContain('CHILD_STALLED')
+      // A parked manual stop does not wake the idle parent's model.
+      expect(adapter.requests).toHaveLength(1)
+      await waitNoActivation(ctx, started.childId)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  }, 15_000)
+
+  it('does not fire the watchdog twice for late activity during cancellation', async () => {
+    const adapter = new StallThenWakeAdapter()
+    const { ctx, parent } = await setupWith(adapter, { stallTimeoutMs: 120 })
+    try {
+      const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      const child = ctx.agents.get(started.childId)!
+      // Model the period in which a cancelled provider has not unwound yet.
+      const cancel = vi.spyOn(child, 'cancel').mockImplementationOnce(() => {})
+      try {
+        await vi.waitFor(() => { expect(cancel).toHaveBeenCalledOnce() })
+        expect(child.status).toBe('running')
+        ctx.emit('agent/assistant-stream', {
+          agent: child,
+          frame: { type: 'start', attemptId: brandString<LlmAttemptId>('late-stall-activity'), revision: 1, turn: 1, step: 1 },
+        })
+        await new Promise(resolve => setTimeout(resolve, 240))
+        expect(cancel).toHaveBeenCalledOnce()
+      } finally {
+        cancel.mockRestore()
+        child.cancel({ kind: 'parent' }, { keepInbox: true })
+      }
+      await waitNoActivation(ctx, started.childId)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  }, 15_000)
+
+  it('a manual stop after the watchdog fire keeps the diagnostic but suppresses the wake', async () => {
+    const adapter = new StallThenWakeAdapter()
+    const { ctx, parent } = await setupWith(adapter, { stallTimeoutMs: 80 })
+    try {
+      const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      // Hold the child lock so the settlement cannot capture while we place the
+      // deliberate stop after the watchdog has already fired.
+      const hold = await holdChildLock(ctx, started.childId)
+      const child = ctx.agents.get(started.childId)!
+      await vi.waitFor(() => {
+        expect(child.session.snapshotEvents().some(event =>
+          event.type === 'turn/end' && event.data.reason.kind === 'aborted')).toBe(true)
+      }, { timeout: 5_000 })
+      ctx.subagents.interrupt(started.childId, { kind: 'user' })
+      hold.release()
+      await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) }, { timeout: 5_000 })
+      const notice = settlementNotices(parent)[0]!
+      // The stall stays in the diagnostic, but the stop is what settles it.
+      expect(notice.stopReason).toBe('aborted')
+      expect(notice.text).toContain('(code: CHILD_STALLED)')
+      expect(adapter.requests).toHaveLength(1)
+      await waitNoActivation(ctx, started.childId)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  }, 15_000)
+
+  it('settles a keepInbox continuation on its own turn instead of the stale stall', async () => {
+    const adapter = new StallThenWakeAdapter()
+    const { ctx, parent } = await setupWith(adapter, { stallTimeoutMs: 40 })
+    try {
+      const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+      const child = ctx.agents.get(started.childId)!
+      await queuePrompt(ctx, started.childId, message('continuation'))
+      await vi.waitFor(() => {
+        expect(child.session.snapshotEvents().some(event =>
+          event.type === 'turn/end' && event.data.reason.kind === 'aborted')).toBe(true)
+      }, { timeout: 5_000 })
+      await child.whenIdle()
+      await passSettlementCheck(ctx, started.childId)
+      // The stalled turn did not close the epoch: the queued continuation keeps
+      // the same Activation resident and waiting.
+      expect(ctx.agents.get(started.childId)).toBe(child)
+      expect(child.inbox.nextTurn.length + child.inbox.nextStep.length).toBeGreaterThan(0)
+
+      child.followup(createUserMessage({ content: message('continue now'), source: { kind: 'user' } }))
+      await waitNoActivation(ctx, started.childId)
+      const notice = settlementNotices(parent).find(item => item.sender === started.childId)
+      // The continuation's own clean turn is the result; the turn-scoped stall
+      // marker was cleared at its `turn/start`.
+      expect(notice?.stopReason).toBe('completed')
+      expect(notice?.text).not.toContain('CHILD_STALLED')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  }, 15_000)
+
+  it('wakes an idle orchestrator on a stall like any failed completion', async () => {
+    const adapter = new StallThenWakeAdapter()
+    const { ctx, parent } = await setupWith(adapter, { stallTimeoutMs: 40 })
+    try {
+      const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      // The stall notice must open the parent's next turn without a human send.
+      await vi.waitFor(() => {
+        expect(parent.session.snapshotEvents().some(event => event.type === 'turn/start')).toBe(true)
+      }, { timeout: 5_000 })
+      const notice = settlementNotices(parent).find(item => item.text.includes('CHILD_STALLED'))
+      expect(notice?.stopReason).toBe('error')
+      expect(parent.session.snapshotEvents().some(event =>
+        event.type === 'assistant/message'
+        && event.data.message.content.some(block => block.type === 'text' && block.text.includes('parent woke on the stall'))))
+        .toBe(true)
+      await waitNoActivation(ctx, started.childId)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  }, 15_000)
+
+  it('still parks a stalled settlement inside a Stop-all window for the next human send', async () => {
+    const adapter = new HangingAdapter()
+    const { ctx, parent } = await setupWith(adapter, { stallTimeoutMs: 40 })
+    try {
+      const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      await vi.waitFor(() => { expect(ctx.agents.get(started.childId)).toBeDefined() })
+      // The operator stops the idle tree; the watchdog stall lands inside it.
+      ctx.emit('subagent/stop-idle-tree', parent)
+      await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) }, { timeout: 5_000 })
+      const notice = settlementNotices(parent)[0]!
+      // Still a failed completion in the notice, but parked: Stop-all wins.
+      expect(notice.stopReason).toBe('error')
+      expect(notice.text).toContain('(code: CHILD_STALLED)')
+      expect(adapter.requests.filter(request => request.sessionId === parent.id)).toHaveLength(0)
+      expect(parent.status).toBe('idle')
+      expect(parent.inbox.nextTurn).toHaveLength(1)
+      await waitNoActivation(ctx, started.childId)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  }, 15_000)
 
   it('does not fire while the child keeps streaming past the deadline', async () => {
     const { ctx, parent } = await setupWith(new PacedAdapter(), { stallTimeoutMs: 60 })
@@ -4542,7 +4753,11 @@ describe('child stall watchdog', () => {
   }, 15_000)
 
   it('still stalls a turn whose only open tool call declares no timeout budget', async () => {
-    const adapter = new GatedAdapter([{ chunks: toolCallResponse('t1', 'forever-work', {}) }])
+    // The stall notice wakes the idle parent, so its answer is scripted too.
+    const adapter = new GatedAdapter([
+      { chunks: toolCallResponse('t1', 'forever-work', {}) },
+      { chunks: textResponse('parent ack') },
+    ])
     const { ctx, parent } = await setupWith(adapter, { stallTimeoutMs: 80 })
     ctx.tools.register(defineTool({
       name: 'forever-work',
@@ -4558,7 +4773,6 @@ describe('child stall watchdog', () => {
         else exec.signal.addEventListener('abort', abort, { once: true })
       }),
     }))
-    parkParent(ctx, parent)
     try {
       const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
       await vi.waitFor(() => {
@@ -4568,7 +4782,7 @@ describe('child stall watchdog', () => {
       })
       await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) }, { timeout: 5_000 })
       const notice = settlementNotices(parent)[0]!
-      expect(notice.stopReason).toBe('aborted')
+      expect(notice.stopReason).toBe('error')
       expect(notice.text).toContain('(code: CHILD_STALLED)')
     } finally {
       await ctx.fiber.dispose()

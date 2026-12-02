@@ -327,6 +327,18 @@ export class UserQuestionService extends TypertRemoteService {
       throw new UserQuestionError('ask_user_question requires at least one question', 'EMPTY_QUESTIONS')
     }
     const agent = request.agent
+    if (agent !== undefined && agent.session.header.origin === 'subagent') {
+      const forwarder = this.ctx.get('userQuestionForwarder') as {
+        ask?: (request: AskUserQuestionRequest & { agent: Agent }) => Promise<AskUserQuestionAnswer>
+      } | undefined
+      if (forwarder?.ask !== undefined) {
+        return await forwarder.ask({
+          ...request,
+          agent,
+          origin: request.origin ?? { childSessionId: agent.session.id },
+        })
+      }
+    }
     if (agent !== undefined) this.assertLiveRoot(agent)
     for (const question of request.questions) {
       const intent = question.intent

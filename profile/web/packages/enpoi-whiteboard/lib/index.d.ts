@@ -34,7 +34,7 @@
 import type { Context, Volatile } from '@deepseek-ai/cordis';
 import Schema from '@deepseek-ai/schemastery';
 import { type SettingsDocumentReader } from 'dsh-enpoi-contracts';
-import { type BoardScopeFacts, type ResolvedBoard, type WhiteboardStore } from './board.js';
+import { type BoardScopeFacts, type ResolvedBoard, type WhiteboardEntryKind, type WhiteboardScope, type WhiteboardStore } from './board.js';
 /** Cordis plugin name. */
 export declare const name = "enpoi-whiteboard";
 /** The board's storage namespace is a shared service; tools are the write path. */
@@ -58,6 +58,31 @@ export interface ResolvedWhiteboardConfig {
     budgetTokens: number;
     maxSessionBoards: number;
 }
+/** One entry in the full read result. */
+type WhiteboardReadEntryValue = {
+    id: string;
+    kind: WhiteboardEntryKind;
+    text: string;
+    pinned: boolean;
+    version: number;
+    scope: WhiteboardScope;
+    stale?: boolean;
+};
+/** The full read tool value (stored view plus live path diagnostics). */
+export type WhiteboardReadValue = {
+    ok: true;
+    version: number;
+    scope: WhiteboardScope;
+    tokens: number;
+    budget: number;
+    entries: WhiteboardReadEntryValue[];
+    stale: string[];
+    staleTotal: number;
+    unknown: string[];
+    unknownTotal: number;
+    rendered: string;
+    versionLine: string;
+};
 /**
  * Read the current multi-scope store from one plugin context.
  * @param ctx - owning plugin context.
@@ -85,5 +110,17 @@ export declare function resolvedBoard(settings: SettingsDocumentReader | undefin
  * @returns the resolved view.
  */
 export declare function readWhiteboard(ctx: Context, facts?: BoardScopeFacts): ResolvedBoard;
+/**
+ * Build the same full read value the `whiteboard_read` tool returns, for a
+ * Remote caller that already knows the reader's scope facts and project cwd.
+ * Exposed so the `enpoiWhiteboard` Remote namespace reuses the tool's
+ * resolution, lint, and budget rendering instead of a second implementation.
+ * @param ctx - owning plugin context.
+ * @param facts - reader scope facts (session, project, parent).
+ * @param cwd - directory relative path entries resolve against.
+ * @param budgetTokens - configured hard rendered-token budget.
+ * @returns the resolved board with live path diagnostics.
+ */
+export declare function whiteboardReadValue(ctx: Context, facts: BoardScopeFacts, cwd: string, budgetTokens: number): WhiteboardReadValue;
 export type { BoardScopeFacts, ResolvedBoard, WhiteboardEntry } from './board.js';
 export declare function apply(ctx: Context, config?: Config): void;

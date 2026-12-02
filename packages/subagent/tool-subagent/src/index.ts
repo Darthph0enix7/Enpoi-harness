@@ -535,6 +535,7 @@ export const ROLE_CHILD_ALLOW: Readonly<Record<string, readonly string[]>> = Obj
     'skill', // Load a workspace/analysis skill the task names.
     'todo_write', // Track a multi-file investigation.
     'web_fetch', // Read a public page the question points at.
+    'web_search', // Search the web for a source the question needs.
   ]),
   fixer: Object.freeze([
     'bash', // Run builds/tests and inspect the tree the fix touches.
@@ -1164,6 +1165,7 @@ export function apply(ctx: Context, config: Config): void {
         },
         role: {
           type: 'string',
+          required: true,
           description: 'REQUIRED specialist role id from the live role registry: it decides the child persona, '
             + 'tool surface, and model route. Shipped ids: librarian, fixer, explorer, designer; '
             + 'custom ids come from enpoi-orchestration.roles. The tool never infers it from the task '

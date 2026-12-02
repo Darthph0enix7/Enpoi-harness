@@ -83,3 +83,27 @@ describe('worker request credentials', () => {
     await expect(result).resolves.toBeUndefined()
   })
 })
+
+
+describe('worker request credentials for descendants', () => {
+  it('uses the owning root binding for a known descendant and refuses unknown lineage', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-worker-secret-child-'))
+    const secretDir = join(root, 'worker-secrets')
+    await mkdir(secretDir, { mode: 0o700 })
+    await writeFile(join(secretDir, 'attempt-2'), 'child-bearer', { mode: 0o600 })
+    const binding: WorkerBinding = {
+      jobId: 'root-job', fence: 4, expiresAt: Date.now() + 60_000,
+      mcpEndpointId: 'jarvis', credentialRef: 'attempt-2',
+    }
+    const provider = createHeaderProvider(
+      { secretDir, serverId: 'jarvis' },
+      id => id === 'root' ? binding : undefined,
+      id => id === 'child' ? 'root' : id === 'root' ? 'root' : undefined,
+    )
+    await expect(provider.headersFor('child', 'jarvis')).resolves.toMatchObject({
+      Authorization: 'Bearer child-bearer', 'X-Jarvis-Job-ID': 'root-job', 'X-Jarvis-Job-Fence': '4',
+    })
+    await expect(provider.headersFor('stranger', 'jarvis')).resolves.toBeUndefined()
+    await rm(root, { recursive: true, force: true })
+  })
+})

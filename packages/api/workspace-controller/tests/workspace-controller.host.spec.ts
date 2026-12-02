@@ -611,4 +611,15 @@ describe('first-use Remote', () => {
     await expect(controller.initializeDefault(new AbortController().signal))
       .rejects.toThrow('permission denied')
   })
+
+  it('lists the current Workspace baseline in one unary call', async () => {
+    const { controller, root } = await harness()
+    const path = stageDir(root, 'listed')
+    const created = await controller.create({ path })
+    const baseline = controller.list()
+    expect(baseline.items.map(item => item.workspaceId)).toEqual([created.workspace.workspaceId])
+    expect(baseline.items[0]).toMatchObject({ path: realpathSync.native(path), title: created.workspace.title })
+    expect(baseline.archivedSessionIds).toEqual([])
+    expect(baseline.pinnedSessionIds).toEqual([])
+  })
 })

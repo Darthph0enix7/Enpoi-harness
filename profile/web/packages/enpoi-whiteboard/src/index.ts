@@ -122,7 +122,7 @@ type WhiteboardReadEntryValue = {
 }
 
 /** The full read tool value (stored view plus live path diagnostics). */
-type WhiteboardReadValue = {
+export type WhiteboardReadValue = {
   ok: true
   version: number
   scope: WhiteboardScope
@@ -428,6 +428,27 @@ export function resolvedBoard(settings: SettingsDocumentReader | undefined, fact
  */
 export function readWhiteboard(ctx: Context, facts: BoardScopeFacts = {}): ResolvedBoard {
   return resolvedBoard(settingsOf(ctx), facts)
+}
+
+/**
+ * Build the same full read value the `whiteboard_read` tool returns, for a
+ * Remote caller that already knows the reader's scope facts and project cwd.
+ * Exposed so the `enpoiWhiteboard` Remote namespace reuses the tool's
+ * resolution, lint, and budget rendering instead of a second implementation.
+ * @param ctx - owning plugin context.
+ * @param facts - reader scope facts (session, project, parent).
+ * @param cwd - directory relative path entries resolve against.
+ * @param budgetTokens - configured hard rendered-token budget.
+ * @returns the resolved board with live path diagnostics.
+ */
+export function whiteboardReadValue(
+  ctx: Context,
+  facts: BoardScopeFacts,
+  cwd: string,
+  budgetTokens: number,
+): WhiteboardReadValue {
+  const stored = readWhiteboard(ctx, facts)
+  return boardView(stored, linted(stored, undefined, cwd), budgetTokens)
 }
 
 /** The cwd a tool call resolves `path` entries against. */
@@ -1288,5 +1309,18 @@ export function apply(ctx: Context, config: Config = {}): void {
   registerTools(ctx, resolved)
   installInjection(ctx)
   scheduleSessionSweep(ctx, resolved)
+  // Host-plane Remote mirror of the read tool for outside owner clients.
+  // Imported lazily so the `@Remote` decorator stays out of the unit-test graph.
+  if (ctx.get('typert') !== undefined) {
+    void import('./remote.js').then((remote) => {
+      try {
+        remote.mountWhiteboardRemote(ctx, (facts, cwd) => whiteboardReadValue(ctx, facts, cwd, resolved.budgetTokens))
+      } catch (error) {
+        ctx.logger?.warn?.(`enpoi-whiteboard: remote mount failed: ${String(error)}`)
+      }
+    }).catch((error: unknown) => {
+      ctx.logger?.warn?.(`enpoi-whiteboard: remote module failed to load: ${String(error)}`)
+    })
+  }
   process.stderr.write(`[enpoi-whiteboard] mounted (budget ${resolved.budgetTokens} tokens, ${resolved.maxSessionBoards} session boards max; per-scope board resolved lazily per assembly; runtime-context seam)\n`)
 }

@@ -99,6 +99,8 @@ export interface Config {
   maxReconnects?: Volatile<number>
   /** Idle interval before `peer_ask` probes a silent host for reachability (default 30000; 0 disables). */
   probeIntervalMs?: Volatile<number>
+  /** Surface/answer remote peer asks. Worker mode sets false until asks have end-to-end job/fence binding. */
+  remoteApprovals?: Volatile<boolean>
 }
 
 /** Schemastery validator for {@link Config}; volatile so the merged settings service derives a live form. */
@@ -111,6 +113,7 @@ export const Config = Schema.object({
   settleMs: live(Schema.number()),
   maxReconnects: live(Schema.number()),
   probeIntervalMs: live(Schema.number()),
+  remoteApprovals: live(Schema.boolean()),
 })
 
 /** Defaulted plain values the bridge closes over. */
@@ -123,6 +126,7 @@ export interface ResolvedConfig {
   settleMs?: number
   maxReconnects?: number
   probeIntervalMs?: number
+  remoteApprovals?: boolean
 }
 
 /** Test seams: replace the carrier without touching a real socket. */
@@ -193,6 +197,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
   const waitMs = config.waitMs ?? DEFAULT_WAIT_MS
   const settleMs = config.settleMs ?? DEFAULT_SETTLE_QUIET_MS
   const probeIntervalMs = config.probeIntervalMs ?? DEFAULT_PROBE_INTERVAL_MS
+  const remoteApprovals = config.remoteApprovals ?? true
   const effectiveDeps: BridgeDeps = {
     ...deps,
     onWarning: deps.onWarning ?? ((hole: PeerRepairHole): void => {
@@ -775,6 +780,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         waitMs: requestedWait,
         settleMs,
         probeIntervalMs,
+        remoteApprovals,
         config,
         signal: exec.signal,
         agent: exec.agent,
@@ -907,6 +913,15 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       const alias = requireAlias(request.alias)
       const askId = typeof request.askId === 'string' && request.askId !== '' ? request.askId : undefined
       if (askId === undefined) return { ok: false, error: { code: 'gateway/bad-request', message: 'peer_answer needs an askId' } }
+      if (!remoteApprovals) {
+        return {
+          ok: false,
+          error: {
+            code: 'peer/forbidden',
+            message: 'remote peer answers are disabled in worker mode without an end-to-end job/fence binding',
+          },
+        }
+      }
       const retry = nonEmptyTextOf('requestId', request.requestId)
       if (retry !== undefined && !retry.ok) return badRequest(retry.message)
       const outcome = request.outcome
@@ -1098,6 +1113,7 @@ interface AskRunOptions {
   readonly settleMs: number
   /** Idle interval before a silent host is probed for reachability; 0 disables. */
   readonly probeIntervalMs: number
+  readonly remoteApprovals: boolean
   readonly config: ResolvedConfig
   readonly signal: AbortSignal
   readonly agent?: Agent
@@ -1370,7 +1386,7 @@ async function runAsk(ctx: Context, options: AskRunOptions): Promise<unknown> {
   const surface = (pending: readonly PeerPendingAsk[]): void => {
     const task = surfacePending(
       ctx, client, options.noticesPath, pairing, participant, requestedTarget, pending, asks,
-      AbortSignal.any([options.signal, controller.signal]), options.agent,
+      options.remoteApprovals, AbortSignal.any([options.signal, controller.signal]), options.agent,
     ).catch((error: unknown) => {
       ctx.logger?.warn?.(`enpoi-peer-bridge: surfacing remote asks failed: ${errorText(error)}`)
     }).finally(() => { inFlight.delete(task) })
@@ -1761,6 +1777,7 @@ async function surfacePending(
   target: ReturnType<typeof targetOf>,
   pending: readonly PeerPendingAsk[],
   asks: Map<string, AskBridgeRecord>,
+  remoteApprovals: boolean,
   signal: AbortSignal,
   agent: Agent | undefined,
 ): Promise<void> {
@@ -1782,6 +1799,12 @@ async function surfacePending(
     // ask never tears down a sibling card.
     const askSignal = AbortSignal.any([signal, record.card.signal])
 
+    if (!remoteApprovals) {
+      record.decision = 'unsurfaced'
+      record.note = 'remote ask is refused in worker mode: no end-to-end job/fence binding'
+      recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record.note)
+      continue
+    }
     if (ask.kind === 'question') {
       await surfaceQuestion(ctx, client, noticesPath, pairing, participant, target, ask, record, askSignal, agent)
       continue

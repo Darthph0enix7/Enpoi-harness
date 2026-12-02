@@ -30,7 +30,7 @@ import {
   type WhiteboardStore,
   writeBoard,
 } from '../src/board'
-import { apply as applyWhiteboard, readWhiteboard, readWhiteboardStore, resolvedBoard } from '../src/index'
+import { apply as applyWhiteboard, readWhiteboard, readWhiteboardStore, resolvedBoard, whiteboardReadValue } from '../src/index'
 
 /** In-memory settings service with revision fencing (conflict on a stale writer). */
 function makeSettings(initialBoard?: unknown) {
@@ -1757,5 +1757,25 @@ describe('enpoi-whiteboard settings fallback', () => {
     const ctx = { get: () => undefined }
     expect(readWhiteboard(ctx as never)).toMatchObject({ version: 0, entries: [] })
     expect(readWhiteboardStore(ctx as never)).toEqual({ version: 0, docs: { projects: {}, sessions: {} } })
+  })
+})
+
+
+describe('whiteboardReadValue (Remote read parity)', () => {
+  it('returns the resolved board for a reader scope through the Remote helper', () => {
+    const store = layeredStore()
+    const settings = {
+      get: (ns: string) => (ns === 'enpoi-orchestration' ? { whiteboard: store } : undefined),
+    }
+    const { ctx } = makeCtx(settings)
+    const value = whiteboardReadValue(ctx as never, {
+      sessionId: 'sess-1',
+      projectId: '/p',
+    }, '/p', 1500)
+    expect(value.ok).toBe(true)
+    expect(value.scope).toBe('session')
+    expect(value.budget).toBe(1500)
+    expect(value.entries.map(entry => entry.id).sort()).toEqual(['g1', 'g2', 'p1', 's1'])
+    expect(value.rendered).toContain('session one')
   })
 })

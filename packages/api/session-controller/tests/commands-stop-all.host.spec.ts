@@ -198,6 +198,30 @@ describe('Session cancel with live continuable descendants', () => {
     expect(parent.inbox.nextTurn).toEqual([])
   })
 
+  it('parks a child settlement admitted during a running-root Stop-all before its turn ends', async () => {
+    const { controller, parent, requests, childTurn, parentTurn } = await harness()
+    const child = await childTurn()
+    const busy = await parentTurn()
+    // Stop-all is accepted while the parent is still running: the park window
+    // must open at admission, because this root's turn/end is still pending.
+    expect(controller.cancel({ sessionId: parent.id, intent: 'stop-all' })).toEqual({ accepted: true })
+    child.finish()
+    await vi.waitFor(() => { expect(child.agent.session.snapshotEvents().some(event => event.type === 'turn/end')).toBe(true) })
+    // The child settlement lands BEFORE the parent turn ends; it must be parked
+    // (durable next-turn) instead of steered into the stopped turn.
+    await vi.waitFor(() => { expect(parent.inbox.nextTurn).toHaveLength(1) })
+    expect(parent.inbox.nextTurn[0]?.source.kind).toBe('subagent-settled')
+    expect(parent.inbox.nextStep).toEqual([])
+    expect(requests).toHaveLength(2)
+    expect(parent.status).toBe('running')
+
+    busy.finish()
+    await parent.whenIdle()
+    expect(settlements(parent)).toHaveLength(0)
+    expect(parent.inbox.nextTurn).toHaveLength(1)
+    expect(turnEnds(parent)).toEqual([{ kind: 'aborted', reason: { kind: 'user', intent: 'stop-all' } }])
+  })
+
   it('keeps a busy Stop-all on the durable abort path and interrupts the child once', async () => {
     const { controller, parent, childTurn, parentTurn } = await harness()
     const child = await childTurn()

@@ -499,7 +499,9 @@ describe('UpdateRunController one-shot rung (engine without --prepare)', () => {
   })
 
   it('runs the full step band to success and never rests at prepared', async () => {
-    const b = bench({ probeCapability: 'unsupported' })
+    // The run is finished by its log; an OS PID that happens to be live on
+    // this host (the fixture launcher's 4242) must not keep the watcher on.
+    const b = bench({ probeCapability: 'unsupported', isAlive: () => false })
     await b.controller.start()
     writeLog(b.home, [
       '[1/9] environment: existing install',

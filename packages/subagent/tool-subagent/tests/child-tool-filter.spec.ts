@@ -120,11 +120,13 @@ describe('dsh-tool-subagent per-child tool filter', () => {
     expect(request.toolFilter?.deny).toEqual(SHARED_DENY)
   })
 
-  it('refuses a role-less description that resolves no registry role', async () => {
+  it('refuses a role-less call at the schema boundary', async () => {
     const ctx = await setup({ provider: 'mock' })
     const result = await callSubagent(ctx, { description: 'Do the thing', prompt: 'work', inferRole: true })
     expect(result.isError).toBe(true)
-    expect(text(result)).toContain('requires an explicit `role`')
+    // `role` is a REQUIRED schema property (2.134 parity), so the executor
+    // rejects the call before the handler's ROLE_REQUIRED branch.
+    expect(text(result)).toContain('missing required property "role"')
     expect(text(result)).not.toContain('enpoi-orchestration.roles')
   })
 
@@ -193,7 +195,19 @@ describe('dsh-tool-subagent per-child tool filter', () => {
       'bash', 'custom_research-fetch', 'custom_research-verify', 'glob', 'grep',
       'memory_save', 'memory_search', 'read', 'read_image', 'session_event_read',
       'session_event_search', 'session_search', 'skill', 'todo_write', 'web_fetch',
+      'web_search',
     ])
+  })
+
+  it('keeps web_search on every research role so production has it', () => {
+    // The try-it overlay disables `web-search-exa`, so 9B captures showed the
+    // orchestrator/oracle/explorer without it. The role allowlists are the
+    // production surface and must still name it.
+    for (const role of ['librarian', 'oracle', 'explorer'] as const) {
+      expect(ROLE_CHILD_ALLOW[role]).toContain('web_search')
+    }
+    expect(ROLE_CHILD_ALLOW.librarian).toContain('web_fetch')
+    expect(ROLE_CHILD_ALLOW.explorer).toContain('web_fetch')
   })
 
   it('merges an existing configured deny list first and de-duplicates the union', async () => {

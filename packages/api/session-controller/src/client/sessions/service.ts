@@ -256,7 +256,10 @@ class ClientSessionReference implements SessionReference {
   }
 
   release(): void {
+    // Releasing a reference before its opening settles is a supersede, not a
+    // failure: abort-shaped so consumers (e.g. the sidebar view) can ignore it.
     const reason = new Error(`Session reference "${this.sessionId}" is released`)
+    reason.name = 'AbortError'
     const release = this.releaseReference
     this.released.abort(reason)
     this.readiness.reject(reason)

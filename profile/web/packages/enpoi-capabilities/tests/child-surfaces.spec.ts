@@ -359,6 +359,18 @@ describe('child surfaces vs execution refusals', () => {
     ).toEqual([])
   })
 
+  it('keeps web_search on the production research surfaces (not just a mounted provider)', () => {
+    // The 9B captures showed the orchestrator/oracle/explorer without
+    // web_search only because the try-it overlay disables `web-search-exa`.
+    // The role allowlists and the Oracle deny filter are the production
+    // surfaces: an allow entry keeps it, a deny entry must not name it.
+    expect(ORACLE_TOOL_FILTER.deny).not.toContain('web_search')
+    expect(ORACLE_TOOL_FILTER.deny).not.toContain('web_fetch')
+    for (const tool of ['web_search', 'web_fetch', 'custom_research-fetch', 'custom_research-verify']) {
+      expect(DEBATER_DENIED_TOOLS, `council seats keep ${tool}`).not.toContain(tool)
+    }
+  })
+
   it('keeps the creator trio and review_run out of every worker surface by name', () => {
     const seatGuardTools = ['plugin_manager', 'cordis_inspect']
     // The shared worker floor (generic delegation).
@@ -449,13 +461,25 @@ describe('child surfaces vs execution refusals', () => {
     expect(leaks.every(leak => leak.tool === future && leak.guard === 'seat')).toBe(true)
   })
 
-  it('keeps tool_groups reachable and on-demand groups mountable for every child role', () => {
+  it('keeps tool_groups for worker child roles and fences it from council seats (D42)', () => {
+    let councilFenced = 0
     for (const fixture of childRoleFixtures()) {
+      if (fixture.denies.includes('tool_groups')) {
+        // Council debaters/referee/chair deliberately cannot re-shape their own
+        // catalog (D42). The on-demand families stay mountable through the
+        // worker roles below, and the second half proves every group is reachable.
+        councilFenced += 1
+        for (const parentSeat of PARENT_SEATS) {
+          expect(composeSurface(fixture, parentSeat), `${fixture.id} must not expose tool_groups`).not.toContain('tool_groups')
+        }
+        continue
+      }
       expect(fixture.denies, `${fixture.id} must keep tool_groups`).not.toContain('tool_groups')
       for (const parentSeat of PARENT_SEATS) {
         expect(composeSurface(fixture, parentSeat), `${fixture.id} lost tool_groups`).toContain('tool_groups')
       }
     }
+    expect(councilFenced).toBeGreaterThan(0)
     // Every enabled on-demand group stays visible to at least one seat a child
     // can resolve to, so no family is statically unreachable.
     const catalog = resolveToolGroups(undefined)

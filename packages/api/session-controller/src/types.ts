@@ -8,7 +8,7 @@ import type {
 } from '@deepseek-ai/dsh-attachment'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { LlmAttemptId, MessageId } from '@deepseek-ai/dsh-llm/types'
-import type { LlmModelBadge, ModelModality, ParticipantTag, TextBlock } from '@deepseek-ai/dsh-llm'
+import type { LlmModelBadge, MessageAuthority, ModelModality, ParticipantTag, TextBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionId, SessionSeq, SessionSeqCursor } from '@deepseek-ai/dsh-session/types'
 import type {
   SessionProjectionMap, SessionProjectionSummaryExcluded, SessionProjectionSummaryValues,
@@ -261,6 +261,14 @@ export interface SessionSummary {
   readonly parentSessionId?: SessionId
   readonly origin?: 'subagent'
   readonly cwd?: string
+  /**
+   * Workspace the Session is accounted to, using the same ids the Web
+   * sidebar and `workspace.list`/`workspace.follow` report. Absent when the
+   * Session's directory is not registered as a Workspace.
+   */
+  readonly workspaceId?: WorkspaceId
+  /** Display title of {@link workspaceId}, when that Workspace is registered. */
+  readonly workspaceTitle?: string
   readonly agentPreset?: string
   readonly projections?: SessionProjectionHints
 }
@@ -660,6 +668,41 @@ export interface SessionDigestValue {
   readonly pendingInteractions: readonly SessionPendingAsk[]
 }
 
+/** Read one Session's cumulative provider token usage and its currency cost, if priced. */
+export interface SessionUsageRequest {
+  readonly sessionId: SessionId
+}
+
+/** Disjoint provider-reported token buckets for a complete Session log. */
+export interface SessionUsageTokens {
+  readonly uncachedInputTokens: number
+  readonly outputTokens: number
+  readonly cacheReadTokens: number
+  readonly cacheWriteTokens: number
+}
+
+/** Why a Session cost cannot be projected from the Host's public surface. */
+export interface SessionCostUnavailable {
+  readonly available: false
+  /** Stable machine reason for the absent value. */
+  readonly reason: 'no-pricing-source'
+  /** Human-readable detail safe for display. */
+  readonly detail: string
+}
+
+/** Per-Session usage answer: token totals always, currency cost only when priced. */
+export interface SessionUsageValue {
+  readonly sessionId: SessionId
+  /** Cumulative provider usage; absent when the token-meter projection is not composed. */
+  readonly usage?: SessionUsageTokens
+  /**
+   * Currency cost. The Host's model pricing is adapter-owned catalogue
+   * metadata that the public LLM seam does not expose and that records zero
+   * billed cost, so a Remote caller cannot compute a session total honestly.
+   */
+  readonly cost: SessionCostUnavailable
+}
+
 /**
  * Read one Session's most recent captured main model request from the LLM
  * seam's per-Session wire store.
@@ -794,6 +837,11 @@ export interface SessionPromptRequest {
   readonly requestId: SessionRequestId
   readonly sessionId: SessionId
   readonly mode: 'queue' | 'steer'
+  /**
+   * Strict peer steer guard: the turn the caller intended. The native
+   * synchronous enqueue refuses when the open turn changed; Web callers omit it.
+   */
+  readonly expectedTurn?: number
   /** Non-whitespace text or attachments; an empty array continues an eligible failed idle Session. */
   readonly content: readonly PromptContentPart[]
   readonly clientTimeZone?: string
@@ -1189,6 +1237,8 @@ declare module '@deepseek-ai/dsh-llm' {
       clientTimeZone?: string
       participant?: ParticipantTag
       principal?: Principal
+      /** Host-admitted scope; never copied from the client request. */
+      authority?: MessageAuthority
     }
     /** Empty retry user message with browser prompt correlation and caller metadata. */
     'retry-rpc': { kind: 'retry'; rpcId: SessionRequestId; clientTimeZone?: string; principal?: Principal }

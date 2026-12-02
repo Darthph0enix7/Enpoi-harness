@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 import z from '@deepseek-ai/schemastery'
 import { configurationFixture as fixture } from './configuration-fixture.ts'
+import { normalizeImportedSection } from '../src/index.ts'
 
 it('persists a model edit, updates the real consumer without remounting, and restores it at restart', async () => {
   const { ctx, profile, start } = await fixture()
@@ -430,6 +431,74 @@ it('imports the removed settings.yaml into the profile once and keeps rejected s
   // The rename fails with EISDIR on POSIX and EPERM on Windows; the reported error names the rename either way.
   await vi.waitFor(() => { expect(failures().some(failure => failure instanceof Error && failure.message.includes('rename'))).toBe(true) })
   expect(blocked.agentDefaultModel.currentSelection().model).toBe('legacy')
+})
+
+it('normalizes the legacy pi-ai `reasoningEfforts.false` level to `off` without touching other namespaces', () => {
+  const legacy = {
+    providers: {
+      p: { displayName: 'P', models: [{ id: 'm1', reasoningEfforts: { false: null, low: 'low', high: 'high' } }] },
+    },
+  }
+  expect(normalizeImportedSection('llm-pi-ai', legacy)).toEqual({
+    providers: {
+      p: { displayName: 'P', models: [{ id: 'm1', reasoningEfforts: { off: null, low: 'low', high: 'high' } }] },
+    },
+  })
+  // Other namespaces and non-object values are returned unchanged.
+  const other = { count: 1 }
+  expect(normalizeImportedSection('first', other)).toBe(other)
+})
+
+it('imports legacy pi-ai providers per entry and keeps a rejected sibling visible', async () => {
+  const efforts = z.object({
+    off: z.any(),
+    minimal: z.string(),
+    low: z.string(),
+    medium: z.string(),
+    high: z.string(),
+    xhigh: z.string(),
+    max: z.string(),
+  })
+  const providerSchema = z.object({
+    providers: z.dict(z.object({
+      displayName: z.string().required(),
+      models: z.array(z.object({
+        id: z.string().required(),
+        reasoningEfforts: efforts.required(),
+      })),
+    })).default({}).volatile(),
+  })
+  const { ctx, home, start } = await fixture({
+    extraEntries: [{ id: 'llm-pi-ai', name: 'cordis:llm-pi-ai' }],
+    builtins: { 'llm-pi-ai': { Config: providerSchema, apply: () => {} } },
+  })
+  await ctx.fiber.dispose()
+  const legacy = join(home, 'settings.yaml')
+  writeFileSync(legacy, [
+    'llm-pi-ai:',
+    '  providers:',
+    '    good:',
+    '      displayName: Good',
+    '      models:',
+    '        - id: g1',
+    '          reasoningEfforts:',
+    '            false:',
+    '            low: low',
+    '    bad:',
+    '      displayName: Bad',
+    '      models:',
+    '        - id: b1',
+    '',
+  ].join('\n'))
+  const restored = await start()
+  await vi.waitFor(() => { expect(restored.settings.describe().some(row => row.ns === 'llm-pi-ai')).toBe(true) })
+  const row = restored.settings.describe().find(candidate => candidate.ns === 'llm-pi-ai')!
+  const value = row.value as { providers: Record<string, { models: Array<{ reasoningEfforts: Record<string, unknown> }> }> }
+  expect(Object.keys(value.providers)).toEqual(['good'])
+  expect(value.providers.good!.models[0]!.reasoningEfforts).toEqual({ off: null, low: 'low' })
+  await vi.waitFor(() => { expect(existsSync(`${legacy}.imported.rejected.json`)).toBe(true) })
+  const rejected = JSON.parse(readFileSync(`${legacy}.imported.rejected.json`, 'utf8')) as unknown[]
+  expect(rejected).toContainEqual(expect.objectContaining({ ns: 'llm-pi-ai', entry: 'bad' }))
 })
 
 it('describes an entry whose required field only the profile supplies, and reports a failed refresh instead of crashing', async () => {

@@ -3659,8 +3659,22 @@ var name = "enpoi-heavy-providers";
 var inject = [];
 var CLIPROXYAPI_ID = "cliproxyapi";
 var Config = Schema.object({
-  profileDir: Schema.string()
+  profileDir: Schema.string(),
+  shell: Schema.string(),
+  shellArgs: Schema.array(Schema.string())
 });
+function shellInvocation(command, config = {}, platform = process.platform) {
+  if (platform === "win32") {
+    throw new Error(
+      'enpoi-heavy-providers: provider install steps are unsupported on this OS. The steps are POSIX shell and Windows has no supported runner; use WSL 2, or run the provider service yourself and add it with "Use a detected instance".'
+    );
+  }
+  const shell = config.shell?.trim() || "/bin/bash";
+  if (!isAbsolute(shell)) {
+    throw new Error(`enpoi-heavy-providers: config.shell must be an absolute path (got ${JSON.stringify(shell)})`);
+  }
+  return [shell, ...config.shellArgs ?? ["-lc"], command];
+}
 function profileDirectory(ctx, config) {
   const profile = ctx.get("profileContext");
   if (typeof profile?.dir === "string" && profile.dir.trim() !== "") return profile.dir;
@@ -3825,7 +3839,7 @@ async function cliproxyapiInstallPreflight(dshHome) {
     return { ok: false, reason: error instanceof Error ? error.message : String(error) };
   }
 }
-async function runStep(ctx, step, home, dshHome, profileDir) {
+async function runStep(ctx, step, home, dshHome, profileDir, config) {
   if (profileDir === void 0 && needsProfileDir(step)) {
     throw new Error(
       `Cannot run heavy-provider step "${step.label}": the running profile root is unknown. Start this profile through the dsh launcher so it supplies profileContext.dir, or set the enpoi-heavy-providers profileDir config explicitly; the command containing "{profileDir}" was not executed.`
@@ -3835,9 +3849,10 @@ async function runStep(ctx, step, home, dshHome, profileDir) {
   if (subprocess === void 0) throw new Error("subprocess seam absent \u2014 cannot run install steps");
   const targetCwd = step.cwd === void 0 ? home : substitute(step.cwd, home, dshHome, profileDir);
   const actualCwd = existsSync2(targetCwd) ? targetCwd : home;
+  const argv = shellInvocation(substitute(step.command, home, dshHome, profileDir), config);
   try {
     const handle = subprocess.spawn({
-      argv: ["/bin/bash", "-lc", substitute(step.command, home, dshHome, profileDir)],
+      argv,
       cwd: actualCwd,
       // Host paths travel in the environment, never in the command text:
       // quoting a path is not enough when it can contain `$`, a backtick, or
@@ -3861,7 +3876,7 @@ async function runStep(ctx, step, home, dshHome, profileDir) {
     return { exitCode: outcome.exitCode, output: `${stdout}${stderr}`.slice(-16384) };
   } catch (error) {
     throw new Error(
-      `could not start (${error instanceof Error ? error.message : String(error)}). Heavy-provider install steps run as POSIX shell with /bin/bash \u2014 on Windows install Git Bash, or run the service manually and add it with "Use a detected instance".`
+      `could not start (${error instanceof Error ? error.message : String(error)}). Heavy-provider install steps run as POSIX shell with ${config.shell?.trim() || "/bin/bash"}; set the enpoi-heavy-providers shell/shellArgs config if the shell lives elsewhere, or run the service manually and add it with "Use a detected instance".`
     );
   }
 }
@@ -3877,7 +3892,7 @@ function apply(ctx, config = {}) {
   }
   const jobs = new HeavyJobManager({
     dir: join5(dshHome, "cache", "heavy-jobs"),
-    run: (step) => runStep(ctx, step, home, dshHome, profileDir)
+    run: (step) => runStep(ctx, step, home, dshHome, profileDir, config)
   });
   ctx.on("webserver/index-inject", (table) => {
     const row = overlayInjectionRow(dshHome);
@@ -3902,7 +3917,7 @@ function apply(ctx, config = {}) {
       readInstallPaths: async (id) => id === CLIPROXYAPI_ID ? cliproxyapiInstallPaths(dshHome) : void 0,
       installPreflight: async (id) => id === CLIPROXYAPI_ID ? cliproxyapiInstallPreflight(dshHome) : void 0,
       fetchImpl: globalThis.fetch,
-      runStep: (step) => runStep(ctx, step, home, dshHome, profileDir)
+      runStep: (step) => runStep(ctx, step, home, dshHome, profileDir, config)
     }),
     jobs,
     log: (line) => logger.info(`[enpoi-heavy-providers] ${line}`)
@@ -3914,5 +3929,6 @@ export {
   apply,
   inject,
   installStatusRejectsOwnership,
-  name
+  name,
+  shellInvocation
 };

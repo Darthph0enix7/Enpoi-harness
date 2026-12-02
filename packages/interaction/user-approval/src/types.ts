@@ -63,6 +63,19 @@ declare module '@deepseek-ai/dsh-session/types' {
   }
 }
 
+/** Provenance of a locally forwarded child approval (peer bridge reads it). */
+export interface ApprovalOrigin {
+  readonly kind: 'child'
+  /** Child session that produced the ask. */
+  readonly sessionId: string
+  /** Root session the card is rendered in. */
+  readonly rootSessionId?: string
+  /** Subagent label from the child descriptor. */
+  readonly label?: string
+  /** Delegation depth from the root. */
+  readonly depth?: number
+}
+
 /** Client-safe payload declared for the approval answerer waterfall. */
 export interface ApprovalRequestEvent {
   /** Agent identity projected to the corresponding Client Context in transit. */
@@ -89,6 +102,10 @@ export interface ApprovalRequestEvent {
    * session's own standing approval mode) decides. Absent on ordinary asks.
    */
   readonly recommendation?: ApprovalRecommendation
+  /** Provenance for a locally forwarded child approval; absent on ordinary root asks. */
+  readonly origin?: ApprovalOrigin
+  /** Correlated child tool call for a forwarded approval. */
+  readonly originCallId?: string
   /** Cancellation lifetime of the pending request. */
   readonly signal?: AbortSignal
 }

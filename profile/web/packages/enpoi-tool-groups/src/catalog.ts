@@ -259,6 +259,49 @@ function asMode(value: unknown): ToolGroupMode | undefined {
 }
 
 /**
+ * Retired tool names that the merge replaced with one consolidated tool. The
+ * operator document may still carry the pre-merge names (`cordis_inspect_list`
+ * / `cordis_inspect_query`); they are rewritten to `cordis_inspect` at load so
+ * an operator's group override keeps working instead of silently shrinking.
+ */
+const RETIRED_MEMBER_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  cordis_inspect_list: 'cordis_inspect',
+  cordis_inspect_query: 'cordis_inspect',
+})
+
+/** One migration warning per (group, retired name) per process. */
+const migratedMemberWarnings = new Set<string>()
+
+/**
+ * Rewrite retired operator member names to their consolidated replacement and
+ * de-duplicate. The warning is emitted once per group/name pair, never per
+ * resolve (the document is re-resolved on every settings change).
+ */
+function migrateOperatorMembers(
+  groupId: string,
+  members: readonly string[],
+  options: ResolveToolGroupsOptions,
+): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const member of members) {
+    const mapped = RETIRED_MEMBER_ALIASES[member] ?? member
+    if (mapped !== member) {
+      const key = `${groupId}\u0000${member}`
+      if (!migratedMemberWarnings.has(key)) {
+        migratedMemberWarnings.add(key)
+        options.warn?.(`tool group "${groupId}": migrated retired tool "${member}" to "${mapped}" (the merged tool surface registers one cordis_inspect)`)
+      }
+    }
+    if (!seen.has(mapped)) {
+      seen.add(mapped)
+      out.push(mapped)
+    }
+  }
+  return out
+}
+
+/**
  * Keep only members the live roster knows; every dropped name warns. No roster
  * (omitted or empty) keeps the list untouched — fail open.
  */
@@ -340,7 +383,10 @@ export function resolveToolGroups(
   const groups: ToolGroupDefinition[] = SHIPPED_TOOL_GROUPS.map((group): ToolGroupDefinition => {
     const override = asRecord(groupOverrides?.[group.id])
     if (override !== undefined) warnMalformed(override, group.id, options)
-    const members = asStringList(override?.['members'])
+    const declaredMembers = asStringList(override?.['members'])
+    const members = declaredMembers === undefined
+      ? undefined
+      : migrateOperatorMembers(group.id, declaredMembers, options)
     const mode = asMode(override?.['mode']) ?? group.mode
     const seats = resolveSeats(override, group.seats)
     return {
@@ -369,7 +415,7 @@ export function resolveToolGroups(
       options.warn?.(`tool group "${id}": ignored (members must be a non-empty string list)`)
       continue
     }
-    const members = validateMembers(id, declared, options)
+    const members = validateMembers(id, migrateOperatorMembers(id, declared, options), options)
     if (members.length === 0) {
       options.warn?.(`tool group "${id}": ignored (no declared member is in the live tool registry roster)`)
       continue
@@ -428,6 +474,72 @@ export function preAttachFor(catalog: ResolvedToolGroups, seat: string): string[
 export function groupVisibleTo(group: ToolGroupDefinition, seat: string | undefined): boolean {
   if (group.seats === undefined) return true
   return seat !== undefined && group.seats.includes(seat)
+}
+
+/** One presentable on-demand group row shared by the meta-tool and Remote listing. */
+export interface ToolGroupRow {
+  readonly id: string
+  readonly label: string
+  readonly purpose: string
+  readonly mode: string
+  readonly enabled: boolean
+  readonly attached: boolean
+  readonly members: readonly string[]
+}
+
+/**
+ * Project the enabled on-demand groups one seat may see, with their current
+ * attach state. This is the single row builder behind the `tool_groups` list
+ * action and the `toolGroups.list` Remote method.
+ * @param catalog - the resolved catalog.
+ * @param attached - the current attached group ids.
+ * @param seat - the asking seat id.
+ * @returns one row per enabled, seat-visible on-demand group in catalog order.
+ */
+export function toolGroupRows(
+  catalog: ResolvedToolGroups,
+  attached: readonly string[],
+  seat: string,
+): ToolGroupRow[] {
+  return catalog.groups
+    .filter(group => group.mode === 'on-demand' && group.enabled && groupVisibleTo(group, seat))
+    .map(group => ({
+      id: group.id,
+      label: group.label,
+      purpose: group.purpose,
+      mode: group.mode,
+      enabled: group.enabled,
+      attached: attached.includes(group.id),
+      members: [...group.members],
+    }))
+}
+
+/**
+ * Project every seat-visible group with its current state, including disabled
+ * and static groups. The Remote settings surface uses this so an operator can
+ * see why an on-demand group is unavailable; the model-facing list keeps
+ * {@link toolGroupRows}'s enabled/on-demand filter.
+ * @param catalog - the resolved catalog.
+ * @param attached - the current attached group ids (on-demand only).
+ * @param seat - the asking seat id.
+ * @returns one row per seat-visible group in catalog order.
+ */
+export function toolGroupCatalogRows(
+  catalog: ResolvedToolGroups,
+  attached: readonly string[],
+  seat: string,
+): ToolGroupRow[] {
+  return catalog.groups
+    .filter(group => groupVisibleTo(group, seat))
+    .map(group => ({
+      id: group.id,
+      label: group.label,
+      purpose: group.purpose,
+      mode: group.mode,
+      enabled: group.enabled,
+      attached: group.mode === 'on-demand' && attached.includes(group.id),
+      members: [...group.members],
+    }))
 }
 
 /** Sort group ids by the stable catalog order (unknown ids last, lexical). */

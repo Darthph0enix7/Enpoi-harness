@@ -250,7 +250,7 @@ describe('Session Controller access', () => {
     await Promise.all([guest.return?.(), owner.return?.()])
   })
 
-  it('records a non-owner caller on the prompt source and leaves owner sources unchanged', async () => {
+  it('records Host-stamped authority on owner and non-owner prompt sources', async () => {
     const { shared, as } = await harness()
     const signal = new AbortController().signal
     const prompt = (principal: Principal, requestId: string) => as(principal, 'prompt').sessionController.prompt({
@@ -265,9 +265,79 @@ describe('Session Controller access', () => {
     const logged = shared.session.snapshotEvents()
       .flatMap(event => event.type === 'agent/inbox/spliced' ? event.data.inserted.map(item => item.source) : [])
     expect(logged).toEqual([
-      { kind: 'user', rpcId: 'guest-1', principal: GUEST },
-      { kind: 'user', rpcId: 'owner-1' },
+      { kind: 'user', rpcId: 'guest-1', principal: GUEST, authority: 'derived' },
+      { kind: 'user', rpcId: 'owner-1', authority: 'owner' },
     ])
+  })
+
+  it('keeps a client human label from elevating a non-owner and ignores a hidden authority field', async () => {
+    const { shared, as } = await harness()
+    const signal = new AbortController().signal
+    const remote = as(GUEST, 'prompt').sessionController
+    const request = {
+      sessionId: shared.id,
+      requestId: 'guest-human' as SessionRequestId,
+      mode: 'queue' as const,
+      content: [{ type: 'text' as const, text: 'client-labelled human' }],
+      participant: { kind: 'human' as const, name: 'spoofed-browser' },
+    }
+    await expect(remote.prompt(request, signal)).resolves.toEqual({ accepted: true })
+    const logged = shared.session.snapshotEvents()
+      .flatMap(event => event.type === 'agent/inbox/spliced' ? event.data.inserted.map(item => item.source) : [])
+      .find(source => source.kind === 'user' && 'rpcId' in source && source.rpcId === request.requestId)
+    expect(logged).toMatchObject({
+      kind: 'user',
+      rpcId: request.requestId,
+      participant: { kind: 'human', name: 'spoofed-browser' },
+      authority: 'derived',
+    })
+
+    const hiddenRequest = {
+      sessionId: shared.id,
+      requestId: 'guest-hidden' as SessionRequestId,
+      mode: 'steer' as const,
+      content: [{ type: 'text' as const, text: 'hidden field' }],
+      authority: 'owner',
+    }
+    await expect(remote.prompt(hiddenRequest as never, signal)).resolves.toEqual({ accepted: true })
+    const hiddenSource = shared.session.snapshotEvents()
+      .flatMap(event => event.type === 'agent/inbox/spliced' ? event.data.inserted.map(item => item.source) : [])
+      .find(source => source.kind === 'user' && 'rpcId' in source && source.rpcId === hiddenRequest.requestId)
+    expect(hiddenSource).toMatchObject({ kind: 'user', rpcId: hiddenRequest.requestId, authority: 'derived' })
+    expect(hiddenSource).not.toHaveProperty('authority', 'owner')
+  })
+
+  it('keeps owner authority for both queue and steer prompts', async () => {
+    const { shared, as } = await harness()
+    const remote = as(OWNER, 'prompt').sessionController
+    const signal = new AbortController().signal
+    for (const mode of ['queue', 'steer'] as const) {
+      await expect(remote.prompt({
+        sessionId: shared.id,
+        requestId: `owner-${mode}` as SessionRequestId,
+        mode,
+        content: [{ type: 'text', text: `owner ${mode}` }],
+      }, signal)).resolves.toEqual({ accepted: true })
+    }
+    const sources = shared.session.snapshotEvents()
+      .flatMap(event => event.type === 'agent/inbox/spliced' ? event.data.inserted.map(item => item.source) : [])
+      .filter(source => source.kind === 'user' && 'rpcId' in source && String(source.rpcId).startsWith('owner-'))
+    expect(sources.map(source => (source as { authority?: string }).authority)).toEqual(['owner', 'owner'])
+  })
+
+  it('uses owner authority for the owner Remote and unknown for a direct no-invocation prompt', async () => {
+    const { controller, shared } = await harness()
+    const signal = new AbortController().signal
+    await controller.prompt({
+      sessionId: shared.id,
+      requestId: 'direct-no-invocation' as SessionRequestId,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'direct call' }],
+    }, signal)
+    const sources = shared.session.snapshotEvents()
+      .flatMap(event => event.type === 'agent/inbox/spliced' ? event.data.inserted.map(item => item.source) : [])
+    const direct = sources.find(source => source.kind === 'user' && 'rpcId' in source && source.rpcId === 'direct-no-invocation')
+    expect(direct).toMatchObject({ kind: 'user', rpcId: 'direct-no-invocation', authority: 'unknown' })
   })
 
   it('keeps gateway permission checks while refusing an image no addressed Session references', async () => {

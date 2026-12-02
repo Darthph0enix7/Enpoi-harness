@@ -163,6 +163,19 @@ describe('built-in group resolution', () => {
     expect(resolver.resolve('stable')).toBeUndefined()
     expect(resolver.preview('stable')).toBeUndefined()
   })
+
+  it('declares a selector group even before the catalogue matches it', () => {
+    // The free group is declared, so a seat write during first boot keeps its
+    // `chain` reference instead of treating the empty selector as retired.
+    const { resolver } = makeResolver({}, { links: [] })
+    expect(resolver.resolve('free')).toBeUndefined()
+    expect(resolver.declared('free')).toBe(true)
+    expect(resolver.declared('stable')).toBe(false)
+    expect(resolver.declared('')).toBe(false)
+    // A disabled group is declared but not routable: the reference is retired.
+    const retired = makeResolver({ free: { disabled: true, links: [{ provider: 'p', model: 'm' }] } })
+    expect(retired.resolver.declared('free')).toBe(false)
+  })
 })
 
 describe('route-health artifact', () => {

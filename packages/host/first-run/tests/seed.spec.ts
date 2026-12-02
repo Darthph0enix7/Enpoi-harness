@@ -114,6 +114,25 @@ describe('first-run Kilo seed', () => {
     })
   })
 
+  it('adds the free group when the seat projection already names the shipped pair without one', async () => {
+    // The composition projects provider/model defaults into the user section,
+    // so a bare "are provider/model filled?" check would leave a fresh install
+    // on the flash model with no fallback group. The first boot still owns the
+    // shipped pair and must attach `free`.
+    const writes: Array<{ ns: string; patch: object }> = []
+    const settings: SeedSettings = {
+      describeNamespace: (ns) => {
+        if (ns === 'llm-pi-ai') return { user: {} }
+        if (ns === 'agent-default-model') return { user: { provider: KILO_ROUTE_ID, model: KILO_MODEL_ID } }
+        if (ns === 'enpoi-orchestration') return { user: {} }
+        return undefined
+      },
+      update: async (ns, patch) => { writes.push({ ns, patch }) },
+    }
+    await expect(seedFirstRun(settings, OPTIONS)).resolves.toBe('seeded')
+    expect(writes.find(write => write.ns === 'agent-default-model')?.patch).toEqual({ chain: KILO_FREE_CHAIN_ID })
+  })
+
   it('skips the persona write when the fleet namespace is not mounted', async () => {
     const { settings, writes } = fakeSettings({ user: {} }, false)
     await expect(seedFirstRun(settings, OPTIONS)).resolves.toBe('seeded')

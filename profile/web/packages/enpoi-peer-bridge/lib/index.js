@@ -1082,7 +1082,8 @@ var Config = Schema.object({
   waitMs: live(Schema.number()),
   settleMs: live(Schema.number()),
   maxReconnects: live(Schema.number()),
-  probeIntervalMs: live(Schema.number())
+  probeIntervalMs: live(Schema.number()),
+  remoteApprovals: live(Schema.boolean())
 });
 var DEFAULT_WAIT_MS = 3e5;
 var DEFAULT_PROBE_INTERVAL_MS = 3e4;
@@ -1103,6 +1104,7 @@ function registerTools(ctx, config, deps = {}) {
   const waitMs = config.waitMs ?? DEFAULT_WAIT_MS;
   const settleMs = config.settleMs ?? DEFAULT_SETTLE_QUIET_MS;
   const probeIntervalMs = config.probeIntervalMs ?? DEFAULT_PROBE_INTERVAL_MS;
+  const remoteApprovals = config.remoteApprovals ?? true;
   const effectiveDeps = {
     ...deps,
     onWarning: deps.onWarning ?? ((hole) => {
@@ -1672,6 +1674,7 @@ function registerTools(ctx, config, deps = {}) {
         waitMs: requestedWait,
         settleMs,
         probeIntervalMs,
+        remoteApprovals,
         config,
         signal: exec.signal,
         agent: exec.agent,
@@ -1807,6 +1810,15 @@ function registerTools(ctx, config, deps = {}) {
       const alias = requireAlias(request.alias);
       const askId = typeof request.askId === "string" && request.askId !== "" ? request.askId : void 0;
       if (askId === void 0) return { ok: false, error: { code: "gateway/bad-request", message: "peer_answer needs an askId" } };
+      if (!remoteApprovals) {
+        return {
+          ok: false,
+          error: {
+            code: "peer/forbidden",
+            message: "remote peer answers are disabled in worker mode without an end-to-end job/fence binding"
+          }
+        };
+      }
       const retry = nonEmptyTextOf("requestId", request.requestId);
       if (retry !== void 0 && !retry.ok) return badRequest(retry.message);
       const outcome = request.outcome;
@@ -2200,6 +2212,7 @@ async function runAsk(ctx, options) {
       requestedTarget,
       pending,
       asks,
+      options.remoteApprovals,
       AbortSignal.any([options.signal, controller.signal]),
       options.agent
     ).catch((error) => {
@@ -2538,7 +2551,7 @@ function unsettledSummary(latch, activeDescendants, pendingAskCount) {
   if (latch === "waiting_approval") return "an ask is pending";
   return "the quiet window had not elapsed";
 }
-async function surfacePending(ctx, client, noticesPath, pairing, participant, target, pending, asks, signal, agent) {
+async function surfacePending(ctx, client, noticesPath, pairing, participant, target, pending, asks, remoteApprovals, signal, agent) {
   const sessionLabel = target.kind === "session" ? target.sessionId : pairing.remoteSessionId ?? pairing.alias;
   for (const ask of pending) {
     if (asks.has(ask.askId)) continue;
@@ -2553,6 +2566,12 @@ async function surfacePending(ctx, client, noticesPath, pairing, participant, ta
     };
     asks.set(ask.askId, record);
     const askSignal = AbortSignal.any([signal, record.card.signal]);
+    if (!remoteApprovals) {
+      record.decision = "unsurfaced";
+      record.note = "remote ask is refused in worker mode: no end-to-end job/fence binding";
+      recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record.note);
+      continue;
+    }
     if (ask.kind === "question") {
       await surfaceQuestion(ctx, client, noticesPath, pairing, participant, target, ask, record, askSignal, agent);
       continue;

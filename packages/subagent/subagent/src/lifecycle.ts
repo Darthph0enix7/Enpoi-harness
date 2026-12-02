@@ -210,6 +210,7 @@ export function createActivationObserver(
   parent: Agent,
   parentSessionId: SessionId = parent.session.id,
   harnessFailure?: () => ActivationFailure | undefined,
+  intentionalStop?: () => boolean,
 ): ActivationObserver {
   const identity = {
     runId: SubagentRunId(randomUUID()),
@@ -251,12 +252,23 @@ export function createActivationObserver(
       const consumed = foldConsumedWork(own)
       // A harness-recorded ending (for example a stall watchdog cancelling a
       // wedged child) is authoritative over the log-derived reason: the turn
-      // it cancelled may have closed with an uninformative abort.
-      const failure = harnessFailure?.() ?? activationFailure(consumed)
+      // it cancelled may have closed with an uninformative abort. A watchdog
+      // stall is a FAILED completion, not a user interrupt: it reports `error`
+      // so the settlement rail wakes an idle orchestrator instead of parking
+      // the notice for the next human send. Stop-all still parks it because
+      // placement checks the stop window before the stop reason.
+      const harness = harnessFailure?.()
+      const failure = harness ?? activationFailure(consumed)
       const lastSuccessfulOperation = lastSuccessfulOperationOf(own)
       const lastPublicText = lastPublicTextOf(own)
+      // A deliberate stop accepted after a watchdog fire keeps the CHILD_STALLED
+      // diagnostic but reports the stop (`aborted`), so placement parks instead
+      // of waking. A real persisted failure still reports `error`.
+      const stoppedByUser = intentionalStop?.() ?? false
       captured = {
-        stopReason: failed ? 'error' : epochStopReasonOf(consumed),
+        stopReason: failed
+          ? 'error'
+          : harness !== undefined ? (stoppedByUser ? 'aborted' : 'error') : epochStopReasonOf(consumed),
         ...output === undefined ? {} : { output },
         ...failure === undefined ? {} : { failure },
         ...lastSuccessfulOperation === undefined ? {} : { lastSuccessfulOperation },

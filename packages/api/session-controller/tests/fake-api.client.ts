@@ -336,6 +336,14 @@ export class FakeApiClient {
         delete: payload => this.record('session.delete', payload, this.onDelete(payload)),
         executionState: payload => this.record('session.executionState', payload, this.onExecutionState(payload)),
         digest: payload => this.record('session.digest', payload, this.onDigest(payload)),
+        usage: payload => this.record('session.usage', payload, Promise.resolve(ok({
+          sessionId: (payload as { sessionId: SessionId }).sessionId,
+          cost: {
+            available: false as const,
+            reason: 'no-pricing-source' as const,
+            detail: 'the fake exposes no pricing',
+          },
+        }))),
         workspacePathApplications: payload => this.record(
           'session.workspacePathApplications',
           payload,
@@ -351,6 +359,7 @@ export class FakeApiClient {
         ),
       },
       workspace: {
+        list: () => Promise.resolve(ok({ items: [], archivedSessionIds: [], pinnedSessionIds: [] })),
         create: payload => this.record('workspace.create', payload, this.onWorkspaceCreate(payload)),
         initializeDefault: () => Promise.resolve(ok(undefined)),
         rename: payload => this.record('workspace.rename', payload, this.onWorkspaceRename(payload)),

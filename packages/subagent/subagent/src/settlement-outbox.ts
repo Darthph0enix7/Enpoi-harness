@@ -44,11 +44,12 @@ import type { SubagentResult } from './types.ts'
 
 /**
  * How one placement put a notice into a parent's durable inbox: `waking`
- * delivery opened or steered a turn; `held` recorded the message without a
- * wake because the parent was unavailable, so the record owes a later wake;
- * `parked` recorded the message without a wake by design, so only a claimed
- * turn retires it; `dropped` means the parent's own scope is unloading, so the
- * notice is retired without queueing it anywhere.
+ * delivery opened or steered a turn (the record stays until the copy is
+ * claimed, so an unclaimed copy remains supersedable); `held` recorded the
+ * message without a wake because the parent was unavailable, so the record owes
+ * a later wake; `parked` recorded the message without a wake by design, so only
+ * a claimed turn retires it; `dropped` means the parent's own scope is
+ * unloading, so the notice is retired without queueing it anywhere.
  */
 export type NoticePlacement = 'waking' | 'held' | 'parked' | 'dropped'
 
@@ -326,12 +327,16 @@ export class SettlementNoticeOutbox {
     }
     try {
       const placement = this.send(parent, entry.message, entry.stopReason, this.inInbox(parent, entry.message.id))
-      if (placement === 'waking' || placement === 'dropped') {
+      if (placement === 'dropped') {
         this.complete(entry)
         return
       }
       entry.parked = placement === 'parked'
-      entry.queued ||= placement === 'held' || placement === 'parked'
+      // A waking placement is only a REQUEST to claim the notice: the copy may
+      // still sit unclaimed in a busy parent's nextStep when a newer epoch
+      // starts. Keep the record until `claimed()` retires it, so the next
+      // epoch can remove/supersede an old notice instead of forgetting it.
+      entry.queued = true
     } catch (error: unknown) {
       entry.attempts += 1
       if (entry.attempts < NOTICE_RETRY_ATTEMPTS) {

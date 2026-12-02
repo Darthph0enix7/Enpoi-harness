@@ -85,6 +85,7 @@ export const VIEWER_ENDPOINT_CLASSES = {
 
   // ── reader-workspace-read ─────────────────────────────────────────────────────────────
   'workspace/follow': 'reader-workspace-read', // the page follows a Workspace holding a visible Session (also granted globally)
+  'workspace/list': 'reader-workspace-read', // the page reads the Workspace list holding visible Sessions (also granted globally)
 
   // ── reader-session-input ─────────────────────────────────────────────────────────────
   'session/prompt': 'reader-session-input', // the reader prompts the confined source (either tier) or its own child under its ceiling
@@ -269,6 +270,7 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'session/executionState': 'owner-only',
   'session/repairLog': 'owner-only',
   'session/requestSnapshot': 'owner-only',
+  'session/usage': 'owner-only',
   'session/resolveFileConflict': 'owner-only',
   'session/revert': 'owner-only',
   'session/revertIterationRestore': 'owner-only',

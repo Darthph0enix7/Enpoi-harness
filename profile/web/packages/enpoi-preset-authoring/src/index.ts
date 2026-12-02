@@ -21,6 +21,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import type { IncomingHttpHeaders } from 'node:http'
+import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import {
   BUILT_IN_PRESET_IDS,
   hasSharedPersona,
@@ -39,6 +40,124 @@ export const inject = ['webServer']
 export const Config = Schema.object({})
 
 export interface PresetAuthoringConfig {}
+
+/** One authoring row returned by the owner Remote and the Web route. */
+export interface PresetAuthoringRemoteRow {
+  readonly id: string
+  readonly rowId: string
+  readonly name: string
+  readonly description: string
+  readonly order?: number
+  readonly builtIn: boolean
+  readonly disabled: boolean
+  readonly hasPersona: boolean
+  readonly suffixChars: number
+}
+
+/** One preset plus the editable persona suffix. */
+export interface PresetAuthoringRemoteDetail extends PresetAuthoringRemoteRow {
+  readonly suffix: string
+}
+
+/** Clone one base preset into a new user preset. */
+export interface PresetAuthoringCreateRequest {
+  readonly base: string
+  readonly id: string
+  readonly name: string
+  readonly description: string
+  readonly suffix: string
+}
+
+/** Edit name, description and persona suffix of one user preset. */
+export interface PresetAuthoringUpdateRequest {
+  readonly id: string
+  readonly name: string
+  readonly description: string
+  readonly suffix: string
+}
+
+/** Delete one user preset row. */
+export interface PresetAuthoringDeleteRequest {
+  readonly id: string
+}
+
+/** The route handler table, shared by the Web route and the owner Remote. */
+type AuthoringApi = (operation: string, payload: unknown) => Promise<unknown>
+
+let authoringApi: AuthoringApi | undefined
+
+async function authoringCall<T>(operation: string, payload: unknown = {}): Promise<T> {
+  const api = authoringApi
+  if (api === undefined) {
+    throw new RemoteError('agent-preset-authoring/unavailable', 'preset authoring is not mounted', {})
+  }
+  try {
+    return await api(operation, payload) as T
+  } catch (error) {
+    if (error instanceof PresetError) {
+      throw new RemoteError(`agent-preset-authoring/${error.code}`, error.message, {})
+    }
+    throw error
+  }
+}
+
+/**
+ * Owner-callable preset authoring over the same writer as the Web section.
+ *
+ * The Web page uses the loopback-fenced `/sidebar/presets/*` HTTP route; an
+ * outside owner client needs a Typert namespace instead. Both dispatch into
+ * the same handler table and therefore the same `configEditor` writer.
+ */
+export class PresetAuthoringRemoteService extends TypertRemoteService {
+  static inject = ['typert']
+
+  /** @param ctx - Host context owning the Typert namespace registry. */
+  constructor(ctx: Context) {
+    super(ctx, 'presetAuthoring', { namespace: 'agentPresetAuthoring' })
+  }
+
+  /** Built-in and user presets with authoring metadata. */
+  @Remote('list')
+  async list(): Promise<{ readonly presets: readonly PresetAuthoringRemoteRow[] }> {
+    return await authoringCall('presets.list')
+  }
+
+  /**
+   * Read one preset's editable fields.
+   * @param request - preset identity.
+   */
+  @Remote('get')
+  async get(request: { readonly id: string }): Promise<PresetAuthoringRemoteDetail> {
+    return await authoringCall('presets.get', request)
+  }
+
+  /**
+   * Clone a base preset into a new user preset.
+   * @param request - base, identity, display copy and persona suffix.
+   */
+  @Remote('create')
+  async create(request: PresetAuthoringCreateRequest): Promise<{ readonly id: string; readonly rowId: string }> {
+    return await authoringCall('presets.create', request)
+  }
+
+  /**
+   * Edit a user preset's name, description and persona suffix.
+   * @param request - identity and complete replacement fields.
+   */
+  @Remote('update')
+  async update(request: PresetAuthoringUpdateRequest): Promise<{ readonly id: string }> {
+    return await authoringCall('presets.update', request)
+  }
+
+  /**
+   * Remove one user preset row.
+   * @param request - preset identity.
+   */
+  @Remote('delete')
+  async delete(request: PresetAuthoringDeleteRequest): Promise<{ readonly id: string }> {
+    return await authoringCall('presets.delete', request)
+  }
+}
 
 /** Compose-row view of one Loader entry the authoring routes read. */
 interface EntryFace {
@@ -311,6 +430,13 @@ export function apply(ctx: Context, _config: PresetAuthoringConfig): void {
       return { id }
     },
   }
+
+  authoringApi = async (operation, payload) => {
+    const handler = api[operation]
+    if (handler === undefined) throw new PresetError('bad-request', `unknown preset operation "${operation}"`, 404)
+    return await handler(payload)
+  }
+  if (ctx.get('typert') !== undefined) ctx.plugin(PresetAuthoringRemoteService)
 
   ctx.effect((): (() => void) => {
     const webServer = ctx.get('webServer') as {

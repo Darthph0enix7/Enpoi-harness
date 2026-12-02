@@ -107,6 +107,18 @@ export interface AnalysisRunner {
   seen: () => AnalysisJobView
 }
 
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /**
+     * The singleton system-analysis runner this plugin publishes for owner
+     * clients that reach the Host over the Remote Gateway instead of the
+     * browser routes (the Enpoi TUI). Absent when the plugin is not mounted or
+     * its routes are disabled, which a Remote surface reports as unavailable.
+     */
+    firstRunAnalysis?: AnalysisRunner
+  }
+}
+
 /** Stage list length drives the progress percentage. */
 const STAGE_COUNT = ANALYSIS_STAGES.length
 
@@ -399,6 +411,10 @@ export function apply(ctx: Context, config: AnalysisConfig): void {
     preset: config.preset,
     now: () => Date.now(),
   }, lifetime.signal)
+  // The runner is also a Host service so an owner client on the Remote Gateway
+  // (the TUI's /setup screen) reads and drives the same singleton the browser
+  // routes use — never a second runner with its own state.
+  ctx.provide('firstRunAnalysis', runner)
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: ANALYSIS_ROUTE,

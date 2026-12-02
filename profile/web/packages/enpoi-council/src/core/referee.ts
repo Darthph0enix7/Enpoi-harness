@@ -145,7 +145,7 @@ export async function runRefereePass(
       label: `council referee: epoch ${input.epoch}`,
       persona: REFEREE_SYSTEM_BASE,
       initialPrompt: prompt,
-      denyTools: DEBATER_DENIED_TOOLS,   // referee sees no retrieval tools — ledger + transcript only
+      denyTools: DEBATER_DENIED_TOOLS,   // read-only research stays; no shell — ledger + transcript first
     }, signal)
     const text = await waitForSeatTurn(ctx, fiber.childId, signal, timeoutMs)
     const output = parseRefereeOutput(text, input.spec)

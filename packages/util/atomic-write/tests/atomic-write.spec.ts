@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -49,13 +49,18 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         await state.afterClaim?.(String(path))
         return
       }
+      return (actual.writeFile as (path: unknown, ...args: never[]) => Promise<void>)(path, ...rest)
+    }) as typeof actual.writeFile,
+    // The lock is published by hard-linking a fully written temp, so the
+    // Windows permission-decision tests inject their EPERM at that link.
+    link: (async (existing: unknown, path: unknown) => {
       if (state.lockPermissionFailures > 0 && String(path).endsWith('.lock')) {
         state.lockPermissionFailures -= 1
         if (state.releaseLockBeforeProbe) await actual.rm(String(path))
-        throw Object.assign(new Error('EPERM: injected exclusive-create failure'), { code: 'EPERM' })
+        throw Object.assign(new Error('EPERM: injected link failure'), { code: 'EPERM' })
       }
-      return (actual.writeFile as (path: unknown, ...args: never[]) => Promise<void>)(path, ...rest)
-    }) as typeof actual.writeFile,
+      return actual.link(existing as string, path as string)
+    }) as typeof actual.link,
   }
 })
 
@@ -313,6 +318,69 @@ describe('withFileLock', () => {
     await writeFile(`${target}.lock`, record(child.pid as number))
 
     await expect(withFileLock(target, async () => 'acquired', { waitMs: 0 })).resolves.toBe('acquired')
+  })
+
+  /** Back-date a lock's mtime past the incomplete-record reclaim grace. */
+  async function ageLock(lockPath: string, ms = 60_000): Promise<void> {
+    const when = new Date(Date.now() - ms)
+    await utimes(lockPath, when, when)
+  }
+
+  it('reclaims an empty lock left between creating the lock and writing its PID', async () => {
+    // A crash between the old exclusive create and the PID write left a
+    // 0-byte lock that no holder would ever release. Once it is older than the
+    // grace, a boot must take it over instead of failing to start.
+    const dir = await scratch()
+    const target = join(dir, 'document')
+    const lockPath = `${target}.lock`
+    await writeFile(lockPath, '')
+    await ageLock(lockPath)
+
+    await expect(withFileLock(target, async () => 'acquired', { waitMs: 0 })).resolves.toBe('acquired')
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  it('reclaims an incomplete record older than the grace', async () => {
+    const dir = await scratch()
+    const target = join(dir, 'document')
+    const lockPath = `${target}.lock`
+    await writeFile(lockPath, '12')
+    await ageLock(lockPath)
+
+    await expect(withFileLock(target, async () => await readFile(lockPath, 'utf8'), { waitMs: 0 }))
+      .resolves.toBe(record(process.pid))
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  it('waits for an incomplete record that is still inside the grace', async () => {
+    const dir = await scratch()
+    const target = join(dir, 'document')
+    const lockPath = `${target}.lock`
+    await writeFile(lockPath, '12')
+
+    await expect(withFileLock(target, async () => {}, { waitMs: 50 }))
+      .rejects.toThrow(/timed out waiting for the writer lock/)
+    expect(await readFile(lockPath, 'utf8')).toBe('12')
+  })
+
+  it('keeps a fresh empty lock that replaces the stale one while this contender claimed it', async () => {
+    // Content equality (both empty) is not enough to remove a lock: while the
+    // claimant holds the record's claim a writer can publish a new empty lock,
+    // and its fresh mtime must restart the grace instead of being reclaimed.
+    const dir = await scratch()
+    const target = join(dir, 'document')
+    const lockPath = `${target}.lock`
+    await writeFile(lockPath, '')
+    await ageLock(lockPath)
+    state.afterClaim = async () => {
+      state.afterClaim = undefined
+      await rm(lockPath)
+      await writeFile(lockPath, '')
+    }
+
+    await expect(withFileLock(target, async () => {}, { waitMs: 50 }))
+      .rejects.toThrow(/timed out waiting for the writer lock/)
+    expect(await readFile(lockPath, 'utf8')).toBe('')
   })
 
   it('admits one contender at a time when several take over the same exited holder', async () => {

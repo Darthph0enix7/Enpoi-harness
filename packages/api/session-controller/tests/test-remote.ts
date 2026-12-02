@@ -76,6 +76,8 @@ import type {
   SessionProjectionFrame,
   SessionUpdateQueueRequest,
   SessionUpdateQueueValue,
+  SessionUsageRequest,
+  SessionUsageValue,
 } from '../src/types.ts'
 
 /** Direct test face for the generated `ctx.remote.session` unary methods these tests exercise. */
@@ -93,6 +95,7 @@ export interface TestSessionRemote {
   create(request: SessionCreateRequest): Promise<RemoteResult<SessionCreateValue>>
   executionState(request: SessionExecutionStateRequest): Promise<RemoteResult<SessionExecutionStateValue>>
   digest(request: SessionDigestRequest): Promise<RemoteResult<SessionDigestValue>>
+  usage(request: SessionUsageRequest): Promise<RemoteResult<SessionUsageValue>>
   selectModel(request: SessionSelectModelRequest): Promise<RemoteResult<SessionSelectModelValue>>
   modelCatalog(): Promise<RemoteResult<ModelCatalog>>
   contextRepairPreview(
@@ -460,6 +463,7 @@ export async function createSessionTestRemote(
     create: request => remoteResult(() => direct.create(request)),
     executionState: request => remoteResult(() => direct.executionState(request)),
     digest: request => remoteResult(() => direct.digest(request)),
+    usage: request => remoteResult(() => direct.usage(request)),
     selectModel: request => remoteResult(() => direct.selectModel(request)),
     modelCatalog: () => remoteResult(() => direct.modelCatalog()),
     contextRepairPreview: request => remoteResult(() => direct.contextRepairPreview(request)),

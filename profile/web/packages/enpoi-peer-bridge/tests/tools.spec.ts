@@ -58,6 +58,8 @@ interface HostOptions {
   readonly settleAskRemotely?: boolean
   /** Stop the scripted follow after the prompt event, leaving the stream open. */
   readonly holdFollow?: boolean
+  /** Worker-mode fail-closed remote ask surfacing/answering. */
+  readonly remoteApprovals?: boolean
   /** Local user-questions answerer; absent from the context when `withQuestions: false`. */
   readonly withQuestions?: boolean
   /** Make the local question answerer refuse, mirroring an unattended/closed UI. */
@@ -518,6 +520,7 @@ function createHarness(options: HostOptions = {}) {
     noticesPath,
     settleMs: options.settleMs ?? 20,
     ...(options.probeIntervalMs === undefined ? {} : { probeIntervalMs: options.probeIntervalMs }),
+    ...(options.remoteApprovals === false ? { remoteApprovals: false } : {}),
   }, { fetch: fetchImpl, webSocket: socketFactory })
   const execController = new AbortController()
   return {
@@ -1471,4 +1474,18 @@ describe('enpoi-peer-bridge tools', () => {
     expect(failing.tools.get('peer_status')!.output.render({}, failedStatus)[0]!.text).not.toContain(secret)
   })
 
+})
+
+
+describe('worker-mode remote ask refusal', () => {
+  it('surfaces no local card and refuses peer_answer without an end-to-end binding', async () => {
+    const harness = createHarness({ ask: APPROVAL_ASK, remoteApprovals: false })
+    const ask = await harness.tools.get('peer_ask')!.execute({ alias: 'scratch', message: 'worker unbound ask' }, harness.exec)
+    expect(ask).toMatchObject({ ok: false, pending: true, status: 'waiting_approval' })
+    expect(harness.approvalCalls).toEqual([])
+    expect(harness.calls.filter(call => call.method === 'answer')).toEqual([])
+    const answer = await harness.tools.get('peer_answer')!.execute({ alias: 'scratch', askId: 'ask-1', outcome: 'allowed-once' }, harness.exec)
+    expect(answer).toMatchObject({ ok: false, error: { code: 'peer/forbidden' } })
+    expect(harness.calls.filter(call => call.method === 'answer')).toEqual([])
+  })
 })

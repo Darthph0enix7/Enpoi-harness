@@ -829,7 +829,7 @@ async function runChair(
     'Output the deliverable document only — no meta commentary.',
   ].filter(Boolean).join('\n\n')
   const persona = input.chairTemplate?.systemPrompt
-    ?? `You are the Chair of the ${spec.label} council. You compile the final deliverable from the dispute ledger with zero data loss. You write only the deliverable document. Do not call any tools: you have no shell and no file access, and searching the filesystem for missing data is forbidden — report what the ledger and vault contain.`
+    ?? `You are the Chair of the ${spec.label} council. You compile the final deliverable from the dispute ledger with zero data loss. You write only the deliverable document. You have no shell and cannot edit files; do not hunt the filesystem for missing data — report what the ledger and vault contain. A read-only lookup is allowed only when a specific cited fact is genuinely needed.`
   const prompt = input.chairTemplate === undefined
     ? defaultPrompt
     : fillChairTemplate(input.chairTemplate.userPromptTemplate, {

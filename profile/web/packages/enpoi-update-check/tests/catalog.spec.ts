@@ -1,4 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -79,6 +81,36 @@ describe('fetchCatalog', () => {
     expect(entries).toHaveLength(1)
     expect(capturedUrl).toMatch(/^https:\/\/raw\.githubusercontent\.com\/.*\/stable\.json\?t=\d+$/)
     expect(capturedHeaders?.['cache-control']).toBe('no-cache, no-store')
+  })
+
+  it('fetches and parses a release feed served over loopback HTTP', async () => {
+    // End-to-end transport check: a real HTTP server answers the catalog URL
+    // the plugin would fetch, and only the host rewrite is mocked (no test
+    // ever reaches the public release feed).
+    const server = createServer((request, response) => {
+      if (request.url?.includes('/stable.json') === true) {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify(document({ channel: 'stable' })))
+        return
+      }
+      response.writeHead(404)
+      response.end('not found')
+    })
+    await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve) })
+    const port = (server.address() as AddressInfo).port
+    const loopback = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input))
+      return await fetch(`http://127.0.0.1:${String(port)}${url.pathname}${url.search}`, init)
+    }) as typeof fetch
+    try {
+      const entries = await fetchCatalog('stable', loopback)
+      expect(entries?.[0]?.version).toBe('0.1.7-enpoi.2.84')
+      expect(entries?.[0]?.notes).toEqual(['fix(update): one'])
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close(error => { if (error === undefined) resolve(); else reject(error) })
+      })
+    }
   })
 
   it('returns the validated entries from a 200 response', async () => {
