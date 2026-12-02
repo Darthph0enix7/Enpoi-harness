@@ -13,7 +13,7 @@ vi.mock('../src/keyless.ts', () => ({
 }))
 import {
   FIRST_RUN_SEED_VERSION, KILO_API, KILO_BASE_URL, KILO_DISPLAY_NAME, KILO_FREE_CHAIN_ID,
-  KILO_KEY_REF, KILO_MODEL_ID, KILO_MODEL_NAME, KILO_PERSONA_IDS, KILO_ROUTE_ID, apply,
+  KILO_FREE_SEED_MODELS, KILO_KEY_REF, KILO_MODEL_ID, KILO_PERSONA_IDS, KILO_ROUTE_ID, apply,
   Config as SeedConfig, kiloPersonaSeeds, kiloRouteValue, seedFirstRun, type SeedSettings,
 } from '../src/index.ts'
 
@@ -50,7 +50,13 @@ describe('first-run Kilo seed', () => {
           baseURL: KILO_BASE_URL,
           apiKeyEnv: KILO_KEY_REF,
           keyless: true,
-          models: [{ id: KILO_MODEL_ID, name: KILO_MODEL_NAME, cost: { input: 0, output: 0 } }],
+          models: KILO_FREE_SEED_MODELS.map(seed => ({
+            id: seed.id,
+            name: seed.name,
+            cost: { input: 0, output: 0 },
+            tools: true,
+            contextWindow: 131_072,
+          })),
         },
       },
     })
@@ -191,7 +197,9 @@ describe('first-run Kilo seed', () => {
 
   it('builds a keyless route value whose model entry follows the configured model', () => {
     expect(kiloRouteValue(KILO_MODEL_ID)).toMatchObject({ keyless: true, apiKeyEnv: KILO_KEY_REF, baseURL: KILO_BASE_URL })
-    expect(kiloRouteValue('other-model')).toMatchObject({ models: [{ id: 'other-model', name: 'other-model' }] })
+    const custom = kiloRouteValue('other-model').models as Array<{ id: string; name: string }>
+    expect(custom[0]).toEqual({ id: 'other-model', name: 'other-model' })
+    expect(custom.slice(1).map(entry => entry.id)).toEqual(KILO_FREE_SEED_MODELS.map(seed => seed.id))
   })
 
   it('keeps today\'s values as the route defaults', () => {

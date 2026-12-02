@@ -45,6 +45,20 @@ export const KILO_MODEL_ID = 'baidu/ernie-5.5-flash-preview:free'
 /** Display name the seeded route carries for {@link KILO_MODEL_ID}. */
 export const KILO_MODEL_NAME = 'Baidu: ERNIE-5.5-Flash-Preview (free)'
 /**
+ * The Free group's known members from the last discovery pass, seeded into the
+ * Kilo route so a fresh home can route the group before provider discovery has
+ * run. The model-chain group ships the same ids as its frozen fallback; keeping
+ * the route entries here is what makes those links dispatchable (an id absent
+ * from the route resolves `UNKNOWN_MODEL`). Each entry carries the metadata the
+ * shipped `free` selector requires (zero price, tools, ≥64k context), so the
+ * selector matches them immediately and discovery later refreshes the facts.
+ */
+export const KILO_FREE_SEED_MODELS: readonly { id: string; name: string }[] = Object.freeze([
+  Object.freeze({ id: KILO_MODEL_ID, name: KILO_MODEL_NAME }),
+  Object.freeze({ id: 'nvidia/nemotron-3-ultra-550b-a55b:free', name: 'NVIDIA: Nemotron 3 Ultra 550B (free)' }),
+  Object.freeze({ id: 'nvidia/nemotron-3.5-lightning:free', name: 'NVIDIA: Nemotron 3.5 Lightning (free)' }),
+])
+/**
  * Shipped model group seeded as the default route's fallback. `free` is the
  * built-in group the composition ships (zero-price, tool-capable, ungated,
  * visible, ≥64k context), so a fresh install gets the live free catalogue as
@@ -117,6 +131,8 @@ export const Config: z<Config> = z.object({
 
 /** Route fields an operator may override; each falls back to the shipped default. */
 export interface KiloRouteOverrides {
+  /** Route id the seed is writing; the shipped Free members are Kilo-only. */
+  provider?: string
   /** Display name written into the route profile. */
   displayName?: string
   /** llm-pi-ai wire protocol the route profile declares. */
@@ -135,21 +151,32 @@ export interface KiloRouteOverrides {
 
 /** The provider route value written into the `llm-pi-ai` user section. */
 export function kiloRouteValue(model: string = KILO_MODEL_ID, route: KiloRouteOverrides = {}): Record<string, unknown> {
+  const routeId = route.provider ?? KILO_ROUTE_ID
+  const models: Record<string, unknown>[] = []
+  const add = (id: string, name: string, free: boolean): void => {
+    if (models.some(entry => entry.id === id)) return
+    models.push({
+      id,
+      name,
+      // The shipped `free` group selects zero-priced, tool-capable models with
+      // a ≥64k window. Stating that metadata here is what lets the selector
+      // match the seeded members before the first discovery pass; discovery
+      // later replaces these facts with the provider's own disclosure.
+      ...free ? { cost: { input: 0, output: 0 }, tools: true, contextWindow: 131_072 } : {},
+    })
+  }
+  const configuredFree = route.freeModel === true || model === KILO_MODEL_ID || KILO_FREE_SEED_MODELS.some(seed => seed.id === model)
+  add(model, route.modelName ?? (model === KILO_MODEL_ID ? KILO_MODEL_NAME : model), configuredFree)
+  // Only the shipped Kilo route gets the frozen Free members: an operator's
+  // custom provider has its own catalogue and must not inherit Kilo ids.
+  if (routeId === KILO_ROUTE_ID) for (const seed of KILO_FREE_SEED_MODELS) add(seed.id, seed.name, true)
   return {
     displayName: route.displayName ?? KILO_DISPLAY_NAME,
     api: route.api ?? KILO_API,
     baseURL: route.baseURL ?? KILO_BASE_URL,
     apiKeyEnv: route.apiKeyEnv ?? KILO_KEY_REF,
     keyless: route.keyless ?? true,
-    models: [{
-      id: model,
-      name: route.modelName ?? (model === KILO_MODEL_ID ? KILO_MODEL_NAME : model),
-      // The shipped `free` group selects zero-priced models. The seed is the
-      // first writer of this route, so it states the resolved free model's
-      // price explicitly: the group contains it before the first discovery
-      // pass. An operator's paid override keeps no price claim.
-      ...route.freeModel === true || model === KILO_MODEL_ID ? { cost: { input: 0, output: 0 } } : {},
-    }],
+    models,
   }
 }
 

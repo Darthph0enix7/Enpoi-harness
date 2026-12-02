@@ -185,6 +185,24 @@ describe('built-in group resolution', () => {
     expect(retired.resolver.declared('free')).toBe(false)
   })
 
+  it('resolves the shipped Free group from the first-run route seed before discovery', () => {
+    // `first-run` writes these three entries into `llm-pi-ai` (zero price,
+    // tools, ≥64k context). The selector must match them immediately, so the
+    // group is live — not fallback-only — on the very first request.
+    const seeded = [
+      { provider: 'kilo', id: 'baidu/ernie-5.5-flash-preview:free', tools: true, contextWindow: 131_072, cost: { input: 0, output: 0 } },
+      { provider: 'kilo', id: 'nvidia/nemotron-3-ultra-550b-a55b:free', tools: true, contextWindow: 131_072, cost: { input: 0, output: 0 } },
+      { provider: 'kilo', id: 'nvidia/nemotron-3.5-lightning:free', tools: true, contextWindow: 131_072, cost: { input: 0, output: 0 } },
+    ]
+    const engine = new CatalogRulesEngine(() => undefined, () => seeded)
+    const resolver = new ModelChainsResolver(() => ({}), {
+      expandSelector: raw => engine.expandRawSelector(raw),
+      builtinChains: builtinChainsOf(undefined),
+      warn: () => {},
+    })
+    expect(resolver.resolve('free')!.links.map(link => link.model).sort()).toEqual(seeded.map(entry => entry.id).sort())
+  })
+
   it('serves the frozen Free members while discovery is still loading', () => {
     // A fresh home: the catalogue is empty when the first prompt arrives.
     const { resolver } = makeResolver({}, { links: [] })

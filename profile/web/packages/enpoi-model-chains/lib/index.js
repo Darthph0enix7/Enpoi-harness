@@ -16,10 +16,16 @@ var BuiltinChainSchema = Schema.object({
   label: Schema.string(),
   links: Schema.array(BuiltinChainLinkSchema).default([]),
   selectors: Schema.array(BuiltinChainSelectorSchema).default([]),
+  fallbackLinks: Schema.array(BuiltinChainLinkSchema).default([]),
   attempts: Schema.natural().min(1),
   onCut: Schema.union(["failover", "continue"]),
   disabled: Schema.boolean().default(false)
 });
+var SHIPPED_FREE_FALLBACK_LINKS = Object.freeze([
+  Object.freeze({ provider: "kilo", model: "baidu/ernie-5.5-flash-preview:free" }),
+  Object.freeze({ provider: "kilo", model: "nvidia/nemotron-3-ultra-550b-a55b:free" }),
+  Object.freeze({ provider: "kilo", model: "nvidia/nemotron-3.5-lightning:free" })
+]);
 var SHIPPED_FREE_CHAIN = Object.freeze({
   label: "Free",
   selectors: Object.freeze([Object.freeze({
@@ -32,6 +38,7 @@ var SHIPPED_FREE_CHAIN = Object.freeze({
     }),
     adopt: true
   })]),
+  fallbackLinks: SHIPPED_FREE_FALLBACK_LINKS,
   disabled: false
 });
 var SHIPPED_BUILTIN_CHAINS = Object.freeze({
@@ -68,6 +75,7 @@ function legacyFreeWarning(linkCount) {
 }
 var inject = ["settings", "catalogRules"];
 var ORCH_NS = "enpoi-orchestration";
+var DEFAULT_CHAIN_READINESS_TIMEOUT_MS = 1e4;
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -126,6 +134,31 @@ function parseChainRaw(id, raw, warn) {
     warn(`[enpoi-model-chains] chain "${id}": dropped ${dropped} malformed link(s) \u2014 provider and model are required
 `);
   }
+  const rawFallback = raw.fallbackLinks;
+  if (rawFallback !== void 0 && !Array.isArray(rawFallback)) {
+    warn(`[enpoi-model-chains] chain "${id}": fallbackLinks is not an array \u2014 ignored
+`);
+  }
+  const fallbackLinks = [];
+  let droppedFallback = 0;
+  for (const candidate of Array.isArray(rawFallback) ? rawFallback : []) {
+    if (!isRecord(candidate)) {
+      droppedFallback += 1;
+      continue;
+    }
+    const provider = nonEmptyString(candidate.provider);
+    const model = nonEmptyString(candidate.model);
+    if (provider === void 0 || model === void 0) {
+      droppedFallback += 1;
+      continue;
+    }
+    const effort = nonEmptyString(candidate.effort);
+    fallbackLinks.push(Object.freeze({ provider, model, ...effort !== void 0 ? { effort } : {} }));
+  }
+  if (droppedFallback > 0) {
+    warn(`[enpoi-model-chains] chain "${id}": dropped ${droppedFallback} malformed fallback link(s) \u2014 provider and model are required
+`);
+  }
   const selectors = [];
   let droppedSelectors = 0;
   if (raw.selectors !== void 0) {
@@ -149,7 +182,7 @@ function parseChainRaw(id, raw, warn) {
       }
     }
   }
-  if (links.length === 0 && selectors.length === 0) {
+  if (links.length === 0 && selectors.length === 0 && fallbackLinks.length === 0) {
     warn(`[enpoi-model-chains] chain "${id}" has no usable links or selectors \u2014 ignored
 `);
     return void 0;
@@ -165,6 +198,7 @@ function parseChainRaw(id, raw, warn) {
       ...label !== void 0 ? { label } : {},
       links: Object.freeze(links),
       ...selectors.length > 0 ? { selectors: Object.freeze(selectors) } : {},
+      ...fallbackLinks.length > 0 ? { fallbackLinks: Object.freeze(fallbackLinks) } : {},
       ...attempts !== void 0 ? { attempts } : {},
       ...onCut !== void 0 ? { onCut } : {}
     })
@@ -410,6 +444,9 @@ var ModelChainsResolver = class {
         for (const link of matches) add(link);
       }
     });
+    if (links.length === 0 && chain.fallbackLinks !== void 0) {
+      for (const link of chain.fallbackLinks) add(link);
+    }
     if (candidates.length > 0) {
       const names = candidates.map(linkKey).join(", ");
       warnings.push(`[enpoi-model-chains] chain "${chain.id}": ${String(candidates.length)} new selector match(es) awaiting adoption (adopt: false): ${names}
@@ -475,6 +512,37 @@ var ModelChainsResolver = class {
     return Object.freeze({ ...chain, links: frozenLinks });
   }
   /**
+   * Resolve one chain, waiting in bounded steps for the catalogue while a
+   * declared selector group is still empty. The empty result is never cached
+   * at the resolver level (selectors already re-expand on every resolve), and
+   * each catalogue change gets a fresh resolve; the wait ends as soon as a
+   * member appears, the timeout elapses, or the caller aborts.
+   * @param id - chain id.
+   * @param options - wait bound and caller abort signal.
+   * @returns the resolved chain, or `undefined` when it stays empty.
+   */
+  async resolveWhenReady(id, options = {}) {
+    const immediate = this.resolve(id);
+    if (immediate !== void 0) return immediate;
+    if (!this.declared(id)) return void 0;
+    const wait = this.options.waitForCatalogueChange;
+    if (wait === void 0) return void 0;
+    const timeoutMs = Math.max(0, options.timeoutMs ?? DEFAULT_CHAIN_READINESS_TIMEOUT_MS);
+    const deadline = performance.now() + timeoutMs;
+    const signal = options.signal;
+    while (signal?.aborted !== true) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) return void 0;
+      const moved = await wait(remaining, signal);
+      if (!moved || signal?.aborted === true) return void 0;
+      this.invalidateResolvedGroups();
+      await Promise.resolve();
+      const resolved = this.resolve(id);
+      if (resolved !== void 0) return resolved;
+    }
+    return void 0;
+  }
+  /**
    * Preview one chain id without changing what the next resolve answers.
    * @param id - chain id.
    * @returns current/previous links, added/removed keys, held-back candidates.
@@ -528,7 +596,34 @@ function apply(ctx, config = {}) {
   };
   const resolver = new ModelChainsResolver(() => readRawChains(ctx), {
     expandSelector: expander,
-    builtinChains: builtinChainsOf(config)
+    builtinChains: builtinChainsOf(config),
+    waitForCatalogueChange: (timeoutMs, signal) => new Promise((resolve) => {
+      let settled = false;
+      let timer;
+      const listen = (event) => ctx.on(event, ((ns) => {
+        if (String(ns) !== CATALOG_NS) return;
+        finish(true);
+      }));
+      const offDocument = listen("settings/document-updated");
+      const offUpdated = listen("settings/updated");
+      const onAbort = () => {
+        finish(false);
+      };
+      const finish = (moved) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== void 0) clearTimeout(timer);
+        offDocument();
+        offUpdated();
+        signal?.removeEventListener("abort", onAbort);
+        resolve(moved);
+      };
+      timer = setTimeout(() => {
+        finish(false);
+      }, timeoutMs);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted === true) finish(false);
+    })
   });
   const publishResolvedGroups = () => {
     const writer = ctx.get("settings");
@@ -549,6 +644,11 @@ function apply(ctx, config = {}) {
   ctx.provide("modelChains", {
     resolve: (id) => {
       const resolved = resolver.resolve(id);
+      publishResolvedGroups();
+      return resolved;
+    },
+    resolveWhenReady: async (id, options) => {
+      const resolved = await resolver.resolveWhenReady(id, options);
       publishResolvedGroups();
       return resolved;
     },
@@ -574,7 +674,9 @@ function apply(ctx, config = {}) {
   process.stderr.write("[enpoi-model-chains] mounted\n");
 }
 export {
+  BuiltinChainSchema,
   Config,
+  DEFAULT_CHAIN_READINESS_TIMEOUT_MS,
   LEGACY_FREE_GROUP_ID,
   LEGACY_FREE_MIGRATION,
   ModelChainsResolver,
@@ -583,6 +685,7 @@ export {
   ROUTE_HEALTH_ARTIFACT,
   SHIPPED_BUILTIN_CHAINS,
   SHIPPED_FREE_CHAIN,
+  SHIPPED_FREE_FALLBACK_LINKS,
   apply,
   builtinChainsOf,
   inject,
