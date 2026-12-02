@@ -327,6 +327,11 @@ const BOOT_SAFE_COMMAND_NAMES: ReadonlySet<string> = new Set([
   // Opening a session by hand: the retry after a failed startup open. Run
   // while the open is still going, the binding drops the startup candidate.
   'new', 'resume',
+  // Launchpad param pickers. Opening them only paints a picker and kicks the
+  // catalog read; the picker already renders an empty/loading state while the
+  // Host settles. Refusing them during startup was what made the composer's
+  // first Alt+M look like a lost key on a cold launch.
+  'model', 'effort', 'preset',
 ])
 
 /** Whether a command name (no slash) may run before the channel is ready. */

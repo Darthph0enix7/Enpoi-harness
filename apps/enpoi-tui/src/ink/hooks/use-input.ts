@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import type { InputEvent, Key } from '../events/input-event.js'
 import { isInputSuppressed } from '../input-suppression.js'
+import { flushPendingInput } from '../pending-input.js'
 import useStdin from './use-stdin.js'
 
 type Handler = (input: string, key: Key, event: InputEvent) => void
@@ -67,23 +68,6 @@ type Options = {
 const useInput = (inputHandler: Handler, options: Options = {}): void => {
   const { setRawMode, internal_exitOnCtrlC, internal_eventEmitter } = useStdin()
 
-  // useLayoutEffect (not useEffect) so that raw mode is enabled synchronously
-  // during React's commit phase, before render() returns. With useEffect, raw
-  // mode setup is deferred to the next event loop tick via React's scheduler,
-  // leaving the terminal in cooked mode — keystrokes echo and the cursor is
-  // visible until the effect fires.
-  useLayoutEffect(() => {
-    if (options.isActive === false) {
-      return
-    }
-
-    setRawMode(true)
-
-    return () => {
-      setRawMode(false)
-    }
-  }, [options.isActive, setRawMode])
-
   // Register the listener once on mount so its slot in the EventEmitter's
   // listener array is stable. If isActive were in the effect's deps, the
   // listener would re-append on false→true, moving it behind listeners
@@ -114,14 +98,36 @@ const useInput = (inputHandler: Handler, options: Options = {}): void => {
   // Mount-time value, per the option's contract: a later change must not
   // re-register the listener and move its slot.
   const prepend = useRef(options.prepend === true).current
-  useEffect(() => {
+  // LAYOUT effect, declared before raw mode: a frame may only paint once the
+  // listener that handles it is attached. With useEffect this ran after the
+  // paint, so a key typed at the composer's first frame could be emitted into
+  // an empty (or idle-only) listener set and lost. Layout effects run children
+  // before parents in one synchronous pass, so by the first paint every
+  // handler from that commit is live.
+  useLayoutEffect(() => {
     if (prepend) internal_eventEmitter?.prependListener('input', handleData)
     else internal_eventEmitter?.on('input', handleData)
+    // Replay keys captured before this tree mounted / before raw mode.
+    flushPendingInput(internal_eventEmitter)
 
     return () => {
       internal_eventEmitter?.removeListener('input', handleData)
     }
   }, [internal_eventEmitter, handleData])
+
+  // Raw mode last: it is what starts stdin flowing, so it must not be enabled
+  // before the matching listener exists.
+  useLayoutEffect(() => {
+    if (options.isActive === false) {
+      return
+    }
+
+    setRawMode(true)
+
+    return () => {
+      setRawMode(false)
+    }
+  }, [options.isActive, setRawMode])
 }
 
 export default useInput

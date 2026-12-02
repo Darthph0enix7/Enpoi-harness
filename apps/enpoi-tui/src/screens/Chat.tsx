@@ -151,6 +151,7 @@ import { WorkspacePicker } from '../components/WorkspacePicker.js'
 import { WorkspaceMenuPicker } from '../components/WorkspaceMenuPicker.js'
 import { WorkspaceFlowPicker } from '../components/WorkspaceFlowPicker.js'
 import type { TuiWorkspaceCommandResult, TuiWorkspaceTarget } from '../workspaces.js'
+import type { SessionSummary } from '../adapter/ports/channel-session.js'
 import { ActivityPicker } from '../components/ActivityPicker.js'
 import { ColorPicker } from '../components/ColorPicker.js'
 import { EffortSlider } from '../components/EffortSlider.js'
@@ -1167,6 +1168,25 @@ export function Chat({
   React.useEffect(() => {
     if (!launchpadShown && launchpadEditorOpen) setLaunchpadEditorOpen(false)
   }, [launchpadShown, launchpadEditorOpen])
+  /**
+   * Recent sessions shown on the launchpad. The agent-view projection only
+   * carries background sessions (its ledger), so an ordinary foreground
+   * conversation never appeared in "Recent". Read the session catalogue
+   * instead: cached first paint, then the real listing.
+   */
+  const [launchpadRecents, setLaunchpadRecents] = React.useState<readonly SessionSummary[]>([])
+  React.useEffect(() => {
+    if (!launchpadShown) return undefined
+    let cancelled = false
+    try {
+      const cached = channel.cachedSessions()
+      if (cached !== undefined) setLaunchpadRecents(cached)
+    } catch { /* first paint falls back to the async listing */ }
+    void channel.listSessions().then((rows) => {
+      if (!cancelled) setLaunchpadRecents(rows)
+    }).catch(() => undefined)
+    return () => { cancelled = true }
+  }, [launchpadShown, channel])
   /**
    * 落地页之上是否盖着一个参数选择器（第五版：参数行四段各自可点，点开的
    * 是聊天页同一套 /model · /effort · /plan · /permission overlay）。这时
@@ -7881,6 +7901,23 @@ export function Chat({
    * `inputPaused` 渲染在本屏之上，Esc 关掉它也回到这里。
    */
   if (launchpadShown) {
+    // Cold start (Enpoi attach): the channel holds a placeholder session until
+    // the Host session is adopted. That placeholder serves no model/effort/
+    // preset, so an interactive launchpad would paint the pre-adoption chip
+    // (`… · Max`) and its pickers would answer "Not supported by this kernel".
+    // Never show an interactive frame bound to that placeholder: hold the
+    // compositor on a starting screen until the real backend is the channel.
+    // A failed open keeps `ready` false but sets `startupFailure`; falling
+    // through then keeps its notice and `/new` reachable.
+    if (channel.ready === false && channel.startupFailure === undefined && channel.backendCapabilities?.backendId === 'enpoi') {
+      const backend = channel.backendCapabilities.backendLabel ?? 'Enpoi'
+      const starting = (
+        <Box flexDirection="column" paddingX={2} paddingY={1}>
+          <Text color="inactive">{t('status-starting', { backend })}</Text>
+        </Box>
+      )
+      return withTitle(fullscreen ? starting : <AlternateScreen>{starting}</AlternateScreen>)
+    }
     // 参数行的「模式/权限」两段（第三版）：模式看 channel.mode.plan；权限看
     // permissionPresets() 的当前身份——只认 runtime 名册，legacy/unavailable 与
     // 抛错都按「拿不到」处理（缺省不画那一段，两段都可选）。
@@ -7896,12 +7933,13 @@ export function Chat({
     //     的标题——listing 是异步的，落地前没有 Continue、落地后自动长出来；
     //   - jobsRunning / updateAvailable / starDue = 条件位三连（后台任务面 /
     //     checkForTuiUpdate / usageStats 里程碑口径）。
-    const resumableRows = agentViewRows
-      .filter(row => !row.current && row.id !== channel.agentId && row.title.trim() !== '')
-    const latestRow = resumableRows.reduce<typeof resumableRows[number] | undefined>(
-      (best, row) => (best === undefined || row.updatedAt > best.updatedAt ? row : best), undefined)
+    const resumableRows = launchpadRecents
+      .filter(row => row.archived !== true && row.kind.kind !== 'subagent' && row.id !== channel.agentId && row.hasPrompt !== false && row.title.text.trim() !== '')
+      .slice()
+      .sort((left, right) => right.updatedAt - left.updatedAt)
+    const latestRow = resumableRows[0]
     const launchpadActions = resolveLaunchpadActions({
-      lastSessionTitle: latestRow?.title,
+      lastSessionTitle: latestRow?.title.text,
       // 条件位①：后台任务面是真数据（JobsPanel 同一个 channel.backgroundJobs），
       // running/stopping 都算「在跑」。
       jobsRunning: (channel.backgroundJobs ?? []).some(
@@ -7969,11 +8007,26 @@ export function Chat({
           onActivate: () => { void runCommand('plan', '') },
         },
       ],
+      // One navigation row on the launchpad: Settings and Help follow the
+      // session/attach/expand affordances instead of duplicating them in the
+      // command-chip row below.
+      trailing: [
+        {
+          id: 'settings',
+          label: t('launchpad-action-settings'),
+          hint: '/settings',
+          onActivate: () => { void runCommand('settings', '') },
+        },
+        {
+          id: 'help',
+          label: t('launchpad-action-help'),
+          hint: '?',
+          onActivate: () => { void runCommand('help', '') },
+        },
+      ],
       recents: resumableRows
-        .slice()
-        .sort((left, right) => right.updatedAt - left.updatedAt)
         .slice(0, 3)
-        .map(row => ({ id: row.id, title: row.title, onOpen: () => openRecentFromLaunchpad(row.id) })),
+        .map(row => ({ id: row.id, title: row.title.text, onOpen: () => openRecentFromLaunchpad(row.id) })),
       recentsLabel: t('launchpad-affordance-recent'),
     }
     const launchpad = (
@@ -7991,7 +8044,12 @@ export function Chat({
         starred={starred}
         onStarClick={runStarAction}
         firstRun={onboardingPending}
-        actions={launchpadActions}
+        // The session bar is the ONE navigation row now; the command-chip row
+        // keeps only state-driven extras (Continue, jobs/update/star). Showing
+        // Sessions & workspaces / Settings / Help in both rows was the wave11b
+        // duplicate.
+        actions={launchpadActions.filter(action =>
+          action.id !== 'sessions-workspace' && action.id !== 'settings' && action.id !== 'help')}
         // 落地页没有 toast 区：最近一条 channel 通知借 Tips 行显示。
         notice={launchpadNotice}
         // 参数行四段点开的既有选择器（第五版）：pickerPanels 与聊天页共用

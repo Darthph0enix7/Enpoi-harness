@@ -217,17 +217,17 @@ export function nativeSelectHint(env: NodeJS.ProcessEnv = process.env): string {
 export function clipboardSetupHint(env: NodeJS.ProcessEnv = process.env): string {
   switch (detectTerminalFamily(env)) {
     case 'apple-terminal':
-      return 'Terminal.app has no OSC 52: select with Fn+drag and copy natively, or use /copy to write a file for scp.'
+      return 'Copy: Terminal.app has no OSC 52; Fn+drag to select/copy, or /copy writes a file for scp.'
     case 'iterm2':
-      return 'iTerm2: enable Preferences › General › Selection › “Applications in terminal may access clipboard” so drag-select copies via OSC 52.'
+      return 'Copy: in iTerm2 enable Preferences › General › Selection › “Applications in terminal may access clipboard”.'
     case 'ghostty':
     case 'wezterm':
     case 'kitty':
     case 'vscode':
     case 'windows-terminal':
-      return 'Clipboard writes use OSC 52 and are enabled in this terminal by default; if paste is empty, hold Shift and drag to select natively.'
+      return 'Copy uses OSC 52 (on by default here); if paste is empty, Shift-drag to select natively.'
     default:
-      return 'Clipboard writes use OSC 52. If paste is empty, enable the terminal’s clipboard access, or hold Shift (Option on macOS) and drag; /copy writes a file for scp.'
+      return 'Copy uses OSC 52; if paste is empty, enable clipboard access or Shift-drag; /copy writes a file.'
   }
 }
 

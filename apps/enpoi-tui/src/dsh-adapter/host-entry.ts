@@ -8,6 +8,7 @@
 import '../force-production-react.js'
 import { spawn } from 'node:child_process'
 import { markBoot } from '../utils/bootTrace.js'
+import { startCapturingEarlyInput } from '../utils/earlyInput.js'
 import { configuredBackend, delegatesToProfile, entryKernel, hostProfile } from '../hostEntryRoute.js'
 import { HANDOFF_ACK_FD_ENV } from '../handoffAck.js'
 import { DSH_BACKEND_ID, HOST_ENTRY_DELEGATED_ENV, HOST_NOTICE_ENV, type KernelBackendId } from '../kernelPrefs.js'
@@ -22,6 +23,10 @@ import { installEntrySignals, type ProcessExitSeam } from './process-exit.js'
 import { disposeRootSettled, trackComposition } from './root-dispose.js'
 
 markBoot('entry-start')
+// Take stdin into raw mode and buffer keystrokes before the first paint: the
+// composer can be visible a beat before Ink's useInput listeners are attached,
+// and a key typed in that window must not be parsed into an empty listener set.
+startCapturingEarlyInput()
 // #1831: process listings show the inherited main-thread name ("MainThread");
 // the process that becomes the screen names itself as early as it can.
 setProcessName('enpoi-tui')

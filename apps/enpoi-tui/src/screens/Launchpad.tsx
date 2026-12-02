@@ -128,6 +128,12 @@ export interface LaunchpadRecentSession {
 /** The launchpad's session affordance bar (all optional data). */
 export interface LaunchpadSessionBar {
   readonly items: readonly LaunchpadSessionItem[]
+  /**
+   * Items rendered after the built-in Attach/Expand affordances. Used for
+   * Settings and Help so the launchpad has ONE navigation row instead of a
+   * session bar plus a duplicate command-chip row.
+   */
+  readonly trailing?: readonly LaunchpadSessionItem[]
   readonly recents?: readonly LaunchpadRecentSession[]
   readonly recentsLabel?: string
 }
@@ -1308,12 +1314,13 @@ export function Launchpad({
               ))}
             </Box>
           )}
-          {/* 会话能力条（Wave 11）：把会话页已有的入口搬到落地页——会话、工作区、
-              计划、最近会话、附件与展开编辑器。键盘路径仍是既有命令/快捷键；
-              这里给鼠标一条同源的路。窄屏按 overflow 裁剪，绝不折行撑破版面。 */}
+          {/* 会话能力条（Wave 11b）：会话页入口与命令入口合并成 ONE 行——
+              Sessions · Workspace · Plan · Attach · Expand ⤢ · Settings · Help。
+              键盘路径仍是既有命令/快捷键；这里给鼠标一条同源的路。80 列内合成
+              一行，更窄时按内容折行（绝不把标签切成半个）。 */}
           {(sessionBar !== undefined || imageComposer !== undefined || (onExpandEditor !== undefined && expandEditorDisabled !== true)) && (
             <Box paddingLeft={2} flexDirection="column">
-              <Box flexDirection="row" gap={1} height={1} overflow="hidden">
+              <Box flexDirection="row" flexWrap="wrap" gap={1}>
                 {sessionBar?.items.map(item => (
                   <ActionChip
                     key={item.id}
@@ -1342,6 +1349,16 @@ export function Launchpad({
                     onHoverLeave={() => {}}
                   />
                 )}
+                {sessionBar?.trailing?.map(item => (
+                  <ActionChip
+                    key={item.id}
+                    label={item.active === true ? `${item.label} ✓` : item.label}
+                    focused={false}
+                    onActivate={item.onActivate}
+                    onHover={() => {}}
+                    onHoverLeave={() => {}}
+                  />
+                ))}
               </Box>
               {sessionBar?.recents !== undefined && sessionBar.recents.length > 0 && (
                 <Box flexDirection="row" gap={1} height={1} overflow="hidden">

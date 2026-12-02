@@ -127,6 +127,21 @@ interface PendingQuestion {
   readonly view: QuestionRequestView
 }
 
+/**
+ * A missing session is a normal reattach outcome (the local last-session
+ * marker outlived the Host's store, or a Host was reinstalled): the launchpad
+ * should open fresh, not paint a red transport error over the first screen.
+ * Other transport failures still surface.
+ */
+function isMissingSessionError(error: unknown): boolean {
+  // The RPC carrier preserves the Host's stable code (`session/not-found`);
+  // the message scan remains only for errors that lost it.
+  const code = (error as { readonly code?: unknown } | null)?.code
+  if (typeof code === 'string' && (code === 'http/404' || /not[-_]?found$/iu.test(code))) return true
+  const message = error instanceof Error ? error.message : String(error)
+  return /\bHTTP 404\b|\b404\b|no such session|session not found|unknown session/iu.test(message)
+}
+
 /** Build one live session bound to an already-connected Host client. */
 export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
   const { client, sessionId, cwd, parentSessionId } = options
@@ -1121,7 +1136,9 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
     try {
       await history()
     } catch (error) {
-      emit([{ type: 'notice', level: 'warning', text: `Enpoi history read failed: ${error instanceof Error ? error.message : String(error)}` }], QUIET)
+      if (!isMissingSessionError(error)) {
+        emit([{ type: 'notice', level: 'warning', text: `Enpoi history read failed: ${error instanceof Error ? error.message : String(error)}` }], QUIET)
+      }
     }
     if (disposed) return
     // Seed projections and passive state before the live streams so a bind

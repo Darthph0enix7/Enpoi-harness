@@ -110,6 +110,25 @@ export interface RpcFailure {
   readonly details: object
 }
 
+/**
+ * A refused Host call, keeping the wire `code` instead of flattening every
+ * failure into a message. The backend needs this distinction: a stale resume
+ * target is `session/not-found` and falls back to a fresh session, while a
+ * transport fault must stay loud. `code` is the Host's stable value (for
+ * example `session/not-found`) or `http/<status>` for a non-2xx response.
+ */
+export class EnpoiRpcError extends Error {
+  constructor(
+    readonly endpoint: string,
+    readonly code: string,
+    message: string,
+    readonly details: object = {},
+  ) {
+    super(message)
+    this.name = 'EnpoiRpcError'
+  }
+}
+
 /** A raw unary RPC over HTTP POST /api/<endpoint>. */
 async function rpcRequest(attach: EnpoiAttach, cookie: string | undefined, endpoint: string, payload: unknown, signal?: AbortSignal): Promise<unknown> {
   const base = new URL(attach.baseUrl)
@@ -127,14 +146,16 @@ async function rpcRequest(attach: EnpoiAttach, cookie: string | undefined, endpo
       body,
       signal: signal === undefined ? controller.signal : AbortSignal.any([signal, controller.signal]),
     })
-    if (!response.ok) throw new Error(`transport failure for ${endpoint}: HTTP ${response.status}`)
+    if (!response.ok) throw new EnpoiRpcError(endpoint, `http/${response.status}`, `transport failure for ${endpoint}: HTTP ${response.status}`)
     const full = (await response.json()) as { rpcId?: unknown; result?: { ok?: unknown; value?: unknown; error?: RpcFailure } }
     if (full.rpcId !== rpcId) throw new Error(`rpcId mismatch for ${endpoint}`)
     const result = full.result
     if (result === undefined) throw new Error(`empty RPC result for ${endpoint}`)
     if (result.ok === true) return result.value
     const error = result.error
-    throw new Error(error === undefined ? `RPC failed for ${endpoint}` : `${endpoint}: ${error.message}`)
+    throw error === undefined
+      ? new EnpoiRpcError(endpoint, 'unknown', `RPC failed for ${endpoint}`)
+      : new EnpoiRpcError(endpoint, error.code, `${endpoint}: ${error.message}`, error.details)
   } finally {
     clearTimeout(timer)
   }

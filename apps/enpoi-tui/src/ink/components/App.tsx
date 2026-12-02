@@ -2,6 +2,7 @@ import React, { PureComponent, type ReactNode } from "react";
 import { updateLastInteractionTime } from "../../bootstrap/state.js";
 import { logForDebugging } from "../../utils/debug.js";
 import { stopCapturingEarlyInput } from "../../utils/earlyInput.js";
+import { registerPendingInputFlusher } from "../pending-input.js";
 import { isEnvTruthy } from "../../utils/envUtils.js";
 import { isMouseClicksDisabled } from "../../utils/fullscreen.js";
 import { isInputSuppressed } from "../input-suppression.js";
@@ -244,12 +245,33 @@ export default class App extends PureComponent<Props, State> {
 	// Count how many components enabled raw mode to avoid disabling
 	// raw mode until all components don't need it anymore
 	rawModeEnabledCount = 0;
+	// Cold-start input hold: keys can arrive from early capture before the tree
+	// mounts, or in the first frames while the launchpad's keyboard gate is
+	// still settling. Hold parsed keys through this window and replay them once
+	// the tree is live. Only the launch window is affected; steady-state input
+	// is immediate.
+	rawModeFirstEnabledAt: number | null = null;
+	static readonly STARTUP_INPUT_HOLD_MS = 500;
+	private startupInputHoldMs(): number {
+		// Only the real terminal needs the launch hold. Fixtures mount with a
+		// synthetic stdin and write keys immediately after `render`; delaying
+		// those would make every input gate wait 500 ms for no reason.
+		if (this.props.stdin !== process.stdin) return 0;
+		const raw = Number(process.env.DSH_TUI_STARTUP_INPUT_HOLD_MS);
+		return Number.isFinite(raw) && raw >= 0 ? raw : App.STARTUP_INPUT_HOLD_MS;
+	}
 	// Latched by detachForShutdown: the exit funnel has written its cleanup,
 	// so a late React commit (a useInput mounting while the funnel settles)
 	// must not re-enter raw mode and re-enable bracketed paste and focus
 	// reporting on the shell's terminal.
 	shutdownDetached = false;
 	internal_eventEmitter = new EventEmitter();
+	// Parsed keys that arrived before the input tree was ready (early capture
+	// replay, or the startup hold). Without this buffer the first keystroke of
+	// a cold launch could be emitted into an empty or not-yet-complete listener
+	// set and dropped.
+	private pendingInputKeys: ParsedInput[] = [];
+	private pendingInputFlushTimer: NodeJS.Timeout | null = null;
 	keyParseState: KeyParseState = {
 		...INITIAL_STATE,
 		// Capability gate only — the parser lights up once it decodes a record.
@@ -511,6 +533,10 @@ export default class App extends PureComponent<Props, State> {
 			clearTimeout(this.incompleteEscapeTimer);
 			this.incompleteEscapeTimer = null;
 		}
+		if (this.pendingInputFlushTimer) {
+			clearTimeout(this.pendingInputFlushTimer);
+			this.pendingInputFlushTimer = null;
+		}
 		if (this.pendingHyperlinkTimer) {
 			clearTimeout(this.pendingHyperlinkTimer);
 			this.pendingHyperlinkTimer = null;
@@ -620,14 +646,18 @@ export default class App extends PureComponent<Props, State> {
 			if (this.shutdownDetached) return;
 			// Ensure raw mode is enabled only once
 			if (this.rawModeEnabledCount === 0) {
-				// Stop early input capture right before we add our own readable handler.
-				// Both use the same stdin 'readable' + read() pattern, so they can't
-				// coexist -- our handler would drain stdin before Ink's can see it.
-				// The buffered text is preserved for REPL.tsx via consumeEarlyInput().
-				stopCapturingEarlyInput();
+				// Stop early input capture right before we add our own readable
+				// handler: both use the same stdin readable+read() pattern, so our
+				// handler must not compete with the entry's early reader. Anything
+				// the user typed during the launch is returned here and replayed
+				// through the normal parser below (never delivered raw).
+				const earlyInput = stopCapturingEarlyInput();
+				registerPendingInputFlusher(this.internal_eventEmitter, this.flushPendingInput);
+				if (this.rawModeFirstEnabledAt === null) this.rawModeFirstEnabledAt = Date.now();
 				stdin.ref();
 				stdin.setRawMode(true);
 				stdin.addListener("readable", this.handleReadable);
+				if (earlyInput !== "") this.processInput(earlyInput);
 				// Enable bracketed paste mode
 				this.props.stdout.write(EBP);
 				// Enable terminal focus reporting (DECSET 1004)
@@ -774,13 +804,34 @@ export default class App extends PureComponent<Props, State> {
 		// This batches all state updates from handleInput and all useInput
 		// listeners together within one high-priority update context.
 		if (keys.length > 0) {
-			reconciler.discreteUpdates(
-				processKeysInBatch,
-				this,
-				keys,
-				undefined,
-				undefined,
-			);
+			const inStartupHold = this.rawModeFirstEnabledAt !== null
+				&& Date.now() - this.rawModeFirstEnabledAt < this.startupInputHoldMs();
+			if (this.internal_eventEmitter.listenerCount("input") === 0 || inStartupHold) {
+				// Terminal query replies are routed by processKeysInBatch, not by
+				// useInput listeners: never hold them, or a cold tree without any
+				// input handler (image gates, a splash) would never finish its
+				// capability probes.
+				const replies = keys.filter(item => item.kind === "response");
+				const pending = keys.filter(item => item.kind !== "response");
+				if (replies.length > 0) {
+					reconciler.discreteUpdates(processKeysInBatch, this, replies, undefined, undefined);
+				}
+				if (pending.length > 0) {
+					// No component has attached an input listener yet, or we are inside
+					// the cold-start hold. Dropping these would lose the user's first
+					// key; replay them once the tree settles.
+					this.pendingInputKeys.push(...pending);
+					this.flushPendingInput();
+				}
+			} else {
+				reconciler.discreteUpdates(
+					processKeysInBatch,
+					this,
+					keys,
+					undefined,
+					undefined,
+				);
+			}
 		}
 
 		// If we have incomplete escape sequences, set a timer to flush them
@@ -801,6 +852,32 @@ export default class App extends PureComponent<Props, State> {
 				inPaste ? this.PASTE_TIMEOUT : this.NORMAL_TIMEOUT,
 			);
 		}
+	};
+	/**
+	 * Emit keys held back while no `input` listener was attached. Deferred to
+	 * a macrotask so every useInput in the commit that mounted the first
+	 * listener has attached; the emitter's listener order is then the same as
+	 * if the keys had arrived a tick later.
+	 */
+	flushPendingInput = (): void => {
+		if (this.pendingInputKeys.length === 0 || this.pendingInputFlushTimer !== null) return;
+		const holdLeft = this.rawModeFirstEnabledAt === null
+			? 0
+			: Math.max(0, this.rawModeFirstEnabledAt + this.startupInputHoldMs() - Date.now());
+		this.pendingInputFlushTimer = setTimeout(() => {
+			this.pendingInputFlushTimer = null;
+			if (this.pendingInputKeys.length === 0) return;
+			if (this.internal_eventEmitter.listenerCount("input") === 0) return;
+			const keys = this.pendingInputKeys.splice(0);
+			reconciler.discreteUpdates(
+				processKeysInBatch,
+				this,
+				keys,
+				undefined,
+				undefined,
+			);
+		}, holdLeft);
+		this.pendingInputFlushTimer.unref?.();
 	};
 	handleReadable = (): void => {
     if (this.props.ownsStdin?.() === false) return

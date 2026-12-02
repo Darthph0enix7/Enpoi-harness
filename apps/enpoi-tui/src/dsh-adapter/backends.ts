@@ -79,11 +79,24 @@ export async function createBackendHost(ctx: Context, backendId: string, cwd: st
   }
 }
 
+/** A stale local last-session marker (id no longer on this Host). */
+function isMissingSessionError(error: unknown): boolean {
+  // Prefer the RPC's stable code when the transport carried one; the message
+  // scan stays as the fallback for wrapped/decorated errors.
+  const code = (error as { readonly code?: unknown } | null)?.code
+  if (typeof code === 'string' && (code === 'http/404' || /not[-_]?found$/iu.test(code))) return true
+  const message = error instanceof Error ? error.message : String(error)
+  return /\bHTTP 404\b|\b404\b|no such session|session not found|unknown session/iu.test(message)
+}
+
 /**
  * What the channel needs about the startup backend before its session exists,
  * plus `start()`, which opens it (mount claim, open, history); the screen
  * mounts in between.
- * A resume failure rejects `start()`; no fresh session is started instead.
+ *
+ * An explicit resume failure rejects `start()`. A stale local last-session
+ * marker (the id is gone from this Host) falls back to a fresh session; the
+ * launchpad must not open onto a transport error in that case.
  */
 export async function prepareBackendStartup(ctx: Context, backend: AgentBackend, input: {
   readonly cwd: string
@@ -104,13 +117,25 @@ export async function prepareBackendStartup(ctx: Context, backend: AgentBackend,
   const resumeId = requested === undefined || requested === ''
     ? undefined
     : requested.startsWith(`${backend.id}:`) ? requested.slice(backend.id.length + 1) : requested
+  // A resume the user asked for (flag/env) must fail loudly when the id is
+  // gone. A resume derived from the local last-session marker may instead fall
+  // back to a fresh session: a Host reinstall or deletion leaves that marker
+  // pointing at nothing, and the first screen should not become an error.
+  const explicitResume = input.configuredSessionId !== undefined
+    || resumeTargetFromArgv(input.argv, () => undefined) !== undefined
+  // The target this backend ACTUALLY opened. A stale local marker that fell
+  // back to a fresh session must not keep naming the missing id: the boot's
+  // landing decision reads this, and so does the effort-preserve rule below.
+  let resumedSessionId = resumeId
+  const openFresh = async (): Promise<{ session: AgentSession; initialHistory: readonly AgentEvent[] }> => {
+    const session = await backend.open({ kind: 'create', cwd: input.cwd }, host)
+    resumedSessionId = session.ref.sessionId
+    const { reservation } = await reserveNewSession(formatSessionRef(session.ref))
+    reservation.settle()
+    return { session, initialHistory: [] }
+  }
   const start = async (): Promise<{ session: AgentSession; initialHistory: readonly AgentEvent[] }> => {
-    if (resumeId === undefined) {
-      const session = await backend.open({ kind: 'create', cwd: input.cwd }, host)
-      const { reservation } = await reserveNewSession(formatSessionRef(session.ref))
-      reservation.settle()
-      return { session, initialHistory: [] }
-    }
+    if (resumeId === undefined) return await openFresh()
     const key = formatSessionRef({ backendId: backend.id, sessionId: resumeId })
     const reserved = await reserveMount(key)
     if (!reserved.ok) {
@@ -129,6 +154,16 @@ export async function prepareBackendStartup(ctx: Context, backend: AgentBackend,
       }
     } catch (error) {
       reserved.reservation.abandon()
+      if (!explicitResume && isMissingSessionError(error)) {
+        // The local marker outlived the Host's session. Forget it and open a
+        // fresh session quietly; no error toast belongs on the launchpad.
+        prefs.forget(resumeId)
+        try {
+          return await openFresh()
+        } catch {
+          // Fall through to the clear resume error if even a fresh open fails.
+        }
+      }
       const reason = error instanceof Error ? error.message : String(error)
       throw new Error(`dsh-tui: cannot resume ${backend.descriptor.label} session "${resumeId}": ${reason} — no fresh session was started instead. ` +
         'Drop --resume to start a fresh session.', { cause: error })
@@ -136,11 +171,12 @@ export async function prepareBackendStartup(ctx: Context, backend: AgentBackend,
     reserved.reservation.settle()
     prefs.setLastSession(resumeId)
     prefs.touch(resumeId)
+    resumedSessionId = session.ref.sessionId
     return { session, initialHistory }
   }
   return {
     // Boot and landing-page state use the target this backend actually opened.
-    resumedSessionId: resumeId,
+    get resumedSessionId() { return resumedSessionId },
     label: backend.descriptor.label,
     backendId: backend.id,
     catalog: backend.catalog,
@@ -157,7 +193,10 @@ export async function prepareBackendStartup(ctx: Context, backend: AgentBackend,
 /** Resume failures abort boot; history is read before the channel's first paint. */
 export async function openBackendStartup(ctx: Context, backend: AgentBackend, input: Parameters<typeof prepareBackendStartup>[2]) {
   const prepared = await prepareBackendStartup(ctx, backend, input)
-  return { ...prepared, ...await prepared.start() }
+  const opened = await prepared.start()
+  // Read the live target AFTER the open: a stale marker that fell back to a
+  // fresh session updated it inside `start()`.
+  return { ...prepared, ...opened, resumedSessionId: prepared.resumedSessionId }
 }
 
 /**

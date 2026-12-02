@@ -1653,7 +1653,15 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           if (backendStartupAdopted) return
           void startup.then(opened => opened.session.dispose(), () => undefined).catch(() => undefined)
         }, 'dsh-tui deferred backend startup')
-        backendStart = { ...prepared, session: createStartingSession(prepared.backendId, sessionCwd), initialHistory: [] }
+        // `resumedSessionId` must stay live: `start()` may discover that the
+        // marker was stale and open a fresh session instead, and the boot's
+        // landing decision reads the target the backend actually opened.
+        backendStart = {
+          ...prepared,
+          get resumedSessionId() { return prepared.resumedSessionId },
+          session: createStartingSession(prepared.backendId, sessionCwd),
+          initialHistory: [],
+        }
       } else {
         backendStart = await openBackendStartup(ctx, backendModule, startupInput)
       }
