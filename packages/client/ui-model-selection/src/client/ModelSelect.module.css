@@ -83,7 +83,7 @@
 .modelNameLabel { flex: 0 1 auto; }
 .triggerProvider {
   flex: 0 4 auto;
-  min-width: 2ch;
+  min-width: 0;
   max-width: 40%;
   color: var(--dsw-alias-label-secondary);
 }

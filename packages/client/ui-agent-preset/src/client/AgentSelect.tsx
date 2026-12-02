@@ -15,7 +15,7 @@ import { useEffect, useState } from 'react'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  IconAgentPresetOutlineMedium, IconCheckOutlineMedium, IconChevronDownOutlineRegular, Menu, Sheet, useSheetPresentation,
+  IconAgentPresetOutlineMedium, IconCheckOutlineMedium, Menu, Sheet, useSheetPresentation,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { AgentPresetSeatState } from './seat-store.ts'
@@ -83,7 +83,6 @@ export function AgentSelect({ load, select, useAgentPresetSeat, t }: AgentSelect
     >
       <IconAgentPresetOutlineMedium className={css.triggerIcon} />
       <span className={css.triggerLabel}>{label?.name ?? live}</span>
-      <IconChevronDownOutlineRegular className={css.chevron} />
     </button>
   )
 
