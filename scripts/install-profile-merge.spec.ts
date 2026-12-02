@@ -709,9 +709,10 @@ describe('pre-switch failure restore', () => {
     const install = readFileSync(installSh, 'utf8')
     const doUpdate = /do_update\(\) \{[\s\S]*?\n\}/.exec(install)?.[0]
     expect(doUpdate).toBeDefined()
-    expect(doUpdate!.match(/restore_pre_switch "\$backup"/g)).toHaveLength(7)
+    expect(doUpdate!.match(/restore_pre_switch "\$backup"/g)).toHaveLength(8)
     // (the sixth is the post-update health-proof failure on the no-op path,
-    //  the seventh the no-op path's failed profile refresh)
+    //  the seventh the no-op path's failed profile refresh, the eighth a failed
+    //  two-phase prepare record publish)
     expect(doUpdate).toMatch(/if ! install_tree; then[\s\S]*?restore_pre_switch/)
     expect(doUpdate).toMatch(/if ! delta_prepare_full_fallback; then[\s\S]*?restore_pre_switch/)
     expect(doUpdate).toMatch(/if ! prepare_profile; then[\s\S]*?restore_pre_switch/)
@@ -2150,5 +2151,67 @@ describe('tailnet forwarder uninstall', () => {
     const kept = runUninstallForwarder(home, bin)
     expect(kept.status).toBe(0)
     expect(existsSync(foreign)).toBe(true)
+  })
+})
+
+describe('serverlocal quarantine', () => {
+  it('ships no serverlocal systemd units in profile/web', () => {
+    expect(existsSync(join(repoRoot, 'profile', 'web', 'systemd'))).toBe(false)
+    expect(existsSync(join(repoRoot, 'docs', 'serverlocal', 'systemd', 'dsh-web.service'))).toBe(true)
+  })
+
+  it('copy_profile_tree ignores systemd and docs/serverlocal in seed mode', () => {
+    const src = join(root, `quarantine-src-${String(counter++)}`)
+    const dst = join(root, `quarantine-dst-${String(counter++)}`)
+    mkdirSync(join(src, 'systemd'), { recursive: true })
+    mkdirSync(join(src, 'docs', 'serverlocal'), { recursive: true })
+    mkdirSync(join(src, 'fish'), { recursive: true })
+    mkdirSync(join(src, 'packages', 'demo'), { recursive: true })
+    writeFileSync(join(src, 'systemd', 'dsh-web.service'), '[Service]\nExecStart=/home/adam/node bin.js\n')
+    writeFileSync(join(src, 'docs', 'serverlocal', 'notes.md'), 'operator only\n')
+    writeFileSync(join(src, 'fish', 'ds.fish'), 'function ds; end\n')
+    writeFileSync(join(src, 'packages', 'demo', 'index.js'), 'export {}\n')
+    writeFileSync(join(src, 'README.md'), '# profile\n')
+    mkdirSync(dst, { recursive: true })
+    const script = [
+      'export DSH_INSTALL_LIB_ONLY=1',
+      '. "$INSTALL_SH" 2>/dev/null',
+      'copy_profile_tree "$SRC" "$DST" seed',
+    ].join('\n')
+    const result = spawnSync('bash', ['-c', script], {
+      env: { ...process.env, INSTALL_SH: installSh, SRC: src, DST: dst },
+      encoding: 'utf8',
+    })
+    expect(result.status).toBe(0)
+    expect(existsSync(join(dst, 'README.md'))).toBe(true)
+    expect(existsSync(join(dst, 'fish', 'ds.fish'))).toBe(true)
+    expect(existsSync(join(dst, 'packages', 'demo', 'index.js'))).toBe(true)
+    expect(existsSync(join(dst, 'systemd'))).toBe(false)
+    expect(existsSync(join(dst, 'docs', 'serverlocal'))).toBe(false)
+  })
+})
+
+describe('Node engine floor', () => {
+  it('accepts ^24.22.3 || >=26.13.1 and rejects 22.x and 25.x', () => {
+    const shell = [
+      'export DSH_INSTALL_LIB_ONLY=1',
+      '. "$INSTALL_SH" 2>/dev/null',
+      'mkstub() { d="$(mktemp -d)"; printf "#!/bin/sh\\necho v%s\\n" "$1" > "$d/node"; chmod +x "$d/node"; printf "%s" "$d/node"; }',
+      'for v in 22.22.2 24.22.0 24.22.3 25.0.0 26.13.0 26.13.1 27.0.0; do',
+      '  b="$(mkstub "$v")"',
+      '  if node_supported "$b"; then printf "%s ok\\n" "$v"; else printf "%s no\\n" "$v"; fi',
+      'done',
+    ].join('\n')
+    const result = spawnSync('bash', ['-c', shell], { env: { ...process.env, INSTALL_SH: installSh }, encoding: 'utf8' })
+    expect(result.status).toBe(0)
+    expect(result.stdout.trim().split('\n')).toEqual([
+      '22.22.2 no',
+      '24.22.0 no',
+      '24.22.3 ok',
+      '25.0.0 no',
+      '26.13.0 no',
+      '26.13.1 ok',
+      '27.0.0 ok',
+    ])
   })
 })

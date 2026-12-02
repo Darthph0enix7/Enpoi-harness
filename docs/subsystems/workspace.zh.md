@@ -437,6 +437,15 @@ Host service backing the generated `ctx.remote.workspace` namespace.
 @Remote('unpinSession') unpinSession(request: WorkspaceUnpinSessionRequest): Promise<WorkspacePinValue>
 
 /**
+ * Read the complete current Workspace projection in one call: registered
+ * Workspaces, their ordered Session membership, and the archived and pinned
+ * Session identities the sidebar needs. A non-owner receives only the
+ * Workspaces and Sessions `allows()` admits, matching `follow`'s baseline.
+ * @returns the filtered Workspace baseline.
+ */
+@Remote('list') list(): WorkspaceBaseline
+
+/**
  * Stream a complete Workspace baseline followed by ordered increments. A
  * non-owner receives only the Workspaces and Sessions `allows()` admits.
  * When a delivered Workspace is no longer admitted at its next change or

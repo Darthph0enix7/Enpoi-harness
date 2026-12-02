@@ -1365,6 +1365,18 @@ workspaceDesktop(): { name: string; available: boolean; fileManager: 'finder' | 
 @Remote('digest') digest(request: SessionDigestRequest): Promise<SessionDigestValue>
 
 /**
+ * Read one Session's cumulative provider token usage and report whether a
+ * currency cost can be projected. The Host's public surfaces expose no model
+ * price (pricing is adapter-owned catalogue metadata and recorded provider
+ * usage carries no billed amount), so the cost member is always an explicit
+ * `no-pricing-source` result; callers must not substitute a guessed figure.
+ * @param request - Session identity to summarize.
+ * @returns provider token buckets when the Session is addressable, plus the explicit cost availability.
+ * @throws RemoteError `session/not-found` when neither a live nor a stored Session owns the id.
+ */
+@Remote('usage') async usage(request: SessionUsageRequest): Promise<SessionUsageValue>
+
+/**
  * Read one image proven reachable from the addressed Session log.
  * @param request - Session and attachment identities used for authorization.
  * @returns the durable attachment reference and base64-encoded bytes.

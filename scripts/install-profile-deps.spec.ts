@@ -21,12 +21,27 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSy
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { load } from 'js-yaml'
 import { afterAll, describe, expect, it } from 'vitest'
 
 const installSh = join(dirname(fileURLToPath(import.meta.url)), 'install.sh')
+const profileLock = new URL('../profile/web/pnpm-lock.yaml', import.meta.url)
 const win32 = process.platform === 'win32'
 const cleanups: string[] = []
 let counter = 0
+
+it('keeps patch hashes on profile snapshots, not on package resolution keys', () => {
+  const lock = load(readFileSync(profileLock, 'utf8')) as {
+    packages: Record<string, { resolution?: unknown }>
+    patchedDependencies: Record<string, string>
+    snapshots: Record<string, unknown>
+  }
+  expect(Object.keys(lock.packages).filter(key => key.includes('(patch_hash='))).toEqual([])
+  for (const [base, hash] of Object.entries(lock.patchedDependencies)) {
+    expect(lock.packages[base]?.resolution, base).toBeDefined()
+    expect(Object.keys(lock.snapshots).some(key => key.startsWith(`${base}(patch_hash=${hash})`)), base).toBe(true)
+  }
+})
 
 function scratch(): string {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-profile-deps-'))

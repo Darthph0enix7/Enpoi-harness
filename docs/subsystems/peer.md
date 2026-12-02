@@ -641,16 +641,12 @@ Host service backing the generated `ctx.remote.peer` namespace.
 ceilingOf(sessionId: SessionId): number | undefined
 
 /**
- * Admit one queued peer turn into a paired Session with write-ahead payload-bound
- * receipt persistence.
- * @param request - target, participant, dedupe id, text content, and hop telemetry.
+ * Queue a prompt on a paired Session or steer its active turn, with a
+ * write-ahead receipt binding the request id to its payload.
+ * @param request - target, participant, request id, delivery mode, content, and hop telemetry.
  * @param signal - carrier cancellation before prompt admission begins.
  * @returns acceptance, incremented hop count, receipt metadata, and disposition.
- * @throws {@link RemoteError} `peer/hop-limit` only when the pairing
- * configures a ceiling; `peer/forbidden` with reason `budget` once the
- * Session's token ceiling is reached; `peer/conflict` (`reason: 'request-id-reuse'`)
- * when `requestId` is reused with different content; `peer/unavailable` when
- * the write-ahead receipt cannot be persisted.
+ * @throws {@link RemoteError} on a hop, budget, or authority refusal; conflicting request id or stale work; or a failed receipt write.
  */
 @Remote('prompt') async prompt(request: PeerPromptRequest, signal: AbortSignal): Promise<PeerPromptValue>
 
@@ -709,11 +705,55 @@ ceilingOf(sessionId: SessionId): number | undefined
 @Remote('exportFetch') exportFetch(request: PeerExportFetchRequest): PeerExportFetchValue
 
 /**
+ * Project the W7 result of one accepted prompt from committed Session state.
+ * Correlates the prompt receipt to its claimed turn; never uses the newest
+ * assistant line. Non-terminal, restarted, expired and revoked states return
+ * honest non-completion instead of inventing a final answer.
+ * @param request - alias, accepted prompt request id, optional session assertion.
+ * @param signal - caller cancellation.
+ * @returns the terminal manifest, or a non-terminal running projection.
+ */
+@Remote('result') async result(request: PeerResultRequest, signal: AbortSignal): Promise<PeerResultValue>
+
+/**
+ * Fetch one path only when a stored `peer.result` manifest for the same
+ * alias/request lists it. This fences artifact/final fetches to the result,
+ * not merely to the session export root.
+ * @param request - alias, request id, listed path, optional byte cap.
+ * @returns exact bytes, byte length, and SHA-256 from the export file.
+ */
+@Remote('resultFetch') resultFetch(request: PeerResultFetchRequest): PeerExportFetchValue
+
+/**
  * Stop a paired Session and optionally discard the pairing's pending prompts.
  * @param request - target, participant, and optional queue removal intent.
  * @returns acceptance, whether a turn was active, the immediate stop observation, and the number removed.
  */
 @Remote('cancel') cancel(request: PeerCancelRequest): PeerCancelValue
+
+/**
+ * Interrupt current work without dropping queued input, changing the job
+ * binding, or requesting process termination. Quiescence stays an
+ * observation; the durable session remains available for a follow-up.
+ * @param request - target and participant.
+ * @returns the native stop request observation.
+ */
+@Remote('interrupt') interrupt(request: PeerInterruptRequest): PeerInterruptValue
+
+/**
+ * Report authenticated health counts from local state without probing dependencies.
+ * @param request - authorized pairing alias.
+ * @returns observed route and MCP health counts, with explicit no-observation flags.
+ */
+@Remote('health') health(request: PeerHealthRequest): PeerHealthValue
+
+/**
+ * Read a bounded snapshot from committed Session events and projections without
+ * opening a stream or returning raw tool arguments or uncommitted chunks.
+ * @param request - alias, optional session assertion, and row/text bounds.
+ * @returns recent tools, assistant previews, todos, goal progress, and the committed sequence.
+ */
+@Remote('progress') async progress(request: PeerProgressRequest): Promise<PeerProgressValue>
 
 /**
  * Settle a pending ask for a paired Session. An answer may resume a turn

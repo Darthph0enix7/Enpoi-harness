@@ -18,7 +18,7 @@ DeepSeek Harness is built on an **everything-is-a-plugin** architecture and powe
 curl -fsSL https://raw.githubusercontent.com/Darthph0enix7/enpoi-harness/stable/scripts/install.sh | bash
 ```
 
-The installer detects OS/arch, uses Node ≥ 22.19 from `PATH` (or downloads one into the prefix), enables pnpm through corepack, installs the newest published prebuilt harness release (checksum-verified; no build toolchain), seeds `$DSH_HOME` (settings, presets, skills), and installs the `dsh` shim into `~/.local/bin`. It never uses sudo, never overwrites seeded settings, and is idempotent.
+The installer detects OS/arch, uses a supported Node (^24.22.3 || >=26.13.1) from `PATH` (or downloads one into the prefix), enables pnpm through corepack, installs the newest published prebuilt harness release (checksum-verified; no build toolchain), seeds `$DSH_HOME` (settings, presets, skills), and installs the `dsh` shim into `~/.local/bin`. It never uses sudo, never overwrites seeded settings, and is idempotent.
 
 <a id="run-from-source"></a>
 

@@ -10,8 +10,10 @@
 #   dsh doctor [--json]                  host diagnostics (scripts/doctor.mjs)
 #
 # What it does (install):
-#   1. detects OS/arch; uses an existing node >= 22.19 from PATH, otherwise
-#      downloads the official Node tarball into   <prefix>/runtime/node/<ver>;
+#   1. detects OS/arch; uses an existing supported node (^24.22.3 || >=26.13.1)
+#      from PATH, otherwise downloads the pinned official Node tarball into
+#      <prefix>/runtime/node/<ver>, verifying it against the published
+#      SHASUMS256.txt and an embedded per-platform checksum;
 #   2. enables pnpm through corepack (ships with Node) — no system packages,
 #      no sudo, ever;
 #   3. fetches the channel build — ALWAYS the newest published GitHub Release
@@ -91,9 +93,11 @@ export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -oBatchMode=yes}"
 # ── Distribution parameters (the public repo fills these) ───────────────────
 DSH_GITHUB_REPO="${DSH_GITHUB_REPO:-Darthph0enix7/enpoi-harness}"
 DSH_GITHUB_URL="${DSH_GITHUB_URL:-https://github.com/${DSH_GITHUB_REPO}}"
-DSH_NODE_VERSION="${DSH_NODE_VERSION:-22.22.2}"
-DSH_MIN_NODE_MAJOR=22
-DSH_MIN_NODE_MINOR=19
+DSH_NODE_VERSION="${DSH_NODE_VERSION:-24.22.3}"
+DSH_MIN_NODE_MAJOR=24
+DSH_MIN_NODE_MINOR=22
+DSH_MIN_NODE_PATCH=3
+DSH_MIN_NODE_VERSION="${DSH_MIN_NODE_MAJOR}.${DSH_MIN_NODE_MINOR}.${DSH_MIN_NODE_PATCH}"
 INSTALL_TIMEOUT="${DSH_INSTALL_TIMEOUT:-1800}"
 BUILD_TIMEOUT="${DSH_BUILD_TIMEOUT:-3600}"
 PROFILE_BUILD_TIMEOUT="${DSH_PROFILE_BUILD_TIMEOUT:-180}"
@@ -1105,6 +1109,28 @@ node_at_least() { # bin major minor
   return 1
 }
 
+# Whether a Node binary satisfies the workspace engine floor
+# `^24.22.3 || >=26.13.1`. This is stricter than node_at_least: Node 25 is not
+# in the supported range, and 24.22.0/1/2 are rejected.
+node_supported() { # bin
+  local bin="$1" v ma mi pa rest
+  v="$("$bin" --version 2>/dev/null)" || return 1
+  v="${v#v}"
+  ma="${v%%.*}"; rest="${v#*.}"; mi="${rest%%.*}"; rest="${rest#*.}"; pa="${rest%%.*}"
+  case "$ma" in ''|*[!0-9]*) return 1;; esac
+  case "$mi" in ''|*[!0-9]*) return 1;; esac
+  case "$pa" in ''|*[!0-9]*) return 1;; esac
+  if [ "$ma" -eq 24 ]; then
+    [ "$mi" -gt 22 ] || { [ "$mi" -eq 22 ] && [ "$pa" -ge 3 ]; }
+    return $?
+  fi
+  if [ "$ma" -eq 26 ]; then
+    [ "$mi" -gt 13 ] || { [ "$mi" -eq 13 ] && [ "$pa" -ge 1 ]; }
+    return $?
+  fi
+  [ "$ma" -gt 26 ]
+}
+
 ver_lt() { # true when version $1 < $2 (semver order, prerelease identifiers included)
   local a="$1" b="$2" abase apre bbase bpre ai bi an bn i max
   abase="${a%%-*}"; apre=""; [ "$a" = "$abase" ] || apre="${a#*-}"
@@ -1218,8 +1244,21 @@ EOF
 }
 
 # ── Node ────────────────────────────────────────────────────────────────────
+# Pinned SHA-256 for the four official Node.js 24.22.3 tarballs the installer
+# fetches. Copied from https://nodejs.org/dist/v24.22.3/SHASUMS256.txt; the
+# download path also checks the fetched SHASUMS256.txt against these values.
+node_sha256_for() { # plat arch
+  case "${1}-${2}" in
+    linux-x64) printf '%s' '061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2';;
+    linux-arm64) printf '%s' '261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8';;
+    darwin-x64) printf '%s' '977614af0504c81045e7fd85596dbca0e5f951b96681516dadafedcca8c447f7';;
+    darwin-arm64) printf '%s' 'ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd';;
+    *) return 1;;
+  esac
+}
+
 fetch_node() {
-  local plat arch tarball url tmp sums expected actual
+  local plat arch tarball url tmp sums sums_url pinned expected actual
   case "$OS" in linux) plat=linux;; darwin) plat=darwin;; *) return 1;; esac
   arch="$ARCH"
   tarball="node-v${DSH_NODE_VERSION}-${plat}-${arch}.tar.gz"
@@ -1228,14 +1267,34 @@ fetch_node() {
   mkdir -p "$tmp" "$PREFIX/runtime/node" || return 1
   log "downloading Node.js v${DSH_NODE_VERSION} (${plat}-${arch})"
   DSH_RUN_LOG_PROGRESS_FILE="$tmp/$tarball" run_logged "Downloading Node.js v${DSH_NODE_VERSION} (${plat}-${arch})" 120 "$tmp" curl -fsSL --retry 2 --connect-timeout 20 "$url" -o "$tmp/$tarball" || { warn "Node download failed: $url"; rm -rf "$tmp"; return 1; }
-  if curl -fsSL --retry 1 "$url.sha256" -o "$tmp/$tarball.sha256" 2>/dev/null; then
-    expected="$(awk '{print $1}' "$tmp/$tarball.sha256")"
-    if command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "$tmp/$tarball" | awk '{print $1}')"
-    elif command -v shasum >/dev/null 2>&1; then actual="$(shasum -a 256 "$tmp/$tarball" | awk '{print $1}')"
-    else actual=""; fi
-    if [ -n "$actual" ] && [ "$actual" != "$expected" ]; then
-      warn "Node tarball checksum mismatch"; rm -rf "$tmp"; return 1
+  # Verify against the official SHASUMS256.txt. The embedded checksum for the
+  # pinned version is the offline cross-check; when an operator overrides
+  # DSH_NODE_VERSION only the published sums apply.
+  pinned="$(node_sha256_for "$plat" "$arch" 2>/dev/null || true)"
+  sums_url="${DSH_NODE_MIRROR:-https://nodejs.org/dist}/v${DSH_NODE_VERSION}/SHASUMS256.txt"
+  sums="$tmp/SHASUMS256.txt"
+  if curl -fsSL --retry 2 --connect-timeout 20 "$sums_url" -o "$sums" 2>/dev/null; then
+    expected="$(awk -v f="$tarball" '$2 == f {print $1; exit}' "$sums")"
+    if [ -z "$expected" ]; then
+      warn "Node SHASUMS256.txt has no entry for $tarball"; rm -rf "$tmp"; return 1
     fi
+    if [ -n "$pinned" ] && [ "$expected" != "$pinned" ]; then
+      warn "Node SHASUMS256.txt disagrees with the pinned checksum for $tarball"; rm -rf "$tmp"; return 1
+    fi
+  elif [ -n "$pinned" ]; then
+    warn "Node SHASUMS256.txt unavailable; verifying against the pinned checksum"
+    expected="$pinned"
+  else
+    warn "Node SHASUMS256.txt unavailable and no pinned checksum for ${plat}-${arch}"; rm -rf "$tmp"; return 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "$tmp/$tarball" | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then actual="$(shasum -a 256 "$tmp/$tarball" | awk '{print $1}')"
+  else actual=""; fi
+  if [ -z "$actual" ]; then
+    warn "no SHA-256 tool (sha256sum or shasum); refusing the unverified Node tarball"; rm -rf "$tmp"; return 1
+  fi
+  if [ "$actual" != "$expected" ]; then
+    warn "Node tarball checksum mismatch"; rm -rf "$tmp"; return 1
   fi
   run_logged "Extracting Node.js" 60 "$tmp" tar -xzf "$tmp/$tarball" -C "$tmp" || { rm -rf "$tmp"; return 1; }
   rm -rf "$PREFIX/runtime/node/$DSH_NODE_VERSION"
@@ -1249,11 +1308,11 @@ resolve_node() { # $1=1 allow fetch
   local allow_fetch="${1:-1}" cand
   NODE=""; NODE_ORIGIN=""
   cand="$(command -v node 2>/dev/null || true)"
-  if [ -n "$cand" ] && node_at_least "$cand" "$DSH_MIN_NODE_MAJOR" "$DSH_MIN_NODE_MINOR"; then
+  if [ -n "$cand" ] && node_supported "$cand"; then
     NODE="$cand"; NODE_ORIGIN="PATH"
-  elif cand="$PREFIX/runtime/node/current/bin/node"; [ -x "$cand" ] && node_at_least "$cand" "$DSH_MIN_NODE_MAJOR" "$DSH_MIN_NODE_MINOR"; then
+  elif cand="$PREFIX/runtime/node/current/bin/node"; [ -x "$cand" ] && node_supported "$cand"; then
     NODE="$cand"; NODE_ORIGIN="prefix runtime"
-  elif cand="$PREFIX/runtime/node/$DSH_NODE_VERSION/bin/node"; [ -x "$cand" ] && node_at_least "$cand" "$DSH_MIN_NODE_MAJOR" "$DSH_MIN_NODE_MINOR"; then
+  elif cand="$PREFIX/runtime/node/$DSH_NODE_VERSION/bin/node"; [ -x "$cand" ] && node_supported "$cand"; then
     NODE="$cand"; NODE_ORIGIN="prefix runtime"
   elif [ "$allow_fetch" = 1 ] && fetch_node; then
     NODE="$PREFIX/runtime/node/$DSH_NODE_VERSION/bin/node"; NODE_ORIGIN="downloaded"
@@ -1264,6 +1323,28 @@ resolve_node() { # $1=1 allow fetch
     export PATH="$(dirname "$NODE"):$PREFIX/bin:$PATH"
   fi
   return 0
+}
+
+# An update must not start a supported harness on an unsupported runtime. When
+# the install prefix has no supported managed runtime, fetch the pinned one
+# first (this is the Node-22 -> Node-24 migration). A fetch failure is
+# recoverable: the caller falls back to resolve_node (PATH/recorded).
+ensure_managed_runtime() {
+  local managed="$PREFIX/runtime/node/current/bin/node"
+  if [ -x "$managed" ] && node_supported "$managed"; then
+    NODE="$managed"; NODE_ORIGIN="prefix runtime"
+    export PATH="$(dirname "$NODE"):$PREFIX/bin:$PATH"
+    log "runtime: managed Node.js $("$NODE" --version 2>/dev/null || printf '?') already installed"
+    return 0
+  fi
+  log "runtime: managed Node.js missing or below $DSH_MIN_NODE_VERSION; fetching Node v$DSH_NODE_VERSION"
+  if fetch_node; then
+    NODE="$PREFIX/runtime/node/$DSH_NODE_VERSION/bin/node"; NODE_ORIGIN="downloaded"
+    export PATH="$(dirname "$NODE"):$PREFIX/bin:$PATH"
+    return 0
+  fi
+  warn "runtime: could not fetch Node v$DSH_NODE_VERSION"
+  return 1
 }
 
 # The pnpm version this install must use: the profile's packageManager when it
@@ -3004,6 +3085,9 @@ copy_profile_tree() { # src dst mode(seed|refresh)
       .backup-*|.backup-*/*) continue;;
       settings.yaml|device-patches|device-patches/*) continue;;
       fresh-settings.yaml|presets|presets/*) continue;;
+      # Serverlocal operator units and docs are quarantined out of the shipped
+      # profile under docs/serverlocal/; a stale copy in an old tree is ignored.
+      systemd|systemd/*|docs/serverlocal|docs/serverlocal/*) continue;;
     esac
     if [ "$mode" = refresh ]; then
       case "$rel" in
@@ -3019,7 +3103,7 @@ copy_profile_tree() { # src dst mode(seed|refresh)
           ;;
       esac
       case "$rel" in
-        fish|fish/*|systemd|systemd/*)
+        fish|fish/*)
           d="$dst/$rel"
           if [ -d "$src/$rel" ]; then
             mkdir -p "$d" || return 1
@@ -4323,16 +4407,46 @@ service_unit_present() { # unit -> 0 when the service manager knows the unit
   esac
 }
 
+# Node-runtime migration: an existing generated unit may still ExecStart a
+# pre-Node-24 path (an nvm or distro binary). Once a managed runtime exists,
+# rewrite the unit so it rides <prefix>/runtime/node/current. Foreign units
+# (no generated marker) are never touched. Safe to call from both the plain
+# update path and the two-phase apply path, and it never starts the unit
+# (--no-start); the caller's restart owns that.
+refresh_service_runtime() {
+  local cli="$HARNESS/apps/cli/lib/bin.js" out managed unit_file marker
+  [ "${SERVICE_INSTALL:-1}" = 1 ] && [ "${DSH_NO_SERVICE:-0}" != 1 ] || return 0
+  [ -n "$SERVICE_UNIT" ] || return 0
+  service_unit_present "$SERVICE_UNIT" || return 0
+  managed="$PREFIX/runtime/node/current/bin/node"
+  case "$OS" in
+    linux) unit_file="$HOME/.config/systemd/user/$SERVICE_UNIT"; marker='# Generated by dsh service install';;
+    darwin) unit_file="$HOME/Library/LaunchAgents/$SERVICE_UNIT.plist"; marker='<!-- Generated by dsh service install -->';;
+    *) unit_file=""; marker="";;
+  esac
+  [ -f "$cli" ] && [ -x "$managed" ] && [ -n "$unit_file" ] && [ -f "$unit_file" ] || return 0
+  grep -Fq "$marker" "$unit_file" || return 0
+  grep -Fq "$managed" "$unit_file" && return 0
+  log "service: rewriting $SERVICE_UNIT to the managed Node runtime $managed"
+  if out="$("$NODE" "$cli" service install --force --no-start 2>&1)"; then
+    substep_ok "Background service runtime updated to $managed ($SERVICE_UNIT)"
+  else
+    warn "service: runtime rewrite failed ($(printf '%s' "$out" | tail -n 1)); run 'dsh service install --force' manually"
+  fi
+  return 0
+}
+
 ensure_service() {
   if [ "${SERVICE_INSTALL:-1}" != 1 ] || [ "${DSH_NO_SERVICE:-0}" = 1 ]; then
     log "service: install disabled; leaving any existing unit untouched"
     return 0
   fi
+  local cli="$HARNESS/apps/cli/lib/bin.js" out
   if [ -n "$SERVICE_UNIT" ] && service_unit_present "$SERVICE_UNIT"; then
+    refresh_service_runtime
     log "service: unit $SERVICE_UNIT already installed"
     return 0
   fi
-  local cli="$HARNESS/apps/cli/lib/bin.js" out
   [ -f "$cli" ] || { warn "service: no CLI at $cli; skipping service install"; return 0; }
   log "service: installing the background web service (login persistence)"
   if out="$("$NODE" "$cli" service install 2>&1)"; then
@@ -4717,7 +4831,7 @@ guard_backfill() {
     return 0
   fi
   saved_node="$(json_field "$state" node 2>/dev/null || true)"
-  if [ -x "$saved_node" ] && node_at_least "$saved_node" "$DSH_MIN_NODE_MAJOR" "$DSH_MIN_NODE_MINOR"; then
+  if [ -x "$saved_node" ] && node_supported "$saved_node"; then
     NODE="$saved_node"
   elif ! resolve_node 0; then
     warn "service-guard: skipping backfill; no usable Node.js found"
@@ -5668,7 +5782,7 @@ dry_run_plan() {
   if resolve_node 0 >/dev/null 2>&1; then
     say "  node:      $NODE ($NODE_ORIGIN)"
   else
-    say "  node:      none >= ${DSH_MIN_NODE_MAJOR}.${DSH_MIN_NODE_MINOR} found; would fetch Node v${DSH_NODE_VERSION} into $PREFIX/runtime/node/$DSH_NODE_VERSION"
+    say "  node:      none matching ${DSH_MIN_NODE_VERSION} (^24.22.3 || >=26.13.1) found; would fetch Node v${DSH_NODE_VERSION} into $PREFIX/runtime/node/$DSH_NODE_VERSION"
   fi
   if [ -d "$SOURCE" ]; then
     local v
@@ -7151,7 +7265,7 @@ do_install() {
   substep_ok "Prefix: $PREFIX (zero sudo)"
 
   step "Preparing Node.js runtime & Corepack"
-  resolve_node 1 || die "no usable Node.js >= ${DSH_MIN_NODE_MAJOR}.${DSH_MIN_NODE_MINOR} and the download failed"
+  resolve_node 1 || die "no usable Node.js matching ${DSH_MIN_NODE_VERSION} (^24.22.3 || >=26.13.1) and the download failed"
   substep_ok "Node.js: $NODE ($NODE_ORIGIN)"
   setup_pnpm || die "could not enable pnpm through corepack"
   substep_ok "Corepack pnpm: $("$PNPM" --version 2>/dev/null || printf '?')"
@@ -8596,7 +8710,23 @@ do_update() {
     fi
   fi
   step "environment: existing install under $PREFIX"
-  resolve_node 0 || die "no usable Node.js found for the update"
+  if [ "$DRY_RUN" = 1 ]; then
+    # A dry run writes nothing, so it cannot fetch the migrated runtime. It may
+    # still use an older Node to read release metadata; the report diff below
+    # names the runtime upgrade a real run would perform.
+    if ! resolve_node 0 >/dev/null 2>&1; then
+      NODE="$(command -v node 2>/dev/null || true)"
+      [ -n "$NODE" ] || die "no Node.js runtime found for the dry run"
+      NODE_ORIGIN="PATH (below floor; dry run only)"
+      warn "dry run: $("$NODE" --version 2>/dev/null) is below the supported floor; a real update would install Node v$DSH_NODE_VERSION first"
+    fi
+  else
+    # Node-22 -> Node-24 migration: install/refresh the installer-managed
+    # runtime BEFORE any harness or profile step. The generated unit uses
+    # <prefix>/runtime/node/current, which this re-links.
+    ensure_managed_runtime || true
+    resolve_node 0 || die "no usable Node.js matching ${DSH_MIN_NODE_VERSION} (^24.22.3 || >=26.13.1) found for the update"
+  fi
   if [ -z "$CHANNEL" ]; then CHANNEL="$(json_field "$state" channel)"; [ -n "$CHANNEL" ] || CHANNEL=stable; fi
   case "$CHANNEL" in stable|beta) :;; *) die "unknown channel in $state: $CHANNEL (expected stable|beta)";; esac
   if [ -z "$SOURCE" ]; then load_update_source "$state"; fi
@@ -9373,6 +9503,9 @@ process.stdout.write(fields.join("\n"));
   TREE_DIR_NAME="$tree"
   PREV_VERSION="$prev"
   HARNESS="$PREFIX/harness/$tree"
+  # The prepare phase fetched the managed runtime; rewrite a stale generated
+  # unit before the restart so it does not come back on the old node path.
+  refresh_service_runtime
   if running_under_service; then deferred_restart=1; fi
   if [ "$deferred_restart" = 0 ]; then
     if [ -n "$SERVICE_UNIT" ]; then

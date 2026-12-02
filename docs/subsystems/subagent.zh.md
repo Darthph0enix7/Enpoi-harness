@@ -874,6 +874,29 @@ Types: [Agent](core.zh.md)
 
 Source: [`packages/subagent/subagent/src/index.ts`](../../packages/subagent/subagent/src/index.ts)
 
+<a id="subagentstop-all-admission--emit"></a>
+
+#### `subagent/stop-all-admission` — emit
+
+A user Stop-all was ACCEPTED for a parent, before its turn can end. Opens the settlement park window synchronously at cancel admission so a child that settles during the cancel cascade is parked instead of waking/steering the parent it was just stopped with. Distinct from 'subagent/stop-all', which also publishes the descendant cascade.
+
+```ts cordis-catalog
+/**
+ * A user Stop-all was ACCEPTED for a parent, before its turn can end.
+ * Opens the settlement park window synchronously at cancel admission so a
+ * child that settles during the cancel cascade is parked instead of
+ * waking/steering the parent it was just stopped with. Distinct from
+ * {@link 'subagent/stop-all'}, which also publishes the descendant cascade.
+ * @mode emit
+ * @param parent - exact live ordinary Agent whose Stop-all was accepted.
+ */
+'subagent/stop-all-admission'(parent: Agent): void
+```
+
+Types: [Agent](core.zh.md)
+
+Source: [`packages/subagent/subagent/src/index.ts`](../../packages/subagent/subagent/src/index.ts)
+
 <a id="subagentstop-idle-tree--emit"></a>
 
 #### `subagent/stop-idle-tree` — emit

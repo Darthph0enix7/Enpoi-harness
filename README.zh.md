@@ -18,7 +18,7 @@ DeepSeek Harness 采用**一切皆插件**（everything-is-a-plugin）的架构�
 curl -fsSL https://raw.githubusercontent.com/Darthph0enix7/enpoi-harness/stable/scripts/install.sh | bash
 ```
 
-安装脚本会自动检测系统与架构，优先使用 `PATH` 中已有的 Node ≥ 22.19（缺失时下载隔离运行时至安装前缀目录），通过 corepack 启用 pnpm，安装最新**已发布**的预构建版本（校验和验证，无需构建工具链），初始化 `$DSH_HOME` 配置（设置、预设、技能），并将 `dsh` 启动脚本写入 `~/.local/bin`。整个过程无需 root/sudo 权限，不会覆盖已有的用户设置，且具备幂等性与自愈能力。
+安装脚本会自动检测系统与架构，优先使用 `PATH` 中已有且受支持的 Node（^24.22.3 或 >=26.13.1）（缺失时下载隔离运行时至安装前缀目录），通过 corepack 启用 pnpm，安装最新**已发布**的预构建版本（校验和验证，无需构建工具链），初始化 `$DSH_HOME` 配置（设置、预设、技能），并将 `dsh` 启动脚本写入 `~/.local/bin`。整个过程无需 root/sudo 权限，不会覆盖已有的用户设置，且具备幂等性与自愈能力。
 
 <a id="run-from-source"></a>
 
