@@ -45,8 +45,11 @@ link_workspace() {
   local target="$ROOT/$dir"
   [ -d "$target" ] || { echo "build-enpoi-tui: missing workspace package $name at $dir" >&2; exit 1; }
   mkdir -p "node_modules/@deepseek-ai"
-  # Relative links survive the staged/tarred release tree.
-  ln -sfn "$(realpath --relative-to="node_modules/@deepseek-ai" "$target")" "node_modules/@deepseek-ai/$name"
+  # Relative links survive the staged/tarred release tree. Compute them with
+  # Node: GNU `realpath --relative-to` is not available on the macOS runners.
+  local rel
+  rel="$(node -e 'process.stdout.write(require("node:path").relative(process.argv[1], process.argv[2]))' "node_modules/@deepseek-ai" "$target")"
+  ln -sfn "$rel" "node_modules/@deepseek-ai/$name"
 }
 
 link_workspace cordis vendor/cordis
