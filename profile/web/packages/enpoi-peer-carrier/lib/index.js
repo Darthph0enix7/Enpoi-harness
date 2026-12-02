@@ -1,0 +1,223 @@
+// src/index.ts
+import { createRequire } from "node:module";
+import { createServer } from "node:http";
+import { Readable } from "node:stream";
+import { REMOTE_STREAM_MUX_PATH } from "@deepseek-ai/dsh-api-gateway/stream-protocol";
+import { PEER_WIRE_DESCRIPTORS, withPeerAuth } from "@deepseek-ai/dsh-api-peer";
+import { Peer } from "@deepseek-ai/dsh-client-connection";
+import { remoteErrorOf } from "@deepseek-ai/dsh-typert-protocol";
+import Schema from "@deepseek-ai/schemastery";
+var { WebSocket, WebSocketServer } = createRequire(import.meta.url)("ws");
+var maxBody = 256 * 1024;
+var maxStreamBuffer = 1024 * 1024;
+var unary = new Set(PEER_WIRE_DESCRIPTORS.filter((row) => row.mode === "unary").map((row) => row.method.slice("peer.".length)));
+var name = "enpoi-peer-carrier";
+var inject = ["typertGateway", "peerService"];
+var Config = Schema.object({
+  port: Schema.natural().min(0).max(65535).required(),
+  maxFollowers: Schema.natural().min(1).max(64).default(4),
+  followBudgetMs: Schema.natural().min(1e3).max(864e5).default(18e4)
+});
+function record(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;
+}
+function respond(res, status, value) {
+  if (res.destroyed) return;
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(value));
+}
+function allowedIngress(req) {
+  return /^127\.0\.0\.1(?::\d+)?$/u.test(req.headers.host ?? "") && req.headers.origin === void 0;
+}
+function failure(error) {
+  const remote = remoteErrorOf(error);
+  return { code: remote?.code ?? "gateway/internal", message: "Worker peer request refused", details: remote?.details ?? {} };
+}
+var callerPeers = /* @__PURE__ */ new WeakMap();
+function callerPeer(ctx) {
+  let peer = callerPeers.get(ctx);
+  if (peer === void 0) {
+    peer = new Peer(ctx, { principal: { kind: "owner" } });
+    callerPeers.set(ctx, peer);
+  }
+  return peer;
+}
+async function request(ctx, req, res) {
+  const method = /^\/api\/peer\/([A-Za-z]+)$/u.exec(req.url ?? "")?.[1];
+  if (req.method !== "POST" || method === void 0 || !unary.has(method)) {
+    respond(res, 404, {});
+    return;
+  }
+  if (typeof req.headers.authorization !== "string") {
+    respond(res, 401, {});
+    return;
+  }
+  if (!allowedIngress(req)) {
+    respond(res, 403, {});
+    return;
+  }
+  const lifetime = new AbortController();
+  res.once("close", () => lifetime.abort());
+  const buf = [];
+  let bytes = 0;
+  let rpcId = "invalid";
+  try {
+    for await (const chunk of req) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      bytes += buffer.length;
+      if (bytes > maxBody) {
+        respond(res, 413, {});
+        return;
+      }
+      buf.push(buffer);
+    }
+    const envelope = record(JSON.parse(Buffer.concat(buf).toString("utf8")));
+    const args = record(record(envelope?.payload)?.args);
+    if (envelope?.type !== "client-request" || envelope.method !== `peer/${method}` || args === void 0 || typeof envelope.rpcId !== "string" || envelope.rpcId.length > 256) {
+      respond(res, 400, {});
+      return;
+    }
+    rpcId = envelope.rpcId;
+    const value = await withPeerAuth(req.headers.authorization, () => ctx.typertGateway.invoke({
+      namespace: "peer",
+      method,
+      args,
+      signal: lifetime.signal,
+      peer: callerPeer(ctx)
+    }));
+    respond(res, 200, { type: "server-response", rpcId, result: { ok: true, value } });
+  } catch (error) {
+    respond(res, 200, { type: "server-response", rpcId, result: { ok: false, error: failure(error) } });
+  }
+}
+function follow(ctx, req, ws, budgetMs) {
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(budgetMs)]);
+  let active;
+  let streamId;
+  const acknowledgements = new Readable({ objectMode: true, highWaterMark: 16, read() {
+  } });
+  const opening = setTimeout(() => ws.terminate(), 5e3).unref();
+  function send(type, payload = {}) {
+    if (ws.readyState !== WebSocket.OPEN) return false;
+    const frame = JSON.stringify({ type, streamId, ...payload });
+    if (Buffer.byteLength(frame) + ws.bufferedAmount > maxStreamBuffer) {
+      ws.terminate();
+      return false;
+    }
+    ws.send(frame);
+    return true;
+  }
+  ws.on("error", () => ws.terminate());
+  signal.addEventListener("abort", () => ws.terminate(), { once: true });
+  ws.on("message", (data, isBinary) => {
+    let message;
+    try {
+      if (!isBinary) message = record(JSON.parse(data.toString()));
+    } catch {
+      ws.terminate();
+      return;
+    }
+    if (message?.type === "cancel" && streamId !== void 0 && message.streamId === streamId) {
+      ws.terminate();
+      return;
+    }
+    if (message?.type === "item" && streamId !== void 0 && message.streamId === streamId) {
+      const ack = record(message.value);
+      if (ack?.type !== "ack" || !Number.isSafeInteger(ack.frame) || !acknowledgements.push({ type: "ack", frame: ack.frame })) ws.terminate();
+      return;
+    }
+    if (active !== void 0 || message?.type !== "open" || message.endpoint !== "peer/follow" || typeof message.streamId !== "string" || message.streamId.length > 256) {
+      ws.terminate();
+      return;
+    }
+    const args = record(record(message.payload)?.args);
+    if (args === void 0) {
+      ws.terminate();
+      return;
+    }
+    clearTimeout(opening);
+    streamId = message.streamId;
+    active = withPeerAuth(req.headers.authorization, async () => {
+      try {
+        const stream = await ctx.typertGateway.stream({ namespace: "peer", method: "follow", args, signal, uplink: acknowledgements, peer: callerPeer(ctx) });
+        for await (const value of stream) if (!send("item", { value })) return;
+        send("end");
+      } catch (error) {
+        send("error", { error: failure(error) });
+      } finally {
+        if (ws.readyState === WebSocket.OPEN) ws.close();
+      }
+    }).catch(() => {
+      ws.terminate();
+    });
+  });
+  return new Promise((resolve) => {
+    ws.once("close", () => {
+      clearTimeout(opening);
+      lifetime.abort();
+      acknowledgements.push(null);
+      if (active === void 0) resolve();
+      else void active.then(resolve);
+    });
+  });
+}
+async function apply(ctx, config) {
+  const maxFollowers = config.maxFollowers ?? 4;
+  const followBudgetMs = config.followBudgetMs ?? 18e4;
+  const requests = /* @__PURE__ */ new Set();
+  const server = createServer({ requestTimeout: 1e4, headersTimeout: 5e3 }, (req, res) => {
+    const pending = request(ctx, req, res).catch(() => {
+      res.destroy();
+    });
+    requests.add(pending);
+    void pending.then(() => {
+      requests.delete(pending);
+    });
+  });
+  server.maxConnections = 16;
+  server.setTimeout(1e4, (socket) => socket.destroy());
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024, perMessageDeflate: false });
+  const followers = /* @__PURE__ */ new Set();
+  server.on("upgrade", (req, socket, head) => {
+    if (req.url !== REMOTE_STREAM_MUX_PATH || !allowedIngress(req) || typeof req.headers.authorization !== "string" || followers.size >= maxFollowers) {
+      socket.destroy();
+      return;
+    }
+    sockets.handleUpgrade(req, socket, head, (ws) => {
+      const done = follow(ctx, req, ws, followBudgetMs);
+      followers.add(done);
+      void done.then(() => {
+        followers.delete(done);
+      });
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(config.port, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const address = server.address();
+  if (address !== null && typeof address === "object") ctx.provide("peerCarrierPort", address.port);
+  ctx.effect(() => async () => {
+    const unlisten = new Promise((resolve) => {
+      server.close(() => {
+        resolve();
+      });
+      server.closeAllConnections();
+    });
+    for (const ws of sockets.clients) ws.terminate();
+    await Promise.all([unlisten, new Promise((resolve) => {
+      sockets.close(() => {
+        resolve();
+      });
+    }), ...followers, ...requests]);
+  }, "enpoi peer carrier");
+}
+export {
+  Config,
+  apply,
+  inject,
+  name
+};

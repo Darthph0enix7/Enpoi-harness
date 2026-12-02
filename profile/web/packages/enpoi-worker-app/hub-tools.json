@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "rosterVersion": "w8-2026-11-29",
+  "description": "Release-owned hub worker-tool roster. Only these raw names are advertised; credentials never appear here.",
+  "tools": [
+    {
+      "name": "knowledge_search",
+      "description": "Search the operator's visible source-backed knowledge. Read-only; returns bounded source hits.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "minLength": 1, "maxLength": 1024 },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 10 }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "knowledge_facts",
+      "description": "List the operator's visible confirmed or tentative facts matching a query. Read-only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "minLength": 1, "maxLength": 1024 },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 10 }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "calendar_agenda",
+      "description": "Read the operator's visible calendar agenda for one day. Read-only; bounded items.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "day": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 20 }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "report_progress",
+      "description": "Report bounded progress for the current fenced worker job. Validated and job/fence scoped by the hub.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "phase": { "type": "string", "minLength": 1, "maxLength": 32 },
+          "message": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "percent": { "type": "integer", "minimum": 0, "maximum": 100 }
+        },
+        "required": ["message"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

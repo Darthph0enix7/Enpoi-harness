@@ -1,0 +1,283 @@
+# The dsh-enpoi-worker-app overlay: the operator's Web composition minus every
+# browser/operator HTTP surface, plus the standalone authenticated peer carrier.
+#
+# This layer is applied after @deepseek-ai/dsh-base and @deepseek-ai/dsh-web-app
+# (and after the operator profile's own patch, because the worker profile lists
+# this bundle last). It disables rows by id rather than re-composing the Web
+# patch, so the capability rows and agent presets remain exactly the ones the
+# interactive harness uses. Worker state lives under the active DSH_HOME, which
+# the launcher must point at a worker-owned directory.
+
+# ── human interaction: park for the hub, not a local 15-minute answerer ─────
+# Approval still uses the operator's normal policy; the service-level bound is
+# disabled so the peer ask's configurable park timeout is the only expiry.
+- id: approval
+  config:
+    policy: !!js "(process.env.DSH_PERMISSION_MODE ?? 'workspace-write') === 'danger-full-access' ? 'never' : 'ask'"
+    answerTimeoutMs: 0
+
+# ── lifecycle: freeze the composition at process start (D6) ──────────────────
+- id: hmr
+  disabled: true
+- id: first-run
+  disabled: true
+- id: first-run-analysis
+  disabled: true
+
+# ── deploy the worker DIAGNOSTIC/OPERATOR rows off ───────────────────────────
+- id: product-analytics
+  disabled: true
+- id: message-feedback
+  disabled: true
+- id: session-log-download
+  disabled: true
+- id: open-in-app
+  disabled: true
+- id: directory-picker
+  disabled: true
+- id: plugin-inventory
+  disabled: true
+- id: job-controller
+  disabled: true
+- id: workspace-files
+  disabled: true
+- id: settings-controller
+  disabled: true
+- id: enpoi-terminal
+  disabled: true
+- id: tool-plugin-manager
+  disabled: true
+- id: harness-dev-context
+  disabled: true
+- id: workspace-controller
+  disabled: true
+- id: api-remotes
+  disabled: true
+- id: mcp-account
+  disabled: true
+- id: ui-skin-center
+  disabled: true
+- id: enpoi-fs-ops
+  disabled: true
+- id: enpoi-preset-authoring
+  disabled: true
+
+# Keep the connection service (it provides the file-upload seam the Session
+# Controller needs) but strip its Web startup injection and trust list.
+- id: connection
+  inject: []
+  config:
+    trustedHosts: []
+
+# ── no HTTP server, no browser transport, no browser roster ──────────────────
+- id: webserver
+  disabled: true
+- id: web-runtime
+  disabled: true
+- id: web-startup
+  disabled: true
+- id: authentication-token
+  disabled: true
+- id: modules
+  disabled: true
+- id: client-hmr
+  disabled: true
+- id: remote-connection
+  disabled: true
+- id: resources
+  disabled: true
+- id: locale
+  disabled: true
+- id: shortcuts
+  disabled: true
+- id: cordis-client-runner
+  disabled: true
+
+# ── browser-side UI rows ─────────────────────────────────────────────────────
+- id: ui-account-notifications
+  disabled: true
+- id: ui-settings-account
+  disabled: true
+- id: ui-file-actions
+  disabled: true
+- id: ui-context-menu
+  disabled: true
+- id: ui-open-in-app
+  disabled: true
+- id: ui-theme
+  disabled: true
+- id: ui-shortcuts
+  disabled: true
+- id: ui-layout
+  disabled: true
+- id: ui-renderer
+  disabled: true
+- id: ui-session
+  disabled: true
+- id: ui-session-status
+  disabled: true
+- id: ui-sidebar
+  disabled: true
+- id: ui-sidebar-right
+  disabled: true
+- id: ui-sidebar-documentpreview
+  disabled: true
+- id: ui-sidebar-browser
+  disabled: true
+- id: ui-sidebar-files
+  disabled: true
+- id: ui-settings
+  disabled: true
+- id: ui-settings-general
+  disabled: true
+- id: ui-settings-models
+  disabled: true
+- id: ui-plugin-manager
+  disabled: true
+- id: ui-connector-account
+  disabled: true
+- id: ui-conversation
+  disabled: true
+- id: ui-approval
+  disabled: true
+- id: ui-chat
+  disabled: true
+- id: ui-brand-enpoi
+  disabled: true
+- id: ui-enpoi-editor
+  disabled: true
+- id: ui-attachment
+  disabled: true
+- id: ui-file-drag
+  disabled: true
+- id: ui-tool
+  disabled: true
+- id: ui-cordis
+  disabled: true
+- id: ui-deliverables
+  disabled: true
+- id: ui-workspace
+  disabled: true
+- id: ui-workflow-run
+  disabled: true
+- id: ui-input-trigger
+  disabled: true
+- id: ui-commands
+  disabled: true
+- id: ui-skill
+  disabled: true
+- id: ui-agent-team
+  disabled: true
+- id: ui-subagent
+  disabled: true
+- id: ui-reference
+  disabled: true
+- id: ui-secret-mask
+  disabled: true
+- id: ui-jobs
+  disabled: true
+- id: ui-update
+  disabled: true
+- id: ui-schedule
+  disabled: true
+- id: ui-session-panel
+  disabled: true
+- id: ui-goal
+  disabled: true
+- id: ui-message-feedback
+  disabled: true
+- id: ui-model-selection
+  disabled: true
+- id: ui-permission
+  disabled: true
+- id: ui-agent-preset
+  disabled: true
+- id: entry-customization
+  disabled: true
+- id: ui-settings-session-log
+  disabled: true
+- id: ui-settings-shell
+  disabled: true
+- id: ui-settings-agent-loop
+  disabled: true
+- id: ui-settings-subagent
+  disabled: true
+- id: ui-settings-web-search
+  disabled: true
+- id: ui-plan
+  disabled: true
+- id: ui-user-questions
+  disabled: true
+- id: ui-trajectory
+  disabled: true
+
+# ── optional recommendation surfaces ─────────────────────────────────────────
+- id: action-cards
+  disabled: true
+- id: client-ui-action-cards
+  disabled: true
+- id: creation-recommendations
+  disabled: true
+- id: client-ui-creation-recommendations
+  disabled: true
+- id: plugin-recommendations
+  disabled: true
+- id: client-ui-plugin-recommendations
+  disabled: true
+
+# ── the headless worker plane ────────────────────────────────────────────────
+- insert:
+    - id: worker-startup
+      name: 'dsh-enpoi-worker-app'
+
+    # Read-only identity seam: readiness attestation only, no enforcement.
+    - id: enpoi-peer-identity
+      name: 'dsh-enpoi-peer-identity'
+
+    # Standalone carrier: peer.* only, no peerRouting override, no llm/stream veto.
+    - id: enpoi-peer-carrier
+      name: 'dsh-enpoi-peer-carrier'
+      inject: [workerStartup]
+      config:
+        port: !!js ctx.workerStartup.port
+        maxFollowers: !!js ctx.workerStartup.maxFollowers
+        followBudgetMs: !!js ctx.workerStartup.followBudgetMs
+    # Per-job hub worker tools: release-owned static schemas, no startup network
+    # discovery, per-session credentials resolved at call time.
+    # Caller-side peer bridge: only caller-role outbound pairings are dialable;
+    # this is the W9b worker-device reachability seam.
+    - id: enpoi-peer-bridge
+      name: 'dsh-enpoi-peer-bridge'
+      inject: [tools]
+      config:
+        waitMs: 30000
+        settleMs: 500
+        probeIntervalMs: 5000
+        maxReconnects: 1
+        remoteApprovals: false
+
+    - id: worker-credentials
+      name: 'dsh-enpoi-worker-credentials'
+      config:
+        serverId: jarvis
+
+    - id: worker-hub-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      disabled: !!js Boolean(!process.env.DSH_WORKER_HUB_MCP_URL)
+      config:
+        serverName: jarvis
+        transport: streamable-http
+        url: !!js process.env.DSH_WORKER_HUB_MCP_URL
+        headers: {}
+        lazyConnect: true
+        failOnStartupError: false
+        requireDynamicHeaders: true
+        secretHeaderNames: [authorization]
+        staticTools: !!js JSON.parse(process.getBuiltinModule('node:fs').readFileSync(dshHomePath('profiles', 'worker', 'node_modules', 'dsh-enpoi-worker-app', 'hub-tools.json'), 'utf8')).tools
+        allowedTools: [knowledge_search, knowledge_facts, calendar_agenda, report_progress]
+        includeInstructions: false
+        reconnect: { enabled: false }
+        toolCallTimeoutMs: 15000
+        startupTimeoutMs: 5000
+        lazySessionCacheMax: 4
+        lazySessionIdleTtlMs: 30000
