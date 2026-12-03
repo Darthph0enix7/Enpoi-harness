@@ -687,6 +687,35 @@ describe('UpdateRunController engine-marker observer', () => {
     b.controller.dispose()
   })
 
+  it('surfaces a terminal CLI --prepare (done marker + staged tree) as prepared', () => {
+    const home = scratch()
+    stageApply(home, '0.1.7-enpoi.2.84')
+    writeMarker(home, { mode: 'prepare', phase: 'done', step: 7, target: '0.1.7-enpoi.2.84' })
+    const b = bench({ home })
+    // A prepare's `done` means staged, not installed: the Web/TUI must offer
+    // Restart to update for a run another surface launched.
+    expect(b.controller.run()).toMatchObject({
+      mode: 'prepare',
+      rung: 'two-phase',
+      phase: 'prepared',
+      result: null,
+      staged: true,
+      target: '0.1.7-enpoi.2.84',
+      step: 7,
+    })
+    expect(b.controller.reconcile()).toMatchObject({ phase: 'prepared', staged: true })
+    b.controller.dispose()
+  })
+
+  it('does not invent a prepared state when the terminal prepare left no staged tree', () => {
+    const home = scratch()
+    // The done marker survives but the stage was consumed/archived.
+    writeMarker(home, { mode: 'prepare', phase: 'done', step: 7, target: '0.1.7-enpoi.2.84' })
+    const b = bench({ home })
+    expect(b.controller.run()).toBeNull()
+    b.controller.dispose()
+  })
+
   it('ignores a stale (dead-pid) marker and falls back to the persisted record', async () => {
     const home = scratch()
     writeMarker(home, { pid: await deadPid() })

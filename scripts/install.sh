@@ -171,6 +171,8 @@ PRE_SWITCH_RESTORE=""
 UPDATE_LOCK_DIR=""
 UPDATE_LOCK_FILE=""
 UPDATE_LOCK_OWNED=0
+# A fresh install serializes against updates on the same prefix (set in do_install).
+INSTALL_LOCK=0
 FORGET_PATHS=""
 ACCEPT_SHIPPED_PATHS=""
 SWITCH_DONE=0
@@ -4804,6 +4806,14 @@ restart_service() {
     return 0
   fi
   log "service: restarting $SERVICE_UNIT"
+  # A direct restart stops the unit's whole process tree. When the update runs
+  # outside a turn (a plain terminal, the detached UI apply) this is the only
+  # restart we can do, but an in-flight agent turn in that service would be
+  # aborted — say so instead of killing it silently. The in-service path
+  # delegates through the after-turn marker and never reaches here mid-turn.
+  if unit_is_active "$SERVICE_UNIT"; then
+    warn "service: restarting $SERVICE_UNIT now interrupts any agent turn still running in it; run 'dsh restart --after-turn' if a turn must finish first"
+  fi
   case "$OS" in
     linux) systemctl --user restart "$SERVICE_UNIT" || warn "service restart failed";;
     darwin)
@@ -7743,6 +7753,11 @@ do_install() {
   STEP_TOTAL=6
   detect_os_arch
   init_log_file
+  # Serialize a fresh install against another install/update on this prefix:
+  # they write the same version tree, current symlink and profile. A held lock
+  # refuses with a clear message instead of racing.
+  INSTALL_LOCK=1
+  acquire_update_lock
   print_banner
 
   step "Detecting platform & environment"
@@ -8188,7 +8203,17 @@ prune_orphaned_update_artifacts() {
     # The update lock and the run marker are live state, not scratch: the sweep
     # runs while holding the lock / after writing the marker, and unlinking
     # either would break concurrency or the attach/cancel contract.
-    case "$base" in .download-cache*|.update.lock|.update.lock.d|.update-run.json|.update-run.json.tmp.*) continue;; esac
+    case "$base" in .download-cache*|.update.lock|.update.lock.d|.update-run.json) continue;; esac
+    # A run-marker temp (`run_marker_write` writes .update-run.json.tmp.<pid>)
+    # outlives a SIGKILL between its create and rename. Keep only the temp of a
+    # LIVE writer; a dead writer's temp is ordinary scratch and is reaped.
+    case "$base" in
+      .update-run.json.tmp.*)
+        mpid="${base##*.tmp.}"
+        case "$mpid" in ''|*[!0-9]*) continue;; esac
+        pid_live "$mpid" && continue
+        ;;
+    esac
     artifact_owner_alive "$p" && continue
     sz="$(du -sk "$p" 2>/dev/null | awk '{print $1}')"
     sz="${sz:-0}"
@@ -8308,6 +8333,9 @@ cleanup_stale_artifacts() {
   for p in "$PREFIX/harness"/.update-* "$PREFIX/harness"/.release-* "$PREFIX/harness"/.base-* "$PREFIX/harness"/.delta-*; do
     [ -e "$p" ] || continue
     is_run_marker_path "$p" && continue
+    # The update lock is live state: unlinking a held flock path makes a
+    # concurrent acquire create a second inode and both runs proceed.
+    case "$(basename "$p")" in .update.lock|.update.lock.d) continue;; esac
     scratch_owner_alive "$p" && continue
     rm -rf -- "$p" 2>/dev/null && count=$((count + 1))
   done
@@ -8587,7 +8615,7 @@ acquire_update_lock() {
   # subscriber path owns nothing (no create, no reclaim, no hold), so a
   # Ctrl-C/kill/crash/zombie subscriber can never leave a lock behind. If the
   # run ends while we look, attach falls through to normal acquisition.
-  if [ "${UPDATE_PREPARE:-0}" = 0 ] && [ "${UPDATE_APPLY:-0}" = 0 ]; then
+  if [ "${INSTALL_LOCK:-0}" = 0 ] && [ "${UPDATE_PREPARE:-0}" = 0 ] && [ "${UPDATE_APPLY:-0}" = 0 ]; then
     if update_run_is_subscribable; then
       attach_to_running_update || true
     fi
@@ -10046,6 +10074,9 @@ process.stdout.write(fields.join("\n"));
 # signal, crash, or a reaped zombie — leaves no lock behind.
 update_lock_contention() { # holder_pid reason_suffix
   local pid="$1" suffix="$2"
+  if [ "${INSTALL_LOCK:-0}" = 1 ]; then
+    die "another dsh install/update is already running${pid:+ (PID $pid)}; wait for it to finish${suffix}"
+  fi
   if [ "${UPDATE_PREPARE:-0}" = 0 ] && [ "${UPDATE_APPLY:-0}" = 0 ] && [ "${UPDATE_CANCEL:-0}" = 0 ]; then
     attach_to_running_update || true
   fi
@@ -10132,7 +10163,16 @@ attach_to_running_update() { # -> attaches (exits) or returns 1 when not attacha
   case "$phase" in
     done)
       say ""
-      say "The attached update finished successfully${version:+: $version}."
+      # A prepare run's `done` means "staged", not "installed": current, the
+      # service and the live tree were never touched. Reporting it as a
+      # completed update would tell an attached operator their install is up to
+      # date when they still have to apply. Apply/plain runs really did switch.
+      if [ "$mode" = "prepare" ]; then
+        say "The attached update prepared${version:+ $version} — nothing was switched or restarted."
+        say "Finish it with 'dsh update --apply' (or the Web/TUI Restart to update)."
+      else
+        say "The attached update finished successfully${version:+: $version}."
+      fi
       emit_attach_json 1 "$phase" "$pid" "$mode" "$version"
       exit 0
       ;;

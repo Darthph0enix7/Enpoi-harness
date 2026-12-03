@@ -225,7 +225,46 @@ export class UpdateRunController {
     const own = this.loadOwn()
     const current = own === null ? null : this.stagedTruth(own)
     if (current !== null && current.result === null && !isPreparedPhase(current.phase) && this.blockingRun(current)) return this.withRecoverable(current)
-    return this.withRecoverable(this.observeEngineRun() ?? current)
+    const observed = this.observeEngineRun()
+    if (observed !== null) return this.withRecoverable(observed)
+    // A prepare started from a terminal (`dsh update --prepare`), with no
+    // plugin record of its own, is still the same run the Web/TUI must see:
+    // its `done` marker means STAGED, so surface the prepared state (and the
+    // Restart-to-update affordance) instead of letting it vanish. Prefer it
+    // over a stale terminal record from an earlier run.
+    if (current === null || current.result !== null) {
+      const prepared = this.preparedFromMarker()
+      if (prepared !== null) return this.withRecoverable(prepared)
+    }
+    return this.withRecoverable(current)
+  }
+
+  /**
+   * Synthesize the prepared state for a `--prepare` run this plugin did not
+   * launch (a terminal invocation), when its terminal `done` marker and a
+   * complete staged tree prove the stage is ready. Derived on read, never
+   * persisted: the marker's terminal phase is not a live run, and a later
+   * apply (from any surface) consumes the staged record.
+   */
+  private preparedFromMarker(): UpdateRunRecord | null {
+    if (!stagedApplyReady(this.prefix)) return null
+    const marker = readRunMarker(this.prefix)
+    if (marker === null || marker.mode !== 'prepare' || marker.phase !== 'done') return null
+    const observed = observedRecordFromMarker(marker, {
+      prefix: this.prefix,
+      channel: this.options.readIdentity().channel,
+    })
+    const stage = readStagedApply(this.prefix)
+    return {
+      ...observed,
+      ...(stage?.version === undefined ? {} : { target: stage.version }),
+      phase: 'prepared',
+      result: null,
+      rung: 'two-phase',
+      step: marker.step > 0 ? marker.step : 7,
+      steps: marker.steps > 0 ? marker.steps : RUN_STEP_TOTAL,
+      staged: true,
+    }
   }
 
   /** Attach the derived `recoverable` flag to a served record (Fix-15c interface). */
@@ -386,7 +425,8 @@ export class UpdateRunController {
     // engine marker names a live, progressing run (that run owns its job).
     this.sweepStaleLaunchdJobs()
     const current = this.loadOwn()
-    if (current === null) return null
+    // No plugin record: a CLI `--prepare` may still have staged an update.
+    if (current === null) return this.preparedFromMarker()
     if (current.result === null && !isPreparedPhase(current.phase) && this.blockingRun(current)) {
       // The updater outlived the old watcher: resume watching. When the engine
       // marker names the same live run, its pid/phase/step are authoritative

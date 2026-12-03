@@ -739,6 +739,31 @@ prune_orphaned_update_artifacts
     expect(existsSync(join(cache, 'live-asset.tar.gz.progress'))).toBe(true)
     expect(existsSync(join(liveChunks, 'part-0'))).toBe(true)
   })
+
+  it('reaps a dead writer\'s run-marker temp but keeps a live temp and the marker', () => {
+    const prefix = join(scratch(), 'prefix')
+    const harness = join(prefix, 'harness')
+    mkdirSync(harness, { recursive: true })
+    const live = spawn('sleep', ['30'])
+    sleepers.push(live)
+    // run_marker_write writes `.update-run.json.tmp.<pid>` then renames. A
+    // SIGKILL between the two leaves the temp behind; the live writer's temp
+    // must survive and the marker itself is never scratch.
+    const deadTmp = join(harness, '.update-run.json.tmp.2147483647')
+    const liveTmp = join(harness, `.update-run.json.tmp.${String(live.pid)}`)
+    const marker = join(harness, '.update-run.json')
+    writeFileSync(deadTmp, '{}\n')
+    writeFileSync(liveTmp, '{}\n')
+    writeFileSync(marker, '{"runId":"t","pid":0,"mode":"one-shot","phase":"done","step":9,"steps":9,"startedAt":"x","logPath":"/dev/null","version":"","target":""}\n')
+    const result = runLib(String.raw`
+PREFIX="$PREFIX_DIR"
+prune_orphaned_update_artifacts
+`, { PREFIX_DIR: prefix })
+    expect(result.status).toBe(0)
+    expect(existsSync(deadTmp)).toBe(false)
+    expect(existsSync(liveTmp)).toBe(true)
+    expect(existsSync(marker)).toBe(true)
+  })
 })
 
 describe('install log rotation', () => {
