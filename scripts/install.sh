@@ -5134,14 +5134,27 @@ systemd_verify_execstart() { # unit -> 0 match/unknown, 1 mismatch
 
 # Print the tail of the Web log (the Host's stdout/stderr target) so a failed
 # health check names the actual crash instead of a bare "service FAIL".
+#
+# A systemd user unit has no StandardOutput= target (only launchd pins one), so
+# a Linux service that dies before writing $DSH_HOME/logs/web.log leaves the
+# file absent: the 1.137 crash loop would then report "service FAIL" with no
+# cause. Fall back to the unit's journal so both platforms name the crash.
 web_log_tail() { # [lines]
-  local n="${1:-20}" logf="${DSH_HOME:-$HOME/.dsh}/logs/web.log"
-  if [ -f "$logf" ]; then
+  local n="${1:-20}" logf="${DSH_HOME:-$HOME/.dsh}/logs/web.log" journal=""
+  if [ -s "$logf" ]; then
     say "  health: last $n line(s) of $logf:"
     tail -n "$n" "$logf" 2>/dev/null | sed 's/^/    /'
-  else
-    log "health: no web log at $logf"
+    return 0
   fi
+  if [ "${OS:-}" = linux ] && [ -n "${SERVICE_UNIT:-}" ] && command -v journalctl >/dev/null 2>&1; then
+    journal="$(journalctl --user -u "$SERVICE_UNIT" -n "$n" --no-pager 2>/dev/null || true)"
+    if [ -n "$journal" ]; then
+      say "  health: last $n line(s) of journalctl --user -u $SERVICE_UNIT:"
+      printf '%s\n' "$journal" | sed 's/^/    /'
+      return 0
+    fi
+  fi
+  log "health: no web log at $logf"
 }
 
 # Bounded HTTP liveness probe on loopback. 2xx/3xx and 401/403 (auth expected)

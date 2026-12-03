@@ -377,6 +377,25 @@ printf 'rc=%s code=%s\n' "$?" "$WEB_HEALTH_CODE"`,
     expect(result.output).toContain('code=401')
   })
 
+  it('falls back to the user journal when the Web log is absent', () => {
+    const root = tempRoot()
+    const home = join(root, 'home')
+    mkdirSync(home, { recursive: true })
+    const binDir = join(root, 'bin')
+    mkdirSync(binDir, { recursive: true })
+    writeFileSync(join(binDir, 'journalctl'),
+      '#!/bin/sh\nprintf "dsh-r2test.service: fatal load failure\\n"\n'
+      + 'printf "  at async run (boot/app-boot/lib/index.js:1:1)\\n"\n')
+    chmodSync(join(binDir, 'journalctl'), 0o755)
+    const result = runBash(
+      'OS=linux; SERVICE_UNIT=dsh-r2test.service; DSH_HOME="$HOME"; web_log_tail 5 2>&1',
+      { home, path: `${binDir}:${process.env.PATH ?? ''}` },
+    )
+    expect(result.status).toBe(0)
+    expect(result.output).toContain('journalctl --user -u dsh-r2test.service')
+    expect(result.output).toContain('fatal load failure')
+  })
+
   it('flags a systemd ExecStart that differs from the unit file', () => {
     const root = tempRoot()
     const home = join(root, 'home')
