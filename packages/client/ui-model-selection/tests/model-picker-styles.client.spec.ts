@@ -67,6 +67,9 @@ describe('model picker stylesheet layout contract', () => {
     expect(effort.get('flex')).toBe('0 0 auto')
     expect(effort.get('text-overflow')).toBe('clip')
     expect(mergedDeclarations('.triggerProvider').get('flex')).toBe('0 4 auto')
+    // A percentage cap here shrinks the tag inside a trigger sized for the
+    // uncapped text, which paints trailing empty space after the model name.
+    expect(mergedDeclarations('.triggerProvider').has('max-width')).toBe(false)
     expect(mergedDeclarations('.modelNameLabel').get('flex')).toBe('0 1 auto')
   })
 

@@ -81,10 +81,15 @@
 
 /* The model name keeps its width; the provider tag yields first (shrink 4:1). */
 .modelNameLabel { flex: 0 1 auto; }
+/* The provider tag yields first when the pill is constrained. It deliberately
+   carries no percentage max-width: capping it below the tag's flex-basis made
+   the trigger keep its natural (uncapped) content width, then shrink the tag
+   inside that box — visible trailing space after the model name (the reported
+   CLIProxyAPI / "client proxy" pill). The trigger's own max-width and the flex
+   shrink factors handle the long-name case without leaving a gap. */
 .triggerProvider {
   flex: 0 4 auto;
   min-width: 0;
-  max-width: 40%;
   color: var(--dsw-alias-label-secondary);
 }
 .effortText {
