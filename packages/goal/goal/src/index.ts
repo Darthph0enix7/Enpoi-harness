@@ -68,6 +68,7 @@ const goalProjectionSchema: ZodType<GoalProjection | null> = zod.union([
       objective: zod.string().min(1),
       phase: zod.union([zod.literal('active'), zod.literal('paused'), zod.literal('blocked'), zod.literal('complete')]),
       blockedReason: zod.object({ code: zod.string(), message: zod.string() }).optional(),
+      pausedReason: zod.object({ code: zod.string(), message: zod.string() }).optional(),
       maxGoalRounds: zod.number().int().positive(),
     }),
     roundsStarted: zod.number().int().nonnegative(),
@@ -349,11 +350,20 @@ export class GoalService extends TypertRemoteService {
    * Pause an active goal and disarm automatic continuation.
    * @param agent - owning live agent.
    * @param ref - expected current revision.
+   * @param reason - optional cause persisted for a visible paused-why status.
    * @returns the paused view.
    */
   @Remote('pause')
-  pause(agent: Agent, ref: GoalRef): GoalView {
-    return this.transition(agent, ref, 'pause', ['active'], 'paused', 'disarmed')
+  pause(agent: Agent, ref: GoalRef, reason?: GoalBlockReason): GoalView {
+    const [state, runtime] = this.prepareMutation(agent)
+    const currentState = this.expectCurrent(state, ref)
+    const current = currentState.goal
+    if (current.phase !== 'active') throw this.transitionError(current, 'pause', ['active'])
+    const paused: GoalSnapshot = {
+      ...this.withPhase(current, 'paused'),
+      ...reason === undefined ? {} : { pausedReason: resolveBlockReason(reason) },
+    }
+    return this.commitCurrent(agent, currentState, runtime, 'pause', paused, 'disarmed')
   }
 
   /**

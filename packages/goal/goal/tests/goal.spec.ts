@@ -369,6 +369,32 @@ describe('GoalService mutations', () => {
     expect(() => ctx.goals.resume(agent, goal)).toThrow(expect.objectContaining({ code: 'GOAL_INVALID_TRANSITION' }))
   })
 
+  it('persists a pause cause and drops it on resume for replay and the UI', async () => {
+    const { ctx, agent, session } = await harness()
+    const created = ctx.goals.create(agent, { objective: 'auto pause cause' })
+    const paused = ctx.goals.pause(agent, created, {
+      code: 'no-progress',
+      message: 'Goal paused automatically: the last round made no tool calls or progress.',
+    })
+
+    expect(paused).toMatchObject({
+      phase: 'paused',
+      pausedReason: {
+        code: 'no-progress',
+        message: 'Goal paused automatically: the last round made no tool calls or progress.',
+      },
+    })
+    expect(foldGoal(session.snapshotEvents())).toMatchObject({
+      goal: { phase: 'paused', pausedReason: { code: 'no-progress' } },
+    })
+
+    const resumed = ctx.goals.resume(agent, paused)
+    expect(resumed.phase).toBe('active')
+    expect(resumed.pausedReason).toBeUndefined()
+    expect(foldGoal(session.snapshotEvents())).toMatchObject({ goal: { phase: 'active' } })
+    expect(foldGoal(session.snapshotEvents()).goal?.pausedReason).toBeUndefined()
+  })
+
   it('allows completion from every stopped phase and replacement only after completion', async () => {
     const phases = ['paused', 'blocked'] as const
     for (const phase of phases) {

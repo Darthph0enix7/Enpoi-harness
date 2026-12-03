@@ -217,6 +217,19 @@ describe('GoalBar', () => {
     expect(screen.getByText('受阻的目标').closest('[title]')?.getAttribute('title')).toBe('No progress in 3 rounds')
   })
 
+  it('shows the admitted round budget and the persisted pause cause', () => {
+    const actions = makeActions()
+    const goal = makeGoal({
+      phase: 'paused',
+      pausedReason: { code: 'no-progress', message: 'Goal paused automatically: the last round made no tool calls or progress.' },
+    })
+    render(<GoalBar goal={goal} roundsStarted={2} {...actions} t={t} />)
+    expect(screen.getByText('已暂停的目标')).toBeTruthy()
+    expect(screen.getByText('2/4')).toBeTruthy()
+    expect(screen.getByText('已暂停的目标').closest('[title]')?.getAttribute('title'))
+      .toBe('Goal paused automatically: the last round made no tool calls or progress.')
+  })
+
   it('blocked goal with round capacity offers resume', () => {
     const actions = makeActions()
     render(<GoalBar goal={makeGoal({ phase: 'blocked' })} roundsStarted={1} {...actions} t={t} />)
