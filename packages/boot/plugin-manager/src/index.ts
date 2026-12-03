@@ -558,8 +558,9 @@ export class PluginManager extends TypertRemoteService {
   /**
    * Cheap validity stamp for both read projections: the profile, install and
    * overlay files plus each selected bundle's manifest/patch files, and the
-   * live Loader entry states. Any external write or loader change moves it;
-   * the expensive composition only runs on a miss.
+   * live Loader entry ids. Any external write or composition change moves it;
+   * fiber states move constantly during boot and do not affect row identity,
+   * so they stay out of the stamp. The expensive composition only runs on a miss.
    * @returns the current read stamp.
    */
   private readStamp(): string {
@@ -590,7 +591,7 @@ export class PluginManager extends TypertRemoteService {
         } catch { /* the next read reports a malformed manifest */ }
       }
     } catch { /* the next read reports a malformed profile */ }
-    for (const entry of this.ctx.loader.entries()) parts.push(`${entry.id}\0${String(entry.fiber?.state)}`)
+    for (const entry of this.ctx.loader.entries()) parts.push(entry.id)
     return parts.join('\n')
   }
 
