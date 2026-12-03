@@ -831,6 +831,67 @@ describe('UiWorkspaceService', () => {
     })
   })
 
+  describe('starter draft protection across blanks', () => {
+    /** Persist an unsent draft for one Session as the Conversation store would. */
+    function seedDraft(backing: Map<string, string>, sessionId: SessionId, text: string): void {
+      backing.set(`dsh.conversation.${sessionId}`, JSON.stringify({ draft: text }))
+    }
+
+    it('skips another blank holding an unrelated unsent draft and opens a fresh Session', async () => {
+      const backing = persistSelection({})
+      seedDraft(backing, sid('drafted'), 'notes I have not sent')
+      const b = bench({
+        sessions: sessionState([
+          summary('drafted', { blank: true, cwd: '/w/a' }),
+          summary('clean', { blank: true, cwd: '/w/a' }),
+        ], 'ready'),
+        workspaces: workspaceState([workspace('a', [sid('drafted'), sid('clean')])]),
+      })
+      await setImmediate()
+      b.sessions.create.mockClear()
+      const opening = vi.spyOn(b.uiWorkspace, 'openWorkspace')
+      b.uiWorkspace.startSession(wid('a'), {
+        prompt: 'Create a new plugin that ',
+        whenDraftExists: 'replace',
+        starterPrefixes: ['Create a new plugin that '],
+      })
+      await lastOpening(opening)
+      expect(b.sessions.create).toHaveBeenCalledExactlyOnceWith({ workspaceId: wid('a'), sessionId: sid('clean') })
+    })
+
+    it('reuses a blank whose draft is this starter\'s own prefix', async () => {
+      const backing = persistSelection({})
+      seedDraft(backing, sid('drafted'), 'Create a new plugin that ')
+      const b = bench({
+        sessions: sessionState([summary('drafted', { blank: true, cwd: '/w/a' })], 'ready'),
+        workspaces: workspaceState([workspace('a', [sid('drafted')])]),
+      })
+      await setImmediate()
+      b.sessions.create.mockClear()
+      const opening = vi.spyOn(b.uiWorkspace, 'openWorkspace')
+      b.uiWorkspace.startSession(wid('a'), {
+        prompt: 'Create a new plugin that ',
+        whenDraftExists: 'replace',
+        starterPrefixes: ['Create a new plugin that '],
+      })
+      await lastOpening(opening)
+      expect(b.sessions.create).toHaveBeenCalledExactlyOnceWith({ workspaceId: wid('a'), sessionId: sid('drafted') })
+    })
+
+    it('still returns a plain New Session to a blank holding a draft', async () => {
+      const backing = persistSelection({})
+      seedDraft(backing, sid('drafted'), 'notes I have not sent')
+      const b = bench({
+        sessions: sessionState([summary('drafted', { blank: true, cwd: '/w/a' })], 'ready'),
+        workspaces: workspaceState([workspace('a', [sid('drafted')])]),
+      })
+      b.uiWorkspace.startSession(wid('a'))
+      await vi.waitFor(() => {
+        expect(b.sessions.create).toHaveBeenCalledExactlyOnceWith({ workspaceId: wid('a'), sessionId: sid('drafted') })
+      })
+    })
+  })
+
   it('opens nothing when a New Session request has no Workspace to open', () => {
     const b = bench()
 

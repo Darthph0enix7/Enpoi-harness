@@ -249,6 +249,33 @@ it('restores the profile patch when a plugin rejects activation after validation
   expect(ctx.settings.describe().find(row => row.ns === 'first')!.value).toMatchObject({ count: 2 })
 })
 
+it('reconciles outside the writer lock so a plugin apply can persist settings', async () => {
+  // The boot seed writes settings, and the reconcile it triggers can restart a
+  // plugin whose apply writes settings again. If the reconcile ran under the
+  // profile writer lock, that inner write would nest inside the outer edit.
+  let innerWrites = 0
+  const writes: string[] = []
+  const spy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => {
+    writes.push(String(chunk))
+    return true
+  })
+  try {
+    const { ctx } = await fixture({ hmr: false, apply: (pluginCtx, config) => {
+      if ((config as { ordinary?: string }).ordinary !== 'nested-trigger') return
+      if (innerWrites > 0) return
+      innerWrites += 1
+      const settings = pluginCtx.get('settings') as { update: (ns: string, patch: object) => Promise<void> } | undefined
+      void settings?.update('second', { count: 7 })
+    } })
+    const entry = ctx.configEditor.entries().find(row => row.options.id === 'first')!
+    await ctx.configEditor.edit(entry, raw => ({ ...raw, ordinary: 'nested-trigger' }))
+    await vi.waitFor(() => {
+      expect(ctx.settings.describe().find(row => row.ns === 'second')!.value).toMatchObject({ count: 7 })
+    })
+  } finally { spy.mockRestore() }
+  expect(writes.filter(line => line.includes('acquired again inside its own lock operation'))).toHaveLength(0)
+})
+
 it('invalidates removed forms once and rejects writes held across entry removal', async () => {
   const { ctx } = await fixture({ hmr: false })
   const original = ctx.settings.describe().find(row => row.ns === 'first')!

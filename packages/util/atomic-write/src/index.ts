@@ -133,21 +133,61 @@ const INCOMPLETE_LOCK_GRACE_MS = 30_000
  */
 const heldByThisProcess = new Set<string>()
 
+/**
+ * Random per-process identity stamped into every lock record this incarnation
+ * writes. A record naming our PID is ambiguous across a restart — the OS can
+ * reuse the PID — so the nonce separates this process from a predecessor that
+ * recorded the same PID. Older `<pid>\n` records carry no nonce and stay
+ * readable; they are resolved by the {@link heldByThisProcess} set alone.
+ */
+const PROCESS_LOCK_NONCE = randomBytes(16).toString('hex')
+
 /** Lock paths the current async chain already acquired, for re-entrant calls. */
 const heldByChain = new AsyncLocalStorage<ReadonlySet<string>>()
 
-/** Whether the holder a `<pid>\n` record names is proven gone: a signal probe finds no such process. */
+/** Lock paths already reported for a nested acquisition, so the warning is logged once each. */
+const warnedNested = new Set<string>()
+
+/** A complete lock record: `<pid> <nonce>\n` (current) or `<pid>\n` (legacy). */
+const COMPLETE_LOCK_RECORD = /^(\d+)(?: ([0-9a-f]+))?\n$/i
+
+/**
+ * Parse a complete lock record, or undefined when the content is incomplete or
+ * malformed (a write in progress, or the residue of a crash).
+ * @param record - the lock file content.
+ * @returns the recorded PID and optional nonce.
+ */
+function parseLockRecord(record: string): { pid: number; nonce?: string } | undefined {
+  const match = COMPLETE_LOCK_RECORD.exec(record)
+  if (match === null) return undefined
+  const nonce = match[2]
+  return { pid: Number(match[1]), ...nonce === undefined ? {} : { nonce: nonce.toLowerCase() } }
+}
+
+/**
+ * Whether the holder a complete record names is proven gone: our own retired
+ * incarnation, a signal probe finding no such process, or our PID without our
+ * nonce (a reused PID). A record naming this process with our nonce is stale
+ * only when this process no longer holds that path.
+ * @param record - the complete lock file content.
+ * @param lockPath - the lock path being examined.
+ * @returns true when a contender may reclaim the lock.
+ */
 function holderExited(record: string, lockPath: string): boolean {
-  // Any other content is being written or was cut short, which proves nothing about its holder.
-  if (!/^\d+\n$/.test(record)) return false
-  const pid = Number(record.trim())
+  const parsed = parseLockRecord(record)
+  // Incomplete or malformed content proves nothing about its holder.
+  if (parsed === undefined) return false
+  const { pid, nonce } = parsed
   // PID 0 addresses the caller's process group, and the probe accepts only positive int32 PIDs.
   if (pid === 0 || pid > 0x7fffffff) return false
-  // A record naming this process is only proof of ownership when this process
-  // actually holds the lock. After a restart the OS may reuse our PID, and a
-  // nested acquisition is caught by {@link withFileLock} before it gets here;
-  // otherwise the record is residue and must be reclaimable.
-  if (pid === process.pid) return !heldByThisProcess.has(lockPath)
+  if (pid === process.pid) {
+    // A different nonce under our PID can only be a predecessor that recorded
+    // this PID before we started: it is residue, never ourselves.
+    if (nonce !== undefined && nonce !== PROCESS_LOCK_NONCE) return true
+    // Without a matching nonce the record is ours (or a legacy record); it is
+    // stale only when this process holds no such lock.
+    return !heldByThisProcess.has(lockPath)
+  }
   try {
     process.kill(pid, 0)
     return false
@@ -180,14 +220,15 @@ async function incompleteLockExpired(lockPath: string): Promise<boolean> {
 }
 
 /**
- * Whether one lock record is provably reclaimable. A complete `<pid>\n` record
- * is reclaimable when its holder is proven gone. Any other content is the
+ * Whether one lock record is provably reclaimable. A complete `<pid> <nonce>\n`
+ * or legacy `<pid>\n` record is reclaimable when its holder is proven gone. Any
+ * other content is the
  * residue of a crash between creating the lock and writing its PID, but a
  * contender cannot tell it from a write in progress, so it is reclaimable only
  * once its mtime is older than {@link INCOMPLETE_LOCK_GRACE_MS}.
  */
 async function lockRecordIsStale(lockPath: string, record: string): Promise<boolean> {
-  return /^\d+\n$/.test(record)
+  return COMPLETE_LOCK_RECORD.test(record)
     ? holderExited(record, lockPath)
     : await incompleteLockExpired(lockPath)
 }
@@ -275,7 +316,7 @@ export interface FileLockOptions {
 /**
  * Publish the lock with its complete holder record in one step: the record is
  * written to a random-suffix sibling and hard-linked into place, so the lock
- * path is either absent or carries a full `<pid>\n` record — never the empty
+ * path is either absent or carries a full `<pid> <nonce>\n` record — never the empty
  * file a crash between exclusive-create and write used to leave. `link` fails
  * with `EEXIST` when another writer already owns the lock, which is the same
  * contention signal an exclusive create gave; the temp inode is removed on
@@ -286,7 +327,7 @@ export interface FileLockOptions {
 async function createLockRecord(lockPath: string): Promise<void> {
   const temp = `${lockPath}.${randomBytes(6).toString('hex')}.tmp`
   try {
-    await writeFile(temp, `${process.pid}\n`, { mode: 0o600, flag: 'wx' })
+    await writeFile(temp, `${process.pid} ${PROCESS_LOCK_NONCE}\n`, { mode: 0o600, flag: 'wx' })
     await link(temp, lockPath)
     // Record ownership in the same continuation as the successful link, so a
     // contender in this process never reads our fresh record as stale residue.
@@ -329,9 +370,11 @@ export class FileLockError extends HarnessError {
  * Any other lock, including one whose holder exists under another user
  * (`EPERM`) or whose record is fresh but incomplete, is waited for. Contention
  * backs off exponentially and times out after the deadline. A complete record
- * naming this process is reclaimed unless this process holds that lock, so a
- * PID reused after a restart cannot deadlock the new process; a record naming
- * another live process keeps its lock. A call nested inside the operation
+ * naming this process is reclaimed unless this process holds that lock; a
+ * record naming our PID under a different nonce is a previous incarnation and
+ * is reclaimed too, so a PID reused after a restart cannot deadlock the new
+ * process. A record naming another live process keeps its lock. A call nested
+ * inside the operation
  * holding the same lock runs directly, without acquiring it again. Takeover
  * proves only that the recorded process exited or its record is expired: an
  * operation that starts other writers must stop them with it or leave its
@@ -355,6 +398,17 @@ export async function withFileLock<T>(
   // Re-entrant acquisition: the operation already owns this lock through the
   // call chain that reached it. Waiting for the record would wait on itself.
   if (chain?.has(lockPath) === true) {
+    // Re-entrancy keeps a legitimate nested read-modify-write from
+    // self-deadlocking, but a nested profile/settings write can still lose the
+    // outer edit's parsed snapshot. Surface every occurrence once so the
+    // nesting is visible instead of silent.
+    if (!warnedNested.has(lockPath)) {
+      warnedNested.add(lockPath)
+      const stack = process.env.DSH_LOCK_TRACE === undefined
+        ? ''
+        : `\n${new Error('atomic-write: nested lock acquisition').stack ?? ''}`
+      process.stderr.write(`atomic-write: warning: ${lockPath} acquired again inside its own lock operation; the nested write runs under the outer acquisition${stack}\n`)
+    }
     options?.signal?.throwIfAborted()
     return operation()
   }

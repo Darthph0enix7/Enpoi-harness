@@ -109,9 +109,14 @@ function probeExited(pids: readonly number[] = [EXITED_PID], responses = Infinit
   })
 }
 
-/** The lock record a holder writes. */
+/** The legacy lock record a holder writes (no nonce). */
 function record(pid: number): string {
   return `${String(pid)}\n`
+}
+
+/** The pattern a current lock record this process wrote matches. */
+function selfRecord(): RegExp {
+  return new RegExp(`^${process.pid} [0-9a-f]{32}\\n$`)
 }
 
 /** Resolve once the lockfile exists, so contention is measured against a held lock. */
@@ -239,7 +244,7 @@ describe('withFileLock', () => {
       controller.abort()
       await rejected
       expect(operation).not.toHaveBeenCalled()
-      expect(await readFile(`${target}.lock`, 'utf8')).toBe(record(process.pid))
+      expect(await readFile(`${target}.lock`, 'utf8')).toMatch(selfRecord())
       await expect(withFileLock(target, operation, { signal: controller.signal })).rejects.toThrow()
     } finally { release.resolve(); await holder }
     await expect(stat(`${target}.lock`)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -305,7 +310,7 @@ describe('withFileLock', () => {
     await writeFile(`${target}.lock`, record(EXITED_PID))
 
     await expect(withFileLock(target, async () => await readFile(`${target}.lock`, 'utf8'), { waitMs: 0 }))
-      .resolves.toBe(record(process.pid))
+      .resolves.toMatch(selfRecord())
     expect(await readdir(dir)).toEqual([])
   })
 
@@ -348,7 +353,7 @@ describe('withFileLock', () => {
     await ageLock(lockPath)
 
     await expect(withFileLock(target, async () => await readFile(lockPath, 'utf8'), { waitMs: 0 }))
-      .resolves.toBe(record(process.pid))
+      .resolves.toMatch(selfRecord())
     expect(await readdir(dir)).toEqual([])
   })
 
@@ -433,8 +438,51 @@ describe('withFileLock', () => {
     await writeFile(`${target}.lock`, record(process.pid))
 
     await expect(withFileLock(target, async () => await readFile(`${target}.lock`, 'utf8'), { waitMs: 0 }))
-      .resolves.toBe(record(process.pid))
+      .resolves.toMatch(selfRecord())
     expect(await readdir(dir)).toEqual([])
+  })
+
+  it('writes a random per-process nonce into every lock record', async () => {
+    const dir = await scratch()
+    const target = join(dir, 'document')
+    let held = ''
+    await withFileLock(target, async () => { held = await readFile(`${target}.lock`, 'utf8') })
+    expect(held).toMatch(selfRecord())
+    // The nonce differs from PID alone, so the second half is not the PID.
+    expect(held.trim()).not.toBe(String(process.pid))
+  })
+
+  it('reclaims a record naming our PID under a different nonce', async () => {
+    // A predecessor wrote this PID with its own nonce before this process
+    // started. That is a reused PID, never our own live lock.
+    const dir = await scratch()
+    const target = join(dir, 'document')
+    await writeFile(`${target}.lock`, `${process.pid} ${'0'.repeat(32)}\n`)
+
+    await expect(withFileLock(target, async () => await readFile(`${target}.lock`, 'utf8'), { waitMs: 0 }))
+      .resolves.toMatch(selfRecord())
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  it('reclaims a record carrying our own nonce when this process holds no such lock', async () => {
+    // Residue from an earlier in-process attempt in this same incarnation: the
+    // nonce matches, but nothing holds the path, so it must be reclaimable.
+    const dir = await scratch()
+    const target = join(dir, 'document')
+    let ours = ''
+    await withFileLock(target, async () => { ours = await readFile(`${target}.lock`, 'utf8') })
+    await writeFile(`${target}.lock`, ours)
+
+    await expect(withFileLock(target, async () => 'acquired', { waitMs: 0 })).resolves.toBe('acquired')
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  it('still reads a legacy PID-only record', async () => {
+    // Pre-nonce records remain valid for a holder that exists.
+    const dir = await scratch()
+    const target = join(dir, 'document')
+    await writeFile(`${target}.lock`, record(process.ppid))
+    await expect(withFileLock(target, async () => 'acquired', { waitMs: 50 })).rejects.toThrow(/timed out waiting for the writer lock/)
   })
 
   it('runs a re-entrant acquisition under the lock its call chain already holds', async () => {
@@ -449,6 +497,26 @@ describe('withFileLock', () => {
       return `outer:${inner}`
     }, { waitMs: 0 })).resolves.toBe('outer:inner')
     expect(await readdir(dir)).toEqual([])
+  })
+
+  it('warns once when a call nests inside its own lock operation', async () => {
+    // Re-entrancy is safety, not a license to nest: a nested profile write can
+    // still lose the outer edit's snapshot, so every occurrence is surfaced.
+    const dir = await scratch()
+    const target = join(dir, 'document')
+    const writes: string[] = []
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => {
+      writes.push(String(chunk))
+      return true
+    })
+    try {
+      await withFileLock(target, async () => {
+        await withFileLock(target, async () => 'inner', { waitMs: 0 })
+      }, { waitMs: 0 })
+    } finally { spy.mockRestore() }
+    const warnings = writes.filter(line => line.includes('acquired again inside its own lock operation'))
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain(`${target}.lock`)
   })
 
   it('recovers when a crash left a partial write and a lock naming a dead holder', async () => {

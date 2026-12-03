@@ -49,6 +49,49 @@ export interface StartSessionOptions extends DraftInitializationOptions {
   readonly starterPrefixes?: readonly string[]
 }
 
+/**
+ * Blank-reuse protection for a starter or slash-command flow. Such a flow
+ * replaces the target draft, so a blank holding unrelated unsent text or
+ * attachments must not be reused; a fresh Session is opened instead.
+ */
+interface DraftReuseProtection {
+  readonly protectDrafts: true
+  /** Draft prefixes this flow itself wrote; a blank holding one is safe to reuse. */
+  readonly starterPrefixes?: readonly string[]
+}
+
+/** `localStorage` prefix of a Session's persisted Conversation store. */
+const CONVERSATION_STORE_KEY = 'dsh.conversation'
+
+/**
+ * Read the unsent draft persisted for a Session without depending on the
+ * Conversation plugin's bundle (the client purity gate forbids cross-plugin
+ * value imports). Only presence is needed here: the composer text and whether
+ * durable attachments were carried. Malformed or absent storage reads empty.
+ * @param sessionId - Session-scoped persistence suffix.
+ * @returns the saved draft text and whether it carries attachments.
+ */
+function persistedDraft(sessionId: SessionId): { readonly text: string; readonly hasAttachments: boolean } {
+  if (typeof localStorage === 'undefined') return { text: '', hasAttachments: false }
+  try {
+    const raw = localStorage.getItem(`${CONVERSATION_STORE_KEY}.${sessionId}`)
+    if (raw === null) return { text: '', hasAttachments: false }
+    const stored: unknown = JSON.parse(raw)
+    if (typeof stored !== 'object' || stored === null) return { text: '', hasAttachments: false }
+    const record = stored as { draft?: unknown; draftAttachments?: unknown }
+    let text = ''
+    if (typeof record.draft === 'string') text = record.draft
+    else if (typeof record.draft === 'object' && record.draft !== null && 'text' in record.draft) {
+      const value = (record.draft as { text?: unknown }).text
+      if (typeof value === 'string') text = value
+    }
+    const hasAttachments = Array.isArray(record.draftAttachments) && record.draftAttachments.length > 0
+    return { text, hasAttachments }
+  } catch {
+    return { text: '', hasAttachments: false }
+  }
+}
+
 /** Workspace archive and directory operations consumed by Client UI domains. */
 export interface UiWorkspace {
   /**
@@ -237,18 +280,19 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     workspaceId: WorkspaceId,
     reuse: Pick<StartSessionOptions, 'agentPreset'>,
     excludeSessionId?: SessionId,
+    avoid?: DraftReuseProtection,
   ): Promise<SessionId> {
     const workspace = this.workspaces.list.getSnapshot().items
       .find(item => item.workspaceId === workspaceId)
     if (workspace === undefined) {
       throw new Error(`uiWorkspace.connectWorkspace: unknown workspace ${workspaceId}`)
     }
-    // A starter that must leave the current draft alone cannot join an in-flight
-    // connect that may be reusing that Session.
-    const inflight = excludeSessionId === undefined ? this.connecting.get(workspaceId) : undefined
+    // A starter that must leave a draft alone cannot join an in-flight connect
+    // that may be reusing that Session.
+    const inflight = excludeSessionId === undefined && avoid === undefined ? this.connecting.get(workspaceId) : undefined
     if (inflight !== undefined && inflight.agentPreset === reuse.agentPreset) return inflight.attempt
 
-    const attempt = this.createInWorkspace(workspace, reuse, excludeSessionId).finally(() => {
+    const attempt = this.createInWorkspace(workspace, reuse, excludeSessionId, avoid).finally(() => {
       if (this.connecting.get(workspaceId)?.attempt === attempt) this.connecting.delete(workspaceId)
     })
     this.connecting.set(workspaceId, { agentPreset: reuse.agentPreset, attempt })
@@ -260,14 +304,22 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     workspace: WorkspaceView,
     options: Pick<StartSessionOptions, 'agentPreset'>,
     excludeSessionId?: SessionId,
+    avoid?: DraftReuseProtection,
   ): Promise<SessionId> {
     const archived = this.workspaces.list.getSnapshot().archivedSessionIds
     const sessions = this.sessions.list.getSnapshot()
+    // A starter/command flow must not replace an unrelated unsent draft that
+    // another blank holds. Only the current Session's draft used to be
+    // protected; every other blank with a draft was still eligible for reuse.
+    const protectedDrafts = avoid === undefined
+      ? undefined
+      : this.draftsToProtect(workspace, archived, sessions, avoid.starterPrefixes)
     const blank = sessions.ids.find((id) => {
       const summary = sessions.byId[id]
       const listed = summary?.projectionValues?.agentPreset
       return summary !== undefined && summary.blank && summary.cwd === workspace.path
         && workspace.sessionIds.includes(id) && !archived.includes(id) && id !== excludeSessionId
+        && protectedDrafts?.has(id) !== true
         && (options.agentPreset === undefined || typeof listed !== 'string' || listed === options.agentPreset)
     })
     return this.createNamed({
@@ -275,6 +327,37 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       ...(blank === undefined ? {} : { sessionId: blank }),
       ...(options.agentPreset === undefined ? {} : { agentPreset: options.agentPreset }),
     })
+  }
+
+  /**
+   * Blank Sessions a starter/command flow must not reuse because they hold an
+   * unrelated unsent draft. A draft this flow wrote itself (a starter prefix)
+   * is safe to replace; attachments and any other text are not.
+   * @param workspace - Workspace whose blanks are candidates.
+   * @param archived - archived Session ids, never reusable.
+   * @param sessions - current Session list snapshot.
+   * @param starterPrefixes - prefixes this flow wrote itself.
+   * @returns ids to exclude from blank reuse.
+   */
+  private draftsToProtect(
+    workspace: WorkspaceView,
+    archived: readonly SessionId[],
+    sessions: SessionListState,
+    starterPrefixes: readonly string[] | undefined,
+  ): ReadonlySet<SessionId> {
+    const protectedIds = new Set<SessionId>()
+    for (const id of sessions.ids) {
+      const summary = sessions.byId[id]
+      if (summary === undefined || !summary.blank || summary.cwd !== workspace.path) continue
+      if (!workspace.sessionIds.includes(id) || archived.includes(id)) continue
+      const saved = persistedDraft(id)
+      if (saved.hasAttachments) { protectedIds.add(id); continue }
+      const text = saved.text
+      if (text.trim() === '') continue
+      if ((starterPrefixes ?? []).some(prefix => text.startsWith(prefix))) continue
+      protectedIds.add(id)
+    }
+    return protectedIds
   }
 
   /**
@@ -327,8 +410,9 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     beforeOpen?: (sessionId: SessionId) => void,
     options: Pick<StartSessionOptions, 'agentPreset'> = {},
     excludeSessionId?: SessionId,
+    avoid?: DraftReuseProtection,
   ): Promise<void> {
-    return this.openWorkspaceSession(workspaceId, beforeOpen, options, excludeSessionId)
+    return this.openWorkspaceSession(workspaceId, beforeOpen, options, excludeSessionId, avoid)
   }
 
   private async openWorkspaceSession(
@@ -336,11 +420,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     beforeOpen: ((sessionId: SessionId) => void) | undefined,
     reuse: Pick<StartSessionOptions, 'agentPreset'>,
     excludeSessionId?: SessionId,
+    avoid?: DraftReuseProtection,
   ): Promise<void> {
     const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal])
     let sessionId: SessionId
     try {
-      sessionId = await this.connectBlank(workspaceId, reuse, excludeSessionId)
+      sessionId = await this.connectBlank(workspaceId, reuse, excludeSessionId, avoid)
     } catch (error: unknown) {
       // Reported here, not in connectWorkspace: startup restoration calls that
       // directly and stays console-only.
@@ -391,6 +476,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     // current Session is the only one whose draft is "in front of" the user, so
     // exclude it from reuse when it is blank and holds anything else.
     const excludeSessionId = this.currentDraftToProtect(current, draftOptions, starterPrefixes)
+    // A starter/command replaces its target draft, so it must also avoid every
+    // other blank that holds an unrelated unsent draft.
+    const avoid: DraftReuseProtection | undefined = draftOptions?.prompt !== undefined
+      && draftOptions.whenDraftExists === 'replace'
+      ? { protectDrafts: true, ...starterPrefixes === undefined ? {} : { starterPrefixes } }
+      : undefined
     const opening = this.openWorkspace(target, initializeDraft ? (id) => {
       const binding = this.sessions.binding(id)
       if (binding === undefined) this.draftPreparationFailed()
@@ -398,7 +489,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         ...draftOptions,
         ...(submitAfterInitialize === true ? { submitAfterInitialize: true as const } : {}),
       })
-    } : undefined, agentPreset === undefined ? {} : { agentPreset }, excludeSessionId)
+    } : undefined, agentPreset === undefined ? {} : { agentPreset }, excludeSessionId, avoid)
     void opening.catch(
       (reason: unknown) => { console.warn('new session failed:', reason) },
     )

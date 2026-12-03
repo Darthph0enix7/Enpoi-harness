@@ -360,32 +360,44 @@ export class ConfigEditor extends Service {
     const loadInherited = (): Record<string, unknown> => this.inherited(entry, loadProfileDirectory('dsh', this.ownerContext.profileContext.dir, this.ownerContext.profileContext.installAnchor))
     const run = async (): Promise<void> => {
       const path = this.documentPath
-      await withFileLock(join(this.ownerContext.profileContext.dir, 'package.json'), async () => {
-        if (!this.entries().includes(entry) || entry.fiber === undefined) throw new Error('Configuration entry is no longer available')
-        // The no-op probe runs before the profile reload: a candidate equal to
-        // the live config has nothing to persist, so returning here skips both
-        // reconciles, the atomic patch write, the descriptor projection, and
-        // the `app-boot/config-reload` / `settings/document-updated`
-        // notifications that a committed write would raise.
-        const probe = structuredClone((entry.options.config ?? {}) as Record<string, unknown>)
-        if (isDeepStrictEqual(candidateOf(probe, loadInherited()), probe)) return
-        const beforePatches = readProfilePatches('dsh', this.ownerContext.profileContext)
-        await reconcileProfilePatches(this.ownerContext[Context.root], beforePatches, 'dsh')
-        if (!this.entries().includes(entry)) throw new Error('Configuration entry changed during reload')
+      const lockPath = join(this.ownerContext.profileContext.dir, 'package.json')
+      if (!this.entries().includes(entry) || entry.fiber === undefined) throw new Error('Configuration entry is no longer available')
+      // The no-op probe runs before the profile reload: a candidate equal to
+      // the live config has nothing to persist, so returning here skips both
+      // reconciles, the atomic patch write, the descriptor projection, and
+      // the `app-boot/config-reload` / `settings/document-updated`
+      // notifications that a committed write would raise.
+      const probe = structuredClone((entry.options.config ?? {}) as Record<string, unknown>)
+      if (isDeepStrictEqual(candidateOf(probe, loadInherited()), probe)) return
+      // Reconcile the pending composition BEFORE reading the entry, and do it
+      // outside the writer lock. A live-profile reconcile can restart a plugin
+      // whose `apply` persists settings; holding the lock across that
+      // reconciliation makes the plugin's write wait on the very lock this
+      // edit owns (the boot seed -> reconcile -> settings deadlock). The lock
+      // protects the document read-modify-write below, not the loader update.
+      const beforePatches = readProfilePatches('dsh', this.ownerContext.profileContext)
+      await reconcileProfilePatches(this.ownerContext[Context.root], beforePatches, 'dsh')
+      if (!this.entries().includes(entry) || entry.fiber === undefined) throw new Error('Configuration entry changed during reload')
+      // Captured under the lock only when this edit commits, so a failure in
+      // the post-commit reconcile can restore the document it replaced.
+      let before: string | undefined
+      let patches: PatchOptions[] | undefined
+      await withFileLock(lockPath, async () => {
         const current = structuredClone((entry.options.config ?? {}) as Record<string, unknown>)
         const inherited = loadInherited()
         const next = candidateOf(current, inherited)
         if (isDeepStrictEqual(next, current)) return
         const fiber = entry.fiber
+        if (fiber === undefined) throw new Error('Configuration entry is no longer available')
         if (fiber.state !== FiberState.ACTIVE) throw new Error('Configuration plugin is no longer active')
         fiber.resolveConfig(next)
-        let before: string
-        try { before = await readFile(path, 'utf8') }
+        let previous: string
+        try { previous = await readFile(path, 'utf8') }
         catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-          before = '[]\n'
+          previous = '[]\n'
         }
-        const document = parseDocument(before, {
+        const document = parseDocument(previous, {
           customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: (value: string) => value }],
         })
         if (document.errors[0] !== undefined) throw document.errors[0]
@@ -411,20 +423,30 @@ export class ConfigEditor extends Service {
         } })
         const profile = this.ownerContext.profileContext
         const loaded = loadProfileDirectory('dsh', profile.dir, profile.installAnchor)
-        const patches = readProfilePatches('dsh', profile, { ...loaded, patches: parseEntryYaml(String(document)) as PatchOptions[] })
-        const effective = flatten(composeEntries([patches])).find(row => row.id === entry.options.id)
+        const composed = readProfilePatches('dsh', profile, { ...loaded, patches: parseEntryYaml(String(document)) as PatchOptions[] })
+        const effective = flatten(composeEntries([composed])).find(row => row.id === entry.options.id)
         if (!isDeepStrictEqual(effective?.config ?? {}, next)) {
           throw new Error(`Configuration for "${entry.options.id}" is overridden by a home patch or command-line overlay`)
         }
         await writeFileAtomic(path, String(document), { mode: 0o600 })
-        try {
-          await reconcileProfilePatches(this.ownerContext[Context.root], patches, 'dsh', [entry.options.id])
-        } catch (error) {
-          await writeFileAtomic(path, before, { mode: 0o600 })
-          await reconcileProfilePatches(this.ownerContext[Context.root], beforePatches, 'dsh')
-          throw error
-        }
+        before = previous
+        patches = composed
       })
+      // Apply the committed composition with the lock released. A plugin the
+      // reload restarts can persist settings through its own acquisition, so
+      // the inner write runs after this edit's lock section instead of nested
+      // inside it.
+      if (patches === undefined) return
+      try {
+        await reconcileProfilePatches(this.ownerContext[Context.root], patches, 'dsh', [entry.options.id])
+      } catch (error) {
+        const restore = before
+        if (restore !== undefined) {
+          await withFileLock(lockPath, async () => { await writeFileAtomic(path, restore, { mode: 0o600 }) })
+        }
+        await reconcileProfilePatches(this.ownerContext[Context.root], beforePatches, 'dsh')
+        throw error
+      }
     }
     const hmr = this.ownerContext.get('hmr')
     await (hmr === undefined ? run() : hmr.runExclusive(run))
