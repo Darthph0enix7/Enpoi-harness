@@ -22,7 +22,7 @@
  */
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import {
-  isExecutingPhase, updateCheckRpc, type UpdateCancelOutcomeWire, type UpdateCheckStatusWire, type UpdateRunWire,
+  APPLY_SWITCH_STEP, isExecutingPhase, updateCheckRpc, type UpdateCancelOutcomeWire, type UpdateCheckStatusWire, type UpdateRunWire,
 } from './rpc.ts'
 
 /** Status poll interval while the tab is visible. */
@@ -39,6 +39,16 @@ export const RELOAD_WATCH_MS = 120_000
 
 /** Identity poll cadence while the reload watch runs. */
 export const RELOAD_WATCH_TICK_MS = 2_000
+
+/**
+ * How long the switch/restart window may stay silent before the dialog stops
+ * claiming progress and says the harness did not come back. The service
+ * restart usually takes seconds; a dead Host never answers again.
+ */
+export const SWITCH_TIMEOUT_MS = 90_000
+
+/** Restart-window notice: waiting for the reconnect, or the bounded timeout. */
+export type UpdateNotice = 'restarting' | 'lost' | null
 
 /** Session key holding `{ from, target }` while a run is in flight. */
 export const PENDING_KEY = 'dsh.update.pending.v1'
@@ -64,6 +74,12 @@ export interface UpdateUiState {
   readonly checkError: string | null
   /** Version to announce once after an update landed, or null. */
   readonly toastVersion: string | null
+  /**
+   * Restart-window notice. `restarting` once the apply reaches the switch
+   * step (the UI then stops looking frozen behind a dead connection);
+   * `lost` when the Host has not answered within {@link SWITCH_TIMEOUT_MS}.
+   */
+  readonly notice: UpdateNotice
 }
 
 /** Session-storage face (tests inject a map-backed stub). */
@@ -120,6 +136,7 @@ const INITIAL: UpdateUiState = {
   checking: false,
   checkError: null,
   toastVersion: null,
+  notice: null,
 }
 
 function defaultStorage(): UpdateStorage | undefined {
@@ -186,6 +203,8 @@ export class UpdateController {
   private disposed = false
   private runLoaded = false
   private pending: PendingMarker | undefined
+  /** When the run first reported the switch step, or null outside it. */
+  private switchStartedAt: number | null = null
 
   /**
    * @param options - rpc, storage, timer, and DOM seams.
@@ -413,6 +432,11 @@ export class UpdateController {
    * seconds before it serves the new identity.
    */
   onConnectionReset(): void {
+    // The Host answered again: the restart window is over. Clear the notice
+    // before re-reading so a recovered service never keeps the "did not come
+    // back" message, and let the run/status reads decide the outcome.
+    this.switchStartedAt = null
+    if (this.store.getSnapshot().notice !== null) this.update({ notice: null })
     // A reconnect is a real event: the run may have finished (or the service
     // restarted mid-switch) while the socket was down, so re-read the run
     // regardless of a pending marker — this is what clears a stale
@@ -454,16 +478,51 @@ export class UpdateController {
     if (this.disposed) return Promise.resolve()
     if (this.runInFlight !== null) return this.runInFlight
     this.runInFlight = this.rpc('updateCheck.run', {}).then((result) => {
-      if (this.disposed || !result.ok) return
+      if (this.disposed) return
+      if (!result.ok) {
+        // A dead Host fails every read; keep the restart-window deadline
+        // moving so the UI stops claiming a step that is not progressing.
+        this.noteSwitchProgress(this.store.getSnapshot().run)
+        return
+      }
       const run = result.value === null || result.value === undefined ? null : result.value as UpdateRunWire
       this.runLoaded = true
       this.update({ run })
       this.maybeCompleteUpdate()
+      this.noteSwitchProgress(run)
       if (run !== null && isExecutingPhase(run.phase)) this.ensureRunPoll()
       else this.stopRunPollIfIdle()
       if (run !== null && run.result === 'success') this.startReloadWatch()
     }).finally(() => { this.runInFlight = null })
     return this.runInFlight
+  }
+
+  /**
+   * Track the switch/restart window. Entering the switch step publishes
+   * `restarting` immediately, so a dropped connection no longer freezes the
+   * dialog on "Step 8/9 switch…"; after {@link SWITCH_TIMEOUT_MS} without a
+   * completed read the notice flips to `lost` and names the recovery command.
+   * A persisted run record is enough here: while the Host is down its phase
+   * cannot change, and the run poll keeps the deadline evaluated.
+   */
+  private noteSwitchProgress(run: UpdateRunWire | null): void {
+    if (run === null || !isExecutingPhase(run.phase)) {
+      this.switchStartedAt = null
+      if (this.store.getSnapshot().notice !== null) this.update({ notice: null })
+      return
+    }
+    const inSwitch = run.step >= APPLY_SWITCH_STEP
+      && (run.phase === 'applying' || run.rung === 'one-shot')
+    if (!inSwitch) return
+    const now = this.now()
+    if (this.switchStartedAt === null) {
+      this.switchStartedAt = now
+      if (this.store.getSnapshot().notice !== 'restarting') this.update({ notice: 'restarting' })
+      return
+    }
+    if (this.store.getSnapshot().notice !== 'lost' && now - this.switchStartedAt > SWITCH_TIMEOUT_MS) {
+      this.update({ notice: 'lost' })
+    }
   }
 
   /** Record the pre-run version so the post-switch reload can be detected. */
@@ -493,6 +552,8 @@ export class UpdateController {
     this.writeMarker(TOAST_KEY, { version })
     this.writeMarker(PENDING_KEY, undefined)
     this.pending = undefined
+    this.switchStartedAt = null
+    if (this.store.getSnapshot().notice !== null) this.update({ notice: null })
     ;(this.options.reload ?? (() => { window.location.reload() }))()
   }
 

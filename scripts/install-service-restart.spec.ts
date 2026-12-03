@@ -304,3 +304,96 @@ describe('installer fleet pairings generation', () => {
     expect(noNode.output).toContain('no Node.js available')
   })
 })
+
+describe('installer service health and unit verification', () => {
+  it('forces a full launchd reload when the plist changed this run', () => {
+    const root = tempRoot()
+    const home = join(root, 'home')
+    const { binDir, log } = fakeLaunchctl(root)
+    const plistDir = join(home, 'Library', 'LaunchAgents')
+    mkdirSync(plistDir, { recursive: true })
+    writeFileSync(join(plistDir, `${UNIT}.plist`), '<plist/>')
+    const result = runBash(
+      `OS=darwin; SERVICE_UNIT=${UNIT}; SERVICE_UNIT_CHANGED=1; restart_service 2>&1`,
+      { home, path: `${binDir}:${process.env.PATH ?? ''}`, env: { LAUNCHCTL_LOG: log } },
+    )
+    const calls = existsSync(log) ? readFileSync(log, 'utf8') : ''
+    expect(result.status).toBe(0)
+    expect(calls).toContain('bootout')
+    expect(calls).toContain('bootstrap')
+    expect(result.output).toContain('bootout/bootstrap/kickstart')
+  })
+
+  it('flags a loaded launchd job whose program differs from the plist', () => {
+    const root = tempRoot()
+    const home = join(root, 'home')
+    mkdirSync(home, { recursive: true })
+    const binDir = join(root, 'bin')
+    mkdirSync(binDir, { recursive: true })
+    writeFileSync(join(binDir, 'launchctl'), `#!/bin/sh
+if [ "$1" = print ]; then printf '\\tprogram = /opt/homebrew/bin/node\\n'; exit 0; fi
+exit 0
+`)
+    chmodSync(join(binDir, 'launchctl'), 0o755)
+    const plist = join(home, 'agent.plist')
+    writeFileSync(plist, '<?xml version="1.0"?><plist><dict>\n'
+      + '<key>ProgramArguments</key><array><string>/Users/me/.dsh/runtime/node/current/bin/node</string></array>\n'
+      + '</dict></plist>')
+    const result = runBash(
+      'OS=darwin; launchagent_verify demo "$PLIST"; echo "rc=$?"',
+      { home, path: `${binDir}:${process.env.PATH ?? ''}`, env: { PLIST: plist } },
+    )
+    expect(result.output).toContain('rc=1')
+    expect(result.output).toContain('/opt/homebrew/bin/node')
+    expect(result.output).toContain('/Users/me/.dsh/runtime/node/current/bin/node')
+  })
+
+  it('fails a bounded HTTP probe when the Host never answers', () => {
+    const home = tempRoot()
+    const result = runBash(
+      String.raw`OS=linux; SERVICE_UNIT=dsh-test; DSH_WEB_PORT=39999; DSH_HEALTH_TIMEOUT=1
+curl() { printf '000'; }
+service_generation() { :; }
+web_health_probe 1
+printf 'rc=%s code=%s port=%s\n' "$?" "$WEB_HEALTH_CODE" "$WEB_HEALTH_PORT"`,
+      { home },
+    )
+    expect(result.output).toContain('rc=1')
+    expect(result.output).toContain('code=000')
+    expect(result.output).toContain('port=39999')
+  })
+
+  it('accepts 401 as a live Host', () => {
+    const home = tempRoot()
+    const result = runBash(
+      String.raw`OS=linux; SERVICE_UNIT=dsh-test; DSH_WEB_PORT=39998; DSH_HEALTH_TIMEOUT=5
+curl() { printf '401'; }
+service_generation() { :; }
+web_health_probe 5
+printf 'rc=%s code=%s\n' "$?" "$WEB_HEALTH_CODE"`,
+      { home },
+    )
+    expect(result.output).toContain('rc=0')
+    expect(result.output).toContain('code=401')
+  })
+
+  it('flags a systemd ExecStart that differs from the unit file', () => {
+    const root = tempRoot()
+    const home = join(root, 'home')
+    mkdirSync(home, { recursive: true })
+    const binDir = join(root, 'bin')
+    mkdirSync(binDir, { recursive: true })
+    writeFileSync(join(binDir, 'systemctl'),
+      '#!/bin/sh\ncase "$*" in\n'
+      + "  *\"cat\"*) printf 'ExecStart=/managed/node /app/bin.js web\\n'; exit 0;;\n"
+      + "  *\"show -p ExecStart\"*) printf '{ path=/old/node ; argv[]=/old/node /app/bin.js web ; }\\n'; exit 0;;\n"
+      + 'esac\nexit 0\n')
+    chmodSync(join(binDir, 'systemctl'), 0o755)
+    const result = runBash(
+      'OS=linux; systemd_verify_execstart dsh-test; echo "rc=$?"',
+      { home, path: `${binDir}:${process.env.PATH ?? ''}` },
+    )
+    expect(result.output).toContain('rc=1')
+    expect(result.output).toContain('/old/node')
+  })
+})

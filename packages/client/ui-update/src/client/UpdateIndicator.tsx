@@ -139,15 +139,22 @@ export function UpdateIndicator({ useUpdate, actions, t }: UpdateIndicatorProps)
   const pillLabel = activeRun !== null
     ? t('indicator.updatingAria', { step: activeRun.step, steps: activeRun.steps })
     : preparedRun !== null ? t('indicator.preparedAria') : t('indicator.pillAria')
-  const executingLabel = activeRun === null || activeRun.phase === 'starting'
-    ? t('progress.starting')
-    // A one-shot update switches inside its own run (phase stays `preparing`),
-    // so the switch step is the same warning point on both rungs.
-    : activeRun.step >= APPLY_SWITCH_STEP && (activeRun.phase === 'applying' || activeRun.rung === 'one-shot')
-      ? t('progress.switching')
-      : activeRun.phase === 'applying'
-        ? t('progress.applying')
-        : t('progress.preparing')
+  let executingLabel = t('progress.starting')
+  if (activeRun !== null && activeRun.phase !== 'starting') {
+    if (state.notice === 'restarting') {
+      // A dropped connection during the switch used to leave this label frozen
+      // on "Step 8/9 switch…" forever. The controller publishes `restarting`
+      // as soon as the switch step is reached and `lost` after the bounded wait.
+      executingLabel = t('progress.restarting')
+    } else if (activeRun.step >= APPLY_SWITCH_STEP
+      && (activeRun.phase === 'applying' || activeRun.rung === 'one-shot')) {
+      executingLabel = t('progress.switching')
+    } else if (activeRun.phase === 'applying') {
+      executingLabel = t('progress.applying')
+    } else {
+      executingLabel = t('progress.preparing')
+    }
+  }
   const showDisconnectWarning = activeRun !== null
     && activeRun.step >= APPLY_SWITCH_STEP
     && (activeRun.phase === 'applying' || activeRun.rung === 'one-shot')
@@ -280,6 +287,9 @@ export function UpdateIndicator({ useUpdate, actions, t }: UpdateIndicatorProps)
               </pre>
               {showDisconnectWarning && (
                 <p className={css.warning}>{t('progress.disconnectWarning')}</p>
+              )}
+              {state.notice === 'lost' && (
+                <p className={css.warning} role="alert" data-dsh-update-lost>{t('progress.notBack')}</p>
               )}
               {!cancelPastSwitch && (
                 <div className={css.progressActions}>
