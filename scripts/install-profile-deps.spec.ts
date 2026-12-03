@@ -114,7 +114,9 @@ function fixture(): Fixture {
 function writeDepsInputs(f: Fixture): string {
   const pkg = '{"name":"dsh-profile-web","dependencies":{}}\n'
   const lock = 'lockfileVersion: 9.0\n'
-  const workspace = 'packages:\n  - .\n'
+  // The installer now records its store in the workspace before taking the hash,
+  // so the skip fixture carries the same line the install would write.
+  const workspace = `packages:\n  - .\n\nstoreDir: ${JSON.stringify(join(f.root, 'prefix', '.pnpm-store'))}\n`
   writeFileSync(join(f.profile, 'package.json'), pkg)
   writeFileSync(join(f.profile, 'pnpm-lock.yaml'), lock)
   writeFileSync(join(f.profile, 'pnpm-workspace.yaml'), workspace)
@@ -298,6 +300,33 @@ do_repair
 })
 
 describe.skipIf(win32)('profile_install', () => {
+  it('records the installer store in the profile workspace and preserves the user content', () => {
+    const f = fixture()
+    writeDepsInputs(f)
+    writeFileSync(join(f.profile, 'pnpm-workspace.yaml'), [
+      'packages:',
+      '  - .',
+      'nodeLinker: hoisted',
+      '# operator note stays',
+      'storeDir: /an/old/store',
+      '',
+    ].join('\n'))
+    const result = runLib(String.raw`
+DSH_HOME="$HOME_DIR"; PROFILE=web; PROFILE_SOURCE="local"
+PNPM="$STUB"; PREFIX="$PREFIX_DIR"; LOG_FILE="$LOG"; NODE="$NODE_BIN"
+mkdir -p "$PREFIX_DIR"; export STUB_LOG PROFILE_NODE_MODULES="$DSH_HOME/profiles/web/node_modules"
+profile_install; printf 'RC=%s\n' "$?"
+`, baseEnv(f))
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('RC=0')
+    const workspace = readFileSync(join(f.profile, 'pnpm-workspace.yaml'), 'utf8')
+    // The old value is replaced, every other line survives, and that is the store pnpm was told to use.
+    expect(workspace).toContain(`storeDir: ${JSON.stringify(join(f.root, 'prefix', '.pnpm-store'))}`)
+    expect(workspace).not.toContain('/an/old/store')
+    expect(workspace).toContain('nodeLinker: hoisted\n# operator note stays')
+    expect(readFileSync(join(f.root, 'pnpm-calls.log'), 'utf8')).toContain(`--store-dir ${join(f.root, 'prefix', '.pnpm-store')}`)
+  })
+
   it('restores the foreign links pnpm pruned and records the durable list', () => {
     const f = fixture()
     writeDepsInputs(f)

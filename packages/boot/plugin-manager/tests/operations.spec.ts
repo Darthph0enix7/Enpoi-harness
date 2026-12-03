@@ -358,6 +358,38 @@ it('runs the install with the caller\'s flags and its path specs anchored', asyn
   expect(command.run.mock.calls[0]?.[1]).toEqual(['add', join(context.cwd, 'extra'), '--ignore-scripts'])
 })
 
+it('runs the install with the store the installed tree was linked from', async () => {
+  const { dir, context, pnpm } = fixture()
+  mkdirSync(join(dir, 'node_modules'), { recursive: true })
+  const store = join(context.home, 'prefix-store', 'v11')
+  writeFileSync(join(dir, 'node_modules', '.modules.yaml'), JSON.stringify({ storeDir: store }))
+  pnpm.mutate = (target) => { install(target, 'extra') }
+  expect(await runProfilePnpm(context, ['add', './extra'], { execution: 'service', outputBytes: 8192 }))
+    .toMatchObject({ exitCode: 0 })
+  // pnpm would otherwise fall back to the global store and refuse this tree with ERR_PNPM_UNEXPECTED_STORE.
+  expect(command.run.mock.calls[0]?.[1]).toEqual(['add', join(context.cwd, 'extra'), `--store-dir=${store}`])
+})
+
+it('honours an explicit store-dir instead of the recorded store', async () => {
+  const { dir, context, pnpm } = fixture()
+  mkdirSync(join(dir, 'node_modules'), { recursive: true })
+  writeFileSync(join(dir, 'node_modules', '.modules.yaml'), JSON.stringify({ storeDir: '/recorded/store/v11' }))
+  pnpm.mutate = (target) => { install(target, 'extra') }
+  await runProfilePnpm(context, ['add', './extra', '--store-dir=/custom/store'], { execution: 'service', outputBytes: 8192 })
+  const argv = command.run.mock.calls[0]?.[1] as readonly string[]
+  expect(argv.filter(argument => argument.startsWith('--store-dir'))).toEqual(['--store-dir=/custom/store'])
+})
+
+it('falls back to the installer workspace store when the installed tree records none', async () => {
+  const { dir, context, pnpm } = fixture()
+  const store = join(context.home, 'prefix-store')
+  writeFileSync(join(dir, 'pnpm-workspace.yaml'), `packages:\n  - .\n\nstoreDir: ${JSON.stringify(store)}\n`)
+  pnpm.mutate = (target) => { install(target, 'extra') }
+  expect(await runProfilePnpm(context, ['add', './extra'], { execution: 'service', outputBytes: 8192 }))
+    .toMatchObject({ exitCode: 0 })
+  expect(command.run.mock.calls[0]?.[1]).toContain(`--store-dir=${store}`)
+})
+
 it.each([
   { answer: 'a failing lookup', view: { exitCode: 1, stdout: '' } },
   { answer: 'an unparsable answer', view: { exitCode: 0, stdout: 'ERR_PNPM_UNEXPECTED' } },

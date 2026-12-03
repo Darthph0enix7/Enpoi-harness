@@ -1,5 +1,5 @@
 /** The bounded drain and the tree stop are measured against real child processes. */
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -159,4 +159,46 @@ it('waits for a run recorded by an exited operation before starting its own', as
   const outcome = await runProfilePnpm(context, ['list'], options)
   expect(outcome).toMatchObject({ exitCode: 0, output: 'started after\n' })
   expect(existsSync(join(dir, '.plugin-manager', 'run.json'))).toBe(false)
+})
+
+/**
+ * The real pnpm case the product bug produced: a profile installed from the
+ * prefix store is later installed into by a Host whose pnpm would default to
+ * the global store. The fix passes the store the tree records, so pnpm accepts
+ * the tree instead of refusing it with ERR_PNPM_UNEXPECTED_STORE.
+ */
+describe.skipIf(process.platform === 'win32')('the store the profile was installed from', () => {
+  it('installs into a tree linked from another store when the recorded store is passed', async () => {
+    // A skip, not a failure: this test is about pnpm's store rule, so it needs a real pnpm.
+    if (spawnSync('pnpm', ['--version'], { stdio: 'ignore' }).status !== 0) return
+    const home = mkdtempSync(join(tmpdir(), 'manager-store-'))
+    const dir = join(home, 'profiles', 'test')
+    const seed = join(home, 'seed')
+    const dep = join(home, 'dep')
+    const store = join(home, 'prefix-store')
+    const xdg = join(home, 'xdg')
+    initProfile(dir, [])
+    for (const [path, name] of [[seed, 'seed'], [dep, 'dep']] as const) {
+      mkdirSync(path, { recursive: true })
+      writeFileSync(join(path, 'package.json'), JSON.stringify({ name, version: '1.0.0' }) + '\n')
+    }
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: 'test-profile', private: true, dependencies: { seed: `file:${seed}` }, dsh: { profile: { bundles: [] } },
+    }, undefined, 2) + '\n')
+    onTestFinished(() => { rmSync(home, { recursive: true, force: true }) })
+    const env = { ...process.env, XDG_DATA_HOME: xdg }
+    const seeded = spawnSync('pnpm', ['install', '--store-dir', store, '--config.confirmModulesPurge=false'], { cwd: dir, env, encoding: 'utf8' })
+    expect(seeded.status, seeded.stderr).toBe(0)
+    // pnpm's default store is the XDG one, so the same add without the recorded store is the failure users hit.
+    const refused = spawnSync('pnpm', ['add', `file:${dep}`], { cwd: dir, env, encoding: 'utf8' })
+    expect(refused.status).not.toBe(0)
+    expect(`${refused.stdout}${refused.stderr}`).toContain('ERR_PNPM_UNEXPECTED_STORE')
+    const outcome = await runProfilePnpm(
+      { home, profile: 'test', installAnchor: join(home, 'package.json'), cwd: home },
+      ['add', `file:${dep}`],
+      { execution: 'service', outputBytes: 8192, activateNewBundles: false, env: { XDG_DATA_HOME: xdg } },
+    )
+    expect(outcome.exitCode, outcome.output).toBe(0)
+    expect(existsSync(join(dir, 'node_modules', 'dep', 'package.json'))).toBe(true)
+  }, 120_000)
 })

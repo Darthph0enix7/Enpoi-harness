@@ -2,8 +2,9 @@
 import { once } from 'node:events'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, mkdtemp, open, rm } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { execa } from 'execa'
+import { parse as parseYaml } from 'yaml'
 import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import {
@@ -72,6 +73,109 @@ export function anchorPathSpec(argument: string, cwd: string): string {
   const match = /^(?<prefix>(?:file|link):)?(?<path>\.{1,2}(?:[/\\].*)?)$/.exec(argument)
   if (match?.groups?.path === undefined) return argument
   return `${match.groups.prefix ?? ''}${resolve(cwd, match.groups.path)}`
+}
+
+/** The `storeDir` an installed pnpm tree records in its `node_modules/.modules.yaml`.
+ * @param modulesPath Absolute path of a `.modules.yaml`.
+ * @returns The store directory it names, or undefined when the file is absent or names none.
+ */
+function modulesStoreDir(modulesPath: string): string | undefined {
+  try {
+    const value: unknown = JSON.parse(readFileSync(modulesPath, 'utf8'))
+    if (typeof value !== 'object' || value === null) return undefined
+    const storeDir = (value as { storeDir?: unknown }).storeDir
+    return typeof storeDir === 'string' && storeDir !== '' ? storeDir : undefined
+  } catch (error) {
+    // The file is pnpm's own JSON-shaped YAML; an absent or foreign one names no store.
+    void error
+    return undefined
+  }
+}
+
+/** The store the profile's installed tree was linked from: pnpm refuses to reuse a tree linked from another store.
+ * @param dir Profile directory.
+ * @returns The store directory recorded by the nearest `node_modules/.modules.yaml`, if any.
+ */
+function installedStoreDir(dir: string): string | undefined {
+  let current = resolve(dir)
+  for (;;) {
+    const found = modulesStoreDir(join(current, 'node_modules', '.modules.yaml'))
+    if (found !== undefined) return found
+    // Once a pnpm workspace root is reached, a deeper tree cannot be the one this profile uses.
+    const workspaceRoot = existsSync(join(current, 'pnpm-workspace.yaml')) || existsSync(join(current, 'pnpm-lock.yaml'))
+    const parent = dirname(current)
+    if (workspaceRoot || parent === current) return undefined
+    current = parent
+  }
+}
+
+/** The store the installer records in the profile's pnpm workspace so manual pnpm agrees.
+ * @param dir Profile directory.
+ * @returns The workspace `storeDir`, or undefined when there is none.
+ */
+function workspaceStoreDir(dir: string): string | undefined {
+  try {
+    const value: unknown = parseYaml(readFileSync(join(dir, 'pnpm-workspace.yaml'), 'utf8'))
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+    const storeDir = (value as { storeDir?: unknown }).storeDir
+    return typeof storeDir === 'string' && storeDir !== '' ? storeDir : undefined
+  } catch (error) {
+    // An absent or malformed workspace file names no store.
+    void error
+    return undefined
+  }
+}
+
+/** The install prefix an installation recorded, found from the caller's install anchor.
+ * @param installAnchor Absolute path of the running dsh app's package.json.
+ * @returns The recorded prefix, or undefined for a source checkout without installer state.
+ */
+function installerPrefix(installAnchor: string): string | undefined {
+  let current = dirname(resolve(installAnchor))
+  for (;;) {
+    for (const candidate of [join(current, 'install-state.json'), join(current, 'harness', 'install-state.json')]) {
+      try {
+        const value: unknown = JSON.parse(readFileSync(candidate, 'utf8'))
+        if (typeof value !== 'object' || value === null) continue
+        const prefix = (value as { prefix?: unknown }).prefix
+        if (typeof prefix === 'string' && prefix !== '') return prefix
+      } catch (error) {
+        // Not this ancestor's state file; keep walking up.
+        void error
+      }
+    }
+    const parent = dirname(current)
+    if (parent === current) return undefined
+    current = parent
+  }
+}
+
+/** The store a profile's pnpm run must use, preferring what the installed tree actually links from.
+ * @param dir Profile directory.
+ * @param installAnchor Absolute path of the running dsh app's package.json.
+ * @returns The store directory, or undefined when nothing records one (an arbitrary workspace).
+ */
+export function profileStoreDir(dir: string, installAnchor: string): string | undefined {
+  return installedStoreDir(dir)
+    ?? workspaceStoreDir(dir)
+    ?? (() => {
+      const prefix = installerPrefix(installAnchor)
+      return prefix === undefined ? undefined : join(prefix, '.pnpm-store')
+    })()
+}
+
+/** The `--store-dir` argument a profile run needs when the caller named none.
+ * pnpm otherwise falls back to the global store (`$XDG_DATA_HOME/pnpm/store`) and refuses the
+ * installed tree with ERR_PNPM_UNEXPECTED_STORE when the profile was linked from the prefix store.
+ * @param dir Profile directory.
+ * @param installAnchor Absolute path of the running dsh app's package.json.
+ * @param args The run's pnpm arguments, checked for an explicit store choice.
+ * @returns One `--store-dir=<path>` argument, or an empty list.
+ */
+function storeDirArguments(dir: string, installAnchor: string, args: readonly string[]): string[] {
+  if (args.some(argument => argument === '--store-dir' || argument.startsWith('--store-dir='))) return []
+  const store = profileStoreDir(dir, installAnchor)
+  return store === undefined ? [] : [`--store-dir=${store}`]
 }
 
 /** Read bundle metadata without loading its JavaScript.
@@ -388,12 +492,14 @@ export async function runProfilePnpm(
   // run is killed: a lifecycle script outlives the pnpm process that started it.
   // The CLI keeps the caller's process group, so an interrupt still reaches it.
   const grouped = leadsOwnGroup(options.execution)
+  const storeArguments = storeDirArguments(dir, context.installAnchor, [...options.args ?? [], ...args])
   const effectiveArgs = [
     ...options.args ?? [],
     ...args.map(arg => anchorPathSpec(arg, context.cwd)),
     // Appended, not inserted after the command: pnpm accepts the flag anywhere
     // and the caller's argument list stays the stable shape tests and logs read.
     ...options.workspaceRoot === true ? ['--workspace-root'] : [],
+    ...storeArguments,
   ]
   const child = execa(options.command ?? 'pnpm', effectiveArgs, {
     cwd: dir, env: environment, extendEnv: false, reject: false,
@@ -611,7 +717,7 @@ export async function runProfilePnpm(
         await restore()
         const hadLockfile = savedFiles.some(file => file.path.endsWith('pnpm-lock.yaml') && file.text !== undefined)
         const repair = ['install', hadLockfile ? '--frozen-lockfile' : '--config.lockfile=false']
-        const repairing = execa(options.command ?? 'pnpm', [...options.args ?? [], ...repair], {
+        const repairing = execa(options.command ?? 'pnpm', [...options.args ?? [], ...repair, ...storeArguments], {
           cwd: dir, env: environment, extendEnv: false, reject: false, stdin: 'ignore',
           ...options.idleTimeoutMs === undefined ? {} : { timeout: options.idleTimeoutMs },
         })

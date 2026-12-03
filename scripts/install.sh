@@ -2764,6 +2764,47 @@ install_tree() { # installs $VERSION into $PREFIX/harness/${TREE_DIR_NAME:-$VERS
   return 0
 }
 
+# Record the installer's prefix store in the profile's workspace file, preserving
+# every other line. pnpm reads `storeDir` from the nearest workspace file, so a
+# manual `pnpm` in the profile uses the same store the installer did and never
+# refuses the installed tree with ERR_PNPM_UNEXPECTED_STORE.
+record_profile_workspace_store_dir() { # live
+  local live="${1:-}" store tmp out rc
+  [ -n "$live" ] && [ -f "$live" ] || return 0
+  store="${PNPM_STORE_DIR:-${PREFIX:-}/.pnpm-store}"
+  [ -n "$store" ] || return 0
+  tmp="$live.store-dir.$$"
+  out="$("$NODE" -e '
+const fs = require("fs")
+const [livePath, store, outPath] = process.argv.slice(1)
+const text = fs.readFileSync(livePath, "utf8")
+const quoted = JSON.stringify(store)
+const lines = text.split("\n")
+let replaced = false
+const next = lines.map((line) => {
+  if (/^storeDir\s*:/.test(line)) { replaced = true; return `storeDir: ${quoted}` }
+  return line
+})
+if (!replaced) {
+  if (next.length > 0 && next[next.length - 1] === "") next.splice(next.length - 1, 0, `storeDir: ${quoted}`)
+  else next.push(`storeDir: ${quoted}`)
+}
+fs.writeFileSync(outPath, next.join("\n"))
+' "$live" "$store" "$tmp" 2>&1)"; rc=$?
+  if [ "$rc" != 0 ]; then
+    rm -f "$tmp"
+    warn "profile workspace storeDir: could not prepare $live: $out"
+    return 0
+  fi
+  if mv "$tmp" "$live" 2>/dev/null; then
+    log "profile workspace storeDir: $store"
+  else
+    rm -f "$tmp"
+    warn "profile workspace storeDir: could not write $live"
+  fi
+  return 0
+}
+
 # ── $DSH_HOME seeding and profile plugin build ──────────────────────────────
 resolve_home() {
   if [ -z "$DSH_HOME" ]; then DSH_HOME="$HOME/.dsh"; fi
@@ -4454,6 +4495,12 @@ profile_install() {
   if [ -z "$PNPM" ] && [ -x "$PREFIX/bin/pnpm" ]; then PNPM="$PREFIX/bin/pnpm"; fi
   [ -n "$PNPM" ] || { warn "profile deps: no pnpm available"; return 1; }
   export HARNESS_ROOT="${HARNESS:-$PREFIX/harness/current}"
+
+  # Record this install's store in the profile workspace before the dependency
+  # hash is taken (the workspace file is an install input). A manual `pnpm` run
+  # in the profile then uses the same store, and the Host's plugin manager reads
+  # the same value from the installed tree.
+  record_profile_workspace_store_dir "$PROFILE_DIR/pnpm-workspace.yaml"
 
   local deps_hash="" hash_file="$PROFILE_DIR/.pnpm-deps.hash"
   # The workspace file is an install input: the refresh merges shipped
