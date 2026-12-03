@@ -36,6 +36,17 @@ interface MainSelection {
 export interface StartSessionOptions extends DraftInitializationOptions {
   /** Agent preset the Session runs; the Host default when omitted. */
   readonly agentPreset?: string
+  /**
+   * Submit the requested prompt once the draft is adopted (a slash-command
+   * starter with arguments is meant to run, not merely to be reviewed).
+   */
+  readonly submitAfterInitialize?: boolean
+  /**
+   * Draft prefixes this flow itself wrote. A blank current Session holding one
+   * of them is safe to replace; any other unsent draft is left untouched and
+   * the starter lands in another blank or a new Session.
+   */
+  readonly starterPrefixes?: readonly string[]
 }
 
 /** Workspace archive and directory operations consumed by Client UI domains. */
@@ -59,6 +70,7 @@ export interface UiWorkspace {
     workspaceId: WorkspaceId,
     beforeOpen?: (sessionId: SessionId) => void,
     options?: Pick<StartSessionOptions, 'agentPreset'>,
+    excludeSessionId?: SessionId,
   ): Promise<void>
   /**
    * Fork a Session without changing the current selection.
@@ -224,16 +236,19 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private async connectBlank(
     workspaceId: WorkspaceId,
     reuse: Pick<StartSessionOptions, 'agentPreset'>,
+    excludeSessionId?: SessionId,
   ): Promise<SessionId> {
     const workspace = this.workspaces.list.getSnapshot().items
       .find(item => item.workspaceId === workspaceId)
     if (workspace === undefined) {
       throw new Error(`uiWorkspace.connectWorkspace: unknown workspace ${workspaceId}`)
     }
-    const inflight = this.connecting.get(workspaceId)
+    // A starter that must leave the current draft alone cannot join an in-flight
+    // connect that may be reusing that Session.
+    const inflight = excludeSessionId === undefined ? this.connecting.get(workspaceId) : undefined
     if (inflight !== undefined && inflight.agentPreset === reuse.agentPreset) return inflight.attempt
 
-    const attempt = this.createInWorkspace(workspace, reuse).finally(() => {
+    const attempt = this.createInWorkspace(workspace, reuse, excludeSessionId).finally(() => {
       if (this.connecting.get(workspaceId)?.attempt === attempt) this.connecting.delete(workspaceId)
     })
     this.connecting.set(workspaceId, { agentPreset: reuse.agentPreset, attempt })
@@ -241,14 +256,18 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   /** Name the first reusable member blank; a requested preset also skips blanks listing another preset. */
-  private createInWorkspace(workspace: WorkspaceView, options: Pick<StartSessionOptions, 'agentPreset'>): Promise<SessionId> {
+  private createInWorkspace(
+    workspace: WorkspaceView,
+    options: Pick<StartSessionOptions, 'agentPreset'>,
+    excludeSessionId?: SessionId,
+  ): Promise<SessionId> {
     const archived = this.workspaces.list.getSnapshot().archivedSessionIds
     const sessions = this.sessions.list.getSnapshot()
     const blank = sessions.ids.find((id) => {
       const summary = sessions.byId[id]
       const listed = summary?.projectionValues?.agentPreset
       return summary !== undefined && summary.blank && summary.cwd === workspace.path
-        && workspace.sessionIds.includes(id) && !archived.includes(id)
+        && workspace.sessionIds.includes(id) && !archived.includes(id) && id !== excludeSessionId
         && (options.agentPreset === undefined || typeof listed !== 'string' || listed === options.agentPreset)
     })
     return this.createNamed({
@@ -307,19 +326,21 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     workspaceId: WorkspaceId,
     beforeOpen?: (sessionId: SessionId) => void,
     options: Pick<StartSessionOptions, 'agentPreset'> = {},
+    excludeSessionId?: SessionId,
   ): Promise<void> {
-    return this.openWorkspaceSession(workspaceId, beforeOpen, options)
+    return this.openWorkspaceSession(workspaceId, beforeOpen, options, excludeSessionId)
   }
 
   private async openWorkspaceSession(
     workspaceId: WorkspaceId,
     beforeOpen: ((sessionId: SessionId) => void) | undefined,
     reuse: Pick<StartSessionOptions, 'agentPreset'>,
+    excludeSessionId?: SessionId,
   ): Promise<void> {
     const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal])
     let sessionId: SessionId
     try {
-      sessionId = await this.connectBlank(workspaceId, reuse)
+      sessionId = await this.connectBlank(workspaceId, reuse, excludeSessionId)
     } catch (error: unknown) {
       // Reported here, not in connectWorkspace: startup restoration calls that
       // directly and stays console-only.
@@ -344,7 +365,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   startSession(workspaceId?: WorkspaceId, options?: StartSessionOptions): void {
-    const { agentPreset, ...draft } = options ?? {}
+    const { agentPreset, submitAfterInitialize, starterPrefixes, ...draft } = options ?? {}
     const draftOptions = options === undefined ? undefined : draft
     const initializeDraft = draftOptions !== undefined && (draftOptions.prompt !== undefined
       || (draftOptions.whenDraftExists ?? (draftOptions.clearPreviousDraft === true ? 'replace' : 'keep')) === 'replace')
@@ -366,20 +387,57 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       this.clearMain()
       return
     }
+    // A starter replaces its own draft, but never a person's unsent text. The
+    // current Session is the only one whose draft is "in front of" the user, so
+    // exclude it from reuse when it is blank and holds anything else.
+    const excludeSessionId = this.currentDraftToProtect(current, draftOptions, starterPrefixes)
     const opening = this.openWorkspace(target, initializeDraft ? (id) => {
       const binding = this.sessions.binding(id)
       if (binding === undefined) this.draftPreparationFailed()
-      this.prepareDraft(binding, draftOptions)
-    } : undefined, agentPreset === undefined ? {} : { agentPreset })
+      this.prepareDraft(binding, {
+        ...draftOptions,
+        ...(submitAfterInitialize === true ? { submitAfterInitialize: true as const } : {}),
+      })
+    } : undefined, agentPreset === undefined ? {} : { agentPreset }, excludeSessionId)
     void opening.catch(
       (reason: unknown) => { console.warn('new session failed:', reason) },
     )
   }
 
-  private prepareDraft(binding: SessionBinding, options: DraftInitializationOptions): void {
+  /**
+   * The current Session to keep out of blank reuse: a blank whose composer
+   * holds an unsent draft that no starter prefix explains.
+   * @param current - the Session the main view shows.
+   * @param options - the draft this flow is about to install.
+   * @param starterPrefixes - prefixes this flow wrote itself.
+   * @returns the Session id to exclude, or undefined when reuse is safe.
+   */
+  private currentDraftToProtect(
+    current: SessionId | undefined,
+    options: DraftInitializationOptions | undefined,
+    starterPrefixes: readonly string[] | undefined,
+  ): SessionId | undefined {
+    if (current === undefined || options?.prompt === undefined || options.whenDraftExists !== 'replace') return undefined
+    if (this.sessions.list.getSnapshot().byId[current]?.blank !== true) return undefined
+    const binding = this.sessions.binding(current)
+    const conversation = this.ctx.get('conversation')
+    if (binding === undefined || conversation === undefined) return undefined
+    const held = conversation.input.for?.(binding.ctx)?.state?.getSnapshot().draft
+    if (typeof held !== 'string' || held.trim() === '') return undefined
+    return (starterPrefixes ?? []).some(prefix => held.startsWith(prefix)) ? undefined : current
+  }
+
+  private prepareDraft(
+    binding: SessionBinding,
+    options: DraftInitializationOptions & { readonly submitAfterInitialize?: true },
+  ): void {
     const conversation = this.ctx.get('conversation')
     if (conversation === undefined) this.draftPreparationFailed()
-    if (conversation.input.requestDraftInitialization(binding, options) === 'blocked') this.draftPreparationFailed()
+    const result = conversation.input.requestDraftInitialization(binding, options)
+    if (result === 'blocked') this.draftPreparationFailed()
+    if (result === 'applied' && options.submitAfterInitialize === true) {
+      conversation.input.for?.(binding.ctx)?.submit?.('queue')
+    }
   }
 
   private draftPreparationFailed(): never {
