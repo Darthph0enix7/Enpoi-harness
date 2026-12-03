@@ -2051,6 +2051,10 @@ WantedBy=default.target
     expect(afterFirst).toContain('--trusted-host 127.0.0.1:3080')
     expect(afterFirst.match(/--trusted-host 100\.101\.102\.103:3080/g)).toHaveLength(1)
     expect(afterFirst.match(/--trusted-host testhost:3080/g)).toHaveLength(1)
+    // The bare host/IP flags let the shared Host/Origin fence see an authority
+    // without an explicit port (the 2026-12 tailnet bypass fix).
+    expect(afterFirst.match(/--trusted-host 100\.101\.102\.103(?!:)/g)).toHaveLength(1)
+    expect(afterFirst.match(/--trusted-host testhost(?!:)/g)).toHaveLength(1)
     const forwarder = join(home, '.config', 'systemd', 'user', 'dsh-tailnet.service')
     const forwarderText = readFileSync(forwarder, 'utf8')
     expect(forwarderText).toContain('ExecStart=')
@@ -2068,7 +2072,7 @@ WantedBy=default.target
     expect(second.status).toBe(0)
     const afterSecond = readFileSync(unitPath, 'utf8')
     expect(afterSecond).toBe(afterFirst)
-    expect(afterSecond.match(/--trusted-host/g)).toHaveLength(3)
+    expect(afterSecond.match(/--trusted-host/g)).toHaveLength(5)
     expect(second.output).toContain('already trusts')
     expect(second.output).toContain('already current (dsh-tailnet.service)')
     expect(readFileSync(forwarder, 'utf8')).toBe(forwarderText)
@@ -2139,7 +2143,7 @@ WantedBy=default.target
       'Description=Hand-managed web',
       '',
       '[Service]',
-      'ExecStart=/opt/custom/node web --host 127.0.0.1 --port 3080 --trusted-host 100.101.102.103:3080 --trusted-host testhost:3080',
+      'ExecStart=/opt/custom/node web --host 127.0.0.1 --port 3080 --trusted-host 100.101.102.103:3080 --trusted-host testhost:3080 --trusted-host 100.101.102.103 --trusted-host testhost',
       '',
       '[Install]',
       'WantedBy=default.target',
@@ -2273,9 +2277,11 @@ WantedBy=default.target
     expect(firstOutput).toContain('tailscale serve')
     expect(firstOutput).toContain('added trusted hosts to com.enpoi.dsh-web')
     const patched = readFileSync(plistPath, 'utf8')
-    expect(patched.match(/<string>--trusted-host<\/string>/g)).toHaveLength(2)
+    expect(patched.match(/<string>--trusted-host<\/string>/g)).toHaveLength(4)
     expect(patched.match(/<string>100\.90\.10\.20:3080<\/string>/g)).toHaveLength(1)
     expect(patched.match(/<string>testmac:3080<\/string>/g)).toHaveLength(1)
+    expect(patched.match(/<string>100\.90\.10\.20<\/string>/g)).toHaveLength(1)
+    expect(patched.match(/<string>testmac<\/string>/g)).toHaveLength(1)
     // The generated ProgramArguments survive, and the agent is reloaded.
     expect(patched).toContain('<string>--no-open</string>')
     expect(readFileSync(launchctlLog, 'utf8')).toContain('bootstrap')
@@ -2284,7 +2290,7 @@ WantedBy=default.target
     expect(second.status).toBe(0)
     const afterSecond = readFileSync(plistPath, 'utf8')
     expect(afterSecond).toBe(patched)
-    expect(afterSecond.match(/<string>--trusted-host<\/string>/g)).toHaveLength(2)
+    expect(afterSecond.match(/<string>--trusted-host<\/string>/g)).toHaveLength(4)
     expect(`${second.stdout ?? ''}${second.stderr ?? ''}`).toContain('already trusts')
   })
 
