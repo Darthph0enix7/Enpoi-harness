@@ -155,6 +155,20 @@ describe('PluginInventoryGateway', () => {
     expect(snapshot.entries).toEqual([])
   })
 
+  it('skips the preset audit when the caller only needs Loader entries', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(Loader)
+    let calls = 0
+    ctx.provide('agentPresets', {
+      compositionInventory: async () => { calls += 1; return [] },
+    } as unknown as AgentPresetRegistry)
+    const snapshot = await readPluginInventory(ctx, { includeAgentPresets: false })
+    expect(calls).toBe(0)
+    expect(snapshot.agentPresets).toBeUndefined()
+    expect(snapshot.entries).toEqual([])
+  })
+
   it('publishes one direct list method under the pluginInventory namespace', async () => {
     const { inventory } = await harness()
     expect(inventory.typertRemote).toMatchObject({

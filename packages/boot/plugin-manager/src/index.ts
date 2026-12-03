@@ -482,7 +482,8 @@ export class PluginManager extends TypertRemoteService {
     // inventory; the lookup below then walks both sides once instead of
     // refiltering every row for every entry.
     const rows = readProfileState(() => flatten(composeEntries([readProfilePatches('dsh', this.profile)])))
-    const snapshot = await readPluginInventory(this.ctx)
+    // Row writability needs only Loader entries; skip the slow preset audit.
+    const snapshot = await readPluginInventory(this.ctx, { includeAgentPresets: false })
     // Index both sides once; the previous nested find/filter was O(entries × rows).
     const entriesById = new Map([...this.ctx.loader.entries()].map(row => [row.id, row]))
     const rowsById = new Map<string, EntryOptions[]>()

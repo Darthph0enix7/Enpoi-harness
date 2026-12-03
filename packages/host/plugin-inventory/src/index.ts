@@ -31,6 +31,12 @@ export const PRESET_INVENTORY_TIMEOUT_MS = 5_000
 export interface ReadPluginInventoryOptions {
   /** Bound for the preset roster; defaults to {@link PRESET_INVENTORY_TIMEOUT_MS}. */
   readonly presetTimeoutMs?: number
+  /**
+   * Include each agent preset's composition rows. A caller that only needs the
+   * Loader entries and management availability (the Plugins page) passes
+   * `false` so a slow preset audit cannot hold the list; defaults to true.
+   */
+  readonly includeAgentPresets?: boolean
 }
 
 /**
@@ -106,8 +112,8 @@ export class PluginInventoryGateway extends TypertRemoteService {
    * and per-preset compositions when a roster is composed.
    */
   @Remote('list')
-  async list(): Promise<PluginInventorySnapshot> {
-    return readPluginInventory(this.ctx)
+  async list(options?: { readonly includeAgentPresets?: boolean }): Promise<PluginInventorySnapshot> {
+    return readPluginInventory(this.ctx, options ?? {})
   }
 }
 
@@ -173,8 +179,9 @@ async function computePluginInventory(
       ...meta === undefined ? {} : { meta },
     })
   }
-  const presets = ctx.get('agentPresets')
   const management = ctx.get('pluginManager') === undefined ? {} : { managementAvailable: true }
+  if (options.includeAgentPresets === false) return { entries, ...management }
+  const presets = ctx.get('agentPresets')
   if (presets === undefined) return { entries, ...management }
   const compositions = await settlementWithin(
     presets.compositionInventory(),

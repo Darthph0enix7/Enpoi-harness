@@ -1139,7 +1139,9 @@ export class PluginManagerController {
         // read never holds the whole list on its skeleton. A cached list keeps
         // its own cards until the fresh read replaces them.
         const bundlesRead = settleRead(this.ctx.remote.pluginManager.listBundles())
-        const inventoryRead = settleRead(this.ctx.remote.pluginInventory.list())
+        // The page needs management availability and Loader entries, not each
+        // preset's composition; skipping that audit keeps the first list fast.
+        const inventoryRead = settleRead(this.ctx.remote.pluginInventory.list({ includeAgentPresets: false }))
         const pluginsRead = settleRead(this.ctx.remote.pluginManager.listPlugins())
 
         const bundleAnswer = await bundlesRead
