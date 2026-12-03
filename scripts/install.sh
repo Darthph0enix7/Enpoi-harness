@@ -3123,6 +3123,9 @@ copy_profile_tree() { # src dst mode(seed|refresh)
   local src="$1" dst="$2" mode="${3:-seed}" rel d copied=0 last_note hb_interval
   local manifest="$dst/.shipped-files.tsv" want have base ts backup always_copy next_manifest
   local file_hash generated_patterns rel_pattern
+  # Seed mode starts with no destination directory; create it before opening the
+  # temp manifest, or the redirect fails and every shipped-file hash is lost.
+  mkdir -p "$dst" 2>/dev/null || true
   next_manifest="$manifest.tmp.$$"
   : > "$next_manifest" 2>/dev/null || next_manifest=""
   hb_interval="$(heartbeat_interval)"

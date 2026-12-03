@@ -2422,7 +2422,8 @@ describe('serverlocal quarantine', () => {
     writeFileSync(join(src, 'fish', 'ds.fish'), 'function ds; end\n')
     writeFileSync(join(src, 'packages', 'demo', 'index.js'), 'export {}\n')
     writeFileSync(join(src, 'README.md'), '# profile\n')
-    mkdirSync(dst, { recursive: true })
+    // Deliberately do not pre-create dst: seed mode must create it and still
+    // write the shipped-file hash record.
     const script = [
       'export DSH_INSTALL_LIB_ONLY=1',
       '. "$INSTALL_SH" 2>/dev/null',
@@ -2438,6 +2439,9 @@ describe('serverlocal quarantine', () => {
     expect(existsSync(join(dst, 'packages', 'demo', 'index.js'))).toBe(true)
     expect(existsSync(join(dst, 'systemd'))).toBe(false)
     expect(existsSync(join(dst, 'docs', 'serverlocal'))).toBe(false)
+    // The record is the baseline that lets a later update upgrade untouched
+    // shipped files while keeping operator edits (D49).
+    expect(readFileSync(join(dst, '.shipped-files.tsv'), 'utf8')).toContain('\tREADME.md')
   })
 })
 
