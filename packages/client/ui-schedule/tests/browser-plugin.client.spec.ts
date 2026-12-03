@@ -438,7 +438,14 @@ describe('ui-schedule browser half', () => {
         // The roster read is shared: the first click waits for it, later ones reuse it.
         await vi.waitFor(() => expect(startSession).toHaveBeenCalledTimes(calls))
         expect(startSession).toHaveBeenLastCalledWith(undefined, {
-          prompt: dictionary['host.createPrompt'], whenDraftExists: 'append',
+          prompt: dictionary['host.createPrompt'],
+          whenDraftExists: 'replace',
+          starterPrefixes: [
+            dictionary['host.createPrompt'],
+            ...Object.keys(dictionary)
+              .filter(key => key.startsWith('recommend.') && key.endsWith('.prompt'))
+              .map(key => (dictionary as Record<string, string>)[key]),
+          ],
         })
       }
       expect(startSession).toHaveBeenCalledTimes(8)
@@ -474,7 +481,9 @@ describe('ui-schedule browser half', () => {
           panel.onUseRecommendation(prompt)
           calls += 1
           await vi.waitFor(() => expect(startSession).toHaveBeenCalledTimes(calls))
-          expect(startSession).toHaveBeenLastCalledWith(undefined, { prompt, whenDraftExists: 'append' })
+          expect(startSession).toHaveBeenLastCalledWith(undefined, expect.objectContaining({
+            prompt, whenDraftExists: 'replace',
+          }))
         }
       }
       expect(startSession).toHaveBeenCalledTimes(64)
@@ -503,9 +512,9 @@ describe('ui-schedule browser half', () => {
       expect(startSession).not.toHaveBeenCalled()
       deferred.resolve({ ok: true, value: { presets: [{ id: 'creator' }] } })
       await vi.waitFor(() => expect(startSession).toHaveBeenCalledTimes(1))
-      expect(startSession).toHaveBeenLastCalledWith(undefined, {
-        prompt: expect.any(String), whenDraftExists: 'append', agentPreset: 'creator',
-      })
+      expect(startSession).toHaveBeenLastCalledWith(undefined, expect.objectContaining({
+        prompt: expect.any(String), whenDraftExists: 'replace', agentPreset: 'creator',
+      }))
     } finally {
       await fiber.dispose()
       owner()

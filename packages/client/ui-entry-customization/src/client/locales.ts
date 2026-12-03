@@ -4,9 +4,12 @@ export const en = {
   'pin': 'Pin {name} to sidebar',
   install: 'Browse other plugins',
   create: 'Create your plugin',
-  'createPrompt.sidebar': 'Help me create a small plugin: a left sidebar entry. Ask me what it should do, then scaffold, build, mount and test it.',
-  'createPrompt.conversation': 'Help me create a small plugin: a conversation view. Ask me what it should do, then scaffold, build, mount and test it.',
-  'createPrompt.rightbar': 'Help me create a small plugin: a right sidebar entry. Ask me what it should do, then scaffold, build, mount and test it.',
+  'createPrompt.sidebar': 'Create a new left-sidebar plugin that ',
+  'createPrompt.conversation': 'Create a new conversation-view plugin that ',
+  'createPrompt.rightbar': 'Create a new right-sidebar plugin that ',
+  'createPrompt.plugin': 'Create a new plugin that ',
+  'command.plugin.label': 'Create a plugin',
+  'command.plugin.description': 'Switch to Creator and start a new plugin request',
 } as const
 
 /** Chinese counterpart of the entry-customization dictionary. */
@@ -15,20 +18,26 @@ export const zh: Record<keyof typeof en, string> = {
   'pin': '将{name}固定到侧边栏',
   install: '浏览更多插件',
   create: '创建你的插件',
-  'createPrompt.sidebar': '帮我创建一个小插件：一个左侧栏入口。请先问我它应该做什么，然后搭建、构建、挂载并测试它。',
-  'createPrompt.conversation': '帮我创建一个小插件：一个会话视图。请先问我它应该做什么，然后搭建、构建、挂载并测试它。',
-  'createPrompt.rightbar': '帮我创建一个小插件：一个右侧栏入口。请先问我它应该做什么，然后搭建、构建、挂载并测试它。',
-}
+  'createPrompt.sidebar': '创建一个新的左侧栏插件：',
+  'createPrompt.conversation': '创建一个新的会话视图插件：',
+  'createPrompt.rightbar': '创建一个新的右侧栏插件：',
+  'createPrompt.plugin': '创建一个新插件：',
+  'command.plugin.label': '创建插件',
+  'command.plugin.description': '切换到创造模式并开始新的插件请求',
+} satisfies Record<keyof typeof en, string>
 
 /** Japanese copy, checked against the English keys. */
 export const ja = {
   'pinTooltip': '左サイドバーに固定',
   'pin': '{name}をサイドバーに固定',
-  'install': '他のプラグインを探す',
-  'create': 'プラグインを作成',
-  'createPrompt.sidebar': '小さなプラグイン（左サイドバーのエントリ）を作成してください。まず何をするべきか私に質問し、その後スキャフォールド、ビルド、マウント、テストまで行ってください。',
-  'createPrompt.conversation': '小さなプラグイン（会話ビュー）を作成してください。まず何をするべきか私に質問し、その後スキャフォールド、ビルド、マウント、テストまで行ってください。',
-  'createPrompt.rightbar': '小さなプラグイン（右サイドバーのエントリ）を作成してください。まず何をするべきか私に質問し、その後スキャフォールド、ビルド、マウント、テストまで行ってください。',
+  install: '他のプラグインを探す',
+  create: 'プラグインを作成',
+  'createPrompt.sidebar': '新しい左サイドバープラグインを作成してください：',
+  'createPrompt.conversation': '新しい会話ビュープラグインを作成してください：',
+  'createPrompt.rightbar': '新しい右サイドバープラグインを作成してください：',
+  'createPrompt.plugin': '新しいプラグインを作成してください：',
+  'command.plugin.label': 'プラグインを作成',
+  'command.plugin.description': 'クリエイターモードに切り替えて新しいプラグインの依頼を開始',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -37,9 +46,12 @@ export const es = {
   'pin': 'Fijar {name} en la barra lateral',
   install: 'Explorar otros complementos',
   create: 'Crea tu complemento',
-  'createPrompt.sidebar': 'Ayúdame a crear un complemento pequeño: una entrada en la barra lateral izquierda. Pregúntame qué debe hacer y luego créalo, compílalo, móntalo y pruébalo.',
-  'createPrompt.conversation': 'Ayúdame a crear un complemento pequeño: una vista de conversación. Pregúntame qué debe hacer y luego créalo, compílalo, móntalo y pruébalo.',
-  'createPrompt.rightbar': 'Ayúdame a crear un complemento pequeño: una entrada en la barra lateral derecha. Pregúntame qué debe hacer y luego créalo, compílalo, móntalo y pruébalo.',
+  'createPrompt.sidebar': 'Crea un nuevo complemento de barra lateral izquierda que ',
+  'createPrompt.conversation': 'Crea un nuevo complemento de vista de conversación que ',
+  'createPrompt.rightbar': 'Crea un nuevo complemento de barra lateral derecha que ',
+  'createPrompt.plugin': 'Crea un nuevo complemento que ',
+  'command.plugin.label': 'Crear un complemento',
+  'command.plugin.description': 'Cambia al modo Creador e inicia una nueva solicitud de complemento',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -48,9 +60,12 @@ export const fr = {
   'pin': 'Épingler {name} à la barre latérale',
   install: "Parcourir d'autres plugins",
   create: 'Créez votre plugin',
-  'createPrompt.sidebar': 'Aide-moi à créer un petit plugin : une entrée dans la barre latérale gauche. Demande-moi ce qu’il doit faire, puis génère, compile, monte et teste-le.',
-  'createPrompt.conversation': 'Aide-moi à créer un petit plugin : une vue de conversation. Demande-moi ce qu’il doit faire, puis génère, compile, monte et teste-le.',
-  'createPrompt.rightbar': 'Aide-moi à créer un petit plugin : une entrée dans la barre latérale droite. Demande-moi ce qu’il doit faire, puis génère, compile, monte et teste-le.',
+  'createPrompt.sidebar': 'Crée un nouveau plugin de barre latérale gauche qui ',
+  'createPrompt.conversation': 'Crée un nouveau plugin de vue de conversation qui ',
+  'createPrompt.rightbar': 'Crée un nouveau plugin de barre latérale droite qui ',
+  'createPrompt.plugin': 'Crée un nouveau plugin qui ',
+  'command.plugin.label': 'Créer un plugin',
+  'command.plugin.description': 'Passe en mode Créateur et démarre une nouvelle demande de plugin',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -59,9 +74,12 @@ export const de = {
   'pin': '{name} an der Seitenleiste anheften',
   install: 'Durchsuchen Sie andere Plugins',
   create: 'Erstellen Sie Ihr Plugin',
-  'createPrompt.sidebar': 'Hilf mir, ein kleines Plugin zu erstellen: ein Eintrag in der linken Seitenleiste. Frag mich, was es tun soll, und baue, montiere und teste es dann.',
-  'createPrompt.conversation': 'Hilf mir, ein kleines Plugin zu erstellen: eine Konversationsansicht. Frag mich, was es tun soll, und baue, montiere und teste es dann.',
-  'createPrompt.rightbar': 'Hilf mir, ein kleines Plugin zu erstellen: ein Eintrag in der rechten Seitenleiste. Frag mich, was es tun soll, und baue, montiere und teste es dann.',
+  'createPrompt.sidebar': 'Erstelle ein neues Plugin für die linke Seitenleiste, das ',
+  'createPrompt.conversation': 'Erstelle ein neues Plugin für die Konversationsansicht, das ',
+  'createPrompt.rightbar': 'Erstelle ein neues Plugin für die rechte Seitenleiste, das ',
+  'createPrompt.plugin': 'Erstelle ein neues Plugin, das ',
+  'command.plugin.label': 'Plugin erstellen',
+  'command.plugin.description': 'Wechsle in den Erstellermodus und beginne eine neue Plugin-Anfrage',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -70,9 +88,12 @@ export const ru = {
   'pin': 'Закрепить {name} на боковой панели',
   install: 'Просмотрите другие плагины',
   create: 'Создайте свой плагин',
-  'createPrompt.sidebar': 'Помоги мне создать небольшой плагин: запись на левой боковой панели. Спроси, что он должен делать, затем создай, собери, подключи и проверь его.',
-  'createPrompt.conversation': 'Помоги мне создать небольшой плагин: представление диалога. Спроси, что он должен делать, затем создай, собери, подключи и проверь его.',
-  'createPrompt.rightbar': 'Помоги мне создать небольшой плагин: запись на правой боковой панели. Спроси, что он должен делать, затем создай, собери, подключи и проверь его.',
+  'createPrompt.sidebar': 'Создай новый плагин для левой боковой панели, который ',
+  'createPrompt.conversation': 'Создай новый плагин вида диалога, который ',
+  'createPrompt.rightbar': 'Создай новый плагин для правой боковой панели, который ',
+  'createPrompt.plugin': 'Создай новый плагин, который ',
+  'command.plugin.label': 'Создать плагин',
+  'command.plugin.description': 'Переключиться в режим создателя и начать новый запрос плагина',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -81,7 +102,10 @@ export const pt = {
   'pin': 'Fixar {name} na barra lateral',
   install: 'Procure outros plug-ins',
   create: 'Crie seu plug-in',
-  'createPrompt.sidebar': 'Ajude-me a criar um pequeno plugin: uma entrada na barra lateral esquerda. Pergunte o que ele deve fazer e depois crie, compile, monte e teste.',
-  'createPrompt.conversation': 'Ajude-me a criar um pequeno plugin: uma visualização de conversa. Pergunte o que ele deve fazer e depois crie, compile, monte e teste.',
-  'createPrompt.rightbar': 'Ajude-me a criar um pequeno plugin: uma entrada na barra lateral direita. Pergunte o que ele deve fazer e depois crie, compile, monte e teste.',
+  'createPrompt.sidebar': 'Crie um novo plugin de barra lateral esquerda que ',
+  'createPrompt.conversation': 'Crie um novo plugin de visualização de conversa que ',
+  'createPrompt.rightbar': 'Crie um novo plugin de barra lateral direita que ',
+  'createPrompt.plugin': 'Crie um novo plugin que ',
+  'command.plugin.label': 'Criar um plugin',
+  'command.plugin.description': 'Mude para o modo Criador e inicie uma nova solicitação de plugin',
 } satisfies Record<keyof typeof en, string>

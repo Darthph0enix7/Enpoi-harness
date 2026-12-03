@@ -1193,7 +1193,8 @@ describe('ui-agent-preset apply', () => {
     expect(section.startCreatorDraft).toBeDefined()
     expect(seat.hooks.agentPresetSeat.getSnapshot().current).toBe('cordis')
     expect(uiWorkspace.starts).toEqual([{ workspaceId: undefined, options: {
-      clearPreviousDraft: false, agentPreset: 'cordis', prompt: zh.creatorStarterPrompt,
+      agentPreset: 'cordis', prompt: zh.creatorStarterPrompt,
+      whenDraftExists: 'replace', starterPrefixes: [zh.creatorStarterPrompt],
     } }])
 
     // A cross-screen stage carries the introduce cue; the chip acknowledges
@@ -1232,7 +1233,8 @@ describe('ui-agent-preset apply', () => {
     await section.load()
     section.startCreatorDraft?.()
     expect(uiWorkspace.starts).toEqual([{ workspaceId: undefined, options: {
-      clearPreviousDraft: false, agentPreset: 'cordis', prompt: zh.creatorStarterPrompt,
+      agentPreset: 'cordis', prompt: zh.creatorStarterPrompt,
+      whenDraftExists: 'replace', starterPrefixes: [zh.creatorStarterPrompt],
     } }])
 
     // Navigation opens another blank for Creator, so the Standard main blank is neither staged nor switched.

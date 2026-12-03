@@ -118,6 +118,37 @@ export function apply(ctx: ClientContext): void {
   }
   ctx.effect(() => ctx.locale.register(MANAGER_NS, managerDictionaries), 'ui-schedule: manager dictionaries')
   const t = ctx.locale.bind(MANAGER_NS)
+  // The /automation command lives on the same Creator hand-off as the page's
+  // New button; it is available only while the catalog's access block installs
+  // that hand-off. Trailing text is appended to the starter and sent.
+  let startAutomationStarter: ((prompt: string, submit: boolean) => void) | undefined
+  ctx.inject(['commandUi'], (scope: ClientContext) => {
+    const registry = scope.get('commandUi') as unknown as {
+      register(contribution: {
+        name: string
+        label(): string
+        description(): string
+        available(session: { sessionId: string }): boolean
+        ui: { kind: 'action'; acceptsArguments?: boolean; run(session: { sessionId: string }, args?: string): void }
+      }): () => void
+    } | undefined
+    if (registry === undefined) return
+    scope.effect(() => registry.register({
+      name: 'automation',
+      label: () => t('command.automation.label'),
+      description: () => t('command.automation.description'),
+      available: () => startAutomationStarter !== undefined,
+      ui: {
+        kind: 'action',
+        acceptsArguments: true,
+        run: (_session, args) => {
+          const base = t('host.createPrompt')
+          const request = args?.trim() ?? ''
+          startAutomationStarter?.(request === '' ? base : `${base}${request}`, request !== '')
+        },
+      },
+    }), 'ui-schedule: /automation command')
+  })
   ctx.effect(() => ctx.sidebarRightTabs.register(scheduleTaskDefinition(t)), 'ui-schedule: task tab type')
   // The created task is a Turn-level element, not a Tool-group row: the Turn
   // Definition publishes the settled result and the tail list entry below
@@ -247,20 +278,32 @@ export function apply(ctx: ClientContext): void {
       return rosterRead
     }
     void createRosterRead()
-    const openWithPrompt = (preset: string | undefined, prompt: string): void => {
+    // The generic starter and every built-in example are OUR drafts, so a blank
+    // Creator Session holding one can be replaced rather than abandoned.
+    const starterPrefixes = (): string[] => [
+      t('host.createPrompt'),
+      ...(Object.keys(managerEn) as TaskManagerKey[])
+        .filter(key => key.startsWith('recommend.') && key.endsWith('.prompt'))
+        .map(key => t(key)),
+    ]
+    const openWithPrompt = (preset: string | undefined, prompt: string, submit: boolean): void => {
       ctx.uiWorkspace.startSession(undefined, {
         prompt,
-        whenDraftExists: 'append',
+        whenDraftExists: 'replace',
+        starterPrefixes: starterPrefixes(),
+        ...(submit ? { submitAfterInitialize: true } : {}),
         ...(preset === undefined ? {} : { agentPreset: preset }),
       })
     }
-    const startWithPrompt = (prompt: string): void => {
+    const startWithPrompt = (prompt: string, submit = false): void => {
       if (rosterSettled) {
-        openWithPrompt(rosterPreset, prompt)
+        openWithPrompt(rosterPreset, prompt, submit)
         return
       }
-      void createRosterRead().then((preset) => { openWithPrompt(preset, prompt) })
+      void createRosterRead().then((preset) => { openWithPrompt(preset, prompt, submit) })
     }
+    startAutomationStarter = (prompt, submit) => { startWithPrompt(prompt, submit) }
+    yield () => { startAutomationStarter = undefined }
     yield ctx.slots.inject('main', () => ctx.slots.register({
       name: 'main',
       key: PANEL_ID,

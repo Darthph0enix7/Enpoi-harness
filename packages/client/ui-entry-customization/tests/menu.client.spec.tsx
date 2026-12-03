@@ -234,11 +234,20 @@ describe('More menu registrations', () => {
     ['zh', 'sidebar.right.tab.guide.actions', zh['createPrompt.rightbar']],
   ] as const)('starts a %s Creator draft from %s', async (language, seat, prompt) => {
     const b = await bench(language)
+    const dictionary = language === 'zh' ? zh : en
     fireEvent.click(within(b.view.getByRole('menu', { name: seat }))
       .getByRole('menuitem', { name: language === 'zh' ? '创建你的插件' : 'Create your plugin' }))
     await act(async () => { await Promise.resolve() })
     expect(b.startSession).toHaveBeenCalledExactlyOnceWith(undefined, {
-      agentPreset: 'cordis', prompt, whenDraftExists: 'append',
+      agentPreset: 'cordis',
+      prompt,
+      whenDraftExists: 'replace',
+      starterPrefixes: [
+        dictionary['createPrompt.plugin'],
+        dictionary['createPrompt.sidebar'],
+        dictionary['createPrompt.conversation'],
+        dictionary['createPrompt.rightbar'],
+      ],
     })
   })
 

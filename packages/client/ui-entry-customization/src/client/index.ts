@@ -53,6 +53,58 @@ export function apply(ctx: Context): void {
     }
     return 'creator'
   }
+  // A starter draft is a short editable prefix for a fresh Creator session. It
+  // replaces the target's draft (never appends) and leaves a person's unsent
+  // draft alone by declaring which prefixes belong to these starters.
+  const starterPrefixes = (): string[] => [
+    t('createPrompt.plugin'),
+    t('createPrompt.sidebar'),
+    t('createPrompt.conversation'),
+    t('createPrompt.rightbar'),
+  ]
+  const startPluginDraft = (prompt: string, submit: boolean): void => {
+    void resolveAuthoringPreset(ctx).then((agentPreset) => {
+      if (agentPreset === undefined) return
+      ctx.uiWorkspace.startSession(undefined, {
+        agentPreset,
+        prompt,
+        whenDraftExists: 'replace',
+        starterPrefixes: starterPrefixes(),
+        ...(submit ? { submitAfterInitialize: true } : {}),
+      })
+    })
+  }
+  // The /plugin command maps to the same creator flow; trailing text becomes the
+  // request and is sent, while a bare /plugin only prefills the editable prefix.
+  const registerPluginCommand = (scope: Context): void => {
+    const registry = scope.get('commandUi') as unknown as {
+      register(contribution: {
+        name: string
+        label(): string
+        description(): string
+        available(session: { sessionId: string }): boolean
+        ui: { kind: 'action'; acceptsArguments?: boolean; run(session: { sessionId: string }, args?: string): void }
+      }): () => void
+    } | undefined
+    if (registry === undefined) return
+    scope.effect(() => registry.register({
+      name: 'plugin',
+      label: () => t('command.plugin.label'),
+      description: () => t('command.plugin.description'),
+      available: () => true,
+      ui: {
+        kind: 'action',
+        acceptsArguments: true,
+        run: (_session, args) => {
+          const base = t('createPrompt.plugin')
+          const request = args?.trim() ?? ''
+          startPluginDraft(request === '' ? base : `${base}${request}`, request !== '')
+        },
+      },
+    }), 'entry-customization: /plugin command')
+  }
+  ctx.inject(['commandUi'], registerPluginCommand)
+
   const injected = (region: EntryRegion): EntryMenuInjected => ({
     region,
     hooks: { pluginNavigation },
@@ -64,12 +116,7 @@ export function apply(ctx: Context): void {
       ctx.get('productAnalytics')?.track('more_menu_item_click', { region, action: 'create_plugin' })
       // The authoring seat is a role, not an id: upstream ships `cordis`, this
       // fork ships `creator`, and a deployment may mark its own declaration.
-      void resolveAuthoringPreset(ctx).then((agentPreset) => {
-        if (agentPreset === undefined) return
-        ctx.uiWorkspace.startSession(undefined, {
-          agentPreset, prompt: t(`createPrompt.${region}`), whenDraftExists: 'append',
-        })
-      })
+      startPluginDraft(t(`createPrompt.${region}`), false)
     },
   })
   ctx.slots.inject('sidebar.panellist.actions', () => ctx.slots.register({

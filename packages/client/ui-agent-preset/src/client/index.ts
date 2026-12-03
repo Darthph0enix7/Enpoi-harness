@@ -227,10 +227,12 @@ export function apply(ctx: ClientContext): void {
         ?? 'creator'
       const listed = mainBlank()?.projectionValues?.agentPreset
       if (typeof listed !== 'string' || listed === authoringId) (mainBlankSeat() ?? unboundSeat).stage(authoringId, true)
+      const prompt = ctx.locale.bind('settings.agentPreset')('creatorStarterPrompt')
       scope.uiWorkspace.startSession(undefined, {
-        clearPreviousDraft: false,
         agentPreset: authoringId,
-        prompt: ctx.locale.bind('settings.agentPreset')('creatorStarterPrompt'),
+        prompt,
+        whenDraftExists: 'replace',
+        starterPrefixes: [prompt],
       })
     }
 
