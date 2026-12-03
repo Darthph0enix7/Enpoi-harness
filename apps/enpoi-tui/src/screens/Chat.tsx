@@ -3560,6 +3560,32 @@ export function Chat({
     void runExternalCommand('plan', on ? '' : ' off')
   }
 
+  /**
+   * Prefill a Creator session for the `/plugin` and `/automation` starters.
+   * A started conversation gets a fresh session first (the Host locks a
+   * session's preset after its first turn); an empty one is switched in place.
+   * The request lands in the composer, matching the Web's starter behaviour.
+   */
+  const startAuthoringDraft = (prompt: string): void => {
+    void (async () => {
+      const presets = await channel.listPresets()
+      const authoring = presets.find(preset => preset.id === 'creator')?.id
+        ?? presets.find(preset => preset.id === 'cordis')?.id
+      if (authoring === undefined) {
+        channel.notify(t('preset-roster-missing'), { color: 'warning', timeoutMs: 4000 })
+        return
+      }
+      if (channel.rows.length > 0) {
+        const opened = await channel.newSession()
+        if (!opened) return
+      }
+      const switched = await channel.switchPreset(authoring)
+      if (!switched) return
+      pendingFillRef.current = String(channel.agentId)
+      setHistoryFill(prompt)
+    })()
+  }
+
   const runCommand = (
     name: string,
     rawInput = '',
@@ -4442,11 +4468,31 @@ export function Chat({
         void collectMigrateRows().then(setMigrateRows)
         return true
       }
-      case 'plugin': {
-        // Plugin diagnostics (C-070): trust banner first, then descriptor /
-        // grant matrix / ledger tail — or validate+negotiate for
-        // `/plugin check <path>` (rawInput carries the subcommand).
+      case 'automation': {
         setHelpOpen(false)
+        startAuthoringDraft(`${t('automation-create-prefix')}${rawInput.trim()}`)
+        return true
+      }
+      case 'plugin': {
+        // Free text (and the bare command) is a Creator starter; the
+        // management verbs keep their report/flow forms below. `/plugin panel`
+        // opens the side panel that the bare command used to open.
+        setHelpOpen(false)
+        const pluginArg = rawInput.trim()
+        const pluginVerb = pluginArg.split(/\s+/u)[0]?.toLowerCase() ?? ''
+        const PLUGIN_MANAGE_VERBS = new Set(['install', 'remove', 'uninstall', 'enable', 'disable', 'list', 'info', 'check', 'diagnostics', 'panel'])
+        if (pluginArg === '' || !PLUGIN_MANAGE_VERBS.has(pluginVerb)) {
+          startAuthoringDraft(`${t('plugin-create-prefix')}${pluginArg}`)
+          return true
+        }
+        if (pluginVerb === 'panel') {
+          if (pluginPanelServiceAvailable(channel) && sidePanel.available && sidePanel.enabledPanelIds.includes('plugins')) {
+            sidePanel.openPanel('plugins', { focus: true })
+            return true
+          }
+          pushPluginReport('')
+          return true
+        }
         // `/plugin install <spec>` is the one form that needs a flow of its own
         // (C-4). Anything else — and any launch whose entry has no service to
         // install through — falls through to the read-only report below.
@@ -4457,14 +4503,6 @@ export function Chat({
         // the read-only report below.
         if (startPluginManage(rawInput)) return true
         if (startPluginInstall(rawInput)) return true
-        // No subcommand → open the plugins side panel whenever split mode is
-        // available (opening the sidebar if collapsed); narrow/inline terminals,
-        // a host without the profile plugin service, and `/plugin list` keep the
-        // transcript text report.
-        if (rawInput.trim() === '' && pluginPanelServiceAvailable(channel) && sidePanel.available && sidePanel.enabledPanelIds.includes('plugins')) {
-          sidePanel.openPanel('plugins', { focus: true })
-          return true
-        }
         // The bundle/row half comes from the host plugin service, so the
         // report is async (the `/agents` case reads the same way). `pushLocal`
         // writes the CURRENTLY bound session, and a resume or `/new` can land

@@ -125,7 +125,8 @@ export const LOCAL_COMMANDS: LocalCommand[] = [
   { name: 'hooks', description: 'Show hooks status' },
   { name: 'mcp', description: 'Show MCP status' },
   { name: 'skills', description: 'List available skills' },
-  { name: 'plugin', description: 'Open the plugins panel to manage plugins; `list`/`info` inspect entries, `diagnostics` prints the full report' },
+  { name: 'plugin', description: 'Create a plugin with the Creator agent; `panel` opens the plugins panel and `install`/`list`/`info`/`diagnostics` keep their management forms' },
+  { name: 'automation', description: 'Create an automation task with the Creator agent (prefills a new Creator session)' },
   { name: 'update', description: 'Check for a Host update; view release notes, prepare or apply it' },
   { name: 'feedback', description: 'Send feedback about this session (Host collector)' },
   // Skills are discovered through the DSH registry and added at runtime.
@@ -212,6 +213,10 @@ const LOCAL_COMMAND_REQUIREMENTS: ReadonlyMap<string, LocalCommandRequirement> =
   ['new', 'any'], ['clear', 'any'], ['status', 'any'], ['version', 'any'], ['web', 'any'], ['cost', 'any'], ['tokens', 'any'], ['usage', 'any'],
   ['settings', 'any'], ['star', 'any'], ['doctor', 'any'], ['help', 'any'], ['tips', 'any'],
   ['capabilities', 'any'], ['fleet', 'any'], ['toolgroups', 'any'], ['files', 'any'], ['whiteboard', 'any'],
+  // These Creator starters are client-side: they switch the preset and
+  // prefill the composer, so every bound Host offers them. /plugin's panel and
+  // management subcommands stay Host-backed (the case guards a missing service).
+  ['plugin', 'any'], ['automation', 'any'],
   ['exit', 'any'], ['quit', 'any'], ['q', 'any'], ['theme', 'any'], ['lang', 'any'],
   ['activity', 'any'], ['thinking', 'any'], ['vim', 'any'], ['terminal-setup', 'any'],
   ['connect', 'any'], ['update', 'any'], ['feedback', 'any'], ['export', 'any'], ['panel', 'any'],
@@ -230,10 +235,6 @@ const LOCAL_COMMAND_REQUIREMENTS: ReadonlyMap<string, LocalCommandRequirement> =
   // /trace opens on every backend; one without trajectory data shows the
   // unsupported state (channel.trajectorySource() decides, not this table).
   ['trace', 'any'],
-  // /plugin reads DSH-side services (the plugin-host row and the profile
-  // plugin service), so it stays on the `dsh` default: stated here rather than
-  // inherited from the unlisted fallback.
-  ['plugin', 'dsh'],
   // /team switches the DSH profile's Agent Teams bundle through the same
   // service; another kernel must not rewrite the DSH profile.
   ['team', 'dsh'],

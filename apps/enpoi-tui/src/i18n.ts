@@ -553,6 +553,8 @@ const dict = {
   'activity-current-marker': { zh: '  ← 当前', en: '  ← current' },
   'activity-usage': { zh: '用法：/activity | /activity frames <名> | /activity status', en: 'Usage: /activity | /activity frames <name> | /activity status' },
   'preset-current': { zh: '当前 preset  {{name}}', en: 'Current preset  {{name}}' },
+  'plugin-create-prefix': { zh: '创建一个新插件：', en: 'Create a new plugin that ' },
+  'automation-create-prefix': { zh: '创建一个自动化任务：', en: 'Create an automation task that ' },
   'supervisor-recent': { zh: '最近会话', en: 'Recent' },
   'supervisor-recent-new-refused': { zh: '先从左侧选择一个工作区，再新建会话', en: 'Pick a workspace on the rail first, then start a session' },
   'plan-chip': { zh: '计划', en: 'plan' },
