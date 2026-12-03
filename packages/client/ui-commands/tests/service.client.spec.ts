@@ -472,6 +472,20 @@ describe('candidates', () => {
       expect(source.matchSpace!(proj('s1'), '/file')).toBeUndefined()
     })
 
+
+    it('an action contribution that accepts arguments runs on an argued line with its trailing text', async () => {
+      const run = vi.fn()
+      const { command, source, mint, warm } = await bench({ commands: () => Promise.resolve({ commands: SHIPPED }) })
+      command.register({
+        ...fileContribution(),
+        ui: { kind: 'action', acceptsArguments: true, run },
+      })
+      mint('s1')
+      await warm(proj('s1'))
+      expect(await source.matchEnter!(proj('s1'), '/file show it', new AbortController().signal, { attachments: 0 }))
+        .toBe('handled')
+      expect(run).toHaveBeenCalledExactlyOnceWith(proj('s1'), 'show it')
+    })
     it('a built-in claim shows the localized token and submits the catalog name', async () => {
       const { source, warm, executeCalls } = await bench({ commands: () => Promise.resolve({ commands: SHIPPED }) })
       await warm(proj('s1'))

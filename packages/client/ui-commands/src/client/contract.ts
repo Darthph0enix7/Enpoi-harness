@@ -77,10 +77,19 @@ export interface PopupSelectSpec {
 export interface ActionSpec {
   readonly kind: 'action'
   /**
+   * Whether this action also accepts a typed argument line
+   * (`/name some text`). When true, Enter with trailing text invokes the
+   * action instead of falling through to the Host, and the text reaches
+   * {@link run}. When false or absent, only the bare token invokes it.
+   */
+  readonly acceptsArguments?: boolean
+  /**
    * Run the action for one session.
    * @param session - the ClientSessionContext captured at invocation.
+   * @param args - the trimmed argument text after the token, when
+   * {@link acceptsArguments} is true and the invocation was argued.
    */
-  run(session: ClientSessionContext): void
+  run(session: ClientSessionContext, args?: string): void
 }
 
 /** The UI behavior of a contribution or decoration. */

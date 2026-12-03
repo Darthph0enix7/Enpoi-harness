@@ -336,8 +336,18 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
     }
     const contribution = this.live.contributions.get(typedName)
     if (contribution !== undefined && contribution.available(session)) {
-      if (!bare) return undefined
+      const acceptsArguments = contribution.ui.kind === 'action' && contribution.ui.acceptsArguments === true
+      if (!bare && !acceptsArguments) return undefined
       if (envelope.attachments > 0 && contribution.ui.kind !== 'action') refuseAttachments()
+      if (acceptsArguments && !bare) {
+        // Argued action: take the whole line out of the composer, then hand the
+        // trailing text to the action (the leading token is not part of it).
+        const args = trimmed.slice(token.length).trim()
+        this.clearDraft(session.sessionId)
+        if (args === '') contribution.ui.run(session)
+        else contribution.ui.run(session, args)
+        return 'handled'
+      }
       this.invoke(typedName, contribution.ui, session, { via: 'enter', token })
       return 'handled'
     }
@@ -378,8 +388,12 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
     segment: TokenSegment,
   ): void {
     if (ui.kind === 'action') {
+      // Menu picks remove only the token, so the trailing text (if the action
+      // accepts arguments) is the argument line; Enter already cleared it.
       this.consumeVia(session.sessionId, segment)
-      ui.run(session)
+      const args = ui.acceptsArguments === true ? this.takeRemainingDraft(session.sessionId) : undefined
+      if (args === undefined) ui.run(session)
+      else ui.run(session, args)
       return
     }
     const actx = this.scopeFor(session.sessionId)
@@ -486,6 +500,26 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
         ? { kind: 'span', span: segment.span }
         : { kind: 'bare-token', token: segment.token },
     })
+  }
+
+  /** Clear one session's draft after an argued action consumed the whole line. */
+  private clearDraft(id: SessionId): void {
+    const actx = this.scopeFor(id)
+    const conversation = actx?.get('conversation')
+    if (actx === undefined || conversation === undefined) return
+    conversation.input.for?.(actx)?.setDraft?.('')
+  }
+
+  /** Read (and clear) the trailing draft text a menu pick left after its token. */
+  private takeRemainingDraft(id: SessionId): string | undefined {
+    const actx = this.scopeFor(id)
+    const conversation = actx?.get('conversation')
+    if (actx === undefined || conversation === undefined) return undefined
+    const input = conversation.input.for?.(actx)
+    const text = input?.state?.getSnapshot()?.draft?.trim()
+    if (text === undefined || text === '') return undefined
+    input?.setDraft?.('')
+    return text
   }
 
   /** Route an admission failure to the session's composer notice channel (scope gone = attempt died with it). */
