@@ -1,0 +1,57 @@
+╭─────────────────────────────────────────────────────────────╮
+│   Enpoi Harness — System Installer                          │
+│   Channel: stable                                           │
+╰─────────────────────────────────────────────────────────────╯
+
+[1/6] Detecting platform & environment
+  ✓ Platform: linux/x64 (Ubuntu 24.04.4 LTS)
+  ✓ Prefix: /tmp/opencode/r2/A/prefix (zero sudo)
+
+[2/6] Preparing Node.js runtime & Corepack
+  ✓ Node.js: /data/enpoi-merge-20261127/toolchain/node-v24.22.3-linux-x64/bin/node (PATH)
+  ⏳ Enabling pnpm via corepack...  ✓ Enabling pnpm via corepack (0s)
+  ✓ Corepack pnpm: 11.28.5
+
+[3/6] Fetching release archive (stable)
+  ℹ resolving the release commit…
+  ✓ release commit resolved (1s)
+  ⏳ Fetching prebuilt release (linux-x64, parallel)...  ⏳ Fetching prebuilt release (linux-x64, parallel): [░░░░░░░░░░░░] 0% · 0.0/264.8 MB · 0.0 MB/s (1s)
+  ⏳ Fetching prebuilt release (linux-x64, parallel): [████░░░░░░░░] 33% · 89.0/264.8 MB · 3.0 MB/s (31s)
+  ⏳ Fetching prebuilt release (linux-x64, parallel): [████████░░░░] 64% · 170.0/264.8 MB · 2.9 MB/s (61s)
+  ⏳ Fetching prebuilt release (linux-x64, parallel): [████████████] 98% · 261.1/264.8 MB · 2.9 MB/s (91s)
+  ✓ Fetching prebuilt release (linux-x64, parallel) (94s)
+  ℹ prebuilt: verifying checksum (264 MiB)…
+  ✓ prebuilt: checksum verified (1s)
+  ⏳ Unpacking prebuilt release (264 MiB)...  ✓ Unpacking prebuilt release (264 MiB) (9s)
+  ✓ Prebuilt release v0.1.7-enpoi.2.134 installed (linux-x64)
+  ✓ Target version: 0.1.7-enpoi.2.134 (prebuilt release)
+
+[4/6] Building core harness & dependencies
+  ✓ Prebuilt tree installed (no build required)
+
+[5/6] Configuring Enpoi profile & plugins
+  ⏳ Installing Enpoi profile dependencies (pnpm install)...  … still working: Installing Enpoi profile dependencies (pnpm install) (15s)
+  ✓ Installing Enpoi profile dependencies (pnpm install) (26s)
+  ⏳ Verifying Enpoi profile plugins...  ✓ Verifying Enpoi profile plugins (3s)
+
+[6/6] Configuring CLI shims & shell environment
+  ✓ Installed launcher: /tmp/opencode/r2/A/bin/dsh, /tmp/opencode/r2/A/bin/ds
+  ✓ System self-check passed
+  ℹ tailnet: peer exposure skipped (DSH_NO_TAILNET=1 or --no-tailnet)
+
+╭─────────────────────────────────────────────────────────────╮
+│   Enpoi Harness successfully installed!                     │
+│                                                             │
+│   Version:   0.1.7-enpoi.2.134 (stable)                     │
+│   Location:  /tmp/opencode/r2/A/prefix                      │
+│   Commands:  dsh, ds                                        │
+│   Duration:  3m04s                                          │
+│   Log:       /tmp/opencode/r2/A/prefix/logs/install.log     │
+│                                                             │
+│   Quick Start:                                              │
+│     dsh web      Start the local web UI                     │
+│     dsh doctor   Check system diagnostics                   │
+│     dsh update   Update harness to latest version           │
+╰─────────────────────────────────────────────────────────────╯
+
+  ! Note: Add /tmp/opencode/r2/A/bin to your PATH (restart your shell, or source its startup file: ~/.profile, ~/.bashrc, ~/.zshrc, or fish config)

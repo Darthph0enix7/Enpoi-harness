@@ -1553,7 +1553,7 @@ The package also serves the six `terminal_*` tools from Web sidebar terminals. `
 
 ### `create_goal`
 
-Create a persisted goal that keeps this session working across automatic continuation rounds. Use it when the direct human request is a long-running objective, even if the user did not say "goal"; not for single-turn work.
+Create a persisted goal that keeps this session working across automatic continuation rounds. Use it only when the direct human explicitly asks for an autonomous, long-running goal that should continue across turns (for example "keep working until it is done", "work autonomously", or "set a goal"). Never infer a goal from an ordinary request, however large or multi-step it looks. Not for single-turn work.
 
 ```json
 {
@@ -1561,7 +1561,7 @@ Create a persisted goal that keeps this session working across automatic continu
   "properties": {
     "objective": {
       "type": "string",
-      "description": "The concrete completion objective inferred from the direct human request."
+      "description": "The concrete completion objective stated by the direct human request."
     },
     "max_goal_rounds": {
       "type": "number",

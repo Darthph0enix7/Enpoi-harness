@@ -163,8 +163,8 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-update-check": {
-      "sourceInputs": "21fc4588a4b0f2b80329f725928d853b6bcc29bdcbe9a0f357833e02209f0654",
-      "outputSha": "f58750841b76678945fa2d4d6124f80f03d2dabdf9c23ec52fb1edc48797fb2b",
+      "sourceInputs": "c22fad95e9d27274c2f3244b202552f9162c7c7b06e886bb7ce1e0f23fb3d06d",
+      "outputSha": "d06ff18de9776e84dcdd0771a837e4ba6bd038ec00fc41355feba42d87baa32f",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-verify-gate": {

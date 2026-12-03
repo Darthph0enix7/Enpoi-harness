@@ -1,0 +1,106 @@
+{
+ "default": {
+  "provider": "cliproxyapi",
+  "model": "claude-sonnet-5-5",
+  "reasoningEffort": "medium"
+ },
+ "routableProviders": [
+  "opencode-go",
+  "opencode",
+  "minimax",
+  "deepseek",
+  "openrouter",
+  "huggingface",
+  "freellmapi",
+  "kilo",
+  "cliproxyapi",
+  "commandcode"
+ ],
+ "failures": [],
+ "groups": [
+  {
+   "id": "opencode-go",
+   "name": "OpenCode Go",
+   "models": [
+    {
+     "id": "deepseek-v4.1-flash",
+     "name": "DeepSeek V4.1 Flash",
+     "contextWindow": 1000000,
+     "contextWindowSource": "configured",
+     "maxTokens": 384000,
+     "maxTokensSource": "configured",
+     "defaultMaxTokens": 384000,
+     "inputModalities": [
+      "text",
+      "image"
+     ],
+     "tools": true,
+     "reasoning": {
+      "efforts": [
+       {
+        "id": "low",
+        "name": "Low"
+       },
+       {
+        "id": "high",
+        "name": "High"
+       },
+       {
+        "id": "max",
+        "name": "Max"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "kilo",
+   "name": "Kilo Gateway",
+   "models": [
+    {
+     "id": "particle-ai/particle-1:free",
+     "name": "Particle AI: Particle-1 (free)",
+     "contextWindow": 1048576,
+     "contextWindowSource": "configured",
+     "maxTokens": 943718,
+     "maxTokensSource": "configured",
+     "defaultMaxTokens": 943718,
+     "inputModalities": [
+      "text",
+      "image"
+     ],
+     "tools": true,
+     "reasoning": {
+      "efforts": [
+       {
+        "id": "minimal",
+        "name": "Minimal"
+       },
+       {
+        "id": "low",
+        "name": "Low"
+       },
+       {
+        "id": "medium",
+        "name": "Medium"
+       },
+       {
+        "id": "high",
+        "name": "High"
+       },
+       {
+        "id": "xhigh",
+        "name": "Xhigh"
+       },
+       {
+        "id": "max",
+        "name": "Max"
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}

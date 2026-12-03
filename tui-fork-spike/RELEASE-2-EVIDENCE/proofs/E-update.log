@@ -1,0 +1,88 @@
+
+[1/9] environment: existing install under /tmp/opencode/r2/B2/prefix
+  ℹ cleanup: sweeping experimental updater residue…
+  cleanup: no experimental updater residue (0s)
+
+[2/9] source: stable channel archive
+  ℹ resolving the release commit…
+  ✓ release commit resolved (0s)
+  ⏳ Fetching prebuilt release (linux-x64, parallel)...  ✗ Fetching prebuilt release (linux-x64, parallel) failed (exit code 2, 0s)
+
+Last 15 lines of log (/tmp/opencode/r2/B2/prefix/logs/install.log):
+─────────────────────────────────────────────────────────────────
+dsh-install: retention: kept 3 version tree(s) (K=3); pruned 0
+dsh-install: pruned 2 stale update artifact(s)
+=================================================================
+dsh-install session: 2026-12-03T22:20:58Z
+channel: stable, os/arch: linux/x64 (Ubuntu 24.04.4 LTS)
+=================================================================
+dsh-install: cleanup: no experimental updater residue found
+dsh-install: update: active 0.2.3-enpoi.2.2 on the stable channel
+dsh-install: update strategy: full prebuilt release (delta strategy disabled; set DSH_DELTA=1 or pass --delta to enable the archived delta path)
+dsh-install: prebuilt: fetching dsh-harness-0.2.3-enpoi.2.3-linux-x64.tar.gz
+dsh-install: prebuilt: downloading with parallel chunk engine (Node.js)
+
+--- START: Fetching prebuilt release (linux-x64, parallel) (dir: /tmp/opencode/r2/B2/prefix) ---
+
+--- END: Fetching prebuilt release (linux-x64, parallel) (exit: 2) ---
+─────────────────────────────────────────────────────────────────
+
+  ⏳ Downloading prebuilt harness (linux-x64)...  ⏳ Downloading prebuilt harness (linux-x64): 201 MB (0s)
+  ✓ Downloading prebuilt harness (linux-x64) (0s)
+  ℹ prebuilt: verifying checksum (441 MiB)…
+  ✓ prebuilt: checksum verified (2s)
+  ⏳ Unpacking prebuilt release (441 MiB)...  ✓ Unpacking prebuilt release (441 MiB) (16s)
+  ✓ Prebuilt release v0.2.3-enpoi.2.3 installed (linux-x64)
+
+[3/9] pnpm: corepack
+  ⏳ Pinning pnpm 11.28.5 (corepack)...  ✓ Pinning pnpm 11.28.5 (corepack) (0s)
+  ✓ pnpm pinned to 11.28.5
+
+[4/9] dependencies and build: prebuilt release (no local build)
+
+[5/9] transport: full prebuilt install (unpack + atomic switch)
+  ℹ installing the prebuilt tree (finalize + atomic switch prep)…
+  ✓ Prebuilt tree installed (no build required)
+
+[6/9] profile: web
+  ℹ refreshing profile: fetch → copy → merges → pairings
+
+[7/9] home, dependencies and migrations
+  ✓ Profile dependencies up to date (cached)
+  ⏳ Verifying Enpoi profile plugins...  ✓ Verifying Enpoi profile plugins (2s)
+
+[8/9] switch, service and backfill
+  ℹ switch: current → 0.2.3-enpoi.2.3 (atomic symlink replace)
+  ✓ current → 0.2.3-enpoi.2.3
+  ℹ tailnet: peer exposure skipped (DSH_NO_TAILNET=1 or --no-tailnet)
+  ℹ backfill: projection status and run
+  ℹ projection backfill: no script present; skipping
+
+[9/9] self-check
+  ℹ self-check: CLI version/help, profile smoke, error audit
+  ✓ self-check passed
+  ℹ health: post-update proof (identity, service, profile, shim)
+  health: identity PASS — current=0.2.3-enpoi.2.3 marker=0.2.3-enpoi.2.3 state=0.2.3-enpoi.2.3 cli=0.2.3-enpoi.2.3 (stable, commit 487ec73)
+  health: service  skipped
+  health: profile  PASS (/tmp/opencode/r2/B2/home/profiles/web)
+  health: shim     PASS (/tmp/opencode/r2/B2/bin/dsh --version)
+  health: PASS
+  ℹ retention: pruning old version 0.1.7-enpoi.2.134 (K=3)…
+  ✓ retention: pruned 0.1.7-enpoi.2.134 (freed 1.2G) (2s)
+
+╭─────────────────────────────────────────────────────────────╮
+│   Enpoi Harness successfully updated!                       │
+│                                                             │
+│   Version:   0.2.3-enpoi.2.3 (stable)                       │
+│   Location:  /tmp/opencode/r2/B2/prefix                     │
+│   Commands:  dsh, ds                                        │
+│   Duration:  41s                                            │
+│   Log:       /tmp/opencode/r2/B2/prefix/logs/install.log    │
+│                                                             │
+│   Quick Start:                                              │
+│     dsh web      Start the local web UI                     │
+│     dsh doctor   Check system diagnostics                   │
+│     dsh update   Update harness to latest version           │
+╰─────────────────────────────────────────────────────────────╯
+
+  ! Note: Add /tmp/opencode/r2/B2/bin to your PATH (restart your shell, or source its startup file: ~/.profile, ~/.bashrc, ~/.zshrc, or fish config)

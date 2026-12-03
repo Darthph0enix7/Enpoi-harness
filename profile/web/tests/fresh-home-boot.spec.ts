@@ -273,7 +273,7 @@ describe('fresh-home boot composition', () => {
     // shared-floor name at all. The whiteboard keep list is unioned at
     // composition time by `childToolFilter`, so the built-in reader lists
     // carry only the one board tool the live server surface names.
-    expect(Object.keys(ROLE_CHILD_ALLOW).sort()).toEqual(['designer', 'fixer', 'librarian', 'oracle'])
+    expect(Object.keys(ROLE_CHILD_ALLOW).sort()).toEqual(['designer', 'explorer', 'fixer', 'librarian', 'oracle'])
     for (const [role, allow] of Object.entries(ROLE_CHILD_ALLOW)) {
       const reader = role === 'librarian' || role === 'oracle'
       const overlaps = allow.filter(name => SHARED_CHILD_DENY.includes(name))

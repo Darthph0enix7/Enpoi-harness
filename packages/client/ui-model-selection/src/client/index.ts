@@ -171,7 +171,7 @@ export function apply(ctx: ClientContext): void {
   // state, so a synthetic click is the only seam that keeps one picker
   // implementation; an already-open picker is left alone.
   ctx.effect(() => {
-    if (typeof window === 'undefined') return
+    if (typeof window === 'undefined') return () => {}
     const open = (): void => {
       const trigger = document.querySelector<HTMLButtonElement>('[data-model-trigger]')
       if (trigger === null || trigger.disabled || trigger.getAttribute('aria-expanded') === 'true') return

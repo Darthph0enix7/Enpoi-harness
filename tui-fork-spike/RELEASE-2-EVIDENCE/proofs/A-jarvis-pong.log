@@ -1,0 +1,5 @@
+accepted req-83e3837f-c30a-4c32-b3a0-eeaf6e57452c
+poll 0 running true active true cursor 76572
+final state {"cursor":76575,"active":true,"running":false,"queue":[],"pendingInput":[]}
+new records 1133 cursor 76575
+elapsed 25s

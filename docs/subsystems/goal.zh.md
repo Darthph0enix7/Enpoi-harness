@@ -217,9 +217,10 @@ create(agent: Agent, request: CreateGoalRequest): GoalView
  * Pause an active goal and disarm automatic continuation.
  * @param agent - owning live agent.
  * @param ref - expected current revision.
+ * @param reason - optional cause persisted for a visible paused-why status.
  * @returns the paused view.
  */
-@Remote('pause') pause(agent: Agent, ref: GoalRef): GoalView
+@Remote('pause') pause(agent: Agent, ref: GoalRef, reason?: GoalBlockReason): GoalView
 
 /**
  * Resume and arm a stopped goal, or rearm an active goal after a

@@ -1845,7 +1845,8 @@ describe('download resilience', () => {
 
 /**
  * The release/versioning scheme: one GitHub Release per build, tagged
- * `v<package version>.<workflow run number>`, holding exactly the three
+ * `v<package version>.<N>` where N is one more than the existing
+ * `v<base>.*` release count, holding exactly the three
  * platform tarballs plus their `.sha256` sidecars and a `SHA256SUMS` manifest.
  * Asset names carry the release tag and never a commit SHA; the installer
  * resolves the newest published release and accepts the tree's base version.
@@ -1864,8 +1865,10 @@ describe('release-based prebuilt resolution', () => {
     expect(install).not.toMatch(/asset="[^"]*\$TARGET_COMMIT/)
     expect(install).not.toMatch(/releases\/download\/v\$version/)
 
-    // Workflow: release version = package version + monotonic run number.
-    expect(workflow).toContain('VERSION="$BASE.$GITHUB_RUN_NUMBER"')
+    // Workflow: release version = package version + release count + 1;
+    // a commit that already has a release reuses its exact tag.
+    expect(workflow).toContain('PREFIX="v$BASE."')
+    expect(workflow).toContain('VERSION="$BASE.$((COUNT + 1))"')
     expect(workflow).toContain('ASSET="dsh-harness-$VERSION-${{ matrix.os }}-${{ matrix.arch }}.tar.gz"')
     expect(workflow).not.toMatch(/ASSET=.*COMMIT/)
     expect(workflow).not.toMatch(/TOP=.*COMMIT/)

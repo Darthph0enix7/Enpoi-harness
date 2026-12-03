@@ -186,7 +186,7 @@ export type Config = PresetDefinition
 
 - `inject`: `loader` · `sessionProjections` · `agents`
 - `refs`: `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/preset/agent-preset-registry/src/preset.ts:13`](../packages/preset/agent-preset-registry/src/preset.ts)
+- `source`: [`packages/preset/agent-preset-registry/src/preset.ts:15`](../packages/preset/agent-preset-registry/src/preset.ts)
 
 ```ts config-catalog
 /** Registry selection policy. */
@@ -2010,7 +2010,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-feedback-triage`
 
-- `source`: [`packages/feedback/feedback-triage/src/index.ts:295`](../packages/feedback/feedback-triage/src/index.ts)
+- `source`: [`packages/feedback/feedback-triage/src/index.ts:301`](../packages/feedback/feedback-triage/src/index.ts)
 
 ```ts config-catalog
 /** Validated deployment choices for the triage session. */
@@ -2019,6 +2019,8 @@ export interface Config {
   provider?: string
   /** Model id on that route. */
   model?: string
+  /** Model group whose links follow the named route on a retryable failure. */
+  chain?: string
   /** Agent preset mounted for the triage session. */
   preset?: string
   /** Permission preset enforced for the triage session. */
@@ -2147,7 +2149,7 @@ export type Config = LocalConfig
 ## `@deepseek-ai/dsh-goal`
 
 - `inject`: `agents` · `sessionProjections`
-- `source`: [`packages/goal/goal/src/index.ts:169`](../packages/goal/goal/src/index.ts)
+- `source`: [`packages/goal/goal/src/index.ts:170`](../packages/goal/goal/src/index.ts)
 
 ```ts config-catalog
 /** Deployment defaults for goal creation. */
@@ -2157,6 +2159,27 @@ export interface Config {
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-goal -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-goal-round-driver -->
+<a id="deepseek-aidsh-goal-round-driver"></a>
+
+## `@deepseek-ai/dsh-goal-round-driver`
+
+- `inject`: `agents` · `goals` · `sessions`
+- `source`: [`packages/goal/goal-round-driver/src/index.ts:24`](../packages/goal/goal-round-driver/src/index.ts)
+
+```ts config-catalog
+/** Safety policy for automatic continuation. */
+export interface Config {
+  /**
+   * Pause the goal when one admitted round ends without any progress-making
+   * tool call. Enabled by default: a text-only "still waiting" round must not
+   * buy another automatic round. Set false only to restore the old behavior.
+   */
+  pauseOnNoProgress?: boolean
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-goal-round-driver -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-headless -->
 <a id="deepseek-aidsh-headless"></a>
@@ -2297,7 +2320,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-host-authentication-token`
 
 - `inject`: `connection` · `connection.authentication` · `credentials`
-- `source`: [`packages/host/authentication-token/src/index.ts:22`](../packages/host/authentication-token/src/index.ts)
+- `source`: [`packages/host/authentication-token/src/index.ts:21`](../packages/host/authentication-token/src/index.ts)
 
 ```ts config-catalog
 /** Default browser and API cookie lifetime. */
@@ -2372,7 +2395,7 @@ export interface Config {
 
 - `inject`: `settings`
 - `refs`: `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/host/first-run/src/index.ts:70`](../packages/host/first-run/src/index.ts)
+- `source`: [`packages/host/first-run/src/index.ts:84`](../packages/host/first-run/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config: the seeded route, and the marker read back on later boots. */
@@ -2615,13 +2638,29 @@ export interface Config {
  */
 export interface Config {
   /** Cooldown after a completed response that carried no answer (`EMPTY_RESPONSE`), default ~10 min. */
-  emptyResponseCooldownMs: number
+  emptyResponseCooldownMs?: number
   /** Cooldown after an auth/sign-in gate (`AUTH`), default ~6 h. */
-  authCooldownMs: number
+  authCooldownMs?: number
   /** Fallback cooldown after a rate limit with no provider reset hint, default ~60 s. */
-  rateLimitCooldownMs: number
+  rateLimitCooldownMs?: number
   /** Cooldown after a server failure or timeout (`SERVER`/`TIMEOUT`), default ~3 min. */
-  serverCooldownMs: number
+  serverCooldownMs?: number
+  /**
+   * Total wall-clock the request may spend waiting between full chain passes
+   * after every tried link failed on a transient code. `0` disables the wait
+   * and preserves today's immediate `MODEL_CHAIN_EXHAUSTED`; default ~2 min.
+   */
+  chainRetryBudgetMs?: number
+  /** First local backoff between chain passes; doubles per pass, default ~2 s. */
+  chainRetryInitialDelayMs?: number
+  /** Ceiling for one local backoff between chain passes, default ~30 s. */
+  chainRetryMaxDelayMs?: number
+  /**
+   * Longest a request waits for a declared selector group whose catalogue is
+   * still loading before falling open to its own model, default 10 s. Set `0`
+   * to disable the wait.
+   */
+  chainReadinessTimeoutMs?: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-llm -->
@@ -5453,6 +5492,12 @@ export interface Config {
 export interface Config {
   /** Minimum goal rounds started in this goal before the model may self-report `blocked`. */
   blockedAfterConsecutiveRounds?: number
+  /**
+   * Whether the model may infer goal intent from an ordinary direct human
+   * request. The safe default is `false`: goal continuation is only created
+   * when the human explicitly asks for an autonomous, long-running goal.
+   */
+  allowInferredGoals?: boolean
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-goal -->
@@ -6574,7 +6619,6 @@ export interface Config {
 | `@deepseek-ai/dsh-feedback-collect` | — | [`packages/feedback/feedback-collect/src/index.ts`](../packages/feedback/feedback-collect/src/index.ts) |
 | `@deepseek-ai/dsh-fs-observation-policy` | — | [`packages/fs/fs-observation-policy/src/index.ts`](../packages/fs/fs-observation-policy/src/index.ts) |
 | `@deepseek-ai/dsh-fs-ssh` | `ssh` · `sandboxPolicy` | [`packages/ssh/fs-ssh/src/index.ts`](../packages/ssh/fs-ssh/src/index.ts) |
-| `@deepseek-ai/dsh-goal-round-driver` | `agents` · `goals` · `sessions` | [`packages/goal/goal-round-driver/src/index.ts`](../packages/goal/goal-round-driver/src/index.ts) |
 | `@deepseek-ai/dsh-harness-dev-context` | `systemPrompt` · `sessionProjections` · `webApp` | [`packages/context/harness-dev-context/src/index.ts`](../packages/context/harness-dev-context/src/index.ts) |
 | `@deepseek-ai/dsh-host-directory-picker-auto` | `webServer` · `connection` · `loader` | [`packages/host/directory-picker-auto/src/index.ts`](../packages/host/directory-picker-auto/src/index.ts) |
 | `@deepseek-ai/dsh-host-directory-picker-native` | — | [`packages/host/directory-picker-native/src/index.ts`](../packages/host/directory-picker-native/src/index.ts) |

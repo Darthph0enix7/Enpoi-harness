@@ -1132,7 +1132,40 @@ var UpdateRunController = class {
     const own = this.loadOwn();
     const current = own === null ? null : this.stagedTruth(own);
     if (current !== null && current.result === null && !isPreparedPhase(current.phase) && this.blockingRun(current)) return this.withRecoverable(current);
-    return this.withRecoverable(this.observeEngineRun() ?? current);
+    const observed = this.observeEngineRun();
+    if (observed !== null) return this.withRecoverable(observed);
+    if (current === null || current.result !== null) {
+      const prepared = this.preparedFromMarker();
+      if (prepared !== null) return this.withRecoverable(prepared);
+    }
+    return this.withRecoverable(current);
+  }
+  /**
+   * Synthesize the prepared state for a `--prepare` run this plugin did not
+   * launch (a terminal invocation), when its terminal `done` marker and a
+   * complete staged tree prove the stage is ready. Derived on read, never
+   * persisted: the marker's terminal phase is not a live run, and a later
+   * apply (from any surface) consumes the staged record.
+   */
+  preparedFromMarker() {
+    if (!stagedApplyReady(this.prefix)) return null;
+    const marker = readRunMarker(this.prefix);
+    if (marker === null || marker.mode !== "prepare" || marker.phase !== "done") return null;
+    const observed = observedRecordFromMarker(marker, {
+      prefix: this.prefix,
+      channel: this.options.readIdentity().channel
+    });
+    const stage = readStagedApply(this.prefix);
+    return {
+      ...observed,
+      ...stage?.version === void 0 ? {} : { target: stage.version },
+      phase: "prepared",
+      result: null,
+      rung: "two-phase",
+      step: marker.step > 0 ? marker.step : 7,
+      steps: marker.steps > 0 ? marker.steps : RUN_STEP_TOTAL,
+      staged: true
+    };
   }
   /** Attach the derived `recoverable` flag to a served record (Fix-15c interface). */
   withRecoverable(record) {
@@ -1279,7 +1312,7 @@ var UpdateRunController = class {
   reconcile() {
     this.sweepStaleLaunchdJobs();
     const current = this.loadOwn();
-    if (current === null) return null;
+    if (current === null) return this.preparedFromMarker();
     if (current.result === null && !isPreparedPhase(current.phase) && this.blockingRun(current)) {
       const marker = readRunMarker(this.prefix);
       const markerLive = marker !== null && isMarkerLive(marker, this.options.isAlive ?? isProcessLive, {
