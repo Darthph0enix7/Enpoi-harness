@@ -3073,6 +3073,28 @@ describe('built-in conversation node Definitions', () => {
     })
   })
 
+  it('carries the failed route for a session whose provider was removed', () => {
+    const value = assembler([
+      at(1, 'turn/start', { turn: 1 }),
+      at(2, 'step/start', { turn: 1, step: 1 }),
+      at(3, 'turn/end', {
+        turn: 1,
+        reason: {
+          kind: 'error',
+          error: {
+            code: 'NO_ADAPTER',
+            message: 'no adapter registered for provider "antigravity"',
+            provider: 'antigravity',
+            model: 'gemini-3.8-flash-tiered',
+          },
+        },
+      }),
+    ])
+    expect(node(snapshot(value), 'turn-error')?.data).toMatchObject({
+      code: 'NO_ADAPTER', provider: 'antigravity', model: 'gemini-3.8-flash-tiered',
+    })
+  })
+
   it('hides a reverted failed turn and restores it when its variant branch returns', () => {
     const value = assembler([
       at(1, 'turn/start', { turn: 1 }),

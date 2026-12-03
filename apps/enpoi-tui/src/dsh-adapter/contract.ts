@@ -14,12 +14,12 @@
  * single natural-language boot notice the logo header shows (see LogoV2).
  */
 import { readFileSync, realpathSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ADAPTER_TYPE_PACKAGES, HOST_MODULES, HOST_PACKAGE, HOST_TYPE_PACKAGES } from './host-contract.js'
 
 /** Primary validated upstream line (newest). */
-export const UPSTREAM_VALIDATED_VERSION = '0.2.3-enpoi.1'
+export const UPSTREAM_VALIDATED_VERSION = '0.2.3-enpoi.2'
 
 /**
  * The shipped ENPOI harness numbers its own patch line (`0.2.3-enpoi.N`), so a
@@ -120,7 +120,7 @@ export const UPSTREAM_VALIDATED_VERSIONS = [
   '0.2.2-rc.3',
   '0.2.2-rc.4',
   '0.2.2-rc.5',
-  '0.2.3-enpoi.1',
+  '0.2.3-enpoi.2',
 ] as const
 
 /**
@@ -338,6 +338,37 @@ export function installedKernelVersion(): string | undefined {
  * 个安装（例如旧 npx 缓存，issue #2028），不能当作当前引擎的唯一真源。拿到
  * 目录后仍由 `src/updateHost.ts` 的 `detectHostInstall` 判定安装布局。
  */
+/**
+ * The harness release this TUI is running inside, as the shipped footer names
+ * it. A managed install records the exact release tag version (for example
+ * `0.2.3-enpoi.2.1`) in `<prefix>/harness/install-state.json`; a source
+ * checkout has no such record and falls back to the installed kernel tree
+ * version. Reading the record keeps the footer on the harness release line
+ * instead of this nested TUI package's own `0.1.0-enpoi.N` line.
+ * @returns installed harness release version, or undefined when unknown.
+ */
+export function installedHarnessReleaseVersion(): string | undefined {
+  const fromBuild = process.env.DSH_CLIENT_VERSION?.trim()
+  if (fromBuild !== undefined && fromBuild !== '') return fromBuild
+  let directory = dirname(fileURLToPath(import.meta.url))
+  for (let depth = 0; depth < 12; depth += 1) {
+    if (basename(directory) === 'harness') {
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(join(directory, 'install-state.json'), 'utf8'))
+        const version = (parsed as { version?: unknown } | null)?.version
+        if (typeof version === 'string' && version !== '') return version
+      } catch {
+        // No record beside this tree; the kernel manifest below is the fallback.
+      }
+      break
+    }
+    const parent = dirname(directory)
+    if (parent === directory) break
+    directory = parent
+  }
+  return installedKernelVersion()
+}
+
 export function installedKernelPackageDir(): string | undefined {
   try {
     return realpathSync(dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh/package.json'))))

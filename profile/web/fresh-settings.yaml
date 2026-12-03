@@ -1,5 +1,8 @@
 ui-settings-general:
-  welcomeNoticeVersion: 2026-08-13.1
+  # Fork-owned switch: upstream's product-wide "Preview Notice" stays hidden on
+  # Enpoi surfaces even when upstream bumps its acknowledgement version. Set
+  # this to true to restore the upstream notice.
+  welcomeNoticeEnabled: false
 ui-settings-models:
   credentialOnboarding: false
 agent-presets:

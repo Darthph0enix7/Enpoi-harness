@@ -14,7 +14,7 @@ the TUI is the fast terminal front door for sessions, models, settings and updat
   release, never a registry copy. The app builds through
   `scripts/build-enpoi-tui.sh` (the release workflow runs it before packaging).
 - **Validated engine line:** `src/dsh-adapter/contract.ts` pins
-  `UPSTREAM_VALIDATED_VERSION = '0.2.3-enpoi.1'` and accepts the
+  `UPSTREAM_VALIDATED_VERSION = '0.2.3-enpoi.2'` and accepts the
   `0.2.3-enpoi.N` patch line; host-provided packages outside the vendored app's
   static closure are optional at runtime. A real missing package still reports.
 

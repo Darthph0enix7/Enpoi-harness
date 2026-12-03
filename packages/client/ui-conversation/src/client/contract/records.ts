@@ -148,6 +148,10 @@ export interface TurnErrorNode {
   step: number
   /** Sanitized provider message; empty when a known code owns localized copy. */
   message: string
+  /** Registered provider route named by the failure, when the Host recorded one. */
+  provider?: string
+  /** Provider-owned model id named by the failure, when the Host recorded one. */
+  model?: string
   /**
    * Stable provider failure code when recorded, or a Client display code:
    * `ACCOUNT_SIGNED_OUT` for a sign-out cancellation, `INTERRUPTED` for a

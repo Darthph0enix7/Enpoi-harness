@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-feedback-triage",
   "description": "Ephemeral feedback triage: one isolated, disposed Kilo session classifies a feedback payload into strict JSON",
-  "version": "0.2.3-enpoi.1",
+  "version": "0.2.3-enpoi.2",
   "publishConfig": {
     "access": "public"
   },

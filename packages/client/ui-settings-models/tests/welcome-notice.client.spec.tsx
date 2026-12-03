@@ -41,11 +41,13 @@ function remoteAnswer<T>(value: T) {
   return { ok: true as const, value }
 }
 
-function welcomeView(value: unknown, revision = 0) {
+function welcomeView(value: unknown, revision = 0, enabled = true) {
   return {
     ns: WELCOME_NOTICE_SETTINGS_NAMESPACE,
     schema: {},
-    value,
+    value: typeof value === 'object' && value !== null && !Array.isArray(value) && enabled
+      ? { ...value, welcomeNoticeEnabled: true }
+      : value,
     base: {},
     user: {},
     autoGenerate: true, applies: 'live' as const,
@@ -62,6 +64,7 @@ function mount(
   version?: string,
   mutateImpl: () => Promise<unknown> = () =>
     Promise.resolve(remoteAnswer(welcomeView({ [WELCOME_NOTICE_ACK_FIELD]: WELCOME_NOTICE_VERSION }, 1))),
+  enabled = true,
 ) {
   const appRoot = document.createElement('div')
   appRoot.id = 'root'
@@ -72,7 +75,7 @@ function mount(
       describe: () => Promise.resolve(remoteAnswer({
         writable: true,
         hasDocument: false,
-        namespaces: [welcomeView(version === undefined ? {} : { [WELCOME_NOTICE_ACK_FIELD]: version })],
+        namespaces: [welcomeView(version === undefined ? {} : { [WELCOME_NOTICE_ACK_FIELD]: version }, 0, enabled)],
       })),
       mutate,
     },
@@ -143,6 +146,16 @@ describe('WelcomeNotice', () => {
     fireEvent.click(screen.getByRole('button', { name: WELCOME_NOTICE_COPY.zh.continueLabel }))
     await act(async () => { await Promise.resolve() })
     expect(h.mutate).toHaveBeenCalledOnce()
+    expect(h.complete).toHaveBeenCalledOnce()
+  })
+
+  it('stays hidden by default even for a stale upstream acknowledgement', async () => {
+    const h = mount('2026-08-13.1', undefined, false)
+    await act(async () => {
+      await h.mirror.load()
+      await h.controller.load()
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
     expect(h.complete).toHaveBeenCalledOnce()
   })
 

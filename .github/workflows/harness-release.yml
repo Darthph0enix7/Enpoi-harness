@@ -1,10 +1,14 @@
 # Prebuilt harness releases — one GitHub Release per published build.
 #
 # Every push to `stable` (and every manual dispatch) publishes exactly one
-# release. The release version appends the workflow run number to the tree's
-# own package version: `v<package version>.<run number>`, e.g.
-# `v0.1.7-enpoi.2.42`. The run number is monotonic per repository and needs no
-# stored counter, so it names each build; no asset name carries a commit SHA.
+# release. The release version appends a sequence number to the tree's own
+# package version: `v<package version>.<N>`, where N is one more than the
+# number of existing GitHub releases whose tag already starts with
+# `v<package version>.` — e.g. tree `0.2.3-enpoi.2` publishes
+# `v0.2.3-enpoi.2.1`, then `v0.2.3-enpoi.2.2`. A re-dispatch of a commit that
+# already has a release (draft or published) reuses that exact tag, so the
+# create step finds its draft instead of duplicating it. No asset name carries
+# a commit SHA.
 # The build job exports this full release version as DSH_CLIENT_VERSION before
 # `build:official`, so the shipped client artifacts (the Web UI's Settings →
 # General "Current version" row and the other build-metadata surfaces) name the
@@ -83,10 +87,30 @@ jobs:
       - name: Resolve the release version
         id: version
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           BASE="$(node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync('package.json','utf8')).version)")"
-          VERSION="$BASE.$GITHUB_RUN_NUMBER"
+          PREFIX="v$BASE."
+          RELEASES="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | [.tag_name, (.draft | tostring), .target_commitish] | @tsv')"
+          # A commit that already has a release (draft or published) keeps that
+          # exact tag: a re-run must not invent a newer N for the same build,
+          # and the catalog job needs the real tag to self-heal.
+          EXISTING="$(printf '%s\n' "$RELEASES" \
+            | awk -F '\t' -v sha="$GITHUB_SHA" '$3 == sha && seen == 0 { print $1; seen = 1 }')"
+          if [ -n "$EXISTING" ]; then
+            VERSION="${EXISTING#v}"
+            echo "commit $GITHUB_SHA already has release $EXISTING; reusing its version"
+          else
+            # Every existing release tag counts, drafts included: taking a
+            # number another draft already holds would make that tag collide.
+            COUNT="$(printf '%s\n' "$RELEASES" \
+              | awk -F '\t' -v prefix="$PREFIX" 'index($1, prefix) == 1 { n += 1 } END { print n + 0 }')"
+            VERSION="$BASE.$((COUNT + 1))"
+            echo "release version: $VERSION ($COUNT existing $PREFIX* releases)"
+          fi
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
@@ -119,9 +143,9 @@ jobs:
         run: |
           set -euo pipefail
           TAG="v$RELEASE_VERSION"
-          # GITHUB_RUN_NUMBER is stable across re-runs, so a re-run finds the
-          # draft from its first attempt: reuse it instead of failing at
-          # `gh release create` with HTTP 422.
+          # Published-release counting is stable across re-runs, so a re-run
+          # finds the draft from its first attempt: reuse it instead of failing
+          # at `gh release create` with HTTP 422.
           if gh release view "$TAG" >/dev/null 2>&1; then
             STATE="$(gh release view "$TAG" --json isDraft,isPrerelease -q '[.isDraft, .isPrerelease] | @tsv')"
             case "$STATE" in

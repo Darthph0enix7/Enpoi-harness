@@ -3,8 +3,8 @@ import { readFile, stat } from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { hostname, userInfo } from 'node:os'
 import { t, getLang, setLang, isLang, writeLangPref, readLangPref, subscribeLang, LANGS, type Lang } from '../i18n.js'
-import { checkForTuiUpdate, installedTuiVersion } from '../update.js'
-import { installedKernelVersion } from '../dsh-adapter/contract.js'
+import { checkForTuiUpdate } from '../update.js'
+import { installedHarnessReleaseVersion, installedKernelVersion } from '../dsh-adapter/contract.js'
 import { readThemePref } from '../themePrefs.js'
 import { presetOverrideFromEnv, readPresetPref } from '../presetPrefs.js'
 import { presetAccent as presetAccentColor, presetLabel } from '../presetColors.js'
@@ -1153,10 +1153,11 @@ export function Chat({
    * 键盘守卫、渲染分支与"有没有整屏界面"的判定都认这一个值，三者不会分叉。
    */
   /**
-   * 右下角铭牌的版本号：`installedTuiVersion()` 每次都要读一遍 package.json，
-   * 而它在一个进程里不会变——mount 时读一次就够。
+   * 右下角铭牌的版本号：显示宿主 harness 的发行版本（install-state 里的
+   * `0.2.3-enpoi.2.1`），不再是 TUI 自己的 `0.1.0-enpoi.N` 包版本；它在
+   * 一个进程里不会变，mount 时读一次就够。
    */
-  const tuiVersion = React.useMemo(() => installedTuiVersion(), [])
+  const tuiVersion = React.useMemo(() => installedHarnessReleaseVersion(), [])
   /**
    * 内核（dsh）版本（第七版：落地页右下角双版本铭牌）。真实来源见
    * `contract.installedKernelVersion`（宿主 CLI 的 manifest，回落内核线包）；

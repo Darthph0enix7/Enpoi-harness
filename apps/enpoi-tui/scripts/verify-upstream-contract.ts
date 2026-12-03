@@ -29,9 +29,9 @@ assert.deepEqual(parseUpstreamVersion('0.1.2-alpha.3'), [0, 1, 2, 'alpha', 3])
 assert.ok(compareVersions(alpha, beta) < 0 && compareVersions(beta, rc) < 0)
 assert.ok(compareVersions(rc, parseUpstreamVersion('0.1.1-rc.2')!) > 0)
 assert.equal(parseUpstreamVersion('0.1.2'), undefined)
-assert.deepEqual(parseUpstreamVersion('0.2.3-enpoi.1'), [0, 2, 3, 'enpoi', 1])
-assert.ok(compareVersions(parseUpstreamVersion('0.2.2-rc.5')!, parseUpstreamVersion('0.2.3-enpoi.1')!) < 0)
-assert.match(UPSTREAM_VALIDATED_LABEL, /^0\.2\.3-enpoi\.1/u)
+assert.deepEqual(parseUpstreamVersion('0.2.3-enpoi.2'), [0, 2, 3, 'enpoi', 2])
+assert.ok(compareVersions(parseUpstreamVersion('0.2.2-rc.5')!, parseUpstreamVersion('0.2.3-enpoi.2')!) < 0)
+assert.match(UPSTREAM_VALIDATED_LABEL, /^0\.2\.3-enpoi\.2/u)
 // The shipped ENPOI patch line is the primary and must not report drift.
 const enpoiOnly = Object.fromEntries(UPSTREAM_BLESSED_PACKAGES.map(packageName => [
   packageName,
@@ -39,11 +39,11 @@ const enpoiOnly = Object.fromEntries(UPSTREAM_BLESSED_PACKAGES.map(packageName =
     ? '4.0.1'
     : UPSTREAM_FRAMEWORK_MAJORS[packageName] === 3
       ? '3.18.1'
-      : '0.2.3-enpoi.1',
+      : '0.2.3-enpoi.2',
 ]))
 assert.deepEqual(upstreamDrift(enpoiOnly), [])
 assert.equal(upstreamDriftSummary(enpoiOnly), undefined)
-assert.deepEqual(installedUpstreamLines(enpoiOnly), ['0.2.3-enpoi.1'])
+assert.deepEqual(installedUpstreamLines(enpoiOnly), ['0.2.3-enpoi.2'])
 // The vendored app links only its static import closure; every blessed package
 // outside it is host-provided or reached through the attached Host. A packaged
 // launch must not warn about those absences.

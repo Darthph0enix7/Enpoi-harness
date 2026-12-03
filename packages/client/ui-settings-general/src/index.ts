@@ -9,6 +9,12 @@ import z from '@deepseek-ai/schemastery'
 export interface Config {
   /** Last acknowledged welcome notice version. */
   welcomeNoticeVersion: Volatile<string | undefined>
+  /**
+   * Whether the fork presents upstream's preview notice. Absent means off:
+   * the notice is hidden by default and survives upstream acknowledgement
+   * version bumps.
+   */
+  welcomeNoticeEnabled: Volatile<boolean | undefined>
   /** Version of the first-run setup flow this installation completed. */
   onboardingCompleted: Volatile<string | undefined>
 }
@@ -16,6 +22,7 @@ export interface Config {
 /** Live welcome preference. */
 export const Config = z.object({
   welcomeNoticeVersion: z.string().volatile(),
+  welcomeNoticeEnabled: z.boolean().volatile(),
   onboardingCompleted: z.string().volatile(),
 })
 

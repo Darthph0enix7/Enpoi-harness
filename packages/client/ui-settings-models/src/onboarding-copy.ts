@@ -5,6 +5,17 @@ export const WELCOME_NOTICE_SETTINGS_NAMESPACE = 'ui-settings-general'
 export const WELCOME_NOTICE_ACK_FIELD = 'welcomeNoticeVersion'
 
 /**
+ * Fork-owned switch for upstream's product-wide preview notice.
+ *
+ * Enpoi ships as a product, not a preview, so the notice is off unless an
+ * operator explicitly turns it back on. Reading an absent field as disabled is
+ * deliberate: it keeps the notice hidden after an upstream acknowledgement
+ * bump and on an upgrade from a build that never wrote this field, without a
+ * machine-specific acknowledgement value to maintain.
+ */
+export const WELCOME_NOTICE_ENABLED_FIELD = 'welcomeNoticeEnabled'
+
+/**
  * Field storing the system-analysis notice version the operator dismissed.
  * The analysis chip is a one-time advisory: its × records this field so a
  * failed or ignored investigation never re-offers itself on a later load.

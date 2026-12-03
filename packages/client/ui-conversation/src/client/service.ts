@@ -81,6 +81,14 @@ export interface IConversation {
   loadOlder(): Promise<void>
 }
 
+/**
+ * Browser event asking the mounted composer model picker to open. It is also
+ * the recovery affordance for a prompt whose first step failed before
+ * admission (for example a session whose recorded provider was removed):
+ * the text returns to the draft, and the picker opens on a usable route.
+ */
+const MODEL_PICKER_OPEN_EVENT = 'dsh:model-picker-open'
+
 /** Create one browser-only image draft descriptor; only its id enters input state. */
 function browserDraftAttachment(file: File): ComposerImageAttachment {
   return {
@@ -363,8 +371,14 @@ export class ConversationController extends Service implements IConversation {
       },
       onRetire: (settlement) => {
         if (settlement.reason === 'observed') this.settleSubmittedAttachments(session.sessionId, attachments, settlement)
-        else if (ownership.accepted) this.releaseDraftAttachments(attachments)
-        else ownership.retiredUnobserved = true
+        else if (ownership.accepted) {
+          this.releaseDraftAttachments(attachments)
+          // The Host accepted the prompt, so the composer cleared its draft. If
+          // the turn then failed before admitting the message (a removed
+          // provider, an unusable route), return the operator's text and open
+          // the model picker instead of silently emptying the screen.
+          this.restoreUnadmittedText(session.sessionId, text)
+        } else ownership.retiredUnobserved = true
       },
     })
     let content: Parameters<SessionFace['prompt']>[0]
@@ -406,7 +420,11 @@ export class ConversationController extends Service implements IConversation {
    * @param uploadImages - whether the Session accepts image uploads; a subagent continuation does not.
    * @returns ordered draft descriptors.
    */
-  createDrafts(sessionId: SessionId, files: readonly File[], uploadImages: boolean): readonly (ComposerImageAttachment | ComposerFileAttachment)[] {
+  createDrafts(
+    sessionId: SessionId,
+    files: readonly File[],
+    uploadImages: boolean,
+  ): readonly (ComposerImageAttachment | ComposerFileAttachment)[] {
     return files.map((file) => {
       if (isImageMediaType(file.type)) {
         const attachment = browserDraftAttachment(file)
@@ -814,6 +832,29 @@ export class ConversationController extends Service implements IConversation {
         && uiConversation?.seedImageUrl(sessionId, ref, attachment.previewUrl) === true) continue
       revokePreview(attachment.previewUrl)
     }
+  }
+
+  /**
+   * Return an accepted-then-failed prompt's text to its composer and ask the
+   * model picker to open. Best-effort: a Session that is no longer retained has
+   * no mounted draft, and the durable turn error still explains the failure.
+   * @param sessionId - Session whose draft receives the text.
+   * @param text - prompt text exactly as it was sent.
+   */
+  private restoreUnadmittedText(sessionId: SessionId, text: string): void {
+    if (text.trim() === '') return
+    try {
+      const binding = this.requireSessions().binding(sessionId)
+      if (binding !== undefined) {
+        this.input.requestDraftInitialization(binding, { prompt: text, whenDraftExists: 'append' })
+      }
+    } catch {
+      // The draft is a convenience; never turn recovery into a send failure.
+    }
+    if (typeof window === 'undefined') return
+    queueMicrotask(() => {
+      window.dispatchEvent(new CustomEvent(MODEL_PICKER_OPEN_EVENT))
+    })
   }
 
   /** Mark missing restored durable attachments unavailable so the restored draft renders removable chips. */

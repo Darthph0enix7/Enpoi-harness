@@ -746,6 +746,26 @@ describe('sendSession submission echo', () => {
     return { ...b, beginSubmission, begun: begun.promise, abandon, retire, revoked, restore }
   }
 
+  it('returns an accepted prompt to the draft and opens the picker when its turn fails unadmitted', async () => {
+    const b = await echoBench()
+    const opened = vi.fn()
+    window.addEventListener('dsh:model-picker-open', opened)
+    try {
+      const session = b.runtime.sessions.binding('s1')!.session
+      const sending = b.root.sendSession(session, 'vanished message', [], 'queue')
+      await b.begun
+      await expect(sending).resolves.toEqual({ kind: 'success' })
+      expect(b.shell.snapshot.draft).toBe('')
+      b.retire.onRetire?.({ reason: 'failed' })
+      expect(b.shell.snapshot.draft).toBe('vanished message')
+      await vi.waitFor(() => { expect(opened).toHaveBeenCalledOnce() })
+    } finally {
+      window.removeEventListener('dsh:model-picker-open', opened)
+      b.restore()
+      await b.runtime.dispose()
+    }
+  })
+
   it('registers the echo before serialization and prompts with its identity', async () => {
     const b = await echoBench()
     try {

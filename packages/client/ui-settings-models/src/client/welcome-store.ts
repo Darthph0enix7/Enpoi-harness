@@ -6,7 +6,7 @@
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import {
-  WELCOME_NOTICE_ACK_FIELD, WELCOME_NOTICE_VERSION,
+  WELCOME_NOTICE_ACK_FIELD, WELCOME_NOTICE_ENABLED_FIELD, WELCOME_NOTICE_VERSION,
 } from '../onboarding-copy.ts'
 
 /** State rendered by the welcome step. */
@@ -105,7 +105,12 @@ export class WelcomeNoticeStore {
         })
         return
       case 'ready': {
-        const acknowledged = scope.value?.[WELCOME_NOTICE_ACK_FIELD] === WELCOME_NOTICE_VERSION
+        // Enpoi hides upstream's preview notice unless an operator explicitly
+        // opts in. Treating absence as off keeps it hidden across an upstream
+        // acknowledgement bump and on upgrades that predate the switch.
+        const enabled = scope.value?.[WELCOME_NOTICE_ENABLED_FIELD] === true
+        const acknowledged = !enabled
+          || scope.value?.[WELCOME_NOTICE_ACK_FIELD] === WELCOME_NOTICE_VERSION
         this.store.update((state) => {
           state.status = 'ready'
           state.acknowledged = acknowledged
