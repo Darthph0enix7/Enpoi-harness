@@ -189,22 +189,27 @@ let exitCleanupInstalled = false
 
 /**
  * Record this instance's authenticated listener URL for a later `dsh web`
- * attach, and install the exit hook that removes it again. A failed write is
- * not fatal: it only disables attach for the next invocation.
+ * attach, and install the exit hook that removes it again. The record is
+ * written before the caller prints readiness, so a launcher that reads it as
+ * soon as the URL line appears cannot observe the previous boot's record. A
+ * failed write is not fatal: it only disables attach for the next invocation.
  * @param authenticatedUrl - the listener URL with this process's token included.
  * @param host - the bound host, as probed by attach.
  * @param port - the bound port.
+ * @returns fulfillment after the record is in place (or after a failed write).
  */
-function recordAttachState(authenticatedUrl: string, host: string, port: number): void {
-  void writeWebState({
-    url: authenticatedUrl,
-    host,
-    port,
-    pid: process.pid,
-    startedAt: new Date().toISOString(),
-  }).catch(() => {
+async function recordAttachState(authenticatedUrl: string, host: string, port: number): Promise<void> {
+  try {
+    await writeWebState({
+      url: authenticatedUrl,
+      host,
+      port,
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+    })
+  } catch {
     // Attach state is an optimization for later invocations; never fail the boot on it.
-  })
+  }
   if (!exitCleanupInstalled) {
     exitCleanupInstalled = true
     process.once('exit', () => { removeWebStateSync(process.pid) })
@@ -262,22 +267,31 @@ export function apply(ctx: Context, config: Config): void {
       lifetime.abort()
       await opening
     }, 'web-app: startup handoff')
-    const announceReady = (): void => {
+    const announceReady = async (): Promise<void> => {
       if (lifetime.signal.aborted || ctx.get('webServer') === undefined || ANNOUNCED_ROOTS.has(ctx[Context.root])) return
       const entries: WebEntryUrl[] = []
       ctx.emit(ctx.webServer, 'webserver/entry-url', appRootUrl(), entries)
       ANNOUNCED_ROOTS.add(ctx[Context.root])
-      if (config.printUrl) {
-        for (const entry of entries) console.log(`${entry.label}: ${entry.url}`)
-      }
       const entry = entries.find(entry => entry.open)
-      // Record attach state only when the advertised root is the listener's
-      // own origin: a later local `dsh web` probes the bound endpoint and needs
-      // a URL reachable from this host. A `publicUrl` deployment prints the
-      // proxy entry instead, which is not that endpoint.
-      if (publicUrl === undefined && entry !== undefined) {
+      // Attach state always describes the listener's own origin, never the
+      // advertised `publicUrl`: a later local `dsh web` probes the bound
+      // endpoint and needs a URL reachable from this host. Under `publicUrl`
+      // the announced root is the proxy, so collect the authenticated listener
+      // entry separately and keep its token.
+      let attachEntry = entry
+      if (publicUrl !== undefined) {
+        const localEntries: WebEntryUrl[] = []
+        if (typeof ctx.webServer.getOrigin === 'function') {
+          ctx.emit(ctx.webServer, 'webserver/entry-url', ctx.webServer.getOrigin(), localEntries)
+        }
+        attachEntry = localEntries.find(entry => entry.open)
+      }
+      if (attachEntry !== undefined) {
         const port = ctx.webServer.port
-        if (port !== undefined) recordAttachState(entry.url, ctx.webServer.host, port)
+        if (port !== undefined) await recordAttachState(attachEntry.url, ctx.webServer.host, port)
+      }
+      if (config.printUrl) {
+        for (const printed of entries) console.log(`${printed.label}: ${printed.url}`)
       }
       if (handoffBrowser && entry !== undefined) {
         console.log('dsh web: opening the default browser; pass --no-open to disable')
@@ -289,12 +303,13 @@ export function apply(ctx: Context, config: Config): void {
       }
     }
     const settled = ctx.get('loader')?.await()
-    if (settled === undefined) announceReady()
-    else {
+    if (settled === undefined) {
+      void announceReady()
+    } else {
       void settled.then(async () => {
         if (lifetime.signal.aborted) return
         await auditStartupEntries(ctx[Context.root], 'dsh web', () => {})
-        announceReady()
+        await announceReady()
       }).catch(() => {
         // The Loader/startup audit owns failure diagnostics; failed startup remains unpublished.
       })

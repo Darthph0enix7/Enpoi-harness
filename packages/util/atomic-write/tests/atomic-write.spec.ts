@@ -403,7 +403,6 @@ describe('withFileLock', () => {
 
   it.each([
     ['a live holder', () => record(process.ppid)],
-    ['this process', () => record(process.pid)],
     ['an empty record', () => ''],
     ['an incomplete record', () => '12'],
     ['a record that is not a PID', () => 'holder\n'],
@@ -423,6 +422,49 @@ describe('withFileLock', () => {
     await expect(waiting).rejects.toMatchObject({ name: 'FileLockError', code: 'FILE_LOCK_TIMEOUT', lockPath: `${target}.lock` })
     expect(operation).not.toHaveBeenCalled()
     expect(await readFile(`${target}.lock`, 'utf8')).toBe(held)
+  })
+
+  it('reclaims a lock record naming this process when it holds no such lock', async () => {
+    // A restart can reuse the PID a previous incarnation recorded. That record
+    // names a live process (this one) but this process holds nothing at the
+    // path, so it is residue and a boot must not wait on itself.
+    const dir = await scratch()
+    const target = join(dir, 'document')
+    await writeFile(`${target}.lock`, record(process.pid))
+
+    await expect(withFileLock(target, async () => await readFile(`${target}.lock`, 'utf8'), { waitMs: 0 }))
+      .resolves.toBe(record(process.pid))
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  it('runs a re-entrant acquisition under the lock its call chain already holds', async () => {
+    // The first-run settings seed persists through config-editor, whose live
+    // reconcile can reach another settings write. Waiting for the record there
+    // waits on the very lock this process already owns.
+    const dir = await scratch()
+    const target = join(dir, 'document')
+
+    await expect(withFileLock(target, async () => {
+      const inner = await withFileLock(target, async () => 'inner', { waitMs: 0 })
+      return `outer:${inner}`
+    }, { waitMs: 0 })).resolves.toBe('outer:inner')
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  it('recovers when a crash left a partial write and a lock naming a dead holder', async () => {
+    // The SIGKILL residue of a writer: a data temp beside the target and a
+    // complete lock record whose process is gone. The next boot reclaims the
+    // lock and commits a clean replacement; neither artifact blocks it.
+    const dir = await scratch()
+    const target = join(dir, 'document')
+    await writeFile(target, 'old')
+    await writeFile(`${target}.deadbeef.tmp`, 'partial')
+    await writeFile(`${target}.lock`, record(EXITED_PID))
+
+    await expect(withFileLock(target, () => writeFileAtomic(target, 'new', { mode: 0o600 }), { waitMs: 0 }))
+      .resolves.toBeUndefined()
+    expect(await readFile(target, 'utf8')).toBe('new')
+    expect(await readdir(dir)).not.toContain('document.lock')
   })
 
   it('waits for a holder whose process exists under another user', async () => {
@@ -506,7 +548,9 @@ describe('withFileLock', () => {
     const dir = await scratch()
     const target = join(dir, 'document')
     await writeFile(`${target}.lock`, record(EXITED_PID))
-    const successor = record(process.pid)
+    // Another live process (not this one) won the claim race; its PID must
+    // read as a held lock, unlike a record naming this process but not held.
+    const successor = record(process.ppid)
     state.afterClaim = async () => {
       state.afterClaim = undefined
       await writeFile(`${target}.lock`, successor)

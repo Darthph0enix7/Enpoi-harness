@@ -9,9 +9,14 @@
  * lock-free because the rename commit is atomic. A lock whose recorded holder
  * process no longer exists is taken over, and an incomplete record left by a
  * crash is reclaimed once it has been unchanged for a bounded grace window.
+ * A call that acquires the same lock again while its async operation still
+ * holds it is re-entrant: it runs directly under the existing acquisition
+ * instead of waiting on itself, and a complete record naming this process is
+ * reclaimed unless this process actually holds that lock.
  * @module @deepseek-ai/dsh-atomic-write
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes } from 'node:crypto'
 import { link, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
@@ -120,15 +125,29 @@ async function isLockContention(error: unknown, lockPath: string): Promise<boole
  */
 const INCOMPLETE_LOCK_GRACE_MS = 30_000
 
+/**
+ * Lock paths this process currently holds on disk, across every async chain.
+ * A complete record naming our PID is stale unless it appears here: a peer
+ * writer in another process may reuse our PID after we restart, and the record
+ * a previous incarnation left must not deadlock the new one.
+ */
+const heldByThisProcess = new Set<string>()
+
+/** Lock paths the current async chain already acquired, for re-entrant calls. */
+const heldByChain = new AsyncLocalStorage<ReadonlySet<string>>()
+
 /** Whether the holder a `<pid>\n` record names is proven gone: a signal probe finds no such process. */
-function holderExited(record: string): boolean {
+function holderExited(record: string, lockPath: string): boolean {
   // Any other content is being written or was cut short, which proves nothing about its holder.
   if (!/^\d+\n$/.test(record)) return false
   const pid = Number(record.trim())
   // PID 0 addresses the caller's process group, and the probe accepts only positive int32 PIDs.
   if (pid === 0 || pid > 0x7fffffff) return false
-  // This process is running; a runtime whose probe cannot see itself must not take over its own lock.
-  if (pid === process.pid) return false
+  // A record naming this process is only proof of ownership when this process
+  // actually holds the lock. After a restart the OS may reuse our PID, and a
+  // nested acquisition is caught by {@link withFileLock} before it gets here;
+  // otherwise the record is residue and must be reclaimable.
+  if (pid === process.pid) return !heldByThisProcess.has(lockPath)
   try {
     process.kill(pid, 0)
     return false
@@ -169,7 +188,7 @@ async function incompleteLockExpired(lockPath: string): Promise<boolean> {
  */
 async function lockRecordIsStale(lockPath: string, record: string): Promise<boolean> {
   return /^\d+\n$/.test(record)
-    ? holderExited(record)
+    ? holderExited(record, lockPath)
     : await incompleteLockExpired(lockPath)
 }
 
@@ -269,6 +288,9 @@ async function createLockRecord(lockPath: string): Promise<void> {
   try {
     await writeFile(temp, `${process.pid}\n`, { mode: 0o600, flag: 'wx' })
     await link(temp, lockPath)
+    // Record ownership in the same continuation as the successful link, so a
+    // contender in this process never reads our fresh record as stale residue.
+    heldByThisProcess.add(lockPath)
   } finally {
     await rm(temp, { force: true }).catch((error: unknown) => {
       // A temp this call could not create has nothing to remove.
@@ -306,8 +328,11 @@ export class FileLockError extends HarnessError {
  * the lock and writing the PID, which a boot must not turn into a fatal wait.
  * Any other lock, including one whose holder exists under another user
  * (`EPERM`) or whose record is fresh but incomplete, is waited for. Contention
- * backs off exponentially and times out after the deadline. A holder whose PID
- * a live process reused keeps its lock until an operator removes it. Takeover
+ * backs off exponentially and times out after the deadline. A complete record
+ * naming this process is reclaimed unless this process holds that lock, so a
+ * PID reused after a restart cannot deadlock the new process; a record naming
+ * another live process keeps its lock. A call nested inside the operation
+ * holding the same lock runs directly, without acquiring it again. Takeover
  * proves only that the recorded process exited or its record is expired: an
  * operation that starts other writers must stop them with it or leave its
  * successor a way to find them.
@@ -326,6 +351,13 @@ export async function withFileLock<T>(
   options?: FileLockOptions,
 ): Promise<T> {
   const lockPath = `${filename}.lock`
+  const chain = heldByChain.getStore()
+  // Re-entrant acquisition: the operation already owns this lock through the
+  // call chain that reached it. Waiting for the record would wait on itself.
+  if (chain?.has(lockPath) === true) {
+    options?.signal?.throwIfAborted()
+    return operation()
+  }
   const deadline = Date.now() + (options?.waitMs ?? DEFAULT_LOCK_WAIT_MS)
   let delay = LOCK_RETRY_INITIAL_MS
   let retriedUnconfirmedPermissionError = false
@@ -349,10 +381,13 @@ export async function withFileLock<T>(
     await wait(delay, undefined, { signal: options?.signal })
     delay = Math.min(delay * 2, LOCK_RETRY_MAX_MS)
   }
+  const next = new Set(chain)
+  next.add(lockPath)
   try {
     options?.signal?.throwIfAborted()
-    return await operation()
+    return await heldByChain.run(next, operation)
   } finally {
+    heldByThisProcess.delete(lockPath)
     await rm(lockPath, { force: true })
   }
 }

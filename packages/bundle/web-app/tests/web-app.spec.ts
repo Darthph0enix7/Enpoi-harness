@@ -1,5 +1,5 @@
 /** Web runtime dist ownership, advertised addresses, exposure warnings, and shell context. */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -7,13 +7,20 @@ import { Context } from '@deepseek-ai/cordis'
 import { createLaunchEnvironmentSnapshot, DSH_LAUNCH_ENVIRONMENT_KEY } from '@deepseek-ai/dsh-launch-environment'
 import { bindUrlHost, type WebServer } from '@deepseek-ai/dsh-host-webserver'
 import { apply, Config, internals } from '../src/index.ts'
+import { webStatePath } from '../src/state.ts'
 
 let dist: string | undefined
 const originalResolve = internals.resolveDistIndex
+const originalDshHome = process.env.DSH_HOME
+let home: string | undefined
 
 afterEach(() => {
   vi.restoreAllMocks()
   internals.resolveDistIndex = originalResolve
+  if (originalDshHome === undefined) delete process.env.DSH_HOME
+  else process.env.DSH_HOME = originalDshHome
+  if (home !== undefined) rmSync(home, { recursive: true, force: true })
+  home = undefined
   if (dist !== undefined) {
     if (!isAbsolute(dist) || dirname(dist) !== resolve(tmpdir()) || !basename(dist).startsWith('dsh-web-app-')) {
       throw new Error(`refusing unexpected fixture cleanup path: ${dist}`)
@@ -51,6 +58,10 @@ interface BashContribution {
 
 function context(host = '127.0.0.1', protocol: 'http:' | 'https:' = 'http:'): Context {
   stageDist()
+  if (home === undefined) {
+    home = mkdtempSync(join(tmpdir(), 'dsh-web-app-home-'))
+    process.env.DSH_HOME = home
+  }
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   ctx.provide('webServer', fakeHttpServer(host, protocol))
@@ -83,8 +94,11 @@ describe('web-app runtime glue', () => {
     const config = enabled ? new Config() : new Config({ surfaceContext: false, printUrl: false, openBrowser: false })
     expect(config).toMatchObject({ printUrl: enabled, openBrowser: enabled })
     apply(ctx, config)
-    expect(log).toHaveBeenCalledTimes(enabled ? 2 : 0)
-    expect(open).toHaveBeenCalledTimes(enabled ? 1 : 0)
+    // Readiness is published after the attach-state write settles.
+    await vi.waitFor(() => {
+      expect(log).toHaveBeenCalledTimes(enabled ? 2 : 0)
+      expect(open).toHaveBeenCalledTimes(enabled ? 1 : 0)
+    })
     if (enabled) {
       expect(log).toHaveBeenCalledWith('dsh web: http://127.0.0.1:4567/?token=fixture')
       expect(open).toHaveBeenCalledWith('http://127.0.0.1:4567/?token=fixture', expect.any(AbortSignal))
@@ -113,6 +127,37 @@ describe('web-app runtime glue', () => {
       expect(contributions.find(item => item.name === 'web-runtime')?.resolve()).toEqual({ DSH_WEB_URL: url })
     })
     expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('records the authenticated listener URL before printing when publicUrl is set', async () => {
+    // A proxy URL is what the operator visits, but attach state must name the
+    // loopback listener with its token: a later local `dsh web` probes that
+    // endpoint. The record lands before the readiness line so a launcher that
+    // reacts to the line cannot read the previous boot's token.
+    const ctx = context()
+    ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([{ source: 'process', values: {} }]))
+    const statePath = webStatePath(home)
+    let recordedBeforePrint = false
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {
+      if (existsSync(statePath)) recordedBeforePrint = true
+    })
+    ctx.on('webserver/entry-url', (baseUrl, entries) => {
+      entries.push({ label: 'dsh web', url: `${new URL('?token=fixture-token', baseUrl).href}`, open: true })
+    })
+    apply(ctx, new Config({
+      printUrl: true, openBrowser: false, surfaceContext: false, publicUrl: 'https://proxy.example:8443/web/',
+    }))
+    await vi.waitFor(() => {
+      expect(recordedBeforePrint).toBe(true)
+      expect(log).toHaveBeenCalledWith('dsh web: https://proxy.example:8443/web/?token=fixture-token')
+      const state = JSON.parse(readFileSync(statePath, 'utf8')) as { url: string; host: string; port: number; pid: number }
+      expect(state).toMatchObject({
+        url: 'http://127.0.0.1:4567/?token=fixture-token',
+        host: '127.0.0.1',
+        port: 4567,
+        pid: process.pid,
+      })
+    })
   })
 
   it('advertises the configured public root behind a prefix-stripping proxy', async () => {
