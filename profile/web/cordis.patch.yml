@@ -998,6 +998,10 @@
       config:
         id: creator
         name: "Creator"
+        # The authoring-seat marker: client surfaces resolve this instead of
+        # naming an id, so upstream's `cordis` and this fork's `creator` share
+        # one path (see @deepseek-ai/dsh-agent-preset-registry/authoring).
+        role: creator
         description: "The Enpoi Harness operator — diagnoses, changes, adds, and removes
           anything in the harness on the operator's behalf, on any OS. Harness
           plane only; app code goes to orchestrator, host ops to sysadmin."

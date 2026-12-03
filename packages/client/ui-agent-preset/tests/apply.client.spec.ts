@@ -21,6 +21,7 @@ import { AgentPresetLabel } from '../src/client/AgentPresetLabel.tsx'
 import type { AgentPresetLabelInjected } from '../src/client/AgentPresetLabel.tsx'
 import { AgentSelect } from '../src/client/AgentSelect.tsx'
 import { AgentPresetSection } from '../src/client/AgentPresetSection.tsx'
+import { zh } from '../src/client/locales.ts'
 import type { AgentPresetSectionInjected } from '../src/client/AgentPresetSection.tsx'
 import type { AgentPresetSeatInjected } from '../src/client/AgentPresetSeat.tsx'
 import { AgentPresetSeatController } from '../src/client/seat-store.ts'
@@ -651,7 +652,9 @@ describe('ui-agent-preset apply', () => {
 
   it.each(['feature', 'binding'] as const)('tracks bound preset changes until its %s owner stops', async (disposedOwner) => {
     const selection = Promise.withResolvers<undefined>()
-    const { ctx, slots, calls } = await bench({ selectGate: selection.promise })
+    const { ctx, slots, calls } = await bench({ selectGate: selection.promise, presets: [
+      { id: 'standard', isDefault: true }, { id: 'cordis', isDefault: false },
+    ] })
     try {
       declareRoot(slots)
       declareConversation(slots)
@@ -1166,7 +1169,9 @@ describe('ui-agent-preset apply', () => {
   })
 
   it('stages the creator preset and starts a session from the section', async () => {
-    const { ctx, slots } = await bench()
+    const { ctx, slots } = await bench({ presets: [
+      { id: 'standard', isDefault: true }, { id: 'cordis', isDefault: false },
+    ] })
     declareRoot(slots)
     const conversation = declareConversation(slots)
     ctx.provide('conversation', conversationDouble().face as never)
@@ -1187,7 +1192,9 @@ describe('ui-agent-preset apply', () => {
     // new-session flow began.
     expect(section.startCreatorDraft).toBeDefined()
     expect(seat.hooks.agentPresetSeat.getSnapshot().current).toBe('cordis')
-    expect(uiWorkspace.starts).toEqual([{ workspaceId: undefined, options: { clearPreviousDraft: false, agentPreset: 'cordis' } }])
+    expect(uiWorkspace.starts).toEqual([{ workspaceId: undefined, options: {
+      clearPreviousDraft: false, agentPreset: 'cordis', prompt: zh.creatorStarterPrompt,
+    } }])
 
     // A cross-screen stage carries the introduce cue; the chip acknowledges
     // it once, and a repeat acknowledgement leaves the snapshot untouched.
@@ -1201,7 +1208,9 @@ describe('ui-agent-preset apply', () => {
   })
 
   it('stages Creator only on a main blank that does not list another preset', async () => {
-    const { ctx, slots, calls } = await bench()
+    const { ctx, slots, calls } = await bench({ presets: [
+      { id: 'standard', isDefault: true }, { id: 'cordis', isDefault: false },
+    ] })
     declareRoot(slots)
     const conversation = declareConversation(slots)
     ctx.provide('conversation', conversationDouble().face as never)
@@ -1222,7 +1231,9 @@ describe('ui-agent-preset apply', () => {
     await seat.load()
     await section.load()
     section.startCreatorDraft?.()
-    expect(uiWorkspace.starts).toEqual([{ workspaceId: undefined, options: { clearPreviousDraft: false, agentPreset: 'cordis' } }])
+    expect(uiWorkspace.starts).toEqual([{ workspaceId: undefined, options: {
+      clearPreviousDraft: false, agentPreset: 'cordis', prompt: zh.creatorStarterPrompt,
+    } }])
 
     // Navigation opens another blank for Creator, so the Standard main blank is neither staged nor switched.
     expect(seat.hooks.agentPresetSeat.getSnapshot().current).toBe('standard')
@@ -1243,7 +1254,9 @@ describe('ui-agent-preset apply', () => {
 
   it.each([false, true])('keeps the bound Creator outcome when the roster load lands late (refused: %s)', async (refused) => {
     const selection = Promise.withResolvers<undefined>()
-    const { ctx, slots, calls } = await bench({ selectGate: selection.promise })
+    const { ctx, slots, calls } = await bench({ selectGate: selection.promise, presets: [
+      { id: 'standard', isDefault: true }, { id: 'cordis', isDefault: false },
+    ] })
     declareRoot(slots)
     const conversation = declareConversation(slots)
     ctx.provide('conversation', conversationDouble().face as never)

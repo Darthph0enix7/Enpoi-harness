@@ -61,6 +61,8 @@ async function catalogOf() {
   ctx.llm.registerAdapter(['native-gw'], new CatalogAdapter([
     { provider: 'native-gw', id: 'native-pdf', name: 'Native PDF' },
     { provider: 'native-gw', id: 'plain', name: 'Plain' },
+    // Some adapters advertise surrounding whitespace; the catalog must trim it.
+    { provider: 'native-gw', id: 'kilo-ws', name: 'Kilo Model ' },
   ]))
   const catalog = await buildModelCatalog(ctx, { provider: 'native-gw', model: 'native-pdf' })
   await ctx.fiber.dispose()
@@ -84,6 +86,11 @@ describe('model catalog native-file projection', () => {
       inputModalities: ['text', 'image'],
       advertisedInputModalities: ['text', 'image', 'pdf'],
     })
+  })
+
+  it('trims incidental whitespace from an adapter-supplied display name', async () => {
+    const models = await catalogOf()
+    expect(models[2]?.name).toBe('Kilo Model')
   })
 })
 

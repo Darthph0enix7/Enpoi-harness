@@ -20,9 +20,9 @@
 }
 
 /* The mock's `.page-scroll` with `.automation-content` inside it: the content
-   column takes the whole scroll viewport so the mock's centered 960px column
-   reaches the scrollbar, while the heading, the filters, the search field, the
-   catalog notices, and the rows scroll as one region. */
+   column takes the whole scroll viewport so the centered column reaches the
+   scrollbar, while the heading, the filters, the search field, the catalog
+   notices, and the rows scroll as one region. */
 .pageScroll {
   flex: 1;
   min-height: 0;
@@ -34,9 +34,10 @@
   --dsh-scrollbar-thumb-border: 2px;
 }
 
-/* Matches the Plugins page's 960px column and responsive inline insets. */
+/* Matches the Plugins page's column and responsive inline insets. */
 .pageContent {
-  max-width: calc(960px + 2 * clamp(24px, 4vw, 48px));
+  flex: 1;
+  max-width: calc(1200px + 2 * clamp(24px, 4vw, 48px));
   margin: 0 auto;
   /* Inline and bottom insets only: the 28px top inset belongs to the heading
      row, which starts at the window's top edge. */

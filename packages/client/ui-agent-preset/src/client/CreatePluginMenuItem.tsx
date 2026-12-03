@@ -4,6 +4,7 @@ import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import { IconAgentPresetOutlineRegular, MenuItemButton } from '@deepseek-ai/dsh-client-ui-primitives'
+import { resolveAuthoringPresetId } from '@deepseek-ai/dsh-agent-preset-registry/authoring'
 import type { AgentPresetSettingsState } from './settings-store.ts'
 import css from './CreatePluginMenuItem.module.css'
 
@@ -28,7 +29,7 @@ export function CreatePluginMenuItem({
   t, useAgentPresets, load, onDismiss, startCreatorDraft,
 }: CreatePluginMenuItemProps) {
   const roster = useAgentPresets(state => state)
-  const enabled = roster.status === 'ready' && roster.options.some(option => option.id === 'cordis')
+  const enabled = roster.status === 'ready' && resolveAuthoringPresetId(roster.options) !== undefined
   useEffect(() => { void load() }, [load])
 
   let description = t('createPluginDescription')

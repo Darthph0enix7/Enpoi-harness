@@ -302,13 +302,20 @@ describe('AppFrame', () => {
 
   it('switches only the keyed main outlet when the active panel changes', () => {
     selectedSessionTitle = 'Session title'
-    const { instance, frame, slotCalls, getByTestId } = mountFrame()
+    const { instance, frame, slotCalls, getByTestId, queryByTestId } = mountFrame()
     const sessionId = selectedSession
     const layoutInfo = instance.getSnapshot().layoutInfo
     for (const panelId of ['panel-a' as MainPanelId, 'panel-b' as MainPanelId, null]) {
       slotCalls.length = 0
       act(() => { instance.actions.selectPanel(panelId) })
-      expect(slotCalls).toEqual([{ key: 'main', props: {}, options: { entryKey: panelId ?? 'conversation' } }])
+      // A global panel owns the whole centre: the Session-only rightbar seat
+      // is not drawn at all. Returning to the Conversation restores it.
+      const expectedKeys = panelId === null ? ['rightbar', 'main'] : ['main']
+      expect(slotCalls.map(call => call.key)).toEqual(expectedKeys)
+      const mainCall = slotCalls.find(call => call.key === 'main')
+      expect(mainCall).toEqual({ key: 'main', props: {}, options: { entryKey: panelId ?? 'conversation' } })
+      if (panelId === null) expect(queryByTestId('rightbar-content')).toBeTruthy()
+      else expect(queryByTestId('rightbar-content')).toBeNull()
       expect(getByTestId('main-content').getAttribute('data-entry-key')).toBe(panelId ?? 'conversation')
       expect(instance.getSnapshot().panelInfo).toEqual({ activePanelId: panelId })
       expect(instance.getSnapshot().layoutInfo).toBe(layoutInfo)

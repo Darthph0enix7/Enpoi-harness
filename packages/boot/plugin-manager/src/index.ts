@@ -478,11 +478,23 @@ export class PluginManager extends TypertRemoteService {
    */
   @Remote
   async listPlugins(): Promise<PluginInfo[]> {
+    // The profile read is synchronous and dominates this call after the
+    // inventory; the lookup below then walks both sides once instead of
+    // refiltering every row for every entry.
     const rows = readProfileState(() => flatten(composeEntries([readProfilePatches('dsh', this.profile)])))
     const snapshot = await readPluginInventory(this.ctx)
+    // Index both sides once; the previous nested find/filter was O(entries × rows).
+    const entriesById = new Map([...this.ctx.loader.entries()].map(row => [row.id, row]))
+    const rowsById = new Map<string, EntryOptions[]>()
+    for (const row of rows) {
+      if (row.id === undefined) continue
+      const bucket = rowsById.get(row.id)
+      if (bucket === undefined) rowsById.set(row.id, [row])
+      else bucket.push(row)
+    }
     return snapshot.entries.map((entry) => {
-      const actual = [...this.ctx.loader.entries()].find(row => row.id === entry.entryId)
-      const candidates = rows.filter(row => row.id === actual?.options.id)
+      const actual = entriesById.get(entry.entryId)
+      const candidates = actual?.options.id === undefined ? [] : rowsById.get(actual.options.id) ?? []
       const candidate = candidates[0]
       if (PROTECTED_PLUGINS.has(entry.moduleName) || entry.entryId === this.ownerEntryId) {
         return { ...entry, readOnlyReason: 'management-required' as const }

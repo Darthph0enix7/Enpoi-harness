@@ -153,6 +153,11 @@ export function AppFrame({
   t,
 }: AppFrameProps) {
   const layoutInfo = useStore(state => state.layoutInfo)
+  // A global main panel (Plugins, Automation, …) owns the whole centre: the
+  // right column is a Session surface, so it must not reserve a track or draw
+  // beneath a page that has no Session. The rightbar seat deliberately leaves
+  // its last report in force while hidden; returning to a Session restores it.
+  const globalPanel = usePanelInfo(info => info.activePanelId !== null)
   const frameRef = useRef<HTMLDivElement | null>(null)
   const viewport = layoutInfo.viewportWidth
   const layoutMode = useLayoutMode()
@@ -216,11 +221,13 @@ export function AppFrame({
   const collapsedWidth = drawer || darwin || windowsTitlebar ? 0 : SIDEBAR_COLLAPSED
   // Opening on a narrow frame collapses the left sidebar. Eligibility must
   // include that space before the occupant's first shown report arrives.
+  const narrowSidebar = !globalPanel && !layoutInfo.rightbarShown && narrow
   const normal = computeColumns(
-    viewport, !layoutInfo.rightbarShown && narrow ? 0 : sidebarPreference, rightbarPreference, collapsedWidth, centeredSidebar,
+    viewport, narrowSidebar ? 0 : sidebarPreference, rightbarPreference, collapsedWidth, centeredSidebar,
   )
   const cols = computeColumns(
-    viewport, drawer ? 0 : sidebarPreference, layoutInfo.rightbarTrack ? rightbarPreference : 0, collapsedWidth, centeredSidebar,
+    viewport, drawer ? 0 : sidebarPreference,
+    !globalPanel && layoutInfo.rightbarTrack ? rightbarPreference : 0, collapsedWidth, centeredSidebar,
   )
   const colsRef = useRef(cols)
   colsRef.current = cols
@@ -233,8 +240,9 @@ export function AppFrame({
   // is the right panel's viewport footprint even when it hangs over the centre
   // without a track. A fullscreen right panel owns the frame and marks the
   // root so every overlay chip hides instead of sitting over it.
-  const overlayRightInset = layoutInfo.rightbarFullscreen ? viewport : layoutInfo.rightbarShown ? normal.rightbar : 0
-  const overlayCovered = layoutInfo.rightbarFullscreen
+  const overlayRightInset = globalPanel ? 0
+    : layoutInfo.rightbarFullscreen ? viewport : layoutInfo.rightbarShown ? normal.rightbar : 0
+  const overlayCovered = !globalPanel && layoutInfo.rightbarFullscreen
   useEffect(() => {
     if (compact) return undefined
     return publishShellInsets(document.documentElement, {
@@ -387,7 +395,7 @@ export function AppFrame({
 
   const rightbarOwner = compact
     ? { width: viewport, viewportWidth: viewport, canShow: true, mobile: true }
-    : { width: normal.rightbar, viewportWidth: viewport, canShow: normal.rightbar > 0, mobile: false }
+    : { width: normal.rightbar, viewportWidth: viewport, canShow: !globalPanel && normal.rightbar > 0, mobile: false }
 
   return (
     <div
@@ -449,14 +457,16 @@ export function AppFrame({
       >
         {main}
       </div>
-      <div
-        key="rightbar"
-        className={compact ? mobileCss.rightbarHost : css.rightbarCol}
-        data-rightbar-col={compact ? undefined : ''}
-        {...(!compact && drawerOpen ? { inert: '' } : {})}
-      >
-        {renderSlot('rightbar', rightbarOwner)}
-      </div>
+      {!globalPanel && (
+        <div
+          key="rightbar"
+          className={compact ? mobileCss.rightbarHost : css.rightbarCol}
+          data-rightbar-col={compact ? undefined : ''}
+          {...(!compact && drawerOpen ? { inert: '' } : {})}
+        >
+          {renderSlot('rightbar', rightbarOwner)}
+        </div>
+      )}
       {!compact && (
         <div className={css.bottomRow} data-shell-bottom {...(drawerOpen ? { inert: '' } : {})}>
           {bottom}
@@ -474,7 +484,7 @@ export function AppFrame({
       )}
       {/* The collapsed rail is fixed-width: no resize handle while closed. */}
       {!compact && !drawer && !centeredSidebar && !sidebarCollapsed && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
-      {!compact && layoutInfo.rightbarShown && !layoutInfo.rightbarFullscreen && normal.rightbar > 0 && (
+      {!compact && !globalPanel && layoutInfo.rightbarShown && !layoutInfo.rightbarFullscreen && normal.rightbar > 0 && (
         <DragHandle side="rightbar" left={viewport - normal.rightbar} onStart={onRightbarStart} onDrag={onRightbarDrag} onEnd={onDragEnd} />
       )}
     </div>

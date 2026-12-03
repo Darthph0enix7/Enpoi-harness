@@ -1,6 +1,7 @@
 /** Maps ordinary message occurrences to Desktop product events. */
 import type { Context } from '@deepseek-ai/cordis'
 import type { AnalyticsPreset } from '@deepseek-ai/dsh-client-product-analytics/client'
+import { isAuthoringPresetId } from '@deepseek-ai/dsh-agent-preset-registry/authoring'
 import type { MessageSubmission } from '../contract/composer-submission.ts'
 
 /**
@@ -9,8 +10,8 @@ import type { MessageSubmission } from '../contract/composer-submission.ts'
  * @returns the built-in category, or other.
  */
 function analyticsPreset(id: string): AnalyticsPreset | 'other' {
+  if (isAuthoringPresetId(id)) return 'creator'
   switch (id) {
-    case 'cordis': return 'creator'
     case 'ptc': return 'ptc'
     case 'minimal': return 'minimal'
     case 'standard': return 'standard'

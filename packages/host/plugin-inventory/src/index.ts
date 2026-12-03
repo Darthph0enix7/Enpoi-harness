@@ -113,13 +113,44 @@ export class PluginInventoryGateway extends TypertRemoteService {
 
 export default PluginInventoryGateway
 
+/**
+ * One in-flight default read per host context. The Plugins page asks the
+ * inventory endpoint and pluginManager.listPlugins together; both need the
+ * same projection, so join them instead of walking the Loader and auditing
+ * every preset twice. A read is not cached after it settles: Cordis events are
+ * the lifecycle truth, and callers always observe the current tree.
+ */
+const IN_FLIGHT = new WeakMap<Context, Promise<PluginInventorySnapshot>>()
+
 /** Read current Loader entries and optional preset compositions.
  * @param ctx Context with the Loader service.
- * @returns Current inventory with optional display metadata and no separate runtime cache.
+ * @param options Preset-roster bound; a custom bound bypasses the shared read.
+ * @returns Current inventory with optional display metadata and no settled cache.
  */
-export async function readPluginInventory(
+export function readPluginInventory(
   ctx: Context,
   options: ReadPluginInventoryOptions = {},
+): Promise<PluginInventorySnapshot> {
+  if (options.presetTimeoutMs !== undefined) return computePluginInventory(ctx, options)
+  const existing = IN_FLIGHT.get(ctx)
+  if (existing !== undefined) return existing
+  const pending = computePluginInventory(ctx, options)
+  IN_FLIGHT.set(ctx, pending)
+  void pending.then(
+    () => { if (IN_FLIGHT.get(ctx) === pending) IN_FLIGHT.delete(ctx) },
+    () => { if (IN_FLIGHT.get(ctx) === pending) IN_FLIGHT.delete(ctx) },
+  )
+  return pending
+}
+
+/** Compute one inventory projection from the live Loader and preset roster.
+ * @param ctx Context with the Loader service.
+ * @param options Preset-roster bound.
+ * @returns The projection for this call.
+ */
+async function computePluginInventory(
+  ctx: Context,
+  options: ReadPluginInventoryOptions,
 ): Promise<PluginInventorySnapshot> {
   const entries: PluginInventoryEntry[] = []
   const packages = ctx.get('pluginPackages')

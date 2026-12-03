@@ -6,6 +6,8 @@ export interface AgentPreset {
   readonly name?: string
   readonly description?: string
   readonly order?: number
+  /** Role marker used to resolve the authoring seat without naming one id. */
+  readonly role?: string
   readonly broken?: string
 }
 

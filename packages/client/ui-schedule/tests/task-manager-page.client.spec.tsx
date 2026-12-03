@@ -1931,7 +1931,7 @@ describe('Mock detail metrics shared with the task list', () => {
     // jsdom computes no layout, so the values are read from the applied
     // stylesheet the way the detail-metric assertions above read it.
     expect(rule('pageScroll')).toMatch(/overflow:\s*auto;/)
-    expect(rule('pageContent')).toMatch(/max-width:\s*calc\(960px \+ 2 \* clamp\(24px, 4vw, 48px\)\);/)
+    expect(rule('pageContent')).toMatch(/max-width:\s*calc\(1200px \+ 2 \* clamp\(24px, 4vw, 48px\)\);/)
     expect(rule('pageContent')).toMatch(/margin:\s*0 auto;/)
     // The Plugins page's own column inset, shared by both first-level pages:
     // inline and bottom only, because the heading row owns the top inset.

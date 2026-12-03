@@ -27,10 +27,13 @@ const guides = new Map<string, PresetGuide>([
  * Look up help only for known, shipped presets.
  * @param id - preset identifier from the roster.
  * @param trust - roster source; custom presets own their capability claims.
+ * @param authoring - whether the roster marks this row as the authoring seat;
+ *   its shipped copy is the upstream `cordis` guide under either id.
  * @returns the shipped guide, or undefined for unknown and custom presets.
  */
-export function presetGuide(id: string, trust: string): PresetGuide | undefined {
-  return trust === 'system' ? guides.get(id) : undefined
+export function presetGuide(id: string, trust: string, authoring = false): PresetGuide | undefined {
+  if (trust !== 'system' && !authoring) return undefined
+  return guides.get(id) ?? (authoring ? guides.get('cordis') : undefined)
 }
 
 /** Keep keyboard focus inside a preset reader while Tab moves through its controls.

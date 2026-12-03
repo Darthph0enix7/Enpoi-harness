@@ -11,7 +11,7 @@ import { Menu } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { TrackProductEvent } from '@deepseek-ai/dsh-client-product-analytics/client'
 import { EntryMenuContent } from '../src/client/EntryMenuContent.tsx'
-import { en } from '../src/client/locales.ts'
+import { en, zh } from '../src/client/locales.ts'
 import { apply, inject } from '../src/client/index.ts'
 
 type Seats = 'sidebar.panellist.actions' | 'conversation.session.header.views.actions' | 'sidebar.right.tab.guide.actions'
@@ -155,6 +155,13 @@ async function bench(
 ) {
   const runtime = await SlotTestRuntime.create()
   runtimes.add(runtime)
+  // The plugin resolves the authoring preset from the roster; this double
+  // mirrors an upstream deployment that ships `cordis`.
+  runtime.remote.provideNamespaces({
+    agentPresets: {
+      list: () => Promise.resolve({ ok: true, value: { presets: [{ id: 'cordis', isDefault: false }] } }),
+    },
+  })
   const openList = vi.fn(), startSession = vi.fn(), track = vi.fn<TrackProductEvent>()
   await runtime.mount({
     inject: ['slots'],
@@ -219,16 +226,17 @@ describe('More menu registrations', () => {
   })
 
   it.each([
-    ['en', 'sidebar.panellist.actions', 'Create a DSH plugin with a left sidebar entry.'],
-    ['en', 'conversation.session.header.views.actions', 'Create a DSH conversation view plugin.'],
-    ['en', 'sidebar.right.tab.guide.actions', 'Create a DSH plugin with a right sidebar entry.'],
-    ['zh', 'sidebar.panellist.actions', '创建一个带左侧栏入口的 DSH 插件。'],
-    ['zh', 'conversation.session.header.views.actions', '创建一个 DSH 会话视图插件。'],
-    ['zh', 'sidebar.right.tab.guide.actions', '创建一个带右侧栏入口的 DSH 插件。'],
-  ] as const)('starts an unsent %s Creator draft from %s', async (language, seat, prompt) => {
+    ['en', 'sidebar.panellist.actions', en['createPrompt.sidebar']],
+    ['en', 'conversation.session.header.views.actions', en['createPrompt.conversation']],
+    ['en', 'sidebar.right.tab.guide.actions', en['createPrompt.rightbar']],
+    ['zh', 'sidebar.panellist.actions', zh['createPrompt.sidebar']],
+    ['zh', 'conversation.session.header.views.actions', zh['createPrompt.conversation']],
+    ['zh', 'sidebar.right.tab.guide.actions', zh['createPrompt.rightbar']],
+  ] as const)('starts a %s Creator draft from %s', async (language, seat, prompt) => {
     const b = await bench(language)
     fireEvent.click(within(b.view.getByRole('menu', { name: seat }))
       .getByRole('menuitem', { name: language === 'zh' ? '创建你的插件' : 'Create your plugin' }))
+    await act(async () => { await Promise.resolve() })
     expect(b.startSession).toHaveBeenCalledExactlyOnceWith(undefined, {
       agentPreset: 'cordis', prompt, whenDraftExists: 'append',
     })
@@ -245,6 +253,7 @@ describe('More menu registrations', () => {
     expect(b.track).toHaveBeenCalledExactlyOnceWith('more_menu_item_click', { region, action: 'browse_plugins' })
     expect(b.track.mock.invocationCallOrder[0]).toBeLessThan(b.openList.mock.invocationCallOrder[0]!)
     fireEvent.click(menu.getByRole('menuitem', { name: 'Create your plugin' }))
+    await act(async () => { await Promise.resolve() })
     expect(b.track).toHaveBeenLastCalledWith('more_menu_item_click', { region, action: 'create_plugin' })
     expect(b.track.mock.invocationCallOrder[1]).toBeLessThan(b.startSession.mock.invocationCallOrder[0]!)
     expect(b.track).toHaveBeenCalledTimes(2)
@@ -255,6 +264,7 @@ describe('More menu registrations', () => {
     const menu = within(b.view.getByRole('menu', { name: 'sidebar.right.tab.guide.actions' }))
     fireEvent.click(menu.getByRole('menuitem', { name: 'Browse other plugins' }))
     fireEvent.click(menu.getByRole('menuitem', { name: 'Create your plugin' }))
+    await act(async () => { await Promise.resolve() })
     expect(b.openList).toHaveBeenCalledExactlyOnceWith()
     expect(b.startSession).toHaveBeenCalledOnce()
     expect(b.track).not.toHaveBeenCalled()

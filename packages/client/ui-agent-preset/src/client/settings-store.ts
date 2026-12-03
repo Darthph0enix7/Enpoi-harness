@@ -11,6 +11,7 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { AgentPresetRoster } from '@deepseek-ai/dsh-agent-preset-registry/types'
+import type { AuthoringPresetSource } from '@deepseek-ai/dsh-agent-preset-registry/authoring'
 import { isBuiltInPreset } from './locales.ts'
 
 /** The agent-preset settings namespace on the host wire. */
@@ -37,13 +38,15 @@ export async function writeDefaultPreset(
 }
 
 /** One selectable preset. */
-export interface AgentPresetOption {
+export interface AgentPresetOption extends AuthoringPresetSource {
   /** Preset id, written to Settings and the label's fallback. */
   id: string
   /** Display name the preset published, absent when it published none. */
   name?: string
   /** One sentence on what the preset is for. */
   description?: string
+  /** Role marker used to resolve the authoring seat without naming one id. */
+  role?: string
 }
 
 /** Whether a shipped preset requires the Coding Tools preference.
@@ -117,12 +120,13 @@ export async function beginRosterRead<S extends { status: string; error: string 
  * @returns one option per selectable preset, in roster order.
  */
 export function presetOptions(
-  presets: readonly { id: string; name?: string; description?: string; broken?: string }[],
+  presets: readonly { id: string; name?: string; description?: string; role?: string; broken?: string }[],
 ): AgentPresetOption[] {
   return presets.filter(preset => preset.broken === undefined).map(preset => ({
     id: preset.id,
     ...preset.name === undefined ? {} : { name: preset.name },
     ...preset.description === undefined ? {} : { description: preset.description },
+    ...preset.role === undefined ? {} : { role: preset.role },
   }))
 }
 

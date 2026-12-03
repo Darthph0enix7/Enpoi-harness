@@ -38,6 +38,8 @@ export interface AgentPresetRow {
   readonly name?: string
   /** One sentence on what this preset is for. */
   readonly description?: string
+  /** Role marker used to resolve the authoring seat without naming one id. */
+  readonly role?: string
   /** Why this preset cannot compose a session; absent when it can. */
   readonly broken?: string
 }

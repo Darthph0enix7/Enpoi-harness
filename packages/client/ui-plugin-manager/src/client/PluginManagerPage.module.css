@@ -38,7 +38,7 @@
 .page > * {
   flex: none;
   width: 100%;
-  max-width: 960px;
+  max-width: 1200px;
 }
 
 .pageBody > .pageBar {
@@ -57,7 +57,7 @@
 .pageBar > .pageHead {
   align-self: center;
   width: 100%;
-  max-width: 960px;
+  max-width: 1200px;
 }
 
 /* Spans the page's full width, so its scrollbar sits at the page edge, and re-centres the column inside. */
@@ -87,7 +87,7 @@
 .pageBody > * {
   flex: none;
   width: 100%;
-  max-width: 960px;
+  max-width: 1200px;
 }
 
 /* Endpoint copies never enter the scroll layout or the accessibility tree. */

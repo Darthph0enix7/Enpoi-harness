@@ -26,6 +26,10 @@
       "types": "./lib/types/display.d.ts",
       "default": "./lib/types/display.js"
     },
+    "./authoring": {
+      "types": "./lib/types/authoring.d.ts",
+      "default": "./lib/types/authoring.js"
+    },
     "./typert": {
       "types": "./lib/typert.host.d.ts",
       "default": "./lib/typert.host.js"

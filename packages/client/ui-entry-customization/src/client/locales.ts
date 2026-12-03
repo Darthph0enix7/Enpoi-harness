@@ -4,9 +4,9 @@ export const en = {
   'pin': 'Pin {name} to sidebar',
   install: 'Browse other plugins',
   create: 'Create your plugin',
-  'createPrompt.sidebar': 'Create a DSH plugin with a left sidebar entry.',
-  'createPrompt.conversation': 'Create a DSH conversation view plugin.',
-  'createPrompt.rightbar': 'Create a DSH plugin with a right sidebar entry.',
+  'createPrompt.sidebar': 'Help me create a small plugin: a left sidebar entry. Ask me what it should do, then scaffold, build, mount and test it.',
+  'createPrompt.conversation': 'Help me create a small plugin: a conversation view. Ask me what it should do, then scaffold, build, mount and test it.',
+  'createPrompt.rightbar': 'Help me create a small plugin: a right sidebar entry. Ask me what it should do, then scaffold, build, mount and test it.',
 } as const
 
 /** Chinese counterpart of the entry-customization dictionary. */
@@ -15,9 +15,9 @@ export const zh: Record<keyof typeof en, string> = {
   'pin': '将{name}固定到侧边栏',
   install: '浏览更多插件',
   create: '创建你的插件',
-  'createPrompt.sidebar': '创建一个带左侧栏入口的 DSH 插件。',
-  'createPrompt.conversation': '创建一个 DSH 会话视图插件。',
-  'createPrompt.rightbar': '创建一个带右侧栏入口的 DSH 插件。',
+  'createPrompt.sidebar': '帮我创建一个小插件：一个左侧栏入口。请先问我它应该做什么，然后搭建、构建、挂载并测试它。',
+  'createPrompt.conversation': '帮我创建一个小插件：一个会话视图。请先问我它应该做什么，然后搭建、构建、挂载并测试它。',
+  'createPrompt.rightbar': '帮我创建一个小插件：一个右侧栏入口。请先问我它应该做什么，然后搭建、构建、挂载并测试它。',
 }
 
 /** Japanese copy, checked against the English keys. */
@@ -26,9 +26,9 @@ export const ja = {
   'pin': '{name}をサイドバーに固定',
   'install': '他のプラグインを探す',
   'create': 'プラグインを作成',
-  'createPrompt.sidebar': '左サイドバーにエントリを持つ DSH プラグインを作成します。',
-  'createPrompt.conversation': 'DSH 会話ビュープラグインを作成します。',
-  'createPrompt.rightbar': '右サイドバーにエントリを持つ DSH プラグインを作成します。',
+  'createPrompt.sidebar': '小さなプラグイン（左サイドバーのエントリ）を作成してください。まず何をするべきか私に質問し、その後スキャフォールド、ビルド、マウント、テストまで行ってください。',
+  'createPrompt.conversation': '小さなプラグイン（会話ビュー）を作成してください。まず何をするべきか私に質問し、その後スキャフォールド、ビルド、マウント、テストまで行ってください。',
+  'createPrompt.rightbar': '小さなプラグイン（右サイドバーのエントリ）を作成してください。まず何をするべきか私に質問し、その後スキャフォールド、ビルド、マウント、テストまで行ってください。',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -37,9 +37,9 @@ export const es = {
   'pin': 'Fijar {name} en la barra lateral',
   install: 'Explorar otros complementos',
   create: 'Crea tu complemento',
-  'createPrompt.sidebar': 'Cree un complemento DSH con una entrada en la barra lateral izquierda.',
-  'createPrompt.conversation': 'Cree un complemento de vista de conversación DSH.',
-  'createPrompt.rightbar': 'Cree un complemento DSH con una entrada en la barra lateral derecha.',
+  'createPrompt.sidebar': 'Ayúdame a crear un complemento pequeño: una entrada en la barra lateral izquierda. Pregúntame qué debe hacer y luego créalo, compílalo, móntalo y pruébalo.',
+  'createPrompt.conversation': 'Ayúdame a crear un complemento pequeño: una vista de conversación. Pregúntame qué debe hacer y luego créalo, compílalo, móntalo y pruébalo.',
+  'createPrompt.rightbar': 'Ayúdame a crear un complemento pequeño: una entrada en la barra lateral derecha. Pregúntame qué debe hacer y luego créalo, compílalo, móntalo y pruébalo.',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -48,9 +48,9 @@ export const fr = {
   'pin': 'Épingler {name} à la barre latérale',
   install: "Parcourir d'autres plugins",
   create: 'Créez votre plugin',
-  'createPrompt.sidebar': 'Créez un plugin DSH avec une entrée dans la barre latérale gauche.',
-  'createPrompt.conversation': "Créez un plugin d'affichage de conversation DSH.",
-  'createPrompt.rightbar': 'Créez un plugin DSH avec une entrée dans la barre latérale droite.',
+  'createPrompt.sidebar': 'Aide-moi à créer un petit plugin : une entrée dans la barre latérale gauche. Demande-moi ce qu’il doit faire, puis génère, compile, monte et teste-le.',
+  'createPrompt.conversation': 'Aide-moi à créer un petit plugin : une vue de conversation. Demande-moi ce qu’il doit faire, puis génère, compile, monte et teste-le.',
+  'createPrompt.rightbar': 'Aide-moi à créer un petit plugin : une entrée dans la barre latérale droite. Demande-moi ce qu’il doit faire, puis génère, compile, monte et teste-le.',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -59,9 +59,9 @@ export const de = {
   'pin': '{name} an der Seitenleiste anheften',
   install: 'Durchsuchen Sie andere Plugins',
   create: 'Erstellen Sie Ihr Plugin',
-  'createPrompt.sidebar': 'Erstellen Sie ein DSH-Plugin mit einem Eintrag in der linken Seitenleiste.',
-  'createPrompt.conversation': 'Erstellen Sie ein DSH-Plugin für die Konversationsansicht.',
-  'createPrompt.rightbar': 'Erstellen Sie ein DSH-Plugin mit einem Eintrag in der rechten Seitenleiste.',
+  'createPrompt.sidebar': 'Hilf mir, ein kleines Plugin zu erstellen: ein Eintrag in der linken Seitenleiste. Frag mich, was es tun soll, und baue, montiere und teste es dann.',
+  'createPrompt.conversation': 'Hilf mir, ein kleines Plugin zu erstellen: eine Konversationsansicht. Frag mich, was es tun soll, und baue, montiere und teste es dann.',
+  'createPrompt.rightbar': 'Hilf mir, ein kleines Plugin zu erstellen: ein Eintrag in der rechten Seitenleiste. Frag mich, was es tun soll, und baue, montiere und teste es dann.',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -70,9 +70,9 @@ export const ru = {
   'pin': 'Закрепить {name} на боковой панели',
   install: 'Просмотрите другие плагины',
   create: 'Создайте свой плагин',
-  'createPrompt.sidebar': 'Создайте плагин DSH с записью на левой боковой панели.',
-  'createPrompt.conversation': 'Создайте плагин просмотра диалога DSH.',
-  'createPrompt.rightbar': 'Создайте плагин DSH с записью на правой боковой панели.',
+  'createPrompt.sidebar': 'Помоги мне создать небольшой плагин: запись на левой боковой панели. Спроси, что он должен делать, затем создай, собери, подключи и проверь его.',
+  'createPrompt.conversation': 'Помоги мне создать небольшой плагин: представление диалога. Спроси, что он должен делать, затем создай, собери, подключи и проверь его.',
+  'createPrompt.rightbar': 'Помоги мне создать небольшой плагин: запись на правой боковой панели. Спроси, что он должен делать, затем создай, собери, подключи и проверь его.',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -81,7 +81,7 @@ export const pt = {
   'pin': 'Fixar {name} na barra lateral',
   install: 'Procure outros plug-ins',
   create: 'Crie seu plug-in',
-  'createPrompt.sidebar': 'Crie um plug-in DSH com uma entrada na barra lateral esquerda.',
-  'createPrompt.conversation': 'Crie um plug-in de visualização de conversa DSH.',
-  'createPrompt.rightbar': 'Crie um plug-in DSH com uma entrada na barra lateral direita.',
+  'createPrompt.sidebar': 'Ajude-me a criar um pequeno plugin: uma entrada na barra lateral esquerda. Pergunte o que ele deve fazer e depois crie, compile, monte e teste.',
+  'createPrompt.conversation': 'Ajude-me a criar um pequeno plugin: uma visualização de conversa. Pergunte o que ele deve fazer e depois crie, compile, monte e teste.',
+  'createPrompt.rightbar': 'Ajude-me a criar um pequeno plugin: uma entrada na barra lateral direita. Pergunte o que ele deve fazer e depois crie, compile, monte e teste.',
 } satisfies Record<keyof typeof en, string>

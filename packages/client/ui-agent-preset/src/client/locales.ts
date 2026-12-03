@@ -34,6 +34,7 @@ export type AgentPresetSettingsKey =
   | 'createPluginChecking'
   | 'createPluginUnavailable'
   | 'createPluginMissing'
+  | 'creatorStarterPrompt'
   | 'enableDevToolsToSetDefault'
   | 'enableDevToolsToCreate'
   | 'manualNew'
@@ -107,6 +108,7 @@ export const en: Record<AgentPresetSettingsKey, string> = {
   createPluginChecking: 'Checking whether Creator mode is available',
   createPluginUnavailable: 'Temporarily unavailable. Reopen this menu to retry',
   createPluginMissing: 'Creator mode is not included in this configuration',
+  creatorStarterPrompt: 'Help me create a small plugin. Ask me what it should do, then scaffold, build, mount and test it.',
 
   enableDevToolsToSetDefault: 'Turn on Coding Tools in General settings to choose a default',
   enableDevToolsToCreate: 'Turn on Coding Tools in General settings to start Creator mode',
@@ -180,6 +182,7 @@ export const zh: Record<AgentPresetSettingsKey, string> = {
   createPluginChecking: '正在确认创造模式是否可用',
   createPluginUnavailable: '暂时不可用，请重新打开菜单重试',
   createPluginMissing: '当前配置未提供创造模式',
+  creatorStarterPrompt: '帮我创建一个小插件。请先问我它应该做什么，然后搭建、构建、挂载并测试它。',
 
   enableDevToolsToSetDefault: '请先在通用设置中开启代码工作工具，再设置默认值',
   enableDevToolsToCreate: '请先在通用设置中开启代码工作工具，再启动创造模式',
@@ -251,6 +254,7 @@ export const ja = {
   'createPluginChecking': 'クリエイターモードが利用可能か確認中',
   'createPluginUnavailable': '一時的に利用できません。このメニューを開き直して再試行してください',
   'createPluginMissing': 'この構成にはクリエイターモードが含まれていません',
+  'creatorStarterPrompt': '小さなプラグインを作成してください。まず何をするべきか私に質問し、その後スキャフォールド、ビルド、マウント、テストまで行ってください。',
   'enableDevToolsToSetDefault': '既定値を選択するには一般設定でコーディングツールを有効にしてください',
   'enableDevToolsToCreate': 'クリエイターモードを開始するには一般設定でコーディングツールを有効にしてください',
   'manualNew': '新しいプリセット',
@@ -324,6 +328,7 @@ export const es = {
   createPluginChecking: 'Comprobando si el modo Creador está disponible',
   createPluginUnavailable: 'Temporalmente no disponible. Vuelve a abrir este menú para volver a intentarlo.',
   createPluginMissing: 'El modo creador no está incluido en esta configuración.',
+  creatorStarterPrompt: 'Ayúdame a crear un complemento pequeño. Pregúntame qué debe hacer y luego créalo, compílalo, móntalo y pruébalo.',
   enableDevToolsToSetDefault: 'Active las herramientas de programación en Ajustes generales para elegir un predeterminado',
   enableDevToolsToCreate: 'Active las herramientas de programación en Ajustes generales para iniciar el modo Creador',
   manualNew: 'Nuevo ajuste preestablecido',
@@ -398,6 +403,7 @@ export const fr = {
   createPluginChecking: 'Vérifier si le mode Créateur est disponible',
   createPluginUnavailable: 'Temporairement indisponible. Rouvrez ce menu pour réessayer',
   createPluginMissing: "Le mode Créateur n'est pas inclus dans cette configuration",
+  creatorStarterPrompt: 'Aide-moi à créer un petit plugin. Demande-moi ce qu’il doit faire, puis génère, compile, monte et teste-le.',
   enableDevToolsToSetDefault: 'Activez les outils de programmation dans les paramètres généraux pour choisir une valeur par défaut',
   enableDevToolsToCreate: 'Activez les outils de programmation dans les paramètres généraux pour démarrer le mode Créateur',
   manualNew: 'Nouveau préréglage',
@@ -472,6 +478,7 @@ export const de = {
   createPluginChecking: 'Prüfen, ob der Creator-Modus verfügbar ist',
   createPluginUnavailable: 'Vorübergehend nicht verfügbar. Öffnen Sie dieses Menü erneut, um es erneut zu versuchen',
   createPluginMissing: 'Der Creator-Modus ist in dieser Konfiguration nicht enthalten',
+  creatorStarterPrompt: 'Hilf mir, ein kleines Plugin zu erstellen. Frag mich, was es tun soll, und baue, montiere und teste es dann.',
   enableDevToolsToSetDefault: 'Aktivieren Sie Coding-Tools in den allgemeinen Einstellungen, um einen Standard auszuwählen',
   enableDevToolsToCreate: 'Aktivieren Sie Coding-Tools in den allgemeinen Einstellungen, um den Erstellermodus zu starten',
   manualNew: 'Neue Voreinstellung',
@@ -546,6 +553,7 @@ export const ru = {
   createPluginChecking: 'Проверка доступности режима Creator',
   createPluginUnavailable: 'Временно недоступен. Откройте это меню еще раз, чтобы повторить попытку.',
   createPluginMissing: 'Режим Creator не включен в эту конфигурацию.',
+  creatorStarterPrompt: 'Помоги мне создать небольшой плагин. Спроси, что он должен делать, затем создай, собери, подключи и проверь его.',
   enableDevToolsToSetDefault: 'Включите инструменты разработки в общих настройках, чтобы выбрать значение по умолчанию',
   enableDevToolsToCreate: 'Включите инструменты разработки в общих настройках, чтобы запустить режим Creator',
   manualNew: 'Новый пресет',
@@ -620,6 +628,7 @@ export const pt = {
   createPluginChecking: 'Verificando se o modo Criador está disponível',
   createPluginUnavailable: 'Temporariamente indisponível. Reabra este menu para tentar novamente',
   createPluginMissing: 'O modo criador não está incluído nesta configuração',
+  creatorStarterPrompt: 'Ajude-me a criar um pequeno plugin. Pergunte o que ele deve fazer e depois crie, compile, monte e teste.',
   enableDevToolsToSetDefault: 'Ative as ferramentas de código nas configurações gerais para escolher um padrão',
   enableDevToolsToCreate: 'Ative as ferramentas de código nas configurações gerais para iniciar o modo Criador',
   manualNew: 'Nova predefinição',

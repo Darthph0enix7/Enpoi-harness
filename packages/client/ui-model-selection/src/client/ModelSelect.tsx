@@ -238,7 +238,7 @@ export function ModelSelect({
   const chainLabel = active?.chain === undefined ? undefined : modelGroupById(active.chain)?.label ?? active.chain
   const waiting = active === null && state.status === 'loading' && override === undefined
   const activeProvider = active === null ? undefined : providerName(active.provider)
-  const modelName = chainLabel ?? currentModel?.name ?? (active === null
+  const modelName = chainLabel ?? (currentModel === undefined ? undefined : currentModel.name.trim() || currentModel.id) ?? (active === null
     ? override?.placeholder ?? t(waiting ? 'trigger.loading' : 'trigger.fallback')
     : `${activeProvider}/${active.model}`)
   const providerTag = chainLabel === undefined && active !== null
@@ -389,12 +389,15 @@ export function ModelSelect({
   if (!available) return null
 
   const label = (provider: string, model: Model, placement: ModelLabelOwner['placement'], selected: boolean): ReactNode => {
+    // Older Hosts may still advertise a trailing space in the name; trim here
+    // too so an unnormalized catalog cannot widen the trigger.
+    const displayName = model.name.trim() || model.id
     const badge = model.badge
     const tag = badge === undefined ? null : <Tag className={css.badge} tone={badge.tone}>
       {resolveText === undefined ? typeof badge.text === 'string' ? badge.text : badge.text.en : resolveText(badge.text)}
     </Tag>
-    const fallback = tag === null ? model.name : <span className={css.badgedName}>
-      {placement === 'trigger' && <>{tag}{' '}</>}<span className={css.badgedNameText}>{model.name}</span>{placement !== 'trigger' && <>{' '}{tag}</>}
+    const fallback = tag === null ? displayName : <span className={css.badgedName}>
+      {placement === 'trigger' && <>{tag}{' '}</>}<span className={css.badgedNameText}>{displayName}</span>{placement !== 'trigger' && <>{' '}{tag}</>}
     </span>
     return <span data-provider-id={provider} data-model-id={model.id}>{renderSlot === undefined ? fallback
       : renderSlot('conversation.input.model.label', { provider: { id: provider, name: providerName(provider) }, model, placement, selected }, { fallback })}</span>

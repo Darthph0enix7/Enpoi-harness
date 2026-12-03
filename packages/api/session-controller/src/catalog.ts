@@ -12,6 +12,20 @@ import type {
 } from './types.ts'
 
 /**
+ * A provider-supplied display string without incidental surrounding whitespace.
+ * Some adapters return names with a trailing space, which becomes visible
+ * padding inside the composer's model pill; the id is the honest fallback when
+ * the name is only whitespace.
+ * @param value - advertised display string.
+ * @param fallback - value to use when the string trims to nothing.
+ * @returns the trimmed string, or the fallback.
+ */
+function displayString(value: string, fallback: string): string {
+  const trimmed = value.trim()
+  return trimmed === '' ? fallback : trimmed
+}
+
+/**
  * Native input kinds a resolved descriptor effectively carries, in display
  * order. Only an exact model whose route declared the descriptor answers any;
  * advertised-only modalities stay in `advertisedInputModalities`.
@@ -106,7 +120,7 @@ export async function buildModelCatalog(
           : [...resolved.unsupportedReasoningEfforts]
         return {
           id: model.id,
-          name: model.name,
+          name: displayString(model.name, model.id),
           ...(model.description === undefined ? {} : { description: model.description }),
           ...(resolved.context?.contextWindow === undefined
             ? {}
@@ -142,7 +156,7 @@ export async function buildModelCatalog(
       }))
       return {
         kind: 'group' as const,
-        group: { id: provider.id, name: provider.name, models: entries },
+        group: { id: provider.id, name: displayString(provider.name, provider.id), models: entries },
       }
     } catch (error) {
       return {

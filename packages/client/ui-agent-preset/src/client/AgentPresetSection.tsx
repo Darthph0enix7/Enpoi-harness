@@ -12,6 +12,7 @@ import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-cli
 import type { AgentPresetSectionState } from './section-store.ts'
 import type { AuthoringCreateInput, AuthoringPresetDetail, AuthoringUpdateInput } from './manual-authoring.ts'
 import { isBuiltInPreset, presetDisplayText } from './locales.ts'
+import { isAuthoringPreset, resolveAuthoringPresetId } from '@deepseek-ai/dsh-agent-preset-registry/authoring'
 import { requiresCodingTools } from './settings-store.ts'
 import { PresetGuideDialog, presetGuide, trapPresetReaderTab, type PresetGuidePage } from './PresetGuideDialog.tsx'
 import css from './AgentPresetSection.module.css'
@@ -23,7 +24,7 @@ export interface AgentPresetSectionInjected {
     /** Shared Coding Tools preference; off hides the built-in PTC and Minimal cards. */
     developerTools: ObservableSnapshot<boolean>
   }
-  /** Stage the `cordis` preset and start a Creator-mode task; absent without a conversation flow. */
+  /** Stage the authoring preset and start a Creator-mode task; absent without a conversation flow. */
   startCreatorDraft?: () => void
   load: () => Promise<void>
   /** Open one preset's declared composition in the read-only viewer. */
@@ -117,7 +118,7 @@ export function AgentPresetSection({
   const viewedTitle = viewed === null ? '' : viewedRow === undefined ? viewed.title : presetDisplayText(viewedRow, t).name
   // Creator mode authors presets in conversation; it needs the flow to land a
   // session in and the self-referential preset on the roster.
-  const creator = startCreatorDraft !== undefined && state.rows.some(row => row.id === 'cordis') ? startCreatorDraft : undefined
+  const creator = startCreatorDraft !== undefined && resolveAuthoringPresetId(state.rows) !== undefined ? startCreatorDraft : undefined
   const authoringById = new Map(state.authoring.rows.map(row => [row.id, row]))
   const manualReady = state.authoring.status === 'ready'
   const authoringDisabled = !developerTools || state.saving || manualBusy
@@ -231,7 +232,7 @@ export function AgentPresetSection({
         {rows.length === 0 ? null : <ul className={css.cards}>
           {rows.map((row) => {
             const display = presetDisplayText(row, t)
-            const help = presetGuide(row.id, builtIn ? 'system' : 'user')
+            const help = presetGuide(row.id, builtIn ? 'system' : 'user', isAuthoringPreset(row))
             const selectionAction = row.broken !== undefined ? t('brokenBadge')
               : t(row.isDefault ? 'inUse' : 'setDefault')
             const authoring = authoringById.get(row.id)

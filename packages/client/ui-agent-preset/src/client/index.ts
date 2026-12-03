@@ -40,6 +40,7 @@ import { AgentPresetSeatController, type AgentPresetStage } from './seat-store.t
 import { AgentPresetSectionController } from './section-store.ts'
 import { en, ja, es, fr, de, ru, pt, zh, type AgentPresetSettingsKey } from './locales.ts'
 import { AGENT_PRESET_SETTINGS_NS, AgentPresetSettingsController } from './settings-store.ts'
+import { resolveAuthoringPresetId } from '@deepseek-ai/dsh-agent-preset-registry/authoring'
 import { analyticsMode } from './analytics.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -219,9 +220,18 @@ export function apply(ctx: ClientContext): void {
     const startCreatorDraft = () => {
       // The Host composes the reused draft or new Session; the stage only drives the chip's display and introduction.
       // Navigation opens another blank when the main blank lists a different preset, so that blank is not staged.
+      // Resolve the deployment's authoring preset (upstream `cordis`, this fork
+      // `creator`, or a marker on any custom declaration) instead of naming an id.
+      const authoringId = resolveAuthoringPresetId(controller.store.getSnapshot().options)
+        ?? resolveAuthoringPresetId(section.store.getSnapshot().rows)
+        ?? 'creator'
       const listed = mainBlank()?.projectionValues?.agentPreset
-      if (typeof listed !== 'string' || listed === 'cordis') (mainBlankSeat() ?? unboundSeat).stage('cordis', true)
-      scope.uiWorkspace.startSession(undefined, { clearPreviousDraft: false, agentPreset: 'cordis' })
+      if (typeof listed !== 'string' || listed === authoringId) (mainBlankSeat() ?? unboundSeat).stage(authoringId, true)
+      scope.uiWorkspace.startSession(undefined, {
+        clearPreviousDraft: false,
+        agentPreset: authoringId,
+        prompt: ctx.locale.bind('settings.agentPreset')('creatorStarterPrompt'),
+      })
     }
 
     scope.effect(() => {

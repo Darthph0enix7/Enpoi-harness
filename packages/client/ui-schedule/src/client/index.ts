@@ -38,6 +38,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-api-remote-access/client'
+import { resolveAuthoringPresetId } from '@deepseek-ai/dsh-agent-preset-registry/authoring'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { RemoteFailure, RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-client-connection/client'
@@ -80,13 +81,6 @@ export const inject = [
   'slots', 'locale', 'remote', 'remote.schedule', 'remote.agentPresets', 'conversation', 'uiConversation',
   'uiWorkspace', 'sessions', 'workspaces', 'sidebarRightTabs', 'sidebarRight', 'remoteAccess',
 ]
-
-/**
- * Preset that authors automation tasks. The Enpoi profile ships a `creator`
- * seat with the `schedule_*` tools; an Upstream roster without it falls back to
- * the configured default so the page still opens a Session.
- */
-const AUTOMATION_PRESET = 'creator'
 
 async function settle<T>(call: () => Promise<RemoteResult<T>>): Promise<RemoteResult<T> | undefined> {
   try { return await call() }
@@ -236,8 +230,10 @@ export function apply(ctx: ClientContext): void {
       rosterRead ??= (async () => {
         try {
           const result = await ctx.remote.agentPresets.list()
-          if (result.ok && result.value.presets.some(preset => preset.id === AUTOMATION_PRESET)) {
-            return AUTOMATION_PRESET
+          if (result.ok) {
+            // The authoring seat is a role: upstream `cordis`, this fork
+            // `creator`, or a deployment's own marked declaration.
+            return resolveAuthoringPresetId(result.value.presets)
           }
         } catch (_error: unknown) {
           // No roster: the default Session is the only safe target.
