@@ -359,6 +359,9 @@ export class ConfigEditor extends Service {
       })
     const loadInherited = (): Record<string, unknown> => this.inherited(entry, loadProfileDirectory('dsh', this.ownerContext.profileContext.dir, this.ownerContext.profileContext.installAnchor))
     const run = async (): Promise<void> => {
+      // A write that starts after this editor's fiber began disposing has no
+      // profile context to read; it is a shutdown persist, not a profile edit.
+      if (this.ownerContext.fiber.state !== FiberState.ACTIVE) return
       const path = this.documentPath
       const lockPath = join(this.ownerContext.profileContext.dir, 'package.json')
       if (!this.entries().includes(entry) || entry.fiber === undefined) throw new Error('Configuration entry is no longer available')
@@ -377,12 +380,16 @@ export class ConfigEditor extends Service {
       // protects the document read-modify-write below, not the loader update.
       const beforePatches = readProfilePatches('dsh', this.ownerContext.profileContext)
       await reconcileProfilePatches(this.ownerContext[Context.root], beforePatches, 'dsh')
+      // A dispose during the reconcile (a shutdown persist) leaves no profile
+      // context to read: the write is no longer wanted, so stop quietly.
+      if (this.ownerContext.fiber.state !== FiberState.ACTIVE) return
       if (!this.entries().includes(entry) || entry.fiber === undefined) throw new Error('Configuration entry changed during reload')
       // Captured under the lock only when this edit commits, so a failure in
       // the post-commit reconcile can restore the document it replaced.
       let before: string | undefined
       let patches: PatchOptions[] | undefined
       await withFileLock(lockPath, async () => {
+        if (this.ownerContext.fiber.state !== FiberState.ACTIVE) return
         const current = structuredClone((entry.options.config ?? {}) as Record<string, unknown>)
         const inherited = loadInherited()
         const next = candidateOf(current, inherited)
