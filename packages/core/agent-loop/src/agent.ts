@@ -94,6 +94,15 @@ interface ChainSnapshot {
 /** Chain ids already warned about, so fail-open writes one stderr line per id. */
 const warnedStepChainIds = new Set<string>()
 
+/**
+ * Failure codes that describe the REQUEST'S OWN ROUTE (a retired model id or a
+ * broken route profile) rather than the request or the provider itself. Such a
+ * route cannot bind an adapter, so the step rescues it from the model group or
+ * the Agent's configured default. Deliberately excludes transient/provider-wide
+ * codes: those already fail over inside the LLM wire loop.
+ */
+const ROUTE_UNUSABLE_PREPARE_CODES: ReadonlySet<string> = new Set(['UNKNOWN_MODEL', 'INVALID_CONFIG'])
+
 /** Read the model-group id carried alongside one request config (declared on `GenerateOptions.chain`). */
 function chainOf(config: LlmCallConfig): string | undefined {
   return (config as LlmCallConfig & { chain?: string }).chain
@@ -908,6 +917,64 @@ export class ReactLoopAgent implements Agent {
   }
 
   /**
+   * Bind a route that still exists when the step's recorded route names a
+   * model, provider, or route profile this build no longer serves. The group's
+   * other links are tried first (the group is the durable choice), then the
+   * Agent's configured default route as a last resort for a stale single-model
+   * selection. The proposed route is skipped because it just failed
+   * preparation. A non-route failure (for example cancellation) propagates
+   * immediately, and an exhausted fallback returns undefined so the caller
+   * keeps the original route failure.
+   * @param config - config carrying the unusable route and optional group.
+   * @param signal - step cancellation.
+   * @returns the prepared live route, or undefined when nothing can bind.
+   */
+  private async prepareFallbackRoute(
+    config: LlmCallConfig,
+    signal: AbortSignal,
+  ): Promise<{ config: LlmCallConfig; preparedCall: PreparedLlmCall } | undefined> {
+    const tried = new Set<string>([`${config.provider}/${config.model}`])
+    const attempt = async (candidate: LlmCallConfig): Promise<{ config: LlmCallConfig; preparedCall: PreparedLlmCall } | undefined> => {
+      const key = `${candidate.provider}/${candidate.model}`
+      if (tried.has(key)) return undefined
+      tried.add(key)
+      try {
+        const preparedCall = await this.loopCtx.llm.prepareCall(candidate, signal)
+        return { config: preparedCall.config, preparedCall }
+      } catch (error: unknown) {
+        // Only another unusable route continues the walk; cancellation and
+        // adapter failures that say nothing about the route stay fatal.
+        if (!(error instanceof LlmError) || !ROUTE_UNUSABLE_PREPARE_CODES.has(error.code)) throw error
+        return undefined
+      }
+    }
+    const chain = this.snapshotChain(config)
+    if (chain !== undefined) {
+      for (const link of chain.links) {
+        const prepared = await attempt(routeToLink(config, link))
+        if (prepared !== undefined) return prepared
+      }
+    }
+    // The Agent's configured default (deployment or preset route) survives a
+    // session whose recorded single-model choice was retired. Omitted effort
+    // and group follow that default instead of inheriting the stale route.
+    const { provider: _provider, model: _model, reasoningEffort: _effort, chain: _chain, ...controls } =
+      config as LlmCallConfig & { chain?: string }
+    const fallback = this.options
+    if (fallback.provider !== undefined && fallback.model !== undefined) {
+      const prepared = await attempt({
+        ...controls,
+        provider: fallback.provider,
+        model: fallback.model,
+        ...fallback.reasoningEffort === undefined ? {} : { reasoningEffort: fallback.reasoningEffort },
+        ...fallback.chain === undefined ? {} : { chain: fallback.chain },
+      })
+      if (prepared !== undefined) return prepared
+    }
+    return undefined
+  }
+
+  /**
    * Snapshot the model group one resolved request carries. The optional
    * registry is read structurally; a missing service, unknown id, throwing
    * resolver, or link-less group fails open to the config's own route with one
@@ -999,12 +1066,65 @@ export class ReactLoopAgent implements Agent {
       preparedCall = await this.loopCtx.llm.prepareCall(routedConfig, signal)
       config = preparedCall.config
     } catch (error: unknown) {
+      if (!(error instanceof LlmError)) throw error
       // Middleware may serve an unregistered route; terminal dispatch still requires an adapter.
-      if (!(error instanceof LlmError) || error.code !== 'NO_ADAPTER') throw error
-      config = routedConfig
+      if (error.code === 'NO_ADAPTER') {
+        config = routedConfig
+      } else if (ROUTE_UNUSABLE_PREPARE_CODES.has(error.code)) {
+        // A recorded per-session route can outlive its model. Bind the group's
+        // live link (or the Agent's configured default for a stale single-model
+        // choice) instead of failing the step before the chain loop can fail
+        // over. The request header this step logs then records the live route,
+        // which heals the session's model selection projection without
+        // rewriting its log.
+        const fallback = await this.prepareFallbackRoute(routedConfig, signal)
+        if (fallback === undefined) throw error
+        config = fallback.config
+        preparedCall = fallback.preparedCall
+        this.recordRescuedSelection(selection, config, preparedCall)
+      } else {
+        throw error
+      }
     }
     signal.throwIfAborted()
     return { config, ...preparedCall === undefined ? {} : { preparedCall } }
+  }
+
+  /**
+   * Replace a recorded selection that just proved unusable with the live route
+   * this step bound. The appended `model/selection` retires the stale pending
+   * value, so the projection's `next` no longer shows the dead route and the
+   * logged request header agrees with it. A concurrent operator selection made
+   * after this step began is left in place: only an unchanged recorded selection
+   * is healed.
+   * @param selection - the selection fixed when this step began.
+   * @param config - the live route prepared in its place.
+   */
+  private recordRescuedSelection(
+    selection: Readonly<ModelSelection>,
+    config: LlmCallConfig,
+    preparedCall: PreparedLlmCall,
+  ): void {
+    const recorded = this.model.current()
+    if (recorded === undefined
+      || recorded.provider !== selection.provider || recorded.model !== selection.model
+      || recorded.chain !== selection.chain || recorded.reasoningEffort !== selection.reasoningEffort) {
+      return
+    }
+    const chain = chainOf(config)
+    // An adapter-defaulted effort stays implicit, exactly like a recorded header.
+    const effort = preparedCall.adapterDefaults.reasoningEffort === true ? undefined : config.reasoningEffort
+    const healed: ModelSelection = {
+      provider: config.provider,
+      model: config.model,
+      ...chain === undefined ? {} : { chain },
+      ...effort === undefined ? {} : { reasoningEffort: effort },
+    }
+    if (healed.provider === recorded.provider && healed.model === recorded.model
+      && healed.chain === recorded.chain && healed.reasoningEffort === recorded.reasoningEffort) {
+      return
+    }
+    this.model.select(healed)
   }
 
   /** Log the resolved envelope and derive a frozen request from the admitted surface. */

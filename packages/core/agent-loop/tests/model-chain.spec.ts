@@ -42,6 +42,21 @@ function send(agent: Agent): void {
   agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
 }
 
+/** Adapter whose exact-model resolution rejects a retired model id like pi-ai's `UNKNOWN_MODEL`. */
+class DeadRouteAdapter extends MockAdapter {
+  constructor(
+    script: ConstructorParameters<typeof MockAdapter>[0],
+    private readonly dead: ReadonlySet<string>,
+  ) {
+    super(script)
+  }
+
+  override async prepareCall(provider: string, model: string, signal?: AbortSignal) {
+    if (this.dead.has(model)) throw new LlmError(`no configured model "${model}"`, 'UNKNOWN_MODEL')
+    return super.prepareCall(provider, model, signal)
+  }
+}
+
 /** A failure code the runtime's own chain loop never absorbs, so the consumer retry owns escalation. */
 const CONSUMER_ONLY = 'MIDDLEWARE_FAILURE'
 
@@ -193,5 +208,98 @@ describe('step model-group escalation', () => {
 
     expect(links.map(link => link.model)).toEqual(['zero', 'alpha', 'beta'])
     expect(adapter.requests.map(request => request.model)).toEqual(['alpha', 'beta'])
+  })
+
+  it('binds a live group link when a recorded session model is no longer configured', async () => {
+    // A 2.134 session persisted `inclusionai/ling-3.2-flash:free` as its head;
+    // this build no longer configures it, so preparation rejects before the
+    // chain loop would run. The group (Free) is still the durable choice.
+    const adapter = new DeadRouteAdapter(
+      [textResponse('ok')],
+      new Set(['stale']),
+    )
+    const ctx = await harness(adapter)
+    ctx.provide('modelChains', {
+      resolve: (id: string) => (id === 'free'
+        ? {
+          id,
+          links: [
+            { provider: 'mock', model: 'stale' },
+            { provider: 'mock', model: 'alpha' },
+            { provider: 'mock', model: 'beta' },
+          ],
+        }
+        : undefined),
+    } satisfies ModelChainResolver)
+    const agent = await ctx.agentLoop.create(SessionId('model-chain-stale-head'), {
+      provider: 'mock',
+      model: 'stale',
+      chain: 'free',
+    })
+
+    send(agent)
+    await agent.whenIdle()
+
+    expect(adapter.requests.map(request => request.model)).toEqual(['alpha'])
+    const events = agent.session.snapshotEvents()
+    expect(events.find(event => event.type === 'request/header')).toMatchObject({
+      data: { header: { config: { provider: 'mock', model: 'alpha', chain: 'free' } } },
+    })
+    expect(events.find(event => event.type === 'assistant/message')).toMatchObject({
+      data: { message: { source: { provider: 'mock', model: 'alpha' } } },
+    })
+    // The logged header heals the durable selection without rewriting the log,
+    // so the composer and the effort pill read a live route afterwards.
+    expect(ctx.sessionProjections.snapshot(agent.session).values.modelSelection).toMatchObject({
+      lastUsed: { provider: 'mock', model: 'alpha', chain: 'free' },
+      next: { provider: 'mock', model: 'alpha', chain: 'free' },
+    })
+  })
+
+  it('falls back to the configured default when a stale single-model selection no longer binds', async () => {
+    // The session recorded a bare provider/model before the fork retired it and
+    // carries no group, so the Agent's configured default is the only live route.
+    const adapter = new DeadRouteAdapter([textResponse('ok')], new Set(['stale']))
+    const ctx = await harness(adapter)
+    const agent = await ctx.agentLoop.create(SessionId('model-stale-single'), {
+      provider: 'mock',
+      model: 'alpha',
+    })
+    agent.model.select({ provider: 'mock', model: 'stale' })
+
+    send(agent)
+    await agent.whenIdle()
+
+    expect(adapter.requests.map(request => request.model)).toEqual(['alpha'])
+    expect(agent.session.snapshotEvents().find(event => event.type === 'request/header')).toMatchObject({
+      data: { header: { config: { provider: 'mock', model: 'alpha' } } },
+    })
+    expect(ctx.sessionProjections.snapshot(agent.session).values.modelSelection).toMatchObject({
+      lastUsed: { provider: 'mock', model: 'alpha' },
+      next: { provider: 'mock', model: 'alpha' },
+    })
+  })
+
+  it('keeps the stale-route failure when the group has no bindable link', async () => {
+    const adapter = new DeadRouteAdapter([textResponse('ok')], new Set(['stale', 'alpha']))
+    const ctx = await harness(adapter)
+    ctx.provide('modelChains', {
+      resolve: (id: string) => (id === 'free'
+        ? { id, links: [{ provider: 'mock', model: 'stale' }, { provider: 'mock', model: 'alpha' }] }
+        : undefined),
+    } satisfies ModelChainResolver)
+    const agent = await ctx.agentLoop.create(SessionId('model-chain-stale-exhausted'), {
+      provider: 'mock',
+      model: 'stale',
+      chain: 'free',
+    })
+
+    send(agent)
+    await agent.whenIdle()
+
+    expect(adapter.requests).toEqual([])
+    expect(agent.session.snapshotEvents().find(event => event.type === 'turn/end')).toMatchObject({
+      data: { reason: { kind: 'error', error: { code: 'UNKNOWN_MODEL' } } },
+    })
   })
 })
