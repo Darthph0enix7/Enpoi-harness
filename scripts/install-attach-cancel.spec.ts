@@ -214,11 +214,11 @@ if [ -f "$MARKER" ]; then echo KEPT; else echo REMOVED; fi
 })
 
 describe.skipIf(win32)('attach on lock contention', () => {
-  it('attaches to a live run and exits 0 when the marker reaches done', () => {
+  it('attaches to a live apply run and reports that it finished', () => {
     const { prefix, marker } = minimalPrefix()
     const sleeper = spawn('sleep', ['30'])
     sleepers.push(sleeper)
-    writeMarker(marker, { pid: sleeper.pid ?? 0, mode: 'prepare' })
+    writeMarker(marker, { pid: sleeper.pid ?? 0, mode: 'apply' })
     const lock = holdLock(prefix)
     try {
       // spawnSync blocks this process's event loop, so the sequencing (mark
@@ -235,6 +235,35 @@ describe.skipIf(win32)('attach on lock contention', () => {
       helper.kill('SIGKILL')
       expect(result.stdout).toContain('already running — attaching')
       expect(result.stdout).toContain('finished successfully')
+      expect(result.status).toBe(0)
+    } finally {
+      lock.kill()
+    }
+  })
+
+  it('attaches to a live prepare run and reports it staged, not installed', () => {
+    const { prefix, marker } = minimalPrefix()
+    const sleeper = spawn('sleep', ['30'])
+    sleepers.push(sleeper)
+    writeMarker(marker, { pid: sleeper.pid ?? 0, mode: 'prepare' })
+    const lock = holdLock(prefix)
+    try {
+      const helper = spawn(
+        'bash',
+        ['-c', `sleep 1.2; sed -i 's/"phase": *"running"/"phase": "done"/' "$1"; kill -KILL ${String(sleeper.pid)}`, '_', marker],
+        { stdio: 'ignore' },
+      )
+      const result = runScript(
+        ['--update', '--prefix', prefix, '--dsh-home', join(prefix, '..', 'home')],
+        { DSH_ATTACH_INTERVAL: '0.2', PATH: process.env.PATH ?? '' },
+      )
+      helper.kill('SIGKILL')
+      expect(result.stdout).toContain('already running — attaching')
+      // A prepare's `done` must never read as an installed update.
+      expect(result.stdout).toContain('prepared')
+      expect(result.stdout).toContain('nothing was switched or restarted')
+      expect(result.stdout).toContain('--apply')
+      expect(result.stdout).not.toContain('finished successfully')
       expect(result.status).toBe(0)
     } finally {
       lock.kill()
@@ -397,5 +426,50 @@ describe.skipIf(win32)('cancel', () => {
     const b = runScript(['--update', '--cancel', '--prepare'])
     expect(b.status).not.toBe(0)
     expect(b.stderr).toContain('choose one of --prepare, --apply, --cancel')
+  })
+})
+
+describe.skipIf(win32)('single writer per prefix (fresh install lock)', () => {
+  it('keeps the live update lock through the install/clean sweep', () => {
+    const prefix = join(scratch(), 'prefix')
+    const harness = join(prefix, 'harness')
+    mkdirSync(harness, { recursive: true })
+    writeFileSync(join(harness, '.update.lock'), '')
+    mkdirSync(join(harness, '.update.lock.d'), { recursive: true })
+    writeFileSync(join(harness, '.update.lock.d', 'pid'), `${String(process.pid)}\n`)
+    const result = runLib(String.raw`
+PREFIX="$PREFIX_DIR"
+cleanup_stale_artifacts >/dev/null 2>&1
+[ -e "$PREFIX/harness/.update.lock" ] && echo LOCK
+[ -d "$PREFIX/harness/.update.lock.d" ] && echo LOCKD
+`, { PREFIX_DIR: prefix })
+    expect(result.status).toBe(0)
+    // The lock is live state: removing a held flock path lets a second
+    // invocation acquire a fresh inode, so two writers would proceed.
+    expect(result.stdout).toContain('LOCK')
+    expect(result.stdout).toContain('LOCKD')
+  })
+
+  it('refuses a fresh install while another install/update holds the lock', () => {
+    const { prefix, marker } = minimalPrefix()
+    // A live marker makes attach eligible; the install guard must still refuse
+    // (an install is not a subscriber and must not run beside an update).
+    const sleeper = spawn('sleep', ['30'])
+    sleepers.push(sleeper)
+    writeMarker(marker, { pid: sleeper.pid ?? 0 })
+    const lock = holdLock(prefix)
+    try {
+      const result = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; LOG_FILE=/dev/null; DRY_RUN=0
+UPDATE_PREPARE=0; UPDATE_APPLY=0; UPDATE_CANCEL=0
+INSTALL_LOCK=1
+acquire_update_lock
+`, { PREFIX_DIR: prefix })
+      expect(result.status).not.toBe(0)
+      expect(result.stderr).toContain('another dsh install/update is already running')
+      expect(result.stdout).not.toContain('attaching')
+    } finally {
+      lock.kill()
+    }
   })
 })

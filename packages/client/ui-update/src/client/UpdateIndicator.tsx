@@ -291,6 +291,9 @@ export function UpdateIndicator({ useUpdate, actions, t }: UpdateIndicatorProps)
           {preparedRun !== null && (
             <section className={css.section} data-dsh-update-prepared>
               <p className={css.preparedHint}>{t('progress.prepared')}</p>
+              {/* The apply restart is immediate once clicked: name the cost so
+                  a live turn is never aborted silently. */}
+              <p className={css.warning} data-dsh-update-turn-warning>{t('progress.restartInterruptsTurns')}</p>
             </section>
           )}
           {failedRun !== null && (

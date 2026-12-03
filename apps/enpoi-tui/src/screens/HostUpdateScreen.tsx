@@ -81,6 +81,11 @@ export function HostUpdateScreen({ onClose }: { readonly onClose: () => void }):
   const [offset, setOffset] = React.useState(0)
   const mountedRef = React.useRef(true)
   const busyRef = React.useRef(false)
+  // An action failure (a refused cancel, a failed apply) must stay visible;
+  // a polling failure (the Host restarting mid-update) must clear itself once
+  // the Host answers again, or the screen keeps a stale error over the final
+  // result after the service comes back.
+  const actionErrorRef = React.useRef(false)
   React.useEffect(() => () => { mountedRef.current = false }, [])
 
   const load = React.useCallback(async (): Promise<void> => {
@@ -89,9 +94,10 @@ export function HostUpdateScreen({ onClose }: { readonly onClose: () => void }):
       if (!mountedRef.current) return
       setStatus(nextStatus)
       setRun(nextRun)
+      if (!actionErrorRef.current) setError(undefined)
     } catch (failure) {
       if (!mountedRef.current) return
-      setError(errorMessage(failure))
+      if (!actionErrorRef.current) setError(errorMessage(failure))
     }
   }, [])
 
@@ -105,10 +111,12 @@ export function HostUpdateScreen({ onClose }: { readonly onClose: () => void }):
     if (busyRef.current) return
     busyRef.current = true
     setBusy(true)
+    actionErrorRef.current = false
     setError(undefined)
     void operation()
       .catch((failure: unknown) => {
         if (!mountedRef.current) return
+        actionErrorRef.current = true
         setError(`${name}: ${errorMessage(failure)}`)
       })
       .finally(() => {
@@ -196,6 +204,7 @@ export function HostUpdateScreen({ onClose }: { readonly onClose: () => void }):
           <Text color="suggestion">{`${phaseLabel(run) ?? ''}${run.lastLine === undefined || run.lastLine === '' ? '' : ` · ${run.lastLine}`}`}</Text>
         )}
         {prepared && <Text color="success">{phaseLabel(run)}</Text>}
+        {prepared && <Text color="warning">{t('host-update-turn-warning')}</Text>}
         {failed && <Text color="error">{phaseLabel(run)}</Text>}
         {!executing && !prepared && !failed && run !== null && run.phase === 'success' && (
           <Text color="success">{phaseLabel(run)}</Text>

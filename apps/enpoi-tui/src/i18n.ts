@@ -867,6 +867,7 @@ const dict = {
   'host-update-no-notes': { zh: '无版本说明', en: 'No release notes' },
   'host-update-run': { zh: '{{phase}} · 步骤 {{step}}/{{steps}}', en: '{{phase}} · step {{step}}/{{steps}}' },
   'host-update-staged': { zh: '更新 {{version}} 已准备 — 重启以应用', en: 'Update {{version}} prepared — restart to apply' },
+  'host-update-turn-warning': { zh: '重启会中断此服务中正在运行的所有回合（包括其他窗口）。可等回合结束后再重启。', en: 'Restarting interrupts every turn still running in this service, including other windows. Wait for turns to finish if you can.' },
   'host-update-done': { zh: '已更新到 {{version}}', en: 'Updated to {{version}}' },
   'host-update-failed': { zh: '更新失败：{{reason}}', en: 'Update failed: {{reason}}' },
   'host-update-log': { zh: '日志', en: 'Log' },
