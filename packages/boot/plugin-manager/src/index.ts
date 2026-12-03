@@ -1,6 +1,6 @@
 /** Current-profile plugin and bundle management over shared dsh plugin operations. */
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -21,7 +21,7 @@ import {
   readPluginMeta, readProfileManifest, resolveBundleDir, loadOverlayPatches, composeEntries,
   readProfilePatches, bundlePatchPaths,
   evaluatePluginCompatibility, readProfileCompatibility, readProfileVersionExemptions,
-  setProfileVersionExemption, validatePluginVersionExemption, PROFILE_COMPATIBILITY_FILENAME,
+  setProfileVersionExemption, validatePluginVersionExemption, PROFILE_COMPATIBILITY_FILENAME, PROFILE_PATCH_FILENAME,
   getDshRuntimeVersion, ResolutionRestartRequired,
   assertBundlePlatform, UnsupportedBundlePlatformError,
 } from '@deepseek-ai/dsh-app-boot'
@@ -366,6 +366,10 @@ export class PluginManager extends TypertRemoteService {
   /** Installations by request id, from their call until it settles. */
   private readonly installs = new Map<PluginInstallRequestId, InstallControl>()
   private readonly detail: BundleDetailOptions
+  /** Bundle inventory keyed by a file/loader stamp; invalidated by any relevant write. */
+  private bundleReadCache: { readonly stamp: string; readonly value: Omit<BundleInfo, 'update'>[] } | undefined
+  /** Composed profile rows keyed by the same stamp. */
+  private profileRowCache: { readonly stamp: string; readonly rows: EntryOptions[] } | undefined
 
   constructor(ctx: Context, config: Config) {
     super(ctx, 'pluginManager')
@@ -400,6 +404,16 @@ export class PluginManager extends TypertRemoteService {
         path: DETAIL_FILE_PATH, methods: ['GET'], requestBody: 'buffered', fetch: request => this.serveDetailFile(request),
       }), `plugin-manager: ${DETAIL_FILE_PATH}`)
     })
+    // Warm the two read projections once the Host has settled: the Plugins page
+    // asks for both on first open, and the profile composition is the slow half.
+    // A failed warm read stays silent; the first real query reports its failure.
+    ctx.effect(() => {
+      const timer = setTimeout(() => {
+        try { this.readBundles(); this.displayProfileRows() } catch { /* the first query reports it */ }
+      }, 1_500)
+      timer.unref?.()
+      return () => clearTimeout(timer)
+    }, 'plugin-manager: warm read caches')
   }
 
   /**
@@ -481,7 +495,7 @@ export class PluginManager extends TypertRemoteService {
     // The profile read is synchronous and dominates this call after the
     // inventory; the lookup below then walks both sides once instead of
     // refiltering every row for every entry.
-    const rows = readProfileState(() => flatten(composeEntries([readProfilePatches('dsh', this.profile)])))
+    const rows = this.displayProfileRows()
     // Row writability needs only Loader entries; skip the slow preset audit.
     const snapshot = await readPluginInventory(this.ctx, { includeAgentPresets: false })
     // Index both sides once; the previous nested find/filter was O(entries × rows).
@@ -525,6 +539,63 @@ export class PluginManager extends TypertRemoteService {
 
   /** The bundle inventory before update eligibility, which is derived from each listed bundle. */
   private readBundles(): Omit<BundleInfo, 'update'>[] {
+    const stamp = this.readStamp()
+    if (this.bundleReadCache?.stamp === stamp) return this.bundleReadCache.value
+    const value = this.readBundlesFresh()
+    this.bundleReadCache = { stamp, value }
+    return value
+  }
+
+  /** Compose profile rows for display, reusing the last read while the stamp holds. */
+  private displayProfileRows(): EntryOptions[] {
+    const stamp = this.readStamp()
+    if (this.profileRowCache?.stamp === stamp) return this.profileRowCache.rows
+    const rows = readProfileState(() => flatten(composeEntries([readProfilePatches('dsh', this.profile)])))
+    this.profileRowCache = { stamp, rows }
+    return rows
+  }
+
+  /**
+   * Cheap validity stamp for both read projections: the profile, install and
+   * overlay files plus each selected bundle's manifest/patch files, and the
+   * live Loader entry states. Any external write or loader change moves it;
+   * the expensive composition only runs on a miss.
+   * @returns the current read stamp.
+   */
+  private readStamp(): string {
+    const parts: string[] = []
+    const mark = (path: string): void => {
+      try { const stat = statSync(path); parts.push(`${path}\0${stat.mtimeMs}\0${stat.size}`) }
+      catch { parts.push(`${path}\0-`) }
+    }
+    for (const file of ['package.json', PROFILE_PATCH_FILENAME, 'pnpm-workspace.yaml', PROFILE_COMPATIBILITY_FILENAME]) {
+      mark(join(this.profile.dir, file))
+    }
+    mark(this.profile.installAnchor)
+    mark(this.profile.patchPath)
+    mark(join(this.profile.home, PROFILE_PATCH_FILENAME))
+    for (const path of this.profile.overlayPaths) mark(path)
+    try {
+      const manifest = readProfileManifest('dsh', this.profile.dir)
+      const names = new Set([...bundleSelection(manifest), ...Object.keys(manifest.dependencies ?? {})])
+      for (const name of names) {
+        let dir: string
+        try { dir = resolveBundleDir('dsh', name, this.profile.installAnchor, this.profile.dir) }
+        catch { continue }
+        mark(join(dir, 'package.json'))
+        mark(join(dir, 'locale'))
+        try {
+          const bundle = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as ProfileManifest
+          if (bundle.dsh?.bundle !== undefined) for (const file of bundlePatchPaths(dir, bundle.dsh.bundle)) mark(file)
+        } catch { /* the next read reports a malformed manifest */ }
+      }
+    } catch { /* the next read reports a malformed profile */ }
+    for (const entry of this.ctx.loader.entries()) parts.push(`${entry.id}\0${String(entry.fiber?.state)}`)
+    return parts.join('\n')
+  }
+
+  /** Read the bundle inventory from disk without the read cache. */
+  private readBundlesFresh(): Omit<BundleInfo, 'update'>[] {
     const { manifest, exemptions, installation } = readProfileState(() => ({
       manifest: readProfileManifest('dsh', this.profile.dir),
       exemptions: readProfileVersionExemptions(this.profile.dir),
