@@ -370,4 +370,52 @@ describe('ModelSelect groups section', () => {
 
     await waitFor(() => { expect(screen.getByText('2 个模型')).toBeTruthy() })
   })
+
+  it('shows the effort pill from the live group head when the stored head retired', async () => {
+    await seed({
+      free: artifactGroup('free', {
+        label: 'Free',
+        links: [{ provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free' }],
+        members: [{ provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free' }],
+        source: 'builtin',
+      }),
+    })
+    const directory = createSnapshotStore<ModelDirectoryState>({
+      // A 2.134 session stored a head this build no longer catalogs; the group
+      // is still Free and resolves a live member.
+      current: { provider: 'kilo', model: 'inclusionai/ling-3.2-flash:free', chain: 'free' },
+      routable: false,
+      groups: [{
+        id: 'kilo',
+        name: 'Kilo',
+        models: [{
+          id: 'baidu/ernie-5.5-flash-preview:free',
+          name: 'Baidu ERNIE',
+          reasoning: {
+            efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
+            defaultEffort: 'high',
+          },
+        }],
+      }],
+      failures: [],
+      pending: null,
+      status: 'ready',
+      error: null,
+    })
+
+    render(<ModelSelect
+      locked={false}
+      available
+      directory={directory}
+      load={vi.fn()}
+      select={vi.fn(async () => ({ ok: true as const, value: undefined }))}
+      t={t}
+    />)
+
+    const effort = document.querySelector('[data-effort-trigger]')
+    expect(effort).not.toBeNull()
+    expect(effort!.textContent).toContain('High')
+    // The chain stays the visible route label; only the effort ladder is borrowed.
+    expect(screen.getByRole('button', { name: /Free/ })).toBeTruthy()
+  })
 })

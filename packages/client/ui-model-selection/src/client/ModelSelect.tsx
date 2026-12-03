@@ -150,7 +150,15 @@ export function ModelSelect({
   const groups = useMemo(() => orderModelProviders(state.groups), [state.groups])
   const groupsById = useMemo(() => new Map(groups.map(group => [group.id, group])), [groups])
   const providerName = (provider: string): string => provider === 'deepseek-account' ? accountName : groupsById.get(provider)?.name ?? provider
-  const currentModel = active === null ? undefined : groupsById.get(active.provider)?.models.find(model => model.id === active.model)
+  // A group assignment records its head route at selection time. When that
+  // route retires, the live group still names a replacement head, so show its
+  // reasoning ladder instead of hiding the effort pill for a stale id.
+  const chainHead = active === null || active.chain === undefined
+    ? undefined
+    : modelGroupById(active.chain)?.members[0]
+  const currentModel = active === null ? undefined
+    : groupsById.get(active.provider)?.models.find(model => model.id === active.model)
+      ?? (chainHead === undefined ? undefined : groupsById.get(chainHead.provider)?.models.find(model => model.id === chainHead.model))
   const ambiguous = useMemo(() => ambiguousModelKeys(groups), [groups])
   const chains = useMemo(() => pickerModelGroups(), [prefsVersion])
   const searchIndex = useMemo(() => groups.map(group => ({ group, index: new TextSearchIndex(group.models, model => ({
