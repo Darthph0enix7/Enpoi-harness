@@ -7,7 +7,8 @@ import { RemoteError, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
 import { apply as applySettings, inject as settingsInject } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { decodeWelcomeSection, WelcomeNoticeStore, type WelcomeSection } from '../src/client/welcome-store.ts'
 import {
-  WELCOME_NOTICE_ACK_FIELD, WELCOME_NOTICE_SETTINGS_NAMESPACE, WELCOME_NOTICE_VERSION,
+  WELCOME_NOTICE_ACK_FIELD, WELCOME_NOTICE_ENABLED_FIELD, WELCOME_NOTICE_SETTINGS_NAMESPACE,
+  WELCOME_NOTICE_VERSION,
 } from '../src/onboarding-copy.ts'
 
 const schemaService = new SettingsSchemaService(new Context())
@@ -24,11 +25,24 @@ function rejected(message: string) {
   }
 }
 
-function namespace(value: unknown = {}, revision = 0) {
+function namespace(value: unknown = {}, revision = 0, enabled = true) {
+  const section = typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : value
   return {
     ns: WELCOME_NOTICE_SETTINGS_NAMESPACE,
-    schema: { type: 'object', dict: { [WELCOME_NOTICE_ACK_FIELD]: { type: 'string', meta: {} } } },
-    value,
+    schema: {
+      type: 'object',
+      dict: {
+        [WELCOME_NOTICE_ACK_FIELD]: { type: 'string', meta: {} },
+        [WELCOME_NOTICE_ENABLED_FIELD]: { type: 'boolean', meta: {} },
+      },
+    },
+    value: !enabled
+      ? section
+      : typeof section === 'object' && section !== null && !Array.isArray(section)
+        ? { ...(section as Record<string, unknown>), [WELCOME_NOTICE_ENABLED_FIELD]: true }
+        : { [WELCOME_NOTICE_ENABLED_FIELD]: true, [WELCOME_NOTICE_ACK_FIELD]: section },
     autoGenerate: true, applies: 'live' as const,
     secrets: [],
     revision,
@@ -37,6 +51,10 @@ function namespace(value: unknown = {}, revision = 0) {
 
 function acknowledgedNamespace(version: string, revision = 1) {
   return namespace({ [WELCOME_NOTICE_ACK_FIELD]: version }, revision)
+}
+
+function disabledNamespace(value: unknown = {}, revision = 0) {
+  return namespace(value, revision, false)
 }
 
 /** The welcome store over a real mirror-derived scope and a fake wire. */
@@ -71,6 +89,32 @@ describe('WelcomeNoticeStore', () => {
       await controller.load()
       expect(controller.store.getSnapshot()).toMatchObject({ status: 'ready', acknowledged })
     }
+  })
+
+  it('hides the upstream notice unless the fork switch is explicitly enabled', async () => {
+    for (const value of [
+      {},
+      { [WELCOME_NOTICE_ACK_FIELD]: 'older-copy' },
+      { [WELCOME_NOTICE_ACK_FIELD]: WELCOME_NOTICE_VERSION },
+    ]) {
+      const describeCall = vi.fn(() => Promise.resolve(ok({
+        writable: true, hasDocument: false, namespaces: [disabledNamespace(value)],
+      })))
+      const { mirror, controller } = buildWelcome({ describe: describeCall })
+      await mirror.load()
+      await controller.load()
+      expect(controller.store.getSnapshot()).toMatchObject({ status: 'ready', acknowledged: true })
+    }
+  })
+
+  it('shows the notice again when the fork switch is explicitly enabled', async () => {
+    const describeCall = vi.fn(() => Promise.resolve(ok({
+      writable: true, hasDocument: false, namespaces: [namespace({}, 0, true)],
+    })))
+    const { mirror, controller } = buildWelcome({ describe: describeCall })
+    await mirror.load()
+    await controller.load()
+    expect(controller.store.getSnapshot()).toMatchObject({ status: 'ready', acknowledged: false })
   })
 
   it('persists the owner version through one revision-fenced mutation', async () => {

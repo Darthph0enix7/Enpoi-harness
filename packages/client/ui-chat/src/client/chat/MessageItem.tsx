@@ -142,15 +142,25 @@ function ModelRetryItem({ node, active, t }: {
 const TURN_ERROR_CLAMP_CHARS = 240
 
 /** Persistent, turn-positioned feedback for a terminal failure. */
+/** Browser event asking the mounted composer model picker to open. */
+const MODEL_PICKER_OPEN_EVENT = 'dsh:model-picker-open'
+
 function TurnErrorItem({ node, t }: {
   node: TurnErrorNode
   t: ChatViewSlotProps['t']
 }) {
   const [expanded, setExpanded] = useState(false)
-  const message = failureMessage(node.message, node.code, t)
+  // A session whose provider was removed fails at the adapter boundary with
+  // NO_ADAPTER. Name the recorded route and turn the dead end into a recovery:
+  // the composer restores the text and this row opens the model picker.
+  const modelUnavailable = node.code === 'NO_ADAPTER'
+  const route = [node.provider, node.model].filter(part => part !== undefined && part !== '').join('/')
+  const message = modelUnavailable
+    ? t('message.turnError.modelUnavailable', { model: route === '' ? '?' : route })
+    : failureMessage(node.message, node.code, t)
   // Server failures can be multi-kilobyte JSON or HTML dumps; keep the row
   // three lines tall and let the operator open the full text on demand.
-  const clamped = message.length > TURN_ERROR_CLAMP_CHARS
+  const clamped = !modelUnavailable && message.length > TURN_ERROR_CLAMP_CHARS
   return (
     <div className={css.turnErrorRow} role="status">
       <StateDot state="error" className={css.turnErrorDot} />
@@ -167,8 +177,17 @@ function TurnErrorItem({ node, t }: {
             {expanded ? t('message.turnError.less') : t('message.turnError.more')}
           </button>
         )}
+        {modelUnavailable && (
+          <button
+            type="button"
+            className={css.turnErrorToggle}
+            onClick={() => { window.dispatchEvent(new CustomEvent(MODEL_PICKER_OPEN_EVENT)) }}
+          >
+            {t('message.turnError.pickModel')}
+          </button>
+        )}
       </div>
-      {node.code !== undefined && node.code !== 'INTERRUPTED' && <code className={css.turnErrorCode}>{node.code}</code>}
+      {node.code !== undefined && node.code !== 'INTERRUPTED' && node.code !== 'NO_ADAPTER' && <code className={css.turnErrorCode}>{node.code}</code>}
     </div>
   )
 }

@@ -164,6 +164,24 @@ export function apply(ctx: ClientContext): void {
     if (ns === 'enpoi-orchestration' || ns === 'llm-pi-ai') void refreshCatalogVisibility()
   }), 'ui-model-selection: catalog visibility refresh')
 
+  // Recovery bridge for a failed first turn (a removed provider or an
+  // unusable recorded route). The conversation service emits this event after
+  // returning the prompt text to the draft; open the composer's model seat so
+  // the operator can pick a live route immediately. The trigger owns its open
+  // state, so a synthetic click is the only seam that keeps one picker
+  // implementation; an already-open picker is left alone.
+  ctx.effect(() => {
+    if (typeof window === 'undefined') return
+    const open = (): void => {
+      const trigger = document.querySelector<HTMLButtonElement>('[data-model-trigger]')
+      if (trigger === null || trigger.disabled || trigger.getAttribute('aria-expanded') === 'true') return
+      trigger.focus()
+      trigger.click()
+    }
+    window.addEventListener('dsh:model-picker-open', open)
+    return () => { window.removeEventListener('dsh:model-picker-open', open) }
+  }, 'ui-model-selection: failed-turn picker recovery')
+
   // Entry 1: the /model popupSelect over the shared directory.
   ctx.inject(['commandUi', 'modelDirectories'], (scope: ClientContext) => {
     const command = scope.get('commandUi') as CommandUiContract

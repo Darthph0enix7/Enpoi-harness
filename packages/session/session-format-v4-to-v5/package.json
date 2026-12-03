@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-session-format-v4-to-v5",
   "description": "Identity Session V4-to-V5 migration with V5 framing and generation-aware delivery validation",
-  "version": "0.2.3-enpoi.1",
+  "version": "0.2.3-enpoi.2",
   "publishConfig": {
     "access": "public"
   },
