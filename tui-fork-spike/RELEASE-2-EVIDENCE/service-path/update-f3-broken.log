@@ -1,0 +1,107 @@
+
+[1/9] environment: existing install under /data/enpoi-merge-20261127/scratch-r2svc/prefix
+  ℹ cleanup: sweeping experimental updater residue…
+  cleanup: no experimental updater residue (0s)
+
+[2/9] source: stable channel archive
+  ℹ resolving the release commit…
+  ✓ release commit resolved (0s)
+  ℹ prebuilt: verifying checksum (441 MiB)…
+  ✓ prebuilt: checksum verified (1s)
+  ℹ prebuilt: verifying checksum (441 MiB)…
+  ✓ prebuilt: checksum verified (2s)
+  ⏳ Unpacking prebuilt release (441 MiB)...  ✓ Unpacking prebuilt release (441 MiB) (19s)
+  ✓ Prebuilt release v0.2.3-enpoi.2.2 installed (linux-x64)
+
+[3/9] pnpm: corepack
+  ⏳ Pinning pnpm 11.28.5 (corepack)...  ✓ Pinning pnpm 11.28.5 (corepack) (0s)
+  ✓ pnpm pinned to 11.28.5
+
+[4/9] dependencies and build: prebuilt release (no local build)
+
+[5/9] transport: full prebuilt install (unpack + atomic switch)
+  ℹ installing the prebuilt tree (finalize + atomic switch prep)…
+  ✓ Prebuilt tree installed (no build required)
+
+[6/9] profile: web
+  ℹ refreshing profile: fetch → copy → merges → pairings
+
+[7/9] home, dependencies and migrations
+  ✓ Profile dependencies up to date (cached)
+  ⏳ Verifying Enpoi profile plugins...  ✓ Verifying Enpoi profile plugins (2s)
+
+[8/9] switch, service and backfill
+  ℹ switch: current → 0.2.3-enpoi.2.2 (atomic symlink replace)
+  ✓ current → 0.2.3-enpoi.2.2
+  ℹ tailnet: peer exposure skipped (DSH_NO_TAILNET=1 or --no-tailnet)
+  ℹ backfill: projection status and run
+  ℹ projection backfill: dsh-projections-backfill.mjs
+  ℹ service: restarting dsh-r2test.service
+! WARNING: service: restarting dsh-r2test.service now interrupts any agent turn still running in it; run 'dsh restart --after-turn' if a turn must finish first
+
+[9/9] self-check
+  ℹ self-check: CLI version/help, profile smoke, error audit
+  ✓ self-check passed
+  ℹ health: post-update proof (identity, service, profile, shim)
+  health: identity PASS — current=0.2.3-enpoi.2.2 marker=0.2.3-enpoi.2.2 state=0.2.3-enpoi.2.2 cli=0.2.3-enpoi.2.2 (stable, commit 487ec73)
+  health: web      FAIL (no HTTP answer on 127.0.0.1:3187 after 40s)
+  health: last 20 line(s) of journalctl --user -u dsh-r2test.service:
+    Dec 03 23:15:06 serverlocal node[2821548]:   enpoi-fs-ops            webServer
+    Dec 03 23:15:06 serverlocal node[2821548]:   enpoi-preset-authoring  webServer
+    Dec 03 23:15:06 serverlocal node[2821548]: dsh: fatal load failure: Error: dsh: warning: 8 entries did not activate
+    Dec 03 23:15:06 serverlocal node[2821548]: creation-recommendations (@deepseek-ai/dsh-creation-recommendations): fiber state 5
+    Dec 03 23:15:06 serverlocal node[2821548]: plugin-recommendations (@deepseek-ai/dsh-plugin-recommendations): fiber state 5
+    Dec 03 23:15:06 serverlocal node[2821548]: enpoi-orchestration (dsh-enpoi-capabilities): fiber state 5
+    Dec 03 23:15:06 serverlocal node[2821548]: enpoi-model-chains (dsh-enpoi-model-chains): fiber state 5
+    Dec 03 23:15:06 serverlocal node[2821548]: enpoi-catalog-rules (dsh-enpoi-catalog-rules): fiber state 5
+    Dec 03 23:15:06 serverlocal node[2821548]: enpoi-custom-tools (dsh-enpoi-custom-tools): fiber state 5
+    Dec 03 23:15:06 serverlocal node[2821548]: enpoi-role-registry (dsh-enpoi-role-registry): fiber state 5
+    Dec 03 23:15:06 serverlocal node[2821548]: enpoi-peer-routing (dsh-enpoi-peer-routing): fiber state 5
+    Dec 03 23:15:06 serverlocal node[2821548]:     at recompose (file:///data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.2/packages/boot/app-boot/lib/index.js:11705:36)
+    Dec 03 23:15:06 serverlocal node[2821548]:     at async reconcileProfilePatches (file:///data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.2/packages/boot/app-boot/lib/index.js:11626:10)
+    Dec 03 23:15:06 serverlocal node[2821548]:     at async run (file:///data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.2/packages/boot/config-editor/lib/index.js:301:4)
+    Dec 03 23:15:06 serverlocal node[2821548]:     at async Proxy.edit (file:///data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.2/packages/boot/config-editor/lib/index.js:372:3)
+    Dec 03 23:15:06 serverlocal node[2821548]:     at async Proxy.write (file:///data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.2/packages/settings/settings/lib/index.js:713:3)
+    Dec 03 23:15:06 serverlocal node[2821548]:     at async Proxy.mutate (file:///data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.2/packages/settings/settings/lib/index.js:694:3)
+    Dec 03 23:15:06 serverlocal systemd[1284]: dsh-r2test.service: Main process exited, code=exited, status=1/FAILURE
+    Dec 03 23:15:06 serverlocal systemd[1284]: dsh-r2test.service: Failed with result 'exit-code'.
+    Dec 03 23:15:06 serverlocal systemd[1284]: dsh-r2test.service: Consumed 15.927s CPU time, 852.9M memory peak, 0B memory swap peak.
+  health: service  FAIL (dsh-r2test.service)
+  health: profile  PASS (/data/enpoi-merge-20261127/scratch-r2svc/home/profiles/web)
+  health: shim     PASS (/data/enpoi-merge-20261127/scratch-r2svc/bin/dsh --version)
+  health: FAIL — service('dsh-r2test.service' HTTP 000 on port 3187)
+  health: identity PASS — current=0.2.3-enpoi.2.2 marker=0.2.3-enpoi.2.2 state=0.2.3-enpoi.2.2 cli=0.2.3-enpoi.2.2 (stable, commit 487ec73)
+  health: web      FAIL (no HTTP answer on 127.0.0.1:3187 after 40s)
+  health: last 20 line(s) of journalctl --user -u dsh-r2test.service:
+    Dec 03 23:15:48 serverlocal node[2823126]: plugin-recommendations (@deepseek-ai/dsh-plugin-recommendations): fiber state 5
+    Dec 03 23:15:48 serverlocal node[2823126]: enpoi-orchestration (dsh-enpoi-capabilities): fiber state 5
+    Dec 03 23:15:48 serverlocal node[2823126]: enpoi-model-chains (dsh-enpoi-model-chains): fiber state 5
+    Dec 03 23:15:48 serverlocal node[2823126]: enpoi-catalog-rules (dsh-enpoi-catalog-rules): fiber state 5
+    Dec 03 23:15:48 serverlocal node[2823126]: enpoi-custom-tools (dsh-enpoi-custom-tools): fiber state 5
+    Dec 03 23:15:48 serverlocal node[2823126]: enpoi-role-registry (dsh-enpoi-role-registry): fiber state 5
+    Dec 03 23:15:48 serverlocal node[2823126]: enpoi-peer-routing (dsh-enpoi-peer-routing): fiber state 5
+    Dec 03 23:15:48 serverlocal node[2823126]:     at recompose (file:///data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.2/packages/boot/app-boot/lib/index.js:11705:36)
+    Dec 03 23:15:48 serverlocal node[2823126]:     at async reconcileProfilePatches (file:///data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.2/packages/boot/app-boot/lib/index.js:11626:10)
+    Dec 03 23:15:48 serverlocal node[2823126]:     at async run (file:///data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.2/packages/boot/config-editor/lib/index.js:301:4)
+    Dec 03 23:15:48 serverlocal node[2823126]:     at async Proxy.edit (file:///data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.2/packages/boot/config-editor/lib/index.js:372:3)
+    Dec 03 23:15:48 serverlocal node[2823126]:     at async Proxy.write (file:///data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.2/packages/settings/settings/lib/index.js:713:3)
+    Dec 03 23:15:48 serverlocal node[2823126]:     at async Proxy.mutate (file:///data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.2/packages/settings/settings/lib/index.js:694:3)
+    Dec 03 23:15:48 serverlocal systemd[1284]: dsh-r2test.service: Main process exited, code=exited, status=1/FAILURE
+    Dec 03 23:15:48 serverlocal systemd[1284]: dsh-r2test.service: Failed with result 'exit-code'.
+    Dec 03 23:15:48 serverlocal systemd[1284]: dsh-r2test.service: Consumed 15.748s CPU time, 818.7M memory peak, 0B memory swap peak.
+    Dec 03 23:15:50 serverlocal systemd[1284]: dsh-r2test.service: Scheduled restart job, restart counter is at 3.
+    Dec 03 23:15:50 serverlocal systemd[1284]: Starting dsh-r2test.service - Enpoi Harness Web (dsh web)...
+    Dec 03 23:15:50 serverlocal node[2823653]: disable-free-tier: already clean (/data/enpoi-merge-20261127/scratch-r2svc/home/profiles/web/cordis.patch.yml)
+    Dec 03 23:15:50 serverlocal systemd[1284]: Started dsh-r2test.service - Enpoi Harness Web (dsh web).
+  health: service  FAIL (dsh-r2test.service)
+  health: profile  PASS (/data/enpoi-merge-20261127/scratch-r2svc/home/profiles/web)
+  health: shim     PASS (/data/enpoi-merge-20261127/scratch-r2svc/bin/dsh --version)
+  health: FAIL — service('dsh-r2test.service' HTTP 000 on port 3187)
+! WARNING: rolling back to 0.2.3-enpoi.2.1
+! WARNING: service: restarting dsh-r2test.service now interrupts any agent turn still running in it; run 'dsh restart --after-turn' if a turn must finish first
+{"ok": 0, "action": "update", "dryRun": 0, "prefix": "/data/enpoi-merge-20261127/scratch-r2svc/prefix", "version": "0.2.3-enpoi.2.2", "previousVersion": "0.2.3-enpoi.2.1", "channel": "stable", "source": "", "sourceUrl": "http://127.0.0.1:39001/archive/dcf4ed0f30853fab47cef178f747958bed28d06f.tar.gz", "harnessDir": "/data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.1", "currentLink": "/data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/current", "node": "/data/enpoi-merge-20261127/scratch-r2svc/prefix/runtime/node/current/bin/node", "nodeOrigin": "PATH", "pnpm": "/data/enpoi-merge-20261127/scratch-r2svc/prefix/bin/pnpm", "dshHome": "/data/enpoi-merge-20261127/scratch-r2svc/home", "profile": "web", "profileSource": "/data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.2/profile/web", "profileRef": "stable", "serviceUnit": "dsh-r2test.service", "backfill": "ran status+run", "rolledBack": 1, "checks": {"version": 1, "help": 1, "smoke": 1, "audit": "warn (exit 1)"}, "residueCleanup": {"bytes": 0, "items": 0}, "health": {"status": "FAIL", "identity": "PASS", "service": "FAIL", "profile": "PASS", "shim": true}}
+
+dsh update FAILED; rolled back to 0.2.3-enpoi.2.1 (previous tree self-check: ok)
+  active:  /data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/current -> 0.2.3-enpoi.2.1
+  failed:  /data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.2.failed-*
+  backups: /data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/.backup-20261203-231346-pre-migration

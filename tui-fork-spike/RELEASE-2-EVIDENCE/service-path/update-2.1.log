@@ -1,0 +1,92 @@
+
+[1/9] environment: existing install under /data/enpoi-merge-20261127/scratch-r2svc/prefix
+  ℹ cleanup: sweeping experimental updater residue…
+  cleanup: no experimental updater residue (0s)
+
+[2/9] source: stable channel archive
+  ℹ resolving the release commit…
+  ✓ release commit resolved (0s)
+  ⏳ Fetching prebuilt release (linux-x64, parallel)...  ✗ Fetching prebuilt release (linux-x64, parallel) failed (exit code 2, 1s)
+
+Last 15 lines of log (/data/enpoi-merge-20261127/scratch-r2svc/prefix/logs/install.log):
+─────────────────────────────────────────────────────────────────
+dsh-install: service: unit dsh-r2test.service already installed
+dsh-install: browser: not opening the URL (--no-open)
+=================================================================
+dsh-install session: 2026-12-03T22:57:47Z
+channel: stable, os/arch: linux/x64 (Ubuntu 24.04.4 LTS)
+=================================================================
+dsh-install: cleanup: no experimental updater residue found
+dsh-install: update: active 0.1.7-enpoi.2.134 on the stable channel
+dsh-install: update strategy: full prebuilt release (delta strategy disabled; set DSH_DELTA=1 or pass --delta to enable the archived delta path)
+dsh-install: prebuilt: fetching dsh-harness-0.2.3-enpoi.2.1-linux-x64.tar.gz
+dsh-install: prebuilt: downloading with parallel chunk engine (Node.js)
+
+--- START: Fetching prebuilt release (linux-x64, parallel) (dir: /data/enpoi-merge-20261127/scratch-r2svc/prefix) ---
+
+--- END: Fetching prebuilt release (linux-x64, parallel) (exit: 2) ---
+─────────────────────────────────────────────────────────────────
+
+  ⏳ Downloading prebuilt harness (linux-x64)...  ✓ Downloading prebuilt harness (linux-x64) (0s)
+  ℹ prebuilt: verifying checksum (441 MiB)…
+  ✓ prebuilt: checksum verified (1s)
+  ⏳ Unpacking prebuilt release (441 MiB)...  ✓ Unpacking prebuilt release (441 MiB) (19s)
+  ✓ Prebuilt release v0.2.3-enpoi.2.1 installed (linux-x64)
+
+[3/9] pnpm: corepack
+  ⏳ Pinning pnpm 11.7.0 (corepack)...  ✓ Pinning pnpm 11.7.0 (corepack) (7s)
+  ✓ pnpm pinned to 11.7.0
+
+[4/9] dependencies and build: prebuilt release (no local build)
+
+[5/9] transport: full prebuilt install (unpack + atomic switch)
+  ℹ installing the prebuilt tree (finalize + atomic switch prep)…
+  ✓ Prebuilt tree installed (no build required)
+
+[6/9] profile: web
+  ℹ refreshing profile: fetch → copy → merges → pairings
+  ✓ Profile patch merge: 4 shipped entr(y/ies) added to cordis.patch.yml (backup: /data/enpoi-merge-20261127/scratch-r2svc/home/profiles/web/cordis.patch.yml.backup-20261203-230004)
+
+[7/9] home, dependencies and migrations
+  ⏳ Installing Enpoi profile dependencies (pnpm install)...  ✓ Installing Enpoi profile dependencies (pnpm install) (13s)
+  ⏳ Verifying Enpoi profile plugins...  ✓ Verifying Enpoi profile plugins (2s)
+
+[8/9] switch, service and backfill
+  ℹ switch: current → 0.2.3-enpoi.2.1 (atomic symlink replace)
+  ✓ current → 0.2.3-enpoi.2.1
+  ✓ Background service runtime updated to /data/enpoi-merge-20261127/scratch-r2svc/prefix/runtime/node/current/bin/node (dsh-r2test.service)
+  ℹ tailnet: peer exposure skipped (DSH_NO_TAILNET=1 or --no-tailnet)
+  ℹ backfill: projection status and run
+  ℹ projection backfill: dsh-projections-backfill.mjs
+  ℹ service: restarting dsh-r2test.service
+! WARNING: service: restarting dsh-r2test.service now interrupts any agent turn still running in it; run 'dsh restart --after-turn' if a turn must finish first
+
+[9/9] self-check
+  ℹ self-check: CLI version/help, profile smoke, error audit
+  ✓ self-check passed
+  ℹ health: post-update proof (identity, service, profile, shim)
+  health: identity PASS — current=0.2.3-enpoi.2.1 marker=0.2.3-enpoi.2.1 state=0.2.3-enpoi.2.1 cli=0.2.3-enpoi.2.1 (stable, commit 487ec73)
+  health: web      PASS (HTTP 401 on 127.0.0.1:3187)
+  health: service  PASS (dsh-r2test.service)
+  health: profile  PASS (/data/enpoi-merge-20261127/scratch-r2svc/home/profiles/web)
+  health: shim     PASS (/data/enpoi-merge-20261127/scratch-r2svc/bin/dsh --version)
+  health: PASS
+
+╭─────────────────────────────────────────────────────────────╮
+│   Enpoi Harness successfully updated!                       │
+│                                                             │
+│   Version:   0.2.3-enpoi.2.1 (stable)                       │
+│   Location:  /data/enpoi-merge-20261127/scratch-r2svc/prefix │
+│   Commands:  dsh, ds                                        │
+│   Duration:  3m21s                                          │
+│   Log:       /data/enpoi-merge-20261127/scratch-r2svc/prefix/logs/install.log │
+│                                                             │
+│   Quick Start:                                              │
+│     dsh web      Start the local web UI                     │
+│     dsh doctor   Check system diagnostics                   │
+│     dsh update   Update harness to latest version           │
+╰─────────────────────────────────────────────────────────────╯
+
+  ! Note: Add /data/enpoi-merge-20261127/scratch-r2svc/bin to your PATH (restart your shell, or source its startup file: ~/.profile, ~/.bashrc, ~/.zshrc, or fish config)
+
+{"ok": 1, "action": "update", "dryRun": 0, "prefix": "/data/enpoi-merge-20261127/scratch-r2svc/prefix", "version": "0.2.3-enpoi.2.1", "previousVersion": "0.1.7-enpoi.2.134", "channel": "stable", "source": "", "sourceUrl": "http://127.0.0.1:39001/archive/dcf4ed0f30853fab47cef178f747958bed28d06f.tar.gz", "harnessDir": "/data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.1", "currentLink": "/data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/current", "node": "/data/enpoi-merge-20261127/scratch-r2svc/prefix/runtime/node/current/bin/node", "nodeOrigin": "PATH", "pnpm": "/data/enpoi-merge-20261127/scratch-r2svc/prefix/bin/pnpm", "dshHome": "/data/enpoi-merge-20261127/scratch-r2svc/home", "profile": "web", "profileSource": "/data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.2.3-enpoi.2.1/profile/web", "profileRef": "stable", "serviceUnit": "dsh-r2test.service", "backfill": "ran status+run", "rolledBack": 0, "checks": {"version": 1, "help": 1, "smoke": 1, "audit": "warn (exit 1)"}, "residueCleanup": {"bytes": 0, "items": 0}, "health": {"status": "PASS", "identity": "PASS", "service": "PASS", "profile": "PASS", "shim": true}}

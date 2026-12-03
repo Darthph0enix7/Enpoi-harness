@@ -1,0 +1,50 @@
+
+[1/6] Detecting platform & environment
+  ✓ Platform: linux/x64 (Ubuntu 24.04.4 LTS)
+  ✓ Prefix: /data/enpoi-merge-20261127/scratch-r2svc/prefix (zero sudo)
+
+[2/6] Preparing Node.js runtime & Corepack
+  ✓ Node.js: /data/enpoi-merge-20261127/toolchain/node-v24.22.3-linux-x64/bin/node (PATH)
+  ✓ Corepack pnpm: 12.26.0
+
+[3/6] Fetching release archive (stable)
+  ℹ resolving the release commit…
+  ✓ release commit resolved (0s)
+  ℹ prebuilt: verifying checksum (264 MiB)…
+  ✓ prebuilt: checksum verified (1s)
+  ℹ prebuilt: verifying checksum (264 MiB)…
+  ✓ prebuilt: checksum verified (1s)
+  ⏳ Unpacking prebuilt release (264 MiB)...  ✓ Unpacking prebuilt release (264 MiB) (13s)
+  ✓ Prebuilt release v0.1.7-enpoi.2.134 installed (linux-x64)
+  ✓ Target version: 0.1.7-enpoi.2.134 (prebuilt release)
+
+[4/6] Building core harness & dependencies
+  ✓ Reusing existing build (0.1.7-enpoi.2.134)
+
+[5/6] Configuring Enpoi profile & plugins
+  ✓ Profile dependencies up to date (cached)
+  ⏳ Verifying Enpoi profile plugins...  ✓ Verifying Enpoi profile plugins (2s)
+
+[6/6] Configuring CLI shims & shell environment
+  ✓ Installed launcher: /data/enpoi-merge-20261127/scratch-r2svc/bin/dsh, /data/enpoi-merge-20261127/scratch-r2svc/bin/ds
+  ✓ System self-check passed
+  ℹ tailnet: peer exposure skipped (DSH_NO_TAILNET=1 or --no-tailnet)
+
+╭─────────────────────────────────────────────────────────────╮
+│   Enpoi Harness successfully installed!                     │
+│                                                             │
+│   Version:   0.1.7-enpoi.2.134 (stable)                     │
+│   Location:  /data/enpoi-merge-20261127/scratch-r2svc/prefix │
+│   Commands:  dsh, ds                                        │
+│   Duration:  24s                                            │
+│   Log:       /data/enpoi-merge-20261127/scratch-r2svc/prefix/logs/install.log │
+│                                                             │
+│   Quick Start:                                              │
+│     dsh web      Start the local web UI                     │
+│     dsh doctor   Check system diagnostics                   │
+│     dsh update   Update harness to latest version           │
+╰─────────────────────────────────────────────────────────────╯
+
+  ! Note: Add /data/enpoi-merge-20261127/scratch-r2svc/bin to your PATH (restart your shell, or source its startup file: ~/.profile, ~/.bashrc, ~/.zshrc, or fish config)
+
+{"ok": 1, "action": "install", "dryRun": 0, "prefix": "/data/enpoi-merge-20261127/scratch-r2svc/prefix", "version": "0.1.7-enpoi.2.134", "previousVersion": "", "channel": "stable", "source": "", "sourceUrl": "http://127.0.0.1:39001/archive/dcf4ed0f30853fab47cef178f747958bed28d06f.tar.gz", "harnessDir": "/data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.1.7-enpoi.2.134", "currentLink": "/data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/current", "node": "/data/enpoi-merge-20261127/toolchain/node-v24.22.3-linux-x64/bin/node", "nodeOrigin": "PATH", "pnpm": "/data/enpoi-merge-20261127/scratch-r2svc/prefix/bin/pnpm", "dshHome": "/data/enpoi-merge-20261127/scratch-r2svc/home", "profile": "web", "profileSource": "/data/enpoi-merge-20261127/scratch-r2svc/prefix/harness/0.1.7-enpoi.2.134/profile/web", "profileRef": "stable", "serviceUnit": "dsh-r2test.service", "backfill": "skipped", "rolledBack": 0, "checks": {"version": 1, "help": 1, "smoke": 1, "audit": "warn (exit 1)"}}
