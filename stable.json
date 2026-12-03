@@ -1,8 +1,16 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-03T17:20:24.811Z",
+  "generatedAt": "2026-12-03T18:03:20.655Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.1.137",
+      "commit": "590087d",
+      "releasedAt": "2026-12-03T17:35:15.000Z",
+      "notes": [
+        "fix(install): write the shipped-file manifest on a fresh seed"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.1.136",
       "commit": "962fdac",
@@ -6883,16 +6891,6 @@
       "notes": [
         "fix(update): stamp source builds with base+g<sha>; detect release divergence before fetching",
         "fix(update): commit-identity current-detection and source-build display"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.88",
-      "commit": "bb12abc",
-      "releasedAt": "2026-10-14T07:55:55.000Z",
-      "notes": [
-        "fix(update): reclaim stale locks, keep attach lock-free, one lock per run",
-        "fix(update): one liveness truth, stale-state self-healing, and UI recovery",
-        "fix(release): ship the full release version in client artifacts"
       ]
     }
   ]
