@@ -9,7 +9,8 @@ import type { GoalId } from '@deepseek-ai/dsh-goal/types'
 import GoalService from '@deepseek-ai/dsh-goal'
 import type { GoalView } from '@deepseek-ai/dsh-goal'
 import { createUserMessage, LlmAdapter, LlmError  } from '@deepseek-ai/dsh-llm'
-import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, StreamChunk, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
@@ -72,6 +73,19 @@ function maxTokensResponse(text: string): StreamChunk[] {
   ]
 }
 
+/** One response that calls the no-op progress tool, then a follow-up text answer. */
+function progressResponse(id: string): StreamChunk[] {
+  return [
+    { type: 'block-start', index: 0, blockType: 'tool-call' },
+    {
+      type: 'block-end',
+      index: 0,
+      block: { type: 'tool-call', id: brandString<ToolCallId>(id), name: 'noop', arguments: '{}' },
+    },
+    { type: 'finish', reason: { kind: 'tool-calls' } },
+  ]
+}
+
 /** Complete request history as a single string for ordering assertions. */
 function requestText(request: GenerateOptions): string {
   return request.messages
@@ -95,13 +109,25 @@ afterEach(async () => {
 })
 
 /** Mount a real loop with only its model scripted. */
-async function harness(script: ScriptEntry[]): Promise<Harness> {
+async function harness(
+  script: ScriptEntry[],
+  // Most suites predate the no-progress pause guard and script text-only
+  // rounds to isolate other machinery; the guard-specific suite enables it.
+  driverConfig: goalSession.Config = { pauseOnNoProgress: false },
+): Promise<Harness> {
   const ctx = new Context()
   contexts.push(ctx)
   await mountAgentLoopTestDependencies(ctx)
   await ctx.plugin(GoalService)
-  const driver = await ctx.plugin(goalSession)
+  const driver = await ctx.plugin(goalSession, driverConfig)
   await ctx.plugin(AgentLoop, { agents: [] })
+  ctx.tools.register(defineTool({
+    name: 'noop',
+    description: 'Counts as progress without changing state.',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    execute: async () => 'ok',
+  }))
   const adapter = new ScriptedAdapter(script)
   ctx.llm.registerAdapter(['mock'], adapter)
   const agent = await ctx.agentLoop.create(brandString<SessionId>(`goal-session-${Math.random()}`), {
@@ -237,7 +263,7 @@ describe('same-session goal driving', () => {
     const agent = await ctx.agentLoop.create(brandString<SessionId>('goal-session-hot-load'), { provider: 'mock', model: 'mock' })
     const created = ctx.goals.create(agent, { objective: 'wait for a human', maxGoalRounds: 1 })
 
-    await ctx.plugin(goalSession)
+    await ctx.plugin(goalSession, { pauseOnNoProgress: false })
     await Promise.resolve()
     expect(ctx.goals.get(agent)).toMatchObject({ phase: 'active', activation: 'disarmed', revision: 1 })
     expect(adapter.requests).toHaveLength(0)
@@ -1296,5 +1322,69 @@ describe('same-session goal driving', () => {
     await handle.dispose()
 
     expect(test.ctx.agents.get(handle.agent.id)).toBeUndefined()
+  })
+})
+
+describe('no-progress round guard', () => {
+  it('pauses instead of reserving another round when a round makes no tool call', async () => {
+    const test = await harness([textResponse('Still waiting for the worker.')], { pauseOnNoProgress: true })
+    test.ctx.goals.create(test.agent, { objective: 'do not poll forever', maxGoalRounds: 8 })
+
+    const goal = await waitForGoal(test.ctx, test.agent, current => current?.phase === 'paused')
+
+    expect(goal).toMatchObject({ phase: 'paused', roundsStarted: 1, activation: 'disarmed' })
+    expect(goal?.pausedReason).toEqual({
+      code: 'no-progress',
+      message: 'Goal paused automatically: the last round made no tool calls or progress.',
+    })
+    expect(test.adapter.requests).toHaveLength(1)
+    expect(test.agent.session.snapshotEvents().some(event => event.type === 'user/message'
+      && event.data.source.kind === 'goal' && event.data.source.round === 2)).toBe(false)
+  })
+
+  it('keeps continuing while each round makes real tool progress', async () => {
+    const test = await harness([
+      progressResponse('progress-1'), textResponse('did the first batch'),
+      progressResponse('progress-2'), textResponse('did the second batch'),
+    ], { pauseOnNoProgress: true })
+    test.ctx.goals.create(test.agent, { objective: 'two productive rounds', maxGoalRounds: 2 })
+
+    const goal = await waitForGoal(test.ctx, test.agent, current => current?.phase === 'blocked')
+
+    expect(goal?.blockedReason?.code).toBe('round-limit')
+    expect(goal?.roundsStarted).toBe(2)
+    expect(test.adapter.requests).toHaveLength(4)
+  })
+
+  it('lets the human resume a goal paused for no progress and re-arms continuation', async () => {
+    const test = await harness([
+      textResponse('Still waiting.'),
+      textResponse('Still waiting, again.'),
+    ], { pauseOnNoProgress: true })
+    const created = test.ctx.goals.create(test.agent, { objective: 'resume after a polling round', maxGoalRounds: 5 })
+
+    const paused = await waitForGoal(test.ctx, test.agent, current => current?.phase === 'paused')
+    expect(paused?.roundsStarted).toBe(1)
+    test.ctx.goals.resume(test.agent, { id: created.id, revision: paused!.revision })
+
+    const final = await waitForGoal(test.ctx, test.agent, current =>
+      current?.roundsStarted === 2 && current.phase === 'paused')
+    expect(final?.roundsStarted).toBe(2)
+    expect(test.adapter.requests).toHaveLength(2)
+  })
+
+  it('still pauses an admitted round when the user stops it', async () => {
+    const test = await harness(['hang'], { pauseOnNoProgress: true })
+    test.ctx.goals.create(test.agent, { objective: 'stop still wins', maxGoalRounds: 5 })
+    await waitForRequests(test.adapter, 1)
+
+    test.agent.cancel({ kind: 'user' })
+    await test.agent.whenIdle()
+
+    const goal = await waitForGoal(test.ctx, test.agent, current => current?.phase === 'paused')
+    expect(goal).toMatchObject({ phase: 'paused', roundsStarted: 1, activation: 'disarmed' })
+    // The cancellation pause wins; the no-progress guard must not overwrite it.
+    expect(goal?.pausedReason).toBeUndefined()
+    expect(test.adapter.requests).toHaveLength(1)
   })
 })

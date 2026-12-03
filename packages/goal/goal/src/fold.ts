@@ -71,17 +71,17 @@ function nonNegativeInteger(value: unknown, field: string): number {
   return value
 }
 
-/** Decode one canonical blocker explanation. */
-function decodeBlockReason(value: unknown): GoalBlockReason {
+/** Decode one canonical blocker/pause explanation. */
+function decodeBlockReason(value: unknown, field = 'goal.blockedReason'): GoalBlockReason {
   if (!isRecord(value) || Object.keys(value).sort().join(',') !== 'code,message') {
-    throw new Error('goal change goal.blockedReason must have exactly code and message fields')
+    throw new Error(`goal change ${field} must have exactly code and message fields`)
   }
   if (typeof value['code'] !== 'string' || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(value['code'])) {
-    throw new Error('goal change goal.blockedReason.code must be lower-kebab-case')
+    throw new Error(`goal change ${field}.code must be lower-kebab-case`)
   }
   if (typeof value['message'] !== 'string' || value['message'].trim().length === 0
     || value['message'] !== value['message'].trim()) {
-    throw new Error('goal change goal.blockedReason.message must be non-empty and normalized')
+    throw new Error(`goal change ${field}.message must be non-empty and normalized`)
   }
   return { code: value['code'], message: value['message'] }
 }
@@ -100,11 +100,19 @@ function decodeSnapshot(value: unknown): GoalSnapshot {
     throw new Error('goal change goal.phase is invalid')
   }
   const phase = value['phase'] as GoalPhase
+  // `pausedReason` is optional so snapshots written before the pause-cause
+  // field existed replay unchanged. blocked still requires its reason.
   const expectedKeys = phase === 'blocked'
     ? 'blockedReason,id,maxGoalRounds,objective,phase,revision'
-    : 'id,maxGoalRounds,objective,phase,revision'
-  if (Object.keys(value).sort().join(',') !== expectedKeys) {
-    throw new Error(`goal change goal for phase ${phase} must have exactly ${expectedKeys} fields`)
+    : phase === 'paused'
+      ? ['id,maxGoalRounds,objective,phase,revision', 'id,maxGoalRounds,objective,pausedReason,phase,revision']
+      : 'id,maxGoalRounds,objective,phase,revision'
+  const actualKeys = Object.keys(value).sort().join(',')
+  const keysMatch = Array.isArray(expectedKeys)
+    ? expectedKeys.includes(actualKeys)
+    : actualKeys === expectedKeys
+  if (!keysMatch) {
+    throw new Error(`goal change goal for phase ${phase} must have exactly ${Array.isArray(expectedKeys) ? expectedKeys.join(' or ') : expectedKeys} fields`)
   }
   return {
     id: brandString<GoalId>(value['id']),
@@ -113,6 +121,9 @@ function decodeSnapshot(value: unknown): GoalSnapshot {
     phase,
     maxGoalRounds: positiveInteger(value['maxGoalRounds'], 'goal.maxGoalRounds'),
     ...phase === 'blocked' ? { blockedReason: decodeBlockReason(value['blockedReason']) } : {},
+    ...phase === 'paused' && value['pausedReason'] !== undefined
+      ? { pausedReason: decodeBlockReason(value['pausedReason'], 'goal.pausedReason') }
+      : {},
   }
 }
 
@@ -216,8 +227,9 @@ function validateSnapshotTransition(
   switch (change.operation) {
     case 'edit':
       if (next.phase !== current.phase
-        || JSON.stringify(next.blockedReason) !== JSON.stringify(current.blockedReason)) {
-        throw new Error('goal edit cannot change phase or blocked reason')
+        || JSON.stringify(next.blockedReason) !== JSON.stringify(current.blockedReason)
+        || JSON.stringify(next.pausedReason) !== JSON.stringify(current.pausedReason)) {
+        throw new Error('goal edit cannot change phase or reason fields')
       }
       break
     case 'pause':
@@ -226,6 +238,7 @@ function validateSnapshotTransition(
       break
     case 'resume': {
       requireSameDefinition(current, next, change.operation)
+      if (next.pausedReason !== undefined) throw new Error('goal resume cannot retain a pause reason')
       const resumable: ReadonlySet<GoalPhase> = new Set([
         'active',
         'paused',
@@ -238,10 +251,12 @@ function validateSnapshotTransition(
     }
     case 'complete':
       requireSameDefinition(current, next, change.operation)
+      if (next.pausedReason !== undefined) throw new Error('goal complete cannot retain a pause reason')
       if (current.phase === 'complete' || next.phase !== 'complete') throw new Error('goal complete has an invalid phase transition')
       break
     case 'block':
       requireSameDefinition(current, next, change.operation)
+      if (next.pausedReason !== undefined) throw new Error('goal block cannot retain a pause reason')
       if (current.phase !== 'active' || next.phase !== 'blocked') throw new Error('goal block has an invalid phase transition')
       break
     /* v8 ignore start -- the caller excludes create and GoalOperation is closed; these arms retain fail-loud exhaustiveness */

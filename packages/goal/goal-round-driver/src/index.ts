@@ -6,6 +6,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { FiberState } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { GoalMessageSource, GoalRef, GoalView } from '@deepseek-ai/dsh-goal'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -18,6 +19,21 @@ export { renderGoalRoundPrompt } from './prompt.ts'
 
 export const name = 'goal-round-driver'
 export const inject = ['agents', 'goals', 'sessions']
+
+/** Safety policy for automatic continuation. */
+export interface Config {
+  /**
+   * Pause the goal when one admitted round ends without any progress-making
+   * tool call. Enabled by default: a text-only "still waiting" round must not
+   * buy another automatic round. Set false only to restore the old behavior.
+   */
+  pauseOnNoProgress?: boolean
+}
+
+/** Schemastery config for the round driver. */
+export const Config: z<Config> = z.object({
+  pauseOnNoProgress: z.boolean().default(true),
+})
 
 /** Identity reserved before a goal continuation enters the agent inbox. */
 interface RoundIdentity {
@@ -33,6 +49,8 @@ interface RoundAttempt extends RoundIdentity {
   phase: 'queued' | 'claimed' | 'admitted'
   cancelled: boolean
   stale: boolean
+  /** Whether the admitted round produced at least one progress-making tool call. */
+  progress: boolean
 }
 
 /** Serialized process-local scheduling state for one exact Agent lifecycle. */
@@ -74,7 +92,8 @@ function renderThrown(value: unknown): string {
 }
 
 /** Install automatic same-session continuation and its race fences. */
-export function apply(ctx: Context): void {
+export function apply(ctx: Context, config: Config = {}): void {
+  const pauseOnNoProgress = config.pauseOnNoProgress ?? true
   const states = new Map<Agent, DriverState>()
   // Releases drivers still joining descendant work when the plugin unloads.
   const unloading = Promise.withResolvers<void>()
@@ -203,6 +222,7 @@ export function apply(ctx: Context): void {
       phase: 'queued',
       cancelled: false,
       stale: false,
+      progress: false,
     }
     state.attempt = reservation
     try {
@@ -285,10 +305,29 @@ export function apply(ctx: Context): void {
           && (attempt.phase === 'queued' || attempt.phase === 'claimed' || attempt.cancelled)
           && goal !== undefined && goal.phase === 'active' && goal.activation === 'armed'
           && attempt.goalId === goal.id && attempt.revision === goal.revision
+        // A round that made no progress (no tool call at all) is a polling
+        // turn, not work. Pausing here is what stops "Continuing goal" from
+        // waking the model every few seconds while it only narrates waiting.
+        const stalled = pauseOnNoProgress && attempt !== undefined
+          && attempt.phase === 'admitted' && !attempt.progress && !attempt.cancelled
+          && agent.inbox.nextTurn.length === 0
+          && goal !== undefined && goal.phase === 'active' && goal.activation === 'armed'
+          && attempt.goalId === goal.id && attempt.revision === goal.revision
         // A round still queued at idle was parked by a cancellation that kept
         // the inbox. Withdraw it: pre-step would reject the stale round and
         // strand human input queued behind it until another send.
-        if (attempt !== undefined && (pause || attempt.phase === 'queued')) {
+        if (stalled) {
+          state.attempt = undefined
+          try {
+            ctx.goals.pause(agent, goalRef(goal), {
+              code: 'no-progress',
+              message: 'Goal paused automatically: the last round made no tool calls or progress.',
+            })
+          } catch (error: unknown) {
+            ctx.logger.warn(`goal-round-driver: could not pause a no-progress goal for agent "${agent.id}": ${renderThrown(error)}`)
+            disarm(state)
+          }
+        } else if (attempt !== undefined && (pause || attempt.phase === 'queued')) {
           state.attempt = undefined
           try {
             if (attempt.phase === 'queued') agent.inbox.remove(attempt.messageId)
@@ -345,6 +384,15 @@ export function apply(ctx: Context): void {
         case 'user/message':
           if (state.attempt !== undefined && event.data.id === state.attempt.messageId) {
             state.attempt.phase = 'admitted'
+          }
+          return
+        case 'tool/call':
+          // Any real tool use is progress for this round. `get_goal` alone is
+          // an inspection, not progress, so it must not keep a polling round alive.
+          if (state.attempt !== undefined
+            && (state.attempt.phase === 'admitted' || state.attempt.phase === 'claimed')
+            && event.data.name !== 'get_goal') {
+            state.attempt.progress = true
           }
           return
         case 'turn/end':

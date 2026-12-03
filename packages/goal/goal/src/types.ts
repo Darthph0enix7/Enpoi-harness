@@ -64,6 +64,12 @@ export interface GoalSnapshot extends GoalRef {
   readonly phase: GoalPhase
   /** Present exactly while `phase` is `blocked`. */
   readonly blockedReason?: GoalBlockReason
+  /**
+   * Why the goal is paused, when a pause recorded a cause (for example the
+   * no-progress safety guard). Present only while `phase` is `paused`; absent
+   * for an ordinary human pause so existing snapshots keep their shape.
+   */
+  readonly pausedReason?: GoalBlockReason
   /** Total admitted goal-round cap. */
   readonly maxGoalRounds: number
 }

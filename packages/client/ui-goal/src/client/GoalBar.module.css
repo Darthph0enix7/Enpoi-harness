@@ -72,6 +72,15 @@
   white-space: nowrap;
 }
 
+/* Round budget: quiet, tabular, and never competes with the objective. */
+.rounds {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .error {
   flex: 1;
   min-width: 0;

@@ -189,6 +189,19 @@ describe('goal tool registration and presentation', () => {
     expect((await ctx.systemPrompt.assemble()).sections.find(item => item.name === 'tool:goal')).toBeUndefined()
   })
 
+  it('defaults to explicit-only goal creation and can opt back into inference', async () => {
+    const explicit = await harness()
+    const explicitSection = (await explicit.ctx.systemPrompt.assemble()).sections.find(item => item.name === 'tool:goal')
+    expect(explicitSection?.text).toContain('never infer goal intent')
+    expect(explicit.ctx.tools.get('create_goal')?.description).toContain('explicitly asks for an autonomous')
+    await explicit.fiber.dispose()
+
+    const inferred = await harness({ allowInferredGoals: true })
+    const inferredSection = (await inferred.ctx.systemPrompt.assemble()).sections.find(item => item.name === 'tool:goal')
+    expect(inferredSection?.text).toContain('may infer goal intent')
+    expect(inferred.ctx.tools.get('create_goal')?.description).toContain('even if the user did not say "goal"')
+  })
+
   it('uses args-only generic render intent and soft-fails malformed replay args', async () => {
     const { ctx } = await harness()
     expect(ctx.tools.get('get_goal')?.presentCall?.({})).toEqual({

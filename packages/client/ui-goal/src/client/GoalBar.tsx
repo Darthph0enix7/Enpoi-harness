@@ -132,7 +132,9 @@ export function GoalBar({ goal, activation, roundsStarted, onEdit, onPause, onRe
     )
   }
 
-  const title = goal.phase === 'blocked' ? goal.blockedReason?.message : undefined
+  const title = goal.phase === 'blocked'
+    ? goal.blockedReason?.message
+    : goal.phase === 'paused' ? goal.pausedReason?.message : undefined
   const label = goal.phase === 'active' ? activeLabel(activation, t) : t(PHASE_LABELS[goal.phase])
   // The goal service resumes only while its round budget has capacity. An
   // unknown round count cannot prove that, so no control claims it.
@@ -144,6 +146,11 @@ export function GoalBar({ goal, activation, roundsStarted, onEdit, onPause, onRe
       <div className={css.bar} title={title}>
         <span className={css.goalGlyph}><IconGoalOutlineRegular size={14} /></span>
         <span className={css.label}>{label}</span>
+        {roundsStarted !== undefined && (
+          <span className={css.rounds} title={`${roundsStarted}/${goal.maxGoalRounds}`}>
+            {roundsStarted}/{goal.maxGoalRounds}
+          </span>
+        )}
         <span className={css.objective}>{goal.objective}</span>
         {actionError !== null && <span className={css.error} role="alert">{actionError}</span>}
         <div className={css.actions}>

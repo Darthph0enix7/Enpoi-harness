@@ -32,23 +32,38 @@ export const inject = ['agents', 'goals', 'tools', 'systemPrompt']
 export interface Config {
   /** Minimum goal rounds started in this goal before the model may self-report `blocked`. */
   blockedAfterConsecutiveRounds?: number
+  /**
+   * Whether the model may infer goal intent from an ordinary direct human
+   * request. The safe default is `false`: goal continuation is only created
+   * when the human explicitly asks for an autonomous, long-running goal.
+   */
+  allowInferredGoals?: boolean
 }
 
 /** Schemastery config for the goal-tool policy. */
 export const Config: z<Config> = z.object({
   blockedAfterConsecutiveRounds: z.number().step(1).min(1).default(3),
+  allowInferredGoals: z.boolean().default(false),
 })
 
 /** Fully materialized tool policy. */
 interface ResolvedConfig {
   readonly blockedAfterConsecutiveRounds: number
+  readonly allowInferredGoals: boolean
 }
 
 type UpdateAction = 'edit' | 'pause' | 'resume' | 'complete' | 'blocked'
 
 const UPDATE_ACTIONS: UpdateAction[] = ['edit', 'pause', 'resume', 'complete', 'blocked']
 
-const CREATE_DESCRIPTION =
+const CREATE_DESCRIPTION_EXPLICIT =
+  'Create a persisted goal that keeps this session working across automatic continuation rounds. '
+  + 'Use it only when the direct human explicitly asks for an autonomous, long-running goal that should '
+  + 'continue across turns (for example "keep working until it is done", "work autonomously", or '
+  + '"set a goal"). Never infer a goal from an ordinary request, however large or multi-step it looks. '
+  + 'Not for single-turn work.'
+
+const CREATE_DESCRIPTION_INFERRED =
   'Create a persisted goal that keeps this session working across automatic continuation rounds. '
   + 'Use it when the direct human request is a long-running objective, even if the user did not say "goal"; '
   + 'not for single-turn work.'
@@ -67,6 +82,7 @@ type GoalToolValue =
       roundsStarted: number
       maxGoalRounds: number
       blockedReason?: { code: string; message: string }
+      pausedReason?: { code: string; message: string }
     }
     activation: GoalView['activation']
   }
@@ -103,6 +119,14 @@ const GOAL_VALUE_SCHEMA = {
                 message: { type: 'string', required: true },
               },
             },
+            pausedReason: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                code: { type: 'string', required: true },
+                message: { type: 'string', required: true },
+              },
+            },
           },
         },
         activation: { type: 'string', required: true, enum: ['armed', 'disarmed'] },
@@ -112,8 +136,12 @@ const GOAL_VALUE_SCHEMA = {
 } as const
 
 /** Render policy guidance with its deployment-selected blocked threshold. */
-function guidance(blockedAfter: number): string {
-  return 'create_goal may infer goal intent from a direct human request in any language. '
+function guidance(blockedAfter: number, allowInferredGoals: boolean): string {
+  const creation = allowInferredGoals
+    ? 'create_goal may infer goal intent from a direct human request in any language. '
+    : 'create_goal only when the direct human explicitly asks for an autonomous, long-running goal that '
+      + 'should continue across turns; never infer goal intent from an ordinary request, however large. '
+  return creation
     + 'After session resume or fork, an active goal is disarmed: when '
     + 'a human asks to continue or resume in any wording or language, use update_goal action '
     + 'resume to rearm it. Mark complete only when the objective is actually achieved. Mark '
@@ -128,7 +156,11 @@ function resolveConfig(config: Config): ResolvedConfig {
   if (!Number.isSafeInteger(blockedAfter) || blockedAfter < 1) {
     throw new TypeError('blockedAfterConsecutiveRounds must be a positive safe integer')
   }
-  return { blockedAfterConsecutiveRounds: blockedAfter }
+  const allowInferredGoals = config.allowInferredGoals ?? false
+  if (typeof allowInferredGoals !== 'boolean') {
+    throw new TypeError('allowInferredGoals must be a boolean')
+  }
+  return { blockedAfterConsecutiveRounds: blockedAfter, allowInferredGoals }
 }
 
 /** Whether optional text is meaningful rather than a strict-schema empty filler. */
@@ -167,6 +199,9 @@ function goalValue(goal: GoalView | undefined): GoalToolValue {
       ...goal.blockedReason === undefined ? {} : {
         blockedReason: { code: goal.blockedReason.code, message: goal.blockedReason.message },
       },
+      ...goal.pausedReason === undefined ? {} : {
+        pausedReason: { code: goal.pausedReason.code, message: goal.pausedReason.message },
+      },
     },
     activation: goal.activation,
   }
@@ -189,7 +224,7 @@ export function apply(ctx: Context, config: Config): void {
   ctx.systemPrompt.section({
     name: 'tool:goal',
     order: ctx.systemPrompt.getSectionOrder('TOOL_GOAL'),
-    text: guidance(resolved.blockedAfterConsecutiveRounds),
+    text: guidance(resolved.blockedAfterConsecutiveRounds, resolved.allowInferredGoals),
     retirement: 'The goal-management tools are no longer available. Their guidance no longer applies.',
   })
 
@@ -207,12 +242,12 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.tools.register(defineTool({
     name: 'create_goal',
-    description: CREATE_DESCRIPTION,
+    description: resolved.allowInferredGoals ? CREATE_DESCRIPTION_INFERRED : CREATE_DESCRIPTION_EXPLICIT,
     parameters: {
       objective: {
         type: 'string',
         required: true,
-        description: 'The concrete completion objective inferred from the direct human request.',
+        description: 'The concrete completion objective stated by the direct human request.',
       },
       max_goal_rounds: {
         type: 'number',

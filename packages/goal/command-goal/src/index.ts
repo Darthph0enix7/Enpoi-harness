@@ -77,16 +77,20 @@ function commandHint(goal: GoalView): string {
 
 /** Render direct UI output without exposing compare-and-set internals. */
 function renderGoal(title: string, goal: GoalView): CommandResult {
-  const reason = goal.phase === 'blocked' ? goal.blockedReason : undefined
+  const reason = goal.phase === 'blocked'
+    ? goal.blockedReason
+    : goal.phase === 'paused' ? goal.pausedReason : undefined
   /* v8 ignore next -- durable replay guarantees every blocked goal carries its validated reason */
   if (goal.phase === 'blocked' && reason === undefined) throw new TypeError('blocked goal is missing its reason')
-  const blocker = reason === undefined ? [] : [`Blocker: ${reason.code}: ${reason.message}`]
+  const cause = reason === undefined
+    ? []
+    : [`${goal.phase === 'paused' ? 'Pause reason' : 'Blocker'}: ${reason.code}: ${reason.message}`]
   return {
     kind: 'success',
     text: [
       title,
       `Status: ${phaseLabel(goal.phase)}`,
-      ...blocker,
+      ...cause,
       `Objective: ${goal.objective}`,
       `Rounds: ${goal.roundsStarted}/${goal.maxGoalRounds}`,
       `Activation: ${goal.activation}`,
