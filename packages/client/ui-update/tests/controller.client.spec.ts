@@ -11,6 +11,7 @@ import {
   PENDING_KEY,
   RELOAD_WATCH_MS,
   STATUS_POLL_MS,
+  SWITCH_TIMEOUT_MS,
   TOAST_KEY,
   TRIGGER_MIN_GAP_MS,
   UpdateController,
@@ -579,6 +580,55 @@ describe('UpdateController cancel', () => {
     b.controller.cancel()
     await settle()
     expect(b.calls.filter(call => call.method === 'updateCheck.run')).toHaveLength(before + 1)
+    b.controller.dispose()
+  })
+})
+
+describe('UpdateController restart window', () => {
+  it('shows restarting at the switch step and lost after the bounded wait', async () => {
+    let clock = 0
+    let down = false
+    const applying = runWire({ phase: 'applying', step: 8, mode: 'apply' })
+    const b = bench({
+      answers: { 'updateCheck.status': availableStatus, 'updateCheck.run': applying },
+      now: () => clock,
+      rpcErrorFor: () => (down ? 'socket closed' : undefined),
+    })
+    b.controller.mount()
+    await settle()
+    // The switch step is reached: the dialog names the restart instead of a
+    // frozen "Step 8/9 switch…".
+    expect(b.controller.store.getSnapshot().notice).toBe('restarting')
+
+    // The Host dies; every read fails but the stored run still says step 8.
+    down = true
+    clock += SWITCH_TIMEOUT_MS - 1
+    b.ticks.fireIntervals()
+    await settle()
+    expect(b.controller.store.getSnapshot().notice).toBe('restarting')
+
+    clock += 2
+    b.ticks.fireIntervals()
+    await settle()
+    expect(b.controller.store.getSnapshot().notice).toBe('lost')
+    b.controller.dispose()
+  })
+
+  it('clears the restart notice when the Host reconnects and the run finishes', async () => {
+    const clock = 0
+    const answers: Record<string, unknown> = {
+      'updateCheck.status': availableStatus,
+      'updateCheck.run': runWire({ phase: 'applying', step: 8, mode: 'apply' }),
+    }
+    const b = bench({ answers, now: () => clock })
+    b.controller.mount()
+    await settle()
+    expect(b.controller.store.getSnapshot().notice).toBe('restarting')
+
+    answers['updateCheck.run'] = runWire({ phase: 'success', step: 9, mode: 'apply', result: 'success' })
+    b.controller.onConnectionReset()
+    await settle()
+    expect(b.controller.store.getSnapshot().notice).toBeNull()
     b.controller.dispose()
   })
 })

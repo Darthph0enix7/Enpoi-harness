@@ -123,6 +123,10 @@ BIN_DIR_EXPLICIT=0
 SERVICE_UNIT=""
 SERVICE_INSTALL=1
 SERVICE_INSTALL_EXPLICIT=0
+# Set when the installed unit file is rewritten during this run: a changed
+# plist/systemd unit needs a full reload (bootout/bootstrap, daemon-reload),
+# not a kickstart/restart of the OLD loaded definition.
+SERVICE_UNIT_CHANGED=0
 NO_TAILNET="${DSH_NO_TAILNET:-0}"
 NO_PREBUILT=0
 PREBUILT=0
@@ -3502,6 +3506,27 @@ function collectHashes(key, lines, out) {
 }
 
 /**
+ * Shift one shipped child block so it lands at the target container's child
+ * indentation. A shipped default can live at a different absolute depth than
+ * its live counterpart (a preset shipped inside `- insert:` is four columns
+ * deeper than the same preset as a top-level live row), so raw child bytes
+ * cannot be inserted as-is: doing that produced the 1.137 overlay crash
+ * ("All mapping items must start at the same column"). Every non-blank line
+ * moves by the same column delta, which keeps comments, block scalars, `!!js`
+ * folded scalars, and nested sequence items internally consistent. `delta`
+ * can be negative (the live container is shallower than the shipped one).
+ */
+function reindentChild(lines, delta) {
+  if (delta === 0) return lines
+  return lines.map((line) => {
+    if (/^\s*$/.test(line)) return line
+    if (delta > 0) return `${' '.repeat(delta)}${line}`
+    const strip = Math.min(-delta, indentOf(line))
+    return line.slice(strip)
+  })
+}
+
+/**
  * Three-way merge of one hierarchical node. The baseline is a fingerprint map
  * (`baseHashes`), so an edited field can keep its bytes while untouched sibling
  * fields and newly shipped nested rows still arrive. Where both sides changed a
@@ -3511,8 +3536,14 @@ function mergeNode(oursLines, theirsLines, key, baseHashes, hasBaseline) {
   const oursHash = digest(oursLines)
   const theirsHash = digest(theirsLines)
   const baseHash = baseHashes[key]
+  // Every return value must be at *our* node's absolute indentation, because it
+  // is spliced into the live document. A shipped node can sit at a different
+  // depth (a preset shipped inside `- insert:` is four columns deeper than the
+  // same preset as a top-level live row), so adopting shipped bytes verbatim
+  // would corrupt the overlay exactly like the insert path did.
+  const nodeShift = indentOf(oursLines[0] ?? '') - indentOf(theirsLines[0] ?? '')
   if (baseHash !== undefined) {
-    if (oursHash === baseHash) return theirsLines
+    if (oursHash === baseHash) return reindentChild(theirsLines, nodeShift)
     if (theirsHash === baseHash) return oursLines
   } else if (!hasBaseline) {
     // No recorded/previous shipped tree: keep every differing byte, the
@@ -3531,6 +3562,12 @@ function mergeNode(oursLines, theirsLines, key, baseHashes, hasBaseline) {
   const their = theirInfo.split
   const theirByKey = new Map(their.entries.map(entry => [entry.key, entry]))
   const ourKeys = new Set(our.entries.map(entry => entry.key))
+  // Child indentation of each side's container. A sequence item header
+  // (`- id: x`) and a mapping key header (`config:`) both put their children
+  // two columns deeper, so this one rule covers rows, keys, and scalars.
+  const ourChildIndent = indentOf(our.header) + 2
+  const theirChildIndent = indentOf(their.header) + 2
+  const shift = ourChildIndent - theirChildIndent
   const out = [our.header, ...our.prefix]
   for (const child of our.entries) {
     const peer = theirByKey.get(child.key)
@@ -3549,8 +3586,9 @@ function mergeNode(oursLines, theirsLines, key, baseHashes, hasBaseline) {
       continue
     }
     if (!hasBaseline) continue
-    if (out.length > 0 && !trivia(out[out.length - 1])) out.push('')
-    out.push(...child.lines)
+    // No leading blank line (the old behaviour injected one before every
+    // insertion) and no raw bytes: re-indent to the live container.
+    out.push(...reindentChild(child.lines, shift))
     console.log(`added ${childKey}`)
   }
   out.push(...our.tail)
@@ -3682,6 +3720,178 @@ NODE_DEFAULTS
   return 0
 }
 
+# Parse a merged profile overlay with the Host's YAML dialect and verify that
+# every unit this merge inserted is semantically identical to its shipped
+# source. The 1.137 regression shipped a merge that produced an unparsable
+# overlay (wrong insertion indentation), so this runs before the merged file is
+# accepted: on a parse error or drift the caller restores the pre-merge bytes
+# and the update continues. Returns 0 verified, 1 unsafe, 2 no parser available
+# (skip, never guess). The parser is the same `yaml` package and `!!js` custom
+# tag the Host uses (`parseEntryYaml`), resolved from the installed tree; a
+# pure-`js-yaml` fallback keeps the structural check when the vendored copy is
+# absent.
+validate_profile_patch() { # merged pre shipped
+  local merged="$1" pre="$2" shipped="$3"
+  local node_bin="${NODE:-}" harness="${HARNESS:-${PREFIX:-}}" program out rc
+  [ -n "$node_bin" ] || node_bin="$(command -v node 2>/dev/null || true)"
+  [ -n "$node_bin" ] || return 2
+  [ -s "$merged" ] && [ -s "$shipped" ] || return 2
+  program="$(mktemp)" || return 2
+  cat > "$program" <<'NODE_VALIDATE'
+const fs = require('fs')
+const path = require('path')
+
+function loadYaml(hint) {
+  const roots = [process.env.DSH_VALIDATE_ROOT, hint, process.cwd()].filter(Boolean)
+  const candidates = []
+  for (const root of roots) {
+    candidates.push(path.join(root, 'vendor', 'include', 'node_modules', 'yaml'))
+    candidates.push(path.join(root, 'node_modules', 'yaml'))
+    try {
+      for (const name of fs.readdirSync(path.join(root, 'node_modules', '.pnpm'))) {
+        if (/^yaml@/.test(name)) candidates.push(path.join(root, 'node_modules', '.pnpm', name, 'node_modules', 'yaml'))
+      }
+    } catch { /* no pnpm store under this root */ }
+  }
+  if (process.env.DSH_YAML_MODULE) candidates.push(process.env.DSH_YAML_MODULE)
+  for (const candidate of candidates) {
+    try { return require(candidate) } catch { /* try the next candidate */ }
+  }
+  return null
+}
+
+function loadJsYaml(hint) {
+  const roots = [process.env.DSH_VALIDATE_ROOT, hint, process.cwd()].filter(Boolean)
+  for (const root of roots) {
+    try { return require(path.join(root, 'node_modules', 'js-yaml')) } catch { /* try the next root */ }
+  }
+  try { return require('js-yaml') } catch { return null }
+}
+
+// Same custom tag as vendor/include (parseEntryYaml): `!!js` stays data.
+const JsExpr = {
+  tag: 'tag:yaml.org,2002:js',
+  identify: (value) => value !== null && typeof value === 'object' && typeof value.__jsExpr === 'string',
+  resolve: (source) => ({ __jsExpr: source }),
+}
+
+function makeParser(hint) {
+  const yaml = loadYaml(hint)
+  if (yaml !== null) {
+    return (text, name) => {
+      const doc = yaml.parseDocument(text, { schema: 'core', customTags: [JsExpr] })
+      const errors = [...doc.errors, ...doc.warnings]
+      if (errors.length > 0) throw errors[0]
+      return doc.contents === null ? undefined : doc.toJS()
+    }
+  }
+  const jsyaml = loadJsYaml(hint)
+  if (jsyaml === null) return null
+  const jsType = new jsyaml.Type('tag:yaml.org,2002:js', { kind: 'scalar', resolve: () => true })
+  const schema = jsyaml.CORE_SCHEMA.extend([jsType])
+  return (text, name) => jsyaml.load(text, { schema, filename: name })
+}
+
+function collect(node, at, map) {
+  if (Array.isArray(node)) {
+    for (let index = 0; index < node.length; index += 1) {
+      const item = node[index]
+      // An `- insert:` wrapper is structural: skip its key so a preset shipped
+      // inside an insert block and the same preset as a top-level live row
+      // share one normalized path.
+      if (item !== null && typeof item === 'object' && typeof item.id !== 'string'
+        && Object.keys(item).length === 1 && 'insert' in item) {
+        collect(item, at, map)
+        continue
+      }
+      const id = item !== null && typeof item === 'object' && typeof item.id === 'string' ? item.id : null
+      collect(item, `${at}[${id === null ? String(index) : `id:${id}`}]`, map)
+    }
+    return
+  }
+  if (node !== null && typeof node === 'object') {
+    map.set(at, node)
+    for (const key of Object.keys(node)) {
+      if (key === 'insert') { collect(node[key], at, map); continue }
+      collect(node[key], `${at}/${key}`, map)
+    }
+    return
+  }
+  map.set(at, node)
+}
+
+function stable(value) {
+  if (Array.isArray(value)) return value.map(stable)
+  if (value !== null && typeof value === 'object') {
+    const out = {}
+    for (const key of Object.keys(value).sort()) out[key] = stable(value[key])
+    return out
+  }
+  return value
+}
+
+const [mergedPath, prePath, shippedPath, hint] = process.argv.slice(2)
+const parse = makeParser(hint)
+if (parse === null) process.exit(2)
+const read = (file) => fs.readFileSync(file, 'utf8')
+
+let merged
+try {
+  merged = parse(read(mergedPath), mergedPath)
+} catch (error) {
+  console.error(`merged overlay does not parse: ${error && error.message ? error.message : String(error)}`)
+  process.exit(1)
+}
+
+let shipped
+try {
+  shipped = parse(read(shippedPath), shippedPath)
+} catch {
+  // The shipped template itself failed to parse; the merged document did
+  // parse, so accept it rather than reverting to an older file.
+  process.exit(0)
+}
+
+let pre
+try {
+  pre = parse(read(prePath), prePath)
+} catch {
+  // The pre-merge file was already unparsable: the merge cannot make it worse,
+  // and the merged parse above is the only meaningful gate.
+  process.exit(0)
+}
+
+const postMap = new Map()
+const preMap = new Map()
+const shippedMap = new Map()
+collect(merged, '', postMap)
+collect(pre, '', preMap)
+collect(shipped, '', shippedMap)
+for (const [at, node] of postMap) {
+  if (preMap.has(at)) continue
+  const source = shippedMap.get(at)
+  if (source === undefined) {
+    console.error(`merged overlay inserted ${at || '<root>'}, which the shipped template does not carry`)
+    process.exit(1)
+  }
+  if (JSON.stringify(stable(node)) !== JSON.stringify(stable(source))) {
+    console.error(`merged overlay changed the inserted unit ${at}`)
+    process.exit(1)
+  }
+}
+process.exit(0)
+NODE_VALIDATE
+  out="$("$node_bin" "$program" "$merged" "$pre" "$shipped" "$harness" 2>&1)"; rc=$?
+  rm -f "$program"
+  if [ "$rc" = 0 ]; then return 0; fi
+  if [ "$rc" = 2 ]; then
+    warn "profile patch merge: no Host YAML parser found; parse verification skipped"
+    return 0
+  fi
+  warn "profile patch merge: unsafe merge rejected — ${out:-the merged overlay failed verification}"
+  return 1
+}
+
 # Additive-only merge of the shipped profile patch into the live document.
 # Shipped top-level rows and shipped sections of the orchestration row that the
 # live file lacks are appended. A shipped default that was upgraded by
@@ -3693,6 +3903,7 @@ NODE_DEFAULTS
 # successful merge keeps a timestamped backup next to the live file.
 merge_profile_patch() { # shipped live
   local shipped="$1" live="$2" tmp="$2.merge-$$" summary="$2.merge-$$.summary" rc added_n=0 backup ts
+  local pre="$2.merge-pre-$$" baseline_pre="$2.merge-baseline-$$" verify
   if [ ! -s "$shipped" ]; then
     warn "profile patch merge: shipped template is missing ($shipped); live patch left untouched"
     return 0
@@ -3703,7 +3914,18 @@ merge_profile_patch() { # shipped live
   fi
   local defaults_record="${SHIPPED_DEFAULTS_FILE:-$(dirname "$live")/.shipped-defaults.json}"
   local previous_shipped="${PREVIOUS_SHIPPED_PATCH:-}"
+  # Snapshot the true pre-merge bytes (the upgrade pass below writes in place)
+  # so the safety net can always restore a parsable overlay.
+  cp -p "$live" "$pre" 2>/dev/null || pre=""
+  [ -n "$pre" ] && [ -f "$defaults_record" ] && cp -p "$defaults_record" "$baseline_pre" 2>/dev/null || true
   upgrade_profile_shipped_defaults "$shipped" "$live" "$defaults_record" "$previous_shipped"
+  restore_failed_merge() { # verify-rc
+    if [ -n "$pre" ] && [ -f "$pre" ]; then cp -p "$pre" "$live" 2>/dev/null || true; fi
+    if [ -f "$baseline_pre" ]; then cp -p "$baseline_pre" "$defaults_record" 2>/dev/null || true; fi
+    rm -f "$tmp" "$summary" "$pre" "$baseline_pre"
+    warn "profile patch merge: restored the pre-merge overlay $live (the merge output failed validation)"
+    return 0
+  }
   awk -v o_rows="$PROFILE_PATCH_OPERATOR_ROWS" -v o_sections="$PROFILE_PATCH_OPERATOR_SECTIONS" '
 function trimid(s) { sub(/^[[:space:]]*- id:[[:space:]]*/, "", s); sub(/[[:space:]]+$/, "", s); return s }
 function blockend(from, to,   e) {
@@ -3805,7 +4027,10 @@ END {
           if (k in section_seen) continue
           section_seen[k] = 1
           j = i + 1
-          while (j < s_orch_end && s[j] !~ /^    [A-Za-z0-9_@.\/-]+:/ && s[j] !~ /^  [A-Za-z0-9_@.\/-]+:/) j++
+          # Include the last line of the row: the scan bound is inclusive, or a
+          # section that is last in the row loses its final field (the real
+          # 1.137 fixture dropped `name:` from the customTools entry).
+          while (j <= s_orch_end && s[j] !~ /^    [A-Za-z0-9_@.\/-]+:/ && s[j] !~ /^  [A-Za-z0-9_@.\/-]+:/) j++
           while (j > i + 1 && (s[j - 1] ~ /^[[:space:]]*$/ || s[j - 1] ~ /^[[:space:]]*#/)) j--
           sec_n++; sec[++sec_c] = ""
           for (m = i; m < j; m++) sec[++sec_c] = s[m]
@@ -3831,6 +4056,13 @@ END {
       rm -f "$tmp"
       while IFS= read -r line; do log "profile patch merge: $line"; done < "$summary"
       rm -f "$summary"
+      # The upgrade pass already rewrote the live file in place; prove it still
+      # parses before declaring the merge a no-op.
+      if [ -n "$pre" ] && [ -f "$pre" ]; then
+        validate_profile_patch "$live" "$pre" "$shipped"; verify=$?
+        [ "$verify" = 0 ] || restore_failed_merge "$verify"
+      fi
+      rm -f "$pre" "$baseline_pre"
       log "profile patch merge: live patch already carries every shipped row/section"
       return 0
       ;;
@@ -3838,6 +4070,13 @@ END {
       rm -f "$tmp"
       warn "profile patch merge: $(head -n 1 "$summary" 2>/dev/null || printf 'cannot parse the documents'); live patch left untouched"
       rm -f "$summary"
+      # The upgrade pass may already have written the live file; keep it only
+      # when it parses and its insertions match the shipped units.
+      if [ -n "$pre" ] && [ -f "$pre" ]; then
+        validate_profile_patch "$live" "$pre" "$shipped"; verify=$?
+        [ "$verify" = 0 ] || restore_failed_merge "$verify"
+      fi
+      rm -f "$pre" "$baseline_pre"
       return 0
       ;;
   esac
@@ -3846,16 +4085,26 @@ END {
   ts="$(date +%Y%m%d-%H%M%S)"
   backup="$live.backup-$ts"
   [ -e "$backup" ] && backup="$backup-$$"
+  # Parse + semantic check the exact bytes we are about to install. A failed
+  # check leaves the pre-merge overlay in place (never an unparsable file).
+  if [ -n "$pre" ] && [ -f "$pre" ]; then
+    validate_profile_patch "$tmp" "$pre" "$shipped"; verify=$?
+    if [ "$verify" != 0 ]; then
+      restore_failed_merge "$verify"
+      return 0
+    fi
+  fi
   if ! cp -p "$live" "$backup" 2>/dev/null; then
-    rm -f "$tmp" "$summary"
+    rm -f "$tmp" "$summary" "$pre" "$baseline_pre"
     warn "profile patch merge: could not back up $live; live patch left untouched"
     return 0
   fi
   if ! mv "$tmp" "$live" 2>/dev/null; then
-    rm -f "$tmp" "$summary"
+    rm -f "$tmp" "$summary" "$pre" "$baseline_pre"
     warn "profile patch merge: could not write $live; live patch left untouched (backup: $backup)"
     return 0
   fi
+  rm -f "$pre" "$baseline_pre"
   while IFS= read -r line; do log "profile patch merge: $line"; done < "$summary"
   rm -f "$summary"
   substep_ok "Profile patch merge: $added_n shipped entr(y/ies) added to $(basename "$live") (backup: $backup)"
@@ -4800,6 +5049,137 @@ launchagent_reload() { # label plist
   return 1
 }
 
+# The loopback port the Web UI listens on: an explicit env override, else the
+# `--port` baked into the installed unit, else the managed default. The 1.137
+# macOS crash loop was a loaded job still running the OLD Homebrew Node while
+# the plist named the managed runtime; the checks below compare the live job
+# with the file instead of trusting "loaded".
+web_listen_port() {
+  local port="${DSH_WEB_PORT:-}" unit_file=""
+  case "$port" in ''|*[!0-9]*) port="";; esac
+  if [ -z "$port" ] && [ -n "${SERVICE_UNIT:-}" ]; then
+    case "$OS" in
+      linux) unit_file="$HOME/.config/systemd/user/$SERVICE_UNIT";;
+      darwin) unit_file="$HOME/Library/LaunchAgents/$SERVICE_UNIT.plist";;
+    esac
+    if [ -f "$unit_file" ]; then
+      case "$OS" in
+        linux)
+          port="$(sed -n 's/.*--port[ =]*\([0-9][0-9]*\).*/\1/p' "$unit_file" | head -n 1)"
+          ;;
+        darwin)
+          port="$(awk '/<string>--port<\/string>/{getline; gsub(/[^0-9]/, ""); print; exit}' "$unit_file")"
+          ;;
+      esac
+    fi
+  fi
+  case "$port" in ''|*[!0-9]*) port=3080;; esac
+  printf '%s' "$port"
+}
+
+# First token of the program a launchd plist starts (ProgramArguments[0] or
+# Program).
+launchagent_plist_program() { # plist
+  awk '
+    /<key>ProgramArguments<\/key>/ { inargs = 1; inprog = 0 }
+    /<key>Program<\/key>/ { inprog = 1; inargs = 0 }
+    (inargs || inprog) {
+      if (match($0, /<string>[^<]*<\/string>/)) {
+        s = substr($0, RSTART + 8, RLENGTH - 17)
+        print s
+        exit
+      }
+    }
+  ' "$1" 2>/dev/null
+}
+
+# The program launchd reports for the loaded job.
+launchagent_running_program() { # label
+  launchctl print "gui/$(id -u)/$1" 2>/dev/null \
+    | sed -n 's/^[[:space:]]*program = //p' | head -n 1
+}
+
+# Verify the loaded launchd job actually runs the program its plist names. A
+# kickstart after a plist rewrite keeps the OLD definition on macOS, so the
+# file can name the managed Node while the job still runs Homebrew Node.
+launchagent_verify() { # label plist -> 0 match/unknown, 1 mismatch
+  local label="$1" plist="$2" want running
+  [ -f "$plist" ] || return 0
+  want="$(launchagent_plist_program "$plist")"
+  running="$(launchagent_running_program "$label")"
+  [ -n "$want" ] && [ -n "$running" ] || return 0
+  if [ "$want" != "$running" ]; then
+    warn "service: loaded $label runs '$running' but the plist names '$want'"
+    return 1
+  fi
+  return 0
+}
+
+# Verify systemd loaded the ExecStart the unit file declares (daemon-reload).
+systemd_verify_execstart() { # unit -> 0 match/unknown, 1 mismatch
+  local unit="$1" want running want_path
+  command -v systemctl >/dev/null 2>&1 || return 0
+  want="$(systemctl --user cat "$unit" 2>/dev/null | sed -n 's/^ExecStart=//p' | head -n 1)"
+  running="$(systemctl --user show -p ExecStart --value "$unit" 2>/dev/null || true)"
+  [ -n "$want" ] && [ -n "$running" ] || return 0
+  want_path="${want%% *}"
+  case "$running" in
+    *"$want"*|*"$want_path"*) return 0;;
+  esac
+  warn "service: loaded $unit ExecStart does not match the unit file"
+  warn "service:   unit:    $want"
+  warn "service:   running: $(printf '%s' "$running" | cut -c1-240)"
+  return 1
+}
+
+# Print the tail of the Web log (the Host's stdout/stderr target) so a failed
+# health check names the actual crash instead of a bare "service FAIL".
+web_log_tail() { # [lines]
+  local n="${1:-20}" logf="${DSH_HOME:-$HOME/.dsh}/logs/web.log"
+  if [ -f "$logf" ]; then
+    say "  health: last $n line(s) of $logf:"
+    tail -n "$n" "$logf" 2>/dev/null | sed 's/^/    /'
+  else
+    log "health: no web log at $logf"
+  fi
+}
+
+# Bounded HTTP liveness probe on loopback. 2xx/3xx and 401/403 (auth expected)
+# mean the Host answered; anything else keeps retrying until the deadline. A
+# service generation that keeps changing is a crash loop, failed early.
+WEB_HEALTH_PORT=""
+WEB_HEALTH_CODE=""
+web_health_probe() { # [timeout-seconds] -> 0 alive, 2 no curl, 1 dead
+  local timeout="${1:-${DSH_HEALTH_TIMEOUT:-90}}" port code gen last_gen changes=0 deadline
+  command -v curl >/dev/null 2>&1 || return 2
+  port="$(web_listen_port)"
+  WEB_HEALTH_PORT="$port"
+  deadline=$((SECONDS + timeout))
+  last_gen="$(service_generation "${SERVICE_UNIT:-}")"
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    code="$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 3 "http://127.0.0.1:$port/" 2>/dev/null || true)"
+    case "$code" in
+      2*|3*|401|403)
+        WEB_HEALTH_CODE="$code"
+        return 0
+        ;;
+    esac
+    gen="$(service_generation "${SERVICE_UNIT:-}")"
+    if [ -n "$gen" ] && [ "$gen" != "$last_gen" ]; then
+      changes=$((changes + 1))
+      last_gen="$gen"
+      if [ "$changes" -ge 3 ]; then
+        WEB_HEALTH_CODE="${code:-none}"
+        log "health: $SERVICE_UNIT is restart-looping (activation changed $changes times while probing port $port)"
+        return 1
+      fi
+    fi
+    sleep 2
+  done
+  WEB_HEALTH_CODE="${code:-none}"
+  return 1
+}
+
 restart_service() {
   if [ -z "$SERVICE_UNIT" ]; then
     log "service: no unit recorded for this install; not restarting anything"
@@ -4815,15 +5195,26 @@ restart_service() {
     warn "service: restarting $SERVICE_UNIT now interrupts any agent turn still running in it; run 'dsh restart --after-turn' if a turn must finish first"
   fi
   case "$OS" in
-    linux) systemctl --user restart "$SERVICE_UNIT" || warn "service restart failed";;
+    linux)
+      # Rewrite-aware: daemon-reload before restart so the new unit file (the
+      # managed-Node ExecStart written by refresh_service_runtime) is the one
+      # systemd starts, then verify the loaded ExecStart matches the file.
+      systemctl --user daemon-reload >/dev/null 2>&1 \
+        || warn "service: systemctl --user daemon-reload failed"
+      systemctl --user restart "$SERVICE_UNIT" || warn "service restart failed"
+      systemd_verify_execstart "$SERVICE_UNIT" \
+        || warn "service: restart it manually after 'systemctl --user daemon-reload': $SERVICE_UNIT"
+      ;;
     darwin)
       # A plist rewrite (tailnet trusted hosts, profile refresh, a new tree's
-      # paths) is invisible to kickstart alone: macOS keeps the OLD job
-      # definition until the job is fully reloaded. Always go through
-      # bootout -> bootstrap -> kickstart, which is also the remedy for a unit
-      # that was never loaded. A headless/SSH-only Mac has no GUI domain, so
-      # the unit simply loads at the next desktop login and the update is not
-      # a failure.
+      # paths, the managed-Node runtime) is invisible to kickstart alone: macOS
+      # keeps the OLD job definition until the job is fully reloaded. The 1.137
+      # incident was exactly this — the plist named the managed Node 24 while
+      # the loaded job kept running Homebrew Node 25 (runs = 95). Always go
+      # through bootout -> bootstrap -> kickstart, then verify the live job's
+      # program is the one the plist names, and reload once more if it is not.
+      # A headless/SSH-only Mac has no GUI domain, so the unit simply loads at
+      # the next desktop login and the update is not a failure.
       local uid plist rc
       uid="$(id -u)"
       plist="$HOME/Library/LaunchAgents/$SERVICE_UNIT.plist"
@@ -4835,22 +5226,37 @@ restart_service() {
         else
           warn "service restart failed: launchd unit $SERVICE_UNIT is not loaded and $plist does not exist; run 'dsh service install'"
         fi
-      elif launchctl print "gui/$uid/$SERVICE_UNIT" >/dev/null 2>&1 \
-        && launchctl kickstart -k "gui/$uid/$SERVICE_UNIT" >/dev/null 2>&1; then
-        # Loaded job: kickstart is fast and race-free. The tailnet write path
-        # performs its own full reload right after changing the plist, so the
-        # job definition is already current here; a kickstart that fails
-        # (mid-teardown, unloaded since the probe) falls back to the full
-        # reload below.
-        log "service: restarted $SERVICE_UNIT (kickstart)"
       else
-        launchagent_reload "$SERVICE_UNIT" "$plist"
-        rc=$?
-        case "$rc" in
-          0) log "service: reloaded $SERVICE_UNIT (bootout/bootstrap/kickstart)";;
-          2) log "service: no GUI login session for gui/$uid (headless or SSH-only Mac); $SERVICE_UNIT starts at the next desktop login";;
-          *) warn "service restart failed: launchctl bootstrap gui/$uid '$plist'";;
-        esac
+        local kicked=0
+        if [ "${SERVICE_UNIT_CHANGED:-0}" != 1 ] \
+          && launchctl print "gui/$uid/$SERVICE_UNIT" >/dev/null 2>&1; then
+          if launchctl kickstart -k "gui/$uid/$SERVICE_UNIT" >/dev/null 2>&1 \
+            && launchagent_verify "$SERVICE_UNIT" "$plist"; then
+            kicked=1
+            log "service: restarted $SERVICE_UNIT (kickstart)"
+          else
+            # Kickstart failed or the loaded definition does not match the
+            # plist: the full reload below is the remedy.
+            SERVICE_UNIT_CHANGED=1
+          fi
+        fi
+        if [ "$kicked" != 1 ]; then
+          launchagent_reload "$SERVICE_UNIT" "$plist"
+          rc=$?
+          case "$rc" in
+            0)
+              log "service: reloaded $SERVICE_UNIT (bootout/bootstrap/kickstart)"
+              if ! launchagent_verify "$SERVICE_UNIT" "$plist"; then
+                warn "service: live job still differs from the plist; reloading once more"
+                launchagent_reload "$SERVICE_UNIT" "$plist" >/dev/null 2>&1 || true
+                launchagent_verify "$SERVICE_UNIT" "$plist" \
+                  || warn "service: reloading the job did not pick up $plist; run 'dsh service install --force' and re-check 'launchctl print gui/$uid/$SERVICE_UNIT'"
+              fi
+              ;;
+            2) log "service: no GUI login session for gui/$uid (headless or SSH-only Mac); $SERVICE_UNIT starts at the next desktop login";;
+            *) warn "service restart failed: launchctl bootstrap gui/$uid '$plist'";;
+          esac
+        fi
       fi
       ;;
   esac
@@ -4878,7 +5284,7 @@ service_unit_present() { # unit -> 0 when the service manager knows the unit
 # update path and the two-phase apply path, and it never starts the unit
 # (--no-start); the caller's restart owns that.
 refresh_service_runtime() {
-  local cli="$HARNESS/apps/cli/lib/bin.js" out managed unit_file marker
+  local cli="$HARNESS/apps/cli/lib/bin.js" out managed unit_file marker before_hash after_hash
   [ "${SERVICE_INSTALL:-1}" = 1 ] && [ "${DSH_NO_SERVICE:-0}" != 1 ] || return 0
   [ -n "$SERVICE_UNIT" ] || return 0
   service_unit_present "$SERVICE_UNIT" || return 0
@@ -4891,9 +5297,16 @@ refresh_service_runtime() {
   [ -f "$cli" ] && [ -x "$managed" ] && [ -n "$unit_file" ] && [ -f "$unit_file" ] || return 0
   grep -Fq "$marker" "$unit_file" || return 0
   grep -Fq "$managed" "$unit_file" && return 0
+  before_hash="$(cksum < "$unit_file" 2>/dev/null || true)"
   log "service: rewriting $SERVICE_UNIT to the managed Node runtime $managed"
   if out="$("$NODE" "$cli" service install --force --no-start 2>&1)"; then
+    after_hash="$(cksum < "$unit_file" 2>/dev/null || true)"
+    [ "$before_hash" != "$after_hash" ] && SERVICE_UNIT_CHANGED=1
     substep_ok "Background service runtime updated to $managed ($SERVICE_UNIT)"
+    if [ "$OS" = linux ]; then
+      systemctl --user daemon-reload >/dev/null 2>&1 \
+        || warn "service: systemctl --user daemon-reload failed after rewriting $SERVICE_UNIT"
+    fi
   else
     warn "service: runtime rewrite failed ($(printf '%s' "$out" | tail -n 1)); run 'dsh service install --force' manually"
   fi
@@ -5924,6 +6337,21 @@ backup_user_files() { # dir
     mkdir -p "$b/root/$(dirname "$rel")" 2>/dev/null || continue
     cp -p "$f" "$b/root/$rel" 2>/dev/null || true
   done
+  # The installed service unit is part of the pre-update state: a rollback must
+  # restore the previous unit too (the 1.137 macOS crash loop was a rewritten
+  # plist whose loaded job kept the old Node), not just the tree and profile.
+  if [ -n "${SERVICE_UNIT:-}" ]; then
+    case "$OS" in
+      linux) f="$HOME/.config/systemd/user/$SERVICE_UNIT";;
+      darwin) f="$HOME/Library/LaunchAgents/$SERVICE_UNIT.plist";;
+      *) f="";;
+    esac
+    if [ -n "$f" ] && [ -f "$f" ]; then
+      rel="${f#/}"
+      mkdir -p "$b/root/$(dirname "$rel")" 2>/dev/null
+      cp -p "$f" "$b/root/$rel" 2>/dev/null || true
+    fi
+  fi
   # Whole directories of operator state: per-device patch files and the
   # harness-owned key-pool state written under $DSH_HOME/pools.
   for d in "$PROFILE_DIR/device-patches" "$DSH_HOME/pools"; do
@@ -5955,6 +6383,7 @@ restore_user_files() { # dir
     live="/$rel"
     case "$live" in
       "${DSH_HOME:-}/settings.yaml"|"${PROFILE_DIR:-}/settings.yaml"|"${PROFILE_DIR:-}/cordis.patch.yml"|"${PROFILE_DIR:-}/package.json"|"${PROFILE_DIR:-}/pnpm-lock.yaml"|"${PROFILE_DIR:-}/pnpm-workspace.yaml") : ;;
+      "$HOME/.config/systemd/user/"*|"$HOME/Library/LaunchAgents/"*) : ;;
       *)
         if [ -f "$live" ]; then
           if cmp -s "$f" "$live"; then continue; fi
@@ -7596,14 +8025,17 @@ health_proof() { # [defer_service] -> 0 pass, 1 fail (sets HEALTH_JSON)
     failures="$failures identity(current='$link_dir' marker='$marker_version' state='$state_version' stateDir='$state_dir' cli='$cli_version_raw')"
   fi
   say "  health: identity $identity — current=$link_dir marker=$marker_version state=$state_version cli=$cli_version_raw"
-  # Service: only when this install records one.
+  # Service: only when this install records one. "Loaded"/"active" is not
+  # health: 1.137 reported `service PASS` while the Host crash-looped and never
+  # answered. Confirm the unit is known AND that the Host answers HTTP on
+  # loopback (401 allowed) within a bounded wait, and fail early on a restart
+  # loop. On failure print the Web log tail so the crash is named.
   if [ "${1:-0}" != 1 ] && [ "${SERVICE_INSTALL:-0}" = 1 ] && [ -n "$SERVICE_UNIT" ]; then
+    local service_loaded=0
     if command -v systemctl >/dev/null 2>&1; then
       if systemctl is-active --quiet "$SERVICE_UNIT" 2>/dev/null \
         || systemctl --user is-active --quiet "$SERVICE_UNIT" 2>/dev/null; then
-        service_state=PASS
-      else
-        service_state=FAIL; service_ok=0
+        service_loaded=1
       fi
     elif command -v launchctl >/dev/null 2>&1; then
       # launchd is context-sensitive: `launchctl list <label>` fails from
@@ -7611,12 +8043,36 @@ health_proof() { # [defer_service] -> 0 pass, 1 fail (sets HEALTH_JSON)
       # operator's Mac). The GUI-domain print works in both contexts.
       if launchctl print "gui/$(id -u)/$SERVICE_UNIT" >/dev/null 2>&1 \
         || launchctl list "$SERVICE_UNIT" >/dev/null 2>&1; then
-        service_state=PASS
-      else
-        service_state=FAIL; service_ok=0
+        service_loaded=1
       fi
     fi
-    [ "$service_ok" = 1 ] || failures="$failures service('$SERVICE_UNIT')"
+    if [ "$service_loaded" != 1 ]; then
+      service_state=FAIL; service_ok=0
+    elif [ "${DSH_HEALTH_SKIP_HTTP:-0}" = 1 ] || [ "${DSH_INSTALL_LIB_ONLY:-0}" = 1 ]; then
+      # Library/test harnesses source this file without a real Host; keep the
+      # historical loaded-only signal there (never on a real install).
+      service_state=PASS
+    else
+      web_health_probe
+      case $? in
+        0)
+          service_state=PASS
+          say "  health: web      PASS (HTTP ${WEB_HEALTH_CODE:-?} on 127.0.0.1:${WEB_HEALTH_PORT:-?})"
+          ;;
+        2)
+          # No curl: we cannot prove liveness, so do not claim PASS on a
+          # loaded-only signal. Keep the old loaded check but say so.
+          service_state="PASS (unverified: no curl)"
+          log "health: curl is unavailable; service liveness could not be probed"
+          ;;
+        *)
+          service_state=FAIL; service_ok=0
+          say "  health: web      FAIL (no HTTP answer on 127.0.0.1:${WEB_HEALTH_PORT:-?} after ${DSH_HEALTH_TIMEOUT:-90}s)"
+          web_log_tail 20
+          ;;
+      esac
+    fi
+    [ "$service_ok" = 1 ] || failures="$failures service('$SERVICE_UNIT' HTTP ${WEB_HEALTH_CODE:-none} on port ${WEB_HEALTH_PORT:-?})"
   fi
   say "  health: service  $service_state${SERVICE_UNIT:+ ($SERVICE_UNIT)}"
   # Profile: present with installed dependencies (the plugin smoke ran in the self-check).
@@ -7655,18 +8111,10 @@ health_proof_robust() { # [defer_service] -> 0 pass, 1 fail
     *'"identity": "FAIL"'*|*'"profile": "FAIL"'*|*'"shim": false'*) return 1;;
   esac
   if [ -n "$SERVICE_UNIT" ]; then
-    if command -v launchctl >/dev/null 2>&1; then
-      # Same full-reload requirement as restart_service: a changed plist
-      # (tailnet rewrite, new tree paths) never takes effect through kickstart.
-      local plist="$HOME/Library/LaunchAgents/$SERVICE_UNIT.plist"
-      if [ -f "$plist" ]; then
-        launchagent_reload "$SERVICE_UNIT" "$plist" >/dev/null 2>&1 || true
-      else
-        launchctl kickstart -k "gui/$(id -u)/$SERVICE_UNIT" >/dev/null 2>&1 || true
-      fi
-    elif command -v systemctl >/dev/null 2>&1; then
-      { systemctl --user restart "$SERVICE_UNIT" 2>/dev/null || systemctl restart "$SERVICE_UNIT" 2>/dev/null; } || true
-    fi
+    # One recovery attempt through the same rewrite-aware restart path used by
+    # the update (darwin bootout/bootstrap/verify, linux daemon-reload/verify),
+    # then re-run the full proof including the bounded HTTP liveness probe.
+    restart_service >/dev/null 2>&1 || true
     sleep 2
     health_proof && { say "  health: service recovered (reload)"; return 0; }
   fi
@@ -7919,10 +8367,15 @@ rollback() { # prev backup failed_version
           launchagent_reload "$SERVICE_UNIT" "$rb_plist" >/dev/null 2>&1 \
             && log "rollback: service reloaded onto $prev" \
             || warn "rollback: could not reload $SERVICE_UNIT; the service may still run the failed tree"
+          launchagent_verify "$SERVICE_UNIT" "$rb_plist" \
+            || warn "rollback: loaded $SERVICE_UNIT still does not match $rb_plist; run 'dsh service install --force'"
         fi
         ;;
       linux)
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
         systemctl --user restart "$SERVICE_UNIT" >/dev/null 2>&1 || warn "rollback: could not restart $SERVICE_UNIT"
+        systemd_verify_execstart "$SERVICE_UNIT" >/dev/null 2>&1 \
+          || warn "rollback: loaded $SERVICE_UNIT ExecStart still differs from the restored unit (daemon-reload / dsh service install --force)"
         ;;
     esac
   fi

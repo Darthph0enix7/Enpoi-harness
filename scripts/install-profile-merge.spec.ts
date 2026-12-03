@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { loadCordisYaml } from './cordis-yaml.ts'
 
 /**
  * Behavior guard for the update-time profile merges in `scripts/install.sh`:
@@ -67,7 +68,14 @@ function runBash(call: string, shipped: string, live: string, extraEnv: Record<s
 }
 
 function runPatchMerge(shipped: string, live: string, extraEnv: Record<string, string> = {}) {
-  return runBash('merge_profile_patch "$SHIPPED" "$LIVE" 2>&1', shipped, live, extraEnv)
+  // The merge's safety net parses its output with the Host's YAML dialect;
+  // point it at the repository tree (and this Node) so validation is actually
+  // exercised instead of silently skipped.
+  return runBash('merge_profile_patch "$SHIPPED" "$LIVE" 2>&1', shipped, live, {
+    NODE: process.execPath,
+    HARNESS: repoRoot,
+    ...extraEnv,
+  })
 }
 
 function runPackageMerge(shipped: string, live: string) {
@@ -552,6 +560,283 @@ describe('shipped-default three-way upgrade', () => {
     expect(result.status).toBe(0)
     expect(readFileSync(defaults, 'utf8')).toBe(before)
     expect(readFileSync(live, 'utf8')).toBe(SHIPPED)
+  })
+})
+
+/**
+ * Normalized id path map: array items are keyed by `id:` (or their index for
+ * scalars) and `- insert:` wrappers are transparent, so a preset shipped
+ * inside an insert block and the same preset as a top-level live row share one
+ * path. This is how the fixture test compares the three presets' merged units
+ * regardless of where the operator's live document put them.
+ */
+function normalizedUnits(source: string): Map<string, unknown> {
+  const out = new Map<string, unknown>()
+  const walk = (node: unknown, at: string): void => {
+    if (Array.isArray(node)) {
+      node.forEach((item, index) => {
+        if (item !== null && typeof item === 'object' && !Array.isArray(item)
+          && typeof (item as Record<string, unknown>).id !== 'string'
+          && Object.keys(item as Record<string, unknown>).length === 1
+          && 'insert' in (item as Record<string, unknown>)) {
+          walk(item, at)
+          return
+        }
+        const id = item !== null && typeof item === 'object' && !Array.isArray(item)
+          && typeof (item as Record<string, unknown>).id === 'string'
+          ? String((item as Record<string, unknown>).id)
+          : null
+        walk(item, `${at}[${id === null ? String(index) : `id:${id}`}]`)
+      })
+      return
+    }
+    if (node !== null && typeof node === 'object') {
+      out.set(at, node)
+      for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+        if (key === 'insert') walk(value, at)
+        else walk(value, `${at}/${key}`)
+      }
+      return
+    }
+    out.set(at, node)
+  }
+  walk(loadCordisYaml(source), '')
+  return out
+}
+
+function stableValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableValue)
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value as Record<string, unknown>).sort()
+      .map(key => [key, stableValue((value as Record<string, unknown>)[key])]))
+  }
+  return value
+}
+
+function unitAt(units: Map<string, unknown>, path: string): string {
+  return JSON.stringify(stableValue(units.get(path)))
+}
+
+describe('shipped-default insertion indentation', () => {
+  // The 1.137 regression: the live operator document held the presets as
+  // top-level rows while the shipped template carries them inside `- insert:`
+  // blocks (four columns deeper). Raw child bytes were spliced in, so new
+  // keys/rows/scalars landed +4 and the overlay failed to parse.
+  const INSERT_PREVIOUS = `- insert:
+    - id: preset-demo
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: demo
+        plugins:
+          - id: delegation
+            name: cordis:group
+            group: true
+            config:
+              - id: tool-subagent-control
+                name: '@deepseek-ai/dsh-tool-subagent-control'
+              - id: tool-subagent
+                name: '@deepseek-ai/dsh-tool-subagent'
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              customSkillDirs:
+                - !!js first()
+          - id: present
+            name: '@deepseek-ai/dsh-tool-present'
+`
+
+  const INSERT_SHIPPED = `- insert:
+    - id: preset-demo
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: demo
+        plugins:
+          - id: delegation
+            name: cordis:group
+            group: true
+            config:
+              - id: tool-subagent-control
+                name: '@deepseek-ai/dsh-tool-subagent-control'
+                config:
+                  # a newly shipped nested key with its own comment
+                  interrupt: true
+              - id: tool-subagent
+                name: '@deepseek-ai/dsh-tool-subagent'
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              customSkillDirs:
+                - !!js first()
+                - !!js "second(
+                    arg)"
+          - id: present
+            name: '@deepseek-ai/dsh-tool-present'
+          - id: tool-schedule
+            name: '@deepseek-ai/dsh-tool-schedule'
+        role: creator
+`
+
+  const TOP_LEVEL_LIVE = `- id: preset-demo
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    id: demo
+    plugins:
+      - id: delegation
+        name: cordis:group
+        group: true
+        config:
+          - id: tool-subagent-control
+            name: '@deepseek-ai/dsh-tool-subagent-control'
+          - id: tool-subagent
+            name: '@deepseek-ai/dsh-tool-subagent'
+      - id: skill-filesystem
+        name: '@deepseek-ai/dsh-skill-filesystem'
+        config:
+          customSkillDirs:
+            - !!js first()
+      - id: present
+        name: '@deepseek-ai/dsh-tool-present'
+`
+
+  it('inserts new keys, sequence rows, and scalars at the live container indent', () => {
+    const previous = fixture('indent-previous.patch.yml', INSERT_PREVIOUS)
+    const shipped = fixture('indent-shipped.patch.yml', INSERT_SHIPPED)
+    const live = fixture('indent-live.patch.yml', TOP_LEVEL_LIVE)
+    const result = runPatchMerge(shipped, live, {
+      PREVIOUS_SHIPPED_PATCH: previous, SHIPPED_DEFAULTS_FILE: join(root, 'indent-defaults.json'),
+    })
+    expect(result.status).toBe(0)
+    expect(result.output).not.toContain('unsafe merge rejected')
+    const merged = readFileSync(live, 'utf8')
+    // The output must parse with the Host's YAML dialect (this is the exact
+    // failure the 1.137 merge produced: "All mapping items ...").
+    expect(() => loadCordisYaml(merged)).not.toThrow()
+    const units = normalizedUnits(merged)
+    expect(unitAt(units, '[id:preset-demo]/config/plugins[id:delegation]/config[id:tool-subagent-control]/config'))
+      .toBe(unitAt(normalizedUnits(INSERT_SHIPPED), '[id:preset-demo]/config/plugins[id:delegation]/config[id:tool-subagent-control]/config'))
+    expect(unitAt(units, '[id:preset-demo]/config/plugins[id:skill-filesystem]/config/customSkillDirs'))
+      .toBe(unitAt(normalizedUnits(INSERT_SHIPPED), '[id:preset-demo]/config/plugins[id:skill-filesystem]/config/customSkillDirs'))
+    expect(unitAt(units, '[id:preset-demo]/config/plugins[id:tool-schedule]'))
+      .toBe(unitAt(normalizedUnits(INSERT_SHIPPED), '[id:preset-demo]/config/plugins[id:tool-schedule]'))
+    expect(unitAt(units, '[id:preset-demo]/config/role'))
+      .toBe(unitAt(normalizedUnits(INSERT_SHIPPED), '[id:preset-demo]/config/role'))
+    // Measured indentation, not just parseability.
+    expect(merged).toContain('\n      - id: tool-schedule\n        name:')
+    expect(merged).toContain('\n    role: creator\n')
+    expect(merged).toContain('\n            - !!js "second(\n')
+    expect(merged).not.toMatch(/^\s+config:\n\s+config:/m)
+  })
+
+  it('re-indents an unedited nested field adopted from a deeper shipped tree', () => {
+    const previous = fixture('adopt-previous.patch.yml', `- id: preset-demo
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    id: demo
+    plugins:
+      - id: persona
+        config:
+          suffix: old
+`)
+    const shipped = fixture('adopt-shipped.patch.yml', `- insert:
+    - id: preset-demo
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: demo
+        plugins:
+          - id: persona
+            config:
+              suffix: new
+`)
+    const live = fixture('adopt-live.patch.yml', `- id: preset-demo
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    id: demo
+    plugins:
+      - id: persona
+        config:
+          suffix: old
+`)
+    expect(runPatchMerge(shipped, live, {
+      PREVIOUS_SHIPPED_PATCH: previous, SHIPPED_DEFAULTS_FILE: join(root, 'adopt-defaults.json'),
+    }).status).toBe(0)
+    const merged = readFileSync(live, 'utf8')
+    expect(merged).toContain('\n      - id: persona\n        config:\n          suffix: new\n')
+    expect(() => loadCordisYaml(merged)).not.toThrow()
+  })
+
+  it('restores the pre-merge overlay when a merge would produce unparsable YAML', () => {
+    const previous = fixture('guard-previous.patch.yml', `- id: preset-demo
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    id: demo
+    plugins:
+      - id: persona
+        config:
+          suffix: old
+`)
+    const shipped = fixture('guard-shipped.patch.yml', `- insert:
+    - id: preset-demo
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: demo
+        plugins:
+          - id: persona
+            config:
+              suffix: old
+          - id: broken
+            name: broken
+            config:
+\t\tbad: true
+`)
+    const liveText = `- id: preset-demo
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    id: demo
+    plugins:
+      - id: persona
+        config:
+          suffix: old
+`
+    const live = fixture('guard-live.patch.yml', liveText)
+    const result = runPatchMerge(shipped, live, {
+      PREVIOUS_SHIPPED_PATCH: previous, SHIPPED_DEFAULTS_FILE: join(root, 'guard-defaults.json'),
+    })
+    expect(result.status).toBe(0)
+    expect(result.output).toContain('restored the pre-merge overlay')
+    // Byte-identical restore: the unsafe merged bytes were never installed.
+    expect(readFileSync(live, 'utf8')).toBe(liveText)
+  })
+})
+
+describe('macOS 1.137 profile fixture', () => {
+  const fixtures = join(dirname(installSh), 'fixtures', 'profile-merge')
+  const preUpdate = join(fixtures, 'mac-1.137-pre-update.yml')
+  const expected = join(fixtures, 'mac-1.137-expected.yml')
+  const shippedProfile = join(repoRoot, 'profile', 'web', 'cordis.patch.yml')
+
+  it('merges the real Mac pre-update overlay to cur.fixed.yml semantics', () => {
+    const live = fixture('mac-live.patch.yml', readFileSync(preUpdate, 'utf8'))
+    // The 1.134-era shipped defaults: 1.137's template with the four units
+    // this hotfix covers removed (config under tool-subagent-control, the
+    // second customSkillDirs expression, tool-schedule, and role).
+    const previous = fixture('mac-previous.patch.yml', readFileSync(join(fixtures, 'mac-1.137-previous-shipped.yml'), 'utf8'))
+    const result = runPatchMerge(shippedProfile, live, {
+      PREVIOUS_SHIPPED_PATCH: previous, SHIPPED_DEFAULTS_FILE: join(root, 'mac-defaults.json'),
+    })
+    expect(result.status).toBe(0)
+    expect(result.output).not.toContain('unsafe merge rejected')
+    const mergedText = readFileSync(live, 'utf8')
+    expect(() => loadCordisYaml(mergedText)).not.toThrow()
+    const merged = normalizedUnits(mergedText)
+    const target = normalizedUnits(readFileSync(expected, 'utf8'))
+    const paths: string[] = []
+    for (const preset of ['orchestrator', 'sysadmin', 'creator']) {
+      paths.push(`[id:preset-${preset}]/config/plugins[id:delegation]/config[id:tool-subagent-control]/config`)
+      paths.push(`[id:preset-${preset}]/config/plugins[id:skill-filesystem]/config/customSkillDirs`)
+    }
+    paths.push('[id:preset-creator]/config/role')
+    paths.push('[id:preset-creator]/config/plugins[id:tool-schedule]')
+    for (const path of paths) expect(unitAt(merged, path), path).toBe(unitAt(target, path))
   })
 })
 
