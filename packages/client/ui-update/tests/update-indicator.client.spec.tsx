@@ -48,6 +48,7 @@ function mount(initial: Partial<UpdateUiState> = {}) {
     checking: false,
     checkError: null,
     toastVersion: null,
+    notice: null,
     ...initial,
   })
   const actions = {
