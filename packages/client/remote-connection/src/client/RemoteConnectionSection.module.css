@@ -281,3 +281,35 @@
     flex: auto;
   }
 }
+
+.addressList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.addressRow {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+}
+
+.addressLabel {
+  flex: none;
+  min-width: 7.5em;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.placeholderSection {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-block-start: 8px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}

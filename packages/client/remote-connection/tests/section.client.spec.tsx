@@ -36,9 +36,11 @@ function panel(overrides: Partial<RemoteConnectionState> = {}, language: 'en' | 
   if (pairingAvailable) approval.activate()
   onTestFinished(() => { approval.dispose() })
   const useResource = vi.fn(() => ({ status: 'live', value: { requests: [], pollIntervalMs: 1000 }, failure: undefined }))
+  const connectionsState = createSnapshotStore({ status: null, phase: 'loading' as const, pendingRemote: false })
   const props = {
     ...actions, t, useRemoteConnection: bindSnapshotSelector(state), useLoginLink: bindSnapshotSelector(linkState),
     useApproval: bindSnapshotSelector(approval.state), useResource, decide: vi.fn(), dismiss: vi.fn(),
+    useConnections: bindSnapshotSelector(connectionsState), setRemote: vi.fn(), reloadConnections: vi.fn(), pairsAvailable: false,
   } as RemoteConnectionSectionProps
   render(<RemoteConnectionSection {...props} />)
   return { ...actions, state, linkState, useResource }

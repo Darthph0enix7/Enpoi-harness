@@ -16,11 +16,9 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { request as httpRequest } from 'node:http'
-import { request as httpsRequest } from 'node:https'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import {
   installStatePath,
   parseTailnetExposure,
@@ -56,14 +54,6 @@ On macOS the Tailscale app bundle at
 /Applications/Tailscale.app/Contents/MacOS/Tailscale is detected automatically.
 `
 
-/** One `tailscale status --json` projection. */
-export interface TailscaleStatus {
-  backendState?: string | undefined
-  dnsName?: string | undefined
-  ips: string[]
-  online: boolean
-}
-
 /** Injected seams for {@link runTailscale}; production uses the defaults. */
 export interface TailscaleDeps {
   platform?: NodeJS.Platform
@@ -88,53 +78,35 @@ export interface TailscaleDeps {
   commonBinaries?: readonly string[]
 }
 
-/** The macOS Tailscale app binary path when the app is installed. */
-const DARWIN_APP_BINARY = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
+// The pure probe lives in a shared package so the CLI, Host status, and the
+// installer summary cannot disagree. `targetsHarness`, parsing, location, and
+// reachability are re-exported here for the command and its existing tests.
+import {
+  COMMON_BINARIES,
+  DARWIN_APP_BINARY,
+  defaultCapture,
+  defaultProbe,
+  locateTailscale,
+  parseServeStatus,
+  parseTailscaleStatus,
+  targetsHarness,
+  tailnetUrl,
+  type ServeMapping,
+  type TailscaleStatus,
+} from '@deepseek-ai/dsh-tailscale-probe'
 
-/** Candidate locations beyond `$PATH`, in the order they are preferred. */
-const COMMON_BINARIES = ['/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale', '/usr/bin/tailscale', '/usr/sbin/tailscale']
-
-/** Whether a path is an executable regular file. */
-function executable(path: string): boolean {
-  try {
-    if (!statSync(path).isFile()) return false
-    accessSync(path, constants.X_OK)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
- * Find the tailscale CLI. `DSH_TAILSCALE_BIN` wins; then `$PATH`; then the
- * macOS app bundle (which is not on a launchd/GUI PATH); then common prefixes.
- * @param deps - environment, platform, and app-path overrides.
- * @returns the executable path, or undefined when Tailscale is not installed.
- */
-export function locateTailscale(deps: TailscaleDeps = {}): string | undefined {
-  const env = deps.env ?? process.env
-  const platform = deps.platform ?? process.platform
-  const explicit = env.DSH_TAILSCALE_BIN
-  if (explicit !== undefined && explicit !== '' && executable(explicit)) return explicit
-  const separator = platform === 'win32' ? ';' : ':'
-  for (const dir of (env.PATH ?? '').split(separator)) {
-    if (dir === '') continue
-    const candidate = join(dir, 'tailscale')
-    if (executable(candidate)) return candidate
-  }
-  const appPath = deps.darwinAppPath ?? DARWIN_APP_BINARY
-  if (platform === 'darwin' && executable(appPath)) return appPath
-  for (const candidate of deps.commonBinaries ?? COMMON_BINARIES) {
-    if (executable(candidate)) return candidate
-  }
-  return undefined
-}
-
-/** The default silent capture: bounded, and undefined on failure. */
-function defaultCapture(command: string, args: readonly string[], env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const result = spawnSync(command, [...args], { encoding: 'utf8', timeout: 5000, env })
-  if (result.error !== undefined || result.status !== 0) return undefined
-  return result.stdout
+export {
+  COMMON_BINARIES,
+  DARWIN_APP_BINARY,
+  defaultCapture,
+  defaultProbe,
+  locateTailscale,
+  parseServeStatus,
+  parseTailscaleStatus,
+  targetsHarness,
+  tailnetUrl,
+  type ServeMapping,
+  type TailscaleStatus,
 }
 
 /** The default runner: inherit stdio, answer the exit code. */
@@ -154,111 +126,6 @@ function captureFor(deps: TailscaleDeps): (command: string, args: readonly strin
 function runFor(deps: TailscaleDeps): (command: string, args: readonly string[]) => number {
   const env = deps.env ?? process.env
   return deps.run ?? ((command, args) => defaultRun(command, args, env))
-}
-
-/**
- * Parse `tailscale status --json`.
- * @param json - raw JSON output, when the CLI answered.
- * @returns the projected status, or undefined when the output is not JSON.
- */
-export function parseTailscaleStatus(json: string | undefined): TailscaleStatus | undefined {
-  if (json === undefined) return undefined
-  try {
-    const parsed: unknown = JSON.parse(json)
-    if (typeof parsed !== 'object' || parsed === null) return undefined
-    const record = parsed as Record<string, unknown>
-    const self = typeof record.Self === 'object' && record.Self !== null
-      ? record.Self as Record<string, unknown>
-      : {}
-    const backendState = typeof record.BackendState === 'string' ? record.BackendState : undefined
-    const dnsName = typeof self.DNSName === 'string' ? self.DNSName.replace(/\.$/, '') : undefined
-    const ips = Array.isArray(self.TailscaleIPs)
-      ? self.TailscaleIPs.filter((ip): ip is string => typeof ip === 'string')
-      : Array.isArray(record.TailscaleIPs)
-        ? record.TailscaleIPs.filter((ip): ip is string => typeof ip === 'string')
-        : []
-    return {
-      backendState,
-      dnsName: dnsName === '' || dnsName === '-' ? undefined : dnsName,
-      ips,
-      online: backendState === 'Running',
-    }
-  } catch {
-    return undefined
-  }
-}
-
-/** One serve mapping parsed from `tailscale serve status`. */
-export interface ServeMapping {
-  port?: number | undefined
-  /** Advertised tailnet origin, e.g. `https://host.tail.ts.net:8443`. */
-  origin?: string | undefined
-  /** Forward target, e.g. `http://127.0.0.1:3080`. */
-  target?: string | undefined
-}
-
-/**
- * Parse `tailscale serve status` text. The human format puts the origin on its
- * own line and the forward target on the next (`|-- proxy http://…`), while a
- * compact form joins them with `->`. Both are recognized; unknown shapes yield
- * no mappings rather than a false conflict.
- * @param text - raw status output.
- * @returns the observed mappings.
- */
-export function parseServeStatus(text: string | undefined): ServeMapping[] {
-  if (text === undefined || text.trim() === '') return []
-  const mappings: ServeMapping[] = []
-  const add = (origin: string, target: string | undefined): void => {
-    let port: number | undefined
-    try {
-      const parsed = new URL(origin)
-      port = parsed.port === '' ? (parsed.protocol === 'https:' ? 443 : 80) : Number(parsed.port)
-    } catch {
-      port = undefined
-    }
-    mappings.push({ port, origin, target })
-  }
-  const inline = /(https?:\/\/[^\s()]+)(?:\s+\([^)]*\))?\s*(?:->|=>)\s*(https?:\/\/[^\s,}]+)/gu
-  for (const match of text.matchAll(inline)) {
-    if (match[1] !== undefined) add(match[1], match[2])
-  }
-  if (mappings.length > 0) return mappings
-  let pendingOrigin: string | undefined
-  for (const line of text.split('\n')) {
-    const origin = /(https?:\/\/[^\s()]+)/u.exec(line)?.[1]
-    const proxy = /(?:proxy)\s+((?:https?|tcp|unix):\/?\S+)/u.exec(line)?.[1]
-    if (proxy !== undefined) {
-      if (pendingOrigin !== undefined) {
-        add(pendingOrigin, proxy)
-        pendingOrigin = undefined
-      }
-      continue
-    }
-    if (origin !== undefined) pendingOrigin = origin
-  }
-  return mappings
-}
-
-/** Whether a mapping targets the managed loopback Web endpoint. */
-function targetsHarness(mapping: ServeMapping, webPort: number): boolean {
-  const target = mapping.target ?? ''
-  return new RegExp(`(?:127\\.0\\.0\\.1|localhost):${String(webPort)}(?:/|$)`, 'u').test(target)
-}
-
-/** The default HTTPS probe: any 2xx/3xx/401/403 proves the surface answers. */
-function defaultProbe(url: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const parsed = new URL(url)
-    const request = parsed.protocol === 'https:' ? httpsRequest : httpRequest
-    const call = request({ hostname: parsed.hostname, port: parsed.port, path: '/', method: 'HEAD', timeout: 5000, rejectUnauthorized: false }, (response) => {
-      response.resume()
-      const code = response.statusCode ?? 0
-      resolve(code >= 200 && code < 400 || code === 401 || code === 403)
-    })
-    call.once('timeout', () => { call.destroy(); resolve(false) })
-    call.once('error', () => { resolve(false) })
-    call.end()
-  })
 }
 
 /** Read install state, or undefined when this is not a managed install. */
@@ -297,11 +164,6 @@ export function writeTrustedHosts(state: InstallState, hosts: readonly string[],
   mkdirSync(dirname(unit.spec.logPath), { recursive: true })
   writeFileSync(unit.path, content)
   return unit.path
-}
-
-/** The tailnet URL for this exposure. */
-export function tailnetUrl(dnsName: string, port: number): string {
-  return `https://${dnsName}:${String(port)}`
 }
 
 /** A port used by a mapping other than the harness. */
@@ -428,6 +290,20 @@ async function statusCommand(deps: TailscaleDeps): Promise<number> {
     ctx.stdout.write(`  health:      ${alive ? 'reachable' : 'unreachable over the tailnet'}\n`)
   }
   if (url === undefined) ctx.stdout.write('  hint:        run `dsh tailscale serve` to expose the Web UI\n')
+  // Ranked addresses, the same order the Connections page and `dsh remote
+  // status` use: tailnet first when served, then LAN when the remote switch is
+  // on, then loopback.
+  const ranked: string[] = []
+  if (url !== undefined) ranked.push(`tailnet ${url}`)
+  try {
+    const { readRemoteEnabled } = await import('./remote.ts')
+    const { detectLanAddresses } = await import('@deepseek-ai/dsh-host-connections')
+    if (readRemoteEnabled({ env })) {
+      for (const ip of detectLanAddresses().ipv4) ranked.push(`lan http://${ip}:${String(webPort)}`)
+    }
+  } catch { /* an unreadable profile document only omits the LAN hint */ }
+  ranked.push(`loopback http://127.0.0.1:${String(webPort)}`)
+  ctx.stdout.write(`  urls:        ${ranked.join('\n               ')}\n`)
   return 0
 }
 

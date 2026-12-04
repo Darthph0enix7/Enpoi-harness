@@ -188,6 +188,56 @@ Types: [AuthenticationProvider](../../packages/client/connection/README.md#brows
 
 Source: [`packages/client/connection/src/authentication.ts`](../../packages/client/connection/src/authentication.ts)
 
+<a id="ctxconnections--connectionsservice"></a>
+
+### `ctx.connections` — `ConnectionsService`
+
+Host service backing the `connections` Remote namespace and boot helpers.
+
+```ts cordis-catalog
+/**
+ * Whether the persisted remote switch is on.
+ * @returns true when `connections.remote.enabled` is set.
+ */
+isRemoteEnabled(): boolean
+
+/**
+ * Additional concrete listener addresses for the Web server row. Empty when
+ * the switch is off; IPv4 first, IPv6 optional.
+ * @param primary - the configured primary bind address.
+ * @returns additional concrete listener literals, empty when the switch is off.
+ */
+extraListeners(primary: string): string[]
+
+/**
+ * Extra Host authorities the connection fence accepts for the LAN listeners.
+ * Each address is admitted both bare and with the Web port.
+ * @param port - the Web port.
+ * @returns extra authorities to admit beside the loopback bind address.
+ */
+trustedAuthorities(port: number): string[]
+
+/**
+ * Read the live status. A Tailscale read older than ten seconds is refreshed
+ * first; the periodic probe keeps the cache warm otherwise.
+ * @returns the current Connections record.
+ */
+@Remote async status(): Promise<ConnectionsStatus>
+
+/**
+ * Persist `connections.remote.enabled`, then request the managed restart the
+ * listener needs.
+ * @param enabled - the desired remote switch.
+ * @returns the state before the restart; `restarting` is true until it matches.
+ */
+@Remote async setRemote(enabled: boolean): Promise<ConnectionsStatus>
+
+/** Re-probe Tailscale and emit the change when the status differs. */
+async refresh(): Promise<void>
+```
+
+Source: [`packages/host/connections/src/index.ts`](../../packages/host/connections/src/index.ts)
+
 <a id="ctxremoteconnection--remoteconnection"></a>
 
 ### `ctx.remoteConnection` — `RemoteConnection`
@@ -378,6 +428,27 @@ Admit or wrap an authenticated shared API request, including body transfer. Exis
 ```
 
 Source: [`packages/client/connection/src/index.ts`](../../packages/client/connection/src/index.ts)
+
+<a id="connections-events"></a>
+
+### `connections/*` events
+
+<a id="connectionsstatus-changed--emit"></a>
+
+#### `connections/status-changed` — emit
+
+The Connections status changed (remote switch, listeners, or Tailscale).
+
+```ts cordis-catalog
+/**
+ * The Connections status changed (remote switch, listeners, or Tailscale).
+ * @param status - the current record.
+ * @mode emit
+ */
+'connections/status-changed'(status: ConnectionsStatus): void
+```
+
+Source: [`packages/host/connections/src/index.ts`](../../packages/host/connections/src/index.ts)
 
 <a id="webserver-events"></a>
 

@@ -93,6 +93,7 @@ async function loadComposition(
   gzip = false,
   host = '127.0.0.1',
   tls?: Partial<TlsConfig> | null,
+  listeners: readonly string[] = [],
 ): Promise<Context> {
   const root = await mkdtemp(join(tmpdir(), 'dsh-webserver-loader-'))
   const configPath = join(root, 'cordis.yml')
@@ -101,6 +102,10 @@ async function loadComposition(
     '  config:',
     `    host: '${host}'`,
     `    port: ${String(port)}`,
+    ...(listeners.length === 0 ? [] : [
+      '    listeners:',
+      ...listeners.map(listener => `      - '${listener}'`),
+    ]),
     ...(tls === undefined
       ? []
       : tls === null
@@ -597,6 +602,17 @@ describe('real Loader composition', () => {
     for (const [host, text] of rows) expect(bindUrlHost(host)).toBe(text)
   })
 
+  it('binds every configured concrete listener on the same port', { timeout: 60_000 }, async () => {
+    const ctx = await loadComposition(0, false, '127.0.0.1', undefined, ['127.0.0.2'])
+    const server = ctx.webServer
+    expect(server.listenerAddresses).toEqual(['127.0.0.1', '127.0.0.2'])
+    expect(server.port).toBeDefined()
+    for (const host of ['127.0.0.1', '127.0.0.2']) {
+      const response = await fetch(`${server.protocol}//${host}:${String(server.port)}/missing`)
+      expect(response.status).toBe(404)
+    }
+  })
+
   it('reports no origin before binding or for a bind address that no URL can express', () => {
     expect(() => new HttpServer(new Context(), HttpServer.Config({ host: '127.0.0.1', port: 0 })).getOrigin())
       .toThrow('webserver: origin read before the listener bound a port')
@@ -609,6 +625,7 @@ describe('real Loader composition', () => {
     expect(HttpServer.Config({ host: '127.0.0.1', port: 0 })).toEqual({
       host: '127.0.0.1',
       port: 0,
+      listeners: [],
       compression: 'none',
       compressionLevel: 1,
       compressionThresholdBytes: 1024,
@@ -1161,6 +1178,7 @@ describe('real Loader composition', () => {
     expect(HttpServer.Config({ host: '127.0.0.1', port: 0, tls })).toEqual({
       host: '127.0.0.1',
       port: 0,
+      listeners: [],
       tls,
       compression: 'none',
       compressionLevel: 1,

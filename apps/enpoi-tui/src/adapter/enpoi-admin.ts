@@ -98,6 +98,66 @@ export async function readRemoteConnection(): Promise<HostRemoteConnectionStatus
   return await hostRpc<HostRemoteConnectionStatus>('remoteConnection/status', { id: null })
 }
 
+// ── connections/* ────────────────────────────────────────────────────────
+
+/** One listener the Web server bound (`connections/status`). */
+export interface HostConnectionsListener {
+  readonly host: string
+  readonly port: number
+  readonly protocol: 'http' | 'https'
+  readonly kind: 'loopback' | 'lan' | 'custom'
+  readonly url: string
+}
+
+/** One advertised address a phone/browser can use. */
+export interface HostConnectionsAddress {
+  readonly kind: 'loopback' | 'lan' | 'tailnet-dns' | 'tailnet-ip' | 'custom'
+  readonly label: string
+  readonly host: string
+  readonly port: number
+  readonly url: string
+  readonly loginUrl?: string
+  readonly reachable: boolean
+  readonly rank: number
+}
+
+/** The same `connections/status` record the Web Connections page reads. */
+export interface HostConnectionsStatus {
+  readonly remote: {
+    readonly enabled: boolean
+    readonly applied: boolean
+    readonly restartRequired: boolean
+    readonly restarting: boolean
+  }
+  readonly listeners: readonly HostConnectionsListener[]
+  readonly lan: { readonly addresses: readonly string[] }
+  readonly tailscale: {
+    readonly installed: boolean
+    readonly running: boolean
+    readonly loggedIn: boolean
+    readonly dnsName?: string
+    readonly ips: readonly string[]
+    readonly served: boolean
+    readonly url?: string
+    readonly target?: string
+    readonly httpsPort?: number
+    readonly reachable?: boolean
+  }
+  readonly addresses: readonly HostConnectionsAddress[]
+  readonly warning?: 'lan-plain-http'
+  readonly updatedAt: number
+}
+
+/** Read the live Connections record. */
+export async function readConnectionsStatus(): Promise<HostConnectionsStatus> {
+  return await hostRpc<HostConnectionsStatus>('connections/status', {})
+}
+
+/** Flip the persisted remote switch; the Host requests a managed restart. */
+export async function setConnectionsRemote(enabled: boolean): Promise<HostConnectionsStatus> {
+  return await hostRpc<HostConnectionsStatus>('connections/setRemote', { enabled })
+}
+
 // ── settings/* ───────────────────────────────────────────────────────────
 
 /** One path-addressed settings edit, exactly the wire `SettingsPathOpView`. */

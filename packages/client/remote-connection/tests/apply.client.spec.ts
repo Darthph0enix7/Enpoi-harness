@@ -97,12 +97,24 @@ async function bench(call: ConnectionHandle['rpc']['call'], beforeMount?: (ctx: 
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   await ctx.plugin(TypertRegistry).await()
+  // Connections is a newer namespace than these fixtures; answer it here so the
+  // callers' mocks keep counting only the remoteConnection calls they assert.
+  const connectionsStatus = {
+    remote: { enabled: false, applied: false, restartRequired: false, restarting: false },
+    listeners: [], lan: { addresses: [] },
+    tailscale: { installed: false, running: false, loggedIn: false, ips: [], served: false },
+    addresses: [], updatedAt: 0,
+  }
+  const callWithConnections: ConnectionHandle['rpc']['call'] = (channel, endpoint, ...rest) =>
+    endpoint === 'connections/status' || endpoint === 'connections/setRemote'
+      ? Promise.resolve({ ok: true, value: connectionsStatus })
+      : call(channel, endpoint, ...rest)
   ctx.provide('connection', {
     interactions: 'answer', isLoopback: true,
     openWebSocket: () => { throw new Error('This test uses in-process RPC') },
     generation: { getSnapshot: () => undefined, subscribe: () => () => {} },
     state: { getSnapshot: () => undefined, subscribe: () => () => {} },
-    reconnect: () => {}, rpc: { call },
+    reconnect: () => {}, rpc: { call: callWithConnections },
     registerGenerationSource: () => () => {},
     start: () => ({ stop: () => {} }),
   } satisfies ConnectionHandle)
@@ -178,7 +190,7 @@ describe('remote connection settings registration', () => {
     const { ctx, slots, locale, fiber } = await bench(status)
     await vi.waitFor(() => { expect(status).toHaveBeenCalledWith('/api', 'remoteConnection/status', { args: { id: null } }, expect.any(AbortSignal)) })
     const entry = slots.entries('settings.section')[0]!
-    expect(entry.options.id).toBe('remote-connection')
+    expect(entry.options.id).toBe('connections')
     const face = slots.spec('settings.remoteConnection.content')?.inject
     expect(typeof face?.create).toBe('function')
     expect(typeof face?.cancel).toBe('function')
@@ -189,8 +201,8 @@ describe('remote connection settings registration', () => {
     expect(face?.hooks).toBeDefined()
     expect(slots.spec('settings.remoteConnection.extensions')?.inject).toBe(face)
     for (const [language, title] of Object.entries({
-      zh: '远程连接', en: 'Remote connection', ja: 'リモート接続', es: 'Conexión remota',
-      fr: 'Connexion à distance', de: 'Fernverbindung', ru: 'Удалённое подключение', pt: 'Conexão remota',
+      zh: '连接', en: 'Connections', ja: '接続', es: 'Conexiones',
+      fr: 'Connexions', de: 'Verbindungen', ru: 'Подключения', pt: 'Conexões',
     })) {
       if (language !== 'zh' && language !== 'en') {
         onTestFinished(locale.addLanguage({ id: language, label: language, fallback: 'en' }))
@@ -284,7 +296,7 @@ describe('remote connection settings registration', () => {
     await act(async () => { await earlier.await() })
     const earlierRegion = screen.getByRole('region', { name: 'Earlier options' })
     expect(screen.getAllByRole('region')).toEqual(
-      [zh.title, zh.addressTitle, zh.qrTitle, zh['pairing.title'], 'Earlier options', 'Later options']
+      [zh.deviceTitle, zh.title, zh.addressTitle, zh.qrTitle, zh['pairing.title'], 'Earlier options', 'Later options']
         .map(name => screen.getByRole('region', { name })),
     )
     expect(screen.getByRole('img', { name: zh.qr })).toBe(qr)

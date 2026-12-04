@@ -199,6 +199,14 @@
     - id: cordis-inspect-providers
       name: '@deepseek-ai/dsh-tool-cordis/host'
 
+    # Connections: the remote switch, LAN listener discovery, and the
+    # `connections` Remote namespace. Its config is the settings namespace
+    # `connections` (`remote.enabled`, default off). The Web server and
+    # Connection rows below inject it so the setting is read at boot, never a
+    # unit flag `dsh update` could lose.
+    - id: connections
+      name: '@deepseek-ai/dsh-host-connections'
+
     # Ordinary provider for the parsed Web flags. Its plugin-level injection
     # waits for cmdlineArgs; no launcher metadata or special row kind is needed.
     - id: web-startup
@@ -214,9 +222,12 @@
     # This row rejects wildcard binds.
     - id: webserver
       name: '@deepseek-ai/dsh-host-webserver'
-      inject: [webStartup]
+      inject: [webStartup, connections]
       config:
         host: !!js ctx.webStartup.host ?? '127.0.0.1'
+        # `connections.remote.enabled` adds the default-route LAN address here
+        # at boot. Every entry stays a concrete literal; wildcards still reject.
+        listeners: !!js ctx.connections.extraListeners(ctx.webStartup.host ?? '127.0.0.1')
         port: !!js ctx.webStartup.port ?? 3080
         tls: !!js ctx.webStartup.tls
         compression: gzip
@@ -269,12 +280,12 @@
     # policy; an advertised public URL contributes nothing to it.
     - id: connection
       name: '@deepseek-ai/dsh-client-connection'
-      inject: [webStartup]
+      inject: [webStartup, connections]
       config:
-        # Keep invocation authorities (each --trusted-host value) when adding
-        # deployment values, for example: ['app.internal', ...ctx.webStartup.trustedHosts].
-        # The listener's bind IP is accepted separately from this list.
-        trustedHosts: !!js ctx.webStartup.trustedHosts
+        # Keep invocation authorities (each --trusted-host value) and add the
+        # LAN authorities the Connections remote switch binds. The listener's
+        # bind IP is accepted separately from this list.
+        trustedHosts: !!js "[...ctx.webStartup.trustedHosts, ...ctx.connections.trustedAuthorities(ctx.webStartup.port ?? 3080)]"
 
     - id: authentication-token
       name: '@deepseek-ai/dsh-host-authentication-token'

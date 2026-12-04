@@ -379,6 +379,9 @@ importers:
       '@deepseek-ai/dsh-compaction-tool-result-pruner':
         specifier: workspace:*
         version: link:../../packages/compaction/compaction-tool-result-pruner
+      '@deepseek-ai/dsh-connections-contract':
+        specifier: workspace:*
+        version: link:../../packages/api/connections-contract
       '@deepseek-ai/dsh-cordis-client-runner':
         specifier: workspace:*
         version: link:../../packages/extensions/cordis-client-runner
@@ -448,6 +451,9 @@ importers:
       '@deepseek-ai/dsh-home-paths':
         specifier: workspace:*
         version: link:../../packages/util/home-paths
+      '@deepseek-ai/dsh-host-connections':
+        specifier: workspace:*
+        version: link:../../packages/host/connections
       '@deepseek-ai/dsh-http-proxy':
         specifier: workspace:*
         version: link:../../packages/util/http-proxy
@@ -508,6 +514,9 @@ importers:
       '@deepseek-ai/dsh-skill-office':
         specifier: workspace:*
         version: link:../../packages/skill/skill-office
+      '@deepseek-ai/dsh-tailscale-probe':
+        specifier: workspace:*
+        version: link:../../packages/util/tailscale-probe
       '@deepseek-ai/dsh-terminal':
         specifier: workspace:*
         version: link:../../packages/terminal/terminal
@@ -622,6 +631,9 @@ importers:
       node-addon-require-builtin:
         specifier: ^0.1.10
         version: 0.1.10
+      yaml:
+        specifier: ^2.8.1
+        version: 2.9.0
     devDependencies:
       '@agentclientprotocol/sdk':
         specifier: 1.4.0
@@ -1514,6 +1526,8 @@ importers:
         specifier: workspace:*
         version: link:../../interaction/user-approval
 
+  packages/api/connections-contract: {}
+
   packages/api/gateway:
     dependencies:
       '@deepseek-ai/dsh-deque':
@@ -1730,6 +1744,9 @@ importers:
       '@deepseek-ai/dsh-deque':
         specifier: workspace:*
         version: link:../../util/deque
+      '@deepseek-ai/dsh-host-connections':
+        specifier: workspace:*
+        version: link:../../host/connections
       '@deepseek-ai/dsh-util-values':
         specifier: workspace:*
         version: link:../../util/values
@@ -14844,6 +14861,31 @@ importers:
         specifier: workspace:*
         version: link:../../typert/protocol
 
+  packages/host/connections:
+    dependencies:
+      '@deepseek-ai/dsh-connections-contract':
+        specifier: workspace:*
+        version: link:../../api/connections-contract
+      '@deepseek-ai/dsh-tailscale-probe':
+        specifier: workspace:*
+        version: link:../../util/tailscale-probe
+      '@deepseek-ai/dsh-typert-protocol':
+        specifier: workspace:*
+        version: link:../../typert/protocol
+      '@deepseek-ai/schemastery':
+        specifier: link:../../../vendor/schemastery
+        version: link:../../../vendor/schemastery
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: workspace:~
+        version: link:../../../vendor/cordis
+      '@deepseek-ai/dsh-host-webserver':
+        specifier: workspace:*
+        version: link:../webserver
+      '@deepseek-ai/dsh-settings':
+        specifier: workspace:*
+        version: link:../../settings/settings
+
   packages/host/directory-picker:
     devDependencies:
       '@deepseek-ai/cordis':
@@ -20645,6 +20687,8 @@ importers:
       '@deepseek-ai/dsh-subprocess':
         specifier: workspace:*
         version: link:../../subprocess/subprocess
+
+  packages/util/tailscale-probe: {}
 
   packages/util/text-search:
     dependencies:

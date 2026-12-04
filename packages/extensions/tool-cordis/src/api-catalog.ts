@@ -884,6 +884,48 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'connections',
+    summary: 'Host service backing the `connections` Remote namespace and boot helpers.',
+    description: 'Host service backing the `connections` Remote namespace and boot helpers.',
+    methods: [
+      {
+        signature: 'isRemoteEnabled(): boolean',
+        description: 'Whether the persisted remote switch is on.',
+        parameters: [],
+        returns: 'true when `connections.remote.enabled` is set.',
+      },
+      {
+        signature: 'extraListeners(primary: string): string[]',
+        description: 'Additional concrete listener addresses for the Web server row. Empty when the switch is off; IPv4 first, IPv6 optional.',
+        parameters: [{ name: 'primary', description: 'the configured primary bind address.' }],
+        returns: 'additional concrete listener literals, empty when the switch is off.',
+      },
+      {
+        signature: 'trustedAuthorities(port: number): string[]',
+        description: 'Extra Host authorities the connection fence accepts for the LAN listeners. Each address is admitted both bare and with the Web port.',
+        parameters: [{ name: 'port', description: 'the Web port.' }],
+        returns: 'extra authorities to admit beside the loopback bind address.',
+      },
+      {
+        signature: '@Remote async status(): Promise<ConnectionsStatus>',
+        description: 'Read the live status. A Tailscale read older than ten seconds is refreshed first; the periodic probe keeps the cache warm otherwise.',
+        parameters: [],
+        returns: 'the current Connections record.',
+      },
+      {
+        signature: '@Remote async setRemote(enabled: boolean): Promise<ConnectionsStatus>',
+        description: 'Persist `connections.remote.enabled`, then request the managed restart the listener needs.',
+        parameters: [{ name: 'enabled', description: 'the desired remote switch.' }],
+        returns: 'the state before the restart; `restarting` is true until it matches.',
+      },
+      {
+        signature: 'async refresh(): Promise<void>',
+        description: 'Re-probe Tailscale and emit the change when the status differs.',
+        parameters: [],
+      },
+    ],
+  },
+  {
     key: 'connectorAccounts',
     summary: 'Holds the registered accounts and serves them to the Plugins page.',
     description: 'Holds the registered accounts and serves them to the Plugins page.',
@@ -6291,6 +6333,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'request', description: 'Authenticated incoming HTTP request.' }, { name: 'response', description: 'Response owned until the delegated bridge settles.' }, { name: 'next', description: 'Delegate to the next listener or the shared API bridge.' }],
   },
   {
+    name: 'connections/status-changed',
+    mode: 'emit',
+    signature: '\'connections/status-changed\'(status: ConnectionsStatus): void',
+    summary: 'The Connections status changed (remote switch, listeners, or Tailscale).',
+    description: 'The Connections status changed (remote switch, listeners, or Tailscale).',
+    parameters: [{ name: 'status', description: 'the current record.' }],
+  },
+  {
     name: 'cordis/dynamic-package',
     mode: 'emit',
     signature: '\'cordis/dynamic-package\'(pkg: DynamicCordisPackage): void',
@@ -7673,6 +7723,30 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ConnectionRpcResult',
     declaration: 'export type ConnectionRpcResult<T> = {\n    readonly ok: true;\n    readonly value: T;\n} | {\n    readonly ok: false;\n    readonly error: ConnectionRpcFailure;\n};',
+  },
+  {
+    name: 'ConnectionsAddress',
+    declaration: 'export interface ConnectionsAddress {\n    readonly kind: ConnectionsAddressKind;\n    readonly label: string;\n    readonly host: string;\n    readonly port: number;\n    readonly url: string;\n    readonly loginUrl?: string;\n    readonly reachable: boolean;\n    readonly rank: number;\n}',
+  },
+  {
+    name: 'ConnectionsAddressKind',
+    declaration: 'export type ConnectionsAddressKind = \'loopback\' | \'lan\' | \'tailnet-dns\' | \'tailnet-ip\' | \'custom\';',
+  },
+  {
+    name: 'ConnectionsListener',
+    declaration: 'export interface ConnectionsListener {\n    readonly host: string;\n    readonly port: number;\n    readonly protocol: \'http\' | \'https\';\n    readonly kind: \'loopback\' | \'lan\' | \'custom\';\n    readonly url: string;\n}',
+  },
+  {
+    name: 'ConnectionsRemoteState',
+    declaration: 'export interface ConnectionsRemoteState {\n    readonly enabled: boolean;\n    readonly applied: boolean;\n    readonly restartRequired: boolean;\n    readonly restarting: boolean;\n}',
+  },
+  {
+    name: 'ConnectionsStatus',
+    declaration: 'export interface ConnectionsStatus {\n    readonly remote: ConnectionsRemoteState;\n    readonly listeners: readonly ConnectionsListener[];\n    readonly lan: {\n        readonly addresses: readonly string[];\n    };\n    readonly tailscale: ConnectionsTailscale;\n    readonly addresses: readonly ConnectionsAddress[];\n    readonly warning?: \'lan-plain-http\';\n    readonly updatedAt: number;\n}',
+  },
+  {
+    name: 'ConnectionsTailscale',
+    declaration: 'export interface ConnectionsTailscale {\n    readonly installed: boolean;\n    readonly running: boolean;\n    readonly loggedIn: boolean;\n    readonly dnsName?: string;\n    readonly ips: readonly string[];\n    readonly served: boolean;\n    readonly url?: string;\n    readonly target?: string;\n    readonly httpsPort?: number;\n    readonly reachable?: boolean;\n}',
   },
   {
     name: 'ConnectionTrustRequest',
