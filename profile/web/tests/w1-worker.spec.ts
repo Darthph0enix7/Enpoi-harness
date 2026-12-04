@@ -388,7 +388,7 @@ async function startWorker(): Promise<Harness> {
   // 4. Boot the supported profile entry point.
   const child = spawn(process.execPath, [
     '--import', TSX_LOADER, join(REPO_ROOT, 'apps', 'cli', 'src', 'bin.ts'),
-    'worker', '--patch', overlay, '--peer-port', String(peerPort),
+    '--profile', 'worker', '--patch', overlay, '--peer-port', String(peerPort),
   ], {
     cwd: root,
     env: {
@@ -580,7 +580,7 @@ function bootWorker(options: {
 }): Booted {
   const args = [
     '--import', TSX_LOADER, join(REPO_ROOT, 'apps', 'cli', 'src', 'bin.ts'),
-    'worker',
+    '--profile', 'worker',
     ...(options.patches ?? []).flatMap(patch => ['--patch', patch]),
     '--peer-port', String(options.peerPort),
   ]
@@ -752,6 +752,11 @@ describe('W1 headless worker profile', () => {
     expect(beforeCreateDiagnostics?.status).toBe('composition-only')
     expect(beforeCreateDiagnostics?.composition).toMatchObject({ status: expect.any(String), release: expect.any(String) })
     expect(beforeCreateDiagnostics?.settings).toBeUndefined()
+    // Composition identity is reported before any session exists, so a hub can
+    // pin a stable profile hash instead of waiting for the first create.
+    const beforeProfile = (readyValue as { profile?: { hash?: string, presetId?: string } }).profile
+    expect(beforeProfile).toMatchObject({ presetId: 'orchestrator' })
+    expect(beforeProfile?.hash).toMatch(/^[0-9a-f]{64}$/u)
 
     // Native dynamic free group, configured policy vs observed readiness.
     const models = await rpc(harness, 'models', { alias: 'hub', participant: { kind: 'peer', name: 'hub' } })
@@ -799,10 +804,13 @@ describe('W1 headless worker profile', () => {
     } | undefined
     expect(createdDiagnostics).toMatchObject({
       status: 'verified',
-      hash: created.result.value.profile?.hash,
       presetId: 'orchestrator',
       toolNamesTruncated: false,
     })
+    expect(createdDiagnostics?.hash).toMatch(/^[0-9a-f]{64}$/u)
+    // The wire profile is the stable composition identity, so create and the
+    // pre-session ready agree even though the detail hash is per-session.
+    expect(created.result.value.profile?.hash).toBe(beforeProfile?.hash)
     expect(createdDiagnostics?.effectiveSurfaceDigest).toMatch(/^[0-9a-f]{64}$/u)
     expect(createdDiagnostics?.composition?.status).toBe('available')
     expect(createdDiagnostics?.settings?.status).toBe('available')
@@ -1451,15 +1459,16 @@ describe('W1 headless worker profile', () => {
     const afterExpiry = await create('cap7', 7)
     expect(afterExpiry.result.ok, JSON.stringify(afterExpiry.result)).toBe(true)
 
-    // Capacity reconstructs from persisted bindings after a cold restart; no
-    // adoption is attempted and a fresh create stays denied while three live
-    // leases remain.
+    // A cold restart reconciles the persisted leases: the old sessions have no
+    // live agent, so their capacity slots are released (the records stay for
+    // alias replay). A fresh create is admitted instead of being blocked.
     await stopChild(child)
     const restartedCap = bootWorker({ root, home, peerPort, patches: [overlay] })
     child = restartedCap.child
     output = restartedCap.output
     await waitForReadyToken(peerPort, 'cap1', token, child, output)
-    expect((await create('cap5', 5)).result.ok).toBe(false)
+    const freed = await create('cap5', 5)
+    expect(freed.result.ok, JSON.stringify(freed.result)).toBe(true)
     await stopChild(child)
   })
 
@@ -3203,6 +3212,7 @@ describe('W1 headless worker profile', () => {
     const profilePatch = join(home, 'profiles', 'worker', 'cordis.patch.yml')
     writeFileSync(profilePatch, `${readFileSync(profilePatch, 'utf8')}
 - id: enpoi-provider-sync
+  disabled: false
   config:
     syncOnStart: true
     syncDelayMs: 500

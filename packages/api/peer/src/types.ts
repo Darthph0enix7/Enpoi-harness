@@ -538,6 +538,13 @@ export interface PeerJobBinding {
   readonly createdAt: number
   readonly revoked?: boolean
   readonly revokedAt?: number
+  /**
+   * Set when boot reconciliation or a hub-confirmed stop proved this lease no
+   * longer holds a worker slot. The record stays for alias replay and history.
+   */
+  readonly settled?: boolean
+  readonly settledAt?: number
+  readonly settledReason?: string
 }
 
 /** Read-only job binding lookup seam consumed by execution guards via `ctx.get('peerJobBindings')`. */
@@ -704,6 +711,11 @@ export interface PeerJobUpdateRequest {
   readonly fence?: number
   readonly expiresAt?: number
   readonly revoked?: boolean
+  /**
+   * Hub confirmation that the old job's process has stopped. Releases the
+   * worker capacity slot without discarding the binding or its replay record.
+   */
+  readonly stopped?: boolean
 }
 
 /** `peer.jobUpdate` value: updated binding record and payload-bound receipt metadata. */
@@ -769,7 +781,7 @@ export interface PeerReadySettings {
   readonly reason?: string
   readonly revision?: string
   readonly source?: string
-  readonly namespaces?: readonly { readonly ns: string, readonly revision: number }[]
+  readonly namespaces?: readonly { readonly ns: string; readonly revision: number }[]
   readonly namespacesTruncated?: boolean
   readonly scope?: {
     readonly kind: string
@@ -859,7 +871,7 @@ export interface PeerProgressGoal {
   readonly activation: 'armed' | 'disarmed'
   readonly roundsStarted: number
   readonly maxGoalRounds: number
-  readonly blockedReason?: { readonly code: string, readonly message: string }
+  readonly blockedReason?: { readonly code: string; readonly message: string }
   /** True only with persisted previous-generation evidence and active/disarmed state. */
   readonly restarted?: true
   /** Whether restart evidence was actually observed; false means restart is unproven. */
@@ -997,7 +1009,7 @@ export type PeerResultTurnUsage =
     readonly cacheReadTokens?: number
     readonly cacheWriteTokens?: number
     readonly reasoningTokens?: number
-    readonly routes?: readonly { readonly provider: string, readonly model: string }[]
+    readonly routes?: readonly { readonly provider: string; readonly model: string }[]
   }
   | { readonly status: 'unavailable'; readonly reason: 'no-correlated-turn' | 'incomplete-usage-evidence' }
 
@@ -1013,13 +1025,13 @@ export interface PeerHealthValue {
     readonly observed: boolean
     readonly entries: number
     readonly cooling: number
-    readonly classes: readonly { readonly class: string, readonly count: number }[]
+    readonly classes: readonly { readonly class: string; readonly count: number }[]
   }
   readonly mcp: {
     readonly observed: boolean
     readonly configured: number
     readonly usable: number
-    readonly states: readonly { readonly state: string, readonly count: number }[]
+    readonly states: readonly { readonly state: string; readonly count: number }[]
   }
 }
 
@@ -1035,18 +1047,18 @@ export interface PeerResultValue {
   readonly resultId: string
   readonly publishedAt?: number
   /** Job tuple observed when the prompt was accepted; never the current fence. */
-  readonly job?: { readonly jobId: string, readonly fence: number, readonly expiresAt: number }
+  readonly job?: { readonly jobId: string; readonly fence: number; readonly expiresAt: number }
   /** False when the accepted receipt carried no job observation. */
   readonly jobObserved: boolean
-  readonly turn?: { readonly turn: number, readonly reason?: string, readonly at?: number }
+  readonly turn?: { readonly turn: number; readonly reason?: string; readonly at?: number }
   readonly final?: PeerResultFinal
   readonly finalUnavailable?: string
   readonly summary?: string
   readonly summaryTruncated?: boolean
   readonly summarySource?: 'final-text' | 'terminal-status'
-  readonly blocked?: { readonly reason: string, readonly evidence?: PeerResultBlockerEvidence }
-  readonly failure?: { readonly code: string, readonly message: string, readonly provider?: string, readonly model?: string }
-  readonly cancelReason?: { readonly reason: string, readonly evidence?: PeerResultBlockerEvidence }
+  readonly blocked?: { readonly reason: string; readonly evidence?: PeerResultBlockerEvidence }
+  readonly failure?: { readonly code: string; readonly message: string; readonly provider?: string; readonly model?: string }
+  readonly cancelReason?: { readonly reason: string; readonly evidence?: PeerResultBlockerEvidence }
   readonly artifacts: readonly PeerResultArtifact[]
   readonly artifactErrors: readonly PeerResultArtifactError[]
   readonly openQuestions: readonly PeerPendingAsk[]

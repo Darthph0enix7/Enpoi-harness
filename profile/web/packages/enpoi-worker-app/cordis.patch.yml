@@ -225,6 +225,16 @@
 - id: client-ui-plugin-recommendations
   disabled: true
 
+# ── worker composition defaults ──────────────────────────────────────────────
+# A background worker must never self-update (that would restart the shared
+# dsh-web install) or run provider-sync against its read-only profile copy.
+# Operators can re-enable either row in a worker overlay when intended.
+- id: enpoi-update-check
+  config:
+    enabled: false
+- id: enpoi-provider-sync
+  disabled: true
+
 # ── the headless worker plane ────────────────────────────────────────────────
 - insert:
     - id: worker-startup

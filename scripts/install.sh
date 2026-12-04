@@ -8436,6 +8436,28 @@ health_proof_robust() { # [defer_service] -> 0 pass, 1 fail
   return 1
 }
 
+# After a successful switch, reseed every worker recorded in install-state.json
+# and restart it only when idle. A worker with an active job is deferred with a
+# message (its binding store is evidence, not a reason to kill a job).
+reconcile_worker_homes() {
+  local state="$PREFIX/harness/install-state.json" node_bin cli
+  [ -f "$state" ] || return 0
+  node_bin="$(json_field "$state" node 2>/dev/null || true)"
+  if [ -z "$node_bin" ] || [ ! -x "$node_bin" ]; then
+    node_bin="$(command -v node 2>/dev/null || true)"
+  fi
+  [ -n "$node_bin" ] || { warn "worker reconcile: no Node.js binary; skipped"; return 0; }
+  if ! "$node_bin" -e 'const fs=require("fs");const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.exit(Array.isArray(s.workers)&&s.workers.length?0:1)' "$state" 2>/dev/null; then
+    return 0
+  fi
+  cli="$PREFIX/harness/$TREE_DIR_NAME/apps/cli/lib/bin.js"
+  [ -f "$cli" ] || cli="$PREFIX/harness/current/apps/cli/lib/bin.js"
+  [ -f "$cli" ] || { warn "worker reconcile: built CLI not found; skipped"; return 0; }
+  substep_info "worker: reseeding recorded worker homes (idle-only restart)"
+  DSH_INSTALL_STATE="$state" "$node_bin" "$cli" worker reconcile --all \
+    || warn "worker reconcile: one or more workers were deferred or failed; inspect with 'dsh worker status --home <home>'"
+}
+
 # Apply the user's declared pnpm patches to the freshly installed tree. The
 # declaration source is the tree's own pnpm-workspace.yaml (the engine keeps the
 # user's merged copy through a delta update); the previous tree's copy is the
@@ -8617,6 +8639,7 @@ do_install() {
     die "the background Web service is not serving; see the log above and run 'dsh service status' (Linux: systemctl --user status; macOS: launchctl print)"
   fi
   write_state || warn "could not record the service unit in install-state.json"
+  reconcile_worker_homes
   print_summary install
   maybe_open_browser_when_up
   emit_json install 1
@@ -10612,6 +10635,7 @@ do_update() {
       exit 1
     fi
   fi
+  reconcile_worker_homes
   prune_versions "$TREE_DIR_NAME" "$current"
   prune_update_artifacts
   if [ "${DSH_DELTA:-0}" != 1 ]; then sweep_old_tree_backups; fi

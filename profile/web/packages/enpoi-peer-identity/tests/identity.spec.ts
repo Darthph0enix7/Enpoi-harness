@@ -32,6 +32,7 @@ interface HarnessOptions {
   profileContext?: unknown
   settings?: FakeSettings
   mcpManager?: FakeMcpManager
+  agentPresets?: { defaultId?: string }
   config?: Record<string, unknown>
 }
 
@@ -46,6 +47,7 @@ function harness(options: HarnessOptions = {}) {
       if (name === 'profileContext') return options.profileContext
       if (name === 'settings') return options.settings
       if (name === 'mcpManager') return options.mcpManager
+      if (name === 'agentPresets') return options.agentPresets
       return undefined
     },
     provide: (name: string, value: unknown) => { provided.set(name, value) },
@@ -477,6 +479,29 @@ describe('enpoi-peer-identity', () => {
       expect(toolReads).toBe(0)
       expect(settingsReads).toBe(0)
       expect(mcpReads).toBe(0)
+    })
+
+    it('reports a stable composition identity before any session exists', () => {
+      const { service } = live({
+        profileContext: { name: 'worker', startedBundles: ['@deepseek-ai/dsh-base'] },
+        config: { presetId: 'orchestrator' },
+      })
+      const first = service.describeComposition()
+      expect(first.profile).toMatchObject({ presetId: 'orchestrator' })
+      expect(first.profile?.hash).toMatch(/^[0-9a-f]{64}$/u)
+      const second = service.describeComposition()
+      expect(second.profile?.hash).toBe(first.profile?.hash)
+    })
+
+    it('falls back to the registered default preset for composition identity', () => {
+      const { service } = harness({
+        profileContext: { name: 'worker', startedBundles: [] },
+        agentPresets: { defaultId: 'orchestrator' },
+        config: {},
+      })
+      expect(service.describeComposition().profile).toMatchObject({ presetId: 'orchestrator' })
+      const none = harness({ profileContext: { name: 'worker', startedBundles: [] }, config: {} })
+      expect(none.service.describeComposition().profile).toBeUndefined()
     })
 
     it('stays composition-only and explicit when the launcher context is absent', () => {

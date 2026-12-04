@@ -94,9 +94,44 @@ function allowedIngress(req: IncomingMessage): boolean {
   return /^127\.0\.0\.1(?::\d+)?$/u.test(req.headers.host ?? '') && req.headers.origin === undefined
 }
 
+const MAX_DETAIL_MESSAGE = 240
+const SECRET_LIKE = /(?:bearer\s+[^\s]+|basic\s+[^\s]+|(?:api[_-]?key|token|secret|password)\s*[=:]\s*\S+|[A-Fa-f0-9]{32,}|[A-Za-z0-9_-]{40,})/iu
+
+/** Redact credential-shaped substrings from a non-RemoteError message. */
+function safeDetailMessage(message: string): string {
+  const redacted = message.replace(SECRET_LIKE, '[redacted]')
+  return redacted.length > MAX_DETAIL_MESSAGE ? `${redacted.slice(0, MAX_DETAIL_MESSAGE)}…` : redacted
+}
+
+/** Bounded, non-secret cause facts for a non-RemoteError failure. */
+function failureCause(error: unknown): Record<string, unknown> {
+  if (error === null || typeof error !== 'object') {
+    return { code: 'non-error', message: safeDetailMessage(String(error)) }
+  }
+  const record = error as { readonly code?: unknown, readonly name?: unknown, readonly message?: unknown }
+  const code = typeof record.code === 'string' && record.code !== ''
+    ? record.code
+    : typeof record.name === 'string' && record.name !== '' ? record.name : 'error'
+  const message = typeof record.message === 'string' ? record.message : ''
+  return {
+    code: code.length > 64 ? code.slice(0, 64) : code,
+    ...(message === '' ? {} : { message: safeDetailMessage(message) }),
+  }
+}
+
 function failure(error: unknown) {
   const remote = remoteErrorOf(error)
-  return { code: remote?.code ?? 'gateway/internal', message: 'Worker peer request refused', details: remote?.details ?? {} }
+  if (remote !== undefined) {
+    return { code: remote.code, message: 'Worker peer request refused', details: remote.details ?? {} }
+  }
+  // Non-RemoteError causes (I/O, module load, a plain throw) still get a
+  // bounded code/message so an operator is not left with an empty
+  // `gateway/internal` box. No request values, stack, or cause chain escape.
+  return {
+    code: 'gateway/internal',
+    message: 'Worker peer request failed',
+    details: failureCause(error),
+  }
 }
 
 /**

@@ -14,6 +14,11 @@ export interface WorkerSlotInput {
   readonly expiresAt: number
   /** Native latch/jobs/inbox/subagent evidence for this session. */
   readonly quiescent: boolean
+  /**
+   * Boot or hub reconciliation proved this lease no longer runs. A settled
+   * lease never holds a slot, even when quiescence could not be observed.
+   */
+  readonly settled?: boolean
 }
 
 /** Capacity result for one lease. */
@@ -26,6 +31,7 @@ export interface WorkerSlotState {
 
 /** Decide whether one persisted lease occupies a capacity slot. */
 export function workerSlotState(input: WorkerSlotInput, now: number): WorkerSlotState {
+  if (input.settled === true) return { held: false, awaitingReconciliation: false }
   const live = input.revoked !== true && input.expiresAt > now
   if (live) return { held: true, awaitingReconciliation: false }
   if (input.quiescent) return { held: false, awaitingReconciliation: false }
@@ -38,6 +44,7 @@ export interface CapacityObservation {
   readonly revoked?: boolean
   readonly expiresAt: number
   readonly quiescent: boolean
+  readonly settled?: boolean
 }
 
 /** One current persisted lease read immediately before admission. */
@@ -45,6 +52,7 @@ export interface CapacityCurrent {
   readonly sessionId: string
   readonly revoked?: boolean
   readonly expiresAt: number
+  readonly settled?: boolean
 }
 
 /** Reconcile observations against the current store snapshot without guessing. */
@@ -52,16 +60,20 @@ export function reconcileCapacity(
   current: readonly CapacityCurrent[],
   observed: ReadonlyMap<string, CapacityObservation>,
   now: number,
-): { readonly held: ReadonlySet<string>, readonly awaiting: number } {
+): { readonly held: ReadonlySet<string>; readonly awaiting: number } {
   const held = new Set<string>()
   let awaiting = 0
   for (const binding of current) {
+    // Settled leases (boot or hub reconciliation) never hold a slot and never
+    // await: the record stays for replay, not for capacity.
+    if (binding.settled === true) continue
     const observation = observed.get(binding.sessionId)
     // A root that appeared or changed while awaiting is conservatively held
     // without a fresh observation; it is never omitted as stale.
     if (observation === undefined
       || observation.revoked !== binding.revoked
-      || observation.expiresAt !== binding.expiresAt) {
+      || observation.expiresAt !== binding.expiresAt
+      || observation.settled !== binding.settled) {
       held.add(binding.sessionId)
       awaiting += 1
       continue
@@ -80,8 +92,8 @@ export function decideWorkerAdmission(input: {
   readonly reservations: number
   readonly held: number
   readonly awaiting: number
-}): { readonly admit: true, readonly used: number }
-  | { readonly admit: false, readonly used: number, readonly awaiting: number, readonly retryable: boolean } {
+}): { readonly admit: true; readonly used: number }
+  | { readonly admit: false; readonly used: number; readonly awaiting: number; readonly retryable: boolean } {
   const used = input.held + input.reservations
   if (used < input.cap) return { admit: true, used }
   return { admit: false, used, awaiting: input.awaiting, retryable: input.awaiting === 0 }

@@ -109,6 +109,11 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
       process.exit(await runService(invocation.args))
       break
     }
+    case 'worker': {
+      const { runWorker } = await import('./worker.ts')
+      process.exit(await runWorker(invocation.args))
+      break
+    }
     case 'tailscale': {
       const { runTailscale } = await import('./tailscale.ts')
       process.exit(await runTailscale(invocation.args))
