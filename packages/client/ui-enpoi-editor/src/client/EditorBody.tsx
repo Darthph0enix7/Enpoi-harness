@@ -382,7 +382,7 @@ export function EditorBody({
   useEffect(() => {
     commandsRef?.({
       find: () => { setFindOpen(true) },
-      gotoLine: (line) => { editorRef.current?.gotoLine(line) },
+      gotoLine: (line: number) => { editorRef.current?.gotoLine(line) },
     })
     return () => { commandsRef?.(null) }
   }, [commandsRef])
