@@ -2492,7 +2492,7 @@ WantedBy=default.target
     expect(existsSync(join(home, '.config', 'systemd', 'user', 'dsh-tailnet.service'))).toBe(false)
   })
 
-  it('accepts --no-tailnet and reports the planned exposure in --dry-run', () => {
+  it('accepts --no-tailnet and reports that install/update never configure the tailnet', () => {
     const home = join(root, `tailnet-dry-${String(counter++)}`)
     mkdirSync(home, { recursive: true })
     const disabled = spawnSync('bash', [installSh, '--dry-run', '--no-tailnet'], {
@@ -2500,13 +2500,15 @@ WantedBy=default.target
       encoding: 'utf8',
     })
     expect(disabled.status).toBe(0)
-    expect(disabled.stdout).toContain('tailnet:   disabled (--no-tailnet / DSH_NO_TAILNET=1)')
+    expect(disabled.stdout).toContain('tailnet:   not configured by install/update')
+    expect(disabled.stdout).toContain('dsh tailscale serve')
     const planned = spawnSync('bash', [installSh, '--dry-run'], {
       env: { ...process.env, HOME: home, DSH_TAILNET_IP: '100.101.102.103' },
       encoding: 'utf8',
     })
     expect(planned.status).toBe(0)
-    expect(planned.stdout).toContain('would expose 100.101.102.103:3080 -> 127.0.0.1:3080')
+    expect(planned.stdout).toContain('tailnet:   not configured by install/update')
+    expect(planned.stdout).not.toContain('would expose')
   })
 
   it('wires macOS peer exposure through tailscale serve and the launchd plist', () => {
@@ -2634,12 +2636,13 @@ WantedBy=default.target
     expect(existsSync(join(home, '.config', 'systemd', 'user', 'dsh-tailnet.service'))).toBe(false)
   })
 
-  it('is wired into install and both update paths and parses under bash -n', () => {
+  it('is no longer wired into install or either update path and parses under bash -n', () => {
     const install = readFileSync(installSh, 'utf8')
-    expect(install.match(/\n\s*ensure_tailnet_exposure$/gm)).toHaveLength(3)
-    expect(install).toMatch(/ensure_service\n  ensure_tailnet_exposure\n  write_state/)
-    expect(install).toMatch(/ensure_service\n    ensure_tailnet_exposure\n    step "switch/)
-    expect(install).toMatch(/ensure_service\n  ensure_tailnet_exposure\n  substep_info "backfill:[^\n]*\n  run_backfill/)
+    // The legacy helpers stay reachable for operator-managed cleanup, but the
+    // default install/update flow never calls them.
+    expect(install.match(/\n\s*ensure_tailnet_exposure$/gm)).toBeNull()
+    expect(install).toMatch(/if ! ensure_service; then[\s\S]*?write_state \|\| warn "could not record the service unit/)
+    expect(install).toMatch(/ensure_service\n    step "switch/)
     const syntax = spawnSync('bash', ['-n', installSh], { encoding: 'utf8' })
     expect(syntax.status).toBe(0)
   })

@@ -23,45 +23,49 @@ Run `pnpm run gen-cli-help` to regenerate; run `pnpm run verify-cli-help` to che
 Invocations: `dsh --help`
 
 ```text
-Usage: dsh [--profile] <name> [options] [app-args...]
-       dsh plugin --profile <name> <pnpm-args...>
-       dsh restart [--after-turn | --now | --cancel]
-       dsh service <install | uninstall | start | stop | restart | status | logs> [--force]
+Usage: dsh [command] [options] [app-args...]
 
-dsh: boot an Enpoi Harness profile — an ordered stack of plugin-bundle patch
-layers under your own overrides.
+Open the terminal UI when run with no command. Commands:
 
-Arguments:
-  args                           arguments for the booted profile's app (see:
-                                 dsh --profile <name> --help)
+  tui                   open the terminal UI (default for a bare `dsh`)
+  web                   attach to the Web UI, or start/open it (`dsh web --help` for options)
+  headless <task...>    answer one task, print the result, and exit
+  <profile>             boot another profile (e.g. sdk, acp, rescue); `--profile <name>`
+  update                update this install to the newest published release
+  doctor                print system diagnostics
+  repair [--check]      verify the install and fix safe breaks
+  uninstall [--purge]   remove the install (keeps data unless --purge)
+  clean                 remove failed builds and temporary staging files
+  service <command>     manage the background Web service (install, uninstall,
+                        start, stop, restart, status, logs); `dsh service help`
+  restart <command>     restart the Web service safely (--after-turn, --now, --cancel)
+  tailscale <command>   expose the Web UI over the tailnet: status (default),
+                        serve [--port N], stop, restart, repair, url
+  plugin --profile <name> <pnpm args...>
+                        manage a profile's plugin dependencies
+  -V, --version         print the version
+  -h, --help            print this help
 
-Options:
-  -V, --version                  output the version number
-  --profile <name>               the profile under $DSH_HOME/profiles to boot
-  --from-default-profile <name>  replace a custom profile with a fresh copy of a
-                                 shipped profile template
-  --patch <path>                 extra patch-list overlay applied after the
-                                 profile layer (repeatable)
-  --dump-config                  print the composed profile tree and exit
-  --dump-config-schema           print JSON Schema for profile entries and
-                                 patches without mounting
-  --dump-default-config          print the profile tree without its user layer
-                                 or --patch overlays and exit
+Advanced:
+  --profile <name>                 profile under $DSH_HOME/profiles to boot
+  --from-default-profile <name>    recreate a profile from a shipped template
+  --patch <path>                   extra patch-list overlay (repeatable)
+  --dump-config | --dump-default-config | --dump-config-schema
+                                   print a profile tree or schema without booting
+
+Environment:
+  DSH_HOME              harness home (default: $HOME/.dsh)
+  DSH_TAILNET_PORT      tailnet HTTPS port owned by `dsh tailscale serve` (default 8443)
 
 Examples:
-  dsh web                                   boot the web profile (same as: dsh --profile web)
-  dsh rescue --from-default-profile web
-                                            recreate rescue from the shipped web template, then boot it
-  dsh headless "run the tests"              answer one task, print the result, and exit
-  dsh tui --patch ./extra.yml               boot a custom profile with one extra overlay
-  dsh tui --resume <session>                arguments after the launcher flags reach the app
-  dsh web --help                            the web app's own flags and help
-  dsh plugin --profile tui add <package>    install a plugin into the tui profile
-  dsh restart --after-turn                  restart the web service once all sessions go idle (bounded)
-  dsh restart --now                         restart the web service detached, right now
-  dsh service install                       install + start the background web service (login persistence)
-  dsh service status                        show the service state and the running URL
-
+  dsh                                   open the terminal UI
+  dsh web                               attach to (or start and open) the Web UI
+  dsh headless "run the tests"          one task, then exit
+  dsh tui --resume <session>            arguments after launcher flags reach the app
+  dsh web --help                        the web app's own flags and help
+  dsh tailscale serve                   expose the Web UI on this tailnet
+  dsh service install                   install + start the background web service
+  dsh update                            update to the newest published release
 ```
 
 <a id="dsh-plugin"></a>

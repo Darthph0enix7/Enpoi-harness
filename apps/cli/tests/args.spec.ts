@@ -56,7 +56,7 @@ describe('parseDshArgs', () => {
       .toEqual({ mode: 'profile', profile: 'web', fromDefaultProfile: 'web', patches: [], args: [] })
   })
 
-  it.each(['web', 'headless', 'sdk', 'sdk-minimal', 'acp', 'tui', 'custom', 'run', 'help'])('expands %s without looking up profiles', (profile) => {
+  it.each(['web', 'headless', 'sdk', 'sdk-minimal', 'acp', 'tui', 'custom', 'run'])('expands %s without looking up profiles', (profile) => {
     for (const args of [
       [], ['task', 'words'], ['--help'], ['-h'], ['web'],
       ['--patch', 'a.yml', '--patch', 'b.yml'],
@@ -214,8 +214,17 @@ describe('parseDshArgs', () => {
     expect(exitCode(argv)).toBe(1)
   })
 
+  it('routes a bare invocation to the terminal UI', () => {
+    expect(parse([])).toEqual({ mode: 'profile', profile: 'tui', patches: [], args: [] })
+  })
+
+  it('routes tailscale commands before profile boot', () => {
+    expect(parse(['tailscale'])).toEqual({ mode: 'tailscale', args: [] })
+    expect(parse(['tailscale', 'serve', '--port', '8447'])).toEqual({ mode: 'tailscale', args: ['serve', '--port', '8447'] })
+    expect(parse(['tailscale', 'status'])).toEqual({ mode: 'tailscale', args: ['status'] })
+  })
+
   it('rejects missing profile, removed flags, and contradictory inputs', () => {
-    expect(exitCode([])).toBe(1)
     expect(exitCode(['--config', 'c.yml'])).toBe(1) // removed
     expect(exitCode(['-p', 'task'])).toBe(1) // removed
     expect(exitCode(['--profile', ''])).toBe(1)
@@ -247,11 +256,24 @@ describe('parseDshArgs', () => {
     expect(exitCode(['--from-default-profile', 'web', 'plugin', '--profile', 'x', 'add', 'y'])).toBe(1)
   })
 
-  it('keeps its own help for an invocation with no app to hand it to', () => {
-    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
-    expect(exitCode(['--help'])).toBe(0)
-    expect(stdout.mock.calls.map(([chunk]) => String(chunk)).join('')).not.toContain('help [command]')
-    expect(exitCode(['-h'])).toBe(0)
+  it('prints the complete command overview for help aliases', () => {
+    for (const argv of [['--help'], ['-h'], ['help']]) {
+      const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
+      const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit') })
+      try {
+        parse(argv)
+        throw new Error('expected help to exit')
+      } catch {
+        expect(exit).toHaveBeenCalledWith(0)
+      }
+      const text = stdout.mock.calls.map(([chunk]) => String(chunk)).join('')
+      expect(text).toContain('Usage: dsh [command]')
+      expect(text).toContain('tailscale <command>')
+      expect(text).toContain('dsh tailscale serve')
+      expect(text).toContain('dsh service help')
+      expect(text).not.toContain('help [command]')
+      vi.restoreAllMocks()
+    }
     expect(exitCode(['--version'])).toBe(0)
   })
 })

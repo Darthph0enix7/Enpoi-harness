@@ -26,7 +26,7 @@ import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { webStatePath } from '@deepseek-ai/dsh-web-app/state'
-import { MANAGED_PORT, probeManagedService, runService, type ManagedServiceState } from './service.ts'
+import { installStatePath, MANAGED_PORT, probeManagedService, readInstallState, runService, type ManagedServiceState } from './service.ts'
 
 /** What one `dsh web` invocation decided to do. */
 export type AttachOutcome = 'attached' | 'occupied' | 'serve'
@@ -200,6 +200,8 @@ export interface AttachOptions {
   managedService?: () => ManagedServiceState
   /** Managed-service start override (tests); defaults to `dsh service start`. */
   startService?: () => Promise<number> | number
+  /** Install-state path override for the tailnet line (tests). */
+  installStatePath?: string
   /** Readiness budget override (tests) for a delegated managed service. */
   managedReadyTimeoutMs?: number
 }
@@ -229,6 +231,18 @@ export async function runAttach(args: readonly string[], options: AttachOptions 
   const managedService = options.managedService ?? (() => probeManagedService())
   const startService = options.startService ?? (() => runService(['start'], { stdout, stderr }))
   const readyTimeoutMs = options.managedReadyTimeoutMs ?? MANAGED_READY_TIMEOUT_MS
+  const stateFile = options.installStatePath ?? installStatePath()
+
+  /** Print the tailnet URL when `dsh tailscale serve` enabled it, else a hint. */
+  const writeTailnetLine = (): void => {
+    const tailnet = readInstallState(stateFile)?.tailnet
+    if (tailnet?.enabled === true && typeof tailnet.url === 'string') {
+      stdout.write(`dsh web: tailnet: ${tailnet.url}\n`)
+    } else {
+      stdout.write('dsh web: tailnet: not enabled — run `dsh tailscale serve` to expose the Web UI\n')
+    }
+    stdout.write('dsh web: terminal UI: run `dsh`\n')
+  }
 
   /** One attach attempt against the recorded state; prints and opens on success. */
   const attemptAttach = async (): Promise<boolean> => {
@@ -246,6 +260,7 @@ export async function runAttach(args: readonly string[], options: AttachOptions 
       return false
     }
     stdout.write(`dsh web: ${state.url}\n`)
+    writeTailnetLine()
     const viaSsh = Boolean(env.SSH_CONNECTION ?? env.SSH_CLIENT ?? env.SSH_TTY)
     if (!hasFlag(args, '--no-open') && !viaSsh) {
       stdout.write('dsh web: opening the default browser; pass --no-open to disable\n')
@@ -316,5 +331,6 @@ export async function runAttach(args: readonly string[], options: AttachOptions 
     return 'occupied'
   }
   stderr.write('dsh web: serving in the terminal; this server is unsupervised and stops when the terminal closes\n')
+  writeTailnetLine()
   return 'serve'
 }
