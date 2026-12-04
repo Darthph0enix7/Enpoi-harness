@@ -1,8 +1,23 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-04T05:15:56.509Z",
+  "generatedAt": "2026-12-04T13:25:17.827Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.3",
+      "commit": "9863ba1",
+      "releasedAt": "2026-12-04T12:41:30.000Z",
+      "notes": [
+        "docs(release-2.3): candidate report, gates, and scratch proofs",
+        "fix(auth): thread the TCP peer address to the root-page re-authentication",
+        "fix(rebrand): replace the built productTitle in every quote shape",
+        "fix(release-2.3): address install-lane review findings",
+        "docs(tui-fork-spike): HOTFIX-COMPACTION report and proof",
+        "fix(compaction): keep pressure sane when the output reservation fills the window",
+        "fix(llm-pi-ai): bound a persisted output capability as a request cap",
+        "fix(install): prebuilt runtime-only install, safe cwd, tokenized opener, loopback auth, wizard key persistence"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.2",
       "commit": "3ce59be",
@@ -6899,16 +6914,6 @@
       "notes": [
         "fix(update): pre-sign-off fix wave for the update system",
         "docs(plan): consolidate the update-system reference and the 2.78-2.92 arc log"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.92",
-      "commit": "93fd627",
-      "releasedAt": "2026-10-14T15:57:03.000Z",
-      "notes": [
-        "fix(update-ui): scope the landed-run pill guard, reconcile stale runs on reconnect",
-        "docs: true up the roster gate line and re-record the superseded-note pairings",
-        "docs(hygiene): supersede the v0.1.1-era state ledger and the desktop-updater notes"
       ]
     }
   ]
