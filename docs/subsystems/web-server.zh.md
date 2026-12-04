@@ -243,7 +243,7 @@ trustedAuthorities(port: number): string[]
  * @param request - pair, category, and direction.
  * @returns the updated status.
  */
-@Remote('sync.setMode') async syncSetMode(request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode }): Promise<ConnectionsSyncStatus>
+@Remote('sync.setMode') async syncSetMode( request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode }, ): Promise<ConnectionsSyncStatus>
 
 /**
  * `connections/sync.setKeys`

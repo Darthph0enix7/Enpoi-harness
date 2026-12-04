@@ -925,7 +925,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'per-pair matrix, pins, and the sync log.',
       },
       {
-        signature: '@Remote(\'sync.setMode\') async syncSetMode(request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode }): Promise<ConnectionsSyncStatus>',
+        signature: '@Remote(\'sync.setMode\') async syncSetMode( request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode }, ): Promise<ConnectionsSyncStatus>',
         description: '`connections/sync.setMode`',
         parameters: [{ name: 'request', description: 'pair, category, and direction.' }],
         returns: 'the updated status.',

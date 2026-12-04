@@ -566,8 +566,9 @@ export class PeerClient {
       rpcId: `peer-${randomToken()}`,
       method: `peer/${method}`,
       // SRC-derived descriptors name the business parameter `request`, so the
-      // wire args object wraps the payload under that name.
-      payload: { args: { request: args } },
+      // wire args object wraps the payload under that name. A parameterless
+      // method (`syncManifest`) takes no wrapper at all.
+      payload: { args: args === undefined ? {} : { request: args } },
     }
     const seal = this.options.seal
     let response: Response

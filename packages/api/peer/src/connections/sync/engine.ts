@@ -593,7 +593,7 @@ export class ConnectionsSyncEngine {
     })
     const local = this.state.load().pairs[deviceId]
     if (local === undefined) return
-    const manifest = await this.invoke<SyncManifest>(pair, 'syncManifest', {})
+    const manifest = await this.invoke<SyncManifest>(pair, 'syncManifest', undefined)
     for (const row of manifest.categories) {
       const mode = local.modes[row.category]
       if (mode !== 'receive' && mode !== 'both') continue
@@ -631,7 +631,7 @@ export class ConnectionsSyncEngine {
       await this.scanLocal(document, state)
       return { state: structuredClone(state), pins: { ...document.pins } }
     })
-    const manifest = await this.invoke<SyncManifest>(pair, 'syncManifest', {})
+    const manifest = await this.invoke<SyncManifest>(pair, 'syncManifest', undefined)
     for (const row of manifest.categories) {
       const state = snapshot.state
       const mode = state.modes[row.category]
