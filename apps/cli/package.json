@@ -70,6 +70,7 @@
     "@deepseek-ai/dsh-headless": "workspace:*",
     "@deepseek-ai/dsh-hmr": "workspace:*",
     "@deepseek-ai/dsh-home-paths": "workspace:*",
+    "@deepseek-ai/dsh-host-connections": "workspace:*",
     "@deepseek-ai/dsh-http-proxy": "workspace:*",
     "@deepseek-ai/dsh-jobs-local": "workspace:*",
     "@deepseek-ai/dsh-launch-environment": "workspace:*",
@@ -128,7 +129,8 @@
     "@deepseek-ai/schemastery": "workspace:~",
     "commander": "^15.0.0",
     "js-yaml": "^4.3.2",
-    "node-addon-require-builtin": "^0.1.10"
+    "node-addon-require-builtin": "^0.1.10",
+    "yaml": "^2.8.1"
   },
   "devDependencies": {
     "@agentclientprotocol/sdk": "1.4.0",

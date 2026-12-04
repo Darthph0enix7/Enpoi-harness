@@ -4,6 +4,7 @@ import type { SettingsSectionOwnerProps } from '@deepseek-ai/dsh-client-ui-setti
 import type { RemoteConnectionFace } from './remote-connection-controller.ts'
 import type { LoginLinkFace } from './login-link-controller.ts'
 import type { PairingInjected } from './PairingRequests.tsx'
+import type { ConnectionsFace } from './connections-controller.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
@@ -17,7 +18,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       kind: 'single'
       scope: 'root'
       owner: SettingsSectionOwnerProps
-      inject: RemoteConnectionFace & LoginLinkFace & PairingInjected
+      inject: RemoteConnectionFace & LoginLinkFace & PairingInjected & ConnectionsFace
     }
     /**
      * Additional options rendered after the active Remote connection panel.
@@ -28,7 +29,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       kind: 'list'
       scope: 'root'
       owner: SettingsSectionOwnerProps
-      inject: RemoteConnectionFace & LoginLinkFace & PairingInjected
+      inject: RemoteConnectionFace & LoginLinkFace & PairingInjected & ConnectionsFace
     }
   }
 }

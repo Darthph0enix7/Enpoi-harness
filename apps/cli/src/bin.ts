@@ -114,6 +114,11 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
       process.exit(await runTailscale(invocation.args))
       break
     }
+    case 'remote': {
+      const { runRemote } = await import('./remote.ts')
+      process.exit(await runRemote(invocation.args))
+      break
+    }
     case 'dump-config': {
       const { runDumpConfig } = await import('./dump-config.ts')
       runDumpConfig(

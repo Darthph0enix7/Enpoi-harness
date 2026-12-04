@@ -30,6 +30,9 @@
       "path": "../../packages/api/connections-contract"
     },
     {
+      "path": "../../packages/host/connections"
+    },
+    {
       "path": "../../packages/boot/cmdline"
     },
     {

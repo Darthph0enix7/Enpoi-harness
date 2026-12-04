@@ -2341,6 +2341,25 @@ export interface Config {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-host-authentication-token -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-host-connections -->
+<a id="deepseek-aidsh-host-connections"></a>
+
+## `@deepseek-ai/dsh-host-connections`
+
+- `source`: [`packages/host/connections/src/index.ts:71`](../packages/host/connections/src/index.ts)
+
+```ts config-catalog
+/** Config: the persisted remote switch, exposed as `connections.remote.enabled`. */
+export interface Config {
+  /** The remote-access switch; persisted per install as `connections.remote.enabled`. */
+  readonly remote: {
+    /** Whether the Host additionally listens on the default-route LAN address. Default false. */
+    readonly enabled: boolean
+  }
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-host-connections -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-host-directory-picker-browse -->
 <a id="deepseek-aidsh-host-directory-picker-browse"></a>
 
@@ -2537,6 +2556,14 @@ export interface Config {
    * load: it would expose the port on every interface at once.
    */
   host: string
+  /**
+   * Additional concrete bind addresses bound to the same port, for example a
+   * LAN address when the Connections remote switch is on. Each entry follows
+   * the same rules as {@link host}: a concrete literal, never a wildcard.
+   * The primary {@link host} stays first; duplicates are ignored.
+   * @default []
+   */
+  listeners?: string[]
   /** Listen port; zero requests an OS-assigned port. */
   port: number
   /**
@@ -6698,6 +6725,7 @@ Imported as libraries by other packages; a `cordis.yml` cannot load them.
 | `@deepseek-ai/dsh-client-ui-slots` | — | [`packages/client/ui-slots/src/index.ts`](../packages/client/ui-slots/src/index.ts) |
 | `@deepseek-ai/dsh-client-web` | — | [`packages/client/web/src/index.ts`](../packages/client/web/src/index.ts) |
 | `@deepseek-ai/dsh-cmdline` | — | [`packages/boot/cmdline/src/index.ts`](../packages/boot/cmdline/src/index.ts) |
+| `@deepseek-ai/dsh-connections-contract` | — | [`packages/api/connections-contract/src/index.ts`](../packages/api/connections-contract/src/index.ts) |
 | `@deepseek-ai/dsh-cua-bundle` | — | [`packages/experimental/cua-bundle/src/index.ts`](../packages/experimental/cua-bundle/src/index.ts) |
 | `@deepseek-ai/dsh-deque` | — | [`packages/util/deque/src/index.ts`](../packages/util/deque/src/index.ts) |
 | `@deepseek-ai/dsh-error` | — | [`packages/util/error/src/index.ts`](../packages/util/error/src/index.ts) |
@@ -6750,6 +6778,7 @@ Imported as libraries by other packages; a `cordis.yml` cannot load them.
 | `@deepseek-ai/dsh-session-telemetry` | — | [`packages/session/session-telemetry/src/index.ts`](../packages/session/session-telemetry/src/index.ts) |
 | `@deepseek-ai/dsh-session-title-llm` | — | [`packages/session/session-title-llm/src/index.ts`](../packages/session/session-title-llm/src/index.ts) |
 | `@deepseek-ai/dsh-ssh-helper-runtime` | — | [`packages/ssh/ssh-helper-runtime/src/index.ts`](../packages/ssh/ssh-helper-runtime/src/index.ts) |
+| `@deepseek-ai/dsh-tailscale-probe` | — | [`packages/util/tailscale-probe/src/index.ts`](../packages/util/tailscale-probe/src/index.ts) |
 | `@deepseek-ai/dsh-timeout` | — | [`packages/util/timeout/src/index.ts`](../packages/util/timeout/src/index.ts) |
 | `@deepseek-ai/dsh-tool-testkit` | — | [`packages/test-support/tool-testkit/src/index.ts`](../packages/test-support/tool-testkit/src/index.ts) |
 | `@deepseek-ai/dsh-typert-generator` | — | [`packages/typert/generator/src/index.ts`](../packages/typert/generator/src/index.ts) |

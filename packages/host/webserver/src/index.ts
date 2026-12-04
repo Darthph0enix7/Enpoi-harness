@@ -455,7 +455,7 @@ export class WebServer extends Service {
         throw new Error(`webserver: listeners entry ${JSON.stringify(value)} is an unspecified (wildcard) address, which is not supported; bind one concrete IPv4 or IPv6 address of a local interface instead`)
       }
       return value
-    })).default([]),
+    })),
     port: z.natural().max(65535).required(),
     // An omitted object must not become `{}` and fail the required pair fields.
     tls: z.object({

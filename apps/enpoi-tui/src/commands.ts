@@ -89,6 +89,7 @@ export const LOCAL_COMMANDS: LocalCommand[] = [
   { name: 'config', description: 'Show the dsh-tui configuration source' },
   { name: 'reload', description: 'Reload preference files from disk and apply live' },
   { name: 'settings', description: 'Host settings (General root; Terminal section has the TUI preferences)' },
+  { name: 'connections', description: 'Open Connections (device addresses, remote switch)' },
   { name: 'setup', description: 'Re-run the first-run guide (accounts + models / language + theme / model + workspace / shortcuts)' },
   { name: 'star', description: 'Star this project on GitHub (one-key via the gh CLI)' },
   { name: 'doctor', description: 'Run environment checks' },

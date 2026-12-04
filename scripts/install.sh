@@ -6957,8 +6957,33 @@ tailnet_url_from_state() {
   printf '%s' "$url"
 }
 
+# Whether the profile document turns the Connections remote switch on. The
+# switch lives in the profile patch as `connections.remote.enabled`; a tolerant
+# read avoids requiring a YAML parser in the installer.
+remote_switch_enabled() {
+  local doc="$PROFILE_DIR/cordis.patch.yml"
+  [ -f "$doc" ] || return 1
+  "$NODE" -e '
+    const fs = require("fs")
+    const text = fs.readFileSync(process.argv[1], "utf8")
+    const at = text.indexOf("id: connections")
+    if (at < 0) process.exit(1)
+    process.exit(/enabled:\s*true/.test(text.slice(at, at + 400)) ? 0 : 1)
+  ' "$doc" 2>/dev/null
+}
+
+# The default-route LAN IPv4, empty when none is found. Linux and macOS agree
+# on `ip route`-style output only via the platform tools below.
+default_lan_ipv4() {
+  if [ "$OS" = darwin ]; then
+    ifconfig 2>/dev/null | awk '/inet /{print $2}' | grep -v '^127\.' | head -n 1
+  else
+    ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}'
+  fi
+}
+
 print_summary() { # action
-  local action="$1" url tailnet_url overlay action_past
+  local action="$1" url tailnet_url overlay action_past lan_ip
   url="$(web_url)"
   tailnet_url="$(tailnet_url_from_state)"
   overlay="$PROFILE_DIR/device-patches/$(host_short_name)"
@@ -6979,6 +7004,12 @@ print_summary() { # action
     box_row "  ${C_BOLD}Tailnet:${C_RESET}   ${C_CYAN}${tailnet_url}${C_RESET}" "${C_GREEN}"
   else
     box_row "  ${C_BOLD}Tailnet:${C_RESET}   ${C_DIM}not enabled — run ${C_RESET}dsh tailscale serve" "${C_GREEN}"
+  fi
+  if remote_switch_enabled; then
+    lan_ip="$(default_lan_ipv4)"
+    if [ -n "$lan_ip" ]; then
+      box_row "  ${C_BOLD}LAN:${C_RESET}       ${C_CYAN}http://${lan_ip}:${DSH_WEB_PORT:-3080}${C_RESET} ${C_DIM}(plain HTTP — Tailscale recommended)${C_RESET}" "${C_GREEN}"
+    fi
   fi
   box_row "  ${C_BOLD}Terminal:${C_RESET}  dsh (or dsh tui) opens the terminal UI" "${C_GREEN}"
   box_row "" "${C_GREEN}"

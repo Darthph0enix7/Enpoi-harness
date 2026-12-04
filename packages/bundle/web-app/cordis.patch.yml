@@ -285,7 +285,7 @@
         # Keep invocation authorities (each --trusted-host value) and add the
         # LAN authorities the Connections remote switch binds. The listener's
         # bind IP is accepted separately from this list.
-        trustedHosts: !!js [...ctx.webStartup.trustedHosts, ...ctx.connections.trustedAuthorities(ctx.webStartup.port ?? 3080)]
+        trustedHosts: !!js "[...ctx.webStartup.trustedHosts, ...ctx.connections.trustedAuthorities(ctx.webStartup.port ?? 3080)]"
 
     - id: authentication-token
       name: '@deepseek-ai/dsh-host-authentication-token'

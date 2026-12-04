@@ -78,6 +78,13 @@ interface TailscaleInvocation {
   args: string[]
 }
 
+/** Connections remote switch (fork): on, off, status. */
+interface RemoteInvocation {
+  mode: 'remote'
+  /** Raw `dsh remote` arguments, verbatim; parsed by the remote command itself. */
+  args: string[]
+}
+
 /** The resolved `dsh` invocation. Help, version, and errors exit inside {@link parseDshArgs}. */
 export type DshInvocation =
   | ProfileInvocation
@@ -87,6 +94,7 @@ export type DshInvocation =
   | RestartInvocation
   | ServiceInvocation
   | TailscaleInvocation
+  | RemoteInvocation
 
 /** Launcher flags for profile boot and configuration dumps. */
 interface BootOptions {
@@ -137,6 +145,7 @@ Open the terminal UI when run with no command. Commands:
                         start, stop, restart, status, logs); \`dsh service help\`
   restart <command>     restart the Web service safely (--after-turn, --now, --cancel)
   tailscale <command>   expose the Web UI over the tailnet: status (default),
+  remote <command>      Connections remote switch: on, off, status
                         serve [--port N], stop, restart, repair, url
   plugin --profile <name> <pnpm args...>
                         manage a profile's plugin dependencies
@@ -292,6 +301,9 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
 
   // Fork: tailnet exposure is managed explicitly, never by install/update.
   if (first === 'tailscale') return { mode: 'tailscale', args: argv.slice(1) }
+
+  // Fork: the Connections remote switch is a plain command too.
+  if (first === 'remote') return { mode: 'remote', args: argv.slice(1) }
 
   try {
     const expanded = first !== undefined && !first.startsWith('-') && first !== 'plugin'

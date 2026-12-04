@@ -102,7 +102,12 @@ export function detectLanAddresses(deps: LanAddressDeps = {}): LanAddresses {
       if (!target.includes(entry.address)) target.push(entry.address)
     }
   }
-  if (preferred !== undefined && interfaces[preferred] !== undefined) collect(interfaces[preferred])
+  if (preferred !== undefined && interfaces[preferred] !== undefined) {
+    collect(interfaces[preferred])
+    // The default-route interface is the plan's LAN address. Do not bind
+    // every Docker/VPN bridge on the machine: only this interface's literals.
+    if (ipv4.length > 0 || ipv6.length > 0) return { ipv4, ipv6 }
+  }
   for (const entries of Object.values(interfaces)) collect(entries ?? undefined)
   return { ipv4, ipv6 }
 }

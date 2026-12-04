@@ -290,6 +290,20 @@ async function statusCommand(deps: TailscaleDeps): Promise<number> {
     ctx.stdout.write(`  health:      ${alive ? 'reachable' : 'unreachable over the tailnet'}\n`)
   }
   if (url === undefined) ctx.stdout.write('  hint:        run `dsh tailscale serve` to expose the Web UI\n')
+  // Ranked addresses, the same order the Connections page and `dsh remote
+  // status` use: tailnet first when served, then LAN when the remote switch is
+  // on, then loopback.
+  const ranked: string[] = []
+  if (url !== undefined) ranked.push(`tailnet ${url}`)
+  try {
+    const { readRemoteEnabled } = await import('./remote.ts')
+    const { detectLanAddresses } = await import('@deepseek-ai/dsh-host-connections')
+    if (readRemoteEnabled({ env })) {
+      for (const ip of detectLanAddresses().ipv4) ranked.push(`lan http://${ip}:${String(webPort)}`)
+    }
+  } catch { /* an unreadable profile document only omits the LAN hint */ }
+  ranked.push(`loopback http://127.0.0.1:${String(webPort)}`)
+  ctx.stdout.write(`  urls:        ${ranked.join('\n               ')}\n`)
   return 0
 }
 

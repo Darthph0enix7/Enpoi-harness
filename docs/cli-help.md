@@ -40,6 +40,7 @@ Open the terminal UI when run with no command. Commands:
                         start, stop, restart, status, logs); `dsh service help`
   restart <command>     restart the Web service safely (--after-turn, --now, --cancel)
   tailscale <command>   expose the Web UI over the tailnet: status (default),
+  remote <command>      Connections remote switch: on, off, status
                         serve [--port N], stop, restart, repair, url
   plugin --profile <name> <pnpm args...>
                         manage a profile's plugin dependencies

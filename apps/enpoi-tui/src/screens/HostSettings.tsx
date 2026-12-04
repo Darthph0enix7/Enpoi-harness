@@ -37,6 +37,8 @@ import {
   readCapabilityToggles,
   readModelCatalog,
   readRemoteConnection,
+  readConnectionsStatus,
+  setConnectionsRemote,
   recordField,
   setCapabilityOverride,
   setCapabilityToggle,
@@ -51,6 +53,7 @@ import {
   type HostToolGroupList,
   type HostSkillRow,
   type HostRemoteConnectionStatus,
+  type HostConnectionsStatus,
   type ModelCatalogView,
   type SettingsNamespaceView,
   type SettingsPathOp,
@@ -91,6 +94,7 @@ interface HostSettingsData {
   readonly update?: HostUpdateStatus
   readonly updateRun?: HostUpdateRun | null
   readonly remote?: HostRemoteConnectionStatus
+  readonly connections?: HostConnectionsStatus
   readonly errors: readonly string[]
 }
 
@@ -198,6 +202,7 @@ async function loadData(sessionId: string): Promise<HostSettingsData> {
     listCouncils(),
     readHostUpdateRun(),
     readRemoteConnection(),
+    readConnectionsStatus(),
   ] as const)
   const errors: string[] = []
   const value = <T,>(index: number, fallback: T): T => {
@@ -220,8 +225,9 @@ async function loadData(sessionId: string): Promise<HostSettingsData> {
   const councils = value<readonly EffectiveCouncilRow[]>(11, [])
   const updateRun = value<HostUpdateRun | null>(12, null)
   const remote = value<HostRemoteConnectionStatus | undefined>(13, undefined)
+  const connections = value<HostConnectionsStatus | undefined>(14, undefined)
   const uniqueErrors = [...new Set(errors)]
-  return { orch, theme, roles, councils, caps, skills, catalog, chains, toolGroups, capToggles, bundles, update, updateRun, remote, errors: uniqueErrors }
+  return { orch, theme, roles, councils, caps, skills, catalog, chains, toolGroups, capToggles, bundles, update, updateRun, remote, connections, errors: uniqueErrors }
 }
 
 function RowLine({ row, selected, width }: { row: Row; selected: boolean; width: number }): React.ReactNode {
@@ -910,41 +916,59 @@ export function HostSettings({
   }, [data?.update, data?.updateRun, onOpenUpdate, run, ask])
 
   /**
-   * Remote page — the same `remoteConnection/status` the Web settings section
-   * reads. It is read-only here: a QR invitation needs a camera and a browser,
-   * and pairing approval belongs on the Web card. The page keeps the terminal
-   * front door honest about which address other devices would be told to use.
+   * Connections page — the same `connections/status` the Web Connections
+   * section reads. The switch confirms first because it restarts the Host;
+   * QR display and pairing approval stay Web-only (a camera is required).
    */
-  const remoteRows = React.useMemo<Row[]>(() => {
-    const remote = data?.remote
-    if (remote === undefined) return []
-    const availability = remote.availability === 'available'
-      ? 'reachable and trusted'
-      : remote.availability === 'untrusted-host'
-        ? 'reachable but not a trusted Host'
-        : 'loopback-only; configure --public-url for another device'
-    return [
-      { id: 'remote-url', label: 'Access address', detail: remote.url },
+  const connectionsRows = React.useMemo<Row[]>(() => {
+    const connections = data?.connections
+    if (connections === undefined) return []
+    const ts = connections.tailscale
+    const tailscale = ts.served
+      ? `served at ${ts.url ?? 'the tailnet URL'}`
+      : ts.installed
+        ? ts.running
+          ? ts.loggedIn ? 'running; not served — run `dsh tailscale serve`' : 'running; not logged in — run `tailscale up`'
+          : 'installed; not running'
+        : 'not installed'
+    const rows: Row[] = [
+      { id: 'conn-device', label: 'This device', header: true },
       {
-        id: 'remote-available',
-        label: 'Remote sign-in',
-        detail: availability,
-        tone: remote.availability === 'available' ? 'success' as const : 'warning' as const,
+        id: 'conn-toggle',
+        label: connections.remote.enabled ? 'Remote connection: on' : 'Remote connection: off',
+        detail: connections.remote.restartRequired
+          ? (connections.remote.restarting ? 'restarting…' : 'restart required to apply')
+          : 'Enter to change (the Host restarts)',
+        tone: connections.remote.enabled ? 'success' as const : undefined,
+        activate: () => ask(
+          `Turn remote connection ${connections.remote.enabled ? 'off' : 'on'}? The Host restarts to apply the listener change.`,
+          () => { run(`Remote connection ${connections.remote.enabled ? 'off' : 'on'}`, () => setConnectionsRemote(!connections.remote.enabled)) },
+        ),
       },
-      {
-        id: 'remote-token',
-        label: 'Token login',
-        detail: remote.loginUrlAllowed ? 'available for this address' : 'disabled for this address',
-      },
-      { id: 'remote-ticket', label: 'Invitation', detail: remote.ticket },
-      {
-        id: 'remote-note',
-        label: 'QR login and pairing',
-        detail: 'generate, scan and approve in Web → Settings → Remote connection',
-        tone: 'subtle' as const,
-      },
+      ...(connections.listeners.map(listener => ({
+        id: `conn-listener-${listener.host}`,
+        label: `${listener.kind} listener`,
+        detail: listener.url,
+      } satisfies Row))),
+      { id: 'conn-addresses', label: 'Reachable addresses', header: true },
+      ...(connections.addresses.map(address => ({
+        id: `conn-address-${address.url}`,
+        label: address.label,
+        detail: address.reachable ? address.url : `${address.url} (after restart)`,
+        tone: address.reachable ? undefined : 'subtle' as const,
+      } satisfies Row))),
+      { id: 'conn-tailscale', label: 'Tailscale', detail: tailscale },
     ]
-  }, [data?.remote])
+    if (connections.warning === 'lan-plain-http') {
+      rows.push({ id: 'conn-warning', label: 'Warning', detail: 'plain HTTP on LAN — Tailscale recommended', tone: 'warning' as const })
+    }
+    rows.push(
+      { id: 'conn-note', label: 'QR login and pairing', detail: 'generate, scan and approve in Web → Settings → Connections', tone: 'subtle' as const },
+      { id: 'conn-paired', label: 'Paired devices', detail: 'coming in Phase 2', tone: 'subtle' as const },
+      { id: 'conn-sync', label: 'Sync', detail: 'coming in Phase 2', tone: 'subtle' as const },
+    )
+    return rows
+  }, [data?.connections, ask, run])
 
   const pageRows: readonly Row[] = page === 'permissions' ? permissionRows
     : page === 'roles' ? roleRows
@@ -955,7 +979,7 @@ export function HostSettings({
               : page === 'mcp' ? mcpRows
                 : page === 'plugins' ? pluginRows
                   : page === 'theme' ? themeRows
-                    : page === 'remote' ? remoteRows
+                    : page === 'connections' ? connectionsRows
                     : updateRows
 
   const selectable = data === undefined ? [] : pageRows.filter(row => row.header !== true)
@@ -1127,7 +1151,7 @@ export function HostSettings({
     }
     const pageErrors = (data?.errors ?? []).filter(error =>
       (page === 'update' || !/updateCheck/u.test(error))
-      && (page === 'remote' || !/remoteConnection/u.test(error)))
+      && (page === 'connections' || !/connections|remoteConnection/u.test(error)))
     if (data !== undefined && pageErrors.length > 0 && pageRows.length === 0) {
       return (
         <Box flexDirection="column">

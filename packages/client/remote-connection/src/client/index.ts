@@ -11,7 +11,8 @@ import { writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
 import { RemoteConnectionController } from './remote-connection-controller.ts'
 import { LoginLinkController } from './login-link-controller.ts'
 import { LoginLinkToast } from './LoginLinkToast.tsx'
-import { RemoteConnectionSection } from './RemoteConnectionSection.tsx'
+import { ConnectionsPanel } from './ConnectionsPanel.tsx'
+import { ConnectionsController, type ConnectionsApi } from './connections-controller.ts'
 import { RemoteConnectionSettings } from './RemoteConnectionSettings.tsx'
 import { PairingApproval } from './pairing-approval.ts'
 import { requestsResource } from './pairing-resource.ts'
@@ -43,6 +44,8 @@ export async function apply(ctx: Context): Promise<void> {
   const t = ctx.locale.bind('remoteConnection')
   ctx.inject(['remote.remoteConnection'], (scope) => {
     const controller = new RemoteConnectionController(scope.remote.remoteConnection)
+    const connectionsApi = lazyConnections(() => (scope.remote as unknown as { connections?: ConnectionsApi }).connections)
+    const connections = new ConnectionsController(connectionsApi ?? { status: async () => ({ ok: false, error: { code: 'connections/unavailable', message: 'unavailable' } } as never), setRemote: async () => ({ ok: false, error: { code: 'connections/unavailable', message: 'unavailable' } } as never) }, false)
     let loginAddress: string | null = null
     const link = new LoginLinkController(scope.remote.remoteConnection, writeClipboard,
       () => controller.store.getSnapshot().deployment?.url ?? null,
@@ -55,13 +58,14 @@ export async function apply(ctx: Context): Promise<void> {
       dismiss: () => { approval.dismiss() },
     })
     const invitationFace = controller.inject()
+    const connectionsFace = connections.inject()
     const linkFace = link.inject()
     const approvalFace = pairingFace()
     const face = {
-      ...invitationFace, ...linkFace, ...approvalFace,
-      hooks: { ...invitationFace.hooks, ...linkFace.hooks, ...approvalFace.hooks },
+      ...invitationFace, ...linkFace, ...approvalFace, ...connectionsFace,
+      hooks: { ...invitationFace.hooks, ...linkFace.hooks, ...approvalFace.hooks, ...connectionsFace.hooks },
     }
-    scope.effect(() => () => controller.dispose(), 'remote-connection: invitation lifetime')
+    scope.effect(() => () => { controller.dispose(); connections.dispose() }, 'remote-connection: invitation lifetime')
     scope.effect(() => () => link.dispose(), 'remote-connection: login link')
     scope.effect(() => controller.store.subscribe(() => {
       const deployment = controller.store.getSnapshot().deployment
@@ -73,8 +77,8 @@ export async function apply(ctx: Context): Promise<void> {
     }), 'remote-connection: login address')
     scope.on('connection/reset', () => { void controller.reconnect() })
     scope.slots.inject('settings.section', () => scope.slots.register({
-      name: 'settings.section', id: 'remote-connection', order: 25,
-      label: () => t('title'),
+      name: 'settings.section', id: 'connections', order: 25,
+      label: () => t('connectionsTitle'),
       inject: () => ({ onLeave: () => { link.resetCopyWarning() } }),
       children: {
         'settings.remoteConnection.content': { kind: 'single', scope: 'root', inject: face },
@@ -83,7 +87,7 @@ export async function apply(ctx: Context): Promise<void> {
     }, RemoteConnectionSettings))
     scope.slots.inject('settings.remoteConnection.content', () => scope.slots.register({
       name: 'settings.remoteConnection.content', locale: 'remoteConnection',
-    }, RemoteConnectionSection))
+    }, ConnectionsPanel))
     scope.slots.inject('shell.overlay', () => scope.slots.register({
       name: 'shell.overlay', id: 'remote-connection-copy', locale: 'remoteConnection', inject: () => linkFace,
     }, LoginLinkToast))
@@ -97,4 +101,23 @@ export async function apply(ctx: Context): Promise<void> {
     })
     void controller.load()
   })
+}
+
+/** Resolve the `connections` namespace on each call; the remotes assembly may mount it after this package. */
+function lazyConnections(resolve: () => ConnectionsApi | undefined): ConnectionsApi {
+  const unavailable = { ok: false as const, error: { code: 'connections/unavailable', message: 'Connections is not available from this Host.' } }
+  return {
+    status: async () => {
+      try {
+        const api = resolve()
+        return api === undefined ? unavailable as never : await api.status()
+      } catch { return unavailable as never }
+    },
+    setRemote: async (enabled: boolean) => {
+      try {
+        const api = resolve()
+        return api === undefined ? unavailable as never : await api.setRemote(enabled)
+      } catch { return unavailable as never }
+    },
+  }
 }

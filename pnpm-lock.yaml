@@ -451,6 +451,9 @@ importers:
       '@deepseek-ai/dsh-home-paths':
         specifier: workspace:*
         version: link:../../packages/util/home-paths
+      '@deepseek-ai/dsh-host-connections':
+        specifier: workspace:*
+        version: link:../../packages/host/connections
       '@deepseek-ai/dsh-http-proxy':
         specifier: workspace:*
         version: link:../../packages/util/http-proxy
@@ -628,6 +631,9 @@ importers:
       node-addon-require-builtin:
         specifier: ^0.1.10
         version: 0.1.10
+      yaml:
+        specifier: ^2.8.1
+        version: 2.9.0
     devDependencies:
       '@agentclientprotocol/sdk':
         specifier: 1.4.0
@@ -1738,6 +1744,9 @@ importers:
       '@deepseek-ai/dsh-deque':
         specifier: workspace:*
         version: link:../../util/deque
+      '@deepseek-ai/dsh-host-connections':
+        specifier: workspace:*
+        version: link:../../host/connections
       '@deepseek-ai/dsh-util-values':
         specifier: workspace:*
         version: link:../../util/values

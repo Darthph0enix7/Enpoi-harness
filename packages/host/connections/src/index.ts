@@ -25,7 +25,6 @@ import {
   Remote,
   TypertRemoteService,
 } from '@deepseek-ai/dsh-typert-protocol'
-import { CONNECTIONS_STATUS_CHANGED } from '@deepseek-ai/dsh-connections-contract'
 import type {
   ConnectionsAddress,
   ConnectionsListener,
@@ -33,6 +32,9 @@ import type {
   ConnectionsTailscale,
 } from '@deepseek-ai/dsh-connections-contract/types'
 import { detectLanAddresses, lanListenerAddresses, type LanAddressDeps } from './network.ts'
+
+/** Event emitted whenever the status record changes. */
+export const CONNECTIONS_STATUS_CHANGED = 'connections/status-changed' as const
 
 export { detectLanAddresses, lanListenerAddresses } from './network.ts'
 export type { LanAddressDeps, LanAddresses } from './network.ts'
@@ -67,6 +69,7 @@ export interface ConnectionsInternals {
 
 /** Config: the persisted remote switch, exposed as `connections.remote.enabled`. */
 export interface Config {
+  /** The remote-access switch; persisted per install as `connections.remote.enabled`. */
   readonly remote: {
     /** Whether the Host additionally listens on the default-route LAN address. Default false. */
     readonly enabled: boolean
@@ -104,9 +107,27 @@ export class ConnectionsService extends TypertRemoteService {
       if (ns !== 'connections') return
       void this.refresh()
     })
+    // `dsh web`, the installer summary, and every entry-url consumer print this
+    // list. LAN entries stay `open: false`: a launcher must keep opening the
+    // loopback URL, never a plain-HTTP LAN URL on the wrong interface.
+    ctx.inject(['webServer'], (webCtx) => {
+      webCtx.on('webserver/entry-url', (base, entries) => {
+        if (!this.isRemoteEnabled()) return
+        let port: number
+        try { port = new URL(base).port === '' ? (new URL(base).protocol === 'https:' ? 443 : 80) : Number(new URL(base).port) } catch { return }
+        const lan = detectLanAddresses(this.internals.lan)
+        for (const ip of [...lan.ipv4, ...lan.ipv6]) {
+          const host = ip.includes(':') ? `[${ip}]` : ip
+          entries.push({ label: `dsh web (LAN ${host})`, url: `${this.protocol()}://${host}:${String(port)}`, open: false })
+        }
+      })
+    })
   }
 
-  /** Whether the persisted remote switch is on. */
+  /**
+   * Whether the persisted remote switch is on.
+   * @returns true when `connections.remote.enabled` is set.
+   */
   isRemoteEnabled(): boolean {
     return this.config.remote?.enabled === true
   }
@@ -115,6 +136,7 @@ export class ConnectionsService extends TypertRemoteService {
    * Additional concrete listener addresses for the Web server row. Empty when
    * the switch is off; IPv4 first, IPv6 optional.
    * @param primary - the configured primary bind address.
+   * @returns additional concrete listener literals, empty when the switch is off.
    */
   extraListeners(primary: string): string[] {
     if (!this.isRemoteEnabled()) return []
@@ -125,6 +147,7 @@ export class ConnectionsService extends TypertRemoteService {
    * Extra Host authorities the connection fence accepts for the LAN listeners.
    * Each address is admitted both bare and with the Web port.
    * @param port - the Web port.
+   * @returns extra authorities to admit beside the loopback bind address.
    */
   trustedAuthorities(port: number): string[] {
     if (!this.isRemoteEnabled()) return []
@@ -140,6 +163,7 @@ export class ConnectionsService extends TypertRemoteService {
   /**
    * Read the live status. A Tailscale read older than ten seconds is refreshed
    * first; the periodic probe keeps the cache warm otherwise.
+   * @returns the current Connections record.
    */
   @Remote
   async status(): Promise<ConnectionsStatus> {
@@ -149,8 +173,9 @@ export class ConnectionsService extends TypertRemoteService {
 
   /**
    * Persist `connections.remote.enabled`, then request the managed restart the
-   * listener needs. Returns the state before the restart; `restarting` is true.
+   * listener needs.
    * @param enabled - the desired remote switch.
+   * @returns the state before the restart; `restarting` is true until it matches.
    */
   @Remote
   async setRemote(enabled: boolean): Promise<ConnectionsStatus> {

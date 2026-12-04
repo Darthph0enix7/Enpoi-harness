@@ -4341,6 +4341,15 @@ export function Chat({
         setSettingsOpen(true)
         return true
       }
+      case 'connections': {
+        // Direct entry to the Connections page (device addresses + remote
+        // switch); /settings connections reaches the same page.
+        setHelpOpen(false)
+        setSettingsReturnPage(undefined)
+        setHostSettingsPage('connections')
+        setSettingsOpen(true)
+        return true
+      }
       case 'continue': {
         // 落地页第四版的 Continue（最高频动作）：继续**最近一条可继续会话**。
         // 数据是真的——`agentViewRows`（含持久化名册，listing 落地后含全部历史）

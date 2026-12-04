@@ -56,7 +56,7 @@ function navIcon(id: string) {
   if (id === 'dynamic') return <IconDynamicStroke16 size={16} />
   if (id === 'plugins') return <IconPersonalizationOutlineMedium size={16} />
   if (id === 'archived-sessions') return <IconArchiveOutlineMedium size={16} />
-  if (id === 'remote-connection') return <IconRemoteConnectionOutlineMedium size={16} />
+  if (id === 'remote-connection' || id === 'connections') return <IconRemoteConnectionOutlineMedium size={16} />
   return <IconSettingsOutlineMedium size={16} />
 }
 
