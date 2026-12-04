@@ -34,6 +34,21 @@ import type {
 import { PairStore, type PairView } from './store.ts'
 import { defaultConnectionsDir, defaultIdentityPath } from './identity.ts'
 import { prepareSealedRequest, isSealedRequest } from './transport.ts'
+import { ConnectionsSyncEngine, type SyncCredentials, type SyncSettings } from './sync/engine.ts'
+import type {
+  SyncCategoryId,
+  SyncConflict,
+  SyncLogEntry,
+  SyncManifest,
+  SyncMode,
+  SyncPendingDeletion,
+  SyncPinRow,
+  SyncPullRequest,
+  SyncPullValue,
+  SyncPushRequest,
+  SyncPushValue,
+  SyncStatusValue,
+} from './sync/types.ts'
 
 /** Service config for the connections plugin. */
 export interface ConnectionsConfig {
@@ -61,6 +76,7 @@ export class ConnectionsService extends TypertRemoteService {
   private readonly config: ConnectionsConfig
   private advertised: readonly ConnectionEndpoint[] | undefined
   private readonly requests = new Map<string, number[]>()
+  private syncEngine: ConnectionsSyncEngine | undefined
 
   /**
    * @param ctx - owning Host context.
@@ -74,8 +90,38 @@ export class ConnectionsService extends TypertRemoteService {
       identityPath: config.identityPath ?? defaultIdentityPath(),
       pairsDir: config.pairsDir ?? join(config.connectionsDir ?? defaultConnectionsDir(), 'pairs'),
       endpoints: () => this.advertisedEndpoints(),
-      emit: (event) => { this.publish(event) },
+      emit: (event) => {
+        this.publish(event)
+        if (event.type === 'pair-accepted' && event.deviceId !== undefined) {
+          this.syncEngine?.onPairAccepted(event.deviceId)
+        }
+      },
     })
+    this.syncEngine = new ConnectionsSyncEngine({
+      connectionsDir: this.store.connectionsDir,
+      store: this.store,
+      settings: () => ctx.get('settings') as unknown as SyncSettings | undefined,
+      credentials: () => (ctx as unknown as { get(key: string): unknown }).get('credentials') as SyncCredentials | undefined,
+      log: (level: SyncLogEntry['level'], message: string) => {
+        const line = `connections-sync: ${message}`
+        if (level === 'error') ctx.logger.error(line)
+        else if (level === 'warn') ctx.logger.warn(line)
+        else ctx.logger.info(line)
+      },
+    })
+    ;(ctx.on as unknown as (event: string, listener: (arg: never) => void) => void).call(
+      ctx, 'settings/document-updated', ((ns: string) => { this.syncEngine?.onSettingsUpdated(ns) }) as never,
+    )
+    ;(ctx.on as unknown as (event: string, listener: (arg: never) => void) => void).call(
+      ctx, 'credentials/record-updated', ((key: string) => { this.syncEngine?.onCredentialUpdated(String(key)) }) as never,
+    )
+    ctx.effect(() => () => { this.syncEngine?.dispose() }, 'connections: sync engine')
+  }
+
+  /** The selective-sync engine (state, merge, peer serving). */
+  get sync(): ConnectionsSyncEngine {
+    if (this.syncEngine === undefined) throw new Error('connections sync engine is not initialized')
+    return this.syncEngine
   }
 
   /** Endpoints this Host advertises; config wins, then the environment. */
@@ -228,6 +274,108 @@ export class ConnectionsService extends TypertRemoteService {
     return { updated }
   }
 
+  // ── Selective sync (Phase 3) ─────────────────────────────────────────────
+
+  /** Per-pair sync matrix, pins, conflicts/pending counts, and the last log rows. */
+  @Remote('sync.status')
+  syncStatus(): SyncStatusValue {
+    return this.sync.status()
+  }
+
+  /** Set one pair/category direction. */
+  @Remote('sync.setMode')
+  async syncSetMode(request: { deviceId: string; category: SyncCategoryId; mode: SyncMode }): Promise<SyncStatusValue> {
+    await this.sync.setMode(request.deviceId, request.category, request.mode)
+    return this.sync.status()
+  }
+
+  /** Enable/disable provider key transfer for one pair. */
+  @Remote('sync.setKeys')
+  async syncSetKeys(request: { deviceId: string; enabled: boolean }): Promise<SyncStatusValue> {
+    await this.sync.setKeys(request.deviceId, request.enabled)
+    return this.sync.status()
+  }
+
+  /** Pin one item locally ("this device only"). */
+  @Remote('sync.pin')
+  async syncPin(request: { category: SyncCategoryId; itemId: string }): Promise<readonly SyncPinRow[]> {
+    await this.sync.pin(request.category, request.itemId)
+    return this.sync.listPins()
+  }
+
+  /** Remove one local pin. */
+  @Remote('sync.unpin')
+  async syncUnpin(request: { category: SyncCategoryId; itemId: string }): Promise<readonly SyncPinRow[]> {
+    await this.sync.unpin(request.category, request.itemId)
+    return this.sync.listPins()
+  }
+
+  /** Every local pin (expandable per-category UI lists). */
+  @Remote('sync.pins')
+  syncPins(): readonly SyncPinRow[] {
+    return this.sync.listPins()
+  }
+
+  /** Open conflicts. */
+  @Remote('sync.conflicts')
+  syncConflicts(request?: { deviceId?: string }): readonly SyncConflict[] {
+    return this.sync.listConflicts(request?.deviceId)
+  }
+
+  /** Resolve one conflict. */
+  @Remote('sync.resolve')
+  async syncResolve(request: { deviceId: string; id: string; choice: 'mine' | 'theirs' | 'both' }): Promise<SyncStatusValue> {
+    await this.sync.resolveConflict(request.deviceId, request.id, request.choice)
+    return this.sync.status()
+  }
+
+  /** Pending deletions awaiting Apply/Keep. */
+  @Remote('sync.pending')
+  syncPending(request?: { deviceId?: string }): readonly SyncPendingDeletion[] {
+    return this.sync.listPending(request?.deviceId)
+  }
+
+  /** Apply one pending deletion. */
+  @Remote('sync.applyDeletion')
+  async syncApplyDeletion(request: { deviceId: string; id: string }): Promise<SyncStatusValue> {
+    await this.sync.applyDeletion(request.deviceId, request.id)
+    return this.sync.status()
+  }
+
+  /** Keep one pending deletion (pins the item). */
+  @Remote('sync.keepDeletion')
+  async syncKeepDeletion(request: { deviceId: string; id: string }): Promise<SyncStatusValue> {
+    await this.sync.keepDeletion(request.deviceId, request.id)
+    return this.sync.status()
+  }
+
+  /** Pull then push now (one pair, or all when `deviceId` is omitted). */
+  @Remote('sync.now')
+  async syncNow(request?: { deviceId?: string }): Promise<SyncStatusValue> {
+    return await this.sync.syncNow(request?.deviceId)
+  }
+
+  /** Last 50 sync log rows. */
+  @Remote('sync.log')
+  syncLog(): readonly SyncLogEntry[] {
+    return this.sync.listLog()
+  }
+
+  /** Peer gate: `sync.manifest` with a caller already authenticated as a user pair. */
+  serveSyncManifest(callerDeviceId: string): Promise<SyncManifest> {
+    return this.sync.serveManifest(callerDeviceId)
+  }
+
+  /** Peer gate: `sync.pull`. */
+  serveSyncPull(callerDeviceId: string, request: SyncPullRequest): Promise<SyncPullValue> {
+    return this.sync.servePull(callerDeviceId, request)
+  }
+
+  /** Peer gate: `sync.push`. */
+  serveSyncPush(callerDeviceId: string, request: SyncPushRequest): Promise<SyncPushValue> {
+    return this.sync.servePush(callerDeviceId, request)
+  }
+
   private async notifyEndpoints(view: PairView, sealKey: string): Promise<boolean> {
     const endpoint = view.endpoints[0]?.url
     if (endpoint === undefined) return false
@@ -354,6 +502,24 @@ export class ConnectionsService extends TypertRemoteService {
           await this.store.renamePair(record.deviceId, record.name)
         } else if (record.op === 'rekey' && typeof record.deviceId === 'string') {
           await this.rekey({ deviceId: record.deviceId })
+        } else if (record.op === 'sync-now') {
+          await this.sync.syncNow(typeof record.deviceId === 'string' ? record.deviceId : undefined)
+        } else if (record.op === 'sync-set' && typeof record.deviceId === 'string'
+          && typeof record.category === 'string' && typeof record.mode === 'string') {
+          await this.sync.setMode(record.deviceId, record.category as SyncCategoryId, record.mode as SyncMode)
+        } else if (record.op === 'sync-keys' && typeof record.deviceId === 'string' && typeof record.enabled === 'boolean') {
+          await this.sync.setKeys(record.deviceId, record.enabled)
+        } else if (record.op === 'sync-pin' && typeof record.category === 'string' && typeof record.itemId === 'string') {
+          await this.sync.pin(record.category as SyncCategoryId, record.itemId)
+        } else if (record.op === 'sync-unpin' && typeof record.category === 'string' && typeof record.itemId === 'string') {
+          await this.sync.unpin(record.category as SyncCategoryId, record.itemId)
+        } else if (record.op === 'sync-resolve' && typeof record.deviceId === 'string' && typeof record.id === 'string'
+          && (record.choice === 'mine' || record.choice === 'theirs' || record.choice === 'both')) {
+          await this.sync.resolveConflict(record.deviceId, record.id, record.choice)
+        } else if (record.op === 'sync-apply' && typeof record.deviceId === 'string' && typeof record.id === 'string') {
+          await this.sync.applyDeletion(record.deviceId, record.id)
+        } else if (record.op === 'sync-keep' && typeof record.deviceId === 'string' && typeof record.id === 'string') {
+          await this.sync.keepDeletion(record.deviceId, record.id)
         }
       } catch {
         // A stale command is dropped; the operator sees the result in status.
@@ -509,4 +675,5 @@ export const inject: string[] = []
 export function apply(ctx: Context, config?: ConnectionsConfig): void {
   const service = new ConnectionsService(ctx, config ?? {})
   service.mount(ctx)
+  service.sync.start()
 }

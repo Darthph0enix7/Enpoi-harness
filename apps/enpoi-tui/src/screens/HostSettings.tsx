@@ -41,6 +41,13 @@ import {
   readConnectionsStatus,
   setConnectionsRemote,
   readConnections,
+  readConnectionsSync,
+  setSyncMode,
+  setSyncKeys,
+  syncConnectionsNow,
+  resolveSyncConflict,
+  applySyncDeletion,
+  keepSyncDeletion,
   createPairInvite,
   joinWithPairCode,
   acceptPairRequest,
@@ -64,6 +71,9 @@ import {
   type HostRemoteConnectionStatus,
   type HostConnectionsStatus,
   type HostConnectionsSnapshot,
+  type HostSyncSnapshot,
+  type HostSyncCategory,
+  type HostSyncMode,
   type ModelCatalogView,
   type SettingsNamespaceView,
   type SettingsPathOp,
@@ -106,6 +116,7 @@ interface HostSettingsData {
   readonly remote?: HostRemoteConnectionStatus
   readonly connections?: HostConnectionsStatus
   readonly pairings?: HostConnectionsSnapshot
+  readonly sync?: HostSyncSnapshot
   readonly errors: readonly string[]
 }
 
@@ -215,6 +226,7 @@ async function loadData(sessionId: string): Promise<HostSettingsData> {
     readRemoteConnection(),
     readConnectionsStatus(),
     readConnections(),
+    readConnectionsSync(),
   ] as const)
   const errors: string[] = []
   const value = <T,>(index: number, fallback: T): T => {
@@ -239,8 +251,9 @@ async function loadData(sessionId: string): Promise<HostSettingsData> {
   const remote = value<HostRemoteConnectionStatus | undefined>(13, undefined)
   const connections = value<HostConnectionsStatus | undefined>(14, undefined)
   const pairings = value<HostConnectionsSnapshot | undefined>(15, undefined)
+  const sync = value<HostSyncSnapshot | undefined>(16, undefined)
   const uniqueErrors = [...new Set(errors)]
-  return { orch, theme, roles, councils, caps, skills, catalog, chains, toolGroups, capToggles, bundles, update, updateRun, remote, connections, pairings, errors: uniqueErrors }
+  return { orch, theme, roles, councils, caps, skills, catalog, chains, toolGroups, capToggles, bundles, update, updateRun, remote, connections, pairings, sync, errors: uniqueErrors }
 }
 
 function RowLine({ row, selected, width }: { row: Row; selected: boolean; width: number }): React.ReactNode {
@@ -1066,6 +1079,103 @@ export function HostSettings({
     return rows
   }, [data?.pairings])
 
+  /**
+   * Connections page — selective sync matrix, keys toggle, conflicts, pending
+   * deletions, last-sync time, and "Sync now".
+   */
+  const syncRows = React.useMemo<Row[]>(() => {
+    const snapshot = data?.sync
+    if (snapshot === undefined) return []
+    const categories: Array<{ id: HostSyncCategory; label: string }> = [
+      { id: 'providers', label: 'Providers & models' },
+      { id: 'search', label: 'Search & fetch' },
+      { id: 'groups', label: 'Model groups' },
+      { id: 'catalog', label: 'Catalog rules' },
+      { id: 'default-model', label: 'Default model' },
+    ]
+    const next = (mode: HostSyncMode): HostSyncMode => mode === 'off' ? 'send' : mode === 'send' ? 'receive' : mode === 'receive' ? 'both' : 'off'
+    const rows: Row[] = [{ id: 'sync-header', label: 'Selective sync', header: true }]
+    for (const pair of snapshot.status.pairs) {
+      rows.push({ id: `sync-pair:${pair.deviceId}`, label: `${pair.name} · sync`, header: true })
+      for (const category of categories) {
+        const mode = pair.modes[category.id]
+        rows.push({
+          id: `sync-mode:${pair.deviceId}:${category.id}`,
+          label: `${category.label}: ${mode}`,
+          detail: 'Enter cycles off → send → receive → both',
+          activate: () => {
+            run('sync-mode', async () => { await setSyncMode(pair.deviceId, category.id, next(mode)) })
+          },
+        })
+      }
+      rows.push({
+        id: `sync-keys:${pair.deviceId}`,
+        label: `Provider keys: ${pair.withKeys ? 'with keys' : 'without keys'}`,
+        detail: pair.withKeys ? 'nested-encrypted with the pair key; OAuth may log the other device out' : 'keys never leave this device',
+        activate: () => {
+          run('sync-keys', async () => {
+            await setSyncKeys(pair.deviceId, !pair.withKeys)
+            setNotice({ text: `Keys ${pair.withKeys ? 'off' : 'on'} for ${pair.name}.`, tone: 'warning' })
+          })
+        },
+      })
+      rows.push({
+        id: `sync-now:${pair.deviceId}`,
+        label: `Sync now · ${pair.lastSyncAt === undefined ? 'never synced' : new Date(pair.lastSyncAt).toLocaleString()}`,
+        detail: `${String(pair.conflicts)} conflict(s) · ${String(pair.pending)} pending deletion(s)`,
+        activate: () => {
+          run('sync-now', async () => {
+            await syncConnectionsNow(pair.deviceId)
+            setNotice({ text: `Synced ${pair.name}.`, tone: 'success' })
+          })
+        },
+      })
+    }
+    if (snapshot.conflicts.length > 0) rows.push({ id: 'sync-conflicts-header', label: 'Conflicts', header: true })
+    for (const conflict of snapshot.conflicts) {
+      rows.push({
+        id: `sync-conflict:${conflict.id}`,
+        label: `${conflict.category} · ${conflict.itemId}`,
+        detail: 'Enter keep mine · d take theirs',
+        tone: 'warning' as const,
+        activate: () => {
+          run('sync-resolve', async () => { await resolveSyncConflict(conflict.deviceId, conflict.id, 'mine') })
+        },
+        secondary: () => {
+          run('sync-resolve', async () => { await resolveSyncConflict(conflict.deviceId, conflict.id, 'theirs') })
+        },
+      })
+    }
+    if (snapshot.pending.length > 0) rows.push({ id: 'sync-pending-header', label: 'Pending deletions', header: true })
+    for (const pending of snapshot.pending) {
+      rows.push({
+        id: `sync-pending:${pending.id}`,
+        label: `${pending.category} · ${pending.itemId}`,
+        detail: 'Enter apply · d keep (pins the item)',
+        tone: 'warning' as const,
+        activate: () => {
+          run('sync-apply', async () => { await applySyncDeletion(pending.deviceId, pending.id) })
+        },
+        secondary: () => {
+          run('sync-keep', async () => { await keepSyncDeletion(pending.deviceId, pending.id) })
+        },
+      })
+    }
+    const log = snapshot.status.log.slice(-10).reverse()
+    if (log.length > 0) {
+      rows.push({ id: 'sync-log-header', label: 'Sync log (last 10)', header: true })
+      for (const [index, entry] of log.entries()) {
+        rows.push({
+          id: `sync-log:${String(index)}`,
+          label: `${new Date(entry.at).toLocaleTimeString()} · ${entry.level}`,
+          detail: entry.message,
+          tone: 'subtle' as const,
+        })
+      }
+    }
+    return rows
+  }, [data?.sync])
+
   const pageRows: readonly Row[] = page === 'permissions' ? permissionRows
     : page === 'roles' ? roleRows
       : page === 'models' ? modelRows
@@ -1075,7 +1185,7 @@ export function HostSettings({
               : page === 'mcp' ? mcpRows
                 : page === 'plugins' ? pluginRows
                   : page === 'theme' ? themeRows
-                    : page === 'connections' ? [...connectionsRows, ...pairingRows]
+                    : page === 'connections' ? [...connectionsRows, ...pairingRows, ...syncRows]
                     : updateRows
 
   const selectable = data === undefined ? [] : pageRows.filter(row => row.header !== true)

@@ -5,6 +5,7 @@ import type { RemoteConnectionFace } from './remote-connection-controller.ts'
 import type { LoginLinkFace } from './login-link-controller.ts'
 import type { PairingInjected } from './PairingRequests.tsx'
 import type { ConnectionsFace, ConnectionsPairsFace } from './connections-controller.ts'
+import type { ConnectionsSyncFace } from './sync-controller.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
@@ -40,6 +41,17 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       scope: 'root'
       owner: SettingsSectionOwnerProps
       inject: ConnectionsPairsFace
+    }
+    /**
+     * Selective-sync panel for the Connections page. Rendered after the
+     * paired-device panel; owns the per-pair category matrix, keys toggle,
+     * pins, conflicts, pending deletions, sync now, and the log.
+     */
+    'settings.connections.sync': {
+      kind: 'list'
+      scope: 'root'
+      owner: SettingsSectionOwnerProps
+      inject: ConnectionsSyncFace
     }
   }
 }

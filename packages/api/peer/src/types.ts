@@ -1587,3 +1587,23 @@ export interface PeerBindingsFile {
 // ── Connections (symmetric device pairing) ─────────────────────────────────
 // Canonical wire types live in @deepseek-ai/dsh-connections-contract and are
 // re-exported above; the peer package only consumes them.
+
+// ── Selective sync boundary types (re-exported on the public `./types` subpath) ──
+export type {
+  SyncCategoryId,
+  SyncConflict,
+  SyncLogEntry,
+  SyncManifest,
+  SyncJson,
+  SyncMode,
+  SyncPendingDeletion,
+  SyncPinRow,
+  SyncPullRequest,
+  SyncPullValue,
+  SyncPushRequest,
+  SyncPushResult,
+  SyncPushValue,
+  SyncStatusValue,
+  SyncWireItem,
+  VersionVector,
+} from './connections/sync/types.ts'

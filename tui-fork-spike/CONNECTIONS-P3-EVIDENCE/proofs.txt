@@ -1,0 +1,52 @@
+Connections Phase 3 proofs (scratch only)
+
+Base: enpoi/release-2.4 @ 1a01e6e049
+Worktree: /data/enpoi-merge-20261127/work/release/wt-sync
+Branch: enpoi/connections-p3
+Toolchain: Node v24.22.3, pnpm 11.28.5, frozen offline install.
+
+Safety
+  DSH_HOME=/tmp/dsh-sync-test-home (unit tests) and /tmp/dsh-p3-ui/dsh-home (UI proof).
+  DSH_INSTALL_STATE scratch; a scratch `systemctl` wrapper refused
+  dsh-web.service / enpoi-worker.service. Live ~/.dsh, ~/.dsh-worker, live units,
+  tailscale config, ~/Jarvis_V2, ~/assistant_v2 were never touched.
+
+Unit + Host integration
+  node node_modules/vitest/vitest.mjs run \
+    packages/api/peer/tests/connections-sync.spec.ts \
+    packages/api/peer/tests/connections-sync.integration.spec.ts \
+    packages/api/peer/tests/connections.spec.ts \
+    packages/api/peer/tests/connections.integration.spec.ts
+  -> 4 files, 24 tests passed.
+
+  Integration: A 127.0.0.1:3197, B 127.0.0.2:3198, real HTTP sockets,
+  AES-256-GCM sealed plain-HTTP transport (the server asserted sealed requests).
+  Flow: pair -> providers both ways without keys -> add provider on A appears on B
+  (no key) -> enable keys -> key arrives nested-sealed, not in clear, usable as a
+  mock bearer -> concurrent edit on both -> conflict -> resolve -> delete on A ->
+  B pending deletion -> Keep pins -> model group + default model -> restart B's
+  engine from disk -> no duplication, no conflicts.
+
+Gates
+  pnpm run typecheck             5/5 PASS
+  pnpm run build:official        10/10 PASS (415 client artifacts)
+  verify-cordis-catalog          up to date (137 regions)
+  verify-client-catalog          up to date
+  verify-tool-catalog            up to date
+  verify-config-catalog          up to date
+  verify-cli-help                all outputs current
+  apps/enpoi-tui typecheck       PASS (after building vendored dsh-std)
+  CLI smoke                      connections sync status/conflicts/help read the
+                                 scratch state file without booting a profile.
+
+Headless Chromium (PLAYWRIGHT_BROWSERS_PATH=toolchain/pw-browsers)
+  Source Host on 127.0.0.1:3197 with scratch DSH_HOME; the source profile needed
+  the `dsh-enpoi-connections` plugin + a dsh-api-peer link (the known P2 bare
+  source-profile resolution gap), then the page read the seeded pair/state.
+  Screenshots in CONNECTIONS-P3-EVIDENCE/:
+    connections-sync.png           full Connections page with the Sync section
+    connections-sync-section.png   matrix, keys toggle, pins, conflicts, pending
+    connections-sync-conflicts.png conflict with Keep mine / Take theirs / both
+    connections-sync-pending.png   pending deletion with Apply / Keep
+  Seeded state: studio-pc pair; providers=both, search=send, groups=both,
+  default-model=both; one provider conflict; one pending deletion; one pin.
