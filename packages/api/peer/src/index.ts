@@ -11,6 +11,37 @@ export {
   apply as applyConnections,
   enqueueConnectionCommand,
 } from './connections/service.ts'
+export { ConnectionsSyncEngine } from './connections/sync/engine.ts'
+export type { SyncBundles, SyncBundle, SyncCredentials, SyncEngineDeps, SyncPathOp, SyncSettings } from './connections/sync/engine.ts'
+export { GENERAL_SETTINGS_NAMESPACES } from './connections/sync/engine.ts'
+export { SyncStateStore, syncStatePath } from './connections/sync/state.ts'
+export {
+  SYNC_CATEGORIES,
+  SYNC_MODES,
+  defaultModes,
+  type SealedValue,
+  type SyncCategoryId,
+  type SyncConflict,
+  type SyncItemMeta,
+  type SyncLogEntry,
+  type SyncManifest,
+  type SyncManifestCategory,
+  type SyncManifestItem,
+  type SyncMode,
+  type SyncPairState,
+  type SyncPairStatus,
+  type SyncPendingDeletion,
+  type SyncPinRow,
+  type SyncPullRequest,
+  type SyncPullValue,
+  type SyncPushRequest,
+  type SyncPushResult,
+  type SyncPushValue,
+  type SyncStateDocument,
+  type SyncStatusValue,
+  type SyncWireItem,
+  type VersionVector,
+} from './connections/sync/types.ts'
 export type { ConnectionsStatus, ConnectionsPairsView } from '@deepseek-ai/dsh-connections-contract'
 export {
   INVITE_PREFIX,

@@ -240,6 +240,123 @@ export async function rekeyPairedDevice(deviceId: string): Promise<void> {
   await hostRpc('connections.pairs/rekey', { deviceId })
 }
 
+// ── connections/sync.* ───────────────────────────────────────────────────
+
+/** One syncable category id. */
+export type HostSyncCategory = 'providers' | 'provider-keys' | 'search' | 'groups' | 'catalog' | 'default-model'
+  | 'skills' | 'plugins' | 'mcp' | 'roles' | 'councils' | 'presets' | 'tool-groups' | 'permissions' | 'settings'
+/** Per-pair, per-category direction. */
+export type HostSyncMode = 'off' | 'send' | 'receive' | 'both'
+
+/** One pair's sync matrix and counters. */
+export interface HostSyncPair {
+  readonly deviceId: string
+  readonly name: string
+  readonly modes: Record<HostSyncCategory, HostSyncMode>
+  readonly withKeys: boolean
+  readonly withGrants: boolean
+  readonly pins: readonly string[]
+  readonly conflicts: number
+  readonly pending: number
+  readonly lastSyncAt?: number
+}
+
+/** One pinned item. */
+export interface HostSyncPin {
+  readonly category: HostSyncCategory
+  readonly itemId: string
+  readonly key: string
+}
+
+/** One sync log row. */
+export interface HostSyncLog {
+  readonly at: number
+  readonly level: 'info' | 'warn' | 'error'
+  readonly message: string
+}
+
+/** One open conflict. */
+export interface HostSyncConflict {
+  readonly id: string
+  readonly category: HostSyncCategory
+  readonly itemId: string
+  readonly deviceId: string
+  readonly mine: unknown
+  readonly theirs: unknown
+  readonly at: number
+}
+
+/** One pending deletion. */
+export interface HostSyncPending {
+  readonly id: string
+  readonly category: HostSyncCategory
+  readonly itemId: string
+  readonly deviceId: string
+  readonly at: number
+}
+
+/** The sync status payload plus open conflict and pending rows. */
+export interface HostSyncSnapshot {
+  readonly status: {
+    readonly deviceId: string
+    readonly pairs: readonly HostSyncPair[]
+    readonly pins: readonly HostSyncPin[]
+    readonly log: readonly HostSyncLog[]
+  }
+  readonly conflicts: readonly HostSyncConflict[]
+  readonly pending: readonly HostSyncPending[]
+}
+
+/** Read the Connections sync matrix, conflicts, and pending deletions. */
+export async function readConnectionsSync(): Promise<HostSyncSnapshot> {
+  const [status, conflicts, pending] = await Promise.all([
+    hostRpc<HostSyncSnapshot['status']>('connections/sync.status', {}),
+    hostRpc<readonly HostSyncConflict[]>('connections/sync.conflicts', {}),
+    hostRpc<readonly HostSyncPending[]>('connections/sync.pending', {}),
+  ])
+  return { status, conflicts, pending }
+}
+
+/** Cycle one pair/category direction. */
+export async function setSyncMode(deviceId: string, category: HostSyncCategory, mode: HostSyncMode): Promise<void> {
+  await hostRpc('connections/sync.setMode', { deviceId, category, mode })
+}
+
+/** Enable/disable key transfer for one pair. */
+export async function setSyncKeys(deviceId: string, enabled: boolean): Promise<void> {
+  await hostRpc('connections/sync.setKeys', { deviceId, enabled })
+}
+
+/** Enable/disable standing permission grants for one pair. */
+export async function setSyncGrants(deviceId: string, enabled: boolean): Promise<void> {
+  await hostRpc('connections/sync.setGrants', { deviceId, enabled })
+}
+
+/** Pull then push now. */
+export async function syncConnectionsNow(deviceId?: string): Promise<void> {
+  await hostRpc('connections/sync.now', deviceId === undefined ? {} : { deviceId })
+}
+
+/** Pin one item locally. */
+export async function pinSyncItem(category: HostSyncCategory, itemId: string): Promise<void> {
+  await hostRpc('connections/sync.pin', { category, itemId })
+}
+
+/** Resolve one conflict. */
+export async function resolveSyncConflict(deviceId: string, id: string, choice: 'mine' | 'theirs' | 'both'): Promise<void> {
+  await hostRpc('connections/sync.resolve', { deviceId, id, choice })
+}
+
+/** Apply one pending deletion. */
+export async function applySyncDeletion(deviceId: string, id: string): Promise<void> {
+  await hostRpc('connections/sync.applyDeletion', { deviceId, id })
+}
+
+/** Keep one pending deletion (pins the item). */
+export async function keepSyncDeletion(deviceId: string, id: string): Promise<void> {
+  await hostRpc('connections/sync.keepDeletion', { deviceId, id })
+}
+
 // ── settings/* ───────────────────────────────────────────────────────────
 
 /** One path-addressed settings edit, exactly the wire `SettingsPathOpView`. */

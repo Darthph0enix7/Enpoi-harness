@@ -43,7 +43,8 @@
     "dsh-enpoi-peer-carrier": "workspace:*",
     "dsh-enpoi-peer-identity": "workspace:*",
     "dsh-enpoi-worker-app": "workspace:*",
-    "dsh-enpoi-connections": "workspace:*"
+    "dsh-enpoi-connections": "workspace:*",
+    "dsh-enpoi-connections-tools": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^26.3.0",
@@ -78,6 +79,7 @@
         "dsh-enpoi-catalog-rules",
         "dsh-enpoi-custom-tools",
         "dsh-enpoi-connections",
+        "dsh-enpoi-connections-tools",
         "dsh-enpoi-peer-bridge",
         "dsh-enpoi-peer-routing",
         "dsh-enpoi-role-registry",

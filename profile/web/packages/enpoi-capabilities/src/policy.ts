@@ -332,6 +332,22 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   // personas, routes) — a genuine cross-session mutation, so it stays an
   // explicit ask instead of silently riding defaults.unknownTools.
   council_register: 'ask',
+  // Connections & sync (doc 20). Reads are safe; every mutation is an explicit
+  // human gate. Pairing accept/deny additionally raises an approval card that
+  // names the requesting device and fingerprint in the tool implementation.
+  connections_status: 'allow',
+  connections_pending: 'allow',
+  connections_sync_status: 'allow',
+  connections_invite: 'ask',
+  connections_join: 'ask',
+  connections_accept: 'ask',
+  connections_deny: 'ask',
+  connections_remove: 'ask',
+  connections_rename: 'ask',
+  connections_sync_set: 'ask',
+  connections_sync_now: 'ask',
+  connections_sync_resolve: 'ask',
+  connections_remote_set: 'ask',
 }
 
 /**

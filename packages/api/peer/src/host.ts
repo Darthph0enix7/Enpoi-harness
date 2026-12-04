@@ -105,6 +105,8 @@ import {
 import { clampTokenCeiling } from './routing-policy.ts'
 import { HARNESS_VERSION } from './version.ts'
 import { PeerAskRegistry, summarizeApprovalArguments } from './registry.ts'
+import type { ConnectionsService } from './connections/service.ts'
+import type { SyncManifest, SyncPullRequest, SyncPullValue, SyncPushRequest, SyncPushValue } from './connections/sync/types.ts'
 import { BoundedFollow, FollowAdmission, followDefaults, untilAborted } from './follow.ts'
 import {
   PEER_METHODS_DIGEST,
@@ -790,6 +792,69 @@ export class PeerService extends TypertRemoteService {
     }))
   }
 
+  // ── Selective sync transport (Phase 3) ───────────────────────────────────
+  // These three methods are the paired peer channel for sync. They refuse any
+  // caller that is not an authenticated user pair (a fleet row without
+  // `localPairId` never passes), and each delegates to the mounted connections
+  // sync engine after the bearer has identified the calling device.
+
+  /**
+   * `sync.manifest`: per-category hashes and version vectors.
+   * @returns the manifest for the authenticated paired device.
+   */
+  @Remote('syncManifest')
+  async syncManifest(): Promise<SyncManifest> {
+    return await this.requireSyncSeam().serveSyncManifest(this.syncCallerDevice())
+  }
+
+  /**
+   * `sync.pull`: values for requested ids (keys nested-AEAD sealed).
+   * @param request - category and item ids the peer asked for.
+   * @returns the requested values and their vectors.
+   */
+  @Remote('syncPull')
+  async syncPull(request: SyncPullRequest): Promise<SyncPullValue> {
+    const raw: unknown = request
+    if (raw === null || typeof raw !== 'object') {
+      throw new RemoteError('gateway/bad-request', 'syncPull requires a request object', {})
+    }
+    return await this.requireSyncSeam().serveSyncPull(this.syncCallerDevice(), request)
+  }
+
+  /**
+   * `sync.push`: apply incoming items and answer one outcome per id.
+   * @param request - category and items the peer pushed.
+   * @returns one outcome per pushed id.
+   */
+  @Remote('syncPush')
+  async syncPush(request: SyncPushRequest): Promise<SyncPushValue> {
+    const raw: unknown = request
+    if (raw === null || typeof raw !== 'object') {
+      throw new RemoteError('gateway/bad-request', 'syncPush requires a request object', {})
+    }
+    return await this.requireSyncSeam().serveSyncPush(this.syncCallerDevice(), request)
+  }
+
+  /** Authenticate a sync call and require a user-owned pair entry. */
+  private syncCallerDevice(): string {
+    const loaded = this.pairings.load()
+    const { pairings, via } = this.authenticateAll(loaded)
+    if (via !== 'bearer') throw unauthorizedError()
+    const userPair = pairings.find(pairing => pairing.localPairId !== undefined && typeof pairing.peer === 'string' && pairing.peer !== '')
+    if (userPair === undefined) {
+      throw new RemoteError('peer/forbidden', 'sync requires a paired device', { reason: 'sync-pair-required' })
+    }
+    return userPair.peer
+  }
+
+  private requireSyncSeam(): ConnectionsService {
+    const service = (this.ctx as unknown as { get(key: string): unknown }).get('connectionsService') as ConnectionsService | undefined
+    if (service === undefined) {
+      throw new RemoteError('peer/unavailable', 'connections sync is not mounted on this host', { reason: 'sync-unavailable' })
+    }
+    return service
+  }
+
   /**
    * Read the aggregate execution state for one paired Session. The host's
    * `session.executionState` latch wins when it answers (`source:'host-latch'`);
@@ -1203,7 +1268,6 @@ export class PeerService extends TypertRemoteService {
       } else if (routingRequested) {
         await this.applySessionRouting(sessionId, request)
       }
-      // oxlint-disable-next-line typescript/no-unnecessary-condition -- create may return without an id at runtime
       if (sessionId === undefined) throw new RemoteError('gateway/internal', 'session creation returned no id', {})
       await this.applySessionOptions(sessionId, request)
     } catch (error) {
@@ -1334,7 +1398,6 @@ export class PeerService extends TypertRemoteService {
     try {
       const rows = jobs.list(sessionId)
       if (!Array.isArray(rows)) return false
-      // oxlint-disable-next-line typescript/no-unsafe-member-access -- jobs seam is untyped here
       if (rows.some(job => job.status === 'running' || job.status === 'stopping')) return false
     } catch { return false }
     const agent = this.ctx.agents.get(sessionId)
@@ -3335,7 +3398,6 @@ export class PeerService extends TypertRemoteService {
             return part.type === 'text' && typeof part.text === 'string' ? part.text : ''
           }).join('\n')
           if (text.trim() === '') continue
-          // oxlint-disable-next-line typescript/no-misused-spread -- intentional code-point clipping
           const points = [...text.replace(/\s+/gu, ' ').trim()]
           const clipped = points.length > maxChars
           texts.push({
@@ -3554,7 +3616,6 @@ export class PeerService extends TypertRemoteService {
     }
     const { resolved, auth } = this.authenticateTarget(request.target)
     return authenticatedContextStorage.run(auth, async () => {
-      // oxlint-disable-next-line typescript/no-deprecated -- wire compatibility
       const page = await this.ctx.sessionController.page({
         address: { kind: 'session', sessionId: resolved.sessionId },
         throughSeq: request.throughSeq,
@@ -4692,7 +4753,6 @@ function resolveCanonicalPath(targetPath: string): string {
 function validateSessionOptions(request: PeerCreateRequest): void {
   const groups = request.toolGroups
   if (groups !== undefined) {
-    // oxlint-disable-next-line typescript/no-unnecessary-condition -- wire value may be null despite the type
     if (typeof groups !== 'object' || groups === null || Array.isArray(groups)) {
       throw new RemoteError('gateway/bad-request', 'toolGroups must be an object', {})
     }

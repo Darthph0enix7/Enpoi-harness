@@ -14,6 +14,7 @@ import type { ConnectionEndpoint } from '@deepseek-ai/dsh-api-peer'
 import {
   DEFAULT_PAIRINGS_PATH,
   PairStore,
+  SyncStateStore,
   decodeInvite,
   enqueueConnectionCommand,
 } from '@deepseek-ai/dsh-api-peer'
@@ -32,6 +33,22 @@ Usage:
   dsh connections remove <deviceId>      revoke one device locally
   dsh connections rename <deviceId> <name>
   dsh connections rekey <deviceId>       rotate the shared key
+  dsh connections sync status            selective-sync matrix, conflicts, pending
+  dsh connections sync now [deviceId]    pull then push (running Host)
+  dsh connections sync set <deviceId> <category> <off|send|receive|both>
+  dsh connections sync keys <on|off> <deviceId>
+  dsh connections sync grants <on|off> <deviceId>
+  dsh connections sync pin <category> <itemId>
+  dsh connections sync conflicts         open conflicts
+  dsh connections sync resolve <id> mine|theirs|both
+  dsh connections sync pending           deletions awaiting Apply/Keep
+  dsh connections sync apply <id>        apply one pending deletion
+  dsh connections sync keep <id>         keep one pending deletion (pins it)
+  dsh connections sync log               last 50 sync log rows
+
+Categories: providers, provider-keys, search, groups, catalog, default-model,
+skills, plugins, mcp, roles, councils, presets, tool-groups, permissions,
+settings. The same list is accepted by the Web and TUI matrices.
 
 The code is only an introduction. The receiving device shows the joining
 device's name and fingerprint and must accept before anything is written.
@@ -142,6 +159,104 @@ export async function runConnections(argv: readonly string[]): Promise<number> {
         await enqueueConnectionCommand(connectionsDir(), { op: command, requestId })
         out.write(`${command === 'accept' ? 'Accepted' : 'Denied'} ${requestId} (the running Host applies it).\n`)
         return 0
+      }
+      case 'sync': {
+        const [action = 'status', ...syncRest] = rest
+        const state = new SyncStateStore(connectionsDir(), () => local.identity().deviceId)
+        const deviceOfId = (id: string): string => id.slice(0, Math.max(0, id.indexOf(':')))
+        const enqueue = async (op: string, extra: Record<string, unknown>): Promise<void> => {
+          await enqueueConnectionCommand(connectionsDir(), { op, ...extra })
+        }
+        switch (action) {
+          case 'status': {
+            const document = state.load()
+            if (Object.keys(document.pairs).length === 0) out.write('No sync pairs configured.\n')
+            for (const [deviceId, pair] of Object.entries(document.pairs)) {
+              out.write(`${deviceId}\tkeys=${pair.withKeys ? 'on' : 'off'}\tconflicts=${String(pair.conflicts.length)}\tpending=${String(pair.pending.length)}\tlast=${pair.lastSyncAt === undefined ? 'never' : new Date(pair.lastSyncAt).toISOString()}\n`)
+              out.write(`  ${Object.entries(pair.modes).map(([category, mode]) => `${category}=${mode}`).join(' ')}\n`)
+            }
+            if (document.pins && Object.keys(document.pins).length > 0) out.write(`Pins: ${Object.keys(document.pins).join(', ')}\n`)
+            return 0
+          }
+          case 'now': {
+            await enqueue('sync-now', syncRest[0] === undefined ? {} : { deviceId: syncRest[0] })
+            out.write('Sync queued for the running Host.\n')
+            return 0
+          }
+          case 'set': {
+            const [deviceId, category, mode] = syncRest
+            if (deviceId === undefined || category === undefined || mode === undefined) throw new Error('sync set needs <deviceId> <category> <mode>')
+            await enqueue('sync-set', { deviceId, category, mode })
+            out.write(`Queued ${category}=${mode} for ${deviceId}.\n`)
+            return 0
+          }
+          case 'keys': {
+            const [toggle, deviceId] = syncRest
+            if ((toggle !== 'on' && toggle !== 'off') || deviceId === undefined) throw new Error('sync keys needs <on|off> <deviceId>')
+            await enqueue('sync-keys', { deviceId, enabled: toggle === 'on' })
+            out.write(`Queued keys ${toggle} for ${deviceId}.\n`)
+            return 0
+          }
+          case 'grants': {
+            const [toggle, deviceId] = syncRest
+            if ((toggle !== 'on' && toggle !== 'off') || deviceId === undefined) throw new Error('sync grants needs <on|off> <deviceId>')
+            await enqueue('sync-grants', { deviceId, enabled: toggle === 'on' })
+            out.write(`Queued standing grants ${toggle} for ${deviceId}.\n`)
+            return 0
+          }
+          case 'pin': {
+            const [category, itemId] = syncRest
+            if (category === undefined || itemId === undefined) throw new Error('sync pin needs <category> <itemId>')
+            await enqueue('sync-pin', { category, itemId })
+            out.write(`Queued pin ${category}:${itemId}.\n`)
+            return 0
+          }
+          case 'conflicts': {
+            const document = state.load()
+            const rows = Object.entries(document.pairs).flatMap(([deviceId, pair]) =>
+              pair.conflicts.map(conflict => ({ deviceId, conflict })))
+            if (rows.length === 0) out.write('No conflicts.\n')
+            for (const { conflict } of rows) out.write(`${conflict.id}\t${conflict.category}:${conflict.itemId}\n`)
+            return 0
+          }
+          case 'resolve': {
+            const [id, choice] = syncRest
+            if (id === undefined || (choice !== 'mine' && choice !== 'theirs' && choice !== 'both')) throw new Error('sync resolve needs <id> mine|theirs|both')
+            await enqueue('sync-resolve', { deviceId: deviceOfId(id), id, choice })
+            out.write(`Queued conflict resolution ${choice} for ${id}.\n`)
+            return 0
+          }
+          case 'pending': {
+            const document = state.load()
+            const rows = Object.entries(document.pairs).flatMap(([deviceId, pair]) => pair.pending.map(pending => ({ deviceId, pending })))
+            if (rows.length === 0) out.write('No pending deletions.\n')
+            for (const { pending } of rows) out.write(`${pending.id}\t${pending.category}:${pending.itemId}\n`)
+            return 0
+          }
+          case 'apply': {
+            const id = syncRest[0]
+            if (id === undefined) throw new Error('sync apply needs <id>')
+            await enqueue('sync-apply', { deviceId: deviceOfId(id), id })
+            out.write(`Queued deletion apply for ${id}.\n`)
+            return 0
+          }
+          case 'keep': {
+            const id = syncRest[0]
+            if (id === undefined) throw new Error('sync keep needs <id>')
+            await enqueue('sync-keep', { deviceId: deviceOfId(id), id })
+            out.write(`Queued deletion keep for ${id}.\n`)
+            return 0
+          }
+          case 'log': {
+            const document = state.load()
+            if (document.log.length === 0) out.write('No sync log rows.\n')
+            for (const entry of document.log.slice(-50)) out.write(`${new Date(entry.at).toISOString()}\t${entry.level}\t${entry.message}\n`)
+            return 0
+          }
+          default:
+            err.write(`unknown sync command ${JSON.stringify(action)}\n${HELP}`)
+            return 2
+        }
       }
       case 'remove': {
         const deviceId = rest[0]

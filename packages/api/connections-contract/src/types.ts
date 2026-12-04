@@ -179,3 +179,105 @@ export interface ConnectionsRemoteNamespace {
   status(): Promise<ConnectionsStatus>
   setRemote(enabled: boolean): Promise<ConnectionsStatus>
 }
+
+// ── Selective sync (Phase 3) ───────────────────────────────────────────────
+
+/** Syncable category ids in this phase. */
+export type ConnectionsSyncCategory =
+  | 'providers'
+  | 'provider-keys'
+  | 'search'
+  | 'groups'
+  | 'catalog'
+  | 'default-model'
+  | 'skills'
+  | 'plugins'
+  | 'mcp'
+  | 'roles'
+  | 'councils'
+  | 'presets'
+  | 'tool-groups'
+  | 'permissions'
+  | 'settings'
+
+/** Per-pair, per-category direction. */
+export type ConnectionsSyncMode = 'off' | 'send' | 'receive' | 'both'
+
+/** Version vector `{deviceId: counter}`. */
+export type ConnectionsVersionVector = Readonly<Record<string, number>>
+
+/** One pin row for the expandable per-category list. */
+export interface ConnectionsSyncPin {
+  readonly category: ConnectionsSyncCategory
+  readonly itemId: string
+  readonly key: string
+}
+
+/** One sync log row. */
+export interface ConnectionsSyncLog {
+  readonly at: number
+  readonly level: 'info' | 'warn' | 'error'
+  readonly message: string
+}
+
+/** One pair's sync matrix and counters. */
+export interface ConnectionsSyncPair {
+  readonly deviceId: string
+  readonly name: string
+  readonly modes: Record<ConnectionsSyncCategory, ConnectionsSyncMode>
+  readonly withKeys: boolean
+  readonly withGrants: boolean
+  readonly pins: readonly string[]
+  readonly conflicts: number
+  readonly pending: number
+  readonly lastSyncAt?: number
+}
+
+/** `connections/sync.status` payload. */
+export interface ConnectionsSyncStatus {
+  readonly deviceId: string
+  readonly pairs: readonly ConnectionsSyncPair[]
+  readonly pins: readonly ConnectionsSyncPin[]
+  readonly log: readonly ConnectionsSyncLog[]
+}
+
+/** One open conflict. */
+export interface ConnectionsSyncConflict {
+  readonly id: string
+  readonly category: ConnectionsSyncCategory
+  readonly itemId: string
+  readonly deviceId: string
+  readonly mine: unknown
+  readonly theirs: unknown
+  readonly mineVector: ConnectionsVersionVector
+  readonly theirsVector: ConnectionsVersionVector
+  readonly at: number
+}
+
+/** One pending deletion. */
+export interface ConnectionsSyncPending {
+  readonly id: string
+  readonly category: ConnectionsSyncCategory
+  readonly itemId: string
+  readonly deviceId: string
+  readonly vector: ConnectionsVersionVector
+  readonly at: number
+}
+
+/** The `connections.sync.*` Remote surface. */
+export interface ConnectionsSyncRemote {
+  status(): Promise<ConnectionsSyncStatus>
+  setMode(request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode }): Promise<ConnectionsSyncStatus>
+  setKeys(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>
+  setGrants(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>
+  pin(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<readonly ConnectionsSyncPin[]>
+  unpin(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<readonly ConnectionsSyncPin[]>
+  pins(): Promise<readonly ConnectionsSyncPin[]>
+  conflicts(request?: { deviceId?: string }): Promise<readonly ConnectionsSyncConflict[]>
+  resolve(request: { deviceId: string; id: string; choice: 'mine' | 'theirs' | 'both' }): Promise<ConnectionsSyncStatus>
+  pending(request?: { deviceId?: string }): Promise<readonly ConnectionsSyncPending[]>
+  applyDeletion(request: { deviceId: string; id: string }): Promise<ConnectionsSyncStatus>
+  keepDeletion(request: { deviceId: string; id: string }): Promise<ConnectionsSyncStatus>
+  now(request?: { deviceId?: string }): Promise<ConnectionsSyncStatus>
+  log(): Promise<readonly ConnectionsSyncLog[]>
+}

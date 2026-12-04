@@ -1,0 +1,414 @@
+import { createServer, type Server } from 'node:http'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { ReplayWindow } from '../src/connections/crypto.ts'
+import { PairStore } from '../src/connections/store.ts'
+import { ConnectionsSyncEngine, type SyncBundles } from '../src/connections/sync/engine.ts'
+import type { SyncCategoryId } from '../src/connections/sync/types.ts'
+import { isSealedRequest, prepareSealedRequest } from '../src/connections/transport.ts'
+import { verifyPairingToken } from '../src/pairings.ts'
+
+const roots: string[] = []
+const servers: Server[] = []
+
+function scratch(): string {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-sync-int-'))
+  roots.push(root)
+  return root
+}
+
+afterEach(async () => {
+  for (const server of servers.splice(0)) {
+    await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+  }
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+class FakeSettings {
+  readonly namespaces = new Map<string, { value: Record<string, unknown>; revision: number }>()
+  constructor(initial: Record<string, Record<string, unknown>>) {
+    for (const [ns, value] of Object.entries(initial)) this.namespaces.set(ns, { value: structuredClone(value), revision: 0 })
+  }
+  describeNamespace(ns: string): { value: unknown; revision: number } | undefined {
+    const entry = this.namespaces.get(ns)
+    return entry === undefined ? undefined : { value: structuredClone(entry.value), revision: entry.revision }
+  }
+  async mutate(ns: string, ops: readonly ({ op: 'set'; path: readonly string[]; value: unknown } | { op: 'unset'; path: readonly string[] })[], expected?: number): Promise<void> {
+    const entry = this.namespaces.get(ns) ?? { value: {}, revision: 0 }
+    if (expected !== undefined && expected !== entry.revision) {
+      const error = new Error('conflict') as Error & { code: string }
+      error.code = 'SETTINGS_CONFLICT'
+      throw error
+    }
+    const value = structuredClone(entry.value)
+    for (const op of ops) {
+      if (op.op === 'set') setPath(value, [...op.path], structuredClone(op.value))
+      else unsetPath(value, [...op.path])
+    }
+    this.namespaces.set(ns, { value, revision: entry.revision + 1 })
+  }
+  get(ns: string): Record<string, unknown> | undefined {
+    const entry = this.namespaces.get(ns)
+    return entry === undefined ? undefined : structuredClone(entry.value)
+  }
+}
+
+class FakeCredentials {
+  readonly records = new Map<string, unknown>()
+  async listRecords(): Promise<readonly { key: string; kind: string }[]> {
+    return [...this.records.keys()].map(key => ({ key, kind: 'api-key' }))
+  }
+  async readRecord(key: never): Promise<unknown> { return this.records.get(key) }
+  async modifyRecord(key: never, mutate: (current: unknown) => Promise<unknown>): Promise<unknown> {
+    const value = await mutate(this.records.get(key))
+    if (value !== undefined) this.records.set(key, value)
+    return value
+  }
+  async deleteRecord(key: never): Promise<void> { this.records.delete(key) }
+}
+
+function setPath(root: Record<string, unknown>, path: string[], value: unknown): void {
+  let node = root
+  for (let index = 0; index < path.length - 1; index += 1) {
+    const key = path[index] as string
+    const next = node[key]
+    if (next === null || typeof next !== 'object' || Array.isArray(next)) node[key] = {}
+    node = node[key] as Record<string, unknown>
+  }
+  node[path[path.length - 1] as string] = value
+}
+
+function unsetPath(root: Record<string, unknown>, path: string[]): void {
+  let node = root
+  for (let index = 0; index < path.length - 1; index += 1) {
+    const next = node[path[index] as string]
+    if (next === null || typeof next !== 'object' || Array.isArray(next)) return
+    node = next as Record<string, unknown>
+  }
+  Reflect.deleteProperty(node, path[path.length - 1] as string)
+}
+
+interface Host {
+  readonly store: PairStore
+  readonly settings: FakeSettings
+  readonly credentials: FakeCredentials
+  engine: ConnectionsSyncEngine
+  server?: Server
+  url: string
+  sawSealed: boolean
+  readonly pushes: Array<{ category: string; items: Array<Record<string, unknown>> }>
+  skillsRoot: string
+  commandExists?: (command: string) => boolean
+  bundles?: SyncBundles
+}
+
+function hostAt(root: string, name: string, now: () => number): Host {
+  const store = new PairStore({
+    connectionsDir: join(root, name, 'connections'),
+    identityPath: join(root, name, 'connections', 'identity.json'),
+    pairsDir: join(root, name, 'connections', 'pairs'),
+    now,
+  })
+  const settings = new FakeSettings({
+    'llm-pi-ai': { providers: {} },
+    'enpoi-orchestration': { chains: {}, catalogRules: {}, uiPreferences: {} },
+    web: { searchProvider: '', fetchProvider: '' },
+    'agent-default-model': { provider: 'kilo', model: 'free/default' },
+  })
+  return {
+    store,
+    settings,
+    credentials: new FakeCredentials(),
+    engine: undefined as never,
+    url: '',
+    sawSealed: false,
+    pushes: [],
+    skillsRoot: join(root, name, 'skills'),
+  }
+}
+
+const nowClock = 5_000
+
+function engineFor(host: Host): ConnectionsSyncEngine {
+  return new ConnectionsSyncEngine({
+    connectionsDir: host.store.connectionsDir,
+    store: host.store,
+    settings: () => host.settings as never,
+    credentials: () => host.credentials as never,
+    autoStart: false,
+    now: () => nowClock,
+    pushDebounceMs: 1,
+    skillsRoot: host.skillsRoot,
+    skills: { userRoot: host.skillsRoot },
+    ...host.commandExists === undefined ? {} : { commandExists: host.commandExists },
+    ...host.bundles === undefined ? {} : { bundles: () => host.bundles },
+  })
+}
+
+async function startHost(host: Host, bind: string, port: number): Promise<void> {
+  const replay = new ReplayWindow()
+  host.url = `http://${bind}:${String(port)}`
+  const server = createServer((req, res) => {
+    void (async () => {
+      try {
+        const path = new URL(req.url ?? '/', 'http://dsh.invalid').pathname
+        const method = path.startsWith('/api/peer/') ? path.slice('/api/peer/'.length) : ''
+        const sealed = isSealedRequest(req)
+        if (sealed) host.sawSealed = true
+        let authorization: string | undefined
+        let envelope: { rpcId?: string; payload?: { args?: { request?: unknown } } } | undefined
+        if (sealed) {
+          const accepted = await prepareSealedRequest(req, res, host.store, replay)
+          if (!accepted) return
+          authorization = req.headers.authorization
+          envelope = JSON.parse(await readAll(req)) as { rpcId?: string; payload?: { args?: { request?: unknown } } }
+        } else {
+          authorization = req.headers.authorization
+          envelope = JSON.parse(await readAll(req)) as typeof envelope
+        }
+        const bearer = /^Bearer (.+)$/u.exec(authorization ?? '')?.[1]
+        const caller = callerOf(host.store, bearer)
+        if (caller === undefined) { respond(res, 401, {}); return }
+        const args = envelope?.payload?.args?.request
+        let value: unknown
+        if (method === 'syncManifest') value = await host.engine.serveManifest(caller)
+        else if (method === 'syncPull') value = await host.engine.servePull(caller, args as never)
+        else if (method === 'syncPush') {
+          const request = args as { category: string; items: Array<Record<string, unknown>> }
+          host.pushes.push(request)
+          value = await host.engine.servePush(caller, request as never)
+        } else { respond(res, 404, {}); return }
+        respond(res, 200, { type: 'server-response', rpcId: envelope?.rpcId ?? 'x', result: { ok: true, value } })
+      } catch (error) {
+        respond(res, 200, {
+          type: 'server-response', rpcId: 'x',
+          result: { ok: false, error: { code: 'gateway/internal', message: error instanceof Error ? error.message : String(error) } },
+        })
+      }
+    })()
+  })
+  host.server = server
+  servers.push(server)
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(port, bind, () => { resolve() })
+  })
+}
+
+async function readAll(req: AsyncIterable<unknown>): Promise<string> {
+  const chunks: Buffer[] = []
+  for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+function respond(res: import('node:http').ServerResponse, status: number, value: object): void {
+  if (res.destroyed) return
+  res.writeHead(status, { 'content-type': 'application/json' })
+  res.end(JSON.stringify(value))
+}
+
+function callerOf(store: PairStore, bearer: string | undefined): string | undefined {
+  if (bearer === undefined) return undefined
+  for (const pair of store.listPairs()) {
+    const secret = store.secretFor(pair.deviceId)
+    if (secret !== undefined && verifyPairingToken(bearer, secret.tokenHash)) return pair.deviceId
+  }
+  return undefined
+}
+
+async function pair(a: Host, b: Host): Promise<void> {
+  const ai = a.store.identity()
+  const bi = b.store.identity()
+  await a.store.commitPair({
+    deviceId: bi.deviceId, name: 'B',
+    peerPublicKeys: { x25519: bi.keys.x25519Public, ed25519: bi.keys.ed25519Public },
+    nonce: 'integration', endpoints: [{ url: b.url, kind: 'lan' }], fingerprint: 'bbbb',
+  })
+  await b.store.commitPair({
+    deviceId: ai.deviceId, name: 'A',
+    peerPublicKeys: { x25519: ai.keys.x25519Public, ed25519: ai.keys.ed25519Public },
+    nonce: 'integration', endpoints: [{ url: a.url, kind: 'loopback' }], fingerprint: 'aaaa',
+  })
+}
+
+async function enable(host: Host, peer: string, categories: readonly SyncCategoryId[], withKeys = false): Promise<void> {
+  for (const category of categories) await host.engine.setMode(peer, category, 'both')
+  if (withKeys) await host.engine.setKeys(peer, true)
+}
+
+function keyOf(host: Host): string | undefined {
+  const record = host.credentials.records.get('llm-pi-ai/kilo') as { key?: string } | undefined
+  return record?.key
+}
+
+describe('two-host selective sync over sealed plain HTTP', () => {
+  it('pairs, syncs providers, encrypts keys, resolves conflicts, asks before deleting, and syncs groups/default', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await startHost(a, '127.0.0.1', 3197)
+    await startHost(b, '127.0.0.2', 3198)
+    await pair(a, b)
+    a.engine = engineFor(a)
+    b.engine = engineFor(b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    await a.engine.syncNow()
+
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { kilo: { apiKeyEnv: 'KILO_KEY' } } }
+    await a.engine.syncNow()
+    expect((b.settings.get('llm-pi-ai')?.providers as Record<string, unknown>).kilo).toEqual({ apiKeyEnv: 'KILO_KEY' })
+    expect(keyOf(b)).toBeUndefined()
+
+    a.credentials.records.set('llm-pi-ai/kilo', { kind: 'api-key', key: 'sk-live-test' })
+    await enable(a, bid, ['provider-keys'], true)
+    await enable(b, aid, ['provider-keys'], true)
+    await a.engine.syncNow()
+    expect(keyOf(b)).toBe('sk-live-test')
+    // Mock provider call: the transferred key is usable as a bearer credential.
+    const call = (key: string): Record<string, string> => ({ authorization: `Bearer ${key}` })
+    expect(call(keyOf(b)!)).toEqual({ authorization: 'Bearer sk-live-test' })
+    const keyPush = b.pushes.find(push => push.category === 'provider-keys')
+    expect(keyPush).toBeDefined()
+    expect(keyPush!.items[0]?.sealed).toBeDefined()
+    expect(keyPush!.items[0]?.value).toBeUndefined()
+    expect(JSON.stringify(keyPush)).not.toContain('sk-live-test')
+    // B received A's key push over a sealed request body.
+    expect(b.sawSealed).toBe(true)
+
+    // Concurrent edit of the same provider on both devices.
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { kilo: { apiKeyEnv: 'KILO_KEY', displayName: 'Mine' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { kilo: { apiKeyEnv: 'KILO_KEY', displayName: 'Theirs' } } }
+    await a.engine.syncNow()
+    const conflict = a.engine.listConflicts().find(entry => entry.itemId === 'kilo')
+    expect(conflict).toBeDefined()
+    await a.engine.resolveConflict(bid, conflict!.id, 'theirs')
+    expect((a.settings.get('llm-pi-ai')?.providers as Record<string, { displayName?: string }>).kilo?.displayName).toBe('Theirs')
+    await a.engine.syncNow()
+    expect(b.engine.listConflicts()).toHaveLength(0)
+
+    // Delete on A; B asks, and Keep pins it.
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: {} }
+    await a.engine.syncNow()
+    const pending = b.engine.listPending()
+    expect(pending).toHaveLength(1)
+    expect((b.settings.get('llm-pi-ai')?.providers as Record<string, unknown>).kilo).toBeDefined()
+    await b.engine.keepDeletion(aid, pending[0]!.id)
+    expect(b.engine.status().pins.map(pin => pin.itemId)).toContain('kilo')
+
+    // Model group + default model.
+    await enable(a, bid, ['groups', 'default-model'])
+    await enable(b, aid, ['groups', 'default-model'])
+    await a.engine.syncNow()
+    a.settings.namespaces.get('enpoi-orchestration')!.value = {
+      chains: { stable: { links: [{ provider: 'kilo', model: 'free/default' }] } },
+      catalogRules: {}, uiPreferences: {},
+    }
+    a.settings.namespaces.get('agent-default-model')!.value = { provider: 'kilo', model: 'free/other', chain: 'stable' }
+    await a.engine.syncNow()
+    expect((b.settings.get('enpoi-orchestration')?.chains as Record<string, unknown>).stable).toBeDefined()
+    expect(b.settings.get('agent-default-model')).toMatchObject({ provider: 'kilo', model: 'free/other', chain: 'stable' })
+
+    // Restart B's engine from disk and sync again: no duplication, no conflicts.
+    b.engine.dispose()
+    b.engine = engineFor(b)
+    await b.engine.syncNow()
+    const providers = b.settings.get('llm-pi-ai')?.providers as Record<string, unknown>
+    expect(Object.keys(providers).sort()).toEqual(['kilo'])
+    expect(b.engine.listConflicts()).toHaveLength(0)
+  }, 30_000)
+  it('syncs skills, MCP, plugin manifests, roles/councils/presets/tool groups, rules and settings over sealed HTTP', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    a.commandExists = command => command === 'node'
+    b.commandExists = () => false
+    const enabledBundles = new Map<string, boolean>([['alpha-bundle', false]])
+    let aBundleEnabled = false
+    a.bundles = {
+      async listBundles() { return [{ name: 'alpha-bundle', version: '1.0.0', source: 'alpha-bundle@1.0.0', enabled: aBundleEnabled, installed: true }] },
+      async installBundle() { return {} },
+      async setBundleEnabled() { return {} },
+    }
+    b.bundles = {
+      async listBundles() { return [{ name: 'alpha-bundle', version: '1.0.0', source: 'alpha-bundle@1.0.0', enabled: enabledBundles.get('alpha-bundle') === true, installed: true }] },
+      async installBundle() { return {} },
+      async setBundleEnabled(name, enabled) { enabledBundles.set(name, enabled); return {} },
+    }
+    await startHost(a, '127.0.0.1', 3197)
+    await startHost(b, '127.0.0.2', 3198)
+    await pair(a, b)
+    a.engine = engineFor(a)
+    b.engine = engineFor(b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+
+    const categories: SyncCategoryId[] = ['skills', 'plugins', 'mcp', 'roles', 'councils', 'presets', 'tool-groups', 'permissions', 'settings']
+    await enable(a, bid, categories)
+    await enable(b, aid, categories)
+
+    await a.engine.syncNow()
+    aBundleEnabled = true
+    mkdirSync(join(a.skillsRoot, 'remote-skill'), { recursive: true })
+    writeFileSync(join(a.skillsRoot, 'remote-skill', 'SKILL.md'), '---\nname: remote-skill\ndescription: Remote\n---\nHello\n')
+    writeFileSync(join(a.skillsRoot, 'remote-skill', 'blob.bin'), Buffer.from([0, 9, 8, 7]))
+    a.settings.namespaces.get('enpoi-orchestration')!.value = {
+      chains: {}, catalogRules: {}, uiPreferences: {},
+      mcpServers: {
+        remote: { serverName: 'remote', transport: 'streamable-http', url: 'https://example/mcp', headers: { Authorization: 'Bearer hidden', 'X-Plain': 'yes' } },
+        local: { serverName: 'local', transport: 'stdio', command: 'node', args: ['server.js'], cwd: '/tmp', env: { HOME: '/home/x' } },
+      },
+      capabilities: { mcp: { remote: true, local: true } },
+      roles: { designer: { label: 'Designer', model: { provider: 'kilo', model: 'free/design' } } },
+      personas: { keeper: { provider: 'kilo', model: 'free/keeper' } },
+      councils: { review: { maxRounds: 3 } },
+      toolGroups: { groups: { debug: { enabled: false } }, seats: { creator: { preAttach: ['debug'] } } },
+      permissions: { tools: { bash: 'allow' }, grants: { grant1: { id: 'grant1', tool: 'bash' } } },
+      parameters: { council: { maxRounds: 7 } },
+    }
+    a.settings.namespaces.set('agent-presets', { value: { default: 'orchestrator', selectedDefault: 'creator' }, revision: 0 })
+    a.settings.namespaces.set('ui-theme', { value: { preference: 'light', remote: { enabled: true } }, revision: 0 })
+    await a.engine.syncNow()
+    await new Promise(resolve => setTimeout(resolve, 100))
+
+    expect(readFileSync(join(b.skillsRoot, 'remote-skill', 'SKILL.md'), 'utf8')).toContain('Hello')
+    expect([...readFileSync(join(b.skillsRoot, 'remote-skill', 'blob.bin'))]).toEqual([0, 9, 8, 7])
+    expect(enabledBundles.get('alpha-bundle')).toBe(true)
+    const bOrch = b.settings.get('enpoi-orchestration')!
+    const bServers = bOrch.mcpServers as Record<string, Record<string, unknown>>
+    const bHeaders = bServers.remote?.headers as Record<string, string>
+    expect(bServers.remote?.url).toBe('https://example/mcp')
+    expect(bHeaders.Authorization).toBeUndefined()
+    expect(bServers.local?.command).toBe('')
+    expect(bServers.local?.enabled).toBe(false)
+    expect((bOrch.roles as Record<string, unknown>).designer).toMatchObject({ label: 'Designer' })
+    expect((bOrch.personas as Record<string, unknown>).keeper).toMatchObject({ model: 'free/keeper' })
+    expect((bOrch.councils as Record<string, unknown>).review).toEqual({ maxRounds: 3 })
+    expect((bOrch.toolGroups as { groups: Record<string, unknown> }).groups.debug).toEqual({ enabled: false })
+    expect((bOrch.permissions as { tools: Record<string, string> }).tools.bash).toBe('allow')
+    expect((bOrch.permissions as { grants?: unknown }).grants).toBeUndefined()
+    expect((bOrch.parameters as { council: { maxRounds: number } }).council.maxRounds).toBe(7)
+    expect(b.settings.get('agent-presets')?.selectedDefault).toBe('creator')
+    expect(b.settings.get('ui-theme')).toEqual({ preference: 'light' })
+
+    await enable(a, bid, ['permissions'])
+    await enable(b, aid, ['permissions'])
+    await a.engine.setGrants(bid, true)
+    await b.engine.setGrants(aid, true)
+    await a.engine.syncNow()
+    expect((b.settings.get('enpoi-orchestration')!.permissions as { grants?: Record<string, unknown> }).grants).toEqual({ grant1: { id: 'grant1', tool: 'bash' } })
+
+    rmSync(join(a.skillsRoot, 'remote-skill'), { recursive: true, force: true })
+    await a.engine.syncNow()
+    const pending = b.engine.listPending()
+    expect(pending.some(entry => entry.category === 'skills')).toBe(true)
+    await b.engine.applyDeletion(aid, pending.find(entry => entry.category === 'skills')!.id)
+    expect(() => readFileSync(join(b.skillsRoot, 'remote-skill', 'SKILL.md'))).toThrow()
+  }, 30_000)
+
+})

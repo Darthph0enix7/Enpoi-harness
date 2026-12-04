@@ -517,6 +517,26 @@ Host service backing the generated `ctx.remote.peer` namespace.
 @Remote('handshake') handshake(request: PeerHandshakeRequest): PeerHandshakeValue
 
 /**
+ * `sync.manifest`: per-category hashes and version vectors.
+ * @returns the manifest for the authenticated paired device.
+ */
+@Remote('syncManifest') async syncManifest(): Promise<SyncManifest>
+
+/**
+ * `sync.pull`: values for requested ids (keys nested-AEAD sealed).
+ * @param request - category and item ids the peer asked for.
+ * @returns the requested values and their vectors.
+ */
+@Remote('syncPull') async syncPull(request: SyncPullRequest): Promise<SyncPullValue>
+
+/**
+ * `sync.push`: apply incoming items and answer one outcome per id.
+ * @param request - category and items the peer pushed.
+ * @returns one outcome per pushed id.
+ */
+@Remote('syncPush') async syncPush(request: SyncPushRequest): Promise<SyncPushValue>
+
+/**
  * Read the aggregate execution state for one paired Session. The host's
  * `session.executionState` latch wins when it answers (`source:'host-latch'`);
  * a cold Session or a host without that call keeps the derived fold.

@@ -97,9 +97,9 @@ describe('tool-inventory fixtures', () => {
     }
   })
 
-  it('pins the shipped pre-attach intent: creator trio on the creator seat alone, debug detached', () => {
+  it('pins the shipped pre-attach intent: creator trio and connections on the creator seat alone, debug detached', () => {
     const catalog = resolveToolGroups(undefined)
-    expect(preAttachFor(catalog, 'creator')).toEqual(['creator'])
+    expect(preAttachFor(catalog, 'creator').sort()).toEqual(['connections', 'creator'])
     for (const seat of ['orchestrator', 'sysadmin', 'broker', 'skeptic', 'default']) {
       expect(preAttachFor(catalog, seat), `${seat} must not pre-attach a family`).toEqual([])
     }

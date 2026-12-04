@@ -20,6 +20,8 @@ import { RemoteConnectionSettings } from './RemoteConnectionSettings.tsx'
 import { PairingApproval } from './pairing-approval.ts'
 import { ConnectionsPairs } from './ConnectionsPairs.tsx'
 import { ConnectionsPendingToast } from './ConnectionsPendingToast.tsx'
+import { ConnectionsSyncController, type ConnectionsSyncApi } from './sync-controller.ts'
+import { ConnectionsSync } from './ConnectionsSync.tsx'
 import { de as connectionsDe, en as connectionsEn, es as connectionsEs, fr as connectionsFr, ja as connectionsJa, pt as connectionsPt, ru as connectionsRu, zh as connectionsZh, type ConnectionsLocaleKey } from './connections-locales.ts'
 import { requestsResource } from './pairing-resource.ts'
 import { PairingToast, type PairingInjected } from './PairingRequests.tsx'
@@ -59,6 +61,8 @@ export async function apply(ctx: Context): Promise<void> {
   ctx.inject(['remote.remoteConnection', 'remote.connections'], (scope) => {
     const controller = new RemoteConnectionController(scope.remote.remoteConnection)
     const connectionsApi = lazyConnections(() => (scope.remote as unknown as { connections?: ConnectionsApi }).connections)
+    const syncApi = lazySync(() => (scope.remote as unknown as { connections?: ConnectionsSyncApi }).connections)
+    const sync = new ConnectionsSyncController(syncApi)
     const device = new ConnectionsController(connectionsApi ?? { status: async () => ({ ok: false, error: { code: 'connections/unavailable', message: 'unavailable' } } as never), setRemote: async () => ({ ok: false, error: { code: 'connections/unavailable', message: 'unavailable' } } as never) }, true)
     let loginAddress: string | null = null
     const link = new LoginLinkController(scope.remote.remoteConnection, writeClipboard,
@@ -70,6 +74,9 @@ export async function apply(ctx: Context): Promise<void> {
     scope.effect(() => scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
       name: 'settings.connections.pairs', id: 'connections-pairs', locale: 'connections', inject: () => pairsFace,
     }, ConnectionsPairs)), 'connections: p1 slot')
+    scope.effect(() => scope.slots.inject('settings.connections.sync', () => scope.slots.register({
+      name: 'settings.connections.sync', id: 'connections-sync', locale: 'connections', inject: () => sync.inject(),
+    }, ConnectionsSync)), 'connections: sync slot')
     const approval = new PairingApproval(scope.remote.remoteConnection, id => pairing.confirmed(id))
     const pairingFace = (): PairingInjected => ({
       hooks: { approval: approval.state },
@@ -84,7 +91,7 @@ export async function apply(ctx: Context): Promise<void> {
       ...invitationFace, ...linkFace, ...approvalFace, ...deviceFace, ...pairsFace,
       hooks: { ...invitationFace.hooks, ...linkFace.hooks, ...approvalFace.hooks, ...deviceFace.hooks, ...pairsFace.hooks },
     }
-    scope.effect(() => () => { controller.dispose(); device.dispose() }, 'remote-connection: invitation lifetime')
+    scope.effect(() => () => { controller.dispose(); device.dispose(); sync.dispose() }, 'remote-connection: invitation lifetime')
     scope.effect(() => () => link.dispose(), 'remote-connection: login link')
     scope.effect(() => controller.store.subscribe(() => {
       const deployment = controller.store.getSnapshot().deployment
@@ -103,7 +110,7 @@ export async function apply(ctx: Context): Promise<void> {
         'settings.remoteConnection.content': { kind: 'single', scope: 'root', inject: face },
         'settings.remoteConnection.extensions': { kind: 'list', scope: 'root', inject: face },
         'settings.connections.pairs': { kind: 'list', scope: 'root', inject: pairsFace },
-        'settings.connections.sync': { kind: 'list', scope: 'root', inject: {} },
+        'settings.connections.sync': { kind: 'list', scope: 'root', inject: sync.inject() },
       },
     }, RemoteConnectionSettings))
     scope.slots.inject('settings.remoteConnection.content', () => scope.slots.register({
@@ -125,6 +132,34 @@ export async function apply(ctx: Context): Promise<void> {
     })
     void controller.load()
   })
+}
+
+/** Resolve the sync half of the `connections` namespace on each call. */
+function lazySync(resolve: () => ConnectionsSyncApi | undefined): ConnectionsSyncApi {
+  const unavailable = { ok: false as const, error: { code: 'connections/unavailable', message: 'Connections sync is not available from this Host.' } }
+  const call = async <T>(run: (api: ConnectionsSyncApi) => Promise<T>): Promise<T> => {
+    try {
+      const api = resolve()
+      if (api === undefined) return unavailable as T
+      return await run(api)
+    } catch { return unavailable as T }
+  }
+  return {
+    'sync.status': () => call(api => api['sync.status']()),
+    'sync.setMode': request => call(api => api['sync.setMode'](request)),
+    'sync.setKeys': request => call(api => api['sync.setKeys'](request)),
+    'sync.setGrants': request => call(api => api['sync.setGrants'](request)),
+    'sync.pin': request => call(api => api['sync.pin'](request)),
+    'sync.unpin': request => call(api => api['sync.unpin'](request)),
+    'sync.pins': () => call(api => api['sync.pins']()),
+    'sync.conflicts': request => call(api => api['sync.conflicts'](request)),
+    'sync.resolve': request => call(api => api['sync.resolve'](request)),
+    'sync.pending': request => call(api => api['sync.pending'](request)),
+    'sync.applyDeletion': request => call(api => api['sync.applyDeletion'](request)),
+    'sync.keepDeletion': request => call(api => api['sync.keepDeletion'](request)),
+    'sync.now': request => call(api => api['sync.now'](request)),
+    'sync.log': () => call(api => api['sync.log']()),
+  }
 }
 
 /** Resolve the `connections` namespace on each call; the remotes assembly may mount it after this package. */

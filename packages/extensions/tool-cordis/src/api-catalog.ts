@@ -3053,6 +3053,24 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['{@link RemoteError} `peer/forbidden` (`reason: \'unauthorized\'`) when credentials fail or `device` does not match the authenticated pairing, `gateway/bad-request` when the request is absent or not an object, `peer/version-skew` on protocol divergence.'],
       },
       {
+        signature: '@Remote(\'syncManifest\') async syncManifest(): Promise<SyncManifest>',
+        description: '`sync.manifest`: per-category hashes and version vectors.',
+        parameters: [],
+        returns: 'the manifest for the authenticated paired device.',
+      },
+      {
+        signature: '@Remote(\'syncPull\') async syncPull(request: SyncPullRequest): Promise<SyncPullValue>',
+        description: '`sync.pull`: values for requested ids (keys nested-AEAD sealed).',
+        parameters: [{ name: 'request', description: 'category and item ids the peer asked for.' }],
+        returns: 'the requested values and their vectors.',
+      },
+      {
+        signature: '@Remote(\'syncPush\') async syncPush(request: SyncPushRequest): Promise<SyncPushValue>',
+        description: '`sync.push`: apply incoming items and answer one outcome per id.',
+        parameters: [{ name: 'request', description: 'category and items the peer pushed.' }],
+        returns: 'one outcome per pushed id.',
+      },
+      {
         signature: '@Remote(\'state\') async state(request: PeerStateRequest): Promise<PeerStateValue>',
         description: 'Read the aggregate execution state for one paired Session. The host\'s `session.executionState` latch wins when it answers (`source:\'host-latch\'`); a cold Session or a host without that call keeps the derived fold.',
         parameters: [{ name: 'request', description: 'resolved target.' }],
@@ -11121,6 +11139,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type ScopeKey = object;',
   },
   {
+    name: 'SealedValue',
+    declaration: 'export interface SealedValue {\n    readonly v: 1;\n    readonly nonce: string;\n    readonly ts: number;\n    readonly ciphertext: string;\n}',
+  },
+  {
     name: 'SearchFileMatches',
     declaration: 'export interface SearchFileMatches {\n    path: string;\n    matches: SearchLineMatch[];\n}',
   },
@@ -12577,6 +12599,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SurfaceSnapshot {\n    readonly generation: number;\n    readonly tree: readonly SerializedNode[] | null;\n}',
   },
   {
+    name: 'SyncCategoryId',
+    declaration: 'export type SyncCategoryId = typeof SYNC_CATEGORIES[number];',
+  },
+  {
     name: 'SyncedConfig',
     declaration: 'export type SyncedConfig<C> = {\n    readonly [K in keyof C as NonNullable<C[K]> extends Volatile<unknown> ? K : never]-?: NonNullable<C[K]> extends Volatile<infer V> ? SyncedConfigRef<V | undefined> : never;\n};',
   },
@@ -12587,6 +12613,50 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SyncedConfigValues',
     declaration: 'export type SyncedConfigValues = {\n    readonly [field: string]: JsonValue;\n};',
+  },
+  {
+    name: 'SyncJson',
+    declaration: 'export type SyncJson = string | number | boolean | null | readonly SyncJson[] | {\n    readonly [key: string]: SyncJson;\n};',
+  },
+  {
+    name: 'SyncManifest',
+    declaration: 'export interface SyncManifest {\n    readonly deviceId: string;\n    readonly categories: readonly SyncManifestCategory[];\n}',
+  },
+  {
+    name: 'SyncManifestCategory',
+    declaration: 'export interface SyncManifestCategory {\n    readonly category: SyncCategoryId;\n    readonly mode: SyncMode;\n    readonly items: readonly SyncManifestItem[];\n}',
+  },
+  {
+    name: 'SyncManifestItem',
+    declaration: 'export interface SyncManifestItem {\n    readonly id: string;\n    readonly hash: string;\n    readonly vector: VersionVector;\n    readonly deleted?: boolean;\n}',
+  },
+  {
+    name: 'SyncMode',
+    declaration: 'export type SyncMode = \'off\' | \'send\' | \'receive\' | \'both\';',
+  },
+  {
+    name: 'SyncPullRequest',
+    declaration: 'export interface SyncPullRequest {\n    readonly category: SyncCategoryId;\n    readonly ids: readonly string[];\n}',
+  },
+  {
+    name: 'SyncPullValue',
+    declaration: 'export interface SyncPullValue {\n    readonly category: SyncCategoryId;\n    readonly items: readonly SyncWireItem[];\n}',
+  },
+  {
+    name: 'SyncPushRequest',
+    declaration: 'export interface SyncPushRequest {\n    readonly category: SyncCategoryId;\n    readonly items: readonly SyncWireItem[];\n}',
+  },
+  {
+    name: 'SyncPushResult',
+    declaration: 'export interface SyncPushResult {\n    readonly id: string;\n    readonly outcome: \'applied\' | \'ignored\' | \'pinned\' | \'conflict\' | \'pending\' | \'error\';\n    readonly vector?: VersionVector;\n    readonly hash?: string;\n    readonly theirs?: SyncJson;\n}',
+  },
+  {
+    name: 'SyncPushValue',
+    declaration: 'export interface SyncPushValue {\n    readonly category: SyncCategoryId;\n    readonly results: readonly SyncPushResult[];\n}',
+  },
+  {
+    name: 'SyncWireItem',
+    declaration: 'export interface SyncWireItem {\n    readonly id: string;\n    readonly hash: string;\n    readonly vector: VersionVector;\n    readonly deleted?: boolean;\n    readonly value?: SyncJson;\n    readonly sealed?: SealedValue;\n}',
   },
   {
     name: 'SystemMessage',
@@ -13211,6 +13281,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'VerifiedWebhookDelivery',
     declaration: 'export interface VerifiedWebhookDelivery<K extends string = string> {\n    readonly kind: K;\n    readonly source: WebhookSourceId;\n    readonly deliveryId: WebhookDeliveryId;\n    readonly event: WebhookEventOf<K>;\n    readonly receivedAt: number;\n}',
+  },
+  {
+    name: 'VersionVector',
+    declaration: 'export type VersionVector = Readonly<Record<string, number>>;',
   },
   {
     name: 'ViewerPluginAccess',

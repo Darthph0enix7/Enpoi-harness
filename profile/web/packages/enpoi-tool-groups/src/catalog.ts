@@ -232,6 +232,24 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     members: ['cordis_inspect', 'plugin_manager'],
   },
   {
+    id: 'connections',
+    label: 'Connections & sync',
+    purpose: 'pair devices, inspect connections, and drive selective sync',
+    mode: 'on-demand',
+    // The creator owns the connections surface by default. `seats` keeps it out
+    // of the other main seats' menus until an operator explicitly assigns it by
+    // clearing `seats` and adding the group to that seat's `preAttach`.
+    preAttach: ['creator'],
+    seats: ['creator'],
+    enabled: true,
+    members: [
+      'connections_status', 'connections_invite', 'connections_join', 'connections_pending',
+      'connections_accept', 'connections_deny', 'connections_remove', 'connections_rename',
+      'connections_sync_status', 'connections_sync_set', 'connections_sync_now',
+      'connections_sync_resolve', 'connections_remote_set',
+    ],
+  },
+  {
     id: 'automation',
     label: 'Automation tasks',
     purpose: 'create, list, view, and edit Host-wide scheduled tasks',

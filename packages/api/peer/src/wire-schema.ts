@@ -291,6 +291,89 @@ const EVENT_RECORD_FIELDS: readonly PeerWireFieldDescriptor[] = [
  */
 export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
   {
+    method: 'peer.syncManifest',
+    mode: 'unary',
+    requestOptional: true,
+    request: [],
+    response: [
+      { name: 'deviceId', type: 'string' },
+      {
+        name: 'categories',
+        type: 'array',
+        fields: [
+          { name: 'category', type: 'string' },
+          { name: 'mode', type: '"off" | "send" | "receive" | "both"' },
+          {
+            name: 'items',
+            type: 'array',
+            fields: [
+              { name: 'id', type: 'string' },
+              { name: 'hash', type: 'string' },
+              { name: 'vector', type: 'Record<string, number>' },
+              { name: 'deleted', type: 'boolean', optional: true },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+  {
+    method: 'peer.syncPull',
+    mode: 'unary',
+    request: [
+      { name: 'category', type: 'string' },
+      { name: 'ids', type: 'string[]' },
+    ],
+    response: [
+      { name: 'category', type: 'string' },
+      {
+        name: 'items',
+        type: 'array',
+        fields: [
+          { name: 'id', type: 'string' },
+          { name: 'hash', type: 'string' },
+          { name: 'vector', type: 'Record<string, number>' },
+          { name: 'deleted', type: 'boolean', optional: true },
+          { name: 'value', type: 'unknown', optional: true },
+          { name: 'sealed', type: 'object', optional: true },
+        ],
+      },
+    ],
+  },
+  {
+    method: 'peer.syncPush',
+    mode: 'unary',
+    request: [
+      { name: 'category', type: 'string' },
+      {
+        name: 'items',
+        type: 'array',
+        fields: [
+          { name: 'id', type: 'string' },
+          { name: 'hash', type: 'string' },
+          { name: 'vector', type: 'Record<string, number>' },
+          { name: 'deleted', type: 'boolean', optional: true },
+          { name: 'value', type: 'unknown', optional: true },
+          { name: 'sealed', type: 'object', optional: true },
+        ],
+      },
+    ],
+    response: [
+      { name: 'category', type: 'string' },
+      {
+        name: 'results',
+        type: 'array',
+        fields: [
+          { name: 'id', type: 'string' },
+          { name: 'outcome', type: 'string' },
+          { name: 'vector', type: 'Record<string, number>', optional: true },
+          { name: 'hash', type: 'string', optional: true },
+          { name: 'theirs', type: 'unknown', optional: true },
+        ],
+      },
+    ],
+  },
+  {
     method: 'peer.answer',
     mode: 'unary',
     request: [
