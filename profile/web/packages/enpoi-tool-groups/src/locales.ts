@@ -64,6 +64,8 @@ export const zh = {
   'group.debug.purpose': '会话日志、事件轨迹与诊断检查',
   'group.creator.label': '创建者（harness 编写）',
   'group.creator.purpose': '检查并管理 harness 插件组合',
+  'group.connections.label': '连接与同步',
+  'group.connections.purpose': '配对设备、查看连接并驱动选择性同步',
 } satisfies Record<string, string>
 
 /** The tool-group text key union. */
@@ -97,6 +99,8 @@ export const en = {
   'group.debug.purpose': 'session log, event trace, and diagnostics inspection',
   'group.creator.label': 'Creator (harness authoring)',
   'group.creator.purpose': 'inspect and manage the harness plugin composition',
+  'group.connections.label': 'Connections & sync',
+  'group.connections.purpose': 'pair devices, inspect connections, and drive selective sync',
 } satisfies Record<ToolGroupTextKey, string>
 
 /** Shipped group copy by locale; a group without a dictionary entry keeps its code copy. */

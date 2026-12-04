@@ -11,6 +11,13 @@ const DEBUG = ['diagnostics_report', 'session_debug', 'session_event_trace', 'se
 const RECALL = ['session_event_read', 'session_event_search', 'session_search']
 const CORE = ['read', 'write', 'edit', 'bash', 'glob', 'grep', 'subagent']
 const CREATOR = ['cordis_inspect', 'plugin_manager']
+const CONNECTIONS = [
+  'connections_status', 'connections_invite', 'connections_join', 'connections_pending',
+  'connections_accept', 'connections_deny', 'connections_remove', 'connections_rename',
+  'connections_sync_status', 'connections_sync_set', 'connections_sync_now',
+  'connections_sync_resolve', 'connections_remote_set',
+]
+const ON_DEMAND = [...PEER, ...DEBUG, ...CREATOR, ...CONNECTIONS]
 
 /**
  * Every tool `enpoi-peer-bridge` registers, read from its keyless source (no
@@ -178,9 +185,9 @@ function mount(options: {
 const EXEC = (agent: any) => ({ agent, signal: new AbortController().signal })
 
 describe('tool-group catalog', () => {
-  it('ships peer, debug, and creator as the only on-demand groups and keeps every other family static', () => {
+  it('ships peer, debug, creator, and connections as the only on-demand groups and keeps every other family static', () => {
     const onDemand = SHIPPED_TOOL_GROUPS.filter(group => group.mode === 'on-demand').map(group => group.id)
-    expect(onDemand).toEqual(['peer', 'debug', 'creator'])
+    expect(onDemand).toEqual(['peer', 'debug', 'creator', 'connections'])
     const byId = new Map(SHIPPED_TOOL_GROUPS.map(group => [group.id, group]))
     expect(byId.get('peer')?.members).toEqual(PEER)
     expect(byId.get('debug')?.members).toEqual(DEBUG)
@@ -191,6 +198,10 @@ describe('tool-group catalog', () => {
     expect(byId.get('recall')?.seats).toBeUndefined()
     expect(byId.get('recall')?.enabled).toBe(true)
     expect(byId.get('creator')?.members).toEqual(CREATOR)
+    expect(byId.get('connections')?.members).toEqual(CONNECTIONS)
+    expect(byId.get('connections')?.mode).toBe('on-demand')
+    expect(byId.get('connections')?.seats).toEqual(['creator'])
+    expect(byId.get('connections')?.preAttach).toEqual(['creator'])
     // The Creator authoring family is static and seat-restricted, so it is
     // always presented to the creator and never to the other seats; peer and
     // debug stay detached so every other fresh session starts with the base surface.
@@ -249,10 +260,11 @@ describe('tool-group catalog', () => {
 
   it('denies exactly the on-demand members that are not attached and never a static member', () => {
     const catalog = catalogWith()
-    expect(denyNames(catalog, new Set()).sort()).toEqual([...PEER, ...DEBUG, ...CREATOR].sort())
-    expect(denyNames(catalog, new Set(['peer'])).sort()).toEqual([...DEBUG, ...CREATOR].sort())
-    expect(denyNames(catalog, new Set(['peer', 'debug']))).toEqual([...CREATOR])
-    expect(denyNames(catalog, new Set(['peer', 'debug', 'creator']))).toEqual([])
+    expect(denyNames(catalog, new Set()).sort()).toEqual(ON_DEMAND.slice().sort())
+    expect(denyNames(catalog, new Set(['peer'])).sort()).toEqual([...DEBUG, ...CREATOR, ...CONNECTIONS].sort())
+    expect(denyNames(catalog, new Set(['peer', 'debug']))).toEqual([...CREATOR, ...CONNECTIONS])
+    expect(denyNames(catalog, new Set(['peer', 'debug', 'creator']))).toEqual([...CONNECTIONS])
+    expect(denyNames(catalog, new Set(['peer', 'debug', 'creator', 'connections']))).toEqual([])
     const all = denyNames(catalog, new Set())
     for (const name of CORE) expect(all).not.toContain(name)
     // `run_code` is the PTC transport, never a group member.
@@ -282,7 +294,7 @@ describe('tool-group catalog', () => {
   it('always denies a disabled group, attached or not', () => {
     const catalog = catalogWith({ toolGroups: { groups: { peer: { enabled: false } } } })
     expect(denyNames(catalog, new Set(['peer']))).toContain('peer_ask')
-    expect(denyNames(catalog, new Set(['peer', 'debug'])).sort()).toEqual([...PEER, ...CREATOR].sort())
+    expect(denyNames(catalog, new Set(['peer', 'debug'])).sort()).toEqual([...PEER, ...CREATOR, ...CONNECTIONS].sort())
   })
 
   it('refuses attach for a disabled group with a reason', () => {
@@ -323,18 +335,18 @@ describe('tool-group catalog', () => {
     if (!absent.ok) expect(absent.reason).toContain('not attached')
   })
 
-  it('pre-attaches the creator trio to the creator seat alone and leaves debug detached', () => {
+  it('pre-attaches the creator trio and connections to the creator seat alone and leaves debug detached', () => {
     const fresh = catalogWith()
     for (const seat of ['orchestrator', 'sysadmin', 'broker', 'skeptic', 'fixer', 'default']) {
       expect(preAttachFor(fresh, seat), seat).toEqual([])
     }
-    expect(preAttachFor(fresh, 'creator')).toEqual(['creator'])
+    expect(preAttachFor(fresh, 'creator')).toEqual(['creator', 'connections'])
     expect(fresh.byId.get('debug')?.preAttach).toEqual([])
     // An explicit operator override still wins, including an empty one.
     const overridden = catalogWith({ toolGroups: { seats: { creator: { preAttach: ['debug'] } } } })
-    expect(preAttachFor(overridden, 'creator')).toEqual(['debug', 'creator'])
+    expect(preAttachFor(overridden, 'creator')).toEqual(['debug', 'creator', 'connections'])
     const emptied = catalogWith({ toolGroups: { seats: { creator: { preAttach: [] } } } })
-    expect(preAttachFor(emptied, 'creator')).toEqual(['creator'])
+    expect(preAttachFor(emptied, 'creator')).toEqual(['creator', 'connections'])
     expect(preAttachFor(emptied, 'orchestrator')).toEqual([])
   })
 
@@ -343,7 +355,7 @@ describe('tool-group catalog', () => {
     expect(preAttachFor(catalog, 'sysadmin')).toEqual(['peer'])
     expect(preAttachFor(catalog, 'orchestrator')).toEqual([])
     expect(preAttachFor(catalog, 'default')).toEqual([])
-    expect(preAttachFor(catalog, 'creator')).toEqual(['creator'])
+    expect(preAttachFor(catalog, 'creator')).toEqual(['creator', 'connections'])
     // A disabled group can never be pre-attached.
     const disabled = catalogWith({
       toolGroups: { groups: { debug: { enabled: false } }, seats: { sysadmin: { preAttach: ['debug'] } } },
@@ -522,7 +534,7 @@ describe('tool-group operator overrides', () => {
         seats: { creator: { preAttach: ['house'] } },
       },
     }, { roster: ROSTER })
-    expect(preAttachFor(seated, 'creator')).toEqual(['creator', 'house'])
+    expect(preAttachFor(seated, 'creator')).toEqual(['creator', 'connections', 'house'])
     expect(preAttachFor(seated, 'orchestrator')).toEqual([])
   })
 
@@ -540,7 +552,7 @@ describe('tool-group operator overrides', () => {
     const locked = catalog.byId.get('locked')!
     expect(groupVisibleTo(locked, 'creator')).toBe(true)
     expect(groupVisibleTo(locked, 'orchestrator')).toBe(false)
-    expect(preAttachFor(catalog, 'creator')).toEqual(['creator'])
+    expect(preAttachFor(catalog, 'creator')).toEqual(['creator', 'connections'])
   })
 
   it('ignores a malformed custom group with a warning instead of half-applying it', () => {
@@ -650,7 +662,7 @@ describe('tool_groups plugin', () => {
     expect(installer.calls).toHaveLength(1)
     // Nothing pre-attaches: all three on-demand families start denied, so a
     // fresh session's durable attached set is empty.
-    expect(installer.live()?.sort()).toEqual([...PEER, ...DEBUG, ...CREATOR].sort())
+    expect(installer.live()?.sort()).toEqual(ON_DEMAND.slice().sort())
     for (const name of CORE) expect(installer.live()).not.toContain(name)
   })
 
@@ -661,7 +673,7 @@ describe('tool_groups plugin', () => {
       if (type === 'tool-groups/change') projections.set('session-1', data.attached)
     })
     ctx.fire('agent/created', { agent, source: 'fresh' })
-    expect(installer.live()?.sort()).toEqual([...PEER, ...DEBUG, ...CREATOR].sort())
+    expect(installer.live()?.sort()).toEqual(ON_DEMAND.slice().sort())
 
     const attached = await tool.execute({ action: 'attach', group: 'peer' }, EXEC(agent))
     expect(attached.ok).toBe(true)
@@ -671,21 +683,21 @@ describe('tool_groups plugin', () => {
     expect(agent.appended[0].data).toEqual({ attached: ['peer'] })
     expect(agent.appended[0].opts).toEqual({ ignorable: true })
     // The filter does not change mid-turn: the current request's catalog stays.
-    expect(installer.live()?.sort()).toEqual([...PEER, ...DEBUG, ...CREATOR].sort())
+    expect(installer.live()?.sort()).toEqual(ON_DEMAND.slice().sort())
     // The menu names the pending change instead of claiming it is live.
     expect(menu.text({ scope: agent })).toContain('attached — applies from the next turn')
 
     // The projection drive committed the event; turn/end applies it. The
     // creator-only group is unattachable here, so its members stay denied.
     ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn: 1 } })
-    expect(installer.live()?.sort()).toEqual([...DEBUG, ...CREATOR].sort())
+    expect(installer.live()?.sort()).toEqual([...DEBUG, ...CREATOR, ...CONNECTIONS].sort())
 
     // Detaching the attached peer group restores all three base denies.
     const detached = await tool.execute({ action: 'detach', group: 'peer' }, EXEC(agent))
     expect(detached.ok).toBe(true)
     expect(detached.attached).toEqual([])
     ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn: 2 } })
-    expect(installer.live()?.sort()).toEqual([...PEER, ...DEBUG, ...CREATOR].sort())
+    expect(installer.live()?.sort()).toEqual(ON_DEMAND.slice().sort())
   })
 
   it('keeps peer_sessions inside the peer lifecycle: hidden, pending, callable, hidden again', async () => {
@@ -737,7 +749,7 @@ describe('tool_groups plugin', () => {
     expect(installer.live()?.sort()).toEqual([...PEER, ...DEBUG].sort())
     await tool.execute({ action: 'attach', group: 'peer' }, EXEC(agent))
     const attached = await tool.execute({ action: 'attach', group: 'debug' }, EXEC(agent))
-    expect(attached.attached).toEqual(['peer', 'debug', 'creator'])
+    expect(attached.attached).toEqual(['peer', 'debug', 'creator', 'connections'])
     ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn: 1 } })
     expect(installer.calls[0].disposed).toBe(true)
     expect(installer.live()).toBeNull()
@@ -769,12 +781,12 @@ describe('tool_groups plugin', () => {
     const first = mount({ projections })
     const agent = fakeAgent('resumed')
     first.ctx.fire('agent/created', { agent, source: 'resume' })
-    expect(first.installer.live()?.sort()).toEqual([...PEER, ...DEBUG, ...CREATOR].sort())
+    expect(first.installer.live()?.sort()).toEqual(ON_DEMAND.slice().sort())
     projections.set('resumed', ['peer'])
     const second = mount({ projections })
     const secondInstaller = second.installer
     second.ctx.fire('agent/created', { agent, source: 'resume' })
-    expect(secondInstaller.live()?.sort()).toEqual([...DEBUG, ...CREATOR].sort())
+    expect(secondInstaller.live()?.sort()).toEqual([...DEBUG, ...CREATOR, ...CONNECTIONS].sort())
   })
 
   it('lists every enabled on-demand group with members and state, and renders the menu', async () => {
@@ -811,9 +823,10 @@ describe('tool_groups plugin', () => {
     expect(installer.live()?.sort()).toEqual([...PEER, ...DEBUG].sort())
 
     const listed = await tool.execute({ action: 'list' }, EXEC(agent))
-    expect(listed.groups.map((group: any) => group.id)).toEqual(['peer', 'debug', 'creator'])
+    expect(listed.groups.map((group: any) => group.id)).toEqual(['peer', 'debug', 'creator', 'connections'])
     expect(listed.groups.find((group: any) => group.id === 'creator')?.attached).toBe(true)
-    expect(listed.groups.filter((group: any) => group.id !== 'creator').every((group: any) => group.attached === false)).toBe(true)
+    expect(listed.groups.find((group: any) => group.id === 'connections')?.attached).toBe(true)
+    expect(listed.groups.filter((group: any) => group.id !== 'creator' && group.id !== 'connections').every((group: any) => group.attached === false)).toBe(true)
 
     const detached = await tool.execute({ action: 'detach', group: 'creator' }, EXEC(agent))
     expect(detached.ok).toBe(true)
@@ -897,7 +910,7 @@ describe('tool_groups plugin', () => {
     const { logs } = mount()
     expect(logs.some(line => line.includes('[enpoi-tool-groups] mounted')
       && line.includes('seat=orchestrator')
-      && line.includes('on-demand: peer, debug, creator'))).toBe(true)
+      && line.includes('on-demand: peer, debug, creator, connections'))).toBe(true)
   })
 
   it('applies an operator membership override through the mount, warning once for the unknown name', async () => {
@@ -946,7 +959,7 @@ describe('tool_groups plugin', () => {
     expect(attached.attached).toEqual(['house'])
     ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn: 1 } })
     expect(installer.live()).not.toContain('house_tool')
-    expect(installer.live()?.sort()).toEqual([...PEER, ...DEBUG, ...CREATOR].sort())
+    expect(installer.live()?.sort()).toEqual(ON_DEMAND.slice().sort())
 
     const detached = await tool.execute({ action: 'detach', group: 'house' }, EXEC(agent))
     expect(detached.ok).toBe(true)
@@ -1110,7 +1123,7 @@ describe('tool_groups per-action policy', () => {
     const { ctx, installer } = mount({ document: { toolGroups: { seats: { broker: { preAttach: ['debug'] } } } } })
     const broker = fakeAgent('child-3', undefined, 'council broker: 1 question (epoch 1)')
     ctx.fire('agent/created', { agent: broker, source: 'fresh' })
-    expect(installer.live()?.sort()).toEqual([...PEER, ...CREATOR].sort())
+    expect(installer.live()?.sort()).toEqual([...PEER, ...CREATOR, ...CONNECTIONS].sort())
     expect(installer.live()).not.toContain('session_search')
   })
 
@@ -1118,7 +1131,7 @@ describe('tool_groups per-action policy', () => {
     const { ctx, installer } = mount({ document: { toolGroups: { seats: { broker: { preAttach: ['debug'] } } } } })
     const debater = fakeAgent('child-4', undefined, 'roundtable seat: skeptic')
     ctx.fire('agent/created', { agent: debater, source: 'fresh' })
-    expect(installer.live()?.sort()).toEqual([...PEER, ...DEBUG, ...CREATOR].sort())
+    expect(installer.live()?.sort()).toEqual(ON_DEMAND.slice().sort())
   })
 })
 

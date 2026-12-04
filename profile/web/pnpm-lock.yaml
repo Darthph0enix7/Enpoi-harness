@@ -50,6 +50,9 @@ importers:
       dsh-enpoi-connections:
         specifier: workspace:*
         version: link:packages/enpoi-connections
+      dsh-enpoi-connections-tools:
+        specifier: workspace:*
+        version: link:packages/enpoi-connections-tools
       dsh-enpoi-context-keeper:
         specifier: workspace:*
         version: link:packages/enpoi-context-keeper
@@ -174,6 +177,8 @@ importers:
   packages/enpoi-commandcode-provider: {}
 
   packages/enpoi-connections: {}
+
+  packages/enpoi-connections-tools: {}
 
   packages/enpoi-context-keeper:
     dependencies:

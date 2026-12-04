@@ -1,0 +1,7 @@
+# Creator-facing connections & selective-sync tools (Phase 5). The tools are
+# registered on the Host plane and the `connections` tool group exposes them to
+# the creator preset by default; operators can assign the group to another
+# seat through `enpoi-orchestration.toolGroups`.
+- insert:
+    - id: enpoi-connections-tools
+      name: 'dsh-enpoi-connections-tools'
