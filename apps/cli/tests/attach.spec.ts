@@ -56,6 +56,9 @@ describe('attach argument parsing', () => {
     expect(resolveAttachEndpoint(['--port', '0'])).toBe('serve')
     expect(resolveAttachEndpoint(['--port=0'])).toBe('serve')
     expect(resolveAttachEndpoint(['--port', 'abc'])).toBe('serve')
+    // The launcher supplies the recorded managed port when the caller names none.
+    expect(resolveAttachEndpoint([], 3189)).toEqual({ host: '127.0.0.1', port: 3189 })
+    expect(resolveAttachEndpoint(['--port', '4000'], 3189)).toEqual({ host: '127.0.0.1', port: 4000 })
   })
 
   it('refuses attach for an option left without its value', () => {

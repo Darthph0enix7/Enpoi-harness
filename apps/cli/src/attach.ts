@@ -96,7 +96,7 @@ export function hasFlag(args: readonly string[], flag: string): boolean {
  * @param args - raw arguments after the launcher's own flags.
  * @returns the endpoint, or `serve`.
  */
-export function resolveAttachEndpoint(args: readonly string[]): AttachEndpoint {
+export function resolveAttachEndpoint(args: readonly string[], defaultPort: number = 3080): AttachEndpoint {
   if (hasFlag(args, '--foreground')) return 'serve'
   if (hasFlag(args, '-h') || hasFlag(args, '--help')) return 'serve'
   const port = optionValue(args, '--port')
@@ -106,7 +106,7 @@ export function resolveAttachEndpoint(args: readonly string[]): AttachEndpoint {
   if (port !== undefined && !/^\d+$/u.test(port)) return 'serve'
   const host = optionValue(args, '--host')
   if (hasFlag(args, '--host') && host === undefined) return 'serve'
-  const portNumber = port === undefined ? 3080 : Number(port)
+  const portNumber = port === undefined ? defaultPort : Number(port)
   if (portNumber === 0) return 'serve'
   return { host: host ?? '127.0.0.1', port: portNumber }
 }
@@ -218,9 +218,11 @@ export interface AttachOptions {
 export async function runAttach(args: readonly string[], options: AttachOptions = {}): Promise<AttachOutcome> {
   const tty = options.tty ?? process.stdout.isTTY === true
   if (!tty) return 'serve'
-  const endpoint = resolveAttachEndpoint(args)
-  if (endpoint === 'serve') return 'serve'
   const env = options.env ?? process.env
+  const stateFile = options.installStatePath ?? installStatePath()
+  const installState = readInstallState(stateFile)
+  const endpoint = resolveAttachEndpoint(args, resolveManagedPort(installState, env))
+  if (endpoint === 'serve') return 'serve'
   const stdout = options.stdout ?? process.stdout
   const stderr = options.stderr ?? process.stderr
   const pidAlive = options.pidAlive ?? defaultPidAlive
@@ -231,8 +233,6 @@ export async function runAttach(args: readonly string[], options: AttachOptions 
   const managedService = options.managedService ?? (() => probeManagedService())
   const startService = options.startService ?? (() => runService(['start'], { stdout, stderr }))
   const readyTimeoutMs = options.managedReadyTimeoutMs ?? MANAGED_READY_TIMEOUT_MS
-  const stateFile = options.installStatePath ?? installStatePath()
-  const installState = readInstallState(stateFile)
 
   /** Print the tailnet URL when `dsh tailscale serve` enabled it, else a hint. */
   const writeTailnetLine = (): void => {
