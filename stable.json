@@ -1,8 +1,26 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-04T00:30:16.253Z",
+  "generatedAt": "2026-12-04T05:15:56.509Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.2",
+      "commit": "3ce59be",
+      "releasedAt": "2026-12-04T04:52:05.000Z",
+      "notes": [
+        "docs(release-2.2): candidate report, gates, and proof evidence",
+        "fix(cli): retry the tailnet probe while a restarted Web boots",
+        "fix(cli,installer): reload after restart, keep tailnet state, remove enpoi shim",
+        "fix(cli): default `dsh web` to the recorded managed port",
+        "fix(cli,installer): honor the recorded Web port for service, attach, and tailscale",
+        "fix(release-2.2): align merged tests and reuse a supported recorded runtime",
+        "fix(ui-enpoi-editor): annotate gotoLine callback parameter for the clean client compiler",
+        "fix(cli): narrow trusted-host match for the host compiler",
+        "fix(ui-conversation): drop the upstream Preview badge beside the hero title (D53)",
+        "feat(cli): default TUI entry, explicit tailscale command, service freshness, installer polish",
+        "feat(starters): route automation and plugin starters through slash commands"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.1",
       "commit": "502a35d",
@@ -6891,14 +6909,6 @@
         "fix(update-ui): scope the landed-run pill guard, reconcile stale runs on reconnect",
         "docs: true up the roster gate line and re-record the superseded-note pairings",
         "docs(hygiene): supersede the v0.1.1-era state ledger and the desktop-updater notes"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.91",
-      "commit": "a199148",
-      "releasedAt": "2026-10-14T14:50:32.000Z",
-      "notes": [
-        "docs(plan): record the 2.90 cross-device verification evidence"
       ]
     }
   ]
