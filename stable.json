@@ -1,8 +1,25 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-03T18:03:20.655Z",
+  "generatedAt": "2026-12-04T00:30:16.253Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.1",
+      "commit": "502a35d",
+      "releasedAt": "2026-12-03T23:30:08.000Z",
+      "notes": [
+        "docs(release-2): scratch-service proof, rollback, and F3 verification",
+        "fix(installer): show systemd journal tail on service health failure",
+        "fix(release-2): align merged client effect, catalogs, and release tests",
+        "docs(tui-fork-spike): HOTFIX-POLISH report",
+        "fix(release): version by release count, hide preview notice, recover dead-model sends",
+        "fix(goal): stop autonomous rounds after no progress; explicit-only goals",
+        "fix(session): heal retired model heads on old sessions",
+        "test(ui-update): include the restart notice in hand-built UI state",
+        "fix(update): safe profile merge, macOS reload, HTTP health, restart notice",
+        "fix(update): honest prepare attach, CLI-staged visibility, turn warnings, temp sweep"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.1.137",
       "commit": "590087d",
@@ -6882,15 +6899,6 @@
       "releasedAt": "2026-10-14T14:50:32.000Z",
       "notes": [
         "docs(plan): record the 2.90 cross-device verification evidence"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.90",
-      "commit": "f945ed1",
-      "releasedAt": "2026-10-14T09:06:55.000Z",
-      "notes": [
-        "fix(update): stamp source builds with base+g<sha>; detect release divergence before fetching",
-        "fix(update): commit-identity current-detection and source-build display"
       ]
     }
   ]
