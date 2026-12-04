@@ -130,7 +130,7 @@ export interface WebRoute {
  * Anonymous HTTP admission may omit the Peer; an in-process
  * {@link WebServer.readResource} read passes the Peer its caller admitted.
  */
-export type WebResource = (request: Request, peer?: PeerScope) => Promise<Response>
+export type WebResource = (request: Request, peer?: PeerScope, wire?: WebAuthRequest) => Promise<Response>
 
 /** One named route answered by a resource instead of a handler. */
 export interface WebResourceRoute {
@@ -640,7 +640,7 @@ export class WebServer extends Service {
           res.end(admission.status === 401 ? 'unauthorized' : admission.status === 503 ? 'authentication unavailable' : 'forbidden')
           return
         }
-        if ('resource' in responder) await this.serveResource(req, res, target, responder.resource, abort.signal, admission.peer)
+        if ('resource' in responder) await this.serveResource(req, res, target, responder.resource, abort.signal, admission.peer, request)
         else await responder.handler(req, res, admission.peer)
       } finally {
         if (res.writableEnded || abort.signal.aborted) cleanup()
@@ -817,6 +817,7 @@ export class WebServer extends Service {
    */
   private async serveResource(
     req: IncomingMessage, res: ServerResponse, target: URL, resource: WebResource, signal: AbortSignal, peer?: PeerScope,
+    wire?: WebAuthRequest,
   ): Promise<void> {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405, { allow: RESOURCE_METHODS })
@@ -827,7 +828,7 @@ export class WebServer extends Service {
     for (const [name, value] of Object.entries(req.headers)) {
       for (const item of typeof value === 'string' ? [value] : value ?? []) headers.append(name, item)
     }
-    const response = await resource(new Request(target, { method: req.method, headers, signal }), peer)
+    const response = await resource(new Request(target, { method: req.method, headers, signal }), peer, wire)
     await writeResponse(res, response, req.method === 'HEAD', signal)
     if (!signal.aborted) res.end()
   }

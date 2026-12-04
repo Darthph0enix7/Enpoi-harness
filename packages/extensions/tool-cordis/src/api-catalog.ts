@@ -13240,7 +13240,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'WebResource',
-    declaration: 'export type WebResource = (request: Request, peer?: PeerScope) => Promise<Response>;',
+    declaration: 'export type WebResource = (request: Request, peer?: PeerScope, wire?: WebAuthRequest) => Promise<Response>;',
   },
   {
     name: 'WebResourceRoute',

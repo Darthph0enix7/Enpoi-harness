@@ -39,7 +39,11 @@ function cookie(reply: Reply): string {
   return value
 }
 
-async function mounted(withToken = false, releaseHeldRead?: () => void) {
+async function mounted(
+  withToken = false,
+  releaseHeldRead?: () => void,
+  tokenOptions: { trustTailnet?: boolean; trustLoopback?: boolean } = {},
+) {
   const root = await mkdtemp(join(tmpdir(), 'dsh-remote-root-'))
   const ctx = new Context()
   onTestFinished(async () => {
@@ -62,7 +66,13 @@ async function mounted(withToken = false, releaseHeldRead?: () => void) {
     rows.push({ kind: 'script', placement: 'head', text: 'window.PRIVATE_BOOT_DATA = true' })
   })
   await ctx.plugin(FrontendStatic, { distIndex: index })
-  const token = withToken ? ctx.plugin(Token, { cookieMaxAgeDays: 30, trustTailnet: false, trustLoopback: false }) : undefined
+  const token = withToken
+    ? ctx.plugin(Token, {
+      cookieMaxAgeDays: 30,
+      trustTailnet: tokenOptions.trustTailnet ?? false,
+      trustLoopback: tokenOptions.trustLoopback ?? false,
+    })
+    : undefined
   await token?.await()
   const config = RemoteConnection.Config({ ticketLifetimeMs: 120_000, pollIntervalMs: 1000 })
   const remote = ctx.plugin(RemoteConnection, config)
@@ -126,6 +136,14 @@ it('offers an anonymous root page without Token and renders the admitted Remote 
   expect(head.status).toBe(200)
   expect(head.body).toBe('')
   expect(authenticate).toHaveBeenCalledTimes(1)
+})
+
+it('serves the root app to a real loopback peer when trustLoopback is enabled', async () => {
+  const { origin, send } = await mounted(true, undefined, { trustTailnet: true, trustLoopback: true })
+  const loopbackHost = new URL(origin).host
+  const page = await send('/', 'GET', { host: loopbackHost })
+  expect(page.status).toBe(200)
+  expect(page.body).toContain('PRIVATE_APPLICATION')
 })
 
 it('serves QR mode from the root even to a browser already authenticated through Token', async () => {
