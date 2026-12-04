@@ -1336,11 +1336,22 @@ resolve_node() { # $1=1 allow fetch
 # first (this is the Node-22 -> Node-24 migration). A fetch failure is
 # recoverable: the caller falls back to resolve_node (PATH/recorded).
 ensure_managed_runtime() {
-  local managed="$PREFIX/runtime/node/current/bin/node"
+  local managed="$PREFIX/runtime/node/current/bin/node" recorded
   if [ -x "$managed" ] && node_supported "$managed"; then
     NODE="$managed"; NODE_ORIGIN="prefix runtime"
     export PATH="$(dirname "$NODE"):$PREFIX/bin:$PATH"
     log "runtime: managed Node.js $("$NODE" --version 2>/dev/null || printf '?') already installed"
+    return 0
+  fi
+  # An install that already records a supported runtime needs no second copy:
+  # the update and its service unit can keep using it, exactly as a fresh
+  # install reuses a supported host Node instead of fetching one. A host still
+  # on Node 22 records an unsupported path and migrates below.
+  recorded="$(json_field "$PREFIX/harness/install-state.json" node 2>/dev/null || true)"
+  if [ -n "$recorded" ] && [ -x "$recorded" ] && node_supported "$recorded"; then
+    NODE="$recorded"; NODE_ORIGIN="recorded"
+    export PATH="$(dirname "$NODE"):$PREFIX/bin:$PATH"
+    log "runtime: reusing supported recorded Node.js $("$NODE" --version 2>/dev/null || printf '?')"
     return 0
   fi
   log "runtime: managed Node.js missing or below $DSH_MIN_NODE_VERSION; fetching Node v$DSH_NODE_VERSION"

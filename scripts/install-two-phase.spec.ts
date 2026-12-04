@@ -532,6 +532,23 @@ describe.skipIf(win32)('prepare same-version idempotency (no network)', () => {
   })
 })
 
+describe.skipIf(win32)('managed runtime reuse', () => {
+  it('reuses a supported recorded runtime without fetching the managed copy', () => {
+    const { prefix, home } = minimalInstall()
+    const result = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; DSH_HOME="$HOME_DIR"; detect_os_arch
+ensure_managed_runtime
+printf 'NODE=%s\nORIGIN=%s\n' "$NODE" "$NODE_ORIGIN"
+`, { PREFIX_DIR: prefix, HOME_DIR: home })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toContain(`NODE=${process.execPath}`)
+    expect(result.stdout).toContain('ORIGIN=recorded')
+    // No 50 MB managed runtime download for a host that already records a
+    // supported Node.
+    expect(existsSync(join(prefix, 'runtime'))).toBe(false)
+  })
+})
+
 function sha256Hex(text: string): string {
   return createHash('sha256').update(text).digest('hex')
 }

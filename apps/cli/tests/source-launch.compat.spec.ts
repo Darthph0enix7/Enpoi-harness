@@ -24,7 +24,7 @@ describe('dsh SOURCE launcher (node --import tsx/esm)', () => {
     expect(rootPackage.scripts?.dsh).toBe('node --import tsx/esm apps/cli/src/bin.ts')
   })
 
-  it('boots the source entry and requires a profile', async () => {
+  it('boots the source entry and prints the command overview for a bare non-TTY launch', async () => {
     const result = await execa(process.execPath, ['--import', 'tsx/esm', dshSourceBin], {
       cwd: repoRoot,
       input: '',
@@ -35,8 +35,11 @@ describe('dsh SOURCE launcher (node --import tsx/esm)', () => {
     if (result.timedOut) {
       throw new Error(`dsh source launch did not exit within 25s. stdout:\n${result.stdout}\nstderr:\n${result.stderr}`)
     }
-    expect(result.exitCode).not.toBe(0)
-    expect(result.stderr).toContain('--profile <name> is required')
-    expect(result.stdout).toBe('')
+    // A bare `dsh` opens the TUI; on a non-TTY stdout it prints the same
+    // complete overview as `dsh -h` instead of hanging or demanding a profile.
+    expect(result.exitCode).toBe(0)
+    expect(result.stdout).toContain('Usage: dsh [command] [options] [app-args...]')
+    expect(result.stdout).toContain('tui                   open the terminal UI (default for a bare `dsh`)')
+    expect(result.stderr).toBe('')
   }, 30_000)
 })
