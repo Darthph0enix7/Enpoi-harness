@@ -3,7 +3,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry/types'
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
-import { isUserInvocable } from '@deepseek-ai/dsh-skill'
+import { isModelInvocable, isUserInvocable } from '@deepseek-ai/dsh-skill'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type { ScopeKey } from '@deepseek-ai/dsh-scope'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -26,15 +26,18 @@ export class SessionSkillCatalog extends TypertRemoteService {
   }
 
   /**
-   * List the user-invocable skills visible to one Session composition.
-   * @param request - Session identity whose cwd and preset select the catalog view.
+   * List the skills visible to one Session composition, filtered by the
+   * requested invocation surface (default: the composer's human-invocable
+   * catalog).
+   * @param request - Session identity whose cwd and preset select the catalog view, plus the invocation surface.
    * @param signal - caller lifetime carried by the Remote transport; admitted catalog reads retain their existing completion semantics.
-   * @returns user-invocable skill metadata without loading skill bodies.
+   * @returns skill metadata without loading skill bodies.
    * @throws RemoteError when the Session cannot be inspected or no registry can serve it.
    */
   @Remote
   async list(request: SkillListRequest, signal: AbortSignal): Promise<SkillListValue> {
     const { sessionId } = request
+    const invocation = request.invocation ?? 'user'
     let cwd: string
     let agentPreset: string | undefined
     try {
@@ -75,7 +78,12 @@ export class SessionSkillCatalog extends TypertRemoteService {
     await using lease = live === undefined ? await this.scopeFor(agentPreset) : undefined
     const scope = live ?? lease?.key
     try {
-      const skills = (await skillRegistry.list({ cwd, scope })).filter(isUserInvocable)
+      const skills = (await skillRegistry.list({ cwd, scope })).filter(skill =>
+        invocation === 'all'
+          ? true
+          : invocation === 'model'
+            ? isModelInvocable(skill)
+            : isUserInvocable(skill))
       return {
         skills: skills.map(skill => ({
           name: skill.name,
@@ -83,6 +91,8 @@ export class SessionSkillCatalog extends TypertRemoteService {
           description: skill.description,
           ...skill.whenToUse === undefined ? {} : { whenToUse: skill.whenToUse },
           modelInvocable: skill.invocation.modelInvocable,
+          userInvocable: skill.invocation.userInvocable,
+          ...skill.source === undefined ? {} : { source: skill.source },
         })),
       }
     } catch (error: unknown) {

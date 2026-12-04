@@ -83,6 +83,7 @@ describe('SessionSkillCatalog', () => {
         whenToUse: 'Before publishing.',
         path: '/cold/project/.agents/skills/review/SKILL.md',
         modelInvocable: true,
+        userInvocable: true,
       }],
     })
     expect(observeSession).toHaveBeenCalledWith(sessionId)
@@ -149,12 +150,43 @@ describe('SessionSkillCatalog', () => {
         name: 'preset-owned',
         description: 'Composed for this Agent.',
         modelInvocable: false,
+        userInvocable: true,
       }],
     })
     expect(scopedList).toHaveBeenCalledWith({ cwd: '/live/current', scope: agent })
     expect(ensureDirectory).toHaveBeenCalledWith(agent, expect.any(AbortSignal))
     expect(session.header.cwd).toBe('/live/project')
     expect(acquireScope).not.toHaveBeenCalled()
+  })
+
+  it('lists model-visible skills (including model-only entries) when invocation is model', async () => {
+    const ctx = await context()
+    const sessionId = brandString<SessionId>('model-skills')
+    ctx.provide('sessionQuery', {
+      observeSession: () => Promise.resolve(observation(sessionId, { cwd: '/project' })),
+    } as never)
+    const list = vi.fn(() => Promise.resolve([
+      { name: 'shared', description: 'Both surfaces.', invocation: { modelInvocable: true, userInvocable: true }, source: 'bundled' },
+      { name: 'model-only', description: 'Model catalog only.', invocation: { modelInvocable: true, userInvocable: false }, source: 'runtime' },
+      { name: 'user-only', description: 'Composer only.', invocation: { modelInvocable: false, userInvocable: true }, source: 'user-dsh' },
+    ]))
+    ctx.provide('skills', { list } as never)
+    const catalog = new SessionSkillCatalog(ctx)
+    const signal = new AbortController().signal
+
+    await expect(catalog.list({ sessionId, invocation: 'model' }, signal)).resolves.toEqual({
+      skills: [
+        { name: 'shared', description: 'Both surfaces.', modelInvocable: true, userInvocable: true, source: 'bundled' },
+        { name: 'model-only', description: 'Model catalog only.', modelInvocable: true, userInvocable: false, source: 'runtime' },
+      ],
+    })
+    await expect(catalog.list({ sessionId, invocation: 'all' }, signal)).resolves.toEqual({
+      skills: [
+        { name: 'shared', description: 'Both surfaces.', modelInvocable: true, userInvocable: true, source: 'bundled' },
+        { name: 'model-only', description: 'Model catalog only.', modelInvocable: true, userInvocable: false, source: 'runtime' },
+        { name: 'user-only', description: 'Composer only.', modelInvocable: false, userInvocable: true, source: 'user-dsh' },
+      ],
+    })
   })
 
   it('uses the recorded preset standing scope for a cold Session', async () => {

@@ -131,6 +131,22 @@ function TeamTaskBoard({ tasks }: { tasks: readonly TeamTask[] }): React.ReactNo
 }
 
 /**
+ * Order the dashboard roster the same way the Web dropdown does: running
+ * subagents first (the most recently started first), then the rest by their
+ * latest activity. Re-derived every render, so a status frame re-orders it.
+ */
+export function orderedSubagents(subagents: readonly SubagentState[]): SubagentState[] {
+  const active = (row: SubagentState): boolean => row.status === 'running' || row.status === 'starting'
+  const latest = (row: SubagentState): number => active(row)
+    ? row.startedAt
+    : Math.max(row.completedAt ?? 0, row.endedAt ?? 0, row.startedAt)
+  return [...subagents].sort((left, right) =>
+    Number(active(right)) - Number(active(left))
+    || latest(right) - latest(left)
+    || left.agentId.localeCompare(right.agentId))
+}
+
+/**
  * SubagentDashboard — overlay panel showing all active/recent subagents.
  * Keyboard: up/down to navigate, Enter to view detail, Esc to close.
  */
@@ -153,12 +169,13 @@ export function SubagentDashboard({
   const scrollRef = React.useRef<ScrollBoxHandle | null>(null)
   const { rows, columns } = useTerminalSize()
 
-  // Keep top-level children first when the roster includes nested agents.
+  // Running first, then most-recently-updated; nested members stay in the
+  // roster but sort under the same rule (top-level first only on ties is not
+  // desired — freshness is the primary signal).
   const isNestedSpawn = (row: SubagentState): boolean =>
     row.parentAgentId !== undefined || (row.depth ?? 1) >= 2
   const nestedRows = subagents.filter(isNestedSpawn)
-  const flatRows = subagents.filter(row => !isNestedSpawn(row))
-  const ordered = nestedRows.length === 0 ? subagents : [...flatRows, ...nestedRows]
+  const ordered = orderedSubagents(subagents)
   const model = team === undefined ? undefined : teamDashboardModel(team, subagents, sessionId)
   const others = new Set(model?.others)
   const nested = nestedRows.length

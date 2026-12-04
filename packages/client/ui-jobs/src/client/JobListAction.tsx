@@ -153,15 +153,16 @@ function terminalLabels(t: TranslateNS<typeof NS>): TerminalBlockLabels {
 }
 
 /**
- * Live rows first in start order, then settled rows newest-first. Two rows
- * that settled in the same millisecond fall back to start order, so the sort
- * never depends on the host's map iteration.
+ * Live rows first, the most recently started first (the freshest work sits at
+ * the top and re-sorts as rows start/finish), then settled rows newest-first.
+ * Two rows that settled in the same millisecond fall back to start order, so
+ * the sort never depends on the host's map iteration.
  */
 function ordered(jobs: readonly JobView[]): JobView[] {
   return [...jobs].sort((left, right) => {
     const liveLeft = isLive(left)
     if (liveLeft !== isLive(right)) return liveLeft ? -1 : 1
-    if (liveLeft) return left.startedAt - right.startedAt
+    if (liveLeft) return right.startedAt - left.startedAt
     const finished = (right.finishedAt ?? right.startedAt) - (left.finishedAt ?? left.startedAt)
     return finished !== 0 ? finished : left.startedAt - right.startedAt
   })

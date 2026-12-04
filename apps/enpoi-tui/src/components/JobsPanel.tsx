@@ -334,14 +334,30 @@ function timelineLine(event: JobTimelineEvent): string {
 const JOBS_TIMELINE_DISPLAY = 8
 
 /**
+ * Live jobs first (the most recently started first so the freshest work sits
+ * at the top and re-sorts when a job starts/finishes), then settled jobs
+ * newest-first. Mirrors the Web job dropdown's ordering.
+ */
+export function orderedJobs(jobs: readonly BackgroundJobState[]): BackgroundJobState[] {
+  const live = (job: BackgroundJobState): boolean => job.status === 'running' || job.status === 'stopping'
+  return [...jobs].sort((left, right) => {
+    const liveLeft = live(left)
+    if (liveLeft !== live(right)) return liveLeft ? -1 : 1
+    if (liveLeft) return right.startedAt - left.startedAt
+    const finished = (right.finishedAt ?? right.startedAt) - (left.finishedAt ?? left.startedAt)
+    return finished !== 0 ? finished : left.startedAt - right.startedAt
+  })
+}
+
+/**
  * `/jobs` overlay panel — every background job of the current session with
  * live status, elapsed/total duration and terminal detail (exit code).
  * Keyboard: ↑/↓ move, k kills the focused live job, Esc closes; the focused
  * row expands a detail block (full label, start/finish times, mirrored
  * output tail). The panel is the deep view behind the transcript job cards.
  */
-export function JobsPanel({ jobs, onClose, onKill, onSendToChat, initialFocusId, focusRequest, variant = 'default', focused = true, visible = true, onWatchOutput }: JobsPanelProps): React.ReactNode {
-  const panelMode = variant === 'panel'
+export function JobsPanel({ jobs: rawJobs, onClose, onKill, onSendToChat, initialFocusId, focusRequest, variant = 'default', focused = true, visible = true, onWatchOutput }: JobsPanelProps): React.ReactNode {
+  const jobs = React.useMemo(() => orderedJobs(rawJobs), [rawJobs])
   const [expandedJobs, setExpandedJobs] = React.useState<ReadonlySet<string>>(new Set())
   const toggleDetails = (id: string): void => {
     setExpandedJobs(previous => {

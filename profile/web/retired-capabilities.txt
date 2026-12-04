@@ -1,0 +1,12 @@
+# Data-driven retired advertised capabilities.
+#
+# One plugin row id per line. On an update, the profile merge forces every
+# matching TOP-LEVEL row in the live cordis.patch.yml to `disabled: true`
+# (fresh installs already ship these rows disabled). Add an id here when a
+# capability must disappear on every seat and every update; never re-enable
+# one of these without a migration decision.
+#
+# D41 — Office authoring is opt-in only (office-single-skill migration):
+office-kit
+workspace-dependencies
+skill-office

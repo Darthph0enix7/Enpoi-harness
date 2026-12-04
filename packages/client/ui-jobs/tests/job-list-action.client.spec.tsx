@@ -58,4 +58,27 @@ describe('JobListAction', () => {
     const list = screen.getByRole('list', { name: en['list.aria'] })
     expect(list.textContent).toContain('exit code: 0')
   })
+
+  it('lists running jobs first, most recently started first, then settled newest-first', () => {
+    const jobs = [
+      job({ id: 'bash-old' as JobView['id'], label: 'old-live', startedAt: 1 }),
+      job({ id: 'bash-new' as JobView['id'], label: 'new-live', startedAt: 3 }),
+    ]
+    const live = render(<JobListAction {...props(jobs)} />)
+    fireEvent.click(screen.getByRole('button', { name: en['count.live.other'].replace('{count}', '2') }))
+    const liveText = screen.getByRole('list', { name: en['list.aria'] }).textContent ?? ''
+    expect(liveText.indexOf('new-live')).toBeGreaterThanOrEqual(0)
+    expect(liveText.indexOf('new-live')).toBeLessThan(liveText.indexOf('old-live'))
+    live.unmount()
+
+    // With no live row the settled group opens, newest completion first.
+    render(<JobListAction {...props([
+      job({ id: 'bash-done-old' as JobView['id'], label: 'done-old', status: 'completed', startedAt: 2, finishedAt: 5 }),
+      job({ id: 'bash-done-new' as JobView['id'], label: 'done-new', status: 'completed', startedAt: 4, finishedAt: 9 }),
+    ])} />)
+    fireEvent.click(screen.getByRole('button', { name: en['count.idle.other'].replace('{count}', '2') }))
+    const settledText = screen.getByRole('list', { name: en['list.aria'] }).textContent ?? ''
+    expect(settledText.indexOf('done-new')).toBeGreaterThanOrEqual(0)
+    expect(settledText.indexOf('done-new')).toBeLessThan(settledText.indexOf('done-old'))
+  })
 })

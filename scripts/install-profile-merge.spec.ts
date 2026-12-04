@@ -2760,3 +2760,65 @@ describe('Node engine floor', () => {
     ])
   })
 })
+
+describe('retired capabilities (data-driven)', () => {
+  it('forces a retired live row to disabled: true without touching its neighbours', () => {
+    const shipped = join(root, `retire-shipped-${String(counter++)}`)
+    mkdirSync(shipped, { recursive: true })
+    writeFileSync(join(shipped, 'retired-capabilities.txt'), '# D41 office\nskill-office\n')
+    const live = join(root, `retire-live-${String(counter++)}.yml`)
+    writeFileSync(live, [
+      '- id: office-to-pdf',
+      '  name: "@deepseek-ai/dsh-office-to-pdf"',
+      '',
+      '- id: skill-office',
+      '  name: "@deepseek-ai/dsh-skill-office"',
+      '  disabled: false',
+      '  config:',
+      '    pythonEnvironment: user',
+      '',
+      '- id: workspace-dependencies',
+      '  disabled: false',
+      '',
+    ].join('\n'))
+    const script = [
+      'export DSH_INSTALL_LIB_ONLY=1',
+      '. "$INSTALL_SH" 2>/dev/null',
+      'retire_profile_patch_rows "$SHIPPED" "$LIVE"',
+    ].join('\n')
+    const result = spawnSync('bash', ['-c', script], {
+      env: { ...process.env, INSTALL_SH: installSh, SHIPPED: shipped, LIVE: live },
+      encoding: 'utf8',
+    })
+    expect(result.status).toBe(0)
+    const after = readFileSync(live, 'utf8')
+    // skill-office is disabled, keeps its config, and loses the old false flag.
+    expect(after).toMatch(/- id: skill-office\n  disabled: true\n  name: "@deepseek-ai\/dsh-skill-office"/)
+    expect(after).toContain('    pythonEnvironment: user')
+    expect(after).not.toContain('- id: skill-office\n  name: "@deepseek-ai/dsh-skill-office"\n  disabled: false')
+    // office-to-pdf is unrelated and stays composed/enabled.
+    expect(after).toContain('- id: office-to-pdf')
+    expect(after).not.toMatch(/- id: office-to-pdf\n  disabled: true/)
+    // A non-listed row is untouched.
+    expect(after).toMatch(/- id: workspace-dependencies\n  disabled: false/)
+  })
+
+  it('is a no-op when the retired list is absent', () => {
+    const shipped = join(root, `retire-none-${String(counter++)}`)
+    mkdirSync(shipped, { recursive: true })
+    const live = join(root, `retire-none-live-${String(counter++)}.yml`)
+    const before = '- id: skill-office\n  disabled: false\n'
+    writeFileSync(live, before)
+    const script = [
+      'export DSH_INSTALL_LIB_ONLY=1',
+      '. "$INSTALL_SH" 2>/dev/null',
+      'retire_profile_patch_rows "$SHIPPED" "$LIVE"',
+    ].join('\n')
+    const result = spawnSync('bash', ['-c', script], {
+      env: { ...process.env, INSTALL_SH: installSh, SHIPPED: shipped, LIVE: live },
+      encoding: 'utf8',
+    })
+    expect(result.status).toBe(0)
+    expect(readFileSync(live, 'utf8')).toBe(before)
+  })
+})

@@ -101,16 +101,29 @@ async function mountBody(options: { blank?: boolean; projectionValues?: Record<s
   return { mod, openTab }
 }
 
+/** One `enpoiCapabilities.registeredTools` answer. */
+function toolsResponse(tools: Array<{ name: string }> = []): Response {
+  return jsonResponse({ result: { ok: true, value: { tools: tools.map(tool => tool.name) } } })
+}
+
+/** One `toolGroups.list` answer. */
+function toolGroupsResponse(groups: unknown[] = []): Response {
+  return jsonResponse({ result: { ok: true, value: { attached: [], groups } } })
+}
+
 /** Serve the live registry RPCs with one fixture set for the drawer tests. */
 function registryResponse(
   method: string,
-  skills: Array<{ name: string; description?: string; modelInvocable?: boolean }>,
+  skills: Array<{ name: string; description?: string; modelInvocable?: boolean; userInvocable?: boolean; source?: string }>,
   roles: Array<{ id: string; label?: string; group?: string }> = LIVE_ROLES,
   councils: Array<{ id: string; label?: string; seats?: unknown[]; enabled?: boolean }> = LIVE_COUNCILS,
+  tools: Array<{ name: string }> = [],
 ): Response | undefined {
   if (method === 'skills.list') return skillsResponse(skills)
   if (method === 'enpoiRoles.list') return rolesResponse(roles)
   if (method === 'enpoiCouncil.list') return councilsResponse(councils)
+  if (method === 'enpoiCapabilities.registeredTools') return toolsResponse(tools)
+  if (method === 'toolGroups.list') return toolGroupsResponse()
   return undefined
 }
 
@@ -143,8 +156,8 @@ describe('CapabilitiesBody — live capability rows', () => {
         }, 4)
       }
       const registry = registryResponse(method, [
-        { name: 'tier1-workflow', description: 'Guided planning', modelInvocable: true },
-        { name: 'ue-mcp', description: 'Unreal Engine', modelInvocable: false },
+        { name: 'tier1-workflow', description: 'Guided planning', modelInvocable: true, source: 'bundled' },
+        { name: 'ue-mcp', description: 'Unreal Engine', modelInvocable: true, userInvocable: false, source: 'user-dsh' },
       ])
       if (registry !== undefined) return registry
       return jsonResponse({ result: { ok: true, value: {} } })
@@ -167,13 +180,60 @@ describe('CapabilitiesBody — live capability rows', () => {
     // One switch per row: 3 MCP + 2 skills + 1 delegatable role + 1 council
     // + 2 tool flags (oracle_review, keeper).
     expect(screen.getAllByRole('switch')).toHaveLength(9)
-    // The skill catalog's user-only entry is tagged.
-    expect(screen.getByText('user-only')).toBeTruthy()
+    // A model-only skill is tagged, and skills group by their live source.
+    expect(screen.getByText('model-only')).toBeTruthy()
+    expect(screen.getByText('Specialist Skills · Bundled')).toBeTruthy()
+    expect(screen.getByText('Specialist Skills · User')).toBeTruthy()
     // No authoring surface: no add form, no checkbox, no remove control.
     expect(screen.queryByText('+ Add MCP server')).toBeNull()
     expect(screen.queryByRole('checkbox')).toBeNull()
     expect(screen.queryByLabelText(/^Remove /)).toBeNull()
     expect(screen.queryByLabelText('MCP server id')).toBeNull()
+  })
+
+  it('derives tools and tool groups from the live registries, including unknown/plugin entries', async () => {
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const method = methodOf(init)
+      if (method === 'settings.describe') return describeResponse({ capabilities: {} }, 7)
+      if (method === 'settings.mutate') return jsonResponse({ result: { ok: true, value: { revision: 8 } } })
+      if (method === 'toolGroups.list') {
+        return jsonResponse({
+          result: {
+            ok: true,
+            value: {
+              attached: ['research'],
+              groups: [
+                { id: 'research', label: 'Research Pack', purpose: 'Web research tools', mode: 'on-demand', enabled: true, attached: true },
+                { id: 'ops', label: 'Ops Pack', purpose: 'Static operations tools', mode: 'static', enabled: true, attached: false },
+              ],
+            },
+          },
+        })
+      }
+      if (method === 'toolGroups.set') return jsonResponse({ result: { ok: true, value: { attached: [] } } })
+      const registry = registryResponse(
+        method,
+        [],
+        [],
+        [],
+        [{ name: 'plugin_tool' }, { name: 'mcp__plane__search' }, { name: 'read' }],
+      )
+      if (registry !== undefined) return registry
+      return jsonResponse({ result: { ok: true, value: {} } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await mountBody()
+
+    // Every registered tool (plugin-contributed and MCP alike) is a row.
+    expect(await screen.findByText('Plugin Tool')).toBeTruthy()
+    expect(screen.getByText('Plane Search')).toBeTruthy()
+    expect(screen.getByText('Read')).toBeTruthy()
+    expect(screen.getByText('Tools')).toBeTruthy()
+    expect(screen.getByText('MCP Tools')).toBeTruthy()
+    // Tool groups render from the seat-filtered catalogue, static and on-demand.
+    expect(screen.getByText('Research Pack')).toBeTruthy()
+    expect(screen.getByText('Ops Pack')).toBeTruthy()
+    expect(screen.getByText('Tool Groups')).toBeTruthy()
   })
 
   it('shows the Oracle once, as a tool-only supervision tool with its guard switch', async () => {
