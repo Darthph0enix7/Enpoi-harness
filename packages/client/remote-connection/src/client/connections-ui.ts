@@ -13,6 +13,13 @@ export type ConnectionReach = 'local' | 'lan' | 'tailscale' | 'lan-tailscale'
 
 /** The best-ranked reachable address, falling back to the first advertised one. */
 export function bestAddress(status: ConnectionsStatusView): ConnectionsAddressView | undefined {
+  // A served tailnet owns the primary row: the MagicDNS HTTPS URL is the
+  // address the operator should share, even when a local HEAD probe cannot
+  // confirm it (the fake/edge serve origin has no route from this process).
+  const magicDns = status.tailscale.served
+    ? status.addresses.find(address => address.kind === 'tailnet-dns')
+    : undefined
+  if (magicDns !== undefined) return magicDns
   const reachable = status.addresses.filter(address => address.reachable)
   const pool = reachable.length > 0 ? reachable : status.addresses
   return [...pool].sort((left, right) => left.rank - right.rank)[0]
