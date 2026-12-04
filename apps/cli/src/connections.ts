@@ -37,6 +37,7 @@ Usage:
   dsh connections sync now [deviceId]    pull then push (running Host)
   dsh connections sync set <deviceId> <category> <off|send|receive|both>
   dsh connections sync keys <on|off> <deviceId>
+  dsh connections sync grants <on|off> <deviceId>
   dsh connections sync pin <category> <itemId>
   dsh connections sync conflicts         open conflicts
   dsh connections sync resolve <id> mine|theirs|both
@@ -44,6 +45,10 @@ Usage:
   dsh connections sync apply <id>        apply one pending deletion
   dsh connections sync keep <id>         keep one pending deletion (pins it)
   dsh connections sync log               last 50 sync log rows
+
+Categories: providers, provider-keys, search, groups, catalog, default-model,
+skills, plugins, mcp, roles, councils, presets, tool-groups, permissions,
+settings. The same list is accepted by the Web and TUI matrices.
 
 The code is only an introduction. The receiving device shows the joining
 device's name and fingerprint and must accept before anything is written.
@@ -190,6 +195,13 @@ export async function runConnections(argv: readonly string[]): Promise<number> {
             if ((toggle !== 'on' && toggle !== 'off') || deviceId === undefined) throw new Error('sync keys needs <on|off> <deviceId>')
             await enqueue('sync-keys', { deviceId, enabled: toggle === 'on' })
             out.write(`Queued keys ${toggle} for ${deviceId}.\n`)
+            return 0
+          }
+          case 'grants': {
+            const [toggle, deviceId] = syncRest
+            if ((toggle !== 'on' && toggle !== 'off') || deviceId === undefined) throw new Error('sync grants needs <on|off> <deviceId>')
+            await enqueue('sync-grants', { deviceId, enabled: toggle === 'on' })
+            out.write(`Queued standing grants ${toggle} for ${deviceId}.\n`)
             return 0
           }
           case 'pin': {

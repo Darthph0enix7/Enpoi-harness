@@ -59,6 +59,16 @@ export const en = {
   syncCategoryGroups: 'Model groups',
   syncCategoryCatalog: 'Catalog rules',
   syncCategoryDefault: 'Default model',
+  syncCategorySkills: 'Skills',
+  syncCategoryPlugins: 'Plugins & bundles',
+  syncCategoryMcp: 'MCP servers',
+  syncCategoryRoles: 'Roles & personas',
+  syncCategoryCouncils: 'Councils',
+  syncCategoryPresets: 'Agent presets',
+  syncCategoryToolGroups: 'Tool groups',
+  syncCategoryPermissions: 'Permissions',
+  syncCategorySettings: 'General settings',
+  syncGrantsToggle: 'Transfer standing permission grants with this device (off by default)',
   syncFrom: 'from {device}',
 }
 

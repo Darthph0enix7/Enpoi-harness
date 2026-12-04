@@ -17,6 +17,7 @@ export interface ConnectionsSyncApi {
   'sync.status'(): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.setMode'(request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode }): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.setKeys'(request: { deviceId: string; enabled: boolean }): Promise<RemoteResult<ConnectionsSyncStatus>>
+  'sync.setGrants'(request: { deviceId: string; enabled: boolean }): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.pin'(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<RemoteResult<readonly ConnectionsSyncPin[]>>
   'sync.unpin'(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<RemoteResult<readonly ConnectionsSyncPin[]>>
   'sync.pins'(): Promise<RemoteResult<readonly ConnectionsSyncPin[]>>
@@ -47,6 +48,7 @@ export interface ConnectionsSyncFace {
   readonly load: () => void
   readonly setMode: (pair: ConnectionsSyncPair, category: ConnectionsSyncCategory, mode: ConnectionsSyncMode) => void
   readonly setKeys: (pair: ConnectionsSyncPair, enabled: boolean) => void
+  readonly setGrants: (pair: ConnectionsSyncPair, enabled: boolean) => void
   readonly syncNow: (deviceId?: string) => void
   readonly pin: (category: ConnectionsSyncCategory, itemId: string) => void
   readonly unpin: (category: ConnectionsSyncCategory, itemId: string) => void
@@ -87,6 +89,7 @@ export class ConnectionsSyncController {
       load: () => { void this.load() },
       setMode: (pair, category, mode) => { void this.setMode(pair, category, mode) },
       setKeys: (pair, enabled) => { void this.setKeys(pair, enabled) },
+      setGrants: (pair, enabled) => { void this.setGrants(pair, enabled) },
       syncNow: (deviceId) => { void this.syncNow(deviceId) },
       pin: (category, itemId) => { void this.pin(category, itemId) },
       unpin: (category, itemId) => { void this.unpin(category, itemId) },
@@ -146,6 +149,10 @@ export class ConnectionsSyncController {
 
   async setKeys(pair: ConnectionsSyncPair, enabled: boolean): Promise<void> {
     await this.write(() => this.api['sync.setKeys']({ deviceId: pair.deviceId, enabled }), enabled ? 'keys on' : 'keys off')
+  }
+
+  async setGrants(pair: ConnectionsSyncPair, enabled: boolean): Promise<void> {
+    await this.write(() => this.api['sync.setGrants']({ deviceId: pair.deviceId, enabled }), enabled ? 'grants on' : 'grants off')
   }
 
   async syncNow(deviceId?: string): Promise<void> {

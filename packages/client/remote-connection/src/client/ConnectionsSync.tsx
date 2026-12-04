@@ -14,6 +14,7 @@ type Props = InjectFace<ConnectionsSyncFace> & PropsLocale<'connections'>
 
 const CATEGORIES: readonly ConnectionsSyncCategory[] = [
   'providers', 'provider-keys', 'search', 'groups', 'catalog', 'default-model',
+  'skills', 'plugins', 'mcp', 'roles', 'councils', 'presets', 'tool-groups', 'permissions', 'settings',
 ]
 
 const MODES: readonly ConnectionsSyncMode[] = ['off', 'send', 'receive', 'both']
@@ -26,7 +27,22 @@ function categoryLabel(key: ConnectionsSyncCategory): string {
     case 'groups': return 'Model groups'
     case 'catalog': return 'Catalog rules'
     case 'default-model': return 'Default model'
+    case 'skills': return 'Skills'
+    case 'plugins': return 'Plugins & bundles'
+    case 'mcp': return 'MCP servers'
+    case 'roles': return 'Roles & personas'
+    case 'councils': return 'Councils'
+    case 'presets': return 'Agent presets'
+    case 'tool-groups': return 'Tool groups'
+    case 'permissions': return 'Permissions'
+    case 'settings': return 'General settings'
   }
+}
+
+/** One conflict payload, shortened so a large chain row cannot fill the page. */
+function conflictPreview(value: unknown): string {
+  const text = JSON.stringify(value, null, 2) ?? 'undefined'
+  return text.length <= 1200 ? text : `${text.slice(0, 1200)}\n… (${String(text.length - 1200)} more characters)`
 }
 
 /**
@@ -35,7 +51,7 @@ function categoryLabel(key: ConnectionsSyncCategory): string {
  * @returns the sync section.
  */
 export function ConnectionsSync(props: Props) {
-  const { useSync, load, setMode, setKeys, syncNow, unpin, resolve, applyDeletion, keepDeletion, dismiss } = props
+  const { useSync, load, setMode, setKeys, setGrants, syncNow, unpin, resolve, applyDeletion, keepDeletion, dismiss } = props
   const state = useSync(value => value)
   useEffect(() => { load() }, [load])
   return <section className={card.card} aria-label="Selective sync">
@@ -73,6 +89,16 @@ export function ConnectionsSync(props: Props) {
           Warning: keys travel only nested-encrypted with the pair key. OAuth/rotating credentials may refresh on one
           device and log the other out.
         </p>}
+        <label htmlFor={`grants-${pair.deviceId}`} style={{ gridColumn: '1 / -1' }}>
+          <input
+            id={`grants-${pair.deviceId}`}
+            type="checkbox"
+            checked={pair.withGrants}
+            disabled={state.busy}
+            onChange={(event) => { setGrants(pair, event.target.checked) }}
+          />{' '}
+          Transfer standing permission grants with this device (off by default)
+        </label>
       </div>
       <p className={card.description}>
         {pair.lastSyncAt === undefined ? 'Never synced' : `Last sync ${new Date(pair.lastSyncAt).toLocaleString()}`}{' '}
@@ -81,12 +107,18 @@ export function ConnectionsSync(props: Props) {
       <details>
         <summary>Device-local pins</summary>
         {state.pins.length === 0 && <p>No pinned items.</p>}
-        <ul>
-          {state.pins.map(pin => <li key={pin.key}>
-            {pin.category} · <code>{pin.itemId}</code>{' '}
-            <Button size="sm" variant="outline" onClick={() => { unpin(pin.category, pin.itemId) }}>Unpin</Button>
-          </li>)}
-        </ul>
+        {CATEGORIES.map((category) => {
+          const pins = state.pins.filter(pin => pin.category === category)
+          return pins.length === 0 ? null : <div key={category}>
+            <strong>{categoryLabel(category)}</strong>
+            <ul>
+              {pins.map(pin => <li key={pin.key}>
+                <code>{pin.itemId}</code>{' '}
+                <Button size="sm" variant="outline" onClick={() => { unpin(pin.category, pin.itemId) }}>Unpin</Button>
+              </li>)}
+            </ul>
+          </div>
+        })}
       </details>
     </div>)}
 
@@ -95,7 +127,7 @@ export function ConnectionsSync(props: Props) {
     <ul>
       {state.conflicts.map(conflict => <li key={conflict.id}>
         <div>{conflict.category} · <code>{conflict.itemId}</code></div>
-        <pre style={{ whiteSpace: 'pre-wrap', margin: '4px 0' }}>{JSON.stringify({ mine: conflict.mine, theirs: conflict.theirs }, null, 2)}</pre>
+        <pre style={{ whiteSpace: 'pre-wrap', margin: '4px 0' }}>{conflictPreview({ mine: conflict.mine, theirs: conflict.theirs })}</pre>
         <Button size="sm" disabled={state.busy} onClick={() => { resolve(conflict.deviceId, conflict.id, 'mine') }}>Keep mine</Button>{' '}
         <Button size="sm" disabled={state.busy} onClick={() => { resolve(conflict.deviceId, conflict.id, 'theirs') }}>Take theirs</Button>{' '}
         {(conflict.category === 'providers' || conflict.category === 'groups') &&

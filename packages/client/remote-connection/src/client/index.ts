@@ -145,6 +145,7 @@ function lazySync(resolve: () => ConnectionsSyncApi | undefined): ConnectionsSyn
     'sync.status': () => call(api => api['sync.status']()),
     'sync.setMode': request => call(api => api['sync.setMode'](request)),
     'sync.setKeys': request => call(api => api['sync.setKeys'](request)),
+    'sync.setGrants': request => call(api => api['sync.setGrants'](request)),
     'sync.pin': request => call(api => api['sync.pin'](request)),
     'sync.unpin': request => call(api => api['sync.unpin'](request)),
     'sync.pins': () => call(api => api['sync.pins']()),

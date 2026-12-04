@@ -44,6 +44,7 @@ import {
   readConnectionsSync,
   setSyncMode,
   setSyncKeys,
+  setSyncGrants,
   syncConnectionsNow,
   resolveSyncConflict,
   applySyncDeletion,
@@ -1092,6 +1093,15 @@ export function HostSettings({
       { id: 'groups', label: 'Model groups' },
       { id: 'catalog', label: 'Catalog rules' },
       { id: 'default-model', label: 'Default model' },
+      { id: 'skills', label: 'Skills' },
+      { id: 'plugins', label: 'Plugins & bundles' },
+      { id: 'mcp', label: 'MCP servers' },
+      { id: 'roles', label: 'Roles & personas' },
+      { id: 'councils', label: 'Councils' },
+      { id: 'presets', label: 'Agent presets' },
+      { id: 'tool-groups', label: 'Tool groups' },
+      { id: 'permissions', label: 'Permissions' },
+      { id: 'settings', label: 'General settings' },
     ]
     const next = (mode: HostSyncMode): HostSyncMode => mode === 'off' ? 'send' : mode === 'send' ? 'receive' : mode === 'receive' ? 'both' : 'off'
     const rows: Row[] = [{ id: 'sync-header', label: 'Selective sync', header: true }]
@@ -1116,6 +1126,17 @@ export function HostSettings({
           run('sync-keys', async () => {
             await setSyncKeys(pair.deviceId, !pair.withKeys)
             setNotice({ text: `Keys ${pair.withKeys ? 'off' : 'on'} for ${pair.name}.`, tone: 'warning' })
+          })
+        },
+      })
+      rows.push({
+        id: `sync-grants:${pair.deviceId}`,
+        label: `Standing grants: ${pair.withGrants ? 'with grants' : 'rules only'}`,
+        detail: 'Grants never travel by default; approve or deny this pair explicitly',
+        activate: () => {
+          run('sync-grants', async () => {
+            await setSyncGrants(pair.deviceId, !pair.withGrants)
+            setNotice({ text: `Standing grants ${pair.withGrants ? 'off' : 'on'} for ${pair.name}.`, tone: 'warning' })
           })
         },
       })

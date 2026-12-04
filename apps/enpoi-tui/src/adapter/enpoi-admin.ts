@@ -243,6 +243,7 @@ export async function rekeyPairedDevice(deviceId: string): Promise<void> {
 
 /** One syncable category id. */
 export type HostSyncCategory = 'providers' | 'provider-keys' | 'search' | 'groups' | 'catalog' | 'default-model'
+  | 'skills' | 'plugins' | 'mcp' | 'roles' | 'councils' | 'presets' | 'tool-groups' | 'permissions' | 'settings'
 /** Per-pair, per-category direction. */
 export type HostSyncMode = 'off' | 'send' | 'receive' | 'both'
 
@@ -252,6 +253,7 @@ export interface HostSyncPair {
   readonly name: string
   readonly modes: Record<HostSyncCategory, HostSyncMode>
   readonly withKeys: boolean
+  readonly withGrants: boolean
   readonly pins: readonly string[]
   readonly conflicts: number
   readonly pending: number
@@ -322,6 +324,11 @@ export async function setSyncMode(deviceId: string, category: HostSyncCategory, 
 /** Enable/disable key transfer for one pair. */
 export async function setSyncKeys(deviceId: string, enabled: boolean): Promise<void> {
   await hostRpc('connections/sync.setKeys', { deviceId, enabled })
+}
+
+/** Enable/disable standing permission grants for one pair. */
+export async function setSyncGrants(deviceId: string, enabled: boolean): Promise<void> {
+  await hostRpc('connections/sync.setGrants', { deviceId, enabled })
 }
 
 /** Pull then push now. */
