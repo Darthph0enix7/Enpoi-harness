@@ -54,6 +54,12 @@ export interface IWorkspaces {
    */
   create(input: { path: string }): Promise<WorkspaceView>
   /**
+   * Register an existing cwd and adopt its historical Sessions into it.
+   * @param input - Host path to own and whose Sessions should attach.
+   * @returns the created or idempotently resolved Workspace.
+   */
+  adoptCwd(input: { path: string }): Promise<WorkspaceView>
+  /**
    * Initialize or reuse the default Workspace.
    * @param signal - caller lifetime.
    * @returns the prepared Workspace, or undefined when first-use initialization is ineligible; rejects on preparation failure.
@@ -135,6 +141,12 @@ export class WorkspaceController extends Service implements IWorkspaces {
 
   async create(input: { path: string }): Promise<WorkspaceView> {
     const result = await this.model.create(input)
+    if (!result.ok) throw new WorkspaceCreateError(result.error)
+    return result.value.workspace
+  }
+
+  async adoptCwd(input: { path: string }): Promise<WorkspaceView> {
+    const result = await this.model.adoptCwd(input)
     if (!result.ok) throw new WorkspaceCreateError(result.error)
     return result.value.workspace
   }

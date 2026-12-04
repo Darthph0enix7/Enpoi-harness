@@ -269,6 +269,41 @@ export class WorkspaceRegistry extends Service {
   }
 
   /**
+   * Create or reuse a Workspace and adopt every Session whose header cwd
+   * canonicalizes to that directory. Unlike {@link create}, which only makes
+   * an empty registration, this backfills historical Sessions so an existing
+   * folder's history stops appearing under Ungrouped. Membership still goes
+   * through {@link Workspace.attachSession}, so the canonical-cwd match is
+   * validated per Session; one unreadable cwd never aborts the adoption.
+   * @param path - Existing directory to own and whose Sessions to attach.
+   * @returns the existing or newly durable Workspace.
+   */
+  async adoptCwd(path: string): Promise<Workspace> {
+    const canonical = await realpathNormalize(path)
+    if (!(await stat(canonical)).isDirectory()) {
+      throw new Error(`cannot adopt a workspace at '${canonical}': path is not a directory`)
+    }
+    return await this.enqueueOperation(async () => {
+      const entity = await this.createCanonical(canonical)
+      // Refresh the header index from persistence and live Sessions so a
+      // Session created after startup is adoptable too.
+      await this.replaceHeaderIndex(await this.listStoredHeaders())
+      await this.indexLiveSessions()
+      for (const [sessionId, sessionPath] of this.sessionPaths) {
+        if (sessionPath !== canonical) continue
+        try {
+          await entity.attachSession(sessionId)
+        } catch (error) {
+          this.ctx.logger.warn(
+            `workspace '${entity.id}' could not adopt session '${sessionId}': ${String(error)}`,
+          )
+        }
+      }
+      return entity
+    })
+  }
+
+  /**
    * Initialize the default Workspace only while both the registry and Session
    * history are empty. Repeated requests reuse its durable identity; deleting
    * that registration permanently disables automatic creation.

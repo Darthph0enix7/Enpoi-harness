@@ -81,6 +81,24 @@ export class TestWorkspaces implements IWorkspaces {
   }
 
   /**
+   * Adopt a cwd and its Sessions as a Workspace (recorded). The default echoes
+   * a view derived from the input; stub for failure or list-coupled flows.
+   * @param input - the Host adopt payload.
+   * @returns the adopted Workspace view.
+   */
+  async adoptCwd(input: { path: string }): Promise<WorkspaceView> {
+    this.calls.push({ method: 'adoptCwd', args: [input] })
+    const stub = this.stubs.get('adoptCwd')
+    if (stub !== undefined) return await (stub(input) as Promise<WorkspaceView>)
+    return {
+      workspaceId: `ws-${input.path}` as WorkspaceId,
+      title: input.path,
+      path: input.path,
+      sessionIds: [],
+    } as unknown as WorkspaceView
+  }
+
+  /**
    * Initialize the default Workspace through a test stub; defaults to an ineligible first use.
    * @param signal - caller lifetime.
    * @returns the stubbed Workspace, or undefined when initialization is ineligible.

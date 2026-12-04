@@ -187,6 +187,14 @@
   line-height: 20px;
 }
 
+/* Virtual cwd folder member count under its path label. */
+.groupCount {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
 .renameInput {
   min-width: 0;
   font-size: 14px;

@@ -10,6 +10,7 @@ import { DirectoryPickerController } from './directory-picker.ts'
 import { WorkspaceFeed, workspaceView } from './feed.ts'
 import { defaultWorkspaceDirectory, validateDocumentsDirectory } from './default-directory.ts'
 import type {
+  WorkspaceAdoptCwdRequest,
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
   WorkspaceBaseline,
@@ -91,6 +92,18 @@ export class WorkspaceController extends TypertRemoteService {
   @Remote('create')
   create(request: WorkspaceCreateRequest): Promise<WorkspaceCreateValue> {
     return this.commands.create(request)
+  }
+
+  /**
+   * Create or idempotently resolve one Workspace over an existing directory and
+   * adopt every Session whose canonical cwd matches it. This makes an existing
+   * folder's history a real Workspace instead of leaving it Ungrouped.
+   * @param request - directory path to register and whose Sessions to attach.
+   * @returns the Workspace and whether this call created it.
+   */
+  @Remote('adoptCwd')
+  adoptCwd(request: WorkspaceAdoptCwdRequest): Promise<WorkspaceCreateValue> {
+    return this.commands.adoptCwd(request)
   }
 
   /**

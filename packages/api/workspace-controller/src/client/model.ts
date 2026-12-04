@@ -103,6 +103,17 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   }
 
   /**
+   * Create or resolve a Workspace over a cwd and adopt its existing Sessions.
+   * @param input - existing absolute directory whose Sessions should attach.
+   * @returns generated Remote result.
+   */
+  async adoptCwd(input: WorkspaceCreateRequest): Promise<RemoteResult<WorkspaceCreateValue>> {
+    const result = await this.remote.adoptCwd(input)
+    if (result.ok) this.upsert(result.value.workspace)
+    return result
+  }
+
+  /**
    * Initialize the default Workspace and merge its authoritative row.
    * @param signal - caller lifetime.
    * @returns generated Remote result.

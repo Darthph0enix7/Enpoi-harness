@@ -448,6 +448,14 @@ export interface SessionListValue {
   readonly items: readonly SessionSummary[]
   /** Opaque cursor for the next older window; absent when this page ends the list. */
   readonly nextCursor?: string
+  /**
+   * Aggregate count of visible root Sessions per cwd across the whole catalog,
+   * keyed by the normalized cwd string (trailing separators removed). Lets the
+   * sidebar render collapsed cwd folders with their real counts before every
+   * member row has been paged in. Absent when the deployment cannot enumerate
+   * the catalog cheaply.
+   */
+  readonly cwdCounts?: Readonly<Record<string, number>>
 }
 
 /** Session search request. */

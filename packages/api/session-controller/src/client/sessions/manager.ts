@@ -87,6 +87,8 @@ export interface SessionListSnapshot {
   error: RemoteFailure | null
   /** Whether the loaded window ends before the oldest durable Session (`loadMore` reaches it). */
   hasMore: boolean
+  /** Host aggregate root-Session counts per normalized cwd, independent of the loaded window. */
+  cwdCounts: Readonly<Record<string, number>>
   projectionsBySession: Readonly<Record<SessionId, SessionProjectionSnapshot>>
 }
 
@@ -144,6 +146,8 @@ export class SessionManager {
   private listInflight: Promise<void> | null = null
   /** Cursor for the next older window; absent when the loaded window ends the list. */
   private listNextCursor: string | undefined
+  /** Host aggregate root-Session counts per normalized cwd from the latest list pull. */
+  private listCwdCounts: Readonly<Record<string, number>> = {}
   /** Window generation; a refresh or reconnect retires in-flight next-window pulls. */
   private listGeneration = 0
   /** Active list request's mutation log; its identity also fences completion after reconnect. */
@@ -481,6 +485,7 @@ export class SessionManager {
           this.listState = 'idle'
           this.listPhase = 'ready'
           this.listNextCursor = result.value.nextCursor
+          this.listCwdCounts = result.value.cwdCounts ?? {}
           this.listGeneration++
           for (const s of this.summaries) {
             const session = this.sessions.get(s.sessionId)
@@ -542,6 +547,7 @@ export class SessionManager {
         const appended = result.value.items.filter(item => !known.has(item.sessionId))
         if (appended.length > 0) this.summaries = [...this.summaries, ...appended]
         this.listNextCursor = result.value.nextCursor
+        this.listCwdCounts = result.value.cwdCounts ?? this.listCwdCounts
         for (const s of appended) {
           const session = this.sessions.get(s.sessionId)
           if (session !== undefined) {
@@ -1070,6 +1076,7 @@ export class SessionManager {
       phase: this.listPhase,
       error: this.listError,
       hasMore: this.listNextCursor !== undefined,
+      cwdCounts: this.listCwdCounts,
       projectionsBySession: Object.fromEntries([...this.projectionStores].map(([sessionId, store]) => [
         sessionId,
         { values: store.values(), state: 'idle', error: null, ...this.projectionLoads.get(sessionId) },

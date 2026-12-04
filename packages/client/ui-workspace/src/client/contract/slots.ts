@@ -358,6 +358,11 @@ export type WorkspaceBrowserInjected = {
   downloadSession?: ((sessionId: SessionId) => void) | undefined
   /** Adopt a picked host directory as a real Workspace before targeting a Session. */
   createWorkspace: (input: { path: string }) => Promise<WorkspaceView>
+  /**
+   * Register a cwd as a real Workspace and adopt its Ungrouped Sessions. The
+   * Host validates each Session's canonical cwd before attaching it.
+   */
+  adoptCwd: (path: string) => Promise<WorkspaceView>
 }
 
 /** The browser's declared viewing store handle, shared with the row actions that write view state. */

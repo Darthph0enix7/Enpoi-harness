@@ -14,6 +14,7 @@ import {
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { workspaceView } from './feed.ts'
 import type {
+  WorkspaceAdoptCwdRequest,
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
   WorkspaceCreateRequest,
@@ -58,6 +59,29 @@ export class WorkspaceCommands {
         throw new RemoteError(
           'workspace/invalid-path',
           `cannot create a Workspace at "${request.path}": ${errorMessage(error)}`,
+          { path: request.path },
+          { cause: error },
+        )
+      }
+    })
+  }
+
+  /**
+   * Create or reuse one Workspace over a cwd and adopt its existing Sessions.
+   * @param request - directory path to register and whose Sessions to attach.
+   * @returns the Workspace and whether this call created it.
+   */
+  adoptCwd(request: WorkspaceAdoptCwdRequest): Promise<WorkspaceCreateValue> {
+    return this.enqueue(async () => {
+      try {
+        const existing = await this.ctx.workspaceRegistry.resolveByPath(request.path)
+        const workspace = await this.ctx.workspaceRegistry.adoptCwd(request.path)
+        return { workspace: workspaceView(workspace), created: existing === undefined }
+      } catch (error) {
+        if (remoteErrorOf(error) !== undefined) throw error
+        throw new RemoteError(
+          'workspace/invalid-path',
+          `cannot adopt the Sessions at "${request.path}": ${errorMessage(error)}`,
           { path: request.path },
           { cause: error },
         )

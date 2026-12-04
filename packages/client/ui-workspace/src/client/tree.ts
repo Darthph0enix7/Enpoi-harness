@@ -19,6 +19,47 @@ import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
 /** Group key for Sessions outside every Workspace. */
 export const UNGROUPED_KEY = ''
 
+/** Group-key prefix for one virtual folder bucket of Ungrouped Sessions sharing a cwd. */
+export const VIRTUAL_CWD_PREFIX = 'cwd:'
+
+/**
+ * Stable group key for the virtual folder holding every unaccounted Session
+ * whose cwd is `cwd`. Trailing separators are normalized so `/a/b` and
+ * `/a/b/` share one bucket.
+ * @param cwd - Session working directory.
+ * @returns the `cwd:`-prefixed group key.
+ */
+export function virtualCwdKey(cwd: string): string {
+  return `${VIRTUAL_CWD_PREFIX}${folderPath(cwd)}`
+}
+
+/**
+ * Whether a group key names a virtual cwd folder rather than a real Workspace.
+ * @param key - group key.
+ * @returns true for {@link VIRTUAL_CWD_PREFIX} keys.
+ */
+export function isVirtualGroupKey(key: string): boolean {
+  return key.startsWith(VIRTUAL_CWD_PREFIX)
+}
+
+/**
+ * Shorten a Host path for a virtual folder label: a POSIX path under the
+ * account home renders with `~`; Windows paths are accepted too.
+ * @param cwd - directory path.
+ * @param home - Host account home, when known.
+ * @returns the shortened path, or the path itself.
+ */
+export function shortenCwd(cwd: string, home: string | undefined): string {
+  if (cwd === '') return cwd
+  if (home !== undefined && home !== '') {
+    const root = folderPath(home)
+    const child = folderPath(cwd)
+    if (child === root) return '~'
+    if (child.startsWith(`${root}/`)) return `~/${child.slice(root.length + 1)}`
+  }
+  return cwd
+}
+
 /**
  * Resolve the Workspace browser group that owns one Session.
  * @param workspaces - authoritative Workspace membership.
@@ -72,14 +113,16 @@ export type SessionOrderBy = 'manual' | 'updated'
 
 /** One workspace group section: header row facts + visible top-level session rows. */
 export interface GroupNode {
-  /** Group key: the workspace id or {@link UNGROUPED_KEY}. */
+  /** Group key: the workspace id, {@link UNGROUPED_KEY}, or a virtual `cwd:` key. */
   key: string
-  /** Backing Workspace id; absent only for the ungrouped bucket. */
+  /** Backing Workspace id; absent for the ungrouped bucket and virtual cwd folders. */
   workspaceId: WorkspaceId | undefined
   cwd: string | undefined
-  /** Workspace creation time (epoch ms); absent only for the ungrouped bucket. */
+  /** Workspace creation time (epoch ms); absent for ungrouped and virtual groups. */
   createdAt: number | undefined
   label: string
+  /** True for a synthetic folder group of Ungrouped Sessions sharing one cwd. */
+  virtual?: boolean
   /** Total visible sessions in the group. */
   sessionCount: number
   expanded: boolean
@@ -119,6 +162,12 @@ export interface TreeView {
   expandedGroups: readonly string[]
   /** Browser-local order for Sessions without a backing Workspace account. */
   ungroupedOrder?: readonly string[]
+  /**
+   * Host aggregate counts keyed by the same normalized cwd string
+   * {@link virtualCwdKey} uses. Virtual folder headers show the aggregate
+   * count before every member row has been paged in.
+   */
+  cwdCounts?: Readonly<Record<string, number>>
 }
 
 interface Group {
@@ -128,6 +177,8 @@ interface Group {
   createdAt: number | undefined
   label: string
   sessions: SessionSummary[]
+  /** Host-reported member count for a virtual folder, when known. */
+  reportedCount?: number
 }
 
 /**
@@ -301,8 +352,19 @@ function buildGroup(
   createdAt: number | undefined,
   label: string,
   members: readonly SessionSummary[],
+  reportedCount?: number,
 ): Group {
-  return { key, workspaceId, cwd, createdAt, label, sessions: [...members] }
+  return {
+    key, workspaceId, cwd, createdAt, label, sessions: [...members],
+    ...(reportedCount === undefined ? {} : { reportedCount }),
+  }
+}
+
+/** Newest Session update instant among members, or 0 for an empty group. */
+function newestUpdatedAt(members: readonly SessionSummary[]): number {
+  let newest = 0
+  for (const session of members) if (session.updatedAt > newest) newest = session.updatedAt
+  return newest
 }
 
 /** Apply a stored Ungrouped order and append newly loose Sessions by recency. */
@@ -334,6 +396,7 @@ function groupByWorkspace(
   archived: ReadonlySet<SessionId>,
   archivedFilter: ArchivedFilter,
   ungroupedOrder: readonly string[] | undefined,
+  cwdCounts: Readonly<Record<string, number>> | undefined,
 ): Group[] {
   const current = mainSessionId(list)
   const groups: Group[] = []
@@ -359,14 +422,65 @@ function groupByWorkspace(
     .map(id => list.byId[id])
     .filter((s): s is SessionSummary =>
       s !== undefined && !accounted.has(s.id) && sessionVisible(s, current, archived, archivedFilter))
-  if (stray.length > 0) {
+  // Ungrouped Sessions are split into virtual folders by cwd so a large tail
+  // of roots from distinct directories renders as named, countable sections
+  // instead of one collapsed bucket. Sessions without a cwd keep the
+  // label-less Ungrouped bucket.
+  const byCwd = new Map<string, SessionSummary[]>()
+  const cwdless: SessionSummary[] = []
+  for (const session of stray) {
+    if (session.cwd === undefined || session.cwd === '') {
+      cwdless.push(session)
+      continue
+    }
+    const key = virtualCwdKey(session.cwd)
+    const bucket = byCwd.get(key)
+    if (bucket === undefined) byCwd.set(key, [session])
+    else bucket.push(session)
+  }
+  // The Host aggregate names every cwd in the catalog, including folders whose
+  // member rows are still several pages away. Synthesize an empty bucket for
+  // each so headers and counts paint on the first frame; rows stream in when
+  // the folder is expanded. A cwd that exactly matches a registered Workspace
+  // path is already accounted there and gets no virtual folder.
+  const workspacePaths = new Set(workspaces.map(workspace => folderPath(workspace.path)))
+  const cwdOrder = cwdCounts === undefined
+    ? new Map<string, number>()
+    : new Map(Object.keys(cwdCounts).map((key, index) => [key, index]))
+  for (const cwdKey of cwdOrder.keys()) {
+    if (workspacePaths.has(cwdKey)) continue
+    const key = `${VIRTUAL_CWD_PREFIX}${cwdKey}`
+    if (!byCwd.has(key)) byCwd.set(key, [])
+  }
+  const virtualGroups = [...byCwd].map(([key, members]) => ({ key, members }))
+    .sort((left, right) => {
+      const leftRank = cwdOrder.get(left.key.slice(VIRTUAL_CWD_PREFIX.length))
+      const rightRank = cwdOrder.get(right.key.slice(VIRTUAL_CWD_PREFIX.length))
+      if (leftRank !== undefined && rightRank !== undefined && leftRank !== rightRank) return leftRank - rightRank
+      return newestUpdatedAt(right.members) - newestUpdatedAt(left.members)
+        || left.key.localeCompare(right.key)
+    })
+  for (const { key, members } of virtualGroups) {
+    const cwd = members[0]?.cwd ?? key.slice(VIRTUAL_CWD_PREFIX.length)
+    const reported = cwdCounts?.[folderPath(cwd)]
+    groups.push(buildGroup(
+      key,
+      undefined,
+      cwd,
+      undefined,
+      folderPath(cwd),
+      orderedUngrouped(members, ungroupedOrder, list.byId),
+      reported === undefined ? undefined : Math.max(reported, members.length),
+    ))
+  }
+  if (cwdless.length > 0) {
     groups.push(buildGroup(
       UNGROUPED_KEY,
       undefined,
       undefined,
       undefined,
       '',
-      orderedUngrouped(stray, ungroupedOrder, list.byId),
+      orderedUngrouped(cwdless, ungroupedOrder, list.byId),
     ))
   }
   return groups
@@ -445,11 +559,15 @@ export function deriveGroups(
   const pinned = new Set(rowState.pinnedSessionIds)
   const expandedGroups = new Set(view.expandedGroups)
   const current = mainSessionId(list)
+  const currentCwd = current === undefined ? undefined : list.byId[current]?.cwd
   const currentGroup = current === undefined
     ? undefined
-    : owningGroupKey(workspaces, current)
+    : (workspaces.find(workspace => workspace.sessionIds.includes(current))?.workspaceId
+      ?? (currentCwd === undefined || currentCwd === '' ? UNGROUPED_KEY : virtualCwdKey(currentCwd)))
   const groups: GroupNode[] = []
-  for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder)) {
+  for (const g of groupByWorkspace(
+    list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder, view.cwdCounts,
+  )) {
     const expanded = expandedGroups.has(g.key)
     groups.push({
       key: g.key,
@@ -457,7 +575,8 @@ export function deriveGroups(
       cwd: g.cwd,
       createdAt: g.createdAt,
       label: g.label,
-      sessionCount: g.sessions.length,
+      virtual: isVirtualGroupKey(g.key),
+      sessionCount: g.reportedCount ?? g.sessions.length,
       expanded,
       containsCurrent: g.key === currentGroup,
       sessions: expanded

@@ -381,6 +381,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
       void (ctx.get('sessionLogDownload') as { download?: (id: SessionId) => Promise<void> } | undefined)?.download?.(sessionId)
     },
     createWorkspace: input => workspaces.create(input),
+    adoptCwd: input => workspaces.adoptCwd({ path: input }),
     requestSearch: shortcutControls.search,
     requestAddWorkspace: shortcutControls.add,
     closeAddWorkspace: shortcutControls.closeAdd,

@@ -9,7 +9,7 @@
  */
 import { syncedConfig } from '@deepseek-ai/dsh-client-test-runtime'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, screen } from '@testing-library/react'
+import { act, cleanup, screen, within } from '@testing-library/react'
 import type { AccessEffect, RemoteEndpoint, TypertResourceKind } from '@deepseek-ai/dsh-api-remote-access/client'
 import { ClientAccessState } from '@deepseek-ai/dsh-api-remote-access/src/client/state.ts'
 import { whenAllowed } from '@deepseek-ai/dsh-api-remote-access/src/client/when-allowed.ts'
@@ -135,17 +135,18 @@ describe('Workspace header actions under the page access snapshot', () => {
     }
   })
 
-  it('never offers New Session on the Ungrouped header, even under a global grant', async () => {
+  it('never offers New Session on a virtual cwd folder header, even under a global grant', async () => {
     const access = new ClientAccessState({ type: 'baseline', owner: false, grants: [] })
     const runtime = await bench(access, { ungroupedSession: 'loose' as SessionId })
     try {
       runtime.renderRoot()
-      await screen.findByText('未分组')
-      expect(screen.queryByRole('button', { name: '在“未分组”中新建会话' })).toBeNull()
+      await screen.findByText('/elsewhere')
+      expect(screen.queryByRole('button', { name: /新建会话/ })).toBeNull()
       act(() => {
         access.update({ type: 'upsert', grant: { resource: { kind: 'global' }, actions: ['session/create'] } })
       })
-      expect(screen.queryByRole('button', { name: '在“未分组”中新建会话' })).toBeNull()
+      const header = screen.getByText('/elsewhere').closest<HTMLElement>('[class*="groupSection"]')!
+      expect(within(header).queryByRole('button', { name: /新建会话/ })).toBeNull()
     } finally {
       await runtime.dispose()
     }

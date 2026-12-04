@@ -169,6 +169,7 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     deleteSession: vi.fn(async () => {}),
     insertWorkspaceBefore: vi.fn(async () => {}),
     createWorkspace: vi.fn(async () => workspace('created', [])),
+    adoptCwd: vi.fn(async () => workspace('created', [])),
     useDirectoryFlow: bindSnapshotSelector({ getSnapshot: () => true, subscribe: () => () => {} }),
     useHostInfo: selector => selector({ home: undefined, isLoopback: true }),
     renderSlot: renderDirectoryFlowOnly,
@@ -386,7 +387,7 @@ describe('WorkspaceBrowser', () => {
       })
       fireEvent.pointerEnter(screen.getByText('located').closest('[role="treeitem"]')?.parentElement as HTMLElement)
       act(() => { vi.advanceTimersByTime(800) })
-      expect(screen.getByText('~/Documents/project')).toBeTruthy()
+      expect(screen.getAllByText('~/Documents/project').length).toBeGreaterThan(0)
     } finally {
       vi.useRealTimers()
     }
@@ -932,7 +933,7 @@ describe('WorkspaceBrowser', () => {
     expect(screen.getByRole('button', { name: '展开其余 4 个会话' })).toBeTruthy()
   })
 
-  it('stops automatic raises at 50 rows while Show more continues past them', () => {
+  it('keeps running and attention rows visible past position 50 (no auto cap)', () => {
     const items = Array.from({ length: 60 }, (_, index) => summary(`session-${index + 1}`, 60 - index))
     const b = mount({
       useSessions: hook(sessionState(items)),
@@ -953,16 +954,14 @@ describe('WorkspaceBrowser', () => {
         }],
       ])),
     })
-    expect(screen.queryByText('session-6')).toBeNull()
-    for (const id of ['session-53', 'session-55', 'session-56', 'session-57']) expect(screen.queryByText(id)).toBeNull()
+    // The current Session at position 53 raises the watermark past every
+    // attention row, so all of them are visible without Show more.
+    for (const id of ['session-6', 'session-53', 'session-55', 'session-56', 'session-57']) {
+      expect(screen.getByText(id)).toBeTruthy()
+    }
     rerender(b, { useSessionStatus: running('session-50', 'session-55') })
     expect(screen.getByText('session-50')).toBeTruthy()
-    expect(screen.queryByText('session-51')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '展开其余 10 个会话' }))
     expect(screen.getByText('session-55')).toBeTruthy()
-    expect(screen.queryByText('session-56')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '展开其余 5 个会话' }))
-    expect(screen.getByText('session-60')).toBeTruthy()
   })
 
   it('covers the current session and a parent with a running child', () => {
@@ -2953,5 +2952,32 @@ describe('WorkspaceBrowser session window paging', () => {
     })
     scrollList(listOf(far), { scrollHeight: 4000, scrollTop: 0, clientHeight: 50 })
     expect(loadMoreSessions).not.toHaveBeenCalled()
+  })
+})
+
+describe('virtual cwd folders', () => {
+  it('groups ungrouped Sessions by cwd with aggregate counts and adopts a folder as a Workspace', () => {
+    const adoptCwd = vi.fn(async () => workspace('created', []))
+    mount({
+      adoptCwd,
+      useSessions: hook(sessionState([
+        summary('deep', 10, { cwd: '/home/u/deepseek-harness' }),
+        summary('sandbox', 20, { cwd: '/tmp/opencode/sandbox-a' }),
+      ], { cwdCounts: { '/home/u/deepseek-harness': 205 } })),
+      useWorkspaces: hook(workspaceState([])),
+    })
+    // Newest folder leads; both render as their own headers with counts.
+    const sandbox = screen.getByText('/tmp/opencode/sandbox-a')
+    const deep = screen.getByText('/home/u/deepseek-harness')
+    expect(sandbox.compareDocumentPosition(deep) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByText('205')).toBeTruthy()
+    // Collapsed by default: rows load on expand.
+    expect(screen.queryByText('deep')).toBeNull()
+    fireEvent.click(deep)
+    expect(screen.getByText('deep')).toBeTruthy()
+    // The per-folder add action registers exactly that cwd and adopts its Sessions.
+    const deepSection = deep.closest<HTMLElement>('[class*="groupSection"]')!
+    fireEvent.click(within(deepSection).getByRole('button', { name: '添加工作区' }))
+    expect(adoptCwd).toHaveBeenCalledWith('/home/u/deepseek-harness')
   })
 })

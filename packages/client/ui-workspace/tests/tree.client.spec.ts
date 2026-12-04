@@ -298,13 +298,40 @@ describe('deriveGroups', () => {
     },
   )
 
-  it('puts only real unaccounted Sessions in the trailing Ungrouped group', () => {
+  it('puts real unaccounted Sessions in a virtual cwd folder', () => {
     const sessions = list(summary('owned', 1, '/projects/first'), summary('loose', 9, '/other'))
     const groups = deriveGroups(
-      sessions, [workspace('first', ['owned'])], noRows, noAttention, view([UNGROUPED_KEY]),
+      sessions, [workspace('first', ['owned'])], noRows, noAttention, view(['cwd:/other']),
     )
-    expect(groups.map(group => group.key)).toEqual(['first', UNGROUPED_KEY])
+    expect(groups.map(group => group.key)).toEqual(['first', 'cwd:/other'])
+    expect(groups[1]!.virtual).toBe(true)
+    expect(groups[1]!.label).toBe('/other')
     expect(groups[1]!.sessions.map(session => session.id)).toEqual([sid('loose')])
+  })
+
+  it('splits ungrouped Sessions into virtual cwd folders sorted by newest activity', () => {
+    const sessions = list(
+      summary('a-old', 1, '/work/a'),
+      summary('b-new', 9, '/work/b'),
+      summary('a-new', 5, '/work/a'),
+      summary('no-cwd', 4),
+    )
+    const groups = deriveGroups(sessions, [], noRows, noAttention, view(['cwd:/work/a', 'cwd:/work/b', UNGROUPED_KEY]))
+    expect(groups.map(group => [group.key, group.sessionCount])).toEqual([
+      ['cwd:/work/b', 1],
+      ['cwd:/work/a', 2],
+      [UNGROUPED_KEY, 1],
+    ])
+    expect(groups[1]!.sessions.map(session => session.id)).toEqual([sid('a-new'), sid('a-old')])
+  })
+
+  it('reports the Host aggregate count on a collapsed virtual folder', () => {
+    const sessions = list(summary('loaded', 5, '/big'))
+    const groups = deriveGroups(
+      sessions, [], noRows, noAttention,
+      { expandedGroups: [], cwdCounts: { '/big': 205 } },
+    )
+    expect(groups[0]).toMatchObject({ key: 'cwd:/big', virtual: true, sessionCount: 205, sessions: [] })
   })
 
   it('applies stored Ungrouped order and appends new loose Sessions by recency', () => {

@@ -361,6 +361,7 @@ export class FakeApiClient {
       workspace: {
         list: () => Promise.resolve(ok({ items: [], archivedSessionIds: [], pinnedSessionIds: [] })),
         create: payload => this.record('workspace.create', payload, this.onWorkspaceCreate(payload)),
+        adoptCwd: payload => this.record('workspace.adoptCwd', payload, this.onWorkspaceCreate(payload)),
         initializeDefault: () => Promise.resolve(ok(undefined)),
         rename: payload => this.record('workspace.rename', payload, this.onWorkspaceRename(payload)),
         delete: payload => this.record('workspace.delete', payload, this.onWorkspaceDelete(payload)),

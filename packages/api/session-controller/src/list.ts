@@ -308,7 +308,34 @@ export class ApiSessionList {
     return {
       items: window,
       ...(nextOffset < orderedRows.length ? { nextCursor: String(nextOffset) } : {}),
+      cwdCounts: this.cwdCounts(orderedRows),
     }
+  }
+
+  /**
+   * Aggregate visible root Sessions per cwd from the already-ordered catalog.
+   * Cheap: reads only headers and the registry archive set, never histories.
+   * Subagent-origin rows and archived rows are excluded so the counts match
+   * the default sidebar grouping.
+   * @param rows - the complete ordered catalog.
+   * @returns counts keyed by normalized cwd.
+   */
+  private cwdCounts(rows: readonly ListOrderRow[]): Readonly<Record<string, number>> {
+    let archived: ReadonlySet<SessionId> = new Set()
+    try {
+      archived = new Set(this.ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
+    } catch (error) {
+      this.ctx.logger.warn(`api-session.list: cwd counts could not read the archive set: ${String(error)}`)
+    }
+    const counts: Record<string, number> = {}
+    for (const row of rows) {
+      const cwd = row.header.cwd
+      if (cwd === undefined || cwd === '') continue
+      if (row.header.origin === 'subagent' || archived.has(row.header.id)) continue
+      const key = normalizeCwdKey(cwd)
+      counts[key] = (counts[key] ?? 0) + 1
+    }
+    return counts
   }
 
   /** List-metadata cut for one attached Session (ordering reads no other key). */
@@ -586,6 +613,17 @@ function listRow(summary: SessionSummary): SessionSummary {
 function isAbortSignal(value: SessionListRequest | AbortSignal): value is AbortSignal {
   return typeof (value as AbortSignal).aborted === 'boolean'
     && typeof (value as AbortSignal).addEventListener === 'function'
+}
+
+/**
+ * Normalize a cwd into the aggregate-count key: Windows separators collapse
+ * to `/` and trailing separators drop, matching the client's virtual group key.
+ * @param path - Session working directory.
+ * @returns the normalized key.
+ */
+function normalizeCwdKey(path: string): string {
+  const windows = /^[A-Za-z]:[/\\]/.test(path) || path.startsWith('\\\\')
+  return (windows ? path.replaceAll('\\', '/') : path).replace(/\/+$/, '')
 }
 
 function listOffset(cursor: string | undefined): number {

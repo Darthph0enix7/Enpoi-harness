@@ -66,6 +66,16 @@ export interface WorkspaceCreateRequest {
   readonly path: string
 }
 
+/**
+ * Existing directory whose Sessions should be adopted together with the
+ * Workspace. The Host canonicalizes the path, creates or resolves the
+ * Workspace, and attaches every persisted or live Session whose header cwd
+ * canonicalizes to the same directory.
+ */
+export interface WorkspaceAdoptCwdRequest {
+  readonly path: string
+}
+
 /** Created or previously registered Workspace. */
 export interface WorkspaceCreateValue {
   readonly workspace: WorkspaceView

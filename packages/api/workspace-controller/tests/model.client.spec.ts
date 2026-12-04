@@ -110,6 +110,11 @@ class FakeWorkspaceRemote implements WorkspaceRemote {
     return this.onCreate(request)
   }
 
+  adoptCwd(request: WorkspaceCreateRequest): Promise<RemoteResult<WorkspaceCreateValue>> {
+    this.record('adoptCwd', request)
+    return this.onCreate(request)
+  }
+
   rename(request: WorkspaceRenameRequest): Promise<RemoteResult<WorkspaceValue>> {
     this.record('rename', request)
     return this.onRename(request)

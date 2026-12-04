@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore, { type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session'
 import Storage from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { RemoteError, type PeerId, type Principal, type RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
@@ -52,7 +52,7 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve }
 }
 
-async function harness(options: { systemDocuments?: boolean } = {}) {
+async function harness(options: { systemDocuments?: boolean; headers?: readonly SessionHeader[] } = {}) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-workspace-controller-')))
   tempDirs.push(root)
   const ctx = new Context()
@@ -63,7 +63,10 @@ async function harness(options: { systemDocuments?: boolean } = {}) {
   const storageDomain = new DomainFacility(ctx, { backend: 'memory', routes: {} })
   ctx.storage.mount('domain', storageDomain)
   ctx.provide('storageDomain', storageDomain)
-  ctx.provide('sessionPersistence', { list: () => Promise.resolve([]) } as never)
+  const storedHeaders = options.headers ?? []
+  ctx.provide('sessionPersistence', {
+    list: () => Promise.resolve(storedHeaders.map(header => ({ header }))),
+  } as never)
   await ctx.plugin(WorkspaceRegistry)
   const dispose = (): void => {}
   ctx.provide('typert', {
@@ -117,6 +120,30 @@ async function nextFrame(
 }
 
 describe('WorkspaceController commands', () => {
+  it('adopts every Session whose canonical cwd matches the folder', async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-workspace-adopt-')))
+    tempDirs.push(root)
+    const target = stageDir(root, 'project')
+    const other = stageDir(root, 'other')
+    // Initialize the registry empty (the live-upgrade state), then publish the
+    // stored headers so adoption — not startup bootstrap — attaches them.
+    const headers: SessionHeader[] = []
+    const { controller } = await harness({ headers })
+    headers.push(
+      { version: 5 as const, id: 's-a' as SessionId, createdAt: 1, isSeeded: false, cwd: target },
+      { version: 5 as const, id: 's-b' as SessionId, createdAt: 2, isSeeded: false, cwd: `${target}/` },
+      { version: 5 as const, id: 's-other' as SessionId, createdAt: 3, isSeeded: false, cwd: other },
+      { version: 5 as const, id: 's-nocwd' as SessionId, createdAt: 4, isSeeded: false },
+    )
+    const result = await controller.adoptCwd({ path: target })
+    expect(result.created).toBe(true)
+    const workspace = await controller.list()
+    const adopted = workspace.items.find(item => item.path === target)
+    expect([...(adopted?.sessionIds ?? [])].sort()).toEqual(['s-a', 's-b'])
+    const unrelated = workspace.items.find(item => item.path === other)
+    expect(unrelated).toBeUndefined()
+  })
+
   it('serializes concurrent path adoption and preserves an existing title', async () => {
     const { controller, root } = await harness()
     const path = stageDir(root, 'alpha')

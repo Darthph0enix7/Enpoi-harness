@@ -151,3 +151,20 @@ describe('session.list windowing', () => {
     expect(row !== undefined && 'projections' in row).toBe(false)
   })
 })
+
+describe('session.list cwd aggregate', () => {
+  it('reports root Sessions per cwd across the whole catalog, excluding subagents', async () => {
+    const { ctx, remote } = await harness(1)
+    ctx.sessions.create('cwd-a-1' as never, { meta: { createdAt: 1, cwd: '/proj/a' } })
+    ctx.sessions.create('cwd-a-2' as never, { meta: { createdAt: 2, cwd: '/proj/a/' } })
+    ctx.sessions.create('cwd-b-1' as never, { meta: { createdAt: 3, cwd: '/proj/b' } })
+    ctx.sessions.create('child-1' as never, {
+      meta: { createdAt: 4, cwd: '/proj/a', parentSession: 'parent' as never, origin: 'subagent' },
+    })
+    // A one-row window still carries the complete aggregate.
+    const page = await remote.list({ limit: 1 })
+    if (!page.ok) throw new Error('list failed')
+    expect(page.value.items).toHaveLength(1)
+    expect(page.value.cwdCounts).toEqual({ '/proj/a': 2, '/proj/b': 1 })
+  })
+})
