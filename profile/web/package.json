@@ -49,9 +49,6 @@
     "esbuild": "^0.25.0",
     "vitest": "^4.1.8"
   },
-  "scripts": {
-    "postinstall": "node scripts/dsh-rebrand.mjs"
-  },
   "dsh": {
     "profile": {
       "bundles": [

@@ -219,6 +219,17 @@ jobs:
       - name: Build official harness (includes build:web)
         run: pnpm run build:official
 
+      # Branding is a build step now. The web profile no longer patches the
+      # harness from a `pnpm install` postinstall (fresh devices must not run
+      # build tools), so the release applies the fork identity to the built
+      # client and proves it stuck before the tree is staged.
+      - name: Apply and verify Enpoi branding on the built client
+        env:
+          HARNESS_ROOT: ${{ github.workspace }}
+        run: |
+          node profile/web/scripts/dsh-rebrand.mjs
+          node profile/web/scripts/dsh-rebrand.mjs --check
+
       # The ENPOI Harness TUI is a self-contained nested pnpm project; build it
       # against the just-built harness packages and ship only its runtime
       # closure (the 664 MB dev tree is discarded before staging).

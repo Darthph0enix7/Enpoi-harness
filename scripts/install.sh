@@ -1194,6 +1194,26 @@ load_brew_env() { # brew-binary -> 0
   return 0
 }
 
+# Move the installer off a cwd that no longer exists (or that lives inside the
+# prefix the run is about to replace) before any child process inherits it.
+# `curl … | bash` started from inside ~/.dsh is the observed case: the prefix is
+# wiped, and every later `cd`/`getcwd` in the shell and its children prints
+# "shell-init/chdir: error retrieving current directory". `$HOME` (or `/`) is
+# guaranteed to exist.
+ensure_safe_cwd() {
+  local cwd="" home="${HOME:-/}"
+  if ! cwd="$(pwd -P 2>/dev/null)"; then
+    cd "$home" 2>/dev/null || cd / 2>/dev/null || true
+    return 0
+  fi
+  case "$cwd" in
+    "$PREFIX"|"$PREFIX"/*|"$DSH_HOME"|"$DSH_HOME"/*)
+      cd "$home" 2>/dev/null || cd / 2>/dev/null || true
+      ;;
+  esac
+  return 0
+}
+
 detect_os_arch() {
   local uname_s
   uname_s="$(uname -s)"
@@ -1364,6 +1384,35 @@ ensure_managed_runtime() {
   return 1
 }
 
+# Print a pnpm binary's version (bare x.y.z), or nothing when it cannot report
+# one. Runs with an explicit existing cwd: a shim invoked from a deleted cwd
+# (the curl|bash-from-inside-the-prefix case) fails getcwd and used to print a
+# bare "?". The pin is a usable fallback for the display line.
+pnpm_version() { # bin
+  local bin="$1" out=""
+  [ -n "$bin" ] && [ -x "$bin" ] || return 1
+  out="$( ( cd "${PREFIX:-/}" 2>/dev/null || cd /; "$bin" --version 2>/dev/null ) )" || true
+  out="${out%%$'\n'*}"
+  case "$out" in
+    ''|*[!0-9.]*) return 1;;
+  esac
+  case "$out" in
+    *.*.*) printf '%s' "$out"; return 0;;
+  esac
+  return 1
+}
+
+# The version the install summary prints. A version probe that fails (a shim
+# from a deleted cwd, a broken corepack activation) must never render "?":
+# report the resolved pin, or a plain explanation.
+_pnpm_display_version() {
+  local v=""
+  v="$(pnpm_version "$PNPM" 2>/dev/null || true)"
+  [ -n "$v" ] || v="${PNPM_PIN:-}"
+  [ -n "$v" ] || v="unknown (pnpm did not report a version; see the install log)"
+  printf '%s' "$v"
+}
+
 # The pnpm version this install must use: the profile's packageManager when it
 # declares one, then the active/staged harness pin (the release pins the pnpm
 # its engine is built with). Empty when nothing declares one.
@@ -1432,6 +1481,28 @@ setup_pnpm() {
   PNPM_STORE_DIR="$PREFIX/.pnpm-store"
   npm_config_store_dir="$PNPM_STORE_DIR"
   export COREPACK_HOME COREPACK_ENABLE_DOWNLOAD_PROMPT npm_config_store_dir
+  # Reuse a compatible ambient pnpm instead of materializing a second copy.
+  # "Compatible" means the version equals the declared pin; before the release
+  # tree is staged there is no pin, so an unknown ambient pnpm is not reused.
+  # A pinned-differently ambient pnpm falls through to corepack, which activates
+  # the pin; that prefix copy then wins on later runs.
+  local ambient="" ambient_version="" pin=""
+  if [ "${DSH_PNPM_REUSE:-1}" = 1 ]; then
+    ambient="$(command -v pnpm 2>/dev/null || true)"
+    if [ -n "$ambient" ] && [ "$ambient" != "$PREFIX/bin/pnpm" ]; then
+      pin="$(resolve_pnpm_pin 2>/dev/null || true)"
+      ambient_version="$(pnpm_version "$ambient" 2>/dev/null || true)"
+      # Only reuse when a declared pin exists and matches: before the release
+      # tree is staged there is no pin, and accepting any ambient pnpm would
+      # reintroduce the cross-major drift this installer pins away.
+      if [ -n "$pin" ] && [ -n "$ambient_version" ] && [ "$ambient_version" = "$pin" ]; then
+        PNPM="$ambient"
+        PNPM_PIN="$pin"
+        log "pnpm: reusing compatible system pnpm $ambient_version at $ambient (no second copy)"
+        return 0
+      fi
+    fi
+  fi
   if [ -x "$PREFIX/bin/pnpm" ]; then
     PNPM="$PREFIX/bin/pnpm"
     activate_pnpm_pin || true
@@ -2769,6 +2840,10 @@ install_tree() { # installs $VERSION into $PREFIX/harness/${TREE_DIR_NAME:-$VERS
     if [ -n "$displaced" ]; then rm -rf "$HARNESS"; mv "$displaced" "$HARNESS" 2>/dev/null || true; fi
     return 1
   fi
+  # Branding is a build step now (the profile no longer patches the tree from a
+  # postinstall). A prebuilt release carries the already-branded bytes; only an
+  # explicit source build has to apply it here.
+  apply_build_rebrand "$HARNESS"
   stamp_install_complete "$HARNESS" "$TREE_DIR_NAME" "$BUILD_COMMIT" || return 1
   # Build-only values must not leak into the migrations/selfcheck children.
   unset DSH_CLIENT_VERSION DSH_BUILD_CLIENT_PROFILE
@@ -2832,6 +2907,17 @@ seed_home() {
   mkdir -p "$DSH_HOME" || return 1
   run_logged "Seeding default configuration ($PROFILE)" 300 "$DSH_HOME" "$NODE" "$HARNESS/apps/cli/lib/bin.js" --profile "$PROFILE" --dump-default-config >/dev/null 2>&1 \
     || warn "profile seed for '$PROFILE' did not complete (continuing; existing files are never touched)"
+  return 0
+}
+
+# Re-apply the fork identity to a freshly built (source) harness tree. A
+# prebuilt release already carries these bytes; the install-time postinstall was
+# removed, so an explicit source build applies the same transform at build time.
+apply_build_rebrand() { # tree
+  local tree="$1" script="$1/profile/${PROFILE:-web}/scripts/dsh-rebrand.mjs"
+  [ -f "$script" ] || return 0
+  HARNESS_ROOT="$tree" run_logged "Applying Enpoi branding to the built Web client" 120 "$tree" "$NODE" "$script" \
+    || warn "branding re-apply failed; the client build may show upstream titles"
   return 0
 }
 
@@ -4751,12 +4837,49 @@ profile_repair_foreign_links() {
   return 0
 }
 
+# The shipped web profile used to rebrand the harness at install time through a
+# `postinstall` script. That forced the installer to run an interactive build
+# tool on the device and patch a tree that may be shared by every profile. The
+# rebrand is now a build/release step; this strips the legacy hook from an
+# upgraded live profile so `pnpm install` never re-runs it. Only the known
+# `dsh-rebrand.mjs` hook is removed: an operator's own postinstall is kept.
+strip_profile_postinstall() { # profile_dir
+  local dir="$1" file="$1/package.json" tmp out rc
+  [ -f "$file" ] || return 0
+  tmp="$file.install-tmp.$$"
+  out="$("$NODE" -e '
+const fs = require("fs")
+const [file, out] = process.argv.slice(1)
+const pkg = JSON.parse(fs.readFileSync(file, "utf8"))
+const scripts = pkg.scripts
+if (!scripts || typeof scripts !== "object" || typeof scripts.postinstall !== "string") process.exit(3)
+if (!/dsh-rebrand\.mjs/u.test(scripts.postinstall)) process.exit(3)
+delete scripts.postinstall
+if (Object.keys(scripts).length === 0) delete pkg.scripts
+fs.writeFileSync(out, JSON.stringify(pkg, null, 2) + "\n")
+' "$file" "$tmp" 2>/dev/null)"; rc=$?
+  if [ "$rc" = 0 ] && [ -f "$tmp" ]; then
+    if mv "$tmp" "$file" 2>/dev/null; then
+      log "profile deps: removed the legacy install-time rebrand hook (branding is a build step)"
+    else
+      rm -f "$tmp"
+    fi
+  else
+    rm -f "$tmp"
+  fi
+  return 0
+}
+
 profile_install() {
   resolve_home
   [ -n "$PROFILE_SOURCE" ] || return 0
   [ -f "$PROFILE_DIR/package.json" ] || { log "profile deps: no package.json at $PROFILE_DIR; skipping"; return 0; }
   if [ -z "$PNPM" ] && [ -x "$PREFIX/bin/pnpm" ]; then PNPM="$PREFIX/bin/pnpm"; fi
   [ -n "$PNPM" ] || { warn "profile deps: no pnpm available"; return 1; }
+  # A fresh install enables pnpm before the release tree (and its declared pin)
+  # exists, so the shim can default to the newest pnpm. Now that HARNESS is
+  # known, activate the pin the release declares before touching the lockfile.
+  activate_pnpm_pin || true
   export HARNESS_ROOT="${HARNESS:-$PREFIX/harness/current}"
 
   # Record this install's store in the profile workspace before the dependency
@@ -4764,6 +4887,10 @@ profile_install() {
   # in the profile then uses the same store, and the Host's plugin manager reads
   # the same value from the installed tree.
   record_profile_workspace_store_dir "$PROFILE_DIR/pnpm-workspace.yaml"
+
+  # Strip the legacy rebrand hook before the dependency hash is taken: an
+  # upgraded profile must not run a build tool through pnpm's postinstall.
+  strip_profile_postinstall "$PROFILE_DIR"
 
   local deps_hash="" hash_file="$PROFILE_DIR/.pnpm-deps.hash"
   # The workspace file is an install input: the refresh merges shipped
@@ -4802,7 +4929,7 @@ profile_install() {
   # stay alive past the budget (a TERM-ignoring environmental transient). With
   # that line as the step's own last output, the step is complete.
   DSH_PROGRESS_INTERVAL="${DSH_PROFILE_PROGRESS_INTERVAL:-15}" \
-    run_logged --completed-regex '^Done in .+ using pnpm' "Installing Enpoi profile dependencies (pnpm install)" "$PROFILE_INSTALL_TIMEOUT" "$PROFILE_DIR" "$PNPM" install --prefer-offline --config.confirmModulesPurge=false --store-dir "${PNPM_STORE_DIR:-$PREFIX/.pnpm-store}" \
+    run_logged --completed-regex '^Done in .+ using pnpm' "Installing Enpoi profile dependencies (pnpm install)" "$PROFILE_INSTALL_TIMEOUT" "$PROFILE_DIR" "$PNPM" install --prod --reporter=append-only --prefer-offline --config.confirmModulesPurge=false --store-dir "${PNPM_STORE_DIR:-$PREFIX/.pnpm-store}" \
     || install_rc=$?
   profile_foreign_links_restore "$foreign_links"
   rm -f "$foreign_links" 2>/dev/null || true
@@ -6738,16 +6865,45 @@ web_ready() { # url -> 0 when the HTTP surface answers
   case "$code" in 2*|3*|401|403) return 0;; *) return 1;; esac
 }
 
-maybe_open_browser_when_up() { # url
-  # A just-finished install has no server bound yet: opening now would land on
-  # a dead page and `dsh web` would open a second one. Open only when the UI is
-  # already serving (a refresh install over a running service); otherwise hand
-  # off to `dsh web`, which opens the browser once the server is listening.
-  if web_ready "$1"; then
-    maybe_open_browser "$1"
+# The authenticated URL the running Web instance recorded under
+# $DSH_HOME/state/web-url.json — exactly what `dsh web` reads and opens. Opens
+# nothing when the record is absent, stale (pid gone), or not answering; a bare
+# `web_url()` would land on the untokenized loopback page and show the remote
+# connection gate instead of the app.
+web_state_open_url() {
+  local state="$DSH_HOME/state/web-url.json" parsed url pid
+  [ -f "$state" ] || return 1
+  parsed="$("$NODE" -e '
+const fs = require("fs")
+try {
+  const s = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))
+  if (typeof s.url !== "string" || typeof s.pid !== "number" || typeof s.port !== "number" || typeof s.host !== "string") process.exit(1)
+  process.stdout.write([s.url, s.host, String(s.port), String(s.pid)].join("\t"))
+} catch { process.exit(1) }
+' "$state" 2>/dev/null)" || return 1
+  url="${parsed%%$'\t'*}"
+  parsed="${parsed#*$'\t'}"
+  parsed="${parsed#*$'\t'}"
+  parsed="${parsed#*$'\t'}"
+  pid="$parsed"
+  [ -n "$url" ] || return 1
+  case "$pid" in ''|*[!0-9]*) return 1;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  web_ready "$url" || return 1
+  printf '%s' "$url"
+}
+
+maybe_open_browser_when_up() {
+  # A just-finished install may have no server bound yet. Open only the
+  # tokenized URL the serving instance recorded (the same one `dsh web` opens);
+  # otherwise hand off to `dsh web`, which opens the browser once it is up.
+  local url=""
+  url="$(web_state_open_url 2>/dev/null || true)"
+  if [ -n "$url" ]; then
+    maybe_open_browser "$url"
     return 0
   fi
-  log "browser: $1 is not serving yet; run 'dsh web' (it opens the browser once the service is up)"
+  log "browser: no live tokenized Web URL recorded; run 'dsh web' (it opens the browser once the service is up)"
   return 0
 }
 
@@ -8375,7 +8531,7 @@ do_install() {
   resolve_node 1 || die "no usable Node.js matching ${DSH_MIN_NODE_VERSION} (^24.22.3 || >=26.13.1) and the download failed"
   substep_ok "Node.js: $NODE ($NODE_ORIGIN)"
   setup_pnpm || die "could not enable pnpm through corepack"
-  substep_ok "Corepack pnpm: $("$PNPM" --version 2>/dev/null || printf '?')"
+  substep_ok "Corepack pnpm: $(_pnpm_display_version)"
 
   cleanup_stale_artifacts
 
@@ -8458,7 +8614,7 @@ do_install() {
   fi
   write_state || warn "could not record the service unit in install-state.json"
   print_summary install
-  maybe_open_browser_when_up "$(web_url)"
+  maybe_open_browser_when_up
   emit_json install 1
   return 0
 }
@@ -10471,6 +10627,7 @@ do_update() {
   # reaps leftovers from crashed runs.
   rm -f "${DELTA_PLAN_FILE:-}" "${DELTA_CHAIN_FILE:-}"
   print_summary update
+  maybe_open_browser_when_up
   emit_json update 1
   if [ "$deferred_restart" = 1 ]; then delegate_service_restart; fi
   return 0
@@ -11717,6 +11874,10 @@ case "$BIN_DIR" in /*) :;; *) die "--bin-dir must be an absolute path: $BIN_DIR"
 if [ -z "$DSH_HOME" ]; then DSH_HOME="$HOME/.dsh"; fi
 case "$DSH_HOME" in /*) :;; *) die "\$DSH_HOME/--dsh-home must be an absolute path: $DSH_HOME";; esac
 export DSH_HOME
+
+# Never let the run inherit a cwd that is already gone (curl|bash from inside a
+# prefix the installer replaces) or that lives inside the prefix it will wipe.
+ensure_safe_cwd
 
 # The internal --service-guard mode: the detached verifier spawned by
 # delegate_service_restart. It verifies or recovers the unit and, for a

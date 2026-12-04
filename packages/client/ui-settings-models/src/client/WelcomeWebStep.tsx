@@ -15,7 +15,7 @@ import type { ModelsOperations } from './operations.ts'
 import {
   DEEPSEEK_WEB_KEY_REF, availableSearchOffers, initialSearchChoice, offerKeyConfigured,
   providerMounted, webBaseURLFailure, webSetupWrites,
-  type WebFetchProviderId, type WebSearchChoice, type WebSearchProviderOffer,
+  type WebFetchProviderId, type WebSearchChoice, type WebSearchProviderId, type WebSearchProviderOffer,
   type WebSetupApplyRequest, type WebSetupStatus, type WebSetupValidateRequest,
 } from './web-setup.ts'
 import { resolveWebSearchPlan, type WebSearchPlanOverrides } from './web-search-plans.ts'
@@ -185,7 +185,9 @@ export function WelcomeWebStep(props: WelcomeWebStepProps): ReactNode {
       if (url.length === 0) { setApplyError(t('wizWebBaseUrlRequired')); return }
       const failure = webBaseURLFailure(url)
       if (failure !== undefined) { setApplyError(t(failure)); return }
-      void verify({ kind: 'search', provider: 'searxng', baseURL: url })
+      void verify({ kind: 'search', provider: 'searxng', baseURL: url }).then((valid) => {
+        if (valid) persistVerified({ kind: 'search', provider: 'searxng', baseURL: url })
+      })
       return
     }
     const offer = selectedOffer
@@ -195,7 +197,85 @@ export function WelcomeWebStep(props: WelcomeWebStepProps): ReactNode {
     if (typed.length === 0) { setApplyError(t('keyRequired')); return }
     const failure = apiKeyFailure(keyDraft)
     if (failure !== undefined) { setApplyError(t(failure)); return }
-    void verify({ kind: 'search', provider: offer.id, apiKey: typed })
+    void verify({ kind: 'search', provider: offer.id, apiKey: typed }).then((valid) => {
+      if (valid) persistVerified({ kind: 'search', provider: offer.id, apiKey: typed })
+    })
+  }
+
+  /**
+   * Fold a just-applied verified candidate into the held status without a
+   * round trip, so the badge/warning switch immediately and Continue's
+   * stored-key path sees it. Re-entry still re-reads the host status on mount.
+   */
+  const markPersisted = (providerId: WebSearchProviderId, keyRef?: string): void => {
+    setLoad((current) => {
+      if (current.phase !== 'ready') return current
+      const prior = keyRef === undefined ? undefined : current.status.credentials[keyRef]
+      const credentials = keyRef === undefined ? current.status.credentials : {
+        ...current.status.credentials,
+        [keyRef]: {
+          configured: true,
+          writable: prior?.writable ?? true,
+          ...prior?.source === undefined ? {} : { source: prior.source },
+        },
+      }
+      return { phase: 'ready', status: { ...current.status, searchProvider: providerId, credentials } }
+    })
+  }
+
+  /**
+   * Remember a candidate that just passed the canary. Verify used to be
+   * one-shot: going Back and Next remounted the step, which re-read the host
+   * status, found no stored secret, and painted an empty "enter API key" field
+   * again. Storing the verified value (with search still off) makes the next
+   * entry read it as configured/masked; Continue still performs the full enable.
+   * A host refusal is reported on the next Continue, not swallowed here.
+   */
+  const persistVerified = (request: WebSetupValidateRequest): void => {
+    const fetch = fetchChoice === 'none' ? null : fetchChoice
+    const fetchEnabled = fetchChoice !== 'none'
+    if (request.provider === 'searxng') {
+      void operations.webSetup.applySetup(webSetupWrites({
+        search: 'searxng',
+        ...request.baseURL === undefined || request.baseURL.length === 0 ? {} : { baseURL: request.baseURL },
+        fetch,
+        fetchEnabled,
+        searchEnabled: false,
+      })).then((outcome) => {
+        if (outcome.kind !== 'applied') return
+        markPersisted('searxng')
+      })
+      return
+    }
+    const offer = selectedOffer
+    if (offer === undefined || offer.keyRef === undefined) return
+    void operations.webSetup.applySetup(webSetupWrites({
+      search: offer.id,
+      ...request.apiKey === undefined || request.apiKey.length === 0 ? {} : { apiKey: request.apiKey },
+      fetch,
+      fetchEnabled,
+      searchEnabled: false,
+    })).then((outcome) => {
+      if (outcome.kind !== 'applied') return
+      markPersisted(offer.id, offer.keyRef)
+    })
+  }
+
+  /** Remove the stored secret for the selected hosted provider. */
+  const removeStoredKey = (): void => {
+    const offer = selectedOffer
+    if (offer?.keyRef === undefined) return
+    setBusy(true)
+    setApplyError(null)
+    void operations.removeCredential(offer.keyRef).then((message) => {
+      setBusy(false)
+      if (message !== undefined) {
+        setApplyError(message.length > 0 ? message : t('wizWebApplyFailed'))
+        return
+      }
+      setKeyDraft('')
+      void loadStatus()
+    })
   }
 
   const continueStep = (): void => {
@@ -426,6 +506,15 @@ export function WelcomeWebStep(props: WelcomeWebStepProps): ReactNode {
               >
                 {t('wizWebDashboard', { provider: t(providerNameKey(selectedOffer.id)) })}
               </a>
+              {keyConfigured && status.credentials[selectedOffer.keyRef]?.writable !== false ? (
+                <Button
+                  disabled={busy}
+                  onClick={removeStoredKey}
+                  data-wiz-web-remove-key
+                >
+                  {t('remove')}
+                </Button>
+              ) : null}
             </div>
             {plan !== undefined ? (
               <p className={styles.fineprint} data-wiz-web-plan>

@@ -112,6 +112,17 @@
   config:
     maxDepth: 2
 
+# A same-machine loopback visit to the bare `http://127.0.0.1:<port>/` must
+# authenticate without the launcher's `?token=` URL rather than landing on the
+# remote-pairing page. The API trust fence already treats a loopback Host as the
+# operator's own machine; this makes the index/cookie gate agree. Non-loopback
+# authorities keep the launch-token/cookie flow. The launcher still opens the
+# tokenized URL; this only covers a hand-typed loopback address.
+- id: authentication-token
+  name: "@deepseek-ai/dsh-host-authentication-token"
+  config:
+    trustLoopback: true
+
 # The research web layer. Exa is the search provider; its key resolves from the
 # launch environment ($DSH_HOME/.env — layer order: process > cwd/.env > home/.env)
 # and is never stored in this file. The anonymous SSRF-hardened HTTP fetcher is
