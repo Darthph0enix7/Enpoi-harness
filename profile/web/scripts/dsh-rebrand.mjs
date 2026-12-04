@@ -68,6 +68,12 @@ const DARK_BOOT = '<style data-dsh-brand="dark-boot">:root{color-scheme:dark}bod
 // hostless preview page gets the same default baked in, or it boots light.
 const DARK_BOOT_SCRIPT = '<script data-dsh-brand="dark-boot-script">document.documentElement.dataset.dsThemeSource="dark";document.body.toggleAttribute("data-ds-dark-theme",true);document.body.style.setProperty("--dsh-content-font-size","14px")</script>'
 const BRAND_ASSETS = ['favicon.svg', 'favicon-dark.svg', 'apple-touch-icon.png', 'icon-maskable-512.png', 'manifest.webmanifest']
+// The bundler may emit the title as a double-quoted string or a template
+// literal, with or without spaces around `=`, depending on constant-folding.
+// The rebrand must replace every shape; the check fails on any upstream bake so
+// a build-shape change cannot silently ship the upstream title.
+const RUNTIME_TITLE_UPSTREAM = /const productTitle\s*=\s*(["`])DeepSeek Harness\1;/u
+const RUNTIME_TITLE_FORK = /const productTitle\s*=\s*(["`])Enpoi Harness\1;/u
 
 const drift = []
 const skips = []
@@ -125,8 +131,11 @@ function checkAssets() {
 function checkRuntimeTitle() {
   if (!existsSync(UI_LAYOUT)) { drift.push(`missing built client: ${UI_LAYOUT}`); return }
   const js = readFileSync(UI_LAYOUT, 'utf8')
-  if (js.includes('const productTitle = "DeepSeek Harness";')) drift.push('ui-layout client still bakes the upstream productTitle')
-  else if (!js.includes('const productTitle = "Enpoi Harness";')) skips.push('ui-layout productTitle literal not found (rebuilt shape changed; verify manually)')
+  if (RUNTIME_TITLE_UPSTREAM.test(js)) {
+    drift.push('ui-layout client still bakes the upstream productTitle')
+  } else if (!RUNTIME_TITLE_FORK.test(js)) {
+    skips.push('ui-layout productTitle literal not found (rebuilt shape changed; verify manually)')
+  }
 }
 
 /**
@@ -239,8 +248,8 @@ function apply() {
     }
   }
   if (existsSync(UI_LAYOUT)) {
-    settle(UI_LAYOUT, 'ui-layout productTitle',
-      (js) => js.replace('const productTitle = "DeepSeek Harness";', 'const productTitle = "Enpoi Harness";'))
+    settle(UI_LAYOUT, 'ui-layout productTitle', (js) =>
+      js.replace(RUNTIME_TITLE_UPSTREAM, (_whole, quote) => `const productTitle=${quote}Enpoi Harness${quote};`))
   } else {
     console.warn(`[rebrand] warn missing built client ${UI_LAYOUT}`)
   }
