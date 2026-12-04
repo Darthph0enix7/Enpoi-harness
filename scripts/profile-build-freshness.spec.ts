@@ -181,6 +181,15 @@ describe.skipIf(win32)('profile plugin bundle freshness', () => {
     expect(fingerprints.packages['enpoi-one']?.buildFlags).toMatch(/^[0-9a-f]{64}$/)
   })
 
+  it('accepts NODE_BIN as a node installation directory', () => {
+    const f = fixture()
+    // Build lanes export the Node installation (e.g. .../bin), not the binary.
+    const result = runBuild(f, { NODE_BIN: dirname(process.execPath) })
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('BUILD enpoi-one')
+    expect(result.stdout).toContain('OK   enpoi-one')
+  })
+
   it('skips an unchanged prebuilt bundle without invoking esbuild', () => {
     const f = fixture()
     expect(runBuild(f).status).toBe(0)

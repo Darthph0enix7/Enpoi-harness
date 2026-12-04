@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-/** The Connections device card: addresses, remote switch, and the Tailscale hint. */
+/** The compact Connections device card and its single on-demand QR sheet. */
 import { createElement } from 'react'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
@@ -28,54 +28,90 @@ const status: ConnectionsStatusView = {
   updatedAt: 1,
 }
 
-function renderCard(overrides: Partial<RemoteConnectionState> = {}) {
-  const connections = createSnapshotStore({ status, phase: 'ready' as const, pendingRemote: false })
+function renderCard(overrides: Partial<RemoteConnectionState> = {}, statusOverrides: Partial<ConnectionsStatusView> = {}) {
+  const connections = createSnapshotStore({ status: { ...status, ...statusOverrides }, phase: 'ready' as const, pendingRemote: false })
   const remote = createSnapshotStore<RemoteConnectionState>({
-    deployment: { url: 'http://127.0.0.1:3193/', availability: 'unreachable-host', loginUrlAllowed: true, ticket: 'none', pollIntervalMs: 1000 },
+    deployment: { url: 'http://127.0.0.1:3193/', availability: 'available', loginUrlAllowed: true, ticket: 'none', pollIntervalMs: 1000 },
     phase: 'ready', ticket: null, error: null, remainingSeconds: 0, retainDetails: false, ...overrides,
   })
+  const link = createSnapshotStore({ url: 'http://127.0.0.1:3193/?token=private', phase: 'ready' as const, copied: false, notice: null, sequence: 0 })
+  const approval = createSnapshotStore({ available: false, busy: false, notice: null, sequence: 0 })
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   const locale = new LocaleRuntime(ctx)
   locale.register('remoteConnection', { en, zh })
   locale.setLocale('en')
   const t = locale.bind('remoteConnection')
-  const setRemote = vi.fn()
-  const reloadConnections = vi.fn()
-  const props = {
-    t, setRemote, reloadConnections, pairsAvailable: false,
-    useConnections: bindSnapshotSelector(connections), useRemoteConnection: bindSnapshotSelector(remote),
-  } as unknown as RemoteConnectionContentProps & {
-    t: typeof t
-    setRemote: typeof setRemote
-    reloadConnections: typeof reloadConnections
-    pairsAvailable: boolean
+  const actions = {
+    setRemote: vi.fn(), reloadConnections: vi.fn(), create: vi.fn(), cancel: vi.fn(), copyLink: vi.fn(),
+    reload: vi.fn(), reloadLink: vi.fn(), dismissCopyNotice: vi.fn(), decide: vi.fn(), dismiss: vi.fn(),
   }
+  const props = {
+    ...actions, t,
+    useConnections: bindSnapshotSelector(connections),
+    useRemoteConnection: bindSnapshotSelector(remote),
+    useLoginLink: bindSnapshotSelector(link),
+    useApproval: bindSnapshotSelector(approval),
+    useResource: vi.fn(() => ({ status: 'live', value: { requests: [], pollIntervalMs: 1000 }, failure: undefined })),
+    usePairs: bindSnapshotSelector(createSnapshotStore({ pending: [] })),
+    accept: vi.fn(), deny: vi.fn(),
+  } as unknown as RemoteConnectionContentProps & { t: typeof t } & typeof actions
   render(createElement(ConnectionsDeviceCard, props))
-  return { setRemote, reloadConnections, connections, remote }
+  return { ...actions, connections, remote, link }
 }
 
 describe('Connections device card', () => {
-  it('lists every reachable address and warns about plain HTTP on LAN', () => {
+  it('shows a status chip, the primary address, compact other addresses, and the hint', () => {
     renderCard()
     expect(screen.getByRole('region', { name: en.deviceTitle })).toBeTruthy()
+    expect(screen.getByText(en.statusLan)).toBeTruthy()
     expect(screen.getByText('http://192.168.1.50:3193')).toBeTruthy()
     expect(screen.getByText('http://127.0.0.1:3193')).toBeTruthy()
-    expect(screen.getByText(en.lanPlainHttp)).toBeTruthy()
-    expect(screen.getByText(en.tailscaleReady)).toBeTruthy()
+    expect(screen.getByText(en.lanPlainHttpShort)).toBeTruthy()
+    expect(screen.queryByText(en.tailscaleReady)).toBeNull()
   })
 
-  it('flips the remote switch and reloads on demand', () => {
-    const { setRemote, reloadConnections } = renderCard()
-    fireEvent.click(screen.getByRole('button', { name: en.remoteDisable }))
+  it('confirms the restart inline before flipping the remote switch', () => {
+    const { setRemote } = renderCard()
+    fireEvent.click(screen.getByRole('switch', { name: en.remoteSwitchLabel }))
+    expect(setRemote).not.toHaveBeenCalled()
+    expect(screen.getByText(en.remoteDisableConfirm)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: en.restartConfirm }))
     expect(setRemote).toHaveBeenCalledWith(false)
-    fireEvent.click(screen.getByRole('button', { name: en.reload }))
-    expect(reloadConnections).toHaveBeenCalled()
   })
 
-  it('renders one QR per address once an invitation exists', () => {
+  it('shows exactly one QR in the sheet, switching between reachable addresses', () => {
     renderCard({ phase: 'pending', ticket: { id: 't' as never, url: 'http://127.0.0.1:3193/?login=qr#secret', lifetimeMs: 120_000 } })
-    expect(screen.getAllByRole('img', { name: `${en.qr}: LAN` })).toHaveLength(1)
-    expect(screen.getAllByRole('img', { name: `${en.qr}: This device` })).toHaveLength(1)
+    expect(screen.queryByRole('img')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: en.showQr }))
+    expect(screen.getAllByRole('img')).toHaveLength(1)
+    expect(screen.getByRole('dialog', { name: en.qrSheetTitle })).toBeTruthy()
+    const tablist = screen.getByRole('tablist', { name: en.qrAddressLabel })
+    fireEvent.click(within(tablist).getByRole('tab', { name: 'This device' }))
+    expect(screen.getAllByRole('img')).toHaveLength(1)
+    expect(screen.getByRole('img', { name: `${en.qr}: This device` })).toBeTruthy()
+  })
+
+  it('masks a token-bearing address until revealed', () => {
+    renderCard({}, {
+      addresses: [
+        { kind: 'lan', label: 'LAN', host: '192.168.1.50', port: 3193, url: 'http://192.168.1.50:3193', loginUrl: 'http://192.168.1.50:3193/?token=secret-value', reachable: true, rank: 0 },
+      ],
+    })
+    expect(screen.queryByText('secret-value', { exact: false })).toBeNull()
+    expect(screen.getByText(/••••••/u)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: en.revealToken }))
+    expect(screen.getByText('http://192.168.1.50:3193/?token=secret-value')).toBeTruthy()
+  })
+
+  it('omits the hint when Tailscale is serving, and folds sign-in into the sheet', () => {
+    const { create } = renderCard({}, { tailscale: { installed: true, running: true, loggedIn: true, ips: [], served: true, url: 'https://host.tail.ts.net' } })
+    expect(screen.queryByText(en.lanPlainHttpShort)).toBeNull()
+    expect(screen.getByText(en.statusTailscale)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: en.showQr }))
+    const sheet = screen.getByRole('dialog', { name: en.qrSheetTitle })
+    expect(within(sheet).getByRole('heading', { name: en.qrSignInTitle })).toBeTruthy()
+    fireEvent.click(within(sheet).getByRole('button', { name: en.qrSignInCreate }))
+    expect(create).toHaveBeenCalledOnce()
   })
 })

@@ -206,6 +206,11 @@
     # unit flag `dsh update` could lose.
     - id: connections
       name: '@deepseek-ai/dsh-host-connections'
+      # Seed the settings document so the Remote switch is writable on a
+      # fresh profile (`setRemote` mutates `connections.remote.enabled`).
+      config:
+        remote:
+          enabled: false
 
     # Ordinary provider for the parsed Web flags. Its plugin-level injection
     # waits for cmdlineArgs; no launcher metadata or special row kind is needed.

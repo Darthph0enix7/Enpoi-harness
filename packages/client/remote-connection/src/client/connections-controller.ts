@@ -115,6 +115,7 @@ export interface ConnectionsPair {
   readonly fingerprint: string
   readonly endpoints: readonly ConnectionsEndpoint[]
   readonly lastSeen?: number
+  readonly reachability?: Readonly<Record<string, boolean>>
   readonly createdAt: number
 }
 
@@ -141,11 +142,14 @@ export interface ConnectionsPairsState {
   inviteExpiresAt: number | null
   notice: { text: string; tone: 'success' | 'error' } | null
   busy: boolean
+  /** The Connections page is showing its inline pending banner. */
+  pageVisible: boolean
 }
 
 /** Injection face shared with the panel and any p1-owned Connections page. */
 export interface ConnectionsPairsFace {
-  readonly hooks: { readonly connections: SnapshotStore<ConnectionsPairsState> }
+  /** Named `pairs` so it can join the device-card face without shadowing `useConnections`. */
+  readonly hooks: { readonly pairs: SnapshotStore<ConnectionsPairsState> }
   load: () => void
   invite: () => void
   join: (token: string) => void
@@ -155,16 +159,19 @@ export interface ConnectionsPairsFace {
   rename: (deviceId: string, name: string) => void
   rekey: (deviceId: string) => void
   dismiss: () => void
+  /** Tell the global pending toast whether the inline banner is on screen. */
+  setPageVisible: (visible: boolean) => void
 }
 
 const EMPTY: ConnectionsPairsState = {
   phase: 'loading', deviceId: '', deviceName: '', fingerprint: '', endpoints: [], pairs: [], pending: [],
-  invite: null, inviteExpiresAt: null, notice: null, busy: false,
+  invite: null, inviteExpiresAt: null, notice: null, busy: false, pageVisible: false,
 }
 
-/** Owns one fetch of `connections/pairs.*` and its mutations. */
+/** Owns one fetch of `connections.pairs/*` and its mutations. */
 export class ConnectionsPairsController {
   readonly store = createSnapshotStore<ConnectionsPairsState>(EMPTY)
+  private loading: Promise<void> | undefined
 
   /** The page's own authenticated fetch; no extra transport is installed. */
   constructor(fetchImpl: typeof fetch = globalThis.fetch) {
@@ -178,7 +185,7 @@ export class ConnectionsPairsController {
   /** Stable actions bound to the panel. */
   inject(): ConnectionsPairsFace {
     return {
-      hooks: { connections: this.store },
+      hooks: { pairs: this.store },
       load: () => { void this.load() },
       invite: () => { void this.inviteNow() },
       join: (token) => { void this.joinNow(token) },
@@ -188,12 +195,13 @@ export class ConnectionsPairsController {
       rename: (deviceId, name) => { void this.renameNow(deviceId, name) },
       rekey: (deviceId) => { void this.rekeyNow(deviceId) },
       dismiss: () => { this.store.update((state) => { state.notice = null }) },
+      setPageVisible: (visible) => { this.store.update((state) => { state.pageVisible = visible }) },
     }
   }
 
   private async inviteNow(): Promise<void> {
     await this.run(async () => {
-      const value = await this.call<{ token: string; expiresAt: number }>('connections/pairs.invite', {})
+      const value = await this.call<{ token: string; expiresAt: number }>('connections.pairs/invite', {})
       this.store.update((state) => {
         state.invite = value.token
         state.inviteExpiresAt = value.expiresAt
@@ -204,7 +212,7 @@ export class ConnectionsPairsController {
 
   private async joinNow(token: string): Promise<void> {
     await this.run(async () => {
-      const value = await this.call<{ hostName: string; hostFingerprint: string }>('connections/pairs.join', { token })
+      const value = await this.call<{ hostName: string; hostFingerprint: string }>('connections.pairs/join', { token })
       this.setNotice(`Asked ${value.hostName} (${value.hostFingerprint}) to pair. Accept it on that device.`, 'success')
       await this.refresh()
     })
@@ -212,7 +220,7 @@ export class ConnectionsPairsController {
 
   private async settle(requestId: string, accept: boolean): Promise<void> {
     await this.run(async () => {
-      await this.call(accept ? 'connections/pairs.accept' : 'connections/pairs.deny', { requestId })
+      await this.call(accept ? 'connections.pairs/accept' : 'connections.pairs/deny', { requestId })
       this.setNotice(accept ? 'Device accepted.' : 'Request denied.', 'success')
       await this.refresh()
     })
@@ -220,7 +228,7 @@ export class ConnectionsPairsController {
 
   private async removeNow(deviceId: string): Promise<void> {
     await this.run(async () => {
-      await this.call('connections/pairs.remove', { deviceId })
+      await this.call('connections.pairs/remove', { deviceId })
       this.setNotice('Device removed locally.', 'success')
       await this.refresh()
     })
@@ -228,7 +236,7 @@ export class ConnectionsPairsController {
 
   private async renameNow(deviceId: string, name: string): Promise<void> {
     await this.run(async () => {
-      await this.call('connections/pairs.rename', { deviceId, name })
+      await this.call('connections.pairs/rename', { deviceId, name })
       this.setNotice('Device renamed.', 'success')
       await this.refresh()
     })
@@ -236,14 +244,19 @@ export class ConnectionsPairsController {
 
   private async rekeyNow(deviceId: string): Promise<void> {
     await this.run(async () => {
-      await this.call('connections/pairs.rekey', { deviceId })
+      await this.call('connections.pairs/rekey', { deviceId })
       this.setNotice('Key rotated and sent to the peer.', 'success')
       await this.refresh()
     })
   }
 
-  /** Fetch identity, pairs, and pending requests. */
+  /** Fetch identity, pairs, and pending requests; concurrent mounts share one read. */
   async load(): Promise<void> {
+    this.loading ??= this.loadOnce().finally(() => { this.loading = undefined })
+    await this.loading
+  }
+
+  private async loadOnce(): Promise<void> {
     try {
       await this.refresh()
     } catch {
@@ -255,9 +268,9 @@ export class ConnectionsPairsController {
 
   private async refresh(): Promise<void> {
     const base = await this.call<Omit<ConnectionsPairsState, 'phase' | 'invite' | 'inviteExpiresAt' | 'notice' | 'busy'>>(
-      'connections/pairs.list', {},
+      'connections.pairs/list', {},
     )
-    const pending = await this.call<readonly ConnectionsPending[]>('connections/pairs.pending', {})
+    const pending = await this.call<readonly ConnectionsPending[]>('connections.pairs/pending', {})
     this.store.update((state) => { Object.assign(state, base); state.pending = pending; state.phase = 'ready' })
   }
 

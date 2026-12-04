@@ -1,0 +1,96 @@
+/** Pure presentation helpers shared by the Connections page components. */
+import type {
+  ConnectionsAddressView,
+  ConnectionsStatusView,
+} from './connections-model.ts'
+import type { ConnectionsPair } from './connections-controller.ts'
+
+/** Status chip tone; maps to the read-only `Tag` palette. */
+export type ConnectionStatusTone = 'neutral' | 'info' | 'success'
+
+/** How this Host is currently reachable, in the page's compact vocabulary. */
+export type ConnectionReach = 'local' | 'lan' | 'tailscale'
+
+/** The best-ranked reachable address, falling back to the first advertised one. */
+export function bestAddress(status: ConnectionsStatusView): ConnectionsAddressView | undefined {
+  const reachable = status.addresses.filter(address => address.reachable)
+  const pool = reachable.length > 0 ? reachable : status.addresses
+  return [...pool].sort((left, right) => left.rank - right.rank)[0]
+}
+
+/** Human label for one address in compact lists and the QR selector. */
+export function addressLabel(address: ConnectionsAddressView, thisDevice: string): string {
+  if (address.kind === 'loopback') return thisDevice
+  if (address.kind === 'tailnet-ip' && address.host.includes(':')) return `${address.label} v6`
+  return address.label
+}
+
+/** Whether a concrete LAN listener is bound right now (regardless of the switch). */
+export function hasLanAddress(status: ConnectionsStatusView): boolean {
+  return status.listeners.some(listener => listener.kind === 'lan')
+    || status.addresses.some(address => address.kind === 'lan' && address.reachable)
+}
+
+/** Reachability family the status chip names, from what is actually bound. */
+export function connectionReach(status: ConnectionsStatusView): ConnectionReach {
+  if (status.tailscale.served) return 'tailscale'
+  if (status.remote.enabled || hasLanAddress(status)) return 'lan'
+  return 'local'
+}
+
+/** Tone for the status chip. */
+export function reachTone(reach: ConnectionReach): ConnectionStatusTone {
+  if (reach === 'tailscale') return 'success'
+  if (reach === 'lan') return 'info'
+  return 'neutral'
+}
+
+/** Whether a URL carries a one-use credential that should stay masked. */
+export function isTokenBearing(raw: string): boolean {
+  try {
+    const url = new URL(raw)
+    for (const key of url.searchParams.keys()) {
+      if (/token|secret|code|login|key/i.test(key)) return true
+    }
+    return /token|secret|code|login|key/i.test(url.hash)
+  } catch {
+    return /[?&#](token|secret|code|login|key)=/i.test(raw)
+  }
+}
+
+/** Mask every credential-looking query value and the fragment. */
+export function maskUrl(raw: string): string {
+  try {
+    const url = new URL(raw)
+    const query = [...url.searchParams].map(([key, value]) => {
+      const secret = /token|secret|code|login|key/i.test(key)
+      return `${encodeURIComponent(key)}=${secret ? '••••••' : encodeURIComponent(value)}`
+    }).join('&')
+    return `${url.origin}${url.pathname}${query === '' ? '' : `?${query}`}${url.hash === '' ? '' : '#••••••'}`
+  } catch {
+    return raw.replace(/[?&#].*$/u, '…')
+  }
+}
+
+/** Short, human-scannable fingerprint: the first 12 significant characters. */
+export function shortFingerprint(fingerprint: string): string {
+  const compact = fingerprint.replace(/[^0-9a-zA-Z]/gu, '')
+  const head = compact.slice(0, 12)
+  return head.replace(/(.{4})(?=.)/gu, '$1 ')
+}
+
+/** Whether a paired device looks reachable right now. */
+export function pairOnline(pair: ConnectionsPair, now = Date.now()): boolean {
+  const probes = Object.values(pair.reachability ?? {})
+  if (probes.some(Boolean)) return true
+  if (probes.length > 0) return false
+  return pair.lastSeen !== undefined && now - pair.lastSeen < 10 * 60_000
+}
+
+/** `m:ss` countdown for a future epoch, clamped at zero. */
+export function countdown(expiresAt: number, now = Date.now()): string {
+  const total = Math.max(0, Math.ceil((expiresAt - now) / 1000))
+  const minutes = Math.floor(total / 60)
+  const seconds = total % 60
+  return `${String(minutes)}:${String(seconds).padStart(2, '0')}`
+}

@@ -15,11 +15,11 @@ import { RemoteConnectionController } from './remote-connection-controller.ts'
 import { LoginLinkController } from './login-link-controller.ts'
 import { LoginLinkToast } from './LoginLinkToast.tsx'
 import { ConnectionsPanel } from './ConnectionsPanel.tsx'
-import { ConnectionsController, type ConnectionsApi } from './connections-controller.ts'
+import { ConnectionsController, type ConnectionsApi, ConnectionsPairsController } from './connections-controller.ts'
 import { RemoteConnectionSettings } from './RemoteConnectionSettings.tsx'
 import { PairingApproval } from './pairing-approval.ts'
-import { ConnectionsPairsController } from './connections-controller.ts'
 import { ConnectionsPairs } from './ConnectionsPairs.tsx'
+import { ConnectionsPendingToast } from './ConnectionsPendingToast.tsx'
 import { de as connectionsDe, en as connectionsEn, es as connectionsEs, fr as connectionsFr, ja as connectionsJa, pt as connectionsPt, ru as connectionsRu, zh as connectionsZh, type ConnectionsLocaleKey } from './connections-locales.ts'
 import { requestsResource } from './pairing-resource.ts'
 import { PairingToast, type PairingInjected } from './PairingRequests.tsx'
@@ -54,12 +54,12 @@ export async function apply(ctx: Context): Promise<void> {
     fr: connectionsFr, de: connectionsDe, ru: connectionsRu, pt: connectionsPt,
   }), 'connections: dictionaries')
   const t = ctx.locale.bind('remoteConnection')
-  const connections = new ConnectionsPairsController()
-  const connectionsFace = connections.inject()
+  const pairs = new ConnectionsPairsController()
+  const pairsFace = pairs.inject()
   ctx.inject(['remote.remoteConnection', 'remote.connections'], (scope) => {
     const controller = new RemoteConnectionController(scope.remote.remoteConnection)
     const connectionsApi = lazyConnections(() => (scope.remote as unknown as { connections?: ConnectionsApi }).connections)
-    const connections = new ConnectionsController(connectionsApi ?? { status: async () => ({ ok: false, error: { code: 'connections/unavailable', message: 'unavailable' } } as never), setRemote: async () => ({ ok: false, error: { code: 'connections/unavailable', message: 'unavailable' } } as never) }, true)
+    const device = new ConnectionsController(connectionsApi ?? { status: async () => ({ ok: false, error: { code: 'connections/unavailable', message: 'unavailable' } } as never), setRemote: async () => ({ ok: false, error: { code: 'connections/unavailable', message: 'unavailable' } } as never) }, true)
     let loginAddress: string | null = null
     const link = new LoginLinkController(scope.remote.remoteConnection, writeClipboard,
       () => controller.store.getSnapshot().deployment?.url ?? null,
@@ -68,7 +68,7 @@ export async function apply(ctx: Context): Promise<void> {
     // The same controller instance registers in both seats; a p1 page and the
     // Remote extensions seat never disagree about pair state.
     scope.effect(() => scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
-      name: 'settings.connections.pairs', id: 'connections-pairs', locale: 'connections', inject: () => connectionsFace,
+      name: 'settings.connections.pairs', id: 'connections-pairs', locale: 'connections', inject: () => pairsFace,
     }, ConnectionsPairs)), 'connections: p1 slot')
     const approval = new PairingApproval(scope.remote.remoteConnection, id => pairing.confirmed(id))
     const pairingFace = (): PairingInjected => ({
@@ -77,14 +77,14 @@ export async function apply(ctx: Context): Promise<void> {
       dismiss: () => { approval.dismiss() },
     })
     const invitationFace = controller.inject()
-    const deviceFace = connections.inject()
+    const deviceFace = device.inject()
     const linkFace = link.inject()
     const approvalFace = pairingFace()
     const face = {
-      ...invitationFace, ...linkFace, ...approvalFace, ...deviceFace,
-      hooks: { ...invitationFace.hooks, ...linkFace.hooks, ...approvalFace.hooks, ...deviceFace.hooks },
+      ...invitationFace, ...linkFace, ...approvalFace, ...deviceFace, ...pairsFace,
+      hooks: { ...invitationFace.hooks, ...linkFace.hooks, ...approvalFace.hooks, ...deviceFace.hooks, ...pairsFace.hooks },
     }
-    scope.effect(() => () => { controller.dispose(); connections.dispose() }, 'remote-connection: invitation lifetime')
+    scope.effect(() => () => { controller.dispose(); device.dispose() }, 'remote-connection: invitation lifetime')
     scope.effect(() => () => link.dispose(), 'remote-connection: login link')
     scope.effect(() => controller.store.subscribe(() => {
       const deployment = controller.store.getSnapshot().deployment
@@ -102,7 +102,8 @@ export async function apply(ctx: Context): Promise<void> {
       children: {
         'settings.remoteConnection.content': { kind: 'single', scope: 'root', inject: face },
         'settings.remoteConnection.extensions': { kind: 'list', scope: 'root', inject: face },
-        'settings.connections.pairs': { kind: 'list', scope: 'root', inject: connectionsFace },
+        'settings.connections.pairs': { kind: 'list', scope: 'root', inject: pairsFace },
+        'settings.connections.sync': { kind: 'list', scope: 'root', inject: {} },
       },
     }, RemoteConnectionSettings))
     scope.slots.inject('settings.remoteConnection.content', () => scope.slots.register({
@@ -118,6 +119,9 @@ export async function apply(ctx: Context): Promise<void> {
       yield scope.slots.inject('shell.overlay', () => scope.slots.register({
         name: 'shell.overlay', id: 'remote-connection-pairing-notice', locale: 'remoteConnection', inject: pairingFace,
       }, PairingToast))
+      yield scope.slots.inject('shell.overlay', () => scope.slots.register({
+        name: 'shell.overlay', id: 'connections-pending-toast', locale: 'remoteConnection', inject: () => pairsFace,
+      }, ConnectionsPendingToast))
     })
     void controller.load()
   })

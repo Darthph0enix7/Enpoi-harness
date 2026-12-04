@@ -1,8 +1,9 @@
 /**
  * The wire contract shared by every Connections surface and by Phase 2's
  * pairing lane. This package is dependency-free on purpose: the Host plugin,
- * the Web client, the TUI, and the CLI import the same types, and Phase 2 adds
- * `pairs.*` to the Remote namespace without editing this file's existing shape.
+ * the Web client, the TUI, and the CLI import the same types. Phase 1 owns the
+ * `connections` namespace; Phase 2's symmetric pairing lives in
+ * `connections.pairs`, so a namespace never has two Host providers.
  * @module @deepseek-ai/dsh-connections-contract
  */
 
