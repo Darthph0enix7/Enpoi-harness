@@ -808,6 +808,10 @@ export async function runService(args: readonly string[], deps: ServiceDeps = {}
           if (code !== 0) explainBootstrapFailure(code)
         }
       } else {
+        // A restart often follows a unit rewrite (tailscale trusted hosts, a
+        // runtime migration). Reload so systemd starts the definition on disk,
+        // not the previously loaded one.
+        run('systemctl', ['--user', 'daemon-reload'])
         code = run('systemctl', ['--user', 'restart', unit.unit])
       }
       return code

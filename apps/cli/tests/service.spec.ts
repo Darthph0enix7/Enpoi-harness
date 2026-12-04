@@ -473,6 +473,7 @@ describe('runService', () => {
     expect(calls.map(call => `${call.command} ${call.args.join(' ')}`)).toEqual([
       'systemctl --user start dsh-web.service',
       'systemctl --user stop dsh-web.service',
+      'systemctl --user daemon-reload',
       'systemctl --user restart dsh-web.service',
       'systemctl --user status dsh-web.service --no-pager',
       'journalctl --user -u dsh-web.service -n 5 --no-pager',

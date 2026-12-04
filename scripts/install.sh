@@ -4897,9 +4897,16 @@ write_peer_cli() {
 }
 
 write_state() {
-  local file="$PREFIX/harness/install-state.json" tmp now
+  local file="$PREFIX/harness/install-state.json" tmp now prior_tailnet=""
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   tmp="$file.tmp.$$"
+  # An install/update must not erase the tailnet exposure `dsh tailscale
+  # serve` recorded: the field is owned by the CLI, not the installer, and
+  # losing it would make `dsh tailscale stop`/`uninstall` leave a live serve
+  # mapping behind. Carry it verbatim from the previous state.
+  if [ -f "$file" ] && [ -n "${NODE:-}" ] && [ -x "$NODE" ]; then
+    prior_tailnet="$("$NODE" -e 'const fs=require("fs");try{const o=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(o&&o.tailnet)process.stdout.write(JSON.stringify(o.tailnet))}catch{}' "$file" 2>/dev/null || true)"
+  fi
   {
     printf '{\n'
     printf '  "prefix": "%s",\n' "$(json_escape "$PREFIX")"
@@ -4936,6 +4943,9 @@ write_state() {
     case "$web_port" in ''|*[!0-9]*) web_port=3080;; esac
     if [ "$web_port" -lt 1 ] || [ "$web_port" -gt 65535 ]; then web_port=3080; fi
     printf '  "webPort": %s,\n' "$web_port"
+    if [ -n "$prior_tailnet" ]; then
+      printf '  "tailnet": %s,\n' "$prior_tailnet"
+    fi
     printf '  "updatedAt": "%s"\n' "$now"
     printf '}\n'
   } > "$tmp" || return 1
@@ -11552,6 +11562,7 @@ do_uninstall() {
     uninstall_add "$BIN_DIR/dsh"
     uninstall_add "$BIN_DIR/ds"
     uninstall_add "$BIN_DIR/dsh-peer"
+    uninstall_add "$BIN_DIR/enpoi"
     uninstall_outside_add "shell rc PATH line (bash ~/.bash_profile|.bash_login|.profile + ~/.bashrc, zsh ~/.zshrc/.zprofile, fish config.fish; marker '# dsh installer')"
     uninstall_outside_add "fish function/completions (ds.fish under the fish config dir)"
     uninstall_outside_add "cloned harness repo (e.g. $HOME/enpoi-harness)"
@@ -11565,6 +11576,7 @@ do_uninstall() {
     uninstall_add "$BIN_DIR/dsh"
     uninstall_add "$BIN_DIR/ds"
     uninstall_add "$BIN_DIR/dsh-peer"
+    uninstall_add "$BIN_DIR/enpoi"
     # The failing sudo stub is installer scaffolding, not user data; remove it
     # only while it is still the exact file sudo_trap wrote.
     if grep -qF "sudo is never used by this installer" "$PREFIX/bin/sudo" 2>/dev/null; then

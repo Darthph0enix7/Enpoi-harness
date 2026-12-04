@@ -549,6 +549,44 @@ printf 'NODE=%s\nORIGIN=%s\n' "$NODE" "$NODE_ORIGIN"
   })
 })
 
+describe.skipIf(win32)('installer state and uninstall hygiene', () => {
+  it('preserves a recorded tailnet exposure across a state rewrite', () => {
+    const { prefix, home, version } = minimalInstall()
+    const statePath = join(prefix, 'harness', 'install-state.json')
+    const prior = JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, unknown>
+    writeFileSync(statePath, `${JSON.stringify({
+      ...prior,
+      tailnet: { enabled: true, httpsPort: 8447, url: 'https://box.tail.ts.net:8447', trustedHosts: ['100.1.2.3:3189'] },
+    })}\n`)
+    const binDir = join(home, 'bin')
+    mkdirSync(binDir, { recursive: true })
+    const result = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; DSH_HOME="$HOME_DIR"; NODE="$NODE_BIN"; NODE_ORIGIN="test"; PNPM=""
+VERSION="$VERSION_VALUE"; TREE_DIR_NAME=""; BUILD_COMMIT=""; CHANNEL=beta; REF=beta
+SOURCE=""; SOURCE_URL=""; PROFILE=web; PROFILE_SOURCE=""; PROFILE_REF=""; PROFILE_REF_DERIVED=0
+BIN_DIR="$BIN_DIR_VALUE"; SERVICE_UNIT=""; SERVICE_INSTALL=0; DSH_WEB_PORT=3189
+write_state
+cat "$PREFIX/harness/install-state.json"
+`, {
+      PREFIX_DIR: prefix,
+      HOME_DIR: home,
+      NODE_BIN: process.execPath,
+      VERSION_VALUE: version,
+      BIN_DIR_VALUE: binDir,
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toContain('"tailnet":')
+    expect(result.stdout).toContain('"httpsPort":8447')
+    expect(result.stdout).toContain('"webPort": 3189')
+  })
+
+  it('removes every launcher shim it writes on uninstall', () => {
+    const src = readFileSync(installSh, 'utf8')
+    // `enpoi` is written next to dsh/ds/dsh-peer and must be removed with them.
+    expect(src.match(/uninstall_add "\$BIN_DIR\/enpoi"/g)).toHaveLength(2)
+  })
+})
+
 function sha256Hex(text: string): string {
   return createHash('sha256').update(text).digest('hex')
 }
