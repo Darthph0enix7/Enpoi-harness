@@ -38,6 +38,8 @@ Open the terminal UI when run with no command. Commands:
   clean                 remove failed builds and temporary staging files
   service <command>     manage the background Web service (install, uninstall,
                         start, stop, restart, status, logs); `dsh service help`
+  worker <command>      manage a headless peer worker (install, status, reseed,
+                        restart, uninstall, reconcile); `dsh worker help`
   restart <command>     restart the Web service safely (--after-turn, --now, --cancel)
   tailscale <command>   expose the Web UI over the tailnet: status (default),
   remote <command>      Connections remote switch: on, off, status
@@ -68,6 +70,7 @@ Examples:
   dsh web --help                        the web app's own flags and help
   dsh tailscale serve                   expose the Web UI on this tailnet
   dsh service install                   install + start the background web service
+  dsh worker install                    install + start a headless peer worker
   dsh update                            update to the newest published release
 ```
 

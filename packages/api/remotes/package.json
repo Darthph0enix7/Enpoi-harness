@@ -55,6 +55,7 @@
     "src"
   ],
   "dependencies": {
+    "@deepseek-ai/dsh-api-peer": "workspace:*",
     "@deepseek-ai/dsh-deque": "workspace:*",
     "@deepseek-ai/dsh-host-connections": "workspace:*",
     "@deepseek-ai/dsh-util-values": "workspace:*"

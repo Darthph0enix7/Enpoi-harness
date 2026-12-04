@@ -12,10 +12,10 @@
  */
 
 import { randomBytes, randomUUID } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
+import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import {
   INVITE_TTL_MS,
@@ -92,6 +92,20 @@ interface StoreDocument {
   meta: Record<string, PairMeta>
 }
 
+/** One joiner-side in-flight request, persisted so a restart can finish polling. */
+interface JoinRecord {
+  readonly requestId: string
+  readonly pollToken: string
+  readonly endpoint: string
+  readonly invite: InvitePayload
+  readonly createdAt: number
+}
+
+interface JoinDocument {
+  version: 1
+  joins: Record<string, JoinRecord>
+}
+
 /** Result of accepting one pending join. */
 export interface AcceptedJoin {
   readonly deviceId: string
@@ -119,6 +133,7 @@ export class PairStore {
   readonly identityPath: string
   readonly pairsDir: string
   private readonly invitesPath: string
+  private readonly joinsPath: string
   private readonly fetchImpl: typeof fetch
   private readonly now: () => number
   private readonly options: PairStoreOptions
@@ -132,6 +147,7 @@ export class PairStore {
     this.identityPath = options.identityPath ?? defaultIdentityPath()
     this.pairsDir = options.pairsDir ?? join(this.connectionsDir, 'pairs')
     this.invitesPath = join(this.connectionsDir, 'invites.json')
+    this.joinsPath = join(this.connectionsDir, 'joins.json')
     this.fetchImpl = options.fetch ?? globalThis.fetch
     this.now = options.now ?? Date.now
   }
@@ -167,8 +183,6 @@ export class PairStore {
    */
   async createInvite(endpoints?: readonly ConnectionEndpoint[]): Promise<{ token: string; expiresAt: number; nonce: string }> {
     const identity = this.identity()
-    const document = this.loadDocument()
-    this.prune(document)
     const createdAt = this.now()
     const expiresAt = createdAt + MAX_INVITE_TTL_MS
     const nonce = randomBytes(24).toString('base64url')
@@ -184,8 +198,7 @@ export class PairStore {
       createdAt,
       expiresAt,
     }
-    document.invites.push({ ...payload })
-    this.saveDocument(document)
+    await this.mutate((document) => { document.invites.push({ ...payload }) })
     this.options.emit?.({ type: 'invite-created' })
     return { token: encodeInvite(payload), expiresAt, nonce }
   }
@@ -251,6 +264,13 @@ export class PairStore {
       throw new Error('pairing response is malformed')
     }
     this.rememberInvite(value.requestId, invite)
+    await this.persistJoin({
+      requestId: value.requestId,
+      pollToken: value.pollToken,
+      endpoint: endpoint.url,
+      invite,
+      createdAt: this.now(),
+    })
     return {
       requestId: value.requestId,
       pollToken: value.pollToken,
@@ -296,7 +316,7 @@ export class PairStore {
     const hostEndpoints = accepted.endpoints.filter(isEndpoint)
     // The joiner knows the host public keys from the invite; they are not
     // re-trusted from the poll response.
-    const invite = this.inspectInviteTokenCache.get(requestId)
+    const invite = this.inspectInviteTokenCache.get(requestId) ?? (await this.readJoin(requestId))?.invite
     if (invite === undefined) throw new Error('pairing invite is no longer available; run join again')
     const view = await this.commitPair({
       deviceId: accepted.deviceId,
@@ -307,6 +327,7 @@ export class PairStore {
       fingerprint: invite.fingerprint,
     })
     this.inspectInviteTokenCache.delete(requestId)
+    await this.forgetJoin(requestId)
     return { status, view }
   }
 
@@ -318,43 +339,43 @@ export class PairStore {
    * @returns the poll facts returned to the joiner.
    * @throws when the invite is unknown, used, expired, or the proof fails.
    */
-  handleJoin(body: unknown): { requestId: string; pollToken: string; expiresAt: number } {
+  async handleJoin(body: unknown): Promise<{ requestId: string; pollToken: string; expiresAt: number }> {
     const request = parseJoinRequest(body)
-    const document = this.loadDocument()
-    this.prune(document)
-    const invite = document.invites.find(candidate => candidate.nonce === request.inviteNonce)
-    if (invite === undefined) throw new Error('pairing invite is unknown or already used')
-    if (invite.usedAt !== undefined) throw new Error('pairing invite is already used')
-    if (invite.expiresAt <= this.now()) throw new Error('pairing invite has expired')
-    if (request.deviceId === invite.deviceId) throw new Error('cannot pair a device with itself')
-    const proofData = joinProofData(invite.nonce, request.deviceId, request.requestId, request.proof.nonce)
-    if (!verifyWithIdentity(request.publicKeys.ed25519, proofData, request.proof.signature)) {
-      throw new Error('pairing proof does not verify')
-    }
-    // A second join with the same nonce before acceptance is a refusal: the
-    // code is single-use from the moment it is presented, not only on accept.
-    if (document.pending.some(entry => entry.inviteNonce === invite.nonce && entry.status === 'pending')) {
-      throw new Error('pairing invite already has a pending request')
-    }
-    const expiresAt = Math.min(invite.expiresAt, this.now() + JOIN_TTL_MS)
-    const pending: PendingJoin = {
-      requestId: request.requestId,
-      inviteNonce: invite.nonce,
-      deviceId: request.deviceId,
-      deviceName: request.deviceName,
-      fingerprint: request.fingerprint,
-      publicKeys: request.publicKeys,
-      endpoints: request.endpoints,
-      pollToken: request.pollToken,
-      createdAt: this.now(),
-      expiresAt,
-      status: 'pending',
-    }
-    invite.usedAt = this.now()
-    document.pending.push(pending)
-    this.saveDocument(document)
-    this.options.emit?.({ type: 'pair-request', requestId: pending.requestId, deviceId: pending.deviceId })
-    return { requestId: pending.requestId, pollToken: pending.pollToken, expiresAt }
+    const result = await this.mutate((document) => {
+      const invite = document.invites.find(candidate => candidate.nonce === request.inviteNonce)
+      if (invite === undefined) throw new Error('pairing invite is unknown or already used')
+      if (invite.usedAt !== undefined) throw new Error('pairing invite is already used')
+      if (invite.expiresAt <= this.now()) throw new Error('pairing invite has expired')
+      if (request.deviceId === invite.deviceId) throw new Error('cannot pair a device with itself')
+      const proofData = joinProofData(invite.nonce, request.deviceId, request.requestId, request.proof.nonce)
+      if (!verifyWithIdentity(request.publicKeys.ed25519, proofData, request.proof.signature)) {
+        throw new Error('pairing proof does not verify')
+      }
+      // A second join with the same nonce before acceptance is a refusal: the
+      // code is single-use from the moment it is presented, not only on accept.
+      if (document.pending.some(entry => entry.inviteNonce === invite.nonce && entry.status === 'pending')) {
+        throw new Error('pairing invite already has a pending request')
+      }
+      const expiresAt = Math.min(invite.expiresAt, this.now() + JOIN_TTL_MS)
+      const pending: PendingJoin = {
+        requestId: request.requestId,
+        inviteNonce: invite.nonce,
+        deviceId: request.deviceId,
+        deviceName: request.deviceName,
+        fingerprint: request.fingerprint,
+        publicKeys: request.publicKeys,
+        endpoints: request.endpoints,
+        pollToken: request.pollToken,
+        createdAt: this.now(),
+        expiresAt,
+        status: 'pending',
+      }
+      invite.usedAt = this.now()
+      document.pending.push(pending)
+      return { requestId: pending.requestId, pollToken: pending.pollToken, expiresAt }
+    })
+    this.options.emit?.({ type: 'pair-request', requestId: result.requestId, deviceId: request.deviceId })
+    return result
   }
 
   /** Pending joins shown in Web, TUI, and CLI. */
@@ -371,36 +392,39 @@ export class PairStore {
    * @returns the written pair view when accepted.
    */
   async answerJoin(requestId: string, accept: boolean): Promise<AcceptedJoin | undefined> {
-    const document = this.loadDocument()
-    this.prune(document)
-    const pending = document.pending.find(entry => entry.requestId === requestId)
-    if (pending === undefined || pending.status !== 'pending') throw new Error('pair request is not pending')
-    if (!accept) {
-      pending.status = 'denied'
-      this.saveDocument(document)
+    const identity = this.identity()
+    const ownEndpoints = await this.currentEndpoints()
+    const result = await this.mutate(async (document) => {
+      const pending = document.pending.find(entry => entry.requestId === requestId)
+      if (pending === undefined || pending.status !== 'pending') throw new Error('pair request is not pending')
+      if (!accept) {
+        pending.status = 'denied'
+        return undefined
+      }
+      const endpoints = pending.endpoints.length > 0 ? pending.endpoints : ownEndpoints
+      const view = await this.commitPairInto(document, {
+        deviceId: pending.deviceId,
+        name: pending.deviceName,
+        peerPublicKeys: pending.publicKeys,
+        nonce: pending.inviteNonce,
+        endpoints,
+        fingerprint: pending.fingerprint,
+      })
+      pending.status = 'accepted'
+      pending.accepted = {
+        deviceId: identity.deviceId,
+        deviceName: identity.name,
+        endpoints: ownEndpoints,
+        nonce: pending.inviteNonce,
+      }
+      return { deviceId: pending.deviceId, name: pending.deviceName, alias: view.alias, view }
+    })
+    if (result === undefined) {
       this.options.emit?.({ type: 'pair-denied', requestId })
       return undefined
     }
-    const identity = this.identity()
-    const endpoints = pending.endpoints.length > 0 ? pending.endpoints : await this.currentEndpoints()
-    const view = await this.commitPair({
-      deviceId: pending.deviceId,
-      name: pending.deviceName,
-      peerPublicKeys: pending.publicKeys,
-      nonce: pending.inviteNonce,
-      endpoints,
-      fingerprint: pending.fingerprint,
-    })
-    pending.status = 'accepted'
-    pending.accepted = {
-      deviceId: identity.deviceId,
-      deviceName: identity.name,
-      endpoints: await this.currentEndpoints(),
-      nonce: pending.inviteNonce,
-    }
-    this.saveDocument(document)
-    this.options.emit?.({ type: 'pair-accepted', requestId, deviceId: pending.deviceId })
-    return { deviceId: pending.deviceId, name: pending.deviceName, alias: view.alias, view }
+    this.options.emit?.({ type: 'pair-accepted', requestId, deviceId: result.deviceId })
+    return result
   }
 
   /**
@@ -409,16 +433,16 @@ export class PairStore {
    * @param pollToken - token from the join response.
    * @returns public status and, on acceptance, the accept facts.
    */
-  pollJoinRequest(requestId: string, pollToken: string): {
+  async pollJoinRequest(requestId: string, pollToken: string): Promise<{
     status: 'pending' | 'accepted' | 'denied' | 'expired'
     accepted?: PendingJoin['accepted']
-  } {
-    const document = this.loadDocument()
-    this.prune(document)
-    const pending = document.pending.find(entry => entry.requestId === requestId)
-    if (pending === undefined || pending.pollToken !== pollToken) throw new Error('pair request is unknown')
-    if (pending.status === 'pending' && pending.expiresAt <= this.now()) pending.status = 'expired'
-    return { status: pending.status, ...(pending.accepted === undefined ? {} : { accepted: pending.accepted }) }
+  }> {
+    return await this.mutate((document) => {
+      const pending = document.pending.find(entry => entry.requestId === requestId)
+      if (pending === undefined || pending.pollToken !== pollToken) throw new Error('pair request is unknown')
+      if (pending.status === 'pending' && pending.expiresAt <= this.now()) pending.status = 'expired'
+      return { status: pending.status, ...(pending.accepted === undefined ? {} : { accepted: pending.accepted }) }
+    })
   }
 
   /** Every paired device, newest last. */
@@ -452,7 +476,7 @@ export class PairStore {
    * @param deviceId - device to remove.
    * @returns whether a local entry existed.
    */
-  removePair(deviceId: string): Promise<boolean> {
+  async removePair(deviceId: string): Promise<boolean> {
     const file = join(this.pairsDir, `${deviceId}.yaml`)
     let existed = true
     try {
@@ -461,11 +485,9 @@ export class PairStore {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') existed = false
       else throw error
     }
-    const document = this.loadDocument()
-    Reflect.deleteProperty(document.meta, deviceId)
-    this.saveDocument(document)
+    await this.mutate((document) => { Reflect.deleteProperty(document.meta, deviceId) })
     this.options.emit?.({ type: 'pair-removed', deviceId })
-    return Promise.resolve(existed)
+    return existed
   }
 
   /**
@@ -477,55 +499,56 @@ export class PairStore {
   async renamePair(deviceId: string, name: string): Promise<PairView> {
     const entry = this.readEntryFile(deviceId)
     if (entry === undefined) throw new Error('device is not paired')
-    const document = this.loadDocument()
-    const taken = new Set(this.listPairs().filter(view => view.deviceId !== deviceId).map(view => view.alias))
-    const alias = uniqueAlias(sanitizeName(name) || entry.alias, taken, deviceId)
-    const raw = this.readPairDocument(deviceId)
-    const pairing = raw.pairings[0]
-    if (pairing === undefined) throw new Error('pair entry is empty')
-    raw.pairings = [{ ...pairing, alias }]
-    await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
-    const meta = document.meta[deviceId] ?? {
-      deviceId,
-      name,
-      fingerprint: '',
-      endpoints: (entry.endpoints ?? []).map(url => ({ url, kind: endpointKind(url) })),
-      createdAt: this.now(),
-    }
-    document.meta[deviceId] = { ...meta, name: sanitizeName(name) || meta.name }
-    this.saveDocument(document)
+    const view = await this.mutate(async (document) => {
+      const taken = new Set(this.listPairs().filter(view => view.deviceId !== deviceId).map(view => view.alias))
+      const alias = uniqueAlias(sanitizeName(name) || entry.alias, taken, deviceId)
+      const raw = this.readPairDocument(deviceId)
+      const pairing = raw.pairings[0]
+      if (pairing === undefined) throw new Error('pair entry is empty')
+      raw.pairings = [{ ...pairing, alias }]
+      await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+      const meta = document.meta[deviceId] ?? {
+        deviceId,
+        name,
+        fingerprint: '',
+        endpoints: (entry.endpoints ?? []).map(url => ({ url, kind: endpointKind(url) })),
+        createdAt: this.now(),
+      }
+      document.meta[deviceId] = { ...meta, name: sanitizeName(name) || meta.name }
+      const next = this.readPairFile(join(this.pairsDir, `${deviceId}.yaml`), document)
+      if (next === undefined) throw new Error('pair entry disappeared after rename')
+      return next
+    })
     this.options.emit?.({ type: 'pair-renamed', deviceId })
-    const view = this.readPairFile(join(this.pairsDir, `${deviceId}.yaml`), document)
-    if (view === undefined) throw new Error('pair entry disappeared after rename')
     return view
   }
 
   /** Update last-seen and reachability metadata without touching credentials. */
-  recordSeen(deviceId: string, reachability?: Readonly<Record<string, boolean>>): void {
-    const document = this.loadDocument()
-    const meta = document.meta[deviceId]
-    if (meta === undefined) return
-    meta.lastSeen = this.now()
-    if (reachability !== undefined) meta.reachability = { ...reachability }
-    this.saveDocument(document)
+  async recordSeen(deviceId: string, reachability?: Readonly<Record<string, boolean>>): Promise<void> {
+    await this.mutate((document) => {
+      const meta = document.meta[deviceId]
+      if (meta === undefined) return
+      meta.lastSeen = this.now()
+      if (reachability !== undefined) meta.reachability = { ...reachability }
+    })
   }
 
   /** Merge an endpoint update received from the peer. */
-  updateEndpoints(deviceId: string, endpoints: readonly ConnectionEndpoint[]): void {
-    const document = this.loadDocument()
-    const meta = document.meta[deviceId]
-    if (meta !== undefined) meta.endpoints = endpoints.map(endpoint => ({ ...endpoint }))
-    const raw = this.readPairDocument(deviceId)
-    const pairing = raw.pairings[0]
-    if (pairing !== undefined) {
-      raw.pairings = [{
-        ...pairing,
-        endpoints: endpoints.map(endpoint => endpoint.url),
-        endpoint: endpoints[0]?.url,
-      }]
-      writeFileSync(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600 })
-    }
-    this.saveDocument(document)
+  async updateEndpoints(deviceId: string, endpoints: readonly ConnectionEndpoint[]): Promise<void> {
+    await this.mutate(async (document) => {
+      const meta = document.meta[deviceId]
+      if (meta !== undefined) meta.endpoints = endpoints.map(endpoint => ({ ...endpoint }))
+      const raw = this.readPairDocument(deviceId)
+      const pairing = raw.pairings[0]
+      if (pairing !== undefined) {
+        raw.pairings = [{
+          ...pairing,
+          endpoints: endpoints.map(endpoint => endpoint.url),
+          endpoint: endpoints[0]?.url,
+        }]
+        await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+      }
+    })
     this.options.emit?.({ type: 'pair-endpoints', deviceId })
   }
 
@@ -542,6 +565,18 @@ export class PairStore {
     readonly endpoints: readonly ConnectionEndpoint[]
     readonly fingerprint: string
   }): Promise<PairView> {
+    return await this.mutate(document => this.commitPairInto(document, input))
+  }
+
+  /** Write one pair entry and its metadata into an already-locked document. */
+  private async commitPairInto(document: StoreDocument, input: {
+    readonly deviceId: string
+    readonly name: string
+    readonly peerPublicKeys: PublicKeys
+    readonly nonce: string
+    readonly endpoints: readonly ConnectionEndpoint[]
+    readonly fingerprint: string
+  }): Promise<PairView> {
     const identity = this.identity()
     const secrets = derivePairSecrets(
       identity.keys,
@@ -551,7 +586,6 @@ export class PairStore {
       input.deviceId,
     )
     mkdirSync(this.pairsDir, { recursive: true, mode: 0o700 })
-    const document = this.loadDocument()
     const taken = new Set(this.listPairs().filter(view => view.deviceId !== input.deviceId).map(view => view.alias))
     const alias = uniqueAlias(input.name, taken, input.deviceId)
     const endpoints = input.endpoints.map(endpoint => endpoint.url)
@@ -577,7 +611,6 @@ export class PairStore {
       endpoints: input.endpoints.map(endpoint => ({ ...endpoint })),
       createdAt: this.now(),
     }
-    this.saveDocument(document)
     const view = this.readPairFile(join(this.pairsDir, `${input.deviceId}.yaml`), document)
     if (view === undefined) throw new Error('pair entry did not validate after write')
     return view
@@ -588,21 +621,69 @@ export class PairStore {
    * re-key after both sides agreed on the new nonce.
    */
   async rewriteSecrets(deviceId: string, secret: PairSecrets): Promise<void> {
-    const raw = this.readPairDocument(deviceId)
-    const pairing = raw.pairings[0]
-    if (pairing === undefined) throw new Error('device is not paired')
-    raw.pairings = [{
-      ...pairing,
-      sealKey: secret.sealKey,
-      tokenHash: hashPairingToken(secret.inboundToken),
-      outboundToken: secret.outboundToken,
-    }]
-    await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
-    const document = this.loadDocument()
-    const meta = document.meta[deviceId]
-    if (meta !== undefined) meta.rekeyedAt = this.now()
-    this.saveDocument(document)
+    await this.mutate(async (document) => {
+      const raw = this.readPairDocument(deviceId)
+      const pairing = raw.pairings[0]
+      if (pairing === undefined) throw new Error('device is not paired')
+      raw.pairings = [{
+        ...pairing,
+        sealKey: secret.sealKey,
+        tokenHash: hashPairingToken(secret.inboundToken),
+        outboundToken: secret.outboundToken,
+      }]
+      await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+      const meta = document.meta[deviceId]
+      if (meta !== undefined) meta.rekeyedAt = this.now()
+    })
     this.options.emit?.({ type: 'pair-rekeyed', deviceId })
+  }
+
+  /** Persist one in-flight join so a restart between join and accept recovers. */
+  private async persistJoin(record: JoinRecord): Promise<void> {
+    mkdirSync(this.connectionsDir, { recursive: true, mode: 0o700 })
+    await withFileLock(this.joinsPath, async () => {
+      const document = this.loadJoinDocument()
+      document.joins[record.requestId] = record
+      await writeFileAtomic(this.joinsPath, `${JSON.stringify(document, undefined, 2)}\n`, { mode: 0o600, dirMode: 0o700 })
+    })
+  }
+
+  private async readJoin(requestId: string): Promise<JoinRecord | undefined> {
+    try {
+      return this.loadJoinDocument().joins[requestId]
+    } catch {
+      return undefined
+    }
+  }
+
+  private async forgetJoin(requestId: string): Promise<void> {
+    try {
+      await withFileLock(this.joinsPath, async () => {
+        const document = this.loadJoinDocument()
+        if (document.joins[requestId] === undefined) return
+        Reflect.deleteProperty(document.joins, requestId)
+        await writeFileAtomic(this.joinsPath, `${JSON.stringify(document, undefined, 2)}\n`, { mode: 0o600, dirMode: 0o700 })
+      })
+    } catch {
+      // A join record left behind is harmless; expiry drops it on the next read.
+    }
+  }
+
+  private loadJoinDocument(): JoinDocument {
+    try {
+      const parsed = JSON.parse(readFileSync(this.joinsPath, 'utf8')) as Partial<JoinDocument>
+      if (parsed.version === 1 && parsed.joins !== null && typeof parsed.joins === 'object') {
+        const now = this.now()
+        const joins: Record<string, JoinRecord> = {}
+        for (const [id, record] of Object.entries(parsed.joins)) {
+          if (record !== null && typeof record === 'object' && record.invite.expiresAt > now) joins[id] = record
+        }
+        return { version: 1, joins }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    return { version: 1, joins: {} }
   }
 
   /** Remember the parsed invite for the poll that follows a successful join. */
@@ -703,9 +784,32 @@ export class PairStore {
     return { version: 1, invites: [], pending: [], meta: {} }
   }
 
+  /**
+   * Serialize one read-modify-write cycle across processes, then commit the
+   * document atomically. Every mutator goes through here so the CLI and a
+   * running Host cannot lose each other's invites, pending joins, or metadata.
+   */
+  private async mutate<T>(operation: (document: StoreDocument) => T | Promise<T>): Promise<T> {
+    mkdirSync(this.connectionsDir, { recursive: true, mode: 0o700 })
+    return await withFileLock(this.invitesPath, async () => {
+      const document = this.loadDocument()
+      const result = await operation(document)
+      this.saveDocument(document)
+      return result
+    })
+  }
+
   private saveDocument(document: StoreDocument): void {
     mkdirSync(this.connectionsDir, { recursive: true, mode: 0o700 })
-    writeFileSync(this.invitesPath, `${JSON.stringify(document, undefined, 2)}\n`, { mode: 0o600 })
+    const content = `${JSON.stringify(document, undefined, 2)}\n`
+    const temp = `${this.invitesPath}.${randomBytes(6).toString('hex')}.tmp`
+    try {
+      writeFileSync(temp, content, { mode: 0o600, flag: 'wx' })
+      renameSync(temp, this.invitesPath)
+    } catch (error) {
+      try { unlinkSync(temp) } catch { /* temp never created or already renamed */ }
+      throw error
+    }
     try { chmodSync(this.invitesPath, 0o600) } catch { /* non-POSIX filesystem */ }
   }
 

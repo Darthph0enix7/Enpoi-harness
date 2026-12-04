@@ -14,6 +14,7 @@
  * @module dsh-enpoi-peer-bridge/asks
  */
 
+import { createHash } from 'node:crypto'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { PeerPendingAsk, PeerQuestionAnswer, PeerQuestionAnswerItem, PeerQuestionItem } from './peer-client.js'
@@ -39,12 +40,24 @@ export interface AskRecord {
 }
 
 /** Human label for one remote ask, used on the local approval card and in tool output. */
-export function askLabel(alias: string, sessionId: string, ask: Pick<PeerPendingAsk, 'kind' | 'toolName' | 'reason' | 'questions'>): string {
+export function askLabel(alias: string, sessionId: string, ask: Pick<PeerPendingAsk, 'kind' | 'toolName' | 'reason' | 'questions'>, fingerprint?: string): string {
   const what = ask.kind === 'approval'
     ? `approval for tool "${ask.toolName ?? 'unknown'}"`
     : `a user question${ask.questions?.[0] === undefined ? '' : ` ("${ask.questions[0].question}")`}`
   const why = ask.reason === undefined || ask.reason === '' ? '' : ` — ${ask.reason}`
-  return `remote ask on ${alias} (${sessionId}): ${what}${why}`
+  const fp = fingerprint === undefined || fingerprint === '' ? '' : ` [fp ${fingerprint}]`
+  return `remote ask on ${alias}${fp} (${sessionId}): ${what}${why}`
+}
+
+/**
+ * Short, stable device fingerprint for an approval card. The pair file carries
+ * the peer device id, not its public keys, so hash that id: it is stable across
+ * rekeys and names one device unambiguously even when two share a display name.
+ * @param pairing - caller pairing resolving the origin device.
+ * @returns 12 lowercase hex characters.
+ */
+export function pairFingerprint(pairing: { readonly pairId?: string; readonly peer: string }): string {
+  return createHash('sha256').update(pairing.pairId ?? pairing.peer).digest('hex').slice(0, 12)
 }
 
 /**

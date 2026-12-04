@@ -1,16 +1,21 @@
 // src/index.ts
 import Schema from "@deepseek-ai/schemastery";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash as createHash2, randomUUID } from "node:crypto";
 import { mkdirSync as mkdirSync2, writeFileSync } from "node:fs";
-import { dirname as dirname3, join as join3 } from "node:path";
+import { dirname as dirname4, join as join3 } from "node:path";
 
 // src/asks.ts
+import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-function askLabel(alias, sessionId, ask) {
+function askLabel(alias, sessionId, ask, fingerprint) {
   const what = ask.kind === "approval" ? `approval for tool "${ask.toolName ?? "unknown"}"` : `a user question${ask.questions?.[0] === void 0 ? "" : ` ("${ask.questions[0].question}")`}`;
   const why = ask.reason === void 0 || ask.reason === "" ? "" : ` \u2014 ${ask.reason}`;
-  return `remote ask on ${alias} (${sessionId}): ${what}${why}`;
+  const fp = fingerprint === void 0 || fingerprint === "" ? "" : ` [fp ${fingerprint}]`;
+  return `remote ask on ${alias}${fp} (${sessionId}): ${what}${why}`;
+}
+function pairFingerprint(pairing) {
+  return createHash("sha256").update(pairing.pairId ?? pairing.peer).digest("hex").slice(0, 12);
 }
 function localDecisionToPeerAnswer(decision) {
   switch (decision) {
@@ -94,6 +99,7 @@ function defaultNoticesPath(dshHome) {
 
 // src/peer-client.ts
 import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION } from "@deepseek-ai/dsh-api-peer";
+import { buildSealedRequest, openSealedResponse } from "@deepseek-ai/dsh-api-peer";
 
 // src/caller-version.ts
 import { existsSync, readFileSync } from "node:fs";
@@ -191,6 +197,15 @@ var PeerClient = class {
   constructor(options) {
     this.options = options;
     this.endpoint = options.endpoint.replace(/\/+$/u, "");
+    const advertised = options.endpoints ?? [];
+    const ranked = [this.endpoint, ...advertised.map((value) => value.replace(/\/+$/u, ""))];
+    const seen = /* @__PURE__ */ new Set();
+    this.endpoints = ranked.filter((endpoint) => {
+      if (endpoint === "" || seen.has(endpoint)) return false;
+      seen.add(endpoint);
+      return true;
+    }).sort((left, right) => endpointHealth(left) - endpointHealth(right));
+    this.endpoint = this.endpoints[0] ?? this.endpoint;
     this.headers = options.headers ?? {};
     this.fetchImpl = options.fetch ?? globalThis.fetch;
     this.webSocketFactory = options.webSocket ?? defaultWebSocket;
@@ -199,6 +214,7 @@ var PeerClient = class {
     this.pageSize = options.pageSize ?? 50;
   }
   endpoint;
+  endpoints;
   headers;
   fetchImpl;
   webSocketFactory;
@@ -327,6 +343,9 @@ var PeerClient = class {
    */
   async *followOnce(request, signal) {
     if (signal.aborted) return;
+    if (this.options.seal !== void 0 && isPlainNonLoopback(this.endpoint)) {
+      throw new PeerBridgeError("peer/follow-unsealed-lan", "peer/follow is refused on an unsealed plain-HTTP LAN pair; use Tailscale/HTTPS", this.endpoint);
+    }
     const socket = this.webSocketFactory(this.muxUrl(), this.headers);
     const streamId = `peer-${randomToken()}`;
     const queue = [];
@@ -567,39 +586,81 @@ var PeerClient = class {
     for (const record of collected) yield { type: "event", record, cursor: record.seq };
   }
   async rpc(method, args, signal) {
-    const endpoint = `${this.endpoint}/api/peer/${method}`;
+    let last;
+    for (const candidate of this.endpoints) {
+      try {
+        const value = await this.rpcAt(candidate, method, args, signal);
+        this.endpoint = candidate;
+        noteEndpointHealth(candidate, true);
+        return value;
+      } catch (error) {
+        if (!isTransportFailure(error)) throw error;
+        last = error;
+        noteEndpointHealth(candidate, false);
+        if (signal?.aborted === true) throw error;
+      }
+    }
+    throw last instanceof Error ? last : unreachable(this.endpoint);
+  }
+  async rpcAt(target, method, args, signal) {
+    const endpoint = `${target}/api/peer/${method}`;
+    const envelope = {
+      type: "client-request",
+      rpcId: `peer-${randomToken()}`,
+      method: `peer/${method}`,
+      // SRC-derived host descriptors name the business parameter `request`.
+      payload: { args: { request: args } }
+    };
+    const seal = this.options.seal;
+    const path = new URL(endpoint).pathname;
     let response;
     try {
-      response = await this.fetchImpl(endpoint, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...this.headers },
-        body: JSON.stringify({
-          type: "client-request",
-          rpcId: `peer-${randomToken()}`,
-          method: `peer/${method}`,
-          // SRC-derived host descriptors name the business parameter `request`.
-          payload: { args: { request: args } }
-        }),
-        ...signal === void 0 ? {} : { signal }
-      });
+      if (seal !== void 0) {
+        const authorization = this.headers.authorization ?? this.headers.Authorization;
+        const sealed = buildSealedRequest({
+          pairId: seal.pairId,
+          sealKey: seal.sealKey,
+          ...authorization === void 0 ? {} : { authorization },
+          envelope,
+          method: "POST",
+          path
+        });
+        const headers = { ...this.headers };
+        delete headers.authorization;
+        delete headers.Authorization;
+        response = await this.fetchImpl(endpoint, {
+          method: "POST",
+          headers: { ...headers, ...sealed.headers },
+          body: sealed.body,
+          ...signal === void 0 ? {} : { signal }
+        });
+      } else {
+        response = await this.fetchImpl(endpoint, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...this.headers },
+          body: JSON.stringify(envelope),
+          ...signal === void 0 ? {} : { signal }
+        });
+      }
     } catch (error) {
-      throw unreachable(this.endpoint, error);
+      throw unreachable(target, error);
     }
     if (!response.ok) {
-      throw new PeerBridgeError("peer/target-unreachable", `peer ${method} failed over HTTP ${String(response.status)}`, this.endpoint, { endpoint: this.endpoint });
+      throw new PeerBridgeError("peer/target-unreachable", `peer ${method} failed over HTTP ${String(response.status)}`, target, { endpoint: target });
     }
     let body;
     try {
-      body = await response.json();
+      const raw = await response.json();
+      body = seal === void 0 ? raw : openSealedResponse(seal.pairId, seal.sealKey, "POST", path, raw);
     } catch (error) {
-      throw unreachable(this.endpoint, error);
+      throw unreachable(target, error);
     }
     const result = body?.result;
     if (result?.ok !== true && result?.ok !== false) {
-      throw new PeerBridgeError("gateway/internal", `peer ${method} returned no result envelope`, this.endpoint, { reason: "missing-result-envelope" });
+      throw new PeerBridgeError("gateway/internal", `peer ${method} returned no result envelope`, target, { reason: "missing-result-envelope" });
     }
     if (result.ok) return result.value;
-    throw decodeFailure(result.error, this.endpoint);
+    throw decodeFailure(result.error, target);
   }
   muxUrl() {
     const url = new URL(this.endpoint);
@@ -628,6 +689,29 @@ var SETTLED_GAP_REASONS = /* @__PURE__ */ new Set([
   "idle-timeout",
   "lifetime-limit"
 ]);
+var ENDPOINT_HEALTH = /* @__PURE__ */ new Map();
+function endpointHealth(endpoint) {
+  return ENDPOINT_HEALTH.get(endpoint) ?? 0;
+}
+function noteEndpointHealth(endpoint, ok) {
+  const next = ok ? 0 : Math.min(endpointHealth(endpoint) + 1, 8);
+  if (next === 0) ENDPOINT_HEALTH.delete(endpoint);
+  else ENDPOINT_HEALTH.set(endpoint, next);
+}
+function isTransportFailure(error) {
+  if (!(error instanceof PeerBridgeError)) return true;
+  return error.code === "peer/target-unreachable" || error.code === "gateway/internal";
+}
+function isPlainNonLoopback(endpoint) {
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== "http:") return false;
+    const host = url.hostname.toLowerCase();
+    return host !== "localhost" && host !== "127.0.0.1" && host !== "::1" && host !== "[::1]";
+  } catch {
+    return false;
+  }
+}
 function unreachable(endpoint, cause) {
   const error = new PeerBridgeError("peer/target-unreachable", `peer target ${endpoint} is unreachable`, endpoint, { endpoint });
   if (cause !== void 0) error.cause = cause;
@@ -749,9 +833,9 @@ function field(value, key) {
 }
 
 // src/pairings.ts
-import { readFileSync as readFileSync2 } from "node:fs";
+import { readFileSync as readFileSync2, readdirSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { join as join2 } from "node:path";
+import { dirname as dirname3, join as join2 } from "node:path";
 function defaultPairingsPath(env = process.env) {
   const home = env.DSH_HOME !== void 0 && env.DSH_HOME !== "" ? env.DSH_HOME : join2(homedir2(), ".dsh");
   return join2(home, "pairings.yaml");
@@ -799,10 +883,39 @@ function readPairingDocument(path) {
     );
   }
   const stripped = raw.charCodeAt(0) === 65279 ? raw.slice(1) : raw;
-  return parsePairingDocument(stripped, path);
+  return mergePairDirectory(parsePairingDocument(stripped, path), dirname3(path));
+}
+function mergePairDirectory(document, baseDir) {
+  const dir = process.env.DSH_CONNECTIONS_PAIRS_DIR ?? join2(baseDir, "connections", "pairs");
+  let files = [];
+  try {
+    files = readdirSync(dir).filter((name2) => name2.endsWith(".yaml") && !name2.startsWith(".")).sort();
+  } catch {
+    return document;
+  }
+  const entries = [];
+  for (const file of files) {
+    try {
+      const raw = readFileSync2(join2(dir, file), "utf8");
+      const parsed = parsePairingDocument(raw, join2(dir, file));
+      entries.push(...parsed.pairings);
+    } catch {
+    }
+  }
+  if (entries.length === 0) return document;
+  const pairAliases = new Set(entries.map((entry) => entry.alias));
+  const pairPeers = new Set(entries.map((entry) => entry.peer));
+  const fleet = document.pairings.filter((entry) => !pairAliases.has(entry.alias) && !pairPeers.has(entry.peer));
+  return { ...document, pairings: [...fleet, ...entries] };
 }
 function callerPairings(document) {
-  return document.pairings.filter((pairing) => pairing.endpoint !== void 0);
+  const out = [];
+  for (const pairing of document.pairings) {
+    const endpoint = pairing.endpoints?.[0] ?? pairing.endpoint;
+    if (endpoint === void 0) continue;
+    out.push({ ...pairing, endpoint });
+  }
+  return out;
 }
 function describeCallerPairings(callers) {
   return callers.length === 0 ? "no caller-role entries (an entry needs `endpoint` and `peer`)" : `available: ${callers.map((pairing) => `${pairing.alias} \u2192 ${pairing.peer}`).join(", ")}`;
@@ -837,6 +950,15 @@ function parseEntry(entry, subject) {
   if (endpoint !== void 0 && !/^https?:\/\//u.test(endpoint)) {
     throw new PairingDocumentError(`${subject}: endpoint must be an http(s) URL (received ${JSON.stringify(endpoint)})`, 1);
   }
+  const endpoints = Array.isArray(entry.endpoints) ? entry.endpoints.map((value, index) => {
+    if (typeof value !== "string" || !/^https?:\/\//u.test(value)) {
+      throw new PairingDocumentError(`${subject}: endpoints[${String(index)}] must be an http(s) URL`, 1);
+    }
+    return value;
+  }) : void 0;
+  const pairId = typeof entry.pairId === "string" && entry.pairId !== "" ? entry.pairId : void 0;
+  const localPairId = typeof entry.localPairId === "string" && entry.localPairId !== "" ? entry.localPairId : void 0;
+  const sealKey = typeof entry.sealKey === "string" && entry.sealKey !== "" ? entry.sealKey : void 0;
   const optionalString = (key) => {
     const value = entry[key];
     if (value === void 0 || value === null) return void 0;
@@ -863,6 +985,10 @@ function parseEntry(entry, subject) {
     alias,
     peer,
     ...endpoint === void 0 ? {} : { endpoint },
+    ...endpoints === void 0 ? {} : { endpoints },
+    ...pairId === void 0 ? {} : { pairId },
+    ...localPairId === void 0 ? {} : { localPairId },
+    ...sealKey === void 0 ? {} : { sealKey },
     ...exposure === void 0 ? {} : { exposure },
     ...outboundToken === void 0 ? {} : { outboundToken },
     ...remoteSessionId === void 0 ? {} : { remoteSessionId },
@@ -1100,7 +1226,7 @@ function apply(ctx, config = {}) {
 }
 function registerTools(ctx, config, deps = {}) {
   const pairingsPath = config.pairingsPath ?? defaultPairingsPath();
-  const noticesPath = config.noticesPath ?? defaultNoticesPath(dirname3(pairingsPath));
+  const noticesPath = config.noticesPath ?? defaultNoticesPath(dirname4(pairingsPath));
   const waitMs = config.waitMs ?? DEFAULT_WAIT_MS;
   const settleMs = config.settleMs ?? DEFAULT_SETTLE_QUIET_MS;
   const probeIntervalMs = config.probeIntervalMs ?? DEFAULT_PROBE_INTERVAL_MS;
@@ -1876,7 +2002,7 @@ function registerTools(ctx, config, deps = {}) {
       }
       let requestId;
       try {
-        requestId = retry?.value ?? recordAnswerId(dirname3(noticesPath), pairing, participant, askId);
+        requestId = retry?.value ?? recordAnswerId(dirname4(noticesPath), pairing, participant, askId);
       } catch {
         return { ok: false, settled: false, error: { code: "peer/unavailable", message: "Could not record the local answer retry ID; no answer was sent." } };
       }
@@ -2022,8 +2148,8 @@ async function runAsk(ctx, options) {
   const client = makeClient(pairing, options.config, document.device, options.deps);
   const participant = participantOf(options.config, document);
   const resumed = options.resume !== void 0 && options.resume !== "";
-  const requestId = options.resume ?? options.requestId ?? (options.toolCallKey === void 0 ? `peer-bridge-${randomUUID()}` : `peer-bridge-${createHash("sha256").update(options.toolCallKey).digest("hex")}`);
-  const createRequestId = `peer-bridge-create-${createHash("sha256").update(requestId).digest("hex")}`;
+  const requestId = options.resume ?? options.requestId ?? (options.toolCallKey === void 0 ? `peer-bridge-${randomUUID()}` : `peer-bridge-${createHash2("sha256").update(options.toolCallKey).digest("hex")}`);
+  const createRequestId = `peer-bridge-create-${createHash2("sha256").update(requestId).digest("hex")}`;
   let created = false;
   let createAttempted = false;
   let handshake;
@@ -2588,7 +2714,7 @@ async function surfacePending(ctx, client, noticesPath, pairing, participant, ta
       const outcome = await approval.request({
         agent,
         toolName: ask.toolName ?? "peer.ask",
-        reason: askLabel(pairing.alias, sessionLabel, ask),
+        reason: askLabel(pairing.alias, sessionLabel, ask, pairFingerprint(pairing)),
         signal: askSignal
       });
       if (record.withdrawn === true) {
@@ -2669,7 +2795,7 @@ async function surfaceQuestion(ctx, client, noticesPath, pairing, participant, t
   }
 }
 async function relayAnswer(client, noticesPath, pairing, target, participant, askId, answer, record, note) {
-  const requestId = recordAnswerId(dirname3(noticesPath), pairing, participant, askId);
+  const requestId = recordAnswerId(dirname4(noticesPath), pairing, participant, askId);
   record.answerRequestId = requestId;
   const result = await client.answer({ target, participant, askId, requestId, answer });
   if (result.accepted !== true || result.settled !== true) {
@@ -2681,7 +2807,7 @@ async function relayAnswer(client, noticesPath, pairing, target, participant, as
   record.note = result.replayed === true ? "the host replayed the recorded answer; no new decision was delivered" : note;
 }
 function recordAnswerId(directory, pairing, participant, askId) {
-  const fingerprint = createHash("sha256").update(JSON.stringify([pairing.endpoint, pairing.alias, participant.device, participant.name, askId])).digest("hex");
+  const fingerprint = createHash2("sha256").update(JSON.stringify([pairing.endpoint, pairing.alias, participant.device, participant.name, askId])).digest("hex");
   const requestId = `peer-bridge-answer-${fingerprint}`;
   const store = join3(directory, "answer-requests");
   mkdirSync2(store, { recursive: true, mode: 448 });
@@ -2740,10 +2866,13 @@ function participantOf(config, document) {
 }
 function makeClient(pairing, config, device, deps = {}) {
   const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
+  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
   return new PeerClient({
     endpoint: pairing.endpoint,
+    ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
     device: config.device ?? device ?? pairing.peer,
     headers,
+    ...seal === void 0 ? {} : { seal },
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
     ...deps.webSocket === void 0 ? {} : { webSocket: deps.webSocket },

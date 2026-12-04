@@ -17,6 +17,7 @@ import type { PairingInjected } from '../src/client/PairingRequests.tsx'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type { RemoteConnectionContentProps, RemoteConnectionExtensionProps } from '@deepseek-ai/dsh-client-remote-connection/client'
 import { en, zh } from '../src/client/locales.ts'
+import { zh as zhConnections } from '../src/client/connections-locales.ts'
 import { apply, inject } from '../src/client/index.ts'
 
 vi.mock('@deepseek-ai/dsh-client-remote-connection/remote', async () => import('./remote-fixture.ts'))
@@ -119,6 +120,12 @@ async function bench(call: ConnectionHandle['rpc']['call'], beforeMount?: (ctx: 
     start: () => ({ stop: () => {} }),
   } satisfies ConnectionHandle)
   await ctx.plugin({ inject: [...gatewayInject], apply: gatewayApply }).await()
+  // The Connections namespace is mounted by api-remotes in the real client;
+  // this bench mounts only remoteConnection, so provide the same shape here.
+  ctx.provide('remote.connections', {
+    status: async () => ({ ok: true, value: connectionsStatus }),
+    setRemote: async () => ({ ok: true, value: connectionsStatus }),
+  } as never)
   await ctx.plugin(SlotRegistry).await()
   await ctx.plugin({ inject: [...resourcesInject], apply: resourcesApply }).await()
   new StaticRemoteAccess(ctx, () => allowed)
@@ -296,7 +303,7 @@ describe('remote connection settings registration', () => {
     await act(async () => { await earlier.await() })
     const earlierRegion = screen.getByRole('region', { name: 'Earlier options' })
     expect(screen.getAllByRole('region')).toEqual(
-      [zh.deviceTitle, zh.title, zh.addressTitle, zh.qrTitle, zh['pairing.title'], 'Earlier options', 'Later options']
+      [zh.deviceTitle, zh.title, zh.addressTitle, zh.qrTitle, zh['pairing.title'], 'Earlier options', 'Later options', zhConnections.title]
         .map(name => screen.getByRole('region', { name })),
     )
     expect(screen.getByRole('img', { name: zh.qr })).toBe(qr)

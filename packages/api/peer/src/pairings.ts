@@ -336,9 +336,16 @@ export class PeerPairingsStore {
     const pairEntries: PeerPairing[] = []
     for (const file of files.sort()) {
       const path = `${this.pairsDir}/${file}`
-      const raw = readFileSync(path, 'utf8')
-      const parsed = parsePairingsDocument(raw, path)
-      for (const entry of parsed.pairings) pairEntries.push(entry)
+      try {
+        const raw = readFileSync(path, 'utf8')
+        const parsed = parsePairingsDocument(raw, path)
+        for (const entry of parsed.pairings) pairEntries.push(entry)
+      } catch (error) {
+        // One hand-edited or truncated pair file must not take the whole peer
+        // pairing table down: skip it, keep the rest, and name the file once.
+        const line = error instanceof Error ? error.message.split('\n')[0]?.slice(0, MAX_REJECTION_LINE) : String(error)
+        this.options.onWarning?.(`peer-api: skipping malformed user pair file ${JSON.stringify(file)}: ${line}`)
+      }
     }
     if (document === undefined) {
       return {
@@ -367,9 +374,13 @@ export class PeerPairingsStore {
     try {
       const files = readdirSync(this.pairsDir).filter(name => name.endsWith('.yaml') && !name.startsWith('.'))
       for (const file of files) {
-        const raw = readFileSync(`${this.pairsDir}/${file}`, 'utf8')
-        const parsed = parsePairingsDocument(raw, `${this.pairsDir}/${file}`)
-        if (parsed.device !== '') return parsed.device
+        try {
+          const raw = readFileSync(`${this.pairsDir}/${file}`, 'utf8')
+          const parsed = parsePairingsDocument(raw, `${this.pairsDir}/${file}`)
+          if (parsed.device !== '') return parsed.device
+        } catch {
+          // mergePairs already reported this file; keep looking for a name.
+        }
       }
     } catch {
       // A racing removal just means no name is available; fall back to hostname.

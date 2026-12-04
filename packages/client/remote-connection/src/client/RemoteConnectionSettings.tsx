@@ -18,6 +18,6 @@ export function RemoteConnectionSettings({ close, renderSlot, onLeave }: Props) 
   return <div className={css.settings}>
     {renderSlot('settings.remoteConnection.content', { close })}
     {renderSlot('settings.remoteConnection.extensions', { close })}
-    {renderSlot('settings.connections.pairs', {})}
+    {renderSlot('settings.connections.pairs', { close })}
   </div>
 }

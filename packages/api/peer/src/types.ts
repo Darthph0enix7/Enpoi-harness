@@ -16,6 +16,12 @@ import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { AskUserQuestionAnswer, AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+export type {
+  ConnectionEndpoint,
+  ConnectionsEvent,
+  ConnectionsPairView,
+  PendingJoin,
+} from '@deepseek-ai/dsh-connections-contract'
 
 /**
  * Protocol generation of the peer API. A handshake whose `protocolVersion`
@@ -1500,6 +1506,7 @@ export type PeerErrorCode =
   | 'peer/version-skew'
   | 'peer/unavailable'
   | 'peer/target-unreachable'
+  | 'peer/follow-unsealed-lan'
 
 /** One structured peer failure: a stable code plus a human-readable message. */
 export interface PeerError {
@@ -1531,6 +1538,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'peer/unavailable': { readonly reason?: string; readonly retryable?: boolean; readonly cap?: number; readonly active?: number }
     /** Caller-side outcome: the target host could not be reached; the caller owns backoff. */
     'peer/target-unreachable': { readonly endpoint?: string }
+    /** Follow frames have no per-frame seal; plain-HTTP LAN pairs must use TLS. */
+    'peer/follow-unsealed-lan': { readonly endpoint?: string }
   }
 }
 
@@ -1576,52 +1585,5 @@ export interface PeerBindingsFile {
 }
 
 // ── Connections (symmetric device pairing) ─────────────────────────────────
-
-/** One advertised device address used for failover. */
-export interface ConnectionEndpoint {
-  /** Absolute HTTP(S) base URL. */
-  readonly url: string
-  /** Failover class: tailnet, LAN, loopback, or last-known. */
-  readonly kind: 'tailnet' | 'lan' | 'loopback' | 'last-known'
-}
-
-/** One paired device as projected to clients; never carries secrets. */
-export interface ConnectionsPairView {
-  readonly deviceId: string
-  readonly name: string
-  readonly alias: string
-  readonly fingerprint: string
-  readonly endpoints: readonly ConnectionEndpoint[]
-  readonly lastSeen?: number
-  readonly reachability?: Readonly<Record<string, boolean>>
-  readonly createdAt: number
-  readonly rekeyedAt?: number
-}
-
-/** One event pushed to Connections observers. */
-export interface ConnectionsEvent {
-  readonly type: string
-  readonly deviceId?: string
-  readonly requestId?: string
-}
-
-/** One join request awaiting local confirmation. */
-export interface PendingJoin {
-  readonly requestId: string
-  readonly inviteNonce: string
-  readonly deviceId: string
-  readonly deviceName: string
-  readonly fingerprint: string
-  readonly publicKeys: { readonly x25519: string; readonly ed25519: string }
-  readonly endpoints: readonly ConnectionEndpoint[]
-  readonly pollToken: string
-  readonly createdAt: number
-  readonly expiresAt: number
-  status: 'pending' | 'accepted' | 'denied' | 'expired'
-  accepted?: {
-    readonly deviceId: string
-    readonly deviceName: string
-    readonly endpoints: readonly ConnectionEndpoint[]
-    readonly nonce: string
-  }
-}
+// Canonical wire types live in @deepseek-ai/dsh-connections-contract and are
+// re-exported above; the peer package only consumes them.

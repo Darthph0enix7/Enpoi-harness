@@ -23,6 +23,7 @@ import {
   installStatePath,
   parseTailnetExposure,
   readInstallState,
+  assertInvocationHome,
   renderLaunchdPlist,
   renderSystemdUnit,
   resolveManagedPort,
@@ -315,6 +316,7 @@ async function serveCommand(args: readonly string[], deps: TailscaleDeps): Promi
     ctx.stderr.write(`dsh tailscale: no managed install (no install-state.json next to ${installStatePath(deps.statePath)}); run the installer first\n`)
     return 1
   }
+  if (deps.statePath === undefined && !assertInvocationHome(ctx.state, 'tailscale serve', ctx.stderr)) return 1
   if (ctx.binary === undefined) {
     reportNotInstalled(ctx.stderr, platform)
     return 1
@@ -407,6 +409,7 @@ async function stopCommand(args: readonly string[], deps: TailscaleDeps): Promis
     ctx.stderr.write('dsh tailscale: no managed install; nothing to stop\n')
     return 1
   }
+  if (deps.statePath === undefined && !assertInvocationHome(ctx.state, 'tailscale stop', ctx.stderr)) return 1
   const recorded = ctx.state.tailnet
   const env = deps.env ?? process.env
   let port = recorded?.httpsPort ?? tailnetHttpsPort(env.DSH_TAILNET_PORT)

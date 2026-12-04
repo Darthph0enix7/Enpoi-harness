@@ -46,6 +46,7 @@ import type { AskNotice, AskRecord, LocalAskDecision, QuestionSelection } from '
 import {
   appendAskNotice,
   askLabel,
+  pairFingerprint,
   askSummary,
   defaultNoticesPath,
   localDecisionToPeerAnswer,
@@ -1821,7 +1822,7 @@ async function surfacePending(
       const outcome = await approval.request({
         agent,
         toolName: ask.toolName ?? 'peer.ask',
-        reason: askLabel(pairing.alias, sessionLabel, ask),
+        reason: askLabel(pairing.alias, sessionLabel, ask, pairFingerprint(pairing)),
         signal: askSignal,
       })
       if (record.withdrawn === true) {
@@ -2013,6 +2014,7 @@ function makeClient(pairing: DialablePairing, config: ResolvedConfig, device?: s
     : undefined
   return new PeerClient({
     endpoint: pairing.endpoint,
+    ...(pairing.endpoints === undefined ? {} : { endpoints: pairing.endpoints }),
     device: config.device ?? device ?? pairing.peer,
     headers,
     ...(seal === undefined ? {} : { seal }),

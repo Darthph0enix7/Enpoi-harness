@@ -167,7 +167,13 @@ export class ConnectionsPairsController {
   readonly store = createSnapshotStore<ConnectionsPairsState>(EMPTY)
 
   /** The page's own authenticated fetch; no extra transport is installed. */
-  constructor(private readonly fetchImpl: typeof fetch = globalThis.fetch) {}
+  constructor(fetchImpl: typeof fetch = globalThis.fetch) {
+    // Native fetch throws "Illegal invocation" unless called with its window
+    // receiver; keep a bound copy instead of storing the bare function.
+    this.fetchImpl = fetchImpl.bind(globalThis)
+  }
+
+  private readonly fetchImpl: typeof fetch
 
   /** Stable actions bound to the panel. */
   inject(): ConnectionsPairsFace {
@@ -240,8 +246,10 @@ export class ConnectionsPairsController {
   async load(): Promise<void> {
     try {
       await this.refresh()
-    } catch (error) {
-      this.store.update((state) => { state.phase = 'failed'; state.notice = { text: errorText(error), tone: 'error' } })
+    } catch {
+      // Initial/read failure renders the panel's own `failed` line; an alert
+      // here would fight the page's other notices (and is not actionable).
+      this.store.update((state) => { state.phase = 'failed'; state.notice = null })
     }
   }
 
@@ -280,7 +288,9 @@ export class ConnectionsPairsController {
         type: 'client-request',
         rpcId: globalThis.crypto.randomUUID(),
         method: endpoint,
-        payload,
+        // Generated Remote methods wrap a single `request` parameter; no-arg
+        // methods (list/pending) carry an empty args object.
+        payload: { args: Object.keys(payload).length === 0 ? {} : { request: payload } },
       }),
     })
     if (!response.ok) throw new Error(`Connections request failed (HTTP ${String(response.status)})`)

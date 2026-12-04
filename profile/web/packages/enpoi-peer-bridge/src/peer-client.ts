@@ -77,6 +77,8 @@ export interface PeerRepairHole {
 /** Caller configuration: one target host and its carrier details. */
 export interface PeerClientOptions {
   readonly endpoint: string
+  /** Ranked failover endpoints; `endpoint` is always tried first unless it recently failed. */
+  readonly endpoints?: readonly string[]
   readonly device: string
   readonly headers?: Readonly<Record<string, string>>
   readonly harnessVersion?: string
@@ -486,7 +488,8 @@ interface WireFrame {
  * One instance is cheap; `follow` owns its socket per generation.
  */
 export class PeerClient {
-  private readonly endpoint: string
+  private endpoint: string
+  private readonly endpoints: string[]
   private readonly headers: Readonly<Record<string, string>>
   private readonly fetchImpl: typeof fetch
   private readonly webSocketFactory: (url: string, headers?: Readonly<Record<string, string>>) => PeerWebSocket
@@ -500,6 +503,15 @@ export class PeerClient {
    */
   constructor(private readonly options: PeerClientOptions) {
     this.endpoint = options.endpoint.replace(/\/+$/u, '')
+    const advertised = options.endpoints ?? []
+    const ranked = [this.endpoint, ...advertised.map(value => value.replace(/\/+$/u, ''))]
+    const seen = new Set<string>()
+    this.endpoints = ranked.filter((endpoint) => {
+      if (endpoint === '' || seen.has(endpoint)) return false
+      seen.add(endpoint)
+      return true
+    }).sort((left, right) => endpointHealth(left) - endpointHealth(right))
+    this.endpoint = this.endpoints[0] ?? this.endpoint
     this.headers = options.headers ?? {}
     this.fetchImpl = options.fetch ?? globalThis.fetch
     this.webSocketFactory = options.webSocket ?? defaultWebSocket
@@ -693,6 +705,13 @@ export class PeerClient {
    */
   async *followOnce(request: { readonly target: PeerTarget; readonly maxMessages?: number }, signal: AbortSignal): AsyncGenerator<PeerFollowFrame> {
     if (signal.aborted) return
+    // Follow frames carry session text over the mux WebSocket, which has no
+    // per-frame sealing. On a sealed plain-HTTP LAN pair, refuse rather than
+    // put model output and asks on the wire in clear; Tailscale/HTTPS keeps
+    // working because that transport is already encrypted.
+    if (this.options.seal !== undefined && isPlainNonLoopback(this.endpoint)) {
+      throw new PeerBridgeError('peer/follow-unsealed-lan', 'peer/follow is refused on an unsealed plain-HTTP LAN pair; use Tailscale/HTTPS', this.endpoint)
+    }
     // The follow stream is authenticated by the SAME bearer the unary calls use:
     // the gateway hands the upgrade request's Authorization header to the peer
     // host, and Node's WebSocket accepts it as the per-connection header set.
@@ -947,7 +966,25 @@ export class PeerClient {
   }
 
   private async rpc<T>(method: string, args: unknown, signal?: AbortSignal): Promise<T> {
-    const endpoint = `${this.endpoint}/api/peer/${method}`
+    let last: unknown
+    for (const candidate of this.endpoints) {
+      try {
+        const value = await this.rpcAt<T>(candidate, method, args, signal)
+        this.endpoint = candidate
+        noteEndpointHealth(candidate, true)
+        return value
+      } catch (error) {
+        if (!isTransportFailure(error)) throw error
+        last = error
+        noteEndpointHealth(candidate, false)
+        if (signal?.aborted === true) throw error
+      }
+    }
+    throw last instanceof Error ? last : unreachable(this.endpoint)
+  }
+
+  private async rpcAt<T>(target: string, method: string, args: unknown, signal?: AbortSignal): Promise<T> {
+    const endpoint = `${target}/api/peer/${method}`
     const envelope = {
       type: 'client-request',
       rpcId: `peer-${randomToken()}`,
@@ -987,10 +1024,10 @@ export class PeerClient {
         })
       }
     } catch (error) {
-      throw unreachable(this.endpoint, error)
+      throw unreachable(target, error)
     }
     if (!response.ok) {
-      throw new PeerBridgeError('peer/target-unreachable', `peer ${method} failed over HTTP ${String(response.status)}`, this.endpoint, { endpoint: this.endpoint })
+      throw new PeerBridgeError('peer/target-unreachable', `peer ${method} failed over HTTP ${String(response.status)}`, target, { endpoint: target })
     }
     let body: {
       readonly result?: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }
@@ -1001,14 +1038,14 @@ export class PeerClient {
         ? raw
         : openSealedResponse(seal.pairId, seal.sealKey, 'POST', path, raw)) as typeof body
     } catch (error) {
-      throw unreachable(this.endpoint, error)
+      throw unreachable(target, error)
     }
     const result = body?.result
     if (result?.ok !== true && result?.ok !== false) {
-      throw new PeerBridgeError('gateway/internal', `peer ${method} returned no result envelope`, this.endpoint, { reason: 'missing-result-envelope' })
+      throw new PeerBridgeError('gateway/internal', `peer ${method} returned no result envelope`, target, { reason: 'missing-result-envelope' })
     }
     if (result.ok) return result.value
-    throw decodeFailure(result.error, this.endpoint)
+    throw decodeFailure(result.error, target)
   }
 
   private muxUrl(): string {
@@ -1056,6 +1093,38 @@ const SETTLED_GAP_REASONS: ReadonlySet<PeerFollowGapFrame['reason']> = new Set([
   'idle-timeout',
   'lifetime-limit',
 ])
+
+/** Consecutive-failure score per endpoint; lower is healthier, shared across short-lived clients. */
+const ENDPOINT_HEALTH = new Map<string, number>()
+
+function endpointHealth(endpoint: string): number {
+  return ENDPOINT_HEALTH.get(endpoint) ?? 0
+}
+
+/** Nudge one endpoint's health: success clears it, failure increments it. */
+function noteEndpointHealth(endpoint: string, ok: boolean): void {
+  const next = ok ? 0 : Math.min(endpointHealth(endpoint) + 1, 8)
+  if (next === 0) ENDPOINT_HEALTH.delete(endpoint)
+  else ENDPOINT_HEALTH.set(endpoint, next)
+}
+
+/** Whether a thrown failure means this endpoint did not answer, so the next may. */
+function isTransportFailure(error: unknown): boolean {
+  if (!(error instanceof PeerBridgeError)) return true
+  return error.code === 'peer/target-unreachable' || error.code === 'gateway/internal'
+}
+
+/** Whether a target is plain HTTP and not loopback (LAN transport needs a seal). */
+function isPlainNonLoopback(endpoint: string): boolean {
+  try {
+    const url = new URL(endpoint)
+    if (url.protocol !== 'http:') return false
+    const host = url.hostname.toLowerCase()
+    return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' && host !== '[::1]'
+  } catch {
+    return false
+  }
+}
 
 /** Raise the caller-side unreachable failure with its transport cause. */
 export function unreachable(endpoint: string, cause?: unknown): PeerBridgeError {

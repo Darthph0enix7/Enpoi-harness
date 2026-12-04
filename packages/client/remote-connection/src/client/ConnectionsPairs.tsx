@@ -27,7 +27,7 @@ export function ConnectionsPairs(props: Props) {
     </header>
     <p className={card.description}>{t('description')}</p>
     {state.phase === 'loading' && <p className={card.description} role="status">{t('loading')}</p>}
-    {state.phase === 'failed' && <p className={card.description} role="alert">{t('failed')}</p>}
+    {state.phase === 'failed' && <p className={card.description} role="status">{t('failed')}</p>}
     {state.notice !== null && <p className={card.description} role="status">
       {state.notice.text} <Button size="sm" variant="outline" onClick={dismiss}>{t('dismiss')}</Button>
     </p>}

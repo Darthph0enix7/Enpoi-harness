@@ -783,3 +783,18 @@ Types: [RemoteStream](typert.zh.md) · [SessionId](core.zh.md)
 
 Source: [`packages/api/peer/src/host.ts`](../../packages/api/peer/src/host.ts)
 <!-- END GENERATED cordis-surface -->
+
+## Worker 组合哈希与重启
+
+Worker 在 `peer.ready` 与 `peer.create` 上以 `profile: { hash, presetId }`
+报告稳定的组合身份（即使尚无会话）：哈希为
+`sha256(canonicalJson({ presetId, harnessVersion, composition, configDigest }))`，
+不随会话内容变化。Jarvis 应将 `profile_hash` 固定为会话前
+`peer.ready.profile.hash` 的值，保持 `agent_preset` 为配置的预设（默认
+`orchestrator`），仅在预设或组合变化时重新读取。`diagnostics.hash` 是每次会话的
+有效表面哈希，不是固定值。
+
+`dsh worker install` 在重启运行中的单元前检查 `peer-job-bindings.json`；若有活动
+任务，它会写入新单元/配置但推迟重启并打印恢复命令，除非传入
+`--force`/`--now`。`reseed`、`restart` 以及安装器的 `reconcile` 同样会推迟，
+因此更新不会杀掉正在运行的任务。

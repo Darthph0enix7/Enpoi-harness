@@ -5887,6 +5887,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the Workspace and whether this call created it.',
       },
       {
+        signature: '@Remote(\'adoptCwd\') adoptCwd(request: WorkspaceAdoptCwdRequest): Promise<WorkspaceCreateValue>',
+        description: 'Create or idempotently resolve one Workspace over an existing directory and adopt every Session whose canonical cwd matches it. This makes an existing folder\'s history a real Workspace instead of leaving it Ungrouped.',
+        parameters: [{ name: 'request', description: 'directory path to register and whose Sessions to attach.' }],
+        returns: 'the Workspace and whether this call created it.',
+      },
+      {
         signature: '@Remote(\'initializeDefault\') async initializeDefault(signal: AbortSignal): Promise<WorkspaceValue | undefined>',
         description: 'Initialize or reuse the default Workspace during first-use startup. The directory name is fixed, so the Host never renames or relocates an existing default; its initial title is that same name, which browser consumers label in the reader\'s language.',
         parameters: [{ name: 'signal', description: 'caller lifetime; cancels native directory lookup.' }],
@@ -6020,6 +6026,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Create or reuse a workspace for an existing directory. The fully qualified path is canonicalized through `fs.realpath`; a relative, nonexistent, or non-directory path rejects. Repeated calls for the same canonical path return the existing entity without changing its title. A newly created workspace is prepended to the durable registry order. Different canonical paths may share a display title.',
         parameters: [{ name: 'path', description: 'Existing directory to own, in a fully qualified path spelling.' }, { name: 'title', description: 'Display title used only when a new record is created.' }],
         returns: 'the existing or newly durable workspace.',
+      },
+      {
+        signature: 'async adoptCwd(path: string): Promise<Workspace>',
+        description: 'Create or reuse a Workspace and adopt every Session whose header cwd canonicalizes to that directory. Unlike create, which only makes an empty registration, this backfills historical Sessions so an existing folder\'s history stops appearing under Ungrouped. Membership still goes through Workspace.attachSession, so the canonical-cwd match is validated per Session; one unreadable cwd never aborts the adoption.',
+        parameters: [{ name: 'path', description: 'Existing directory to own and whose Sessions to attach.' }],
+        returns: 'the existing or newly durable Workspace.',
       },
       {
         signature: 'initializeDefault(resolveDirectory: () => Promise<string>): Promise<Workspace | undefined>',
@@ -9994,7 +10006,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerJobBinding',
-    declaration: 'export interface PeerJobBinding {\n    readonly sessionId: SessionId;\n    readonly jobId: string;\n    readonly fence: number;\n    readonly expiresAt: number;\n    readonly capabilities: readonly string[];\n    readonly limits: PeerJobLimits;\n    readonly mcpEndpointId?: string;\n    readonly credentialRef?: string;\n    readonly allowedToolNames?: readonly string[];\n    readonly alias: PeerAlias;\n    readonly instanceId: string;\n    readonly createdAt: number;\n    readonly revoked?: boolean;\n    readonly revokedAt?: number;\n}',
+    declaration: 'export interface PeerJobBinding {\n    readonly sessionId: SessionId;\n    readonly jobId: string;\n    readonly fence: number;\n    readonly expiresAt: number;\n    readonly capabilities: readonly string[];\n    readonly limits: PeerJobLimits;\n    readonly mcpEndpointId?: string;\n    readonly credentialRef?: string;\n    readonly allowedToolNames?: readonly string[];\n    readonly alias: PeerAlias;\n    readonly instanceId: string;\n    readonly createdAt: number;\n    readonly revoked?: boolean;\n    readonly revokedAt?: number;\n    readonly settled?: boolean;\n    readonly settledAt?: number;\n    readonly settledReason?: string;\n}',
   },
   {
     name: 'PeerJobLimits',
@@ -10002,7 +10014,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerJobUpdateRequest',
-    declaration: 'export interface PeerJobUpdateRequest {\n    readonly alias: PeerAlias;\n    readonly requestId: PeerRequestId;\n    readonly jobId: string;\n    readonly fence?: number;\n    readonly expiresAt?: number;\n    readonly revoked?: boolean;\n}',
+    declaration: 'export interface PeerJobUpdateRequest {\n    readonly alias: PeerAlias;\n    readonly requestId: PeerRequestId;\n    readonly jobId: string;\n    readonly fence?: number;\n    readonly expiresAt?: number;\n    readonly revoked?: boolean;\n    readonly stopped?: boolean;\n}',
   },
   {
     name: 'PeerJobUpdateValue',
@@ -11502,7 +11514,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionListValue',
-    declaration: 'export interface SessionListValue {\n    readonly items: readonly SessionSummary[];\n    readonly nextCursor?: string;\n}',
+    declaration: 'export interface SessionListValue {\n    readonly items: readonly SessionSummary[];\n    readonly nextCursor?: string;\n    readonly cwdCounts?: Readonly<Record<string, number>>;\n}',
   },
   {
     name: 'SessionLocation',
@@ -13479,6 +13491,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'Workspace',
     declaration: 'export interface Workspace {\n    readonly id: WorkspaceId;\n    readonly path: string;\n    readonly title: string;\n    readonly createdAt: string;\n    readonly updatedAt: string;\n    readonly sessionIds: readonly SessionId[];\n    getSessionHeaders(): readonly SessionHeader[];\n    setTitle(title: string): Promise<void>;\n    attachSession(sessionId: SessionId): Promise<void>;\n    insertSessionBefore(sessionId: SessionId, beforeSessionId?: SessionId): Promise<void>;\n    detachSession(sessionId: SessionId): Promise<void>;\n    status(): Promise<\'ok\' | \'missing-dir\'>;\n}',
+  },
+  {
+    name: 'WorkspaceAdoptCwdRequest',
+    declaration: 'export interface WorkspaceAdoptCwdRequest {\n    readonly path: string;\n}',
   },
   {
     name: 'WorkspaceArchiveSessionRequest',

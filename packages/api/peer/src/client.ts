@@ -140,7 +140,12 @@ export class PeerClient {
     this.endpoint = options.endpoint.replace(/\/+$/, '')
     const baseHeaders = options.headers ?? {}
     const hasAuthorization = baseHeaders.authorization !== undefined || baseHeaders.Authorization !== undefined
-    const bearer = options.outboundToken ?? options.token
+    const explicit = options.outboundToken ?? options.token
+    const headerAuth = baseHeaders.authorization ?? baseHeaders.Authorization
+    const headerBearer = typeof headerAuth === 'string' && /^Bearer\s+/iu.test(headerAuth)
+      ? headerAuth.replace(/^Bearer\s+/iu, '')
+      : undefined
+    const bearer = explicit ?? headerBearer
     this.bearer = bearer !== undefined && bearer.length > 0 ? bearer : undefined
     this.headers = bearer !== undefined && bearer.length > 0 && !hasAuthorization
       ? { ...baseHeaders, authorization: `Bearer ${bearer}` }
@@ -291,6 +296,13 @@ export class PeerClient {
    */
   async *followOnce(request: PeerFollowRequest, signal: AbortSignal): AsyncGenerator<PeerFollowFrame> {
     if (signal.aborted) return
+    // Follow frames carry session text over the mux WebSocket, which has no
+    // per-frame sealing. On a sealed plain-HTTP LAN pair, refuse rather than
+    // put model output and asks on the wire in clear; Tailscale/HTTPS keeps
+    // working because that transport is already encrypted.
+    if (this.options.seal !== undefined && isPlainNonLoopback(this.endpoint)) {
+      throw new RemoteError('peer/follow-unsealed-lan', 'peer/follow is refused on an unsealed plain-HTTP LAN pair; use Tailscale/HTTPS', { endpoint: this.endpoint })
+    }
     const socket = this.webSocketFactory(this.muxUrl(), this.headers)
     const streamId = `peer-${randomToken()}`
     const queue: WireFrame[] = []
@@ -570,9 +582,14 @@ export class PeerClient {
           method: 'POST',
           path,
         })
+        const headers = { ...this.headers }
+        // The bearer travels inside the seal; a clear duplicate would either
+        // leak it on the LAN or make the receiver reject the exchange.
+        delete headers.authorization
+        delete headers.Authorization
         response = await this.fetchImpl(endpoint, {
           method: 'POST',
-          headers: { ...this.headers, ...sealed.headers },
+          headers: { ...headers, ...sealed.headers },
           body: sealed.body,
         })
       } else {
@@ -616,6 +633,18 @@ export class PeerClient {
     url.pathname = '/api/remote.mux'
     url.search = ''
     return url.toString()
+  }
+}
+
+/** Whether a target is plain HTTP and not loopback (LAN transport needs a seal). */
+function isPlainNonLoopback(endpoint: string): boolean {
+  try {
+    const url = new URL(endpoint)
+    if (url.protocol !== 'http:') return false
+    const host = url.hostname.toLowerCase()
+    return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' && host !== '[::1]'
+  } catch {
+    return false
   }
 }
 

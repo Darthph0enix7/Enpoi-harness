@@ -38,7 +38,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 }
 
 /** Services consumed by the settings registration. */
-export const inject = ['slots', 'locale', 'remote', 'remoteAccess', 'resources']
+export const inject = ['slots', 'locale', 'remote', 'remote.connections', 'remoteAccess', 'resources']
 
 /**
  * Mount the Remote and register the browser settings section and polling.
@@ -56,10 +56,10 @@ export async function apply(ctx: Context): Promise<void> {
   const t = ctx.locale.bind('remoteConnection')
   const connections = new ConnectionsPairsController()
   const connectionsFace = connections.inject()
-  ctx.inject(['remote.remoteConnection'], (scope) => {
+  ctx.inject(['remote.remoteConnection', 'remote.connections'], (scope) => {
     const controller = new RemoteConnectionController(scope.remote.remoteConnection)
     const connectionsApi = lazyConnections(() => (scope.remote as unknown as { connections?: ConnectionsApi }).connections)
-    const connections = new ConnectionsController(connectionsApi ?? { status: async () => ({ ok: false, error: { code: 'connections/unavailable', message: 'unavailable' } } as never), setRemote: async () => ({ ok: false, error: { code: 'connections/unavailable', message: 'unavailable' } } as never) }, false)
+    const connections = new ConnectionsController(connectionsApi ?? { status: async () => ({ ok: false, error: { code: 'connections/unavailable', message: 'unavailable' } } as never), setRemote: async () => ({ ok: false, error: { code: 'connections/unavailable', message: 'unavailable' } } as never) }, true)
     let loginAddress: string | null = null
     const link = new LoginLinkController(scope.remote.remoteConnection, writeClipboard,
       () => controller.store.getSnapshot().deployment?.url ?? null,
@@ -102,7 +102,7 @@ export async function apply(ctx: Context): Promise<void> {
       children: {
         'settings.remoteConnection.content': { kind: 'single', scope: 'root', inject: face },
         'settings.remoteConnection.extensions': { kind: 'list', scope: 'root', inject: face },
-        'settings.connections.pairs': { kind: 'list', scope: 'root' },
+        'settings.connections.pairs': { kind: 'list', scope: 'root', inject: connectionsFace },
       },
     }, RemoteConnectionSettings))
     scope.slots.inject('settings.remoteConnection.content', () => scope.slots.register({

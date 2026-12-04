@@ -108,3 +108,73 @@ export interface ConnectionsPairsContract {
     readonly lastSeen?: number
   }[]
 }
+
+// ── Symmetric pairing (Phase 2) ────────────────────────────────────────────
+
+/** One advertised device address used for failover. */
+export interface ConnectionEndpoint {
+  /** Absolute HTTP(S) base URL. */
+  readonly url: string
+  /** Failover class: tailnet, LAN, loopback, or last-known. */
+  readonly kind: 'tailnet' | 'lan' | 'loopback' | 'last-known'
+}
+
+/** One paired device as projected to clients; never carries secrets. */
+export interface ConnectionsPairView {
+  readonly deviceId: string
+  readonly name: string
+  readonly alias: string
+  readonly fingerprint: string
+  readonly endpoints: readonly ConnectionEndpoint[]
+  readonly lastSeen?: number
+  readonly reachability?: Readonly<Record<string, boolean>>
+  readonly createdAt: number
+  readonly rekeyedAt?: number
+}
+
+/** One event pushed to Connections observers. */
+export interface ConnectionsEvent {
+  readonly type: string
+  readonly deviceId?: string
+  readonly requestId?: string
+}
+
+/** One join request awaiting local confirmation. */
+export interface PendingJoin {
+  readonly requestId: string
+  readonly inviteNonce: string
+  readonly deviceId: string
+  readonly deviceName: string
+  readonly fingerprint: string
+  readonly publicKeys: { readonly x25519: string; readonly ed25519: string }
+  readonly endpoints: readonly ConnectionEndpoint[]
+  readonly pollToken: string
+  readonly createdAt: number
+  readonly expiresAt: number
+  status: 'pending' | 'accepted' | 'denied' | 'expired'
+  accepted?: {
+    readonly deviceId: string
+    readonly deviceName: string
+    readonly endpoints: readonly ConnectionEndpoint[]
+    readonly nonce: string
+  }
+}
+
+/** Pair list and pending joins as the `connections/pairs.*` methods return them. */
+export interface ConnectionsPairsView {
+  readonly deviceId: string
+  readonly deviceName: string
+  readonly fingerprint: string
+  readonly endpoints: readonly ConnectionEndpoint[]
+  readonly pairs: readonly ConnectionsPairView[]
+  readonly pending: readonly PendingJoin[]
+}
+
+/**
+ * The complete `connections` Remote namespace contract: Phase 1's remote
+ * switch/status methods plus Phase 2's symmetric pair methods.
+ */
+export interface ConnectionsRemoteNamespace {
+  status(): Promise<ConnectionsStatus>
+  setRemote(enabled: boolean): Promise<ConnectionsStatus>
+}

@@ -365,6 +365,15 @@ Host service backing the generated `ctx.remote.workspace` namespace.
 @Remote('create') create(request: WorkspaceCreateRequest): Promise<WorkspaceCreateValue>
 
 /**
+ * Create or idempotently resolve one Workspace over an existing directory and
+ * adopt every Session whose canonical cwd matches it. This makes an existing
+ * folder's history a real Workspace instead of leaving it Ungrouped.
+ * @param request - directory path to register and whose Sessions to attach.
+ * @returns the Workspace and whether this call created it.
+ */
+@Remote('adoptCwd') adoptCwd(request: WorkspaceAdoptCwdRequest): Promise<WorkspaceCreateValue>
+
+/**
  * Initialize or reuse the default Workspace during first-use startup. The
  * directory name is fixed, so the Host never renames or relocates an
  * existing default; its initial title is that same name, which browser
@@ -566,6 +575,18 @@ Durable workspace registry. Startup waits for `sessionPersistence`, builds one c
  * @returns the existing or newly durable workspace.
  */
 async create(path: string, title?: string): Promise<Workspace>
+
+/**
+ * Create or reuse a Workspace and adopt every Session whose header cwd
+ * canonicalizes to that directory. Unlike {@link create}, which only makes
+ * an empty registration, this backfills historical Sessions so an existing
+ * folder's history stops appearing under Ungrouped. Membership still goes
+ * through {@link Workspace.attachSession}, so the canonical-cwd match is
+ * validated per Session; one unreadable cwd never aborts the adoption.
+ * @param path - Existing directory to own and whose Sessions to attach.
+ * @returns the existing or newly durable Workspace.
+ */
+async adoptCwd(path: string): Promise<Workspace>
 
 /**
  * Initialize the default Workspace only while both the registry and Session

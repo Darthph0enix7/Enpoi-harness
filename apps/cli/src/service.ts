@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process'
 import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir, hostname as osHostname } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { webStatePath } from '@deepseek-ai/dsh-web-app/state'
@@ -157,7 +157,7 @@ export function renderSystemdUnit(spec: UnitSpec): string {
     '[Service]',
     'Type=simple',
     `ExecStart=${spec.node} ${spec.bin} web --foreground --host 127.0.0.1 --port ${String(spec.port)} --no-open${trusted}`,
-    'Restart=on-failure',
+    'Restart=always',
     'RestartSec=2',
     `Environment=DSH_HOME=${spec.dshHome}`,
     '',
@@ -168,9 +168,9 @@ export function renderSystemdUnit(spec: UnitSpec): string {
 }
 
 /**
- * Render the launchd LaunchAgent plist. `KeepAlive` restarts crashes only —
- * a clean exit (for example an unexpected attach-exit) must not respawn in a
- * loop. `PATH` is explicit because launchd agents inherit no login shell.
+ * Render the launchd LaunchAgent plist. `KeepAlive` is unconditional so the
+ * agent has the same restart guarantee as the Linux unit's `Restart=always`.
+ * `PATH` is explicit because launchd agents inherit no login shell.
  * @param spec - resolved paths, port, label, and log destination.
  * @returns the plist document with the generated marker.
  */
@@ -204,11 +204,7 @@ export function renderLaunchdPlist(spec: UnitSpec & { label: string; logPath: st
     `    <key>DSH_HOME</key><string>${spec.dshHome}</string>`,
     '  </dict>',
     '  <key>RunAtLoad</key><true/>',
-    '  <key>KeepAlive</key>',
-    '  <dict>',
-    '    <key>SuccessfulExit</key><false/>',
-    '    <key>Crashed</key><true/>',
-    '  </dict>',
+    '  <key>KeepAlive</key><true/>',
     '  <key>ThrottleInterval</key><integer>5</integer>',
     `  <key>StandardOutPath</key><string>${spec.logPath}</string>`,
     `  <key>StandardErrorPath</key><string>${spec.logPath}</string>`,
@@ -263,6 +259,29 @@ export function readInstallState(override?: string): InstallState | undefined {
   } catch {
     return undefined
   }
+}
+
+/**
+ * Refuse a service-affecting command when the recorded unit belongs to a
+ * different DSH_HOME than this invocation. The live failure this prevents is
+ * a test/lane that sets a scratch DSH_HOME but forgets DSH_INSTALL_STATE: the
+ * command would otherwise find the machine's real install-state and restart
+ * the live service.
+ * @param state - the install-state record the command found.
+ * @param command - command name for the error text.
+ * @param stderr - destination for the refusal.
+ * @returns true when acting on the recorded unit is safe.
+ */
+export function assertInvocationHome(
+  state: InstallState | undefined,
+  command: string,
+  stderr: { write: (chunk: string) => unknown } = process.stderr,
+): boolean {
+  if (state?.dshHome === undefined) return true
+  const invocationHome = resolve(resolveDshHome())
+  if (resolve(state.dshHome) === invocationHome) return true
+  stderr.write(`dsh ${command}: refusing to act on the recorded unit: install-state dshHome is ${state.dshHome}, but this invocation resolves DSH_HOME=${invocationHome}. Set DSH_HOME=${state.dshHome} and the matching DSH_INSTALL_STATE to manage that install.\n`)
+  return false
 }
 
 /**
@@ -624,6 +643,10 @@ export async function runService(args: readonly string[], deps: ServiceDeps = {}
     stderr.write(`dsh service: no managed install (no install-state.json next to ${HARNESS_ROOT}); run the installer first\n`)
     return 1
   }
+  const mutating = command === 'install' || command === 'uninstall' || command === 'start' || command === 'stop' || command === 'restart'
+  // deps.statePath is an explicit test/integration seam: those callers chose
+  // the state file they act on. The live path has no seam and is guarded.
+  if (mutating && deps.statePath === undefined && !assertInvocationHome(state, `service ${command}`, stderr)) return 1
   const unit = resolveUnit(state, deps)
   const force = args.includes('--force')
   const noStart = args.includes('--no-start')

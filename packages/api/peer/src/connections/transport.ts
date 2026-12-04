@@ -115,12 +115,39 @@ export async function prepareSealedRequest(
   Reflect.deleteProperty(req.headers, SEALED_HEADER)
   Reflect.deleteProperty(req.headers, SEALED_PAIR_HEADER)
   req.headers['content-length'] = String(body.byteLength)
-  // Present exactly one decrypted buffer to every later consumer.
+  // Present the decrypted buffer exactly once to every later consumer shape:
+  // `for await`, `read()`, and the older `on('data')`/pipe consumers all see
+  // the same plaintext instead of the sealed bytes that were already consumed.
+  let delivered = false
+  const deliver = (): void => {
+    if (delivered) return
+    delivered = true
+    req.emit('data', body)
+    req.emit('end')
+  }
+  const originalOn = req.on.bind(req)
+  const originalOnce = req.once.bind(req)
+  req.on = ((event: string | symbol, listener: (...args: unknown[]) => void) => {
+    const result = originalOn(event, listener)
+    if (event === 'data') queueMicrotask(deliver)
+    return result
+  }) as typeof req.on
+  req.once = ((event: string | symbol, listener: (...args: unknown[]) => void) => {
+    const result = originalOnce(event, listener)
+    if (event === 'data') queueMicrotask(deliver)
+    return result
+  }) as typeof req.once
   req[Symbol.asyncIterator] = async function* (): AsyncIterableIterator<Buffer> {
     await Promise.resolve()
+    if (delivered) return
+    delivered = true
     yield body
   }
-  ;(req as IncomingMessage & { read: () => Buffer | null }).read = (): Buffer | null => body
+  ;(req as IncomingMessage & { read: () => Buffer | null }).read = (): Buffer | null => {
+    if (delivered) return null
+    delivered = true
+    return body
+  }
 
   wrapSealedResponse(res, pairId, secret.sealKey, method, path)
   return true

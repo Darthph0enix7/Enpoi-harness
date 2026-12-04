@@ -311,7 +311,7 @@ describe('Session-list work slices', () => {
 
   it('returns an empty list without invoking a summary', async () => {
     const h = await harness([])
-    await expect(h.list.list()).resolves.toEqual({ items: [] })
+    await expect(h.list.list()).resolves.toEqual({ items: [], cwdCounts: {} })
     expect(h.trace).toEqual([])
   })
 

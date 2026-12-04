@@ -55,6 +55,9 @@
     },
     {
       "path": "../session-controller/tsconfig.host.json"
+    },
+    {
+      "path": "../connections-contract"
     }
   ]
 }

@@ -785,3 +785,22 @@ Types: [RemoteStream](typert.md) · [SessionId](core.md)
 
 Source: [`packages/api/peer/src/host.ts`](../../packages/api/peer/src/host.ts)
 <!-- END GENERATED cordis-surface -->
+
+## Worker composition hash and restarts
+
+A worker advertises a stable composition identity as `profile: { hash, presetId }`
+on `peer.ready` and `peer.create` before any session exists. The hash is
+`sha256(canonicalJson({ presetId, harnessVersion, composition, configDigest }))`
+and does not change with session content, so a hub pins it once:
+
+- Jarvis must set `profile_hash` from the pre-session `peer.ready.profile.hash`
+  and keep `agent_preset` at the configured preset (default `orchestrator`).
+  Re-read it only when the preset or the composition changes.
+- `diagnostics.hash` is the per-session effective-surface hash and is not the
+  pin value; compare the wire `profile.hash` instead.
+
+`dsh worker install` checks `peer-job-bindings.json` before restarting a live
+unit: with active jobs it writes the new unit/profile but defers the restart
+and prints the recovery command, unless `--force`/`--now` is passed. `reseed`,
+`restart`, and the installer's `reconcile` defer the same way, so an update
+never kills a running job.

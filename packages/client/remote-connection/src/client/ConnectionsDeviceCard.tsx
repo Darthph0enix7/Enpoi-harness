@@ -73,7 +73,7 @@ export function ConnectionsDeviceCard(props: ConnectionsDeviceCardProps) {
         </div>
         <div className={css.placeholderSection}>
           <h4 className={css.methodTitle}>{t('syncTitle')}</h4>
-          <p className={css.description}>{t(pairsAvailable ? 'syncReady' : 'syncComing')}</p>
+          <p className={css.description}>{t('syncComing')}</p>
         </div>
       </>}
   </section>

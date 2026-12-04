@@ -557,6 +557,8 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     ownerPropsReferences: [
       'MessageImageLoader',
       'OpenFileOptions',
+      'SessionIterationEdge',
+      'SessionIterationGroup',
       'TurnProcessOwnerProps',
     ],
     standardProps: [
@@ -1675,7 +1677,10 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     ownerProps: [
       '/** Catalog data for a model name inside the composer\'s existing controls. */\nexport interface ModelLabelOwner {\n  /** Provider identity and localized display name; contains no connection configuration. */\n  provider: Pick<ModelProviderGroup, \'id\' | \'name\'>\n  /** The exact provider\'s model catalog entry. */\n  model: ModelCatalogModel\n  /** Trigger caption, root-menu current value, or selectable model row. */\n  placement: \'trigger\' | \'menu\' | \'option\'\n  /** Whether this provider/model pair is the current selection. */\n  selected: boolean\n}',
     ],
-    ownerPropsReferences: [],
+    ownerPropsReferences: [
+      'ModelCatalogModel',
+      'ModelProviderGroup',
+    ],
     standardProps: [
       'useRemoteAccess: (action: RemoteEndpoint) => boolean',
       'useResource: UseResource',
@@ -4129,7 +4134,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     kind: 'list',
     scope: 'root',
     summary: 'Paired-device panel for the Connections page.',
-    doc: 'Paired-device panel for the Connections page. The p1 Connections page\ndeclares this seat; until then the same panel is appended to the Remote\nconnection settings section above.',
+    doc: 'Paired-device panel for the Connections page. The Connections page\nrenders this seat under the this-device card.',
     registerOptions: [
       {
         name: 'id',
@@ -4169,13 +4174,13 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     keyDomain: '',
     hookContext: '',
     slotInject: 'ConnectionsPairsFace',
-    declaredBy: 'the runtime itself (built in; always present)',
+    declaredBy: 'an entry in \'settings.section\' (client-remote-connection), so it exists while that entry is mounted',
     occupants: [
       'client-remote-connection ConnectionsPairs id \'connections-pairs\'',
     ],
     replaceRisk: 'none',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'settings.connections.pairs\', () => ctx.slots.register(\n      { name: \'settings.connections.pairs\', id: \'my-entry\', order: 100, label: \'My entry\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/remote-connection/src/client/slots.ts:39',
+    source: 'packages/client/remote-connection/src/client/slots.ts:38',
   },
   {
     key: 'settings.general.item',
@@ -4642,9 +4647,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     hookContext: '',
     slotInject: 'RemoteConnectionFace & LoginLinkFace & PairingInjected & ConnectionsFace',
     declaredBy: 'an entry in \'settings.section\' (client-remote-connection), so it exists while that entry is mounted',
-    occupants: [
-      'client-remote-connection ConnectionsPairs id \'connections-pairs\'',
-    ],
+    occupants: [],
     replaceRisk: 'none',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'settings.remoteConnection.extensions\', () => ctx.slots.register(\n      { name: \'settings.remoteConnection.extensions\', id: \'my-entry\', order: 100, label: \'My entry\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
     source: 'packages/client/remote-connection/src/client/slots.ts:28',

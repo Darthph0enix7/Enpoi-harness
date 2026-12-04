@@ -19,7 +19,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
-import { installStatePath } from './service.ts'
+import { assertInvocationHome, installStatePath } from './service.ts'
 
 /** The harness tree root this command runs from (source or built layout). */
 const HARNESS_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
@@ -513,10 +513,15 @@ function install(options: WorkerOptions, statePath: string, state: InstallState)
   recordWorker(statePath, state, options)
   systemctl(['enable', options.unit])
   if (!options.noStart) {
-    const code = systemctl(['restart', options.unit])
-    if (code !== 0) {
-      process.stderr.write(`dsh worker: could not start ${options.unit}; check: systemctl --user status ${options.unit}\n`)
-      return code
+    const active = activeJobs(options.home)
+    if (active > 0 && !options.force && !options.now) {
+      process.stderr.write(`dsh worker: ${String(active)} active job(s) on ${options.home}; unit written but restart deferred until idle (or pass --force/--now)\n`)
+    } else {
+      const code = systemctl(['restart', options.unit])
+      if (code !== 0) {
+        process.stderr.write(`dsh worker: could not start ${options.unit}; check: systemctl --user status ${options.unit}\n`)
+        return code
+      }
     }
   }
   process.stdout.write([
@@ -653,6 +658,8 @@ export async function runWorker(args: readonly string[]): Promise<number> {
   const { command, options } = parsed
   const statePath = process.env.DSH_INSTALL_STATE ?? installStatePath()
   const state = readState(statePath)
+  if (state !== undefined && command !== 'status' && command !== 'help' && command !== '-h' && command !== '--help'
+    && !assertInvocationHome(state, `worker ${command}`)) return 1
   if (state === undefined) {
     process.stderr.write(`dsh worker: no readable install-state.json at ${statePath}\n`)
     return 1

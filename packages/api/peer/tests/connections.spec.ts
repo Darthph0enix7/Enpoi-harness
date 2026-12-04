@@ -133,20 +133,20 @@ describe('symmetric pair store', () => {
         signature: signWithIdentity(identityB.keys, joinProofData(invite.nonce, identityB.deviceId, requestId, proofNonce)),
       },
     }
-    const acceptedWait = a.handleJoin(body)
+    const acceptedWait = await a.handleJoin(body)
     expect(acceptedWait.requestId).toBe(requestId)
     expect(a.listPending()).toHaveLength(1)
-    await expect(async () => { a.handleJoin(body) }).rejects.toThrow(/single|pending|used/iu)
+    await expect(a.handleJoin(body)).rejects.toThrow(/single|pending|used/iu)
 
     const accepted = await a.answerJoin(requestId, true)
     expect(accepted?.deviceId).toBe(identityB.deviceId)
-    expect(a.pollJoinRequest(requestId, pollToken).status).toBe('accepted')
+    expect((await a.pollJoinRequest(requestId, pollToken)).status).toBe('accepted')
     expect(a.listPairs()).toHaveLength(1)
     expect(statSync(join(root, 'a', 'connections', 'pairs', `${identityB.deviceId}.yaml`)).mode & 0o777).toBe(0o600)
 
     // B mirrors the accept response and derives the crossed tokens.
     const identityA = a.identity()
-    const acceptedPayload = a.pollJoinRequest(requestId, pollToken).accepted!
+    const acceptedPayload = (await a.pollJoinRequest(requestId, pollToken)).accepted!
     const viewB = await b.commitPair({
       deviceId: identityA.deviceId,
       name: identityA.name,
@@ -171,7 +171,7 @@ describe('symmetric pair store', () => {
     const identityB = b.identity()
     const requestId = 'request-deny'
     const proofNonce = 'proof-deny'
-    a.handleJoin({
+    await a.handleJoin({
       requestId,
       pollToken: 'poll-deny-000000000',
       inviteNonce: invite.nonce,
@@ -187,8 +187,8 @@ describe('symmetric pair store', () => {
     })
     await a.answerJoin(requestId, false)
     expect(a.listPairs()).toHaveLength(0)
-    expect(a.pollJoinRequest(requestId, 'poll-deny-000000000').status).toBe('denied')
-    expect(() => a.handleJoin({ ...{}, inviteNonce: 'nope' })).toThrow()
+    expect((await a.pollJoinRequest(requestId, 'poll-deny-000000000')).status).toBe('denied')
+    await expect(a.handleJoin({ ...{}, inviteNonce: 'nope' })).rejects.toThrow()
   })
 
   it('expires an invite and refuses its use', async () => {
@@ -199,13 +199,13 @@ describe('symmetric pair store', () => {
     const invite = await a.createInvite([{ url: 'http://127.0.0.1:3194', kind: 'loopback' }])
     now += 10 * 60 * 1000 + 1
     const identityB = b.identity()
-    expect(() => a.handleJoin({
+    await expect(a.handleJoin({
       requestId: 'request-late', pollToken: 'poll-late-00000000000', inviteNonce: invite.nonce,
       deviceId: identityB.deviceId, deviceName: identityB.name, fingerprint: 'x',
       publicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
       endpoints: [],
       proof: { nonce: 'p', signature: signWithIdentity(identityB.keys, joinProofData(invite.nonce, identityB.deviceId, 'request-late', 'p')) },
-    })).toThrow(/expired|used|unknown/iu)
+    })).rejects.toThrow(/expired|used|unknown/iu)
     expect(a.listPairs()).toHaveLength(0)
   })
 

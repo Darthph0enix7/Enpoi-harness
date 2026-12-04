@@ -371,14 +371,14 @@ export class ConnectionsService extends TypertRemoteService {
     try {
       if (req.method === 'POST' && suffix === '/request') {
         const body = await readJson(req)
-        const value = this.store.handleJoin(body)
+        const value = await this.store.handleJoin(body)
         respond(res, 200, { ok: true, value })
         return
       }
       if (req.method === 'GET' && suffix === '/poll') {
         const requestId = url.searchParams.get('requestId') ?? ''
         const token = url.searchParams.get('token') ?? ''
-        const value = this.store.pollJoinRequest(requestId, token)
+        const value = await this.store.pollJoinRequest(requestId, token)
         respond(res, 200, { ok: true, value })
         return
       }
@@ -426,7 +426,7 @@ export class ConnectionsService extends TypertRemoteService {
       await this.store.removePair(pairId)
     } else if (suffix === '/update' && Array.isArray(value.endpoints)) {
       const endpoints = value.endpoints.filter(isEndpoint)
-      this.store.updateEndpoints(pairId, endpoints)
+      await this.store.updateEndpoints(pairId, endpoints)
     } else if (suffix === '/rekey') {
       if (typeof value.sealKey !== 'string' || typeof value.outboundToken !== 'string' || typeof value.inboundToken !== 'string') {
         respond(res, 400, { ok: false }); return

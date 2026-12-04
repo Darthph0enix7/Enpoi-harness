@@ -11,7 +11,7 @@ export {
   apply as applyConnections,
   enqueueConnectionCommand,
 } from './connections/service.ts'
-export type { ConnectionsStatus, ConnectionsPairsView } from './connections/contract.ts'
+export type { ConnectionsStatus, ConnectionsPairsView } from '@deepseek-ai/dsh-connections-contract'
 export {
   INVITE_PREFIX,
   INVITE_TTL_MS,

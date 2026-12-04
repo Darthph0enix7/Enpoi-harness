@@ -977,8 +977,6 @@ export function HostSettings({
     }
     rows.push(
       { id: 'conn-note', label: 'QR login and pairing', detail: 'generate, scan and approve in Web → Settings → Connections', tone: 'subtle' as const },
-      { id: 'conn-paired', label: 'Paired devices', detail: 'coming in Phase 2', tone: 'subtle' as const },
-      { id: 'conn-sync', label: 'Sync', detail: 'coming in Phase 2', tone: 'subtle' as const },
     )
     return rows
   }, [data?.connections, ask, run])

@@ -2213,7 +2213,7 @@ After=network-online.target
 [Service]
 Type=simple
 ExecStart=/usr/bin/node /opt/dsh/apps/cli/lib/bin.js web --foreground --host 127.0.0.1 --port 3080 --no-open --trusted-host 127.0.0.1:3080
-Restart=on-failure
+Restart=always
 
 [Install]
 WantedBy=default.target

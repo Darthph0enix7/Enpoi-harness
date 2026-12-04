@@ -1634,6 +1634,9 @@ importers:
       '@deepseek-ai/dsh-brand':
         specifier: workspace:^
         version: link:../../util/brand
+      '@deepseek-ai/dsh-connections-contract':
+        specifier: workspace:^
+        version: link:../connections-contract
       '@deepseek-ai/dsh-home-paths':
         specifier: workspace:^
         version: link:../../util/home-paths
@@ -1744,6 +1747,9 @@ importers:
 
   packages/api/remotes:
     dependencies:
+      '@deepseek-ai/dsh-api-peer':
+        specifier: workspace:*
+        version: link:../peer
       '@deepseek-ai/dsh-deque':
         specifier: workspace:*
         version: link:../../util/deque

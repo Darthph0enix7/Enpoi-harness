@@ -21,7 +21,7 @@ import { resolveProfileDir } from '@deepseek-ai/dsh-app-boot'
 import { isMap, isSeq, parseDocument } from 'yaml'
 import { detectLanAddresses } from '@deepseek-ai/dsh-host-connections'
 import { probeTailscale } from '@deepseek-ai/dsh-tailscale-probe'
-import { installStatePath, readInstallState, resolveManagedPort, runService, type InstallState } from './service.ts'
+import { assertInvocationHome, installStatePath, readInstallState, resolveManagedPort, runService, type InstallState } from './service.ts'
 import { resolveCliHome } from './version-identity.ts'
 
 /** The command surface, as printed by `dsh remote help`. */
@@ -143,6 +143,9 @@ async function statusCommand(deps: RemoteDeps): Promise<number> {
 async function setCommand(enabled: boolean, deps: RemoteDeps): Promise<number> {
   const stdout = deps.stdout ?? process.stdout
   const stderr = deps.stderr ?? process.stderr
+  const state = deps.state ?? readInstallState(deps.statePath)
+  if (state !== undefined && deps.statePath === undefined && deps.state === undefined
+    && !assertInvocationHome(state, 'remote', stderr)) return 1
   try {
     await writeRemoteEnabled(enabled, deps)
   } catch (error) {
@@ -150,7 +153,6 @@ async function setCommand(enabled: boolean, deps: RemoteDeps): Promise<number> {
     return 1
   }
   stdout.write(`dsh remote: ${enabled ? 'on' : 'off'} (saved in the profile document; \`dsh update\` keeps it)\n`)
-  const state = deps.state ?? readInstallState(deps.statePath)
   if (state === undefined) {
     stdout.write('dsh remote: no managed service; restart the Host to apply the listener change\n')
     return 0

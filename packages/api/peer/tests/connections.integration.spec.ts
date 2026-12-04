@@ -71,12 +71,12 @@ async function handle(self: Device, req: IncomingMessage, res: ServerResponse): 
   try {
     if (req.url === '/api/connections/pair/request' && req.method === 'POST') {
       const body = JSON.parse(await readBody(req)) as unknown
-      respond(res, 200, { ok: true, value: self.store.handleJoin(body) })
+      respond(res, 200, { ok: true, value: await self.store.handleJoin(body) })
       return
     }
     if (req.url?.startsWith('/api/connections/pair/poll') && req.method === 'GET') {
       const url = new URL(req.url, 'http://dsh.internal')
-      const value = self.store.pollJoinRequest(url.searchParams.get('requestId') ?? '', url.searchParams.get('token') ?? '')
+      const value = await self.store.pollJoinRequest(url.searchParams.get('requestId') ?? '', url.searchParams.get('token') ?? '')
       respond(res, 200, { ok: true, value })
       return
     }
