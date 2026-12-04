@@ -144,7 +144,7 @@ export function ConnectionsDeviceCard(props: ConnectionsDeviceCardProps) {
               {others.map(address => <li key={address.url} className={css.addressRow}>
                 <span className={css.addressLabel}>{addressLabel(address, t('deviceTitle'))}</span>
                 <code className={css.addressUrl} title={address.url}>{address.url}</code>
-                {!address.reachable && <span className={css.afterRestart}>{t('afterRestart')}</span>}
+                {!address.reachable && address.kind === 'lan' && <span className={css.afterRestart}>{t('afterRestart')}</span>}
                 <span className={css.rowActions}>
                   <ConnectionsIconCopyButton
                     text={address.loginUrl ?? address.url}
