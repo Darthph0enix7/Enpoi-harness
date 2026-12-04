@@ -184,6 +184,29 @@ describe('hand-declared providers', () => {
     expect(resolved.get('acme-gateway')?.configuredMaxTokens.get('sized')).toBe(512)
   })
 
+  it('bounds a configured output capability that would otherwise become the request cap', () => {
+    const resolved = resolveProfiles({
+      'acme-gateway': {
+        api: 'openai-completions',
+        baseURL: 'https://acme.test',
+        models: [
+          // A discovered listing persisted into the model entry: 90% output on
+          // a 1M window. It sizes the model, but must not reserve the window.
+          { id: 'free', contextWindow: 1_024_000, maxTokens: 921_600 },
+          { id: 'small', contextWindow: 200_000, maxTokens: 8_192 },
+        ],
+      },
+    })
+    const models = resolved.get('acme-gateway')?.piProvider?.getModels() ?? []
+    // The capability still sizes every model for pi-ai.
+    expect(models.find(model => model.id === 'free')?.maxTokens).toBe(921_600)
+    expect(models.find(model => model.id === 'small')?.maxTokens).toBe(8_192)
+    // Only a sane explicit cap becomes the adapter request default; the 90%
+    // value falls back to the route's bounded default (128k, quarter window).
+    expect(resolved.get('acme-gateway')?.configuredMaxTokens.get('free')).toBe(128_000)
+    expect(resolved.get('acme-gateway')?.configuredMaxTokens.get('small')).toBe(8_192)
+  })
+
   it('takes a model’s declared modalities, then the catalog’s, then the route’s', () => {
     const vision = getBuiltinModels('anthropic').find(model => model.input.includes('image'))
     if (vision === undefined) throw new Error('the installed catalog ships no anthropic vision model')
