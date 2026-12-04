@@ -12,7 +12,7 @@
  */
 
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -185,6 +185,12 @@ export interface PeerPairingsStoreOptions {
    * `insecure: true`.
    */
   readonly onWarning?: (message: string) => void
+  /**
+   * Directory of user-owned symmetric pair entries; each `*.yaml` validates as
+   * a one-entry pairing document and is merged over the fleet-rendered file.
+   * Defaults to `$DSH_HOME/connections/pairs`.
+   */
+  readonly pairsDir?: string
 }
 
 /** Loaded pairing document plus its created-session bindings. */
@@ -205,9 +211,12 @@ export class PeerPairingsStore {
   readonly pairingsPath: string
   /** Absolute created-session binding path owned exclusively by this module. */
   readonly bindingsPath: string
+  /** User-owned symmetric pair directory merged over the fleet document. */
+  readonly pairsDir: string
 
   private snapshot: LoadedPeerPairings | undefined
   private pairingStamp: { mtimeMs: number; size: number } | undefined
+  private pairsStamp: number | undefined
   private writeChain: Promise<void> = Promise.resolve()
   private readonly rejected = new Set<string>()
   private readonly warnedInsecure = new Set<string>()
@@ -226,21 +235,25 @@ export class PeerPairingsStore {
   ) {
     this.pairingsPath = pairingsPath
     this.bindingsPath = bindingsPath
+    this.pairsDir = options.pairsDir ?? dshHomePath('connections', 'pairs')
   }
 
   /** Load the pairings, re-reading whenever the file's stamp changed. */
   load(): LoadedPeerPairings {
     const stamp = this.stampOf(this.pairingsPath)
+    const pairsStamp = this.stampOfDir(this.pairsDir)
     if (this.snapshot !== undefined
       && stamp !== undefined
       && this.pairingStamp !== undefined
       && stamp.mtimeMs === this.pairingStamp.mtimeMs
-      && stamp.size === this.pairingStamp.size) {
+      && stamp.size === this.pairingStamp.size
+      && pairsStamp === this.pairsStamp) {
       return this.snapshot
     }
     if (this.snapshot === undefined) return this.reload()
-    if (stamp === undefined) {
-      // The file disappeared after a valid load: exposure is withdrawn.
+    if (stamp === undefined && pairsStamp === undefined) {
+      // Both the fleet document and the pair directory disappeared: exposure
+      // is withdrawn. The pair directory alone is enough to keep serving.
       return this.withdraw()
     }
     try {
@@ -283,27 +296,85 @@ export class PeerPairingsStore {
 
   /** Reload unconditionally, publishing the new snapshot only when it validates. */
   reload(): LoadedPeerPairings {
-    let raw: string
+    let document: PeerPairingsFile | undefined
+    let raw: string | undefined
     try {
       raw = readFileSync(this.pairingsPath, 'utf8')
     } catch (error) {
-      // An absent pairing file means no peers are configured; the host still
-      // reports its own device name for the handshake.
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return this.withdraw()
-      throw error
+      // An absent fleet file means only user-owned pairs can be configured.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
-    const document = parsePairingsDocument(raw, this.pairingsPath)
+    if (raw !== undefined) document = parsePairingsDocument(raw, this.pairingsPath)
+    const merged = this.mergePairs(document)
     const bindings = this.readBindings()
     const snapshot: LoadedPeerPairings = {
-      device: document.device,
-      watchdogMs: document.watchdogMs ?? DEFAULT_WATCHDOG_MS,
-      pairings: document.pairings,
+      device: merged.device,
+      watchdogMs: merged.watchdogMs ?? DEFAULT_WATCHDOG_MS,
+      pairings: merged.pairings,
       bindings,
     }
     this.snapshot = snapshot
     this.pairingStamp = this.stampOf(this.pairingsPath)
+    this.pairsStamp = this.stampOfDir(this.pairsDir)
     this.reportSecurityWarnings(snapshot.pairings)
     return snapshot
+  }
+
+  /**
+   * Read every user-owned pair entry and merge it over the fleet document.
+   * A pair entry supersedes a fleet row for the same peer device (the fleet
+   * generator never writes credentials, so the pair is the richer source) and
+   * a pair alias wins over a fleet row with the same alias.
+   */
+  private mergePairs(document: PeerPairingsFile | undefined): PeerPairingsFile {
+    let files: string[] = []
+    try {
+      files = readdirSync(this.pairsDir).filter(name => name.endsWith('.yaml') && !name.startsWith('.'))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    const pairEntries: PeerPairing[] = []
+    for (const file of files.sort()) {
+      const path = `${this.pairsDir}/${file}`
+      const raw = readFileSync(path, 'utf8')
+      const parsed = parsePairingsDocument(raw, path)
+      for (const entry of parsed.pairings) pairEntries.push(entry)
+    }
+    if (document === undefined) {
+      return {
+        version: 1,
+        device: pairEntries.length === 0 ? hostname() : this.deviceNameOfPairs(),
+        pairings: pairEntries,
+      }
+    }
+    if (pairEntries.length === 0) return document
+    const pairPeerIds = new Set(pairEntries.map(entry => entry.peer))
+    const pairAliases = new Set(pairEntries.map(entry => entry.alias))
+    const fleet = document.pairings.filter((entry) => {
+      if (pairPeerIds.has(entry.peer) || pairAliases.has(entry.alias)) {
+        this.options.onWarning?.(
+          `peer-api: fleet pairing ${JSON.stringify(entry.alias)} is superseded by the user-owned pair entry for ${JSON.stringify(entry.peer)}`,
+        )
+        return false
+      }
+      return true
+    })
+    return { ...document, pairings: [...fleet, ...pairEntries] }
+  }
+
+  /** The local device name recorded in a pair entry document. */
+  private deviceNameOfPairs(): string {
+    try {
+      const files = readdirSync(this.pairsDir).filter(name => name.endsWith('.yaml') && !name.startsWith('.'))
+      for (const file of files) {
+        const raw = readFileSync(`${this.pairsDir}/${file}`, 'utf8')
+        const parsed = parsePairingsDocument(raw, `${this.pairsDir}/${file}`)
+        if (parsed.device !== '') return parsed.device
+      }
+    } catch {
+      // A racing removal just means no name is available; fall back to hostname.
+    }
+    return hostname()
   }
 
   private reportSecurityWarnings(pairings: readonly PeerPairing[]): void {
@@ -520,6 +591,7 @@ export class PeerPairingsStore {
     }
     this.snapshot = snapshot
     this.pairingStamp = undefined
+    this.pairsStamp = undefined
     return snapshot
   }
 
@@ -552,6 +624,15 @@ export class PeerPairingsStore {
       }
     }
     return bindings
+  }
+
+  private stampOfDir(path: string): number | undefined {
+    try {
+      return statSync(path).mtimeMs
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
+    }
   }
 
   private stampOf(path: string): { mtimeMs: number; size: number } | undefined {
@@ -610,6 +691,10 @@ const PAIRING_KEYS: ReadonlySet<string> = new Set([
   'sessionId',
   'remoteSessionId',
   'endpoint',
+  'endpoints',
+  'pairId',
+  'localPairId',
+  'sealKey',
   'inboundToken',
   'tokenHash',
   'outboundToken',
@@ -664,6 +749,23 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
   const sessionId = optionalString(value, 'sessionId', subject)
   const remoteSessionId = optionalString(value, 'remoteSessionId', subject)
   const endpoint = optionalString(value, 'endpoint', subject)
+  const endpoints = optionalStringList(value, 'endpoints', subject)
+  if (endpoints !== undefined) {
+    for (const [index, candidate] of endpoints.entries()) {
+      if (!/^https?:\/\//u.test(candidate)) {
+        throw new PeerConfigError(`${subject}: endpoints[${index}] must be an http(s) URL`)
+      }
+    }
+  }
+  const pairId = optionalString(value, 'pairId', subject)
+  const localPairId = optionalString(value, 'localPairId', subject)
+  const sealKey = optionalString(value, 'sealKey', subject)
+  if (pairId !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$/u.test(pairId)) {
+    throw new PeerConfigError(`${subject}: pairId must be a device id`)
+  }
+  if (sealKey !== undefined && !/^[A-Za-z0-9_-]{43}$/u.test(sealKey)) {
+    throw new PeerConfigError(`${subject}: sealKey must be 32-byte base64url`)
+  }
   const inboundToken = optionalString(value, 'inboundToken', subject)
   const explicitTokenHash = optionalString(value, 'tokenHash', subject)
   const outboundToken = optionalString(value, 'outboundToken', subject)
@@ -727,6 +829,10 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
     ...(worker === undefined ? {} : { worker }),
     ...(remoteSessionId === undefined ? {} : { remoteSessionId: sessionIdOf(remoteSessionId) }),
     ...(endpoint === undefined ? {} : { endpoint }),
+    ...(endpoints === undefined ? {} : { endpoints }),
+    ...(pairId === undefined ? {} : { pairId }),
+    ...(localPairId === undefined ? {} : { localPairId }),
+    ...(sealKey === undefined ? {} : { sealKey }),
     ...(tokenHash === undefined ? {} : { tokenHash }),
     ...(outboundToken === undefined ? {} : { outboundToken }),
     ...(insecure === true ? { insecure: true } : {}),

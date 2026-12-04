@@ -1,0 +1,201 @@
+/**
+ * Two scratch devices over real plain-HTTP sockets: invite → join → confirm
+ * on the receiving side → both pair entries → sealed peer calls in both
+ * directions. Denial, expiry, revoke, and a fleet-file regeneration check also
+ * run against the same surface.
+ */
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { PeerClient } from '../src/client.ts'
+import { PeerPairingsStore } from '../src/pairings.ts'
+import {
+  PairStore,
+  ReplayWindow,
+  decodeInvite,
+  isSealedRequest,
+  prepareSealedRequest,
+  verifyPairingToken,
+} from '../src/index.ts'
+
+const roots: string[] = []
+const servers: Server[] = []
+
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve) => { server.close(() => { resolve() }) })))
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    req.on('data', (chunk) => { chunks.push(Buffer.from(chunk as Uint8Array)) })
+    req.on('end', () => { resolve(Buffer.concat(chunks).toString('utf8')) })
+    req.on('error', reject)
+  })
+}
+
+function respond(res: ServerResponse, status: number, value: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json' })
+  res.end(JSON.stringify(value))
+}
+
+interface Device {
+  readonly name: string
+  readonly root: string
+  readonly store: PairStore
+  readonly replay: ReplayWindow
+  port: number
+  endpoint: string
+}
+
+async function device(root: string, name: string): Promise<Device> {
+  const store = new PairStore({
+    connectionsDir: join(root, name, 'connections'),
+    identityPath: join(root, name, 'connections', 'identity.json'),
+    pairsDir: join(root, name, 'connections', 'pairs'),
+  })
+  const deviceRecord: Device = { name, root, store, replay: new ReplayWindow(), port: 0, endpoint: '' }
+  const server = createServer((req, res) => { void handle(deviceRecord, req, res) })
+  servers.push(server)
+  await new Promise<void>((resolve) => { server.listen(deviceRecord.port, deviceRecord.name === 'a' ? '127.0.0.1' : '127.0.0.2', resolve) })
+  const address = server.address()
+  deviceRecord.port = typeof address === 'object' && address !== null ? address.port : 0
+  deviceRecord.endpoint = `http://${deviceRecord.name === 'a' ? '127.0.0.1' : '127.0.0.2'}:${String(deviceRecord.port)}`
+  return deviceRecord
+}
+
+async function handle(self: Device, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  try {
+    if (req.url === '/api/connections/pair/request' && req.method === 'POST') {
+      const body = JSON.parse(await readBody(req)) as unknown
+      respond(res, 200, { ok: true, value: self.store.handleJoin(body) })
+      return
+    }
+    if (req.url?.startsWith('/api/connections/pair/poll') && req.method === 'GET') {
+      const url = new URL(req.url, 'http://dsh.internal')
+      const value = self.store.pollJoinRequest(url.searchParams.get('requestId') ?? '', url.searchParams.get('token') ?? '')
+      respond(res, 200, { ok: true, value })
+      return
+    }
+    if (req.url !== '/api/peer/echo' || req.method !== 'POST') { respond(res, 404, {}); return }
+    const sealedPairId = typeof req.headers['x-enpoi-pair-id'] === 'string' ? req.headers['x-enpoi-pair-id'] : ''
+    let body: string
+    if (isSealedRequest(req)) {
+      await prepareSealedRequest(req, res, self.store, self.replay)
+      const parts: Buffer[] = []
+      for await (const chunk of req) parts.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+      body = Buffer.concat(parts).toString('utf8')
+    } else {
+      body = await readBody(req)
+    }
+    const envelope = JSON.parse(body) as {
+      rpcId: string
+      payload: { args: { request: { pairId: string; text: string } } }
+    }
+    const pairId = sealedPairId
+    const secret = self.store.secretFor(pairId)
+    const authorization = req.headers.authorization
+    if (secret === undefined || typeof authorization !== 'string'
+      || !verifyPairingToken(authorization.replace(/^Bearer\s+/u, ''), secret.tokenHash)) {
+      respond(res, 401, {}); return
+    }
+    respond(res, 200, {
+      type: 'server-response',
+      rpcId: envelope.rpcId,
+      result: { ok: true, value: { from: self.store.identity().name, text: envelope.payload.args.request.text } },
+    })
+  } catch (error) {
+    respond(res, 400, { error: error instanceof Error ? error.message : 'refused' })
+  }
+}
+
+async function pairBoth(a: Device, b: Device): Promise<void> {
+  const invite = await a.store.createInvite([{ url: a.endpoint, kind: 'loopback' }])
+  const decoded = decodeInvite(invite.token)
+  // B joins A over plain HTTP; A queues a confirmation.
+  const join = await b.store.join(invite.token, [{ url: b.endpoint, kind: 'lan' }])
+  expect(a.store.listPending().some(entry => entry.requestId === join.requestId)).toBe(true)
+  const accepted = await a.store.answerJoin(join.requestId, true)
+  expect(accepted?.deviceId).toBe(b.store.identity().deviceId)
+  const poll = await b.store.pollJoin(a.endpoint, join.requestId, join.pollToken)
+  expect(poll.status).toBe('accepted')
+  expect(poll.view?.deviceId).toBe(a.store.identity().deviceId)
+  expect(decoded.deviceId).toBe(a.store.identity().deviceId)
+}
+
+function clientFor(from: Device, to: Device): PeerClient {
+  const target = to.store.identity()
+  const secret = from.store.secretFor(target.deviceId)
+  if (secret === undefined) throw new Error('source has no pair entry')
+  return new PeerClient({
+    endpoint: to.endpoint,
+    device: from.store.identity().name,
+    outboundToken: secret.outboundToken,
+    seal: { pairId: from.store.identity().deviceId, sealKey: secret.sealKey },
+  })
+}
+
+describe('two-device pairing over plain HTTP', () => {
+  it('pairs, writes symmetric entries, and calls both directions sealed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-connections-int-'))
+    roots.push(root)
+    const a = await device(root, 'a')
+    const b = await device(root, 'b')
+    await pairBoth(a, b)
+    expect(a.store.listPairs()).toHaveLength(1)
+    expect(b.store.listPairs()).toHaveLength(1)
+    expect(readdirSync(join(root, 'a', 'connections', 'pairs'))).toHaveLength(1)
+    expect(readdirSync(join(root, 'b', 'connections', 'pairs'))).toHaveLength(1)
+
+    // Each device calls the other with the pair sealing key; the bearer never
+    // appears in clear on the wire (the client strips it into the envelope).
+    const aIdentity = a.store.identity()
+    const bIdentity = b.store.identity()
+    const fromB = await clientFor(b, a).invoke('echo', { pairId: aIdentity.deviceId, text: 'hello from b' })
+    expect(fromB).toMatchObject({ from: a.store.identity().name, text: 'hello from b' })
+    const fromA = await clientFor(a, b).invoke('echo', { pairId: bIdentity.deviceId, text: 'hello from a' })
+    expect(fromA).toMatchObject({ from: b.store.identity().name, text: 'hello from a' })
+  })
+
+  it('denies without writing, and revoke stops calls immediately', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-connections-int-'))
+    roots.push(root)
+    const a = await device(root, 'a')
+    const b = await device(root, 'b')
+    const invite = await a.store.createInvite([{ url: a.endpoint, kind: 'loopback' }])
+    const denied = await b.store.join(invite.token, [{ url: b.endpoint, kind: 'lan' }])
+    await a.store.answerJoin(denied.requestId, false)
+    expect(a.store.listPairs()).toHaveLength(0)
+    expect(b.store.listPairs()).toHaveLength(0)
+
+    await pairBoth(a, b)
+    const aIdentity = a.store.identity()
+    const bIdentity = b.store.identity()
+    const fromB = clientFor(b, a)
+    await fromB.invoke('echo', { pairId: aIdentity.deviceId, text: 'before revoke' })
+    // A revokes B locally: B's inbound token stops working immediately.
+    await a.store.removePair(bIdentity.deviceId)
+    await expect(fromB.invoke('echo', { pairId: aIdentity.deviceId, text: 'after revoke' })).rejects.toThrow()
+  })
+
+  it('keeps pair entries when the fleet pairing file is regenerated', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-connections-int-'))
+    roots.push(root)
+    const a = await device(root, 'a')
+    const b = await device(root, 'b')
+    await pairBoth(a, b)
+    const bId = b.store.identity().deviceId
+    const pairDir = join(root, 'a', 'connections', 'pairs')
+    const before = readFileSync(join(pairDir, `${bId}.yaml`), 'utf8')
+    const pairingsPath = join(root, 'a', 'pairings.yaml')
+    mkdirSync(join(root, 'a'), { recursive: true })
+    writeFileSync(pairingsPath, 'version: 1\ndevice: a\npairings: []\n')
+    // A generator rewrite never touches the pair directory.
+    const loader = new PeerPairingsStore(pairingsPath, join(root, 'a', 'peer-state.json'), { pairsDir: pairDir })
+    expect(loader.load().pairings).toHaveLength(1)
+    expect(readFileSync(join(pairDir, `${bId}.yaml`), 'utf8')).toBe(before)
+  })
+})

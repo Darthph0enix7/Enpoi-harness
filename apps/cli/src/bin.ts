@@ -49,7 +49,7 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
   if (command === 'doctor') await runDoctor(commandArgs)
   // A bare `dsh` opens the TUI on an interactive terminal; a pipe or
   // non-interactive context gets the command overview instead of hanging.
-  if (command === undefined && process.stdout.isTTY !== true) {
+  if (command === undefined && !process.stdout.isTTY) {
     printLauncherHelp(process.stdout)
     return
   }
@@ -112,6 +112,11 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
     case 'tailscale': {
       const { runTailscale } = await import('./tailscale.ts')
       process.exit(await runTailscale(invocation.args))
+      break
+    }
+    case 'connections': {
+      const { runConnections } = await import('./connections.ts')
+      process.exit(await runConnections(invocation.args))
       break
     }
     case 'dump-config': {

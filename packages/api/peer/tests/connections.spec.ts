@@ -1,0 +1,269 @@
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  PairStore,
+  decodeInvite,
+  derivePairSecrets,
+  fingerprint,
+  generateDeviceKeys,
+  joinProofData,
+  open,
+  rankEndpoints,
+  ReplayWindow,
+  seal,
+  signWithIdentity,
+  verifyPairingToken,
+  verifyWithIdentity,
+} from '../src/index.ts'
+import { PeerPairingsStore } from '../src/pairings.ts'
+
+const roots: string[] = []
+
+function scratch(): string {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-connections-'))
+  roots.push(root)
+  return root
+}
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+function storeAt(root: string, name: string, now?: () => number): PairStore {
+  return new PairStore({
+    connectionsDir: join(root, name, 'connections'),
+    identityPath: join(root, name, 'connections', 'identity.json'),
+    pairsDir: join(root, name, 'connections', 'pairs'),
+    ...(now === undefined ? {} : { now }),
+  })
+}
+
+describe('pairing crypto', () => {
+  it('derives the same seal key and crossed bearer tokens on both sides', () => {
+    const a = generateDeviceKeys()
+    const b = generateDeviceKeys()
+    const fromA = derivePairSecrets(a, { x25519: b.x25519Public, ed25519: b.ed25519Public }, 'nonce-123', 'device-a', 'device-b')
+    const fromB = derivePairSecrets(b, { x25519: a.x25519Public, ed25519: a.ed25519Public }, 'nonce-123', 'device-b', 'device-a')
+    expect(fromA.sealKey).toBe(fromB.sealKey)
+    expect(fromA.outboundToken).toBe(fromB.inboundToken)
+    expect(fromA.inboundToken).toBe(fromB.outboundToken)
+    expect(fromA.outboundToken).not.toBe(fromA.inboundToken)
+  })
+
+  it('seals and opens with associated data, and rejects tampering or a different AAD', () => {
+    const key = Buffer.alloc(32, 7).toString('base64url')
+    const aad = 'POST /api/peer/handshake device-b'
+    const envelope = seal(key, JSON.stringify({ hello: 'world' }), aad)
+    expect(JSON.parse(open(key, envelope, aad).toString('utf8'))).toEqual({ hello: 'world' })
+    expect(() => open(key, envelope, `${aad} res`)).toThrow()
+    expect(() => open(key, { ...envelope, ciphertext: `${envelope.ciphertext.slice(0, -2)}AA` }, aad)).toThrow()
+    expect(() => open(Buffer.alloc(32, 8).toString('base64url'), envelope, aad)).toThrow()
+  })
+
+  it('admits a nonce once and rejects stale or future messages', () => {
+    const window = new ReplayWindow(60_000)
+    const now = 1_000_000
+    expect(window.accept('pair', 'n1', now, now)).toBe(true)
+    expect(window.accept('pair', 'n1', now, now)).toBe(false)
+    expect(window.accept('pair', 'n2', now - 61_000, now)).toBe(false)
+    expect(window.accept('pair', 'n3', now + 61_000, now)).toBe(false)
+    expect(window.accept('other', 'n1', now, now)).toBe(true)
+  })
+
+  it('signs and verifies the join proof with the identity Ed25519 key', () => {
+    const keys = generateDeviceKeys()
+    const data = joinProofData('nonce', 'device-b', 'request-1', 'proof-1')
+    const signature = signWithIdentity(keys, data)
+    expect(verifyWithIdentity(keys.ed25519Public, data, signature)).toBe(true)
+    expect(verifyWithIdentity(keys.ed25519Public, `${data}!`, signature)).toBe(false)
+  })
+
+  it('encodes a QR-able invite payload and ranks endpoints tailnet → LAN → last known', () => {
+    const keys = generateDeviceKeys()
+    const token = `enpoi-pair:v1:${Buffer.from(JSON.stringify({
+      v: 1, deviceId: 'device-a', deviceName: 'server', fingerprint: 'abcd-ef01-2345-6789',
+      publicKeys: { x25519: keys.x25519Public, ed25519: keys.ed25519Public },
+      endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+      nonce: 'nonce-1234567890', createdAt: 1, expiresAt: 2,
+    })).toString('base64url')}`
+    expect(decodeInvite(token).deviceId).toBe('device-a')
+    expect(rankEndpoints([
+      { url: 'http://last', kind: 'last-known' },
+      { url: 'http://lan', kind: 'lan' },
+      { url: 'https://tail', kind: 'tailnet' },
+    ]).map(endpoint => endpoint.url)).toEqual(['https://tail', 'http://lan', 'http://last'])
+  })
+})
+
+describe('symmetric pair store', () => {
+  it('creates identity.json with mode 0600 on first use', () => {
+    const root = scratch()
+    const store = storeAt(root, 'a')
+    const identity = store.identity()
+    expect(identity.deviceId).toMatch(/^[0-9a-f-]{36}$/u)
+    expect(identity.name.length).toBeGreaterThan(0)
+    expect(statSync(join(root, 'a', 'connections', 'identity.json')).mode & 0o777).toBe(0o600)
+  })
+
+  it('invite → join → accept writes symmetric entries and refuses a second join', async () => {
+    const root = scratch()
+    const a = storeAt(root, 'a')
+    const b = storeAt(root, 'b')
+    const invite = await a.createInvite([{ url: 'http://127.0.0.1:3194', kind: 'loopback' }])
+    const decoded = decodeInvite(invite.token)
+    expect(decoded.nonce).toBe(invite.nonce)
+
+    const identityB = b.identity()
+    const requestId = 'request-0001'
+    const pollToken = 'poll-token-000000000000'
+    const proofNonce = 'proof-nonce'
+    const body = {
+      requestId,
+      pollToken,
+      inviteNonce: invite.nonce,
+      deviceId: identityB.deviceId,
+      deviceName: identityB.name,
+      fingerprint: fingerprint({ x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public }),
+      publicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      endpoints: [{ url: 'http://127.0.0.1:3195', kind: 'loopback' }],
+      proof: {
+        nonce: proofNonce,
+        signature: signWithIdentity(identityB.keys, joinProofData(invite.nonce, identityB.deviceId, requestId, proofNonce)),
+      },
+    }
+    const acceptedWait = a.handleJoin(body)
+    expect(acceptedWait.requestId).toBe(requestId)
+    expect(a.listPending()).toHaveLength(1)
+    await expect(async () => { a.handleJoin(body) }).rejects.toThrow(/single|pending|used/iu)
+
+    const accepted = await a.answerJoin(requestId, true)
+    expect(accepted?.deviceId).toBe(identityB.deviceId)
+    expect(a.pollJoinRequest(requestId, pollToken).status).toBe('accepted')
+    expect(a.listPairs()).toHaveLength(1)
+    expect(statSync(join(root, 'a', 'connections', 'pairs', `${identityB.deviceId}.yaml`)).mode & 0o777).toBe(0o600)
+
+    // B mirrors the accept response and derives the crossed tokens.
+    const identityA = a.identity()
+    const acceptedPayload = a.pollJoinRequest(requestId, pollToken).accepted!
+    const viewB = await b.commitPair({
+      deviceId: identityA.deviceId,
+      name: identityA.name,
+      peerPublicKeys: { x25519: identityA.keys.x25519Public, ed25519: identityA.keys.ed25519Public },
+      nonce: acceptedPayload.nonce,
+      endpoints: acceptedPayload.endpoints,
+      fingerprint: fingerprint({ x25519: identityA.keys.x25519Public, ed25519: identityA.keys.ed25519Public }),
+    })
+    expect(viewB.deviceId).toBe(identityA.deviceId)
+    const entryA = a.secretFor(identityB.deviceId)!
+    const entryB = b.secretFor(identityA.deviceId)!
+    expect(entryA.sealKey).toBe(entryB.sealKey)
+    expect(verifyPairingToken(entryA.outboundToken, entryB.tokenHash)).toBe(true)
+    expect(verifyPairingToken(entryB.outboundToken, entryA.tokenHash)).toBe(true)
+  })
+
+  it('denies a join without writing anything, and never accepts an unknown invite', async () => {
+    const root = scratch()
+    const a = storeAt(root, 'a')
+    const b = storeAt(root, 'b')
+    const invite = await a.createInvite([{ url: 'http://127.0.0.1:3194', kind: 'loopback' }])
+    const identityB = b.identity()
+    const requestId = 'request-deny'
+    const proofNonce = 'proof-deny'
+    a.handleJoin({
+      requestId,
+      pollToken: 'poll-deny-000000000',
+      inviteNonce: invite.nonce,
+      deviceId: identityB.deviceId,
+      deviceName: identityB.name,
+      fingerprint: 'ffff-ffff-ffff-ffff',
+      publicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      endpoints: [],
+      proof: {
+        nonce: proofNonce,
+        signature: signWithIdentity(identityB.keys, joinProofData(invite.nonce, identityB.deviceId, requestId, proofNonce)),
+      },
+    })
+    await a.answerJoin(requestId, false)
+    expect(a.listPairs()).toHaveLength(0)
+    expect(a.pollJoinRequest(requestId, 'poll-deny-000000000').status).toBe('denied')
+    expect(() => a.handleJoin({ ...{}, inviteNonce: 'nope' })).toThrow()
+  })
+
+  it('expires an invite and refuses its use', async () => {
+    const root = scratch()
+    let now = 1_000
+    const a = storeAt(root, 'a', () => now)
+    const b = storeAt(root, 'b', () => now)
+    const invite = await a.createInvite([{ url: 'http://127.0.0.1:3194', kind: 'loopback' }])
+    now += 10 * 60 * 1000 + 1
+    const identityB = b.identity()
+    expect(() => a.handleJoin({
+      requestId: 'request-late', pollToken: 'poll-late-00000000000', inviteNonce: invite.nonce,
+      deviceId: identityB.deviceId, deviceName: identityB.name, fingerprint: 'x',
+      publicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      endpoints: [],
+      proof: { nonce: 'p', signature: signWithIdentity(identityB.keys, joinProofData(invite.nonce, identityB.deviceId, 'request-late', 'p')) },
+    })).toThrow(/expired|used|unknown/iu)
+    expect(a.listPairs()).toHaveLength(0)
+  })
+
+  it('removes a pair locally and reports it gone', async () => {
+    const root = scratch()
+    const a = storeAt(root, 'a')
+    const b = storeAt(root, 'b')
+    const identityA = a.identity()
+    const identityB = b.identity()
+    await a.commitPair({
+      deviceId: identityB.deviceId, name: identityB.name,
+      peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      nonce: 'nonce-remove', endpoints: [{ url: 'http://127.0.0.1:3195', kind: 'loopback' }], fingerprint: 'f',
+    })
+    expect(a.listPairs()).toHaveLength(1)
+    await a.removePair(identityB.deviceId)
+    expect(a.listPairs()).toHaveLength(0)
+    expect(a.secretFor(identityB.deviceId)).toBeUndefined()
+    void identityA
+  })
+})
+
+describe('PeerPairingsStore pair-directory merge', () => {
+  it('loads user-owned pair entries and supersedes the same fleet peer', async () => {
+    const root = scratch()
+    const pairingsPath = join(root, 'pairings.yaml')
+    const pairsDir = join(root, 'b', 'connections', 'pairs')
+    mkdirSync(pairsDir, { recursive: true })
+    writeFileSync(pairingsPath, [
+      'version: 1',
+      'device: this-host',
+      'pairings:',
+      '  - alias: fleet-laptop',
+      '    peer: laptop-id',
+      '    exposure: answer-only',
+      '    create:',
+      '      freshOnly: true',
+      '    endpoint: https://fleet.example',
+      '',
+    ].join('\n'))
+    const b = storeAt(root, 'b')
+    const identityB = b.identity()
+    await b.commitPair({
+      deviceId: identityB.deviceId, name: identityB.name,
+      peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      nonce: 'nonce-merge', endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }], fingerprint: 'f',
+    })
+    // Rename the pair's peer id to the fleet peer so supersession is exercised.
+    const file = join(pairsDir, `${identityB.deviceId}.yaml`)
+    const raw = readFileSync(file, 'utf8').replace(`peer: ${identityB.deviceId}`, 'peer: laptop-id')
+      .replace(`pairId: ${identityB.deviceId}`, 'pairId: laptop-id')
+    writeFileSync(file, raw)
+
+    const merged = new PeerPairingsStore(pairingsPath, join(root, 'peer-state.json'), { pairsDir })
+    const loaded = merged.load()
+    expect(loaded.pairings).toHaveLength(1)
+    expect(loaded.pairings[0]?.peer).toBe('laptop-id')
+    expect(loaded.pairings[0]?.endpoints).toEqual(['http://192.168.1.5:3080'])
+    expect(loaded.pairings[0]?.sealKey).toBeDefined()
+  })
+})

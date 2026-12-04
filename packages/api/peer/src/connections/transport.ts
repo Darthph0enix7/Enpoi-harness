@@ -1,0 +1,220 @@
+/**
+ * Sealed plain-HTTP transport for paired devices.
+ *
+ * Tailnet HTTPS needs no extra layer. A LAN endpoint without TLS seals every
+ * peer request and response body with the pair key: the bearer and RPC
+ * envelope travel inside AES-256-GCM, the wire carries only a nonce and
+ * ciphertext, and the receiver rejects duplicates and stale messages. Loopback
+ * callers keep using the unchanged transport.
+ *
+ * @module @deepseek-ai/dsh-api-peer/connections/transport
+ */
+
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { open, requestAad, responseAad, seal, ReplayWindow, type SealedEnvelope } from './crypto.ts'
+
+/** Request header naming the pair whose key seals the body. */
+export const SEALED_PAIR_HEADER = 'x-enpoi-pair-id'
+/** Request/response header marking a sealed body. */
+export const SEALED_HEADER = 'x-enpoi-pair-sealed'
+
+/** Secret source for inbound sealed requests. */
+export interface SealSecretSource {
+  secretFor(deviceId: string): { readonly sealKey: string } | undefined
+}
+
+/** The plaintext carried inside one sealed peer request. */
+export interface SealedRequestPayload {
+  readonly authorization?: string
+  readonly envelope: unknown
+}
+
+/** Whether this request opts into the sealed transport. */
+export function isSealedRequest(req: IncomingMessage): boolean {
+  return req.headers[SEALED_HEADER] === '1' && typeof req.headers[SEALED_PAIR_HEADER] === 'string'
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+function readEnvelope(value: unknown): SealedEnvelope | undefined {
+  const raw = record(value)
+  if (raw === undefined) return undefined
+  if (typeof raw.v !== 'number' || typeof raw.nonce !== 'string' || typeof raw.ts !== 'number'
+    || typeof raw.ciphertext !== 'string') {
+    return undefined
+  }
+  return { v: raw.v, nonce: raw.nonce, ts: raw.ts, ciphertext: raw.ciphertext }
+}
+
+/**
+ * Decrypt and rewrite one sealed request in place.
+ *
+ * The decrypted RPC envelope is pushed back onto the request stream, the
+ * Authorization header is restored from inside the seal, and the response
+ * writer is wrapped so the bridge writes ciphertext without knowing it. The
+ * caller then invokes `next()` exactly as for an ordinary request.
+ *
+ * @param req - incoming HTTP request.
+ * @param res - response owned by the sealed exchange.
+ * @param source - pair store lookup by device id.
+ * @param replay - shared replay window.
+ * @returns true when the request was sealed and has been prepared; false when
+ * the caller should continue without touching the body.
+ * @throws when the pair is unknown, the envelope is invalid, or the tag fails.
+ */
+export async function prepareSealedRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  source: SealSecretSource,
+  replay: ReplayWindow,
+): Promise<boolean> {
+  await Promise.resolve()
+  if (!isSealedRequest(req)) return false
+  const pairId = req.headers[SEALED_PAIR_HEADER] as string
+  const secret = source.secretFor(pairId)
+  if (secret === undefined) throw new Error('sealed request names an unknown pair')
+  const path = req.url ?? '/'
+  const method = req.method ?? 'POST'
+  // The bridge consumes the request stream after this middleware returns, so
+  // the sealed bytes are read here and the stream is replaced by the decrypted
+  // envelope. The cap is independent of deployment configuration.
+  const chunks: Buffer[] = []
+  const max = 2 * 1024 * 1024
+  let bytes = 0
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+    bytes += buffer.byteLength
+    if (bytes > max) throw new Error('sealed request exceeds the transport cap')
+    chunks.push(buffer)
+  }
+  const raw = Buffer.concat(chunks).toString('utf8')
+  let envelope: SealedEnvelope | undefined
+  try {
+    envelope = readEnvelope(JSON.parse(raw) as unknown)
+  } catch {
+    envelope = undefined
+  }
+  if (envelope === undefined) throw new Error('sealed request body is not an envelope')
+  if (!replay.accept(pairId, envelope.nonce, envelope.ts)) throw new Error('sealed request replayed or expired')
+  const plaintext = open(secret.sealKey, envelope, requestAad(method, path, pairId))
+  let inner: SealedRequestPayload | undefined
+  try {
+    const parsed = JSON.parse(plaintext.toString('utf8')) as unknown
+    const rawInner = record(parsed)
+    if (rawInner !== undefined && typeof rawInner.authorization === 'string') {
+      inner = { authorization: rawInner.authorization, envelope: rawInner.envelope }
+    }
+  } catch {
+    inner = undefined
+  }
+  if (inner === undefined) throw new Error('sealed request payload is malformed')
+  const body = Buffer.from(JSON.stringify(inner.envelope), 'utf8')
+  if (typeof inner.authorization === 'string') req.headers.authorization = inner.authorization
+  Reflect.deleteProperty(req.headers, SEALED_HEADER)
+  Reflect.deleteProperty(req.headers, SEALED_PAIR_HEADER)
+  req.headers['content-length'] = String(body.byteLength)
+  // Present exactly one decrypted buffer to every later consumer.
+  req[Symbol.asyncIterator] = async function* (): AsyncIterableIterator<Buffer> {
+    await Promise.resolve()
+    yield body
+  }
+  ;(req as IncomingMessage & { read: () => Buffer | null }).read = (): Buffer | null => body
+
+  wrapSealedResponse(res, pairId, secret.sealKey, method, path)
+  return true
+}
+
+function wrapSealedResponse(
+  res: ServerResponse,
+  pairId: string,
+  sealKey: string,
+  method: string,
+  path: string,
+): void {
+  const chunks: Buffer[] = []
+  let status = 200
+  let headers: Record<string, string | number | readonly string[]> = {}
+  const originalWriteHead = res.writeHead.bind(res)
+  const originalWrite = res.write.bind(res)
+  const originalEnd = res.end.bind(res)
+  const capture = (chunk: unknown): void => {
+    if (typeof chunk === 'string') chunks.push(Buffer.from(chunk, 'utf8'))
+    else if (chunk instanceof Uint8Array) chunks.push(Buffer.from(chunk))
+  }
+  // The bridge writes a small JSON body for unary peer calls. Buffering is the
+  // only way to seal the whole response; streams do not use this transport.
+  res.writeHead = ((nextStatus: number, nextHeaders?: Record<string, unknown>): ServerResponse => {
+    status = nextStatus
+    headers = (nextHeaders ?? {}) as Record<string, string | number | readonly string[]>
+    return res
+  }) as typeof res.writeHead
+  res.write = ((chunk: unknown, encoding?: unknown, callback?: unknown): boolean => {
+    capture(chunk)
+    const done = typeof encoding === 'function' ? encoding : typeof callback === 'function' ? callback : undefined
+    if (typeof done === 'function') (done as () => void)()
+    return true
+  }) as typeof res.write
+  res.end = ((chunk?: unknown, encoding?: unknown, callback?: unknown): ServerResponse => {
+    if (chunk !== undefined) capture(chunk)
+    const sealed = seal(sealKey, Buffer.concat(chunks), responseAad(method, path, pairId))
+    const body = JSON.stringify(sealed)
+    const out = {
+      ...headers,
+      'content-type': 'application/json',
+      'content-length': String(Buffer.byteLength(body)),
+      [SEALED_HEADER]: '1',
+      [SEALED_PAIR_HEADER]: pairId,
+    }
+    originalWriteHead(status, out)
+    const done = typeof encoding === 'function' ? encoding : typeof callback === 'function' ? callback : undefined
+    ;(originalEnd as (chunk: string, enc?: BufferEncoding, cb?: () => void) => void)(
+      body, typeof encoding === 'string' ? encoding as BufferEncoding : 'utf8', typeof done === 'function' ? done as () => void : undefined,
+    )
+    return res
+  }) as typeof res.end
+  // A socket teardown must not leave the origin writer half-patched.
+  res.once('close', () => {
+    res.writeHead = originalWriteHead
+    res.write = originalWrite
+    res.end = originalEnd
+  })
+}
+
+/** Build the sealed outer body a caller sends instead of the plain envelope. */
+export function buildSealedRequest(input: {
+  readonly pairId: string
+  readonly sealKey: string
+  readonly authorization?: string
+  readonly envelope: unknown
+  readonly method: string
+  readonly path: string
+}): { body: string; headers: Record<string, string> } {
+  const sealed = seal(
+    input.sealKey,
+    JSON.stringify({ authorization: input.authorization, envelope: input.envelope }),
+    requestAad(input.method, input.path, input.pairId),
+  )
+  return {
+    body: JSON.stringify(sealed),
+    headers: {
+      'content-type': 'application/json',
+      [SEALED_HEADER]: '1',
+      [SEALED_PAIR_HEADER]: input.pairId,
+    },
+  }
+}
+
+/** Open one sealed response body from the peer. */
+export function openSealedResponse(
+  pairId: string,
+  sealKey: string,
+  method: string,
+  path: string,
+  body: unknown,
+): unknown {
+  const envelope = readEnvelope(body)
+  if (envelope === undefined) throw new Error('sealed response is not an envelope')
+  return JSON.parse(open(sealKey, envelope, responseAad(method, path, pairId)).toString('utf8')) as unknown
+}

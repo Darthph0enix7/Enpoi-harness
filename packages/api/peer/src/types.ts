@@ -769,7 +769,7 @@ export interface PeerReadySettings {
   readonly reason?: string
   readonly revision?: string
   readonly source?: string
-  readonly namespaces?: readonly { readonly ns: string, readonly revision: number }[]
+  readonly namespaces?: readonly { readonly ns: string; readonly revision: number }[]
   readonly namespacesTruncated?: boolean
   readonly scope?: {
     readonly kind: string
@@ -859,7 +859,7 @@ export interface PeerProgressGoal {
   readonly activation: 'armed' | 'disarmed'
   readonly roundsStarted: number
   readonly maxGoalRounds: number
-  readonly blockedReason?: { readonly code: string, readonly message: string }
+  readonly blockedReason?: { readonly code: string; readonly message: string }
   /** True only with persisted previous-generation evidence and active/disarmed state. */
   readonly restarted?: true
   /** Whether restart evidence was actually observed; false means restart is unproven. */
@@ -997,7 +997,7 @@ export type PeerResultTurnUsage =
     readonly cacheReadTokens?: number
     readonly cacheWriteTokens?: number
     readonly reasoningTokens?: number
-    readonly routes?: readonly { readonly provider: string, readonly model: string }[]
+    readonly routes?: readonly { readonly provider: string; readonly model: string }[]
   }
   | { readonly status: 'unavailable'; readonly reason: 'no-correlated-turn' | 'incomplete-usage-evidence' }
 
@@ -1013,13 +1013,13 @@ export interface PeerHealthValue {
     readonly observed: boolean
     readonly entries: number
     readonly cooling: number
-    readonly classes: readonly { readonly class: string, readonly count: number }[]
+    readonly classes: readonly { readonly class: string; readonly count: number }[]
   }
   readonly mcp: {
     readonly observed: boolean
     readonly configured: number
     readonly usable: number
-    readonly states: readonly { readonly state: string, readonly count: number }[]
+    readonly states: readonly { readonly state: string; readonly count: number }[]
   }
 }
 
@@ -1035,18 +1035,18 @@ export interface PeerResultValue {
   readonly resultId: string
   readonly publishedAt?: number
   /** Job tuple observed when the prompt was accepted; never the current fence. */
-  readonly job?: { readonly jobId: string, readonly fence: number, readonly expiresAt: number }
+  readonly job?: { readonly jobId: string; readonly fence: number; readonly expiresAt: number }
   /** False when the accepted receipt carried no job observation. */
   readonly jobObserved: boolean
-  readonly turn?: { readonly turn: number, readonly reason?: string, readonly at?: number }
+  readonly turn?: { readonly turn: number; readonly reason?: string; readonly at?: number }
   readonly final?: PeerResultFinal
   readonly finalUnavailable?: string
   readonly summary?: string
   readonly summaryTruncated?: boolean
   readonly summarySource?: 'final-text' | 'terminal-status'
-  readonly blocked?: { readonly reason: string, readonly evidence?: PeerResultBlockerEvidence }
-  readonly failure?: { readonly code: string, readonly message: string, readonly provider?: string, readonly model?: string }
-  readonly cancelReason?: { readonly reason: string, readonly evidence?: PeerResultBlockerEvidence }
+  readonly blocked?: { readonly reason: string; readonly evidence?: PeerResultBlockerEvidence }
+  readonly failure?: { readonly code: string; readonly message: string; readonly provider?: string; readonly model?: string }
+  readonly cancelReason?: { readonly reason: string; readonly evidence?: PeerResultBlockerEvidence }
   readonly artifacts: readonly PeerResultArtifact[]
   readonly artifactErrors: readonly PeerResultArtifactError[]
   readonly openQuestions: readonly PeerPendingAsk[]
@@ -1270,6 +1270,14 @@ export interface PeerPairing {
   readonly remoteSessionId?: SessionId
   /** Base URL of `peer`'s peer surface; caller-role addressing. */
   readonly endpoint?: string
+  /** Advertised endpoint list in failover order (tailnet → LAN → last known). */
+  readonly endpoints?: readonly string[]
+  /** Stable peer device id from the symmetric pair store; absent on fleet rows. */
+  readonly pairId?: string
+  /** This device's id, used as the sealed-request pair selector on this side. */
+  readonly localPairId?: string
+  /** Base64url AES-256-GCM key sealing plain-HTTP peer bodies for this pair. */
+  readonly sealKey?: string
   /**
    * Hashed inbound bearer credential (`scrypt$...` or `sha256$...`);
    * plaintext `inboundToken` in YAML is hashed at load and never retained.
@@ -1553,4 +1561,55 @@ export interface PeerBinding {
 export interface PeerBindingsFile {
   readonly version: 1
   readonly bindings: Readonly<Record<string, PeerBinding>>
+}
+
+// ── Connections (symmetric device pairing) ─────────────────────────────────
+
+/** One advertised device address used for failover. */
+export interface ConnectionEndpoint {
+  /** Absolute HTTP(S) base URL. */
+  readonly url: string
+  /** Failover class: tailnet, LAN, loopback, or last-known. */
+  readonly kind: 'tailnet' | 'lan' | 'loopback' | 'last-known'
+}
+
+/** One paired device as projected to clients; never carries secrets. */
+export interface ConnectionsPairView {
+  readonly deviceId: string
+  readonly name: string
+  readonly alias: string
+  readonly fingerprint: string
+  readonly endpoints: readonly ConnectionEndpoint[]
+  readonly lastSeen?: number
+  readonly reachability?: Readonly<Record<string, boolean>>
+  readonly createdAt: number
+  readonly rekeyedAt?: number
+}
+
+/** One event pushed to Connections observers. */
+export interface ConnectionsEvent {
+  readonly type: string
+  readonly deviceId?: string
+  readonly requestId?: string
+}
+
+/** One join request awaiting local confirmation. */
+export interface PendingJoin {
+  readonly requestId: string
+  readonly inviteNonce: string
+  readonly deviceId: string
+  readonly deviceName: string
+  readonly fingerprint: string
+  readonly publicKeys: { readonly x25519: string; readonly ed25519: string }
+  readonly endpoints: readonly ConnectionEndpoint[]
+  readonly pollToken: string
+  readonly createdAt: number
+  readonly expiresAt: number
+  status: 'pending' | 'accepted' | 'denied' | 'expired'
+  accepted?: {
+    readonly deviceId: string
+    readonly deviceName: string
+    readonly endpoints: readonly ConnectionEndpoint[]
+    readonly nonce: string
+  }
 }

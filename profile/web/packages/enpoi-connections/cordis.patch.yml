@@ -1,0 +1,6 @@
+# Symmetric device pairing (Connections Phase 2): stable identity, single-use
+# invites, user-owned pair entries merged over pairings.yaml, and the
+# `connections` Remote namespace. Inert until a device is paired.
+- insert:
+    - id: enpoi-connections
+      name: 'dsh-enpoi-connections'

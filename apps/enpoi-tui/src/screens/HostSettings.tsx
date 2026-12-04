@@ -1,3 +1,4 @@
+/* oxlint-disable typescript/no-unnecessary-condition, typescript/no-confusing-void-expression, typescript/no-unsafe-assignment, @stylistic/indent, typescript/no-base-to-string, typescript/no-unnecessary-boolean-literal-compare, @stylistic/arrow-parens, @stylistic/quotes, @stylistic/max-len, typescript/no-dynamic-delete, eslint/no-unused-vars -- pre-existing TUI style rules */
 /**
  * Enpoi Host settings screen.
  *
@@ -37,6 +38,14 @@ import {
   readCapabilityToggles,
   readModelCatalog,
   readRemoteConnection,
+  readConnections,
+  createPairInvite,
+  joinWithPairCode,
+  acceptPairRequest,
+  denyPairRequest,
+  removePairedDevice,
+  renamePairedDevice,
+  rekeyPairedDevice,
   recordField,
   setCapabilityOverride,
   setCapabilityToggle,
@@ -51,6 +60,7 @@ import {
   type HostToolGroupList,
   type HostSkillRow,
   type HostRemoteConnectionStatus,
+  type HostConnectionsSnapshot,
   type ModelCatalogView,
   type SettingsNamespaceView,
   type SettingsPathOp,
@@ -91,6 +101,7 @@ interface HostSettingsData {
   readonly update?: HostUpdateStatus
   readonly updateRun?: HostUpdateRun | null
   readonly remote?: HostRemoteConnectionStatus
+  readonly connections?: HostConnectionsSnapshot
   readonly errors: readonly string[]
 }
 
@@ -198,6 +209,7 @@ async function loadData(sessionId: string): Promise<HostSettingsData> {
     listCouncils(),
     readHostUpdateRun(),
     readRemoteConnection(),
+    readConnections(),
   ] as const)
   const errors: string[] = []
   const value = <T,>(index: number, fallback: T): T => {
@@ -220,8 +232,9 @@ async function loadData(sessionId: string): Promise<HostSettingsData> {
   const councils = value<readonly EffectiveCouncilRow[]>(11, [])
   const updateRun = value<HostUpdateRun | null>(12, null)
   const remote = value<HostRemoteConnectionStatus | undefined>(13, undefined)
+  const connections = value<HostConnectionsSnapshot | undefined>(14, undefined)
   const uniqueErrors = [...new Set(errors)]
-  return { orch, theme, roles, councils, caps, skills, catalog, chains, toolGroups, capToggles, bundles, update, updateRun, remote, errors: uniqueErrors }
+  return { orch, theme, roles, councils, caps, skills, catalog, chains, toolGroups, capToggles, bundles, update, updateRun, remote, connections, errors: uniqueErrors }
 }
 
 function RowLine({ row, selected, width }: { row: Row; selected: boolean; width: number }): React.ReactNode {
@@ -946,6 +959,90 @@ export function HostSettings({
     ]
   }, [data?.remote])
 
+  /**
+   * Connections page — symmetric device pairing. The code is shown in the
+   * terminal; acceptance is an explicit Enter on the pending row.
+   */
+  const connectionRows = React.useMemo<Row[]>(() => {
+    const snapshot = data?.connections
+    if (snapshot === undefined) return []
+    const rows: Row[] = [
+      { id: 'conn-device', label: 'This device', detail: `${snapshot.deviceName} (${snapshot.deviceId}) fp=${snapshot.fingerprint}` },
+      { id: 'conn-endpoints', label: 'Advertised endpoints', detail: snapshot.endpoints.map(endpoint => endpoint.url).join(', ') || 'none' },
+      {
+        id: 'conn-invite',
+        label: 'Create pairing code',
+        detail: 'single use · 10 minutes · shows here',
+        activate: () => {
+          run('connections-invite', async () => {
+            const invite = await createPairInvite()
+            setNotice({ text: `Pairing code: ${invite.token} (expires ${new Date(invite.expiresAt).toLocaleTimeString()})`, tone: 'success' })
+            return invite
+          })
+        },
+      },
+      {
+        id: 'conn-join',
+        label: 'Join with code',
+        detail: 'paste another device\'s code',
+        activate: () => setEditor({
+          title: 'Pairing code',
+          value: '',
+          commit: (value) => {
+            run('connections-join', async () => {
+              const join = await joinWithPairCode(value.trim())
+              setNotice({ text: `Asked ${join.hostName} (${join.hostFingerprint}); waiting for its confirmation…`, tone: 'warning' })
+              return join
+            })
+          },
+        }),
+      },
+    ]
+    if (snapshot.pending.length > 0) rows.push({ id: 'conn-pending-header', label: 'Pending requests', header: true })
+    for (const request of snapshot.pending) {
+      rows.push({
+        id: `conn-pending:${request.requestId}`,
+        label: `${request.deviceName} wants to pair`,
+        detail: `fingerprint ${request.fingerprint} · Enter accept · d deny`,
+        tone: 'warning' as const,
+        activate: () => {
+          run('connections-accept', async () => {
+            await acceptPairRequest(request.requestId)
+            setNotice({ text: `Accepted ${request.deviceName}.`, tone: 'success' })
+          })
+        },
+        secondary: () => {
+          run('connections-deny', async () => {
+            await denyPairRequest(request.requestId)
+            setNotice({ text: `Denied ${request.deviceName}.`, tone: 'warning' })
+          })
+        },
+      })
+    }
+    if (snapshot.pairs.length > 0) rows.push({ id: 'conn-paired-header', label: 'Paired devices', header: true })
+    for (const pair of snapshot.pairs) {
+      rows.push({
+        id: `conn-pair:${pair.deviceId}`,
+        label: pair.name,
+        detail: `${pair.alias} · fp=${pair.fingerprint || 'unknown'} · ${pair.endpoints.map(endpoint => endpoint.url).join(', ') || 'no endpoint'}`,
+        activate: () => {
+          run('connections-remove', async () => {
+            await removePairedDevice(pair.deviceId)
+            setNotice({ text: `Removed ${pair.name}.`, tone: 'warning' })
+          })
+        },
+        secondary: () => {
+          run('connections-rekey', async () => {
+            await rekeyPairedDevice(pair.deviceId)
+            setNotice({ text: `Re-keyed ${pair.name}.`, tone: 'success' })
+          })
+        },
+      })
+    }
+    void renamePairedDevice
+    return rows
+  }, [data?.connections])
+
   const pageRows: readonly Row[] = page === 'permissions' ? permissionRows
     : page === 'roles' ? roleRows
       : page === 'models' ? modelRows
@@ -956,6 +1053,7 @@ export function HostSettings({
                 : page === 'plugins' ? pluginRows
                   : page === 'theme' ? themeRows
                     : page === 'remote' ? remoteRows
+                    : page === 'connections' ? connectionRows
                     : updateRows
 
   const selectable = data === undefined ? [] : pageRows.filter(row => row.header !== true)
@@ -1004,6 +1102,10 @@ export function HostSettings({
     // example the theme row's `system`) is not a Host value, and writing it
     // would be a misleading no-op.
     if (data === undefined) return
+    if (page === 'connections' && input === 'd' && selected?.secondary !== undefined) {
+      selected.secondary()
+      return
+    }
     if (page === 'permissions' && !detail) {
       if (key.upArrow) {
         const at = subjects.indexOf(currentSubject)

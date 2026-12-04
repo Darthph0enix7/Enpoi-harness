@@ -405,6 +405,8 @@ export interface Config {
   readonly pairingsPath?: string
   /** Created-session binding path; defaults to `~/.dsh/peer-state.json`. */
   readonly bindingsPath?: string
+  /** User-owned symmetric pair directory merged over the pairing file; defaults beside `pairingsPath`. */
+  readonly pairsDir?: string
   /** Orphan watchdog in milliseconds; defaults to 15 minutes. */
   readonly watchdogMs?: number
   /** Harness version reported by `peer.handshake`; defaults to the running package manifest version. */
@@ -523,6 +525,7 @@ export class PeerService extends TypertRemoteService {
     followOpenWindowMs: z.number().step(1).min(1).max(maxTimerDelayMs).default(followDefaults.followOpenWindowMs),
     pairingsPath: z.string(),
     bindingsPath: z.string(),
+    pairsDir: z.string(),
     watchdogMs: z.number().step(1).min(1).default(DEFAULT_WATCHDOG_MS),
     harnessVersion: z.string().default(DEFAULT_HARNESS_VERSION),
     schemaDigest: z.string().default(PEER_SCHEMA_DIGEST),
@@ -629,6 +632,7 @@ export class PeerService extends TypertRemoteService {
       followOpenWindowMs: config.followOpenWindowMs ?? followDefaults.followOpenWindowMs,
       pairingsPath: config.pairingsPath ?? DEFAULT_PAIRINGS_PATH,
       bindingsPath,
+      pairsDir: config.pairsDir ?? join(dirname(config.pairingsPath ?? DEFAULT_PAIRINGS_PATH), 'connections', 'pairs'),
       watchdogMs: config.watchdogMs ?? DEFAULT_WATCHDOG_MS,
       harnessVersion: config.harnessVersion ?? DEFAULT_HARNESS_VERSION,
       schemaDigest: config.schemaDigest ?? PEER_SCHEMA_DIGEST,
@@ -667,6 +671,7 @@ export class PeerService extends TypertRemoteService {
       // diagnostic and strips parser code frames before the message arrives.
       onConfigError: (message) => { ctx.logger.warn(`peer-api: pairings reload rejected; previous snapshot kept: ${message}`) },
       onWarning: (message) => { ctx.logger.warn(message) },
+      pairsDir: this.resolved.pairsDir,
     })
     this.receipts = new PeerReceiptStore(this.resolved.receiptsPath, this.resolved.receiptLimit)
     this.inputReceipts = new PeerInputReceiptStore(
@@ -1193,6 +1198,7 @@ export class PeerService extends TypertRemoteService {
       } else if (routingRequested) {
         await this.applySessionRouting(sessionId, request)
       }
+      // oxlint-disable-next-line typescript/no-unnecessary-condition -- create may return without an id at runtime
       if (sessionId === undefined) throw new RemoteError('gateway/internal', 'session creation returned no id', {})
       await this.applySessionOptions(sessionId, request)
     } catch (error) {
@@ -1282,7 +1288,7 @@ export class PeerService extends TypertRemoteService {
       } catch { return false }
     }
     if (latch === undefined || latch.latch !== 'idle'
-      || latch.activeDescendants !== 0 || latch.descendantsExact !== true) return false
+      || latch.activeDescendants !== 0 || !latch.descendantsExact) return false
     const jobs = this.ctx.get('jobs') as {
       list?: (caller: SessionId) => readonly { status: string }[]
     } | undefined
@@ -1290,6 +1296,7 @@ export class PeerService extends TypertRemoteService {
     try {
       const rows = jobs.list(sessionId)
       if (!Array.isArray(rows)) return false
+      // oxlint-disable-next-line typescript/no-unsafe-member-access -- jobs seam is untyped here
       if (rows.some(job => job.status === 'running' || job.status === 'stopping')) return false
     } catch { return false }
     const agent = this.ctx.agents.get(sessionId)
@@ -1444,164 +1451,164 @@ export class PeerService extends TypertRemoteService {
     // and before any session side effect. Replays above never reserve again.
     const releaseSlot = await this.reserveWorkerSlot(pairing)
     try {
-    let created = true
-    let targetSessionId: SessionId
-    if (request.sessionId !== undefined) {
-      if (this.pairings.isSessionBoundToOtherAlias(pairing.alias, request.sessionId)) {
-        throw routingForbidden(
-          'session-adoption',
-          'requested sessionId belongs to another pairing alias',
-          request.sessionId,
-        )
-      }
-      if (!await this.sessionExists(request.sessionId)
-        || !this.pairings.isSessionBoundToAlias(pairing.alias, request.sessionId)) {
-        throw routingForbidden(
-          'session-adoption',
-          'this alias may only adopt sessions already bound to or created by it',
-          request.sessionId,
-        )
-      }
-      if (pairing.routing === undefined && routingRequested && pairing.allowModelChange !== true) {
-        throw new RemoteError(
-          'peer/forbidden',
-          'adopting an existing Session may not change its routing without allowModelChange',
-          { reason: 'model-change' },
-        )
-      }
-      created = false
-      targetSessionId = request.sessionId
-    } else {
-      targetSessionId = existing?.sessionId ?? deterministicCreateSessionId(pairing.alias, requestId)
-      if (this.pairings.isSessionBoundToOtherAlias(pairing.alias, targetSessionId)) {
-        throw routingForbidden(
-          'session-adoption',
-          'deterministic sessionId belongs to another pairing alias',
-          targetSessionId,
-        )
-      }
-      if (await this.sessionExists(targetSessionId)) {
-        if (freshOnly) {
-          throw new RemoteError(
-            'peer/forbidden',
-            'freshOnly pairing forbids reusing an existing session',
-            { reason: 'fresh-only-create' },
-          )
-        }
-        if (!this.pairings.isSessionBoundToAlias(pairing.alias, targetSessionId)) {
+      let created = true
+      let targetSessionId: SessionId
+      if (request.sessionId !== undefined) {
+        if (this.pairings.isSessionBoundToOtherAlias(pairing.alias, request.sessionId)) {
           throw routingForbidden(
             'session-adoption',
-            'deterministic sessionId collides with an unbound session',
-            targetSessionId,
+            'requested sessionId belongs to another pairing alias',
+            request.sessionId,
+          )
+        }
+        if (!await this.sessionExists(request.sessionId)
+        || !this.pairings.isSessionBoundToAlias(pairing.alias, request.sessionId)) {
+          throw routingForbidden(
+            'session-adoption',
+            'this alias may only adopt sessions already bound to or created by it',
+            request.sessionId,
+          )
+        }
+        if (pairing.routing === undefined && routingRequested && pairing.allowModelChange !== true) {
+          throw new RemoteError(
+            'peer/forbidden',
+            'adopting an existing Session may not change its routing without allowModelChange',
+            { reason: 'model-change' },
           )
         }
         created = false
-      } else if (freshOnly && this.pairings.isSessionBoundToAlias(pairing.alias, targetSessionId)) {
-        throw new RemoteError(
-          'peer/forbidden',
-          'freshOnly pairing forbids reusing a bound session',
-          { reason: 'fresh-only-create' },
+        targetSessionId = request.sessionId
+      } else {
+        targetSessionId = existing?.sessionId ?? deterministicCreateSessionId(pairing.alias, requestId)
+        if (this.pairings.isSessionBoundToOtherAlias(pairing.alias, targetSessionId)) {
+          throw routingForbidden(
+            'session-adoption',
+            'deterministic sessionId belongs to another pairing alias',
+            targetSessionId,
+          )
+        }
+        if (await this.sessionExists(targetSessionId)) {
+          if (freshOnly) {
+            throw new RemoteError(
+              'peer/forbidden',
+              'freshOnly pairing forbids reusing an existing session',
+              { reason: 'fresh-only-create' },
+            )
+          }
+          if (!this.pairings.isSessionBoundToAlias(pairing.alias, targetSessionId)) {
+            throw routingForbidden(
+              'session-adoption',
+              'deterministic sessionId collides with an unbound session',
+              targetSessionId,
+            )
+          }
+          created = false
+        } else if (freshOnly && this.pairings.isSessionBoundToAlias(pairing.alias, targetSessionId)) {
+          throw new RemoteError(
+            'peer/forbidden',
+            'freshOnly pairing forbids reusing a bound session',
+            { reason: 'fresh-only-create' },
+          )
+        }
+      }
+
+      try {
+        await this.inputReceipts.prepare({
+          kind: 'create',
+          alias: pairing.alias,
+          requestId,
+          payloadHash,
+          instanceId: this.instanceId,
+          sessionId: targetSessionId,
+          acceptedAt: Date.now(),
+        })
+      } catch (error) {
+        throw receiptUnavailableError(
+          'receipt-write-failed',
+          `unable to persist peer.create receipt: ${error instanceof Error ? error.message : String(error)}`,
+          error,
         )
       }
-    }
 
-    try {
-      await this.inputReceipts.prepare({
+      let profile: PeerProfileSummary | undefined
+      let diagnostics: PeerReadyDiagnostics | undefined
+      let sessionCreatedNow = false
+      let jobPersisted = false
+      try {
+        if (created) {
+          const createRequest: SessionCreateRequest = {
+            sessionId: targetSessionId,
+            ...createScope.workspaceId === undefined
+              ? {}
+              : { workspaceId: brandString<NonNullable<SessionCreateRequest['workspaceId']>>(createScope.workspaceId) },
+            ...createScope.cwd === undefined ? {} : { cwd: createScope.cwd },
+            ...createScope.agentPreset === undefined ? {} : { agentPreset: createScope.agentPreset },
+          }
+          targetSessionId = (await this.ctx.sessionController.create(createRequest)).sessionId
+          sessionCreatedNow = true
+        }
+        if (policySelection !== undefined) {
+          await this.applySelection(targetSessionId, policySelection)
+        } else if (routingRequested) {
+          await this.applySessionRouting(targetSessionId, request)
+        }
+        await this.applySessionOptions(targetSessionId, request)
+        if (pairing.worker !== undefined) {
+          ensureSessionExportDir(this.resolved.exportRoot, targetSessionId)
+        }
+        if (validatedJob !== undefined) {
+          await this.persistJobBinding(pairing.alias, targetSessionId, validatedJob, ceiling)
+          jobPersisted = true
+          profile = this.describeWorkerProfileOrThrow(targetSessionId)
+          diagnostics = this.describeWorkerDiagnostics(targetSessionId)
+        }
+      } catch (error) {
+        if (sessionCreatedNow) {
+          if (jobPersisted) {
+            await this.jobBindings.revoke(targetSessionId).catch(() => {
+              this.ctx.logger.warn('peer-api: unable to persist revocation of a failed worker create')
+            })
+          }
+          await this.disposeCreatedSession(targetSessionId)
+        }
+        if (!created || sessionCreatedNow || !(await this.sessionExistsSafe(targetSessionId))) {
+          await this.inputReceipts.abortPrepared('create', pairing.alias, requestId).catch(() => undefined)
+        }
+        throw createFailure(error, pairing.alias)
+      }
+
+      await this.pairings.bind(
+        pairing.alias,
+        pairing.peer,
+        targetSessionId,
+        ceiling === undefined ? {} : { maxTotalTokens: ceiling },
+      )
+      this.recordPeerAction(targetSessionId, { action: 'create', actor: participant, at: Date.now() })
+      await this.finalizeInputReceipt({
         kind: 'create',
         alias: pairing.alias,
         requestId,
         payloadHash,
         instanceId: this.instanceId,
         sessionId: targetSessionId,
-        acceptedAt: Date.now(),
+        created,
+        ...(profile === undefined ? {} : { profile }),
+        ...(diagnostics === undefined ? {} : { diagnostics }),
       })
-    } catch (error) {
-      throw receiptUnavailableError(
-        'receipt-write-failed',
-        `unable to persist peer.create receipt: ${error instanceof Error ? error.message : String(error)}`,
-        error,
-      )
-    }
-
-    let profile: PeerProfileSummary | undefined
-    let diagnostics: PeerReadyDiagnostics | undefined
-    let sessionCreatedNow = false
-    let jobPersisted = false
-    try {
-      if (created) {
-        const createRequest: SessionCreateRequest = {
+      return {
+        target: {
+          device: pairing.peer,
           sessionId: targetSessionId,
-          ...createScope.workspaceId === undefined
-            ? {}
-            : { workspaceId: brandString<NonNullable<SessionCreateRequest['workspaceId']>>(createScope.workspaceId) },
-          ...createScope.cwd === undefined ? {} : { cwd: createScope.cwd },
-          ...createScope.agentPreset === undefined ? {} : { agentPreset: createScope.agentPreset },
-        }
-        targetSessionId = (await this.ctx.sessionController.create(createRequest)).sessionId
-        sessionCreatedNow = true
+          exposure: pairing.exposure,
+          alias: pairing.alias,
+        },
+        created,
+        replayed: false,
+        payloadHash,
+        instanceId: this.instanceId,
+        ...(profile === undefined ? {} : { profile }),
+        ...(diagnostics === undefined ? {} : { diagnostics }),
       }
-      if (policySelection !== undefined) {
-        await this.applySelection(targetSessionId, policySelection)
-      } else if (routingRequested) {
-        await this.applySessionRouting(targetSessionId, request)
-      }
-      await this.applySessionOptions(targetSessionId, request)
-      if (pairing.worker !== undefined) {
-        ensureSessionExportDir(this.resolved.exportRoot, targetSessionId)
-      }
-      if (validatedJob !== undefined) {
-        await this.persistJobBinding(pairing.alias, targetSessionId, validatedJob, ceiling)
-        jobPersisted = true
-        profile = this.describeWorkerProfileOrThrow(targetSessionId)
-        diagnostics = this.describeWorkerDiagnostics(targetSessionId)
-      }
-    } catch (error) {
-      if (sessionCreatedNow) {
-        if (jobPersisted) {
-          await this.jobBindings.revoke(targetSessionId).catch(() => {
-            this.ctx.logger.warn('peer-api: unable to persist revocation of a failed worker create')
-          })
-        }
-        await this.disposeCreatedSession(targetSessionId)
-      }
-      if (!created || sessionCreatedNow || !(await this.sessionExistsSafe(targetSessionId))) {
-        await this.inputReceipts.abortPrepared('create', pairing.alias, requestId).catch(() => undefined)
-      }
-      throw createFailure(error, pairing.alias)
-    }
-
-    await this.pairings.bind(
-      pairing.alias,
-      pairing.peer,
-      targetSessionId,
-      ceiling === undefined ? {} : { maxTotalTokens: ceiling },
-    )
-    this.recordPeerAction(targetSessionId, { action: 'create', actor: participant, at: Date.now() })
-    await this.finalizeInputReceipt({
-      kind: 'create',
-      alias: pairing.alias,
-      requestId,
-      payloadHash,
-      instanceId: this.instanceId,
-      sessionId: targetSessionId,
-      created,
-      ...(profile === undefined ? {} : { profile }),
-      ...(diagnostics === undefined ? {} : { diagnostics }),
-    })
-    return {
-      target: {
-        device: pairing.peer,
-        sessionId: targetSessionId,
-        exposure: pairing.exposure,
-        alias: pairing.alias,
-      },
-      created,
-      replayed: false,
-      payloadHash,
-      instanceId: this.instanceId,
-      ...(profile === undefined ? {} : { profile }),
-      ...(diagnostics === undefined ? {} : { diagnostics }),
-    }
     } finally {
       releaseSlot?.()
     }
@@ -2038,8 +2045,8 @@ export class PeerService extends TypertRemoteService {
     }
     if (request.toolGroups !== undefined) {
       const control = this.ctx.get('toolGroupControl') as {
-        apply?: (agent: Agent, selection: { attach?: readonly string[], detach?: readonly string[] }) =>
-          Promise<{ readonly attached: readonly string[] } | undefined>
+        apply?: (agent: Agent, selection: { attach?: readonly string[]; detach?: readonly string[] }) =>
+        Promise<{ readonly attached: readonly string[] } | undefined>
       } | undefined
       if (control?.apply === undefined) {
         throw new RemoteError('peer/unavailable', 'this host has no tool-group control service', { reason: 'tool-groups-unavailable' })
@@ -2054,7 +2061,7 @@ export class PeerService extends TypertRemoteService {
       }
     }
     if (request.planMode === true) {
-      const planRoot = ((this.ctx as unknown as Record<symbol, object | undefined>)[Context.root] ?? this.ctx) as object
+      const planRoot = (this.ctx as unknown as Record<symbol, object | undefined>)[Context.root] ?? this.ctx
       const planRegistry = (globalThis as Record<symbol, unknown>)[Symbol.for('dsh.plan-mode.controllers')] as
         | WeakMap<object, { set: (agent: Agent, active: boolean) => 'committed' | 'queued' | 'cancelled' | 'noop' }>
         | undefined
@@ -2067,7 +2074,7 @@ export class PeerService extends TypertRemoteService {
     }
     if (request.systemAppend !== undefined || request.persona !== undefined) {
       const control = this.ctx.get('peerSessionContext') as {
-        apply?: (agent: Agent, fields: { systemAppend?: string, persona?: string }) => Promise<unknown>
+        apply?: (agent: Agent, fields: { systemAppend?: string; persona?: string }) => Promise<unknown>
       } | undefined
       if (control?.apply === undefined) {
         throw new RemoteError('peer/unavailable', 'this host has no per-session context service', { reason: 'session-context-unavailable' })
@@ -2128,7 +2135,7 @@ export class PeerService extends TypertRemoteService {
   /** Refuse a prompt if the live job tuple is not the one captured before awaits. */
   private assertAcceptedJob(
     resolved: ResolvedPeerPairing,
-    accepted: { readonly jobId: string, readonly fence: number, readonly expiresAt: number } | undefined,
+    accepted: { readonly jobId: string; readonly fence: number; readonly expiresAt: number } | undefined,
   ): void {
     if (resolved.pairing.worker === undefined) return
     const current = this.jobBindings.get(resolved.sessionId)
@@ -2858,10 +2865,15 @@ export class PeerService extends TypertRemoteService {
       : { ...observed, source: 'tokenUsage', scope: 'session' }
   }
 
-  private runningJobsOf(sessionId: SessionId): { runningJobs: PeerResultRunningJob[], runningJobsObserved: boolean } {
+  private runningJobsOf(sessionId: SessionId): { runningJobs: PeerResultRunningJob[]; runningJobsObserved: boolean } {
     const jobs = this.ctx.get('jobs') as {
       list?: (caller: SessionId) => readonly {
-        id: string, kind: string, label: string, status: string, progress?: string, startedAt: number,
+        id: string
+        kind: string
+        label: string
+        status: string
+        progress?: string
+        startedAt: number
       }[]
     } | undefined
     if (jobs?.list === undefined) return { runningJobs: [], runningJobsObserved: false }
@@ -3028,7 +3040,7 @@ export class PeerService extends TypertRemoteService {
     resultId: string,
     files: readonly ResultPresentedFile[],
     workspaceRoot: string | undefined,
-  ): { artifacts: PeerResultArtifact[], errors: PeerResultArtifactError[] } {
+  ): { artifacts: PeerResultArtifact[]; errors: PeerResultArtifactError[] } {
     if (files.length === 0) return { artifacts: [], errors: [] }
     mkdirSync(join(stage, 'present'), { recursive: true, mode: 0o700 })
     const artifacts: PeerResultArtifact[] = []
@@ -3218,7 +3230,7 @@ export class PeerService extends TypertRemoteService {
       const maxTexts = bounded(request.maxTexts, 20, 50)
       const maxChars = bounded(request.maxChars, 400, 2_000)
       const observation = await this.observe(resolved.sessionId)
-      const calls = new Map<string, { tool: string, label?: string, turn?: number, step?: number, at: number }>()
+      const calls = new Map<string, { tool: string; label?: string; turn?: number; step?: number; at: number }>()
       const tools: PeerProgressTool[] = []
       const texts: PeerProgressText[] = []
       let toSeq = 0
@@ -3266,11 +3278,12 @@ export class PeerService extends TypertRemoteService {
         if (event.type === 'assistant/message') {
           const message = data?.message as Record<string, unknown> | undefined
           const content = Array.isArray(message?.content) ? message.content : []
-          const text = content.map(block => {
+          const text = content.map((block) => {
             const part = block as Record<string, unknown>
             return part.type === 'text' && typeof part.text === 'string' ? part.text : ''
           }).join('\n')
           if (text.trim() === '') continue
+          // oxlint-disable-next-line typescript/no-misused-spread -- intentional code-point clipping
           const points = [...text.replace(/\s+/gu, ' ').trim()]
           const clipped = points.length > maxChars
           texts.push({
@@ -3300,7 +3313,7 @@ export class PeerService extends TypertRemoteService {
       const rawTodos = observation.projections?.todos
       const todosObserved = Array.isArray(rawTodos) || rawTodos === null
       const todos: PeerProgressTodo[] | null = Array.isArray(rawTodos)
-        ? rawTodos.flatMap(item => {
+        ? rawTodos.flatMap((item) => {
           const todo = item as Record<string, unknown>
           if (typeof todo.content !== 'string' || todo.content.trim() === '') return []
           if (todo.status !== 'pending' && todo.status !== 'in_progress' && todo.status !== 'completed') return []
@@ -3310,9 +3323,14 @@ export class PeerService extends TypertRemoteService {
       const agent = this.ctx.agents.get(resolved.sessionId)
       const goals = this.ctx.get('goals') as {
         get?: (agent: Agent) => {
-          id: string, revision: number, phase: PeerProgressGoal['phase'],
-          activation: PeerProgressGoal['activation'], roundsStarted: number, maxGoalRounds: number,
-          updatedAt: number, blockedReason?: { code: string, message: string },
+          id: string
+          revision: number
+          phase: PeerProgressGoal['phase']
+          activation: PeerProgressGoal['activation']
+          roundsStarted: number
+          maxGoalRounds: number
+          updatedAt: number
+          blockedReason?: { code: string; message: string }
         } | undefined
       } | undefined
       const liveGoal = agent === undefined ? undefined : goals?.get?.(agent)
@@ -3320,7 +3338,7 @@ export class PeerService extends TypertRemoteService {
       // when no live agent owns the resumed session yet. Activation is
       // process-local; without a live armed goal it is disarmed.
       const projected = (observation.projections as { goal?: {
-        goal?: { id: string, revision: number, phase: PeerProgressGoal['phase'], maxGoalRounds: number, blockedReason?: { code: string, message: string } }
+        goal?: { id: string; revision: number; phase: PeerProgressGoal['phase']; maxGoalRounds: number; blockedReason?: { code: string; message: string } }
         roundsStarted?: number
         updatedAt?: number
       } } | undefined)?.goal
@@ -3335,7 +3353,7 @@ export class PeerService extends TypertRemoteService {
         ...(projected.goal.blockedReason === undefined ? {} : { blockedReason: projected.goal.blockedReason }),
       })
       const goalRounds: PeerProgressGoalRound[] = []
-      let pendingRound: { goalId: string, revision: number, round: number } | undefined
+      let pendingRound: { goalId: string; revision: number; round: number } | undefined
       for (const event of observation.events) {
         const data = event.data as Record<string, unknown> | undefined
         if (event.type === 'user/message') {
@@ -3478,6 +3496,7 @@ export class PeerService extends TypertRemoteService {
     }
     const { resolved, auth } = this.authenticateTarget(request.target)
     return authenticatedContextStorage.run(auth, async () => {
+      // oxlint-disable-next-line typescript/no-deprecated -- wire compatibility
       const page = await this.ctx.sessionController.page({
         address: { kind: 'session', sessionId: resolved.sessionId },
         throughSeq: request.throughSeq,
@@ -3760,14 +3779,22 @@ export class PeerService extends TypertRemoteService {
     if (service === undefined) return undefined
     if (sessionId === undefined) {
       if (typeof service.describeComposition !== 'function') return undefined
-      const value = service.describeComposition() as { status?: unknown, composition?: unknown } | undefined
+      const value = service.describeComposition() as { status?: unknown; composition?: unknown } | undefined
       const composition = this.boundComposition(value?.composition)
       return composition === undefined ? undefined : { status: 'composition-only', composition }
     }
     if (typeof service.describeDetail !== 'function') return undefined
     const detail = service.describeDetail(sessionId) as {
-      status?: unknown, reason?: unknown, hash?: unknown, presetId?: unknown, configDigest?: unknown,
-      effectiveSurfaceDigest?: unknown, composition?: unknown, toolNames?: unknown, mcp?: unknown, settings?: unknown
+      status?: unknown
+      reason?: unknown
+      hash?: unknown
+      presetId?: unknown
+      configDigest?: unknown
+      effectiveSurfaceDigest?: unknown
+      composition?: unknown
+      toolNames?: unknown
+      mcp?: unknown
+      settings?: unknown
     } | undefined
     if (detail?.status === 'unavailable') {
       return { status: 'unavailable', reason: typeof detail.reason === 'string' ? detail.reason : 'identity-unavailable' }
@@ -3801,7 +3828,14 @@ export class PeerService extends TypertRemoteService {
     if (status === 'available') {
       if (typeof row.id !== 'string') return undefined
       const id = truncateWire(row.id, 128)
-      return { status, id: id.value, idTruncated: id.truncated, release: truncateWire(row.release, 64).value, bundles: bundles.values, bundlesTruncated: bundles.truncated }
+      return {
+        status,
+        id: id.value,
+        idTruncated: id.truncated,
+        release: truncateWire(row.release, 64).value,
+        bundles: bundles.values,
+        bundlesTruncated: bundles.truncated,
+      }
     }
     return {
       status, release: truncateWire(row.release, 64).value, bundles: bundles.values, bundlesTruncated: bundles.truncated,
@@ -3820,7 +3854,7 @@ export class PeerService extends TypertRemoteService {
       }
     }
     const configured = Array.isArray(row.configured) ? row.configured : []
-    const rows = configured.slice(0, 64).flatMap(item => {
+    const rows = configured.slice(0, 64).flatMap((item) => {
       if (item === null || typeof item !== 'object') return []
       const server = item as Record<string, unknown>
       if (typeof server.name !== 'string' || typeof server.configured !== 'boolean'
@@ -3842,7 +3876,7 @@ export class PeerService extends TypertRemoteService {
       return { status: 'unavailable', ...(typeof row.reason === 'string' ? { reason: row.reason } : {}) }
     }
     const namespaces = Array.isArray(row.namespaces) ? row.namespaces : []
-    const rows = namespaces.slice(0, 64).flatMap(item => {
+    const rows = namespaces.slice(0, 64).flatMap((item) => {
       if (item === null || typeof item !== 'object') return []
       const ns = item as Record<string, unknown>
       return typeof ns.ns === 'string' && typeof ns.revision === 'number'
@@ -4244,7 +4278,7 @@ export class PeerService extends TypertRemoteService {
     readonly queued?: boolean
     readonly mode?: 'queue' | 'steer'
     readonly hopCount?: number
-    readonly job?: { readonly jobId: string, readonly fence: number, readonly expiresAt: number }
+    readonly job?: { readonly jobId: string; readonly fence: number; readonly expiresAt: number }
     readonly jobObserved?: boolean
   }): Promise<void> {
     try {
@@ -4564,6 +4598,7 @@ function resolveCanonicalPath(targetPath: string): string {
 function validateSessionOptions(request: PeerCreateRequest): void {
   const groups = request.toolGroups
   if (groups !== undefined) {
+    // oxlint-disable-next-line typescript/no-unnecessary-condition -- wire value may be null despite the type
     if (typeof groups !== 'object' || groups === null || Array.isArray(groups)) {
       throw new RemoteError('gateway/bad-request', 'toolGroups must be an object', {})
     }
@@ -4732,7 +4767,7 @@ function resultIdFor(alias: string, sessionId: string, requestId: string, payloa
 }
 
 /** Bound string names with explicit truncation rather than clipping silently. */
-function boundStrings(value: unknown, max: number, maxLength: number): { values: string[], truncated: boolean } {
+function boundStrings(value: unknown, max: number, maxLength: number): { values: string[]; truncated: boolean } {
   if (!Array.isArray(value)) return { values: [], truncated: false }
   const names = value.filter((item): item is string => typeof item === 'string')
   const values = names.slice(0, max).map(name => truncateWire(name, maxLength).value)
@@ -4740,7 +4775,7 @@ function boundStrings(value: unknown, max: number, maxLength: number): { values:
 }
 
 /** Truncate one bounded wire name with an explicit flag. */
-function truncateWire(value: string, max: number): { value: string, truncated: boolean } {
+function truncateWire(value: string, max: number): { value: string; truncated: boolean } {
   return value.length <= max
     ? { value, truncated: false }
     : { value: value.slice(0, max), truncated: true }

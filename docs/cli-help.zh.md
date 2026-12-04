@@ -43,6 +43,8 @@ Open the terminal UI when run with no command. Commands:
   restart <command>     restart the Web service safely (--after-turn, --now, --cancel)
   tailscale <command>   expose the Web UI over the tailnet: status (default),
                         serve [--port N], stop, restart, repair, url
+  connections <command> pair devices: status, invite, join <code>, pending,
+                        accept <id>, deny <id>, list, remove <device>, rename <device> <name>, rekey <device>
   plugin --profile <name> <pnpm args...>
                         manage a profile's plugin dependencies
   -V, --version         print the version

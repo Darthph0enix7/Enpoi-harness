@@ -6,6 +6,62 @@
  */
 
 export {
+  ConnectionsService,
+  Config as ConnectionsConfigSchema,
+  apply as applyConnections,
+  enqueueConnectionCommand,
+} from './connections/service.ts'
+export type { ConnectionsStatus, ConnectionsPairsView } from './connections/contract.ts'
+export {
+  INVITE_PREFIX,
+  INVITE_TTL_MS,
+  ReplayWindow,
+  SEAL_VERSION,
+  decodeInvite,
+  derivePairSecrets,
+  encodeInvite,
+  fingerprint,
+  generateDeviceKeys,
+  open,
+  rankEndpoints,
+  safeEqualToken,
+  seal,
+  signWithIdentity,
+  verifyWithIdentity,
+  type DeviceKeys,
+  type PairSecrets,
+  type PublicKeys,
+} from './connections/crypto.ts'
+export {
+  PairStore,
+  JOIN_TTL_MS,
+  MAX_INVITE_TTL_MS,
+  joinProofData,
+  type AcceptedJoin,
+  type InvitePayload,
+  type PairView,
+} from './connections/store.ts'
+export {
+  buildSealedRequest,
+  isSealedRequest,
+  openSealedResponse,
+  prepareSealedRequest,
+  SEALED_HEADER,
+  SEALED_PAIR_HEADER,
+} from './connections/transport.ts'
+export {
+  defaultConnectionsDir,
+  defaultIdentityPath,
+  ensureIdentity,
+  identityPublicKeys,
+  isDeviceId,
+  readIdentity,
+  sanitizeName,
+  uniqueAlias,
+  writeIdentity,
+  type DeviceIdentity,
+} from './connections/identity.ts'
+export {
   DEFAULT_HARNESS_VERSION,
   PEER_METHODS_DIGEST,
   PEER_PROTOCOL_VERSION,

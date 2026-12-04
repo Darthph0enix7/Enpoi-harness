@@ -4,6 +4,7 @@ import type { SettingsSectionOwnerProps } from '@deepseek-ai/dsh-client-ui-setti
 import type { RemoteConnectionFace } from './remote-connection-controller.ts'
 import type { LoginLinkFace } from './login-link-controller.ts'
 import type { PairingInjected } from './PairingRequests.tsx'
+import type { ConnectionsPairsFace } from './connections-controller.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
@@ -28,7 +29,18 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       kind: 'list'
       scope: 'root'
       owner: SettingsSectionOwnerProps
-      inject: RemoteConnectionFace & LoginLinkFace & PairingInjected
+      inject: RemoteConnectionFace & LoginLinkFace & PairingInjected & ConnectionsPairsFace
+    }
+    /**
+     * Paired-device panel for the Connections page. The p1 Connections page
+     * declares this seat; until then the same panel is appended to the Remote
+     * connection settings section above.
+     */
+    'settings.connections.pairs': {
+      kind: 'list'
+      scope: 'root'
+      owner: SettingsSectionOwnerProps
+      inject: ConnectionsPairsFace
     }
   }
 }
@@ -38,3 +50,6 @@ export type RemoteConnectionContentProps = PropsRuntime<'settings.remoteConnecti
 
 /** Shared login and owner-gated pairing state, actions, and settings close action supplied to appended options. */
 export type RemoteConnectionExtensionProps = PropsRuntime<'settings.remoteConnection.extensions'>
+
+/** Props for the paired-device panel (also used by a p1 Connections page). */
+export type ConnectionsPairsProps = PropsRuntime<'settings.connections.pairs'>
