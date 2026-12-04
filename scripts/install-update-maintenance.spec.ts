@@ -346,6 +346,25 @@ profile_install; printf 'rc=%s\n' "$?"
     const logged = readFileSync(capture, 'utf8')
     expect(logged).toContain(`--store-dir ${prefix}/.pnpm-store`)
     expect(logged).toContain(`STORE_ENV=${prefix}/.pnpm-store`)
+    // Runtime closure only: devDependencies (vitest/esbuild/@types) never ship.
+    expect(logged).toContain('--prod')
+  })
+
+  it('reuses a compatible ambient pnpm instead of creating a second copy', () => {
+    const root = scratch()
+    const home = join(root, 'home')
+    const prefix = join(root, 'prefix')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(prefix, { recursive: true })
+    write(root, 'pnpm', '#!/bin/sh\nprintf "11.28.5\\n"\n', 0o755)
+    write(prefix, 'harness/2/package.json', '{"packageManager":"pnpm@11.28.5"}\n')
+    const result = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; DSH_HOME="$HOME_DIR"; PROFILE=web; NODE="$NODE_BIN"; HARNESS="$PREFIX/harness/2"
+mkdir -p "$PREFIX/bin"
+PATH="$AMBIENT_DIR:$PATH"
+setup_pnpm; printf 'rc=%s PNPM=[%s] SECOND=%s\n' "$?" "$PNPM" "$([ -e "$PREFIX/bin/pnpm" ] && printf yes || printf no)"
+`, { PREFIX_DIR: prefix, HOME_DIR: home, NODE_BIN: process.execPath, AMBIENT_DIR: root })
+    expect(result.stdout).toContain(`rc=0 PNPM=[${join(root, 'pnpm')}] SECOND=no`)
   })
 
   it('setup_pnpm keeps the store in the prefix without activating when pinned off', () => {
@@ -360,6 +379,106 @@ DSH_PNPM_PIN=0
 setup_pnpm; printf 'rc=%s PNPM=[%s] STORE=[%s] ENV=[%s]\n' "$?" "$PNPM" "$PNPM_STORE_DIR" "$npm_config_store_dir"
 `, { PREFIX_DIR: prefix, HOME_DIR: home, NODE_BIN: process.execPath })
     expect(result.stdout).toContain(`rc=0 PNPM=[${prefix}/bin/pnpm] STORE=[${prefix}/.pnpm-store] ENV=[${prefix}/.pnpm-store]`)
+  })
+})
+
+describe.skipIf(win32)('install cwd, pnpm probe, profile closure and the Web opener', () => {
+  it('moves off a cwd inside the prefix before the prefix is replaced', () => {
+    const root = scratch()
+    const home = join(root, 'home')
+    const prefix = join(root, 'prefix')
+    mkdirSync(home, { recursive: true })
+    write(prefix, 'sub/keep', 'x\n')
+    const result = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; DSH_HOME="$HOME_DIR"; export HOME="$HOME_DIR"
+cd "$PREFIX/sub"
+rm -rf "$PREFIX"
+ensure_safe_cwd
+printf 'CWD=%s\n' "$(pwd -P)"
+`, { PREFIX_DIR: prefix, HOME_DIR: home })
+    expect(result.stdout).toContain(`CWD=${home}`)
+  })
+
+  it('moves off a deleted cwd', () => {
+    const root = scratch()
+    const home = join(root, 'home')
+    const prefix = join(root, 'prefix')
+    mkdirSync(home, { recursive: true })
+    write(prefix, 'gone/keep', 'x\n')
+    const result = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; DSH_HOME="$HOME_DIR"; export HOME="$HOME_DIR"
+mkdir -p "$PREFIX/gone"
+cd "$PREFIX/gone"
+rm -rf "$PREFIX"
+ensure_safe_cwd
+printf 'CWD=%s\n' "$(pwd -P)"
+`, { PREFIX_DIR: prefix, HOME_DIR: home })
+    expect(result.stdout).toContain(`CWD=${home}`)
+  })
+
+  it('reads a pnpm version and never renders "?" when the probe fails', () => {
+    const root = scratch()
+    const home = join(root, 'home')
+    const prefix = join(root, 'prefix')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(prefix, { recursive: true })
+    const good = write(root, 'pnpm-good', '#!/bin/sh\nprintf "11.28.5\\n"\n', 0o755)
+    const bad = write(root, 'pnpm-bad', '#!/bin/sh\nprintf "noise\\n"\nexit 7\n', 0o755)
+    const result = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; DSH_HOME="$HOME_DIR"; NODE="$NODE_BIN"
+printf 'GOOD=[%s]\n' "$(pnpm_version "$GOOD")"
+if pnpm_version "$BAD" >/dev/null; then printf 'BAD=found\n'; else printf 'BAD=none\n'; fi
+PNPM="$BAD"; PNPM_PIN=9.9.9
+printf 'DISP=[%s]\n' "$(_pnpm_display_version)"
+PNPM="$BAD"; PNPM_PIN=""
+printf 'DISP2=[%s]\n' "$(_pnpm_display_version)"
+`, { PREFIX_DIR: prefix, HOME_DIR: home, NODE_BIN: process.execPath, GOOD: good, BAD: bad })
+    expect(result.stdout).toContain('GOOD=[11.28.5]')
+    expect(result.stdout).toContain('BAD=none')
+    expect(result.stdout).toContain('DISP=[9.9.9]')
+    expect(result.stdout).not.toContain('DISP2=[?]')
+    expect(result.stdout).toContain('DISP2=[unknown')
+  })
+
+  it('opens the tokenized URL dsh web recorded and rejects a stale record', () => {
+    const root = scratch()
+    const home = join(root, 'home')
+    const prefix = join(root, 'prefix')
+    mkdirSync(join(home, 'state'), { recursive: true })
+    mkdirSync(prefix, { recursive: true })
+    const result = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; DSH_HOME="$HOME_DIR"; NODE="$NODE_BIN"
+web_ready() { return 0; }
+printf '%s\n' '{"url":"http://127.0.0.1:3191/?token=abc123","host":"127.0.0.1","port":3191,"pid":'$$'}' > "$DSH_HOME/state/web-url.json"
+printf 'URL=[%s]\n' "$(web_state_open_url)"
+printf '%s\n' '{"url":"http://127.0.0.1:3191/?token=abc123","host":"127.0.0.1","port":3191,"pid":999999}' > "$DSH_HOME/state/web-url.json"
+if web_state_open_url >/dev/null; then printf 'STALE=found\n'; else printf 'STALE=none\n'; fi
+`, { PREFIX_DIR: prefix, HOME_DIR: home, NODE_BIN: process.execPath })
+    expect(result.stdout).toContain('URL=[http://127.0.0.1:3191/?token=abc123]')
+    expect(result.stdout).toContain('STALE=none')
+  })
+
+  it('installs the profile closure without devDependencies and strips the legacy rebrand hook', () => {
+    const root = scratch()
+    const home = join(root, 'home')
+    const prefix = join(root, 'prefix')
+    const capture = join(root, 'pnpm.log')
+    const profile = join(home, 'profiles/web')
+    mkdirSync(profile, { recursive: true })
+    write(profile, 'package.json', `${JSON.stringify({ name: 'web', scripts: { postinstall: 'node scripts/dsh-rebrand.mjs', test: 'vitest' } })}\n`)
+    write(profile, 'pnpm-lock.yaml', 'lockfileVersion: 9\n')
+    write(profile, 'pnpm-workspace.yaml', 'packages:\n  - .\n')
+    write(root, 'pnpm-stub', '#!/bin/sh\nprintf "ARGS=%s\\n" "$*" >> "$CAPTURE"\nexit 0\n', 0o755)
+    const result = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; DSH_HOME="$HOME_DIR"; NODE="$NODE_BIN"; PROFILE=web
+PROFILE_SOURCE="$PREFIX/harness/2/profile/web"
+PNPM="$PNPM_STUB"; CAPTURE="$CAPTURE"; export CAPTURE
+profile_install; printf 'rc=%s\n' "$?"
+if grep -q 'postinstall' "$DSH_HOME/profiles/web/package.json"; then printf 'HOOK=present\n'; else printf 'HOOK=stripped\n'; fi
+`, { PREFIX_DIR: prefix, HOME_DIR: home, NODE_BIN: process.execPath, PNPM_STUB: join(root, 'pnpm-stub'), CAPTURE: capture })
+    expect(result.stdout).toContain('rc=0')
+    expect(result.stdout).toContain('HOOK=stripped')
+    expect(readFileSync(capture, 'utf8')).toContain('--prod')
   })
 })
 

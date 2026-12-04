@@ -87,6 +87,7 @@ function mount(options: MountOptions = {}) {
     set,
   }
   const writeSettings = vi.fn<ModelsOperations['writeSettings']>(async () => ({ kind: 'written' as const, view: VIEW }))
+  const removeCredential = vi.fn<ModelsOperations['removeCredential']>(async () => undefined)
   const readStatus = vi.fn<WebSetupOperations['status']>(
     options.readStatus ?? (async () => ({ kind: 'status' as const, status: options.webStatus ?? WEB_STATUS })),
   )
@@ -99,7 +100,7 @@ function mount(options: MountOptions = {}) {
   const operations: ModelsOperations = {
     describeCredential: async () => undefined,
     storeCredential: async () => undefined,
-    removeCredential: async () => undefined,
+    removeCredential,
     writeSettings,
     discoverModels: async () => ({ kind: 'found', models: [] }),
     webSetup: { status: readStatus, validateProvider, applySetup },
@@ -140,7 +141,7 @@ function mount(options: MountOptions = {}) {
   return {
     ...render(<WelcomeWizard {...props} />),
     store, analysis, operations: writeSettings, set, complete,
-    readStatus, validateProvider, applySetup, modelsStore,
+    readStatus, validateProvider, applySetup, removeCredential, modelsStore,
   }
 }
 
@@ -666,6 +667,59 @@ describe('WelcomeWizard web step', () => {
       fetch: { provider: 'http' },
       toolToggles: { search: true, fetch: true },
     })
+  })
+
+  it('re-reads a verified key as configured after Back then Next', async () => {
+    // The host persists the verified candidate (search still off); a later
+    // status read must then report the credential configured.
+    let configured = false
+    const readStatus = vi.fn<WebSetupOperations['status']>(async () => ({
+      kind: 'status' as const,
+      status: {
+        ...WEB_STATUS,
+        searchProvider: configured ? 'exa' : null,
+        credentials: { EXA_API_KEY: { configured, writable: true } },
+      },
+    }))
+    const apply = vi.fn<WebSetupOperations['applySetup']>(async () => {
+      configured = true
+      return { kind: 'applied' as const, applied: [], pendingRestart: null }
+    })
+    const h = mount({ readStatus, apply })
+    await gotoWeb()
+    fireEvent.change(document.querySelector('[data-wiz-web-key]')!, { target: { value: 'sk-exa-live' } })
+    fireEvent.click(screen.getByRole('button', { name: zh.wizWebVerify }))
+    await screen.findByText(zh.wizWebValidated.replace('{latency}', '42'))
+    // Verify stores the candidate but does not enable search.
+    expect(h.applySetup).toHaveBeenCalledWith({
+      search: { provider: 'exa', apiKey: 'sk-exa-live' },
+      fetch: { provider: 'http' },
+      toolToggles: { search: false, fetch: true },
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: zh.wizBack }))
+    await screen.findByText(zh.wizProviderHeading)
+    fireEvent.click(screen.getByRole('button', { name: zh.wizContinue }))
+    await screen.findByText(zh.wizWebLead)
+    const input = document.querySelector('[data-wiz-web-key]') as HTMLInputElement
+    expect(input.value).toBe('')
+    expect(input.placeholder).toBe(zh.keyStored)
+    expect(document.querySelector('[data-wiz-web-warning]')).toBeNull()
+    expect(document.querySelector('[data-wiz-web-remove-key]')).not.toBeNull()
+  })
+
+  it('offers Remove for a stored writable key and unsets it', async () => {
+    const h = mount({
+      webStatus: {
+        ...WEB_STATUS,
+        searchProvider: 'exa',
+        credentials: { EXA_API_KEY: { configured: true, writable: true } },
+      },
+    })
+    await gotoWeb()
+    await screen.findByRole('combobox', { name: zh.wizWebSelectLabel })
+    fireEvent.click(document.querySelector('[data-wiz-web-remove-key]')!)
+    expect(h.removeCredential).toHaveBeenCalledWith('EXA_API_KEY')
   })
 
   it('blocks an invalid key with Retry and Save anyway, storing it with search off', async () => {
