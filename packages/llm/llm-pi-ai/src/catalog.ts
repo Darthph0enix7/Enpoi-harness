@@ -60,6 +60,40 @@ import type {
 const NO_COST: ModelCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
 
 /**
+ * Largest share of a model's window a configured output cap may reserve before
+ * it stops reading as a request budget. An output capability can legitimately
+ * fill the window (discovered free models advertise 90%+), and persisting that
+ * capability into a model entry must not turn every request into a reservation
+ * that leaves the prompt almost nothing. Above this share the value sizes the
+ * model only; the request cap falls back to the route's own bounded default.
+ */
+const MAX_REQUEST_CAP_WINDOW_RATIO = 0.25
+
+/**
+ * Resolve the per-request output cap a configured model entry chooses.
+ *
+ * A small explicit cap is a deployment decision and survives untouched. A cap
+ * that consumes most of the window is indistinguishable from the model's output
+ * capability, so it is bounded by both the route's `defaultMaxTokens` and a
+ * quarter of the window. This keeps adapter-default requests from reserving the
+ * model's full completion capability and collapsing compaction pressure.
+ *
+ * The persisted model entry is the origin: provider sync writes the discovered
+ * output capability into `models[].maxTokens`, which `resolveRouteModels` would
+ * otherwise treat as an explicit request cap. Keeping the capability on the
+ * pi-ai model (for sizing and display) while bounding this seam preserves both
+ * roles instead of dropping the capability from the stored route.
+ * @param capability - output capability the entry or override declared.
+ * @param contextWindow - resolved combined window for the same model.
+ * @param routeDefault - the route's configured request default.
+ * @returns the bounded per-request cap.
+ */
+function requestCapTokens(capability: number, contextWindow: number, routeDefault: number): number {
+  const ceiling = Math.max(1, Math.min(routeDefault, Math.floor(contextWindow * MAX_REQUEST_CAP_WINDOW_RATIO)))
+  return Math.min(capability, ceiling)
+}
+
+/**
  * pi-ai's own request modalities. The `Record` key type is the upstream drift
  * gate: a pi-ai upgrade that adds or removes a wire modality fails compilation
  * here naming the drifted key, instead of silently changing what can reach a
@@ -1280,9 +1314,13 @@ export function resolveRouteModels(
     }
     // Only an explicit entry or override chooses a request cap. A discovered
     // listing's output capability sizes the model and stops there, exactly as
-    // an installed catalog value does.
+    // an installed catalog value does. An explicit cap is still bounded so a
+    // persisted capability cannot reserve most of the window on every request.
     if (profile.maxTokens !== undefined && entry.source !== 'discovered') {
-      configuredMaxTokens.set(profile.id, profile.maxTokens)
+      configuredMaxTokens.set(
+        profile.id,
+        requestCapTokens(profile.maxTokens, contextWindow, request.defaultMaxTokens),
+      )
     }
     const resolvedInput = declaredInput(profile.input) ?? base?.input ?? request.defaultInput
     const nativeFileInputs = resolveNativeFileInputs(provider, profile, api)
