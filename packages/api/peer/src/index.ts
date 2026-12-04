@@ -12,7 +12,8 @@ export {
   enqueueConnectionCommand,
 } from './connections/service.ts'
 export { ConnectionsSyncEngine } from './connections/sync/engine.ts'
-export type { SyncCredentials, SyncEngineDeps, SyncPathOp, SyncSettings } from './connections/sync/engine.ts'
+export type { SyncBundles, SyncBundle, SyncCredentials, SyncEngineDeps, SyncPathOp, SyncSettings } from './connections/sync/engine.ts'
+export { GENERAL_SETTINGS_NAMESPACES } from './connections/sync/engine.ts'
 export { SyncStateStore, syncStatePath } from './connections/sync/state.ts'
 export {
   SYNC_CATEGORIES,

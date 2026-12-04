@@ -189,6 +189,15 @@ export type ConnectionsSyncCategory =
   | 'groups'
   | 'catalog'
   | 'default-model'
+  | 'skills'
+  | 'plugins'
+  | 'mcp'
+  | 'roles'
+  | 'councils'
+  | 'presets'
+  | 'tool-groups'
+  | 'permissions'
+  | 'settings'
 
 /** Per-pair, per-category direction. */
 export type ConnectionsSyncMode = 'off' | 'send' | 'receive' | 'both'
@@ -216,6 +225,7 @@ export interface ConnectionsSyncPair {
   readonly name: string
   readonly modes: Record<ConnectionsSyncCategory, ConnectionsSyncMode>
   readonly withKeys: boolean
+  readonly withGrants: boolean
   readonly pins: readonly string[]
   readonly conflicts: number
   readonly pending: number
@@ -258,6 +268,7 @@ export interface ConnectionsSyncRemote {
   status(): Promise<ConnectionsSyncStatus>
   setMode(request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode }): Promise<ConnectionsSyncStatus>
   setKeys(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>
+  setGrants(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>
   pin(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<readonly ConnectionsSyncPin[]>
   unpin(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<readonly ConnectionsSyncPin[]>
   pins(): Promise<readonly ConnectionsSyncPin[]>

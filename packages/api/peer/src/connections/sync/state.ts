@@ -26,7 +26,7 @@ export function syncStatePath(connectionsDir: string): string {
 
 /** Empty pair state. */
 export function emptyPairState(): SyncPairState {
-  return { modes: defaultModes(), withKeys: false, items: {}, conflicts: [], pending: [] }
+  return { modes: defaultModes(), withKeys: false, withGrants: false, items: {}, conflicts: [], pending: [] }
 }
 
 function normalizePair(value: unknown): SyncPairState {
@@ -43,6 +43,7 @@ function normalizePair(value: unknown): SyncPairState {
   return {
     modes,
     withKeys: record.withKeys === true,
+    withGrants: record.withGrants === true,
     items: record.items !== null && typeof record.items === 'object' && !Array.isArray(record.items)
       ? record.items as SyncPairState['items']
       : {},

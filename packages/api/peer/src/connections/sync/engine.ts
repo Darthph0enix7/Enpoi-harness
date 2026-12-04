@@ -21,11 +21,14 @@
  */
 
 import type { CredentialRecord } from '@deepseek-ai/dsh-credentials'
+import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { PeerClient } from '../../client.ts'
 import type { PeerDeviceName } from '../../types.ts'
 import { open, seal, type SealedEnvelope } from '../crypto.ts'
 import type { PairStore, PairView } from '../store.ts'
 import { SyncStateStore } from './state.ts'
+import { deleteSkillTree, readSkillTrees, writeSkillTree, type SkillRoots, type SkillTreeValue } from './skills.ts'
 import {
   defaultModes,
   SYNC_CATEGORIES,
@@ -93,15 +96,49 @@ export interface SyncEngineDeps {
   readonly pullIntervalMs?: number
   /** Start periodic pulls immediately; tests disable it. */
   readonly autoStart?: boolean
+  /** Roots scanned for the skills category; defaults to `$DSH_HOME/skills` when omitted. */
+  readonly skills?: SkillRoots
+  /** Receiver root for an applied skill tree; defaults to `$DSH_HOME/skills`. */
+  readonly skillsRoot?: string
+  /** Plugin/bundle manifest seam; a receiver installs asynchronously through it. */
+  readonly bundles?: () => SyncBundles | undefined
+  /** Test seam: command existence lookup for device-local MCP servers. */
+  readonly commandExists?: (command: string) => boolean
+}
+
+/** Stable bundle facts the plugin-manager service exposes. */
+export interface SyncBundle {
+  readonly name: string
+  readonly version?: string
+  readonly source?: string
+  readonly enabled: boolean
+  readonly installed: boolean
+}
+
+/** The plugin-manager slice the plugins category uses. */
+export interface SyncBundles {
+  listBundles(): Promise<readonly SyncBundle[]>
+  installBundle(spec: string, options?: { readonly enabled?: boolean }): Promise<unknown>
+  setBundleEnabled(name: string, enabled: boolean): Promise<unknown>
 }
 
 const PROVIDER_NS = 'llm-pi-ai'
 const ORCH_NS = 'enpoi-orchestration'
 const WEB_NS = 'web'
 const DEFAULT_MODEL_NS = 'agent-default-model'
+const PRESET_NS = 'agent-presets'
 const KEY_SCOPE = 'llm-pi-ai'
 const KEY_AAD = 'enpoi-sync-key:v1'
-const SETTINGS_TRIGGERS = new Set([PROVIDER_NS, ORCH_NS, WEB_NS, DEFAULT_MODEL_NS])
+/** User-facing namespaces the settings category mirrors; device/config surfaces are excluded. */
+export const GENERAL_SETTINGS_NAMESPACES = [
+  'ui-settings-general', 'ui-settings-models', 'ui-theme', 'skin-background', 'skin-wallpaper',
+  'dsh-better-sidebar', 'task-board',
+] as const
+/** Fields never mirrored by the settings category even inside an allowed namespace. */
+const DEVICE_FIELD = /(listener|remote|paths?|terminal|tui|device|workspace|cwd|port|host)/iu
+/** Header names treated as secrets; they travel only when the pair enables keys. */
+const SECRET_HEADER = /(authorization|api[-_]?key|token|secret|cookie|password)/iu
+const SETTINGS_TRIGGERS = new Set([PROVIDER_NS, ORCH_NS, WEB_NS, DEFAULT_MODEL_NS, PRESET_NS, ...GENERAL_SETTINGS_NAMESPACES])
 
 /** Outcome of one incoming item. */
 type ReceiveOutcome = 'applied' | 'ignored' | 'pinned' | 'conflict' | 'pending'
@@ -141,7 +178,11 @@ export class ConnectionsSyncEngine {
   /** Start periodic pulls and the initial pull. Safe to call once. */
   start(): void {
     if (this.timer !== undefined || this.deps.autoStart === false) return
-    this.timer = setInterval(() => { void this.pullAll() }, this.pullMs)
+    this.timer = setInterval(() => {
+      // Skills and bundle manifests have no settings event; a periodic
+      // pull-then-push catches file changes on both sides.
+      void this.pullAll().then(() => this.pushAll())
+    }, this.pullMs)
     this.timer.unref?.()
     // Pull on connect: a running Host learns about an already-paired peer.
     void this.pullAll()
@@ -175,6 +216,9 @@ export class ConnectionsSyncEngine {
 
   private schedulePush(): void {
     if (this.disposed) return
+    // Tests drive pull/push manually (`autoStart: false`); a background timer
+    // would race the awaited `syncNow` and advance vectors out of order.
+    if (this.deps.autoStart === false) return
     if (this.pushTimer !== undefined) clearTimeout(this.pushTimer)
     this.pushTimer = setTimeout(() => {
       this.pushTimer = undefined
@@ -196,6 +240,7 @@ export class ConnectionsSyncEngine {
         name: pair.name,
         modes: { ...state.modes },
         withKeys: state.withKeys,
+        withGrants: state.withGrants === true,
         pins: pinKeys,
         conflicts: state.conflicts.length,
         pending: state.pending.length,
@@ -225,6 +270,16 @@ export class ConnectionsSyncEngine {
       this.log(document, 'warn', `${enabled ? 'enabled' : 'disabled'} provider keys for ${deviceId}`)
     })
     if (enabled) this.schedulePush()
+  }
+
+  /** Enable/disable standing permission grants for one pair. */
+  async setGrants(deviceId: string, enabled: boolean): Promise<void> {
+    await this.state.transact((document) => {
+      const state = ensurePair(document, deviceId)
+      state.withGrants = enabled
+      this.log(document, 'warn', `${enabled ? 'enabled' : 'disabled'} standing grants for ${deviceId}`)
+    })
+    this.schedulePush()
   }
 
   /** Pin one item locally ("this device only"). */
@@ -291,7 +346,7 @@ export class ConnectionsSyncEngine {
         }
         this.log(document, 'info', `conflict ${conflictIdValue}: kept mine`)
       } else if (choice === 'theirs') {
-        await this.applyValue(conflict.category, conflict.itemId, conflict.theirs)
+        await this.applyValue(conflict.category, conflict.itemId, conflict.theirs, state)
         state.items[key] = {
           hash: hashValue(conflict.theirs),
           vector: nextVector(document, mergeVectors(stored?.vector ?? {}, conflict.theirsVector)),
@@ -303,7 +358,7 @@ export class ConnectionsSyncEngine {
           throw new Error('keep-both is only meaningful for providers and model groups')
         }
         const itemId = await this.bothItemId(conflict.category, conflict.itemId, deviceId)
-        await this.applyValue(conflict.category, itemId, conflict.theirs)
+        await this.applyValue(conflict.category, itemId, conflict.theirs, state)
         state.items[itemKey(conflict.category, itemId)] = {
           hash: hashValue(conflict.theirs),
           vector: nextVector(document, conflict.theirsVector),
@@ -345,7 +400,7 @@ export class ConnectionsSyncEngine {
       const pending = state.pending[index] as SyncPendingDeletion
       document.pins[itemKey(pending.category, pending.itemId)] = true
       const key = itemKey(pending.category, pending.itemId)
-      const current = await this.readValue(pending.category, pending.itemId)
+      const current = await this.readValue(pending.category, pending.itemId, state)
       state.items[key] = {
         hash: hashValue(current),
         vector: nextVector(document, mergeVectors(state.items[key]?.vector ?? {}, pending.vector)),
@@ -391,14 +446,17 @@ export class ConnectionsSyncEngine {
 
   // ── Peer methods (called by PeerService after bearer auth) ───────────────
 
-  /** Serve `syncManifest`: hashes/vectors per category (never values). */
+  /**
+   * Serve `syncManifest`: hashes/vectors per category (never values).
+   *
+   * The scan runs on a detached copy of the persisted document, so a manifest
+   * read never writes the state file. Only a pull/push commit persists the
+   * scanned metadata.
+   */
   async serveManifest(callerDeviceId: string): Promise<SyncManifest> {
-    await this.state.transact(async (document) => {
-      const state = ensurePair(document, callerDeviceId)
-      await this.scanLocal(document, state)
-    })
-    const document = this.state.load()
-    const state = document.pairs[callerDeviceId] ?? emptyPair()
+    const document = structuredClone(this.state.load())
+    const state = ensurePair(document, callerDeviceId)
+    await this.scanLocal(document, state)
     const categories: SyncManifestCategory[] = []
     for (const category of SYNC_CATEGORIES) {
       if (category === 'provider-keys' && !state.withKeys) continue
@@ -406,6 +464,7 @@ export class ConnectionsSyncEngine {
       for (const [key, meta] of Object.entries(state.items)) {
         const parsed = splitKey(key)
         if (parsed === undefined || parsed.category !== category) continue
+        if (category === 'permissions' && parsed.itemId === 'grants' && state.withGrants !== true) continue
         if (document.pins[key] === true) continue
         items.push({
           id: parsed.itemId,
@@ -442,7 +501,7 @@ export class ConnectionsSyncEngine {
         items.push({ id, hash: meta.hash, vector: meta.vector, deleted: true })
         continue
       }
-      const value = await this.readValue(category, id)
+      const value = await this.readValue(category, id, state)
       if (value === undefined) continue
       if (category === 'provider-keys') {
         items.push({ id, hash: meta.hash, vector: meta.vector, sealed: this.sealValue(secret.sealKey, category, id, value) })
@@ -489,7 +548,7 @@ export class ConnectionsSyncEngine {
           id: incoming.id,
           outcome,
           ...meta === undefined ? {} : { vector: meta.vector, hash: meta.hash },
-          ...outcome === 'conflict' ? { theirs: asJson(await this.readValue(category, incoming.id)) } : {},
+          ...outcome === 'conflict' ? { theirs: asJson(await this.readValue(category, incoming.id, state)) } : {},
         })
       }
       state.lastSyncAt = this.now()
@@ -577,7 +636,7 @@ export class ConnectionsSyncEngine {
           ...meta.deleted === true ? { deleted: true } : {},
         }
         if (meta.deleted !== true) {
-          const value = await this.readValue(row.category, parsed.itemId)
+          const value = await this.readValue(row.category, parsed.itemId, state)
           if (value === undefined) continue
           if (row.category === 'provider-keys') {
             const secret = this.deps.store.secretFor(deviceId)
@@ -714,7 +773,7 @@ export class ConnectionsSyncEngine {
       return 'ignored'
     }
     if (order === 'concurrent') {
-      const mine = await this.readValue(category, incoming.id)
+      const mine = await this.readValue(category, incoming.id, state)
       const id = conflictId(deviceId, category, incoming.id)
       if (state.conflicts.some(conflict => conflict.id === id)) return 'conflict'
       state.conflicts.push({
@@ -731,7 +790,7 @@ export class ConnectionsSyncEngine {
       this.log(document, 'warn', `conflict ${category}:${incoming.id} with ${deviceId}`)
       return 'conflict'
     }
-    await this.applyValue(category, incoming.id, value)
+    await this.applyValue(category, incoming.id, value, state)
     state.items[key] = {
       hash: incoming.hash,
       vector: mergeVectors(stored?.vector ?? {}, incoming.vector),
@@ -748,7 +807,7 @@ export class ConnectionsSyncEngine {
       if (category === 'provider-keys' && !state.withKeys) continue
       const current = category === 'provider-keys'
         ? await this.localKeyItems()
-        : this.localItems(category)
+        : await this.localItems(category, state)
       if (current === undefined) continue
       for (const [id, value] of current) {
         const key = itemKey(category, id)
@@ -764,6 +823,7 @@ export class ConnectionsSyncEngine {
         const parsed = splitKey(key)
         if (parsed === undefined || parsed.category !== category) continue
         if (meta.deleted === true) continue
+        if (category === 'permissions' && parsed.itemId === 'grants' && state.withGrants !== true) continue
         if (current.has(parsed.itemId)) continue
         state.items[key] = { ...meta, deleted: true, vector: nextVector(document, meta.vector), updatedAt: this.now() }
       }
@@ -791,8 +851,8 @@ export class ConnectionsSyncEngine {
 
   // ── Category adapters ────────────────────────────────────────────────────
 
-  /** Current local values for one category; `undefined` when the seam is absent. */
-  private localItems(category: SyncCategoryId): LocalItems | undefined {
+  /** Current local values for one category; `undefined` when its seam is absent. */
+  private async localItems(category: SyncCategoryId, state?: SyncPairState): Promise<LocalItems | undefined> {
     switch (category) {
       case 'providers': {
         const value = this.namespace(PROVIDER_NS)
@@ -833,27 +893,117 @@ export class ConnectionsSyncEngine {
         }
         return Object.keys(picked).length === 0 ? new Map() : new Map([['default', picked]])
       }
+      case 'skills': {
+        const read = readSkillTrees(this.skillRoots())
+        for (const name of read.skipped) this.logOnly('warn', `skill ${name} skipped: too large or unreadable`)
+        return read.skills
+      }
+      case 'plugins': {
+        const bundles = this.deps.bundles?.()
+        if (bundles === undefined) return undefined
+        let list: readonly SyncBundle[]
+        try { list = await bundles.listBundles() } catch { return undefined }
+        const items = new Map<string, unknown>()
+        for (const bundle of list) {
+          if (!bundle.installed) continue
+          const value = {
+            id: bundle.name,
+            ...bundle.version === undefined ? {} : { version: bundle.version },
+            ...bundle.source === undefined ? {} : { source: bundle.source },
+            enabled: bundle.enabled,
+            ...isLocalBundleSource(bundle.source) ? { localPath: true } : {},
+          }
+          items.set(bundle.name, value)
+        }
+        return items
+      }
+      case 'mcp': {
+        const value = this.namespace(ORCH_NS)
+        if (value === undefined) return undefined
+        const servers = recordField(value, 'mcpServers')
+        if (servers === undefined) return new Map()
+        return new Map(Object.entries(servers).map(([id, entry]) => [id, this.mcpValue(entry, state)]))
+      }
+      case 'roles': {
+        const value = this.namespace(ORCH_NS)
+        if (value === undefined) return undefined
+        return prefixedEntries(value, ['roles', 'personas'])
+      }
+      case 'councils': {
+        const value = this.namespace(ORCH_NS)
+        if (value === undefined) return undefined
+        const councils = recordField(value, 'councils')
+        return councils === undefined ? new Map() : new Map(Object.entries(councils))
+      }
+      case 'presets': {
+        const value = this.namespace(PRESET_NS)
+        if (value === undefined) return undefined
+        const items = new Map<string, unknown>()
+        for (const field of PRESET_FIELDS) {
+          if (Object.hasOwn(value, field)) items.set(field, value[field])
+        }
+        return items
+      }
+      case 'tool-groups': {
+        const value = this.namespace(ORCH_NS)
+        if (value === undefined) return undefined
+        const root = recordField(value, 'toolGroups')
+        if (root === undefined) return new Map()
+        return prefixedEntries(root, ['groups', 'seats'])
+      }
+      case 'permissions': {
+        const value = this.namespace(ORCH_NS)
+        if (value === undefined) return undefined
+        const permissions = recordField(value, 'permissions')
+        if (permissions === undefined) return new Map()
+        const items = new Map<string, unknown>()
+        for (const field of PERMISSION_FIELDS) {
+          if (field === 'grants' && state?.withGrants !== true) continue
+          if (Object.hasOwn(permissions, field)) items.set(field, permissions[field])
+        }
+        return items
+      }
+      case 'settings': {
+        const settings = this.deps.settings?.()
+        if (settings === undefined) return undefined
+        const items = new Map<string, unknown>()
+        for (const ns of GENERAL_SETTINGS_NAMESPACES) {
+          const picked = filteredNamespace(settings, ns)
+          if (picked !== undefined) items.set(ns, picked)
+        }
+        const parameters = recordField(this.namespace(ORCH_NS) ?? {}, 'parameters')
+        if (parameters !== undefined) items.set('parameters', parameters)
+        return items
+      }
       case 'provider-keys':
         return undefined
     }
   }
 
   /** Current local item value (including credential records). */
-  private async readValue(category: SyncCategoryId, itemId: string): Promise<unknown> {
+  private async readValue(category: SyncCategoryId, itemId: string, state?: SyncPairState): Promise<unknown> {
     if (category === 'provider-keys') {
       const credentials = this.deps.credentials?.()
       if (credentials === undefined) return undefined
       try { return await credentials.readRecord(itemId as never) } catch { return undefined }
     }
-    return this.localItems(category)?.get(itemId)
+    return (await this.localItems(category, state))?.get(itemId)
   }
 
   /** Apply one remote value through the owning API. */
-  private async applyValue(category: SyncCategoryId, itemId: string, value: unknown): Promise<void> {
+  private async applyValue(category: SyncCategoryId, itemId: string, value: unknown, _state?: SyncPairState): Promise<void> {
     if (category === 'provider-keys') {
       const credentials = this.deps.credentials?.()
       if (credentials === undefined) throw new Error('credentials service is not mounted')
       await credentials.modifyRecord(itemId as never, async () => value)
+      return
+    }
+    if (category === 'skills') {
+      writeSkillTree(this.skillsRoot(), value as SkillTreeValue)
+      return
+    }
+    if (category === 'plugins') {
+      this.applyBundle(value)
       return
     }
     const settings = this.deps.settings?.()
@@ -882,6 +1032,48 @@ export class ConnectionsSyncEngine {
         await this.mutate(settings, DEFAULT_MODEL_NS, ops)
         return
       }
+      case 'mcp': {
+        const entry = asRecord(value) ?? {}
+        const command = typeof entry.command === 'string' ? entry.command : ''
+        const local = entry.deviceLocal === true || (command !== '' && !this.commandExists(command))
+        const stored = local ? mcpPlaceholder(entry) : cleanMcpEntry(entry)
+        const ops: SyncPathOp[] = [
+          { op: 'set', path: ['mcpServers', itemId], value: stored },
+          { op: 'set', path: ['capabilities', 'mcp', itemId], value: local ? false : stored['enabled'] !== false },
+        ]
+        await this.mutate(settings, ORCH_NS, ops)
+        return
+      }
+      case 'roles': {
+        const parsed = splitPrefixed(itemId, ['roles', 'personas'])
+        if (parsed === undefined) throw new Error(`unknown role item ${itemId}`)
+        await this.mutate(settings, ORCH_NS, [{ op: 'set', path: [parsed.prefix, parsed.id], value }])
+        return
+      }
+      case 'councils':
+        await this.mutate(settings, ORCH_NS, [{ op: 'set', path: ['councils', itemId], value }])
+        return
+      case 'presets':
+        if (!PRESET_FIELDS.includes(itemId as typeof PRESET_FIELDS[number])) throw new Error(`unknown preset field ${itemId}`)
+        await this.mutate(settings, PRESET_NS, [{ op: 'set', path: [itemId], value }])
+        return
+      case 'tool-groups': {
+        const parsed = splitPrefixed(itemId, ['groups', 'seats'])
+        if (parsed === undefined) throw new Error(`unknown tool-group item ${itemId}`)
+        await this.mutate(settings, ORCH_NS, [{ op: 'set', path: ['toolGroups', parsed.prefix, parsed.id], value }])
+        return
+      }
+      case 'permissions':
+        await this.mutate(settings, ORCH_NS, [{ op: 'set', path: ['permissions', itemId], value }])
+        return
+      case 'settings': {
+        const fields = filteredFields(asRecord(value) ?? {})
+        const ops: SyncPathOp[] = itemId === 'parameters'
+          ? Object.entries(fields).map(([field, fieldValue]) => ({ op: 'set' as const, path: ['parameters', field], value: fieldValue }))
+          : Object.entries(fields).map(([field, fieldValue]) => ({ op: 'set' as const, path: [field], value: fieldValue }))
+        await this.mutate(settings, itemId === 'parameters' ? ORCH_NS : itemId, ops)
+        return
+      }
     }
   }
 
@@ -891,6 +1083,10 @@ export class ConnectionsSyncEngine {
       const credentials = this.deps.credentials?.()
       if (credentials === undefined) throw new Error('credentials service is not mounted')
       await credentials.deleteRecord(itemId as never)
+      return
+    }
+    if (category === 'skills') {
+      deleteSkillTree(this.skillsRoot(), itemId)
       return
     }
     const settings = this.deps.settings?.()
@@ -904,7 +1100,106 @@ export class ConnectionsSyncEngine {
       case 'default-model':
         await this.mutate(settings, DEFAULT_MODEL_NS, (['provider', 'model', 'chain', 'reasoningEffort'] as const).map(field => op([field])))
         return
+      case 'mcp':
+        await this.mutate(settings, ORCH_NS, [op(['mcpServers', itemId]), op(['capabilities', 'mcp', itemId])])
+        return
+      case 'roles': {
+        const parsed = splitPrefixed(itemId, ['roles', 'personas'])
+        if (parsed === undefined) return
+        await this.mutate(settings, ORCH_NS, [op([parsed.prefix, parsed.id])])
+        return
+      }
+      case 'councils': await this.mutate(settings, ORCH_NS, [op(['councils', itemId])]); return
+      case 'presets': await this.mutate(settings, PRESET_NS, [op([itemId])]); return
+      case 'tool-groups': {
+        const parsed = splitPrefixed(itemId, ['groups', 'seats'])
+        if (parsed === undefined) return
+        await this.mutate(settings, ORCH_NS, [op(['toolGroups', parsed.prefix, parsed.id])])
+        return
+      }
+      case 'permissions': await this.mutate(settings, ORCH_NS, [op(['permissions', itemId])]); return
+      case 'settings': {
+        if (itemId === 'parameters') {
+          const parameters = recordField(this.namespace(ORCH_NS) ?? {}, 'parameters') ?? {}
+          await this.mutate(settings, ORCH_NS, Object.keys(parameters).map(key => op(['parameters', key])))
+          return
+        }
+        const current = filteredNamespace(settings, itemId) ?? {}
+        await this.mutate(settings, itemId, Object.keys(current).map(key => op([key])))
+        return
+      }
     }
+  }
+
+  /** Install or enable one bundle for this OS without blocking the sync call. */
+  private applyBundle(value: unknown): void {
+    const record = asRecord(value) ?? {}
+    const id = typeof record.id === 'string' ? record.id : ''
+    if (id === '') return
+    const source = typeof record.source === 'string' ? record.source : ''
+    if (isLocalBundleSource(source)) {
+      this.logOnly('warn', `plugin ${id} can't sync (local path)`)
+      return
+    }
+    const bundles = this.deps.bundles?.()
+    if (bundles === undefined) {
+      this.logOnly('warn', `plugin ${id} skipped: plugin manager is not mounted`)
+      return
+    }
+    // Defer past the caller's state lock: the install and its log entry must
+    // never nest inside the transaction that accepted the manifest.
+    setTimeout(() => {
+      void (async () => {
+        try {
+          const list = await bundles.listBundles()
+          const existing = list.find(bundle => bundle.name === id)
+          if (existing?.installed === true) {
+            if (record.enabled === true && existing.enabled !== true) await bundles.setBundleEnabled(id, true)
+            return
+          }
+          await bundles.installBundle(source === '' ? id : source, { enabled: record.enabled !== false })
+          this.logOnly('info', `plugin ${id} installed from the sync manifest`)
+        } catch (error) {
+          this.logOnly('error', `plugin ${id} install failed: ${messageOf(error)}`)
+        }
+      })()
+    }, 0)
+  }
+
+  /** Build the wire value for one MCP catalog entry. */
+  private mcpValue(entry: unknown, state?: SyncPairState): Record<string, unknown> {
+    const record = asRecord(entry) ?? {}
+    const command = typeof record.command === 'string' ? record.command : ''
+    const commandEntry = command !== '' || record.transport === 'stdio'
+    if (commandEntry) {
+      if (!this.commandExists(command)) return mcpPlaceholder(record)
+      const env = asRecord(record.env) ?? {}
+      const localEnv = Object.keys(env).filter(key => looksLikePath(String(env[key])))
+      const filteredEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !localEnv.includes(key)))
+      return { ...record, env: filteredEnv }
+    }
+    const headers = asRecord(record.headers) ?? {}
+    const secretKeys = Object.keys(headers).filter(key => SECRET_HEADER.test(key))
+    if (state?.withKeys === true || secretKeys.length === 0) return { ...record }
+    const filtered = Object.fromEntries(Object.entries(headers).filter(([key]) => !secretKeys.includes(key)))
+    return { ...record, headers: filtered }
+  }
+
+  private commandExists(command: string): boolean {
+    if (command === '') return false
+    if (this.deps.commandExists !== undefined) return this.deps.commandExists(command)
+    if (command.includes('/') || command.includes('\\')) return existsSync(command)
+    const path = process.env.PATH ?? ''
+    return path.split(':').some(dir => dir !== '' && existsSync(join(dir, command)))
+  }
+
+  private skillRoots(): SkillRoots {
+    if (this.deps.skills !== undefined) return this.deps.skills
+    return { userRoot: this.skillsRoot() }
+  }
+
+  private skillsRoot(): string {
+    return this.deps.skillsRoot ?? join(dirname(this.deps.connectionsDir), 'skills')
   }
 
   /** Fenced settings write with conflict re-read and retry. */
@@ -926,7 +1221,7 @@ export class ConnectionsSyncEngine {
   /** Pick a free id for keep-both. */
   private async bothItemId(category: SyncCategoryId, itemId: string, deviceId: string): Promise<string> {
     const suffix = deviceId.slice(0, 8)
-    const items = this.localItems(category)
+    const items = await this.localItems(category)
     let candidate = `${itemId}-${suffix}`
     let index = 2
     while (items?.has(candidate) === true) {
@@ -1052,6 +1347,87 @@ function asJson(value: unknown): SyncJson {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** Agent-preset settings fields that may travel. */
+const PRESET_FIELDS = ['default', 'selectedDefault', 'hideSystem', 'overrides'] as const
+
+/** Permission document sections; grants is included only with the pair toggle. */
+const PERMISSION_FIELDS = ['defaults', 'tools', 'bashPatterns', 'agents', 'grants'] as const
+
+/** Split `<prefix>.<id>` into its known prefix and the remaining id. */
+function splitPrefixed(itemId: string, prefixes: readonly string[]): { prefix: string; id: string } | undefined {
+  const index = itemId.indexOf('.')
+  if (index <= 0) return undefined
+  const prefix = itemId.slice(0, index)
+  if (!prefixes.includes(prefix)) return undefined
+  const id = itemId.slice(index + 1)
+  return id === '' ? undefined : { prefix, id }
+}
+
+/** Flatten dict fields into `<prefix>.<id>` item rows. */
+function prefixedEntries(value: Record<string, unknown>, fields: readonly string[]): LocalItems {
+  const items: LocalItems = new Map()
+  for (const field of fields) {
+    const entries = recordField(value, field)
+    if (entries === undefined) continue
+    for (const [id, entry] of Object.entries(entries)) items.set(`${field}.${id}`, entry)
+  }
+  return items
+}
+
+/** A namespace value with device/config fields removed, or undefined when absent. */
+function filteredNamespace(settings: SyncSettings, ns: string): Record<string, unknown> | undefined {
+  const value = asRecord(settings.describeNamespace(ns)?.value)
+  return value === undefined ? undefined : filteredFields(value)
+}
+
+/** Drop device/config fields from a settings section. */
+function filteredFields(value: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    if (DEVICE_FIELD.test(key)) continue
+    out[key] = entry
+  }
+  return out
+}
+
+/** Whether a bundle source points at this machine's filesystem. */
+function isLocalBundleSource(source: string | undefined): boolean {
+  if (source === undefined || source === '') return false
+  return /^(?:file:|link:|workspace:|portal:|\.{0,2}\/|[A-Za-z]:[\\/])/u.test(source)
+}
+
+/** Whether an MCP env value names a local path rather than a portable token. */
+function looksLikePath(value: string): boolean {
+  return /^(?:~|\/|[A-Za-z]:[\\/]|\\)/u.test(value)
+}
+
+/** Disabled placeholder for a command-based MCP server this device cannot run. */
+function mcpPlaceholder(entry: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...typeof entry.serverName === 'string' ? { serverName: entry.serverName } : {},
+    transport: 'stdio',
+    command: '',
+    args: [],
+    cwd: '',
+    env: {},
+    url: '',
+    headers: {},
+    enabled: false,
+    deviceLocal: true,
+    note: 'configure on this device',
+  }
+}
+
+/** Remove sync-only annotations before an MCP entry is stored through settings. */
+function cleanMcpEntry(entry: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(entry)) {
+    if (key === 'deviceLocal' || key === 'note' || key === 'secretsOmitted' || key === 'deviceLocalEnv') continue
+    out[key] = value
+  }
+  return out
 }
 
 /** One credential record read through the seam, typed for callers. */

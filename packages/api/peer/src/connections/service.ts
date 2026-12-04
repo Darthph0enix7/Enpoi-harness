@@ -14,7 +14,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import Schema from '@deepseek-ai/schemastery'
 import { randomBytes } from 'node:crypto'
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import {
   fingerprint,
@@ -34,7 +35,7 @@ import type {
 import { PairStore, type PairView } from './store.ts'
 import { defaultConnectionsDir, defaultIdentityPath } from './identity.ts'
 import { prepareSealedRequest, isSealedRequest } from './transport.ts'
-import { ConnectionsSyncEngine, type SyncCredentials, type SyncSettings } from './sync/engine.ts'
+import { ConnectionsSyncEngine, type SyncBundles, type SyncCredentials, type SyncSettings } from './sync/engine.ts'
 import type {
   SyncCategoryId,
   SyncConflict,
@@ -57,6 +58,10 @@ export interface ConnectionsConfig {
   readonly pairsDir?: string
   /** Endpoint URLs advertised by the Phase 1 status seam, in failover order. */
   readonly endpoints?: readonly string[]
+  /** Profile root holding `skills/` and its `.shipped-files.tsv` baseline. */
+  readonly profileDir?: string
+  /** Receiver/scan root for user skills; defaults to `$DSH_HOME/skills`. */
+  readonly skillsRoot?: string
 }
 
 /** Validated config. */
@@ -65,6 +70,8 @@ export const Config = Schema.object({
   identityPath: Schema.string(),
   pairsDir: Schema.string(),
   endpoints: Schema.array(Schema.string()).default([]),
+  profileDir: Schema.string(),
+  skillsRoot: Schema.string(),
 })
 
 /** Host service backing the `connections` Remote namespace. */
@@ -102,6 +109,12 @@ export class ConnectionsService extends TypertRemoteService {
       store: this.store,
       settings: () => ctx.get('settings') as unknown as SyncSettings | undefined,
       credentials: () => (ctx as unknown as { get(key: string): unknown }).get('credentials') as SyncCredentials | undefined,
+      skills: {
+        ...profileDirOf(config) === undefined ? {} : { profileRoot: profileDirOf(config) },
+        userRoot: config.skillsRoot ?? join(dirname(this.store.connectionsDir), 'skills'),
+      },
+      ...config.skillsRoot === undefined ? {} : { skillsRoot: config.skillsRoot },
+      bundles: () => (ctx as unknown as { get(key: string): unknown }).get('pluginManager') as SyncBundles | undefined,
       log: (level: SyncLogEntry['level'], message: string) => {
         const line = `connections-sync: ${message}`
         if (level === 'error') ctx.logger.error(line)
@@ -293,6 +306,13 @@ export class ConnectionsService extends TypertRemoteService {
   @Remote('sync.setKeys')
   async syncSetKeys(request: { deviceId: string; enabled: boolean }): Promise<SyncStatusValue> {
     await this.sync.setKeys(request.deviceId, request.enabled)
+    return this.sync.status()
+  }
+
+  /** Enable/disable standing permission grants for one pair. */
+  @Remote('sync.setGrants')
+  async syncSetGrants(request: { deviceId: string; enabled: boolean }): Promise<SyncStatusValue> {
+    await this.sync.setGrants(request.deviceId, request.enabled)
     return this.sync.status()
   }
 
@@ -509,6 +529,8 @@ export class ConnectionsService extends TypertRemoteService {
           await this.sync.setMode(record.deviceId, record.category as SyncCategoryId, record.mode as SyncMode)
         } else if (record.op === 'sync-keys' && typeof record.deviceId === 'string' && typeof record.enabled === 'boolean') {
           await this.sync.setKeys(record.deviceId, record.enabled)
+        } else if (record.op === 'sync-grants' && typeof record.deviceId === 'string' && typeof record.enabled === 'boolean') {
+          await this.sync.setGrants(record.deviceId, record.enabled)
         } else if (record.op === 'sync-pin' && typeof record.category === 'string' && typeof record.itemId === 'string') {
           await this.sync.pin(record.category as SyncCategoryId, record.itemId)
         } else if (record.op === 'sync-unpin' && typeof record.category === 'string' && typeof record.itemId === 'string') {
@@ -605,6 +627,16 @@ export class ConnectionsService extends TypertRemoteService {
     }
     respond(res, 200, { ok: true })
   }
+}
+
+/** Profile root holding user-added skills; config wins over the install default. */
+function profileDirOf(config: ConnectionsConfig): string | undefined {
+  if (config.profileDir !== undefined) return config.profileDir
+  const fromEnv = process.env.DSH_PROFILE_DIR
+  if (fromEnv !== undefined && fromEnv !== '') return fromEnv
+  const name = process.env.DSH_PROFILE ?? 'web'
+  const candidate = join(dirname(config.connectionsDir ?? defaultConnectionsDir()), 'profiles', name)
+  return existsSync(candidate) ? candidate : undefined
 }
 
 function isEndpoint(value: unknown): value is ConnectionEndpoint {

@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { PairStore } from '../src/connections/store.ts'
-import { ConnectionsSyncEngine, type SyncCredentials, type SyncPathOp, type SyncSettings } from '../src/connections/sync/engine.ts'
+import { ConnectionsSyncEngine, type SyncBundles, type SyncCredentials, type SyncPathOp, type SyncSettings } from '../src/connections/sync/engine.ts'
+import type { SyncCategoryId } from '../src/connections/sync/types.ts'
 import {
   compareVectors,
   hashValue,
@@ -102,6 +103,10 @@ interface Host {
   readonly store: PairStore
   readonly settings: FakeSettings
   readonly credentials: FakeCredentials
+  skillsRoot: string
+  profileRoot?: string
+  commandExists?: (command: string) => boolean
+  bundles?: SyncBundles
   engine: ConnectionsSyncEngine
 }
 
@@ -119,7 +124,7 @@ function hostAt(root: string, name: string, now: () => number): Host {
     'agent-default-model': { provider: 'kilo', model: 'free/default' },
   })
   const credentials = new FakeCredentials()
-  return { store, settings, credentials, engine: undefined as never }
+  return { store, settings, credentials, skillsRoot: join(root, name, 'skills'), engine: undefined as never }
 }
 
 function engineFor(host: Host, invoke?: (pair: unknown, method: string, args: unknown) => Promise<unknown>): ConnectionsSyncEngine {
@@ -131,6 +136,10 @@ function engineFor(host: Host, invoke?: (pair: unknown, method: string, args: un
     autoStart: false,
     now: () => nowClock,
     pushDebounceMs: 1,
+    skillsRoot: host.skillsRoot,
+    skills: { userRoot: host.skillsRoot, ...host.profileRoot === undefined ? {} : { profileRoot: host.profileRoot } },
+    ...host.commandExists === undefined ? {} : { commandExists: host.commandExists },
+    ...host.bundles === undefined ? {} : { bundles: () => host.bundles },
     ...(invoke === undefined ? {} : { invoke: invoke as never }),
   })
 }
@@ -170,7 +179,7 @@ async function dispatch(host: Host, caller: string, method: string, args: unknow
   throw new Error(`unknown method ${method}`)
 }
 
-async function enable(host: Host, peer: string, categories: Array<'providers' | 'groups' | 'default-model' | 'provider-keys' | 'search' | 'catalog'>, withKeys = false): Promise<void> {
+async function enable(host: Host, peer: string, categories: readonly SyncCategoryId[], withKeys = false): Promise<void> {
   for (const category of categories) await host.engine.setMode(peer, category, 'both')
   if (withKeys) await host.engine.setKeys(peer, true)
 }
@@ -383,4 +392,145 @@ describe('selective sync engine', () => {
     expect(Object.keys(providers).sort()).toEqual(['one', 'two'])
     expect(b.engine.listConflicts()).toHaveLength(0)
   })
+  it('syncs a skill file tree with binary files and applies a pending deletion', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['skills'])
+    await enable(b, aid, ['skills'])
+    mkdirSync(join(a.skillsRoot, 'demo'), { recursive: true })
+    writeFileSync(join(a.skillsRoot, 'demo', 'SKILL.md'), '---\nname: demo\ndescription: Demo\n---\nBody\n')
+    writeFileSync(join(a.skillsRoot, 'demo', 'icon.bin'), Buffer.from([0, 1, 2, 255]))
+    await a.engine.syncNow()
+    expect(readFileSync(join(b.skillsRoot, 'demo', 'SKILL.md'), 'utf8')).toContain('Body')
+    expect([...readFileSync(join(b.skillsRoot, 'demo', 'icon.bin'))]).toEqual([0, 1, 2, 255])
+
+    rmSync(join(a.skillsRoot, 'demo'), { recursive: true, force: true })
+    await a.engine.syncNow()
+    const pending = b.engine.listPending()
+    expect(pending).toHaveLength(1)
+    expect(pending[0]?.category).toBe('skills')
+    await b.engine.applyDeletion(aid, pending[0]!.id)
+    expect(() => readFileSync(join(b.skillsRoot, 'demo', 'SKILL.md'))).toThrow()
+  })
+
+  it('syncs an MCP URL server, strips secret headers without keys, and leaves a command server local', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    a.commandExists = command => command === 'node'
+    b.commandExists = command => command === 'node-but-not-here'
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['mcp'])
+    await enable(b, aid, ['mcp'])
+    a.settings.namespaces.get('enpoi-orchestration')!.value = {
+      mcpServers: {
+        remote: { serverName: 'remote', transport: 'streamable-http', url: 'https://example/mcp', headers: { Authorization: 'Bearer secret', 'X-Plain': 'yes' } },
+        local: { serverName: 'local', transport: 'stdio', command: 'node', args: ['server.js'], cwd: '/tmp', env: { HOME: '/home/x', PLAIN: 'ok' } },
+      },
+      capabilities: { mcp: { remote: true, local: true } },
+    }
+    await a.engine.syncNow()
+    const servers = b.settings.value('enpoi-orchestration')?.mcpServers as Record<string, Record<string, unknown>>
+    expect(servers.remote?.url).toBe('https://example/mcp')
+    expect((servers.remote?.headers as Record<string, string>).Authorization).toBeUndefined()
+    expect((servers.remote?.headers as Record<string, string>)['X-Plain']).toBe('yes')
+    expect(servers.local?.command).toBe('')
+    expect(servers.local?.enabled).toBe(false)
+    expect(servers.local?.note).toBe('configure on this device')
+    expect((b.settings.value('enpoi-orchestration')?.capabilities as { mcp: Record<string, boolean> }).mcp.local).toBe(false)
+
+    await a.engine.setKeys(bid, true)
+    await b.engine.setKeys(aid, true)
+    a.settings.namespaces.get('enpoi-orchestration')!.value = {
+      ...a.settings.namespaces.get('enpoi-orchestration')!.value,
+      mcpServers: {
+        ...(a.settings.namespaces.get('enpoi-orchestration')!.value.mcpServers as object),
+        remote: { serverName: 'remote', transport: 'streamable-http', url: 'https://example/mcp', headers: { Authorization: 'Bearer secret', 'X-Plain': 'yes' }, toolCallTimeoutMs: 2000 },
+      },
+    }
+    await a.engine.syncNow()
+    const after = b.settings.value('enpoi-orchestration')?.mcpServers as Record<string, Record<string, unknown>>
+    expect((after.remote?.headers as Record<string, string>).Authorization).toBe('Bearer secret')
+  })
+
+  it('installs a bundle manifest asynchronously without blocking and flags local paths', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    const installed = new Map<string, { enabled: boolean }>()
+    const calls: string[] = []
+    a.bundles = {
+      async listBundles() { return [{ name: 'alpha-bundle', version: '1.2.3', source: 'alpha-bundle@1.2.3', enabled: true, installed: true }] },
+      async installBundle() { return {} },
+      async setBundleEnabled() { return {} },
+    }
+    b.bundles = {
+      async listBundles() { return [...installed.entries()].map(([name, value]) => ({ name, enabled: value.enabled, installed: true })) },
+      async installBundle(spec) { calls.push(spec); installed.set('alpha-bundle', { enabled: true }); return {} },
+      async setBundleEnabled(name, enabled) { calls.push(`enable:${name}:${String(enabled)}`); installed.set(name, { enabled }); return {} },
+    }
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['plugins'])
+    await enable(b, aid, ['plugins'])
+    const started = Date.now()
+    await a.engine.syncNow()
+    expect(Date.now() - started).toBeLessThan(2_000)
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(calls).toEqual(['alpha-bundle@1.2.3'])
+    expect(installed.get('alpha-bundle')?.enabled).toBe(true)
+    expect(b.engine.listLog().some(entry => entry.message.includes('installed from the sync manifest'))).toBe(true)
+  })
+
+  it('syncs roles, councils, presets, tool groups, rules and general settings; grants need their toggle', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    const categories: SyncCategoryId[] = ['roles', 'councils', 'presets', 'tool-groups', 'permissions', 'settings']
+    await enable(a, bid, categories)
+    await enable(b, aid, categories)
+    a.settings.namespaces.set('agent-presets', { value: { default: 'orchestrator', selectedDefault: 'creator', hideSystem: true }, revision: 0 })
+    a.settings.namespaces.set('ui-theme', { value: { preference: 'light', remote: { enabled: true } }, revision: 0 })
+    a.settings.namespaces.set('ui-settings-general', { value: { welcomeNoticeEnabled: false }, revision: 0 })
+    a.settings.namespaces.get('enpoi-orchestration')!.value = {
+      roles: { designer: { label: 'Designer' } },
+      personas: { keeper: { provider: 'kilo', model: 'free/keeper' } },
+      councils: { review: { debaters: [] } },
+      toolGroups: { groups: { debug: { enabled: false } }, seats: { creator: { preAttach: ['debug'] } } },
+      permissions: { tools: { bash: 'allow' }, grants: { g1: { id: 'g1', tool: 'bash' } } },
+      parameters: { council: { maxRounds: 7 } },
+    }
+    await a.engine.syncNow()
+    const bOrch = b.settings.value('enpoi-orchestration')!
+    expect((bOrch.roles as Record<string, unknown>).designer).toEqual({ label: 'Designer' })
+    expect((bOrch.personas as Record<string, unknown>).keeper).toEqual({ provider: 'kilo', model: 'free/keeper' })
+    expect((bOrch.councils as Record<string, unknown>).review).toEqual({ debaters: [] })
+    expect((bOrch.toolGroups as { groups: Record<string, unknown> }).groups.debug).toEqual({ enabled: false })
+    expect((bOrch.permissions as { tools: Record<string, string> }).tools.bash).toBe('allow')
+    expect((bOrch.permissions as { grants?: unknown }).grants).toBeUndefined()
+    expect(b.settings.value('agent-presets')).toMatchObject({ selectedDefault: 'creator', hideSystem: true })
+    expect(b.settings.value('ui-theme')).toEqual({ preference: 'light' })
+    expect(b.settings.value('ui-settings-general')).toEqual({ welcomeNoticeEnabled: false })
+    expect((bOrch.parameters as { council: { maxRounds: number } }).council.maxRounds).toBe(7)
+
+    await a.engine.setGrants(bid, true)
+    await b.engine.setGrants(aid, true)
+    await a.engine.syncNow()
+    expect((b.settings.value('enpoi-orchestration')!.permissions as { grants?: Record<string, unknown> }).grants).toEqual({ g1: { id: 'g1', tool: 'bash' } })
+  })
+
 })

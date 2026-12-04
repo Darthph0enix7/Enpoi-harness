@@ -18,6 +18,16 @@ export const SYNC_CATEGORIES = [
   'groups',
   'catalog',
   'default-model',
+  // Phase 4 operator content.
+  'skills',
+  'plugins',
+  'mcp',
+  'roles',
+  'councils',
+  'presets',
+  'tool-groups',
+  'permissions',
+  'settings',
 ] as const
 
 /** One syncable category id. */
@@ -166,6 +176,8 @@ export interface SyncPairState {
   modes: Record<SyncCategoryId, SyncMode>
   /** Whether provider/search keys travel for this pair. Default false. */
   withKeys: boolean
+  /** Whether standing permission grants travel for this pair. Default false. */
+  withGrants?: boolean
   /** Item key (`<category>:<itemId>`) to metadata. */
   items: Record<string, SyncItemMeta>
   conflicts: SyncConflict[]
@@ -195,6 +207,15 @@ export function defaultModes(): Record<SyncCategoryId, SyncMode> {
     groups: 'off',
     catalog: 'off',
     'default-model': 'off',
+    skills: 'off',
+    plugins: 'off',
+    mcp: 'off',
+    roles: 'off',
+    councils: 'off',
+    presets: 'off',
+    'tool-groups': 'off',
+    permissions: 'off',
+    settings: 'off',
   }
 }
 
@@ -204,6 +225,7 @@ export interface SyncPairStatus {
   readonly name: string
   readonly modes: Record<SyncCategoryId, SyncMode>
   readonly withKeys: boolean
+  readonly withGrants: boolean
   readonly pins: readonly string[]
   readonly conflicts: number
   readonly pending: number
