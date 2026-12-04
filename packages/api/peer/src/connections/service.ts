@@ -38,17 +38,13 @@ import { prepareSealedRequest, isSealedRequest } from './transport.ts'
 import { ConnectionsSyncEngine, type SyncBundles, type SyncCredentials, type SyncSettings } from './sync/engine.ts'
 import type {
   SyncCategoryId,
-  SyncConflict,
   SyncLogEntry,
   SyncManifest,
   SyncMode,
-  SyncPendingDeletion,
-  SyncPinRow,
   SyncPullRequest,
   SyncPullValue,
   SyncPushRequest,
   SyncPushValue,
-  SyncStatusValue,
 } from './sync/types.ts'
 
 /** Service config for the connections plugin. */
@@ -289,97 +285,10 @@ export class ConnectionsService extends TypertRemoteService {
 
   // ── Selective sync (Phase 3) ─────────────────────────────────────────────
 
-  /** Per-pair sync matrix, pins, conflicts/pending counts, and the last log rows. */
-  @Remote('sync.status')
-  syncStatus(): SyncStatusValue {
-    return this.sync.status()
-  }
-
-  /** Set one pair/category direction. */
-  @Remote('sync.setMode')
-  async syncSetMode(request: { deviceId: string; category: SyncCategoryId; mode: SyncMode }): Promise<SyncStatusValue> {
-    await this.sync.setMode(request.deviceId, request.category, request.mode)
-    return this.sync.status()
-  }
-
-  /** Enable/disable provider key transfer for one pair. */
-  @Remote('sync.setKeys')
-  async syncSetKeys(request: { deviceId: string; enabled: boolean }): Promise<SyncStatusValue> {
-    await this.sync.setKeys(request.deviceId, request.enabled)
-    return this.sync.status()
-  }
-
-  /** Enable/disable standing permission grants for one pair. */
-  @Remote('sync.setGrants')
-  async syncSetGrants(request: { deviceId: string; enabled: boolean }): Promise<SyncStatusValue> {
-    await this.sync.setGrants(request.deviceId, request.enabled)
-    return this.sync.status()
-  }
-
-  /** Pin one item locally ("this device only"). */
-  @Remote('sync.pin')
-  async syncPin(request: { category: SyncCategoryId; itemId: string }): Promise<readonly SyncPinRow[]> {
-    await this.sync.pin(request.category, request.itemId)
-    return this.sync.listPins()
-  }
-
-  /** Remove one local pin. */
-  @Remote('sync.unpin')
-  async syncUnpin(request: { category: SyncCategoryId; itemId: string }): Promise<readonly SyncPinRow[]> {
-    await this.sync.unpin(request.category, request.itemId)
-    return this.sync.listPins()
-  }
-
-  /** Every local pin (expandable per-category UI lists). */
-  @Remote('sync.pins')
-  syncPins(): readonly SyncPinRow[] {
-    return this.sync.listPins()
-  }
-
-  /** Open conflicts. */
-  @Remote('sync.conflicts')
-  syncConflicts(request?: { deviceId?: string }): readonly SyncConflict[] {
-    return this.sync.listConflicts(request?.deviceId)
-  }
-
-  /** Resolve one conflict. */
-  @Remote('sync.resolve')
-  async syncResolve(request: { deviceId: string; id: string; choice: 'mine' | 'theirs' | 'both' }): Promise<SyncStatusValue> {
-    await this.sync.resolveConflict(request.deviceId, request.id, request.choice)
-    return this.sync.status()
-  }
-
-  /** Pending deletions awaiting Apply/Keep. */
-  @Remote('sync.pending')
-  syncPending(request?: { deviceId?: string }): readonly SyncPendingDeletion[] {
-    return this.sync.listPending(request?.deviceId)
-  }
-
-  /** Apply one pending deletion. */
-  @Remote('sync.applyDeletion')
-  async syncApplyDeletion(request: { deviceId: string; id: string }): Promise<SyncStatusValue> {
-    await this.sync.applyDeletion(request.deviceId, request.id)
-    return this.sync.status()
-  }
-
-  /** Keep one pending deletion (pins the item). */
-  @Remote('sync.keepDeletion')
-  async syncKeepDeletion(request: { deviceId: string; id: string }): Promise<SyncStatusValue> {
-    await this.sync.keepDeletion(request.deviceId, request.id)
-    return this.sync.status()
-  }
-
-  /** Pull then push now (one pair, or all when `deviceId` is omitted). */
-  @Remote('sync.now')
-  async syncNow(request?: { deviceId?: string }): Promise<SyncStatusValue> {
-    return await this.sync.syncNow(request?.deviceId)
-  }
-
-  /** Last 50 sync log rows. */
-  @Remote('sync.log')
-  syncLog(): readonly SyncLogEntry[] {
-    return this.sync.listLog()
-  }
+  // The owner-authenticated `connections/sync.*` Remote surface lives on the
+  // Phase-1 `connections` service (packages/host/connections) so each Remote
+  // namespace keeps one provider. The engine stays here and is reached through
+  // the public `sync` getter; only the peer-to-peer gates below are exposed.
 
   /** Peer gate: `sync.manifest` with a caller already authenticated as a user pair. */
   serveSyncManifest(callerDeviceId: string): Promise<SyncManifest> {
