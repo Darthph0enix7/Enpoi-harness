@@ -265,16 +265,37 @@ export function WelcomeWebStep(props: WelcomeWebStepProps): ReactNode {
   const removeStoredKey = (): void => {
     const offer = selectedOffer
     if (offer?.keyRef === undefined) return
+    // Deleting the key of the active search provider would leave `web_search`
+    // enabled with nothing to authenticate it. Turn the tool off in the same
+    // action so the wizard never exits on a broken search configuration; for
+    // any other provider the current selection stays untouched.
+    const wasActive = load.phase === 'ready' && load.status.searchProvider === offer.id
     setBusy(true)
     setApplyError(null)
     void operations.removeCredential(offer.keyRef).then((message) => {
-      setBusy(false)
       if (message !== undefined) {
+        setBusy(false)
         setApplyError(message.length > 0 ? message : t('wizWebApplyFailed'))
         return
       }
       setKeyDraft('')
-      void loadStatus()
+      if (!wasActive) {
+        setBusy(false)
+        void loadStatus()
+        return
+      }
+      const fetch = fetchChoice === 'none' ? null : fetchChoice
+      const fetchEnabled = fetchChoice !== 'none'
+      void operations.webSetup.applySetup(
+        webSetupWrites({ search: null, fetch, fetchEnabled, searchEnabled: false }),
+      ).then((outcome) => {
+        setBusy(false)
+        if (outcome.kind !== 'applied') {
+          setApplyError(outcome.message.length > 0 ? outcome.message : t('wizWebApplyFailed'))
+          return
+        }
+        void loadStatus()
+      })
     })
   }
 

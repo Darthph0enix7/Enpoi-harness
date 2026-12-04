@@ -8531,7 +8531,11 @@ do_install() {
   resolve_node 1 || die "no usable Node.js matching ${DSH_MIN_NODE_VERSION} (^24.22.3 || >=26.13.1) and the download failed"
   substep_ok "Node.js: $NODE ($NODE_ORIGIN)"
   setup_pnpm || die "could not enable pnpm through corepack"
-  substep_ok "Corepack pnpm: $(_pnpm_display_version)"
+  # Do not print a version here: the release tree (and the pnpm pin it
+  # declares) is not fetched yet, so the shim would report corepack's default
+  # major and mislead. The pinned version is reported once the tree exists
+  # ("pnpm pinned to <pin>") during profile install.
+  substep_ok "Corepack pnpm: enabled"
 
   cleanup_stale_artifacts
 

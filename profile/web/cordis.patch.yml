@@ -114,10 +114,14 @@
 
 # A same-machine loopback visit to the bare `http://127.0.0.1:<port>/` must
 # authenticate without the launcher's `?token=` URL rather than landing on the
-# remote-pairing page. The API trust fence already treats a loopback Host as the
-# operator's own machine; this makes the index/cookie gate agree. Non-loopback
-# authorities keep the launch-token/cookie flow. The launcher still opens the
-# tokenized URL; this only covers a hand-typed loopback address.
+# remote-pairing page. The bypass requires BOTH a loopback Host and a loopback
+# TCP peer (127.0.0.0/8, ::1, ::ffff:127.x), so a forged `Host: localhost` from
+# a remote client is not trusted; a tailscale-serve request arrives from
+# 127.0.0.1 but carries the ts.net Host and uses the tailnet rule instead.
+# Non-loopback authorities keep the launch-token/cookie flow. The launcher still
+# opens the tokenized URL; this only covers a hand-typed loopback address.
+# Adam's devices are single-user; on a shared multi-user machine set
+# `trustLoopback: false` to disable even the same-machine bypass.
 - id: authentication-token
   name: "@deepseek-ai/dsh-host-authentication-token"
   config:

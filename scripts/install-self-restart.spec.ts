@@ -683,6 +683,7 @@ describe('update wiring and the non-session path', () => {
     // The delegated restart is the last action, after the result is reported.
     const delegatedRestart = [
       'print_summary update',
+      '  maybe_open_browser_when_up',
       '  emit_json update 1',
       '  if [ "$deferred_restart" = 1 ]; then delegate_service_restart; fi',
     ].join('\n')

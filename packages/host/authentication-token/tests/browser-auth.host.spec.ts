@@ -71,6 +71,7 @@ function createAuth(
 function request(url: string, authority = '127.0.0.1:3080', init?: {
   cookie?: string
   method?: string
+  remoteAddress?: string
 }): ConnectionIndexRequest {
   return {
     method: init?.method ?? 'GET',
@@ -78,6 +79,9 @@ function request(url: string, authority = '127.0.0.1:3080', init?: {
     headers: {
       host: authority,
       ...init?.cookie === undefined ? {} : { cookie: init.cookie },
+    },
+    ...init?.remoteAddress === undefined ? {} : {
+      socket: { destroyed: false, remoteAddress: init.remoteAddress },
     },
   }
 }
@@ -503,9 +507,42 @@ describe('Tailscale bypass authorities', () => {
       ownHostnames: ['serverlocal.enpoi.vip'],
     })
     for (const host of ['127.0.0.1:3080', 'localhost:3080', '[::1]:3080']) {
-      expect(auth.isAuthenticated({ headers: { host } }), host).toBe(true)
-      expect(auth.authenticateApi({ headers: { host } }), host).toBe(TAILNET_OPERATOR_ID)
+      const facts = { headers: { host }, socket: { destroyed: false, remoteAddress: '127.0.0.1' } }
+      expect(auth.isAuthenticated(facts), host).toBe(true)
+      expect(auth.authenticateApi(facts), host).toBe(TAILNET_OPERATOR_ID)
     }
+    // An IPv4-mapped loopback peer is the normal node:http form on dual-stack.
+    const mapped = { headers: { host: 'localhost:3080' }, socket: { destroyed: false, remoteAddress: '::ffff:127.0.0.1' } }
+    expect(auth.isAuthenticated(mapped)).toBe(true)
+    expect(auth.isAuthenticated({
+      headers: { host: '[::1]:3080' },
+      socket: { destroyed: false, remoteAddress: '::1' },
+    })).toBe(true)
+  })
+
+  it('does not trust a forged loopback Host from a non-loopback peer', async () => {
+    const auth = await createAuth(new RecordCredentials(), 30, {}, {
+      trustTailnet: true,
+      trustLoopback: true,
+      ownHostnames: ['serverlocal.enpoi.vip'],
+    })
+    for (const host of ['localhost:3080', '127.0.0.1:3080', '[::1]:3080']) {
+      // A tailnet or public peer can put anything in Host; only the TCP address
+      // decides the loopback bypass.
+      for (const remoteAddress of ['100.97.227.64', '203.0.113.9', '::ffff:100.97.227.64']) {
+        const facts = { headers: { host }, socket: { destroyed: false, remoteAddress } }
+        expect(auth.isAuthenticated(facts), `${host} from ${remoteAddress}`).toBe(false)
+        expect(auth.authenticateApi(facts), `${host} from ${remoteAddress}`).toBeUndefined()
+      }
+      // No socket facts at all is also not trusted.
+      expect(auth.isAuthenticated({ headers: { host } }), host).toBe(false)
+    }
+    // A tailnet proxied request keeps its *.ts.net Host and stays on the
+    // tailnet rule even though the proxy connects from 127.0.0.1.
+    expect(auth.isAuthenticated({
+      headers: { host: 'box.tailnet-abc.ts.net:3080' },
+      socket: { destroyed: false, remoteAddress: '127.0.0.1' },
+    })).toBe(true)
   })
 
   it('leaves an untrusted authority on the cookie and token flow', async () => {

@@ -720,6 +720,29 @@ describe('WelcomeWizard web step', () => {
     await screen.findByRole('combobox', { name: zh.wizWebSelectLabel })
     fireEvent.click(document.querySelector('[data-wiz-web-remove-key]')!)
     expect(h.removeCredential).toHaveBeenCalledWith('EXA_API_KEY')
+    // Deleting the active search provider's key also disables web search, so
+    // the wizard cannot finish on an enabled tool with no credential.
+    await vi.waitFor(() => expect(h.applySetup).toHaveBeenCalledWith({
+      search: { provider: null },
+      fetch: { provider: 'http' },
+      toolToggles: { search: false, fetch: true },
+    }))
+  })
+
+  it('does not disable web search when deleting a non-active provider key', async () => {
+    const h = mount({
+      webStatus: {
+        ...WEB_STATUS,
+        searchProvider: null,
+        credentials: { EXA_API_KEY: { configured: true, writable: true } },
+      },
+    })
+    await gotoWeb()
+    await screen.findByRole('combobox', { name: zh.wizWebSelectLabel })
+    fireEvent.click(document.querySelector('[data-wiz-web-remove-key]')!)
+    expect(h.removeCredential).toHaveBeenCalledWith('EXA_API_KEY')
+    await vi.waitFor(() => expect(h.readStatus).toHaveBeenCalledTimes(2))
+    expect(h.applySetup).not.toHaveBeenCalled()
   })
 
   it('blocks an invalid key with Retry and Save anyway, storing it with search off', async () => {

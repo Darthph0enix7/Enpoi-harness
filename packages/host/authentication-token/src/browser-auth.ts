@@ -2,7 +2,7 @@
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { PeerId } from '@deepseek-ai/dsh-typert-protocol'
-import { CONNECT_PATH } from '@deepseek-ai/dsh-client-connection'
+import { CONNECT_PATH, isLoopbackHostname } from '@deepseek-ai/dsh-client-connection'
 import type { ConnectionInteractions } from './types.ts'
 import { credentialKey } from '@deepseek-ai/dsh-credentials'
 import type { CredentialProvider, CredentialRecord } from '@deepseek-ai/dsh-credentials'
@@ -98,6 +98,24 @@ function requestAudience(headers: ConnectionTrustRequest['headers'], secure: boo
   } catch {
     return undefined
   }
+}
+
+/**
+ * Whether the TCP peer is loopback. A `Host: localhost` header alone proves
+ * nothing — any remote client can forge it — so the loopback bypass also needs
+ * the real socket address. Accepts 127.0.0.0/8, `::1`, and their IPv4-mapped
+ * `::ffff:127.x` form. An absent address is not trusted.
+ */
+export function isLoopbackPeer(remoteAddress: string | undefined): boolean {
+  if (remoteAddress === undefined) return false
+  const address = remoteAddress.trim().toLowerCase().replace(/^\[|\]$/gu, '')
+  if (address === '::1') return true
+  const mapped = /^::ffff:(127(?:\.\d{1,3}){3})$/u.exec(address)?.[1]
+  const ipv4 = mapped ?? address
+  const parts = ipv4.split('.')
+  return parts.length === 4
+    && parts[0] === '127'
+    && parts.every(part => /^\d{1,3}$/u.test(part) && Number(part) <= 255)
 }
 
 /**
@@ -365,7 +383,7 @@ export class BrowserAuth {
     /* v8 ignore next -- node:http always supplies url on server requests. */
     const url = new URL(req.url ?? '/', 'http://dsh.invalid')
     const tokens = url.searchParams.getAll(TOKEN_QUERY)
-    if (this.isTrustedAuthority(req.headers)) {
+    if (this.isTrustedAuthority(req)) {
       // A launch-token URL on a trusted authority still exchanges and redirects
       // clean; any other request is served without writing a response.
       const exchanges = req.method === 'GET' && url.pathname === '/' && tokens.length === 1
@@ -466,7 +484,7 @@ export class BrowserAuth {
    * @returns true only for an unexpired cookie signed by this activation's loaded secret.
    */
   isAuthenticated(request: ConnectionTrustRequest, secure = false): boolean {
-    if (this.isTrustedAuthority(request.headers)) return true
+    if (this.isTrustedAuthority(request)) return true
     return this.authenticate(request, secure)?.version === COOKIE_PAYLOAD_VERSION
   }
 
@@ -478,18 +496,32 @@ export class BrowserAuth {
    * @returns the signed operator id, the synthetic tailnet id, or undefined for invalid, expired, or browser cookies.
    */
   authenticateApi(request: ConnectionTrustRequest, secure = false): PeerId | undefined {
-    if (this.isTrustedAuthority(request.headers)) return TAILNET_OPERATOR_ID
+    if (this.isTrustedAuthority(request)) return TAILNET_OPERATOR_ID
     const payload = this.authenticate(request, secure)
     return payload?.version === 2 ? payload.id : undefined
   }
 
-  /** Whether the request's real `Host` is in a trusted network class. */
-  private isTrustedAuthority(headers: ConnectionTrustRequest['headers']): boolean {
+  /**
+   * Whether the request is in a trusted network class.
+   *
+   * A loopback `Host` is trusted only when `trustLoopback` is enabled **and**
+   * the TCP peer is really loopback: the header is client-controlled, so on its
+   * own it would let any remote client claim the operator's machine (a forged
+   * `Host: localhost`). A tailscale-serve proxy arrives from 127.0.0.1 but with
+   * the `*.ts.net` Host, so it is classified through the tailnet rule instead.
+   * Operators on a shared multi-user machine can set `trustLoopback: false` to
+   * remove even the same-machine bypass.
+   */
+  private isTrustedAuthority(request: ConnectionTrustRequest): boolean {
     if (!this.trustTailnet) return false
-    const hostname = requestHostname(headers)
-    return hostname !== undefined && isTrustedNetworkAuthority(hostname, {
+    const hostname = requestHostname(request.headers)
+    if (hostname === undefined) return false
+    if (isLoopbackHostname(hostname)) {
+      return this.trustLoopback && isLoopbackPeer(request.socket?.remoteAddress)
+    }
+    return isTrustedNetworkAuthority(hostname, {
       ownHostnames: this.ownHostnames,
-      includeLoopback: this.trustLoopback,
+      includeLoopback: false,
     })
   }
 

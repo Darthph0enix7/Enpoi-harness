@@ -226,6 +226,11 @@ jobs:
       - name: Apply and verify Enpoi branding on the built client
         env:
           HARNESS_ROOT: ${{ github.workspace }}
+          # The contrast guard also compares the live skin with a developer's
+          # `~/dotfiles` mirror when one exists. A runner (or a self-hosted
+          # builder) with a stale mirror must not fail the release gate, so
+          # point it at a nonexistent path; the mirror check then skips.
+          DSH_SKIN_MIRROR: /nonexistent/dsh-release-skin-mirror
         run: |
           node profile/web/scripts/dsh-rebrand.mjs
           node profile/web/scripts/dsh-rebrand.mjs --check

@@ -100,8 +100,8 @@ export interface ConnectionTrustRequest {
   readonly headers: Headers | Readonly<Record<string, string | readonly string[] | undefined>>
   /** Cancellation of a Fetch request. */
   readonly signal?: AbortSignal | undefined
-  /** Current disconnection state of a Node carrier. */
-  readonly socket?: { readonly destroyed: boolean } | undefined
+  /** Current disconnection state of a Node carrier and its real peer address. */
+  readonly socket?: { readonly destroyed: boolean; readonly remoteAddress?: string | undefined } | undefined
   /** Method and target supplied by the HTTP carrier. */
   readonly method?: string | undefined
   readonly url?: string | undefined
