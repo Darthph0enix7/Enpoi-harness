@@ -78,9 +78,11 @@ export interface Config {
 
 /** Host service backing the `connections` Remote namespace and boot helpers. */
 export class ConnectionsService extends TypertRemoteService {
-  static Config: z<Config> = z.object({
+  static Config = z.object({
     remote: z.object({
-      enabled: z.boolean().default(false),
+      // Volatile: `setRemote` edits this through the settings service and the
+      // Host restarts for the listener change, so no remount is implied.
+      enabled: z.boolean().default(false).volatile(),
     }).default({ enabled: false } as never),
   })
 

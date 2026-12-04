@@ -1,8 +1,8 @@
 /**
  * Host service and anonymous pairing routes for symmetric device pairs.
  *
- * The service exposes the `connections` Remote namespace (`pairs.list`,
- * `pairs.invite`, …) to Web, TUI, and CLI. The anonymous HTTP routes under
+ * The service exposes the `connections.pairs` Remote namespace (`list`,
+ * `invite`, …) to Web, TUI, and CLI. The anonymous HTTP routes under
  * `/api/connections/pair` admit a join only when it carries a live single-use
  * invite nonce and a valid Ed25519 proof; a code alone never grants a pair.
  *
@@ -67,7 +67,7 @@ export class ConnectionsService extends TypertRemoteService {
    * @param config - paths and advertised endpoints.
    */
   constructor(ctx: Context, config: ConnectionsConfig = {}) {
-    super(ctx, 'connectionsService', { namespace: 'connections' })
+    super(ctx, 'connectionsService', { namespace: 'connections.pairs' })
     this.config = config
     this.store = new PairStore({
       connectionsDir: config.connectionsDir ?? defaultConnectionsDir(),
@@ -94,7 +94,7 @@ export class ConnectionsService extends TypertRemoteService {
   }
 
   /** Identity, advertised endpoints, and paired devices. */
-  @Remote('pairs.list')
+  @Remote('list')
   list(): {
     deviceId: string
     deviceName: string
@@ -114,7 +114,7 @@ export class ConnectionsService extends TypertRemoteService {
   }
 
   /** Pending join confirmations. */
-  @Remote('pairs.pending')
+  @Remote('pending')
   pending(): readonly PendingJoin[] {
     return this.store.listPending().map(entry => ({
       ...entry,
@@ -125,13 +125,13 @@ export class ConnectionsService extends TypertRemoteService {
   }
 
   /** Create a single-use invite token. */
-  @Remote('pairs.invite')
+  @Remote('invite')
   async invite(): Promise<{ token: string; expiresAt: number }> {
     return await this.store.createInvite()
   }
 
   /** Post a join to the invite's host and return the pending request facts. */
-  @Remote('pairs.join')
+  @Remote('join')
   async join(request: { token: string; endpoints?: readonly ConnectionEndpoint[] }): Promise<{
     requestId: string
     pollToken: string
@@ -144,7 +144,7 @@ export class ConnectionsService extends TypertRemoteService {
   }
 
   /** Poll one join; callers repeat until the status settles. */
-  @Remote('pairs.joinPoll')
+  @Remote('joinPoll')
   async joinPoll(request: { endpoint: string; requestId: string; pollToken: string }): Promise<{
     status: 'pending' | 'accepted' | 'denied' | 'expired'
     pair?: ConnectionsPairView
@@ -154,28 +154,28 @@ export class ConnectionsService extends TypertRemoteService {
   }
 
   /** Accept one pending join and write the local pair entry. */
-  @Remote('pairs.accept')
+  @Remote('accept')
   async accept(request: { requestId: string }): Promise<{ pair?: ConnectionsPairView }> {
     const result = await this.store.answerJoin(request.requestId, true)
     return result === undefined ? {} : { pair: toView(result.view) }
   }
 
   /** Deny one pending join. */
-  @Remote('pairs.deny')
+  @Remote('deny')
   async deny(request: { requestId: string }): Promise<{ ok: true }> {
     await this.store.answerJoin(request.requestId, false)
     return { ok: true }
   }
 
   /** Remove one pair locally, immediately. */
-  @Remote('pairs.remove')
+  @Remote('remove')
   async remove(request: { deviceId: string }): Promise<{ removed: boolean }> {
     const removed = await this.store.removePair(request.deviceId)
     return { removed }
   }
 
   /** Rename one pair's local alias. */
-  @Remote('pairs.rename')
+  @Remote('rename')
   async rename(request: { deviceId: string; name: string }): Promise<{ pair: ConnectionsPairView }> {
     return { pair: toView(await this.store.renamePair(request.deviceId, request.name)) }
   }
@@ -185,7 +185,7 @@ export class ConnectionsService extends TypertRemoteService {
    * material is sent to the peer sealed with the old key; a peer that cannot
    * be reached keeps failing closed until the operator re-pairs.
    */
-  @Remote('pairs.rekey')
+  @Remote('rekey')
   async rekey(request: { deviceId: string }): Promise<{ pair: ConnectionsPairView; notified: boolean }> {
     const entry = this.store.secretFor(request.deviceId)
     if (entry === undefined) throw new RemoteError('gateway/bad-request', 'device is not paired', {})
@@ -211,7 +211,7 @@ export class ConnectionsService extends TypertRemoteService {
    * The sender's new list is stored before the pushes start, so a peer that is
    * unreachable simply keeps the previous list until the next change.
    */
-  @Remote('pairs.advertise')
+  @Remote('advertise')
   async advertise(request: { endpoints: readonly ConnectionEndpoint[] }): Promise<{ updated: number }> {
     this.advertised = request.endpoints.map(endpoint => ({ url: endpoint.url, kind: endpoint.kind }))
     let updated = 0
@@ -251,7 +251,7 @@ export class ConnectionsService extends TypertRemoteService {
   }
 
   /** Live pair events for Web/TUI. */
-  @Remote({ name: 'pairs.watch', mode: 'stream' })
+  @Remote({ name: 'watch', mode: 'stream' })
   async *watch(signal: AbortSignal): AsyncIterable<ConnectionsEvent> {
     const queue: ConnectionsEvent[] = []
     let wake: (() => void) | undefined

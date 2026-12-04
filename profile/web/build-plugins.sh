@@ -69,11 +69,24 @@ if [ ! -f "$FINGERPRINT_HELPER" ]; then
 fi
 
 NODE_BIN="${NODE_BIN:-${NODE:-node}}"
+# Build lanes often export NODE_BIN as the Node *installation directory* (for
+# example /opt/node-v24/bin or /opt/node-v24). Accept that form instead of
+# executing the directory as if it were the binary.
+if [ -d "$NODE_BIN" ]; then
+  if [ -x "$NODE_BIN/bin/node" ]; then
+    NODE_BIN="$NODE_BIN/bin/node"
+  elif [ -x "$NODE_BIN/node" ]; then
+    NODE_BIN="$NODE_BIN/node"
+  else
+    echo "FAIL NODE_BIN is a directory with no node binary: $NODE_BIN" >&2
+    exit 1
+  fi
+fi
 case "$NODE_BIN" in
   */*) ;;
   *) NODE_BIN="$(command -v "$NODE_BIN" 2>/dev/null || printf '%s' "$NODE_BIN")" ;;
 esac
-if [ ! -x "$NODE_BIN" ]; then
+if [ ! -f "$NODE_BIN" ] || [ ! -x "$NODE_BIN" ]; then
   echo "FAIL node is not executable: $NODE_BIN" >&2
   exit 1
 fi

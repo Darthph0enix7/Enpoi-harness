@@ -18,6 +18,7 @@ import { Box, Text, useInput, useTerminalSize } from '../ui.js'
 import { Divider } from '../components/design-system/Divider.js'
 import { truncateWidth } from '../sessions/format.js'
 import { fitKeyHints, KeyHelpOverlay, type KeyHint } from './settingsKeys.js'
+import { renderTerminalQr } from '../utils/terminal-qr.js'
 import { HOST_SETTINGS_PAGES, compactTabStrip, type HostSettingsPageId } from '../adapter/enpoi-admin-pages.js'
 import type { ChannelUi as Channel } from '../adapter/channel/ui-policy.js'
 import {
@@ -137,6 +138,12 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** First 12 significant fingerprint characters, grouped for scanning. */
+function shortFingerprint(value: string): string {
+  const compact = value.replace(/[^0-9a-zA-Z]/gu, '').slice(0, 12)
+  return compact.replace(/(.{4})(?=.)/gu, '$1 ')
+}
+
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 }
@@ -243,6 +250,30 @@ async function loadData(sessionId: string): Promise<HostSettingsData> {
   return { orch, theme, roles, councils, caps, skills, catalog, chains, toolGroups, capToggles, bundles, update, updateRun, remote, connections, pairings, errors: uniqueErrors }
 }
 
+/** On-demand QR for the primary login URL; no code sits in the list. */
+function ConnectionsQrOverlay({ connections, onClose }: { connections?: HostConnectionsStatus; onClose: () => void }): React.ReactNode {
+  const primary = connections === undefined
+    ? undefined
+    : [...connections.addresses].filter(address => address.reachable).sort((left, right) => left.rank - right.rank)[0] ?? connections.addresses[0]
+  const value = primary?.loginUrl ?? primary?.url ?? ''
+  let lines: string[] = []
+  if (value !== '') {
+    try { lines = renderTerminalQr(value) } catch { lines = [] }
+  }
+  return (
+    <Box flexDirection="column">
+      <Text bold>Scan to connect</Text>
+      {value === ''
+        ? <Text dimColor>No reachable address yet.</Text>
+        : <>
+          <Text dimColor>{`${primary?.label ?? ''} · ${value}`}</Text>
+          {lines.map((line, index) => <Text key={String(index)}>{line}</Text>)}
+        </>}
+      <Text dimColor>Press q or Esc to close</Text>
+    </Box>
+  )
+}
+
 function RowLine({ row, selected, width }: { row: Row; selected: boolean; width: number }): React.ReactNode {
   const text = row.header === true
     ? row.label
@@ -282,6 +313,7 @@ export function HostSettings({
   const [detail, setDetail] = React.useState(false)
   const [confirm, setConfirm] = React.useState<{ text: string; action: () => void } | undefined>(undefined)
   const [helpOpen, setHelpOpen] = React.useState(false)
+  const [qrOpen, setQrOpen] = React.useState(false)
   const generation = React.useRef(0)
 
   const reload = React.useCallback(() => {
@@ -929,23 +961,25 @@ export function HostSettings({
   }, [data?.update, data?.updateRun, onOpenUpdate, run, ask])
 
   /**
-   * Connections page — the same `connections/status` the Web Connections
-   * section reads. The switch confirms first because it restarts the Host;
-   * QR display and pairing approval stay Web-only (a camera is required).
+   * Connections page — one compact status line, the switch, the primary URL,
+   * the remaining addresses, then pair state. QR is never part of the list;
+   * `q` opens it on demand.
    */
   const connectionsRows = React.useMemo<Row[]>(() => {
     const connections = data?.connections
     if (connections === undefined) return []
     const ts = connections.tailscale
-    const tailscale = ts.served
-      ? `served at ${ts.url ?? 'the tailnet URL'}`
-      : ts.installed
-        ? ts.running
-          ? ts.loggedIn ? 'running; not served — run `dsh tailscale serve`' : 'running; not logged in — run `tailscale up`'
-          : 'installed; not running'
-        : 'not installed'
+    const reach = ts.served ? 'Tailscale' : connections.remote.enabled ? 'LAN' : 'Local only'
+    const primary = [...connections.addresses].filter(address => address.reachable)
+      .sort((left, right) => left.rank - right.rank)[0] ?? connections.addresses[0]
+    const others = connections.addresses.filter(address => address.url !== primary?.url)
     const rows: Row[] = [
-      { id: 'conn-device', label: 'This device', header: true },
+      {
+        id: 'conn-status',
+        label: 'This device',
+        detail: `${reach}${primary === undefined ? '' : ` · ${primary.url}`}`,
+        tone: ts.served ? 'success' as const : connections.remote.enabled ? 'warning' as const : undefined,
+      },
       {
         id: 'conn-toggle',
         label: connections.remote.enabled ? 'Remote connection: on' : 'Remote connection: off',
@@ -958,44 +992,47 @@ export function HostSettings({
           () => { run(`Remote connection ${connections.remote.enabled ? 'off' : 'on'}`, () => setConnectionsRemote(!connections.remote.enabled)) },
         ),
       },
-      ...(connections.listeners.map(listener => ({
-        id: `conn-listener-${listener.host}`,
-        label: `${listener.kind} listener`,
-        detail: listener.url,
-      } satisfies Row))),
-      { id: 'conn-addresses', label: 'Reachable addresses', header: true },
-      ...(connections.addresses.map(address => ({
-        id: `conn-address-${address.url}`,
-        label: address.label,
-        detail: address.reachable ? address.url : `${address.url} (after restart)`,
-        tone: address.reachable ? undefined : 'subtle' as const,
-      } satisfies Row))),
-      { id: 'conn-tailscale', label: 'Tailscale', detail: tailscale },
     ]
-    if (connections.warning === 'lan-plain-http') {
-      rows.push({ id: 'conn-warning', label: 'Warning', detail: 'plain HTTP on LAN — Tailscale recommended', tone: 'warning' as const })
+    if (primary !== undefined) rows.push({ id: 'conn-primary', label: 'Primary address', detail: primary.url })
+    if (others.length > 0) {
+      rows.push({ id: 'conn-addresses', label: 'Other addresses', header: true })
+      for (const address of others) {
+        rows.push({
+          id: `conn-address-${address.url}`,
+          label: address.label,
+          detail: address.reachable ? address.url : `${address.url} (after restart)`,
+          tone: address.reachable ? undefined : 'subtle' as const,
+        })
+      }
     }
-    rows.push(
-      { id: 'conn-note', label: 'QR login and pairing', detail: 'generate, scan and approve in Web → Settings → Connections', tone: 'subtle' as const },
-    )
+    if (connections.remote.enabled && !ts.served) {
+      rows.push({
+        id: 'conn-tailscale',
+        label: 'Tailscale',
+        detail: ts.installed
+          ? 'plain HTTP on your network — Tailscale recommended (dsh tailscale serve)'
+          : 'not installed — https://tailscale.com/download',
+        tone: 'warning' as const,
+      })
+    }
     return rows
   }, [data?.connections, ask, run])
 
   /**
-   * Connections page — symmetric device pairing. The code is shown in the
-   * terminal; acceptance is an explicit Enter on the pending row.
+   * Pair state for the same page: a pending banner, pair actions, then the
+   * compact device rows. Enter opens the row's primary action; `e` renames,
+   * `d` denies a pending request, `x` re-keys a paired device.
    */
   const pairingRows = React.useMemo<Row[]>(() => {
     const snapshot = data?.pairings
     if (snapshot === undefined) return []
     const rows: Row[] = [
-      { id: 'conn-device-header', label: 'This device', header: true },
-    { id: 'conn-identity', label: snapshot.deviceName, detail: `${snapshot.deviceId} · fp=${snapshot.fingerprint}` },
-      { id: 'conn-endpoints', label: 'Advertised endpoints', detail: snapshot.endpoints.map(endpoint => endpoint.url).join(', ') || 'none' },
+      { id: 'conn-pairs-header', label: 'Pairing', header: true },
+      { id: 'conn-identity', label: snapshot.deviceName, detail: `${snapshot.deviceId.slice(0, 8)} · fp=${shortFingerprint(snapshot.fingerprint)}`, tone: 'subtle' as const },
       {
         id: 'conn-invite',
-        label: 'Create pairing code',
-        detail: 'single use · 10 minutes · shows here',
+        label: 'Pair a device',
+        detail: 'show a one-time code · Enter',
         activate: () => {
           run('connections-invite', async () => {
             const invite = await createPairInvite()
@@ -1007,7 +1044,7 @@ export function HostSettings({
       {
         id: 'conn-join',
         label: 'Join with code',
-        detail: 'paste another device\'s code',
+        detail: 'paste another device\'s code · Enter',
         activate: () => setEditor({
           title: 'Pairing code',
           value: '',
@@ -1021,37 +1058,49 @@ export function HostSettings({
         }),
       },
     ]
-    if (snapshot.pending.length > 0) rows.push({ id: 'conn-pending-header', label: 'Pending requests', header: true })
-    for (const request of snapshot.pending) {
+    if (snapshot.pending.length > 0) {
       rows.push({
-        id: `conn-pending:${request.requestId}`,
-        label: `${request.deviceName} wants to pair`,
-        detail: `fingerprint ${request.fingerprint} · Enter accept · d deny`,
+        id: 'conn-pending',
+        label: `Pending requests (${String(snapshot.pending.length)})`,
+        detail: 'enter accept · d deny',
         tone: 'warning' as const,
-        activate: () => {
-          run('connections-accept', async () => {
-            await acceptPairRequest(request.requestId)
-            setNotice({ text: `Accepted ${request.deviceName}.`, tone: 'success' })
-          })
-        },
-        secondary: () => {
-          run('connections-deny', async () => {
-            await denyPairRequest(request.requestId)
-            setNotice({ text: `Denied ${request.deviceName}.`, tone: 'warning' })
-          })
-        },
       })
+      for (const request of snapshot.pending) {
+        rows.push({
+          id: `conn-pending:${request.requestId}`,
+          label: request.deviceName,
+          detail: `wants to pair · fp=${shortFingerprint(request.fingerprint)}`,
+          tone: 'warning' as const,
+          activate: () => {
+            run('connections-accept', async () => {
+              await acceptPairRequest(request.requestId)
+              setNotice({ text: `Accepted ${request.deviceName}.`, tone: 'success' })
+            })
+          },
+          secondary: () => {
+            run('connections-deny', async () => {
+              await denyPairRequest(request.requestId)
+              setNotice({ text: `Denied ${request.deviceName}.`, tone: 'warning' })
+            })
+          },
+        })
+      }
     }
-    if (snapshot.pairs.length > 0) rows.push({ id: 'conn-paired-header', label: 'Paired devices', header: true })
     for (const pair of snapshot.pairs) {
+      const online = pair.reachability === undefined
+        ? pair.lastSeen !== undefined && Date.now() - pair.lastSeen < 10 * 60_000
+        : Object.values(pair.reachability).some(Boolean)
       rows.push({
         id: `conn-pair:${pair.deviceId}`,
         label: pair.name,
-        detail: `${pair.alias} · fp=${pair.fingerprint || 'unknown'} · ${pair.endpoints.map(endpoint => endpoint.url).join(', ') || 'no endpoint'}`,
+        detail: `${online ? 'online' : 'offline'} · fp=${shortFingerprint(pair.fingerprint)} · ${pair.lastSeen === undefined ? 'never seen' : new Date(pair.lastSeen).toLocaleString()}`,
+        tone: online ? 'success' as const : 'subtle' as const,
         activate: () => {
-          run('connections-remove', async () => {
-            await removePairedDevice(pair.deviceId)
-            setNotice({ text: `Removed ${pair.name}.`, tone: 'warning' })
+          ask(`Remove ${pair.name}?`, () => {
+            run('connections-remove', async () => {
+              await removePairedDevice(pair.deviceId)
+              setNotice({ text: `Removed ${pair.name}.`, tone: 'warning' })
+            })
           })
         },
         secondary: () => {
@@ -1062,9 +1111,8 @@ export function HostSettings({
         },
       })
     }
-    void renamePairedDevice
     return rows
-  }, [data?.pairings])
+  }, [data?.pairings, ask, run])
 
   const pageRows: readonly Row[] = page === 'permissions' ? permissionRows
     : page === 'roles' ? roleRows
@@ -1084,6 +1132,10 @@ export function HostSettings({
 
   // Permissions page: ←/→ move the subject rail, ↑/↓ move the detail rows.
   useInput((input, key) => {
+    if (qrOpen) {
+      if (key.escape || input === 'q') setQrOpen(false)
+      return
+    }
     if (helpOpen) {
       if (key.escape || input === '?') setHelpOpen(false)
       return
@@ -1124,8 +1176,27 @@ export function HostSettings({
     // example the theme row's `system`) is not a Host value, and writing it
     // would be a misleading no-op.
     if (data === undefined) return
+    if (page === 'connections' && input === 'q') {
+      setQrOpen(true)
+      return
+    }
     if (page === 'connections' && input === 'd' && selected?.secondary !== undefined) {
       selected.secondary()
+      return
+    }
+    if (page === 'connections' && input === 'e' && selected !== undefined && selected.id.startsWith('conn-pair:')) {
+      const deviceId = selected.id.slice('conn-pair:'.length)
+      const pair = data?.pairings?.pairs.find(entry => entry.deviceId === deviceId)
+      if (pair !== undefined) {
+        setEditor({
+          title: 'Device name',
+          value: pair.name,
+          commit: (value) => {
+            if (value.trim() === '') return
+            run('connections-rename', async () => { await renamePairedDevice(pair.deviceId, value.trim()) })
+          },
+        })
+      }
       return
     }
     if (page === 'permissions' && !detail) {
@@ -1219,6 +1290,13 @@ export function HostSettings({
     ? [{ keys: 'Enter/y', label: 'confirm' }, { keys: 'Esc/n', label: 'cancel' }]
     : editor !== undefined
       ? [{ keys: 'Enter', label: 'save' }, { keys: 'Esc', label: 'cancel' }]
+      : page === 'connections'
+        ? [
+          { keys: '↑/↓', label: 'move' }, { keys: 'Enter', label: 'act' }, { keys: 'x', label: 'second action' },
+          { keys: 'e', label: 'rename' }, { keys: 'd', label: 'deny' }, { keys: 'q', label: 'QR' },
+          { keys: 'r', label: 'reload' }, { keys: 'Tab', label: 'page' }, { keys: '?', label: 'keys' },
+          { keys: 'Esc', label: 'close' },
+        ]
       : page === 'permissions' && !detail
         ? [
           { keys: '↑/↓', label: 'subject' }, { keys: 'Enter', label: 'detail' }, { keys: 'n', label: 'new bash pattern' },
@@ -1232,6 +1310,7 @@ export function HostSettings({
         ].filter(hint => hint.label !== '—')
 
   const body = () => {
+    if (qrOpen) return <ConnectionsQrOverlay connections={data?.connections} onClose={() => setQrOpen(false)} />
     if (helpOpen) return <KeyHelpOverlay title={HOST_SETTINGS_PAGES.find(entry => entry.id === page)?.label ?? page} page={page} hints={pageHints} />
     if (loading && data === undefined) return <Text dimColor>Loading Host settings…</Text>
     if (page === 'permissions' && !detail) {

@@ -160,7 +160,7 @@ export interface PendingJoin {
   }
 }
 
-/** Pair list and pending joins as the `connections/pairs.*` methods return them. */
+/** Pair list and pending joins as the `connections.pairs/*` methods return them. */
 export interface ConnectionsPairsView {
   readonly deviceId: string
   readonly deviceName: string
@@ -171,8 +171,9 @@ export interface ConnectionsPairsView {
 }
 
 /**
- * The complete `connections` Remote namespace contract: Phase 1's remote
- * switch/status methods plus Phase 2's symmetric pair methods.
+ * Phase 1's `connections` Remote namespace. Phase 2's pair methods live in
+ * the separate `connections.pairs` namespace so each namespace has one Host
+ * provider.
  */
 export interface ConnectionsRemoteNamespace {
   status(): Promise<ConnectionsStatus>

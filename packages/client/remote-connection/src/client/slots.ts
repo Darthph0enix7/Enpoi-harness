@@ -18,7 +18,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       kind: 'single'
       scope: 'root'
       owner: SettingsSectionOwnerProps
-      inject: RemoteConnectionFace & LoginLinkFace & PairingInjected & ConnectionsFace
+      inject: RemoteConnectionFace & LoginLinkFace & PairingInjected & ConnectionsFace & ConnectionsPairsFace
     }
     /**
      * Additional options rendered after the active Remote connection panel.
@@ -29,7 +29,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       kind: 'list'
       scope: 'root'
       owner: SettingsSectionOwnerProps
-      inject: RemoteConnectionFace & LoginLinkFace & PairingInjected & ConnectionsFace
+      inject: RemoteConnectionFace & LoginLinkFace & PairingInjected & ConnectionsFace & ConnectionsPairsFace
     }
     /**
      * Paired-device panel for the Connections page. The Connections page
@@ -40,6 +40,16 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       scope: 'root'
       owner: SettingsSectionOwnerProps
       inject: ConnectionsPairsFace
+    }
+    /**
+     * Sync controls for the Connections page. This plugin declares the seat
+     * and renders whatever another lane registers here; it ships no sync UI.
+     */
+    'settings.connections.sync': {
+      kind: 'list'
+      scope: 'root'
+      owner: SettingsSectionOwnerProps
+      inject: object
     }
   }
 }

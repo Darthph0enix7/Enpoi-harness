@@ -1,99 +1,304 @@
-/** Device card, remote switch, Tailscale hint, and the paid Phase 2 placeholders. */
-import { useEffect } from 'react'
+/** Compact "This device" card plus the single on-demand QR sheet. */
+import { useEffect, useId, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
-import { Button, IconWarningOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  Button, IconEyeOffOutlineMedium, IconEyeOutlineMedium, IconInfoOutlineMedium,
+  IconRefreshOutlineMedium, IconWarningOutlineMedium, SegmentedControl, Sheet, StateDot, Switch, Tag,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ConnectionsStatusView } from './connections-model.ts'
 import type { RemoteConnectionContentProps } from './slots.ts'
-import css from './RemoteConnectionSection.module.css'
+import {
+  addressLabel, bestAddress, connectionReach, hasLanAddress, isTokenBearing, maskUrl, reachTone,
+} from './connections-ui.ts'
+import { ConnectionsIconCopyButton, ConnectionsCopyButton, QrGlyph } from './ConnectionsCopyButton.tsx'
+import { PairingRequests } from './PairingRequests.tsx'
+import css from './ConnectionsPage.module.css'
 
 /** Renderer-derived section data, localized copy, and actions. */
 export type ConnectionsDeviceCardProps = RemoteConnectionContentProps & PropsLocale<'remoteConnection'>
 
+const TAILSCALE_DOWNLOAD = 'https://tailscale.com/download'
+
 /**
- * Present this device's listeners, the remote switch, the Tailscale state, and
- * the "Paired devices" / "Sync" placeholders Phase 2 fills.
+ * Present this device in one compact row: reachability chip, remote switch,
+ * primary address, and the remaining addresses. QR codes never appear here;
+ * they open one sheet on demand.
  */
 export function ConnectionsDeviceCard(props: ConnectionsDeviceCardProps) {
-  const { t, useConnections, useRemoteConnection, setRemote, reloadConnections, pairsAvailable } = props
+  const { t, useConnections, useRemoteConnection, setRemote, reloadConnections } = props
   const status = useConnections(state => state.status)
   const phase = useConnections(state => state.phase)
-  const pending = useConnections(state => state.pendingRemote)
-  const ticket = useRemoteConnection(state => state.phase === 'pending' ? state.ticket : null)
-  const usable = status != null && status.remote != null && status.tailscale != null
-  const remote = usable ? status.remote : undefined
-  const busy = pending || phase === 'setting'
-  // Read on mount and refresh while this page is visible; an unrendered page
-  // (for example a benchmark fixture) issues no Connections RPC.
+  const pendingRemote = useConnections(state => state.pendingRemote)
+  const deployment = useRemoteConnection(state => state.deployment)
+  const [confirming, setConfirming] = useState<boolean | null>(null)
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const [sheetAddress, setSheetAddress] = useState<string | null>(null)
+  const [revealed, setRevealed] = useState(false)
+
   useEffect(() => {
     reloadConnections()
     const timer = setInterval(reloadConnections, 15_000)
-    return () => clearInterval(timer)
+    return () => { clearInterval(timer) }
   }, [reloadConnections])
-  return <section className={css.card} aria-label={t('deviceTitle')}>
-    <header className={css.cardHeader}>
-      <h3 className={css.methodTitle}>{t('deviceTitle')}</h3>
-      <div className={css.cardActions}>
-        <Button
-          variant={remote?.enabled === true ? 'outline' : 'primary'}
-          size="sm"
-          disabled={status === null || busy}
-          onClick={() => { setRemote(remote?.enabled !== true) }}
-        >
-          {t(remote?.enabled === true ? 'remoteDisable' : 'remoteEnable')}
-        </Button>
-        <Button variant="outline" size="sm" disabled={phase === 'loading'} onClick={reloadConnections}>{t('reload')}</Button>
+
+  const usable = status !== null
+  const busy = pendingRemote || phase === 'setting'
+  const reach = status === null ? 'local' : connectionReach(status)
+  const served = status?.tailscale.served === true
+  const installed = status?.tailscale.installed === true
+  const exposed = status !== null && (status.remote.enabled || hasLanAddress(status))
+  const primary = status === null ? undefined : bestAddress(status)
+  const primaryUrl = primary?.loginUrl ?? primary?.url ?? ''
+  const primaryMasked = isTokenBearing(primaryUrl)
+  const others = status === null || primary === undefined
+    ? []
+    : status.addresses.filter(address => address.url !== primary.url)
+  const restartRequired = status?.remote.restartRequired === true
+  const restarting = status?.remote.restarting === true
+
+  /** Open the one QR sheet, optionally pre-selecting a row's address. */
+  const openSheet = (url?: string): void => {
+    setSheetAddress(url ?? null)
+    setRevealed(false)
+    setSheetOpen(true)
+  }
+
+  const confirmSwitch = (): void => {
+    if (confirming === null) return
+    setRemote(confirming)
+    setConfirming(null)
+  }
+
+  return <>
+    <section className={css.card} aria-label={t('deviceTitle')}>
+      <header className={css.cardHeader}>
+        <div className={css.titleRow}>
+          <h3 className={css.cardTitle}>{t('deviceTitle')}</h3>
+          {usable && <Tag tone={reachTone(reach)} className={css.statusChip}>
+            {t(reach === 'tailscale' ? 'statusTailscale' : reach === 'lan' ? 'statusLan' : 'statusLocalOnly')}
+          </Tag>}
+        </div>
+        <div className={css.switchRow}>
+          <span className={css.switchLabel}>{t('remoteSwitchLabel')}</span>
+          <Switch
+            checked={status?.remote.enabled === true}
+            label={t('remoteSwitchLabel')}
+            disabled={!usable || busy}
+            onChange={(next) => { setConfirming(next) }}
+          />
+          <Button
+            variant="ghost"
+            size="sm"
+            className={css.iconButton}
+            aria-label={t('reload')}
+            title={t('reload')}
+            disabled={phase === 'loading' || busy}
+            onClick={reloadConnections}
+          ><IconRefreshOutlineMedium /></Button>
+        </div>
+      </header>
+
+      {!usable
+        ? <p className={css.muted} role="status">{t(phase === 'error' ? 'loadFailed' : 'loading')}</p>
+        : <>
+          {confirming !== null && <div className={css.confirmRow} role="status">
+            <span className={css.confirmText}>{t(confirming ? 'remoteEnableConfirm' : 'remoteDisableConfirm')}</span>
+            <div className={css.confirmActions}>
+              <Button variant="primary" size="sm" disabled={busy} onClick={confirmSwitch}>{t('restartConfirm')}</Button>
+              <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setConfirming(null) }}>{t('cancel')}</Button>
+            </div>
+          </div>}
+          {restartRequired && confirming === null && <p className={css.inlineNotice} role="status">
+            <StateDot state={restarting ? 'ongoing' : 'warning'} />
+            {t(restarting ? 'restarting' : 'restartInline')}
+          </p>}
+
+          {primary !== undefined && <>
+            <div className={css.primaryRow}>
+              <div className={css.primaryText}>
+                <span className={css.label}>{t('primaryAddress')}</span>
+                <code className={css.url} title={primaryMasked && !revealed ? undefined : primaryUrl}>
+                  {primaryMasked && !revealed ? maskUrl(primaryUrl) : primaryUrl}
+                </code>
+              </div>
+              <div className={css.rowActions}>
+                {primaryMasked && <Button
+                  variant="ghost"
+                  size="sm"
+                  className={css.iconButton}
+                  aria-label={revealed ? t('hideToken') : t('revealToken')}
+                  title={revealed ? t('hideToken') : t('revealToken')}
+                  onClick={() => { setRevealed(value => !value) }}
+                >{revealed ? <IconEyeOffOutlineMedium /> : <IconEyeOutlineMedium />}</Button>}
+                <ConnectionsCopyButton text={primaryUrl} label={t('copyAddress')} copiedLabel={t('addressCopied')} />
+                <Button variant="outline" size="sm" icon={<QrGlyph />} onClick={() => { openSheet(primary.url) }}>
+                  {t('showQr')}
+                </Button>
+              </div>
+            </div>
+
+            {others.length > 0 && <ul className={css.addressList} aria-label={t('otherAddresses')}>
+              {others.map(address => <li key={address.url} className={css.addressRow}>
+                <span className={css.addressLabel}>{addressLabel(address, t('deviceTitle'))}</span>
+                <code className={css.addressUrl} title={address.url}>{address.url}</code>
+                {!address.reachable && <span className={css.afterRestart}>{t('afterRestart')}</span>}
+                <span className={css.rowActions}>
+                  <ConnectionsIconCopyButton
+                    text={address.loginUrl ?? address.url}
+                    label={`${t('copyAddress')}: ${address.label}`}
+                    copiedLabel={t('addressCopied')}
+                  />
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className={css.iconButton}
+                    aria-label={`${t('showQr')}: ${address.label}`}
+                    title={`${t('showQr')}: ${address.label}`}
+                    onClick={() => { openSheet(address.url) }}
+                  ><QrGlyph /></Button>
+                </span>
+              </li>)}
+            </ul>}
+          </>}
+
+          {exposed && !served && <p className={css.hint}>
+            <span className={css.hintIcon} aria-hidden="true"><IconInfoOutlineMedium /></span>
+            {installed
+              ? <span className={css.hintText}>{t('lanPlainHttpShort')}</span>
+              : <span className={css.hintText}>
+                {t('tailscaleInstallHint')}{' '}
+                <a className={css.hintLink} href={TAILSCALE_DOWNLOAD} target="_blank" rel="noreferrer">{t('tailscaleInstall')}</a>
+              </span>}
+          </p>}
+          {status.warning === 'lan-plain-http' && !exposed && <p className={css.hint}>
+            <span className={css.hintIcon} aria-hidden="true"><IconWarningOutlineMedium /></span>
+            <span className={css.hintText}>{t('lanPlainHttpShort')}</span>
+          </p>}
+        </>}
+    </section>
+
+    <QrSheet {...props} open={sheetOpen} initialAddress={sheetAddress}
+      status={status} deploymentUrl={deployment?.url ?? null}
+      onClose={() => { setSheetOpen(false) }} />
+  </>
+}
+
+/** One QR, one segmented address picker, and the folded browser sign-in. */
+function QrSheet({
+  open, onClose, initialAddress, status, deploymentUrl, t, create, cancel, useRemoteConnection,
+  useLoginLink, copyLink, useResource, useApproval, decide, dismiss,
+}: ConnectionsDeviceCardProps & {
+  open: boolean
+  initialAddress: string | null
+  status: ConnectionsStatusView | null
+  deploymentUrl: string | null
+  onClose: () => void
+}) {
+  const remote = useRemoteConnection(state => state)
+  const link = useLoginLink(state => state)
+  const pairingAvailable = useApproval(state => state.available)
+  const [selectedUrl, setSelectedUrl] = useState<string | null>(initialAddress)
+  const [linkRevealed, setLinkRevealed] = useState(false)
+  const signInRequests = useResource<'device-pairing'>('dsh-resource://device-pairing/requests?retry=0')
+  const pendingSignIns = signInRequests.status === 'live' && (signInRequests.value?.requests.length ?? 0) > 0
+  const signInReadFailed = signInRequests.status === 'failed' || signInRequests.status === 'none'
+  const headingId = useId()
+  const reachable = status === null ? [] : status.addresses.filter(address => address.reachable)
+  const pool = reachable.length > 0 ? reachable : (status?.addresses ?? [])
+  const selected = pool.find(address => address.url === selectedUrl) ?? bestAddress(status ?? EMPTY_STATUS()) ?? pool[0]
+  const ticket = remote.phase === 'pending' ? remote.ticket : null
+  useEffect(() => {
+    if (open) setSelectedUrl(initialAddress)
+  }, [open, initialAddress])
+  useEffect(() => {
+    setLinkRevealed(false)
+  }, [selectedUrl])
+  const loginUrl = link.url
+  const loginToken = loginUrl !== null && isTokenBearing(loginUrl)
+  const qrValue = ticket !== null && selected !== undefined
+    ? withOrigin(ticket.url, selected.url)
+    : selected?.url ?? ''
+  const signInAvailable = deploymentUrl !== null && remote.deployment?.availability === 'available'
+  const busy = remote.phase === 'creating' || remote.phase === 'cancelling'
+  const regenerate = ticket !== null || remote.retainDetails || remote.phase === 'used' || remote.phase === 'expired' || remote.phase === 'replaced'
+
+  return <Sheet
+    open={open}
+    onClose={onClose}
+    title={t('qrSheetTitle')}
+    closeLabel={t('close')}
+    description={t('qrSheetDescription')}
+    contentClassName={css.sheetContent ?? ''}
+  >
+    {pool.length > 1 && <div className={css.segmentScroller}>
+      <SegmentedControl
+        id={`${headingId}-address`}
+        label={t('qrAddressLabel')}
+        value={selected?.url ?? ''}
+        options={pool.map(address => ({ value: address.url, label: addressLabel(address, t('deviceTitle')) }))}
+        onChange={(value) => { setSelectedUrl(value) }}
+      />
+    </div>}
+
+    <div className={css.qrStage}>
+      {qrValue === ''
+        ? <p className={css.muted}>{t('loading')}</p>
+        : <div className={css.qrFrame}>
+          <QRCodeSVG value={qrValue} size={216} marginSize={2} level="M" role="img"
+            aria-label={`${t('qr')}: ${selected === undefined ? '' : addressLabel(selected, t('deviceTitle'))}`} title={`${t('qr')}: ${selected === undefined ? '' : addressLabel(selected, t('deviceTitle'))}`} />
+        </div>}
+      {ticket !== null && <p className={css.countdown} role="timer">{t('qrSignInActive')} · {t('qrSignInExpires', { time: `${String(remote.remainingSeconds)}s` })}</p>}
+      {remote.phase === 'creating' && <p className={css.muted} role="status"><StateDot state="ongoing" /> {t('creating')}</p>}
+    </div>
+
+
+    <section className={css.sheetSection} aria-labelledby={`${headingId}-signin`}>
+      <div className={css.sheetSectionHead}>
+        <h3 id={`${headingId}-signin`} className={css.sheetSectionTitle}>{t('qrSignInTitle')}</h3>
+        {ticket !== null && <Button variant="outline" size="sm" disabled={busy} onClick={cancel}>{t('qrSignInCancel')}</Button>}
+        {ticket === null && signInAvailable && <Button variant="primary" size="sm" disabled={busy} onClick={create}>
+          {t(regenerate ? 'qrSignInRegenerate' : 'qrSignInCreate')}
+        </Button>}
       </div>
-    </header>
-    {!usable
-      ? <p className={css.description} role="status">{t(phase === 'error' ? 'loadFailed' : 'loading')}</p>
-      : <>
-        <p className={css.description}>{t('deviceDescription')}</p>
-        <ul className={css.addressList} aria-label={t('addressesTitle')}>
-          {(status.addresses ?? []).map(address => <li key={address.url} className={css.addressRow}>
-            <span className={css.addressLabel}>{address.label}</span>
-            <code className={css.linkUrl}>{address.loginUrl ?? address.url}</code>
-            {ticket !== null && <QRCodeSVG className={css.qr} value={withOrigin(ticket.url, address.url)} size={120} marginSize={2} level="M" role="img" aria-label={`${t('qr')}: ${address.label}`} title={`${t('qr')}: ${address.label}`} />}
-          </li>)}
-        </ul>
-        {remote?.restartRequired === true && <div className={css.caution} role="status">
-          <span className={css.cautionIcon} aria-hidden="true"><IconWarningOutlineMedium /></span>
-          <div className={css.cautionBody}>
-            <p className={css.warning}>{t(remote.restarting ? 'restarting' : 'restartRequired')}</p>
-          </div>
-        </div>}
-        {status.warning === 'lan-plain-http' && <div className={css.caution} role="status">
-          <span className={css.cautionIcon} aria-hidden="true"><IconWarningOutlineMedium /></span>
-          <div className={css.cautionBody}><p className={css.warning}>{t('lanPlainHttp')}</p></div>
-        </div>}
-        <TailscaleHint t={t} status={status as ConnectionsStatusView} />
-        <div className={css.placeholderSection}>
-          <h4 className={css.methodTitle}>{t('pairedDevicesTitle')}</h4>
-          <p className={css.description}>{t(pairsAvailable ? 'pairedDevicesReady' : 'pairedDevicesComing')}</p>
-        </div>
-        <div className={css.placeholderSection}>
-          <h4 className={css.methodTitle}>{t('syncTitle')}</h4>
-          <p className={css.description}>{t('syncComing')}</p>
-        </div>
-      </>}
-  </section>
+      <p className={css.muted}>{signInAvailable ? t('qrSignInDescription') : t('qrSignInUnavailable')}</p>
+      {remote.deployment?.loginUrlAllowed === true && <div className={css.sheetUrlRow}>
+        <code className={css.sheetUrl}>{loginUrl === null ? t('loading') : loginToken && !linkRevealed ? maskUrl(loginUrl) : loginUrl}</code>
+        {loginToken && <Button
+          variant="ghost"
+          size="sm"
+          className={css.iconButton}
+          aria-label={linkRevealed ? t('hideToken') : t('revealToken')}
+          title={linkRevealed ? t('hideToken') : t('revealToken')}
+          onClick={() => { setLinkRevealed(value => !value) }}
+        >{linkRevealed ? <IconEyeOffOutlineMedium /> : <IconEyeOutlineMedium />}</Button>}
+        <Button variant="outline" size="sm" disabled={link.phase === 'copying'} onClick={copyLink}>{t('copyLink')}</Button>
+      </div>}
+      {link.copied && <p className={css.hint}>
+        <span className={css.hintIcon} aria-hidden="true"><IconWarningOutlineMedium /></span>
+        <span className={css.hintText}>{t('linkWarning')}</span>
+      </p>}
+      {remote.phase === 'used' && <p className={css.inlineNotice} role="status">{t('qrSignInUsed')}</p>}
+      {remote.phase === 'expired' && <p className={css.inlineNotice} role="status">{t('qrSignInExpired')}</p>}
+      {remote.phase === 'replaced' && <p className={css.inlineNotice} role="status">{t('qrSignInReplaced')}</p>}
+      {remote.error !== null && <p className={css.error} role="alert">{t(remote.error)}</p>}
+      {pairingAvailable && (pendingSignIns || signInReadFailed) && <PairingRequests
+        {...{ t, useResource, useApproval, decide, dismiss }} />}
+    </section>
+  </Sheet>
 }
 
-function TailscaleHint({ t, status }: { t: ConnectionsDeviceCardProps['t']; status: ConnectionsStatusView }) {
-  const ts = status.tailscale
-  const state = ts.served
-    ? t('tailscaleServed', { url: ts.url ?? '' })
-    : ts.installed
-      ? t(ts.running ? (ts.loggedIn ? 'tailscaleReady' : 'tailscaleLogin') : 'tailscaleStopped')
-      : t('tailscaleMissing')
-  return <div className={css.field}>
-    <h4 className={css.methodTitle}>{t('tailscaleTitle')}</h4>
-    <p className={css.description}>{state}</p>
-    {!ts.served && <p className={css.description}>{t('tailscaleHint')}</p>}
-  </div>
+/** Empty status for the one render before the first read lands. */
+function EMPTY_STATUS(): ConnectionsStatusView {
+  return {
+    remote: { enabled: false, applied: false, restartRequired: false, restarting: false },
+    listeners: [], lan: { addresses: [] },
+    tailscale: { installed: false, running: false, loggedIn: false, ips: [], served: false },
+    addresses: [], updatedAt: 0,
+  }
 }
 
-/** Rebase a login ticket URL onto one reachable address, preserving the one-use credential. */
+/** Rebase a login ticket URL onto one reachable address, preserving the credential. */
 function withOrigin(ticketUrl: string, addressUrl: string): string {
   try {
     const ticket = new URL(ticketUrl)
