@@ -1,0 +1,4 @@
+error: failed to remove web serve: handler does not exist
+
+try `tailscale serve --help` for usage info
+dsh tailscale: stopped (HTTPS :8447 mapping and harness trusted hosts removed)

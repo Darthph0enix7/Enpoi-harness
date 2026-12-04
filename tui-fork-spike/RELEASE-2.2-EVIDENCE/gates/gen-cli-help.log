@@ -1,0 +1,2 @@
+$ tsx scripts/gen-cli-help.ts --check
+gen-cli-help: 7 help pages; all outputs are current.

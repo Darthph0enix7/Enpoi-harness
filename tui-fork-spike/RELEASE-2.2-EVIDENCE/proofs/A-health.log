@@ -1,0 +1,5 @@
+HTTP 401
+unit: active
+{ path=/data/enpoi-merge-20261127/toolchain/node-v24.22.3-linux-x64/bin/node ; argv[]=/data/enpoi-merge-20261127/toolchain/node-v24.22.3-linux-x64/bin/node /data/enpoi-merge-20261127/scratch-r22/prefix/harness/current/apps/cli/lib/bin.js web --foreground --host 127.0.0.1 --port 3189 --no-open ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+{'version': '0.2.3-enpoi.2.2', 'webPort': 3189, 'serviceUnit': 'dsh-r22test.service', 'serviceInstall': True, 'commit': 'be649e1'}
+TAILSCALE_IDENTICAL

@@ -1,0 +1,62 @@
+  ╭────────────────────────────────────────────────────────────────────────────╮
+  │   Enpoi Harness — System Installer                                         │
+  │   Channel: stable                                                          │
+  ╰────────────────────────────────────────────────────────────────────────────╯
+
+[1/6] Detecting platform & environment
+  ✓ Platform: linux/x64 (Ubuntu 24.04.4 LTS)
+  ✓ Prefix: /data/enpoi-merge-20261127/scratch-r22/c21/prefix (zero sudo)
+
+[2/6] Preparing Node.js runtime & Corepack
+  ✓ Node.js: /data/enpoi-merge-20261127/toolchain/node-v24.22.3-linux-x64/bin/node (PATH)
+  ⏳ Enabling pnpm via corepack...  ✓ Enabling pnpm via corepack (0s)
+  ✓ Corepack pnpm: 11.28.5
+
+[3/6] Fetching release archive (stable)
+  ℹ resolving the release commit…
+  ✓ release commit resolved (2s)
+  ⏳ Fetching prebuilt release (linux-x64, parallel)...  ⏳ Fetching prebuilt release (linux-x64, parallel): [░░░░░░░░░░░░] 0% · 0.0/393.9 MB · 0.0 MB/s (0s)
+  ⏳ Fetching prebuilt release (linux-x64, parallel): [███░░░░░░░░░] 23% · 93.3/393.9 MB · 3.3 MB/s (29s)
+  ⏳ Fetching prebuilt release (linux-x64, parallel): [██████░░░░░░] 47% · 188.0/393.9 MB · 3.2 MB/s (60s)
+  ⏳ Fetching prebuilt release (linux-x64, parallel): [█████████░░░] 75% · 298.7/393.9 MB · 3.4 MB/s (90s)
+  ⏳ Fetching prebuilt release (linux-x64, parallel): [████████████] 98% · 387.9/393.9 MB · 3.3 MB/s (120s)
+  ✓ Fetching prebuilt release (linux-x64, parallel) (125s)
+  ℹ prebuilt: verifying checksum (393 MiB)…
+  ✓ prebuilt: checksum verified (1s)
+  ⏳ Unpacking prebuilt release (393 MiB)...  ✓ Unpacking prebuilt release (393 MiB) (16s)
+  ✓ Prebuilt release v0.2.3-enpoi.2.1 installed (linux-x64)
+  ✓ Target version: 0.2.3-enpoi.2.1 (prebuilt release)
+
+[4/6] Building core harness & dependencies
+  ✓ Prebuilt tree installed (no build required)
+
+[5/6] Configuring Enpoi profile & plugins
+  ⏳ Installing Enpoi profile dependencies (pnpm install)...  ✓ Installing Enpoi profile dependencies (pnpm install) (13s)
+  ⏳ Verifying Enpoi profile plugins...  ✓ Verifying Enpoi profile plugins (2s)
+
+[6/6] Configuring CLI shims & shell environment
+  ✓ Installed launcher: /data/enpoi-merge-20261127/scratch-r22/c21/bin/dsh, /data/enpoi-merge-20261127/scratch-r22/c21/bin/ds
+  ✓ System self-check passed
+
+  ╭────────────────────────────────────────────────────────────────────────────╮
+  │   Enpoi Harness successfully installed!                                    │
+  │                                                                            │
+  │   Version:   0.2.3-enpoi.2.1 (stable)                                      │
+  │   Location:  /data/enpoi-merge-20261127/scratch-r22/c21/prefix             │
+  │                                                                            │
+  │   Web:       http://127.0.0.1:3192                                         │
+  │   Tailnet:   not enabled — run dsh tailscale serve                         │
+  │   Terminal:  dsh (or dsh tui) opens the terminal UI                        │
+  │                                                                            │
+  │   Commands:                                                                │
+  │     dsh                    terminal UI                                     │
+  │     dsh web                open or attach to the Web UI                    │
+  │     dsh update             update to the newest release                    │
+  │     dsh doctor             system diagnostics                              │
+  │     dsh tailscale serve    expose the Web UI on this tailnet               │
+  │     dsh -h                 all commands and options                        │
+  │                                                                            │
+  │   Log:       /data/enpoi-merge-20261127/scratch-r22/c21/prefix/logs/install.log │
+  ╰────────────────────────────────────────────────────────────────────────────╯
+
+  ! Note: Add /data/enpoi-merge-20261127/scratch-r22/c21/bin to your PATH (restart your shell, or source its startup file: ~/.profile, ~/.bashrc, ~/.zshrc, or fish config)

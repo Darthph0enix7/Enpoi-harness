@@ -1,0 +1,14 @@
+$ tsx scripts/build.ts --scope typecheck
+run-gates: typecheck running 5 gate(s) with 5 worker(s) from 28 available CPU(s).
+run-gates: start Host Typert
+run-gates: PASS Host Typert (14.31s)
+run-gates: start host compiler
+run-gates: PASS host compiler (2.63s)
+run-gates: start client compiler
+run-gates: start host aggregate check
+run-gates: PASS client compiler (0.99s)
+run-gates: start client aggregate check
+run-gates: PASS client aggregate check (1.12s)
+run-gates: PASS host aggregate check (21.74s)
+
+run-gates: 5 passed, 0 failed, 0 skipped in 38.68s.

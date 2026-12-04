@@ -1,0 +1,142 @@
+native/system/packages/darwin-arm64      | [WARN] Unsupported platform: wanted: {"cpu":["arm64"],"os":["darwin"],"libc":["any"]} (current: {"os":"linux","cpu":"x64","libc":"glibc"})
+native/system/packages/darwin-x64        | [WARN] Unsupported platform: wanted: {"cpu":["x64"],"os":["darwin"],"libc":["any"]} (current: {"os":"linux","cpu":"x64","libc":"glibc"})
+native/system/packages/linux-arm64       | [WARN] Unsupported platform: wanted: {"cpu":["arm64"],"os":["linux"],"libc":["any"]} (current: {"os":"linux","cpu":"x64","libc":"glibc"})
+packages/experimental/cua-macos          | [WARN] Unsupported platform: wanted: {"cpu":["any"],"os":["darwin"],"libc":["any"]} (current: {"os":"linux","cpu":"x64","libc":"glibc"})
+Scope: all 440 workspace projects
+[WARN] The store at /home/adam/.local/share/pnpm/store/v11 is not used because packages cannot be hard linked from it into this project. Using the store at /data/enpoi-merge-20261127/.pnpm-store/v11 instead. Set storeDir to choose the store.
+[WARN] There are cyclic workspace dependencies: /data/enpoi-merge-20261127/work/release/harness/apps/cli, /data/enpoi-merge-20261127/work/release/harness/packages/sdk/client; /data/enpoi-merge-20261127/work/release/harness/apps/web, /data/enpoi-merge-20261127/work/release/harness/packages/test-support/client-runtime, /data/enpoi-merge-20261127/work/release/harness/packages/bundle/web-app; /data/enpoi-merge-20261127/work/release/harness/packages/api/gateway, /data/enpoi-merge-20261127/work/release/harness/packages/api/remote-access; /data/enpoi-merge-20261127/work/release/harness/packages/api/remotes, /data/enpoi-merge-20261127/work/release/harness/packages/client/ui-trajectory, /data/enpoi-merge-20261127/work/release/harness/packages/client/ui-chat, /data/enpoi-merge-20261127/work/release/harness/packages/client/ui-sidebar-documentpreview, /data/enpoi-merge-20261127/work/release/harness/packages/client/ui-sidebar-files; /data/enpoi-merge-20261127/work/release/harness/packages/boot/app-boot, /data/enpoi-merge-20261127/work/release/harness/packages/core/system-prompt, /data/enpoi-merge-20261127/work/release/harness/packages/session/session-projection, /data/enpoi-merge-20261127/work/release/harness/packages/test-support/loader-smoke, /data/enpoi-merge-20261127/work/release/harness/packages/core/tools, /data/enpoi-merge-20261127/work/release/harness/packages/test-support/agent-loop-testkit, /data/enpoi-merge-20261127/work/release/harness/packages/core/agent-loop, /data/enpoi-merge-20261127/work/release/harness/packages/llm/llm-deepseek-api-key, /data/enpoi-merge-20261127/work/release/harness/packages/llm/llm-deepseek, /data/enpoi-merge-20261127/work/release/harness/packages/llm/plugin-package-inventory-deepseek, /data/enpoi-merge-20261127/work/release/harness/packages/preset/agent-preset-registry; /data/enpoi-merge-20261127/work/release/harness/packages/client/connection, /data/enpoi-merge-20261127/work/release/harness/packages/host/authentication-token, /data/enpoi-merge-20261127/work/release/harness/packages/host/frontend-static; /data/enpoi-merge-20261127/work/release/harness/packages/client/ui-conversation, /data/enpoi-merge-20261127/work/release/harness/packages/client/ui-workspace, /data/enpoi-merge-20261127/work/release/harness/packages/client/ui-sidebar, /data/enpoi-merge-20261127/work/release/harness/packages/client/ui-sidebar-right; /data/enpoi-merge-20261127/work/release/harness/packages/client/ui-creation-recommendations, /data/enpoi-merge-20261127/work/release/harness/packages/extensions/creation-recommendations; /data/enpoi-merge-20261127/work/release/harness/packages/client/ui-plugin-recommendations, /data/enpoi-merge-20261127/work/release/harness/packages/extensions/plugin-recommendations; /data/enpoi-merge-20261127/work/release/harness/packages/compaction/compaction-basic, /data/enpoi-merge-20261127/work/release/harness/packages/compaction/compaction-image-offload; /data/enpoi-merge-20261127/work/release/harness/packages/core/agent-default-model, /data/enpoi-merge-20261127/work/release/harness/packages/settings/settings; /data/enpoi-merge-20261127/work/release/harness/packages/experimental/forge-github, /data/enpoi-merge-20261127/work/release/harness/packages/experimental/forge-session; /data/enpoi-merge-20261127/work/release/harness/packages/sandbox/sandbox-local, /data/enpoi-merge-20261127/work/release/harness/packages/sandbox/sandbox-windows-acl; /data/enpoi-merge-20261127/work/release/harness/packages/ssh/fs-ssh, /data/enpoi-merge-20261127/work/release/harness/packages/ssh/ssh; /data/enpoi-merge-20261127/work/release/harness/packages/subagent/subagent-spawn-in-process, /data/enpoi-merge-20261127/work/release/harness/packages/subagent/tool-subagent; /data/enpoi-merge-20261127/work/release/harness/vendor/cordis, /data/enpoi-merge-20261127/work/release/harness/vendor/include
+✓ Lockfile passes supply-chain policies (verified 9h ago)
+Lockfile is up to date, resolution step is skipped
+Progress: resolved 1, reused 0, downloaded 0, added 0
+Packages: +1464
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Packages are hard linked from the content-addressable store to the virtual store.
+  Content-addressable store is at: /data/enpoi-merge-20261127/.pnpm-store/v11
+  Virtual store is at:             node_modules/.pnpm
+Progress: resolved 1464, reused 1459, downloaded 0, added 23
+Progress: resolved 1464, reused 1459, downloaded 0, added 98
+Progress: resolved 1464, reused 1459, downloaded 0, added 152
+Progress: resolved 1464, reused 1459, downloaded 0, added 153
+Progress: resolved 1464, reused 1459, downloaded 0, added 282
+Progress: resolved 1464, reused 1459, downloaded 0, added 296
+Progress: resolved 1464, reused 1459, downloaded 0, added 426
+Progress: resolved 1464, reused 1459, downloaded 0, added 501
+Progress: resolved 1464, reused 1459, downloaded 0, added 581
+Progress: resolved 1464, reused 1459, downloaded 0, added 584
+Progress: resolved 1464, reused 1459, downloaded 0, added 594
+Progress: resolved 1464, reused 1459, downloaded 0, added 620
+Progress: resolved 1464, reused 1459, downloaded 0, added 648
+Progress: resolved 1464, reused 1459, downloaded 0, added 649
+Progress: resolved 1464, reused 1459, downloaded 0, added 775
+Progress: resolved 1464, reused 1459, downloaded 0, added 964
+Progress: resolved 1464, reused 1459, downloaded 0, added 1056
+Progress: resolved 1464, reused 1459, downloaded 0, added 1461
+Progress: resolved 1464, reused 1459, downloaded 0, added 1462
+Progress: resolved 1464, reused 1459, downloaded 0, added 1463
+Progress: resolved 1464, reused 1459, downloaded 0, added 1464
+Progress: resolved 1464, reused 1459, downloaded 0, added 1464, done
+
+devDependencies:
++ @deepseek-ai/dsh-action-cards 0.2.3-enpoi.2 <- packages/interaction/action-cards
++ @deepseek-ai/dsh-agent 0.2.3-enpoi.2 <- packages/core/agent
++ @deepseek-ai/dsh-browser-use 0.2.3-enpoi.2 <- packages/browser-use/browser-use
++ @deepseek-ai/dsh-computer-use 0.2.3-enpoi.2 <- packages/computer-use/computer-use
++ @deepseek-ai/dsh-cua 0.2.3-enpoi.2 <- packages/experimental/cua
++ @deepseek-ai/dsh-cua-bundle 0.2.3-enpoi.2 <- packages/experimental/cua-bundle
++ @deepseek-ai/dsh-cua-macos 0.2.3-enpoi.2 <- packages/experimental/cua-macos
++ @deepseek-ai/dsh-cua-windows 0.2.3-enpoi.2 <- packages/experimental/cua-windows
++ @deepseek-ai/dsh-dingtalk 0.2.3-enpoi.2 <- packages/connector/dingtalk
++ @deepseek-ai/dsh-experimental-browser-use-chrome-devtools-mcp 0.2.3-enpoi.2 <- packages/experimental/browser-use-chrome-devtools-mcp
++ @deepseek-ai/dsh-experimental-browser-use-playwright-mcp 0.2.3-enpoi.2 <- packages/experimental/browser-use-playwright-mcp
++ @deepseek-ai/dsh-experimental-browser-use-runtime 0.2.3-enpoi.2 <- packages/experimental/browser-use-runtime
++ @deepseek-ai/dsh-experimental-browser-use-stagehand-native 0.2.3-enpoi.2 <- packages/experimental/browser-use-stagehand-native
++ @deepseek-ai/dsh-experimental-claude-code-mods 0.2.3-enpoi.2 <- packages/experimental/claude-code-mods
++ @deepseek-ai/dsh-experimental-computer-use-cua-driver-mcp 0.2.3-enpoi.2 <- packages/experimental/computer-use-cua-driver-mcp
++ @deepseek-ai/dsh-experimental-computer-use-cua-driver-native 0.2.3-enpoi.2 <- packages/experimental/computer-use-cua-driver-native
++ @deepseek-ai/dsh-experimental-forge 0.2.3-enpoi.2 <- packages/experimental/forge
++ @deepseek-ai/dsh-experimental-forge-github 0.2.3-enpoi.2 <- packages/experimental/forge-github
++ @deepseek-ai/dsh-experimental-forge-session 0.2.3-enpoi.2 <- packages/experimental/forge-session
++ @deepseek-ai/dsh-experimental-subagent-oar 0.2.3-enpoi.2 <- packages/experimental/subagent-oar
++ @deepseek-ai/dsh-experimental-tool-subagent-oar 0.2.3-enpoi.2 <- packages/experimental/tool-subagent-oar
++ @deepseek-ai/dsh-experimental-tool-worktree 0.2.3-enpoi.2 <- packages/experimental/tool-worktree
++ @deepseek-ai/dsh-experimental-worktree 0.2.3-enpoi.2 <- packages/experimental/worktree
++ @deepseek-ai/dsh-feishu 0.2.3-enpoi.2 <- packages/connector/feishu
++ @deepseek-ai/dsh-forge-gitlab 0.2.3-enpoi.2 <- packages/experimental/forge-gitlab
++ @deepseek-ai/dsh-hooks-claude-code 0.2.3-enpoi.2 <- packages/experimental/hooks-claude-code
++ @deepseek-ai/dsh-hooks-codex 0.2.3-enpoi.2 <- packages/experimental/hooks-codex
++ @deepseek-ai/dsh-linear 0.2.3-enpoi.2 <- packages/connector/linear
++ @deepseek-ai/dsh-llm 0.2.3-enpoi.2 <- packages/llm/llm
++ @deepseek-ai/dsh-llm-replay 0.2.3-enpoi.2 <- packages/test-support/llm-replay
++ @deepseek-ai/dsh-mcp-client 0.2.3-enpoi.2 <- packages/mcp/mcp-client
++ @deepseek-ai/dsh-mcp-manager 0.2.3-enpoi.2 <- packages/mcp/mcp-manager
++ @deepseek-ai/dsh-notion 0.2.3-enpoi.2 <- packages/connector/notion
++ @deepseek-ai/dsh-skill-office 0.2.3-enpoi.2 <- packages/skill/skill-office
++ @deepseek-ai/dsh-subagent-dsh-sdk 0.2.3-enpoi.2 <- packages/subagent/subagent-dsh-sdk
++ @deepseek-ai/dsh-tencent-docs 0.2.3-enpoi.2 <- packages/connector/tencent-docs
++ @deepseek-ai/dsh-tencent-meeting 0.2.3-enpoi.2 <- packages/connector/tencent-meeting
++ @deepseek-ai/dsh-terminal-panel 0.2.3-enpoi.2 <- packages/experimental/terminal-panel
++ @deepseek-ai/dsh-timeline 0.2.3-enpoi.2 <- packages/experimental/timeline
++ @deepseek-ai/dsh-tool-executor-native 0.2.3-enpoi.2 <- packages/core/tool-executor-native
++ @deepseek-ai/dsh-tool-executor-ptc 0.2.3-enpoi.2 <- packages/core/tool-executor-ptc
++ @deepseek-ai/dsh-tool-ralph 0.2.3-enpoi.2 <- packages/experimental/tool-ralph
++ @deepseek-ai/dsh-tool-session-list 0.2.3-enpoi.2 <- packages/session-query/tool-session-list
++ @deepseek-ai/dsh-tool-session-query 0.2.3-enpoi.2 <- packages/experimental/tool-session-query
++ @deepseek-ai/dsh-tool-terminal 0.2.3-enpoi.2 <- packages/experimental/tool-terminal
++ @deepseek-ai/dsh-tool-workspace-dependencies 0.2.3-enpoi.2 <- packages/skill/tool-workspace-dependencies
++ @deepseek-ai/dsh-web-fetch-http 0.2.3-enpoi.2 <- packages/web/web-fetch-http
++ @deepseek-ai/dsh-wecom 0.2.3-enpoi.2 <- packages/connector/wecom
++ @deepseek-ai/dsh-working-directory 0.2.3-enpoi.2 <- packages/session/working-directory
++ @stylistic/eslint-plugin 5.10.0
++ @testing-library/dom 10.4.2
++ @testing-library/react 16.3.3
++ @types/js-yaml 4.0.9
++ @types/jsdom 28.0.3
++ @types/mdast 4.0.4
++ @types/node 22.20.1
++ @types/papaparse 5.5.2
++ @types/react 18.3.31
++ @types/react-dom 18.3.7
++ @types/semver 7.8.0
++ @types/spdx-expression-parse 4.0.0
++ @vitest/coverage-v8 4.1.11
++ @yao-pkg/pkg 6.21.0
++ @yarnpkg/cli-dist 4.18.0
++ commander 15.0.0
++ diff 9.0.0
++ eslint-plugin-sonarjs 4.2.0
++ execa 10.0.1
++ extract-zip 2.0.1
++ fast-check 4.9.0
++ fflate 0.8.3
++ istanbul-lib-report 3.0.1
++ js-yaml 4.3.2
++ jscpd 5.1.2
++ jsdom 29.1.1
++ lefthook 2.1.12
++ lightningcss 1.33.0
++ mdast-util-from-markdown 2.1.0
++ mdast-util-gfm 3.1.0
++ mermaid 11.17.2
++ micromark-extension-gfm 3.0.0
++ oxlint 1.81.0
++ oxlint-tsgolint 7.0.2001
++ papaparse 5.5.3
++ pnpm 11.28.5
++ publint 0.3.24
++ semver 7.8.5
++ smol-toml 1.9.0
++ spdx-expression-parse 5.0.0
++ tar 7.5.22
++ tsdown 0.22.2
++ tsx 4.23.13
++ typescript 6.0.3
++ vite 8.2.2
++ vite-tsconfig-paths 6.1.1
++ vitest 4.1.11
++ zod 4.6.6
+
+packages/subprocess/subprocess-local postinstall$ node scripts/ensure-spawn-helper.mjs
+packages/subprocess/subprocess-local postinstall: Done
+. postinstall$ node scripts/install-lefthook.mjs
+. postinstall: Done
+Done in 51.1s using pnpm v11.28.5

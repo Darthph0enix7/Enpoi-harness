@@ -1,0 +1,6 @@
+dsh tailscale: /usr/bin/tailscale
+  tailnet:     Running
+  node:        serverlocal.pike-acrux.ts.net
+  addresses:   100.122.163.25, fd7a:115c:a1e0::e633:a319
+  serve:       not served by dsh
+  hint:        run `dsh tailscale serve` to expose the Web UI

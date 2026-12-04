@@ -1,0 +1,4 @@
+dsh web: waiting for the background service; attaching
+dsh web: http://127.0.0.1:3189/?token=DG81braItW5vKnkzRmoU6g5TFXpG_upc8F2F34i-Dp4
+dsh web: tailnet: https://serverlocal.pike-acrux.ts.net:8447
+dsh web: terminal UI: run `dsh`

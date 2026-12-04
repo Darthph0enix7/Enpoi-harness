@@ -1,0 +1,3 @@
+dsh web: http://127.0.0.1:3189/?token=PuyMXx5q_tqDiTYXEjcAZIB2S3u2Pt1HCBi--MeEQNo
+dsh web: tailnet: not enabled — run `dsh tailscale serve` to expose the Web UI
+dsh web: terminal UI: run `dsh`

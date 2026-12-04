@@ -1,0 +1,10 @@
+Warning: The unit file, source configuration file or drop-ins of dsh-r22test.service changed on disk. Run 'systemctl --user daemon-reload' to reload units.
+Available within your tailnet:
+
+https://serverlocal.pike-acrux.ts.net:8447/
+|-- proxy http://127.0.0.1:3189
+
+Serve started and running in the background.
+To disable the proxy, run: tailscale serve --https=8447 off
+dsh tailscale: https://serverlocal.pike-acrux.ts.net:8447 -> http://127.0.0.1:3189
+dsh tailscale: the mapping is recorded but https://serverlocal.pike-acrux.ts.net:8447 did not answer yet; check `dsh tailscale status` and the tailnet HTTPS setting

@@ -1,0 +1,4 @@
+dsh web: waiting for the background service; attaching
+dsh web: http://127.0.0.1:3189/?token=X79YmIAmA1csRrfnuInfZsb9jDzsysbQPZ-Ej-CjX8Y
+dsh web: tailnet: not enabled — run `dsh tailscale serve` to expose the Web UI
+dsh web: terminal UI: run `dsh`

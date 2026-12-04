@@ -1,0 +1,72 @@
+  ╭────────────────────────────────────────────────────────────────────────────╮
+  │   Enpoi Harness — System Installer                                         │
+  │   Channel: stable                                                          │
+  ╰────────────────────────────────────────────────────────────────────────────╯
+
+[1/6] Detecting platform & environment
+  ✓ Platform: linux/x64 (Ubuntu 24.04.4 LTS)
+  ✓ Prefix: /data/enpoi-merge-20261127/scratch-r22/prefix (zero sudo)
+
+[2/6] Preparing Node.js runtime & Corepack
+  ✓ Node.js: /data/enpoi-merge-20261127/scratch-r22/prefix/runtime/node/current/bin/node (prefix runtime)
+  ✓ Corepack pnpm: 11.28.5
+
+[3/6] Fetching release archive (stable)
+  ℹ resolving the release commit…
+  ✓ release commit resolved (0s)
+  ℹ prebuilt: verifying checksum (458 MiB)…
+  ✓ prebuilt: checksum verified (1s)
+  ℹ prebuilt: verifying checksum (458 MiB)…
+  ✓ prebuilt: checksum verified (1s)
+  ⏳ Unpacking prebuilt release (458 MiB)...  ⏳ Unpacking prebuilt release (458 MiB): 33 file(s) extracted (0s)
+  ✓ Unpacking prebuilt release (458 MiB) (18s)
+  ✓ Prebuilt release v0.2.3-enpoi.2.2 installed (linux-x64)
+  ✓ Target version: 0.2.3-enpoi.2.2 (prebuilt release)
+
+[4/6] Building core harness & dependencies
+  ✓ Reusing existing build (0.2.3-enpoi.2.2)
+
+[5/6] Configuring Enpoi profile & plugins
+  ✓ Profile dependencies up to date (cached)
+  ⏳ Verifying Enpoi profile plugins...  ✓ Verifying Enpoi profile plugins (2s)
+
+[6/6] Configuring CLI shims & shell environment
+  ✓ Installed launcher: /data/enpoi-merge-20261127/scratch-r22/bin/dsh, /data/enpoi-merge-20261127/scratch-r22/bin/ds
+  ✓ System self-check passed
+  ℹ service: reloading dsh-r22test.service (inactive or stale definition)
+! WARNING: service: dsh-r22test.service is loaded but the Web UI did not answer; retrying once
+! WARNING: service: FAIL — dsh-r22test.service did not serve the Web UI on 127.0.0.1:3189 after a reload
+  health: last 30 line(s) of journalctl --user -u dsh-r22test.service:
+    Dec 04 03:12:44 serverlocal node[3151932]: [enpoi-update-check] enpoi-update-check mounted (home=/data/enpoi-merge-20261127/scratch-r22/home channel=stable version=unknown interval=360m checks=on)
+    Dec 04 03:12:44 serverlocal node[3151932]: [enpoi-verify-gate] mounted (mode=record fallback; switch: enpoi-orchestration.parameters.verifyGate)
+    Dec 04 03:12:45 serverlocal node[3151932]: [enpoi-catalog-rules] mounted
+    Dec 04 03:12:45 serverlocal node[3151932]: [enpoi-peer-routing] mounted
+    Dec 04 03:12:45 serverlocal node[3151932]: [enpoi-model-chains] mounted
+    Dec 04 03:12:45 serverlocal node[3151932]: [enpoi-role-registry] mounted
+    Dec 04 03:12:45 serverlocal node[3151932]: [enpoi-whiteboard] mounted (budget 1500 tokens, 200 session boards max; per-scope board resolved lazily per assembly; runtime-context seam)
+    Dec 04 03:12:45 serverlocal node[3151932]: [enpoi-custom-tools] mounted
+    Dec 04 03:12:46 serverlocal node[3151932]: [enpoi-debug] mounted (session_debug registered in this agent scope)
+    Dec 04 03:12:46 serverlocal node[3151932]: [enpoi-tool-groups] mounted (seat=orchestrator, 14 groups, on-demand: peer, debug, creator)
+    Dec 04 03:12:46 serverlocal node[3151932]: [enpoi-tool-groups] effective membership (seat=orchestrator): core=ask_user_question|bash|edit|glob|grep|read|read_image|skill|subagent|todo_write|web_search|write|present goals=create_goal|get_goal|update_goal plan=exit_plan_mode councils=chorus|council_list|council_register|oracle_review|request_evidence|roundtable jobs=job_kill|job_list|job_output workflow=ralph|workflow reporting=fast_report whiteboard=whiteboard_forget|whiteboard_pin|whiteboard_read|whiteboard_unpin|whiteboard_write memory=memory_confirm|memory_rescind|memory_save|memory_search recall=session_event_read|session_event_search|session_search peer=peer_status|peer_sessions|peer_models|peer_switch_model|peer_ask|peer_asks|peer_answer|peer_cancel debug=diagnostics_report|session_debug|session_event_trace|session_trace creator=cordis_inspect|plugin_manager automation=schedule_create|schedule_edit|schedule_list|schedule_view
+    Dec 04 03:12:46 serverlocal node[3151932]: [enpoi-debug] mounted (session_debug registered in this agent scope)
+    Dec 04 03:12:46 serverlocal node[3151932]: [enpoi-tool-groups] mounted (seat=sysadmin, 14 groups, on-demand: peer, debug, creator)
+    Dec 04 03:12:46 serverlocal node[3151932]: [enpoi-tool-groups] effective membership (seat=sysadmin): core=ask_user_question|bash|edit|glob|grep|read|read_image|skill|subagent|todo_write|web_search|write|present goals=create_goal|get_goal|update_goal plan=exit_plan_mode councils=chorus|council_list|council_register|oracle_review|request_evidence|roundtable jobs=job_kill|job_list|job_output workflow=ralph|workflow reporting=fast_report whiteboard=whiteboard_forget|whiteboard_pin|whiteboard_read|whiteboard_unpin|whiteboard_write memory=memory_confirm|memory_rescind|memory_save|memory_search recall=session_event_read|session_event_search|session_search peer=peer_status|peer_sessions|peer_models|peer_switch_model|peer_ask|peer_asks|peer_answer|peer_cancel debug=diagnostics_report|session_debug|session_event_trace|session_trace creator=cordis_inspect|plugin_manager automation=schedule_create|schedule_edit|schedule_list|schedule_view
+    Dec 04 03:12:46 serverlocal node[3151932]: [enpoi-debug] mounted (session_debug registered in this agent scope)
+    Dec 04 03:12:46 serverlocal node[3151932]: [enpoi-tool-groups] mounted (seat=creator, 14 groups, on-demand: peer, debug, creator)
+    Dec 04 03:12:46 serverlocal node[3151932]: [enpoi-tool-groups] effective membership (seat=creator): core=ask_user_question|bash|edit|glob|grep|read|read_image|skill|subagent|todo_write|web_search|write|present goals=create_goal|get_goal|update_goal plan=exit_plan_mode councils=chorus|council_list|council_register|oracle_review|request_evidence|roundtable jobs=job_kill|job_list|job_output workflow=ralph|workflow reporting=fast_report whiteboard=whiteboard_forget|whiteboard_pin|whiteboard_read|whiteboard_unpin|whiteboard_write memory=memory_confirm|memory_rescind|memory_save|memory_search recall=session_event_read|session_event_search|session_search peer=peer_status|peer_sessions|peer_models|peer_switch_model|peer_ask|peer_asks|peer_answer|peer_cancel debug=diagnostics_report|session_debug|session_event_trace|session_trace creator=cordis_inspect|plugin_manager automation=schedule_create|schedule_edit|schedule_list|schedule_view
+    Dec 04 03:12:49 serverlocal node[3151932]: [enpoi-whiteboard] legacy board read (0 entries) — migrated in memory into global
+    Dec 04 03:12:49 serverlocal node[3151932]: dsh web: http://127.0.0.1:3189/?token=mk_utyLXesM68A2K42UWKRhgOnlcR7a-G76xEFQFDKs
+    Dec 04 03:13:05 serverlocal systemd[1284]: Stopping dsh-r22test.service - Enpoi Harness Web (dsh web)...
+    Dec 04 03:13:05 serverlocal systemd[1284]: Stopped dsh-r22test.service - Enpoi Harness Web (dsh web).
+    Dec 04 03:13:05 serverlocal systemd[1284]: dsh-r22test.service: Consumed 9.376s CPU time, 415.8M memory peak, 0B memory swap peak.
+    Dec 04 03:13:45 serverlocal systemd[1284]: Started dsh-r22test.service - Scratch broken web (no generated marker).
+    Dec 04 03:13:45 serverlocal node[3156837]: FATAL: intentional scratch web failure
+    Dec 04 03:13:45 serverlocal systemd[1284]: dsh-r22test.service: Main process exited, code=exited, status=1/FAILURE
+    Dec 04 03:13:45 serverlocal systemd[1284]: dsh-r22test.service: Failed with result 'exit-code'.
+    Dec 04 03:14:46 serverlocal systemd[1284]: Started dsh-r22test.service - Scratch broken web (no generated marker).
+    Dec 04 03:14:46 serverlocal node[3157606]: FATAL: intentional scratch web failure
+    Dec 04 03:14:46 serverlocal systemd[1284]: dsh-r22test.service: Main process exited, code=exited, status=1/FAILURE
+    Dec 04 03:14:46 serverlocal systemd[1284]: dsh-r22test.service: Failed with result 'exit-code'.
+
+✗ ERROR: the background Web service is not serving; see the log above and run 'dsh service status' (Linux: systemctl --user status; macOS: launchctl print)
+Full installation log available at: /data/enpoi-merge-20261127/scratch-r22/prefix/logs/install.log

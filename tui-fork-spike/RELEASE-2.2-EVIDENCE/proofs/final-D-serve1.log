@@ -1,0 +1,9 @@
+Available within your tailnet:
+
+https://serverlocal.pike-acrux.ts.net:8447/
+|-- proxy http://127.0.0.1:3189
+
+Serve started and running in the background.
+To disable the proxy, run: tailscale serve --https=8447 off
+dsh tailscale: https://serverlocal.pike-acrux.ts.net:8447 -> http://127.0.0.1:3189
+dsh tailscale: enabled (recorded in install-state.json; `dsh web` shows this URL)

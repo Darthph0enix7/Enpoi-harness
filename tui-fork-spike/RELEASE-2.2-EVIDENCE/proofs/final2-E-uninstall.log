@@ -1,0 +1,14 @@
+dsh uninstall (keep-data)
+  removing:
+  - /data/enpoi-merge-20261127/scratch-r22/final2/prefix/harness (2.3G)
+  - /data/enpoi-merge-20261127/scratch-r22/final2/bin/dsh (4.0K)
+  - /data/enpoi-merge-20261127/scratch-r22/final2/bin/ds (0)
+  - /data/enpoi-merge-20261127/scratch-r22/final2/bin/dsh-peer (128K)
+  - /data/enpoi-merge-20261127/scratch-r22/final2/bin/enpoi (4.0K)
+  - /data/enpoi-merge-20261127/scratch-r22/final2/prefix/bin/sudo (4.0K)
+
+dsh uninstall complete (keep-data) — 6 path(s) removed
+  kept:      /data/enpoi-merge-20261127/scratch-r22/final2/home (sessions, settings, credentials, overlay, profile)
+  kept:      /data/enpoi-merge-20261127/scratch-r22/final2/prefix/runtime, /data/enpoi-merge-20261127/scratch-r22/final2/prefix/bin, and /data/enpoi-merge-20261127/scratch-r22/final2/prefix/logs
+  reinstall: re-run the installer — a re-install resumes this home
+{"ok": 1, "action": "uninstall", "mode": "keep-data", "dryRun": 0, "prefix": "/data/enpoi-merge-20261127/scratch-r22/final2/prefix", "dshHome": "/data/enpoi-merge-20261127/scratch-r22/final2/home", "binDir": "/data/enpoi-merge-20261127/scratch-r22/final2/bin", "serviceUnit": "dsh-r22test.service", "removed": ["/data/enpoi-merge-20261127/scratch-r22/final2/prefix/harness", "/data/enpoi-merge-20261127/scratch-r22/final2/bin/dsh", "/data/enpoi-merge-20261127/scratch-r22/final2/bin/ds", "/data/enpoi-merge-20261127/scratch-r22/final2/bin/dsh-peer", "/data/enpoi-merge-20261127/scratch-r22/final2/bin/enpoi", "/data/enpoi-merge-20261127/scratch-r22/final2/prefix/bin/sudo"], "kept": ["/data/enpoi-merge-20261127/scratch-r22/final2/prefix/runtime (Node runtime cache)", "/data/enpoi-merge-20261127/scratch-r22/final2/prefix/bin (pnpm)", "/data/enpoi-merge-20261127/scratch-r22/final2/home (sessions, settings, credentials, overlay, profile)"], "outsideTraces": []}

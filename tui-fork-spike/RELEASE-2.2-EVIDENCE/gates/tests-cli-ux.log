@@ -1,0 +1,25 @@
+[33mThe plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the [1mresolve.tsconfigPaths[22m option. You can remove the plugin and set [1mresolve.tsconfigPaths: true[22m in your Vite config instead.[39m
+[33mThe plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the [1mresolve.tsconfigPaths[22m option. You can remove the plugin and set [1mresolve.tsconfigPaths: true[22m in your Vite config instead.[39m
+[33mThe plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the [1mresolve.tsconfigPaths[22m option. You can remove the plugin and set [1mresolve.tsconfigPaths: true[22m in your Vite config instead.[39m
+
+ RUN  v4.1.11 /data/enpoi-merge-20261127/work/release/harness
+
+dsh web: tailnet: not enabled — run `dsh tailscale serve` to expose the Web UI
+dsh web: terminal UI: run `dsh`
+dsh web: tailnet: not enabled — run `dsh tailscale serve` to expose the Web UI
+dsh web: terminal UI: run `dsh`
+dsh web: tailnet: not enabled — run `dsh tailscale serve` to expose the Web UI
+dsh web: terminal UI: run `dsh`
+dsh web: tailnet: not enabled — run `dsh tailscale serve` to expose the Web UI
+dsh web: terminal UI: run `dsh`
+dsh web: tailnet: not enabled — run `dsh tailscale serve` to expose the Web UI
+dsh web: terminal UI: run `dsh`
+dsh web: tailnet: not enabled — run `dsh tailscale serve` to expose the Web UI
+dsh web: terminal UI: run `dsh`
+dsh web: tailnet: not enabled — run `dsh tailscale serve` to expose the Web UI
+dsh web: terminal UI: run `dsh`
+
+ Test Files  21 passed | 1 skipped (22)
+      Tests  314 passed | 1 skipped (315)
+   Start at  02:32:31
+   Duration  9.23s (transform 17.70s, setup 2.93s, import 22.01s, tests 13.25s, environment 4ms)

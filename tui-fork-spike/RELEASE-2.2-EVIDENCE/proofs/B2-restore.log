@@ -1,0 +1,59 @@
+  ╭────────────────────────────────────────────────────────────────────────────╮
+  │   Enpoi Harness — System Installer                                         │
+  │   Channel: stable                                                          │
+  ╰────────────────────────────────────────────────────────────────────────────╯
+
+[1/6] Detecting platform & environment
+  ✓ Platform: linux/x64 (Ubuntu 24.04.4 LTS)
+  ✓ Prefix: /data/enpoi-merge-20261127/scratch-r22/prefix (zero sudo)
+
+[2/6] Preparing Node.js runtime & Corepack
+  ✓ Node.js: /data/enpoi-merge-20261127/scratch-r22/prefix/runtime/node/current/bin/node (prefix runtime)
+  ✓ Corepack pnpm: 11.28.5
+
+[3/6] Fetching release archive (stable)
+  ℹ resolving the release commit…
+  ✓ release commit resolved (0s)
+  ℹ prebuilt: verifying checksum (458 MiB)…
+  ✓ prebuilt: checksum verified (1s)
+  ℹ prebuilt: verifying checksum (458 MiB)…
+  ✓ prebuilt: checksum verified (2s)
+  ⏳ Unpacking prebuilt release (458 MiB)...  ⏳ Unpacking prebuilt release (458 MiB): 33 file(s) extracted (0s)
+  ✓ Unpacking prebuilt release (458 MiB) (20s)
+  ✓ Prebuilt release v0.2.3-enpoi.2.2 installed (linux-x64)
+  ✓ Target version: 0.2.3-enpoi.2.2 (prebuilt release)
+
+[4/6] Building core harness & dependencies
+  ✓ Reusing existing build (0.2.3-enpoi.2.2)
+
+[5/6] Configuring Enpoi profile & plugins
+  ✓ Profile dependencies up to date (cached)
+  ⏳ Verifying Enpoi profile plugins...  ✓ Verifying Enpoi profile plugins (2s)
+
+[6/6] Configuring CLI shims & shell environment
+  ✓ Installed launcher: /data/enpoi-merge-20261127/scratch-r22/bin/dsh, /data/enpoi-merge-20261127/scratch-r22/bin/ds
+  ✓ System self-check passed
+  ✓ Background service installed and started (dsh-r22test.service)
+
+  ╭────────────────────────────────────────────────────────────────────────────╮
+  │   Enpoi Harness successfully installed!                                    │
+  │                                                                            │
+  │   Version:   0.2.3-enpoi.2.2 (stable)                                      │
+  │   Location:  /data/enpoi-merge-20261127/scratch-r22/prefix                 │
+  │                                                                            │
+  │   Web:       http://127.0.0.1:3189                                         │
+  │   Tailnet:   not enabled — run dsh tailscale serve                         │
+  │   Terminal:  dsh (or dsh tui) opens the terminal UI                        │
+  │                                                                            │
+  │   Commands:                                                                │
+  │     dsh                    terminal UI                                     │
+  │     dsh web                open or attach to the Web UI                    │
+  │     dsh update             update to the newest release                    │
+  │     dsh doctor             system diagnostics                              │
+  │     dsh tailscale serve    expose the Web UI on this tailnet               │
+  │     dsh -h                 all commands and options                        │
+  │                                                                            │
+  │   Log:       /data/enpoi-merge-20261127/scratch-r22/prefix/logs/install.log │
+  ╰────────────────────────────────────────────────────────────────────────────╯
+
+  ! Note: Add /data/enpoi-merge-20261127/scratch-r22/bin to your PATH (restart your shell, or source its startup file: ~/.profile, ~/.bashrc, ~/.zshrc, or fish config)

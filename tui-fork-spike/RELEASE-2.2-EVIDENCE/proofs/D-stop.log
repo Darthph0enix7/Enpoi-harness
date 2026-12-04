@@ -1,0 +1,5 @@
+error: failed to remove web serve: handler does not exist
+
+try `tailscale serve --help` for usage info
+Warning: The unit file, source configuration file or drop-ins of dsh-r22test.service changed on disk. Run 'systemctl --user daemon-reload' to reload units.
+dsh tailscale: stopped (HTTPS :8447 mapping and harness trusted hosts removed)

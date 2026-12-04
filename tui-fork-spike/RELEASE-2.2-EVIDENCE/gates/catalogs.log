@@ -1,0 +1,54 @@
+===== verify-client-catalog =====
+$ tsx scripts/gen-client-catalog.ts --check
+gen-client-catalog: packages/extensions/cordis-client-runner/src/client/slot-catalog.ts is up to date.
+PASS verify-client-catalog
+===== verify-cordis-catalog =====
+$ tsx scripts/gen-cordis-catalog.ts --check
+gen-cordis-catalog: 137 generated file(s)/region(s) are up to date.
+PASS verify-cordis-catalog
+===== verify-cordis-inspect-catalog =====
+$ tsx scripts/gen-cordis-inspect-catalog.ts --check
+gen-cordis-inspect-catalog: packages/extensions/cordis-client-runner/src/client/api-catalog.ts is up to date
+PASS verify-cordis-inspect-catalog
+===== verify-tool-catalog =====
+$ tsx scripts/gen-tool-catalog.ts --check
+gen-tool-catalog: docs/tool-catalog.md is up to date.
+PASS verify-tool-catalog
+===== verify-config-catalog =====
+$ tsx scripts/gen-config-catalog.ts --check
+gen-config-catalog: 3 artifact(s) are up to date.
+PASS verify-config-catalog
+===== verify-dependency-catalog =====
+$ tsx scripts/gen-dependency-catalog.ts --check
+dependency-catalog: JSON matches the recorded npm resolution
+PASS verify-dependency-catalog
+===== verify-persistence-catalog =====
+$ tsx scripts/gen-persistence-catalog.ts --check
+gen-persistence-catalog: docs/persistence-catalog.md, docs/persistence-catalog.zh.md, docs/persistence-catalog.i18n.yaml, docs/experimental-persistence-catalog.md, docs/experimental-persistence-catalog.zh.md, docs/experimental-persistence-catalog.i18n.yaml, packages/core/session/src/known-event-types.ts, docs/persistence-schema.json are up to date.
+PASS verify-persistence-catalog
+===== verify-session-format-catalog =====
+$ tsx scripts/gen-session-format-catalog.ts --check
+gen-session-format-catalog: packages/session/session-format-catalog/src/generated.ts is up to date.
+PASS verify-session-format-catalog
+===== verify-official-bundle-catalog =====
+$ tsx scripts/gen-official-bundle-catalog.ts --check
+Official on-demand catalog matches package-owned metadata.
+PASS verify-official-bundle-catalog
+$ tsx scripts/gen-client-catalog.ts --check
+gen-client-catalog: packages/extensions/cordis-client-runner/src/client/slot-catalog.ts is up to date.
+$ tsx scripts/gen-cordis-catalog.ts --check
+gen-cordis-catalog: 137 generated file(s)/region(s) are up to date.
+$ tsx scripts/gen-cordis-inspect-catalog.ts --check
+gen-cordis-inspect-catalog: packages/extensions/cordis-client-runner/src/client/api-catalog.ts is up to date
+$ tsx scripts/gen-tool-catalog.ts --check
+gen-tool-catalog: docs/tool-catalog.md is up to date.
+$ tsx scripts/gen-config-catalog.ts --check
+gen-config-catalog: 3 artifact(s) are up to date.
+$ tsx scripts/gen-dependency-catalog.ts --check
+dependency-catalog: JSON matches the recorded npm resolution
+$ tsx scripts/gen-persistence-catalog.ts --check
+gen-persistence-catalog: docs/persistence-catalog.md, docs/persistence-catalog.zh.md, docs/persistence-catalog.i18n.yaml, docs/experimental-persistence-catalog.md, docs/experimental-persistence-catalog.zh.md, docs/experimental-persistence-catalog.i18n.yaml, packages/core/session/src/known-event-types.ts, docs/persistence-schema.json are up to date.
+$ tsx scripts/gen-session-format-catalog.ts --check
+gen-session-format-catalog: packages/session/session-format-catalog/src/generated.ts is up to date.
+$ tsx scripts/gen-official-bundle-catalog.ts --check
+Official on-demand catalog matches package-owned metadata.

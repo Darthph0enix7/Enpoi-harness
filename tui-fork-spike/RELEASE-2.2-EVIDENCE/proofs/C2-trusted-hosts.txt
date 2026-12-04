@@ -1,0 +1,6 @@
+--trusted-host 100.122.163.25
+--trusted-host 100.122.163.25:3192
+--trusted-host serverlocal
+--trusted-host serverlocal:3192
+--trusted-host serverlocal.pike-acrux.ts.net
+--trusted-host serverlocal.pike-acrux.ts.net:8443
