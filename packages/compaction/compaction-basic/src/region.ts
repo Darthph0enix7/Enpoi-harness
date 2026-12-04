@@ -153,13 +153,25 @@ interface TransactionFailure {
 }
 
 /** A framed model summary is not smaller than the span it would replace. */
-class SummaryNotSmallerError extends Error {
+export class SummaryNotSmallerError extends Error {
   constructor(message: string) {
     super(message)
     // Match the HarnessError convention so the class survives as the recorded
     // failure code when the shrink guard selects the mechanical fallback.
     this.name = 'SummaryNotSmallerError'
   }
+}
+
+/**
+ * Whether a compaction failure is the shrink guard refusing a frame that cannot
+ * reduce the selected span. The span was already too small to summarize, which
+ * is a range-selection outcome, not a summarizer fault: callers suppress it
+ * instead of retrying or counting it against the route.
+ * @param error - value thrown by a compaction attempt.
+ * @returns true for a non-shrinking framed summary.
+ */
+export function isSummaryNotSmallerError(error: unknown): boolean {
+  return error instanceof SummaryNotSmallerError
 }
 
 /**

@@ -49,6 +49,12 @@ export interface CompactionPolicyReadout {
 /** Placeholder translate used only for the pre-refresh module snapshot. */
 const identityT: BrandT = key => key
 
+/** Mirrors compaction-basic's `MAX_PRESSURE_RESERVE_RATIO`. */
+const MAX_PRESSURE_RESERVE_RATIO = 0.25
+
+/** Mirrors compaction-basic's `MIN_THRESHOLD_FLOOR_SHARE`. */
+const MIN_THRESHOLD_FLOOR_SHARE = 0.5
+
 /** Index one model catalog by `provider/model` for route lookups. */
 export function compactionModels(catalog: ModelCatalog | undefined): Map<string, CompactionModelInfo> {
   const models = new Map<string, CompactionModelInfo>()
@@ -159,10 +165,23 @@ export function deriveCompactionPolicy(
       problem: t('orchNoMessageBudget', { reserve: outputReserveTokens, tokens: contextWindow }),
     }
   }
-  // Headroom applies once on the message budget, exactly as resolveCompactSpec.
-  const pressureBudgetTokens = messageBudgetTokens - params.headroomTokens
-  const thresholdTokens = Math.floor(Math.min(contextWindow * params.thresholdRatio, pressureBudgetTokens))
-  if (thresholdTokens <= 0) {
+  const retainTokens = params.retainTokens > 0
+    ? params.retainTokens
+    : Math.floor(messageBudgetTokens * params.retainRatio)
+  // Mirror resolveCompactSpec's reservation bound: a request cap that fills
+  // most of the window is a model capability, and pressure must keep its
+  // configured fraction instead of collapsing to the leftover.
+  const saneReserveTokens = Math.floor(contextWindow * MAX_PRESSURE_RESERVE_RATIO)
+  const reserveCeiling = Math.max(
+    saneReserveTokens,
+    Math.floor(contextWindow * (1 - params.thresholdRatio)) - params.headroomTokens,
+  )
+  const pressureReserveTokens = outputReserveTokens > saneReserveTokens
+    ? Math.min(outputReserveTokens, reserveCeiling)
+    : outputReserveTokens
+  // Headroom applies once on the pressure budget, exactly as resolveCompactSpec.
+  const pressureBudgetTokens = contextWindow - pressureReserveTokens - params.headroomTokens
+  if (pressureBudgetTokens <= 0) {
     return {
       route,
       contextWindow,
@@ -174,9 +193,17 @@ export function deriveCompactionPolicy(
       }),
     }
   }
-  const retainTokens = params.retainTokens > 0
-    ? params.retainTokens
-    : Math.floor(messageBudgetTokens * params.retainRatio)
+  const thresholdFloorTokens = Math.max(
+    1,
+    Math.min(
+      Math.floor(contextWindow * params.thresholdRatio * MIN_THRESHOLD_FLOOR_SHARE),
+      pressureBudgetTokens,
+    ),
+  )
+  const thresholdTokens = Math.max(
+    Math.floor(Math.min(contextWindow * params.thresholdRatio, pressureBudgetTokens)),
+    thresholdFloorTokens,
+  )
   if (retainTokens >= thresholdTokens) {
     return {
       route,

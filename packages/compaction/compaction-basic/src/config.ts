@@ -25,6 +25,18 @@ const DEFAULT_THRESHOLD_RATIO = 0.6
 /** Default verbatim-tail fraction for every routed model. */
 const DEFAULT_RETAIN_RATIO = 0.16
 
+/**
+ * Largest share of a model's window pressure accounting may treat as a routed
+ * output reservation. A model whose request cap fills most of its window (a
+ * discovered free model can advertise 90% output) would otherwise collapse the
+ * threshold to a few percent and compact on every step. Above this share the
+ * reservation is bounded; the raw activation still decides retention.
+ */
+const MAX_PRESSURE_RESERVE_RATIO = 0.25
+
+/** Lowest threshold pressure accounting may clamp to, as a share of `thresholdRatio`. */
+const MIN_THRESHOLD_FLOOR_SHARE = 0.5
+
 /** Default per-pinned-message price ceiling. */
 const DEFAULT_PIN_LEADING_MAX_TOKENS = 4_000
 
@@ -270,7 +282,25 @@ export function resolveCompactSpec(
       + "the adapter model's contextWindow above the effective request maxTokens",
     )
   }
-  const pressureBudgetTokens = messageBudgetTokens - policy.headroomTokens
+  const retainTokens = policy.retainTokens === undefined
+    ? Math.floor(messageBudgetTokens * policy.retainRatio)
+    : policy.retainTokens
+  // Bound the reservation pressure accounting uses. An output cap near the
+  // window (for example a model that advertises 921600 output on a 1024000
+  // window) would make `window - reserve - headroom` a few percent of the
+  // window, so every step crosses the threshold and compacts again. Pressure
+  // keeps the configured fraction instead; retention above still prices the
+  // real request envelope.
+  const saneReserveTokens = Math.floor(contextWindow * MAX_PRESSURE_RESERVE_RATIO)
+  const reserveCeiling = Math.max(
+    saneReserveTokens,
+    Math.floor(contextWindow * (1 - policy.thresholdRatio)) - policy.headroomTokens,
+  )
+  const pressureReserveTokens = reservedCompletionTokens > saneReserveTokens
+    ? Math.min(reservedCompletionTokens, reserveCeiling)
+    : reservedCompletionTokens
+  const reservationBounded = pressureReserveTokens < reservedCompletionTokens
+  const pressureBudgetTokens = contextWindow - pressureReserveTokens - policy.headroomTokens
   if (pressureBudgetTokens <= 0) {
     throw new TargetPressureConfigError(
       targetKey,
@@ -280,13 +310,23 @@ export function resolveCompactSpec(
       + 'compaction headroomTokens, or configure a larger adapter model contextWindow',
     )
   }
-  const thresholdTokens = Math.floor(Math.min(
+  let thresholdTokens = Math.floor(Math.min(
     contextWindow * policy.thresholdRatio,
     pressureBudgetTokens,
   ))
-  const retainTokens = policy.retainTokens === undefined
-    ? Math.floor(messageBudgetTokens * policy.retainRatio)
-    : policy.retainTokens
+  // When even the bounded reservation cannot reach the configured fraction
+  // (headroom dominates a small window), keep a floor instead of a threshold
+  // that fires on every message. The floor never exceeds the available
+  // pressure budget, so it cannot promise space the window does not have.
+  const thresholdFloorTokens = Math.max(
+    1,
+    Math.min(
+      Math.floor(contextWindow * policy.thresholdRatio * MIN_THRESHOLD_FLOOR_SHARE),
+      pressureBudgetTokens,
+    ),
+  )
+  const thresholdClamped = thresholdTokens < thresholdFloorTokens
+  if (thresholdClamped) thresholdTokens = thresholdFloorTokens
   if (retainTokens >= thresholdTokens) {
     throw new TargetPressureConfigError(
       targetKey,
@@ -300,6 +340,10 @@ export function resolveCompactSpec(
     thresholdRatio: policy.thresholdRatio,
     thresholdTokens,
     retainTokens,
+    reservedCompletionTokens,
+    pressureReserveTokens,
+    reservationBounded,
+    thresholdClamped,
     summarizationProvider: policy.summarizationProvider,
     summarizationModel: policy.summarizationModel,
     maxTokens: policy.maxTokens,

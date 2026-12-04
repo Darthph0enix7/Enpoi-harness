@@ -493,16 +493,48 @@ describe('compact configuration and defaults', () => {
     })
   })
 
-  it.each([500, 501])('rejects headroom %i that exhausts the remaining capacity', (headroomTokens) => {
-    const policy = resolveTargetPolicy(resolveConfig({ headroomTokens }), { provider: MODEL, model: MODEL })
-    expect(() => resolveCompactSpec(policy, 1_000, 500))
-      .toThrow(/headroom tokens.*leaving no pressure budget/)
+  it('keeps a 90%-output model from compacting every step (Mac 1M window, 921600 cap)', () => {
+    const policy = resolveTargetPolicy(resolveConfig({}), { provider: MODEL, model: MODEL })
+    // Reproduces the Mac session: `kilo/baidu/ernie-5.5-flash-preview:free`
+    // advertised 1,024,000 context with 921,600 output, and the materialized
+    // request envelope carried that capability as `maxTokens`. Before the
+    // bound the threshold was 1,024,000 - 921,600 - 65,536 = 36,864 (3.6%),
+    // so every ~40k-token step re-compacted. The configured 60% pressure now
+    // survives; only the raw reservation still prices the retained tail.
+    const legacyThreshold = Math.floor(Math.min(
+      1_024_000 * 0.6,
+      1_024_000 - 921_600 - 65_536,
+    ))
+    expect(legacyThreshold).toBe(36_864)
+    const spec = resolveCompactSpec(policy, 1_024_000, 921_600)
+    expect(spec).toMatchObject({
+      contextWindow: 1_024_000,
+      reservedCompletionTokens: 921_600,
+      thresholdTokens: 614_400,
+      retainTokens: 16_384,
+      reservationBounded: true,
+      thresholdClamped: false,
+    })
+    expect(spec.reservationBounded).toBe(true)
+    expect(spec.pressureReserveTokens).toBeLessThan(921_600)
   })
 
-  it('rejects ratio retention that reaches the headroom-limited threshold', () => {
+  it.each([[500, 250], [501, 249]])(
+    'bounds headroom %i against the quarter-window reserve instead of collapsing',
+    (headroomTokens, threshold) => {
+      const policy = resolveTargetPolicy(resolveConfig({ headroomTokens }), { provider: MODEL, model: MODEL })
+      expect(resolveCompactSpec(policy, 1_000, 500)).toMatchObject({
+        thresholdTokens: threshold,
+        reservationBounded: true,
+      })
+    })
+
+  it('raises a headroom-limited threshold to its floor instead of the retained tail', () => {
     const policy = resolveTargetPolicy(resolveConfig({ headroomTokens: 420 }), { provider: MODEL, model: MODEL })
-    expect(() => resolveCompactSpec(policy, 1_000, 500))
-      .toThrow(/retainTokens \(80\) must be less than threshold tokens 80/)
+    expect(resolveCompactSpec(policy, 1_000, 500)).toMatchObject({
+      thresholdTokens: 330,
+      reservationBounded: true,
+    })
   })
 
   it('rejects a reserve that leaves no message budget or is not a count', () => {
@@ -692,39 +724,89 @@ describe('pressure measurement and retention', () => {
     await expect(compactIfNeeded(compact, session)).resolves.not.toBeNull()
   })
 
-  it('gates pressure on the reserve the routed envelope records', async () => {
-    const ctx = createContext(1_000)
+  it('gates pressure on a sane reserve the routed envelope records', async () => {
+    const ctx = createContext(940)
     const compact = service({ auto: false, thresholdRatio: 0.8, retainRatio: 0.1 }, ctx)
     const session = conversation(4)
     const measured = ctx.tokenMeter.measure(session).totalTokens
 
     // Premise: the measured pressure stays below 80% of the whole window, so the
     // gate the reserve-free deployment uses stays closed.
-    expect(measured).toBeLessThan(800)
+    expect(measured).toBeLessThan(752)
+    expect(measured).toBeGreaterThan(715)
     await expect(compactIfNeeded(compact, session)).resolves.toBeNull()
 
-    // The output reservation lowers the threshold below the measured history.
-    const maxTokens = 1_000 - measured + 1
+    // The output reservation (just under the quarter-window bound) lowers the
+    // threshold below the measured history.
     session.append('request/header', {
-      header: { config: { provider: MODEL, model: MODEL, maxTokens } },
+      header: { config: { provider: MODEL, model: MODEL, maxTokens: 225 } },
       reason: 'change',
     })
     await expect(compactIfNeeded(compact, session)).resolves.not.toBeNull()
   })
 
-  it('falls back to the adapter request cap when the envelope records no reserve', async () => {
+  it('does not collapse the threshold to an oversized envelope reserve', async () => {
     const ctx = createContext(1_000)
     const compact = service({ auto: false, thresholdRatio: 0.8, retainRatio: 0.1 }, ctx)
     const session = conversation(4)
     const measured = ctx.tokenMeter.measure(session).totalTokens
     expect(measured).toBeLessThan(800)
 
+    // A cap that would previously leave only `measured - 1` tokens of pressure
+    // budget is a capability, not a request budget: pressure bounds it so the
+    // configured 80% threshold stays in force.
+    session.append('request/header', {
+      header: { config: { provider: MODEL, model: MODEL, maxTokens: 1_000 - measured + 1 } },
+      reason: 'change',
+    })
+    await expect(compactIfNeeded(compact, session)).resolves.toBeNull()
+  })
+
+  it('does not block a Mac-sized 1M-window session at 40k tokens', async () => {
+    // Reproduces the Mac session: `kilo/baidu/ernie-5.5-flash-preview:free`
+    // advertises a 1,024,000-token window with 921,600 output, and the
+    // materialized adapter default carried that capability as `maxTokens`.
+    // Legacy accounting: min(0.6 * 1_024_000, 1_024_000 - 921_600 - 65_536)
+    // = 36,864, so a ~40k-token surface compacted after every step.
+    const ctx = createContext(1_024_000)
+    const compact = service({
+      auto: false,
+      thresholdRatio: 0.6,
+      retainRatio: 0.16,
+      headroomTokens: 65_536,
+      maxTokens: 65_536,
+    }, ctx)
+    const session = conversation(4, 'lorem ipsum '.repeat(2_000).trim())
+    session.append('request/header', {
+      header: {
+        config: { provider: MODEL, model: MODEL, maxTokens: 921_600 },
+        adapterDefaults: { maxTokens: true },
+      },
+      reason: 'change',
+    })
+    const measured = ctx.tokenMeter.measure(session).totalTokens
+    expect(measured).toBeGreaterThan(36_864)
+    expect(measured).toBeLessThan(614_400)
+
+    // Bounded pressure keeps the configured 60% threshold, so the same surface
+    // that legacy accounting compacted is left alone.
+    await expect(compactIfNeeded(compact, session)).resolves.toBeNull()
+  })
+
+  it('falls back to a sane adapter request cap when the envelope records no reserve', async () => {
+    const ctx = createContext(940)
+    const compact = service({ auto: false, thresholdRatio: 0.8, retainRatio: 0.1 }, ctx)
+    const session = conversation(4)
+    const measured = ctx.tokenMeter.measure(session).totalTokens
+    expect(measured).toBeLessThan(752)
+    expect(measured).toBeGreaterThan(715)
+
     vi.spyOn(ctx.llm, 'resolveModelInfo').mockImplementation((provider, model) => Promise.resolve({
       provider,
       id: model,
       name: model,
-      context: { contextWindow: 1_000 },
-      defaultMaxTokens: 1_000 - measured + 1,
+      context: { contextWindow: 940 },
+      defaultMaxTokens: 225,
     }))
 
     await expect(compactIfNeeded(compact, session)).resolves.not.toBeNull()
@@ -1044,7 +1126,28 @@ describe('pressure measurement and retention', () => {
     expect(measure).toHaveBeenCalledTimes(1)
   })
 
-  it('bounds retries when a shrinking checkpoint remains above threshold', async () => {
+  it('fails open with one notice when a shrinking checkpoint remains above threshold', async () => {
+    const ctx = createContext()
+    const compact = service({
+      auto: false,
+      compactionRetries: 0,
+      thresholdRatio: 0.3,
+      retainTokens: 180,
+    }, ctx)
+    const warnings: string[] = []
+    ctx.logger.warn = ((message: string) => void warnings.push(message)) as typeof ctx.logger.warn
+    compact.summary = Array.from({ length: 7 }, (_, index) => ({
+      type: 'text',
+      text: `summary ${index}`,
+    }))
+
+    // Step pressure never fails the turn: the committed compaction is the
+    // result and the sustained above-threshold state is one deferred notice.
+    await expect(compactIfNeeded(compact, conversation(4))).resolves.not.toBeNull()
+    expect(warnings.filter(line => line.includes('still above threshold'))).toHaveLength(1)
+  })
+
+  it('cools down after a compaction that cannot reach its threshold', async () => {
     const compact = service({
       auto: false,
       compactionRetries: 0,
@@ -1055,9 +1158,12 @@ describe('pressure measurement and retention', () => {
       type: 'text',
       text: `summary ${index}`,
     }))
+    const session = conversation(4)
 
-    await expect(compactIfNeeded(compact, conversation(4)))
-      .rejects.toThrow(/still above threshold after 1 compaction attempts/)
+    await expect(compactIfNeeded(compact, session)).resolves.not.toBeNull()
+    // The surface changed but still sits above the threshold; the next step must
+    // not pay for the same irreducible compaction until it has grown.
+    await expect(compactIfNeeded(compact, session)).resolves.toBeNull()
   })
 
   it('rounds a retention cut head-ward to preserve tool-call/result pairing', async () => {
@@ -2160,6 +2266,7 @@ describe('model-switch pressure', () => {
 
   it('uses the proposed output reservation and the destination retention policy', async () => {
     const { ctx, adapter } = harness({
+      thresholdRatio: 0.3,
       modelPolicies: [{ provider: 'small', model: 'small', retainTokens: 0 }],
     })
     const session = conversation(2)

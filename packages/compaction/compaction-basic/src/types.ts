@@ -151,4 +151,12 @@ export type ResolvedCompactSpec = Omit<ResolvedTargetPolicy, 'retainRatio' | 're
   readonly contextWindow: number
   readonly thresholdTokens: number
   readonly retainTokens: number
+  /** Output tokens the routed request actually reserves, before pressure bounding. */
+  readonly reservedCompletionTokens: number
+  /** Output tokens pressure accounting used after bounding the reservation. */
+  readonly pressureReserveTokens: number
+  /** Whether pressure bounded an oversized output reservation. */
+  readonly reservationBounded: boolean
+  /** Whether the pressure threshold was raised to its configured floor. */
+  readonly thresholdClamped: boolean
 }

@@ -36,6 +36,7 @@ import {
 import {
   assertNoActiveCompaction,
   compactSurfaceRegion,
+  isSummaryNotSmallerError,
   selectCompactableRange,
 } from './region.ts'
 import type { PinLeadingOptions, RecallFraming } from './region.ts'
@@ -51,6 +52,7 @@ import type { SummarizationInput, SummarizationFraming, SummaryConfig, SummaryRe
 import type {
   BasicCompactionConfig,
   ModelCompactPolicyConfig,
+  ResolvedCompactSpec,
   ResolvedConfig,
 } from './types.ts'
 
@@ -107,6 +109,14 @@ interface SummarizerRouteState {
 const SUMMARIZER_CIRCUIT_COOLDOWN_MS = 5 * 60 * 1000
 
 /**
+ * Share of a route's window the surface must regain after a compaction that
+ * could not reach the pressure threshold before another automatic compaction is
+ * attempted. Without it a threshold the retained tail alone exceeds would fire
+ * again on every step even though measure/select reproduces the same proof.
+ */
+const PRESSURE_COOLDOWN_GROWTH_RATIO = 0.05
+
+/**
  * Whether one route's circuit still refuses calls. An open circuit older than
  * the cooldown admits one probe so a route that recovered is not condemned for
  * the whole session.
@@ -134,6 +144,19 @@ interface NonReliefSelectionState {
   readonly end: SessionSeq
   readonly rangeTokens: number
   readonly projectedTokens: number
+}
+
+/**
+ * The measured surface after a compaction that did not reach its threshold.
+ * Automatic pressure stays suppressed until the same route has grown by the
+ * recorded margin, so a context that cannot shrink below the threshold does not
+ * re-summarize on every step. A different target, threshold, or a shrunken
+ * surface clears it.
+ */
+interface PressureCooldownState {
+  readonly targetKey: string
+  readonly thresholdTokens: number
+  readonly releaseAtTokens: number
 }
 
 /** Stable map key for one resolved summariser route. */
@@ -382,6 +405,9 @@ export class BasicCompactionEngine extends CompactionEngine {
 
   private readonly warnedPressureConfigTargets = new Set<string>()
   private readonly warnedPressureReliefTargets = new Set<string>()
+  private readonly warnedPressureReserveTargets = new Set<string>()
+  private readonly warnedPressureClampTargets = new Set<string>()
+  private readonly warnedPressureSustainedTargets = new Set<string>()
   private readonly overflowRetries = new WeakMap<Agent, number>()
   private readonly overflowAgents = new WeakMap<Session, Agent>()
   /** Registered at construction; `summarize()` awaits it, so no read precedes readiness. */
@@ -394,6 +420,8 @@ export class BasicCompactionEngine extends CompactionEngine {
    * summary only while measure/select reproduces the same non-relief proof.
    */
   private readonly nonReliefSelections = new WeakMap<Session, NonReliefSelectionState>()
+  /** Post-compaction growth gate for a surface that stayed above its threshold. */
+  private readonly pressureCooldowns = new WeakMap<Session, PressureCooldownState>()
 
   constructor(ctx: Context, config: BasicCompactionConfig = {}) {
     super(ctx)
@@ -479,6 +507,7 @@ export class BasicCompactionEngine extends CompactionEngine {
         && (event.data.reason === 'resume' || event.data.reason === 'change')) {
         this.summarizerRoutes.delete(session)
         this.nonReliefSelections.delete(session)
+        this.pressureCooldowns.delete(session)
         return
       }
       if (event.type !== 'assistant/message') return
@@ -888,8 +917,11 @@ export class BasicCompactionEngine extends CompactionEngine {
       promptBudget,
       reservedCompletionTokens(header, info.defaultMaxTokens),
     )
+    if (spec.reservationBounded) this.warnReserveBounded(targetKey, spec)
+    if (spec.thresholdClamped) this.warnThresholdClamped(targetKey, spec)
     if (measurement.totalTokens < spec.thresholdTokens) {
       this.nonReliefSelections.delete(agent.session)
+      this.pressureCooldowns.delete(agent.session)
       return null
     }
 
@@ -908,6 +940,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     }
     if (measurement.totalTokens < spec.thresholdTokens) {
       this.nonReliefSelections.delete(agent.session)
+      this.pressureCooldowns.delete(agent.session)
       return null
     }
 
@@ -957,6 +990,9 @@ export class BasicCompactionEngine extends CompactionEngine {
       }
       if (!nonRelieving) {
         this.nonReliefSelections.delete(agent.session)
+        // A range that can relieve is real progress; the growth gate no longer
+        // applies to it.
+        this.pressureCooldowns.delete(agent.session)
       } else if (sameNonReliefSelection(this.nonReliefSelections.get(agent.session), proof)) {
         this.warnCannotRelieve(targetKey, {
           totalTokens: measurement.totalTokens,
@@ -980,9 +1016,27 @@ export class BasicCompactionEngine extends CompactionEngine {
             + `(${measurement.totalTokens} estimated tokens >= threshold ${spec.thresholdTokens})`,
           )
         }
+        this.setPressureCooldown(agent.session, targetKey, spec, measurement.totalTokens, requireBelowThreshold)
         return result
       } else {
         this.nonReliefSelections.set(agent.session, proof)
+        // A materially different selection is still non-relieving. Do not pay
+        // for it again until the surface has grown past the last attempt: the
+        // cheap measure/select pass above proved the cut cannot clear the
+        // threshold, so another summary would reproduce the same shortfall.
+        const cooldown = this.pressureCooldowns.get(agent.session)
+        if (!requireBelowThreshold && cooldown !== undefined
+          && cooldown.targetKey === targetKey
+          && cooldown.thresholdTokens === spec.thresholdTokens
+          && measurement.totalTokens < cooldown.releaseAtTokens) {
+          this.ctx.logger.debug(
+            `compaction-basic: ${targetKey} pressure suppressed until the surface grows to `
+            + `${cooldown.releaseAtTokens} tokens (now ${measurement.totalTokens}, `
+            + `threshold ${spec.thresholdTokens})`,
+          )
+          return result
+        }
+        this.pressureCooldowns.delete(agent.session)
       }
       if (checkpointNonRelief || (attempt > 0 && nonRelieving)) {
         this.warnCannotRelieve(targetKey, {
@@ -998,26 +1052,122 @@ export class BasicCompactionEngine extends CompactionEngine {
             + `(${measurement.totalTokens} estimated tokens >= threshold ${spec.thresholdTokens})`,
           )
         }
+        this.setPressureCooldown(agent.session, targetKey, spec, measurement.totalTokens, requireBelowThreshold)
         return result
       }
       // A model switch may not paper a failed or non-shrinking summary over
       // with a mechanical stub: the previous route keeps the session intact,
       // so a refused switch (MODEL_SWITCH_COMPACTION_FAILED) is the safe
       // outcome. Step pressure keeps the stub so the session stays promptable.
-      result = await this.compactRegion(range.start, range.end, agent, signal, {
-        allowMechanicalFallback: !requireBelowThreshold,
-      })
+      try {
+        result = await this.compactRegion(range.start, range.end, agent, signal, {
+          allowMechanicalFallback: !requireBelowThreshold,
+        })
+      } catch (error: unknown) {
+        // A frame that cannot shrink its already-tiny span is a selection
+        // outcome, not a summarizer failure. Keep the proof and wait for
+        // growth instead of retrying or surfacing a failed compaction loop.
+        if (!requireBelowThreshold && isSummaryNotSmallerError(error)) {
+          this.nonReliefSelections.set(agent.session, proof)
+          this.warnCannotRelieve(targetKey, {
+            totalTokens: measurement.totalTokens,
+            thresholdTokens: spec.thresholdTokens,
+            rangeTokens,
+            retainTokens: spec.retainTokens,
+            checkpointOnly,
+          })
+          this.setPressureCooldown(agent.session, targetKey, spec, measurement.totalTokens, requireBelowThreshold)
+          return result
+        }
+        throw error
+      }
       // A successful compaction is progress: the next cheap pass must re-prove
       // any non-relief instead of inheriting the previous range's suppression.
       this.nonReliefSelections.delete(agent.session)
       measurement = meter.measure(agent.session, header)
-      if (measurement.totalTokens < spec.thresholdTokens) return result
+      if (measurement.totalTokens < spec.thresholdTokens) {
+        this.pressureCooldowns.delete(agent.session)
+        return result
+      }
     }
 
-    throw new Error(
-      `compaction still above threshold after ${spec.compactionRetries + 1} compaction attempts `
-      + `(${measurement.totalTokens} estimated tokens >= threshold ${spec.thresholdTokens})`,
+    this.setPressureCooldown(agent.session, targetKey, spec, measurement.totalTokens, requireBelowThreshold)
+    if (requireBelowThreshold) {
+      throw new Error(
+        `compaction still above threshold after ${spec.compactionRetries + 1} compaction attempts `
+        + `(${measurement.totalTokens} estimated tokens >= threshold ${spec.thresholdTokens})`,
+      )
+    }
+    // Step pressure fails open: the turn must stay promptable even when the
+    // retained tail and envelope alone keep the surface above the threshold.
+    // The cooldown above holds the next attempt until the surface grows, so
+    // this is one notice, not one failed compaction per step.
+    this.warnPressureSustained(targetKey, {
+      totalTokens: measurement.totalTokens,
+      thresholdTokens: spec.thresholdTokens,
+      attempts: spec.compactionRetries + 1,
+    })
+    return result
+  }
+
+  /**
+   * Record how much the surface must grow before automatic pressure tries the
+   * same target again. A model switch is an explicit operator request, so it
+   * always gets its own attempt.
+   * @param session - session whose surface was measured.
+   * @param targetKey - resolved `provider/model` route.
+   * @param spec - resolved pressure and retention budget.
+   * @param totalTokens - surface tokens after the last attempt.
+   * @param requireBelowThreshold - true for a model switch; it never pauses.
+   */
+  private setPressureCooldown(
+    session: Session,
+    targetKey: string,
+    spec: ResolvedCompactSpec,
+    totalTokens: number,
+    requireBelowThreshold: boolean,
+  ): void {
+    if (requireBelowThreshold) return
+    const growth = Math.max(
+      1,
+      spec.retainTokens,
+      Math.floor(spec.contextWindow * PRESSURE_COOLDOWN_GROWTH_RATIO),
     )
+    this.pressureCooldowns.set(session, {
+      targetKey,
+      thresholdTokens: spec.thresholdTokens,
+      releaseAtTokens: totalTokens + growth,
+    })
+  }
+
+  /**
+   * Emit one diagnostic when pressure accounting bounded an oversized output
+   * reservation. Keyed by target so a per-step trigger never repeats it.
+   * @param targetKey - `provider/model` whose reservation was bounded.
+   * @param spec - resolved pressure budget carrying both values.
+   */
+  private warnReserveBounded(targetKey: string, spec: ResolvedCompactSpec): void {
+    if (this.warnedPressureReserveTargets.has(targetKey)) return
+    this.warnedPressureReserveTargets.add(targetKey)
+    const line = `compaction-basic: ${targetKey} reserves ${spec.reservedCompletionTokens} output tokens `
+      + `of its ${spec.contextWindow}-token window; pressure accounting uses `
+      + `${spec.pressureReserveTokens} so the threshold stays at ${spec.thresholdTokens} instead of collapsing`
+    this.ctx.logger.warn(line)
+    process.stderr.write(`[compaction-basic] ${line}\n`)
+  }
+
+  /**
+   * Emit one diagnostic when the pressure threshold was raised to its floor.
+   * @param targetKey - `provider/model` whose threshold was clamped.
+   * @param spec - resolved pressure budget carrying the final threshold.
+   */
+  private warnThresholdClamped(targetKey: string, spec: ResolvedCompactSpec): void {
+    if (this.warnedPressureClampTargets.has(targetKey)) return
+    this.warnedPressureClampTargets.add(targetKey)
+    const line = `compaction-basic: ${targetKey} threshold clamped to ${spec.thresholdTokens} tokens `
+      + `(${Math.round(spec.thresholdRatio * 100)}% target unreachable in a ${spec.contextWindow}-token window)`
+    this.ctx.logger.warn(line)
+    process.stderr.write(`[compaction-basic] ${line}\n`)
   }
 
   /**
@@ -1037,6 +1187,27 @@ export class BasicCompactionEngine extends CompactionEngine {
       + ` (surface ${numbers.totalTokens} >= threshold ${numbers.thresholdTokens};`
       + ` removable ${numbers.checkpointOnly ? 'checkpoint-only' : 'span'} ${numbers.rangeTokens} tokens,`
       + ` retained tail budget ${numbers.retainTokens}); skipping summary`
+    this.ctx.logger.warn(line)
+    process.stderr.write(`[compaction-basic] ${line}\n`)
+  }
+
+  /**
+   * Emit one diagnostic when step pressure exhausted its retry budget and the
+   * surface is still above threshold. The engine fails open there; this notice
+   * explains why a turn proceeds without another compaction. Keyed by target
+   * so a sustained condition does not warn on every step.
+   * @param targetKey - `provider/model` whose pressure stayed above threshold.
+   * @param numbers - the surface and retry budget behind the deferral.
+   */
+  private warnPressureSustained(
+    targetKey: string,
+    numbers: { totalTokens: number; thresholdTokens: number; attempts: number },
+  ): void {
+    if (this.warnedPressureSustainedTargets.has(targetKey)) return
+    this.warnedPressureSustainedTargets.add(targetKey)
+    const line = `compaction-basic: ${targetKey} still above threshold after `
+      + `${numbers.attempts} compaction attempt${numbers.attempts === 1 ? '' : 's'} `
+      + `(${numbers.totalTokens} >= ${numbers.thresholdTokens}); deferring until the surface grows`
     this.ctx.logger.warn(line)
     process.stderr.write(`[compaction-basic] ${line}\n`)
   }
