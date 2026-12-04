@@ -411,12 +411,22 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   }
 }
 
-/** Session-addressed request for the human-invocable skill catalog. */
+/** Which invocation surface a skill catalog read is for. */
+export type SkillListInvocation = 'user' | 'model' | 'all'
+
+/** Session-addressed request for the skill catalog. */
 export interface SkillListRequest {
   readonly sessionId: SessionId
+  /**
+   * Invocation surface to filter by. Defaults to `user` (the composer's
+   * human-invocable catalog); `model` is the runtime's model-facing catalog
+   * (`<available_skills>`), so a capability panel can show exactly what the
+   * agent receives; `all` returns every skill the Session can see.
+   */
+  readonly invocation?: SkillListInvocation
 }
 
-/** One skill available to the Session's human-facing composer. */
+/** One skill available to one of the Session's invocation surfaces. */
 export interface SkillEntry {
   /** Absolute SKILL.md path when supplied by a filesystem provider. */
   readonly path?: string
@@ -428,6 +438,10 @@ export interface SkillEntry {
   readonly whenToUse?: string
   /** Whether the same skill is also advertised to the model. */
   readonly modelInvocable: boolean
+  /** Whether the skill is also user-invocable (the composer's `/name`). */
+  readonly userInvocable?: boolean
+  /** Discovery source bucket (`bundled`, `user-dsh`, `project-agents`, `custom`, …). */
+  readonly source?: string
 }
 
 /** Human-invocable skills visible through one Session's composition. */

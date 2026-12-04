@@ -217,6 +217,40 @@ function catalogProgress(entries: SubagentCatalogSnapshot['entries'], summaries:
   ].join('\u2002·\u2002')
 }
 
+/**
+ * Order one catalog level (every dropdown level, root or nested): running
+ * children first, then the latest durable update (direct-child creation time
+ * when the list row has none), then a stable id. Re-applied on every render,
+ * so a status/update frame re-orders the open list live. Duplicate ids from
+ * repeated catalog frames are collapsed to the first occurrence.
+ * @param entries - raw direct children in parent event order.
+ * @param summaries - Session rows supplying the latest update time.
+ * @returns deduplicated children in display order.
+ */
+export function orderedCatalogEntries(
+  entries: readonly SubagentCatalogSnapshot['entries'][number][],
+  summaries: Readonly<Record<SessionId, SessionSummary>>,
+): SubagentCatalogSnapshot['entries'] {
+  const unique = new Map<SessionId, SubagentCatalogSnapshot['entries'][number]>()
+  for (const entry of entries) {
+    if (!unique.has(entry.id)) unique.set(entry.id, entry)
+  }
+  const updatedAt = (entry: SubagentCatalogSnapshot['entries'][number]): number => {
+    if (entry.activity === 'running') {
+      // A running child sorts by the start of its open turn, matching the
+      // Session panel's own running-first rule; fall back to the list row's
+      // update time (or creation) while that timing is not read yet.
+      const since = summaries[entry.id]?.projectionValues?.subagentTiming?.active?.since
+      if (since !== undefined) return since
+    }
+    const updated = summaries[entry.id]?.updatedAt ?? 0
+    return updated > 0 ? updated : entry.createdAt
+  }
+  return [...unique.values()].sort((left, right) =>
+    Number(right.activity === 'running') - Number(left.activity === 'running')
+    || updatedAt(right) - updatedAt(left))
+}
+
 /** Render one catalog level and recurse only through explicitly expanded rows. */
 function CatalogRows({
   parentSessionId, currentSessionId, catalog, catalogs, summaries, expanded, level,
@@ -224,14 +258,15 @@ function CatalogRows({
 }: CatalogRowsProps & { t: TranslateNS<typeof NS> }) {
   const dense = panelDetails !== undefined
   const [now, setNow] = useState(() => Date.now())
-  const running = catalog.entries.some(entry => entry.activity === 'running')
+  const orderedEntries = orderedCatalogEntries(catalog.entries, summaries)
+  const running = orderedEntries.some(entry => entry.activity === 'running')
   useEffect(() => {
     if (!running) return
     const timer = setInterval(() => { setNow(Date.now()) }, 1_000)
     return () => { clearInterval(timer) }
   }, [running])
   const emptyLoading = catalog.state === 'loading' && catalog.entries.length === 0
-  const reserveDisclosure = catalog.entries.some(entry => canExpandCatalog(entry, catalogs, summaries))
+  const reserveDisclosure = orderedEntries.some(entry => canExpandCatalog(entry, catalogs, summaries))
   return (
     <>
       {catalog.state === 'idle' && catalog.entries.length === 0 && (
@@ -253,7 +288,7 @@ function CatalogRows({
           </button>
         </div>
       )}
-      {catalog.entries.map((entry) => {
+      {orderedEntries.map((entry) => {
         const external = entry.mode === 'external'
         const childCatalog = catalogs[entry.id]
         const isCurrent = entry.id === currentSessionId

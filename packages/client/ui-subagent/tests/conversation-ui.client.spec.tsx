@@ -17,6 +17,7 @@ import {
   type SubagentsProgressProps, type SubagentsRunningIndicatorProps, type SubagentsSectionProps,
 } from '../src/client/SubagentsSection.tsx'
 import { SubagentReadOnlyComposer } from '../src/client/SubagentReadOnlyComposer.tsx'
+import { orderedCatalogEntries } from '../src/client/SubagentCatalog.tsx'
 import { createSubagentsSectionStore } from '../src/client/subagents-store.ts'
 import { en, zh } from '../src/client/locales.ts'
 import type { PanelDetailsProps, PanelFoldProps } from '@deepseek-ai/dsh-client-ui-session-panel/client'
@@ -247,6 +248,29 @@ function Section({ store, dismissOverlay, ...props }: Omit<HeaderCatalogProps, '
 }
 
 describe('SubagentHeaderLineage', () => {
+
+  it('orders every catalog level running-first, then most-recently-updated, then stable id', () => {
+    const entry = (id: string, activity: 'running' | 'inactive', createdAt: number) => ({
+      id: id as SessionId, createdAt, seq: SessionSeq(createdAt), mode: 'continuable', activity,
+    }) as never
+    const summaries = {
+      'old-running': { updatedAt: 10 },
+      'new-running': { updatedAt: 20 },
+      'old-idle': { updatedAt: 100 },
+      'new-idle': { updatedAt: 200 },
+      'created-only': { updatedAt: 0 },
+    } as never
+    const ordered = orderedCatalogEntries([
+      entry('old-idle', 'inactive', 1),
+      entry('old-running', 'running', 2),
+      entry('new-idle', 'inactive', 3),
+      entry('new-running', 'running', 4),
+      entry('created-only', 'inactive', 50),
+      // A repeated frame for the same id is collapsed to its first occurrence.
+      entry('new-running', 'running', 99),
+    ], summaries).map(row => row.id)
+    expect(ordered).toEqual(['new-running', 'old-running', 'new-idle', 'old-idle', 'created-only'])
+  })
 
   it('omits section headings from a catalog of members', () => {
     render(<HeaderCatalog {...props(catalog())} />)

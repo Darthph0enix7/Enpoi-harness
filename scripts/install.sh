@@ -3987,6 +3987,72 @@ NODE_VALIDATE
   return 1
 }
 
+# Force a shipped "retired capabilities" list to remain off in the live profile
+# overlay on every update. The additive patch merge never modifies an existing
+# live row, so an operator who updates from a release that still composed Office
+# would otherwise keep the old enabled `skill-office`/`office-kit` rows. This
+# pass is data-driven: `retired-capabilities.txt` next to the shipped patch is a
+# plain id list (comments allowed). For each matching TOP-LEVEL row it replaces
+# any existing `disabled:` with `disabled: true`; a row that is absent needs no
+# change (the shipped template appends it disabled). Parse doubt leaves the
+# live file untouched.
+retire_profile_patch_rows() { # shipped_dir live
+  local shipped_dir="$1" live="$2" list="$1/retired-capabilities.txt" tmp
+  [ -s "$live" ] || return 0
+  [ -s "$list" ] || { log "profile retirement: no retired-capabilities.txt; skipping"; return 0; }
+  tmp="$live.retire-$$"
+  awk -v list="$list" '
+    BEGIN {
+      while ((getline raw < list) > 0) {
+        sub(/#.*/, "", raw)
+        gsub(/^[ \t]+|[ \t]+$/, "", raw)
+        if (raw != "") retired[raw] = 1
+      }
+    }
+    {
+      if ($0 ~ /^- id:[ \t]*[^ \t]/) {
+        id = $0
+        sub(/^- id:[ \t]*/, "", id)
+        sub(/[ \t].*$/, "", id)
+        retiring = (id in retired)
+        if (retiring) { changed[id] = 1; print "- id: " id; print "  disabled: true"; next }
+        print
+        next
+      }
+      if ($0 ~ /^- /) { retiring = 0; print; next }
+      if (retiring && $0 ~ /^  disabled:/) next
+      print
+    }
+    END { for (id in changed) print id > "/dev/stderr" }
+  ' "$live" > "$tmp" 2> "$tmp.ids"
+  local rc=$?
+  if [ "$rc" != 0 ] || [ ! -s "$tmp" ]; then
+    rm -f "$tmp" "$tmp.ids"
+    warn "profile retirement: could not rewrite $live; left untouched"
+    return 0
+  fi
+  if cmp -s "$live" "$tmp"; then
+    rm -f "$tmp" "$tmp.ids"
+    return 0
+  fi
+  local backup="$live.backup-retire-$(date +%Y%m%d-%H%M%S)"
+  if ! cp -p "$live" "$backup" 2>/dev/null; then
+    rm -f "$tmp" "$tmp.ids"
+    warn "profile retirement: could not back up $live; left untouched"
+    return 0
+  fi
+  if ! mv "$tmp" "$live" 2>/dev/null; then
+    rm -f "$tmp" "$tmp.ids"
+    warn "profile retirement: could not write $live (backup: $backup)"
+    return 0
+  fi
+  local ids
+  ids="$(tr '\n' ' ' < "$tmp.ids")"
+  rm -f "$tmp.ids"
+  log "profile retirement: disabled ${ids:-retired capability rows} in $(basename "$live") (backup: $backup)"
+  return 0
+}
+
 # Additive-only merge of the shipped profile patch into the live document.
 # Shipped top-level rows and shipped sections of the orchestration row that the
 # live file lacks are appended. A shipped default that was upgraded by
@@ -4502,6 +4568,10 @@ refresh_profile_merges() {
     [ -f "$previous_shipped" ] && [ ! "$previous_shipped" -ef "$shipped/cordis.patch.yml" ] || previous_shipped=""
     PREVIOUS_SHIPPED_PATCH="$previous_shipped" \
       merge_profile_patch "$shipped/cordis.patch.yml" "$PROFILE_DIR/cordis.patch.yml"
+    # Retire capabilities data-driven (D41 Office and any future entry): the
+    # additive merge never edits an existing live row, so an update must force
+    # the ids in retired-capabilities.txt back to disabled.
+    retire_profile_patch_rows "$shipped" "$PROFILE_DIR/cordis.patch.yml"
   fi
   merge_profile_package_json "$shipped/package.json" "$PROFILE_DIR/package.json"
   merge_profile_workspace_patched_dependencies "$shipped/pnpm-workspace.yaml" "$PROFILE_DIR/pnpm-workspace.yaml"

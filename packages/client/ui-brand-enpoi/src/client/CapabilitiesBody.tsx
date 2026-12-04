@@ -157,11 +157,45 @@ function titleCaseId(id: string): string {
   return id.split(/[-_]+/).filter(Boolean).map(word => (word.length <= 3 ? word.toUpperCase() : word.charAt(0).toUpperCase() + word.slice(1))).join(' ')
 }
 
+/** Operator-facing label for one skill discovery source; unknown values pass through. */
+function sourceLabel(source: string, t: BrandT): string {
+  switch (source) {
+    case 'session': return t('capsSourceSession')
+    case 'bundled': return t('capsSourceBundled')
+    case 'user-dsh':
+    case 'user-agents': return t('capsSourceUser')
+    case 'project-dsh':
+    case 'project-agents': return t('capsSourceProject')
+    case 'custom': return t('capsSourceCustom')
+    case 'runtime': return t('capsSourceRuntime')
+    default: return source
+  }
+}
+
 /** Live skill rows discovered host-side via skills.list (OpenCode-parity dynamics). */
 export interface DynamicSkillEntry {
   name: string
   description: string
   modelInvocable: boolean
+  /** Whether the composer's `/name` can invoke it (absent on older hosts). */
+  userInvocable?: boolean
+  /** Discovery source bucket (`bundled`, `user-dsh`, `project-agents`, `custom`, …). */
+  source?: string
+}
+
+/** One live tool from `enpoiCapabilities.registeredTools` (every registered tool). */
+export interface DynamicToolEntry {
+  name: string
+}
+
+/** One tool group from `toolGroups.list` (seat-filtered, including static rows). */
+export interface DynamicToolGroupEntry {
+  id: string
+  label: string
+  purpose: string
+  mode: string
+  enabled: boolean
+  attached: boolean
 }
 
 /** Host-side MCP reachability heartbeat (enpoi-capabilities writes enpoi-orchestration.mcpStatus). */
@@ -243,6 +277,10 @@ let globalCapsState: CapabilitiesState = { tools: {}, skills: {}, mcp: {} }
 let globalSkills: DynamicSkillEntry[] = []
 let globalSkillsError: string | null = null
 let globalSkillsLoading = false
+let globalTools: DynamicToolEntry[] = []
+let globalToolsError: string | null = null
+let globalToolGroups: DynamicToolGroupEntry[] = []
+let globalToolGroupsError: string | null = null
 let globalMcpStatus: Record<string, McpStatusEntry> = {}
 let globalMcpServers: Record<string, McpServerEntry> = {}
 let globalRoles: LiveRoleEntry[] = []
@@ -255,6 +293,10 @@ let snapshotCache: {
   skills: DynamicSkillEntry[]
   skillsError: string | null
   skillsLoading: boolean
+  tools: DynamicToolEntry[]
+  toolsError: string | null
+  toolGroups: DynamicToolGroupEntry[]
+  toolGroupsError: string | null
   mcpStatus: Record<string, McpStatusEntry>
   mcpServers: Record<string, McpServerEntry>
   roles: LiveRoleEntry[]
@@ -266,6 +308,10 @@ let snapshotCache: {
   skills: globalSkills,
   skillsError: globalSkillsError,
   skillsLoading: globalSkillsLoading,
+  tools: globalTools,
+  toolsError: globalToolsError,
+  toolGroups: globalToolGroups,
+  toolGroupsError: globalToolGroupsError,
   mcpStatus: globalMcpStatus,
   mcpServers: globalMcpServers,
   roles: globalRoles,
@@ -287,6 +333,10 @@ function notify(): void {
     skills: globalSkills,
     skillsError: globalSkillsError,
     skillsLoading: globalSkillsLoading,
+    tools: globalTools,
+    toolsError: globalToolsError,
+    toolGroups: globalToolGroups,
+    toolGroupsError: globalToolGroupsError,
     mcpStatus: globalMcpStatus,
     mcpServers: globalMcpServers,
     roles: globalRoles,
@@ -342,14 +392,22 @@ async function fetchSkillCatalog(sessionId: string): Promise<
         type: 'client-request',
         method: 'skills.list',
         rpcId: nextRpcId('caps-skills'),
-        payload: { args: { request: { sessionId } } },
+        payload: { args: { request: { sessionId, invocation: 'model' } } },
       }),
     })
     if (!res.ok) return { ok: false, reason: `gateway responded ${res.status}` }
     const json = await res.json() as {
       result?: {
         ok?: boolean
-        value?: { skills?: Array<{ name?: unknown; description?: unknown; modelInvocable?: unknown }> }
+        value?: {
+          skills?: Array<{
+            name?: unknown
+            description?: unknown
+            modelInvocable?: unknown
+            userInvocable?: unknown
+            source?: unknown
+          }>
+        }
         error?: { message?: unknown }
       }
     }
@@ -367,6 +425,8 @@ async function fetchSkillCatalog(sessionId: string): Promise<
         name: row.name,
         description: typeof row.description === 'string' ? row.description : '',
         modelInvocable: row.modelInvocable === true,
+        ...(typeof row.userInvocable === 'boolean' ? { userInvocable: row.userInvocable } : {}),
+        ...(typeof row.source === 'string' && row.source !== '' ? { source: row.source } : {}),
       })
     }
     return { ok: true, skills }
@@ -412,6 +472,164 @@ export async function refreshSkills(sessionIds: readonly string[]): Promise<void
   globalSkillsError = reason
   globalSkillsLoading = false
   notify()
+}
+
+/**
+ * Read every tool the runtime currently registers (`enpoiCapabilities.
+ * registeredTools`). This is the same registry the model's tool surface is
+ * built from, so plugin-contributed and MCP tools appear without a client
+ * code change. Failure publishes a reason instead of clearing the last list.
+ */
+export async function refreshTools(): Promise<void> {
+  try {
+    const res = await fetch('/api/enpoiCapabilities.registeredTools', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        method: 'enpoiCapabilities.registeredTools',
+        rpcId: nextRpcId('caps-tools'),
+        payload: { args: {} },
+      }),
+    })
+    if (!res.ok) {
+      globalToolsError = `gateway responded ${res.status}`
+      notify()
+      return
+    }
+    const json = await res.json() as { result?: { ok?: boolean; value?: { tools?: unknown }; error?: { message?: unknown } } }
+    const result = json.result
+    if (result?.ok !== true || !Array.isArray(result.value?.tools)) {
+      const message = result?.error?.message
+      globalToolsError = typeof message === 'string' && message !== '' ? message : 'tool registry unavailable'
+      notify()
+      return
+    }
+    const tools: DynamicToolEntry[] = []
+    for (const raw of result.value.tools) {
+      if (typeof raw !== 'string' || raw === '') continue
+      tools.push({ name: raw })
+    }
+    globalTools = tools
+    globalToolsError = null
+    notify()
+  } catch (err: unknown) {
+    globalToolsError = err instanceof Error ? err.message : String(err)
+    notify()
+  }
+}
+
+/**
+ * Read the session's seat-filtered tool groups (`toolGroups.list`): every
+ * group the runtime can attach, including static rows and disabled ones, plus
+ * the attached set that the model-facing `tool_groups` surface uses.
+ * @param sessionId - live session whose seat selects the catalog; empty skips the read.
+ */
+export async function refreshToolGroups(sessionId: string): Promise<void> {
+  if (sessionId === '') {
+    globalToolGroups = []
+    globalToolGroupsError = null
+    notify()
+    return
+  }
+  try {
+    const res = await fetch('/api/toolGroups.list', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        method: 'toolGroups.list',
+        rpcId: nextRpcId('caps-tool-groups'),
+        payload: { args: { request: { sessionId } } },
+      }),
+    })
+    if (!res.ok) {
+      globalToolGroupsError = `gateway responded ${res.status}`
+      notify()
+      return
+    }
+    const json = await res.json() as { result?: { ok?: boolean; value?: { groups?: unknown }; error?: { message?: unknown } } }
+    const result = json.result
+    if (result?.ok !== true || !Array.isArray(result.value?.groups)) {
+      const message = result?.error?.message
+      globalToolGroupsError = typeof message === 'string' && message !== '' ? message : 'tool-group registry unavailable'
+      notify()
+      return
+    }
+    const groups: DynamicToolGroupEntry[] = []
+    for (const raw of result.value.groups) {
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
+      const row = raw as Record<string, unknown>
+      if (typeof row.id !== 'string' || row.id === '') continue
+      groups.push({
+        id: row.id,
+        label: typeof row.label === 'string' && row.label !== '' ? row.label : row.id,
+        purpose: typeof row.purpose === 'string' ? row.purpose : '',
+        mode: typeof row.mode === 'string' ? row.mode : 'static',
+        enabled: row.enabled !== false,
+        attached: row.attached === true,
+      })
+    }
+    globalToolGroups = groups
+    globalToolGroupsError = null
+    notify()
+  } catch (err: unknown) {
+    globalToolGroupsError = err instanceof Error ? err.message : String(err)
+    notify()
+  }
+}
+
+/**
+ * Attach/detach one on-demand tool group on the live session, or enable/disable
+ * a static group in settings. The returned `ok` is the write's accepted state;
+ * the caller refreshes the group list so the toggle reflects the proven set.
+ * @param sessionId - live session the group belongs to.
+ * @param group - the group row being toggled.
+ * @param next - desired enabled/attached state.
+ * @returns whether the write was accepted.
+ */
+export async function toggleToolGroup(
+  sessionId: string,
+  group: DynamicToolGroupEntry,
+  next: boolean,
+): Promise<boolean> {
+  if (sessionId === '') return false
+  try {
+    if (group.mode === 'on-demand') {
+      const res = await fetch('/api/toolGroups.set', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'client-request',
+          method: 'toolGroups.set',
+          rpcId: nextRpcId('caps-tool-group-set'),
+          payload: { args: { request: { sessionId, ...(next ? { attach: [group.id] } : { detach: [group.id] }) } } },
+        }),
+      })
+      if (!res.ok) return false
+      const json = await res.json() as { result?: { ok?: boolean } }
+      if (json?.result?.ok !== true) return false
+      await refreshToolGroups(sessionId)
+      return true
+    }
+    const res = await fetch('/api/settings.mutate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        method: 'settings.mutate',
+        rpcId: nextRpcId('caps-tool-group-toggle'),
+        payload: { args: { ns: 'enpoi-orchestration', ops: [{ op: 'set', path: ['toolGroups', 'groups', group.id, 'enabled'], value: next }] } },
+      }),
+    })
+    if (!res.ok) return false
+    const json = await res.json() as { result?: { ok?: boolean } }
+    if (json?.result?.ok !== true) return false
+    await refreshToolGroups(sessionId)
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** Re-read MCP heartbeat + server catalog from settings.describe (cheap, periodic while visible). */
@@ -967,6 +1185,8 @@ interface LiveRow {
   kind: 'tool' | 'skill' | 'mcp'
   /** Small trailing tag: registry group, 'retired', 'user-only', … */
   badge?: string
+  /** Discovery source bucket (skills only); drives the source sub-grouping. */
+  source?: string
 }
 
 /** Whether one row reads as enabled under the same rule the enforcement applies. */
@@ -984,6 +1204,8 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
   const sessionIds = useSessions(state => state.ids)
   const [pending, setPending] = useState<Record<string, boolean>>({})
   const [writeError, setWriteError] = useState<string | null>(null)
+  const [groupPending, setGroupPending] = useState<Record<string, boolean>>({})
+  const [groupError, setGroupError] = useState<string | null>(null)
   const [helpOpen, setHelpOpen] = useState(false)
   // Scoping: the blank/new-session page (or no bound session) edits DEFAULTS;
   // a live session edits SESSION OVERRIDES. MCP mounts are session overrides.
@@ -1031,6 +1253,8 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
   useEffect(() => {
     if (!visible) return
     if (candidates.length > 0) void refreshSkills(candidates)
+    void refreshTools()
+    void refreshToolGroups(candidates[0] ?? '')
     void refreshRoles()
     void refreshCouncils()
     // A tab that becomes visible may have missed a pushed
@@ -1066,8 +1290,19 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
     name: titleCaseId(s.name),
     description: s.description,
     kind: 'skill' as const,
-    ...(s.modelInvocable ? {} : { badge: 'user-only' }),
+    ...(s.userInvocable === false ? { badge: 'model-only' } : {}),
+    ...(s.source !== undefined ? { source: s.source } : {}),
   }))
+  // Group skills by the discovery source the runtime reported, so a bundled
+  // skill, a profile/user drop-in, a project skill, and a runtime/plugin skill
+  // are visibly distinct. An unknown source is shown verbatim, never hidden.
+  const skillGroups = new Map<string, LiveRow[]>()
+  for (const row of skillRows) {
+    const key = row.source ?? 'session'
+    const rows = skillGroups.get(key)
+    if (rows === undefined) skillGroups.set(key, [row])
+    else rows.push(row)
+  }
   // Delegatable roles only: a tool-only role (the Oracle) has no spawn
   // affordance here — its switch lives on its always-listed supervision tool
   // flag below, under the tool's own enforcement key. Dynamic by data, no id
@@ -1091,13 +1326,14 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
       badge: council.enabled === false ? 'retired' : 'council',
     }
   })
-  // Stored tool flags the registries above do not already cover: the guard's
-  // direct tool vocabulary has no enumeration RPC, so the operator's stored
-  // keys are the live source, and the supervision set stays listed even when
-  // no stored flag names it. A registry row with the same id wins, so the id
-  // is never rendered twice.
+  // Every tool the runtime registers (native, plugin, MCP) is a row. The
+  // stored capability flags and the shipped supervision seeds are unioned in
+  // so an operator's saved off-switch for a since-unregistered tool still has
+  // a row, and the Oracle/Keeper stay reachable before the registry answers.
+  // A role/council row with the same id wins (never rendered twice).
   const registryIds = new Set([...roleRows, ...councilRows].map(row => row.id))
   const toolFlagIds = new Set<string>(Object.keys(caps.tools))
+  for (const tool of view.tools) toolFlagIds.add(tool.name)
   for (const id of SUPERVISION_TOOL_FLAG_IDS) toolFlagIds.add(id)
   const toolFlagRows: LiveRow[] = [...toolFlagIds]
     .filter(id => !registryIds.has(id))
@@ -1105,12 +1341,21 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
       const keys = TOOL_FLAG_KEYS[id]
       return {
         id,
-        name: keys !== undefined ? t(keys.nameKey) : titleCaseId(id),
+        name: keys !== undefined ? t(keys.nameKey) : titleCaseId(id.replace(/^mcp__/, '')),
         description: keys !== undefined ? t(keys.descriptionKey) : t('capsToolFlagDescription'),
         kind: 'tool' as const,
         ...(keys?.badgeKey !== undefined ? { badge: t(keys.badgeKey) } : {}),
       }
     })
+  const mcpToolRows = toolFlagRows.filter(row => row.id.startsWith('mcp__'))
+  const coreToolRows = toolFlagRows.filter(row => !row.id.startsWith('mcp__'))
+  const groupRows: LiveRow[] = view.toolGroups.map(group => ({
+    id: group.id,
+    name: group.label,
+    description: group.purpose,
+    kind: 'tool' as const,
+    badge: group.mode === 'on-demand' ? (group.attached ? 'attached' : 'on-demand') : 'static',
+  }))
 
   /** The override family behind one row kind. */
   const familyOf = (kind: LiveRow['kind']): 'skills' | 'tools' | 'mcp' =>
@@ -1202,6 +1447,19 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
         }
         done(outcome.ok, outcome.reason === '' ? undefined : `Could not reset ${id}: ${outcome.reason}`)
       })
+  }
+
+  /** The live session tool-group writes address: the bound session, else the first candidate. */
+  const groupSessionId = typeof sessionId === 'string' && sessionId !== '' ? sessionId : (candidates[0] ?? '')
+
+  /** Toggle one tool group; on-demand groups attach/detach, static groups flip their setting. */
+  const onToolGroupToggle = (group: DynamicToolGroupEntry, next: boolean): void => {
+    setGroupError(null)
+    setGroupPending(current => ({ ...current, [group.id]: true }))
+    void toggleToolGroup(groupSessionId, group, next).then((accepted) => {
+      setGroupPending(current => ({ ...current, [group.id]: false }))
+      if (!accepted) setGroupError(`Could not ${next ? 'enable' : 'disable'} tool group ${group.label}.`)
+    })
   }
 
   const errorBanner = view.skillsError !== null
@@ -1338,21 +1596,72 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
     )
   }
 
-  const skillsSection = renderGroup(
-    t('capsGroupSkills'),
-    iconSparkle(),
-    skillRows,
-    view.skillsError !== null
-      ? errorBanner
-      : view.skillsLoading && skillRows.length === 0
-        ? <div className={c('empty')}>{t('capsLoadingSkillCatalog')}</div>
-        : skillRows.length === 0
-          ? (
-            <div className={c('empty')}>
-              {t('capsSkillsEmpty')}
-            </div>
-          )
-          : undefined,
+  const skillsEmpty = view.skillsError !== null
+    ? errorBanner
+    : view.skillsLoading && skillRows.length === 0
+      ? <div className={c('empty')}>{t('capsLoadingSkillCatalog')}</div>
+      : (
+        <div className={c('empty')}>
+          {t('capsSkillsEmpty')}
+        </div>
+      )
+  const skillsSections = skillRows.length === 0
+    ? [renderGroup(t('capsGroupSkills'), iconSparkle(), [], skillsEmpty)]
+    : [...skillGroups.entries()].map(([source, rows]) =>
+      renderGroup(`${t('capsGroupSkills')} · ${sourceLabel(source, t)}`, iconSparkle(), rows))
+
+  // Tool groups are session-scoped and toggle through the seat control, not
+  // the capabilities flag map, so they get their own rows instead of
+  // renderGroup's capability writer.
+  const groupActiveCount = groupRows.filter((row) => {
+    const group = view.toolGroups.find(g => g.id === row.id)
+    return group !== undefined && (group.mode === 'on-demand' ? group.attached : group.enabled)
+  }).length
+  const toolGroupsSection = (
+    <section className={c('group')} key="tool-groups">
+      <div className={c('groupHead')}>
+        <div className={c('groupHeadLeft')}>
+          <span className={c('groupIcon')}>{iconTerminal()}</span>
+          <span className={c('groupTitle')}>{t('capsGroupToolGroups')}</span>
+        </div>
+        <span className={c('countBadge')}>{groupActiveCount} / {groupRows.length}</span>
+      </div>
+      {groupError !== null && (
+        <div className={c('skillError')}>
+          <span className={c('errorLine')} title={groupError}>{groupError}</span>
+        </div>
+      )}
+      {registryError(view.toolGroupsError, () => { void refreshToolGroups(groupSessionId) })}
+      <div className={c('list')}>
+        {groupRows.length === 0
+          ? <div className={c('empty')}>{t('capsToolGroupsEmpty')}</div>
+          : groupRows.map((row) => {
+            const group = view.toolGroups.find(g => g.id === row.id)
+            if (group === undefined) return null
+            const enabled = group.mode === 'on-demand' ? group.attached : group.enabled
+            return (
+              <div className={c('row')} key={`group:${row.id}`}>
+                <div className={c('rowInfo')}>
+                  <div className={c('rowName')}>
+                    <span className={c('dot')} style={{ background: enabled ? '#34d399' : '#64748b' }} />
+                    <span>{row.name}</span>
+                    {row.badge !== undefined && <span className={c('coreBadge')}>{row.badge}</span>}
+                  </div>
+                  <div className={c('rowDesc')}>{row.description}</div>
+                </div>
+                <div className={c('rowActions')}>
+                  <Switch
+                    checked={enabled}
+                    onChange={(next) => { onToolGroupToggle(group, next) }}
+                    label={enabled ? t('capsSwitchDisable', { name: row.name }) : t('capsSwitchEnable', { name: row.name })}
+                    disabled={groupPending[group.id] === true || groupSessionId === ''}
+                  />
+                </div>
+              </div>
+            )
+          })}
+      </div>
+    </section>
   )
 
   return (
@@ -1402,12 +1711,15 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
           mcpRows.length === 0
             ? <div className={c('empty')}>{t('capsMcpEmpty')}</div>
             : undefined)}
-        {skillsSection}
+        {skillsSections}
         {renderGroup(t('capsGroupSubagents'), iconCouncil(), roleRows,
           registryError(view.rolesError, () => { void refreshRoles() }))}
         {renderGroup(t('capsGroupCouncils'), iconCouncil(), councilRows,
           registryError(view.councilsError, () => { void refreshCouncils() }))}
-        {renderGroup(t('capsGroupToolFlags'), iconTerminal(), toolFlagRows)}
+        {toolGroupsSection}
+        {renderGroup(t('capsGroupTools'), iconTerminal(), coreToolRows,
+          registryError(view.toolsError, () => { void refreshTools() }))}
+        {renderGroup(t('capsGroupMcpTools'), iconTerminal(), mcpToolRows)}
       </div>
 
       <footer className={c('foot')}>
