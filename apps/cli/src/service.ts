@@ -483,8 +483,9 @@ export function existingTrustedHosts(path: string, kind: 'systemd' | 'launchd'):
   const values: string[] = []
   const strings = [...text.matchAll(/<string>([^<]*)<\/string>/gu)].map(match => match[1] ?? '')
   for (let index = 0; index < strings.length - 1; index += 1) {
-    if (strings[index] === '--trusted-host' && strings[index + 1] !== undefined && strings[index + 1] !== '--trusted-host') {
-      values.push(strings[index + 1])
+    const next = strings[index + 1]
+    if (strings[index] === '--trusted-host' && next !== undefined && next !== '--trusted-host') {
+      values.push(next)
       index += 1
     }
   }
