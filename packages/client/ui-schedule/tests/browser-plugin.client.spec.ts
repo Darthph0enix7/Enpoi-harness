@@ -438,14 +438,9 @@ describe('ui-schedule browser half', () => {
         // The roster read is shared: the first click waits for it, later ones reuse it.
         await vi.waitFor(() => expect(startSession).toHaveBeenCalledTimes(calls))
         expect(startSession).toHaveBeenLastCalledWith(undefined, {
-          prompt: dictionary['host.createPrompt'],
+          prompt: '/automation ',
           whenDraftExists: 'replace',
-          starterPrefixes: [
-            dictionary['host.createPrompt'],
-            ...Object.keys(dictionary)
-              .filter(key => key.startsWith('recommend.') && key.endsWith('.prompt'))
-              .map(key => (dictionary as Record<string, string>)[key]),
-          ],
+          starterPrefixes: ['/automation ', dictionary['host.createPrompt']],
         })
       }
       expect(startSession).toHaveBeenCalledTimes(8)
@@ -482,11 +477,48 @@ describe('ui-schedule browser half', () => {
           calls += 1
           await vi.waitFor(() => expect(startSession).toHaveBeenCalledTimes(calls))
           expect(startSession).toHaveBeenLastCalledWith(undefined, expect.objectContaining({
-            prompt, whenDraftExists: 'replace',
+            prompt: `/automation ${prompt}`, whenDraftExists: 'replace',
           }))
         }
       }
       expect(startSession).toHaveBeenCalledTimes(64)
+    } finally {
+      await fiber.dispose()
+      owner()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('runs /automation with a recommendation verbatim and frames a typed request', async () => {
+    const sidebar = sidebarStubs()
+    const ctx = await baseContext(undefined, sidebar)
+    interface Contribution {
+      readonly name: string
+      available(session: { sessionId: string }): boolean
+      readonly ui: { run(session: { sessionId: string }, args?: string): void }
+    }
+    let contribution: Contribution | undefined
+    ctx.provide('commandUi', { register: (value: Contribution) => { contribution = value; return () => {} } } as never)
+    const owner = ctx.slots.register({
+      name: 'root',
+      children: { main: { kind: 'keyed', scope: 'root' } },
+    } as never, Empty)
+    const startSession = vi.spyOn(ctx.uiWorkspace, 'startSession')
+    const fiber = ctx.plugin({ inject: [...inject], apply })
+    await fiber.await()
+    try {
+      expect(contribution?.name).toBe('automation')
+      expect(contribution?.available({ sessionId: 's' })).toBe(true)
+      contribution!.ui.run({ sessionId: 's' }, managerLocales.en['recommend.dailyBrief.prompt'])
+      await vi.waitFor(() => expect(startSession).toHaveBeenCalledTimes(1))
+      expect(startSession).toHaveBeenLastCalledWith(undefined, expect.objectContaining({
+        prompt: managerLocales.en['recommend.dailyBrief.prompt'],
+      }))
+      contribution!.ui.run({ sessionId: 's' }, 'every Monday at 9 summarise my inbox')
+      await vi.waitFor(() => expect(startSession).toHaveBeenCalledTimes(2))
+      expect(startSession).toHaveBeenLastCalledWith(undefined, expect.objectContaining({
+        prompt: `${managerLocales.en['host.createPrompt']}every Monday at 9 summarise my inbox`,
+      }))
     } finally {
       await fiber.dispose()
       owner()

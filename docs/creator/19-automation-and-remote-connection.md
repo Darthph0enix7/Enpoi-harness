@@ -36,7 +36,11 @@ Where runs land: in the target Session's transcript (same Session for `this_sess
 
 ## 3. How the Web examples work (and the trap fixed in this release)
 
-The Automation page's "New"/"create in a session" entry and the eight recommendation tiles (Daily brief, Weekly review, …) used to open a **default** Session with the request in the composer. On this profile that is the orchestrator seat, which does not mount the scheduler, so the model could only reply with prose and "nothing happened". The page now opens (or reuses a blank) Session on the **creator** preset, which owns the `schedule_*` tools; an Upstream roster without a creator seat falls back to the default. An "automation" intent typed into an orchestrator/sysadmin Session is a hand-off: those seats do not advertise the tools.
+The Automation page's "New"/"create in a session" entry and the eight recommendation tiles (Daily brief, Weekly review, …) used to open a **default** Session with the request in the composer. On this profile that is the orchestrator seat, which does not mount the scheduler, so the model could only reply with prose and "nothing happened".
+
+Every starter now goes **through the slash command** so the composer and the agent share one path. The page opens (or reuses a blank) Session on the **creator** preset, which owns the `schedule_*` tools, and prefills its composer with `/automation <request>`: the generic New entry leaves `/automation ` for the operator to complete, and each tile inserts its own `recommend.*.prompt`. Sending runs the registered `/automation` command exactly as if typed; it hands the trailing request to the Creator, which creates the task with `schedule_create`. The plugin starters work the same way: the "Create your own plugin" row and the sidebar/conversation/rightbar creation entries prefill `/plugin `, and sending expands it to the Creator opening before the agent receives the request. An Upstream roster without a creator seat falls back to the default. An "automation" intent typed into an orchestrator/sysadmin Session is a hand-off: those seats do not advertise the tools.
+
+Starter drafts are replaced, never appended: a blank Creator Session that already holds one of these `/automation` or `/plugin` drafts is reused, while a genuine unsent draft is left untouched and the starter lands in another blank or a new Session.
 
 The manual "Create" flow (the pencil entry) writes the task directly through the Host Remote API without a model turn; it is the deterministic path when the operator already knows the schedule.
 

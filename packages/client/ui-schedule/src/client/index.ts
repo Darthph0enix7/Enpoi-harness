@@ -122,6 +122,13 @@ export function apply(ctx: ClientContext): void {
   // New button; it is available only while the catalog's access block installs
   // that hand-off. Trailing text is appended to the starter and sent.
   let startAutomationStarter: ((prompt: string, submit: boolean) => void) | undefined
+  // The eight built-in examples are complete requests of their own (each names
+  // its task), so sending one verbatim avoids a second "Create an automation
+  // task that" opening. A request typed after the bare command still gets the
+  // localized opening appended.
+  const isRecommendationPrompt = (request: string): boolean =>
+    (Object.keys(managerEn) as TaskManagerKey[]).some(key =>
+      key.startsWith('recommend.') && key.endsWith('.prompt') && t(key) === request)
   ctx.inject(['commandUi'], (scope: ClientContext) => {
     const registry = scope.get('commandUi') as unknown as {
       register(contribution: {
@@ -144,7 +151,10 @@ export function apply(ctx: ClientContext): void {
         run: (_session, args) => {
           const base = t('host.createPrompt')
           const request = args?.trim() ?? ''
-          startAutomationStarter?.(request === '' ? base : `${base}${request}`, request !== '')
+          startAutomationStarter?.(
+            request === '' ? base : isRecommendationPrompt(request) ? request : `${base}${request}`,
+            request !== '',
+          )
         },
       },
     }), 'ui-schedule: /automation command')
@@ -279,13 +289,11 @@ export function apply(ctx: ClientContext): void {
     }
     void createRosterRead()
     // The generic starter and every built-in example are OUR drafts, so a blank
-    // Creator Session holding one can be replaced rather than abandoned.
-    const starterPrefixes = (): string[] => [
-      t('host.createPrompt'),
-      ...(Object.keys(managerEn) as TaskManagerKey[])
-        .filter(key => key.startsWith('recommend.') && key.endsWith('.prompt'))
-        .map(key => t(key)),
-    ]
+    // Creator Session holding one can be replaced rather than abandoned. Both
+    // forms begin with the /automation token so the existing command path runs
+    // them; the bare localized opening remains for a /automation sent alone.
+    const starterPrefixes = (): string[] => ['/automation ', t('host.createPrompt')]
+    const automationDraft = (request: string): string => `/automation ${request}`
     const openWithPrompt = (preset: string | undefined, prompt: string, submit: boolean): void => {
       ctx.uiWorkspace.startSession(undefined, {
         prompt,
@@ -311,8 +319,8 @@ export function apply(ctx: ClientContext): void {
       store: createEditorStore(),
       inject: (): TaskManagerInjected => ({
         ...detail,
-        onNewTask: () => { startWithPrompt(t('host.createPrompt')) },
-        onUseRecommendation: startWithPrompt,
+        onNewTask: () => { startWithPrompt(automationDraft('')) },
+        onUseRecommendation: (prompt) => { startWithPrompt(automationDraft(prompt)) },
         onClearEnded: async () => {
           const outcome = await clearEnded()
           deleteToast.reportClear(outcome)

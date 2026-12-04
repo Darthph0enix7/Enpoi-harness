@@ -242,12 +242,7 @@ describe('More menu registrations', () => {
       agentPreset: 'cordis',
       prompt,
       whenDraftExists: 'replace',
-      starterPrefixes: [
-        dictionary['createPrompt.plugin'],
-        dictionary['createPrompt.sidebar'],
-        dictionary['createPrompt.conversation'],
-        dictionary['createPrompt.rightbar'],
-      ],
+      starterPrefixes: ['/plugin ', dictionary['createPrompt.plugin']],
     })
   })
 
