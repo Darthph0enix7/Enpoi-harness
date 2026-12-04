@@ -1,0 +1,43 @@
+Release 2.4 candidate proofs (scratch only; r24 systemctl guard active)
+
+A. Fresh artifact install (port 3197)
+  artifact: dsh-harness-0.2.3-enpoi.2.4-linux-x64.tar.gz
+  sha256:   da3b23df2cd1ca17fde670db2262a61bea60a6f7959cae709d4e67c3b2ef1827
+  install:  extracted under scratch/r24/install/harness/0.2.3-enpoi.2.4, fresh DSH_HOME,
+            profile deps + harness foreign links installed offline.
+  off:      listeners = 127.0.0.1:3197 only; Connections page one loopback address.
+  on:       `dsh remote on` + restart -> listeners 127.0.0.1:3197 + 192.168.188.139:3197;
+            LAN HTTP 401 (reachable); page shows LAN + loopback addresses and
+            "Plain HTTP on LAN — Tailscale recommended"; one QR per address.
+  tailnet:  fake `tailscale` on PATH reports Running + serve -> 127.0.0.1:3197;
+            page adds Tailscale MagicDNS + Tailscale IP addresses and QRs.
+  off:      `dsh remote off` + restart -> listener back to 127.0.0.1:3197 only.
+
+B. Two scratch Hosts A (127.0.0.1:3197, remote on) and B (127.0.0.2:3198)
+  A invite (endpoint http://192.168.188.139:3197, LAN plain HTTP) -> B `dsh connections join`
+  -> A `connections pending` showed "serverlocal fp=e2a3-204f-5400-6de1"
+  -> A `connections accept <requestId>` -> B join printed "Paired with serverlocal".
+  A list: f8e35216... serverlocal http://127.0.0.2:3198
+  B list: d452031c... serverlocal http://127.0.0.1:3197
+  Peer calls (harness PeerClient, pair file bearer + AES-256-GCM seal):
+    A->B handshake ok; A->B list ok (1)
+    B->A handshake ok; B->A list ok (1)
+    A->B peer/follow refused: peer/follow-unsealed-lan (chosen policy: refuse, not seal)
+  Revoke on A (`connections remove <B device>`) -> B->A handshake immediately
+    failed (HTTP 400, sealed request names an unknown pair).
+  Restart/mid-pairing recovery: B join persisted in connections/joins.json; a new
+    PairStore process (simulated restart) resumed the poll and committed the pair,
+    then removed the join record; both sides listed each other again.
+
+C. Safety
+  mismatch install-state dshHome vs invocation DSH_HOME:
+    `dsh service start` exit 1, clear "refusing to act on the recorded unit ..."
+    `dsh remote on`    exit 1, same refusal.
+  The r24 `systemctl` wrapper refused `enpoi-worker.service`/`dsh-web.service` on
+  every attempted call (no live unit was touched; live ~/.dsh never read/written).
+
+D. Gates
+  typecheck 5/5 PASS; build:official 10/10 PASS; catalogs --check PASS (5/5);
+  TUI typecheck PASS; TUI release build (scripts/build-enpoi-tui.sh) ready;
+  profile plugins build PASS; profile template check PASS; mounted packages PASS;
+  render tests assert Restart=always and KeepAlive=true.
