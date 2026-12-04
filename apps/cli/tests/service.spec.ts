@@ -8,7 +8,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { existingTrustedHosts, probeManagedService, readInstallState, parseTailnetExposure, renderLaunchdPlist, renderSystemdUnit, resolveUnit, runService, tailnetHttpsPort, type InstallState, type ServiceDeps, type UnitSpec } from '../src/service.ts'
+import { existingTrustedHosts, probeManagedService, readInstallState, parseTailnetExposure, renderLaunchdPlist, renderSystemdUnit, resolveManagedPort, resolveUnit, runService, tailnetHttpsPort, type InstallState, type ServiceDeps, type UnitSpec } from '../src/service.ts'
 
 const dirs: string[] = []
 
@@ -138,6 +138,10 @@ describe('tailnet exposure', () => {
     expect(tailnetHttpsPort('abc')).toBe(8443)
     expect(tailnetHttpsPort('0')).toBe(8443)
     expect(tailnetHttpsPort('70000')).toBe(8443)
+    // A custom managed port reaches the trusted authorities too.
+    expect(parseTailnetExposure(
+      '100.101.102.103\n', undefined, 'testhost', 8447, 3189,
+    )?.trustedHosts).toContain('100.101.102.103:3189')
   })
 
   it('install never touches tailscale; it keeps hosts recorded by an explicit serve', async () => {
@@ -223,6 +227,29 @@ describe('state and unit resolution', () => {
     const darwin = resolveUnit({ ...state, serviceUnit: 'com.example.dsh' }, { platform: 'darwin', home })
     expect(darwin.unit).toBe('com.example.dsh')
     expect(darwin.path).toBe(join(home, 'Library', 'LaunchAgents', 'com.example.dsh.plist'))
+  })
+
+  it('resolves the managed Web port from the environment, then state, then the default', () => {
+    expect(resolveManagedPort(undefined, {})).toBe(3080)
+    expect(resolveManagedPort({ webPort: 3189 }, {})).toBe(3189)
+    expect(resolveManagedPort({ webPort: 3189 }, { DSH_WEB_PORT: '3190' })).toBe(3190)
+    // An unusable override never wins over a good recorded value.
+    expect(resolveManagedPort({ webPort: 3189 }, { DSH_WEB_PORT: 'nope' })).toBe(3189)
+    expect(resolveManagedPort({ webPort: 3189 }, { DSH_WEB_PORT: '70000' })).toBe(3189)
+    expect(resolveManagedPort({ webPort: 70000 }, {})).toBe(3080)
+  })
+
+  it('renders a custom recorded Web port into the unit', () => {
+    const home = tempDir()
+    const prior = process.env.DSH_WEB_PORT
+    delete process.env.DSH_WEB_PORT
+    try {
+      const linux = resolveUnit({ prefix: '/tmp/prefix', webPort: 3189 }, { platform: 'linux', home })
+      expect(linux.spec.port).toBe(3189)
+      expect(linux.content).toContain('--port 3189')
+    } finally {
+      if (prior !== undefined) process.env.DSH_WEB_PORT = prior
+    }
   })
 
   it('re-resolves a recorded node at generation time instead of templating a dead path', () => {

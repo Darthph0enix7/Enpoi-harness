@@ -28,8 +28,33 @@ const HARNESS_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
 const DEFAULT_LINUX_UNIT = 'dsh-web.service'
 const DEFAULT_DARWIN_LABEL = 'com.enpoi.dsh-web'
 
-/** The port the managed unit serves on; the launcher recognizes this exact endpoint as managed. */
+/** The port the managed unit serves on when neither the state nor the environment overrides it. */
 export const MANAGED_PORT = 3080
+
+/** Whether a value is a usable TCP port number. */
+function usablePort(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535
+}
+
+/**
+ * Resolve the loopback port the managed service owns. An explicit
+ * `DSH_WEB_PORT` wins (the installer sets it while rendering the unit), then
+ * the port recorded in install-state, then the managed default. This keeps a
+ * unit deliberately installed on another port attachable and exposeable
+ * without hardcoding 3080.
+ * @param state - installer state, when this is a managed install.
+ * @param env - environment to read `DSH_WEB_PORT` from.
+ * @returns the usable port.
+ */
+export function resolveManagedPort(state: InstallState | undefined, env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.DSH_WEB_PORT
+  if (raw !== undefined && /^\d{1,5}$/.test(raw)) {
+    const fromEnv = Number(raw)
+    if (usablePort(fromEnv)) return fromEnv
+  }
+  if (usablePort(state?.webPort)) return state.webPort
+  return MANAGED_PORT
+}
 
 /** Tailnet HTTPS port when `DSH_TAILNET_PORT` is absent or unusable; `install.sh` and `ds.fish` share it. */
 const DEFAULT_TAILNET_HTTPS_PORT = 8443
@@ -55,6 +80,12 @@ export interface InstallState {
   serviceUnit?: string | null
   binDir?: string
   dshHome?: string
+  /**
+   * Loopback port the managed unit serves on. Written by the installer from
+   * `DSH_WEB_PORT` (default {@link MANAGED_PORT}); absent on installs created
+   * before the field existed, which keep the managed default.
+   */
+  webPort?: number
   /**
    * Tailnet exposure recorded by `dsh tailscale serve`. Absent (or disabled)
    * means the install never claims a tailnet port. When enabled, unit
@@ -271,7 +302,7 @@ export function resolveUnit(state: InstallState, deps: ServiceDeps = {}): Resolv
   const recordedNode = state.node !== undefined && executableNode(state.node) ? state.node : undefined
   const node = executableNode(runtimeNode) ? runtimeNode : recordedNode ?? process.execPath
   const bin = join(prefix, 'harness', 'current', 'apps', 'cli', 'lib', 'bin.js')
-  const spec = { prefix, node, bin, dshHome, port: MANAGED_PORT, binDir }
+  const spec = { prefix, node, bin, dshHome, port: resolveManagedPort(state), binDir }
   const unitOverride = recordedUnitName(process.env.DSH_SERVICE_UNIT)
   const recordedUnit = recordedUnitName(state.serviceUnit)
   if (platform === 'darwin') {
@@ -345,6 +376,7 @@ export function parseTailnetExposure(
   statusJson: string | undefined,
   hostname: string,
   httpsPort: number,
+  webPort: number = MANAGED_PORT,
 ): TailnetExposure | undefined {
   const ip = ipOutput
     ?.split('\n')
@@ -371,8 +403,8 @@ export function parseTailnetExposure(
   if (ip === undefined && fqdn === undefined) return undefined
   const short = shortHostName(hostname)
   const trustedHosts: string[] = []
-  if (ip !== undefined) trustedHosts.push(ip, `${ip}:${String(MANAGED_PORT)}`)
-  if (short !== undefined) trustedHosts.push(short, `${short}:${String(MANAGED_PORT)}`)
+  if (ip !== undefined) trustedHosts.push(ip, `${ip}:${String(webPort)}`)
+  if (short !== undefined) trustedHosts.push(short, `${short}:${String(webPort)}`)
   if (fqdn !== undefined) trustedHosts.push(fqdn, `${fqdn}:${String(httpsPort)}`)
   return { httpsPort, trustedHosts }
 }

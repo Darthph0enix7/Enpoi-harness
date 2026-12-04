@@ -4929,6 +4929,13 @@ write_state() {
     # Sticky --no-service: a later update must not install a background unit
     # the operator declined at install time.
     printf '  "serviceInstall": %s,\n' "$([ "$SERVICE_INSTALL" = 1 ] && printf 'true' || printf 'false')"
+    # Loopback port the managed unit serves on. Consumers (`dsh web`,
+    # `dsh tailscale`, unit rewrites) read it instead of assuming 3080, so a
+    # deliberately non-default install stays attachable and exposeable.
+    local web_port="${DSH_WEB_PORT:-3080}"
+    case "$web_port" in ''|*[!0-9]*) web_port=3080;; esac
+    if [ "$web_port" -lt 1 ] || [ "$web_port" -gt 65535 ]; then web_port=3080; fi
+    printf '  "webPort": %s,\n' "$web_port"
     printf '  "updatedAt": "%s"\n' "$now"
     printf '}\n'
   } > "$tmp" || return 1

@@ -23,11 +23,11 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
   installStatePath,
-  MANAGED_PORT,
   parseTailnetExposure,
   readInstallState,
   renderLaunchdPlist,
   renderSystemdUnit,
+  resolveManagedPort,
   resolveUnit,
   runService,
   tailnetHttpsPort,
@@ -240,9 +240,9 @@ export function parseServeStatus(text: string | undefined): ServeMapping[] {
 }
 
 /** Whether a mapping targets the managed loopback Web endpoint. */
-function targetsHarness(mapping: ServeMapping): boolean {
+function targetsHarness(mapping: ServeMapping, webPort: number): boolean {
   const target = mapping.target ?? ''
-  return new RegExp(`(?:127\\.0\\.0\\.1|localhost):${String(MANAGED_PORT)}(?:/|$)`, 'u').test(target)
+  return new RegExp(`(?:127\\.0\\.0\\.1|localhost):${String(webPort)}(?:/|$)`, 'u').test(target)
 }
 
 /** The default HTTPS probe: any 2xx/3xx/401/403 proves the surface answers. */
@@ -305,8 +305,8 @@ export function tailnetUrl(dnsName: string, port: number): string {
 }
 
 /** A port used by a mapping other than the harness. */
-function foreignMapping(mappings: readonly ServeMapping[], port: number): ServeMapping | undefined {
-  return mappings.find(mapping => mapping.port === port && !targetsHarness(mapping))
+function foreignMapping(mappings: readonly ServeMapping[], port: number, webPort: number): ServeMapping | undefined {
+  return mappings.find(mapping => mapping.port === port && !targetsHarness(mapping, webPort))
 }
 
 /** Parse `--port N` / `--port=N` from raw arguments. */
@@ -409,15 +409,17 @@ async function statusCommand(deps: TailscaleDeps): Promise<number> {
   const capture = captureFor(deps)
   const mappings = serveMappings(ctx.binary, capture)
   const recorded = ctx.state?.tailnet
-  const port = recorded?.httpsPort ?? tailnetHttpsPort((deps.env ?? process.env).DSH_TAILNET_PORT)
-  const mapping = mappings.find(entry => entry.port === port && targetsHarness(entry))
+  const env = deps.env ?? process.env
+  const webPort = resolveManagedPort(ctx.state, env)
+  const port = recorded?.httpsPort ?? tailnetHttpsPort(env.DSH_TAILNET_PORT)
+  const mapping = mappings.find(entry => entry.port === port && targetsHarness(entry, webPort))
   const url = recorded?.enabled === true ? recorded.url : mapping?.origin
   ctx.stdout.write(`dsh tailscale: ${ctx.binary}\n`)
   ctx.stdout.write(`  tailnet:     ${ctx.status?.online === true ? 'Running' : ctx.status?.backendState ?? 'unknown'}\n`)
   if (ctx.status?.dnsName !== undefined) ctx.stdout.write(`  node:        ${ctx.status.dnsName}\n`)
   if (ctx.status !== undefined && ctx.status.ips.length > 0) ctx.stdout.write(`  addresses:   ${ctx.status.ips.join(', ')}\n`)
   if (url !== undefined) {
-    ctx.stdout.write(`  serve:       ${url} -> http://127.0.0.1:${String(MANAGED_PORT)}\n`)
+    ctx.stdout.write(`  serve:       ${url} -> http://127.0.0.1:${String(webPort)}\n`)
   } else {
     ctx.stdout.write('  serve:       not served by dsh\n')
   }
@@ -453,15 +455,16 @@ async function serveCommand(args: readonly string[], deps: TailscaleDeps): Promi
     return 1
   }
   const capture = captureFor(deps)
+  const webPort = resolveManagedPort(ctx.state, deps.env ?? process.env)
   const mappings = serveMappings(ctx.binary, capture)
-  const foreign = foreignMapping(mappings, port)
+  const foreign = foreignMapping(mappings, port, webPort)
   if (foreign !== undefined) {
     ctx.stderr.write(`dsh tailscale: HTTPS :${String(port)} is already served to ${foreign.target ?? foreign.origin ?? 'another target'}\n`)
     ctx.stderr.write(`  pick another port: dsh tailscale serve --port ${String(port + 1)}\n`)
     return 1
   }
   const ipOutput = capture(ctx.binary, ['ip', '-4'])
-  const exposure = parseTailnetExposure(ipOutput, capture(ctx.binary, ['status', '--json']), ctx.status.dnsName ?? '', port)
+  const exposure = parseTailnetExposure(ipOutput, capture(ctx.binary, ['status', '--json']), ctx.status.dnsName ?? '', port, webPort)
   if (exposure === undefined || ctx.status.dnsName === undefined) {
     ctx.stderr.write('dsh tailscale: no tailnet IPv4 address or MagicDNS name; run `tailscale up` and retry\n')
     return 1
@@ -488,7 +491,7 @@ async function serveCommand(args: readonly string[], deps: TailscaleDeps): Promi
   }
   const run = runFor(deps)
   capture(ctx.binary, ['serve', `--https=${String(port)}`, 'off'])
-  if (run(ctx.binary, ['serve', '--bg', `--https=${String(port)}`, `http://127.0.0.1:${String(MANAGED_PORT)}`]) !== 0) {
+  if (run(ctx.binary, ['serve', '--bg', `--https=${String(port)}`, `http://127.0.0.1:${String(webPort)}`]) !== 0) {
     explainServeFailure(ctx.stderr, ctx.status, port)
     return 1
   }
@@ -502,7 +505,7 @@ async function serveCommand(args: readonly string[], deps: TailscaleDeps): Promi
     dnsName: ctx.status.dnsName,
     trustedHosts: [...hosts],
   })
-  ctx.stdout.write(`dsh tailscale: ${url} -> http://127.0.0.1:${String(MANAGED_PORT)}\n`)
+  ctx.stdout.write(`dsh tailscale: ${url} -> http://127.0.0.1:${String(webPort)}\n`)
   if (!alive) {
     ctx.stderr.write(`dsh tailscale: the mapping is recorded but ${url} did not answer yet; check \`dsh tailscale status\` and the tailnet HTTPS setting\n`)
     return 1

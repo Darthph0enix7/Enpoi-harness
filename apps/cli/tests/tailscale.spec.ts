@@ -171,6 +171,31 @@ describe('tailscale commands', () => {
     expect(out.text()).toContain('https://box.tail1234.ts.net:8447')
   })
 
+  it('serve targets the Web port recorded in install-state, not a hardcoded 3080', async () => {
+    const root = tempDir()
+    const fake = fakeTailscale(root)
+    const { home, statePath } = fixture(root)
+    const state = JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, unknown>
+    writeFileSync(statePath, JSON.stringify({ ...state, webPort: 3189 }))
+    const out = sink()
+    const err = sink()
+    const code = await runTailscale(['serve', '--port', '8447'], {
+      env: fake.env,
+      platform: 'linux',
+      home,
+      statePath,
+      stdout: out,
+      stderr: err,
+      service: () => 0,
+      probe: async () => true,
+    })
+    expect(code, err.text()).toBe(0)
+    const unit = readFileSync(join(home, '.config', 'systemd', 'user', 'dsh-web.service'), 'utf8')
+    expect(unit).toContain('--trusted-host 100.101.102.103:3189')
+    expect(readFileSync(fake.log, 'utf8')).toContain('serve --bg --https=8447 http://127.0.0.1:3189')
+    expect(out.text()).toContain('http://127.0.0.1:3189')
+  })
+
   it('serve refuses a port another target already owns and points at --port', async () => {
     const root = tempDir()
     const fake = fakeTailscale(root)

@@ -26,7 +26,7 @@ import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { webStatePath } from '@deepseek-ai/dsh-web-app/state'
-import { installStatePath, MANAGED_PORT, probeManagedService, readInstallState, runService, type ManagedServiceState } from './service.ts'
+import { installStatePath, probeManagedService, readInstallState, resolveManagedPort, runService, type InstallState, type ManagedServiceState } from './service.ts'
 
 /** What one `dsh web` invocation decided to do. */
 export type AttachOutcome = 'attached' | 'occupied' | 'serve'
@@ -56,8 +56,8 @@ const MANAGED_READY_POLL_MS = 250
  * @param endpoint - the resolved attach endpoint.
  * @returns true when the managed service can answer this invocation.
  */
-function targetsManagedEndpoint(endpoint: { host: string; port: number }): boolean {
-  return endpoint.port === MANAGED_PORT && LOOPBACK_HOSTS.has(endpoint.host)
+function targetsManagedEndpoint(endpoint: { host: string; port: number }, state: InstallState | undefined): boolean {
+  return endpoint.port === resolveManagedPort(state) && LOOPBACK_HOSTS.has(endpoint.host)
 }
 
 /**
@@ -232,10 +232,11 @@ export async function runAttach(args: readonly string[], options: AttachOptions 
   const startService = options.startService ?? (() => runService(['start'], { stdout, stderr }))
   const readyTimeoutMs = options.managedReadyTimeoutMs ?? MANAGED_READY_TIMEOUT_MS
   const stateFile = options.installStatePath ?? installStatePath()
+  const installState = readInstallState(stateFile)
 
   /** Print the tailnet URL when `dsh tailscale serve` enabled it, else a hint. */
   const writeTailnetLine = (): void => {
-    const tailnet = readInstallState(stateFile)?.tailnet
+    const tailnet = installState?.tailnet
     if (tailnet?.enabled === true && typeof tailnet.url === 'string') {
       stdout.write(`dsh web: tailnet: ${tailnet.url}\n`)
     } else {
@@ -293,7 +294,7 @@ export async function runAttach(args: readonly string[], options: AttachOptions 
   // terminal, delegate to the managed background service for its own endpoint:
   // start a stopped unit and attach to it, wait out an active unit's boot, or
   // name the remedy when the install is incomplete.
-  const managed: ManagedServiceState = targetsManagedEndpoint(endpoint)
+  const managed: ManagedServiceState = targetsManagedEndpoint(endpoint, installState)
     ? managedService()
     : { kind: 'none' }
   let delegated = false
