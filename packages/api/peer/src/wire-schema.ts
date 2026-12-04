@@ -108,6 +108,9 @@ const JOB_BINDING_FIELDS: readonly PeerWireFieldDescriptor[] = [
   { name: 'createdAt', type: 'number' },
   { name: 'revoked', type: 'boolean', optional: true },
   { name: 'revokedAt', type: 'number', optional: true },
+  { name: 'settled', type: 'boolean', optional: true },
+  { name: 'settledAt', type: 'number', optional: true },
+  { name: 'settledReason', type: 'string', optional: true },
 ]
 
 const MODEL_SELECTION_FIELDS: readonly PeerWireFieldDescriptor[] = [
@@ -717,6 +720,7 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
       { name: 'fence', type: 'number', optional: true },
       { name: 'expiresAt', type: 'number', optional: true },
       { name: 'revoked', type: 'boolean', optional: true },
+      { name: 'stopped', type: 'boolean', optional: true },
     ],
     response: [
       { name: 'accepted', type: 'true' },

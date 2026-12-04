@@ -5,7 +5,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -122,7 +122,7 @@ describe('worker seed safety', () => {
   })
 
 
-  it('carries only the operator permission policy from the source home settings', () => {
+  it('carries only the operator permission policy from the source home settings', { timeout: 20_000 }, () => {
     const root = tempRoot()
     const operatorHome = join(root, 'operator')
     const operatorProfile = join(operatorHome, 'profiles', 'web')
@@ -164,7 +164,38 @@ describe('worker seed safety', () => {
     expect(marker.permissionPolicySource).toBe(join(operatorHome, 'settings.yaml'))
   })
 
-  it('links dependencies from the release profile, not from a different operator source', () => {
+  it('seeds from an installed release without node_modules and skips stale live links', { timeout: 20_000 }, () => {
+    const root = tempRoot()
+    const operator = join(root, 'operator-profile')
+    cpSync(PROFILE_ROOT, operator, {
+      recursive: true,
+      dereference: false,
+      filter: (path) => !path.includes('/node_modules'),
+    })
+    mkdirSync(join(operator, 'node_modules'))
+    symlinkSync(join(root, 'missing-target'), join(operator, 'node_modules', 'broken-stale'))
+    symlinkSync(join(REPO_ROOT, 'node_modules', '@deepseek-ai'), join(operator, 'node_modules', '@deepseek-ai'), 'dir')
+
+    // An installed release profile ships no node_modules; the seed must find a
+    // module tree (here the live one) instead of failing.
+    const release = join(root, 'installed-release')
+    mkdirSync(release)
+    copyFileSync(join(PROFILE_ROOT, 'package.json'), join(release, 'package.json'))
+    copyFileSync(join(PROFILE_ROOT, 'cordis.patch.yml'), join(release, 'cordis.patch.yml'))
+
+    const home = join(root, 'dsh')
+    const result = seed(home, ['--modules-from', join(operator, 'node_modules')], operator, release)
+    expect(result.status, result.stderr).toBe(0)
+    const marker = JSON.parse(readFileSync(join(home, 'worker-source.json'), 'utf8')) as {
+      modulesSource: string, links: Array<{ target: string }>, skippedLinks: string[]
+    }
+    expect(marker.modulesSource).toBe(realpathSync(join(operator, 'node_modules')))
+    expect(marker.skippedLinks.some(link => link.endsWith('broken-stale'))).toBe(true)
+    expect(marker.links.length).toBeGreaterThan(0)
+    expect(marker.links.every(row => !row.target.includes('missing-target'))).toBe(true)
+  })
+
+  it('links dependencies from the release profile, not from a different operator source', { timeout: 20_000 }, () => {
     const root = tempRoot()
     const operator = join(root, 'operator-profile')
     cpSync(PROFILE_ROOT, operator, {

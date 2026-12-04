@@ -71,6 +71,13 @@ interface ServiceInvocation {
   args: string[]
 }
 
+/** Headless worker service management (fork): install, status, reseed, restart, uninstall, reconcile. */
+interface WorkerInvocation {
+  mode: 'worker'
+  /** Raw `dsh worker` arguments, verbatim; parsed by the worker command itself. */
+  args: string[]
+}
+
 /** Tailnet exposure management (fork): status, serve, stop, restart/repair, url. */
 interface TailscaleInvocation {
   mode: 'tailscale'
@@ -86,6 +93,7 @@ export type DshInvocation =
   | PluginInvocation
   | RestartInvocation
   | ServiceInvocation
+  | WorkerInvocation
   | TailscaleInvocation
 
 /** Launcher flags for profile boot and configuration dumps. */
@@ -135,6 +143,8 @@ Open the terminal UI when run with no command. Commands:
   clean                 remove failed builds and temporary staging files
   service <command>     manage the background Web service (install, uninstall,
                         start, stop, restart, status, logs); \`dsh service help\`
+  worker <command>      manage a headless peer worker (install, status, reseed,
+                        restart, uninstall, reconcile); \`dsh worker help\`
   restart <command>     restart the Web service safely (--after-turn, --now, --cancel)
   tailscale <command>   expose the Web UI over the tailnet: status (default),
                         serve [--port N], stop, restart, repair, url
@@ -162,6 +172,7 @@ Examples:
   dsh web --help                        the web app's own flags and help
   dsh tailscale serve                   expose the Web UI on this tailnet
   dsh service install                   install + start the background web service
+  dsh worker install                    install + start a headless peer worker
   dsh update                            update to the newest published release
 `
 
@@ -289,6 +300,9 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
   // Fork: service management never boots a profile either; the command owns
   // its parser, its per-platform unit templates, and its exit code.
   if (first === 'service') return { mode: 'service', args: argv.slice(1) }
+
+  // Fork: worker service management never boots a profile either.
+  if (first === 'worker') return { mode: 'worker', args: argv.slice(1) }
 
   // Fork: tailnet exposure is managed explicitly, never by install/update.
   if (first === 'tailscale') return { mode: 'tailscale', args: argv.slice(1) }

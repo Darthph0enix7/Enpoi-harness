@@ -277,8 +277,8 @@ export function validateCreateJob(
  * @returns true only for the same live generation.
  */
 export function sameLiveJobGeneration(
-  accepted: { readonly jobId: string, readonly fence: number } | undefined,
-  current: { readonly jobId: string, readonly fence: number, readonly expiresAt: number, readonly revoked?: boolean } | undefined,
+  accepted: { readonly jobId: string; readonly fence: number } | undefined,
+  current: { readonly jobId: string; readonly fence: number; readonly expiresAt: number; readonly revoked?: boolean } | undefined,
   now: number,
 ): boolean {
   return accepted !== undefined && current !== undefined
@@ -314,6 +314,7 @@ export function jobUpdatePayloadHash(alias: string, request: PeerJobUpdateReques
       request.fence ?? null,
       request.expiresAt ?? null,
       request.revoked ?? null,
+      request.stopped ?? null,
     ]))
     .digest('hex')
 }
@@ -478,9 +479,69 @@ export class PeerJobBindingStore implements PeerJobBindingsService {
   }
 
   /**
+   * Mark settled in memory without waiting for the write. Boot reconciliation
+   * uses this so a synchronous `ready`/admission read already sees the lease
+   * released; {@link persist} then writes the change.
+   * @param sessionId - bound session whose slot is released.
+   * @param reason - bounded non-secret reason recorded with the settlement.
+   * @param at - settlement timestamp.
+   * @returns true when this call changed an unsettled binding.
+   */
+  markSettled(sessionId: SessionId, reason: string, at: number = Date.now()): boolean {
+    this.ensureLoaded()
+    const current = this.bindings.get(sessionId)
+    if (current === undefined || current.settled === true) return false
+    this.bindings.set(sessionId, {
+      ...current,
+      settled: true,
+      settledAt: at,
+      settledReason: reason,
+    })
+    return true
+  }
+
+  /**
+   * Persist the current in-memory bindings (used after {@link markSettled}).
+   * @returns completion of the atomic write.
+   */
+  async persist(): Promise<void> {
+    return this.enqueueWrite(async () => {
+      this.ensureLoaded()
+      await this.commit(new Map(this.bindings), new Map(this.updateReceipts))
+    })
+  }
+
+  /**
+   * Release a lease's capacity slot while keeping its replay record. Used by
+   * boot reconciliation (no live session) and by a hub-confirmed stop.
+   * @param sessionId - bound session whose slot is released.
+   * @param reason - bounded non-secret reason recorded with the settlement.
+   * @param at - settlement timestamp; defaults to now.
+   * @returns true when a binding existed and was newly settled.
+   */
+  async settle(sessionId: SessionId, reason: string, at: number = Date.now()): Promise<boolean> {
+    this.ensureLoaded()
+    const current = this.bindings.get(sessionId)
+    if (current === undefined || current.settled === true) return false
+    await this.enqueueWrite(async () => {
+      this.ensureLoaded()
+      const live = this.bindings.get(sessionId)
+      if (live === undefined || live.settled === true) return false
+      await this.commit(new Map(this.bindings).set(sessionId, {
+        ...live,
+        settled: true,
+        settledAt: at,
+        settledReason: reason,
+      }), new Map(this.updateReceipts))
+      return true
+    })
+    return true
+  }
+
+  /**
    * Execute an idempotent, payload-bound `peer.jobUpdate` mutation (fence bump,
-   * expiry extension, and/or revocation) and persist both binding and receipt
-   * in a single atomic document write.
+   * expiry extension, revocation, and/or a hub-confirmed stop) and persist both
+   * binding and receipt in a single atomic document write.
    * @param input - validated update request, host instance id, and TTL policy.
    * @returns the updated binding and receipt metadata.
    */
@@ -520,7 +581,16 @@ export class PeerJobBindingStore implements PeerJobBindingsService {
         )
       }
 
-      if (binding.revoked === true || (this.pendingRevocations.has(binding.sessionId) && input.request.revoked !== true)) {
+      const confirmStopped = input.request.stopped === true
+      if (binding.revoked === true
+        && input.request.revoked !== true && !confirmStopped) {
+        throw new RemoteError(
+          'peer/conflict',
+          `job ${JSON.stringify(binding.jobId)} is already revoked`,
+          { reason: 'job-revoked' },
+        )
+      }
+      if (this.pendingRevocations.has(binding.sessionId) && input.request.revoked !== true && !confirmStopped) {
         throw new RemoteError(
           'peer/conflict',
           `job ${JSON.stringify(binding.jobId)} is already revoked`,
@@ -531,7 +601,7 @@ export class PeerJobBindingStore implements PeerJobBindingsService {
       const now = Date.now()
       if (input.request.expiresAt !== undefined) {
         validateExpiryWindow(input.request.expiresAt, now, input.jobMaxTtlMs)
-      } else if (binding.expiresAt <= now && input.request.revoked !== true) {
+      } else if (binding.expiresAt <= now && input.request.revoked !== true && !confirmStopped) {
         throw new RemoteError(
           'peer/conflict',
           `job ${JSON.stringify(binding.jobId)} has expired`,
@@ -552,6 +622,9 @@ export class PeerJobBindingStore implements PeerJobBindingsService {
         ...(input.request.fence === undefined ? {} : { fence: input.request.fence }),
         ...(input.request.expiresAt === undefined ? {} : { expiresAt: input.request.expiresAt }),
         ...(input.request.revoked === true ? { revoked: true, revokedAt: now } : {}),
+        ...(confirmStopped && binding.settled !== true
+          ? { settled: true, settledAt: now, settledReason: 'hub-confirmed-stopped' }
+          : {}),
       }
       const value: PeerJobUpdateValue = {
         accepted: true,
@@ -785,6 +858,15 @@ function readPersistedBinding(value: unknown, subject: string): PeerJobBinding {
   if (value.revokedAt !== undefined && (typeof value.revokedAt !== 'number' || !Number.isSafeInteger(value.revokedAt))) {
     throw new PeerConfigError(`${subject}.revokedAt must be a safe integer`)
   }
+  if (value.settled !== undefined && typeof value.settled !== 'boolean') {
+    throw new PeerConfigError(`${subject}.settled must be a boolean`)
+  }
+  if (value.settledAt !== undefined && (typeof value.settledAt !== 'number' || !Number.isSafeInteger(value.settledAt))) {
+    throw new PeerConfigError(`${subject}.settledAt must be a safe integer`)
+  }
+  if (value.settledReason !== undefined && (typeof value.settledReason !== 'string' || value.settledReason.length === 0)) {
+    throw new PeerConfigError(`${subject}.settledReason must be a non-empty string`)
+  }
   return {
     sessionId: brandString<SessionId>(value.sessionId),
     jobId: value.jobId,
@@ -800,6 +882,9 @@ function readPersistedBinding(value: unknown, subject: string): PeerJobBinding {
     createdAt: value.createdAt,
     ...(value.revoked === undefined ? {} : { revoked: value.revoked }),
     ...(value.revokedAt === undefined ? {} : { revokedAt: value.revokedAt }),
+    ...(value.settled === undefined ? {} : { settled: value.settled }),
+    ...(value.settledAt === undefined ? {} : { settledAt: value.settledAt }),
+    ...(value.settledReason === undefined ? {} : { settledReason: value.settledReason }),
   }
 }
 

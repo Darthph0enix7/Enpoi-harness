@@ -37,6 +37,8 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(SCRIPT_DIR, '..', '..', '..')
 const DEFAULT_PROFILE = resolve(REPO_ROOT, 'profile', 'web')
 const WORKER_BUNDLE = 'dsh-enpoi-worker-app'
+/** Packages the release owns but the operator profile intentionally omits. */
+const RELEASE_OWNED_PACKAGES = ['enpoi-jarvis-worker', 'enpoi-job-guard', 'enpoi-worker-credentials']
 
 /** Profile entries safe to snapshot; everything else is runtime/operator state. */
 const COPY_ENTRIES = [
@@ -138,12 +140,32 @@ function rejectSymlinkComponents(path, label) {
 if (!existsSync(join(source, 'package.json')) || !existsSync(join(source, 'cordis.patch.yml'))) {
   fail(`source is not a DSH profile (missing package.json or cordis.patch.yml): ${source}`)
 }
-if (!existsSync(join(releaseProfile, 'node_modules'))) {
-  fail(`release profile has no node_modules: ${releaseProfile}`)
-}
 
 const sourceReal = realExisting(source, 'source profile')
 const releaseReal = realExisting(releaseProfile, 'release profile')
+/**
+ * Dependency link source. An installed release profile intentionally ships no
+ * node_modules; in that case link from the installed tree root (the exact tree
+ * the launcher and `dsh-web` load), then from the live profile. This keeps one
+ * module identity for core packages instead of two copies.
+ */
+const modulesCandidates = [
+  typeof options['modules-from'] === 'string' && options['modules-from'] !== '' ? resolve(options['modules-from']) : undefined,
+  join(releaseReal, 'node_modules'),
+  join(REPO_ROOT, 'node_modules'),
+  join(REPO_ROOT, 'node_modules', '.pnpm', 'node_modules'),
+  join(sourceReal, 'node_modules'),
+].filter(candidate => candidate !== undefined)
+const moduleRoots = []
+for (const candidate of modulesCandidates) {
+  if (!existsSync(candidate)) continue
+  const real = realExisting(candidate, 'modules source')
+  if (!moduleRoots.includes(real)) moduleRoots.push(real)
+}
+if (moduleRoots.length === 0) {
+  fail(`no node_modules found (tried: ${modulesCandidates.join(', ')}); pass --modules-from <tree with node_modules>`)
+}
+const modulesReal = moduleRoots[0]
 const homeReal = canonicalFuture(home)
 const target = join(homeReal, 'profiles', name)
 const targetReal = canonicalFuture(target)
@@ -199,6 +221,49 @@ function extractPermissionPolicy(text) {
   return `enpoi-orchestration:\n${block.join('\n')}\n`
 }
 
+/**
+ * Browser MCP server ids declared by the source profile's orchestration row.
+ * A small indentation scan keeps the seed dependency-free; the worker command
+ * also accepts an explicit list and merges it into the same settings lane.
+ */
+function inheritedBrowserMcpIds(profileDir) {
+  try {
+    const text = readFileSync(join(profileDir, 'cordis.patch.yml'), 'utf8')
+    const lines = text.split('\n')
+    const ids = []
+    let orchestrationIndent = -1
+    let inServers = false
+    let serversIndent = -1
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (trimmed === '') continue
+      const indent = line.length - line.trimStart().length
+      if (!inServers && /^- id:\s*enpoi-orchestration\s*$/u.test(trimmed)) {
+        orchestrationIndent = indent
+        continue
+      }
+      if (orchestrationIndent >= 0 && indent <= orchestrationIndent && /^- /u.test(trimmed)) {
+        orchestrationIndent = -1
+        inServers = false
+        continue
+      }
+      if (orchestrationIndent >= 0 && !inServers && /^mcpServers:\s*$/u.test(trimmed)) {
+        inServers = true
+        serversIndent = indent
+        continue
+      }
+      if (inServers) {
+        if (indent <= serversIndent) { inServers = false; continue }
+        const match = /^([A-Za-z0-9._-]+):/u.exec(trimmed)
+        if (match !== null && /browser/iu.test(match[1])) ids.push(match[1])
+      }
+    }
+    return ids
+  } catch {
+    return []
+  }
+}
+
 /** Validate and copy one allow-listed entry; symlinks are refused, never re-written. */
 function copyEntry(sourcePath, destPath) {
   const stat = lstatSync(sourcePath)
@@ -233,6 +298,16 @@ try {
     if (!existsSync(from)) continue
     copyEntry(from, join(stage, entry))
   }
+  // The installed release owns worker-only packages the operator profile omits
+  // on purpose; copy those from the release tree so the worker composition is
+  // complete without reusing any operator runtime state.
+  for (const packageName of RELEASE_OWNED_PACKAGES) {
+    const destPackage = join(stage, 'packages', packageName)
+    if (existsSync(destPackage)) continue
+    const fromPackage = join(releaseReal, 'packages', packageName)
+    if (!existsSync(fromPackage)) continue
+    copyEntry(fromPackage, destPackage)
+  }
 
   const sourceHome = dirname(dirname(sourceReal))
   const sourceSettings = join(sourceHome, 'settings.yaml')
@@ -241,7 +316,8 @@ try {
     : undefined
   // The worker-owned hub suite is explicitly allowed; the release-owned static
   // roster and mcp-client allowedTools still bound it to four tool names.
-  const hubCapability = '  capabilities:\n    mcp:\n      jarvis-mcp: true\n'
+  const disabledMcp = inheritedBrowserMcpIds(sourceReal)
+  const hubCapability = `  capabilities:\n    mcp:\n      jarvis-mcp: true\n${disabledMcp.map(id => `      ${id}: false\n`).join('')}`
   const workerSettings = permissionPolicy === undefined
     ? `enpoi-orchestration:\n${hubCapability}`
     : permissionPolicy.replace(/^enpoi-orchestration:\n/u, `enpoi-orchestration:\n${hubCapability}`)
@@ -274,18 +350,31 @@ try {
     }
   }
 
-  // Build the read-only dependency link farm from the release profile.
+  // Build the read-only dependency link farm from the installed tree.
   const stageModules = join(stage, 'node_modules')
-  const releaseModules = join(releaseReal, 'node_modules')
+  const releaseModules = modulesReal
   mkdirSync(stageModules, { recursive: true, mode: 0o755 })
-  const allowedRoots = [releaseReal, realExisting(REPO_ROOT, 'release installation')]
+  const allowedRoots = [releaseReal, ...moduleRoots, realExisting(REPO_ROOT, 'release installation')]
   const links = []
+  const skipped = []
   const lstatOrUndefined = (path) => {
     try { return lstatSync(path) } catch { return undefined }
   }
+  const readDirOrEmpty = (path) => {
+    try { return readdirSync(path, { withFileTypes: true }) } catch { return [] }
+  }
 
   const linkPath = (sourcePath, destPath) => {
-    const real = realpathSync(sourcePath)
+    let real
+    try {
+      real = realpathSync(sourcePath)
+    } catch {
+      // A stale/broken link in a live profile tree (for example an old
+      // `@deepseek-ai/*` entry) is skipped, not fatal: nothing is copied, so
+      // the link farm stays honest.
+      skipped.push({ link: relative(stage, destPath), source: sourcePath })
+      return
+    }
     if (!allowedRoots.some(root => within(real, root))) {
       fail(`release dependency resolves outside the release roots: ${sourcePath} -> ${real}`)
     }
@@ -295,17 +384,28 @@ try {
     links.push({ link: relative(stage, destPath), target: real })
   }
 
-  for (const entry of readdirSync(releaseModules, { withFileTypes: true })) {
-    if (entry.name.startsWith('.')) continue
-    const from = join(releaseModules, entry.name)
-    if (entry.name.startsWith('@')) {
-      for (const scoped of readdirSync(from, { withFileTypes: true })) {
-        if (scoped.name.startsWith('.')) continue
-        linkPath(join(from, scoped.name), join(stageModules, entry.name, scoped.name))
+  // Merge every available module root (release profile, live profile, harness
+  // tree) so a partial node_modules cannot leave core packages unresolved. The
+  // first root wins for a name; later roots only fill gaps.
+  const linked = new Set()
+  for (const moduleRoot of moduleRoots) {
+    for (const entry of readDirOrEmpty(moduleRoot)) {
+      if (entry.name.startsWith('.')) continue
+      const from = join(moduleRoot, entry.name)
+      if (entry.name.startsWith('@')) {
+        for (const scoped of readDirOrEmpty(from)) {
+          if (scoped.name.startsWith('.')) continue
+          const key = `${entry.name}/${scoped.name}`
+          if (linked.has(key)) continue
+          linked.add(key)
+          linkPath(join(from, scoped.name), join(stageModules, entry.name, scoped.name))
+        }
+        continue
       }
-      continue
+      if (linked.has(entry.name)) continue
+      linked.add(entry.name)
+      linkPath(from, join(stageModules, entry.name))
     }
-    linkPath(from, join(stageModules, entry.name))
   }
 
   // Workspace packages resolve to the worker-owned copy, never the source.
@@ -391,14 +491,17 @@ try {
     sourcePackageJsonSha256: hashOf(join(sourceReal, 'package.json')),
     sourcePatchSha256: hashOf(join(sourceReal, 'cordis.patch.yml')),
     permissionPolicySource: permissionPolicy === undefined ? null : sourceSettings,
+    modulesSource: modulesReal,
+    modulesRoots: moduleRoots,
     links: finalLinks,
+    skippedLinks: skipped.map(row => row.link),
     seededAt: new Date().toISOString(),
   }, undefined, 2)}\n`, { mode: 0o600 })
 
   process.stdout.write([
     `Seeded worker profile: ${target}`,
     `Source snapshot:       ${sourceReal}`,
-    `Release dependency:    ${releaseReal}`,
+    `Release dependency:    ${modulesReal}`,
     `Worker home:           ${homeReal}`,
     `node_modules links:    ${String(links.length)} (release-owned; no operator node_modules copied)`,
     'Launch:',

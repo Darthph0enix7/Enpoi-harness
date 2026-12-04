@@ -74,6 +74,37 @@ describe('enpoi-peer-carrier', () => {
     expect(invocations).toEqual([{ namespace: 'peer', method: 'handshake', args: { protocolVersion: 1 }, signal: expect.anything(), peer: expect.anything() }])
   })
 
+  it('surfaces a bounded non-RemoteError cause instead of empty details', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    ctx.provide('peerService', {} as never)
+    ctx.provide('typertGateway', {
+      invoke: async () => {
+        const error = new Error('disk failed while writing token=super-secret-value') as Error & { code?: string }
+        error.code = 'EIO'
+        throw error
+      },
+      stream: async function* () { /* no frames */ },
+    } as never)
+    await apply(ctx, { port: 0 })
+    const port = ctx.get('peerCarrierPort') as number
+    const response = await post(port, '/api/peer/handshake', {
+      type: 'client-request',
+      rpcId: 'rpc-cause',
+      method: 'peer/handshake',
+      payload: { args: {} },
+    }, { authorization: 'Bearer token' })
+    expect(response.status).toBe(200)
+    const body = await response.json() as {
+      result: { ok: boolean, error: { code: string, details: { code?: string, message?: string } } }
+    }
+    expect(body.result.ok).toBe(false)
+    expect(body.result.error.code).toBe('gateway/internal')
+    expect(body.result.error.details).toMatchObject({ code: 'EIO' })
+    expect(body.result.error.details.message).toContain('disk failed')
+    expect(body.result.error.details.message).not.toContain('super-secret-value')
+  })
+
   it('does not install the restricted worker route veto or a second routing service', async () => {
     const { ctx } = fakeContext()
     await apply(ctx, { port: 0 })

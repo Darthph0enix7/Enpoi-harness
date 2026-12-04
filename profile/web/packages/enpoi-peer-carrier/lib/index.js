@@ -28,9 +28,34 @@ function respond(res, status, value) {
 function allowedIngress(req) {
   return /^127\.0\.0\.1(?::\d+)?$/u.test(req.headers.host ?? "") && req.headers.origin === void 0;
 }
+var MAX_DETAIL_MESSAGE = 240;
+var SECRET_LIKE = /(?:bearer\s+[^\s]+|basic\s+[^\s]+|(?:api[_-]?key|token|secret|password)\s*[=:]\s*\S+|[A-Fa-f0-9]{32,}|[A-Za-z0-9_-]{40,})/iu;
+function safeDetailMessage(message) {
+  const redacted = message.replace(SECRET_LIKE, "[redacted]");
+  return redacted.length > MAX_DETAIL_MESSAGE ? `${redacted.slice(0, MAX_DETAIL_MESSAGE)}\u2026` : redacted;
+}
+function failureCause(error) {
+  if (error === null || typeof error !== "object") {
+    return { code: "non-error", message: safeDetailMessage(String(error)) };
+  }
+  const record2 = error;
+  const code = typeof record2.code === "string" && record2.code !== "" ? record2.code : typeof record2.name === "string" && record2.name !== "" ? record2.name : "error";
+  const message = typeof record2.message === "string" ? record2.message : "";
+  return {
+    code: code.length > 64 ? code.slice(0, 64) : code,
+    ...message === "" ? {} : { message: safeDetailMessage(message) }
+  };
+}
 function failure(error) {
   const remote = remoteErrorOf(error);
-  return { code: remote?.code ?? "gateway/internal", message: "Worker peer request refused", details: remote?.details ?? {} };
+  if (remote !== void 0) {
+    return { code: remote.code, message: "Worker peer request refused", details: remote.details ?? {} };
+  }
+  return {
+    code: "gateway/internal",
+    message: "Worker peer request failed",
+    details: failureCause(error)
+  };
 }
 var callerPeers = /* @__PURE__ */ new WeakMap();
 function callerPeer(ctx) {

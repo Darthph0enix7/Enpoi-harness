@@ -19,6 +19,13 @@ describe('worker slot accounting', () => {
     expect(workerSlotState({ expiresAt: 50, quiescent: false }, 100))
       .toEqual({ held: true, awaitingReconciliation: true })
   })
+
+  it('never holds or awaits a settled lease, even without quiescence', () => {
+    expect(workerSlotState({ settled: true, expiresAt: 50, quiescent: false }, 100))
+      .toEqual({ held: false, awaitingReconciliation: false })
+    expect(workerSlotState({ settled: true, revoked: true, expiresAt: 200, quiescent: false }, 100))
+      .toEqual({ held: false, awaitingReconciliation: false })
+  })
 })
 
 
@@ -72,6 +79,19 @@ describe('atomic capacity reconciliation', () => {
     const settled = reconcileCapacity(current,
       new Map([['s1', { sessionId: 's1', revoked: true, expiresAt: 200, quiescent: true }]]), 100)
     expect([...settled.held]).toEqual([])
+  })
+
+  it('omits a settled current root from held and awaiting', () => {
+    const current = [
+      { sessionId: 'settled', expiresAt: 50, settled: true },
+      { sessionId: 'live', expiresAt: 200 },
+    ]
+    const observed = new Map([
+      ['live', { sessionId: 'live', expiresAt: 200, quiescent: false }],
+    ])
+    const result = reconcileCapacity(current, observed, 100)
+    expect([...result.held]).toEqual(['live'])
+    expect(result.awaiting).toBe(0)
   })
 
   it('keeps an expired cold root held and admits only after a settled observation', () => {

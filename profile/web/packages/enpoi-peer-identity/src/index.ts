@@ -87,11 +87,24 @@ export type PeerIdentityComposition =
     readonly bundles?: readonly string[]
   }
 
+/**
+ * Composition identity available before any session exists. The hash is
+ * deterministic over the composition (preset, release, bundle list, mount
+ * config), so a hub can pin it once and readiness does not change after the
+ * first create. It is not the per-session effective-surface attestation.
+ */
+export interface PeerIdentityCompositionProfile {
+  readonly hash: string
+  readonly presetId: string
+}
+
 /** Composition-only result for unbound/cold readiness: never a verified session. */
 export interface PeerIdentityCompositionOnly {
   /** Deliberately not `verified`: no session, tools, hash, or readiness is claimed. */
   readonly status: 'composition-only'
   readonly composition: PeerIdentityComposition
+  /** Stable composition identity; absent only when no preset can be resolved. */
+  readonly profile?: PeerIdentityCompositionProfile
 }
 
 /** Bounded MCP runtime state derived from the manager's exported status union. */
@@ -559,6 +572,37 @@ function resolveMcp(ctx: Context, toolNames: readonly string[]): PeerIdentityMcp
 }
 
 /** Read composition facts; missing launcher context stays explicit, not guessed. */
+/** The preset a cold worker session would select, without reading a session. */
+function resolveCompositionPresetId(ctx: Context, config: Config): string | undefined {
+  if (config.presetId !== undefined && config.presetId !== '') return config.presetId
+  const registry = ctx.get('agentPresets') as { readonly defaultId?: unknown } | undefined
+  const defaultId = registry?.defaultId
+  return typeof defaultId === 'string' && defaultId !== '' ? defaultId : undefined
+}
+
+/** Deterministic composition identity: preset + release/bundles + mount config. */
+function computeCompositionProfile(input: {
+  readonly presetId: string
+  readonly harnessVersion: string
+  readonly composition: PeerIdentityComposition
+  readonly configDigest: string
+}): PeerIdentityCompositionProfile {
+  const composition = {
+    id: input.composition.status === 'available' ? input.composition.id : null,
+    release: input.composition.release,
+    bundles: input.composition.bundles ?? [],
+  }
+  return {
+    hash: sha256Hex(canonicalJson({
+      presetId: input.presetId,
+      harnessVersion: input.harnessVersion,
+      composition,
+      configDigest: input.configDigest,
+    })),
+    presetId: input.presetId,
+  }
+}
+
 function resolveComposition(ctx: Context, config: Config): PeerIdentityComposition {
   const release = config.harnessVersion ?? HARNESS_VERSION
   const profile = ctx.get('profileContext') as ProfileContext | undefined
@@ -810,12 +854,20 @@ export function apply(ctx: Context, config: Config = {}): void {
     }
   }
 
-  // Cold/unbound readiness: composition facts only. Never reads a session,
-  // tool registry, settings, or MCP manager, so it cannot claim verification.
-  const describeComposition = (): PeerIdentityCompositionOnly => ({
-    status: 'composition-only',
-    composition: resolveComposition(ctx, config),
-  })
+  // Cold/unbound readiness: composition facts plus the stable composition
+  // identity. Never reads a session, tool registry, settings, or MCP manager,
+  // so it cannot claim verification.
+  const describeComposition = (): PeerIdentityCompositionOnly => {
+    const composition = resolveComposition(ctx, config)
+    const presetId = resolveCompositionPresetId(ctx, config)
+    return {
+      status: 'composition-only',
+      composition,
+      ...(presetId === undefined
+        ? {}
+        : { profile: computeCompositionProfile({ presetId, harnessVersion, composition, configDigest }) }),
+    }
+  }
 
   const service: PeerProfileIdentityDetailService = { describe, describeDetail, describeComposition }
   ctx.provide('peerProfileIdentity', service)

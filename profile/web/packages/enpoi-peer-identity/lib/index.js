@@ -187,6 +187,28 @@ function resolveMcp(ctx, toolNames) {
   configured.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   return { status: "available", configured, observed };
 }
+function resolveCompositionPresetId(ctx, config) {
+  if (config.presetId !== void 0 && config.presetId !== "") return config.presetId;
+  const registry = ctx.get("agentPresets");
+  const defaultId = registry?.defaultId;
+  return typeof defaultId === "string" && defaultId !== "" ? defaultId : void 0;
+}
+function computeCompositionProfile(input) {
+  const composition = {
+    id: input.composition.status === "available" ? input.composition.id : null,
+    release: input.composition.release,
+    bundles: input.composition.bundles ?? []
+  };
+  return {
+    hash: sha256Hex(canonicalJson({
+      presetId: input.presetId,
+      harnessVersion: input.harnessVersion,
+      composition,
+      configDigest: input.configDigest
+    })),
+    presetId: input.presetId
+  };
+}
 function resolveComposition(ctx, config) {
   const release = config.harnessVersion ?? HARNESS_VERSION;
   const profile = ctx.get("profileContext");
@@ -379,10 +401,15 @@ function apply(ctx, config = {}) {
       settings
     };
   };
-  const describeComposition = () => ({
-    status: "composition-only",
-    composition: resolveComposition(ctx, config)
-  });
+  const describeComposition = () => {
+    const composition = resolveComposition(ctx, config);
+    const presetId = resolveCompositionPresetId(ctx, config);
+    return {
+      status: "composition-only",
+      composition,
+      ...presetId === void 0 ? {} : { profile: computeCompositionProfile({ presetId, harnessVersion, composition, configDigest }) }
+    };
+  };
   const service = { describe, describeDetail, describeComposition };
   ctx.provide("peerProfileIdentity", service);
 }

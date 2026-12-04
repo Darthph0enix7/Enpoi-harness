@@ -196,6 +196,38 @@ describe('PeerJobBindingStore', () => {
     expect(restarted.get('s-live' as SessionId)?.revoked).toBe(true)
   })
 
+  it('settles a lease for capacity while keeping its replay record', async () => {
+    const root = tempRoot()
+    const path = join(root, 'peer-job-bindings.json')
+    const store = new PeerJobBindingStore(path, 16, 64 * 1024)
+    expect(store.tryOpen().ok).toBe(true)
+    const binding = makeBinding({ sessionId: 's-settle' as SessionId, jobId: 'j-settle', expiresAt: Date.now() + 60_000 })
+    await store.put(binding)
+
+    expect(store.markSettled('s-settle' as SessionId, 'no-live-session', 123)).toBe(true)
+    expect(store.get('s-settle' as SessionId)).toMatchObject({
+      settled: true, settledAt: 123, settledReason: 'no-live-session',
+    })
+    expect(store.markSettled('s-settle' as SessionId, 'again')).toBe(false)
+    await store.persist()
+
+    // A restart keeps the settled record (alias replay still resolves it).
+    const restarted = new PeerJobBindingStore(path, 16, 64 * 1024)
+    expect(restarted.tryOpen().ok).toBe(true)
+    expect(restarted.get('s-settle' as SessionId)?.settled).toBe(true)
+    expect(restarted.findByAliasAndJobId('worker' as PeerAlias, 'j-settle')?.sessionId).toBe('s-settle')
+
+    // A hub-confirmed stop settles a still-live binding without discarding it.
+    await restarted.put(makeBinding({ sessionId: 's-stop' as SessionId, jobId: 'j-stop', expiresAt: Date.now() + 60_000 }))
+    const stopped = await restarted.applyUpdate({
+      alias: 'worker' as PeerAlias,
+      request: { alias: 'worker' as PeerAlias, requestId: 'stop-1' as PeerRequestId, jobId: 'j-stop', stopped: true },
+      instanceId: 'inst-1',
+      jobMaxTtlMs: 86_400_000,
+    })
+    expect(stopped.binding).toMatchObject({ jobId: 'j-stop', settled: true, settledReason: 'hub-confirmed-stopped' })
+  })
+
   it('enforces count and complete byte limits and rolls back failed writes', async () => {
     const root = tempRoot()
     const path = join(root, 'peer-job-bindings.json')

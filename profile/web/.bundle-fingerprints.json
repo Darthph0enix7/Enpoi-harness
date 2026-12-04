@@ -113,13 +113,13 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-peer-carrier": {
-      "sourceInputs": "6441312855dbc4bd65a20e4e7adfe88be0e54ce759b95e485c4573ea78ae0590",
-      "outputSha": "5dab0bd43d89d208a50cebd60661e8de265ead220729fdb707bc3ea11e8382a2",
+      "sourceInputs": "2935d4c7c91e9fa2f1927f54a58ca8f8ff4ed3483513259fb3908c5526b1dbc6",
+      "outputSha": "49ff4ab647489196c3b6fc73560fba32c6cd3256241b1445f9652bb90a63545e",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-peer-identity": {
-      "sourceInputs": "d72c2825838208c231d17d5455f538c5c9f9ff79ac291039a5919e16469257df",
-      "outputSha": "70d3449d4f1752be26ea1366545efe276082994254fa6b1ce770f05ed413654b",
+      "sourceInputs": "79a27a26182e27ef44d109fbc2031c3299bf4e4d94d17b649a8fb8e3761c9abc",
+      "outputSha": "68236c7ee88835e4ae691d87990676e37d164bafddea509850bbaa5ac65c15c4",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-peer-routing": {
