@@ -4,7 +4,7 @@ import type { PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-
 import type {} from './slots.ts'
 import css from './RemoteConnectionSection.module.css'
 
-type Props = PropsRuntime<'settings.section'> & PropsRenderSlots<'settings.remoteConnection.content' | 'settings.remoteConnection.extensions'> & {
+type Props = PropsRuntime<'settings.section'> & PropsRenderSlots<'settings.remoteConnection.content' | 'settings.remoteConnection.extensions' | 'settings.connections.pairs'> & {
   onLeave: () => void
 }
 
@@ -18,5 +18,6 @@ export function RemoteConnectionSettings({ close, renderSlot, onLeave }: Props) 
   return <div className={css.settings}>
     {renderSlot('settings.remoteConnection.content', { close })}
     {renderSlot('settings.remoteConnection.extensions', { close })}
+    {renderSlot('settings.connections.pairs', {})}
   </div>
 }

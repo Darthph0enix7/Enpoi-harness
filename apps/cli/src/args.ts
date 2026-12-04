@@ -92,6 +92,13 @@ interface RemoteInvocation {
   args: string[]
 }
 
+/** Symmetric device pairing management (Connections Phase 2). */
+interface ConnectionsInvocation {
+  mode: 'connections'
+  /** Raw `dsh connections` arguments, verbatim; parsed by the command itself. */
+  args: string[]
+}
+
 /** The resolved `dsh` invocation. Help, version, and errors exit inside {@link parseDshArgs}. */
 export type DshInvocation =
   | ProfileInvocation
@@ -103,6 +110,7 @@ export type DshInvocation =
   | WorkerInvocation
   | TailscaleInvocation
   | RemoteInvocation
+  | ConnectionsInvocation
 
 /** Launcher flags for profile boot and configuration dumps. */
 interface BootOptions {
@@ -157,6 +165,8 @@ Open the terminal UI when run with no command. Commands:
   tailscale <command>   expose the Web UI over the tailnet: status (default),
   remote <command>      Connections remote switch: on, off, status
                         serve [--port N], stop, restart, repair, url
+  connections <command> pair devices: status, invite, join <code>, pending,
+                        accept <id>, deny <id>, list, remove <device>, rename <device> <name>, rekey <device>
   plugin --profile <name> <pnpm args...>
                         manage a profile's plugin dependencies
   -V, --version         print the version
@@ -318,6 +328,9 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
 
   // Fork: the Connections remote switch is a plain command too.
   if (first === 'remote') return { mode: 'remote', args: argv.slice(1) }
+
+  // Fork: symmetric device pairing; never boots a profile.
+  if (first === 'connections') return { mode: 'connections', args: argv.slice(1) }
 
   try {
     const expanded = first !== undefined && !first.startsWith('-') && first !== 'plugin'

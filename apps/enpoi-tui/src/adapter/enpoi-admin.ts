@@ -158,6 +158,87 @@ export async function setConnectionsRemote(enabled: boolean): Promise<HostConnec
   return await hostRpc<HostConnectionsStatus>('connections/setRemote', { enabled })
 }
 
+// ── connections/pairs.* ──────────────────────────────────────────────────
+
+/** One advertised address of this or a paired device. */
+export interface HostConnectionEndpoint {
+  readonly url: string
+  readonly kind: 'tailnet' | 'lan' | 'loopback' | 'last-known'
+}
+
+/** One paired device as the Host reports it (never carries a token). */
+export interface HostPairedDevice {
+  readonly deviceId: string
+  readonly name: string
+  readonly alias: string
+  readonly fingerprint: string
+  readonly endpoints: readonly HostConnectionEndpoint[]
+  readonly lastSeen?: number
+  readonly createdAt: number
+}
+
+/** One join request awaiting local confirmation. */
+export interface HostPendingPair {
+  readonly requestId: string
+  readonly deviceId: string
+  readonly deviceName: string
+  readonly fingerprint: string
+  readonly endpoints: readonly HostConnectionEndpoint[]
+  readonly expiresAt: number
+}
+
+/** This device plus its paired devices and pending requests. */
+export interface HostConnectionsSnapshot {
+  readonly deviceId: string
+  readonly deviceName: string
+  readonly fingerprint: string
+  readonly endpoints: readonly HostConnectionEndpoint[]
+  readonly pairs: readonly HostPairedDevice[]
+  readonly pending: readonly HostPendingPair[]
+}
+
+/** Read identity, pairs, and pending requests from the Connections service. */
+export async function readConnections(): Promise<HostConnectionsSnapshot> {
+  const base = await hostRpc<Omit<HostConnectionsSnapshot, 'pending'>>('connections/pairs.list', {})
+  const pending = await hostRpc<readonly HostPendingPair[]>('connections/pairs.pending', {})
+  return { ...base, pending }
+}
+
+/** Create a single-use pairing code. */
+export async function createPairInvite(): Promise<{ token: string; expiresAt: number }> {
+  return await hostRpc<{ token: string; expiresAt: number }>('connections/pairs.invite', {})
+}
+
+/** Post a join to the invite's host. */
+export async function joinWithPairCode(token: string): Promise<{ requestId: string; pollToken: string; expiresAt: number; hostName: string; hostFingerprint: string }> {
+  return await hostRpc('connections/pairs.join', { token })
+}
+
+/** Ask the Host to accept one pending join. */
+export async function acceptPairRequest(requestId: string): Promise<void> {
+  await hostRpc('connections/pairs.accept', { requestId })
+}
+
+/** Ask the Host to deny one pending join. */
+export async function denyPairRequest(requestId: string): Promise<void> {
+  await hostRpc('connections/pairs.deny', { requestId })
+}
+
+/** Remove one paired device locally. */
+export async function removePairedDevice(deviceId: string): Promise<void> {
+  await hostRpc('connections/pairs.remove', { deviceId })
+}
+
+/** Rename one paired device's local alias. */
+export async function renamePairedDevice(deviceId: string, name: string): Promise<void> {
+  await hostRpc('connections/pairs.rename', { deviceId, name })
+}
+
+/** Rotate one pair's shared key. */
+export async function rekeyPairedDevice(deviceId: string): Promise<void> {
+  await hostRpc('connections/pairs.rekey', { deviceId })
+}
+
 // ── settings/* ───────────────────────────────────────────────────────────
 
 /** One path-addressed settings edit, exactly the wire `SettingsPathOpView`. */

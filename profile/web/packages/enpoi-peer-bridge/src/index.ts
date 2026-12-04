@@ -2008,10 +2008,14 @@ function makeClient(pairing: DialablePairing, config: ResolvedConfig, device?: s
   const headers: Record<string, string> = pairing.outboundToken === undefined
     ? {}
     : { authorization: `Bearer ${pairing.outboundToken}` }
+  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== undefined && pairing.sealKey !== undefined
+    ? { pairId: pairing.localPairId, sealKey: pairing.sealKey }
+    : undefined
   return new PeerClient({
     endpoint: pairing.endpoint,
     device: config.device ?? device ?? pairing.peer,
     headers,
+    ...(seal === undefined ? {} : { seal }),
     ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     ...(deps.webSocket === undefined ? {} : { webSocket: deps.webSocket }),

@@ -2,6 +2,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import remoteConnectionRemote from '@deepseek-ai/dsh-client-remote-connection/remote'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
+import type {} from '@deepseek-ai/dsh-client-connection'
+import type {} from '@deepseek-ai/dsh-client-connection/client'
+import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import type {} from '@deepseek-ai/dsh-api-remote-access/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -15,6 +18,9 @@ import { ConnectionsPanel } from './ConnectionsPanel.tsx'
 import { ConnectionsController, type ConnectionsApi } from './connections-controller.ts'
 import { RemoteConnectionSettings } from './RemoteConnectionSettings.tsx'
 import { PairingApproval } from './pairing-approval.ts'
+import { ConnectionsPairsController } from './connections-controller.ts'
+import { ConnectionsPairs } from './ConnectionsPairs.tsx'
+import { de as connectionsDe, en as connectionsEn, es as connectionsEs, fr as connectionsFr, ja as connectionsJa, pt as connectionsPt, ru as connectionsRu, zh as connectionsZh, type ConnectionsLocaleKey } from './connections-locales.ts'
 import { requestsResource } from './pairing-resource.ts'
 import { PairingToast, type PairingInjected } from './PairingRequests.tsx'
 import { en, zh, ja, es, fr, de, ru, pt, type RemoteConnectionLocaleKey } from './locales.ts'
@@ -26,6 +32,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
     /** Remote connection settings copy. */
     remoteConnection: RemoteConnectionLocaleKey
+    /** Paired-device panel copy. */
+    connections: ConnectionsLocaleKey
   }
 }
 
@@ -41,7 +49,13 @@ export async function apply(ctx: Context): Promise<void> {
   await ctx.remote.$mount(remoteConnectionRemote)
   if ('dshDesktop' in globalThis) return
   ctx.effect(() => ctx.locale.register('remoteConnection', { en, zh, ja, es, fr, de, ru, pt }), 'remote-connection: dictionaries')
+  ctx.effect(() => ctx.locale.register('connections', {
+    en: connectionsEn, zh: connectionsZh, ja: connectionsJa, es: connectionsEs,
+    fr: connectionsFr, de: connectionsDe, ru: connectionsRu, pt: connectionsPt,
+  }), 'connections: dictionaries')
   const t = ctx.locale.bind('remoteConnection')
+  const connections = new ConnectionsPairsController()
+  const connectionsFace = connections.inject()
   ctx.inject(['remote.remoteConnection'], (scope) => {
     const controller = new RemoteConnectionController(scope.remote.remoteConnection)
     const connectionsApi = lazyConnections(() => (scope.remote as unknown as { connections?: ConnectionsApi }).connections)
@@ -51,6 +65,11 @@ export async function apply(ctx: Context): Promise<void> {
       () => controller.store.getSnapshot().deployment?.url ?? null,
       () => loginAddress !== null)
     const pairing = requestsResource(scope.remote.remoteConnection)
+    // The same controller instance registers in both seats; a p1 page and the
+    // Remote extensions seat never disagree about pair state.
+    scope.effect(() => scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
+      name: 'settings.connections.pairs', id: 'connections-pairs', locale: 'connections', inject: () => connectionsFace,
+    }, ConnectionsPairs)), 'connections: p1 slot')
     const approval = new PairingApproval(scope.remote.remoteConnection, id => pairing.confirmed(id))
     const pairingFace = (): PairingInjected => ({
       hooks: { approval: approval.state },
@@ -58,12 +77,12 @@ export async function apply(ctx: Context): Promise<void> {
       dismiss: () => { approval.dismiss() },
     })
     const invitationFace = controller.inject()
-    const connectionsFace = connections.inject()
+    const deviceFace = connections.inject()
     const linkFace = link.inject()
     const approvalFace = pairingFace()
     const face = {
-      ...invitationFace, ...linkFace, ...approvalFace, ...connectionsFace,
-      hooks: { ...invitationFace.hooks, ...linkFace.hooks, ...approvalFace.hooks, ...connectionsFace.hooks },
+      ...invitationFace, ...linkFace, ...approvalFace, ...deviceFace,
+      hooks: { ...invitationFace.hooks, ...linkFace.hooks, ...approvalFace.hooks, ...deviceFace.hooks },
     }
     scope.effect(() => () => { controller.dispose(); connections.dispose() }, 'remote-connection: invitation lifetime')
     scope.effect(() => () => link.dispose(), 'remote-connection: login link')
@@ -83,6 +102,7 @@ export async function apply(ctx: Context): Promise<void> {
       children: {
         'settings.remoteConnection.content': { kind: 'single', scope: 'root', inject: face },
         'settings.remoteConnection.extensions': { kind: 'list', scope: 'root', inject: face },
+        'settings.connections.pairs': { kind: 'list', scope: 'root' },
       },
     }, RemoteConnectionSettings))
     scope.slots.inject('settings.remoteConnection.content', () => scope.slots.register({

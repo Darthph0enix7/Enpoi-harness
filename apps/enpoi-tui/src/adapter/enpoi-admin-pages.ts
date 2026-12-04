@@ -33,7 +33,7 @@ export const HOST_SETTINGS_PAGES: readonly {
   { id: 'plugins', label: 'Plugins', description: 'plugin bundles and their enable/disable switches' },
   { id: 'theme', label: 'Theme', description: 'Host theme, skins and wallpaper' },
   { id: 'update', label: 'Update', description: 'version, update channel and update check' },
-  { id: 'connections', label: 'Connections', description: 'device addresses, remote switch, token login and pairing state' },
+  { id: 'connections', label: 'Connections', description: 'device addresses, remote switch, token login, paired devices and pairing' },
 ]
 
 export const ADVANCED_HOST_SETTINGS_PAGES: readonly { readonly id: AdvancedHostSettingsPageId; readonly label: string }[] = [

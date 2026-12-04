@@ -18,6 +18,7 @@
  */
 
 import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION } from '@deepseek-ai/dsh-api-peer'
+import { buildSealedRequest, openSealedResponse } from '@deepseek-ai/dsh-api-peer'
 import { resolveCallerHarnessVersion } from './caller-version.js'
 
 /** One structured peer failure, mirroring the harness `RemoteError` surface. */
@@ -87,6 +88,8 @@ export interface PeerClientOptions {
   readonly pageSize?: number
   /** Receives a repair hole when `peer.page` cannot prove durable contiguity. */
   readonly onWarning?: (hole: PeerRepairHole) => void
+  /** Seal plain-HTTP peer bodies with the pair key (LAN transport). */
+  readonly seal?: { readonly pairId: string; readonly sealKey: string }
   /** Receives an advisory digest mismatch without echoing untrusted wire text. */
   readonly onCompatibilityWarning?: (message: string) => void
 }
@@ -945,20 +948,44 @@ export class PeerClient {
 
   private async rpc<T>(method: string, args: unknown, signal?: AbortSignal): Promise<T> {
     const endpoint = `${this.endpoint}/api/peer/${method}`
+    const envelope = {
+      type: 'client-request',
+      rpcId: `peer-${randomToken()}`,
+      method: `peer/${method}`,
+      // SRC-derived host descriptors name the business parameter `request`.
+      payload: { args: { request: args } },
+    }
+    const seal = this.options.seal
+    const path = new URL(endpoint).pathname
     let response: Response
     try {
-      response = await this.fetchImpl(endpoint, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...this.headers },
-        body: JSON.stringify({
-          type: 'client-request',
-          rpcId: `peer-${randomToken()}`,
-          method: `peer/${method}`,
-          // SRC-derived host descriptors name the business parameter `request`.
-          payload: { args: { request: args } },
-        }),
-        ...(signal === undefined ? {} : { signal }),
-      })
+      if (seal !== undefined) {
+        const authorization = this.headers.authorization ?? this.headers.Authorization
+        const sealed = buildSealedRequest({
+          pairId: seal.pairId,
+          sealKey: seal.sealKey,
+          ...(authorization === undefined ? {} : { authorization }),
+          envelope,
+          method: 'POST',
+          path,
+        })
+        const headers = { ...this.headers }
+        delete headers.authorization
+        delete headers.Authorization
+        response = await this.fetchImpl(endpoint, {
+          method: 'POST',
+          headers: { ...headers, ...sealed.headers },
+          body: sealed.body,
+          ...(signal === undefined ? {} : { signal }),
+        })
+      } else {
+        response = await this.fetchImpl(endpoint, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...this.headers },
+          body: JSON.stringify(envelope),
+          ...(signal === undefined ? {} : { signal }),
+        })
+      }
     } catch (error) {
       throw unreachable(this.endpoint, error)
     }
@@ -969,7 +996,10 @@ export class PeerClient {
       readonly result?: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }
     }
     try {
-      body = await response.json()
+      const raw: unknown = await response.json()
+      body = (seal === undefined
+        ? raw
+        : openSealedResponse(seal.pairId, seal.sealKey, 'POST', path, raw)) as typeof body
     } catch (error) {
       throw unreachable(this.endpoint, error)
     }

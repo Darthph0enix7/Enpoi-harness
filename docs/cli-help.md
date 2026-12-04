@@ -42,6 +42,8 @@ Open the terminal UI when run with no command. Commands:
   tailscale <command>   expose the Web UI over the tailnet: status (default),
   remote <command>      Connections remote switch: on, off, status
                         serve [--port N], stop, restart, repair, url
+  connections <command> pair devices: status, invite, join <code>, pending,
+                        accept <id>, deny <id>, list, remove <device>, rename <device> <name>, rekey <device>
   plugin --profile <name> <pnpm args...>
                         manage a profile's plugin dependencies
   -V, --version         print the version

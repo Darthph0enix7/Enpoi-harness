@@ -405,6 +405,8 @@ export interface Config {
   readonly pairingsPath?: string
   /** Created-session binding path; defaults to `~/.dsh/peer-state.json`. */
   readonly bindingsPath?: string
+  /** User-owned symmetric pair directory merged over the pairing file; defaults beside `pairingsPath`. */
+  readonly pairsDir?: string
   /** Orphan watchdog in milliseconds; defaults to 15 minutes. */
   readonly watchdogMs?: number
   /** Harness version reported by `peer.handshake`; defaults to the running package manifest version. */
@@ -523,6 +525,7 @@ export class PeerService extends TypertRemoteService {
     followOpenWindowMs: z.number().step(1).min(1).max(maxTimerDelayMs).default(followDefaults.followOpenWindowMs),
     pairingsPath: z.string(),
     bindingsPath: z.string(),
+    pairsDir: z.string(),
     watchdogMs: z.number().step(1).min(1).default(DEFAULT_WATCHDOG_MS),
     harnessVersion: z.string().default(DEFAULT_HARNESS_VERSION),
     schemaDigest: z.string().default(PEER_SCHEMA_DIGEST),
@@ -629,6 +632,7 @@ export class PeerService extends TypertRemoteService {
       followOpenWindowMs: config.followOpenWindowMs ?? followDefaults.followOpenWindowMs,
       pairingsPath: config.pairingsPath ?? DEFAULT_PAIRINGS_PATH,
       bindingsPath,
+      pairsDir: config.pairsDir ?? join(dirname(config.pairingsPath ?? DEFAULT_PAIRINGS_PATH), 'connections', 'pairs'),
       watchdogMs: config.watchdogMs ?? DEFAULT_WATCHDOG_MS,
       harnessVersion: config.harnessVersion ?? DEFAULT_HARNESS_VERSION,
       schemaDigest: config.schemaDigest ?? PEER_SCHEMA_DIGEST,
@@ -667,6 +671,7 @@ export class PeerService extends TypertRemoteService {
       // diagnostic and strips parser code frames before the message arrives.
       onConfigError: (message) => { ctx.logger.warn(`peer-api: pairings reload rejected; previous snapshot kept: ${message}`) },
       onWarning: (message) => { ctx.logger.warn(message) },
+      pairsDir: this.resolved.pairsDir,
     })
     this.receipts = new PeerReceiptStore(this.resolved.receiptsPath, this.resolved.receiptLimit)
     this.inputReceipts = new PeerInputReceiptStore(
@@ -1198,6 +1203,7 @@ export class PeerService extends TypertRemoteService {
       } else if (routingRequested) {
         await this.applySessionRouting(sessionId, request)
       }
+      // oxlint-disable-next-line typescript/no-unnecessary-condition -- create may return without an id at runtime
       if (sessionId === undefined) throw new RemoteError('gateway/internal', 'session creation returned no id', {})
       await this.applySessionOptions(sessionId, request)
     } catch (error) {
@@ -1320,7 +1326,7 @@ export class PeerService extends TypertRemoteService {
       } catch { return false }
     }
     if (latch === undefined || latch.latch !== 'idle'
-      || latch.activeDescendants !== 0 || latch.descendantsExact !== true) return false
+      || latch.activeDescendants !== 0 || !latch.descendantsExact) return false
     const jobs = this.ctx.get('jobs') as {
       list?: (caller: SessionId) => readonly { status: string }[]
     } | undefined
@@ -1328,6 +1334,7 @@ export class PeerService extends TypertRemoteService {
     try {
       const rows = jobs.list(sessionId)
       if (!Array.isArray(rows)) return false
+      // oxlint-disable-next-line typescript/no-unsafe-member-access -- jobs seam is untyped here
       if (rows.some(job => job.status === 'running' || job.status === 'stopping')) return false
     } catch { return false }
     const agent = this.ctx.agents.get(sessionId)
@@ -2092,7 +2099,7 @@ export class PeerService extends TypertRemoteService {
       }
     }
     if (request.planMode === true) {
-      const planRoot = ((this.ctx as unknown as Record<symbol, object | undefined>)[Context.root] ?? this.ctx) as object
+      const planRoot = (this.ctx as unknown as Record<symbol, object | undefined>)[Context.root] ?? this.ctx
       const planRegistry = (globalThis as Record<symbol, unknown>)[Symbol.for('dsh.plan-mode.controllers')] as
         | WeakMap<object, { set: (agent: Agent, active: boolean) => 'committed' | 'queued' | 'cancelled' | 'noop' }>
         | undefined
@@ -3328,6 +3335,7 @@ export class PeerService extends TypertRemoteService {
             return part.type === 'text' && typeof part.text === 'string' ? part.text : ''
           }).join('\n')
           if (text.trim() === '') continue
+          // oxlint-disable-next-line typescript/no-misused-spread -- intentional code-point clipping
           const points = [...text.replace(/\s+/gu, ' ').trim()]
           const clipped = points.length > maxChars
           texts.push({
@@ -3546,6 +3554,7 @@ export class PeerService extends TypertRemoteService {
     }
     const { resolved, auth } = this.authenticateTarget(request.target)
     return authenticatedContextStorage.run(auth, async () => {
+      // oxlint-disable-next-line typescript/no-deprecated -- wire compatibility
       const page = await this.ctx.sessionController.page({
         address: { kind: 'session', sessionId: resolved.sessionId },
         throughSeq: request.throughSeq,
@@ -4683,6 +4692,7 @@ function resolveCanonicalPath(targetPath: string): string {
 function validateSessionOptions(request: PeerCreateRequest): void {
   const groups = request.toolGroups
   if (groups !== undefined) {
+    // oxlint-disable-next-line typescript/no-unnecessary-condition -- wire value may be null despite the type
     if (typeof groups !== 'object' || groups === null || Array.isArray(groups)) {
       throw new RemoteError('gateway/bad-request', 'toolGroups must be an object', {})
     }

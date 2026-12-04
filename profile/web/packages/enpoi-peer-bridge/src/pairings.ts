@@ -16,9 +16,9 @@
  * @module dsh-enpoi-peer-bridge/pairings
  */
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 /**
  * Create-time session routing the caller forwards to the host.
@@ -46,6 +46,14 @@ export interface CallerPairing {
   readonly peer: string
   /** Base URL of the peer's HTTP surface, e.g. `https://host:8443`. */
   readonly endpoint?: string
+  /** Advertised endpoint list in failover order. */
+  readonly endpoints?: readonly string[]
+  /** Stable peer device id from a symmetric pair entry. */
+  readonly pairId?: string
+  /** This device's id, the sealed-request selector the peer knows. */
+  readonly localPairId?: string
+  /** Base64url AES key sealing plain-HTTP bodies for this pair. */
+  readonly sealKey?: string
   /** Host-role exposure (unused by the caller, kept for shared documents). */
   readonly exposure?: string
   /** Plaintext bearer credential sent when dialing `endpoint`; never logged or echoed. */
@@ -139,12 +147,54 @@ export function readPairingDocument(path: string): PairingDocument {
     )
   }
   const stripped = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw
-  return parsePairingDocument(stripped, path)
+  return mergePairDirectory(parsePairingDocument(stripped, path), dirname(path))
 }
 
-/** Caller-role entries only: those that can be dialed (endpoint + peer). */
+/**
+ * Merge user-owned pair entries over the fleet document. The pair directory
+ * sits beside `pairings.yaml` and is never written by the generator.
+ * @param document - fleet document (or an empty shape when absent).
+ * @param baseDir - directory containing `pairings.yaml` and `connections/pairs`.
+ * @returns the document plus pair entries; pair entries win by alias.
+ */
+function mergePairDirectory(document: PairingDocument, baseDir: string): PairingDocument {
+  const dir = process.env.DSH_CONNECTIONS_PAIRS_DIR ?? join(baseDir, 'connections', 'pairs')
+  let files: string[] = []
+  try {
+    files = readdirSync(dir).filter(name => name.endsWith('.yaml') && !name.startsWith('.')).sort()
+  } catch {
+    return document
+  }
+  const entries: CallerPairing[] = []
+  for (const file of files) {
+    try {
+      const raw = readFileSync(join(dir, file), 'utf8')
+      const parsed = parsePairingDocument(raw, join(dir, file))
+      entries.push(...parsed.pairings)
+    } catch {
+      // A half-written pair file is skipped; the host loader reports it.
+    }
+  }
+  if (entries.length === 0) return document
+  const pairAliases = new Set(entries.map(entry => entry.alias))
+  const pairPeers = new Set(entries.map(entry => entry.peer))
+  const fleet = document.pairings.filter(entry => !pairAliases.has(entry.alias) && !pairPeers.has(entry.peer))
+  return { ...document, pairings: [...fleet, ...entries] }
+}
+
+/**
+ * Caller-role entries only: those with a dialable URL. A pair entry carries an
+ * ordered `endpoints` list; the first URL is the initial dial target and the
+ * caller falls through the rest on `peer/target-unreachable`.
+ */
 export function callerPairings(document: PairingDocument): readonly DialablePairing[] {
-  return document.pairings.filter((pairing): pairing is DialablePairing => pairing.endpoint !== undefined)
+  const out: DialablePairing[] = []
+  for (const pairing of document.pairings) {
+    const endpoint = pairing.endpoints?.[0] ?? pairing.endpoint
+    if (endpoint === undefined) continue
+    out.push({ ...pairing, endpoint })
+  }
+  return out
 }
 
 /**
@@ -205,6 +255,17 @@ function parseEntry(entry: Record<string, unknown>, subject: string): CallerPair
   if (endpoint !== undefined && !/^https?:\/\//u.test(endpoint)) {
     throw new PairingDocumentError(`${subject}: endpoint must be an http(s) URL (received ${JSON.stringify(endpoint)})`, 1)
   }
+  const endpoints = Array.isArray(entry.endpoints)
+    ? entry.endpoints.map((value, index) => {
+      if (typeof value !== 'string' || !/^https?:\/\//u.test(value)) {
+        throw new PairingDocumentError(`${subject}: endpoints[${String(index)}] must be an http(s) URL`, 1)
+      }
+      return value
+    })
+    : undefined
+  const pairId = typeof entry.pairId === 'string' && entry.pairId !== '' ? entry.pairId : undefined
+  const localPairId = typeof entry.localPairId === 'string' && entry.localPairId !== '' ? entry.localPairId : undefined
+  const sealKey = typeof entry.sealKey === 'string' && entry.sealKey !== '' ? entry.sealKey : undefined
   const optionalString = (key: string): string | undefined => {
     const value = entry[key]
     if (value === undefined || value === null) return undefined
@@ -235,6 +296,10 @@ function parseEntry(entry: Record<string, unknown>, subject: string): CallerPair
     alias,
     peer,
     ...(endpoint === undefined ? {} : { endpoint }),
+    ...(endpoints === undefined ? {} : { endpoints }),
+    ...(pairId === undefined ? {} : { pairId }),
+    ...(localPairId === undefined ? {} : { localPairId }),
+    ...(sealKey === undefined ? {} : { sealKey }),
     ...(exposure === undefined ? {} : { exposure }),
     ...(outboundToken === undefined ? {} : { outboundToken }),
     ...(remoteSessionId === undefined ? {} : { remoteSessionId }),

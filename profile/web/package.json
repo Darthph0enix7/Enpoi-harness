@@ -42,7 +42,8 @@
     "dsh-enpoi-commandcode-provider": "workspace:*",
     "dsh-enpoi-peer-carrier": "workspace:*",
     "dsh-enpoi-peer-identity": "workspace:*",
-    "dsh-enpoi-worker-app": "workspace:*"
+    "dsh-enpoi-worker-app": "workspace:*",
+    "dsh-enpoi-connections": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^26.3.0",
@@ -76,6 +77,7 @@
         "dsh-enpoi-model-chains",
         "dsh-enpoi-catalog-rules",
         "dsh-enpoi-custom-tools",
+        "dsh-enpoi-connections",
         "dsh-enpoi-peer-bridge",
         "dsh-enpoi-peer-routing",
         "dsh-enpoi-role-registry",
