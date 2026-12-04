@@ -71,6 +71,13 @@ interface ServiceInvocation {
   args: string[]
 }
 
+/** Tailnet exposure management (fork): status, serve, stop, restart/repair, url. */
+interface TailscaleInvocation {
+  mode: 'tailscale'
+  /** Raw `dsh tailscale` arguments, verbatim; parsed by the tailscale command itself. */
+  args: string[]
+}
+
 /** The resolved `dsh` invocation. Help, version, and errors exit inside {@link parseDshArgs}. */
 export type DshInvocation =
   | ProfileInvocation
@@ -79,6 +86,7 @@ export type DshInvocation =
   | PluginInvocation
   | RestartInvocation
   | ServiceInvocation
+  | TailscaleInvocation
 
 /** Launcher flags for profile boot and configuration dumps. */
 interface BootOptions {
@@ -106,22 +114,61 @@ function rejectElectronProfile(program: Command, profile: string): void {
   }
 }
 
-/** The launcher's own help text; each app prints its own. */
-const HELP_EXAMPLES = `
+/**
+ * The launcher's own command overview, printed by `dsh -h`, `dsh --help`, and
+ * `dsh help`. Every listed command is implemented by this release; the
+ * advanced section is deliberately short because the profile apps print their
+ * own help (`dsh web --help`).
+ */
+export const LAUNCHER_HELP = `Usage: dsh [command] [options] [app-args...]
+
+Open the terminal UI when run with no command. Commands:
+
+  tui                   open the terminal UI (default for a bare \`dsh\`)
+  web                   attach to the Web UI, or start/open it (\`dsh web --help\` for options)
+  headless <task...>    answer one task, print the result, and exit
+  <profile>             boot another profile (e.g. sdk, acp, rescue); \`--profile <name>\`
+  update                update this install to the newest published release
+  doctor                print system diagnostics
+  repair [--check]      verify the install and fix safe breaks
+  uninstall [--purge]   remove the install (keeps data unless --purge)
+  clean                 remove failed builds and temporary staging files
+  service <command>     manage the background Web service (install, uninstall,
+                        start, stop, restart, status, logs); \`dsh service help\`
+  restart <command>     restart the Web service safely (--after-turn, --now, --cancel)
+  tailscale <command>   expose the Web UI over the tailnet: status (default),
+                        serve [--port N], stop, restart, repair, url
+  plugin --profile <name> <pnpm args...>
+                        manage a profile's plugin dependencies
+  -V, --version         print the version
+  -h, --help            print this help
+
+Advanced:
+  --profile <name>                 profile under $DSH_HOME/profiles to boot
+  --from-default-profile <name>    recreate a profile from a shipped template
+  --patch <path>                   extra patch-list overlay (repeatable)
+  --dump-config | --dump-default-config | --dump-config-schema
+                                   print a profile tree or schema without booting
+
+Environment:
+  DSH_HOME              harness home (default: $HOME/.dsh)
+  DSH_TAILNET_PORT      tailnet HTTPS port owned by \`dsh tailscale serve\` (default 8443)
+
 Examples:
-  dsh web                                   boot the web profile (same as: dsh --profile web)
-  dsh rescue --from-default-profile web
-                                            recreate rescue from the shipped web template, then boot it
-  dsh headless "run the tests"              answer one task, print the result, and exit
-  dsh tui --patch ./extra.yml               boot a custom profile with one extra overlay
-  dsh tui --resume <session>                arguments after the launcher flags reach the app
-  dsh web --help                            the web app's own flags and help
-  dsh plugin --profile tui add <package>    install a plugin into the tui profile
-  dsh restart --after-turn                  restart the web service once all sessions go idle (bounded)
-  dsh restart --now                         restart the web service detached, right now
-  dsh service install                       install + start the background web service (login persistence)
-  dsh service status                        show the service state and the running URL
+  dsh                                   open the terminal UI
+  dsh web                               attach to (or start and open) the Web UI
+  dsh headless "run the tests"          one task, then exit
+  dsh tui --resume <session>            arguments after launcher flags reach the app
+  dsh web --help                        the web app's own flags and help
+  dsh tailscale serve                   expose the Web UI on this tailnet
+  dsh service install                   install + start the background web service
+  dsh update                            update to the newest published release
 `
+
+/** Print the launcher help to a sink. */
+export function printLauncherHelp(stdout: { write: (chunk: string) => unknown }): void {
+  stdout.write(LAUNCHER_HELP)
+}
 
 /**
  * Resolve a boot or dump invocation from the launcher flags and the leftover
@@ -169,6 +216,11 @@ function resolveBoot(program: Command, profile: string, options: BootOptions, ar
  */
 export function parseDshArgs(argv: readonly string[], version: string, manageDesktopProfile = false): DshInvocation {
   const first = argv[0]
+  // Fork: a bare `dsh` opens the terminal UI (equivalent to `dsh tui`). The
+  // caller decides whether a non-TTY invocation should print help instead.
+  if (argv.length === 0) {
+    return { mode: 'profile', profile: 'tui', patches: [], args: [] }
+  }
   let resolved: DshInvocation | undefined
   // Annotated, not inferred: the actions below call back into `program`, and an
   // inferred type would be circular through its own chain.
@@ -176,9 +228,8 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
   program
     .name('dsh')
     .version(version, '-V, --version', 'output the version number')
-    .usage('[--profile] <name> [options] [app-args...]\n       dsh plugin --profile <name> <pnpm-args...>\n       dsh restart [--after-turn | --now | --cancel]\n       dsh service <install | uninstall | start | stop | restart | status | logs> [--force]')
+    .usage('[command] [options] [app-args...]')
     .description('dsh: boot an Enpoi Harness profile — an ordered stack of plugin-bundle patch layers under your own overrides.')
-    .addHelpText('after', HELP_EXAMPLES)
     .exitOverride()
     // The launcher's flags come first and end at the first token it does not
     // know; everything from there on belongs to the booted app, including
@@ -199,7 +250,6 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
       // With the app owning -h, the launcher's own help is what a bare
       // `dsh -h` (no profile to hand it to) must print.
       if (options.profile === undefined) {
-        if (args.some(argument => argument === '-h' || argument === '--help')) program.help()
         program.error('error: --profile <name> is required')
       }
       const profile = options.profile
@@ -207,6 +257,12 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
       rejectElectronProfile(program, profile)
       resolved = resolveBoot(program, profile, options, args)
     })
+
+  // Fork: a clean top-level command overview for `dsh help` / `dsh -h` / `dsh --help`.
+  if (first === 'help' || first === '-h' || first === '--help') {
+    printLauncherHelp(process.stdout)
+    return process.exit(0)
+  }
 
   if (first === 'plugin') {
     const plugin = program.command('plugin').description('manage a profile\'s plugins by forwarding the remaining arguments to pnpm in the profile directory')
@@ -233,6 +289,9 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
   // Fork: service management never boots a profile either; the command owns
   // its parser, its per-platform unit templates, and its exit code.
   if (first === 'service') return { mode: 'service', args: argv.slice(1) }
+
+  // Fork: tailnet exposure is managed explicitly, never by install/update.
+  if (first === 'tailscale') return { mode: 'tailscale', args: argv.slice(1) }
 
   try {
     const expanded = first !== undefined && !first.startsWith('-') && first !== 'plugin'

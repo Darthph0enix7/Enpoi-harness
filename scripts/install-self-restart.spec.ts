@@ -679,7 +679,7 @@ describe('update wiring and the non-session path', () => {
     expect(install).toContain(directRestart)
     expect(install).toMatch(/if \[ "\$deferred_restart" = 0 \]; then\n(?:.*\n)*?    restart_service\n/)
     // The durable sequence keeps its exact order for the direct path.
-    expect(install).toMatch(/\n  ensure_service\n  ensure_tailnet_exposure\n  substep_info "backfill:[^\n]*\n  run_backfill\n/)
+    expect(install).toMatch(/\n  ensure_service\n  substep_info "backfill:[^\n]*\n  run_backfill\n/)
     // The delegated restart is the last action, after the result is reported.
     const delegatedRestart = [
       'print_summary update',

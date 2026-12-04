@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { getDshRuntimeVersion, loadLayeredEnv, StartupError } from '@deepseek-ai/dsh-app-boot'
 import { resolveCliHome } from './version-identity.ts'
-import { parseDshArgs } from './args.ts'
+import { parseDshArgs, printLauncherHelp } from './args.ts'
 import { reportStartupFailure } from './startup-diagnostics.ts'
 import { resolveDshVersionLine } from './version-identity.ts'
 import type { RunProfileOptions } from './profile-boot.ts'
@@ -47,6 +47,12 @@ async function runDoctor(args: readonly string[]): Promise<never> {
 export async function runCli(options: RunCliOptions = {}): Promise<void> {
   const [command, ...commandArgs] = process.argv.slice(2)
   if (command === 'doctor') await runDoctor(commandArgs)
+  // A bare `dsh` opens the TUI on an interactive terminal; a pipe or
+  // non-interactive context gets the command overview instead of hanging.
+  if (command === undefined && process.stdout.isTTY !== true) {
+    printLauncherHelp(process.stdout)
+    return
+  }
   const version = getDshRuntimeVersion()
   const { manageDesktopProfile, ...profileOptions } = options
   // The launcher flag prints the installed release identity; the package
@@ -55,9 +61,9 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
 
   switch (invocation.mode) {
     case 'profile': {
-      // `dsh tui` opens the vendored ENPOI Harness TUI, the only terminal
-      // surface in this release.
-      if (process.argv[2] === 'tui' && invocation.profile === 'tui' && invocation.patches.length === 0 && invocation.fromDefaultProfile === undefined) {
+      // `dsh` and `dsh tui` open the vendored ENPOI Harness TUI, the only
+      // terminal surface in this release.
+      if (invocation.profile === 'tui' && invocation.patches.length === 0 && invocation.fromDefaultProfile === undefined) {
         const { runEnpoiTui } = await import('./enpoi-tui.ts')
         process.exit(await runEnpoiTui(invocation.args))
       }
@@ -101,6 +107,11 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
     case 'service': {
       const { runService } = await import('./service.ts')
       process.exit(await runService(invocation.args))
+      break
+    }
+    case 'tailscale': {
+      const { runTailscale } = await import('./tailscale.ts')
+      process.exit(await runTailscale(invocation.args))
       break
     }
     case 'dump-config': {

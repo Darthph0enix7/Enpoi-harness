@@ -34,12 +34,11 @@
 #   6. seeds $DSH_HOME from the shipped templates (initProfile path), installs
 #      the `dsh` shim into ~/.local/bin, and prints the PATH line (only writes
 #      the shell rc when --write-rc is given);
-#   7. exposes the web service to the machine's tailnet when a Tailscale IPv4
-#      exists (a 100.64.0.0/10 address): claims the tailnet HTTPS port
-#      (DSH_TAILNET_PORT, default 8443) for http://127.0.0.1:3080, adds
-#      --trusted-host for the tailnet IP, hostname, and MagicDNS FQDN to the
-#      managed service, and installs a dsh-tailnet forwarder (socat on Linux,
-#      `tailscale serve` on macOS); DSH_NO_TAILNET=1 opts out.
+#   7. never configures tailnet exposure on its own. `dsh tailscale serve` is
+#      the explicit opt-in that claims DSH_TAILNET_PORT, adds the trusted hosts
+#      to the service unit, reloads it, and verifies the tailnet URL. An
+#      existing serve mapping or trusted-host set is left untouched by install
+#      and update.
 #
 # Update is the same engine via `--update` (delegated by `dsh update`):
 #   fetch -> install (prebuilt; an explicit --source/--no-prebuilt request
@@ -830,9 +829,9 @@ Options:
                       (default: auto-detected only when it references --prefix)
   --no-service        do not install or start a background service unit
                       (updates still restart a unit already referencing --prefix)
-  --no-tailnet        do not configure tailnet peer exposure (the dsh-tailnet
-                      forwarder, the tailnet HTTPS port claim, and the web
-                      service's --trusted-host flags; also DSH_NO_TAILNET=1)
+  --no-tailnet        accepted for compatibility; install and update never
+                      configure tailnet exposure (run `dsh tailscale serve` to
+                      opt in; also DSH_NO_TAILNET=1)
   --no-prebuilt       explicit source build: skip the verified prebuilt
                       download from the newest published release and build the
                       channel archive (also DSH_NO_PREBUILT=1)
@@ -916,11 +915,10 @@ Environment:
                                      display exists); default 127.0.0.1:3080
   DSH_NO_OPEN                        same as --no-open
   DSH_NO_SERVICE                     same as --no-service
-  DSH_NO_TAILNET                     same as --no-tailnet
-  DSH_TAILNET_IP                     override the derived tailnet IPv4 (the
-                                     first 100.64.0.0/10 host address otherwise)
-  DSH_TAILNET_PORT                   tailnet HTTPS port the harness owns
-                                     (default 8443)
+  DSH_NO_TAILNET                     accepted for compatibility (tailnet
+                                     exposure is opt-in via `dsh tailscale serve`)
+  DSH_TAILNET_PORT                   tailnet HTTPS port `dsh tailscale serve`
+                                     claims (default 8443)
   DSH_NO_PREBUILT                    same as --no-prebuilt
   SOURCE                             same as --source (explicit source build;
                                      default is the newest published release)
@@ -5326,30 +5324,120 @@ refresh_service_runtime() {
   return 0
 }
 
+# Bring an existing unit in line with the plist/unit file on disk, start it,
+# and require a real HTTP answer. A unit that is merely "installed" is not
+# health: the macOS incident left a stale com.enpoi.dsh-web loaded while the
+# fresh plist was ignored, and the installer still printed success.
+#
+# Returns 0 serving, 2 written-but-not-startable because there is no GUI login
+# session (headless/SSH-only Mac; it starts at the next login), 1 failed.
+ensure_service_loaded() { # [health-timeout]
+  local unit="${SERVICE_UNIT:-}" timeout="${1:-${DSH_HEALTH_TIMEOUT:-60}}" rc plist
+  [ -n "$unit" ] || return 0
+  case "$OS" in
+    linux)
+      systemctl --user daemon-reload >/dev/null 2>&1 \
+        || warn "service: systemctl --user daemon-reload failed"
+      systemctl --user enable "$unit" >/dev/null 2>&1 || true
+      if ! unit_is_active "$unit" || ! systemd_verify_execstart "$unit"; then
+        substep_info "service: reloading $unit (inactive or stale definition)"
+        systemctl --user reset-failed "$unit" >/dev/null 2>&1 || true
+        systemctl --user restart "$unit" >/dev/null 2>&1 \
+          || warn "service: systemctl --user restart $unit failed"
+      fi
+      ;;
+    darwin)
+      plist="$HOME/Library/LaunchAgents/$unit.plist"
+      if [ ! -f "$plist" ]; then
+        if launchctl print "gui/$(id -u)/$unit" >/dev/null 2>&1; then
+          launchctl kickstart -k "gui/$(id -u)/$unit" >/dev/null 2>&1 || true
+        else
+          warn "service: $unit is not loaded and $plist does not exist; run 'dsh service install'"
+          return 1
+        fi
+      elif ! launchagent_verify "$unit" "$plist"; then
+        substep_info "service: reloading $unit (loaded job differs from the plist)"
+        launchagent_reload "$unit" "$plist"
+        rc=$?
+        case "$rc" in
+          0) launchagent_verify "$unit" "$plist" || launchagent_reload "$unit" "$plist" >/dev/null 2>&1 || true;;
+          2) return 2;;
+          *) warn "service: launchctl bootstrap gui/$(id -u) '$plist' failed"; return 1;;
+        esac
+      elif ! launchctl print "gui/$(id -u)/$unit" >/dev/null 2>&1; then
+        launchagent_reload "$unit" "$plist"
+        rc=$?
+        [ "$rc" = 2 ] && return 2
+        [ "$rc" = 0 ] || { warn "service: could not load $unit"; return 1; }
+      else
+        launchctl kickstart -k "gui/$(id -u)/$unit" >/dev/null 2>&1 || true
+      fi
+      ;;
+    *) return 1;;
+  esac
+  if [ "${DSH_HEALTH_SKIP_HTTP:-0}" = 1 ]; then return 0; fi
+  web_health_probe "$timeout"
+  rc=$?
+  case "$rc" in
+    0) return 0;;
+    2) substep_info "service: curl is unavailable; liveness could not be probed"; return 0;;
+  esac
+  warn "service: $unit is loaded but the Web UI did not answer; retrying once"
+  case "$OS" in
+    linux)
+      systemctl --user daemon-reload >/dev/null 2>&1 || true
+      systemctl --user restart "$unit" >/dev/null 2>&1 || true
+      ;;
+    darwin)
+      plist="$HOME/Library/LaunchAgents/$unit.plist"
+      [ -f "$plist" ] && launchagent_reload "$unit" "$plist" >/dev/null 2>&1 || true
+      ;;
+  esac
+  web_health_probe "$timeout"
+  rc=$?
+  if [ "$rc" = 0 ] || [ "$rc" = 2 ]; then return 0; fi
+  warn "service: FAIL — $unit did not serve the Web UI on 127.0.0.1:$(web_listen_port) after a reload"
+  web_log_tail 30
+  return 1
+}
+
 ensure_service() {
   if [ "${SERVICE_INSTALL:-1}" != 1 ] || [ "${DSH_NO_SERVICE:-0}" = 1 ]; then
     log "service: install disabled; leaving any existing unit untouched"
     return 0
   fi
-  local cli="$HARNESS/apps/cli/lib/bin.js" out
+  local cli="$HARNESS/apps/cli/lib/bin.js" out rc
   if [ -n "$SERVICE_UNIT" ] && service_unit_present "$SERVICE_UNIT"; then
     refresh_service_runtime
-    log "service: unit $SERVICE_UNIT already installed"
-    return 0
+    log "service: unit $SERVICE_UNIT already installed; ensuring it is loaded with the current definition"
+    ensure_service_loaded
+    rc=$?
+    case "$rc" in
+      0) substep_ok "Background service verified serving${SERVICE_UNIT:+ ($SERVICE_UNIT)}"; return 0;;
+      2) substep_info "Background service written${SERVICE_UNIT:+ ($SERVICE_UNIT)}; it starts at the next desktop login (no GUI session)"; return 0;;
+      *) return 1;;
+    esac
   fi
   [ -f "$cli" ] || { warn "service: no CLI at $cli; skipping service install"; return 0; }
   log "service: installing the background web service (login persistence)"
   if out="$("$NODE" "$cli" service install 2>&1)"; then
     SERVICE_UNIT="$(json_field "$PREFIX/harness/install-state.json" serviceUnit)"
-    # The CLI reports its own start outcome ("installed and started" vs
-    # "installed" for --no-start); repeat "and started" only when the CLI did,
-    # so an exit 0 that did not start the unit is never reported as started.
     case "$out" in
       *"installed and started"*) substep_ok "Background service installed and started${SERVICE_UNIT:+ ($SERVICE_UNIT)}";;
       *) substep_ok "Background service installed${SERVICE_UNIT:+ ($SERVICE_UNIT)} (not started; run 'dsh service start')";;
     esac
+    # Even a just-installed unit must prove it serves: a stale loaded job on
+    # macOS made `service install` exit 0 while the Web was down.
+    ensure_service_loaded
+    rc=$?
+    case "$rc" in
+      0) return 0;;
+      2) substep_info "Background service written; it starts at the next desktop login (no GUI session)"; return 0;;
+      *) return 1;;
+    esac
   else
     warn "service: install failed ($(printf '%s' "$out" | tail -n 1)); run 'dsh service install' manually"
+    return 1
   fi
   return 0
 }
@@ -6635,58 +6723,97 @@ maybe_open_browser_when_up() { # url
   return 0
 }
 
-box_row() {
-  local content="$1" color="${2:-}"
-  local stripped
-  stripped="$(printf '%s' "$content" | sed -E 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
-  local len=${#stripped}
-  local pad=$(( 59 - len ))
-  [ "$pad" -ge 0 ] || pad=0
-  local spaces=""
-  if [ "$pad" -gt 0 ]; then
-    spaces="$(printf '%*s' "$pad" '')"
+# One consistent box width for the banner and the end summary. Box rows are
+# built from visible length, so colour never shifts the right border.
+BOX_WIDTH=76
+
+box_rule_chars() { # -> BOX_WIDTH copies of the light horizontal rule
+  local i=0 line=""
+  while [ "$i" -lt "$BOX_WIDTH" ]; do
+    line="${line}─"
+    i=$((i + 1))
+  done
+  printf '%s' "$line"
+}
+
+box_rule() { # top|bottom
+  local line
+  line="$(box_rule_chars)"
+  if [ "$1" = top ]; then
+    say "  ${C_BOLD}╭${line}╮${C_RESET}"
+  else
+    say "  ${C_BOLD}╰${line}╯${C_RESET}"
   fi
-  say "${color}${C_BOLD}│${C_RESET} ${content}${spaces} ${color}${C_BOLD}│${C_RESET}"
+}
+
+box_row() { # content [colour]
+  local content="$1" color="${2:-}" stripped pad spaces
+  stripped="$(printf '%s' "$content" | sed -E 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
+  pad=$(( BOX_WIDTH - 2 - ${#stripped} ))
+  [ "$pad" -ge 0 ] || pad=0
+  spaces="$(printf '%*s' "$pad" '')"
+  say "  ${color}${C_BOLD}│${C_RESET} ${content}${spaces} ${color}${C_BOLD}│${C_RESET}"
 }
 
 print_banner() {
   [ "$QUIET" = 1 ] && return 0
   [ "$JSON_OUT" = 1 ] && return 0
-  say "${C_BOLD}╭─────────────────────────────────────────────────────────────╮${C_RESET}"
-  box_row "  ${C_CYAN}${C_BOLD}Enpoi Harness${C_RESET} — System Installer" "${C_BOLD}"
+  box_rule top
+  box_row "  ${C_CYAN}${C_BOLD}Enpoi Harness${C_RESET} ${C_DIM}—${C_RESET} ${C_BOLD}$1${C_RESET}" "${C_BOLD}"
   box_row "  ${C_DIM}Channel: ${CHANNEL:-stable}${C_RESET}" "${C_BOLD}"
-  say "${C_BOLD}╰─────────────────────────────────────────────────────────────╯${C_RESET}"
+  box_rule bottom
+}
+
+# The tailnet URL recorded by `dsh tailscale serve`, empty when not enabled.
+tailnet_url_from_state() {
+  local state="$PREFIX/harness/install-state.json" url
+  [ -f "$state" ] || return 0
+  grep -q '"enabled": true' "$state" 2>/dev/null || return 0
+  url="$(sed -n 's/.*"url": "\([^"]*\)".*/\1/p' "$state" | head -n 1)"
+  printf '%s' "$url"
 }
 
 print_summary() { # action
-  local action="$1" url overlay
+  local action="$1" url tailnet_url overlay action_past
   url="$(web_url)"
+  tailnet_url="$(tailnet_url_from_state)"
   overlay="$PROFILE_DIR/device-patches/$(host_short_name)"
-  local action_past
   case "$action" in
     update) action_past="updated" ;;
     *) action_past="${action}ed" ;;
   esac
+  [ "$JSON_OUT" = 1 ] && return 0
   say ""
-  say "${C_GREEN}${C_BOLD}╭─────────────────────────────────────────────────────────────╮${C_RESET}"
+  say "  ${C_GREEN}${C_BOLD}╭$(box_rule_chars)╮${C_RESET}"
   box_row "  ${C_BOLD}Enpoi Harness successfully ${action_past}!${C_RESET}" "${C_GREEN}"
   box_row "" "${C_GREEN}"
   box_row "  ${C_BOLD}Version:${C_RESET}   ${VERSION} (${CHANNEL:-stable})" "${C_GREEN}"
   box_row "  ${C_BOLD}Location:${C_RESET}  ${PREFIX}" "${C_GREEN}"
-  box_row "  ${C_BOLD}Commands:${C_RESET}  dsh, ds" "${C_GREEN}"
-  box_row "  ${C_BOLD}Duration:${C_RESET}  $(elapsed_human)" "${C_GREEN}"
+  box_row "" "${C_GREEN}"
+  box_row "  ${C_BOLD}Web:${C_RESET}       ${C_CYAN}${url}${C_RESET}" "${C_GREEN}"
+  if [ -n "$tailnet_url" ]; then
+    box_row "  ${C_BOLD}Tailnet:${C_RESET}   ${C_CYAN}${tailnet_url}${C_RESET}" "${C_GREEN}"
+  else
+    box_row "  ${C_BOLD}Tailnet:${C_RESET}   ${C_DIM}not enabled — run ${C_RESET}dsh tailscale serve" "${C_GREEN}"
+  fi
+  box_row "  ${C_BOLD}Terminal:${C_RESET}  dsh (or dsh tui) opens the terminal UI" "${C_GREEN}"
+  box_row "" "${C_GREEN}"
+  box_row "  ${C_BOLD}Commands:${C_RESET}" "${C_GREEN}"
+  box_row "    ${C_CYAN}dsh${C_RESET}                    terminal UI" "${C_GREEN}"
+  box_row "    ${C_CYAN}dsh web${C_RESET}                open or attach to the Web UI" "${C_GREEN}"
+  box_row "    ${C_CYAN}dsh update${C_RESET}             update to the newest release" "${C_GREEN}"
+  box_row "    ${C_CYAN}dsh doctor${C_RESET}             system diagnostics" "${C_GREEN}"
+  box_row "    ${C_CYAN}dsh tailscale serve${C_RESET}    expose the Web UI on this tailnet" "${C_GREEN}"
+  box_row "    ${C_CYAN}dsh -h${C_RESET}                 all commands and options" "${C_GREEN}"
   if [ -n "$MIGRATION_FAILURES" ]; then
+    box_row "" "${C_YELLOW}"
     box_row "  ${C_YELLOW}Migrations:${C_RESET} $MIGRATION_FAILURES (failed-open; see log)" "${C_YELLOW}"
   fi
   if [ -n "$LOG_FILE" ] && [ -f "$LOG_FILE" ] && [ "$LOG_FILE" != "/dev/null" ]; then
+    box_row "" "${C_GREEN}"
     box_row "  ${C_BOLD}Log:${C_RESET}       ${LOG_FILE}" "${C_GREEN}"
   fi
-  box_row "" "${C_GREEN}"
-  box_row "  ${C_BOLD}Quick Start:${C_RESET}" "${C_GREEN}"
-  box_row "    ${C_CYAN}dsh web${C_RESET}      Start the local web UI" "${C_GREEN}"
-  box_row "    ${C_CYAN}dsh doctor${C_RESET}   Check system diagnostics" "${C_GREEN}"
-  box_row "    ${C_CYAN}dsh update${C_RESET}   Update harness to latest version" "${C_GREEN}"
-  say "${C_GREEN}${C_BOLD}╰─────────────────────────────────────────────────────────────╯${C_RESET}"
+  say "  ${C_GREEN}${C_BOLD}╰$(box_rule_chars)╯${C_RESET}"
   say ""
   case ":$PATH:" in
     *":${BIN_DIR}:"*) :;;
@@ -6731,17 +6858,7 @@ dry_run_plan() {
   say "             -> shim $BIN_DIR/dsh -> install-state.json"
   [ "$WRITE_RC" = 1 ] && say "  rc:        would add the PATH line to the detected shell's startup files (bash/zsh/fish)"
   [ "$UPDATE_MODE" = 1 ] && say "  update:    migrations -> switch current -> service (if unit) -> backfill (if present) -> self-check -> rollback on failure"
-  if tailnet_opt_out; then
-    say "  tailnet:   disabled (--no-tailnet / DSH_NO_TAILNET=1)"
-  else
-    local tailnet_hint
-    tailnet_hint="$(tailnet_ipv4)"
-    if [ -n "$tailnet_hint" ]; then
-      say "  tailnet:   would expose $tailnet_hint:3080 -> 127.0.0.1:3080 (trusted-host flags + forwarder) and claim HTTPS :$(tailnet_https_port) for the web service"
-    else
-      say "  tailnet:   no 100.64.0.0/10 interface; peer exposure would be skipped"
-    fi
-  fi
+  say "  tailnet:   not configured by install/update (explicit opt-in: dsh tailscale serve)"
 }
 
 # ── Update inspection (read-only, `--update --dry-run` only) ────────────────
@@ -8219,7 +8336,7 @@ do_install() {
   # refuses with a clear message instead of racing.
   INSTALL_LOCK=1
   acquire_update_lock
-  print_banner
+  print_banner "System Installer"
 
   step "Detecting platform & environment"
   sudo_trap
@@ -8307,8 +8424,10 @@ do_install() {
   fi
   substep_ok "System self-check passed"
 
-  ensure_service
-  ensure_tailnet_exposure
+  if ! ensure_service; then
+    emit_json install 0
+    die "the background Web service is not serving; see the log above and run 'dsh service status' (Linux: systemctl --user status; macOS: launchctl print)"
+  fi
   write_state || warn "could not record the service unit in install-state.json"
   print_summary install
   maybe_open_browser_when_up "$(web_url)"
@@ -9676,6 +9795,7 @@ do_update() {
   acquire_update_lock
   if [ "$DRY_RUN" != 1 ]; then refuse_interrupted_staged_rollback; fi
   detect_os_arch
+  print_banner "System Updater"
   # Marker for attach/cancel; --dry-run writes nothing, so it never marks.
   if [ "${DRY_RUN:-0}" != 1 ]; then
     if [ "$UPDATE_PREPARE" = 1 ]; then
@@ -9998,7 +10118,6 @@ do_update() {
       exit 1
     fi
     ensure_service
-    ensure_tailnet_exposure
     step "switch, service and backfill: $VERSION already active"
     substep_info "switch: nothing to switch — $VERSION is already current"
     step "self-check"
@@ -10267,7 +10386,6 @@ do_update() {
   # delegates the restart only after the result is reported, so the caller
   # always receives it. A plain out-of-session `dsh update` restarts as before.
   ensure_service
-  ensure_tailnet_exposure
   substep_info "backfill: projection status and run"
   run_backfill
   # Restart AFTER the backfill: a service reboot mid-backfill produced a
@@ -11249,12 +11367,65 @@ unit_belongs() { # unit -> 0 when it references this install prefix
   return 1
 }
 
+# Remove the installer's PATH marker block (marker line + the one line it
+# guards) from every startup file write_rc may have touched. The block is the
+# only thing the installer adds; the rest of the user's rc is preserved byte for
+# byte. Missing files are skipped, never created.
+uninstall_rc_lines() {
+  local f marker="# dsh installer" tmp
+  for f in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" \
+    "${ZDOTDIR:-$HOME}/.zshrc" "${ZDOTDIR:-$HOME}/.zprofile" \
+    "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"; do
+    [ -f "$f" ] || continue
+    grep -qF "$marker" "$f" 2>/dev/null || continue
+    if [ "$DRY_RUN" = 1 ]; then
+      say "  would remove the dsh PATH block from: $f"
+      continue
+    fi
+    tmp="$f.dsh-uninstall.$$"
+    awk -v marker="$marker" '
+      $0 == marker { skip = 1; next }
+      skip == 1 { skip = 0; next }
+      { print }
+    ' "$f" > "$tmp" 2>/dev/null || { rm -f "$tmp"; warn "could not rewrite $f"; continue; }
+    if mv "$tmp" "$f"; then log "removed the dsh PATH block from $f"; else rm -f "$tmp"; warn "could not update $f"; fi
+  done
+}
+
+# Remove the tailnet serve mapping recorded by `dsh tailscale serve`, and only
+# that mapping. The tailscale binary is optional: without it the recorded state
+# is still cleared so a later serve does not think it is active.
+uninstall_tailnet_serve() {
+  local state="$PREFIX/harness/install-state.json" port bin=""
+  [ -f "$state" ] || return 0
+  grep -q '"enabled": true' "$state" 2>/dev/null || return 0
+  port="$(sed -n 's/.*"httpsPort": \([0-9][0-9]*\).*/\1/p' "$state" | head -n 1)"
+  case "$port" in ''|*[!0-9]*) port="${DSH_TAILNET_PORT:-8443}";; esac
+  if command -v tailscale >/dev/null 2>&1; then
+    bin="$(command -v tailscale)"
+  elif [ -x "/Applications/Tailscale.app/Contents/MacOS/Tailscale" ]; then
+    bin="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+  fi
+  if [ "$DRY_RUN" = 1 ]; then
+    say "  would release tailnet HTTPS :$port (tailscale serve --https=$port off)"
+    return 0
+  fi
+  if [ -n "$bin" ]; then
+    "$bin" serve --https="$port" off >/dev/null 2>&1 || true
+    log "tailnet: released HTTPS :$port"
+  else
+    warn "tailnet: tailscale CLI not found; could not release HTTPS :$port"
+  fi
+  return 0
+}
+
 uninstall_services() {
   local unit="$SERVICE_UNIT" ufile plist
   if [ -z "$unit" ]; then unit="$(detect_service_unit)"; fi
   if [ -z "$unit" ] || ! unit_belongs "$unit"; then
     say "  services: none recorded for this install"
     uninstall_tailnet_forwarder
+    uninstall_tailnet_serve
     return 0
   fi
   SERVICE_UNIT="$unit"
@@ -11292,6 +11463,7 @@ uninstall_services() {
       ;;
   esac
   uninstall_tailnet_forwarder
+  uninstall_tailnet_serve
   return 0
 }
 
@@ -11388,6 +11560,7 @@ do_uninstall() {
   if [ "$DRY_RUN" = 1 ]; then
     say "dsh uninstall --dry-run ($mode) — nothing is removed"
     uninstall_services
+    uninstall_rc_lines
     say "  would remove:"
     uninstall_plan_lines
     if [ "$PURGE" = 1 ]; then
@@ -11402,6 +11575,7 @@ do_uninstall() {
 
   say "dsh uninstall ($mode)"
   uninstall_services
+  uninstall_rc_lines
   say "  removing:"
   uninstall_plan_lines
   if [ "$PURGE" = 1 ]; then
