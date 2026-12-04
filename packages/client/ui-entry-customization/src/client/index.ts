@@ -53,15 +53,13 @@ export function apply(ctx: Context): void {
     }
     return 'creator'
   }
-  // A starter draft is a short editable prefix for a fresh Creator session. It
+  // A starter draft is the bare /plugin command for a fresh Creator session. It
   // replaces the target's draft (never appends) and leaves a person's unsent
-  // draft alone by declaring which prefixes belong to these starters.
-  const starterPrefixes = (): string[] => [
-    t('createPrompt.plugin'),
-    t('createPrompt.sidebar'),
-    t('createPrompt.conversation'),
-    t('createPrompt.rightbar'),
-  ]
+  // draft alone by declaring which prefixes belong to these starters. The
+  // localized opening is kept too, so a Creator draft opened by the bare
+  // command remains ours when the next starter replaces it.
+  const starterPrefixes = (): string[] => ['/plugin ', t('createPrompt.plugin')]
+  const pluginDraft = (): string => '/plugin '
   const startPluginDraft = (prompt: string, submit: boolean): void => {
     void resolveAuthoringPreset(ctx).then((agentPreset) => {
       if (agentPreset === undefined) return
@@ -116,7 +114,7 @@ export function apply(ctx: Context): void {
       ctx.get('productAnalytics')?.track('more_menu_item_click', { region, action: 'create_plugin' })
       // The authoring seat is a role, not an id: upstream ships `cordis`, this
       // fork ships `creator`, and a deployment may mark its own declaration.
-      startPluginDraft(t(`createPrompt.${region}`), false)
+      startPluginDraft(pluginDraft(), false)
     },
   })
   ctx.slots.inject('sidebar.panellist.actions', () => ctx.slots.register({
