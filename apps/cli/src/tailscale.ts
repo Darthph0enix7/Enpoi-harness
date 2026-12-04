@@ -496,7 +496,17 @@ async function serveCommand(args: readonly string[], deps: TailscaleDeps): Promi
     return 1
   }
   const url = tailnetUrl(ctx.status.dnsName, port)
-  const alive = await (deps.probe ?? defaultProbe)(url)
+  // The restart just bounced the Web process; a single immediate probe races
+  // its boot and a successful claim would read as a failure. Retry the real
+  // probe for a bounded window (an injected test probe is single-shot).
+  const probe = deps.probe ?? defaultProbe
+  const attempts = deps.probe === undefined ? 40 : 1
+  let alive = false
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    alive = await probe(url)
+    if (alive) break
+    await new Promise(resolve => setTimeout(resolve, 500))
+  }
   writeTailnetState(ctx.stateFile, {
     enabled: true,
     httpsPort: port,
