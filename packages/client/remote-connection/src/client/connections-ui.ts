@@ -9,7 +9,7 @@ import type { ConnectionsPair } from './connections-controller.ts'
 export type ConnectionStatusTone = 'neutral' | 'info' | 'success'
 
 /** How this Host is currently reachable, in the page's compact vocabulary. */
-export type ConnectionReach = 'local' | 'lan' | 'tailscale'
+export type ConnectionReach = 'local' | 'lan' | 'tailscale' | 'lan-tailscale'
 
 /** The best-ranked reachable address, falling back to the first advertised one. */
 export function bestAddress(status: ConnectionsStatusView): ConnectionsAddressView | undefined {
@@ -33,14 +33,17 @@ export function hasLanAddress(status: ConnectionsStatusView): boolean {
 
 /** Reachability family the status chip names, from what is actually bound. */
 export function connectionReach(status: ConnectionsStatusView): ConnectionReach {
-  if (status.tailscale.served) return 'tailscale'
-  if (status.remote.enabled || hasLanAddress(status)) return 'lan'
+  const served = status.tailscale.served === true
+  const lan = status.remote.enabled || hasLanAddress(status)
+  if (served && lan) return 'lan-tailscale'
+  if (served) return 'tailscale'
+  if (lan) return 'lan'
   return 'local'
 }
 
 /** Tone for the status chip. */
 export function reachTone(reach: ConnectionReach): ConnectionStatusTone {
-  if (reach === 'tailscale') return 'success'
+  if (reach === 'tailscale' || reach === 'lan-tailscale') return 'success'
   if (reach === 'lan') return 'info'
   return 'neutral'
 }

@@ -358,6 +358,7 @@ export function orderedJobs(jobs: readonly BackgroundJobState[]): BackgroundJobS
  */
 export function JobsPanel({ jobs: rawJobs, onClose, onKill, onSendToChat, initialFocusId, focusRequest, variant = 'default', focused = true, visible = true, onWatchOutput }: JobsPanelProps): React.ReactNode {
   const jobs = React.useMemo(() => orderedJobs(rawJobs), [rawJobs])
+  const panelMode = variant === 'panel'
   const [expandedJobs, setExpandedJobs] = React.useState<ReadonlySet<string>>(new Set())
   const toggleDetails = (id: string): void => {
     setExpandedJobs(previous => {

@@ -206,6 +206,15 @@ export type ConnectionsSyncMode = 'off' | 'send' | 'receive' | 'both'
 /** Version vector `{deviceId: counter}`. */
 export type ConnectionsVersionVector = Readonly<Record<string, number>>
 
+/** One JSON value carried in a conflict payload; constrained so it can cross a Remote boundary. */
+export type ConnectionsSyncJson =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly ConnectionsSyncJson[]
+  | { readonly [key: string]: ConnectionsSyncJson }
+
 /** One pin row for the expandable per-category list. */
 export interface ConnectionsSyncPin {
   readonly category: ConnectionsSyncCategory
@@ -247,8 +256,8 @@ export interface ConnectionsSyncConflict {
   readonly category: ConnectionsSyncCategory
   readonly itemId: string
   readonly deviceId: string
-  readonly mine: unknown
-  readonly theirs: unknown
+  readonly mine: ConnectionsSyncJson
+  readonly theirs: ConnectionsSyncJson
   readonly mineVector: ConnectionsVersionVector
   readonly theirsVector: ConnectionsVersionVector
   readonly at: number

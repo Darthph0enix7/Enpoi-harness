@@ -134,8 +134,26 @@ export const GENERAL_SETTINGS_NAMESPACES = [
   'ui-settings-general', 'ui-settings-models', 'ui-theme', 'skin-background', 'skin-wallpaper',
   'dsh-better-sidebar', 'task-board',
 ] as const
-/** Fields never mirrored by the settings category even inside an allowed namespace. */
-const DEVICE_FIELD = /(listener|remote|paths?|terminal|tui|device|workspace|cwd|port|host)/iu
+/**
+ * Exact settings fields that describe this device and never travel, with a
+ * per-namespace extension list. Matching is by exact key (never substring) so a
+ * user preference such as `showHost` or `pathStyle` is not mistaken for a
+ * device field and silently dropped.
+ */
+const DEVICE_FIELDS: ReadonlySet<string> = new Set([
+  'listener', 'listeners', 'remote', 'path', 'paths', 'terminal', 'tui',
+  'device', 'devices', 'deviceId', 'workspace', 'workspaces', 'cwd', 'cwdRoot',
+  'port', 'host', 'hostname', 'baseUrl', 'bind',
+])
+const NAMESPACE_DEVICE_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  'ui-settings-general': ['listener', 'listeners', 'remote', 'terminal', 'workspace', 'cwd'],
+  'ui-settings-models': ['device', 'devices', 'deviceId'],
+  'ui-theme': ['port', 'host'],
+  'skin-background': ['path', 'paths'],
+  'skin-wallpaper': ['path', 'paths'],
+  'dsh-better-sidebar': ['workspace', 'cwd'],
+  'task-board': ['workspace', 'cwd'],
+}
 /** Header names treated as secrets; they travel only when the pair enables keys. */
 const SECRET_HEADER = /(authorization|api[-_]?key|token|secret|cookie|password)/iu
 const SETTINGS_TRIGGERS = new Set([PROVIDER_NS, ORCH_NS, WEB_NS, DEFAULT_MODEL_NS, PRESET_NS, ...GENERAL_SETTINGS_NAMESPACES])
@@ -160,7 +178,8 @@ export class ConnectionsSyncEngine {
   private timer: ReturnType<typeof setInterval> | undefined
   private pushTimer: ReturnType<typeof setTimeout> | undefined
   private disposed = false
-  private running = false
+  /** Per-pair serialization: one pull/push chain at a time for each device. */
+  private readonly chains = new Map<string, Promise<unknown>>()
 
   /**
    * @param deps - paths, seams, and pacing.
@@ -211,20 +230,33 @@ export class ConnectionsSyncEngine {
 
   /** A new pair was accepted: pull immediately (pull-on-connect). */
   onPairAccepted(deviceId: string): void {
-    void this.pullFrom(deviceId).catch(() => {})
+    void this.serialize(deviceId, () => this.pullFrom(deviceId)).catch(() => {})
   }
 
   private schedulePush(): void {
     if (this.disposed) return
-    // Tests drive pull/push manually (`autoStart: false`); a background timer
-    // would race the awaited `syncNow` and advance vectors out of order.
-    if (this.deps.autoStart === false) return
     if (this.pushTimer !== undefined) clearTimeout(this.pushTimer)
     this.pushTimer = setTimeout(() => {
       this.pushTimer = undefined
       void this.pushAll()
     }, this.debounceMs)
     this.pushTimer.unref?.()
+  }
+
+  /**
+   * Run one pull/push task per pair with no overlap. A background debounce, a
+   * periodic pass, and an operator `Sync now` for the same device queue behind
+   * each other, so vectors always advance in commit order.
+   */
+  private serialize<T>(deviceId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.chains.get(deviceId) ?? Promise.resolve()
+    const next = previous.then(task, task)
+    const tail = next.then(() => undefined, () => undefined)
+    this.chains.set(deviceId, tail)
+    void tail.finally(() => {
+      if (this.chains.get(deviceId) === tail) this.chains.delete(deviceId)
+    })
+    return next
   }
 
   // ── Operator surface ─────────────────────────────────────────────────────
@@ -414,34 +446,26 @@ export class ConnectionsSyncEngine {
 
   /** Pull then push for one pair, or every pair when omitted. */
   async syncNow(deviceId?: string): Promise<SyncStatusValue> {
-    if (this.running) return this.status()
-    this.running = true
-    try {
-      const devices = deviceId === undefined
-        ? this.deps.store.listPairs().map(pair => pair.deviceId)
-        : [deviceId]
-      for (const device of devices) {
-        await this.pullFrom(device).catch((error: unknown) => this.logOnly('error', `pull ${device} failed: ${messageOf(error)}`))
-        await this.pushTo(device).catch((error: unknown) => this.logOnly('error', `push ${device} failed: ${messageOf(error)}`))
-      }
-    } finally {
-      this.running = false
-    }
+    const devices = deviceId === undefined
+      ? this.deps.store.listPairs().map(pair => pair.deviceId)
+      : [deviceId]
+    await Promise.all(devices.map(device => this.serialize(device, async () => {
+      await this.pullFrom(device).catch((error: unknown) => this.logOnly('error', `pull ${device} failed: ${messageOf(error)}`))
+      await this.pushTo(device).catch((error: unknown) => this.logOnly('error', `push ${device} failed: ${messageOf(error)}`))
+    })))
     return this.status()
   }
 
   /** Pull from every paired device. */
   async pullAll(): Promise<void> {
-    for (const pair of this.deps.store.listPairs()) {
-      await this.pullFrom(pair.deviceId).catch(() => {})
-    }
+    await Promise.all(this.deps.store.listPairs().map(pair =>
+      this.serialize(pair.deviceId, async () => { await this.pullFrom(pair.deviceId).catch(() => {}) })))
   }
 
   /** Push to every paired device. */
   async pushAll(): Promise<void> {
-    for (const pair of this.deps.store.listPairs()) {
-      await this.pushTo(pair.deviceId).catch(() => {})
-    }
+    await Promise.all(this.deps.store.listPairs().map(pair =>
+      this.serialize(pair.deviceId, async () => { await this.pushTo(pair.deviceId).catch(() => {}) })))
   }
 
   // ── Peer methods (called by PeerService after bearer auth) ───────────────
@@ -1067,7 +1091,7 @@ export class ConnectionsSyncEngine {
         await this.mutate(settings, ORCH_NS, [{ op: 'set', path: ['permissions', itemId], value }])
         return
       case 'settings': {
-        const fields = filteredFields(asRecord(value) ?? {})
+        const fields = filteredFields(asRecord(value) ?? {}, itemId === 'parameters' ? ORCH_NS : itemId)
         const ops: SyncPathOp[] = itemId === 'parameters'
           ? Object.entries(fields).map(([field, fieldValue]) => ({ op: 'set' as const, path: ['parameters', field], value: fieldValue }))
           : Object.entries(fields).map(([field, fieldValue]) => ({ op: 'set' as const, path: [field], value: fieldValue }))
@@ -1379,14 +1403,15 @@ function prefixedEntries(value: Record<string, unknown>, fields: readonly string
 /** A namespace value with device/config fields removed, or undefined when absent. */
 function filteredNamespace(settings: SyncSettings, ns: string): Record<string, unknown> | undefined {
   const value = asRecord(settings.describeNamespace(ns)?.value)
-  return value === undefined ? undefined : filteredFields(value)
+  return value === undefined ? undefined : filteredFields(value, ns)
 }
 
-/** Drop device/config fields from a settings section. */
-function filteredFields(value: Record<string, unknown>): Record<string, unknown> {
+/** Drop device/config fields from one settings namespace by exact key. */
+function filteredFields(value: Record<string, unknown>, ns: string): Record<string, unknown> {
+  const scoped = NAMESPACE_DEVICE_FIELDS[ns] ?? []
   const out: Record<string, unknown> = {}
   for (const [key, entry] of Object.entries(value)) {
-    if (DEVICE_FIELD.test(key)) continue
+    if (DEVICE_FIELDS.has(key) || scoped.includes(key)) continue
     out[key] = entry
   }
   return out

@@ -16,6 +16,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { isIP } from 'node:net'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-host-webserver'
@@ -23,12 +24,20 @@ import type {} from '@deepseek-ai/dsh-settings'
 import { probeTailscale, type TailscaleProbeRecord } from '@deepseek-ai/dsh-tailscale-probe'
 import {
   Remote,
+  RemoteError,
   TypertRemoteService,
 } from '@deepseek-ai/dsh-typert-protocol'
 import type {
   ConnectionsAddress,
   ConnectionsListener,
   ConnectionsStatus,
+  ConnectionsSyncCategory,
+  ConnectionsSyncConflict,
+  ConnectionsSyncLog,
+  ConnectionsSyncMode,
+  ConnectionsSyncPending,
+  ConnectionsSyncPin,
+  ConnectionsSyncStatus,
   ConnectionsTailscale,
 } from '@deepseek-ai/dsh-connections-contract/types'
 import { detectLanAddresses, lanListenerAddresses, type LanAddressDeps } from './network.ts'
@@ -195,6 +204,157 @@ export class ConnectionsService extends TypertRemoteService {
     return this.buildStatus()
   }
 
+  /** The peer plugin's sync engine; throws when the peer composition is absent. */
+  private syncEngine(): ConnectionsSyncEngineLike {
+    const service = this.ctx.get('connectionsService') as { sync?: ConnectionsSyncEngineLike } | undefined
+    const engine = service?.sync
+    if (engine === undefined) {
+      throw new RemoteError('gateway/internal', 'Connections sync is not mounted on this Host.', {})
+    }
+    return engine
+  }
+
+  /**
+   * `connections/sync.status`
+   * @returns per-pair matrix, pins, and the sync log.
+   */
+  @Remote('sync.status')
+  syncStatus(): ConnectionsSyncStatus { return this.syncEngine().status() }
+
+  /**
+   * `connections/sync.setMode`
+   * @param request - pair, category, and direction.
+   * @returns the updated status.
+   */
+  @Remote('sync.setMode')
+  async syncSetMode(
+    request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode },
+  ): Promise<ConnectionsSyncStatus> {
+    await this.syncEngine().setMode(request.deviceId, request.category, request.mode)
+    return this.syncEngine().status()
+  }
+
+  /**
+   * `connections/sync.setKeys`
+   * @param request - pair and the key-transfer toggle.
+   * @returns the updated status.
+   */
+  @Remote('sync.setKeys')
+  async syncSetKeys(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus> {
+    await this.syncEngine().setKeys(request.deviceId, request.enabled)
+    return this.syncEngine().status()
+  }
+
+  /**
+   * `connections/sync.setGrants`
+   * @param request - pair and the standing-grants toggle.
+   * @returns the updated status.
+   */
+  @Remote('sync.setGrants')
+  async syncSetGrants(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus> {
+    await this.syncEngine().setGrants(request.deviceId, request.enabled)
+    return this.syncEngine().status()
+  }
+
+  /**
+   * `connections/sync.pin`
+   * @param request - category and item to pin.
+   * @returns the current pins.
+   */
+  @Remote('sync.pin')
+  async syncPin(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<readonly ConnectionsSyncPin[]> {
+    await this.syncEngine().pin(request.category, request.itemId)
+    return this.syncEngine().listPins()
+  }
+
+  /**
+   * `connections/sync.unpin`
+   * @param request - category and item to unpin.
+   * @returns the current pins.
+   */
+  @Remote('sync.unpin')
+  async syncUnpin(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<readonly ConnectionsSyncPin[]> {
+    await this.syncEngine().unpin(request.category, request.itemId)
+    return this.syncEngine().listPins()
+  }
+
+  /**
+   * `connections/sync.pins`
+   * @returns the current device-local pins.
+   */
+  @Remote('sync.pins')
+  syncPins(): readonly ConnectionsSyncPin[] { return this.syncEngine().listPins() }
+
+  /**
+   * `connections/sync.conflicts`
+   * @param request - optional pair filter.
+   * @returns every open conflict.
+   */
+  @Remote('sync.conflicts')
+  syncConflicts(request?: { deviceId?: string }): readonly ConnectionsSyncConflict[] {
+    return this.syncEngine().listConflicts(request?.deviceId)
+  }
+
+  /**
+   * `connections/sync.resolve`
+   * @param request - pair, conflict, and resolution choice.
+   * @returns the updated status.
+   */
+  @Remote('sync.resolve')
+  async syncResolve(request: { deviceId: string; id: string; choice: 'mine' | 'theirs' | 'both' }): Promise<ConnectionsSyncStatus> {
+    await this.syncEngine().resolveConflict(request.deviceId, request.id, request.choice)
+    return this.syncEngine().status()
+  }
+
+  /**
+   * `connections/sync.pending`
+   * @param request - optional pair filter.
+   * @returns every pending deletion.
+   */
+  @Remote('sync.pending')
+  syncPending(request?: { deviceId?: string }): readonly ConnectionsSyncPending[] {
+    return this.syncEngine().listPending(request?.deviceId)
+  }
+
+  /**
+   * `connections/sync.applyDeletion`
+   * @param request - pair and pending deletion to apply.
+   * @returns the updated status.
+   */
+  @Remote('sync.applyDeletion')
+  async syncApplyDeletion(request: { deviceId: string; id: string }): Promise<ConnectionsSyncStatus> {
+    await this.syncEngine().applyDeletion(request.deviceId, request.id)
+    return this.syncEngine().status()
+  }
+
+  /**
+   * `connections/sync.keepDeletion`
+   * @param request - pair and pending deletion to keep.
+   * @returns the updated status.
+   */
+  @Remote('sync.keepDeletion')
+  async syncKeepDeletion(request: { deviceId: string; id: string }): Promise<ConnectionsSyncStatus> {
+    await this.syncEngine().keepDeletion(request.deviceId, request.id)
+    return this.syncEngine().status()
+  }
+
+  /**
+   * `connections/sync.now`
+   * @param request - optional pair to sync.
+   * @returns the updated status.
+   */
+  @Remote('sync.now')
+  async syncNow(request?: { deviceId?: string }): Promise<ConnectionsSyncStatus> {
+    return await this.syncEngine().syncNow(request?.deviceId)
+  }
+
+  /**
+   * `connections/sync.log`
+   * @returns the bounded sync log.
+   */
+  @Remote('sync.log')
+  syncLog(): readonly ConnectionsSyncLog[] { return this.syncEngine().listLog() }
+
   /** Re-probe Tailscale and emit the change when the status differs. */
   async refresh(): Promise<void> {
     const webPort = this.webPort()
@@ -292,19 +452,43 @@ export class ConnectionsService extends TypertRemoteService {
     }
     const port = this.webPort()
     const protocol = this.protocol()
-    if (tailscale.served && tailscale.url !== undefined) {
-      add({
-        kind: 'tailnet-dns',
-        label: 'Tailscale MagicDNS',
-        host: new URL(tailscale.url).hostname,
-        port: Number(new URL(tailscale.url).port || (protocol === 'https' ? 443 : 80)),
-        url: tailscale.url,
-        reachable: tailscale.reachable !== false,
-        ...this.loginOf(tailscale.url),
-      })
+    // A served Host advertises its MagicDNS HTTPS origin first. The real serve
+    // origin is the tailnet DNS name; a fake/edge probe that reports a loopback
+    // origin must not hide the MagicDNS row, so derive it from the node name.
+    if (tailscale.served) {
+      const servePort = tailscale.httpsPort !== undefined
+        ? tailscale.httpsPort
+        : (() => {
+          if (tailscale.url === undefined) return undefined
+          try {
+            const parsed = new URL(tailscale.url)
+            return parsed.port === '' ? (parsed.protocol === 'https:' ? 443 : 80) : Number(parsed.port)
+          } catch { return undefined }
+        })()
+      const magicDns = tailscale.dnsName !== undefined
+        ? `https://${tailscale.dnsName}${servePort === undefined || servePort === 443 ? '' : `:${String(servePort)}`}/`
+        : tailscale.url
+      if (magicDns !== undefined) {
+        try {
+          const parsed = new URL(magicDns)
+          add({
+            kind: 'tailnet-dns',
+            label: 'Tailscale MagicDNS',
+            host: parsed.hostname,
+            port: parsed.port === '' ? (parsed.protocol === 'https:' ? 443 : 80) : Number(parsed.port),
+            url: magicDns,
+            reachable: tailscale.reachable !== false,
+            ...this.loginOf(magicDns),
+          })
+        } catch { /* a malformed serve origin is not an address we can offer */ }
+      }
     }
     if (tailscale.served && port !== undefined) {
       for (const ip of tailscale.ips) {
+        // IPv6 is only advertised when it is a valid literal the serve surface
+        // is known to answer on; an unreachable row is worse than none.
+        if (isIP(ip) === 6 && tailscale.reachable === false) continue
+        if (isIP(ip) === 0) continue
         const url = `https://${urlHost(ip)}:${String(tailscale.httpsPort ?? port)}`
         add({
           kind: 'tailnet-ip',
@@ -394,6 +578,24 @@ export class ConnectionsService extends TypertRemoteService {
       resolve()
     })
   }
+}
+
+/** Structural view of the peer sync engine the `connections` owner delegates to. */
+interface ConnectionsSyncEngineLike {
+  status(): ConnectionsSyncStatus
+  setMode(deviceId: string, category: ConnectionsSyncCategory, mode: ConnectionsSyncMode): Promise<void>
+  setKeys(deviceId: string, enabled: boolean): Promise<void>
+  setGrants(deviceId: string, enabled: boolean): Promise<void>
+  pin(category: ConnectionsSyncCategory, itemId: string): Promise<void>
+  unpin(category: ConnectionsSyncCategory, itemId: string): Promise<void>
+  listPins(): readonly ConnectionsSyncPin[]
+  listConflicts(deviceId?: string): readonly ConnectionsSyncConflict[]
+  resolveConflict(deviceId: string, id: string, choice: 'mine' | 'theirs' | 'both'): Promise<void>
+  listPending(deviceId?: string): readonly ConnectionsSyncPending[]
+  applyDeletion(deviceId: string, id: string): Promise<void>
+  keepDeletion(deviceId: string, id: string): Promise<void>
+  syncNow(deviceId?: string): Promise<ConnectionsSyncStatus>
+  listLog(): readonly ConnectionsSyncLog[]
 }
 
 /** URL host form: bracket IPv6 literals. */

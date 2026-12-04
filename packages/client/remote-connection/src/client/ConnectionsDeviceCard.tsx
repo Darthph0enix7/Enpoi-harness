@@ -46,6 +46,7 @@ export function ConnectionsDeviceCard(props: ConnectionsDeviceCardProps) {
   const busy = pendingRemote || phase === 'setting'
   const reach = status === null ? 'local' : connectionReach(status)
   const served = status?.tailscale.served === true
+  const servedAddress = status?.addresses.find(address => address.kind === 'tailnet-dns')
   const installed = status?.tailscale.installed === true
   const exposed = status !== null && (status.remote.enabled || hasLanAddress(status))
   const primary = status === null ? undefined : bestAddress(status)
@@ -76,7 +77,7 @@ export function ConnectionsDeviceCard(props: ConnectionsDeviceCardProps) {
         <div className={css.titleRow}>
           <h3 className={css.cardTitle}>{t('deviceTitle')}</h3>
           {usable && <Tag tone={reachTone(reach)} className={css.statusChip}>
-            {t(reach === 'tailscale' ? 'statusTailscale' : reach === 'lan' ? 'statusLan' : 'statusLocalOnly')}
+            {t(reach === 'lan-tailscale' ? 'statusLanTailscale' : reach === 'tailscale' ? 'statusTailscale' : reach === 'lan' ? 'statusLan' : 'statusLocalOnly')}
           </Tag>}
         </div>
         <div className={css.switchRow}>
@@ -98,6 +99,7 @@ export function ConnectionsDeviceCard(props: ConnectionsDeviceCardProps) {
           ><IconRefreshOutlineMedium /></Button>
         </div>
       </header>
+      {usable && <p className={css.switchHint}>{t('lanAccessHint')}</p>}
 
       {!usable
         ? <p className={css.muted} role="status">{t(phase === 'error' ? 'loadFailed' : 'loading')}</p>
@@ -162,6 +164,13 @@ export function ConnectionsDeviceCard(props: ConnectionsDeviceCardProps) {
             </ul>}
           </>}
 
+          <div className={css.tailscaleRow}>
+            <span className={css.addressLabel}>{t('tailscaleTitle')}</span>
+            <span className={css.tailscaleState}>{t(served ? 'tailscaleServedState' : 'tailscaleNotServedState')}</span>
+            {servedAddress !== undefined
+              ? <code className={css.addressUrl} title={servedAddress.url}>{servedAddress.url}</code>
+              : <code className={css.tailscaleCmd}>dsh tailscale serve</code>}
+          </div>
           {exposed && !served && <p className={css.hint}>
             <span className={css.hintIcon} aria-hidden="true"><IconInfoOutlineMedium /></span>
             {installed

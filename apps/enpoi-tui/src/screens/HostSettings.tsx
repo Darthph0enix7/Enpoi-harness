@@ -47,6 +47,7 @@ import {
   setSyncKeys,
   setSyncGrants,
   syncConnectionsNow,
+  unpinSyncItem,
   resolveSyncConflict,
   applySyncDeletion,
   keepSyncDeletion,
@@ -1199,6 +1200,20 @@ export function HostSettings({
           })
         },
       })
+    }
+    if (snapshot.status.pins.length > 0) {
+      rows.push({ id: 'sync-pins-header', label: 'Device-local pins', header: true })
+      for (const pin of snapshot.status.pins) {
+        rows.push({
+          id: `sync-pin:${pin.key}`,
+          label: `${pin.category} · ${pin.itemId}`,
+          detail: 'pinned: never sent or overwritten · Enter unpin',
+          tone: 'subtle' as const,
+          activate: () => {
+            run('sync-unpin', async () => { await unpinSyncItem(pin.category, pin.itemId) })
+          },
+        })
+      }
     }
     if (snapshot.conflicts.length > 0) rows.push({ id: 'sync-conflicts-header', label: 'Conflicts', header: true })
     for (const conflict of snapshot.conflicts) {

@@ -342,6 +342,11 @@ export async function pinSyncItem(category: HostSyncCategory, itemId: string): P
   await hostRpc('connections/sync.pin', { category, itemId })
 }
 
+/** Unpin one item locally. */
+export async function unpinSyncItem(category: HostSyncCategory, itemId: string): Promise<void> {
+  await hostRpc('connections/sync.unpin', { category, itemId })
+}
+
 /** Resolve one conflict. */
 export async function resolveSyncConflict(deviceId: string, id: string, choice: 'mine' | 'theirs' | 'both'): Promise<void> {
   await hostRpc('connections/sync.resolve', { deviceId, id, choice })

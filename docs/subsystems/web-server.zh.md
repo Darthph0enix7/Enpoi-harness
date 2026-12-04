@@ -232,6 +232,101 @@ trustedAuthorities(port: number): string[]
  */
 @Remote async setRemote(enabled: boolean): Promise<ConnectionsStatus>
 
+/**
+ * `connections/sync.status`
+ * @returns per-pair matrix, pins, and the sync log.
+ */
+@Remote('sync.status') syncStatus(): ConnectionsSyncStatus
+
+/**
+ * `connections/sync.setMode`
+ * @param request - pair, category, and direction.
+ * @returns the updated status.
+ */
+@Remote('sync.setMode') async syncSetMode(request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode }): Promise<ConnectionsSyncStatus>
+
+/**
+ * `connections/sync.setKeys`
+ * @param request - pair and the key-transfer toggle.
+ * @returns the updated status.
+ */
+@Remote('sync.setKeys') async syncSetKeys(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>
+
+/**
+ * `connections/sync.setGrants`
+ * @param request - pair and the standing-grants toggle.
+ * @returns the updated status.
+ */
+@Remote('sync.setGrants') async syncSetGrants(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>
+
+/**
+ * `connections/sync.pin`
+ * @param request - category and item to pin.
+ * @returns the current pins.
+ */
+@Remote('sync.pin') async syncPin(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<readonly ConnectionsSyncPin[]>
+
+/**
+ * `connections/sync.unpin`
+ * @param request - category and item to unpin.
+ * @returns the current pins.
+ */
+@Remote('sync.unpin') async syncUnpin(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<readonly ConnectionsSyncPin[]>
+
+/**
+ * `connections/sync.pins`
+ * @returns the current device-local pins.
+ */
+@Remote('sync.pins') syncPins(): readonly ConnectionsSyncPin[]
+
+/**
+ * `connections/sync.conflicts`
+ * @param request - optional pair filter.
+ * @returns every open conflict.
+ */
+@Remote('sync.conflicts') syncConflicts(request?: { deviceId?: string }): readonly ConnectionsSyncConflict[]
+
+/**
+ * `connections/sync.resolve`
+ * @param request - pair, conflict, and resolution choice.
+ * @returns the updated status.
+ */
+@Remote('sync.resolve') async syncResolve(request: { deviceId: string; id: string; choice: 'mine' | 'theirs' | 'both' }): Promise<ConnectionsSyncStatus>
+
+/**
+ * `connections/sync.pending`
+ * @param request - optional pair filter.
+ * @returns every pending deletion.
+ */
+@Remote('sync.pending') syncPending(request?: { deviceId?: string }): readonly ConnectionsSyncPending[]
+
+/**
+ * `connections/sync.applyDeletion`
+ * @param request - pair and pending deletion to apply.
+ * @returns the updated status.
+ */
+@Remote('sync.applyDeletion') async syncApplyDeletion(request: { deviceId: string; id: string }): Promise<ConnectionsSyncStatus>
+
+/**
+ * `connections/sync.keepDeletion`
+ * @param request - pair and pending deletion to keep.
+ * @returns the updated status.
+ */
+@Remote('sync.keepDeletion') async syncKeepDeletion(request: { deviceId: string; id: string }): Promise<ConnectionsSyncStatus>
+
+/**
+ * `connections/sync.now`
+ * @param request - optional pair to sync.
+ * @returns the updated status.
+ */
+@Remote('sync.now') async syncNow(request?: { deviceId?: string }): Promise<ConnectionsSyncStatus>
+
+/**
+ * `connections/sync.log`
+ * @returns the bounded sync log.
+ */
+@Remote('sync.log') syncLog(): readonly ConnectionsSyncLog[]
+
 /** Re-probe Tailscale and emit the change when the status differs. */
 async refresh(): Promise<void>
 ```

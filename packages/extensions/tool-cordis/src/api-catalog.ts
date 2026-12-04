@@ -919,6 +919,90 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the state before the restart; `restarting` is true until it matches.',
       },
       {
+        signature: '@Remote(\'sync.status\') syncStatus(): ConnectionsSyncStatus',
+        description: '`connections/sync.status`',
+        parameters: [],
+        returns: 'per-pair matrix, pins, and the sync log.',
+      },
+      {
+        signature: '@Remote(\'sync.setMode\') async syncSetMode(request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode }): Promise<ConnectionsSyncStatus>',
+        description: '`connections/sync.setMode`',
+        parameters: [{ name: 'request', description: 'pair, category, and direction.' }],
+        returns: 'the updated status.',
+      },
+      {
+        signature: '@Remote(\'sync.setKeys\') async syncSetKeys(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>',
+        description: '`connections/sync.setKeys`',
+        parameters: [{ name: 'request', description: 'pair and the key-transfer toggle.' }],
+        returns: 'the updated status.',
+      },
+      {
+        signature: '@Remote(\'sync.setGrants\') async syncSetGrants(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>',
+        description: '`connections/sync.setGrants`',
+        parameters: [{ name: 'request', description: 'pair and the standing-grants toggle.' }],
+        returns: 'the updated status.',
+      },
+      {
+        signature: '@Remote(\'sync.pin\') async syncPin(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<readonly ConnectionsSyncPin[]>',
+        description: '`connections/sync.pin`',
+        parameters: [{ name: 'request', description: 'category and item to pin.' }],
+        returns: 'the current pins.',
+      },
+      {
+        signature: '@Remote(\'sync.unpin\') async syncUnpin(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<readonly ConnectionsSyncPin[]>',
+        description: '`connections/sync.unpin`',
+        parameters: [{ name: 'request', description: 'category and item to unpin.' }],
+        returns: 'the current pins.',
+      },
+      {
+        signature: '@Remote(\'sync.pins\') syncPins(): readonly ConnectionsSyncPin[]',
+        description: '`connections/sync.pins`',
+        parameters: [],
+        returns: 'the current device-local pins.',
+      },
+      {
+        signature: '@Remote(\'sync.conflicts\') syncConflicts(request?: { deviceId?: string }): readonly ConnectionsSyncConflict[]',
+        description: '`connections/sync.conflicts`',
+        parameters: [{ name: 'request', description: 'optional pair filter.' }],
+        returns: 'every open conflict.',
+      },
+      {
+        signature: '@Remote(\'sync.resolve\') async syncResolve(request: { deviceId: string; id: string; choice: \'mine\' | \'theirs\' | \'both\' }): Promise<ConnectionsSyncStatus>',
+        description: '`connections/sync.resolve`',
+        parameters: [{ name: 'request', description: 'pair, conflict, and resolution choice.' }],
+        returns: 'the updated status.',
+      },
+      {
+        signature: '@Remote(\'sync.pending\') syncPending(request?: { deviceId?: string }): readonly ConnectionsSyncPending[]',
+        description: '`connections/sync.pending`',
+        parameters: [{ name: 'request', description: 'optional pair filter.' }],
+        returns: 'every pending deletion.',
+      },
+      {
+        signature: '@Remote(\'sync.applyDeletion\') async syncApplyDeletion(request: { deviceId: string; id: string }): Promise<ConnectionsSyncStatus>',
+        description: '`connections/sync.applyDeletion`',
+        parameters: [{ name: 'request', description: 'pair and pending deletion to apply.' }],
+        returns: 'the updated status.',
+      },
+      {
+        signature: '@Remote(\'sync.keepDeletion\') async syncKeepDeletion(request: { deviceId: string; id: string }): Promise<ConnectionsSyncStatus>',
+        description: '`connections/sync.keepDeletion`',
+        parameters: [{ name: 'request', description: 'pair and pending deletion to keep.' }],
+        returns: 'the updated status.',
+      },
+      {
+        signature: '@Remote(\'sync.now\') async syncNow(request?: { deviceId?: string }): Promise<ConnectionsSyncStatus>',
+        description: '`connections/sync.now`',
+        parameters: [{ name: 'request', description: 'optional pair to sync.' }],
+        returns: 'the updated status.',
+      },
+      {
+        signature: '@Remote(\'sync.log\') syncLog(): readonly ConnectionsSyncLog[]',
+        description: '`connections/sync.log`',
+        parameters: [],
+        returns: 'the bounded sync log.',
+      },
+      {
         signature: 'async refresh(): Promise<void>',
         description: 'Re-probe Tailscale and emit the change when the status differs.',
         parameters: [],
@@ -4466,9 +4550,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     methods: [
       {
         signature: '@Remote async list(request: SkillListRequest, signal: AbortSignal): Promise<SkillListValue>',
-        description: 'List the user-invocable skills visible to one Session composition.',
-        parameters: [{ name: 'request', description: 'Session identity whose cwd and preset select the catalog view.' }, { name: 'signal', description: 'caller lifetime carried by the Remote transport; admitted catalog reads retain their existing completion semantics.' }],
-        returns: 'user-invocable skill metadata without loading skill bodies.',
+        description: 'List the skills visible to one Session composition, filtered by the requested invocation surface (default: the composer\'s human-invocable catalog).',
+        parameters: [{ name: 'request', description: 'Session identity whose cwd and preset select the catalog view, plus the invocation surface.' }, { name: 'signal', description: 'caller lifetime carried by the Remote transport; admitted catalog reads retain their existing completion semantics.' }],
+        returns: 'skill metadata without loading skill bodies.',
         throws: ['RemoteError when the Session cannot be inspected or no registry can serve it.'],
       },
     ],
@@ -7775,8 +7859,48 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ConnectionsStatus {\n    readonly remote: ConnectionsRemoteState;\n    readonly listeners: readonly ConnectionsListener[];\n    readonly lan: {\n        readonly addresses: readonly string[];\n    };\n    readonly tailscale: ConnectionsTailscale;\n    readonly addresses: readonly ConnectionsAddress[];\n    readonly warning?: \'lan-plain-http\';\n    readonly updatedAt: number;\n}',
   },
   {
+    name: 'ConnectionsSyncCategory',
+    declaration: 'export type ConnectionsSyncCategory = \'providers\' | \'provider-keys\' | \'search\' | \'groups\' | \'catalog\' | \'default-model\' | \'skills\' | \'plugins\' | \'mcp\' | \'roles\' | \'councils\' | \'presets\' | \'tool-groups\' | \'permissions\' | \'settings\';',
+  },
+  {
+    name: 'ConnectionsSyncConflict',
+    declaration: 'export interface ConnectionsSyncConflict {\n    readonly id: string;\n    readonly category: ConnectionsSyncCategory;\n    readonly itemId: string;\n    readonly deviceId: string;\n    readonly mine: ConnectionsSyncJson;\n    readonly theirs: ConnectionsSyncJson;\n    readonly mineVector: ConnectionsVersionVector;\n    readonly theirsVector: ConnectionsVersionVector;\n    readonly at: number;\n}',
+  },
+  {
+    name: 'ConnectionsSyncJson',
+    declaration: 'export type ConnectionsSyncJson = string | number | boolean | null | readonly ConnectionsSyncJson[] | {\n    readonly [key: string]: ConnectionsSyncJson;\n};',
+  },
+  {
+    name: 'ConnectionsSyncLog',
+    declaration: 'export interface ConnectionsSyncLog {\n    readonly at: number;\n    readonly level: \'info\' | \'warn\' | \'error\';\n    readonly message: string;\n}',
+  },
+  {
+    name: 'ConnectionsSyncMode',
+    declaration: 'export type ConnectionsSyncMode = \'off\' | \'send\' | \'receive\' | \'both\';',
+  },
+  {
+    name: 'ConnectionsSyncPair',
+    declaration: 'export interface ConnectionsSyncPair {\n    readonly deviceId: string;\n    readonly name: string;\n    readonly modes: Record<ConnectionsSyncCategory, ConnectionsSyncMode>;\n    readonly withKeys: boolean;\n    readonly withGrants: boolean;\n    readonly pins: readonly string[];\n    readonly conflicts: number;\n    readonly pending: number;\n    readonly lastSyncAt?: number;\n}',
+  },
+  {
+    name: 'ConnectionsSyncPending',
+    declaration: 'export interface ConnectionsSyncPending {\n    readonly id: string;\n    readonly category: ConnectionsSyncCategory;\n    readonly itemId: string;\n    readonly deviceId: string;\n    readonly vector: ConnectionsVersionVector;\n    readonly at: number;\n}',
+  },
+  {
+    name: 'ConnectionsSyncPin',
+    declaration: 'export interface ConnectionsSyncPin {\n    readonly category: ConnectionsSyncCategory;\n    readonly itemId: string;\n    readonly key: string;\n}',
+  },
+  {
+    name: 'ConnectionsSyncStatus',
+    declaration: 'export interface ConnectionsSyncStatus {\n    readonly deviceId: string;\n    readonly pairs: readonly ConnectionsSyncPair[];\n    readonly pins: readonly ConnectionsSyncPin[];\n    readonly log: readonly ConnectionsSyncLog[];\n}',
+  },
+  {
     name: 'ConnectionsTailscale',
     declaration: 'export interface ConnectionsTailscale {\n    readonly installed: boolean;\n    readonly running: boolean;\n    readonly loggedIn: boolean;\n    readonly dnsName?: string;\n    readonly ips: readonly string[];\n    readonly served: boolean;\n    readonly url?: string;\n    readonly target?: string;\n    readonly httpsPort?: number;\n    readonly reachable?: boolean;\n}',
+  },
+  {
+    name: 'ConnectionsVersionVector',
+    declaration: 'export type ConnectionsVersionVector = Readonly<Record<string, number>>;',
   },
   {
     name: 'ConnectionTrustRequest',
@@ -12236,7 +12360,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SkillListInvocation',
-    declaration: "export type SkillListInvocation = 'user' | 'model' | 'all';",
+    declaration: 'export type SkillListInvocation = \'user\' | \'model\' | \'all\';',
   },
   {
     name: 'SkillListRequest',

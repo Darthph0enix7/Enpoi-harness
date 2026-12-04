@@ -105,6 +105,17 @@ export interface OrchestrationMcpServer {
   headers?: Record<string, string>
   toolCallTimeoutMs?: number
   apiKeyEnv?: string
+  /** Local stdio command; a receiver without it keeps the server disabled. */
+  command?: string
+  args?: string[]
+  cwd?: string
+  env?: Record<string, string>
+  /** Whether the server is enabled on this device. */
+  enabled?: boolean
+  /** True on a received command placeholder that must be configured locally. */
+  deviceLocal?: boolean
+  /** Human note on a received placeholder ("configure on this device"). */
+  note?: string
   /**
    * True for a server owned by the upstream `mcp-manager` (Settings → MCP,
    * `ctx.mcpManager`) rather than this fork's catalog. Its lifecycle belongs
