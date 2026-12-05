@@ -1,0 +1,3 @@
+== ARTIFACT ==
+b7cfbd2dba0858a6afb6cafbd973272ac42a94d26413526f77547e496c2a6d52  dsh-harness-0.2.3-enpoi.2.5-linux-x64.tar.gz
+-rw-rw-r-- 1 adam adam 444M Dec  5 13:57 /data/enpoi-merge-20261127/work/release/dsh-harness-0.2.3-enpoi.2.5-linux-x64.tar.gz

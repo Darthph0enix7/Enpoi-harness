@@ -1,0 +1,16 @@
+== FRESH INSTALL (final artifact, no-build-tools PATH) ==
+  ✓ System self-check passed
+  ✓ Background service installed and started (dsh-r25test.service)
+  │   Version:   0.2.3-enpoi.2.5 (stable)                                      │
+
+ERR_PNPM count: 0
+
+== scratch profile workspace ==
+packages:
+  - .
+  - packages/*
+
+
+== install-state ==
+version 0.2.3-enpoi.2.5 unit dsh-r25test.service commit 2f10913
+web HTTP: 200

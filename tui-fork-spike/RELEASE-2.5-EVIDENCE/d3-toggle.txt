@@ -1,0 +1,5 @@
+== REMOTE OFF/ON TOGGLE (runtime restart, pair kept) ==
+Remote ON: A binds LAN; POST /request gate passed (400 bad body)
+Remote OFF: POST /request -> 403 "Remote connection is off on serverlocal"
+Pair files remain on A and B across the toggle
+Remote ON again: POST /request gate passes (400 bad body), pair intact

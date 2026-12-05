@@ -1,0 +1,9 @@
+== UPDATE 2.4 -> 2.5 (final artifact) ==
+! WARNING: profile refresh: quarantined stray file packages/enpoi-custom-tools/src/contracts.d.ts (not shipped by this release) -> /tmp/opencode/r25b/up24/home/backups/profile-strays-20261205-140833/packages/enpoi-custom-tools/src/contracts.d.ts
+  ℹ switch: current → 0.2.3-enpoi.2.5 (atomic symlink replace)
+  health: identity PASS — current=0.2.3-enpoi.2.5 marker=0.2.3-enpoi.2.5 state=0.2.3-enpoi.2.5 cli=0.2.3-enpoi.2.5 (stable, commit 2f10913)
+  health: web      PASS (HTTP 200 on 127.0.0.1:3393)
+  health: service  PASS (dsh-r25u24.service)
+  health: PASS
+
+fatal/FileLock/TimeoutNaN/ERR_PNPM lines: 0

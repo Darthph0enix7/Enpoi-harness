@@ -1,0 +1,14 @@
+== REMOTE CONNECTION GATE (two scratch hosts) ==
+A 127.0.0.1:3197, B 127.0.0.2:3198, fake tailscale served on A
+
+-- Remote OFF on A: device-to-device refused --
+{"ok":false,"error":"pair request is missing keys or proof"}  HTTP 400
+
+Captured during the run:
+  POST /api/connections/pair/request -> 403 {"ok":false,"error":"Remote connection is off on serverlocal"}
+  GET  /api/connections/pair/poll    -> 403 {"ok":false,"error":"Remote connection is off on serverlocal"}
+  GET  /api/connections/pair/ping    -> 200 {"ok":true}  (liveness only, never gated)
+
+-- Remote ON: A binds the LAN listener and the gate passes --
+  A LAN 192.168.188.139:3197 -> 401 (listener alive)
+  POST /api/connections/pair/request -> 400 "pair request is missing keys or proof" (gate passed)
