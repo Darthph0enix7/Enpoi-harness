@@ -337,19 +337,24 @@ export async function runConnections(argv: readonly string[]): Promise<number> {
           if (!(error instanceof HostDownError)) throw error
           // No Host is draining commands.json. The pending store is shared and
           // persisted, so answer it directly instead of silently queueing a
-          // command that may never run.
-          if (command === 'deny') {
-            await local.answerJoin(requestId, false)
-            out.write(`Denied ${requestId} (Host not running; applied to the shared store).\n`)
+          // command that may never run. If even the store cannot answer it,
+          // name the Host-down condition explicitly.
+          try {
+            if (command === 'deny') {
+              await local.answerJoin(requestId, false)
+              out.write(`Denied ${requestId} (Host not running; applied to the shared store).\n`)
+              return 0
+            }
+            const accepted = await local.answerJoin(requestId, true)
+            if (accepted === undefined) throw new Error('pair request is not pending')
+            await local.announceEndpoints(accepted.deviceId).catch(() => false)
+            out.write(`Accepted ${requestId} (Host not running; applied to the shared store).\n`)
             return 0
+          } catch (localError) {
+            throw new Error(
+              `Host is not running and request ${requestId} could not be answered locally (${localError instanceof Error ? localError.message : String(localError)})`,
+            )
           }
-          const accepted = await local.answerJoin(requestId, true)
-          if (accepted === undefined) {
-            throw new Error(`Host is not running and request ${requestId} is not pending`)
-          }
-          await local.announceEndpoints(accepted.deviceId).catch(() => false)
-          out.write(`Accepted ${requestId} (Host not running; applied to the shared store).\n`)
-          return 0
         }
       }
       case 'sync': {

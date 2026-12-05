@@ -158,6 +158,28 @@ export class ConnectionsService extends TypertRemoteService {
     try { return phase1.isRemoteEnabled() } catch { return true }
   }
 
+  /**
+   * Admit a sealed peer request at the browser-trust fence. The envelope is
+   * still opened and its pair/bearer verified by the sealed middleware and the
+   * PeerService; this only lets the request reach them instead of being
+   * refused by the generic owner-cookie check before the body is read.
+   * @param request - admission headers and target URL.
+   * @param peer - the Host-owned transport peer to lend the request.
+   * @returns the peer for a sealed `/api/peer` request, else undefined.
+   */
+  private sealedPeerAdmission<T>(
+    request: { readonly headers: unknown; readonly url?: string | undefined },
+    peer: T,
+  ): T | undefined {
+    if (!this.remoteAllowed()) return undefined
+    let pathname = ''
+    try { pathname = new URL(request.url ?? '/', 'http://dsh.internal').pathname } catch { return undefined }
+    if (!pathname.startsWith('/api/peer/')) return undefined
+    if (admissionHeader(request.headers, 'x-enpoi-pair-sealed') !== '1') return undefined
+    if (admissionHeader(request.headers, 'x-enpoi-pair-id') === undefined) return undefined
+    return peer
+  }
+
   /** The clear refusal used everywhere device-to-device is gated. */
   private remoteOffError(): RemoteError {
     return new RemoteError(
@@ -564,6 +586,45 @@ export class ConnectionsService extends TypertRemoteService {
       readonly webServer: { register(route: unknown): () => void }
       effect(fn: () => unknown, label?: string): () => void
     }
+    interface AdmissionRequest {
+      readonly headers: unknown
+      readonly url?: string | undefined
+    }
+    interface SealedPeerScope {
+      readonly signal: { readonly aborted: boolean }
+      dispose(): Promise<void>
+    }
+    interface ConnectionAdmissionHost {
+      createPeer(options: { readonly principal: { readonly kind: 'owner' }; readonly interactions?: 'none' }): SealedPeerScope
+      readonly authentication: {
+        register(provider: { authenticate(request: AdmissionRequest): SealedPeerScope | undefined }): () => Promise<void>
+      }
+    }
+    interface ConnectionScope extends WebServerHost {
+      readonly connection: ConnectionAdmissionHost
+      readonly 'connection.authentication': {
+        register(provider: { authenticate(request: AdmissionRequest): SealedPeerScope | undefined }): () => Promise<void>
+      }
+    }
+    // A sealed `/api/peer` call carries its whole credential inside the
+    // encrypted envelope, so the generic `/api` admission cannot know it is
+    // authenticated until the sealed middleware decrypts the body. Admit those
+    // requests with a Host-owned peer here; the `connection/request` middleware
+    // immediately below verifies the pair seal and restores the bearer, and the
+    // PeerService still authenticates the pair before any method runs. Without
+    // this, a plain-HTTP LAN peer call is refused `401 unauthorized` before
+    // the seal is ever opened. The synthetic peer carries no user authority of
+    // its own beyond the owner transport slot.
+    ;(ctx.inject as unknown as (deps: string[], fn: (scope: ConnectionScope) => void) => void)
+      .call(ctx, ['connection', 'connection.authentication'], (connectionCtx) => {
+        const connection = connectionCtx.connection
+        const authentication = connectionCtx['connection.authentication']
+        const sealedPeer = connection.createPeer({ principal: { kind: 'owner' }, interactions: 'none' })
+        connectionCtx.effect(() => () => { void sealedPeer.dispose() }, 'connections: sealed peer admission')
+        connectionCtx.effect(() => authentication.register({
+          authenticate: request => this.sealedPeerAdmission(request, sealedPeer),
+        }), 'connections: sealed peer provider')
+      })
     ;(ctx.inject as unknown as (deps: string[], fn: (scope: WebServerHost) => void) => void)
       .call(ctx, ['webServer'], (webCtx) => {
         webCtx.effect(() => webCtx.webServer.register({
@@ -760,6 +821,20 @@ function profileDirOf(config: ConnectionsConfig): string | undefined {
 
 function isEndpoint(value: unknown): value is ConnectionEndpoint {
   return value !== null && typeof value === 'object' && typeof (value as ConnectionEndpoint).url === 'string'
+}
+
+/** Read one admission header from Fetch `Headers` or a node:http header record. */
+function admissionHeader(headers: unknown, name: string): string | undefined {
+  if (headers === null || typeof headers !== 'object') return undefined
+  const getter = (headers as { get?: unknown }).get
+  if (typeof getter === 'function') {
+    const value = (getter as (key: string) => unknown).call(headers, name)
+    return typeof value === 'string' ? value : undefined
+  }
+  const value = (headers as Record<string, unknown>)[name]
+  if (typeof value === 'string') return value
+  if (Array.isArray(value) && typeof value[0] === 'string') return value[0]
+  return undefined
 }
 
 /**
