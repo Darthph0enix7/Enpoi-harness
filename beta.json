@@ -1,8 +1,36 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-04T13:25:17.867Z",
+  "generatedAt": "2026-12-05T01:17:04.384Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.4",
+      "commit": "c501aac",
+      "releasedAt": "2026-12-05T00:45:35.000Z",
+      "notes": [
+        "feat(connections): compact sync matrix and conditional issue rows",
+        "docs(release-2.4): final report, gates, and artifact proofs",
+        "fix(peer-sync): send a parameterless manifest call; regenerate catalogs; final evidence",
+        "fix(connections): reserve after-restart hint for unbound LAN rows",
+        "fix(connections): served MagicDNS owns the primary address",
+        "fix(connections): keep pairs on the Host HTTP seam; stop mounting the nested client namespace",
+        "fix(release-2.4): route sync through connections owner; polish connections/capabilities",
+        "test(connections-p45): Phase 4/5 evidence and report",
+        "feat(connections-p45): creator connections tool group and docs",
+        "feat(connections-p45): grant toggle and Phase 4 categories on Web/TUI/CLI",
+        "feat(connections-p45): Phase 4 sync categories",
+        "feat(capabilities): derive drawer from the runtime registry; order header dropdowns",
+        "feat(connections): compact single-control page, one QR sheet, one namespace owner",
+        "feat(connections-p3): selective sync engine, peer transport, and surfaces",
+        "docs(release-2.4): candidate report, gates, and scratch proofs",
+        "feat(release-2.4): unify connections, fix LAN/Web, harden installs",
+        "feat(connections): Connections page, remote switch wiring, CLI remote, TUI page, tests",
+        "fix(worker): reconcile restart slots, composition readiness, and worker service management",
+        "feat(connections): symmetric device pairing, sealed LAN transport, pair entries",
+        "fix(sessions-sidebar): group ungrouped sessions by cwd and restore visibility",
+        "feat(connections): contract, shared tailscale probe, host remote switch + LAN listeners"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.3",
       "commit": "9863ba1",
@@ -6905,15 +6933,6 @@
       "notes": [
         "fix(profile): harden the skin-guard restore (array guard, EEXIST self-heal)",
         "feat(profile): enpoi-skin-guard — cross-platform frozen-skin restore"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.93",
-      "commit": "b3e4691",
-      "releasedAt": "2026-10-14T17:46:51.000Z",
-      "notes": [
-        "fix(update): pre-sign-off fix wave for the update system",
-        "docs(plan): consolidate the update-system reference and the 2.78-2.92 arc log"
       ]
     }
   ]
