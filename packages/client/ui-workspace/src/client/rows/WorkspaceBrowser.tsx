@@ -36,7 +36,6 @@ import type { ArchivedFilter, GroupNode, SessionNode, SessionOrderBy, SessionRow
 import {
   deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, owningGroupKey, owningParentFolder,
   pinCurrentBlank, reconcileManualOrder, sessionMemberIds, sessionSearchIndex, UNGROUPED_KEY, visibleSessionIds,
-  isVirtualGroupKey, virtualCwdKey,
 } from '../tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
 import type { SessionRowProjections } from './Rows.tsx'
@@ -313,12 +312,8 @@ type SessionTreeProps = Pick<
   hasMoreSessions: boolean
   /** Append the next older Session window when the list nears its end. */
   loadMoreSessions: () => void
-  /** Group keys (`cwd:` prefixed) of the virtual folders the list can show. */
-  virtualGroupKeys: readonly string[]
   /** Host aggregate root-Session counts per normalized cwd. */
   cwdCounts?: Readonly<Record<string, number>> | undefined
-  /** Register one virtual folder's cwd as a Workspace and adopt its Sessions. */
-  adoptCwd: (path: string) => Promise<unknown>
 }
 
 /**
@@ -350,7 +345,6 @@ function rowProjections(
   // This package does not load the token-meter client augmentation, so the
   // shared projection map erases to no known keys; the slice restores the two
   // keys row presentation reads and the host wire schema validates them.
-  // oxlint-disable-next-line typescript/no-unnecessary-type-assertion
   return list.projectionsBySession[sessionId]?.values as SessionRowProjections | undefined
 }
 
@@ -411,7 +405,7 @@ function SessionTree({
   setSessionOrder, home, t,
   revealSessionId, onSessionRevealed, shortcuts,
   hasMoreSessions, loadMoreSessions,
-  virtualGroupKeys, cwdCounts, adoptCwd,
+  cwdCounts,
 }: SessionTreeProps) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
@@ -422,12 +416,7 @@ function SessionTree({
     : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
   const revealGroup = revealSessionId === undefined || !workspaceReady
     ? undefined
-    : (() => {
-      const owned = owningGroupKey(workspaces, revealSessionId)
-      if (owned !== UNGROUPED_KEY) return owned
-      const cwd = list.byId[revealSessionId]?.cwd
-      return cwd === undefined || cwd === '' ? UNGROUPED_KEY : virtualCwdKey(cwd)
-    })()
+    : owningGroupKey(workspaces, revealSessionId)
   // Per-group raised watermarks; an absent key means the base watermark.
   const [storedWatermarks, setStoredWatermarks] = useState<Readonly<Record<string, number>>>({})
   // Advances on user-driven watermark changes so AnimatedRows settles them; automatic raises animate.
@@ -446,6 +435,26 @@ function SessionTree({
     if (current === undefined || currentGroup === undefined || Object.hasOwn(groupExpansion, currentGroup)) return
     setGroupExpanded(currentGroup, true)
   }, [current, currentGroup, setGroupExpanded, groupExpansion])
+  // The Other group is collapsed by default, but a live Session there must not
+  // disappear with it: reveal the group once when it holds a running / awaiting
+  // / unread-completion Session. An explicit user collapse (`false`) is
+  // respected and never re-expanded.
+  const otherAttention = useMemo(
+    () => ungroupedSessionIds.some((id) => {
+      const status = statuses.get(id)
+      const session = list.byId[id]
+      return (status?.running ?? session?.running) === true
+        || status?.pendingInteraction !== undefined
+        || status?.completionUnread === true
+        || id === current
+    }),
+    [current, list.byId, statuses, ungroupedSessionIds],
+  )
+  useEffect(() => {
+    if (!workspaceReady || !otherAttention) return
+    if (groupExpansion[UNGROUPED_KEY] !== undefined) return
+    setGroupExpanded(UNGROUPED_KEY, true)
+  }, [groupExpansion, otherAttention, setGroupExpanded, workspaceReady])
   const parents = useMemo(() => {
     if (!nestWorkspaces) return new Map<string, WorkspaceId | undefined>()
     const keysByPath = new Map(workspaces.map(workspace => [workspace.path, workspace.workspaceId]))
@@ -464,13 +473,9 @@ function SessionTree({
   }, [currentGroup, parents])
   const expandedGroups = useMemo(() => {
     const ancestorKeys = new Set<string | undefined>(parents.values())
-    return [...workspaces.map(workspace => workspace.workspaceId), UNGROUPED_KEY, ...virtualGroupKeys]
-      .filter(key => isVirtualGroupKey(key)
-        // A virtual folder inherits the legacy Ungrouped expansion until its
-        // own toggle persists an explicit choice.
-        ? groupExpansion[key] ?? (groupExpansion[UNGROUPED_KEY] === true)
-        : groupExpansion[key] ?? ancestorKeys.has(key))
-  }, [groupExpansion, parents, virtualGroupKeys, workspaces])
+    return [...workspaces.map(workspace => workspace.workspaceId), UNGROUPED_KEY]
+      .filter(key => groupExpansion[key] ?? ancestorKeys.has(key))
+  }, [groupExpansion, parents, workspaces])
   const groups = useMemo(
     () => deriveGroups(list, workspaces, rowState, statuses, {
       expandedGroups,
@@ -486,15 +491,6 @@ function SessionTree({
       }
     }
   }, [groupExpansion, parents, revealGroup, setGroupExpanded])
-  // An expanded virtual folder whose Host aggregate exceeds the loaded rows
-  // keeps pulling older windows until every member is loaded (or the catalog
-  // ends), so expanding a deep cwd folder shows all of its Sessions.
-  useEffect(() => {
-    if (list.phase !== 'ready' || !hasMoreSessions) return
-    const incomplete = groups.some(group =>
-      group.expanded && group.virtual && group.sessionCount > group.sessions.length)
-    if (incomplete) loadMoreSessions()
-  }, [groups, hasMoreSessions, list.phase, loadMoreSessions])
   const baselines = new Map(groups.map(group => [group.key, Math.max(SESSION_WATERMARK_BASE, requiredWatermark(
     group.sessions,
     current,
@@ -531,16 +527,13 @@ function SessionTree({
     const group = groups.find(candidate => candidate.key === activeDrag.accountKey)
     if (group === undefined) return
     if (over.id === activeDrag.sessionId) return
-    const accountSessionIds = activeDrag.accountKey === UNGROUPED_KEY || isVirtualGroupKey(activeDrag.accountKey)
+    const accountSessionIds = activeDrag.accountKey === UNGROUPED_KEY
       ? ungroupedSessionIds
       : workspaces.find(workspace => workspace.workspaceId === activeDrag.accountKey)?.sessionIds
     if (accountSessionIds === undefined) return
     const renderedSessions = watermarkRows(group.sessions, sessionWatermarks[group.key] ?? SESSION_WATERMARK_BASE).rows
     const nextOrder = sessionDragOrder(accountSessionIds, renderedSessions, activeDrag, over)
-    if (nextOrder !== undefined) {
-      // Virtual folders share the single Ungrouped manual-order account.
-      setSessionOrder(isVirtualGroupKey(activeDrag.accountKey) ? UNGROUPED_KEY : activeDrag.accountKey, nextOrder)
-    }
+    if (nextOrder !== undefined) setSessionOrder(activeDrag.accountKey, nextOrder)
   }
   const commitWorkspaceDrag = (
     activeDrag: WorkspaceDragState,
@@ -675,9 +668,6 @@ function SessionTree({
           containsCurrentDescendant={currentAncestors.has(group.key)}
           home={home}
           t={t}
-          onAdopt={group.virtual && group.cwd !== undefined
-            ? () => { void adoptCwd(group.cwd as string) }
-            : undefined}
           onToggle={() => {
             if (group.expanded) dropWatermarks(key => withinGroup(key, group.key))
             setGroupExpanded(group.key, !group.expanded)
@@ -1058,7 +1048,6 @@ export function WorkspaceBrowser({
   insertWorkspaceBefore,
   unarchiveSession,
   createWorkspace,
-  adoptCwd,
   searchSessions,
   searchResultLimit,
   loadMoreSessions,
@@ -1127,19 +1116,6 @@ export function WorkspaceBrowser({
     const accounted = new Set(workspaces.flatMap(workspace => workspace.sessionIds))
     return list.ids.filter(id => list.byId[id] !== undefined && !accounted.has(id))
   }, [list, workspaces])
-  // Every virtual folder key the ungrouped Sessions can produce; retaining them
-  // keeps per-folder expansion persisted across Workspace changes.
-  const virtualGroupKeys = useMemo(() => {
-    const keys = new Set<string>()
-    for (const id of ungroupedMemberIds) {
-      const cwd = list.byId[id]?.cwd
-      if (cwd !== undefined && cwd !== '') keys.add(virtualCwdKey(cwd))
-    }
-    // The Host aggregate names cwds whose rows are not loaded yet; retaining
-    // their expansion keys keeps a collapsed/expanded choice stable as pages land.
-    for (const cwd of Object.keys(list.cwdCounts ?? {})) keys.add(virtualCwdKey(cwd))
-    return [...keys]
-  }, [list, ungroupedMemberIds])
   const orderState = useMemo(
     () => ({ pinnedSessionIds, archivedSessionIds }),
     [archivedSessionIds, pinnedSessionIds],
@@ -1191,9 +1167,8 @@ export function WorkspaceBrowser({
       UNGROUPED_KEY,
       FLAT_SESSION_ORDER_KEY,
       ...workspaces.map(workspace => workspace.workspaceId),
-      ...virtualGroupKeys,
     ])
-  }, [actions.retainAccountKeys, virtualGroupKeys, workspacePhase, workspaces])
+  }, [actions.retainAccountKeys, workspacePhase, workspaces])
   useEffect(() => {
     if (list.phase !== 'ready' || workspaceReady || orderBy !== 'manual' || currentBlank === undefined) return
     // A first prompt can end blank pinning before the Workspace baseline arrives.
@@ -1655,9 +1630,7 @@ export function WorkspaceBrowser({
                 onSessionRevealed={acknowledgeSessionReveal}
                 home={home}
                 t={t}
-                virtualGroupKeys={virtualGroupKeys}
                 cwdCounts={list.cwdCounts}
-                adoptCwd={adoptCwd}
               />
             ))}
       </div>

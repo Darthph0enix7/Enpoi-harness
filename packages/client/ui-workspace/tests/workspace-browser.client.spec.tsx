@@ -2369,7 +2369,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessions),
       useWorkspaces: hook(workspaceState([])),
     })
-    fireEvent.click(screen.getByText('未分组'))
+    fireEvent.click(screen.getByText('其他会话'))
 
     const dragAfter = (sourceTitle: string, targetTitle: string): void => {
       const source = screen.getByText(sourceTitle).closest('[role="treeitem"]') as HTMLElement
@@ -2832,7 +2832,7 @@ describe('Workspace tree grouping', () => {
     expect(b.props.insertWorkspaceBefore).toHaveBeenCalledExactlyOnceWith(root.workspaceId, undefined)
     rerender(b, { useWorkspaces: hook(workspaceState([team, child, other, outside, root])) })
     expect(screen.getAllByRole('treeitem').map(row => row.textContent)).toEqual([
-      'outside', 'Projects', 'Team', 'Child', 'other',
+      'outside0', 'Projects0', 'Team0', 'Child0', 'other0',
     ])
     expect(within(section('Team')).getByText('Child')).toBeTruthy()
   })
@@ -2955,29 +2955,41 @@ describe('WorkspaceBrowser session window paging', () => {
   })
 })
 
-describe('virtual cwd folders', () => {
-  it('groups ungrouped Sessions by cwd with aggregate counts and adopts a folder as a Workspace', () => {
-    const adoptCwd = vi.fn(async () => workspace('created', []))
+describe('Other sessions', () => {
+  it('collects every ungrouped Session into one collapsed group with an inline aggregate count', () => {
     mount({
-      adoptCwd,
       useSessions: hook(sessionState([
         summary('deep', 10, { cwd: '/home/u/deepseek-harness' }),
         summary('sandbox', 20, { cwd: '/tmp/opencode/sandbox-a' }),
       ], { cwdCounts: { '/home/u/deepseek-harness': 205 } })),
       useWorkspaces: hook(workspaceState([])),
     })
-    // Newest folder leads; both render as their own headers with counts.
-    const sandbox = screen.getByText('/tmp/opencode/sandbox-a')
-    const deep = screen.getByText('/home/u/deepseek-harness')
-    expect(sandbox.compareDocumentPosition(deep) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(screen.getByText('205')).toBeTruthy()
-    // Collapsed by default: rows load on expand.
+    // One group, not one folder per cwd.
+    expect(screen.getByText('其他会话')).toBeTruthy()
+    expect(screen.queryByText('/home/u/deepseek-harness')).toBeNull()
+    // Collapsed by default; the Host aggregate paints the total inline.
     expect(screen.queryByText('deep')).toBeNull()
-    fireEvent.click(deep)
-    expect(screen.getByText('deep')).toBeTruthy()
-    // The per-folder add action registers exactly that cwd and adopts its Sessions.
-    const deepSection = deep.closest<HTMLElement>('[class*="groupSection"]')!
-    fireEvent.click(within(deepSection).getByRole('button', { name: '添加工作区' }))
-    expect(adoptCwd).toHaveBeenCalledWith('/home/u/deepseek-harness')
+    expect(screen.queryByText('sandbox')).toBeNull()
+    expect(screen.getByText('205')).toBeTruthy()
+    // Expanding shows the flat list newest-first across cwds.
+    fireEvent.click(screen.getByText('其他会话'))
+    const deep = screen.getByText('deep')
+    const sandbox = screen.getByText('sandbox')
+    expect(sandbox.compareDocumentPosition(deep) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('shows a Session whose cwd exactly equals a Workspace root under that Workspace', () => {
+    mount({
+      useSessions: hook(sessionState([
+        summary('owned', 10, { cwd: '/projects/alpha/sub' }),
+        summary('strayRoot', 20, { cwd: '/projects/alpha' }),
+      ])),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['owned'])])),
+    })
+    // The exact-root stray renders inside alpha rather than a separate `~` group.
+    expect(screen.getByText('alpha')).toBeTruthy()
+    expect(screen.queryByText('其他会话')).toBeNull()
+    fireEvent.click(screen.getByText('alpha'))
+    expect(screen.getByText('strayRoot')).toBeTruthy()
   })
 })

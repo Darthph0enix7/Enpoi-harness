@@ -1494,6 +1494,23 @@
 - id: skill-office
   disabled: true
 
+# R25: retire the upstream recommendation plugins and their settings surfaces.
+# Their model-only skills (`official-plugins`, `personalized-pages`) were still
+# shipped as model-visible catalog entries on 2.4. Disabling the extension rows
+# removes the skills from the runtime catalog (model context, the Web/TUI
+# capability drawer and the Settings → Dynamic page) without deleting upstream
+# source. The client rows go too so no orphan recommendation tile remains.
+# `retired-capabilities.txt` carries the same ids so an update forces a live
+# override that still composed them back to `disabled: true`.
+- id: creation-recommendations
+  disabled: true
+- id: client-ui-creation-recommendations
+  disabled: true
+- id: plugin-recommendations
+  disabled: true
+- id: client-ui-plugin-recommendations
+  disabled: true
+
 # Upstream 0.1.6-alpha.2 added right-Sidebar sandboxed Browser tabs (ui-sidebar-browser).
 # Web profiles opt in; Desktop retains it by default.
 - id: ui-sidebar-browser

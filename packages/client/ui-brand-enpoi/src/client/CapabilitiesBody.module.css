@@ -158,16 +158,121 @@
   flex-shrink: 0;
 }
 
+/* Descriptions hold one line; clicking the description expands it in place. */
 .rowDesc {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
   overflow: hidden;
   font-size: 12px;
   line-height: 1.45;
   color: var(--dsw-alias-label-caption, #94a3b8);
   overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.rowDescOpen {
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  display: block;
+}
+
+/* Small discovery-source chip beside a skill name. */
+.sourceTag {
+  font-size: 8.5px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--dsw-alias-label-caption, #94a3b8);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  flex-shrink: 0;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+/* Source filter chips above one continuous skills list. */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 0 4px;
+}
+
+.chip {
+  font-size: 10px;
+  line-height: 16px;
+  padding: 1px 7px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: transparent;
+  color: var(--dsw-alias-label-caption, #94a3b8);
+  cursor: pointer;
+}
+
+.chip:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.chipActive {
+  background: rgba(103, 220, 231, 0.12);
+  border-color: rgba(103, 220, 231, 0.3);
+  color: #67dce7;
+}
+
+/* A stale stored flag: dimmed, no live switch, with a remove action instead. */
+.rowStale {
+  opacity: 0.6;
+}
+
+.staleBadge {
+  font-size: 8.5px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(229, 113, 111, 0.1);
+  color: #e5716f;
+  border: 1px solid rgba(229, 113, 111, 0.25);
+  flex-shrink: 0;
+}
+
+/* MCP server block: header row plus its expanded tools. */
+.mcpServer {
+  display: flex;
+  flex-direction: column;
+  border-radius: 6px;
+}
+
+.mcpTools {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 2px 0 2px 12px;
+  padding-left: 8px;
+  border-left: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.mcpDisclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.mcpDisclosure:disabled {
+  cursor: default;
+}
+
+.mcpChevron {
+  font-size: 9px;
+  line-height: 1;
+  color: var(--dsw-alias-label-dimmed, #8b9bb4);
+  flex-shrink: 0;
 }
 
 .empty {

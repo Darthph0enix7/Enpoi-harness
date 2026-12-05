@@ -1,7 +1,7 @@
 import {
   IconArchiveOutlineRegular, IconBranchOutlineRegular, IconCopyOutlineRegular, IconDownloadOutlineRegular,
   IconEditOutlineRegular, IconFolderOpenRegular, IconMailReadOutlineRegular, IconMailUnreadOutlineRegular,
-  IconPinFillRegular, IconPinOutlineRegular, IconTrashOutlineRegular, IconUnarchiveOutlineRegular,
+  IconPinFillRegular, IconPinOutlineRegular, IconProjectAddOutlineRegular, IconTrashOutlineRegular, IconUnarchiveOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { SessionMenu } from './session-actions/SessionMenu.tsx'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
@@ -341,6 +341,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
       'workspace.fork': IconBranchOutlineRegular, 'workspace.copy': IconCopyOutlineRegular,
       'workspace.markRead': IconMailReadOutlineRegular, 'workspace.markUnread': IconMailUnreadOutlineRegular,
       'workspace.export': IconDownloadOutlineRegular, 'workspace.move': IconFolderOpenRegular,
+      'workspace.add': IconProjectAddOutlineRegular,
     })) yield ctx.slots.register({ name: 'contextMenu.icon', key }, Icon)
   })
   ctx.effect(() => ctx.contextMenus.register({
@@ -444,6 +445,29 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
       run: () => { moveSessionRequest.set(sessionId) },
     }] : [],
   }), 'ui-workspace: moveToFolder menu')
+  // Register a Session's cwd as a real Workspace from its row menu. Offered
+  // only when the Session carries a cwd that is not already a registered
+  // Workspace root; the Host still validates the directory on adoption.
+  const folderKey = (path: string): string => {
+    const windows = /^[A-Za-z]:[/\\]/.test(path) || path.startsWith('\\\\')
+    return (windows ? path.replaceAll('\\', '/') : path).replace(/\/+$/, '')
+  }
+  ctx.effect(() => ctx.contextMenus.register({
+    id: 'session.addAsWorkspace', target: 'session', order: 460,
+    observe: () => [ctx.locale, sessions.list, workspaces.list],
+    resolve: ({ sessionId }) => {
+      if (viewerPage()) return []
+      const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd
+      if (cwd === undefined || cwd === '') return []
+      const key = folderKey(cwd)
+      const registered = workspaces.list.getSnapshot().items.some(workspace => folderKey(workspace.path) === key)
+      if (registered) return []
+      return [{
+        id: 'addAsWorkspace', label: wt('menu.addAsWorkspace'), icon: { key: 'workspace.add' },
+        run: () => { void workspaces.adoptCwd({ path: cwd }).catch(() => {}) },
+      }]
+    },
+  }), 'ui-workspace: addAsWorkspace menu')
   ctx.effect(() => ctx.contextMenus.register({
     id: 'session.download', target: 'session', order: 480,
     observe: () => [ctx.locale],

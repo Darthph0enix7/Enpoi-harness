@@ -10,3 +10,11 @@
 office-kit
 workspace-dependencies
 skill-office
+
+# R25 — upstream recommendation skills retired (official-plugins and
+# personalized-pages must not be model-visible). Disables the extension rows and
+# their settings surfaces on every seat and every update.
+creation-recommendations
+client-ui-creation-recommendations
+plugin-recommendations
+client-ui-plugin-recommendations

@@ -182,8 +182,10 @@ describe('CapabilitiesBody — live capability rows', () => {
     expect(screen.getAllByRole('switch')).toHaveLength(9)
     // A model-only skill is tagged, and skills group by their live source.
     expect(screen.getByText('model-only')).toBeTruthy()
-    expect(screen.getByText('Specialist Skills · Bundled')).toBeTruthy()
-    expect(screen.getByText('Specialist Skills · User')).toBeTruthy()
+    // One continuous skills section; the source is a per-row chip, not a block.
+    expect(screen.getByText('Skills')).toBeTruthy()
+    expect(screen.getAllByText('Bundled').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('User').length).toBeGreaterThan(0)
     // No authoring surface: no add form, no checkbox, no remove control.
     expect(screen.queryByText('+ Add MCP server')).toBeNull()
     expect(screen.queryByRole('checkbox')).toBeNull()
@@ -224,16 +226,52 @@ describe('CapabilitiesBody — live capability rows', () => {
     vi.stubGlobal('fetch', fetchMock)
     await mountBody()
 
-    // Every registered tool (plugin-contributed and MCP alike) is a row.
+    // Every registered tool is a row; MCP tools live inside the one MCP
+    // section, under the Unassigned disclosure when no server matches.
     expect(await screen.findByText('Plugin Tool')).toBeTruthy()
-    expect(screen.getByText('Plane Search')).toBeTruthy()
     expect(screen.getByText('Read')).toBeTruthy()
     expect(screen.getByText('Tools')).toBeTruthy()
-    expect(screen.getByText('MCP Tools')).toBeTruthy()
+    expect(screen.getByText('MCP')).toBeTruthy()
+    expect(screen.getByText('Unassigned tools')).toBeTruthy()
+    fireEvent.click(screen.getByText('Unassigned tools'))
+    expect(screen.getByText('Plane Search')).toBeTruthy()
     // Tool groups render from the seat-filtered catalogue, static and on-demand.
     expect(screen.getByText('Research Pack')).toBeTruthy()
     expect(screen.getByText('Ops Pack')).toBeTruthy()
     expect(screen.getByText('Tool Groups')).toBeTruthy()
+  })
+
+  it('shows a stale stored MCP flag as a dimmed removable row, not a live tool', async () => {
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const method = methodOf(init)
+      if (method === 'settings.describe') {
+        return describeResponse({
+          mcpServers: { 'browser-mcp': { serverName: 'browser', url: 'http://127.0.0.1:8300/mcp' } },
+          capabilities: { mcp: { 'browser-mcp': true }, tools: { 'mcp__browser__stale_tool': true } },
+        }, 51)
+      }
+      if (method === 'settings.mutate') return jsonResponse({ result: { ok: true, value: { revision: 52 } } })
+      const registry = registryResponse(method, [])
+      if (registry !== undefined) return registry
+      return jsonResponse({ result: { ok: true, value: {} } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await mountBody()
+
+    expect(await screen.findByText('Browser MCP')).toBeTruthy()
+    fireEvent.click(screen.getByText('Browser MCP'))
+    // Dimmed stale row, keyed for the audit; no live switch behind it.
+    const stale = document.querySelector('[data-stale-capability="mcp__browser__stale_tool"]')
+    expect(stale).not.toBeNull()
+    expect(stale!.textContent).toContain('stale')
+    expect(screen.queryByLabelText('Disable Browser Stale Tool')).toBeNull()
+
+    fireEvent.click(screen.getByText('Remove'))
+    await waitFor(() => {
+      expect(mutateBodies(fetchMock)[0]?.payload.args.ops).toEqual([
+        { op: 'unset', path: ['capabilities', 'tools', 'mcp__browser__stale_tool'] },
+      ])
+    })
   })
 
   it('shows the Oracle once, as a tool-only supervision tool with its guard switch', async () => {
