@@ -16,9 +16,12 @@ import {
   ReplayWindow,
   decodeInvite,
   isSealedRequest,
+  open,
   prepareSealedRequest,
   verifyPairingToken,
 } from '../src/index.ts'
+import { requestAad } from '../src/connections/crypto.ts'
+import type { ConnectionEndpoint } from '../src/types.ts'
 
 const roots: string[] = []
 const servers: Server[] = []
@@ -47,17 +50,21 @@ interface Device {
   readonly root: string
   readonly store: PairStore
   readonly replay: ReplayWindow
+  /** The live advertised list the store reports (mutable during a test). */
+  advertised: ConnectionEndpoint[]
   port: number
   endpoint: string
 }
 
 async function device(root: string, name: string): Promise<Device> {
+  const advertised: ConnectionEndpoint[] = []
   const store = new PairStore({
     connectionsDir: join(root, name, 'connections'),
     identityPath: join(root, name, 'connections', 'identity.json'),
     pairsDir: join(root, name, 'connections', 'pairs'),
+    endpoints: () => advertised,
   })
-  const deviceRecord: Device = { name, root, store, replay: new ReplayWindow(), port: 0, endpoint: '' }
+  const deviceRecord: Device = { name, root, store, replay: new ReplayWindow(), advertised, port: 0, endpoint: '' }
   const server = createServer((req, res) => { void handle(deviceRecord, req, res) })
   servers.push(server)
   await new Promise<void>((resolve) => { server.listen(deviceRecord.port, deviceRecord.name === 'a' ? '127.0.0.1' : '127.0.0.2', resolve) })
@@ -82,6 +89,22 @@ async function handle(self: Device, req: IncomingMessage, res: ServerResponse): 
       const url = new URL(req.url, 'http://dsh.internal')
       const value = await self.store.pollJoinRequest(url.searchParams.get('requestId') ?? '', url.searchParams.get('token') ?? '')
       respond(res, 200, { ok: true, value })
+      return
+    }
+    if (req.url === '/api/connections/pair/update' && req.method === 'POST') {
+      const pairId = typeof req.headers['x-enpoi-pair-id'] === 'string' ? req.headers['x-enpoi-pair-id'] : ''
+      const secret = self.store.secretFor(pairId)
+      if (secret === undefined) { respond(res, 404, { ok: false }); return }
+      // The sealed control route (`sealedControl`) reads the envelope itself,
+      // unlike the peer bridge which uses `prepareSealedRequest`.
+      const envelope = JSON.parse(await readBody(req)) as Parameters<typeof open>[1]
+      const plaintext = open(secret.sealKey, envelope, requestAad('POST', '/api/connections/pair/update', pairId))
+      const value = JSON.parse(plaintext.toString('utf8')) as { endpoints?: unknown }
+      const endpoints = Array.isArray(value.endpoints)
+        ? value.endpoints.filter((entry): entry is ConnectionEndpoint => entry !== null && typeof entry === 'object' && typeof (entry as ConnectionEndpoint).url === 'string')
+        : []
+      await self.store.updateEndpoints(pairId, endpoints)
+      respond(res, 200, { ok: true })
       return
     }
     if (req.url !== '/api/peer/echo' || req.method !== 'POST') { respond(res, 404, {}); return }
@@ -228,6 +251,38 @@ describe('two-device pairing over plain HTTP', () => {
 
     await a.store.answerJoin(first.requestId, true)
     expect((await b.store.pollJoin(first.endpoint, first.requestId, first.pollToken)).status).toBe('accepted')
+  })
+
+  it('replaces the joiner snapshot with the inviter current endpoints and announces both ways', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-connections-int-'))
+    roots.push(root)
+    const a = await device(root, 'a')
+    const b = await device(root, 'b')
+    // A's invite carries an old list; the listener changes before Accept.
+    a.advertised.splice(0, a.advertised.length, { url: a.endpoint, kind: 'loopback' })
+    const invite = await a.store.createInvite()
+    b.advertised.splice(0, b.advertised.length, { url: b.endpoint, kind: 'lan' })
+    const joined = await b.store.join(invite.token)
+    a.advertised.splice(0, a.advertised.length,
+      { url: a.endpoint, kind: 'lan' },
+      { url: 'http://127.0.0.1:1', kind: 'loopback' },
+    )
+    const accepted = await a.store.answerJoin(joined.requestId, true)
+    expect(accepted?.deviceId).toBe(b.store.identity().deviceId)
+
+    const poll = await b.store.pollJoin(a.endpoint, joined.requestId, joined.pollToken)
+    expect(poll.status).toBe('accepted')
+    // B's pair must hold A's current advertised list, not the invite snapshot.
+    expect(b.store.listPairs()[0]?.endpoints.map(endpoint => endpoint.url)).toEqual([
+      a.endpoint,
+      'http://127.0.0.1:1',
+    ])
+
+    // After a post-pair endpoint change B pushes its new list; A replaces the
+    // join-time copy over the sealed control channel.
+    b.advertised.splice(0, b.advertised.length, { url: 'http://127.0.0.1:3999', kind: 'loopback' })
+    expect(await b.store.announceEndpoints(a.store.identity().deviceId)).toBe(true)
+    expect(a.store.listPairs()[0]?.endpoints.map(endpoint => endpoint.url)).toEqual(['http://127.0.0.1:3999'])
   })
 
   it('keeps pair entries when the fleet pairing file is regenerated', async () => {

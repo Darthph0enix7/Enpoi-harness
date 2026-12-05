@@ -21,6 +21,7 @@ import {
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { probeTailscale } from '@deepseek-ai/dsh-tailscale-probe'
 import { detectLanAddresses } from '@deepseek-ai/dsh-host-connections'
+import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { join } from 'node:path'
@@ -65,7 +66,125 @@ export function connectionsDir(): string {
 }
 
 function store(): PairStore {
-  return new PairStore({ connectionsDir: connectionsDir() })
+  // Accept/deny from a CLI-only inviter must advertise the same live
+  // tailnet/LAN/loopback list the Host would; otherwise the joiner is handed
+  // a loopback-only endpoint it cannot reach.
+  return new PairStore({
+    connectionsDir: connectionsDir(),
+    endpoints: async () => await liveEndpoints(),
+  })
+}
+
+/** The running Host is not reachable (no state record or refused socket). */
+class HostDownError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'HostDownError'
+  }
+}
+
+/** One resolved Host attach target, from `state/web-url.json`. */
+interface HostAttach {
+  readonly baseUrl: string
+  readonly token?: string
+}
+
+/** Resolve the running Host's authenticated loopback URL, when it exists. */
+function resolveHost(): HostAttach | undefined {
+  try {
+    const state = JSON.parse(readFileSync(join(connectionsDir(), '..', 'state', 'web-url.json'), 'utf8')) as { url?: unknown }
+    if (typeof state.url !== 'string' || state.url === '') return undefined
+    const url = new URL(state.url)
+    const token = url.searchParams.get('token') ?? undefined
+    url.searchParams.delete('token')
+    url.hash = ''
+    if (!url.pathname.endsWith('/')) url.pathname = `${url.pathname}/`
+    return { baseUrl: `${url.origin}${url.pathname}`, ...token === undefined ? {} : { token } }
+  } catch {
+    return undefined
+  }
+}
+
+const HOST_COOKIES = new Map<string, string>()
+
+/** Exchange the launch token for the Host's browser-session cookie. */
+async function exchangeHostCookie(attach: HostAttach): Promise<string | undefined> {
+  const cached = HOST_COOKIES.get(attach.baseUrl)
+  if (cached !== undefined) return cached
+  if (attach.token === undefined || attach.token === '') return undefined
+  const url = new URL(attach.baseUrl)
+  url.searchParams.set('token', attach.token)
+  const response = await fetch(url, {
+    method: 'GET',
+    redirect: 'manual',
+    cache: 'no-store',
+    headers: { accept: 'text/html' },
+    signal: AbortSignal.timeout(5_000),
+  })
+  const cookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : []
+  const pairs = cookies.map(value => value.split(';', 1)[0]?.trim()).filter((pair): pair is string => pair !== undefined && pair.includes('='))
+  if (pairs.length === 0) return undefined
+  const cookie = pairs.join('; ')
+  HOST_COOKIES.set(attach.baseUrl, cookie)
+  return cookie
+}
+
+/**
+ * Call one owner-scoped Host Remote method directly. This is the same unary
+ * `client-request` envelope the Web/TUI send, so `connections accept|deny`
+ * resolve the shared pending store the moment it is written instead of waiting
+ * for the Host to drain `commands.json`.
+ * @param method - namespace method, e.g. `connections.pairs/accept`.
+ * @param args - the generated method's single `request` argument object.
+ * @returns the Host's result value.
+ */
+async function hostRpc<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
+  const attach = resolveHost()
+  if (attach === undefined) throw new HostDownError('the Host is not running (no state/web-url.json)')
+  const target = new URL(`api/${method}`, attach.baseUrl)
+  const rpcId = randomUUID()
+  const body = JSON.stringify({
+    type: 'client-request',
+    rpcId,
+    method,
+    payload: { args: Object.keys(args).length === 0 ? {} : { request: args } },
+  })
+  const send = async (cookie: string | undefined): Promise<Response> => await fetch(target, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'content-type': 'application/json', ...cookie === undefined ? {} : { cookie } },
+    body,
+    signal: AbortSignal.timeout(20_000),
+  })
+  let response: Response
+  try {
+    response = await send(HOST_COOKIES.get(attach.baseUrl))
+  } catch (error) {
+    throw new HostDownError(`the Host is not reachable at ${attach.baseUrl}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (response.status === 401 || response.status === 403) {
+    // A Host with loopback trust disabled needs the signed session cookie.
+    const cookie = await exchangeHostCookie(attach).catch(() => undefined)
+    if (cookie !== undefined) {
+      try {
+        response = await send(cookie)
+      } catch (error) {
+        throw new HostDownError(`the Host is not reachable at ${attach.baseUrl}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+  }
+  if (!response.ok) {
+    throw new Error(`Host refused ${method} (HTTP ${String(response.status)})`)
+  }
+  const bodyJson = await response.json() as {
+    rpcId?: unknown
+    result?: { ok: true; value: T } | { ok: false; error?: { message?: string } }
+  }
+  if (bodyJson.rpcId !== rpcId) throw new Error(`Host returned a mismatched reply for ${method}`)
+  const result = bodyJson.result
+  if (result === undefined) throw new Error(`Host returned no result for ${method}`)
+  if (!result.ok) throw new Error(result.error?.message ?? `Host refused ${method}`)
+  return result.value
 }
 
 /** The Web port this home last published, or the release default. */
@@ -181,6 +300,9 @@ export async function runConnections(argv: readonly string[]): Promise<number> {
         while (Date.now() < deadline) {
           const poll = await local.pollJoin(join.endpoint, join.requestId, join.pollToken)
           if (poll.status === 'accepted') {
+            // The poll replaced our endpoint view with the inviter's current
+            // list; push ours back so the inviter replaces its join-time copy.
+            if (poll.view !== undefined) await local.announceEndpoints(poll.view.deviceId).catch(() => false)
             out.write(`Paired with ${poll.view?.name ?? 'device'} (${poll.view?.deviceId ?? ''}).\n`)
             return 0
           }
@@ -205,9 +327,30 @@ export async function runConnections(argv: readonly string[]): Promise<number> {
       case 'deny': {
         const requestId = rest[0]
         if (requestId === undefined) throw new Error(`${command} needs a request id`)
-        await enqueueConnectionCommand(connectionsDir(), { op: command, requestId })
-        out.write(`${command === 'accept' ? 'Accepted' : 'Denied'} ${requestId} (the running Host applies it).\n`)
-        return 0
+        try {
+          // A running Host owns the live listener and the paired-device
+          // notification path, so answer through its Remote surface directly.
+          await hostRpc(`connections.pairs/${command}`, { requestId })
+          out.write(`${command === 'accept' ? 'Accepted' : 'Denied'} ${requestId}.\n`)
+          return 0
+        } catch (error) {
+          if (!(error instanceof HostDownError)) throw error
+          // No Host is draining commands.json. The pending store is shared and
+          // persisted, so answer it directly instead of silently queueing a
+          // command that may never run.
+          if (command === 'deny') {
+            await local.answerJoin(requestId, false)
+            out.write(`Denied ${requestId} (Host not running; applied to the shared store).\n`)
+            return 0
+          }
+          const accepted = await local.answerJoin(requestId, true)
+          if (accepted === undefined) {
+            throw new Error(`Host is not running and request ${requestId} is not pending`)
+          }
+          await local.announceEndpoints(accepted.deviceId).catch(() => false)
+          out.write(`Accepted ${requestId} (Host not running; applied to the shared store).\n`)
+          return 0
+        }
       }
       case 'sync': {
         const [action = 'status', ...syncRest] = rest

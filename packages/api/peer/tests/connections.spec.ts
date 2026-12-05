@@ -167,6 +167,50 @@ describe('symmetric pair store', () => {
     expect(verifyPairingToken(entryB.outboundToken, entryA.tokenHash)).toBe(true)
   })
 
+  it('shares one persisted pending store across plugin instances and a restart', async () => {
+    const root = scratch()
+    const paths = {
+      connectionsDir: join(root, 'a', 'connections'),
+      identityPath: join(root, 'a', 'connections', 'identity.json'),
+      pairsDir: join(root, 'a', 'connections', 'pairs'),
+    }
+    // Two `enpoi-connections` mounts (the same Host can compose the plugin
+    // more than once) and a restarted process all point at the same store.
+    const first = new PairStore(paths)
+    const second = new PairStore(paths)
+    const restarted = new PairStore(paths)
+    const b = storeAt(root, 'b')
+    const invite = await first.createInvite([{ url: 'http://127.0.0.1:3194', kind: 'loopback' }])
+    const identityB = b.identity()
+    const requestId = 'request-shared'
+    const pollToken = 'poll-shared-0000000000'
+    const proofNonce = 'proof-shared'
+    const queued = await first.handleJoin({
+      requestId,
+      pollToken,
+      inviteNonce: invite.nonce,
+      deviceId: identityB.deviceId,
+      deviceName: identityB.name,
+      fingerprint: fingerprint({ x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public }),
+      publicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      endpoints: [{ url: 'http://127.0.0.1:3195', kind: 'loopback' }],
+      proof: {
+        nonce: proofNonce,
+        signature: signWithIdentity(identityB.keys, joinProofData(invite.nonce, identityB.deviceId, requestId, proofNonce)),
+      },
+    })
+    // Reads from a different instance and from a restarted one see the join.
+    expect(second.listPending().map(entry => entry.requestId)).toContain(queued.requestId)
+    expect(restarted.listPending().map(entry => entry.requestId)).toContain(queued.requestId)
+    // TTL is the invite's own expiry, not a shorter confirmation window.
+    expect(restarted.listPending()[0]?.expiresAt).toBe(invite.expiresAt)
+    // The instance that never received the join can answer it.
+    const accepted = await second.answerJoin(queued.requestId, true)
+    expect(accepted?.deviceId).toBe(identityB.deviceId)
+    expect((await first.pollJoinRequest(queued.requestId, pollToken)).status).toBe('accepted')
+    expect(first.listPairs()).toHaveLength(1)
+  })
+
   it('denies a join without writing anything, and never accepts an unknown invite', async () => {
     const root = scratch()
     const a = storeAt(root, 'a')

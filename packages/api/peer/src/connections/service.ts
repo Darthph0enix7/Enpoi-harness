@@ -330,7 +330,10 @@ export class ConnectionsService extends TypertRemoteService {
     expiresAt: number
     endpoint: string
   }): Promise<void> {
-    const deadline = Math.min(join.expiresAt, Date.now() + 120_000)
+    // Poll until the pending request's own lifetime ends (the invite expiry,
+    // which the operator sees). Capping this at two minutes silently stranded
+    // a request the inviter accepted later but before the code expired.
+    const deadline = join.expiresAt
     while (Date.now() < deadline) {
       await new Promise<void>((resolve) => { setTimeout(resolve, 2_000).unref?.() })
       try {
@@ -341,7 +344,12 @@ export class ConnectionsService extends TypertRemoteService {
           requestId: join.requestId,
           ...result.view === undefined ? {} : { deviceId: result.view.deviceId },
         })
-        if (result.status === 'accepted' && result.view !== undefined) this.syncEngine?.onPairAccepted(result.view.deviceId)
+        if (result.status === 'accepted' && result.view !== undefined) {
+          this.syncEngine?.onPairAccepted(result.view.deviceId)
+          // Send this joiner's current endpoints to the inviter so neither
+          // side keeps the snapshot captured at join time.
+          void this.store.announceEndpoints(result.view.deviceId).catch(() => false)
+        }
         return
       } catch {
         // The host may still be restarting; keep trying until the deadline.
@@ -356,6 +364,11 @@ export class ConnectionsService extends TypertRemoteService {
     pair?: ConnectionsPairView
   }> {
     const result = await this.store.pollJoin(request.endpoint, request.requestId, request.pollToken)
+    if (result.status === 'accepted' && result.view !== undefined) {
+      // A manual/CLI-driven poll completes the same way as the background
+      // loop: push the joiner's current endpoints back to the inviter.
+      void this.store.announceEndpoints(result.view.deviceId).catch(() => false)
+    }
     return { status: result.status, ...(result.view === undefined ? {} : { pair: toView(result.view) }) }
   }
 
@@ -363,7 +376,12 @@ export class ConnectionsService extends TypertRemoteService {
   @Remote('accept')
   async accept(request: { requestId: string }): Promise<{ pair?: ConnectionsPairView }> {
     const result = await this.store.answerJoin(request.requestId, true)
-    return result === undefined ? {} : { pair: toView(result.view) }
+    if (result === undefined) return {}
+    // Announce this Host's current endpoints to the new pair. The accept
+    // response already carries them; this sealed push is the second half of
+    // "both directions" and refreshes a pair that existed with stale addresses.
+    void this.store.announceEndpoints(result.deviceId, this.advertisedEndpoints()).catch(() => false)
+    return { pair: toView(result.view) }
   }
 
   /** Deny one pending join. */
@@ -458,11 +476,10 @@ export class ConnectionsService extends TypertRemoteService {
     return this.sync.servePush(callerDeviceId, request)
   }
 
-  private async notifyEndpoints(view: PairView, sealKey: string): Promise<boolean> {
-    const identity = this.store.identity()
-    return await this.postSealed(view, '/api/connections/pair/update', identity.deviceId, sealKey, {
-      endpoints: this.advertisedEndpoints(),
-    })
+  private async notifyEndpoints(view: PairView, _sealKey: string): Promise<boolean> {
+    // The store owns the send path so a CLI-only inviter (no Host service)
+    // announces the same list after it accepts a request.
+    return await this.store.announceEndpoints(view.deviceId, this.advertisedEndpoints())
   }
 
   /**

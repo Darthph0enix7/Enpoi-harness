@@ -297,6 +297,10 @@ export class ConnectionsPairsController {
     await this.run(async () => {
       await this.call(accept ? 'connections.pairs/accept' : 'connections.pairs/deny', { requestId })
       this.setNotice(accept ? 'Device accepted.' : 'Request denied.', 'success')
+      // The code that admitted this request is single-use and already
+      // consumed on the Host. Drop the cached token so the next "Pair a
+      // device" mints a fresh one instead of showing a dead code.
+      this.store.update((state) => { state.invite = null; state.inviteExpiresAt = null })
       await this.refresh()
     })
   }

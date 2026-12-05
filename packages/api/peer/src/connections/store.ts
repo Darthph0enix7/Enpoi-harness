@@ -24,6 +24,8 @@ import {
   encodeInvite,
   fingerprint,
   rankEndpoints,
+  requestAad,
+  seal,
   signWithIdentity,
   verifyWithIdentity,
   type PairSecrets,
@@ -42,7 +44,11 @@ import { hashPairingToken, parsePairingsDocument } from '../pairings.ts'
 
 /** Persistent invite lifetime cannot exceed ten minutes. */
 export const MAX_INVITE_TTL_MS = INVITE_TTL_MS
-/** Pending join confirmation lifetime. */
+/**
+ * Historical pending-join cap. Pending joins now expire with their invite
+ * ({@link InvitePayload.expiresAt}), which is the only TTL an operator sees;
+ * the constant stays exported so existing callers keep compiling.
+ */
 export const JOIN_TTL_MS = 2 * 60 * 1000
 
 /** One invite token payload. */
@@ -352,12 +358,17 @@ export class PairStore {
     // re-trusted from the poll response.
     const invite = this.inspectInviteTokenCache.get(requestId) ?? (await this.readJoin(requestId))?.invite
     if (invite === undefined) throw new Error('pairing invite is no longer available; run join again')
+    // Replace the pair's endpoint list with the inviter's *current* advertised
+    // list from the accept, never the snapshot the invite carried. Older Hosts
+    // that omit the list fall back to the invite's endpoints rather than
+    // writing an empty (unreachable) pair.
+    const endpoints = hostEndpoints.length > 0 ? hostEndpoints : invite.endpoints
     const view = await this.commitPair({
       deviceId: accepted.deviceId,
       name: accepted.deviceName,
       peerPublicKeys: invite.publicKeys,
       nonce: accepted.nonce,
-      endpoints: hostEndpoints,
+      endpoints,
       fingerprint: invite.fingerprint,
     })
     this.inspectInviteTokenCache.delete(requestId)
@@ -399,7 +410,10 @@ export class PairStore {
       if (document.pending.some(entry => entry.inviteNonce === invite.nonce && entry.status === 'pending')) {
         throw new Error('pairing invite already has a pending request')
       }
-      const expiresAt = Math.min(invite.expiresAt, this.now() + JOIN_TTL_MS)
+      // A pending join lives exactly as long as the single-use invite that
+      // admitted it: the invite expiry is the one TTL the operator already
+      // sees, and a joined request must not outlive (or expire before) it.
+      const expiresAt = invite.expiresAt
       const pending: PendingJoin = {
         requestId: request.requestId,
         inviteNonce: invite.nonce,
@@ -578,6 +592,72 @@ export class PairStore {
       if (reachable) meta.lastSeen = this.now()
       if (reachability !== undefined) meta.reachability = { ...reachability }
     })
+  }
+
+  /**
+   * Push this device's current advertised endpoints to one paired peer over
+   * its sealed control channel. A joiner calls this after the inviter accepts
+   * so both sides hold the other's *current* list instead of the snapshot
+   * carried by the invite/join. Best effort; false when the peer is
+   * unreachable on every known transport.
+   * @param deviceId - the paired peer to notify.
+   * @param endpoints - explicit list; omits to read the live provider.
+   * @returns true when one transport accepted the sealed update.
+   */
+  async announceEndpoints(
+    deviceId: string,
+    endpoints?: readonly ConnectionEndpoint[],
+  ): Promise<boolean> {
+    const secret = this.secretFor(deviceId)
+    if (secret === undefined) return false
+    const view = this.listPairs().find(pair => pair.deviceId === deviceId)
+    if (view === undefined) return false
+    const identity = this.identity()
+    const advertised = endpoints ?? await this.currentEndpoints()
+    return await this.postSealed(view, '/api/connections/pair/update', identity.deviceId, secret.sealKey, {
+      endpoints: advertised,
+    })
+  }
+
+  /**
+   * POST one sealed control message to a peer, trying every endpoint in rank
+   * order (reachable first). Shared by endpoint announcements and re-key.
+   * @param view - the peer's pair view.
+   * @param path - pairing control route (`/api/connections/pair/...`).
+   * @param identityId - this device's id (the peer resolves the sender by it).
+   * @param sealKey - the shared sealing key.
+   * @param payload - JSON payload to seal.
+   * @returns true when one transport answered OK.
+   */
+  async postSealed(
+    view: PairView | undefined,
+    path: string,
+    identityId: string,
+    sealKey: string,
+    payload: unknown,
+  ): Promise<boolean> {
+    if (view === undefined) return false
+    const ranked = [...rankEndpoints(view.endpoints, view.reachability)]
+    if (ranked.length === 0) ranked.push(...rankEndpoints(view.endpoints))
+    if (ranked.length === 0) return false
+    const body = JSON.stringify(seal(sealKey, JSON.stringify(payload), requestAad('POST', path, identityId)))
+    for (const endpoint of ranked) {
+      try {
+        const response = await this.fetchImpl(`${endpoint.url.replace(/\/$/u, '')}${path}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-enpoi-pair-id': identityId,
+            'x-enpoi-pair-sealed': '1',
+          },
+          body,
+        })
+        if (response.ok) return true
+      } catch {
+        // Try the next transport.
+      }
+    }
+    return false
   }
 
   /** Merge an endpoint update received from the peer. */

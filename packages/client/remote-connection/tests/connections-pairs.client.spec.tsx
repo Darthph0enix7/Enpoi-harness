@@ -118,6 +118,19 @@ describe('paired-device panel', () => {
     })
   })
 
+  it('drops the consumed invite after accepting so the next sheet mints a fresh code', async () => {
+    const { controller, actions } = setup()
+    await controller.load()
+    actions.invite()
+    await waitFor(() => {
+      expect(controller.store.getSnapshot().invite).toBe('enpoi-pair:v1:test-code')
+    })
+    actions.accept('request-1')
+    await waitFor(() => {
+      expect(controller.store.getSnapshot().invite).toBeNull()
+    })
+  })
+
   it('renames from the ⋯ menu and re-keys from the same menu', async () => {
     const { fetch, props } = setup()
     render(<ConnectionsPairs {...props} />)
