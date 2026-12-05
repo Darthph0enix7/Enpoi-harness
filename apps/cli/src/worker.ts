@@ -89,6 +89,7 @@ export const WORKER_USAGE = `Usage: dsh worker <command> [options]
 
 Commands:
   install               seed the worker home, write its unit + pairings, enable and start it
+  adopt                 record an existing worker home + unit without reseeding or restarting
   status                show the recorded unit, home, port, and service state
   reseed                reseed the worker profile from the refreshed Web profile
   restart               restart the unit only when no job is active
@@ -565,6 +566,35 @@ function reseed(options: WorkerOptions, statePath: string, state: InstallState, 
   return 0
 }
 
+/** The `adopt` command: record an existing worker without touching its home or unit. */
+function adopt(options: WorkerOptions, statePath: string, state: InstallState): number {
+  const entry = state.workers?.find(worker => resolve(worker.home) === options.home)
+  const unit = entry?.unit || options.unit
+  safeToken(unit, '--unit', /^[A-Za-z0-9._@-]+\.service$/u)
+  const path = unitPath({ ...options, unit })
+  if (!existsSync(path)) throw new Error(`unit ${unit} does not exist at ${path}; run 'dsh worker install' or pass the correct --unit`)
+  if (!existsSync(options.home)) throw new Error(`worker home ${options.home} does not exist; pass the correct --home`)
+  let port = options.port
+  if (port === DEFAULT_PORT) {
+    port = entry?.port ?? DEFAULT_PORT
+    try {
+      const match = /--port(?:=|\s+)(\d+)/u.exec(readFileSync(path, 'utf8'))
+      if (match?.[1] !== undefined) port = Number(match[1])
+    } catch {
+      // An unreadable unit leaves the recorded/default port in place.
+    }
+  }
+  recordWorker(statePath, state, { ...options, unit, port })
+  process.stdout.write([
+    `dsh worker: adopted ${options.home}`,
+    `  unit:  ${unit}`,
+    `  port:  ${String(port)}`,
+    `  state: ${statePath}`,
+    '',
+  ].join('\n'))
+  return 0
+}
+
 /** The `restart` command. */
 function restart(options: WorkerOptions, state: InstallState): number {
   const entry = entryFor(state, options)
@@ -667,6 +697,7 @@ export async function runWorker(args: readonly string[]): Promise<number> {
   try {
     switch (command) {
       case 'install': return install(options, statePath, state)
+      case 'adopt': return adopt(options, statePath, state)
       case 'reseed': return reseed(options, statePath, state, false)
       case 'restart': return restart(options, state)
       case 'status': return status(options, state)

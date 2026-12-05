@@ -230,6 +230,40 @@ for dir in enpoi-*/; do
     [ "$build_reason" = "$check_out" ] && build_reason="$check_out"
   fi
 
+  # A prebuilt release ships a hash-valid bundle but no build tools. If the
+  # shipped source baseline is known, a stale source fingerprint is almost
+  # always an operator edit or a stray file (the release itself never ships
+  # stale sources). Keeping a verified bundle is always safe: reconcile the
+  # live sources to the shipped tree, preserving each drifted/stray file as
+  # `<file>.user-<ts>`, and never abort the whole update for lack of a
+  # compiler when the prebuilt artifacts are intact.
+  if [ ${#ESBUILD_CMD[@]} -eq 0 ] && [ -n "${DSH_SHIPPED_PROFILE:-}" ]; then
+    shipped_pkg="$DSH_SHIPPED_PROFILE/packages/$pkg"
+    if [ -d "$shipped_pkg" ]; then
+      prebuilt_out="$("$NODE_BIN" "$FINGERPRINT_HELPER" check-bundle "$PROFILE_ROOT" "$pkg" 2>&1)"
+      prebuilt_rc=$?
+      if [ "$prebuilt_rc" -eq 0 ]; then
+        ts="$(date +%Y%m%d-%H%M%S)"
+        if reconcile_out="$("$NODE_BIN" "$FINGERPRINT_HELPER" reconcile-sources "$PROFILE_ROOT" "$pkg" "$shipped_pkg" "$ts" 2>&1)"; then
+          while IFS= read -r line; do
+            [ -n "$line" ] && echo "WARN $pkg  — $line"
+          done <<< "$reconcile_out"
+          echo "WARN $pkg  — source inputs differed ($build_reason); kept the verified prebuilt bundle and preserved edits as .user-$ts"
+        else
+          echo "WARN $pkg  — could not reconcile sources ($reconcile_out); keeping the verified prebuilt bundle"
+        fi
+        if verify_out="$("$NODE_BIN" "$FINGERPRINT_HELPER" check "$PROFILE_ROOT" "$pkg" 2>&1)"; then
+          echo "OK   $pkg  ($(du -h "$pkg/lib/index.js" | cut -f1)) (prebuilt fingerprint verified after source reconcile)"
+        else
+          # The bundle itself is intact; source-only drift must never fail an
+          # update with no build tools available.
+          echo "OK   $pkg  ($(du -h "$pkg/lib/index.js" | cut -f1)) (verified prebuilt kept; sources still differ)"
+        fi
+        continue
+      fi
+    fi
+  fi
+
   # Capture the inputs before esbuild reads them. This also rejects a
   # symlinked/otherwise unhashable source explicitly instead of building a
   # bundle whose freshness cannot be verified.

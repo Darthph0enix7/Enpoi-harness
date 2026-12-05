@@ -189,9 +189,13 @@ export function UpdateIndicator({ useUpdate, actions, t }: UpdateIndicatorProps)
         // The staged tree is complete: Retry replays apply without a download.
         <Button variant="primary" disabled={state.busy} onClick={actions.retry}>{t('action.retry')}</Button>
       ) : canStart ? (
-        // The staged tree is gone (a rollback archived it): a fresh prepare is
-        // the only path forward, never a replay of apply against a dead tree.
-        <Button variant="primary" disabled={state.busy} onClick={actions.start}>{t('action.updateNow')}</Button>
+        // The staged tree is gone (a rollback or a pre-switch failure): a
+        // fresh prepare is the only path forward. A failure keeps the action
+        // named Retry, with the installer's real reason above it; a cancelled
+        // run reads as a fresh offer, not a failed attempt.
+        <Button variant="primary" disabled={state.busy} onClick={actions.start}>
+          {failedRun.result === 'cancelled' ? t('action.updateNow') : t('action.retry')}
+        </Button>
       ) : null}
       <Button {...(failedRun.staged || canStart ? {} : { variant: 'primary' as const })} disabled={state.busy} onClick={actions.close}>{t('action.close')}</Button>
     </>

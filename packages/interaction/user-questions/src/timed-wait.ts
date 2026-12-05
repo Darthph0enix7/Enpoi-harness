@@ -34,7 +34,10 @@ export class TimedQuestionWait {
     clearTimeout(this.timer)
     this.timer = undefined
     if (this.signal.aborted || this.claims.size > 0) return
-    this.timer = setTimeout(() => { this.close(this.timeout) }, Math.max(0, this.deadline - Date.now()))
+    // A malformed deadline must not become setTimeout(NaN): Node warns and
+    // arms a 1 ms timer. Treat it as already expired.
+    const remaining = this.deadline - Date.now()
+    this.timer = setTimeout(() => { this.close(this.timeout) }, Number.isFinite(remaining) ? Math.max(0, remaining) : 0)
   }
 
   /**

@@ -13,9 +13,13 @@ import { McpLocalError } from './diagnostic.ts'
  */
 export function withDeadline<T>(promise: Promise<T>, remainingMs: number, timeoutMessage: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    // `Math.max(1, NaN)` is NaN, which Node turns into a 1 ms timer and a
+    // TimeoutNaNWarning (observed on MCP teardown with an unset close budget).
+    // A missing/non-finite budget falls back to the minimum instead.
+    const budget = Number.isFinite(remainingMs) ? Math.max(1, remainingMs) : 1
     const timer = setTimeout(() => {
       reject(new McpLocalError(timeoutMessage, 'MCP_TIMEOUT'))
-    }, Math.max(1, remainingMs))
+    }, budget)
     timer.unref()
     promise.then(
       (value) => {

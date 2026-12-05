@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -52,8 +52,8 @@ import { dshHomePath } from "@deepseek-ai/dsh-home-paths";
 import Schema from "@deepseek-ai/schemastery";
 
 // src/catalog.ts
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, readlinkSync } from "node:fs";
+import { basename, join } from "node:path";
 var CATALOG_SCHEMA_VERSION = 1;
 var CATALOG_RAW_BASE_URL = "https://raw.githubusercontent.com/Darthph0enix7/Enpoi-harness/catalog";
 var CATALOG_FETCH_TIMEOUT_MS = 15e3;
@@ -145,6 +145,32 @@ function readPackageVersion(file) {
     return null;
   }
 }
+function readInstallMarker(file) {
+  try {
+    const marker = JSON.parse(readFileSync(file, "utf8"));
+    return {
+      version: typeof marker.version === "string" && marker.version !== "" ? marker.version : null,
+      commit: typeof marker.commit === "string" && marker.commit !== "" ? marker.commit : null
+    };
+  } catch {
+    return null;
+  }
+}
+function readActiveTree(prefix, homeDir) {
+  for (const base of prefix === homeDir ? [prefix] : [prefix, homeDir]) {
+    let dir = "";
+    try {
+      dir = basename(readlinkSync(join(base, "harness", "current")));
+    } catch {
+      continue;
+    }
+    if (dir === "" || dir === "." || dir === "/") continue;
+    const marker = readInstallMarker(join(base, "harness", dir, ".dsh-install-complete"));
+    const version = marker !== null && marker.version !== null && (dir === marker.version || dir.startsWith(`${marker.version}-`)) ? marker.version : dir;
+    return { version, commit: marker?.commit ?? "" };
+  }
+  return null;
+}
 function readInstallIdentity(homeDir) {
   let state = {};
   try {
@@ -154,12 +180,14 @@ function readInstallIdentity(homeDir) {
   }
   const channel = state.channel === "beta" ? "beta" : "stable";
   const recorded = typeof state.version === "string" && state.version !== "" ? state.version : null;
+  const recordedCommit = typeof state.commit === "string" && state.commit !== "" ? state.commit : "";
   const prefix = typeof state.prefix === "string" && state.prefix !== "" ? state.prefix : homeDir;
-  const version = recorded ?? readPackageVersion(join(prefix, "harness", "current", "package.json")) ?? readPackageVersion(join(homeDir, "harness", "current", "package.json")) ?? "";
+  const active = readActiveTree(prefix, homeDir);
+  const version = active?.version ?? recorded ?? readPackageVersion(join(prefix, "harness", "current", "package.json")) ?? readPackageVersion(join(homeDir, "harness", "current", "package.json")) ?? "";
   return {
     channel,
     version,
-    commit: typeof state.commit === "string" ? state.commit : ""
+    commit: active?.commit !== void 0 && active.commit !== "" ? active.commit : recordedCommit
   };
 }
 
@@ -656,6 +684,28 @@ function resultFromLine(line) {
   if (/\bFAILED\b|✗\s*ERROR:/.test(line)) return "failed";
   return null;
 }
+var FAILURE_LINE = /\bFAIL\b|✗\s*ERROR:|(?:^|\s)(?:FAILED|Error:|error:)\b/;
+var SOFT_FAILURE_LINE = /\b(?:failed|failure|error)\b/i;
+function isNonFailureLine(line) {
+  if (line === "" || STEP_MARKER.test(line)) return true;
+  if (/^\s*(?:✔|✓|OK\s|health:|Update applied:|Enpoi Harness successfully updated!)/i.test(line)) return true;
+  if (resultFromLine(line) === "success" || resultFromLine(line) === "rolledback") return true;
+  if (/\(continuing\)/i.test(line)) return true;
+  return false;
+}
+function lastFailureLine(logTail) {
+  for (let index = logTail.length - 1; index >= 0; index -= 1) {
+    const line = plain(logTail[index] ?? "");
+    if (isNonFailureLine(line)) continue;
+    if (FAILURE_LINE.test(line)) return line;
+  }
+  for (let index = logTail.length - 1; index >= 0; index -= 1) {
+    const line = plain(logTail[index] ?? "");
+    if (isNonFailureLine(line)) continue;
+    if (SOFT_FAILURE_LINE.test(line)) return line;
+  }
+  return null;
+}
 function parseRunLog(text) {
   const lines = text.split("\n").map(plain).filter((line) => line.trim() !== "");
   let step = 0;
@@ -858,6 +908,8 @@ function reconcileRunRecord(record, identity, context, options = {}) {
   }
   const version = identity.version === "" ? "unknown" : identity.version;
   const action = modeLabel(record.mode);
+  const detail = lastFailureLine(parsed.logTail);
+  const generic = `the ${action} run is no longer running and the install version (${version}) does not match the target (${record.target})`;
   return {
     record: {
       ...record,
@@ -867,7 +919,7 @@ function reconcileRunRecord(record, identity, context, options = {}) {
       finishedAt: now().toISOString(),
       lastLine: parsed.lastLine === "" ? record.lastLine : parsed.lastLine,
       logTail: parsed.logTail,
-      reason: `the ${action} run is no longer running and the install version (${version}) does not match the target (${record.target})`
+      reason: detail === null ? generic : `${detail} \u2014 ${generic}`
     },
     changed: true
   };

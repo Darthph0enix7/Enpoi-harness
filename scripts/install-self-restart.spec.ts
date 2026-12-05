@@ -677,9 +677,12 @@ describe('update wiring and the non-session path', () => {
       '  if [ "$deferred_restart" = 0 ]; then',
     ].join('\n')
     expect(install).toContain(directRestart)
-    expect(install).toMatch(/if \[ "\$deferred_restart" = 0 \]; then\n(?:.*\n)*?    restart_service\n/)
-    // The durable sequence keeps its exact order for the direct path.
-    expect(install).toMatch(/\n  ensure_service\n  substep_info "backfill:[^\n]*\n  run_backfill\n/)
+    // The direct path stops before the profile swap and starts exactly once;
+    // it never issues a second restart after the backfill.
+    expect(install).toContain('stop_service_for_update')
+    expect(install).toContain('start_service_after_update')
+    expect(install).toMatch(/if \[ "\$SERVICE_STOPPED_FOR_UPDATE" = 1 \]; then\n(?:.*\n)*?      if ! start_service_after_update; then/)
+    expect(install).toMatch(/\n    substep_info "backfill:[^\n]*\n    run_backfill require-web\n/)
     // The delegated restart is the last action, after the result is reported.
     const delegatedRestart = [
       'print_summary update',

@@ -19,6 +19,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes } from 'node:crypto'
 import { link, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { readFileSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { HarnessError } from '@deepseek-ai/dsh-error'
@@ -134,6 +135,48 @@ const INCOMPLETE_LOCK_GRACE_MS = 30_000
 const heldByThisProcess = new Set<string>()
 
 /**
+ * Whether the OS proves a process is gone even though `kill(pid, 0)` still
+ * succeeds: a zombie has exited and only its parent's wait remains. Linux
+ * exposes the state as field 3 of `/proc/<pid>/stat`; other platforms answer
+ * false and keep the signal probe as the only evidence.
+ */
+function processExited(pid: number): boolean {
+  if (process.platform !== 'linux') return false
+  try {
+    const stat = readFileSync(`/proc/${String(pid)}/stat`, 'utf8')
+    // The command name is parenthesized and may contain spaces; the state is
+    // the first field after the closing parenthesis.
+    const close = stat.lastIndexOf(')')
+    if (close < 0) return false
+    const state = stat.slice(close + 2, close + 3)
+    return state === 'Z' || state === 'X'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Remove every lock this process still owns, synchronously, so a graceful
+ * process exit does not leave a stale record for the next boot to reclaim.
+ * The normal release path remains {@link withFileLock}'s `finally`; this is the
+ * last-resort hook for a signal-driven shutdown.
+ */
+export function releaseProcessLocksSync(): void {
+  for (const lockPath of heldByThisProcess) {
+    try {
+      rmSync(lockPath, { force: true })
+    } catch {
+      void 0
+    }
+  }
+  heldByThisProcess.clear()
+}
+
+// `exit` cannot be prevented and runs on normal completion and process.exit();
+// the async finally block is skipped only when the process never gets there.
+process.once('exit', releaseProcessLocksSync)
+
+/**
  * Random per-process identity stamped into every lock record this incarnation
  * writes. A record naming our PID is ambiguous across a restart — the OS can
  * reuse the PID — so the nonce separates this process from a predecessor that
@@ -190,7 +233,9 @@ function holderExited(record: string, lockPath: string): boolean {
   }
   try {
     process.kill(pid, 0)
-    return false
+    // A zombie has exited; its PID is only waiting to be reaped, so a record
+    // naming it is provably stale even though the probe succeeds.
+    return processExited(pid)
   } catch (error) {
     // EPERM means the process exists under another user.
     return (error as NodeJS.ErrnoException).code === 'ESRCH'

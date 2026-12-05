@@ -24,6 +24,7 @@ import {
   isProcessAlive,
   isRunActive,
   isTerminalPhase,
+  lastFailureLine,
   modeFlag,
   modeLabel,
   parseRunLog,
@@ -499,6 +500,37 @@ describe('reconcileRunRecord', () => {
     expect(reconciled.reason).toContain('the prepare run is no longer running')
     expect(reconciled.reason).toContain('0.1.7-enpoi.2.81')
     expect(reconciled.reason).toContain('0.1.7-enpoi.2.84')
+  })
+
+  it('names the installer last failure line in the reconcile reason', () => {
+    const home = scratch()
+    const logPath = join(home, 'run.log')
+    writeFileSync(logPath, [
+      '[7/9] home, dependencies and migrations',
+      'FAIL enpoi-custom-tools  — esbuild not found; cannot rebuild (source inputs changed)',
+      '! WARNING: profile plugin build failed',
+      '',
+    ].join('\n'))
+    const { record: reconciled } = reconcileRunRecord(
+      record({ phase: 'preparing', step: 7, logPath }),
+      identity('0.2.3-enpoi.2.1'),
+      { home, prefix: join(home, 'prefix'), now: () => new Date('2026-12-05T01:26:00.000Z') },
+    )
+    expect(reconciled.result).toBe('failed')
+    expect(reconciled.reason).toContain('esbuild not found')
+    expect(reconciled.reason).toContain('does not match the target')
+  })
+
+  it('lastFailureLine skips step headers, success lines, and health rows', () => {
+    expect(lastFailureLine([
+      '[7/9] home, dependencies and migrations',
+      '✓ Verifying Enpoi profile plugins (3s)',
+      'health: PASS',
+      'Error: profile dependency install failed',
+    ])).toBe('Error: profile dependency install failed')
+    expect(lastFailureLine(['[8/9] switch, service and backfill', 'Update applied: 1 -> 2'])).toBeNull()
+    expect(lastFailureLine(['[7/9] home', '! WARNING: profile plugin build failed'])).toBe('! WARNING: profile plugin build failed')
+    expect(lastFailureLine(['projection backfill run failed (continuing)'])).toBeNull()
   })
 
   it('marks a failed apply when the version never reached the target', async () => {

@@ -60,7 +60,7 @@
  * the profile root.
  */
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -423,6 +423,115 @@ export function checkPackage(profileRoot, name, flags = BUILD_FLAGS) {
 }
 
 /**
+ * Verify only the prebuilt artifacts of a package: the recorded output hash,
+ * the canonical build flags, and (for declaration producers) the emitted
+ * declarations. Source inputs are deliberately not compared, so a caller can
+ * decide whether a present, hash-valid prebuilt bundle may be kept when its
+ * sources drifted and no build tool exists.
+ * @param {string} profileRoot profile web root
+ * @param {string} name package directory name
+ * @param {readonly string[]} [flags] current build arguments
+ * @returns {{ ok: boolean, reason?: string }} result
+ */
+export function checkBundle(profileRoot, name, flags = BUILD_FLAGS) {
+  const directory = packageDirectory(profileRoot, name)
+  if (!existsSync(directory)) return { ok: false, reason: 'package directory missing' }
+  const entry = readManifest(profileRoot).packages[name]
+  if (entry === undefined) return { ok: false, reason: 'missing fingerprint' }
+  if (typeof entry.sourceInputs !== 'string' || typeof entry.outputSha !== 'string' || typeof entry.buildFlags !== 'string') {
+    return { ok: false, reason: 'invalid fingerprint entry' }
+  }
+  const outputSha = outputDigest(directory)
+  if (outputSha === null) return { ok: false, reason: 'bundle missing' }
+  if (entry.outputSha !== outputSha) return { ok: false, reason: 'bundle content changed' }
+  if (entry.buildFlags !== buildFlagsDigest(flags)) return { ok: false, reason: 'build flags changed' }
+  const typesTarget = declaredTypesTarget(directory)
+  if (isDeclarationProducer(directory) && typesTarget !== undefined) {
+    if (!declarationTargetValid(directory, typesTarget)) return { ok: false, reason: 'declared types target missing or empty' }
+    if (typeof entry.typesSha !== 'string') return { ok: false, reason: 'declaration fingerprint missing' }
+    let typesSha
+    try {
+      typesSha = declarationDigest(directory)
+    } catch (error) {
+      return { ok: false, reason: `declarations unreadable: ${error instanceof Error ? error.message : String(error)}` }
+    }
+    if (typesSha === null) return { ok: false, reason: 'declarations missing' }
+    if (entry.typesSha !== typesSha) return { ok: false, reason: 'declaration content changed' }
+  }
+  return { ok: true }
+}
+
+/**
+ * Align one live package's source inputs with the shipped tree.
+ *
+ * A release owns `packages/<name>`, so the prebuilt fingerprint describes the
+ * shipped sources. A file the release ships but the operator edited is moved to
+ * `<file>.user-<suffix>` and the shipped copy is restored; a source input that
+ * the release does not ship at all (a leftover stray) is moved aside the same
+ * way. The caller keeps the existing `lib/index.js`; this function only makes
+ * the next verification describe the shipped inputs. It never deletes user
+ * content — every replaced/moved file is preserved under a `.user-` name.
+ * @param {string} profileRoot profile web root
+ * @param {string} name package directory name
+ * @param {string} shippedPackageDir shipped `packages/<name>` directory
+ * @param {string} suffix backup suffix (timestamp)
+ * @returns {string[]} human-readable action lines
+ */
+export function reconcileShippedSources(profileRoot, name, shippedPackageDir, suffix) {
+  const live = packageDirectory(profileRoot, name)
+  const shipped = resolve(shippedPackageDir)
+  const actions = []
+  const liveInputs = new Set(collectSourceInputs(live))
+  const shippedInputs = new Set(collectSourceInputs(shipped))
+  const uniqueBackup = (file) => {
+    let backup = `${file}.user-${suffix}`
+    let counter = 1
+    while (existsSync(backup)) {
+      backup = `${file}.user-${suffix}-${String(counter)}`
+      counter += 1
+    }
+    return backup
+  }
+  for (const rel of [...shippedInputs].sort()) {
+    const target = join(live, rel)
+    const source = join(shipped, rel)
+    let same = false
+    try {
+      same = readFileSync(target).equals(readFileSync(source))
+    } catch {
+      same = false
+    }
+    if (same) continue
+    let backup = ''
+    if (existsSync(target) || lstatSyncSafe(target)) {
+      backup = uniqueBackup(target)
+      renameSync(target, backup)
+      actions.push(`preserved ${rel} -> ${backup}`)
+    }
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(source, target)
+    actions.push(`restored shipped ${rel}`)
+  }
+  for (const rel of [...liveInputs].sort()) {
+    if (shippedInputs.has(rel)) continue
+    const target = join(live, rel)
+    const backup = uniqueBackup(target)
+    renameSync(target, backup)
+    actions.push(`preserved stray ${rel} -> ${backup}`)
+  }
+  return actions
+}
+
+function lstatSyncSafe(path) {
+  try {
+    lstatSync(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * Record a successfully built package in the profile fingerprint map. The
  * expected pre-build source hash prevents a concurrent source edit from
  * blessing bytes compiled from the old inputs.
@@ -440,7 +549,7 @@ export function recordPackage(profileRoot, name, flags = BUILD_FLAGS, expectedSo
 }
 
 function usage() {
-  console.error('usage: profile-bundle-fingerprint.mjs flags | source-hash <profile-root> <package> | check <profile-root> <package> | record <profile-root> <package> [expected-source-inputs]')
+  console.error('usage: profile-bundle-fingerprint.mjs flags | source-hash <profile-root> <package> | check <profile-root> <package> | check-bundle <profile-root> <package> | reconcile-sources <profile-root> <package> <shipped-package-dir> <suffix> | record <profile-root> <package> [expected-source-inputs]')
 }
 
 function main(argv) {
@@ -466,6 +575,23 @@ function main(argv) {
     }
     console.log(`STALE ${name}: ${result.reason}`)
     return 3
+  }
+  if (command === 'check-bundle') {
+    if (args.length !== 2) throw new TypeError('check-bundle needs <profile-root> <package>')
+    const [profileRoot, name] = args
+    const result = checkBundle(profileRoot, name)
+    if (result.ok) {
+      console.log(`PREBUILT ${name}`)
+      return 0
+    }
+    console.log(`PREBUILT-STALE ${name}: ${result.reason}`)
+    return 3
+  }
+  if (command === 'reconcile-sources') {
+    if (args.length !== 4) throw new TypeError('reconcile-sources needs <profile-root> <package> <shipped-package-dir> <suffix>')
+    const [profileRoot, name, shippedPackageDir, suffix] = args
+    for (const line of reconcileShippedSources(profileRoot, name, shippedPackageDir, suffix)) console.log(line)
+    return 0
   }
   if (command === 'record') {
     if (args.length !== 2 && args.length !== 3) throw new TypeError('record needs <profile-root> <package> [expected-source-inputs]')
