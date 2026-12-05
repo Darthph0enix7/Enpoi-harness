@@ -499,7 +499,11 @@ describe('selective sync engine', () => {
     // The install is deferred; under a loaded CI worker the call may take
     // longer, but it must still return before the async bundle install runs.
     expect(Date.now() - started).toBeLessThan(5_000)
-    await new Promise(resolve => setTimeout(resolve, 100))
+    // The install is deferred; poll instead of a fixed sleep so a loaded CI
+    // worker does not race the assertion.
+    for (let waited = 0; calls.length === 0 && waited < 2_000; waited += 25) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
     expect(calls).toEqual(['alpha-bundle@1.2.3'])
     expect(installed.get('alpha-bundle')?.enabled).toBe(true)
     expect(b.engine.listLog().some(entry => entry.message.includes('installed from the sync manifest'))).toBe(true)
