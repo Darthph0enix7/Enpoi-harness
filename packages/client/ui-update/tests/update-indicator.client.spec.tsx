@@ -500,11 +500,11 @@ describe('UpdateIndicator dialog', () => {
       dialogOpen: true,
     })
     expect(document.querySelector('[data-dsh-update-failure]')?.getAttribute('data-dsh-update-failure')).toBe('failed')
-    expect(screen.queryByRole('button', { name: en['action.retry'] })).toBeNull()
-    expect(screen.getByRole('button', { name: en['action.updateNow'] })).toBeTruthy()
+    expect(screen.getByRole('button', { name: en['action.retry'] })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en['action.updateNow'] })).toBeNull()
   })
 
-  it('renders the failed footer by what leads somewhere: Retry with a staged tree, Update now without, nothing while current', () => {
+  it('renders the failed footer by what leads somewhere: Retry with a staged tree or a fresh prepare, nothing while current', () => {
     // A failed apply whose staged tree survived: Retry re-applies in place.
     const staged = mount({
       status: availableStatus,
@@ -520,8 +520,8 @@ describe('UpdateIndicator dialog', () => {
       run: run({ phase: 'failed', result: 'failed', staged: false }),
       dialogOpen: true,
     })
-    expect(screen.queryByRole('button', { name: en['action.retry'] })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: en['action.updateNow'] }))
+    expect(screen.queryByRole('button', { name: en['action.updateNow'] })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: en['action.retry'] }))
     expect(fresh.actions.start).toHaveBeenCalledTimes(1)
     fresh.unmount()
     // Status current and nothing staged: the record is historical — no

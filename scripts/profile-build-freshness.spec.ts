@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -101,6 +101,17 @@ function fixture(options: { spaces?: boolean } = {}): Fixture {
   return { root, profile, packageDir, esbuild, log: join(root, 'esbuild-calls.log') }
 }
 
+/** A shipped-profile root whose `packages/<pkg>` holds the fixture's original sources. */
+function shippedMirror(f: Fixture): string {
+  const root = join(f.root, 'shipped')
+  const pkg = join(root, 'packages/enpoi-one')
+  mkdirSync(join(pkg, 'src'), { recursive: true })
+  for (const rel of ['package.json', 'src/data.json', 'src/index.ts']) {
+    copyFileSync(join(f.packageDir, rel), join(pkg, rel))
+  }
+  return root
+}
+
 function producerFixture(): Fixture {
   const f = fixture()
   writeFileSync(join(f.packageDir, 'package.json'), `${JSON.stringify({
@@ -139,10 +150,12 @@ function runBuild(f: Fixture, overrides: Record<string, string> = {}) {
     FAKE_ESBUILD_LOG: f.log,
     FAKE_TSC_LOG: join(f.root, 'tsc-calls.log'),
     FAKE_REWRITE_LOG: join(f.root, 'rewrite-calls.log'),
-    ...overrides,
   }
   delete env.ESBUILD_BIN
   delete env.HARNESS_ROOT
+  delete env.DSH_SHIPPED_PROFILE
+  delete env.DSH_SHIPPED_PACKAGE
+  Object.assign(env, overrides)
   return spawnSync('bash', [buildScript, f.profile], { encoding: 'utf8', env })
 }
 
@@ -199,6 +212,54 @@ describe.skipIf(win32)('profile plugin bundle freshness', () => {
     expect(result.status).toBe(0)
     expect(result.stdout).toContain('prebuilt fingerprint verified')
     expect(invocations(f)).toHaveLength(1)
+  })
+
+  it('keeps a verified prebuilt and quarantines a stray source when esbuild is unavailable', () => {
+    const f = fixture()
+    const shipped = shippedMirror(f)
+    expect(runBuild(f).status).toBe(0)
+    rmSync(f.esbuild)
+    writeFileSync(join(f.packageDir, 'src/contracts.d.ts'), 'export type Stray = true\n')
+
+    const result = runBuild(f, { DSH_SHIPPED_PROFILE: shipped })
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('prebuilt fingerprint verified after source reconcile')
+    expect(result.stdout).toContain('preserved stray src/contracts.d.ts')
+    // The stray moved aside; only shipped inputs remain fingerprinted.
+    expect(existsSync(join(f.packageDir, 'src/contracts.d.ts'))).toBe(false)
+    expect(readdirSync(join(f.packageDir, 'src')).some(name => name.startsWith('contracts.d.ts.user-'))).toBe(true)
+    expect(readFileSync(join(f.packageDir, 'src/index.ts'), 'utf8')).not.toContain('Stray')
+  })
+
+  it('keeps a verified prebuilt when a shipped source was user-edited and esbuild is unavailable', () => {
+    const f = fixture()
+    const shipped = shippedMirror(f)
+    expect(runBuild(f).status).toBe(0)
+    rmSync(f.esbuild)
+    const edited = "import data from './data.json'\nexport default data.value + 1 // operator edit\n"
+    writeFileSync(join(f.packageDir, 'src/index.ts'), edited)
+
+    const result = runBuild(f, { DSH_SHIPPED_PROFILE: shipped })
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('prebuilt fingerprint verified after source reconcile')
+    expect(result.stdout).toContain('preserved src/index.ts')
+    expect(readFileSync(join(f.packageDir, 'src/index.ts'), 'utf8')).toBe(readFileSync(join(shipped, 'packages/enpoi-one/src/index.ts'), 'utf8'))
+    const backups = readdirSync(join(f.packageDir, 'src')).filter(name => name.startsWith('index.ts.user-'))
+    expect(backups).toHaveLength(1)
+    expect(readFileSync(join(f.packageDir, 'src', backups[0] ?? ''), 'utf8')).toBe(edited)
+  })
+
+  it('still fails without esbuild when the prebuilt bundle itself is not verified', () => {
+    const f = fixture()
+    const shipped = shippedMirror(f)
+    expect(runBuild(f).status).toBe(0)
+    rmSync(f.esbuild)
+    writeFileSync(join(f.packageDir, 'src/index.ts'), 'export default 99\n')
+    writeFileSync(join(f.packageDir, 'lib/index.js'), '// tampered\n')
+
+    const result = runBuild(f, { DSH_SHIPPED_PROFILE: shipped })
+    expect(result.status).toBe(1)
+    expect(result.stdout).toContain('esbuild not found')
   })
 
   it('rebuilds when JSON source content changes even if the mtime is preserved', () => {

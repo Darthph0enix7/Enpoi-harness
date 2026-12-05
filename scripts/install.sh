@@ -2930,7 +2930,21 @@ apply_build_rebrand() { # tree
 run_profile_plugin_build() {
   local script="$PROFILE_DIR/build-plugins.sh"
   if [ -f "$script" ]; then
-    run_logged "Verifying Enpoi profile plugins" "$PROFILE_BUILD_TIMEOUT" "$PROFILE_DIR" bash "$script" "$PROFILE_DIR" || { warn "profile plugin build failed"; return 1; }
+    # The shipped profile tree of the tree being installed is the release's
+    # source-of-truth for a package's shipped inputs. The verifier uses it to
+    # restore a user-edited shipped file (keeping the edit as a `.user-<ts>`
+    # backup) instead of aborting when no esbuild exists.
+    local shipped_profile="${HARNESS:-}/profile/$PROFILE"
+    [ -d "$shipped_profile" ] || shipped_profile=""
+    if [ -n "$shipped_profile" ]; then
+      run_logged "Verifying Enpoi profile plugins" "$PROFILE_BUILD_TIMEOUT" "$PROFILE_DIR" \
+        env "DSH_SHIPPED_PROFILE=$shipped_profile" bash "$script" "$PROFILE_DIR" \
+        || { warn "profile plugin build failed"; return 1; }
+    else
+      run_logged "Verifying Enpoi profile plugins" "$PROFILE_BUILD_TIMEOUT" "$PROFILE_DIR" \
+        bash "$script" "$PROFILE_DIR" \
+        || { warn "profile plugin build failed"; return 1; }
+    fi
   else
     log "profile plugin build: no build-plugins.sh in $PROFILE_DIR (nothing to build)"
   fi
@@ -3370,6 +3384,49 @@ copy_profile_tree() { # src dst mode(seed|refresh)
   elif [ -n "$next_manifest" ]; then
     rm -f "$next_manifest"
   fi
+  return 0
+}
+
+# ── Release-owned profile package directories ───────────────────────────────
+# The shipped `packages/<name>` trees are release-owned: operator state lives in
+# settings/cordis/presets, never beside a plugin's sources. An untracked file
+# left in a package (an old manual edit, a pre-manifest release, an editor
+# backup) changes the bundle fingerprint, and a prebuilt release without build
+# tools would then abort the whole update at verification. On refresh, move
+# every file the release does not ship to
+# `$DSH_HOME/backups/profile-strays-<ts>/<path>` before verification, so the
+# fingerprint only ever describes shipped inputs. Installer sidecars
+# (`*.dsh-shipped-*`, `*.user-*`) are already-preserved user copies and stay.
+quarantine_profile_package_strays() { # shipped-profile live-profile
+  local shipped="$1" live="$2" pkg rel dest backup_root ts
+  [ -d "$shipped/packages" ] && [ -d "$live/packages" ] || return 0
+  ts="$(date +%Y%m%d-%H%M%S)"
+  backup_root="$DSH_HOME/backups/profile-strays-$ts"
+  for pkg in "$shipped/packages"/*/; do
+    [ -d "$pkg" ] || continue
+    pkg="${pkg%/}"; pkg="${pkg##*/}"
+    [ -d "$live/packages/$pkg" ] || continue
+    while IFS= read -r -d '' rel; do
+      rel="${rel#./}"
+      case "$rel" in
+        node_modules|node_modules/*|*/node_modules|*/node_modules/*) continue;;
+        .git|.git/*) continue;;
+      esac
+      case "$(basename "$rel")" in
+        *.dsh-shipped-*|*.user-*) continue;;
+      esac
+      if [ -e "$shipped/packages/$pkg/$rel" ] || [ -L "$shipped/packages/$pkg/$rel" ]; then
+        continue
+      fi
+      dest="$backup_root/packages/$pkg/$rel"
+      mkdir -p "$(dirname "$dest")" 2>/dev/null || continue
+      if mv "$live/packages/$pkg/$rel" "$dest" 2>/dev/null; then
+        warn "profile refresh: quarantined stray file packages/$pkg/$rel (not shipped by this release) -> $dest"
+      else
+        warn "profile refresh: could not quarantine stray file packages/$pkg/$rel; verification may still see it"
+      fi
+    done < <( cd "$live/packages/$pkg" 2>/dev/null && find . -mindepth 1 \( -type f -o -type l \) -print0 )
+  done
   return 0
 }
 
@@ -4687,6 +4744,11 @@ prepare_profile() {
   log "profile seed: $PROFILE_DIR ($mode)"
   if ! copy_profile_tree "$PROFILE_STAGE" "$PROFILE_DIR" "$mode"; then
     warn "profile seed did not complete for $PROFILE_DIR"
+  fi
+  # Release-owned package trees: quarantine strays before any verification so a
+  # leftover source file cannot invalidate the shipped prebuilt fingerprint.
+  if [ "$mode" = refresh ]; then
+    quarantine_profile_package_strays "$PROFILE_STAGE" "$PROFILE_DIR"
   fi
   seed_profile_home "$PROFILE_STAGE"
   if [ "$mode" = refresh ]; then

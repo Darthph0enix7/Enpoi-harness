@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -170,5 +170,32 @@ describe('readInstallIdentity', () => {
 
   it('returns an empty, stable identity when nothing is readable', () => {
     expect(readInstallIdentity(join(scratch(), 'absent'))).toEqual({ channel: 'stable', version: '', commit: '' })
+  })
+
+  it('prefers the active harness tree over a stale install-state version', () => {
+    const home = scratch()
+    writeState(home, { channel: 'stable', version: '0.2.3-enpoi.1.137', harnessDir: '0.2.3-enpoi.1.137', commit: 'old' })
+    mkdirSync(join(home, 'harness/0.2.3-enpoi.2.1'), { recursive: true })
+    writeFileSync(join(home, 'harness/0.2.3-enpoi.2.1/.dsh-install-complete'), JSON.stringify({ version: '0.2.3-enpoi.2.1', commit: 'new' }))
+    symlinkSync('0.2.3-enpoi.2.1', join(home, 'harness/current'))
+    expect(readInstallIdentity(home)).toEqual({ channel: 'stable', version: '0.2.3-enpoi.2.1', commit: 'new' })
+  })
+
+  it('trusts the symlink directory when its marker is inconsistent', () => {
+    const home = scratch()
+    writeState(home, { channel: 'stable', version: '0.2.3-enpoi.1.137', commit: 'old' })
+    mkdirSync(join(home, 'harness/0.2.3-enpoi.2.1'), { recursive: true })
+    writeFileSync(join(home, 'harness/0.2.3-enpoi.2.1/.dsh-install-complete'), JSON.stringify({ version: '0.2.3-enpoi.1.137', commit: 'stale' }))
+    symlinkSync('0.2.3-enpoi.2.1', join(home, 'harness/current'))
+    expect(readInstallIdentity(home)).toEqual({ channel: 'stable', version: '0.2.3-enpoi.2.1', commit: '' })
+  })
+
+  it('reduces a source-build directory name to the marker base version', () => {
+    const home = scratch()
+    writeState(home, { channel: 'stable', version: '0.2.3-enpoi.1.137', commit: 'old' })
+    mkdirSync(join(home, 'harness/0.2.3-enpoi.2-gabc1234'), { recursive: true })
+    writeFileSync(join(home, 'harness/0.2.3-enpoi.2-gabc1234/.dsh-install-complete'), JSON.stringify({ version: '0.2.3-enpoi.2', commit: 'abc1234' }))
+    symlinkSync('0.2.3-enpoi.2-gabc1234', join(home, 'harness/current'))
+    expect(readInstallIdentity(home)).toEqual({ channel: 'stable', version: '0.2.3-enpoi.2', commit: 'abc1234' })
   })
 })

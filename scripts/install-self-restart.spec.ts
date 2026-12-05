@@ -681,7 +681,7 @@ describe('update wiring and the non-session path', () => {
     // it never issues a second restart after the backfill.
     expect(install).toContain('stop_service_for_update')
     expect(install).toContain('start_service_after_update')
-    expect(install).toMatch(/if \[ "\$SERVICE_STOPPED_FOR_UPDATE" = 1 \]; then\n(?:.*\n)*?      ensure_service_loaded/)
+    expect(install).toMatch(/if \[ "\$SERVICE_STOPPED_FOR_UPDATE" = 1 \]; then\n(?:.*\n)*?      if ! start_service_after_update; then/)
     expect(install).toMatch(/\n    substep_info "backfill:[^\n]*\n    run_backfill require-web\n/)
     // The delegated restart is the last action, after the result is reported.
     const delegatedRestart = [

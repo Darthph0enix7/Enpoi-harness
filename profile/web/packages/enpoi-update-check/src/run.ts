@@ -289,6 +289,45 @@ export function resultFromLine(line: string): UpdateRunResult | null {
   return null
 }
 
+/** Lines that announce a hard install failure rather than a normal step. */
+const FAILURE_LINE = /\bFAIL\b|✗\s*ERROR:|(?:^|\s)(?:FAILED|Error:|error:)\b/
+/** Softer failure wording the installer uses for a failed phase. */
+const SOFT_FAILURE_LINE = /\b(?:failed|failure|error)\b/i
+
+/** Whether one log line is bookkeeping (step header, success row) rather than a cause. */
+function isNonFailureLine(line: string): boolean {
+  if (line === '' || STEP_MARKER.test(line)) return true
+  if (/^\s*(?:✔|✓|OK\s|health:|Update applied:|Enpoi Harness successfully updated!)/i.test(line)) return true
+  if (resultFromLine(line) === 'success' || resultFromLine(line) === 'rolledback') return true
+  // "… failed (continuing)" is an intentional, non-fatal warning.
+  if (/\(continuing\)/i.test(line)) return true
+  return false
+}
+
+/**
+ * The installer's last explicit failure line from a run log tail, if any.
+ * Step headers, success rows, the generic terminal result, and warnings the
+ * installer explicitly continues past are ignored: the caller already knows
+ * how the run ended and wants the concrete cause ("FAIL enpoi-custom-tools —
+ * esbuild not found…", "profile plugin build failed", …). A hard failure line
+ * is preferred; a softer "... failed" line is the fallback.
+ * @param logTail - parsed log lines, oldest first.
+ * @returns the plain failure line closest to the end, or null.
+ */
+export function lastFailureLine(logTail: readonly string[]): string | null {
+  for (let index = logTail.length - 1; index >= 0; index -= 1) {
+    const line = plain(logTail[index] ?? '')
+    if (isNonFailureLine(line)) continue
+    if (FAILURE_LINE.test(line)) return line
+  }
+  for (let index = logTail.length - 1; index >= 0; index -= 1) {
+    const line = plain(logTail[index] ?? '')
+    if (isNonFailureLine(line)) continue
+    if (SOFT_FAILURE_LINE.test(line)) return line
+  }
+  return null
+}
+
 /**
  * Parse a log tail into the progress contract.
  *
@@ -674,6 +713,10 @@ export function reconcileRunRecord(
   }
   const version = identity.version === '' ? 'unknown' : identity.version
   const action = modeLabel(record.mode)
+  // Name the installer's own last failure line when there is one; the generic
+  // version mismatch alone hides the real cause from the Web dialog.
+  const detail = lastFailureLine(parsed.logTail)
+  const generic = `the ${action} run is no longer running and the install version (${version}) does not match the target (${record.target})`
   return {
     record: {
       ...record,
@@ -683,7 +726,7 @@ export function reconcileRunRecord(
       finishedAt: now().toISOString(),
       lastLine: parsed.lastLine === '' ? record.lastLine : parsed.lastLine,
       logTail: parsed.logTail,
-      reason: `the ${action} run is no longer running and the install version (${version}) does not match the target (${record.target})`,
+      reason: detail === null ? generic : `${detail} — ${generic}`,
     },
     changed: true,
   }

@@ -280,3 +280,125 @@ and the update printed the unrecorded `enpoi-worker.service` hint shown above.
 7. **F3 residual:** an out-of-session update still aborts a running turn. No
    automatic park/drain-before-restart was added; the warning and
    `dsh restart --after-turn` remain the operator controls.
+
+## 6. R25 update follow-up — stray profile sources, stale "from" version, honest failure
+
+Date: 2026-12-05 · Branch: `enpoi/r25-update` · No live `~/.dsh`, units,
+`~/Jarvis_V2`, stable or beta refs were written or pushed. Scratch proof lived
+under `/tmp/opencode/r25fix` and was removed after the run.
+
+### 6.1 Bug 1 — update aborted at plugin verification over a stray source file
+
+Live symptom (server 2.3→2.4 and Adam's PC 2.1→2.4):
+
+```text
+[7/9] Verifying Enpoi profile plugins
+FAIL enpoi-custom-tools  — esbuild not found; cannot rebuild (source inputs changed)
+! WARNING: migrations failed before switching; 0.2.1 remains active
+```
+
+A leftover `profiles/web/packages/enpoi-custom-tools/src/contracts.d.ts` (an old
+manual edit / pre-manifest release) is not shipped by the release, so it changed
+the source-input fingerprint. The verifier then wanted a rebuild, but a prebuilt
+install carries no esbuild, so the whole update aborted even though the shipped
+`lib/index.js` was intact.
+
+Structural fix:
+
+- `scripts/install.sh` — `quarantine_profile_package_strays` runs during the
+  refresh (after `copy_profile_tree`, before any verification). Shipped
+  `packages/<name>` trees are release-owned: every file absent from the staged
+  shipped tree is moved to
+  `$DSH_HOME/backups/profile-strays-<ts>/packages/<name>/<path>` with a log
+  line. Installer sidecars (`*.dsh-shipped-*`, `*.user-*`) and operator-only
+  packages are left alone. The live shipped inputs stay in place.
+- `profile/web/build-plugins.sh` — when the fingerprint is stale **and esbuild
+  is unavailable**, and `DSH_SHIPPED_PROFILE` names the release's shipped
+  profile tree, `check-bundle` first proves the prebuilt artifacts (output hash,
+  build flags, producer declarations) are intact. It then reconciles sources
+  against the shipped tree: a genuine user-edited shipped file is moved to
+  `<file>.user-<ts>` and the shipped copy restored; any stray source is moved
+  aside the same way. The prebuilt `lib` is kept and the update continues with
+  a clear `WARN`. A missing or tampered prebuilt still fails exactly as before.
+- `profile/web/scripts/profile-bundle-fingerprint.mjs` — new `check-bundle`
+  (artifact-only verification) and `reconcile-sources` (preserve + restore)
+  commands. The ordinary `check` still compares only shipped inputs after the
+  quarantine, so prebuilt verification no longer depends on untracked files.
+- `scripts/install.sh` passes `DSH_SHIPPED_PROFILE=<HARNESS>/profile/<name>` to
+  the verifier so it always has the target release's source baseline.
+
+Tests: `scripts/install-profile-strays.spec.ts` (quarantine/backup/no-op) and
+`scripts/profile-build-freshness.spec.ts` (stray + user-edited shipped file,
+both with no esbuild; tampered prebuilt still fails). Real scratch proof:
+install 2.3 from the published tarball → plant
+`enpoi-custom-tools/src/contracts.d.ts` → update to a candidate 2.5 tree built
+from this worktree (no esbuild on the scratch prefix). Result:
+
+```text
+[6/9] profile: web
+! WARNING: profile refresh: quarantined stray file packages/enpoi-custom-tools/src/contracts.d.ts
+           (not shipped by this release) -> .../dsh/backups/profile-strays-20261205-114751/packages/...
+[7/9] ... Installing Enpoi profile dependencies ... ✓ (7s)
+      ⏳ Verifying Enpoi profile plugins...  ✓ Verifying Enpoi profile plugins (3s)
+[8/9] switch: current → 0.2.3-enpoi.2.5; [9/9] health: PASS
+update rc=0        esbuild-not-found lines: 0
+```
+
+### 6.2 Bug 2 — the Web dialog named an old version as the installed one
+
+The update dialog's `{current} → {target}` line comes from the update-check
+plugin's `status.current.version`. `readInstallIdentity` trusted
+`install-state.json.version` first. When the state file lagged the active tree
+(or was hand-edited/old), the dialog could label the update as starting from a
+much older release (e.g. `0.2.3-enpoi.1.137`) although the running tree was
+`0.2.3-enpoi.2.1`.
+
+Fix (`profile/web/packages/enpoi-update-check/src/catalog.ts`): mirror the
+installer's own "symlink is truth" rule. The version now comes from
+`harness/current` and that tree's `.dsh-install-complete` marker (a source-build
+suffix is reduced to the marker base), then from `install-state.json`, then the
+`package.json` fallback. The marker's commit is used when consistent, so the
+commit-match "current" rule also sees the active tree. Tests in
+`tests/catalog.spec.ts` cover a stale state file, an inconsistent in-tree
+marker, and a source-build directory.
+
+### 6.3 Bug 3 — generic mismatch instead of the installer's real failure
+
+When a run died and the install version did not match the target,
+`reconcileRunRecord` produced only:
+
+```text
+the prepare run is no longer running and the install version (…) does not match the target (…)
+```
+
+`profile/web/packages/enpoi-update-check/src/run.ts` now extracts the
+installer's last explicit failure line from the log tail (hard `FAIL`/`✗ ERROR`
+first, then softer `… failed`; success rows and `(continuing)` warnings skipped)
+and prefixes the generic context with it, e.g.:
+
+```text
+FAIL enpoi-custom-tools  — esbuild not found; cannot rebuild (source inputs changed)
+  — the prepare run is no longer running and the install version (0.2.3-enpoi.2.1) does not match the target (0.2.3-enpoi.2.4)
+```
+
+The Web failure surface already renders `reason`; the footer now labels the
+fresh-prepare action **Retry** for a failed run (cancelled runs keep "Update
+now"). `packages/client/ui-update/tests/update-indicator.client.spec.tsx` was
+updated for the label.
+
+Two pre-existing stale assertions in the install/update lane were aligned with
+the current engine behaviour: the single-start regex now expects
+`start_service_after_update`, and the rollback log assertion matches
+`install-state.json rewritten for 1`.
+
+### 6.4 Gates
+
+| Gate | Result |
+|---|---|
+| install/update specs (`scripts/install-*`, `scripts/update-*`, 17 files) | PASS (426/426) |
+| update-check + ui-update + profile freshness + stray specs | PASS (140/140) |
+| `pnpm run typecheck` | PASS (5/5) |
+| `pnpm run build:official` | PASS (10/10) |
+| `bash -n scripts/install.sh` (bash 3.2 docker) | PASS |
+| `bash -n profile/web/build-plugins.sh` (bash 3.2 docker) | PASS |
+| Real scratch update 2.3 → candidate 2.5 with planted stray, no esbuild | PASS (rc 0, health PASS) |

@@ -11,8 +11,8 @@
  * @module dsh-enpoi-update-check/catalog
  */
 
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync, readlinkSync } from 'node:fs'
+import { basename, join } from 'node:path'
 
 /** Catalog schema this plugin understands. */
 export const CATALOG_SCHEMA_VERSION = 1
@@ -206,13 +206,57 @@ function readPackageVersion(file: string): string | null {
   }
 }
 
+/** Read one `.dsh-install-complete` marker's version and commit, or null. */
+function readInstallMarker(file: string): { version: string | null; commit: string | null } | null {
+  try {
+    const marker = JSON.parse(readFileSync(file, 'utf8')) as { version?: unknown; commit?: unknown }
+    return {
+      version: typeof marker.version === 'string' && marker.version !== '' ? marker.version : null,
+      commit: typeof marker.commit === 'string' && marker.commit !== '' ? marker.commit : null,
+    }
+  } catch {
+    return null
+  }
+}
+
 /**
- * Read this install's identity from `$DSH_HOME/harness/install-state.json`.
+ * The active tree's identity per the installer's own rule: the
+ * `harness/current` symlink names the tree, and its marker (when consistent
+ * with that directory name) is the release version. A source build appends a
+ * `-<suffix>` to the directory while its marker records the base version.
  *
- * The channel defaults to `stable` when the state file is absent, unreadable,
- * or records another value. The version falls back to the running harness
- * tree's package.json (`<prefix>/harness/current/package.json`, then
- * `<home>/harness/current/package.json`) when the state file has none.
+ * `install-state.json` is a record, not the truth: an update that switched the
+ * symlink but could not rewrite the state (or a hand-installed tree) would
+ * otherwise make the UI report a much older version as "currently installed".
+ */
+function readActiveTree(prefix: string, homeDir: string): { version: string; commit: string } | null {
+  for (const base of prefix === homeDir ? [prefix] : [prefix, homeDir]) {
+    let dir = ''
+    try {
+      dir = basename(readlinkSync(join(base, 'harness', 'current')))
+    } catch {
+      continue
+    }
+    if (dir === '' || dir === '.' || dir === '/') continue
+    const marker = readInstallMarker(join(base, 'harness', dir, '.dsh-install-complete'))
+    const version = marker !== null && marker.version !== null
+      && (dir === marker.version || dir.startsWith(`${marker.version}-`))
+      ? marker.version
+      : dir
+    return { version, commit: marker?.commit ?? '' }
+  }
+  return null
+}
+
+/**
+ * Read this install's identity from the active harness tree, falling back to
+ * `$DSH_HOME/harness/install-state.json`.
+ *
+ * The installer treats the `harness/current` symlink as the truth and heals a
+ * stale state file to it; the UI mirrors that rule here. Only when no symlink
+ * is readable does the recorded (or package.json) version win, so a state file
+ * left behind by an older release can never label the current install with a
+ * previous version.
  *
  * @param homeDir - harness home (resolved `$DSH_HOME`).
  * @returns the identity; fields are empty strings when nothing is readable.
@@ -226,14 +270,17 @@ export function readInstallIdentity(homeDir: string): InstallIdentity {
   }
   const channel = state.channel === 'beta' ? 'beta' : 'stable'
   const recorded = typeof state.version === 'string' && state.version !== '' ? state.version : null
+  const recordedCommit = typeof state.commit === 'string' && state.commit !== '' ? state.commit : ''
   const prefix = typeof state.prefix === 'string' && state.prefix !== '' ? state.prefix : homeDir
-  const version = recorded
+  const active = readActiveTree(prefix, homeDir)
+  const version = active?.version
+    ?? recorded
     ?? readPackageVersion(join(prefix, 'harness', 'current', 'package.json'))
     ?? readPackageVersion(join(homeDir, 'harness', 'current', 'package.json'))
     ?? ''
   return {
     channel,
     version,
-    commit: typeof state.commit === 'string' ? state.commit : '',
+    commit: active?.commit !== undefined && active.commit !== '' ? active.commit : recordedCommit,
   }
 }

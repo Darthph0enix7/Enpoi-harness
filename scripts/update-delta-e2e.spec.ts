@@ -1475,7 +1475,7 @@ describe.skipIf(win32)('scratch-prefix delta update', () => {
     // The fix under test: state matches the RESTORED tree immediately.
     expect(stateField(fixture.prefix, 'version')).toBe('1')
     expect(stateField(fixture.prefix, 'harnessDir')).toBe('1')
-    expect(readFileSync(join(fixture.prefix, 'logs/install.log'), 'utf8')).toContain('install-state.json rewritten for the restored tree')
+    expect(readFileSync(join(fixture.prefix, 'logs/install.log'), 'utf8')).toContain('install-state.json rewritten for 1')
     // A subsequent update resolves the identity without any self-heal.
     const next = await runUpdate(fixture, { DSH_DELTA: '0' })
     expect(next.status, next.stderr).toBe(0)
