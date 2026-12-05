@@ -1,0 +1,3 @@
+# Direct staged-tree boot mounts the bundle Host, not the user profile.
+connections/status remote: {"enabled":true,"applied":false,"restartRequired":true,"restarting":false}
+connections.pairs/list: {"type":"server-response","rpcId":"27a9a10d-365f-4c2a-a9cf-be9f363ec241","result":{"ok":false,"error":{"code":"gateway/service-unavailable","message":"typert gateway: connections.pairs/list: active Service \"connectionsService\" is unavailable","details":{"endpoint":"connections.pairs/list"}}}}

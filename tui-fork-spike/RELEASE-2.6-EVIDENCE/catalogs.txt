@@ -1,0 +1,24 @@
+### verify-client-catalog
+$ tsx scripts/gen-client-catalog.ts --check
+gen-client-catalog: packages/extensions/cordis-client-runner/src/client/slot-catalog.ts is up to date.
+exit=0
+### verify-tool-catalog
+$ tsx scripts/gen-tool-catalog.ts --check
+gen-tool-catalog: docs/tool-catalog.md is up to date.
+exit=0
+### verify-config-catalog
+$ tsx scripts/gen-config-catalog.ts --check
+gen-config-catalog: 3 artifact(s) are up to date.
+exit=0
+### verify-cordis-catalog
+$ tsx scripts/gen-cordis-catalog.ts --check
+gen-cordis-catalog: 137 generated file(s)/region(s) are up to date.
+exit=0
+### verify-official-bundle-catalog
+$ tsx scripts/gen-official-bundle-catalog.ts --check
+Official on-demand catalog matches package-owned metadata.
+exit=0
+### verify-cli-help
+$ tsx scripts/gen-cli-help.ts --check
+gen-cli-help: 7 help pages; all outputs are current.
+exit=0

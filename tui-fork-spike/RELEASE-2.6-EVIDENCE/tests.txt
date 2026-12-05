@@ -1,0 +1,9 @@
+
+atomic-write: warning: /tmp/dsh-sync-C3giUW/b/connections/sync-state.json.lock acquired again inside its own lock operation; the nested write runs under the outer acquisition
+
+ Test Files  26 passed (26)
+      Tests  438 passed (438)
+   Start at  17:59:05
+   Duration  7.76s (transform 46.07s, setup 3.50s, import 63.31s, tests 11.95s, environment 9.58s)
+
+tests exit=0

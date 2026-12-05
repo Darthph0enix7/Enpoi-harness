@@ -1,0 +1,26 @@
+$ tsx scripts/build.ts --profile official
+run-gates: build running 10 gate(s) with 10 worker(s) from 12 local default worker(s) of 28 CPU(s).
+run-gates: start native addon
+run-gates: start Host Typert
+run-gates: PASS native addon (0.98s)
+run-gates: PASS Host Typert (13.40s)
+run-gates: start host compiler
+run-gates: PASS host compiler (1.20s)
+run-gates: start Host bundle
+run-gates: start host aggregate check
+run-gates: PASS Host bundle (11.42s)
+run-gates: start Desktop bundle
+run-gates: PASS Desktop bundle (2.80s)
+run-gates: start client compiler
+run-gates: PASS client compiler (1.00s)
+run-gates: start Client bundle
+run-gates: start client aggregate check
+run-gates: PASS host aggregate check (21.50s)
+run-gates: PASS client aggregate check (9.76s)
+run-gates: PASS Client bundle (12.62s)
+run-gates: start Web build
+run-gates: PASS Web build (9.05s)
+
+run-gates: 10 passed, 0 failed, 0 skipped in 51.50s.
+build: recorded 415 client artifact(s) with 4 public value(s)
+build exit=0

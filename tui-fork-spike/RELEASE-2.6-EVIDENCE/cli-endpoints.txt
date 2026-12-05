@@ -1,0 +1,11 @@
+# A (127.0.0.1:3197, fake tailscale serve)
+Device: serverlocal (30e36724-cc47-43cd-b482-65f02dde1f32)
+Pairings file: /data/enpoi-merge-20261127/work/release/proof-r26/A/dsh-home/pairings.yaml
+Endpoints: https://serverlocal.fake-tailnet.ts.net, https://100.64.0.1:443, http://192.168.188.139:3197, http://127.0.0.1:3197
+Paired devices: 0
+
+# B (127.0.0.2:3198)
+Device: serverlocal (87945ff8-d538-42d1-a7e6-e2fafd68b243)
+Pairings file: /data/enpoi-merge-20261127/work/release/proof-r26/B/dsh-home/pairings.yaml
+Endpoints: http://192.168.188.139:3198, http://127.0.0.2:3198
+Paired devices: 0
