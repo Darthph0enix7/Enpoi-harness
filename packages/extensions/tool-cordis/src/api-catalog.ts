@@ -991,6 +991,30 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the updated status.',
       },
       {
+        signature: '@Remote(\'sync.setAutoApplyDeletions\') async syncSetAutoApplyDeletions(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>',
+        description: '`connections/sync.setAutoApplyDeletions`',
+        parameters: [{ name: 'request', description: 'pair and the automatic-deletion toggle.' }],
+        returns: 'the updated status.',
+      },
+      {
+        signature: '@Remote(\'sync.cancel\') syncCancel(request?: { deviceId?: string }): ConnectionsSyncStatus',
+        description: '`connections/sync.cancel`',
+        parameters: [{ name: 'request', description: 'optional pair to cancel.' }],
+        returns: 'the updated status.',
+      },
+      {
+        signature: '@Remote(\'sync.pendingFor\') syncPendingFor(request: { category: ConnectionsSyncCategory; itemId: string }): readonly ConnectionsSyncPending[]',
+        description: '`connections/sync.pendingFor`',
+        parameters: [{ name: 'request', description: 'category and item id.' }],
+        returns: 'pending deletions for that item, for per-page surfacing.',
+      },
+      {
+        signature: '@Remote(\'sync.report\') syncReport(request?: { deviceId?: string }): ConnectionsSyncRunReport | null',
+        description: '`connections/sync.report`',
+        parameters: [{ name: 'request', description: 'optional pair.' }],
+        returns: 'the last run report, or null.',
+      },
+      {
         signature: '@Remote(\'sync.now\') async syncNow(request?: { deviceId?: string }): Promise<ConnectionsSyncStatus>',
         description: '`connections/sync.now`',
         parameters: [{ name: 'request', description: 'optional pair to sync.' }],
@@ -7859,12 +7883,24 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ConnectionsStatus {\n    readonly remote: ConnectionsRemoteState;\n    readonly listeners: readonly ConnectionsListener[];\n    readonly lan: {\n        readonly addresses: readonly string[];\n    };\n    readonly tailscale: ConnectionsTailscale;\n    readonly addresses: readonly ConnectionsAddress[];\n    readonly warning?: \'lan-plain-http\';\n    readonly updatedAt: number;\n}',
   },
   {
+    name: 'ConnectionsSyncBlockReason',
+    declaration: 'export type ConnectionsSyncBlockReason = \'peer-off\' | \'keys-off\' | \'grants-off\' | \'missing-route\' | \'missing-tool\' | \'missing-plugin\' | \'missing-role\' | \'not-owned\' | \'local-created\' | \'deadline\' | \'error\';',
+  },
+  {
     name: 'ConnectionsSyncCategory',
     declaration: 'export type ConnectionsSyncCategory = \'providers\' | \'provider-keys\' | \'search\' | \'groups\' | \'catalog\' | \'default-model\' | \'skills\' | \'plugins\' | \'mcp\' | \'roles\' | \'councils\' | \'presets\' | \'tool-groups\' | \'permissions\' | \'settings\';',
   },
   {
     name: 'ConnectionsSyncConflict',
-    declaration: 'export interface ConnectionsSyncConflict {\n    readonly id: string;\n    readonly category: ConnectionsSyncCategory;\n    readonly itemId: string;\n    readonly deviceId: string;\n    readonly mine: ConnectionsSyncJson;\n    readonly theirs: ConnectionsSyncJson;\n    readonly mineVector: ConnectionsVersionVector;\n    readonly theirsVector: ConnectionsVersionVector;\n    readonly at: number;\n}',
+    declaration: 'export interface ConnectionsSyncConflict {\n    readonly id: string;\n    readonly category: ConnectionsSyncCategory;\n    readonly itemId: string;\n    readonly deviceId: string;\n    readonly mine: ConnectionsSyncJson;\n    readonly theirs: ConnectionsSyncJson;\n    readonly mineVector: ConnectionsVersionVector;\n    readonly theirsVector: ConnectionsVersionVector;\n    readonly reason?: \'both-edited\' | \'first-contact\' | \'delete-vs-edit\' | \'route-missing-on-receiver\';\n    readonly baseHash?: string;\n    readonly diff?: readonly ConnectionsSyncFieldDiff[];\n    readonly at: number;\n}',
+  },
+  {
+    name: 'ConnectionsSyncFieldDiff',
+    declaration: 'export interface ConnectionsSyncFieldDiff {\n    readonly path: string;\n    readonly mine: ConnectionsSyncJson;\n    readonly theirs: ConnectionsSyncJson;\n}',
+  },
+  {
+    name: 'ConnectionsSyncFlow',
+    declaration: 'export type ConnectionsSyncFlow = \'send\' | \'receive\' | \'both\' | \'off\' | \'blocked:peer-off\' | \'blocked:keys-off\' | \'blocked:grants-off\';',
   },
   {
     name: 'ConnectionsSyncJson',
@@ -7872,7 +7908,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ConnectionsSyncLog',
-    declaration: 'export interface ConnectionsSyncLog {\n    readonly at: number;\n    readonly level: \'info\' | \'warn\' | \'error\';\n    readonly message: string;\n}',
+    declaration: 'export interface ConnectionsSyncLog {\n    readonly at: number;\n    readonly level: \'info\' | \'warn\' | \'error\';\n    readonly message: string;\n    readonly pairId?: string;\n    readonly category?: ConnectionsSyncCategory;\n    readonly itemId?: string;\n    readonly action?: ConnectionsSyncLogAction;\n    readonly reason?: string;\n    readonly transport?: string;\n    readonly hashBefore?: string;\n    readonly hashAfter?: string;\n}',
+  },
+  {
+    name: 'ConnectionsSyncLogAction',
+    declaration: 'export type ConnectionsSyncLogAction = \'applied\' | \'pushed\' | \'conflict\' | \'pending\' | \'blocked\' | \'resolved\' | \'kept\' | \'scan\';',
   },
   {
     name: 'ConnectionsSyncMode',
@@ -7880,15 +7920,27 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ConnectionsSyncPair',
-    declaration: 'export interface ConnectionsSyncPair {\n    readonly deviceId: string;\n    readonly name: string;\n    readonly modes: Record<ConnectionsSyncCategory, ConnectionsSyncMode>;\n    readonly withKeys: boolean;\n    readonly withGrants: boolean;\n    readonly pins: readonly string[];\n    readonly conflicts: number;\n    readonly pending: number;\n    readonly lastSyncAt?: number;\n}',
+    declaration: 'export interface ConnectionsSyncPair {\n    readonly deviceId: string;\n    readonly name: string;\n    readonly modes: Record<ConnectionsSyncCategory, ConnectionsSyncMode>;\n    readonly peerModes: Record<ConnectionsSyncCategory, ConnectionsSyncMode>;\n    readonly effective: Record<ConnectionsSyncCategory, ConnectionsSyncFlow>;\n    readonly withKeys: boolean;\n    readonly withGrants: boolean;\n    readonly autoApplyDeletions: boolean;\n    readonly pins: readonly string[];\n    readonly conflicts: number;\n    readonly pending: number;\n    readonly runState?: ConnectionsSyncRunState;\n    readonly lastSyncAt?: number;\n}',
   },
   {
     name: 'ConnectionsSyncPending',
-    declaration: 'export interface ConnectionsSyncPending {\n    readonly id: string;\n    readonly category: ConnectionsSyncCategory;\n    readonly itemId: string;\n    readonly deviceId: string;\n    readonly vector: ConnectionsVersionVector;\n    readonly at: number;\n}',
+    declaration: 'export interface ConnectionsSyncPending {\n    readonly id: string;\n    readonly category: ConnectionsSyncCategory;\n    readonly itemId: string;\n    readonly deviceId: string;\n    readonly vector: ConnectionsVersionVector;\n    readonly reason?: ConnectionsSyncBlockReason;\n    readonly at: number;\n}',
   },
   {
     name: 'ConnectionsSyncPin',
     declaration: 'export interface ConnectionsSyncPin {\n    readonly category: ConnectionsSyncCategory;\n    readonly itemId: string;\n    readonly key: string;\n}',
+  },
+  {
+    name: 'ConnectionsSyncRunPhase',
+    declaration: 'export type ConnectionsSyncRunPhase = \'idle\' | \'manifest\' | \'pull\' | \'categories\' | \'apply\' | \'push\' | \'deletions\' | \'done\' | \'error\' | \'cancelled\';',
+  },
+  {
+    name: 'ConnectionsSyncRunReport',
+    declaration: 'export interface ConnectionsSyncRunReport {\n    readonly deviceId: string;\n    readonly runId: string;\n    readonly startedAt: number;\n    readonly finishedAt: number;\n    readonly phase: ConnectionsSyncRunPhase;\n    readonly applied: number;\n    readonly pushed: number;\n    readonly conflicted: number;\n    readonly pending: number;\n    readonly blocked: number;\n    readonly transport?: string;\n    readonly lastError?: string;\n}',
+  },
+  {
+    name: 'ConnectionsSyncRunState',
+    declaration: 'export interface ConnectionsSyncRunState {\n    readonly runId: string;\n    readonly deviceId: string;\n    readonly phase: ConnectionsSyncRunPhase;\n    readonly category?: ConnectionsSyncCategory;\n    readonly index: number;\n    readonly total: number;\n    readonly item?: string;\n    readonly applied: number;\n    readonly pushed: number;\n    readonly conflicted: number;\n    readonly pending: number;\n    readonly blocked: number;\n    readonly startedAt: number;\n    readonly updatedAt: number;\n    readonly deadline: number;\n    readonly lastError?: string;\n    readonly cancelling?: boolean;\n}',
   },
   {
     name: 'ConnectionsSyncStatus',
@@ -12727,6 +12779,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SurfaceSnapshot {\n    readonly generation: number;\n    readonly tree: readonly SerializedNode[] | null;\n}',
   },
   {
+    name: 'SyncBlockReason',
+    declaration: 'export type SyncBlockReason = \'peer-off\' | \'keys-off\' | \'grants-off\' | \'missing-route\' | \'missing-tool\' | \'missing-plugin\' | \'missing-role\' | \'not-owned\' | \'local-created\' | \'deadline\' | \'error\';',
+  },
+  {
     name: 'SyncCategoryId',
     declaration: 'export type SyncCategoryId = typeof SYNC_CATEGORIES[number];',
   },
@@ -12776,7 +12832,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SyncPushResult',
-    declaration: 'export interface SyncPushResult {\n    readonly id: string;\n    readonly outcome: \'applied\' | \'ignored\' | \'pinned\' | \'conflict\' | \'pending\' | \'error\';\n    readonly vector?: VersionVector;\n    readonly hash?: string;\n    readonly theirs?: SyncJson;\n}',
+    declaration: 'export interface SyncPushResult {\n    readonly id: string;\n    readonly outcome: \'applied\' | \'ignored\' | \'pinned\' | \'conflict\' | \'pending\' | \'blocked\' | \'error\';\n    readonly vector?: VersionVector;\n    readonly hash?: string;\n    readonly theirs?: SyncJson;\n    readonly reason?: SyncBlockReason;\n}',
   },
   {
     name: 'SyncPushValue',

@@ -15,6 +15,7 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import Schema from '@deepseek-ai/schemastery'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import {
@@ -58,6 +59,8 @@ export interface ConnectionsConfig {
   readonly profileDir?: string
   /** Receiver/scan root for user skills; defaults to `$DSH_HOME/skills`. */
   readonly skillsRoot?: string
+  /** Operator agent skills root; defaults to `~/.agents/skills`. */
+  readonly agentsSkillsDir?: string
 }
 
 /** Validated config. */
@@ -68,6 +71,7 @@ export const Config = Schema.object({
   endpoints: Schema.array(Schema.string()).default([]),
   profileDir: Schema.string(),
   skillsRoot: Schema.string(),
+  agentsSkillsDir: Schema.string(),
 })
 
 /** How often the advertised endpoint list is re-read from the status seam. */
@@ -106,7 +110,7 @@ export class ConnectionsService extends TypertRemoteService {
         }
       },
     })
-    this.syncEngine = new ConnectionsSyncEngine({
+    this.syncEngine = acquireSharedEngine(this.store.connectionsDir, () => new ConnectionsSyncEngine({
       connectionsDir: this.store.connectionsDir,
       store: this.store,
       settings: () => ctx.get('settings') as unknown as SyncSettings | undefined,
@@ -114,23 +118,25 @@ export class ConnectionsService extends TypertRemoteService {
       skills: {
         ...profileDirOf(config) === undefined ? {} : { profileRoot: profileDirOf(config) },
         userRoot: config.skillsRoot ?? join(dirname(this.store.connectionsDir), 'skills'),
+        agentsRoot: config.agentsSkillsDir ?? join(homedir(), '.agents', 'skills'),
       },
       ...config.skillsRoot === undefined ? {} : { skillsRoot: config.skillsRoot },
       bundles: () => (ctx as unknown as { get(key: string): unknown }).get('pluginManager') as SyncBundles | undefined,
+      onProgress: (run) => { this.publish({ type: 'sync-progress', deviceId: run.deviceId, run }) },
       log: (level: SyncLogEntry['level'], message: string) => {
         const line = `connections-sync: ${message}`
         if (level === 'error') ctx.logger.error(line)
         else if (level === 'warn') ctx.logger.warn(line)
         else ctx.logger.info(line)
       },
-    })
+    }))
     ;(ctx.on as unknown as (event: string, listener: (arg: never) => void) => void).call(
       ctx, 'settings/document-updated', ((ns: string) => { this.syncEngine?.onSettingsUpdated(ns) }) as never,
     )
     ;(ctx.on as unknown as (event: string, listener: (arg: never) => void) => void).call(
       ctx, 'credentials/record-updated', ((key: string) => { this.syncEngine?.onCredentialUpdated(String(key)) }) as never,
     )
-    ctx.effect(() => () => { this.syncEngine?.dispose() }, 'connections: sync engine')
+    ctx.effect(() => () => { releaseSharedEngine(this.store.connectionsDir) }, 'connections: sync engine')
     // The plugin is composed once per agent seat, so each seat would otherwise
     // start its own 30 s endpoint and health timers on the same Host. Register
     // with the per-connections-dir timer singleton instead: one sweeping timer
@@ -994,6 +1000,42 @@ function registerHostTimers(ctx: Context, service: ConnectionsService): void {
       HOST_TIMERS.delete(dir)
     }
   }, 'connections: host timers')
+}
+
+/** One engine + reference count per connections directory (one per Host). */
+interface SharedEngineEntry {
+  readonly engine: ConnectionsSyncEngine
+  refs: number
+}
+
+const SHARED_ENGINES = new Map<string, SharedEngineEntry>()
+
+/**
+ * Acquire the process-wide engine for one connections directory. The peer
+ * plugin is composed once per agent seat; without sharing, every seat would own
+ * a separate engine, timer, and run queue against the same state file.
+ * @param key - the connections directory.
+ * @param create - factory invoked only for the first owner.
+ * @returns the shared engine.
+ */
+function acquireSharedEngine(key: string, create: () => ConnectionsSyncEngine): ConnectionsSyncEngine {
+  const existing = SHARED_ENGINES.get(key)
+  if (existing !== undefined) {
+    existing.refs += 1
+    return existing.engine
+  }
+  const engine = create()
+  SHARED_ENGINES.set(key, { engine, refs: 1 })
+  return engine
+}
+
+function releaseSharedEngine(key: string): void {
+  const entry = SHARED_ENGINES.get(key)
+  if (entry === undefined) return
+  entry.refs -= 1
+  if (entry.refs > 0) return
+  entry.engine.dispose()
+  SHARED_ENGINES.delete(key)
 }
 
 /** Stable plugin name. */

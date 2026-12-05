@@ -315,6 +315,34 @@ trustedAuthorities(port: number): string[]
 @Remote('sync.keepDeletion') async syncKeepDeletion(request: { deviceId: string; id: string }): Promise<ConnectionsSyncStatus>
 
 /**
+ * `connections/sync.setAutoApplyDeletions`
+ * @param request - pair and the automatic-deletion toggle.
+ * @returns the updated status.
+ */
+@Remote('sync.setAutoApplyDeletions') async syncSetAutoApplyDeletions(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>
+
+/**
+ * `connections/sync.cancel`
+ * @param request - optional pair to cancel.
+ * @returns the updated status.
+ */
+@Remote('sync.cancel') syncCancel(request?: { deviceId?: string }): ConnectionsSyncStatus
+
+/**
+ * `connections/sync.pendingFor`
+ * @param request - category and item id.
+ * @returns pending deletions for that item, for per-page surfacing.
+ */
+@Remote('sync.pendingFor') syncPendingFor(request: { category: ConnectionsSyncCategory; itemId: string }): readonly ConnectionsSyncPending[]
+
+/**
+ * `connections/sync.report`
+ * @param request - optional pair.
+ * @returns the last run report, or null.
+ */
+@Remote('sync.report') syncReport(request?: { deviceId?: string }): ConnectionsSyncRunReport | null
+
+/**
  * `connections/sync.now`
  * @param request - optional pair to sync.
  * @returns the updated status.

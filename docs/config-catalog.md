@@ -2347,7 +2347,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-host-connections`
 
 - `refs`: `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/host/connections/src/index.ts:80`](../packages/host/connections/src/index.ts)
+- `source`: [`packages/host/connections/src/index.ts:81`](../packages/host/connections/src/index.ts)
 
 ```ts config-catalog
 /** Config: the persisted remote switch, exposed as `connections.remote.enabled`. */

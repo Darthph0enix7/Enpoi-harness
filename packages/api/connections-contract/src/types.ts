@@ -149,6 +149,8 @@ export interface ConnectionsEvent {
   readonly type: string
   readonly deviceId?: string
   readonly requestId?: string
+  /** Live sync progress payload for a `sync-progress` event. */
+  readonly run?: ConnectionsSyncRunState
 }
 
 /** One join request awaiting local confirmation. */
@@ -234,11 +236,82 @@ export interface ConnectionsSyncPin {
   readonly key: string
 }
 
+/** What a sync log row records. */
+export type ConnectionsSyncLogAction =
+  | 'applied' | 'pushed' | 'conflict' | 'pending' | 'blocked' | 'resolved' | 'kept' | 'scan'
+
 /** One sync log row. */
 export interface ConnectionsSyncLog {
   readonly at: number
   readonly level: 'info' | 'warn' | 'error'
   readonly message: string
+  readonly pairId?: string
+  readonly category?: ConnectionsSyncCategory
+  readonly itemId?: string
+  readonly action?: ConnectionsSyncLogAction
+  readonly reason?: string
+  readonly transport?: string
+  readonly hashBefore?: string
+  readonly hashAfter?: string
+}
+
+/** Effective flow shown per category. */
+export type ConnectionsSyncFlow =
+  | 'send' | 'receive' | 'both' | 'off'
+  | 'blocked:peer-off' | 'blocked:keys-off' | 'blocked:grants-off'
+
+/** Why an item could not be applied. */
+export type ConnectionsSyncBlockReason =
+  | 'peer-off' | 'keys-off' | 'grants-off'
+  | 'missing-route' | 'missing-tool' | 'missing-plugin' | 'missing-role'
+  | 'not-owned' | 'local-created' | 'deadline' | 'error'
+
+/** Run phases reported to the UI. */
+export type ConnectionsSyncRunPhase =
+  | 'idle' | 'manifest' | 'pull' | 'categories' | 'apply' | 'push' | 'deletions' | 'done' | 'error' | 'cancelled'
+
+/** Shared, live progress for one pair's run. */
+export interface ConnectionsSyncRunState {
+  readonly runId: string
+  readonly deviceId: string
+  readonly phase: ConnectionsSyncRunPhase
+  readonly category?: ConnectionsSyncCategory
+  readonly index: number
+  readonly total: number
+  readonly item?: string
+  readonly applied: number
+  readonly pushed: number
+  readonly conflicted: number
+  readonly pending: number
+  readonly blocked: number
+  readonly startedAt: number
+  readonly updatedAt: number
+  readonly deadline: number
+  readonly lastError?: string
+  readonly cancelling?: boolean
+}
+
+/** Per-run report returned by `sync.report`. */
+export interface ConnectionsSyncRunReport {
+  readonly deviceId: string
+  readonly runId: string
+  readonly startedAt: number
+  readonly finishedAt: number
+  readonly phase: ConnectionsSyncRunPhase
+  readonly applied: number
+  readonly pushed: number
+  readonly conflicted: number
+  readonly pending: number
+  readonly blocked: number
+  readonly transport?: string
+  readonly lastError?: string
+}
+
+/** One field difference for the conflict UI. */
+export interface ConnectionsSyncFieldDiff {
+  readonly path: string
+  readonly mine: ConnectionsSyncJson
+  readonly theirs: ConnectionsSyncJson
 }
 
 /** One pair's sync matrix and counters. */
@@ -246,11 +319,17 @@ export interface ConnectionsSyncPair {
   readonly deviceId: string
   readonly name: string
   readonly modes: Record<ConnectionsSyncCategory, ConnectionsSyncMode>
+  /** The peer's last-seen modes (all `off` until a manifest arrives). */
+  readonly peerModes: Record<ConnectionsSyncCategory, ConnectionsSyncMode>
+  /** Precomputed effective flow per category. */
+  readonly effective: Record<ConnectionsSyncCategory, ConnectionsSyncFlow>
   readonly withKeys: boolean
   readonly withGrants: boolean
+  readonly autoApplyDeletions: boolean
   readonly pins: readonly string[]
   readonly conflicts: number
   readonly pending: number
+  readonly runState?: ConnectionsSyncRunState
   readonly lastSyncAt?: number
 }
 
@@ -272,6 +351,12 @@ export interface ConnectionsSyncConflict {
   readonly theirs: ConnectionsSyncJson
   readonly mineVector: ConnectionsVersionVector
   readonly theirsVector: ConnectionsVersionVector
+  /** Why the conflict exists. */
+  readonly reason?: 'both-edited' | 'first-contact' | 'delete-vs-edit' | 'route-missing-on-receiver'
+  /** Common-ancestor hash, when known. */
+  readonly baseHash?: string
+  /** Bounded field-level differences of the normalized values. */
+  readonly diff?: readonly ConnectionsSyncFieldDiff[]
   readonly at: number
 }
 
@@ -282,6 +367,8 @@ export interface ConnectionsSyncPending {
   readonly itemId: string
   readonly deviceId: string
   readonly vector: ConnectionsVersionVector
+  /** Why a Keep is recommended / why Apply may be limited. */
+  readonly reason?: ConnectionsSyncBlockReason
   readonly at: number
 }
 
@@ -299,6 +386,10 @@ export interface ConnectionsSyncRemote {
   pending(request?: { deviceId?: string }): Promise<readonly ConnectionsSyncPending[]>
   applyDeletion(request: { deviceId: string; id: string }): Promise<ConnectionsSyncStatus>
   keepDeletion(request: { deviceId: string; id: string }): Promise<ConnectionsSyncStatus>
+  setAutoApplyDeletions(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>
+  cancel(request?: { deviceId?: string }): Promise<ConnectionsSyncStatus>
+  pendingFor(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<readonly ConnectionsSyncPending[]>
+  report(request?: { deviceId?: string }): Promise<ConnectionsSyncRunReport | null>
   now(request?: { deviceId?: string }): Promise<ConnectionsSyncStatus>
   log(): Promise<readonly ConnectionsSyncLog[]>
 }

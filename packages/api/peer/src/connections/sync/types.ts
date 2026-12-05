@@ -3,9 +3,10 @@
  *
  * Sync state lives at `$DSH_HOME/connections/sync-state.json` (atomic, 0600).
  * It records, per paired device and category, the last content hash and version
- * vector for every item, plus pins, conflicts, pending deletions, and a bounded
- * log. The file is the restart-safe source of truth; settings revisions are
- * process-local and are never persisted here.
+ * vector for every item, the common baseline used to distinguish a first
+ * contact from a real concurrent edit, pins, conflicts, pending deletions, and
+ * a bounded log. The file is the restart-safe source of truth; settings
+ * revisions are process-local and are never persisted here.
  *
  * @module @deepseek-ai/dsh-api-peer/connections/sync/types
  */
@@ -51,12 +52,49 @@ export const SYNC_MODES: readonly SyncMode[] = ['off', 'send', 'receive', 'both'
 /** Version vector `{deviceId: counter}`; absent devices are 0. */
 export type VersionVector = Readonly<Record<string, number>>
 
+/** Why a conflict was opened. */
+export type SyncConflictReason =
+  | 'both-edited'
+  | 'first-contact'
+  | 'delete-vs-edit'
+  | 'route-missing-on-receiver'
+
+/** Why an item could not be applied. */
+export type SyncBlockReason =
+  | 'peer-off'
+  | 'keys-off'
+  | 'grants-off'
+  | 'missing-route'
+  | 'missing-tool'
+  | 'missing-plugin'
+  | 'missing-role'
+  | 'not-owned'
+  | 'local-created'
+  | 'deadline'
+  | 'error'
+
+/** Effective flow shown per category. */
+export type SyncFlow =
+  | 'send'
+  | 'receive'
+  | 'both'
+  | 'off'
+  | 'blocked:peer-off'
+  | 'blocked:keys-off'
+  | 'blocked:grants-off'
+
 /** Persisted metadata for one item (never the value itself). */
 export interface SyncItemMeta {
-  /** SHA-256 of the canonical JSON value at the last applied observation. */
+  /** SHA-256 of the normalized value at the last applied observation. */
   hash: string
   /** Version vector at the last applied observation. */
   vector: VersionVector
+  /** Common-ancestor hash for this pair, when known. */
+  baseHash?: string
+  /** Common-ancestor vector for this pair, when known. */
+  baseVector?: VersionVector
+  /** True when the baseline was synthesized from a pre-2.6 state file. */
+  legacyBaseline?: boolean
   /** Tombstone marker. */
   deleted?: boolean
   /** Epoch milliseconds of the last change. */
@@ -126,18 +164,27 @@ export interface SyncPushRequest {
 /** One push outcome row. */
 export interface SyncPushResult {
   readonly id: string
-  readonly outcome: 'applied' | 'ignored' | 'pinned' | 'conflict' | 'pending' | 'error'
+  readonly outcome: 'applied' | 'ignored' | 'pinned' | 'conflict' | 'pending' | 'blocked' | 'error'
   /** The receiver's vector after the call (for convergence bookkeeping). */
   readonly vector?: VersionVector
   readonly hash?: string
   /** The receiver's value when the outcome is a conflict (for the sender's conflict row). */
   readonly theirs?: SyncJson
+  /** Why a blocked outcome was refused. */
+  readonly reason?: SyncBlockReason
 }
 
 /** `syncPush` response. */
 export interface SyncPushValue {
   readonly category: SyncCategoryId
   readonly results: readonly SyncPushResult[]
+}
+
+/** One field difference for the conflict UI. */
+export interface SyncFieldDiff {
+  readonly path: string
+  readonly mine: SyncJson
+  readonly theirs: SyncJson
 }
 
 /** One recorded conflict; nothing is overwritten while it is open. */
@@ -150,6 +197,12 @@ export interface SyncConflict {
   readonly theirs: SyncJson
   readonly mineVector: VersionVector
   readonly theirsVector: VersionVector
+  /** Why the conflict exists. */
+  readonly reason?: SyncConflictReason
+  /** Common-ancestor hash, when known. */
+  readonly baseHash?: string
+  /** Bounded field-level differences of the normalized values. */
+  readonly diff?: readonly SyncFieldDiff[]
   readonly at: number
 }
 
@@ -160,14 +213,57 @@ export interface SyncPendingDeletion {
   readonly itemId: string
   readonly deviceId: string
   readonly vector: VersionVector
+  /** Why a Keep is recommended / why Apply may be limited. */
+  readonly reason?: SyncBlockReason
   readonly at: number
 }
+
+/** What a log row records. */
+export type SyncLogAction = 'applied' | 'pushed' | 'conflict' | 'pending' | 'blocked' | 'resolved' | 'kept' | 'scan'
 
 /** One sync log row. */
 export interface SyncLogEntry {
   readonly at: number
   readonly level: 'info' | 'warn' | 'error'
   readonly message: string
+  readonly pairId?: string
+  readonly category?: SyncCategoryId
+  readonly itemId?: string
+  readonly action?: SyncLogAction
+  /** Reason for a conflict / blocked / pending row. */
+  readonly reason?: string
+  /** Transport label the call used, e.g. `LAN (http://…)`. */
+  readonly transport?: string
+  /** Normalized hash before the change. */
+  readonly hashBefore?: string
+  /** Normalized hash after the change. */
+  readonly hashAfter?: string
+}
+
+/** Run phases reported to the UI. */
+export type SyncRunPhase =
+  | 'idle' | 'manifest' | 'pull' | 'categories' | 'apply' | 'push' | 'deletions' | 'done' | 'error' | 'cancelled'
+
+/** Shared, live progress for one pair's run. */
+export interface SyncRunState {
+  readonly runId: string
+  readonly deviceId: string
+  readonly phase: SyncRunPhase
+  readonly category?: SyncCategoryId
+  readonly index: number
+  readonly total: number
+  readonly item?: string
+  readonly applied: number
+  readonly pushed: number
+  readonly conflicted: number
+  readonly pending: number
+  readonly blocked: number
+  readonly startedAt: number
+  readonly updatedAt: number
+  readonly deadline: number
+  readonly lastError?: string
+  /** A cancel was requested; the run stops between items. */
+  readonly cancelling?: boolean
 }
 
 /** Persisted per-pair state. */
@@ -178,6 +274,12 @@ export interface SyncPairState {
   withKeys: boolean
   /** Whether standing permission grants travel for this pair. Default false. */
   withGrants?: boolean
+  /** Apply peer deletions without an explicit Apply; default false. */
+  autoApplyDeletions?: boolean
+  /** Peer mode per category from the last manifest this device saw. */
+  peerModes?: Record<SyncCategoryId, SyncMode>
+  /** Epoch milliseconds of the last peer manifest. */
+  peerModesAt?: number
   /** Item key (`<category>:<itemId>`) to metadata. */
   items: Record<string, SyncItemMeta>
   conflicts: SyncConflict[]
@@ -187,11 +289,13 @@ export interface SyncPairState {
 
 /** Persisted document. */
 export interface SyncStateDocument {
-  readonly version: 1
+  readonly version: 2
   /** This device's id, captured when the file was first written. */
   deviceId: string
   /** Monotonic local counter used to bump vectors. */
   counter: number
+  /** Compare-and-swap revision; bumped on every committed write. */
+  revision: number
   /** Device-local pins keyed `<category>:<itemId>`; never sent. */
   pins: Record<string, boolean>
   pairs: Record<string, SyncPairState>
@@ -219,16 +323,59 @@ export function defaultModes(): Record<SyncCategoryId, SyncMode> {
   }
 }
 
+/**
+ * Effective flow for one category, from both sides' modes.
+ *
+ * A category flows when the sender set `send`/`both` and the receiver set
+ * `receive`/`both`. The result is what the row shows: `send`, `receive`,
+ * `both`, `off`, or a `blocked:` reason when the operator asked for flow but
+ * the other side (or a toggle) prevents it.
+ * @param local - this device's mode.
+ * @param peer - the peer's last-seen mode.
+ * @param category - the category.
+ * @param withKeys - whether key material may travel.
+ * @param withGrants - whether standing grants may travel.
+ * @returns the effective flow label.
+ */
+export function effectiveFlow(
+  local: SyncMode,
+  peer: SyncMode,
+  category: SyncCategoryId,
+  withKeys = false,
+  withGrants = false,
+): SyncFlow {
+  const outbound = (local === 'send' || local === 'both') && (peer === 'receive' || peer === 'both')
+  const inbound = (local === 'receive' || local === 'both') && (peer === 'send' || peer === 'both')
+  const wants = local !== 'off' || peer !== 'off'
+  if (wants) {
+    if (category === 'provider-keys' && !withKeys) return 'blocked:keys-off'
+    if (category === 'permissions' && !withGrants && (local === 'both' || peer === 'both' || local === 'receive' || peer === 'send')) {
+      return 'blocked:grants-off'
+    }
+  }
+  if (outbound && inbound) return 'both'
+  if (outbound) return 'send'
+  if (inbound) return 'receive'
+  if (wants && (peer === 'off' || local === 'off')) return 'blocked:peer-off'
+  return 'off'
+}
+
 /** One public status row per pair. */
 export interface SyncPairStatus {
   readonly deviceId: string
   readonly name: string
   readonly modes: Record<SyncCategoryId, SyncMode>
+  /** The peer's last-seen modes (all `off` until a manifest arrives). */
+  readonly peerModes: Record<SyncCategoryId, SyncMode>
+  /** Precomputed effective flow per category. */
+  readonly effective: Record<SyncCategoryId, SyncFlow>
   readonly withKeys: boolean
   readonly withGrants: boolean
+  readonly autoApplyDeletions: boolean
   readonly pins: readonly string[]
   readonly conflicts: number
   readonly pending: number
+  readonly runState?: SyncRunState
   readonly lastSyncAt?: number
 }
 
@@ -245,4 +392,20 @@ export interface SyncPinRow {
   readonly category: SyncCategoryId
   readonly itemId: string
   readonly key: string
+}
+
+/** Per-run report returned by `sync.report`. */
+export interface SyncRunReport {
+  readonly deviceId: string
+  readonly runId: string
+  readonly startedAt: number
+  readonly finishedAt: number
+  readonly phase: SyncRunPhase
+  readonly applied: number
+  readonly pushed: number
+  readonly conflicted: number
+  readonly pending: number
+  readonly blocked: number
+  readonly transport?: string
+  readonly lastError?: string
 }

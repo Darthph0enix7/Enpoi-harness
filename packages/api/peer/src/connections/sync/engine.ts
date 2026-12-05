@@ -2,16 +2,21 @@
  * Selective sync engine.
  *
  * Per paired device and category the operator chooses `off | send | receive |
- * both` (default `off`). The engine keeps a content hash and version vector per
- * item in `connections/sync-state.json`, pushes local changes through the
- * paired peer channel, and applies remote changes through `settings.mutate`
- * (fenced, with retry) and the credentials record API — never a raw file write.
+ * both` (default `off`). The engine keeps a normalized content hash, a version
+ * vector, and the common-ancestor baseline per item in
+ * `connections/sync-state.json`, pushes local changes through the paired peer
+ * channel, and applies remote changes through `settings.mutate` (fenced, with
+ * retry) and the credentials record API — never a raw file write.
  *
- * Merge rules:
- * - additions and edits apply automatically when one side's vector dominates;
- * - concurrent edits on one item create a conflict and overwrite nothing;
- * - deletions never auto-apply: the receiver records a pending deletion and
- *   asks (Apply / Keep);
+ * Merge rules (see `SYNC-INVESTIGATION.md` §4):
+ * - equal normalized content converges silently, whatever the raw bytes were;
+ * - a first contact adopts the authoritative direction (`receive`) and only
+ *   conflicts under `both` when the two portable values genuinely differ;
+ * - a conflict after a baseline is a real concurrent edit;
+ * - resolve merges *both* vectors and bumps once, so the two sides converge and
+ *   a mirror conflict clears;
+ * - deletions never auto-apply unless the pair opts in: the receiver records a
+ *   pending deletion and asks (Apply / Keep); a non-owned skill is kept+pinned;
  * - a device-local pin blocks both directions and `Keep` pins the item.
  *
  * Keys travel only nested-AEAD sealed with the pair key, inside the already
@@ -27,17 +32,25 @@ import { DeviceTransport } from '../device-transport.ts'
 import { open, seal, type SealedEnvelope } from '../crypto.ts'
 import type { PairStore, PairView } from '../store.ts'
 import { SyncStateStore } from './state.ts'
-import { deleteSkillTree, readSkillTrees, writeSkillTree, type SkillRoots, type SkillTreeValue } from './skills.ts'
+import { deleteSkillTree, discoverSkillLocations, readSkillTrees, writeSkillTree, type SkillRoots, type SkillTreeValue } from './skills.ts'
+import { fieldDiff, normalizeValue, type ChainResolver } from './normalize.ts'
 import {
   defaultModes,
+  effectiveFlow,
   SYNC_CATEGORIES,
   type SealedValue,
+  type SyncBlockReason,
   type SyncCategoryId,
   type SyncConflict,
+  type SyncConflictReason,
+  type SyncFlow,
+  type SyncJson,
+  type SyncLogAction,
   type SyncLogEntry,
   type SyncManifest,
   type SyncManifestCategory,
   type SyncManifestItem,
+  type SyncItemMeta,
   type SyncMode,
   type SyncPairState,
   type SyncPairStatus,
@@ -48,9 +61,11 @@ import {
   type SyncPushRequest,
   type SyncPushResult,
   type SyncPushValue,
+  type SyncRunPhase,
+  type SyncRunReport,
+  type SyncRunState,
   type SyncStateDocument,
   type SyncStatusValue,
-  type SyncJson,
   type SyncWireItem,
   type VersionVector,
 } from './types.ts'
@@ -91,12 +106,16 @@ export interface SyncEngineDeps {
   readonly now?: () => number
   /** Extra log sink (state log always receives the row). */
   readonly log?: (level: SyncLogEntry['level'], message: string) => void
+  /** Live run-progress sink (the Host broadcasts this to clients). */
+  readonly onProgress?: (run: SyncRunState) => void
   /** Debounce for settings/credential-triggered pushes; default 3000 ms. */
   readonly pushDebounceMs?: number
-  /** Periodic pull cadence; default 5 minutes. */
+  /** Periodic pull/push cadence; default 5 minutes. */
   readonly pullIntervalMs?: number
   /** Start periodic pulls immediately; tests disable it. */
   readonly autoStart?: boolean
+  /** Overall deadline for one pair's run; default 2 minutes. */
+  readonly runDeadlineMs?: number
   /** Roots scanned for the skills category; defaults to `$DSH_HOME/skills` when omitted. */
   readonly skills?: SkillRoots
   /** Receiver root for an applied skill tree; defaults to `$DSH_HOME/skills`. */
@@ -158,30 +177,55 @@ const NAMESPACE_DEVICE_FIELDS: Readonly<Record<string, readonly string[]>> = {
 /** Header names treated as secrets; they travel only when the pair enables keys. */
 const SECRET_HEADER = /(authorization|api[-_]?key|token|secret|cookie|password)/iu
 const SETTINGS_TRIGGERS = new Set([PROVIDER_NS, ORCH_NS, WEB_NS, DEFAULT_MODEL_NS, PRESET_NS, ...GENERAL_SETTINGS_NAMESPACES])
+/** Collections where "keep both" is meaningful and gets a deterministic suffix. */
+const KEEP_BOTH_CATEGORIES: ReadonlySet<SyncCategoryId> = new Set(['providers', 'groups', 'roles', 'councils', 'presets', 'tool-groups'])
 
 /** Outcome of one incoming item. */
-type ReceiveOutcome = 'applied' | 'ignored' | 'pinned' | 'conflict' | 'pending'
+type ReceiveOutcome = 'applied' | 'ignored' | 'pinned' | 'conflict' | 'pending' | 'blocked'
+
+/** Counts one category pass contributed. */
+interface PassCounts {
+  applied: number
+  pushed: number
+  conflicted: number
+  pending: number
+  blocked: number
+}
+
+function emptyCounts(): PassCounts {
+  return { applied: 0, pushed: 0, conflicted: 0, pending: 0, blocked: 0 }
+}
 
 /** Current local value per category, keyed by item id; `undefined` = category unavailable. */
 type LocalItems = Map<string, unknown>
 
 /**
  * Selective sync engine. One instance owns the state file and the peer calls;
- * the Host service projects it, and `PeerService` gates the three peer methods
- * with pair bearer authentication.
+ * the Host service shares exactly one per connections directory, and
+ * `PeerService` gates the three peer methods with pair bearer authentication.
  */
 export class ConnectionsSyncEngine {
   private readonly state: SyncStateStore
   private readonly now: () => number
   private readonly debounceMs: number
   private readonly pullMs: number
+  private readonly deadlineMs: number
   private readonly logSink: ((level: SyncLogEntry['level'], message: string) => void) | undefined
+  private readonly progressSink: ((run: SyncRunState) => void) | undefined
   private readonly transport: DeviceTransport
   private timer: ReturnType<typeof setInterval> | undefined
   private pushTimer: ReturnType<typeof setTimeout> | undefined
   private disposed = false
   /** Per-pair serialization: one pull/push chain at a time for each device. */
   private readonly chains = new Map<string, Promise<unknown>>()
+  /** Live run state per pair (shared across seats through the shared engine). */
+  private readonly runs = new Map<string, SyncRunState>()
+  /** Cancel flags per pair. */
+  private readonly cancelled = new Set<string>()
+  /** Last finished report per pair. */
+  private readonly reports = new Map<string, SyncRunReport>()
+  /** Coalesced immediate sync after a mode change. */
+  private readonly modeTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
   /**
    * @param deps - paths, seams, and pacing.
@@ -190,28 +234,28 @@ export class ConnectionsSyncEngine {
     this.now = deps.now ?? Date.now
     this.debounceMs = deps.pushDebounceMs ?? 3_000
     this.pullMs = deps.pullIntervalMs ?? 5 * 60_000
+    this.deadlineMs = deps.runDeadlineMs ?? 2 * 60_000
     this.logSink = deps.log
+    this.progressSink = deps.onProgress
     this.transport = deps.transport ?? new DeviceTransport({
       store: deps.store,
       ...deps.fetch === undefined ? {} : { fetch: deps.fetch },
       now: deps.now ?? Date.now,
     })
-    this.state = new SyncStateStore(deps.connectionsDir, () => deps.store.identity().deviceId, (message) => {
-      this.logSink?.('warn', message)
-    })
+    this.state = new SyncStateStore(
+      deps.connectionsDir,
+      () => deps.store.identity().deviceId,
+      (message) => { this.logSink?.('warn', message) },
+      (category, value) => normalizeValue(category, value, { resolveChain: this.resolveChain }),
+    )
   }
 
-  /** Start periodic pulls and the initial pull. Safe to call once. */
+  /** Start periodic pull/push and the initial sync. Safe to call once. */
   start(): void {
     if (this.timer !== undefined || this.deps.autoStart === false) return
-    this.timer = setInterval(() => {
-      // Skills and bundle manifests have no settings event; a periodic
-      // pull-then-push catches file changes on both sides.
-      void this.pullAll().then(() => this.pushAll())
-    }, this.pullMs)
+    this.timer = setInterval(() => { void this.syncAll() }, this.pullMs)
     this.timer.unref?.()
-    // Pull on connect: a running Host learns about an already-paired peer.
-    void this.pullAll()
+    void this.syncAll()
   }
 
   /** Stop timers; the state file stays. */
@@ -219,6 +263,8 @@ export class ConnectionsSyncEngine {
     this.disposed = true
     if (this.timer !== undefined) clearInterval(this.timer)
     if (this.pushTimer !== undefined) clearTimeout(this.pushTimer)
+    for (const timer of this.modeTimers.values()) clearTimeout(timer)
+    this.modeTimers.clear()
     this.timer = undefined
     this.pushTimer = undefined
   }
@@ -237,7 +283,7 @@ export class ConnectionsSyncEngine {
 
   /** A new pair was accepted: pull immediately (pull-on-connect). */
   onPairAccepted(deviceId: string): void {
-    void this.serialize(deviceId, () => this.pullFrom(deviceId)).catch(() => {})
+    this.schedulePairSync(deviceId)
   }
 
   private schedulePush(): void {
@@ -245,9 +291,26 @@ export class ConnectionsSyncEngine {
     if (this.pushTimer !== undefined) clearTimeout(this.pushTimer)
     this.pushTimer = setTimeout(() => {
       this.pushTimer = undefined
-      void this.pushAll()
+      void this.syncAll()
     }, this.debounceMs)
     this.pushTimer.unref?.()
+  }
+
+  /**
+   * Coalesce an immediate pair sync after a mode/keys change so `setMode` is
+   * responsive and one gesture does not fan out into fifteen overlapping runs.
+   * @param deviceId - the pair whose modes changed.
+   */
+  private schedulePairSync(deviceId: string): void {
+    if (this.disposed) return
+    const existing = this.modeTimers.get(deviceId)
+    if (existing !== undefined) clearTimeout(existing)
+    const timer = setTimeout(() => {
+      this.modeTimers.delete(deviceId)
+      void this.serialize(deviceId, async () => { await this.runPair(deviceId) }).catch(() => {})
+    }, 10)
+    timer.unref?.()
+    this.modeTimers.set(deviceId, timer)
   }
 
   /**
@@ -268,37 +331,47 @@ export class ConnectionsSyncEngine {
 
   // ── Operator surface ─────────────────────────────────────────────────────
 
-  /** Public status: per-pair matrix, pins, and the last log rows. */
+  /** Public status: per-pair matrix, peer modes, effective flow, pins, and log rows. */
   status(): SyncStatusValue {
     const document = this.state.load()
     const pinKeys = Object.keys(document.pins).sort()
     const pairs: SyncPairStatus[] = this.deps.store.listPairs().map((pair) => {
       const state = document.pairs[pair.deviceId] ?? emptyPair()
+      const peerModes = { ...defaultModes(), ...state.peerModes }
+      const effective = {} as Record<SyncCategoryId, SyncFlow>
+      for (const category of SYNC_CATEGORIES) {
+        effective[category] = effectiveFlow(state.modes[category], peerModes[category], category, state.withKeys, state.withGrants === true)
+      }
+      const runState = this.runs.get(pair.deviceId)
       return {
         deviceId: pair.deviceId,
         name: pair.name,
         modes: { ...state.modes },
+        peerModes,
+        effective,
         withKeys: state.withKeys,
         withGrants: state.withGrants === true,
+        autoApplyDeletions: state.autoApplyDeletions === true,
         pins: pinKeys,
         conflicts: state.conflicts.length,
         pending: state.pending.length,
+        ...runState === undefined ? {} : { runState },
         ...state.lastSyncAt === undefined ? {} : { lastSyncAt: state.lastSyncAt },
       }
     })
     return { deviceId: document.deviceId, pairs, pins: this.pinRows(document), log: [...document.log].slice(-50) }
   }
 
-  /** Set one pair/category direction. */
+  /** Set one pair/category direction and reconcile it immediately. */
   async setMode(deviceId: string, category: SyncCategoryId, mode: SyncMode): Promise<void> {
     if (!SYNC_CATEGORIES.includes(category)) throw new Error(`unknown sync category ${String(category)}`)
     if (mode !== 'off' && mode !== 'send' && mode !== 'receive' && mode !== 'both') throw new Error(`unknown sync mode ${String(mode)}`)
     await this.state.transact((document) => {
       const state = ensurePair(document, deviceId)
       state.modes[category] = mode
-      this.log(document, 'info', `set ${category} ${mode} for ${deviceId}`)
+      this.log(document, 'info', `set ${category} ${mode} for ${deviceId}`, { pairId: deviceId, category, action: 'scan' })
     })
-    if (mode !== 'off') this.schedulePush()
+    if (mode !== 'off') this.schedulePairSync(deviceId)
   }
 
   /** Enable/disable key transfer for one pair. */
@@ -306,9 +379,9 @@ export class ConnectionsSyncEngine {
     await this.state.transact((document) => {
       const state = ensurePair(document, deviceId)
       state.withKeys = enabled
-      this.log(document, 'warn', `${enabled ? 'enabled' : 'disabled'} provider keys for ${deviceId}`)
+      this.log(document, 'warn', `${enabled ? 'enabled' : 'disabled'} provider keys for ${deviceId}`, { pairId: deviceId, action: 'scan' })
     })
-    if (enabled) this.schedulePush()
+    this.schedulePairSync(deviceId)
   }
 
   /** Enable/disable standing permission grants for one pair. */
@@ -316,9 +389,18 @@ export class ConnectionsSyncEngine {
     await this.state.transact((document) => {
       const state = ensurePair(document, deviceId)
       state.withGrants = enabled
-      this.log(document, 'warn', `${enabled ? 'enabled' : 'disabled'} standing grants for ${deviceId}`)
+      this.log(document, 'warn', `${enabled ? 'enabled' : 'disabled'} standing grants for ${deviceId}`, { pairId: deviceId, action: 'scan' })
     })
-    this.schedulePush()
+    this.schedulePairSync(deviceId)
+  }
+
+  /** Opt in/out of applying peer deletions without a per-item Apply. */
+  async setAutoApplyDeletions(deviceId: string, enabled: boolean): Promise<void> {
+    await this.state.transact((document) => {
+      const state = ensurePair(document, deviceId)
+      state.autoApplyDeletions = enabled
+      this.log(document, 'warn', `${enabled ? 'enabled' : 'disabled'} automatic deletions for ${deviceId}`, { pairId: deviceId, action: 'scan' })
+    })
   }
 
   /** Pin one item locally ("this device only"). */
@@ -326,7 +408,7 @@ export class ConnectionsSyncEngine {
     if (!isSyncId(itemId)) throw new Error('pin needs a valid item id')
     await this.state.transact((document) => {
       document.pins[`${category}:${itemId}`] = true
-      this.log(document, 'info', `pinned ${category}:${itemId}`)
+      this.log(document, 'info', `pinned ${category}:${itemId}`, { category, itemId, action: 'scan' })
     })
   }
 
@@ -334,7 +416,7 @@ export class ConnectionsSyncEngine {
   async unpin(category: SyncCategoryId, itemId: string): Promise<void> {
     await this.state.transact((document) => {
       Reflect.deleteProperty(document.pins, `${category}:${itemId}`)
-      this.log(document, 'info', `unpinned ${category}:${itemId}`)
+      this.log(document, 'info', `unpinned ${category}:${itemId}`, { category, itemId, action: 'scan' })
     })
     this.schedulePush()
   }
@@ -358,13 +440,36 @@ export class ConnectionsSyncEngine {
     return devices.flatMap(device => (document.pairs[device]?.pending ?? []).map(pending => ({ ...pending })))
   }
 
+  /** Pending deletions for one category item, for per-page surfacing. */
+  pendingFor(category: SyncCategoryId, itemId: string): SyncPendingDeletion[] {
+    return this.listPending().filter(pending => pending.category === category && pending.itemId === itemId)
+  }
+
   /** Last 50 log rows. */
   listLog(): SyncLogEntry[] {
     return [...this.state.load().log].slice(-50)
   }
 
+  /** The most recent run report for one pair. */
+  report(deviceId?: string): SyncRunReport | undefined {
+    if (deviceId !== undefined) return this.reports.get(deviceId)
+    return [...this.reports.values()].sort((left, right) => right.finishedAt - left.finishedAt)[0]
+  }
+
+  /** Request cancellation of a running pair (or every pair). */
+  cancel(deviceId?: string): void {
+    const devices = deviceId === undefined ? [...this.runs.keys()] : [deviceId]
+    for (const device of devices) {
+      const run = this.runs.get(device)
+      if (run === undefined || run.phase === 'idle' || run.phase === 'done' || run.phase === 'error') continue
+      this.cancelled.add(device)
+      this.updateRun(device, { cancelling: true })
+    }
+  }
+
   /**
-   * Resolve one conflict.
+   * Resolve one conflict convergently: merge both vectors and bump once so the
+   * result dominates both sides and the peer's mirror row clears.
    * @param deviceId - the pair the conflict belongs to.
    * @param conflictIdValue - conflict id.
    * @param choice - keep local (`mine`), take the peer (`theirs`), or keep both.
@@ -377,37 +482,55 @@ export class ConnectionsSyncEngine {
       const conflict = state.conflicts[index] as SyncConflict
       const key = itemKey(conflict.category, conflict.itemId)
       const stored = state.items[key]
+      const merged = mergeVectors(mergeVectors(stored?.vector ?? {}, conflict.mineVector), conflict.theirsVector)
       if (choice === 'mine') {
+        const hash = this.hashOf(conflict.category, conflict.mine)
         state.items[key] = {
-          hash: hashValue(conflict.mine),
-          vector: nextVector(document, mergeVectors(stored?.vector ?? {}, conflict.mineVector)),
+          hash,
+          vector: nextVector(document, merged),
+          baseHash: hash,
+          baseVector: merged,
           updatedAt: this.now(),
         }
-        this.log(document, 'info', `conflict ${conflictIdValue}: kept mine`)
+        this.log(document, 'info', `conflict ${conflictIdValue}: kept mine`, {
+          pairId: deviceId, category: conflict.category, itemId: conflict.itemId, action: 'resolved', reason: 'mine',
+        })
       } else if (choice === 'theirs') {
         await this.applyValue(conflict.category, conflict.itemId, conflict.theirs, state)
+        const hash = this.hashOf(conflict.category, conflict.theirs)
         state.items[key] = {
-          hash: hashValue(conflict.theirs),
-          vector: nextVector(document, mergeVectors(stored?.vector ?? {}, conflict.theirsVector)),
+          hash,
+          vector: nextVector(document, merged),
+          baseHash: hash,
+          baseVector: merged,
           updatedAt: this.now(),
         }
-        this.log(document, 'info', `conflict ${conflictIdValue}: took theirs`)
+        this.log(document, 'info', `conflict ${conflictIdValue}: took theirs`, {
+          pairId: deviceId, category: conflict.category, itemId: conflict.itemId, action: 'resolved', reason: 'theirs',
+        })
       } else {
-        if (conflict.category !== 'providers' && conflict.category !== 'groups') {
-          throw new Error('keep-both is only meaningful for providers and model groups')
+        if (!KEEP_BOTH_CATEGORIES.has(conflict.category)) {
+          throw new Error('keep-both is only meaningful for collection categories')
         }
         const itemId = await this.bothItemId(conflict.category, conflict.itemId, deviceId)
         await this.applyValue(conflict.category, itemId, conflict.theirs, state)
+        const hash = this.hashOf(conflict.category, conflict.theirs)
         state.items[itemKey(conflict.category, itemId)] = {
-          hash: hashValue(conflict.theirs),
+          hash,
           vector: nextVector(document, conflict.theirsVector),
+          baseHash: hash,
+          baseVector: conflict.theirsVector,
           updatedAt: this.now(),
         }
-        this.log(document, 'info', `conflict ${conflictIdValue}: kept both as ${itemId}`)
+        this.log(document, 'info', `conflict ${conflictIdValue}: kept both as ${itemId}`, {
+          pairId: deviceId, category: conflict.category, itemId, action: 'resolved', reason: 'both',
+        })
       }
       state.conflicts = state.conflicts.filter(entry => entry.id !== conflictIdValue)
     })
-    this.schedulePush()
+    // Push the merged+bumped vector now so the peer clears its mirror row.
+    // A failure here must not undo the local resolution: the next sync retries.
+    await this.serialize(deviceId, async () => { await this.pushTo(deviceId).catch(() => {}) })
   }
 
   /** Apply one pending deletion. */
@@ -417,16 +540,37 @@ export class ConnectionsSyncEngine {
       const index = state.pending.findIndex(entry => entry.id === pendingId)
       if (index < 0) throw new Error(`no pending deletion ${pendingId}`)
       const pending = state.pending[index] as SyncPendingDeletion
-      await this.deleteValue(pending.category, pending.itemId)
       const key = itemKey(pending.category, pending.itemId)
+      const result = await this.deleteValue(pending.category, pending.itemId)
+      if (!result.deleted) {
+        // Non-owned (shipped/bundled) skill: keep it and pin it so it never
+        // resurrects as a deletion loop, and tell the operator why.
+        document.pins[key] = true
+        const current = await this.readValue(pending.category, pending.itemId, state)
+        const hash = this.hashOf(pending.category, current)
+        state.items[key] = {
+          ...(state.items[key] ?? { hash, vector: {}, updatedAt: this.now() }),
+          hash,
+          vector: nextVector(document, mergeVectors(state.items[key]?.vector ?? {}, pending.vector)),
+          updatedAt: this.now(),
+        }
+        state.pending.splice(index, 1)
+        this.log(document, 'warn', `kept ${pending.category}:${pending.itemId}: ${result.reason ?? 'not owned'}`, {
+          pairId: deviceId, category: pending.category, itemId: pending.itemId, action: 'blocked', reason: result.reason ?? 'not-owned',
+        })
+        return
+      }
       state.items[key] = {
-        hash: hashValue(undefined),
+        hash: this.hashOf(pending.category, undefined),
         vector: nextVector(document, mergeVectors(state.items[key]?.vector ?? {}, pending.vector)),
+        baseHash: this.hashOf(pending.category, undefined),
         deleted: true,
         updatedAt: this.now(),
       }
       state.pending.splice(index, 1)
-      this.log(document, 'info', `applied deletion ${pending.category}:${pending.itemId}`)
+      this.log(document, 'info', `applied deletion ${pending.category}:${pending.itemId}`, {
+        pairId: deviceId, category: pending.category, itemId: pending.itemId, action: 'applied',
+      })
     })
   }
 
@@ -440,15 +584,19 @@ export class ConnectionsSyncEngine {
       document.pins[itemKey(pending.category, pending.itemId)] = true
       const key = itemKey(pending.category, pending.itemId)
       const current = await this.readValue(pending.category, pending.itemId, state)
+      const hash = this.hashOf(pending.category, current)
       state.items[key] = {
-        hash: hashValue(current),
+        hash,
         vector: nextVector(document, mergeVectors(state.items[key]?.vector ?? {}, pending.vector)),
+        baseHash: hash,
         updatedAt: this.now(),
       }
       state.pending.splice(index, 1)
-      this.log(document, 'info', `kept (pinned) ${pending.category}:${pending.itemId}`)
+      this.log(document, 'info', `kept (pinned) ${pending.category}:${pending.itemId}`, {
+        pairId: deviceId, category: pending.category, itemId: pending.itemId, action: 'kept',
+      })
     })
-    this.schedulePush()
+    this.schedulePairSync(deviceId)
   }
 
   /** Pull then push for one pair, or every pair when omitted. */
@@ -456,11 +604,14 @@ export class ConnectionsSyncEngine {
     const devices = deviceId === undefined
       ? this.deps.store.listPairs().map(pair => pair.deviceId)
       : [deviceId]
-    await Promise.all(devices.map(device => this.serialize(device, async () => {
-      await this.pullFrom(device).catch((error: unknown) => this.logOnly('error', `pull ${device} failed: ${messageOf(error)}`))
-      await this.pushTo(device).catch((error: unknown) => this.logOnly('error', `push ${device} failed: ${messageOf(error)}`))
-    })))
+    await Promise.all(devices.map(device => this.serialize(device, async () => { await this.runPair(device) })))
     return this.status()
+  }
+
+  /** Pull then push every paired device. */
+  async syncAll(): Promise<void> {
+    await Promise.all(this.deps.store.listPairs().map(pair =>
+      this.serialize(pair.deviceId, async () => { await this.runPair(pair.deviceId) }).catch(() => {})))
   }
 
   /** Pull from every paired device. */
@@ -475,19 +626,107 @@ export class ConnectionsSyncEngine {
       this.serialize(pair.deviceId, async () => { await this.pushTo(pair.deviceId).catch(() => {}) })))
   }
 
+  // ── Run state ────────────────────────────────────────────────────────────
+
+  private beginRun(deviceId: string): SyncRunState {
+    const startedAt = this.now()
+    this.cancelled.delete(deviceId)
+    const run: SyncRunState = {
+      runId: `${deviceId}:${String(startedAt)}`,
+      deviceId,
+      phase: 'manifest',
+      index: 0,
+      total: SYNC_CATEGORIES.length,
+      applied: 0,
+      pushed: 0,
+      conflicted: 0,
+      pending: 0,
+      blocked: 0,
+      startedAt,
+      updatedAt: startedAt,
+      deadline: startedAt + this.deadlineMs,
+    }
+    this.runs.set(deviceId, run)
+    this.emit(run)
+    return run
+  }
+
+  private updateRun(deviceId: string, patch: Partial<SyncRunState>): void {
+    const run = this.runs.get(deviceId)
+    if (run === undefined) return
+    const next = { ...run, ...patch, updatedAt: this.now() }
+    this.runs.set(deviceId, next)
+    this.emit(next)
+  }
+
+  private emit(run: SyncRunState): void {
+    try { this.progressSink?.(run) } catch { /* a bad observer must not stop a run */ }
+  }
+
+  private stopReason(deviceId: string): 'cancel' | 'deadline' | undefined {
+    const run = this.runs.get(deviceId)
+    if (run === undefined) return undefined
+    if (this.cancelled.has(deviceId)) return 'cancel'
+    if (this.now() > run.deadline) return 'deadline'
+    return undefined
+  }
+
+  private finishRun(deviceId: string, phase: SyncRunPhase, error?: string): void {
+    const run = this.runs.get(deviceId)
+    if (run === undefined) return
+    this.updateRun(deviceId, { phase, ...error === undefined ? {} : { lastError: error } })
+    const final = this.runs.get(deviceId) as SyncRunState
+    this.reports.set(deviceId, {
+      deviceId,
+      runId: final.runId,
+      startedAt: final.startedAt,
+      finishedAt: this.now(),
+      phase,
+      applied: final.applied,
+      pushed: final.pushed,
+      conflicted: final.conflicted,
+      pending: final.pending,
+      blocked: final.blocked,
+      ...error === undefined ? {} : { lastError: error },
+    })
+  }
+
+  /** One complete pull+push pass for a pair, wrapped in a progress run. */
+  private async runPair(deviceId: string): Promise<void> {
+    const pair = this.pairOf(deviceId)
+    if (pair === undefined) return
+    // Every caller goes through `serialize`, so no two runPair calls for one
+    // pair overlap. Do not skip an explicit sync because a scheduled run is
+    // still finishing: this call is queued behind it and must run.
+    this.beginRun(deviceId)
+    try {
+      await this.pullFrom(deviceId)
+      await this.pushTo(deviceId)
+      this.finishRun(deviceId, 'done')
+    } catch (error) {
+      const message = messageOf(error)
+      this.logOnly('error', `sync ${deviceId} failed: ${message}`)
+      this.finishRun(deviceId, 'error', message)
+    }
+  }
+
   // ── Peer methods (called by PeerService after bearer auth) ───────────────
 
   /**
    * Serve `syncManifest`: hashes/vectors per category (never values).
    *
-   * The scan runs on a detached copy of the persisted document, so a manifest
-   * read never writes the state file. Only a pull/push commit persists the
-   * scanned metadata.
+   * The scan is committed before the manifest is answered. A detached scan used
+   * to advertise item vectors that were never persisted, so a peer's immediate
+   * `syncPull` found no metadata and the first contact silently received
+   * nothing. Persisting here keeps the manifest and the pull in agreement.
    */
   async serveManifest(callerDeviceId: string): Promise<SyncManifest> {
-    const document = structuredClone(this.state.load())
+    await this.state.transact(async (snapshot) => {
+      const pairState = ensurePair(snapshot, callerDeviceId)
+      await this.scanLocal(snapshot, pairState)
+    })
+    const document = this.state.load()
     const state = ensurePair(document, callerDeviceId)
-    await this.scanLocal(document, state)
     const categories: SyncManifestCategory[] = []
     for (const category of SYNC_CATEGORIES) {
       if (category === 'provider-keys' && !state.withKeys) continue
@@ -519,6 +758,9 @@ export class ConnectionsSyncEngine {
       return { category, items: [] }
     }
     if (category === 'provider-keys' && !state.withKeys) return { category, items: [] }
+    if (category === 'permissions' && !state.withGrants && request.ids.includes('grants')) {
+      return { category, items: [] }
+    }
     const secret = this.deps.store.secretFor(callerDeviceId)
     if (secret === undefined) throw new Error('caller is not paired')
     const items: SyncWireItem[] = []
@@ -558,6 +800,10 @@ export class ConnectionsSyncEngine {
       await this.scanLocal(document, state)
       for (const incoming of request.items.slice(0, 500)) {
         if (!isSyncId(incoming.id)) continue
+        if (category === 'permissions' && incoming.id === 'grants' && state.withGrants !== true) {
+          results.push({ id: incoming.id, outcome: 'blocked', reason: 'grants-off' })
+          continue
+        }
         let value: unknown
         if (incoming.sealed !== undefined) {
           if (category !== 'provider-keys' || !state.withKeys || secret === undefined) {
@@ -575,6 +821,11 @@ export class ConnectionsSyncEngine {
         }
         const outcome = await this.receiveItem(document, state, callerDeviceId, category, incoming, value)
         const meta = state.items[itemKey(category, incoming.id)]
+        if (outcome === 'blocked') {
+          const reason = this.blockReasonFor(category, value)
+          results.push({ id: incoming.id, outcome: 'blocked', ...reason === undefined ? {} : { reason } })
+          continue
+        }
         results.push({
           id: incoming.id,
           outcome,
@@ -598,11 +849,20 @@ export class ConnectionsSyncEngine {
       const state = ensurePair(document, deviceId)
       await this.scanLocal(document, state)
     })
+    if (this.stopReason(deviceId) !== undefined) return this.abortRun(deviceId)
     const local = this.state.load().pairs[deviceId]
     if (local === undefined) return
+    this.updateRun(deviceId, { phase: 'manifest' })
     const manifest = await this.invoke<SyncManifest>(pair, 'syncManifest', undefined)
+    await this.recordPeerModes(deviceId, manifest)
+    const counts = emptyCounts()
+    let index = 0
     for (const row of manifest.categories) {
-      const mode = local.modes[row.category]
+      index += 1
+      const stop = this.stopReason(deviceId)
+      if (stop !== undefined) { this.abortRun(deviceId, stop); break }
+      this.updateRun(deviceId, { phase: 'pull', category: row.category, index })
+      const mode = this.state.load().pairs[deviceId]?.modes[row.category] ?? 'off'
       if (mode !== 'receive' && mode !== 'both') continue
       if (row.mode !== 'send' && row.mode !== 'both') continue
       if (row.category === 'provider-keys' && !local.withKeys) continue
@@ -621,7 +881,12 @@ export class ConnectionsSyncEngine {
       }).map(item => item.id)
       if (wanted.length === 0) continue
       const pulled = await this.invoke<SyncPullValue>(pair, 'syncPull', { category: row.category, ids: wanted })
-      await this.ingest(deviceId, row.category, pulled.items)
+      const pass = await this.ingest(deviceId, row.category, pulled.items)
+      counts.applied += pass.applied
+      counts.conflicted += pass.conflicted
+      counts.pending += pass.pending
+      counts.blocked += pass.blocked
+      this.bumpCounts(deviceId, pass)
     }
     await this.state.transact((document) => {
       const state = ensurePair(document, deviceId)
@@ -638,8 +903,16 @@ export class ConnectionsSyncEngine {
       await this.scanLocal(document, state)
       return { state: structuredClone(state), pins: { ...document.pins } }
     })
+    if (this.stopReason(deviceId) !== undefined) return this.abortRun(deviceId)
+    this.updateRun(deviceId, { phase: 'manifest' })
     const manifest = await this.invoke<SyncManifest>(pair, 'syncManifest', undefined)
+    await this.recordPeerModes(deviceId, manifest)
+    let index = 0
     for (const row of manifest.categories) {
+      index += 1
+      const stop = this.stopReason(deviceId)
+      if (stop !== undefined) { this.abortRun(deviceId, stop); break }
+      this.updateRun(deviceId, { phase: 'push', category: row.category, index })
       const state = snapshot.state
       const mode = state.modes[row.category]
       if (mode !== 'send' && mode !== 'both') continue
@@ -651,13 +924,12 @@ export class ConnectionsSyncEngine {
         const parsed = splitKey(key)
         if (parsed === undefined || parsed.category !== row.category) continue
         if (snapshot.pins[key] === true) continue
+        if (row.category === 'permissions' && parsed.itemId === 'grants' && !state.withGrants) continue
         const peerItem = remote.get(parsed.itemId)
         if (peerItem !== undefined) {
           const order = compareVectors(meta.vector, peerItem.vector)
           if (order === 'before' || order === 'equal') continue
           const sameContent = peerItem.hash === meta.hash && (peerItem.deleted === true) === (meta.deleted === true)
-          // Same content with a newer vector still travels: the receiver merges
-          // the vectors and can clear a conflict that the content settles.
           if (sameContent && order !== 'after' && order !== 'concurrent') continue
         }
         const item: SyncWireItem = {
@@ -682,7 +954,8 @@ export class ConnectionsSyncEngine {
       }
       if (outgoing.length === 0) continue
       const pushed = await this.invoke<SyncPushValue>(pair, 'syncPush', { category: row.category, items: outgoing })
-      await this.applyPushResults(deviceId, row.category, outgoing, pushed.results)
+      const pass = await this.applyPushResults(deviceId, row.category, outgoing, pushed.results)
+      this.bumpCounts(deviceId, pass)
     }
     await this.state.transact((document) => {
       const state = ensurePair(document, deviceId)
@@ -690,8 +963,44 @@ export class ConnectionsSyncEngine {
     })
   }
 
-  private async ingest(deviceId: string, category: SyncCategoryId, items: readonly SyncWireItem[]): Promise<void> {
+  private bumpCounts(deviceId: string, pass: PassCounts): void {
+    const run = this.runs.get(deviceId)
+    if (run === undefined) return
+    this.updateRun(deviceId, {
+      applied: run.applied + pass.applied,
+      pushed: run.pushed + pass.pushed,
+      conflicted: run.conflicted + pass.conflicted,
+      pending: run.pending + pass.pending,
+      blocked: run.blocked + pass.blocked,
+    })
+  }
+
+  /** Stop a run at a category boundary, recording why. */
+  private abortRun(deviceId: string, reason: 'cancel' | 'deadline' = 'cancel'): void {
+    const run = this.runs.get(deviceId)
+    if (run === undefined) return
+    if (reason === 'deadline') {
+      this.logOnly('warn', `sync ${deviceId} hit its overall deadline`)
+      this.finishRun(deviceId, 'cancelled', 'deadline')
+    } else {
+      this.logOnly('info', `sync ${deviceId} cancelled`)
+      this.finishRun(deviceId, 'cancelled')
+    }
+  }
+
+  private async recordPeerModes(deviceId: string, manifest: SyncManifest): Promise<void> {
+    await this.state.transact((document) => {
+      const state = ensurePair(document, deviceId)
+      const modes = { ...defaultModes() }
+      for (const row of manifest.categories) modes[row.category] = row.mode
+      state.peerModes = modes
+      state.peerModesAt = this.now()
+    })
+  }
+
+  private async ingest(deviceId: string, category: SyncCategoryId, items: readonly SyncWireItem[]): Promise<PassCounts> {
     const secret = this.deps.store.secretFor(deviceId)
+    const counts = emptyCounts()
     await this.state.transact(async (document) => {
       const state = ensurePair(document, deviceId)
       await this.scanLocal(document, state)
@@ -702,15 +1011,25 @@ export class ConnectionsSyncEngine {
           try {
             value = this.openSealed(secret.sealKey, category, item.id, item.sealed)
           } catch {
-            this.log(document, 'warn', `refused sealed ${category}:${item.id}`)
+            this.log(document, 'warn', `refused sealed ${category}:${item.id}`, { pairId: deviceId, category, itemId: item.id, action: 'blocked', reason: 'sealed' })
+            counts.blocked += 1
             continue
           }
         } else {
           value = item.value
         }
-        await this.receiveItem(document, state, deviceId, category, item, value)
+        const outcome = await this.receiveItem(document, state, deviceId, category, item, value)
+        this.countOutcome(counts, outcome)
       }
     })
+    return counts
+  }
+
+  private countOutcome(counts: PassCounts, outcome: ReceiveOutcome): void {
+    if (outcome === 'applied') counts.applied += 1
+    else if (outcome === 'conflict') counts.conflicted += 1
+    else if (outcome === 'pending') counts.pending += 1
+    else if (outcome === 'blocked') counts.blocked += 1
   }
 
   private async applyPushResults(
@@ -718,7 +1037,8 @@ export class ConnectionsSyncEngine {
     category: SyncCategoryId,
     outgoing: readonly SyncWireItem[],
     results: readonly SyncPushResult[],
-  ): Promise<void> {
+  ): Promise<PassCounts> {
+    const counts = emptyCounts()
     const mineValues = new Map<string, unknown>()
     if (category === 'provider-keys') {
       for (const item of outgoing) mineValues.set(item.id, await this.readValue(category, item.id))
@@ -731,7 +1051,16 @@ export class ConnectionsSyncEngine {
         if (item === undefined) continue
         const key = itemKey(category, result.id)
         const current = state.items[key]
+        if (result.outcome === 'blocked') {
+          counts.blocked += 1
+          this.log(document, 'warn', `blocked ${category}:${result.id} on ${deviceId}: ${result.reason ?? 'refused'}`, {
+            pairId: deviceId, category, itemId: result.id, action: 'blocked',
+            ...result.reason === undefined ? {} : { reason: result.reason },
+          })
+          continue
+        }
         if (result.outcome === 'conflict') {
+          counts.conflicted += 1
           const id = conflictId(deviceId, category, result.id)
           if (state.conflicts.some(conflict => conflict.id === id)) continue
           state.conflicts.push({
@@ -743,6 +1072,12 @@ export class ConnectionsSyncEngine {
             theirs: asJson(result.theirs),
             mineVector: current?.vector ?? item.vector,
             theirsVector: result.vector ?? item.vector,
+            reason: current?.legacyBaseline === true ? 'first-contact' : 'both-edited',
+            ...current?.baseHash === undefined ? {} : { baseHash: current.baseHash },
+            diff: fieldDiff(
+              this.normalized(category, category === 'provider-keys' ? mineValues.get(result.id) : item.value),
+              this.normalized(category, result.theirs),
+            ),
             at: this.now(),
           })
           // Keep the receiver's vector so we do not immediately resend the same
@@ -752,21 +1087,26 @@ export class ConnectionsSyncEngine {
           }
           continue
         }
-        if (result.outcome === 'pending') continue
+        if (result.outcome === 'pending') { counts.pending += 1; continue }
         if (result.outcome === 'applied') {
+          counts.pushed += 1
           state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === result.id))
         }
         if (result.vector !== undefined || result.hash !== undefined) {
           const meta = current ?? { hash: item.hash, vector: item.vector, updatedAt: this.now() }
+          const hash = result.hash ?? meta.hash
+          const vector = result.vector === undefined ? meta.vector : mergeVectors(meta.vector, result.vector)
           state.items[key] = {
             ...meta,
-            ...result.hash === undefined ? {} : { hash: result.hash },
-            ...result.vector === undefined ? {} : { vector: mergeVectors(meta.vector, result.vector) },
+            hash,
+            vector,
+            ...result.outcome === 'applied' ? { baseHash: hash, baseVector: vector } : {},
             updatedAt: this.now(),
           }
         }
       }
     })
+    return counts
   }
 
   // ── Merge core ───────────────────────────────────────────────────────────
@@ -789,47 +1129,173 @@ export class ConnectionsSyncEngine {
       // A deletion supersedes an edit conflict: there is no peer value left to
       // keep, and the pending deletion is the operator's only decision.
       state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
+      if (state.autoApplyDeletions === true) {
+        const result = await this.deleteValue(category, incoming.id)
+        if (result.deleted) {
+          state.items[key] = {
+            hash: this.hashOf(category, undefined),
+            vector: nextVector(document, mergeVectors(stored.vector, incoming.vector)),
+            baseHash: this.hashOf(category, undefined),
+            deleted: true,
+            updatedAt: this.now(),
+          }
+          this.log(document, 'info', `auto-applied deletion ${category}:${incoming.id} from ${deviceId}`, {
+            pairId: deviceId, category, itemId: incoming.id, action: 'applied',
+          })
+          return 'applied'
+        }
+      }
       const pendingId = conflictId(deviceId, category, incoming.id)
       if (state.pending.some(entry => entry.id === pendingId)) return 'pending'
-      state.pending.push(pendingOf(deviceId, category, incoming.id, incoming.vector, this.now()))
-      this.log(document, 'warn', `pending deletion ${category}:${incoming.id} from ${deviceId}`)
+      const reason = category === 'skills'
+        ? (await this.deleteValue(category, incoming.id, true)).reason
+        : undefined
+      state.pending.push({
+        ...pendingOf(deviceId, category, incoming.id, incoming.vector, this.now()),
+        ...reason === undefined ? {} : { reason },
+      })
+      this.log(document, 'warn', `pending deletion ${category}:${incoming.id} from ${deviceId}`, {
+        pairId: deviceId, category, itemId: incoming.id, action: 'pending',
+        ...reason === undefined ? {} : { reason },
+      })
       return 'pending'
     }
     if (order === 'after' || order === 'equal') return 'ignored'
-    // Identical content edited concurrently is already converged: merge the
-    // vectors without asking the operator anything.
+    // Identical normalized content is already converged: merge the vectors
+    // without asking the operator anything (this is what makes `pool`, model
+    // order, and equivalent routes stop conflicting).
     if (stored !== undefined && stored.hash === incoming.hash) {
-      state.items[key] = { ...stored, vector: mergeVectors(stored.vector, incoming.vector), updatedAt: this.now() }
+      const merged = observationVector(document, mergeVectors(stored.vector, incoming.vector))
+      state.items[key] = { ...stored, vector: merged, baseHash: incoming.hash, baseVector: merged, updatedAt: this.now() }
       state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
       return 'ignored'
     }
-    if (order === 'concurrent') {
-      const mine = await this.readValue(category, incoming.id, state)
-      const id = conflictId(deviceId, category, incoming.id)
-      if (state.conflicts.some(conflict => conflict.id === id)) return 'conflict'
-      state.conflicts.push({
-        id,
-        category,
-        itemId: incoming.id,
-        deviceId,
-        mine: asJson(mine),
-        theirs: asJson(value),
-        mineVector: stored?.vector ?? {},
-        theirsVector: incoming.vector,
-        at: this.now(),
+    if (stored === undefined) {
+      const blocked = this.blockReasonFor(category, value)
+      if (blocked !== undefined) return this.refuse(document, state, deviceId, category, incoming, blocked)
+      await this.applyValue(category, incoming.id, value, state)
+      const merged = nextVector(document, mergeVectors({}, incoming.vector))
+      state.items[key] = {
+        hash: incoming.hash,
+        vector: merged,
+        baseHash: incoming.hash,
+        baseVector: merged,
+        updatedAt: this.now(),
+      }
+      state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
+      this.log(document, 'info', `applied ${category}:${incoming.id} from ${deviceId}`, {
+        pairId: deviceId, category, itemId: incoming.id, action: 'applied',
       })
-      this.log(document, 'warn', `conflict ${category}:${incoming.id} with ${deviceId}`)
-      return 'conflict'
+      return 'applied'
     }
+    if (neverSynced(stored.vector, document.deviceId)) {
+      // First contact: no common ancestor yet. The authoritative direction wins
+      // silently; only `both` asks, tagged `first-contact`.
+      if (state.modes[category] === 'receive') {
+        const blocked = this.blockReasonFor(category, value)
+        if (blocked !== undefined) return this.refuse(document, state, deviceId, category, incoming, blocked)
+        await this.applyValue(category, incoming.id, value, state)
+        const merged = mergeVectors(stored.vector, incoming.vector)
+        state.items[key] = {
+          hash: incoming.hash,
+          vector: merged,
+          baseHash: incoming.hash,
+          baseVector: merged,
+          updatedAt: this.now(),
+        }
+        this.log(document, 'info', `adopted first contact ${category}:${incoming.id} from ${deviceId}`, {
+          pairId: deviceId, category, itemId: incoming.id, action: 'applied',
+        })
+        return 'applied'
+      }
+      if (state.modes[category] === 'send') {
+        // Keep local, but adopt the peer vector so the next push dominates and
+        // the peer adopts this side instead of conflicting.
+        const merged = mergeVectors(stored.vector, incoming.vector)
+        state.items[key] = {
+          ...stored,
+          vector: nextVector(document, merged),
+          baseHash: stored.baseHash ?? stored.hash,
+          baseVector: stored.baseVector ?? stored.vector,
+          updatedAt: this.now(),
+        }
+        this.log(document, 'info', `first contact ${category}:${incoming.id}: keeping local (send)`, {
+          pairId: deviceId, category, itemId: incoming.id, action: 'scan', reason: 'send',
+        })
+        return 'ignored'
+      }
+      return await this.openConflict(document, state, deviceId, category, incoming, value, 'first-contact', 'conflict')
+    }
+    if (order === 'concurrent') {
+      return await this.openConflict(document, state, deviceId, category, incoming, value, 'both-edited', 'conflict')
+    }
+    // order === 'before': the peer is newer since the last common ancestor.
+    const blocked = this.blockReasonFor(category, value)
+    if (blocked !== undefined) return this.refuse(document, state, deviceId, category, incoming, blocked)
     await this.applyValue(category, incoming.id, value, state)
+    const merged = nextVector(document, mergeVectors(stored.vector, incoming.vector))
     state.items[key] = {
+      ...withoutDeleted(stored),
       hash: incoming.hash,
-      vector: mergeVectors(stored?.vector ?? {}, incoming.vector),
+      vector: merged,
+      baseHash: incoming.hash,
+      baseVector: merged,
       updatedAt: this.now(),
     }
     state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
-    this.log(document, 'info', `applied ${category}:${incoming.id} from ${deviceId}`)
+    this.log(document, 'info', `applied ${category}:${incoming.id} from ${deviceId}`, {
+      pairId: deviceId, category, itemId: incoming.id, action: 'applied',
+    })
     return 'applied'
+  }
+
+  /** Record a blocked item without applying it; the sender keeps its value. */
+  private refuse(
+    document: SyncStateDocument,
+    _state: SyncPairState,
+    deviceId: string,
+    category: SyncCategoryId,
+    incoming: SyncWireItem,
+    reason: SyncBlockReason,
+  ): 'blocked' {
+    this.log(document, 'warn', `blocked ${category}:${incoming.id} from ${deviceId}: ${reason}`, {
+      pairId: deviceId, category, itemId: incoming.id, action: 'blocked', reason,
+    })
+    return 'blocked'
+  }
+
+  private async openConflict(
+    document: SyncStateDocument,
+    state: SyncPairState,
+    deviceId: string,
+    category: SyncCategoryId,
+    incoming: SyncWireItem,
+    value: unknown,
+    reason: SyncConflictReason,
+    label: SyncLogAction,
+  ): Promise<'conflict'> {
+    const mine = await this.readValue(category, incoming.id, state)
+    const id = conflictId(deviceId, category, incoming.id)
+    if (state.conflicts.some(conflict => conflict.id === id)) return 'conflict'
+    const stored = state.items[itemKey(category, incoming.id)]
+    state.conflicts.push({
+      id,
+      category,
+      itemId: incoming.id,
+      deviceId,
+      mine: asJson(mine),
+      theirs: asJson(value),
+      mineVector: stored?.vector ?? {},
+      theirsVector: incoming.vector,
+      reason,
+      ...stored?.baseHash === undefined ? {} : { baseHash: stored.baseHash },
+      diff: fieldDiff(this.normalized(category, mine), this.normalized(category, value)),
+      at: this.now(),
+    })
+    this.log(document, 'warn', `conflict ${category}:${incoming.id} with ${deviceId} (${reason})`, {
+      pairId: deviceId, category, itemId: incoming.id, action: label, reason,
+    })
+    return 'conflict'
   }
 
   /** Detect local additions, edits, and deletions and bump their vectors. */
@@ -842,12 +1308,19 @@ export class ConnectionsSyncEngine {
       if (current === undefined) continue
       for (const [id, value] of current) {
         const key = itemKey(category, id)
-        const hash = hashValue(value)
+        const hash = this.hashOf(category, value)
         const stored = state.items[key]
         if (stored === undefined) {
-          state.items[key] = { hash, vector: nextVector(document, {}), updatedAt: this.now() }
+          const vector = nextVector(document, {})
+          state.items[key] = { hash, vector, baseHash: hash, baseVector: vector, updatedAt: this.now() }
         } else if (stored.hash !== hash || stored.deleted === true) {
-          state.items[key] = { hash, vector: nextVector(document, stored.vector), updatedAt: this.now() }
+          state.items[key] = {
+            ...withoutDeleted(stored),
+            hash,
+            vector: nextVector(document, stored.vector),
+            updatedAt: this.now(),
+          }
+          state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === id))
         }
       }
       for (const [key, meta] of Object.entries(state.items)) {
@@ -1021,6 +1494,31 @@ export class ConnectionsSyncEngine {
     return (await this.localItems(category, state))?.get(itemId)
   }
 
+  /** Validate a peer value against this device's registry before applying it. */
+  private blockReasonFor(category: SyncCategoryId, value: unknown): SyncBlockReason | undefined {
+    if (category === 'default-model' || category === 'roles') {
+      const chains = recordField(this.namespace(ORCH_NS) ?? {}, 'chains') ?? {}
+      const providers = recordField(this.namespace(PROVIDER_NS) ?? {}, 'providers') ?? {}
+      const providerKnown = (id: unknown): boolean => Object.hasOwn(providers, String(id))
+      const chainKnown = (id: unknown): boolean => Object.hasOwn(chains, String(id))
+      const record = asRecord(value)
+      if (record !== undefined) {
+        if (typeof record['chain'] === 'string' && !chainKnown(record['chain'])) return 'missing-route'
+        if (typeof record['provider'] === 'string' && Object.keys(providers).length > 0 && !providerKnown(record['provider'])) {
+          return 'missing-route'
+        }
+        const model = asRecord(record['model'])
+        if (model !== undefined) {
+          if (typeof model['chain'] === 'string' && !chainKnown(model['chain'])) return 'missing-route'
+          if (typeof model['provider'] === 'string' && Object.keys(providers).length > 0 && !providerKnown(model['provider'])) {
+            return 'missing-route'
+          }
+        }
+      }
+    }
+    return undefined
+  }
+
   /** Apply one remote value through the owning API. */
   private async applyValue(category: SyncCategoryId, itemId: string, value: unknown, _state?: SyncPairState): Promise<void> {
     if (category === 'provider-keys') {
@@ -1108,61 +1606,74 @@ export class ConnectionsSyncEngine {
     }
   }
 
-  /** Remove one item through the owning API. */
-  private async deleteValue(category: SyncCategoryId, itemId: string): Promise<void> {
+  /** Remove one item through the owning API; returns why a skill was kept. */
+  private async deleteValue(
+    category: SyncCategoryId,
+    itemId: string,
+    dryRun = false,
+  ): Promise<{ deleted: boolean; reason?: SyncBlockReason }> {
     if (category === 'provider-keys') {
       const credentials = this.deps.credentials?.()
       if (credentials === undefined) throw new Error('credentials service is not mounted')
       await credentials.deleteRecord(itemId as never)
-      return
+      return { deleted: true }
     }
     if (category === 'skills') {
-      deleteSkillTree(this.skillsRoot(), itemId)
-      return
+      if (dryRun) {
+        const locations = discoverSkillLocations(this.skillRoots()).filter(location => location.name === itemId)
+        const owned = locations.some(location => location.kind === 'user-dsh' || location.kind === 'user-agents')
+        if (locations.length > 0 && !owned) return { deleted: false, reason: 'not-owned' }
+        return { deleted: true }
+      }
+      const result = deleteSkillTree(this.skillRoots(), itemId)
+      if (!result.deleted) return { deleted: false, ...result.reason === 'not-owned' ? { reason: 'not-owned' as const } : {} }
+      return { deleted: true }
     }
     const settings = this.deps.settings?.()
     if (settings === undefined) throw new Error('settings service is not mounted')
     const op = (path: readonly string[]): SyncPathOp => ({ op: 'unset', path })
     switch (category) {
-      case 'providers': await this.mutate(settings, PROVIDER_NS, [op(['providers', itemId])]); return
-      case 'groups': await this.mutate(settings, ORCH_NS, [op(['chains', itemId])]); return
-      case 'catalog': await this.mutate(settings, ORCH_NS, [op([itemId])]); return
-      case 'search': await this.mutate(settings, WEB_NS, [op(['searchProvider']), op(['fetchProvider'])]); return
+      case 'providers': await this.mutate(settings, PROVIDER_NS, [op(['providers', itemId])]); return { deleted: true }
+      case 'groups': await this.mutate(settings, ORCH_NS, [op(['chains', itemId])]); return { deleted: true }
+      case 'catalog': await this.mutate(settings, ORCH_NS, [op([itemId])]); return { deleted: true }
+      case 'search': await this.mutate(settings, WEB_NS, [op(['searchProvider']), op(['fetchProvider'])]); return { deleted: true }
       case 'default-model':
         await this.mutate(settings, DEFAULT_MODEL_NS, (['provider', 'model', 'chain', 'reasoningEffort'] as const).map(field => op([field])))
-        return
+        return { deleted: true }
       case 'mcp':
         await this.mutate(settings, ORCH_NS, [op(['mcpServers', itemId]), op(['capabilities', 'mcp', itemId])])
-        return
+        return { deleted: true }
       case 'roles': {
         const parsed = splitPrefixed(itemId, ['roles', 'personas'])
-        if (parsed === undefined) return
+        if (parsed === undefined) return { deleted: true }
         await this.mutate(settings, ORCH_NS, [op([parsed.prefix, parsed.id])])
-        return
+        return { deleted: true }
       }
-      case 'councils': await this.mutate(settings, ORCH_NS, [op(['councils', itemId])]); return
-      case 'presets': await this.mutate(settings, PRESET_NS, [op([itemId])]); return
+      case 'councils': await this.mutate(settings, ORCH_NS, [op(['councils', itemId])]); return { deleted: true }
+      case 'presets': await this.mutate(settings, PRESET_NS, [op([itemId])]); return { deleted: true }
       case 'tool-groups': {
         const parsed = splitPrefixed(itemId, ['groups', 'seats'])
-        if (parsed === undefined) return
+        if (parsed === undefined) return { deleted: true }
         await this.mutate(settings, ORCH_NS, [op(['toolGroups', parsed.prefix, parsed.id])])
-        return
+        return { deleted: true }
       }
-      case 'permissions': await this.mutate(settings, ORCH_NS, [op(['permissions', itemId])]); return
+      case 'permissions': await this.mutate(settings, ORCH_NS, [op(['permissions', itemId])]); return { deleted: true }
       case 'settings': {
         if (itemId === 'parameters') {
           const parameters = recordField(this.namespace(ORCH_NS) ?? {}, 'parameters') ?? {}
           await this.mutate(settings, ORCH_NS, Object.keys(parameters).map(key => op(['parameters', key])))
-          return
+          return { deleted: true }
         }
         const current = filteredNamespace(settings, itemId) ?? {}
         await this.mutate(settings, itemId, Object.keys(current).map(key => op([key])))
-        return
+        return { deleted: true }
       }
+      default:
+        return { deleted: true }
     }
   }
 
-  /** Install or enable one bundle for this OS without blocking the sync call. */
+  /** Install, enable, or disable one bundle for this OS without blocking the sync call. */
   private applyBundle(value: unknown): void {
     const record = asRecord(value) ?? {}
     const id = typeof record.id === 'string' ? record.id : ''
@@ -1177,15 +1688,18 @@ export class ConnectionsSyncEngine {
       this.logOnly('warn', `plugin ${id} skipped: plugin manager is not mounted`)
       return
     }
-    // Defer past the caller's state lock: the install and its log entry must
-    // never nest inside the transaction that accepted the manifest.
+    // Defer past the caller's state transaction: the install and its log entry
+    // must never nest inside the commit that accepted the manifest.
     setTimeout(() => {
       void (async () => {
         try {
           const list = await bundles.listBundles()
           const existing = list.find(bundle => bundle.name === id)
           if (existing?.installed === true) {
-            if (record.enabled === true && existing.enabled !== true) await bundles.setBundleEnabled(id, true)
+            // Propagate both directions: an explicit disable on the peer must
+            // disable here too, not only enabling.
+            if (record.enabled === false && existing.enabled !== false) await bundles.setBundleEnabled(id, false)
+            else if (record.enabled !== false && existing.enabled !== true) await bundles.setBundleEnabled(id, true)
             return
           }
           await bundles.installBundle(source === '' ? id : source, { enabled: record.enabled !== false })
@@ -1233,7 +1747,32 @@ export class ConnectionsSyncEngine {
     return this.deps.skillsRoot ?? join(dirname(this.deps.connectionsDir), 'skills')
   }
 
-  /** Fenced settings write with conflict re-read and retry. */
+  /** Resolve a chain id to its first concrete link using this device's groups. */
+  private readonly resolveChain: ChainResolver = (chainId) => {
+    const chains = recordField(this.namespace(ORCH_NS) ?? {}, 'chains')
+    const entry = asRecord(chains?.[chainId])
+    if (entry === undefined) return undefined
+    const links = Array.isArray(entry.links) ? entry.links : []
+    const first = asRecord(links[0])
+    if (first !== undefined && typeof first.provider === 'string' && typeof first.model === 'string') {
+      return { provider: first.provider, model: first.model }
+    }
+    if (typeof entry.provider === 'string' && typeof entry.model === 'string') {
+      return { provider: entry.provider, model: entry.model }
+    }
+    return undefined
+  }
+
+  /** Portable projection used for both hashing and equality. */
+  private normalized(category: SyncCategoryId, value: unknown): unknown {
+    return normalizeValue(category, value, { resolveChain: this.resolveChain })
+  }
+
+  private hashOf(category: SyncCategoryId, value: unknown): string {
+    return hashValue(this.normalized(category, value))
+  }
+
+  /** Fenced settings write with conflict/lock re-read and retry. */
   private async mutate(settings: SyncSettings, ns: string, ops: readonly SyncPathOp[]): Promise<void> {
     let attempt = 0
     for (;;) {
@@ -1243,13 +1782,15 @@ export class ConnectionsSyncEngine {
         return
       } catch (error) {
         const code = (error as { code?: unknown }).code
-        if (attempt >= 3 || (code !== 'SETTINGS_CONFLICT' && code !== 'settings/conflict')) throw error
+        const lockTimeout = code === 'FILE_LOCK_TIMEOUT' || code === 'ELOCKED' || /lock timeout/iu.test(messageOf(error))
+        if (attempt >= 5 || (code !== 'SETTINGS_CONFLICT' && code !== 'settings/conflict' && !lockTimeout)) throw error
         attempt += 1
+        if (lockTimeout) await new Promise<void>((resolve) => { setTimeout(resolve, 40 * attempt).unref?.() })
       }
     }
   }
 
-  /** Pick a free id for keep-both. */
+  /** Pick a free id for keep-both, deterministic per pair. */
   private async bothItemId(category: SyncCategoryId, itemId: string, deviceId: string): Promise<string> {
     const suffix = deviceId.slice(0, 8)
     const items = await this.localItems(category)
@@ -1276,7 +1817,7 @@ export class ConnectionsSyncEngine {
     const { value, transport } = await this.transport.invoke<T>(pair, method, args)
     // Record which transport actually carried the sync so the log and the
     // pair row agree even when an earlier endpoint was dead.
-    this.logOnly('info', `${method} via ${transport.label} (${transport.url})`)
+    this.logOnly('info', `${method} via ${transport.label} (${transport.url})`, undefined, transport.label)
     return value
   }
 
@@ -1296,18 +1837,33 @@ export class ConnectionsSyncEngine {
     })
   }
 
-  private log(document: SyncStateDocument, level: SyncLogEntry['level'], message: string): void {
-    this.state.appendLog(document, level, message, this.now())
+  private log(
+    document: SyncStateDocument,
+    level: SyncLogEntry['level'],
+    message: string,
+    extra: Omit<SyncLogEntry, 'at' | 'level' | 'message'> = {},
+  ): void {
+    document.log.push({ at: this.now(), level, message, ...extra })
+    if (document.log.length > 50) document.log.splice(0, document.log.length - 50)
     this.logSink?.(level, message)
   }
 
-  private logOnly(level: SyncLogEntry['level'], message: string): void {
-    void this.state.transact((document) => { this.log(document, level, message) }).catch(() => {})
+  private logOnly(
+    level: SyncLogEntry['level'],
+    message: string,
+    extra?: Omit<SyncLogEntry, 'at' | 'level' | 'message'>,
+    transport?: string,
+  ): void {
+    const detail = { ...extra, ...transport === undefined ? {} : { transport } }
+    void this.state.transact((document) => { this.log(document, level, message, detail) }).catch(() => {})
   }
 }
 
 function emptyPair(): SyncPairState {
-  return { modes: defaultModes(), withKeys: false, items: {}, conflicts: [], pending: [] }
+  return {
+    modes: defaultModes(), withKeys: false, withGrants: false, autoApplyDeletions: false,
+    items: {}, conflicts: [], pending: [],
+  }
 }
 
 function ensurePair(document: SyncStateDocument, deviceId: string): SyncPairState {
@@ -1316,6 +1872,11 @@ function ensurePair(document: SyncStateDocument, deviceId: string): SyncPairStat
   const created = emptyPair()
   document.pairs[deviceId] = created
   return created
+}
+
+/** True when no device other than this one has ever contributed to the item. */
+function neverSynced(vector: VersionVector, self: string): boolean {
+  return !Object.entries(vector).some(([device, counter]) => device !== self && counter > 0)
 }
 
 function itemKey(category: SyncCategoryId, itemId: string): string {
@@ -1340,6 +1901,25 @@ function pendingOf(deviceId: string, category: SyncCategoryId, itemId: string, v
 }
 
 /** Increment the document counter and stamp the local device's next vector entry. */
+/** Copy an item meta without the tombstone flag (for an item that reappeared). */
+function withoutDeleted(meta: SyncItemMeta): SyncItemMeta {
+  const out: SyncItemMeta = { hash: meta.hash, vector: meta.vector, updatedAt: meta.updatedAt }
+  if (meta.baseHash !== undefined) out.baseHash = meta.baseHash
+  if (meta.baseVector !== undefined) out.baseVector = meta.baseVector
+  if (meta.legacyBaseline === true) out.legacyBaseline = true
+  return out
+}
+
+/** Merge vectors and make sure this device has an observation entry. */
+function observationVector(document: SyncStateDocument, base: VersionVector): VersionVector {
+  const merged = { ...base }
+  if ((merged[document.deviceId] ?? 0) === 0) {
+    document.counter += 1
+    merged[document.deviceId] = document.counter
+  }
+  return merged
+}
+
 function nextVector(document: SyncStateDocument, base: VersionVector): VersionVector {
   document.counter += 1
   return { ...base, [document.deviceId]: document.counter }

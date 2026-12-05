@@ -1,11 +1,18 @@
 /**
  * Persisted sync state at `$DSH_HOME/connections/sync-state.json`.
  *
- * Every mutation runs inside a cross-process file lock and commits with an
- * atomic rename, so a crash mid-write leaves the previous document intact and a
- * second process (CLI or a second Host) cannot lose an update. The loader is
- * defensive: a malformed document starts empty with one bounded log line
- * instead of taking the Host down.
+ * Mutations are **optimistic**: the read-modify-write function runs *outside*
+ * the cross-process lock (a merge legitimately calls `settings.mutate`, which
+ * used to hold this lock for seconds and stall every other caller), then a
+ * short locked commit compares a `revision` and retries the whole function if
+ * another writer got there first. A crash mid-commit still leaves the previous
+ * document intact via atomic rename.
+ *
+ * The loader upgrades a pre-2.6 (`version: 1`) document in place: legacy items
+ * get a synthesized baseline and every legacy conflict is re-evaluated against
+ * the normalized values, so conflicts that were only device-local noise
+ * (`pool`, model order, equivalent routes) disappear on first load instead of
+ * asking the operator to resolve them again.
  *
  * @module @deepseek-ai/dsh-api-peer/connections/sync/state
  */
@@ -13,11 +20,26 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
-import type { SyncLogEntry, SyncPairState, SyncStateDocument } from './types.ts'
+import type {
+  SyncCategoryId,
+  SyncConflict,
+  SyncItemMeta,
+  SyncLogEntry,
+  SyncPairState,
+  SyncStateDocument,
+} from './types.ts'
 import { defaultModes, SYNC_CATEGORIES } from './types.ts'
+import { hashValue } from './vector.ts'
+import { fieldDiff } from './normalize.ts'
 
 /** Bounded log retention. */
 export const SYNC_LOG_LIMIT = 50
+
+/** How many CAS retries a single logical mutation attempts before giving up. */
+const COMMIT_RETRIES = 12
+
+/** Normalizer injected by the engine so migration can compare portable shapes. */
+export type StateNormalizer = (category: SyncCategoryId, value: unknown) => unknown
 
 /** Default state path inside a connections directory. */
 export function syncStatePath(connectionsDir: string): string {
@@ -26,41 +48,132 @@ export function syncStatePath(connectionsDir: string): string {
 
 /** Empty pair state. */
 export function emptyPairState(): SyncPairState {
-  return { modes: defaultModes(), withKeys: false, withGrants: false, items: {}, conflicts: [], pending: [] }
+  return {
+    modes: defaultModes(), withKeys: false, withGrants: false, autoApplyDeletions: false,
+    items: {}, conflicts: [], pending: [],
+  }
 }
 
-function normalizePair(value: unknown): SyncPairState {
-  const base = emptyPairState()
-  if (value === null || typeof value !== 'object') return base
-  const record = value as Record<string, unknown>
-  const modes = { ...base.modes }
-  if (record.modes !== null && typeof record.modes === 'object') {
+function normalizeModes(value: unknown): Record<SyncCategoryId, SyncPairState['modes'][SyncCategoryId]> {
+  const modes = defaultModes()
+  if (value !== null && typeof value === 'object') {
     for (const category of SYNC_CATEGORIES) {
-      const mode = (record.modes as Record<string, unknown>)[category]
+      const mode = (value as Record<string, unknown>)[category]
       if (mode === 'off' || mode === 'send' || mode === 'receive' || mode === 'both') modes[category] = mode
     }
   }
+  return modes
+}
+
+function normalizeItem(meta: unknown, legacy: boolean): SyncItemMeta | undefined {
+  if (meta === null || typeof meta !== 'object') return undefined
+  const record = meta as Record<string, unknown>
+  if (typeof record.hash !== 'string' || record.vector === null || typeof record.vector !== 'object') return undefined
+  const item: SyncItemMeta = {
+    hash: record.hash,
+    vector: record.vector as SyncItemMeta['vector'],
+    updatedAt: typeof record.updatedAt === 'number' ? record.updatedAt : 0,
+  }
+  if (record.deleted === true) item.deleted = true
+  if (typeof record.baseHash === 'string') item.baseHash = record.baseHash
+  if (record.baseVector !== null && typeof record.baseVector === 'object') item.baseVector = record.baseVector as SyncItemMeta['vector']
+  if (record.legacyBaseline === true) item.legacyBaseline = true
+  if (legacy && item.baseHash === undefined) {
+    // Synthesize a common ancestor from the last observation. A first contact
+    // that differs then surfaces as `first-contact`, never `both-edited`.
+    item.baseHash = item.hash
+    item.baseVector = item.vector
+    item.legacyBaseline = true
+  }
+  return item
+}
+
+function normalizeConflict(value: unknown): SyncConflict | undefined {
+  if (value === null || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  if (typeof record.id !== 'string' || typeof record.category !== 'string' || typeof record.itemId !== 'string'
+    || typeof record.deviceId !== 'string') return undefined
   return {
-    modes,
+    id: record.id,
+    category: record.category as SyncCategoryId,
+    itemId: record.itemId,
+    deviceId: record.deviceId,
+    mine: record.mine as SyncConflict['mine'],
+    theirs: record.theirs as SyncConflict['theirs'],
+    mineVector: (record.mineVector ?? {}) as SyncConflict['mineVector'],
+    theirsVector: (record.theirsVector ?? {}) as SyncConflict['theirsVector'],
+    ...typeof record.reason === 'string' ? { reason: record.reason as NonNullable<SyncConflict['reason']> } : {},
+    ...typeof record.baseHash === 'string' ? { baseHash: record.baseHash } : {},
+    ...Array.isArray(record.diff) ? { diff: record.diff as NonNullable<SyncConflict['diff']> } : {},
+    at: typeof record.at === 'number' ? record.at : 0,
+  }
+}
+
+function normalizePair(value: unknown, legacy: boolean, normalize: StateNormalizer | undefined): SyncPairState {
+  const base = emptyPairState()
+  if (value === null || typeof value !== 'object') return base
+  const record = value as Record<string, unknown>
+  const items: Record<string, SyncItemMeta> = {}
+  if (record.items !== null && typeof record.items === 'object' && !Array.isArray(record.items)) {
+    for (const [key, entry] of Object.entries(record.items as Record<string, unknown>)) {
+      const normalized = normalizeItem(entry, legacy)
+      if (normalized !== undefined) items[key] = normalized
+    }
+  }
+  const conflicts: SyncConflict[] = []
+  if (Array.isArray(record.conflicts)) {
+    for (const entry of record.conflicts) {
+      const conflict = normalizeConflict(entry)
+      if (conflict === undefined) continue
+      if (legacy) {
+        // Re-evaluate the legacy pair using the portable projection. A pair
+        // that normalizes equal was never a real difference (`kilo` with a
+        // different `pool`/model order); a genuine pair is retagged so the UI
+        // offers adopt/keep rather than "both edited".
+        const mineHash = hashValue(normalize === undefined ? conflict.mine : normalize(conflict.category, conflict.mine))
+        const theirsHash = hashValue(normalize === undefined ? conflict.theirs : normalize(conflict.category, conflict.theirs))
+        if (mineHash === theirsHash) continue
+        conflicts.push({
+          ...conflict,
+          reason: 'first-contact',
+          ...normalize === undefined ? {} : {
+            diff: fieldDiff(
+              normalize(conflict.category, conflict.mine),
+              normalize(conflict.category, conflict.theirs),
+            ),
+          },
+        })
+        continue
+      }
+      conflicts.push(conflict)
+    }
+  }
+  const pending = Array.isArray(record.pending) ? (record.pending as SyncPairState['pending']) : []
+  return {
+    modes: normalizeModes(record.modes),
     withKeys: record.withKeys === true,
     withGrants: record.withGrants === true,
-    items: record.items !== null && typeof record.items === 'object' && !Array.isArray(record.items)
-      ? record.items as SyncPairState['items']
+    autoApplyDeletions: record.autoApplyDeletions === true,
+    ...record.peerModes !== null && typeof record.peerModes === 'object'
+      ? { peerModes: normalizeModes(record.peerModes) }
       : {},
-    conflicts: Array.isArray(record.conflicts) ? record.conflicts as SyncPairState['conflicts'] : [],
-    pending: Array.isArray(record.pending) ? record.pending as SyncPairState['pending'] : [],
+    ...typeof record.peerModesAt === 'number' ? { peerModesAt: record.peerModesAt } : {},
+    items,
+    conflicts,
+    pending,
     ...record.lastSyncAt === undefined ? {} : { lastSyncAt: Number(record.lastSyncAt) },
   }
 }
 
-function normalize(document: unknown, deviceId: string): SyncStateDocument {
-  const base: SyncStateDocument = { version: 1, deviceId, counter: 0, pins: {}, pairs: {}, log: [] }
+function normalize(document: unknown, deviceId: string, normalizeValue: StateNormalizer | undefined): SyncStateDocument {
+  const base: SyncStateDocument = { version: 2, deviceId, counter: 0, revision: 0, pins: {}, pairs: {}, log: [] }
   if (document === null || typeof document !== 'object') return base
   const record = document as Record<string, unknown>
+  const legacy = record.version !== 2
   const pairs: Record<string, SyncPairState> = {}
   if (record.pairs !== null && typeof record.pairs === 'object' && !Array.isArray(record.pairs)) {
     for (const [device, value] of Object.entries(record.pairs as Record<string, unknown>)) {
-      pairs[device] = normalizePair(value)
+      pairs[device] = normalizePair(value, legacy, normalizeValue)
     }
   }
   const pins: Record<string, boolean> = {}
@@ -70,9 +183,10 @@ function normalize(document: unknown, deviceId: string): SyncStateDocument {
     }
   }
   return {
-    version: 1,
+    version: 2,
     deviceId,
     counter: typeof record.counter === 'number' && Number.isSafeInteger(record.counter) ? record.counter : 0,
+    revision: typeof record.revision === 'number' && Number.isSafeInteger(record.revision) ? record.revision : 0,
     pins,
     pairs,
     log: Array.isArray(record.log) ? (record.log as SyncLogEntry[]).slice(-SYNC_LOG_LIMIT) : [],
@@ -84,16 +198,24 @@ export class SyncStateStore {
   readonly path: string
   private readonly deviceId: () => string
   private readonly onMalformed: (message: string) => void
+  private readonly normalizeValue: StateNormalizer | undefined
 
   /**
    * @param connectionsDir - connections state directory.
    * @param deviceId - this device's id (resolved lazily so an identity created later works).
    * @param onMalformed - sink for a malformed-document warning.
+   * @param normalizeValue - portable projection used to migrate legacy conflicts.
    */
-  constructor(connectionsDir: string, deviceId: () => string, onMalformed: (message: string) => void = () => {}) {
+  constructor(
+    connectionsDir: string,
+    deviceId: () => string,
+    onMalformed: (message: string) => void = () => {},
+    normalizeValue?: StateNormalizer,
+  ) {
     this.path = syncStatePath(connectionsDir)
     this.deviceId = deviceId
     this.onMalformed = onMalformed
+    this.normalizeValue = normalizeValue
   }
 
   /** Read the current document, creating the default in memory when absent. */
@@ -103,34 +225,72 @@ export class SyncStateStore {
       raw = readFileSync(this.path, 'utf8')
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      const empty = normalize(undefined, this.deviceId())
+      const empty = normalize(undefined, this.deviceId(), this.normalizeValue)
       return structuredClone(empty)
     }
     try {
       const parsed: unknown = JSON.parse(raw)
-      const document = normalize(parsed, this.deviceId())
+      const document = normalize(parsed, this.deviceId(), this.normalizeValue)
       return structuredClone(document)
     } catch (error) {
       this.onMalformed(`sync state at ${this.path} is malformed; starting from empty: ${error instanceof Error ? error.message : String(error)}`)
-      const empty = normalize(undefined, this.deviceId())
+      const empty = normalize(undefined, this.deviceId(), this.normalizeValue)
       return structuredClone(empty)
     }
   }
 
+  /** Alias for {@link load}, used by the CAS flow. */
+  read(): SyncStateDocument {
+    return this.load()
+  }
+
   /**
-   * Run one read-modify-write under the cross-process lock, then commit
-   * atomically. `fn` may be async.
+   * Run one logical mutation. The callback runs **outside** the file lock so a
+   * slow `settings.mutate` never holds it; the commit is a short locked
+   * compare-and-swap on `revision`. On a revision race the callback is retried
+   * (side effects are idempotent applies), bounded by {@link COMMIT_RETRIES}.
    * @param fn - receives the current document, returns the next one (or the same).
    */
   async transact<T>(fn: (document: SyncStateDocument) => T | Promise<T>): Promise<T> {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 })
-    return await withFileLock(this.path, async () => {
+    let result!: T
+    for (let attempt = 0; attempt < COMMIT_RETRIES; attempt += 1) {
       const document = this.load()
-      const result = await fn(document)
-      document.counter = Math.max(0, Math.trunc(document.counter))
-      document.log = document.log.slice(-SYNC_LOG_LIMIT)
-      await writeFileAtomic(this.path, `${JSON.stringify(document, undefined, 2)}\n`, { mode: 0o600, dirMode: 0o700 })
-      return result
+      result = await fn(document)
+      if (await this.commit(document)) return result
+    }
+    // A permanently colliding writer should not wedge the Host. Do one last
+    // forced commit of the freshly-loaded document (last writer wins for the
+    // retried mutation only).
+    const document = this.load()
+    result = await fn(document)
+    await this.forceCommit(document)
+    return result
+  }
+
+  private prepare(document: SyncStateDocument): string {
+    document.counter = Math.max(0, Math.trunc(document.counter))
+    document.log = document.log.slice(-SYNC_LOG_LIMIT)
+    return `${JSON.stringify(document, undefined, 2)}\n`
+  }
+
+  /** Locked compare-and-swap; returns false when another writer bumped `revision`. */
+  private async commit(document: SyncStateDocument): Promise<boolean> {
+    return await withFileLock(this.path, async () => {
+      const fresh = this.load()
+      if (fresh.revision !== document.revision) return false
+      document.revision = fresh.revision + 1
+      await writeFileAtomic(this.path, this.prepare(document), { mode: 0o600, dirMode: 0o700 })
+      return true
+    })
+  }
+
+  /** Locked unconditional write used only after every CAS retry lost. */
+  private async forceCommit(document: SyncStateDocument): Promise<void> {
+    await withFileLock(this.path, async () => {
+      const fresh = this.load()
+      document.revision = fresh.revision + 1
+      await writeFileAtomic(this.path, this.prepare(document), { mode: 0o600, dirMode: 0o700 })
     })
   }
 

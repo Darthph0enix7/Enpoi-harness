@@ -11,7 +11,7 @@
  * @module @deepseek-ai/dsh-connections-contract/catalog
  */
 
-import type { ConnectionEndpoint, ConnectionsSyncCategory, ConnectionsSyncMode } from './types.ts'
+import type { ConnectionEndpoint, ConnectionsSyncCategory, ConnectionsSyncFlow, ConnectionsSyncMode } from './types.ts'
 
 /** Human transport family derived from an endpoint URL and kind. */
 export type TransportFamily = 'tailnet-dns' | 'tailnet-ip' | 'lan' | 'loopback' | 'last-known'
@@ -73,6 +73,17 @@ export const SYNC_CATEGORY_LABELS: Readonly<Record<ConnectionsSyncCategory, stri
   'tool-groups': 'Tool groups',
   permissions: 'Permissions',
   settings: 'General settings',
+}
+
+/** Effective-flow labels, keyed by the computed flow. */
+export const SYNC_FLOW_LABELS: Readonly<Record<ConnectionsSyncFlow, string>> = {
+  send: '→ sends',
+  receive: '← receives',
+  both: '⇄ both',
+  off: 'Off',
+  'blocked:peer-off': 'blocked: peer off',
+  'blocked:keys-off': 'blocked: keys off',
+  'blocked:grants-off': 'blocked: grants off',
 }
 
 /** Sync direction names, keyed by the wire mode. */

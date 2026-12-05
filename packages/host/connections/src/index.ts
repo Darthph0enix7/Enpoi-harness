@@ -38,6 +38,7 @@ import type {
   ConnectionsSyncPending,
   ConnectionsSyncPin,
   ConnectionsSyncStatus,
+  ConnectionsSyncRunReport,
   ConnectionsTailscale,
 } from '@deepseek-ai/dsh-connections-contract/types'
 import { detectLanAddresses, lanListenerAddresses, type LanAddressDeps } from './network.ts'
@@ -161,11 +162,33 @@ export class ConnectionsService extends TypertRemoteService {
    * @returns true when `connections.remote.enabled` is set.
    */
   isRemoteEnabled(): boolean {
+    // Boot order matters: the profile row seeds `remote.enabled: false` in this
+    // plugin's config, while the operator's real choice lives in the settings
+    // document. The Web server asks for extra listeners during composition,
+    // before that document was historically read, so a switched-on Host came
+    // up `enabled:true, applied:false, restartRequired:true` and never bound
+    // LAN. Prefer the persisted namespace value whenever the settings service
+    // is already mounted; fall back to the volatile config.
+    const persisted = this.persistedRemoteEnabled()
+    if (persisted !== undefined) return persisted
     // `remote.enabled` is a Schemastery `volatile()` field, so the resolved
     // value is a `Volatile<boolean>` wrapper, not the boolean itself. Reading
     // it with `=== true` silently reported off on every boot (the live 2.4
     // bug). Unwrap the wrapper, accepting a plain boolean too.
     return unwrapVolatile(this.config.remote?.enabled as Volatile<boolean> | boolean) === true
+  }
+
+  /** The `connections.remote.enabled` value from the live settings document, if mounted. */
+  private persistedRemoteEnabled(): boolean | undefined {
+    const settings = this.ctx.get('settings')
+    if (settings === undefined) return undefined
+    try {
+      const value = settings.describeNamespace('connections')?.value as { remote?: { enabled?: unknown } } | undefined
+      const enabled = value?.remote?.enabled
+      return typeof enabled === 'boolean' ? enabled : undefined
+    } catch {
+      return undefined
+    }
   }
 
   /**
@@ -361,6 +384,48 @@ export class ConnectionsService extends TypertRemoteService {
   async syncKeepDeletion(request: { deviceId: string; id: string }): Promise<ConnectionsSyncStatus> {
     await this.syncEngine().keepDeletion(request.deviceId, request.id)
     return this.syncEngine().status()
+  }
+
+  /**
+   * `connections/sync.setAutoApplyDeletions`
+   * @param request - pair and the automatic-deletion toggle.
+   * @returns the updated status.
+   */
+  @Remote('sync.setAutoApplyDeletions')
+  async syncSetAutoApplyDeletions(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus> {
+    await this.syncEngine().setAutoApplyDeletions(request.deviceId, request.enabled)
+    return this.syncEngine().status()
+  }
+
+  /**
+   * `connections/sync.cancel`
+   * @param request - optional pair to cancel.
+   * @returns the updated status.
+   */
+  @Remote('sync.cancel')
+  syncCancel(request?: { deviceId?: string }): ConnectionsSyncStatus {
+    this.syncEngine().cancel(request?.deviceId)
+    return this.syncEngine().status()
+  }
+
+  /**
+   * `connections/sync.pendingFor`
+   * @param request - category and item id.
+   * @returns pending deletions for that item, for per-page surfacing.
+   */
+  @Remote('sync.pendingFor')
+  syncPendingFor(request: { category: ConnectionsSyncCategory; itemId: string }): readonly ConnectionsSyncPending[] {
+    return this.syncEngine().pendingFor(request.category, request.itemId)
+  }
+
+  /**
+   * `connections/sync.report`
+   * @param request - optional pair.
+   * @returns the last run report, or null.
+   */
+  @Remote('sync.report')
+  syncReport(request?: { deviceId?: string }): ConnectionsSyncRunReport | null {
+    return this.syncEngine().report(request?.deviceId) ?? null
   }
 
   /**
@@ -634,6 +699,10 @@ interface ConnectionsSyncEngineLike {
   listPending(deviceId?: string): readonly ConnectionsSyncPending[]
   applyDeletion(deviceId: string, id: string): Promise<void>
   keepDeletion(deviceId: string, id: string): Promise<void>
+  setAutoApplyDeletions(deviceId: string, enabled: boolean): Promise<void>
+  cancel(deviceId?: string): void
+  pendingFor(category: ConnectionsSyncCategory, itemId: string): readonly ConnectionsSyncPending[]
+  report(deviceId?: string): ConnectionsSyncRunReport | undefined
   syncNow(deviceId?: string): Promise<ConnectionsSyncStatus>
   listLog(): readonly ConnectionsSyncLog[]
 }

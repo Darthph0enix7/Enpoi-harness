@@ -1,15 +1,23 @@
 /**
  * Skills file-tree category support.
  *
- * A skill is one directory (or one flat `.md`) under the receiver's user
- * skills root. The synced value carries every file with a SHA-256 of its raw
- * bytes; text is UTF-8 and anything else is base64 so binaries travel without
- * loss. Writes are atomic: the tree lands in a temporary sibling directory and
- * is renamed over the target only after every file has been written.
+ * A skill is one directory (or one flat `.md`) under an operator-owned skills
+ * root. The synced value carries every file with a SHA-256 of its raw bytes;
+ * text is UTF-8 and anything else is base64 so binaries travel without loss.
+ * Writes are atomic: the tree lands in a temporary sibling directory and is
+ * renamed over the target only after every file has been written.
  *
- * Shipped profile skills are excluded unless the profile's
- * `.shipped-files.tsv` baseline says at least one of their files differs.
- * `$DSH_HOME/skills` is entirely operator-created and always included.
+ * One discovery helper serves both the Skills page and selective sync so the
+ * two never disagree about what exists:
+ *
+ * - `$DSH_HOME/skills` and `~/.agents/skills` are operator-owned: editable,
+ *   deletable, and synced;
+ * - a profile skill is shipped with the install: deactivatable, not deletable,
+ *   and synced only once its files differ from `.shipped-files.tsv`;
+ * - a bundled/plugin skill is read-only and never synced.
+ *
+ * `deleteSkillTree` resolves the real owning root across all of them and
+ * refuses a non-owned tree so a deletion can never destroy a shipped default.
  *
  * @module @deepseek-ai/dsh-api-peer/connections/sync/skills
  */
@@ -25,7 +33,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { join, relative, sep } from 'node:path'
+import { basename, dirname, join, relative, sep } from 'node:path'
 import { hashValue } from './vector.ts'
 
 /** Per-file byte cap before base64 expansion. */
@@ -34,6 +42,9 @@ export const SKILL_FILE_MAX_BYTES = 1024 * 1024
 export const SKILL_TREE_MAX_BYTES = 4 * 1024 * 1024
 /** File-count cap per skill. */
 export const SKILL_TREE_MAX_FILES = 200
+
+/** Where a discovered skill lives, and what may be done to it. */
+export type SkillSourceKind = 'user-dsh' | 'user-agents' | 'profile' | 'creator' | 'bundled'
 
 /** One file inside a skill tree. */
 export interface SkillTreeFile {
@@ -58,8 +69,25 @@ export interface SkillTreeValue {
 export interface SkillRoots {
   /** `$DSH_HOME/skills` — all operator-created skills. */
   readonly userRoot?: string
+  /** `~/.agents/skills` — operator-created agent skills. */
+  readonly agentsRoot?: string
   /** Profile root holding shipped and user-added skills under `skills/`. */
   readonly profileRoot?: string | undefined
+}
+
+/** One discovered skill and its ownership classification. */
+export interface SkillLocation {
+  readonly name: string
+  readonly kind: SkillSourceKind
+  /** Absolute directory (`<root>/<name>`) or flat file (`<root>/<name>.md`). */
+  readonly targetPath: string
+  readonly flat: boolean
+  /** Whether the sync engine considers this skill. */
+  readonly syncable: boolean
+  /** Whether the Skills page may delete it. */
+  readonly deletable: boolean
+  /** Why it is not deletable/syncable, for the UI. */
+  readonly reason?: string
 }
 
 /** One read result and the reason a tree was skipped. */
@@ -142,57 +170,108 @@ function treeIsShipped(name: string, root: string, files: readonly string[], bas
   return seen > 0
 }
 
+interface RawLocation {
+  readonly name: string
+  readonly kind: SkillSourceKind
+  readonly root: string
+  readonly entry: string
+  readonly flat: boolean
+  readonly syncable: boolean
+  readonly deletable: boolean
+  readonly reason?: string
+}
+
+function scanRoot(root: string, kind: SkillSourceKind, opts: {
+  syncable: boolean
+  deletable: boolean
+  reason?: string
+  profileBaseline?: Map<string, string>
+}): RawLocation[] {
+  if (!existsSync(root)) return []
+  const out: RawLocation[] = []
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue
+    if (entry.isSymbolicLink()) continue
+    if (entry.isDirectory()) {
+      if (opts.profileBaseline !== undefined) {
+        const files = listFiles(join(root, entry.name))
+        if (treeIsShipped(entry.name, join(root, entry.name), files, opts.profileBaseline)) continue
+      }
+      out.push({
+        name: entry.name, kind, root, entry: entry.name, flat: false,
+        syncable: opts.syncable, deletable: opts.deletable,
+        ...opts.reason === undefined ? {} : { reason: opts.reason },
+      })
+    } else if (entry.isFile() && entry.name.endsWith('.md')) {
+      const name = entry.name.slice(0, -3)
+      if (name === '') continue
+      if (opts.profileBaseline !== undefined && treeIsShipped(name, root, [entry.name], opts.profileBaseline)) continue
+      out.push({
+        name, kind, root, entry: entry.name, flat: true,
+        syncable: opts.syncable, deletable: opts.deletable,
+        ...opts.reason === undefined ? {} : { reason: opts.reason },
+      })
+    }
+  }
+  return out
+}
+
+/**
+ * Discover every skill and classify its ownership, de-duplicated by name with
+ * operator-owned roots winning over a shipped copy of the same name.
+ * @param roots - user, agents, and profile roots.
+ * @returns discovered locations in precedence order.
+ */
+export function discoverSkillLocations(roots: SkillRoots): SkillLocation[] {
+  const raw = [
+    ...(roots.userRoot === undefined ? [] : scanRoot(roots.userRoot, 'user-dsh', { syncable: true, deletable: true })),
+    ...(roots.agentsRoot === undefined ? [] : scanRoot(roots.agentsRoot, 'user-agents', { syncable: true, deletable: true })),
+    ...(roots.profileRoot === undefined ? [] : (() => {
+      const baseline = shippedBaseline(roots.profileRoot)
+      return scanRoot(join(roots.profileRoot, 'skills'), 'profile', {
+        syncable: true, deletable: false,
+        reason: 'shipped with the profile; deactivate instead of deleting',
+        ...baseline === undefined ? {} : { profileBaseline: baseline },
+      })
+    })()),
+  ]
+  const seen = new Set<string>()
+  const out: SkillLocation[] = []
+  for (const location of raw) {
+    if (seen.has(location.name)) continue
+    seen.add(location.name)
+    out.push({
+      name: location.name,
+      kind: location.kind,
+      targetPath: join(location.root, location.entry),
+      flat: location.flat,
+      syncable: location.syncable,
+      deletable: location.deletable,
+      ...location.reason === undefined ? {} : { reason: location.reason },
+    })
+  }
+  return out
+}
+
 /**
  * Read every syncable skill from the configured roots.
- * @param roots - user and profile roots.
- * @returns skill name → value, plus names skipped (too large or shipped).
+ *
+ * Shipped profile trees are excluded (they arrive with the install), while an
+ * edited profile tree is included; operator-owned roots are always included.
+ * @param roots - user, agents, and profile roots.
+ * @returns skill name → value, plus names skipped (too large or unreadable).
  */
 export function readSkillTrees(roots: SkillRoots): SkillRead {
   const skills = new Map<string, SkillTreeValue>()
   const skipped: string[] = []
-  const userRoot = roots.userRoot
-  if (userRoot !== undefined && existsSync(userRoot)) {
-    for (const entry of readdirSync(userRoot, { withFileTypes: true })) {
-      if (entry.name.startsWith('.')) continue
-      const full = join(userRoot, entry.name)
-      if (entry.isSymbolicLink()) continue
-      if (entry.isDirectory()) {
-        const files = listFiles(full)
-        const tree = readTree(entry.name, full, files, false)
-        if (tree === undefined) skipped.push(entry.name)
-        else skills.set(entry.name, tree)
-      } else if (entry.isFile() && entry.name.endsWith('.md')) {
-        const name = entry.name.slice(0, -3)
-        const tree = readTree(name, userRoot, [entry.name], true)
-        if (tree === undefined) skipped.push(name)
-        else skills.set(name, tree)
-      }
-    }
-  }
-  const profileRoot = roots.profileRoot
-  if (profileRoot !== undefined) {
-    const skillsRoot = join(profileRoot, 'skills')
-    if (existsSync(skillsRoot)) {
-      const baseline = shippedBaseline(profileRoot)
-      for (const entry of readdirSync(skillsRoot, { withFileTypes: true })) {
-        if (entry.name.startsWith('.') || skills.has(entry.name)) continue
-        const full = join(skillsRoot, entry.name)
-        if (entry.isSymbolicLink()) continue
-        if (entry.isDirectory()) {
-          const files = listFiles(full)
-          if (baseline !== undefined && treeIsShipped(entry.name, full, files, baseline)) continue
-          const tree = readTree(entry.name, full, files, false)
-          if (tree === undefined) skipped.push(entry.name)
-          else skills.set(entry.name, tree)
-        } else if (entry.isFile() && entry.name.endsWith('.md')) {
-          const name = entry.name.slice(0, -3)
-          if (baseline !== undefined && treeIsShipped(name, skillsRoot, [entry.name], baseline)) continue
-          const tree = readTree(name, skillsRoot, [entry.name], true)
-          if (tree === undefined) skipped.push(name)
-          else skills.set(name, tree)
-        }
-      }
-    }
+  for (const location of discoverSkillLocations(roots)) {
+    if (!location.syncable) continue
+    if (skills.has(location.name)) continue
+    const root = location.flat ? dirname(location.targetPath) : location.targetPath
+    const files = location.flat ? [basename(location.targetPath)] : listFiles(location.targetPath)
+    const tree = readTree(location.name, root, files, location.flat)
+    if (tree === undefined) skipped.push(location.name)
+    else skills.set(location.name, tree)
   }
   return { skills, skipped }
 }
@@ -242,11 +321,47 @@ function decode(file: SkillTreeFile): Buffer {
   return Buffer.from(file.data, file.encoding === 'base64' ? 'base64' : 'utf8')
 }
 
-/** Delete one skill tree from the receiver's user skills root. */
-export function deleteSkillTree(userRoot: string, name: string): void {
+/** Result of attempting to delete a skill across its owning roots. */
+export interface SkillDeleteResult {
+  readonly deleted: boolean
+  /** Why the tree was kept (non-owned or missing). */
+  readonly reason?: 'not-owned' | 'missing'
+}
+
+/**
+ * Delete one skill from whichever operator-owned root owns it. A profile or
+ * bundled copy is never deleted; the caller keeps+pins it and tells the
+ * operator why.
+ * @param roots - user, agents, and profile roots (a bare string is the legacy user root).
+ * @param name - skill name.
+ * @returns whether a tree was removed and, when not, why.
+ */
+export function deleteSkillTree(roots: SkillRoots | string, name: string): SkillDeleteResult {
+  if (typeof roots === 'string') {
+    const safe = safeName(name)
+    rmSync(join(roots, safe), { recursive: true, force: true })
+    rmSync(join(roots, `${safe}.md`), { force: true })
+    return { deleted: true }
+  }
   const safe = safeName(name)
-  rmSync(join(userRoot, safe), { recursive: true, force: true })
-  rmSync(join(userRoot, `${safe}.md`), { force: true })
+  const locations = discoverSkillLocations(roots).filter(location => location.name === name)
+  const owned = locations.filter(location => location.kind === 'user-dsh' || location.kind === 'user-agents')
+  if (owned.length === 0) {
+    if (locations.length > 0) return { deleted: false, reason: 'not-owned' }
+    // Not discovered (e.g. already removed): remove any stale copy in the
+    // writable roots so a resurrection cannot happen.
+    for (const root of [roots.userRoot, roots.agentsRoot]) {
+      if (root === undefined) continue
+      rmSync(join(root, safe), { recursive: true, force: true })
+      rmSync(join(root, `${safe}.md`), { force: true })
+    }
+    return { deleted: true }
+  }
+  for (const location of owned) {
+    if (location.flat) rmSync(location.targetPath, { force: true })
+    else rmSync(location.targetPath, { recursive: true, force: true })
+  }
+  return { deleted: true }
 }
 
 /** Hash one skill value exactly as the engine hashes any category item. */
