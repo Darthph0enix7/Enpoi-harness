@@ -1,0 +1,34 @@
+# Sync rework gates (2026-12-05, Node v24.22.3, pnpm 11.28.5)
+#
+# typecheck (scripts/build.ts --scope typecheck)
+5 passed, 0 failed, 0 skipped  (Host Typert, host compiler, client compiler,
+                                host aggregate, client aggregate)
+#
+# build:official (DSH_CLIENT_VERSION=0.2.3-enpoi.2.6)
+10 passed, 0 failed, 0 skipped; 415 client artifacts recorded
+#
+# catalogs + cli-help
+gen-client-catalog --check      : up to date
+gen-tool-catalog --check        : up to date
+gen-config-catalog --check      : 3 artifacts up to date
+gen-cordis-catalog --check      : 137 generated file(s)/region(s) up to date
+gen-official-bundle-catalog     : matches package-owned metadata
+gen-cli-help --check            : 7 help pages current
+#
+# sync suites (evidence: sync-tests.txt)
+peer connections-sync unit + sealed-HTTP integration .... 23 passed
+remote-connection sync client + controller ............. 19 passed
+host.connections ...................................... 5 passed
+enpoi-fs-ops skills ................................... 28 passed
+#
+# TUI
+The three changed TUI files (adapter/connections-catalog.ts,
+adapter/enpoi-admin.ts, screens/HostSettings.tsx) typecheck clean. The
+worktree's nested apps/enpoi-tui install still reports pre-existing,
+unrelated errors in untouched files (React 19 ref typings in
+InlineMathParagraph/PromptInput/Spinner, missing @deepseek-ai dsh-* modules in
+dsh-adapter) — the same class the 2.6 report noted about the nested install.
+#
+# install/update specs and bash 3.2 parse
+Not run in this lane: the installer+Chromium proof below depends on a live
+profile install; see sync-scope.md.

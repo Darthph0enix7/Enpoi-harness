@@ -1,0 +1,12 @@
+# sync rework suites 2026-12-05T18:52:03Z
+
+ Test Files  4 passed (4)
+      Tests  42 passed (42)
+
+## host.connections
+ Test Files  2 passed (2)
+      Tests  5 passed (5)
+
+## enpoi-fs-ops skills (root tsconfig paths; profile node_modules has no @deepseek-ai links)
+ Test Files  1 passed (1)
+      Tests  28 passed (28)

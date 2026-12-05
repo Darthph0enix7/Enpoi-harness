@@ -1,0 +1,17 @@
+source version=1 device=087a8480-1253-49ee-9741-965ed52c3d0b
+conflicts before=8
+  BEFORE providers:opencode-go
+  BEFORE providers:opencode
+  BEFORE providers:openrouter
+  BEFORE providers:kilo
+  BEFORE catalog:uiPreferences
+  BEFORE default-model:default
+  BEFORE roles:personas.keeper
+  BEFORE roles:personas.compaction
+conflicts after=5
+  KEEP   providers:opencode-go reason=first-contact diff=1
+  KEEP   providers:opencode reason=first-contact diff=5
+  KEEP   providers:openrouter reason=first-contact diff=2
+  KEEP   catalog:uiPreferences reason=first-contact diff=12
+  KEEP   default-model:default reason=first-contact diff=3
+dropped as normalize-equal / equivalent: providers:kilo, roles:personas.keeper, roles:personas.compaction

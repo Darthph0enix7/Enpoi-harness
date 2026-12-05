@@ -218,3 +218,100 @@ smoke home were removed. The artifact, its `.sha256`, and
 7. **Pre-existing suite failures** noted in 2.5 (`packages/api/peer/tests/host.spec.ts`
    `workspaceRegistry` fixture and `ui-brand-enpoi` `agent-models.client`) were
    not touched; the 438-test batch above excludes them.
+
+## 9. Sync rework (2026-12-05, second pass)
+
+Implements the `SYNC-INVESTIGATION.md` §4 design and §5 plan. Commit range on
+`enpoi/release-2.6`: `26957c5ab6..29e1477fc9` (plus the evidence/report
+commit). Base `e80023e2ea`.
+
+### 9.1 What changed
+
+- **`sync/normalize.ts` (new).** One portable projection per category, used for
+  hashing *and* equality: providers drop `pool`/`credentialRef` and the live
+  fetched `models` catalog (the real 2.5 state proved models still differ by
+  per-device `reasoningEfforts` even when sorted); set-like arrays sort by
+  `id`/`name`; device fields strip recursively; `{chain:"free"}` folds to the
+  concrete `{provider,model}` link this device resolves. `fieldDiff` renders a
+  bounded path diff for conflicts.
+- **First contact (fix A).** `SyncItemMeta` gains `baseHash`/`baseVector`.
+  Equal normalized content converges silently; `receive` adopts, `send` keeps
+  local and adopts the peer vector then bumps, `both` with a genuine difference
+  opens a `first-contact` conflict instead of treating a first scan as a
+  concurrent edit.
+- **Convergent resolve (fix C).** `resolve(mine|theirs)` merges `stored`,
+  `mineVector`, and `theirsVector`, bumps once, applies the chosen value, and
+  pushes the dominating vector so the peer's mirror row clears. Resolve/apply
+  errors now surface in the UI. Keep-both is limited to collections.
+- **Direction (fix Issue 2).** Status carries `peerModes` and a precomputed
+  `effective` flow (`send`/`receive`/`both`/`off`/`blocked:peer-off|keys-off|
+  grants-off`); `setMode` coalesces an immediate pull+push; `setKeys`/
+  `setGrants` reconcile immediately.
+- **Run state / lock (fix Issue 5/9).** `SyncRunState` (phase, category i/n,
+  counts, deadline, cancel) is shared by every seat through one engine per
+  connections directory; `sync.cancel`, `sync.pendingFor`, `sync.report`,
+  `setAutoApplyDeletions` are on the Host Remote surface and the TUI/CLI.
+  The state store is v2 with a CAS `revision`; the read-modify-write runs
+  **outside** the file lock, so `settings.mutate` never holds it, and the
+  mutate retry now also handles `FILE_LOCK_TIMEOUT`.
+- **Deletions (fix Issue 6).** Pending deletions are surfaced per page:
+  `sync.pendingFor` feeds the Skills page's inline “deleted on peer · Apply /
+  Keep”; the Skills patch polls it. `autoApplyDeletions` defaults off. A
+  deletion is applied across every operator-owned root; a profile/bundled tree
+  is kept+pinned with a reason.
+- **Skills scope (fix Issue 7).** One discovery helper for the Skills page and
+  sync: `$DSH_HOME/skills` and `~/.agents/skills` are editable, deletable, and
+  synced; shipped profile skills are deactivatable and synced only when
+  edited; bundled/plugin trees are read-only. fsops `skills.list` now returns
+  `source`/`editable`/`deletable`/`syncable`, and registry rows under an owned
+  root are editable instead of everything being `editable:false`.
+- **Category rules (§4.10).** Plugins propagate `enabled:false`; roles and
+  default-model routes are validated against the receiver's chains/providers
+  and blocked (`missing-route`) instead of breaking selection; grants still
+  require the pair toggle; provider keys stay sealed.
+- **`remote.enabled` boot order (OBSERVATION 2).** `isRemoteEnabled()` now
+  prefers the persisted `connections.remote.enabled` settings value when the
+  settings service is mounted, so `extraListeners` binds LAN on the first boot
+  instead of requiring a restart.
+
+### 9.2 Proof and migration
+
+- Real 2.5 state migration (`RELEASE-2.6-EVIDENCE/sync-migration.txt`): the
+  live `server` document (version 1, 8 mirrored conflicts) loads as v2; `kilo`
+  and the two `{chain:free}` personas drop as normalize-equal/equivalent,
+  leaving 5 genuine conflicts, each retagged `first-contact` with a diff.
+- Two hosts over real sealed plain HTTP (`connections-sync.integration.spec.ts`)
+  and 27 sync unit tests, 11 Web sync UI tests, 2 controller tests, 28 fsops
+  tests: all pass. Evidence: `sync-tests.txt`, `sync-gates.txt`.
+- Gates: typecheck 5/5, `build:official` 10/10, all six catalog/cli-help checks,
+  host.connections 5/5. Artifact rebuilt (445 MB):
+  `dsh-harness-0.2.3-enpoi.2.6-linux-x64.tar.gz`,
+  sha256 `9b7f75448fd8d29be1518bb42497a04e5d6e5b07fad7ebea78fb96e6178b95c6`
+  (`sync-artifact-sha256.txt`; previous artifact kept as `.pre-sync`).
+
+### 9.3 Not completed
+
+The installer + headless-Chromium two-scratch-host walkthrough and the
+Skills-page/QR screenshots were **not** run end to end. The lane lacks the
+live-style profile install (the 2.6 pass was blocked at the same point:
+`web-profile-blocker.txt`), rebuilding the patched sidebar bundle would write a
+live `$DSH_HOME` (forbidden here), and the nested TUI install still reports
+pre-existing unrelated compile errors in untouched files. Details:
+`RELEASE-2.6-EVIDENCE/sync-scope.md`.
+
+### 9.4 New observations
+
+8. **Model catalog is not provider intent.** Even after sorting by id, the live
+   `kilo` models differ by `reasoningEfforts`; hashing them kept a spurious
+   conflict. The fetched catalog is now excluded from provider identity (like
+   `pool`) and refreshed locally after apply.
+9. **A persisted manifest scan matters.** `serveManifest` used to scan a
+   detached copy, advertising vectors that `syncPull` could not find; first
+   contact could receive nothing. It now commits the scan before answering.
+10. **Receiver observation must be in the vector.** A push-only first sync left
+    the receiver absent from the vector, so the next real edit looked like a
+    first contact. Applies now record the receiver's observation (`nextVector`/
+    `observationVector`), which is what makes `both-edited` detection correct.
+11. **A pre-existing explicit `syncNow` could no-op behind a scheduled run.**
+    The per-pair run guard returned early; it is removed because `serialize`
+    already orders runs for a pair.

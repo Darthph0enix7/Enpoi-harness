@@ -1,0 +1,6 @@
+artifact: dsh-harness-0.2.3-enpoi.2.6-linux-x64.tar.gz (445 MB)
+sha256:   9b7f75448fd8d29be1518bb42497a04e5d6e5b07fad7ebea78fb96e6178b95c6
+built:    2026-12-05, hardlink stage of wt-r26 at 29e1477fc9, pruned with
+          scripts/prune-release-tree.sh, smoke: --version + --dump-default-config,
+          profile bundles rebuild at the profile's esbuild version
+previous artifact kept as .pre-sync (sha256 62a16f24dd50b6fd9730d659fdb60b0b4047cfddb51fed7e1a3de01e3df09cc4)
