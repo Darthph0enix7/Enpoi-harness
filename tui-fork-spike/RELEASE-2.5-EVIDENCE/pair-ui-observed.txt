@@ -1,0 +1,20 @@
+invite token length 622
+A pending rows [{"id":"92128f8f-afa6-4d3e-a14d-08add2326bbe","name":"serverlocal","endpoints":[{"url":"http://192.168.188.139:3198","kind":"lan"},{"url":"http://127.0.0.2:3198","kind":"loopback"}]}]
+A toast visible true
+A list device "74d5c681-3232-4c59-a314-84e18ab43826" endpoints [{"url":"http://192.168.188.139:3197","kind":"lan"},{"url":"http://127.0.0.1:3197","kind":"loopback"}]
+A pairs [{"deviceId":"b530237d-816c-4e12-907a-0fc2d9ecea14","name":"serverlocal","alias":"serverlocal","fingerprint":"019f-e080-e4a8-cec6","endpoints":[{"url":"http://192.168.188.139:3198","kind":"lan"},{"url":"http://127.0.0.2:3198","kind":"loopback"}],"createdAt":1796487093800,"lastSeen":1796487102827,"reachability":{"http://192.168.188.139:3198":true,"http://127.0.0.2:3198":true}}]
+B pairs [{"deviceId":"74d5c681-3232-4c59-a314-84e18ab43826","name":"serverlocal","alias":"serverlocal","fingerprint":"7cb0-39db-60f9-7335","endpoints":[{"url":"http://192.168.188.139:3197","kind":"lan"},{"url":"http://127.0.0.1:3197","kind":"loopback"}],"createdAt":1796487093903}]
+B view of A endpoints ["http://192.168.188.139:3197","http://127.0.0.1:3197"]
+B device id b530237d-816c-4e12-907a-0fc2d9ecea14
+sync.setMode A status 200 ok true
+sync.setMode B status 200 ok true
+sync.now status 200 ok true
+A sync providers keys ["providers:kilo"]
+B sync providers keys ["providers:kilo"]
+B received providers:kilo true
+peer A->B handshake host "serverlocal" list pairings 1
+restart scenario pending before restart ["b10276d9-20c4-4297-9459-7c2be6835d90"]
+pending after A restart ["b10276d9-20c4-4297-9459-7c2be6835d90"]
+B pairs after restart scenario [{"deviceId":"74d5c681-3232-4c59-a314-84e18ab43826","name":"serverlocal","alias":"serverlocal","fingerprint":"7cb0-39db-60f9-7335","endpoints":[{"url":"http://192.168.188.139:3197","kind":"lan"},{"url":"http://127.0.0.1:3197","kind":"loopback"}],"createdAt":1796487167966}]
+A pairs after deny []
+A pending after deny []

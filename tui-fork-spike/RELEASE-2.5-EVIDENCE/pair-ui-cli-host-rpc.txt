@@ -1,0 +1,17 @@
+== CLI pairing through a running Host (no commands.json drain) ==
+A invite length 622
+-- A pending --
+08570495-27f8-459b-b89a-60681e3c5b26	serverlocal	fp=019f-e080-e4a8-cec6	http://192.168.188.139:3198,http://127.0.0.1:3198
+-- A accept 08570495-27f8-459b-b89a-60681e3c5b26 (Host RPC) --
+Accepted 08570495-27f8-459b-b89a-60681e3c5b26.
+-- B join result --
+Asked serverlocal (7cb0-39db-60f9-7335) to pair. Waiting for confirmation…
+Paired with serverlocal (74d5c681-3232-4c59-a314-84e18ab43826).
+rc=0
+-- B list --
+74d5c681-3232-4c59-a314-84e18ab43826	serverlocal	serverlocal	http://192.168.188.139:3197,http://127.0.0.1:3197
+
+== CLI when the Host is down ==
+dsh connections: Host is not running and request no-such-request could not be answered locally (pair request is not pending)
+exit=1
+B restarted UP

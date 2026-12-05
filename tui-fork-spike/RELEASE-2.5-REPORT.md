@@ -212,3 +212,93 @@ single **SKILLS 6/6** list (source chips) and single **MCP 0/0** section.
 8. **Health probe now admits 401/403** by design (a live listener with auth is
    reachable); a genuinely removed route returning 403 would also read
    reachable, which is acceptable for transport labelling but not for presence.
+
+## 8. Pairing blocker fix (2026-12-05, post-report)
+
+Adam's exact Web flow was re-proven on the installed artifact; this section
+supersedes OBSERVATIONS 1, 2, 3, and 5. Commits `1df67815d8` and `62f808829a`
+on `enpoi/release-2.5`.
+
+### What changed
+
+1. **Pending joins are Host-wide and persisted.** They already lived in the
+   locked/atomic `$DSH_HOME/connections/invites.json`; the confirmation TTL now
+   is exactly the single-use invite's expiry (`pending.expiresAt =
+   invite.expiresAt`) instead of a shorter 2-minute window. The background
+   joiner poll also runs to that expiry instead of stopping at 120 s. A new
+   regression test drives two independent `PairStore` instances plus a
+   restarted one over the same directory: a join queued by one is visible to
+   and answerable from the others, and the answer survives the restart.
+2. **Current endpoints replace stale snapshots both ways.** Accept stores the
+   inviter's freshly discovered list in the poll response and the joiner
+   writes it (falling back to the invite list only for an older Host that
+   omits it). After completion both sides push their own current list over the
+   sealed `/api/connections/pair/update` path (`PairStore.announceEndpoints`);
+   the accept path and both poll paths call it. A two-host integration test
+   asserts B's new pair lists A's *current* endpoint set and that a later
+   endpoint push replaces A's join-time copy.
+3. **CLI accept/deny use the Host directly.** `dsh connections accept|deny`
+   now post the same `client-request` unary envelope Web/TUI use
+   (`connections.pairs/accept|deny`) to the running Host's authenticated
+   loopback URL, so the pending write resolves immediately instead of waiting
+   for the 1 s `commands.json` drain. If the Host is down the command answers
+   the shared persisted store directly and says so; if it cannot answer, it
+   reports `Host is not running and request … could not be answered locally`.
+   The CLI store now advertises its live tailnet/LAN/loopback list when it
+   answers, so a CLI-only inviter hands the joiner reachable endpoints.
+4. **Sealed LAN peer calls reach the seal.** `/api/peer/*` carries its whole
+   credential inside the encrypted envelope, but the generic `/api` route's
+   owner-cookie admission refused a LAN request with `401 unauthorized` before
+   the body could be opened. `enpoi-connections` now registers a Host-owned
+   transport peer with `connection.authentication` for sealed
+   `x-enpoi-pair-sealed` `/api/peer/*` requests only; the sealed middleware
+   still verifies the pair seal and the PeerService still verifies the pair
+   bearer. This is what makes Sync and peer calls work over plain-HTTP LAN,
+   not just loopback.
+5. **Web consumes a used code.** Accept/deny now clears the panel's cached
+   invite, so the next “Pair a device” mints a fresh code instead of showing
+   the consumed one. Covered by a client-controller regression test.
+
+### Proof (final artifact, real Web, headless Chromium)
+
+Artifact `dsh-harness-0.2.3-enpoi.2.5-linux-x64.tar.gz`
+`sha256 376de87a563f8ccab26a2f6df0b856a15ab2f68acd4295eed5c99cb5401ebbdc`
+(452M), built with `build:official` + TUI + mounted-package/plugin/template
+gates + hardlink stage + `prune-release-tree.sh`, installed twice through the
+local feed (`http://127.0.0.1:8799`, `DSH_RELEASE_TAG=v0.2.3-enpoi.2.5`) into
+scratch prefixes/units `dsh-r25fixa.service` / `dsh-r25fixb.service`
+(`127.0.0.1:3197`, `127.0.0.2:3198`). Evidence in
+`tui-fork-spike/RELEASE-2.5-EVIDENCE/`:
+
+- `pair-ui-01a-a-restarting.png`, `pair-ui-01b-b-restarting.png`: the
+  `Restarting the Host…` overlay after the Web Remote switch; both pages
+  reloaded with **no login** (`pair-ui-02a/b-*-remote-on.png`).
+- `pair-ui-03a-a-code.png`, `pair-ui-04-b-join-sent.png`,
+  `pair-ui-05-a-pending.png`, `pair-ui-06-a-pending-toast.png`: A copy-code →
+  B enter-code/Join → A pending banner and the global pending toast.
+- `pair-ui-07-a-accept-pending.png` … `pair-ui-11-b-endpoints.png`: A Web
+  Accept; within 5 s both pages list each other. B's entry for A is
+  `http://192.168.188.139:3197` + `http://127.0.0.1:3197` (LAN/loopback),
+  never the stale `127.0.0.1:3392`/`:3080`; A's entry for B is
+  `http://192.168.188.139:3198` + `http://127.0.0.2:3198`.
+- `pair-ui-12-a-pending-after-restart.png` … `pair-ui-14-b-paired-after-restart.png`:
+  A's whole Host was restarted between Join and Accept; the same pending id
+  survived and Web Accept completed, B listing A again.
+- `pair-ui-15-a-deny-pending.png` … `pair-ui-17-b-denied.png`: Deny leaves no
+  pair and no pending row.
+- `pair-ui-observed.txt`: the raw RPC values for the run, including
+  `B received providers:kilo true` after setting providers on both sides and
+  running `connections/sync.now` A→B, plus a sealed `PeerClient` handshake/list
+  A→B (`hostDevice serverlocal`, one pairing).
+- `pair-ui-cli-host-rpc.txt`: CLI `pending → accept` completes through the
+  running Host with no command drain (`Paired with serverlocal` on B), and the
+  Host-down message is explicit.
+
+### Gates (after the fix)
+
+`pnpm run typecheck` 5/5 PASS; `pnpm run build:official` 10/10 PASS (415
+client artifacts). Peer/connections/remote-connection/remotes-namespace suites:
+**700 passed, 22 failed, all 22 the pre-existing `packages/api/peer/tests/host.spec.ts`
+`workspaceRegistry` fixture failures** (unchanged from §5; the two
+`connections-sync.integration` failures seen once were `EADDRINUSE 127.0.0.1:3197`
+from the still-running proof Host, and pass with it stopped).
