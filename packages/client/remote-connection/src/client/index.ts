@@ -105,7 +105,11 @@ export async function apply(ctx: Context): Promise<void> {
       ...invitationFace, ...linkFace, ...approvalFace, ...deviceFace, ...pairsFace,
       hooks: { ...invitationFace.hooks, ...linkFace.hooks, ...approvalFace.hooks, ...deviceFace.hooks, ...pairsFace.hooks },
     }
+    // The sync section used to never start its poll, so a freshly accepted
+    // pair only appeared after a full page reload. Start it here and reload it
+    // whenever the pair list changes (pair-accepted, remove, rename, re-key).
     scope.effect(() => () => { controller.dispose(); device.dispose(); sync.dispose() }, 'remote-connection: invitation lifetime')
+    scope.effect(() => pairsFace.hooks.pairs.subscribe(() => { void sync.load() }), 'connections: sync follows pairs')
     scope.effect(() => () => link.dispose(), 'remote-connection: login link')
     scope.effect(() => controller.store.subscribe(() => {
       const deployment = controller.store.getSnapshot().deployment
@@ -145,6 +149,7 @@ export async function apply(ctx: Context): Promise<void> {
       }, ConnectionsPendingToast))
     })
     void controller.load()
+    sync.start()
   })
 }
 
@@ -171,6 +176,10 @@ function lazySync(resolve: () => ConnectionsSyncApi | undefined): ConnectionsSyn
     'sync.pending': request => call(api => api['sync.pending'](request)),
     'sync.applyDeletion': request => call(api => api['sync.applyDeletion'](request)),
     'sync.keepDeletion': request => call(api => api['sync.keepDeletion'](request)),
+    'sync.setAutoApplyDeletions': request => call(api => api['sync.setAutoApplyDeletions'](request)),
+    'sync.cancel': request => call(api => api['sync.cancel'](request)),
+    'sync.pendingFor': request => call(api => api['sync.pendingFor'](request)),
+    'sync.report': request => call(api => api['sync.report'](request)),
     'sync.now': request => call(api => api['sync.now'](request)),
     'sync.log': () => call(api => api['sync.log']()),
   }

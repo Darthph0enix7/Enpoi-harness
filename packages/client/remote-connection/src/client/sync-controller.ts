@@ -9,6 +9,7 @@ import type {
   ConnectionsSyncPair,
   ConnectionsSyncPending,
   ConnectionsSyncPin,
+  ConnectionsSyncRunReport,
   ConnectionsSyncStatus,
 } from '@deepseek-ai/dsh-connections-contract'
 
@@ -18,14 +19,18 @@ export interface ConnectionsSyncApi {
   'sync.setMode'(request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode }): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.setKeys'(request: { deviceId: string; enabled: boolean }): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.setGrants'(request: { deviceId: string; enabled: boolean }): Promise<RemoteResult<ConnectionsSyncStatus>>
+  'sync.setAutoApplyDeletions'(request: { deviceId: string; enabled: boolean }): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.pin'(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<RemoteResult<readonly ConnectionsSyncPin[]>>
   'sync.unpin'(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<RemoteResult<readonly ConnectionsSyncPin[]>>
   'sync.pins'(): Promise<RemoteResult<readonly ConnectionsSyncPin[]>>
   'sync.conflicts'(request?: { deviceId?: string }): Promise<RemoteResult<readonly ConnectionsSyncConflict[]>>
   'sync.resolve'(request: { deviceId: string; id: string; choice: 'mine' | 'theirs' | 'both' }): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.pending'(request?: { deviceId?: string }): Promise<RemoteResult<readonly ConnectionsSyncPending[]>>
+  'sync.pendingFor'(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<RemoteResult<readonly ConnectionsSyncPending[]>>
   'sync.applyDeletion'(request: { deviceId: string; id: string }): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.keepDeletion'(request: { deviceId: string; id: string }): Promise<RemoteResult<ConnectionsSyncStatus>>
+  'sync.cancel'(request?: { deviceId?: string }): Promise<RemoteResult<ConnectionsSyncStatus>>
+  'sync.report'(request?: { deviceId?: string }): Promise<RemoteResult<ConnectionsSyncRunReport | null>>
   'sync.now'(request?: { deviceId?: string }): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.log'(): Promise<RemoteResult<readonly ConnectionsSyncLog[]>>
 }
@@ -37,6 +42,7 @@ export interface ConnectionsSyncState {
   pending: readonly ConnectionsSyncPending[]
   pins: readonly ConnectionsSyncPin[]
   log: readonly ConnectionsSyncLog[]
+  report: ConnectionsSyncRunReport | null
   phase: 'loading' | 'ready' | 'error'
   busy: boolean
   notice: string | null
@@ -49,7 +55,9 @@ export interface ConnectionsSyncFace {
   readonly setMode: (pair: ConnectionsSyncPair, category: ConnectionsSyncCategory, mode: ConnectionsSyncMode) => void
   readonly setKeys: (pair: ConnectionsSyncPair, enabled: boolean) => void
   readonly setGrants: (pair: ConnectionsSyncPair, enabled: boolean) => void
+  readonly setAutoApply: (pair: ConnectionsSyncPair, enabled: boolean) => void
   readonly syncNow: (deviceId?: string) => void
+  readonly cancel: (deviceId?: string) => void
   readonly pin: (category: ConnectionsSyncCategory, itemId: string) => void
   readonly unpin: (category: ConnectionsSyncCategory, itemId: string) => void
   readonly resolve: (deviceId: string, id: string, choice: 'mine' | 'theirs' | 'both') => void
@@ -61,24 +69,24 @@ export interface ConnectionsSyncFace {
 /** Owns the section reads and writes; one instance per open page. */
 export class ConnectionsSyncController {
   readonly store = createSnapshotStore<ConnectionsSyncState>({
-    status: null, conflicts: [], pending: [], pins: [], log: [], phase: 'loading', busy: false, notice: null,
+    status: null, conflicts: [], pending: [], pins: [], log: [], report: null, phase: 'loading', busy: false, notice: null,
   })
-  private timer: ReturnType<typeof setInterval> | undefined
+  private timer: ReturnType<typeof setTimeout> | undefined
   private live = true
 
   /** @param api - generated `connections` namespace with `sync.*` methods. */
   constructor(private readonly api: ConnectionsSyncApi) {}
 
-  /** Read once and then every 15 s while the page is open. */
+  /** Read once, then poll faster while a run is active. */
   start(): void {
     void this.load()
-    this.timer = setInterval(() => { void this.load() }, 15_000)
+    this.schedule(0)
   }
 
   /** Stop the timer and ignore late replies. */
   dispose(): void {
     this.live = false
-    if (this.timer !== undefined) clearInterval(this.timer)
+    if (this.timer !== undefined) clearTimeout(this.timer)
     this.timer = undefined
   }
 
@@ -90,7 +98,9 @@ export class ConnectionsSyncController {
       setMode: (pair, category, mode) => { void this.setMode(pair, category, mode) },
       setKeys: (pair, enabled) => { void this.setKeys(pair, enabled) },
       setGrants: (pair, enabled) => { void this.setGrants(pair, enabled) },
+      setAutoApply: (pair, enabled) => { void this.setAutoApply(pair, enabled) },
       syncNow: (deviceId) => { void this.syncNow(deviceId) },
+      cancel: (deviceId) => { void this.cancel(deviceId) },
       pin: (category, itemId) => { void this.pin(category, itemId) },
       unpin: (category, itemId) => { void this.unpin(category, itemId) },
       resolve: (deviceId, id, choice) => { void this.resolve(deviceId, id, choice) },
@@ -100,11 +110,21 @@ export class ConnectionsSyncController {
     }
   }
 
+  private schedule(ms: number): void {
+    if (!this.live) return
+    if (this.timer !== undefined) clearTimeout(this.timer)
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      void this.load()
+    }, ms)
+  }
+
   /** Refresh the whole section. */
   async load(): Promise<void> {
     try {
-      const [status, conflicts, pending, pins, log] = await Promise.all([
-        this.api['sync.status'](), this.api['sync.conflicts'](), this.api['sync.pending'](), this.api['sync.pins'](), this.api['sync.log'](),
+      const [status, conflicts, pending, pins, log, report] = await Promise.all([
+        this.api['sync.status'](), this.api['sync.conflicts'](), this.api['sync.pending'](),
+        this.api['sync.pins'](), this.api['sync.log'](), this.api['sync.report'](),
       ])
       if (!this.live) return
       if (status.ok) {
@@ -114,19 +134,28 @@ export class ConnectionsSyncController {
           state.pending = pending.ok ? pending.value : []
           state.pins = pins.ok ? pins.value : []
           state.log = log.ok ? log.value : []
+          state.report = report.ok ? report.value : null
           state.phase = 'ready'
         })
       } else {
-        this.store.update((state) => { if (state.status === null) state.phase = 'error' })
+        this.store.update((state) => {
+          if (state.status === null) state.phase = 'error'
+          state.notice = errorText(status.error)
+        })
       }
-    } catch {
+    } catch (error) {
       if (!this.live) return
-      this.store.update((state) => { if (state.status === null) state.phase = 'error' })
+      this.store.update((state) => {
+        if (state.status === null) state.phase = 'error'
+        state.notice = errorText(error)
+      })
     }
+    const active = this.store.getSnapshot().status?.pairs.some(pair => isRunActive(pair.runState?.phase)) === true
+    this.schedule(active ? 1_000 : 12_000)
   }
 
-  private async write(run: () => Promise<RemoteResult<ConnectionsSyncStatus>>, notice: string): Promise<void> {
-    this.store.update((state) => { state.busy = true })
+  private async write(run: () => Promise<RemoteResult<ConnectionsSyncStatus>>, notice: string, failure: string): Promise<void> {
+    this.store.update((state) => { state.busy = true; state.notice = null })
     try {
       const result = await run()
       if (!this.live) return
@@ -135,28 +164,40 @@ export class ConnectionsSyncController {
         if (result.ok) {
           state.status = result.value
           state.notice = notice
+        } else {
+          // Never swallow a resolve/apply failure: the operator sees the code
+          // and message instead of a spinner that silently reverted.
+          state.notice = `${failure}: ${errorText(result.error)}`
         }
       })
       await this.load()
-    } catch {
-      if (this.live) this.store.update((state) => { state.busy = false })
+    } catch (error) {
+      if (this.live) this.store.update((state) => { state.busy = false; state.notice = `${failure}: ${errorText(error)}` })
     }
   }
 
   async setMode(pair: ConnectionsSyncPair, category: ConnectionsSyncCategory, mode: ConnectionsSyncMode): Promise<void> {
-    await this.write(() => this.api['sync.setMode']({ deviceId: pair.deviceId, category, mode }), `${category} → ${mode}`)
+    await this.write(() => this.api['sync.setMode']({ deviceId: pair.deviceId, category, mode }), `${category} → ${mode}`, 'Could not change direction')
   }
 
   async setKeys(pair: ConnectionsSyncPair, enabled: boolean): Promise<void> {
-    await this.write(() => this.api['sync.setKeys']({ deviceId: pair.deviceId, enabled }), enabled ? 'keys on' : 'keys off')
+    await this.write(() => this.api['sync.setKeys']({ deviceId: pair.deviceId, enabled }), enabled ? 'keys on' : 'keys off', 'Could not change keys')
   }
 
   async setGrants(pair: ConnectionsSyncPair, enabled: boolean): Promise<void> {
-    await this.write(() => this.api['sync.setGrants']({ deviceId: pair.deviceId, enabled }), enabled ? 'grants on' : 'grants off')
+    await this.write(() => this.api['sync.setGrants']({ deviceId: pair.deviceId, enabled }), enabled ? 'grants on' : 'grants off', 'Could not change grants')
+  }
+
+  async setAutoApply(pair: ConnectionsSyncPair, enabled: boolean): Promise<void> {
+    await this.write(() => this.api['sync.setAutoApplyDeletions']({ deviceId: pair.deviceId, enabled }), enabled ? 'auto-apply deletions on' : 'auto-apply deletions off', 'Could not change deletion policy')
   }
 
   async syncNow(deviceId?: string): Promise<void> {
-    await this.write(() => this.api['sync.now'](deviceId === undefined ? {} : { deviceId }), 'sync finished')
+    await this.write(() => this.api['sync.now'](deviceId === undefined ? {} : { deviceId }), 'sync finished', 'Sync failed')
+  }
+
+  async cancel(deviceId?: string): Promise<void> {
+    await this.write(() => this.api['sync.cancel'](deviceId === undefined ? {} : { deviceId }), 'sync cancelled', 'Could not cancel')
   }
 
   async pin(category: ConnectionsSyncCategory, itemId: string): Promise<void> {
@@ -170,14 +211,29 @@ export class ConnectionsSyncController {
   }
 
   async resolve(deviceId: string, id: string, choice: 'mine' | 'theirs' | 'both'): Promise<void> {
-    await this.write(() => this.api['sync.resolve']({ deviceId, id, choice }), `conflict ${choice}`)
+    await this.write(() => this.api['sync.resolve']({ deviceId, id, choice }), `conflict ${choice}`, 'Could not resolve')
   }
 
   async applyDeletion(deviceId: string, id: string): Promise<void> {
-    await this.write(() => this.api['sync.applyDeletion']({ deviceId, id }), 'deletion applied')
+    await this.write(() => this.api['sync.applyDeletion']({ deviceId, id }), 'deletion applied', 'Could not apply deletion')
   }
 
   async keepDeletion(deviceId: string, id: string): Promise<void> {
-    await this.write(() => this.api['sync.keepDeletion']({ deviceId, id }), 'kept and pinned')
+    await this.write(() => this.api['sync.keepDeletion']({ deviceId, id }), 'kept and pinned', 'Could not keep item')
   }
+}
+
+/** Whether a run phase still has work on screen. */
+function isRunActive(phase: string | undefined): boolean {
+  return phase !== undefined && !['idle', 'done', 'error', 'cancelled'].includes(phase)
+}
+
+function errorText(error: unknown): string {
+  if (error === null || error === undefined) return 'unknown error'
+  if (typeof error === 'object' && 'message' in error) {
+    const message = (error as { message?: unknown }).message
+    const code = (error as { code?: unknown }).code
+    if (typeof message === 'string') return typeof code === 'string' ? `${code}: ${message}` : message
+  }
+  return typeof error === 'string' ? error : JSON.stringify(error)
 }

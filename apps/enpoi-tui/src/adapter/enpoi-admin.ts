@@ -250,16 +250,36 @@ export type HostSyncCategory = 'providers' | 'provider-keys' | 'search' | 'group
 /** Per-pair, per-category direction. */
 export type HostSyncMode = 'off' | 'send' | 'receive' | 'both'
 
+/** Live progress for one pair's run. */
+export interface HostSyncRunState {
+  readonly runId: string
+  readonly deviceId: string
+  readonly phase: string
+  readonly category?: HostSyncCategory
+  readonly index: number
+  readonly total: number
+  readonly applied: number
+  readonly pushed: number
+  readonly conflicted: number
+  readonly pending: number
+  readonly blocked: number
+  readonly cancelling?: boolean
+}
+
 /** One pair's sync matrix and counters. */
 export interface HostSyncPair {
   readonly deviceId: string
   readonly name: string
   readonly modes: Record<HostSyncCategory, HostSyncMode>
+  readonly peerModes?: Record<HostSyncCategory, HostSyncMode>
+  readonly effective?: Record<HostSyncCategory, string>
+  readonly autoApplyDeletions?: boolean
   readonly withKeys: boolean
   readonly withGrants: boolean
   readonly pins: readonly string[]
   readonly conflicts: number
   readonly pending: number
+  readonly runState?: HostSyncRunState
   readonly lastSyncAt?: number
 }
 
@@ -332,6 +352,16 @@ export async function setSyncKeys(deviceId: string, enabled: boolean): Promise<v
 /** Enable/disable standing permission grants for one pair. */
 export async function setSyncGrants(deviceId: string, enabled: boolean): Promise<void> {
   await hostRpc('connections/sync.setGrants', { deviceId, enabled })
+}
+
+/** Apply or require an explicit Apply for peer deletions. */
+export async function setSyncAutoApply(deviceId: string, enabled: boolean): Promise<void> {
+  await hostRpc('connections/sync.setAutoApplyDeletions', { deviceId, enabled })
+}
+
+/** Cancel a running pair sync. */
+export async function cancelSyncRun(deviceId?: string): Promise<void> {
+  await hostRpc('connections/sync.cancel', deviceId === undefined ? {} : { deviceId })
 }
 
 /** Pull then push now. */

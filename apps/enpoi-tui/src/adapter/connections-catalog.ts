@@ -50,6 +50,17 @@ export const SYNC_CATEGORY_LABELS: Readonly<Record<string, string>> = {
   settings: 'General settings',
 }
 
+/** Effective-flow labels, keyed by the computed flow. */
+export const SYNC_FLOW_LABELS: Readonly<Record<string, string>> = {
+  send: '→ sends',
+  receive: '← receives',
+  both: '⇄ both',
+  off: 'Off',
+  'blocked:peer-off': 'blocked: peer off',
+  'blocked:keys-off': 'blocked: keys off',
+  'blocked:grants-off': 'blocked: grants off',
+}
+
 /** Sync direction names, keyed by the wire mode. */
 export const SYNC_MODE_LABELS: Readonly<Record<string, string>> = {
   off: CONNECTIONS_CATALOG.syncModeOff,

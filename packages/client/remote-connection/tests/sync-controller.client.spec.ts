@@ -1,0 +1,70 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ConnectionsSyncController, type ConnectionsSyncApi } from '../src/client/sync-controller.ts'
+import type { ConnectionsSyncStatus } from '@deepseek-ai/dsh-connections-contract'
+
+function statusWithRun(phase: string): ConnectionsSyncStatus {
+  return {
+    deviceId: 'a',
+    pins: [],
+    log: [],
+    pairs: [{
+      deviceId: 'b', name: 'B',
+      modes: {} as never, peerModes: {} as never, effective: {} as never,
+      withKeys: false, withGrants: false, autoApplyDeletions: false,
+      pins: [], conflicts: 0, pending: 0,
+      runState: { runId: 'r', deviceId: 'b', phase: phase as never, index: 1, total: 15, applied: 0, pushed: 0, conflicted: 0, pending: 0, blocked: 0, startedAt: 1, updatedAt: 1, deadline: 2 },
+    }],
+  }
+}
+
+function api(overrides: Partial<ConnectionsSyncApi> = {}): ConnectionsSyncApi {
+  const ok = <T>(value: T) => async () => ({ ok: true as const, value })
+  return {
+    'sync.status': ok(statusWithRun('pull')),
+    'sync.setMode': ok(statusWithRun('idle')),
+    'sync.setKeys': ok(statusWithRun('idle')),
+    'sync.setGrants': ok(statusWithRun('idle')),
+    'sync.setAutoApplyDeletions': ok(statusWithRun('idle')),
+    'sync.pin': ok([]),
+    'sync.unpin': ok([]),
+    'sync.pins': ok([]),
+    'sync.conflicts': ok([]),
+    'sync.resolve': ok(statusWithRun('idle')),
+    'sync.pending': ok([]),
+    'sync.pendingFor': ok([]),
+    'sync.applyDeletion': ok(statusWithRun('idle')),
+    'sync.keepDeletion': ok(statusWithRun('idle')),
+    'sync.cancel': ok(statusWithRun('idle')),
+    'sync.report': ok(null),
+    'sync.now': ok(statusWithRun('idle')),
+    'sync.log': ok([]),
+    ...overrides,
+  } as ConnectionsSyncApi
+}
+
+afterEach(() => { vi.useRealTimers() })
+
+describe('ConnectionsSyncController', () => {
+  it('start() installs a poll and polls faster while a run is active', async () => {
+    vi.useFakeTimers()
+    const controller = new ConnectionsSyncController(api())
+    const load = vi.spyOn(controller, 'load')
+    controller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(load).toHaveBeenCalledTimes(1)
+    // runState is 'pull' → the next poll is scheduled at 1s.
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(load.mock.calls.length).toBeGreaterThanOrEqual(2)
+    controller.dispose()
+  })
+
+  it('surfaces a resolve failure instead of a silent spinner reset', async () => {
+    const controller = new ConnectionsSyncController(api({
+      'sync.resolve': async () => ({ ok: false, error: { code: 'settings/conflict', message: 'boom' } }) as never,
+    }))
+    await controller.resolve('b', 'conflict-1', 'theirs')
+    expect(controller.store.getSnapshot().notice).toContain('boom')
+    expect(controller.store.getSnapshot().busy).toBe(false)
+    controller.dispose()
+  })
+})

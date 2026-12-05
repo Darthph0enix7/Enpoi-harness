@@ -22,6 +22,7 @@ import { qrMatrix, renderTerminalQr } from '../utils/terminal-qr.js'
 import {
   CONNECTIONS_CATALOG,
   SYNC_CATEGORY_LABELS,
+  SYNC_FLOW_LABELS,
   SYNC_MODE_LABELS,
   transportFamilyOf,
   transportLabel,
@@ -53,6 +54,8 @@ import {
   setSyncMode,
   setSyncKeys,
   setSyncGrants,
+  setSyncAutoApply,
+  cancelSyncRun,
   syncConnectionsNow,
   unpinSyncItem,
   resolveSyncConflict,
@@ -1183,15 +1186,43 @@ export function HostSettings({
       rows.push({ id: `sync-pair:${pair.deviceId}`, label: `${pair.name} · sync`, header: true })
       for (const category of categories) {
         const mode = pair.modes[category.id]
+        const peerMode = pair.peerModes?.[category.id] ?? 'off'
+        const flow = pair.effective?.[category.id] ?? 'off'
         rows.push({
           id: `sync-mode:${pair.deviceId}:${category.id}`,
-          label: `${category.label}: ${SYNC_MODE_LABELS[mode] ?? mode}`,
+          label: `${category.label}: ${SYNC_MODE_LABELS[mode] ?? mode} · peer ${SYNC_MODE_LABELS[peerMode] ?? peerMode} · ${SYNC_FLOW_LABELS[flow] ?? flow}`,
           detail: 'Enter cycles off → send → receive → both',
           activate: () => {
             run('sync-mode', async () => { await setSyncMode(pair.deviceId, category.id, next(mode)) })
           },
         })
       }
+      if (pair.runState !== undefined && !['idle', 'done', 'error', 'cancelled'].includes(pair.runState.phase)) {
+        const runState = pair.runState
+        rows.push({
+          id: `sync-progress:${pair.deviceId}`,
+          label: `${runState.phase} · ${String(runState.index)}/${String(runState.total)}${runState.category === undefined ? '' : ` · ${SYNC_CATEGORY_LABELS[runState.category] ?? runState.category}`}`,
+          detail: `${String(runState.applied)} applied · ${String(runState.pushed)} pushed · ${String(runState.conflicted)} conflict · ${String(runState.pending)} pending · ${String(runState.blocked)} blocked`,
+          tone: 'subtle' as const,
+        })
+        rows.push({
+          id: `sync-cancel:${pair.deviceId}`,
+          label: 'Cancel sync',
+          detail: 'Stops this pair at the next category boundary',
+          activate: () => { run('sync-cancel', async () => { await cancelSyncRun(pair.deviceId) }) },
+        })
+      }
+      rows.push({
+        id: `sync-autoapply:${pair.deviceId}`,
+        label: `Auto-apply deletions: ${pair.autoApplyDeletions === true ? 'on' : 'off'}`,
+        detail: 'Off by default: a peer deletion asks Apply / Keep',
+        activate: () => {
+          run('sync-autoapply', async () => {
+            await setSyncAutoApply(pair.deviceId, pair.autoApplyDeletions !== true)
+            setNotice({ text: `Auto-apply deletions ${pair.autoApplyDeletions === true ? 'off' : 'on'} for ${pair.name}.`, tone: 'warning' })
+          })
+        },
+      })
       rows.push({
         id: `sync-keys:${pair.deviceId}`,
         label: `Provider keys: ${pair.withKeys ? 'with keys' : 'without keys'}`,

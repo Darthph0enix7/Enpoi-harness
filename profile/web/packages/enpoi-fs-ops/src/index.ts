@@ -41,7 +41,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { join, dirname, basename, resolve, isAbsolute, relative } from 'node:path'
-import { mkdir, rename, stat, writeFile, rm, open, readFile, readdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { mkdir, rename, stat, writeFile, rm, open, readFile, readdir, access } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { randomUUID, createHash } from 'node:crypto'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
@@ -125,11 +126,21 @@ async function backupBytes(bytes: Buffer): Promise<string> {
 export const Config = Schema.object({
   /** Skills directory the `skills.*` routes manage. Defaults to `$DSH_HOME/skills`. */
   skillsDir: Schema.string(),
+  /** Operator agent skills directory. Defaults to `~/.agents/skills`. */
+  agentsSkillsDir: Schema.string(),
 })
 
 export interface FsOpsConfig {
   /** Skills directory the `skills.*` routes manage; defaults to `$DSH_HOME/skills`. */
   skillsDir?: string
+  /** Operator agent skills directory; defaults to `~/.agents/skills`. */
+  agentsSkillsDir?: string
+}
+
+/** The two operator-owned roots the Skills page and selective sync share. */
+interface SkillsRoots {
+  readonly user: string
+  readonly agents: string
 }
 
 /**
@@ -163,6 +174,14 @@ interface SkillEntry {
   /** Absolute path of the bundle directory or flat file, for delete staging. */
   rootPath: string
   format: 'directory' | 'file'
+  /** Which root discovered the entry (`profile` = $DSH_HOME/skills, `agents` = ~/.agents/skills). */
+  source?: 'profile' | 'agents' | 'registry' | 'default'
+  /** The root that owns this entry. */
+  root?: string
+  /** Whether the Skills page may delete it. */
+  deletable?: boolean
+  /** Whether sync considers it portable content. */
+  syncable?: boolean
 }
 
 /** Parsed SKILL.md: frontmatter lines (delimiters removed), name/description/mcp, body. */
@@ -183,6 +202,25 @@ interface ParsedSkillMarkdown {
 function resolveSkillsRoot(config: FsOpsConfig): string {
   if (typeof config.skillsDir === 'string' && config.skillsDir !== '') return resolve(config.skillsDir)
   return dshHomePath('skills')
+}
+
+/** The operator-owned roots: `$DSH_HOME/skills` and `~/.agents/skills`. */
+function resolveSkillsRoots(config: FsOpsConfig): SkillsRoots {
+  const agents = typeof config.agentsSkillsDir === 'string' && config.agentsSkillsDir !== ''
+    ? resolve(config.agentsSkillsDir)
+    : join(homedir(), '.agents', 'skills')
+  return { user: resolveSkillsRoot(config), agents }
+}
+
+/** Whether `child` is inside (or equal to) `parent`. */
+function isInside(parent: string, child: string): boolean {
+  const rel = relative(parent, child)
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+/** Whether a directory exists (async). */
+async function directoryExists(path: string): Promise<boolean> {
+  try { await access(path); return true } catch { return false }
 }
 
 /** Validate the payload's `name` as a kebab-case skill name. */
@@ -539,7 +577,7 @@ async function readSkillEntry(path: string, entry: string, rootPath: string, for
 }
 
 /** List the valid on-disk skill entries under the managed root, sorted by on-disk name. */
-async function listSkillEntries(root: string): Promise<SkillEntry[]> {
+async function listSkillEntries(root: string, source: 'profile' | 'agents' = 'profile'): Promise<SkillEntry[]> {
   let dirents
   try {
     dirents = await readdir(root, { withFileTypes: true })
@@ -552,13 +590,19 @@ async function listSkillEntries(root: string): Promise<SkillEntry[]> {
   for (const dirent of dirents.sort((left, right) => left.name.localeCompare(right.name))) {
     if (dirent.isDirectory()) {
       const entry = await readSkillEntry(join(root, dirent.name, SKILL_FILE_NAME), dirent.name, join(root, dirent.name), 'directory')
-      if (entry !== undefined && !seen.has(entry.name)) { seen.add(entry.name); entries.push(entry) }
+      if (entry !== undefined && !seen.has(entry.name)) {
+        seen.add(entry.name)
+        entries.push({ ...entry, source, root, deletable: !isProtectedSkill(entry), syncable: true })
+      }
     } else if (dirent.isFile() && dirent.name.endsWith('.md')) {
       const stem = dirent.name.slice(0, -'.md'.length)
       if (stem === '') continue
       const path = join(root, dirent.name)
       const entry = await readSkillEntry(path, stem, path, 'file')
-      if (entry !== undefined && !seen.has(entry.name)) { seen.add(entry.name); entries.push(entry) }
+      if (entry !== undefined && !seen.has(entry.name)) {
+        seen.add(entry.name)
+        entries.push({ ...entry, source, root, deletable: !isProtectedSkill(entry), syncable: true })
+      }
     }
   }
   return entries
@@ -578,6 +622,26 @@ async function findSkillEntry(root: string, name: string): Promise<SkillEntry | 
     if (entry !== undefined) return entry
   }
   return (await listSkillEntries(root)).find(entry => entry.name === name)
+}
+
+/** List operator-owned entries from both roots, de-duplicated by declared name. */
+async function listAllSkillEntries(roots: SkillsRoots): Promise<SkillEntry[]> {
+  const seen = new Set<string>()
+  const out: SkillEntry[] = []
+  for (const [root, source] of [[roots.user, 'profile'], [roots.agents, 'agents']] as const) {
+    if (!(await directoryExists(root))) continue
+    for (const entry of await listSkillEntries(root, source)) {
+      if (seen.has(entry.name)) continue
+      seen.add(entry.name)
+      out.push(entry)
+    }
+  }
+  return out.sort((left, right) => left.name.localeCompare(right.name))
+}
+
+/** Find one entry across both operator-owned roots (user root first). */
+async function findSkillEntryAcross(roots: SkillsRoots, name: string): Promise<SkillEntry | undefined> {
+  return (await findSkillEntry(roots.user, name)) ?? (await findSkillEntry(roots.agents, name))
 }
 
 /** Move one skill bundle into the DSH_HOME trash; never rm. */
@@ -1128,8 +1192,9 @@ export function apply(ctx: Context, config: FsOpsConfig): void {
     },
 
     'skills.list': async (payload) => {
-      const root = resolveSkillsRoot(config)
-      const entries = await listSkillEntries(root)
+      const roots = resolveSkillsRoots(config)
+      const root = roots.user
+      const entries = await listAllSkillEntries(roots)
       const rows = entries.map(entry => ({
         name: entry.name,
         entry: entry.entry,
@@ -1137,9 +1202,12 @@ export function apply(ctx: Context, config: FsOpsConfig): void {
         mcp: entry.mcp,
         path: entry.path,
         format: entry.format,
-        source: isProtectedSkill(entry) ? 'default' as const : 'profile' as const,
+        source: isProtectedSkill(entry) ? 'default' as const : (entry.source ?? 'profile') as 'profile' | 'agents',
         protected: isProtectedSkill(entry),
         editable: !isProtectedSkill(entry),
+        deletable: !isProtectedSkill(entry),
+        syncable: true,
+        root: entry.root,
       }))
       const record = payload as Record<string, unknown> | null
       const sessionId = typeof record?.sessionId === 'string' && record.sessionId !== '' ? record.sessionId : undefined
@@ -1147,17 +1215,23 @@ export function apply(ctx: Context, config: FsOpsConfig): void {
       const known = new Set(rows.flatMap(row => [row.name, row.entry]))
       const registryRows = registry.skills
         .filter(skill => !known.has(skill.name))
-        .map(skill => ({
-          name: skill.name,
-          entry: skill.name,
-          description: skill.description,
-          mcp: [],
-          ...skill.path === undefined ? {} : { path: skill.path },
-          format: 'file' as const,
-          source: PROTECTED_SKILL_NAMES.has(skill.name) ? 'default' as const : 'registry' as const,
-          protected: PROTECTED_SKILL_NAMES.has(skill.name),
-          editable: false,
-        }))
+        .map(skill => {
+          const ownedRoot = skill.path !== undefined && (isInside(roots.agents, skill.path) ? 'agents' : isInside(roots.user, skill.path) ? 'profile' : undefined)
+          const shipped = PROTECTED_SKILL_NAMES.has(skill.name)
+          return {
+            name: skill.name,
+            entry: skill.name,
+            description: skill.description,
+            mcp: [],
+            ...skill.path === undefined ? {} : { path: skill.path },
+            format: 'file' as const,
+            source: shipped ? 'default' as const : ownedRoot ?? 'registry' as const,
+            protected: shipped,
+            editable: !shipped && ownedRoot !== undefined,
+            deletable: !shipped && ownedRoot !== undefined,
+            syncable: ownedRoot !== undefined,
+          }
+        })
       return {
         root,
         skills: [...rows, ...registryRows].sort((left, right) => left.name.localeCompare(right.name)),
@@ -1167,8 +1241,8 @@ export function apply(ctx: Context, config: FsOpsConfig): void {
 
     'skills.read': async (payload) => {
       const name = requireSkillName(payload)
-      const root = resolveSkillsRoot(config)
-      const entry = await findSkillEntry(root, name)
+      const roots = resolveSkillsRoots(config)
+      const entry = await findSkillEntryAcross(roots, name)
       if (entry === undefined) {
         throw new FsOpsError('not-found', `skill "${name}" does not exist`, 404)
       }
@@ -1183,8 +1257,11 @@ export function apply(ctx: Context, config: FsOpsConfig): void {
         content,
         path: entry.path,
         format: entry.format,
-        source: isProtectedSkill(entry) ? 'default' as const : 'profile' as const,
+        source: isProtectedSkill(entry) ? 'default' as const : (entry.source ?? 'profile') as 'profile' | 'agents',
         protected: isProtectedSkill(entry),
+        editable: !isProtectedSkill(entry),
+        deletable: !isProtectedSkill(entry),
+        syncable: true,
       }
     },
 
@@ -1228,8 +1305,8 @@ export function apply(ctx: Context, config: FsOpsConfig): void {
       const description = requireField(payload, 'description').trim()
       const body = requireField(payload, 'body', true)
       const mcp = readMcpField(payload)
-      const root = resolveSkillsRoot(config)
-      const entry = await findSkillEntry(root, name)
+      const roots = resolveSkillsRoots(config)
+      const entry = await findSkillEntryAcross(roots, name)
       if (entry === undefined) {
         throw new FsOpsError('not-found', `skill "${name}" does not exist`, 404)
       }
@@ -1249,8 +1326,8 @@ export function apply(ctx: Context, config: FsOpsConfig): void {
     'skills.delete': async (payload) => {
       const name = requireSkillName(payload)
       requireUnprotectedSkill(name, 'deleted')
-      const root = resolveSkillsRoot(config)
-      const entry = await findSkillEntry(root, name)
+      const roots = resolveSkillsRoots(config)
+      const entry = await findSkillEntryAcross(roots, name)
       if (entry === undefined) {
         throw new FsOpsError('not-found', `skill "${name}" does not exist`, 404)
       }
@@ -1258,7 +1335,7 @@ export function apply(ctx: Context, config: FsOpsConfig): void {
         throw new FsOpsError('protected', `skill "${entry.name}" is a shipped default of this profile and cannot be deleted`, 400)
       }
       const dest = await trashSkill(entry)
-      return { name: entry.name, dest }
+      return { name: entry.name, dest, source: entry.source ?? 'profile' }
     },
   }
 

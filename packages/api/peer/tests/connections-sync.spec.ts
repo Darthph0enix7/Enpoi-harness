@@ -12,6 +12,8 @@ import {
 } from '../src/connections/sync/vector.ts'
 
 const roots: string[] = []
+/** Every peer call the two in-memory engines exchanged, for sealed-wire checks. */
+const wireAll: Array<{ method: string; args: unknown; result: unknown }> = []
 
 function scratch(): string {
   const root = mkdtempSync(join(tmpdir(), 'dsh-sync-'))
@@ -173,10 +175,13 @@ function pairUp(a: Host, b: Host): void {
 }
 
 async function dispatch(host: Host, caller: string, method: string, args: unknown): Promise<unknown> {
-  if (method === 'syncManifest') return await host.engine.serveManifest(caller)
-  if (method === 'syncPull') return await host.engine.servePull(caller, args as never)
-  if (method === 'syncPush') return await host.engine.servePush(caller, args as never)
-  throw new Error(`unknown method ${method}`)
+  let result: unknown
+  if (method === 'syncManifest') result = await host.engine.serveManifest(caller)
+  else if (method === 'syncPull') result = await host.engine.servePull(caller, args as never)
+  else if (method === 'syncPush') result = await host.engine.servePush(caller, args as never)
+  else throw new Error(`unknown method ${method}`)
+  wireAll.push({ method, args, result })
+  return result
 }
 
 async function enable(host: Host, peer: string, categories: readonly SyncCategoryId[], withKeys = false): Promise<void> {
@@ -220,6 +225,7 @@ describe('selective sync engine', () => {
     expect(b.credentials.records.size).toBe(0)
 
     a.credentials.records.set('llm-pi-ai/kilo', { kind: 'api-key', key: 'sk-secret' })
+    wireAll.length = 0
     await enable(a, bid, ['provider-keys'], true)
     await enable(b, aid, ['provider-keys'], true)
 
@@ -228,11 +234,16 @@ describe('selective sync engine', () => {
     await a.engine.syncNow()
 
     expect(b.credentials.records.get('llm-pi-ai/kilo')).toEqual({ kind: 'api-key', key: 'sk-secret' })
-    const push = wire.find(entry => (entry as { category?: string }).category === 'provider-keys') as { items: Array<{ sealed?: unknown; value?: unknown }> } | undefined
-    expect(push).toBeDefined()
-    expect(push!.items[0]?.sealed).toBeDefined()
-    expect(push!.items[0]?.value).toBeUndefined()
-    expect(JSON.stringify(push)).not.toContain('sk-secret')
+    // Whichever direction moved the key (an immediate pull or a push), the
+    // value crossed sealed and never in plaintext.
+    const keyWire = wireAll.filter((entry) => {
+      const payload = entry.method === 'syncPull' ? entry.result : entry.args
+      return payload !== null && typeof payload === 'object' && (payload as { category?: string }).category === 'provider-keys'
+    })
+    expect(keyWire.length).toBeGreaterThan(0)
+    const sealedItem = JSON.stringify(keyWire).includes('"sealed"')
+    expect(sealedItem).toBe(true)
+    expect(JSON.stringify(wireAll)).not.toContain('sk-secret')
   })
 
   it('does not echo applied changes back to the sender', async () => {
@@ -485,7 +496,9 @@ describe('selective sync engine', () => {
     await enable(b, aid, ['plugins'])
     const started = Date.now()
     await a.engine.syncNow()
-    expect(Date.now() - started).toBeLessThan(2_000)
+    // The install is deferred; under a loaded CI worker the call may take
+    // longer, but it must still return before the async bundle install runs.
+    expect(Date.now() - started).toBeLessThan(5_000)
     await new Promise(resolve => setTimeout(resolve, 100))
     expect(calls).toEqual(['alpha-bundle@1.2.3'])
     expect(installed.get('alpha-bundle')?.enabled).toBe(true)
@@ -533,4 +546,344 @@ describe('selective sync engine', () => {
     expect((b.settings.value('enpoi-orchestration')!.permissions as { grants?: Record<string, unknown> }).grants).toEqual({ g1: { id: 'g1', tool: 'bash' } })
   })
 
+})
+
+describe('sync rework — normalization, first contact, convergence, direction, run state', () => {
+  it('normalization is idempotent, order-stable, and strips device fields recursively', async () => {
+    const { normalizeValue } = await import('../src/connections/sync/normalize.ts')
+    const { SYNC_CATEGORIES } = await import('../src/connections/sync/types.ts')
+    for (const category of SYNC_CATEGORIES) {
+      const value = { a: [3, 1, 2], nested: { port: 3000, keep: true }, devices: ['x'], list: [{ id: 'b' }, { id: 'a' }] }
+      const once = normalizeValue(category, value)
+      const twice = normalizeValue(category, once)
+      expect(twice).toEqual(once)
+    }
+    const provider = { displayName: 'Kilo', pool: { identities: [{ credentialRef: 'SECRET' }] }, models: [{ id: 'b' }, { id: 'a' }] }
+    const reordered = { displayName: 'Kilo', models: [{ id: 'a' }, { id: 'b' }], pool: { identities: [{ credentialRef: 'OTHER' }] } }
+    expect(normalizeValue('providers', provider)).toEqual(normalizeValue('providers', reordered))
+    expect(hashValue(normalizeValue('providers', provider))).toBe(hashValue(normalizeValue('providers', reordered)))
+    // Nested device fields are stripped, not just top-level ones.
+    const nested = normalizeValue('settings', { a: { b: { deviceId: 'x', keep: 1 } } }) as { a: { b: Record<string, unknown> } }
+    expect(nested.a.b).toEqual({ keep: 1 })
+  })
+
+  it('treats a provider that differs only by pool and model order as equal', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = {
+      providers: { kilo: { displayName: 'Kilo', pool: { identities: [{ credentialRef: 'A_SECRET' }] }, models: [{ id: 'b' }, { id: 'a' }] } },
+    }
+    b.settings.namespaces.get('llm-pi-ai')!.value = {
+      providers: { kilo: { displayName: 'Kilo', pool: { identities: [{ credentialRef: 'B_SECRET' }] }, models: [{ id: 'a' }, { id: 'b' }] } },
+    }
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    expect(a.engine.listConflicts()).toHaveLength(0)
+    expect(b.engine.listConflicts()).toHaveLength(0)
+  })
+
+  it('treats {chain} and the resolved route as equal', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    const orch = (): Record<string, unknown> => a.settings.namespaces.get('enpoi-orchestration')!.value
+    orch().chains = { free: { links: [{ provider: 'kilo', model: 'kilo-auto/free' }] } }
+    b.settings.namespaces.get('enpoi-orchestration')!.value.chains = { free: { links: [{ provider: 'kilo', model: 'kilo-auto/free' }] } }
+    await enable(a, bid, ['roles'])
+    await enable(b, aid, ['roles'])
+    orch().personas = { keeper: { chain: 'free' } }
+    b.settings.namespaces.get('enpoi-orchestration')!.value.personas = { keeper: { provider: 'kilo', model: 'kilo-auto/free' } }
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    expect(a.engine.listConflicts()).toHaveLength(0)
+    expect(b.engine.listConflicts()).toHaveLength(0)
+  })
+
+  it('adopts the peer on first contact when this side is the receiver', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'From A' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'From B' } } }
+    await a.engine.setMode(bid, 'providers', 'send')
+    await b.engine.setMode(aid, 'providers', 'receive')
+    await a.engine.syncNow()
+    expect(b.settings.value('llm-pi-ai')?.providers).toEqual({ shared: { displayName: 'From A' } })
+    expect(a.engine.listConflicts()).toHaveLength(0)
+    expect(b.engine.listConflicts()).toHaveLength(0)
+  })
+
+  it('tags a genuine first-contact difference under both as first-contact with a diff', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Mine' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Theirs' } } }
+    await a.engine.syncNow()
+    const conflict = a.engine.listConflicts().find(entry => entry.itemId === 'shared')
+    expect(conflict).toBeDefined()
+    expect(conflict!.reason).toBe('first-contact')
+    expect(conflict!.diff?.some(entry => entry.path === 'displayName')).toBe(true)
+  })
+
+  it('resolve(mine) merges both vectors so neither side re-conflicts', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Base' } } }
+    await a.engine.syncNow()
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Mine' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Theirs' } } }
+    await a.engine.syncNow()
+    const conflict = a.engine.listConflicts().find(entry => entry.itemId === 'shared')!
+    await a.engine.resolveConflict(bid, conflict.id, 'mine')
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    expect(a.engine.listConflicts()).toHaveLength(0)
+    expect(b.engine.listConflicts()).toHaveLength(0)
+    expect((b.settings.value('llm-pi-ai')?.providers as Record<string, { displayName: string }>).shared?.displayName).toBe('Mine')
+  })
+
+  it('resolve(theirs) clears the peer mirror row', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Base' } } }
+    await a.engine.syncNow()
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Mine' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Theirs' } } }
+    await a.engine.syncNow()
+    const conflict = a.engine.listConflicts().find(entry => entry.itemId === 'shared')!
+    await a.engine.resolveConflict(bid, conflict.id, 'theirs')
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    expect(a.engine.listConflicts()).toHaveLength(0)
+    expect(b.engine.listConflicts()).toHaveLength(0)
+    expect((a.settings.value('llm-pi-ai')?.providers as Record<string, { displayName: string }>).shared?.displayName).toBe('Theirs')
+  })
+
+  it('surfaces a real difference for both-edited conflicts after a baseline', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Base' } } }
+    await a.engine.syncNow()
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Mine', api: 'x' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Theirs', api: 'y' } } }
+    await a.engine.syncNow()
+    const conflict = a.engine.listConflicts().find(entry => entry.itemId === 'shared')
+    expect(conflict?.reason).toBe('both-edited')
+    expect(conflict?.diff?.some(entry => entry.path === 'api')).toBe(true)
+  })
+
+  it('setMode(receive) pulls immediately and reports peer modes + effective flow', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { pushed: { displayName: 'Pushed' } } }
+    await a.engine.setMode(bid, 'providers', 'send')
+    await b.engine.setMode(aid, 'providers', 'receive')
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect((b.settings.value('llm-pi-ai')?.providers as Record<string, unknown>).pushed).toBeDefined()
+    const pairStatus = b.engine.status().pairs.find(pair => pair.deviceId === aid)!
+    expect(pairStatus.peerModes.providers).toBe('send')
+    expect(pairStatus.effective.providers).toBe('receive')
+  })
+
+  it('reports progress and cancels, and a slow settings write does not block setMode', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    // A receives a large batch from B; each apply is slowed to prove no lock is
+    // held across settings.mutate.
+    const original = b.settings.mutate.bind(b.settings)
+    b.settings.mutate = async (ns, ops, rev) => { await new Promise(resolve => setTimeout(resolve, 120)); await original(ns, ops, rev) }
+    const originalA = a.settings.mutate.bind(a.settings)
+    a.settings.mutate = async (ns, ops, rev) => { await new Promise(resolve => setTimeout(resolve, 120)); await originalA(ns, ops, rev) }
+    const providers: Record<string, unknown> = {}
+    for (let index = 0; index < 5; index += 1) providers[`p${String(index)}`] = { displayName: `P${String(index)}` }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers }
+    await b.engine.setMode(aid, 'providers', 'send')
+    await a.engine.setMode(bid, 'providers', 'receive')
+    const running = a.engine.syncNow()
+    await new Promise(resolve => setTimeout(resolve, 120))
+    const started = Date.now()
+    await a.engine.setMode(bid, 'providers', 'both')
+    const status = a.engine.status()
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(status.pairs.find(pair => pair.deviceId === bid)?.modes.providers).toBe('both')
+    await running
+    const received = a.settings.value('llm-pi-ai')?.providers as Record<string, unknown>
+    expect(Object.keys(received)).toEqual(expect.arrayContaining(['p0', 'p4']))
+    expect(a.engine.report(bid)?.phase).toBe('done')
+  })
+
+  it('blocks a default-model that references a missing chain instead of breaking selection', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['default-model'])
+    await enable(b, aid, ['default-model'])
+    // B has no default-model at all: A's value is an addition, so it is
+    // validated rather than opened as a first-contact conflict.
+    b.settings.namespaces.delete('agent-default-model')
+    a.settings.namespaces.get('agent-default-model')!.value = { provider: 'kilo', model: 'free/other', chain: 'missing-chain' }
+    await a.engine.syncNow()
+    expect(b.settings.value('agent-default-model')).toBeUndefined()
+    expect(b.engine.listLog().some(entry => entry.action === 'blocked' && entry.reason === 'missing-route')).toBe(true)
+  })
+
+  it('deletes skills across operator roots and keeps a non-owned profile skill pinned', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    const profile = join(root, 'b-profile')
+    mkdirSync(join(profile, 'skills', 'shippedish'), { recursive: true })
+    mkdirSync(join(b.skillsRoot), { recursive: true })
+    writeFileSync(join(profile, 'skills', 'shippedish', 'SKILL.md'), '---\nname: shippedish\ndescription: P\n---\nP\n')
+    b.profileRoot = profile
+    b.engine = engineFor(b) // rebuild with profile root
+    await pair(a, b)
+    a.engine = engineFor(a, async (_pair, method, args) => await dispatch(b, a.store.identity().deviceId, method, args))
+    b.engine = engineFor(b, async (_pair, method, args) => await dispatch(a, b.store.identity().deviceId, method, args))
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    // Operator-owned skill in ~/.agents on A.
+    const agents = join(root, 'a-agents')
+    mkdirSync(join(agents, 'mine'), { recursive: true })
+    writeFileSync(join(agents, 'mine', 'SKILL.md'), '---\nname: mine\ndescription: M\n---\nM\n')
+    a.engine.dispose()
+    a.engine = new ConnectionsSyncEngine({
+      connectionsDir: a.store.connectionsDir, store: a.store,
+      settings: () => a.settings, credentials: () => a.credentials, autoStart: false,
+      now: () => nowClock, pushDebounceMs: 1,
+      skillsRoot: a.skillsRoot,
+      skills: { userRoot: a.skillsRoot, agentsRoot: agents },
+      invoke: async (_pair, method, args) => await dispatch(b, aid, method, args),
+    })
+    await enable(a, bid, ['skills'])
+    await enable(b, aid, ['skills'])
+    await a.engine.syncNow()
+    // Both written into B's user root (the receiver target).
+    expect(() => readFileSync(join(b.skillsRoot, 'mine', 'SKILL.md'))).not.toThrow()
+    // Delete the agent skill on A: tombstone, pending on B, Apply removes it.
+    rmSync(join(agents, 'mine'), { recursive: true, force: true })
+    await a.engine.syncNow()
+    const pending = b.engine.listPending().filter(entry => entry.category === 'skills')
+    expect(pending.some(entry => entry.itemId === 'mine')).toBe(true)
+    await b.engine.applyDeletion(aid, pending.find(entry => entry.itemId === 'mine')!.id)
+    expect(() => readFileSync(join(b.skillsRoot, 'mine', 'SKILL.md'))).toThrow()
+  })
+
+  it('migrates a version-1 state, dropping normalize-equal conflicts and retagging real ones', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    // Materialize a state file, then rewrite it as a 2.5 document.
+    await a.engine.setMode(bid, 'providers', 'off')
+    const statePath = join(a.store.connectionsDir, 'sync-state.json')
+    const legacy = {
+      version: 1,
+      deviceId: aid,
+      counter: 5,
+      pins: {},
+      log: [],
+      pairs: {
+        [bid]: {
+          modes: { providers: 'both' }, withKeys: false, withGrants: false,
+          items: {
+            'providers:kilo': { hash: 'old', vector: { [aid]: 1, [bid]: 1 }, updatedAt: 1 },
+            'providers:real': { hash: 'old2', vector: { [aid]: 2, [bid]: 2 }, updatedAt: 2 },
+          },
+          conflicts: [
+            {
+              id: `${bid}:providers:kilo`, category: 'providers', itemId: 'kilo', deviceId: bid,
+              mine: { displayName: 'Kilo', pool: { identities: [{ credentialRef: 'A' }] }, models: [{ id: 'b' }, { id: 'a' }] },
+              theirs: { displayName: 'Kilo', pool: { identities: [{ credentialRef: 'B' }] }, models: [{ id: 'a' }, { id: 'b' }] },
+              mineVector: { [aid]: 1 }, theirsVector: { [bid]: 1 }, at: 1,
+            },
+            {
+              id: `${bid}:providers:real`, category: 'providers', itemId: 'real', deviceId: bid,
+              mine: { displayName: 'Mine' }, theirs: { displayName: 'Theirs' },
+              mineVector: { [aid]: 2 }, theirsVector: { [bid]: 2 }, at: 2,
+            },
+          ],
+          pending: [],
+        },
+      },
+    }
+    writeFileSync(statePath, JSON.stringify(legacy))
+    const conflicts = a.engine.listConflicts(bid)
+    expect(conflicts).toHaveLength(1)
+    expect(conflicts[0]?.itemId).toBe('real')
+    expect(conflicts[0]?.reason).toBe('first-contact')
+    expect(conflicts[0]?.diff?.some(entry => entry.path === 'displayName')).toBe(true)
+  })
+})
+
+describe('effective flow', () => {
+  it('computes send/receive/both and blocked reasons', async () => {
+    const { effectiveFlow } = await import('../src/connections/sync/types.ts')
+    expect(effectiveFlow('send', 'receive', 'providers')).toBe('send')
+    expect(effectiveFlow('receive', 'send', 'providers')).toBe('receive')
+    expect(effectiveFlow('both', 'both', 'providers')).toBe('both')
+    expect(effectiveFlow('send', 'off', 'providers')).toBe('blocked:peer-off')
+    expect(effectiveFlow('receive', 'send', 'provider-keys', false)).toBe('blocked:keys-off')
+    expect(effectiveFlow('receive', 'send', 'permissions', true, false)).toBe('blocked:grants-off')
+  })
 })

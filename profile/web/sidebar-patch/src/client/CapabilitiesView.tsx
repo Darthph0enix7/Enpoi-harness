@@ -121,6 +121,17 @@ export interface DynamicSkillEntry {
 
 let globalSkills: DynamicSkillEntry[] = []
 
+/** One pending sync deletion for a skill (surfaced inline on the Skills page). */
+export interface PendingSkillDeletion {
+  id: string
+  deviceId: string
+  category: string
+  itemId: string
+  reason?: string
+}
+
+let globalSkillPending: Map<string, PendingSkillDeletion> = new Map()
+
 /** Host-side MCP reachability heartbeat (enpoi-capabilities writes enpoi-orchestration.mcpStatus). */
 export interface McpStatusEntry {
   state: 'online' | 'down'
@@ -143,11 +154,12 @@ export interface McpServerEntry {
 let globalMcpStatus: Record<string, McpStatusEntry> = {}
 let globalMcpServers: Record<string, McpServerEntry> = {}
 
-let snapshotCache: { caps: CapabilitiesState; skills: DynamicSkillEntry[]; mcpStatus: Record<string, McpStatusEntry>; mcpServers: Record<string, McpServerEntry> } = {
+let snapshotCache: { caps: CapabilitiesState; skills: DynamicSkillEntry[]; mcpStatus: Record<string, McpStatusEntry>; mcpServers: Record<string, McpServerEntry>; skillPending: Map<string, PendingSkillDeletion> } = {
   caps: globalCapsState,
   skills: globalSkills,
   mcpStatus: globalMcpStatus,
   mcpServers: globalMcpServers,
+  skillPending: globalSkillPending,
 }
 
 function subscribe(fn: () => void) {
@@ -156,7 +168,7 @@ function subscribe(fn: () => void) {
 }
 
 function notify() {
-  snapshotCache = { caps: globalCapsState, skills: globalSkills, mcpStatus: globalMcpStatus, mcpServers: globalMcpServers }
+  snapshotCache = { caps: globalCapsState, skills: globalSkills, mcpStatus: globalMcpStatus, mcpServers: globalMcpServers, skillPending: globalSkillPending }
   for (const fn of listeners) fn()
 }
 
@@ -188,6 +200,56 @@ export async function refreshSkills(sessionId: string): Promise<void> {
   } catch {
     // keep last known catalog on transient failures
   }
+}
+
+/**
+ * Read pending peer deletions for skills. This is the same per-item read the
+ * Sync section uses, surfaced on the page the skill actually lives on so the
+ * operator sees "deleted on <peer> · Apply / Keep" without opening Sync.
+ */
+export async function refreshSkillPending(): Promise<void> {
+  try {
+    const res = await fetch('/api/connections/sync.pending', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        method: 'connections/sync.pending',
+        rpcId: `sync-pending-caps-${Date.now()}`,
+        payload: { args: { request: {} } },
+      }),
+    })
+    if (!res.ok) return
+    const json = await res.json() as { result?: { ok?: boolean; value?: readonly PendingSkillDeletion[] } }
+    const rows = json.result?.ok === true && Array.isArray(json.result.value) ? json.result.value : []
+    const next = new Map<string, PendingSkillDeletion>()
+    for (const row of rows) {
+      if (row !== null && typeof row === 'object' && row.category === 'skills' && typeof row.itemId === 'string') next.set(row.itemId, row)
+    }
+    globalSkillPending = next
+    notify()
+  } catch {
+    // keep the last known set on a transient failure
+  }
+}
+
+/** Apply or Keep one pending skill deletion from the Skills page. */
+async function settleSkillDeletion(method: 'connections/sync.applyDeletion' | 'connections/sync.keepDeletion', pending: PendingSkillDeletion): Promise<void> {
+  try {
+    await fetch(`/api/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        method,
+        rpcId: `sync-settle-${Date.now()}`,
+        payload: { args: { request: { deviceId: pending.deviceId, id: pending.id } } },
+      }),
+    })
+  } catch {
+    // the next poll re-surfaces an unresolved row
+  }
+  await refreshSkillPending()
 }
 
 /** Re-read MCP heartbeat + server catalog from settings.describe (cheap, periodic while drawer open). */
@@ -557,12 +619,13 @@ export function CapabilitiesView(props: CapabilitiesViewProps): React.ReactNode 
   const sessionId = props.scope?.sessionId ?? ''
   React.useEffect(() => {
     if (props.visible && sessionId) void refreshSkills(sessionId)
-    if (props.visible) void refreshMcpStatus()
+    if (props.visible) { void refreshMcpStatus(); void refreshSkillPending() }
   }, [props.visible, sessionId])
   React.useEffect(() => {
     if (!props.visible) return
     const iv = window.setInterval(() => { void refreshMcpStatus() }, 15_000)
-    return () => { window.clearInterval(iv) }
+    const pendingIv = window.setInterval(() => { void refreshSkillPending() }, 4_000)
+    return () => { window.clearInterval(iv); window.clearInterval(pendingIv) }
   }, [props.visible])
 
   /** Parse the optional headers textarea into a flat string map (undefined when blank). */
@@ -717,6 +780,7 @@ export function CapabilitiesView(props: CapabilitiesViewProps): React.ReactNode 
               }
             }
             const removable = kind === 'mcp' && view.mcpServers[item.id] !== undefined
+            const pendingSkill = kind === 'skill' ? view.skillPending.get(item.id) : undefined
 
             return (
               <div
@@ -776,6 +840,35 @@ export function CapabilitiesView(props: CapabilitiesViewProps): React.ReactNode 
                     </div>
                   )}
                 </div>
+                {pendingSkill !== undefined && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0, marginRight: '6px' }}>
+                    <span title={pendingSkill.reason === undefined ? 'Deleted on the paired device' : `Deleted on the paired device (${pendingSkill.reason})`} style={{ fontSize: '9.5px', color: '#fbbf24', whiteSpace: 'nowrap' }}>
+                      deleted on peer
+                    </span>
+                    <button
+                      type="button"
+                      style={{
+                        minHeight: '24px', padding: '0 8px', borderRadius: '6px',
+                        background: 'rgba(251, 191, 36, 0.14)', border: '1px solid rgba(251, 191, 36, 0.4)',
+                        color: '#fbbf24', fontSize: '10px', cursor: 'pointer',
+                      }}
+                      onClick={() => { void settleSkillDeletion('connections/sync.applyDeletion', pendingSkill).then(() => { if (sessionId) return refreshSkills(sessionId) }) }}
+                    >
+                      Apply
+                    </button>
+                    <button
+                      type="button"
+                      style={{
+                        minHeight: '24px', padding: '0 8px', borderRadius: '6px',
+                        background: 'rgba(255, 255, 255, 0.04)', border: '1px solid rgba(255, 255, 255, 0.12)',
+                        color: '#cbd5e1', fontSize: '10px', cursor: 'pointer',
+                      }}
+                      onClick={() => { void settleSkillDeletion('connections/sync.keepDeletion', pendingSkill) }}
+                    >
+                      Keep
+                    </button>
+                  </div>
+                )}
                 {confirmRemove === item.id ? (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
                     <span style={{ fontSize: '10px', color: '#e5716f', whiteSpace: 'nowrap' }}>Remove?</span>

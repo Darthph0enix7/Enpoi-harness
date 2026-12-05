@@ -36,6 +36,9 @@ function pair(deviceId: string, name: string, overrides: Partial<ConnectionsSync
     deviceId,
     name,
     modes: matrix({ skills: 'both' }),
+    peerModes: matrix(),
+    effective: Object.fromEntries(CATEGORIES.map(category => [category, 'off'])) as Record<ConnectionsSyncCategory, 'off'>,
+    autoApplyDeletions: false,
     withKeys: false,
     withGrants: false,
     pins: [],
@@ -57,6 +60,7 @@ function setup(overrides: Partial<ConnectionsSyncState> = {}) {
     pending: [],
     pins: [],
     log: [],
+    report: null,
     phase: 'loading',
     busy: false,
     notice: null,
@@ -179,5 +183,36 @@ describe('sync card', () => {
     expect(summary.closest('details')?.hasAttribute('open')).toBe(false)
     fireEvent.click(summary)
     expect(screen.getByText('pushed skills')).toBeTruthy()
+  })
+})
+
+describe('keys warning accessibility', () => {
+  it('renders a focusable info button with a tooltip before keys are enabled', () => {
+    setup({ phase: 'ready', status: status([pair('device-b', 'serverlocal')]) })
+    const info = screen.getByRole('button', { name: en.syncKeysInfoLabel })
+    expect(info.getAttribute('aria-describedby')).toBeTruthy()
+    expect(info.getAttribute('aria-expanded')).toBe('false')
+    const tipId = info.getAttribute('aria-describedby')!
+    const tip = document.getElementById(tipId)
+    expect(tip).toBeTruthy()
+    expect(tip!.getAttribute('role')).toBe('tooltip')
+    expect(tip!.hidden).toBe(true)
+    // Keyboard/pointer focus both open it; it is not a decorative aria-hidden icon.
+    fireEvent.focus(info)
+    expect(document.getElementById(tipId)!.hidden).toBe(false)
+    expect(document.getElementById(tipId)!.textContent).toContain(en.syncKeysWarning)
+  })
+
+  it('renders the peer mode and effective flow on each category row', () => {
+    setup({
+      phase: 'ready',
+      status: status([pair('device-b', 'serverlocal', {
+        peerModes: matrix({ skills: 'send' }),
+        effective: Object.fromEntries(CATEGORIES.map(category => [category, category === 'skills' ? 'receive' : 'off'])) as never,
+      })]),
+    })
+    expect(screen.getByText(en.syncPeerMode.replace('{mode}', en.syncModeSend))).toBeTruthy()
+    const flowLabels = screen.getAllByText(en.syncFlowReceive)
+    expect(flowLabels.length).toBeGreaterThan(0)
   })
 })
