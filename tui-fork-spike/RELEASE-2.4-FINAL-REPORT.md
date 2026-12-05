@@ -3,8 +3,8 @@
 Branch: `enpoi/release-2.4` (worktree `/data/enpoi-merge-20261127/work/release/wt-r24`)
 Base: `1a01e6e049` · Node 24.22.3 / pnpm 11.28.5 · no Oracle.
 Artifact: `/data/enpoi-merge-20261127/work/release/dsh-harness-0.2.3-enpoi.2.4-linux-x64.tar.gz`
-**sha256 `6dbee5a07a138f173c6de9ff6b6b22db514c7059f5abcbeb3b4e4bc64e27c5c1`**
-(+ `.sha256`). Screenshots: `tui-fork-spike/RELEASE-2.4-FINAL-EVIDENCE/`.
+**sha256 `8c0310192b4cacce15e71d4d327c21bd88a8c8724ebc541df1285493d7d2eff5`**
+(rebuilt after the Sync polish; see that section). (+ `.sha256`). Screenshots: `tui-fork-spike/RELEASE-2.4-FINAL-EVIDENCE/`.
 
 Nothing was pushed to `stable` or `beta`. All hosts, installs, units, state, and
 ports were scratch; a PATH `systemctl` wrapper refused `dsh-web.service` and
@@ -100,8 +100,8 @@ Tailscale row reads `Served`.
 
 Pairing: A invite → B join → A accept via the CLI bindings (the same Host
 methods the Web sheet calls). A and B list each other. `paired-1440-dark.png`.
-Sync: `sync-1440-dark.png` shows the compact 15-category matrix, keys/grants
-toggles, pins, conflicts, pending deletions, last-sync, and log.
+Sync: the earlier `sync-1440-dark.png` predates the Sync polish below; the
+polished card is captured in `sync-polish-*.png`.
 
 Real A→B skill sync on the installed artifact: A `home/skills/sync-proof/SKILL.md`
 arrived at B after A `skills=both` and B `skills=receive`; both state files
@@ -168,9 +168,8 @@ Scratch install C used the **published `dsh-harness-0.2.3-enpoi.2.3` tarball**
    failed. Fixed: a parameterless method now sends `args: {}`. The earlier
    two-host integration suite used the direct engine seam, so it had hidden this.
 3. **Sync direction is per side.** Setting A to `send`/`both` does nothing until
-   B sets `receive`/`both`; the default is off on both devices. The UI helper text
-   says “everything defaults to off” but not that both sides must agree. Consider
-   naming the pair direction explicitly.
+   B sets `receive`/`both`; the default is off on both devices. The Sync polish
+   now states the two-sided gate in the card helper line.
 4. **Unreachable served MagicDNS.** A fake/edge serve origin has no route from the
    process, so `reachable:false`; the primary row is still the MagicDNS URL by
    design. The old `afterRestart` hint leaked onto unreachable tailnet IP rows;
@@ -189,3 +188,66 @@ Scratch install C used the **published `dsh-harness-0.2.3-enpoi.2.3` tarball**
 9. **Scratch ports:** the two-host integration suite cannot run while a scratch
    Host holds 3197/3198; the combined gate run hit `EADDRINUSE` once and passed
    when the hosts were stopped.
+
+## Sync polish
+
+The Sync seat was rebuilt to the same card language as **This device** and
+**Paired devices**: one 14px card title, 13px rows, 12px meta, 16px card
+padding, and no native selects. Behaviour and every `connections.sync.*` wire
+call are unchanged; only the presentation, its locale copy, and the jsdom
+coverage changed.
+
+- **One card.** A single helper line states the two-sided gate: a category only
+  flows when the sending device sets **Send** or **Both** and the receiving
+  device sets **Receive** or **Both**. Device-local pins are still never sent.
+- **Per pair.** The header carries the device name, last-sync time, a
+  `Sync now` icon button, a **Keys** switch whose tooltip is the existing
+  nested-encryption warning, and a **Grants** switch. Under it are all 15
+  categories as dense rows: label · `Off / Send / Receive / Both`
+  `SegmentedControl` · pin-count chip.
+- **Pins.** A chip appears only when that category has device-local pins; it
+  expands the item-id list inline with `Unpin`.
+- **Several pairs** collapse, first expanded; a single pair is always open.
+- **Issues.** Conflicts and Pending deletions render only when non-empty, as
+  compact rows (`item · category · from device` plus
+  `Keep mine / Take theirs / Keep both`, or `Apply / Keep`). When both are empty
+  the card shows one muted `Everything in sync.` line.
+- **Activity.** The log is a collapsed `Activity (n)` disclosure, last 50 rows
+  in 11px monospace. With no pairs the whole card is one muted
+  `No paired devices yet.` line.
+- **Responsive.** At a container width ≤460px (390px phone) each row becomes
+  label-over-control, the direction control goes full width, and issue actions
+  wrap under their item. The card keeps its 16px padding and tokens at both
+  1440 and 390.
+
+New locale keys (`syncFlowHint`, `syncWithKeys`, `syncWithGrants`,
+`syncModeOff/Send/Receive/Both`, `syncMatrix`, `syncPinsCount`,
+`syncAllClear`, `syncActivity`) are translated in all eight shipped locales.
+
+Gates: `pnpm run typecheck` **5/5**; `pnpm run build:official` **10/10**
+(415 client artifacts); profile plugins **39/39**; mounted-package and
+profile-template checks PASS; the nine new jsdom sync cases pass and the
+package suite is **387/387**. The artifact was rebuilt CI-style (branding,
+vendored TUI, profile plugins, prune, pruned-tree smoke boot) and repacked:
+
+`dsh-harness-0.2.3-enpoi.2.4-linux-x64.tar.gz`
+sha256 `8c0310192b4cacce15e71d4d327c21bd88a8c8724ebc541df1285493d7d2eff5`
+(432 MiB / 452,240,244 B), chosen over the pre-polish artifact.
+
+Proof was a fresh artifact install A `127.0.0.1:3197` / B `127.0.0.2:3198`
+with separate scratch homes, the local feed (`DSH_GITHUB_URL` +
+`DSH_RELEASE_TAG`), and a PATH `systemctl` wrapper that refused
+`dsh-web.service` and `enpoi-worker.service`. A invite → B join → A accept
+(the running Host drained the queued accept). A third scratch home with no
+`connections/` seeded the empty state. `skills=both` on both sides plus one
+skill edited on each side produced one real conflict; deleting a second skill
+on B and syncing A produced one real pending deletion. Screenshots are from
+the installed artifact (stock theme, so the light palette is legible; the
+shipped Liquid Glass skin is dark-only).
+
+| State | 1440 dark | 1440 light | 390 dark |
+|---|---|---|---|
+| empty (no pairs) | `sync-polish-empty-1440-dark.png` | `sync-polish-empty-1440-light.png` | `sync-polish-empty-390-dark.png` |
+| paired, modes set, pin chip | `sync-polish-paired-1440-dark.png` | `sync-polish-paired-1440-light.png` | `sync-polish-paired-390-dark.png` |
+| one conflict + one pending | `sync-polish-conflicts-1440-dark.png` | `sync-polish-conflicts-1440-light.png` | `sync-polish-conflicts-390-dark.png` |
+| same + Activity expanded | `sync-polish-activity-1440-dark.png` | `sync-polish-activity-1440-light.png` | `sync-polish-activity-390-dark.png` |
