@@ -41,8 +41,16 @@ const DEVICE_FIELDS: ReadonlySet<string> = new Set([
   'port', 'host', 'hostname', 'baseUrl', 'bind',
 ])
 
-/** Provider credential-routing state that must never hash as provider content. */
-const PROVIDER_LOCAL_FIELDS: ReadonlySet<string> = new Set(['pool', 'credentialRef'])
+/**
+ * Provider state that must never hash as provider content.
+ *
+ * `pool`/`credentialRef` are credential routing (the `provider-keys` category
+ * owns secrets). `models` is the *live fetched catalog*: it is re-fetched per
+ * device and carries per-device fields (e.g. `reasoningEfforts`), so it churns
+ * even when the operator changed nothing. Provider identity is the portable
+ * endpoint config; the catalog is refreshed locally after apply.
+ */
+const PROVIDER_LOCAL_FIELDS: ReadonlySet<string> = new Set(['pool', 'credentialRef', 'models'])
 
 /** MCP annotations the engine adds while projecting; never part of identity. */
 const MCP_LOCAL_FIELDS: ReadonlySet<string> = new Set([
