@@ -97,6 +97,40 @@ export function pairOnline(pair: ConnectionsPair, now = Date.now()): boolean {
   return pair.lastSeen !== undefined && now - pair.lastSeen < 10 * 60_000
 }
 
+/** Transport family of one endpoint URL, normalized for the pair row. */
+export type PairTransportKind = 'tailnet' | 'lan' | 'loopback' | 'last-known' | 'none'
+
+function transportOf(kind: string): PairTransportKind {
+  return kind === 'tailnet' || kind === 'lan' || kind === 'loopback' || kind === 'last-known' ? kind : 'last-known'
+}
+
+/**
+ * The endpoint the pair currently uses: the first reachable one the health
+ * probe found, else the best-ranked endpoint (endpoints are already ranked).
+ */
+export function activeTransport(pair: ConnectionsPair): { kind: PairTransportKind; url: string } | undefined {
+  const reach = pair.reachability ?? {}
+  const reachable = pair.endpoints.find(endpoint => reach[endpoint.url] === true)
+  const chosen = reachable ?? pair.endpoints[0]
+  return chosen === undefined ? undefined : { kind: transportOf(chosen.kind), url: chosen.url }
+}
+
+/** Locale key naming one transport family. */
+export function transportKey(kind: PairTransportKind):
+  'transportTailscale' | 'transportLan' | 'transportLoopback' | 'transportLastKnown' | 'transportNone' {
+  if (kind === 'tailnet') return 'transportTailscale'
+  if (kind === 'lan') return 'transportLan'
+  if (kind === 'loopback') return 'transportLoopback'
+  if (kind === 'last-known') return 'transportLastKnown'
+  return 'transportNone'
+}
+
+/** Locale key for an arbitrary endpoint kind string. */
+export function transportKeyOf(kind: string):
+  'transportTailscale' | 'transportLan' | 'transportLoopback' | 'transportLastKnown' | 'transportNone' {
+  return transportKey(transportOf(kind))
+}
+
 /** `m:ss` countdown for a future epoch, clamped at zero. */
 export function countdown(expiresAt: number, now = Date.now()): string {
   const total = Math.max(0, Math.ceil((expiresAt - now) / 1000))

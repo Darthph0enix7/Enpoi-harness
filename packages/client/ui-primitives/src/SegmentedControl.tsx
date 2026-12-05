@@ -6,7 +6,7 @@
 // element the owner renders for that mode and points back at the tab with
 // `aria-labelledby`.
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { CSSProperties, KeyboardEvent } from 'react'
 import clsx from 'clsx'
 import css from './SegmentedControl.module.css'
@@ -81,7 +81,36 @@ export function SegmentedControl<Value extends string>({
   className?: string | undefined
 }) {
   const list = useRef<HTMLDivElement>(null)
+  const pill = useRef<HTMLSpanElement>(null)
   const selected = options.findIndex(option => option.value === value)
+
+  // Tracks are content-sized when labels differ, so the indicator is placed on
+  // the measured selected tab rather than an arithmetic slice of the track.
+  // The CSS arithmetic stays as the first-paint/SSR fallback; jsdom reports a
+  // zero rect, which leaves it in place.
+  useLayoutEffect(() => {
+    const root = list.current
+    const indicator = pill.current
+    if (root === null || indicator === null) return
+    const place = (): void => {
+      const active = root.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
+      if (active === null) return
+      const controlRect = root.getBoundingClientRect()
+      const tabRect = active.getBoundingClientRect()
+      if (tabRect.width <= 0 || controlRect.width <= 0) return
+      indicator.style.left = `${String(tabRect.left - controlRect.left)}px`
+      indicator.style.width = `${String(tabRect.width)}px`
+      indicator.style.transform = 'none'
+    }
+    place()
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(place)
+    observer?.observe(root)
+    window.addEventListener('resize', place)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', place)
+    }
+  }, [value, options.length])
 
   // A walk key reports the next value and the owner re-renders with it; the
   // keyboard then follows the selection so the roving tabindex stays usable.
@@ -113,7 +142,7 @@ export function SegmentedControl<Value extends string>({
       className={clsx(css.control, className)}
       style={indicator}
     >
-      <span aria-hidden="true" className={css.indicator} />
+      <span aria-hidden="true" ref={pill} className={css.indicator} />
       {options.map((option) => {
         const active = option.value === value
         return (

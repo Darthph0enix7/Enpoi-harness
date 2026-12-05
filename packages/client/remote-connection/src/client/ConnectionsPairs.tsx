@@ -9,7 +9,7 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ConnectionsPair, ConnectionsPairsFace, ConnectionsPairsState } from './connections-controller.ts'
 import { ConnectionsCopyButton } from './ConnectionsCopyButton.tsx'
-import { countdown, pairOnline, shortFingerprint } from './connections-ui.ts'
+import { activeTransport, countdown, pairOnline, shortFingerprint, transportKey, transportKeyOf } from './connections-ui.ts'
 import { useConnectionsClock } from './use-connections-clock.ts'
 import card from './ConnectionsPage.module.css'
 
@@ -18,15 +18,16 @@ type Props = InjectFace<ConnectionsPairsFace> & PropsLocale<'connections'>
 type PairTab = 'show' | 'enter'
 
 /** Poll cadence while the panel is mounted so pending joins surface promptly. */
-const PAIRS_POLL_MS = 15_000
+const PAIRS_POLL_MS = 5_000
 
 /**
  * Render paired devices as compact rows and pair through one sheet with a
  * "Show code" / "Enter code" switch.
  */
 export function ConnectionsPairs(props: Props) {
-  const { t, usePairs, load, invite, join, remove, rename, rekey, dismiss, setPageVisible } = props
+  const { t, usePairs, load, invite, join, accept, deny, remove, rename, rekey, dismiss, setPageVisible } = props
   const state = usePairs(value => value)
+  const pendingNow = useConnectionsClock(state.pending.length > 0)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [tab, setTab] = useState<PairTab>('show')
   const [joinCode, setJoinCode] = useState('')
@@ -82,6 +83,25 @@ export function ConnectionsPairs(props: Props) {
       <Button variant="ghost" size="sm" onClick={dismiss}>{t('dismiss')}</Button>
     </p>}
 
+    {state.pending.length > 0 && <div className={card.pendingBanner} role="region" aria-label={t('pending')}>
+      <span className={card.pendingName}>{t('pending')}</span>
+      {state.pending.map(request => <div className={card.pendingRow} key={request.requestId}>
+        <div className={card.pendingText}>
+          <div className={card.pendingName}>{t('pendingDetail', {
+            name: request.deviceName,
+            fingerprint: shortFingerprint(request.fingerprint),
+          })}</div>
+          <span className={card.pairSeen}>{t('pendingExpires', { time: countdown(request.expiresAt, pendingNow) })}</span>
+        </div>
+        <div className={card.pendingActions}>
+          <Button variant="primary" size="sm" disabled={state.busy}
+            onClick={() => { accept(request.requestId) }}>{t('accept')}</Button>
+          <Button variant="outline" size="sm" disabled={state.busy}
+            onClick={() => { deny(request.requestId) }}>{t('deny')}</Button>
+        </div>
+      </div>)}
+    </div>}
+
     {state.phase !== 'loading' && state.pairs.length === 0 && <p className={card.muted}>{t('noPairs')}</p>}
     {state.pairs.length > 0 && <ul className={card.pairList} aria-label={t('paired')}>
       {state.pairs.map(pair => <PairRow key={pair.deviceId} pair={pair} t={t} busy={state.busy}
@@ -117,7 +137,7 @@ export function ConnectionsPairs(props: Props) {
   </section>
 }
 
-/** One row: status dot, name, short fingerprint, last seen, and the ⋯ menu. */
+/** One row: status dot, name, short fingerprint, active transport, and the ⋯ menu. */
 function PairRow({ pair, t, busy, onRename, onRekey, onRemove }: {
   pair: ConnectionsPair
   t: Props['t']
@@ -127,6 +147,8 @@ function PairRow({ pair, t, busy, onRename, onRekey, onRemove }: {
   onRemove: () => void
 }) {
   const online = pairOnline(pair)
+  const active = activeTransport(pair)
+  const [details, setDetails] = useState(false)
   return <li className={card.pairRow}>
     <StateDot state={online ? 'done' : 'warning'} size={12} />
     <div className={card.pairIdentity}>
@@ -136,16 +158,34 @@ function PairRow({ pair, t, busy, onRename, onRekey, onRemove }: {
         <span className={card.pairSeen}>
           {pair.lastSeen === undefined ? t('neverSeen') : t('lastSeen', { time: new Date(pair.lastSeen).toLocaleString() })}
         </span>
+        <span className={card.transportTag}>{t(transportKey(active?.kind ?? 'none'))}</span>
       </span>
     </div>
-    <PairMenu t={t} busy={busy} onRename={onRename} onRekey={onRekey} onRemove={onRemove} />
+    <PairMenu t={t} busy={busy} details={details}
+      onDetails={() => { setDetails(value => !value) }}
+      onRename={onRename} onRekey={onRekey} onRemove={onRemove} />
+    {details && <ul className={card.endpointStatusList} aria-label={t('endpointDetails')}>
+      {pair.endpoints.map((endpoint) => {
+        const reach = pair.reachability?.[endpoint.url]
+        return <li className={card.endpointStatusRow} key={endpoint.url}>
+          <StateDot state={reach === true ? 'done' : reach === false ? 'warning' : 'idle'} size={8} />
+          <span className={card.endpointStatusKind}>{t(transportKeyOf(endpoint.kind))}</span>
+          <code className={card.endpointStatusUrl} title={endpoint.url}>{endpoint.url}</code>
+          <span className={card.endpointStatusState}>
+            {reach === true ? t('endpointReachable') : reach === false ? t('endpointUnreachable') : t('transportNone')}
+          </span>
+        </li>
+      })}
+    </ul>}
   </li>
 }
 
 /** Anchored ⋯ menu for one paired row. */
-function PairMenu({ t, busy, onRename, onRekey, onRemove }: {
+function PairMenu({ t, busy, details, onDetails, onRename, onRekey, onRemove }: {
   t: Props['t']
   busy: boolean
+  details: boolean
+  onDetails: () => void
   onRename: () => void
   onRekey: () => void
   onRemove: () => void
@@ -171,14 +211,17 @@ function PairMenu({ t, busy, onRename, onRekey, onRemove }: {
     align="end"
     onClose={() => { setOpen(false) }}
     items={[
-      { id: 'rename', label: t('rename') },
+      { id: 'details', label: details ? t('dismiss') : t('endpointDetails') },
       { type: 'separator', id: 'sep' },
+      { id: 'rename', label: t('rename') },
+      { type: 'separator', id: 'sep2' },
       { id: 'rekey', label: t('rekey'), disabled: busy },
       { id: 'remove', label: t('remove'), danger: true, disabled: busy },
     ]}
     onSelect={(id) => {
       setOpen(false)
-      if (id === 'rename') onRename()
+      if (id === 'details') onDetails()
+      else if (id === 'rename') onRename()
       else if (id === 'rekey') onRekey()
       else if (id === 'remove') onRemove()
     }}
@@ -224,13 +267,15 @@ function PairSheet({
     {tab === 'show' && <div className={card.sheetSection}>
       <p className={card.muted}>{t('showCodeHelp')}</p>
       {state.invite !== null && !expired ? <>
-        <div className={card.qrFrame}>
-          <QRCodeSVG value={state.invite} size={184} marginSize={2} level="M" role="img"
-            aria-label={t('pairCodeTitle')} title={t('pairCodeTitle')} />
+        <div className={card.qrStage}>
+          <div className={card.qrFrame}>
+            <QRCodeSVG value={state.invite} size={184} marginSize={2} level="M" role="img"
+              aria-label={t('pairCodeTitle')} title={t('pairCodeTitle')} />
+          </div>
+          {expiresAt !== null && <p className={card.countdown} role="timer">
+            {t('pairCodeExpires', { time: countdown(expiresAt, now) })}
+          </p>}
         </div>
-        {expiresAt !== null && <p className={card.countdown} role="timer">
-          {t('pairCodeExpires', { time: countdown(expiresAt, now) })}
-        </p>}
         <div className={card.sheetUrlRow}>
           <code className={card.code} title={state.invite}>{state.invite}</code>
           <ConnectionsCopyButton text={state.invite} label={t('copyCode')} copiedLabel={t('codeCopied')} />

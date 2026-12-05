@@ -101,7 +101,7 @@ export async function apply(ctx: Context): Promise<void> {
       link.invalidate()
       if (address !== null) void link.load()
     }), 'remote-connection: login address')
-    scope.on('connection/reset', () => { void controller.reconnect() })
+    scope.on('connection/reset', () => { void controller.reconnect(); device.onConnectionReset() })
     scope.slots.inject('settings.section', () => scope.slots.register({
       name: 'settings.section', id: 'connections', order: 25,
       label: () => t('connectionsTitle'),
@@ -165,18 +165,51 @@ function lazySync(resolve: () => ConnectionsSyncApi | undefined): ConnectionsSyn
 /** Resolve the `connections` namespace on each call; the remotes assembly may mount it after this package. */
 function lazyConnections(resolve: () => ConnectionsApi | undefined): ConnectionsApi {
   const unavailable = { ok: false as const, error: { code: 'connections/unavailable', message: 'Connections is not available from this Host.' } }
+  // The pairs panel already talks to the gateway over this exact envelope.
+  // Using it here too means a client assembly that never mounts the typed
+  // namespace still renders the switch and status instead of an error card.
+  const viaHttp = async (endpoint: string, args: Record<string, unknown>): Promise<unknown> => {
+    if (typeof fetch !== 'function' || typeof document === 'undefined') return unavailable
+    try {
+      const url = new URL(`api/${endpoint}`, document.baseURI)
+      const response = await fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'client-request',
+          rpcId: globalThis.crypto.randomUUID(),
+          method: endpoint,
+          payload: { args },
+        }),
+      })
+      if (!response.ok) return unavailable
+      const body = await response.json() as { result?: unknown }
+      return body.result ?? unavailable
+    } catch {
+      return unavailable
+    }
+  }
+  const call = async (
+    endpoint: string,
+    args: Record<string, unknown>,
+    run: (api: ConnectionsApi) => Promise<unknown>,
+  ): Promise<unknown> => {
+    try {
+      const api = resolve()
+      if (api !== undefined) {
+        const result = await run(api) as { ok?: boolean; error?: { code?: string } }
+        if (result?.ok !== false || result.error?.code !== 'connections/unavailable') return result
+      }
+    } catch {
+      // The typed namespace failed; the HTTP seam is the fallback.
+    }
+    return await viaHttp(endpoint, args)
+  }
   return {
-    status: async () => {
-      try {
-        const api = resolve()
-        return api === undefined ? unavailable as never : await api.status()
-      } catch { return unavailable as never }
-    },
-    setRemote: async (enabled: boolean) => {
-      try {
-        const api = resolve()
-        return api === undefined ? unavailable as never : await api.setRemote(enabled)
-      } catch { return unavailable as never }
-    },
+    status: async () => await call('connections/status', {}, api => api.status()) as never,
+    setRemote: async (enabled: boolean) =>
+      await call('connections/setRemote', { enabled }, api => api.setRemote(enabled)) as never,
   }
 }
