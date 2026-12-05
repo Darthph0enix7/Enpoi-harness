@@ -140,7 +140,16 @@ export class ConnectionsService extends TypertRemoteService {
    * @returns true when `connections.remote.enabled` is set.
    */
   isRemoteEnabled(): boolean {
-    return this.config.remote?.enabled === true
+    // `remote.enabled` is a Schemastery `volatile()` field, so the resolved
+    // value is a `Volatile<boolean>` wrapper, not the boolean itself. Reading
+    // it with `=== true` silently reported off on every boot (the live 2.4
+    // bug). Accept both the wrapper and a plain boolean.
+    const raw = this.config.remote?.enabled as unknown
+    const value = typeof raw === 'object' && raw !== null
+      && typeof (raw as { get?: unknown }).get === 'function'
+      ? (raw as { get: () => unknown }).get()
+      : raw
+    return value === true
   }
 
   /**
@@ -560,22 +569,32 @@ export class ConnectionsService extends TypertRemoteService {
     })?.url
   }
 
-  /** Detached managed restart; the caller returns before the process drops. */
+  /**
+   * Request a managed restart through the same safe path updates use: a
+   * detached `dsh restart --after-turn` marker that the Web service consumes
+   * once every live session is idle. The caller returns immediately, the
+   * listener is re-read at boot, and the browser reconnects without a login.
+   */
   private async restartHost(): Promise<void> {
     const bin = process.argv[1]
-    if (bin === undefined) return
+    if (bin === undefined) {
+      this.restarting = false
+      return
+    }
     await new Promise<void>((resolve) => {
-      try {
-        const child = spawn(process.execPath, [bin, 'restart', '--now'], {
-          detached: true,
-          stdio: 'ignore',
-          env: process.env,
-        })
-        child.unref()
-      } catch {
-        // Non-managed installs keep `restartRequired` set; the UI says so.
-      }
-      resolve()
+      const child = spawn(process.execPath, [bin, 'restart', '--after-turn', '--session', 'host', '--wait-all', '--max-wait', '60', '--profile', 'web'], {
+        detached: true,
+        stdio: 'ignore',
+        env: process.env,
+      })
+      let settled = false
+      const done = (): void => { if (!settled) { settled = true; resolve() } }
+      child.once('error', done)
+      child.once('exit', done)
+      child.unref()
+      // A process that cannot write the marker (unmanaged checkout) would
+      // otherwise leave the switch stuck on "restarting".
+      setTimeout(() => { done(); this.restarting = false }, 8_000).unref?.()
     })
   }
 }

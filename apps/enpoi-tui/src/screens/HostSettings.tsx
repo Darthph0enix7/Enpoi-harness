@@ -1105,10 +1105,14 @@ export function HostSettings({
       const online = pair.reachability === undefined
         ? pair.lastSeen !== undefined && Date.now() - pair.lastSeen < 10 * 60_000
         : Object.values(pair.reachability).some(Boolean)
+      const active = pair.endpoints.find(endpoint => pair.reachability?.[endpoint.url] === true) ?? pair.endpoints[0]
+      const transport = active?.kind === 'tailnet' ? 'Tailscale' : active?.kind === 'lan' ? 'LAN'
+        : active?.kind === 'loopback' ? 'local' : active === undefined ? 'no transport' : 'last known'
+      const endpointStatus = pair.endpoints.map(endpoint => `${endpoint.kind}:${pair.reachability?.[endpoint.url] === true ? 'up' : pair.reachability?.[endpoint.url] === false ? 'down' : '?'}`).join(' ')
       rows.push({
         id: `conn-pair:${pair.deviceId}`,
         label: pair.name,
-        detail: `${online ? 'online' : 'offline'} · fp=${shortFingerprint(pair.fingerprint)} · ${pair.lastSeen === undefined ? 'never seen' : new Date(pair.lastSeen).toLocaleString()}`,
+        detail: `${online ? 'online' : 'offline'} · ${transport} · fp=${shortFingerprint(pair.fingerprint)} · ${pair.lastSeen === undefined ? 'never seen' : new Date(pair.lastSeen).toLocaleString()}${endpointStatus === '' ? '' : ` · ${endpointStatus}`}`,
         tone: online ? 'success' as const : 'subtle' as const,
         activate: () => {
           ask(`Remove ${pair.name}?`, () => {

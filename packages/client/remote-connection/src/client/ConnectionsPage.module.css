@@ -22,6 +22,28 @@
   border: 0.5px solid var(--dsw-alias-settings-card-stroke);
   border-radius: var(--dsw-radius-xl);
   background: var(--dsw-alias-settings-card-fill);
+  position: relative;
+}
+
+/* Blocks interaction while a UI-requested restart drains and reloads. */
+.restartOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px;
+  border-radius: var(--dsw-radius-xl);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 88%, transparent);
+  backdrop-filter: blur(2px);
+}
+
+.restartOverlayText {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
 }
 
 .cardHeader {
@@ -306,6 +328,7 @@
   padding: 8px 4px;
   border-top: 0.5px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-sm);
+  flex-wrap: wrap;
 }
 
 .pairRow:first-child {
@@ -362,6 +385,56 @@
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
+}
+
+/* The transport a paired device is currently using (Tailscale / LAN / local). */
+.transportTag {
+  flex: none;
+  padding: 0 6px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-interactive-bg-hover);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* Per-endpoint status expanded from the row's ⋯ menu. */
+.endpointStatusList {
+  flex-basis: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 4px 0 2px;
+  list-style: none;
+  border-top: 0.5px dashed var(--dsw-alias-border-l2);
+}
+
+.endpointStatusRow {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.endpointStatusKind {
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.endpointStatusUrl {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--dsw-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.endpointStatusState {
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
 }
 
 /* ── Sheets ────────────────────────────────────────────────────────────── */

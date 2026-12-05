@@ -69,6 +69,10 @@ async function device(root: string, name: string): Promise<Device> {
 
 async function handle(self: Device, req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
+    if (req.url === '/api/connections/pair/ping' && req.method === 'GET') {
+      respond(res, 200, { ok: true })
+      return
+    }
     if (req.url === '/api/connections/pair/request' && req.method === 'POST') {
       const body = JSON.parse(await readBody(req)) as unknown
       respond(res, 200, { ok: true, value: await self.store.handleJoin(body) })
@@ -179,6 +183,51 @@ describe('two-device pairing over plain HTTP', () => {
     // A revokes B locally: B's inbound token stops working immediately.
     await a.store.removePair(bIdentity.deviceId)
     await expect(fromB.invoke('echo', { pairId: aIdentity.deviceId, text: 'after revoke' })).rejects.toThrow()
+  })
+
+  it('fails over past an unreachable endpoint without hitting its own loopback', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-connections-int-'))
+    roots.push(root)
+    const a = await device(root, 'a')
+    const b = await device(root, 'b')
+    // Rank order puts the dead tailnet endpoint first; B must fall through to
+    // the live LAN one. B's own loopback would answer "unknown invite", so it
+    // is only tried last and never mistaken for "code used".
+    const invite = await a.store.createInvite([
+      { url: 'http://127.0.0.1:1', kind: 'tailnet' },
+      { url: a.endpoint, kind: 'lan' },
+      { url: 'http://127.0.0.1:2', kind: 'loopback' },
+    ])
+    const request = await b.store.join(invite.token, [{ url: b.endpoint, kind: 'lan' }])
+    expect(request.endpoint).toBe(a.endpoint)
+    expect(a.store.listPending().map(entry => entry.requestId)).toContain(request.requestId)
+    const accepted = await a.store.answerJoin(request.requestId, true)
+    expect(accepted?.deviceId).toBe(b.store.identity().deviceId)
+    const poll = await b.store.pollJoin(request.endpoint, request.requestId, request.pollToken)
+    expect(poll.status).toBe('accepted')
+  })
+
+  it('retrying the same code returns the pending request instead of "already used"', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-connections-int-'))
+    roots.push(root)
+    const a = await device(root, 'a')
+    const b = await device(root, 'b')
+    const invite = await a.store.createInvite([{ url: a.endpoint, kind: 'lan' }])
+    const first = await b.store.join(invite.token, [{ url: b.endpoint, kind: 'lan' }])
+    // Same device retries while the request is pending: idempotent on both
+    // sides, one pending row, same request id.
+    const second = await b.store.join(invite.token, [{ url: b.endpoint, kind: 'lan' }])
+    expect(second.requestId).toBe(first.requestId)
+    expect(second.endpoint).toBe(first.endpoint)
+    expect(a.store.listPending()).toHaveLength(1)
+
+    // A third device presenting the same code is refused, not queued.
+    const c = await device(root, 'c')
+    await expect(c.store.join(invite.token, [{ url: c.endpoint, kind: 'lan' }])).rejects.toThrow()
+    expect(a.store.listPending()).toHaveLength(1)
+
+    await a.store.answerJoin(first.requestId, true)
+    expect((await b.store.pollJoin(first.endpoint, first.requestId, first.pollToken)).status).toBe('accepted')
   })
 
   it('keeps pair entries when the fleet pairing file is regenerated', async () => {

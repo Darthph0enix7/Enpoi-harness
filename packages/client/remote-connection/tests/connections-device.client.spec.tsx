@@ -29,7 +29,7 @@ const status: ConnectionsStatusView = {
 }
 
 function renderCard(overrides: Partial<RemoteConnectionState> = {}, statusOverrides: Partial<ConnectionsStatusView> = {}) {
-  const connections = createSnapshotStore({ status: { ...status, ...statusOverrides }, phase: 'ready' as const, pendingRemote: false })
+  const connections = createSnapshotStore({ status: { ...status, ...statusOverrides }, phase: 'ready' as const, pendingRemote: false, restartRequested: false })
   const remote = createSnapshotStore<RemoteConnectionState>({
     deployment: { url: 'http://127.0.0.1:3193/', availability: 'available', loginUrlAllowed: true, ticket: 'none', pollIntervalMs: 1000 },
     phase: 'ready', ticket: null, error: null, remainingSeconds: 0, retainDetails: false, ...overrides,

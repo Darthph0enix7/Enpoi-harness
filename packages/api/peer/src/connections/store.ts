@@ -23,6 +23,7 @@ import {
   derivePairSecrets,
   encodeInvite,
   fingerprint,
+  rankEndpoints,
   signWithIdentity,
   verifyWithIdentity,
   type PairSecrets,
@@ -229,8 +230,24 @@ export class PairStore {
     expiresAt: number
     hostName: string
     hostFingerprint: string
+    /** Base URL that actually accepted the join (for the poll loop). */
+    endpoint: string
   }> {
     const invite = this.inspectInvite(token)
+    // Retrying the same code before the pending request settles must be a
+    // no-op on this side: reuse the recorded request instead of minting a
+    // second one (the inviter treats the code as single-use once presented).
+    const existing = Object.values(this.loadJoinDocument().joins).find(record => record.invite.nonce === invite.nonce)
+    if (existing !== undefined) {
+      return {
+        requestId: existing.requestId,
+        pollToken: existing.pollToken,
+        expiresAt: existing.invite.expiresAt,
+        hostName: invite.deviceName,
+        hostFingerprint: invite.fingerprint,
+        endpoint: existing.endpoint,
+      }
+    }
     const identity = this.identity()
     const advertised = endpoints ?? await this.currentEndpoints()
     const requestId = randomUUID()
@@ -248,36 +265,53 @@ export class PairStore {
       endpoints: advertised,
       proof: { nonce: proofNonce, signature: signWithIdentity(identity.keys, proofData) },
     }
-    const endpoint = invite.endpoints[0]
-    if (endpoint === undefined) throw new Error('pairing invite carries no endpoint')
-    const response = await this.fetchImpl(`${endpoint.url.replace(/\/$/u, '')}/api/connections/pair/request`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    })
-    const parsed = await responseJson(response)
-    if (response.status !== 200 || parsed.ok !== true) {
-      throw new Error(typeof parsed.error === 'string' ? parsed.error : `pairing request refused (HTTP ${String(response.status)})`)
+    const candidates = rankEndpoints(invite.endpoints)
+    if (candidates.length === 0) throw new Error('pairing invite carries no endpoint')
+    // Try every advertised transport in rank order. Loopback is last: on a
+    // device that is not the inviter it can be this machine's own Host, which
+    // would answer "unknown invite" — that refusal means "wrong host", not
+    // "code used", so it never stops the other candidates from being tried.
+    const attempted: string[] = []
+    for (const endpoint of candidates) {
+      attempted.push(endpoint.url)
+      let response: Response
+      try {
+        response = await this.fetchImpl(`${endpoint.url.replace(/\/$/u, '')}/api/connections/pair/request`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+      } catch {
+        continue
+      }
+      const parsed = await responseJson(response)
+      if (response.status !== 200 || parsed.ok !== true) {
+        const message = typeof parsed.error === 'string' ? parsed.error : `pairing request refused (HTTP ${String(response.status)})`
+        if (endpoint.kind === 'loopback') continue
+        throw new Error(message)
+      }
+      const value = parsed.value as { requestId?: unknown; pollToken?: unknown; expiresAt?: unknown }
+      if (typeof value.requestId !== 'string' || typeof value.pollToken !== 'string' || typeof value.expiresAt !== 'number') {
+        throw new Error('pairing response is malformed')
+      }
+      this.rememberInvite(value.requestId, invite)
+      await this.persistJoin({
+        requestId: value.requestId,
+        pollToken: value.pollToken,
+        endpoint: endpoint.url,
+        invite,
+        createdAt: this.now(),
+      })
+      return {
+        requestId: value.requestId,
+        pollToken: value.pollToken,
+        expiresAt: value.expiresAt,
+        hostName: invite.deviceName,
+        hostFingerprint: invite.fingerprint,
+        endpoint: endpoint.url,
+      }
     }
-    const value = parsed.value as { requestId?: unknown; pollToken?: unknown; expiresAt?: unknown }
-    if (typeof value.requestId !== 'string' || typeof value.pollToken !== 'string' || typeof value.expiresAt !== 'number') {
-      throw new Error('pairing response is malformed')
-    }
-    this.rememberInvite(value.requestId, invite)
-    await this.persistJoin({
-      requestId: value.requestId,
-      pollToken: value.pollToken,
-      endpoint: endpoint.url,
-      invite,
-      createdAt: this.now(),
-    })
-    return {
-      requestId: value.requestId,
-      pollToken: value.pollToken,
-      expiresAt: value.expiresAt,
-      hostName: invite.deviceName,
-      hostFingerprint: invite.fingerprint,
-    }
+    throw new Error(`could not reach ${invite.deviceName} at any advertised address (tried ${attempted.join(', ')})`)
   }
 
   /**
@@ -344,15 +378,24 @@ export class PairStore {
     const result = await this.mutate((document) => {
       const invite = document.invites.find(candidate => candidate.nonce === request.inviteNonce)
       if (invite === undefined) throw new Error('pairing invite is unknown or already used')
-      if (invite.usedAt !== undefined) throw new Error('pairing invite is already used')
       if (invite.expiresAt <= this.now()) throw new Error('pairing invite has expired')
       if (request.deviceId === invite.deviceId) throw new Error('cannot pair a device with itself')
       const proofData = joinProofData(invite.nonce, request.deviceId, request.requestId, request.proof.nonce)
       if (!verifyWithIdentity(request.publicKeys.ed25519, proofData, request.proof.signature)) {
         throw new Error('pairing proof does not verify')
       }
-      // A second join with the same nonce before acceptance is a refusal: the
-      // code is single-use from the moment it is presented, not only on accept.
+      // Idempotent until the request settles: a retry with the same code from
+      // the same device returns the existing pending (or accepted) request
+      // instead of failing with "already used".
+      const existing = document.pending.find(entry => entry.inviteNonce === invite.nonce
+        && entry.deviceId === request.deviceId
+        && (entry.status === 'pending' || entry.status === 'accepted'))
+      if (existing !== undefined) {
+        return { requestId: existing.requestId, pollToken: existing.pollToken, expiresAt: existing.expiresAt }
+      }
+      if (invite.usedAt !== undefined) throw new Error('pairing invite is already used')
+      // A different device presenting a code that already has a live request
+      // is refused; the code is single-use from the moment it is presented.
       if (document.pending.some(entry => entry.inviteNonce === invite.nonce && entry.status === 'pending')) {
         throw new Error('pairing invite already has a pending request')
       }
@@ -528,7 +571,11 @@ export class PairStore {
     await this.mutate((document) => {
       const meta = document.meta[deviceId]
       if (meta === undefined) return
-      meta.lastSeen = this.now()
+      // Last-seen advances only while at least one endpoint answers; an
+      // unreachable peer keeps its previous timestamp instead of pretending
+      // to be fresh.
+      const reachable = reachability === undefined ? true : Object.values(reachability).some(Boolean)
+      if (reachable) meta.lastSeen = this.now()
       if (reachability !== undefined) meta.reachability = { ...reachability }
     })
   }

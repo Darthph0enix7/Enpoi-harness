@@ -30,6 +30,7 @@ export function ConnectionsDeviceCard(props: ConnectionsDeviceCardProps) {
   const status = useConnections(state => state.status)
   const phase = useConnections(state => state.phase)
   const pendingRemote = useConnections(state => state.pendingRemote)
+  const restartRequested = useConnections(state => state.restartRequested)
   const deployment = useRemoteConnection(state => state.deployment)
   const [confirming, setConfirming] = useState<boolean | null>(null)
   const [sheetOpen, setSheetOpen] = useState(false)
@@ -43,7 +44,7 @@ export function ConnectionsDeviceCard(props: ConnectionsDeviceCardProps) {
   }, [reloadConnections])
 
   const usable = status !== null
-  const busy = pendingRemote || phase === 'setting'
+  const busy = pendingRemote || restartRequested || phase === 'setting'
   const reach = status === null ? 'local' : connectionReach(status)
   const served = status?.tailscale.served === true
   const servedAddress = status?.addresses.find(address => address.kind === 'tailnet-dns')
@@ -73,6 +74,10 @@ export function ConnectionsDeviceCard(props: ConnectionsDeviceCardProps) {
 
   return <>
     <section className={css.card} aria-label={t('deviceTitle')}>
+      {restartRequested && <div className={css.restartOverlay} role="alertdialog" aria-modal="true" aria-label={t('restarting')}>
+        <StateDot state="ongoing" />
+        <span className={css.restartOverlayText}>{t('restarting')}</span>
+      </div>}
       <header className={css.cardHeader}>
         <div className={css.titleRow}>
           <h3 className={css.cardTitle}>{t('deviceTitle')}</h3>
@@ -215,7 +220,10 @@ function QrSheet({
   const headingId = useId()
   const reachable = status === null ? [] : status.addresses.filter(address => address.reachable)
   const pool = reachable.length > 0 ? reachable : (status?.addresses ?? [])
-  const selected = pool.find(address => address.url === selectedUrl) ?? bestAddress(status ?? EMPTY_STATUS()) ?? pool[0]
+  // The picker's value must be one of `pool`; a primary MagicDNS row that is
+  // not in the reachable pool would leave every tab unselected and slide the
+  // indicator off its track (the 2.4 "Show QR" misalignment).
+  const selected = pool.find(address => address.url === selectedUrl) ?? pool[0] ?? bestAddress(status ?? EMPTY_STATUS())
   const ticket = remote.phase === 'pending' ? remote.ticket : null
   useEffect(() => {
     if (open) setSelectedUrl(initialAddress)

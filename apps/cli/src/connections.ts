@@ -19,6 +19,11 @@ import {
   enqueueConnectionCommand,
 } from '@deepseek-ai/dsh-api-peer'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
+import { probeTailscale } from '@deepseek-ai/dsh-tailscale-probe'
+import { detectLanAddresses } from '@deepseek-ai/dsh-host-connections'
+import { readFileSync } from 'node:fs'
+import { isIP } from 'node:net'
+import { join } from 'node:path'
 
 const HELP = `dsh connections — pair this device with another
 
@@ -63,13 +68,58 @@ function store(): PairStore {
   return new PairStore({ connectionsDir: connectionsDir() })
 }
 
-function endpointFromToken(token: string): string {
-  const payload = decodeInvite(token)
-  const endpoints = Array.isArray(payload.endpoints) ? payload.endpoints : []
-  const first = endpoints.find((item): item is ConnectionEndpoint => item !== null && typeof item === 'object'
-    && typeof (item as ConnectionEndpoint).url === 'string')
-  if (first === undefined) throw new Error('pairing code carries no endpoint')
-  return first.url
+/** The Web port this home last published, or the release default. */
+function webPort(): number {
+  try {
+    const state = JSON.parse(readFileSync(join(connectionsDir(), '..', 'state', 'web-url.json'), 'utf8')) as { port?: unknown }
+    if (typeof state.port === 'number' && Number.isInteger(state.port)) return state.port
+  } catch {
+    // No running Web record; fall back to the shipped default.
+  }
+  return 3080
+}
+
+function hostOf(ip: string): string {
+  return ip.includes(':') ? `[${ip}]` : ip
+}
+
+/**
+ * Build this device's full advertised endpoint list the way the Host's
+ * Connections status does: served MagicDNS HTTPS, tailnet IPs, LAN, loopback.
+ * @param token - optional invite token used only by callers that need its hosts.
+ * @returns ranked endpoints (tailnet, then LAN, then loopback).
+ */
+export async function liveEndpoints(token?: string): Promise<ConnectionEndpoint[]> {
+  const port = webPort()
+  const rows: ConnectionEndpoint[] = []
+  if (token !== undefined) {
+    // An explicit invite (tests / same-host) may name its own addresses.
+    const payload = decodeInvite(token)
+    const carried = Array.isArray(payload.endpoints) ? payload.endpoints : []
+    for (const item of carried) {
+      if (item !== null && typeof item === 'object' && typeof (item as ConnectionEndpoint).url === 'string') {
+        rows.push({ url: (item as ConnectionEndpoint).url, kind: (item as ConnectionEndpoint).kind })
+      }
+    }
+    if (rows.length > 0) return rows
+  }
+  const probe = await probeTailscale({ webPort: port })
+  if (probe.served) {
+    const servePort = probe.httpsPort ?? port
+    if (probe.dnsName !== undefined) {
+      rows.push({ url: `https://${probe.dnsName}${servePort === 443 ? '' : `:${String(servePort)}`}`, kind: 'tailnet' })
+    }
+    for (const ip of probe.ips) {
+      if (isIP(ip) === 0) continue
+      rows.push({ url: `https://${hostOf(ip)}:${String(servePort)}`, kind: 'tailnet' })
+    }
+  }
+  const lan = detectLanAddresses()
+  for (const ip of [...lan.ipv4, ...lan.ipv6]) {
+    rows.push({ url: `http://${hostOf(ip)}:${String(port)}`, kind: 'lan' })
+  }
+  rows.push({ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' })
+  return rows
 }
 
 /**
@@ -93,7 +143,7 @@ export async function runConnections(argv: readonly string[]): Promise<number> {
         const identity = local.identity()
         const pairs = local.listPairs()
         const pending = local.listPending()
-        const endpoints = await local.currentEndpoints()
+        const endpoints = await liveEndpoints()
         out.write(`Device: ${identity.name} (${identity.deviceId})\n`)
         out.write(`Pairings file: ${DEFAULT_PAIRINGS_PATH}\n`)
         out.write(`Endpoints: ${endpoints.length === 0 ? 'none advertised' : endpoints.map(endpoint => endpoint.url).join(', ')}\n`)
@@ -117,7 +167,7 @@ export async function runConnections(argv: readonly string[]): Promise<number> {
         return 0
       }
       case 'invite': {
-        const invite = await local.createInvite()
+        const invite = await local.createInvite(await liveEndpoints())
         out.write(`${invite.token}\n`)
         out.write(`Expires ${new Date(invite.expiresAt).toISOString()} — single use.\n`)
         return 0
@@ -125,12 +175,11 @@ export async function runConnections(argv: readonly string[]): Promise<number> {
       case 'join': {
         const token = rest[0]
         if (token === undefined) throw new Error('join needs a pairing code')
-        const endpoint = endpointFromToken(token)
         const join = await local.join(token)
         out.write(`Asked ${join.hostName} (${join.hostFingerprint}) to pair. Waiting for confirmation…\n`)
         const deadline = Date.now() + Math.max(5_000, join.expiresAt - Date.now())
         while (Date.now() < deadline) {
-          const poll = await local.pollJoin(endpoint, join.requestId, join.pollToken)
+          const poll = await local.pollJoin(join.endpoint, join.requestId, join.pollToken)
           if (poll.status === 'accepted') {
             out.write(`Paired with ${poll.view?.name ?? 'device'} (${poll.view?.deviceId ?? ''}).\n`)
             return 0

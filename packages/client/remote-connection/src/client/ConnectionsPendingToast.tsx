@@ -16,7 +16,7 @@ export function ConnectionsPendingToast({ t, usePairs, load, accept, deny }: Pro
   const pageVisible = usePairs(state => state.pageVisible)
   useEffect(() => {
     load()
-    const timer = setInterval(load, 30_000)
+    const timer = setInterval(load, 10_000)
     return () => { clearInterval(timer) }
   }, [load])
   // The inline banner already carries the request while the page is open.

@@ -32,6 +32,7 @@ import type {
   ConnectionsPairView,
   PendingJoin,
 } from '../types.ts'
+import type { ConnectionsStatus } from '@deepseek-ai/dsh-connections-contract/types'
 import { PairStore, type PairView } from './store.ts'
 import { defaultConnectionsDir, defaultIdentityPath } from './identity.ts'
 import { prepareSealedRequest, isSealedRequest } from './transport.ts'
@@ -70,6 +71,11 @@ export const Config = Schema.object({
   skillsRoot: Schema.string(),
 })
 
+/** How often the advertised endpoint list is re-read from the status seam. */
+const ENDPOINT_REFRESH_MS = 30_000
+/** How often paired endpoints are probed for reachability. */
+const HEALTH_PROBE_INTERVAL_MS = 30_000
+
 /** Host service backing the `connections` Remote namespace. */
 export class ConnectionsService extends TypertRemoteService {
   /** The filesystem pair store. */
@@ -80,6 +86,7 @@ export class ConnectionsService extends TypertRemoteService {
   private advertised: readonly ConnectionEndpoint[] | undefined
   private readonly requests = new Map<string, number[]>()
   private syncEngine: ConnectionsSyncEngine | undefined
+  private probing = false
 
   /**
    * @param ctx - owning Host context.
@@ -92,7 +99,7 @@ export class ConnectionsService extends TypertRemoteService {
       connectionsDir: config.connectionsDir ?? defaultConnectionsDir(),
       identityPath: config.identityPath ?? defaultIdentityPath(),
       pairsDir: config.pairsDir ?? join(config.connectionsDir ?? defaultConnectionsDir(), 'pairs'),
-      endpoints: () => this.advertisedEndpoints(),
+      endpoints: async () => await this.refreshAdvertised(false),
       emit: (event) => {
         this.publish(event)
         if (event.type === 'pair-accepted' && event.deviceId !== undefined) {
@@ -125,6 +132,24 @@ export class ConnectionsService extends TypertRemoteService {
       ctx, 'credentials/record-updated', ((key: string) => { this.syncEngine?.onCredentialUpdated(String(key)) }) as never,
     )
     ctx.effect(() => () => { this.syncEngine?.dispose() }, 'connections: sync engine')
+    // Keep the advertised endpoint list fresh: the Phase-1 status seam owns
+    // Tailscale/LAN discovery, and a served/unserved change reaches paired
+    // devices without a restart on the next sweep. (The status emitter also
+    // bumps `updatedAt` every probe, so subscribing to its change event here
+    // would re-enter the probe; the timer and on-demand reads are the seam.)
+    ctx.effect(() => {
+      void this.refreshAdvertised(true)
+      const timer = setInterval(() => { void this.refreshAdvertised(true) }, ENDPOINT_REFRESH_MS)
+      timer.unref?.()
+      return () => clearInterval(timer)
+    }, 'connections: advertised endpoints')
+    // Bounded reachability probe per pair, so the UI can name the transport in
+    // use and mark every endpoint without waiting for a manual sync.
+    ctx.effect(() => {
+      const timer = setInterval(() => { void this.probePairs() }, HEALTH_PROBE_INTERVAL_MS)
+      timer.unref?.()
+      return () => clearInterval(timer)
+    }, 'connections: pair health')
   }
 
   /** The selective-sync engine (state, merge, peer serving). */
@@ -137,9 +162,83 @@ export class ConnectionsService extends TypertRemoteService {
   advertisedEndpoints(): readonly ConnectionEndpoint[] {
     if (this.advertised !== undefined) return this.advertised
     const urls = this.config.endpoints ?? []
-    if (urls.length > 0) return urls.map(url => ({ url, kind: kindOf(url) }))
+    if (urls.length > 0) return urls.map(url => ({ url: stripSlash(url), kind: kindOf(url) }))
     const env = process.env.DSH_CONNECTIONS_ENDPOINTS?.split(',').map(value => value.trim()).filter(Boolean) ?? []
-    return env.map(url => ({ url, kind: kindOf(url) }))
+    return env.map(url => ({ url: stripSlash(url), kind: kindOf(url) }))
+  }
+
+  /**
+   * Read the Phase-1 status seam and derive the endpoints a peer can dial.
+   * Status addresses are already ranked (tailnet first, then LAN, then
+   * loopback); loopback stays in the list but ranks last so a same-host join
+   * still works while a remote device skips it automatically.
+   */
+  private async discoverEndpoints(): Promise<readonly ConnectionEndpoint[]> {
+    const phase1 = (this.ctx as unknown as { get(key: string): unknown }).get('connections') as
+      { status?: () => Promise<ConnectionsStatus> } | undefined
+    if (phase1?.status !== undefined) {
+      try {
+        const rows = endpointsFromStatus(await phase1.status())
+        if (rows.length > 0) return rows
+      } catch {
+        // Fall through to the static config/environment list.
+      }
+    }
+    return this.advertisedEndpoints()
+  }
+
+  /**
+   * Refresh {@link advertised} from the live status. When the list changes and
+   * `announce` is set, every paired device is told over its sealed channel.
+   * @param announce - push a change to paired devices.
+   * @returns the current endpoint list.
+   */
+  async refreshAdvertised(announce: boolean): Promise<readonly ConnectionEndpoint[]> {
+    const next = await this.discoverEndpoints()
+    const changed = this.advertised === undefined || JSON.stringify(next) !== JSON.stringify(this.advertised)
+    this.advertised = next
+    if (changed && announce) {
+      for (const pair of this.store.listPairs()) {
+        const secret = this.store.secretFor(pair.deviceId)
+        if (secret === undefined) continue
+        try { await this.notifyEndpoints(pair, secret.sealKey) } catch { /* the peer keeps its last list */ }
+      }
+      this.publish({ type: 'endpoints-updated' })
+    }
+    return next
+  }
+
+  /** Probe every paired endpoint and record per-URL reachability. */
+  private async probePairs(): Promise<void> {
+    if (this.probing) return
+    const pairs = this.store.listPairs()
+    if (pairs.length === 0) return
+    this.probing = true
+    try {
+      for (const pair of pairs) {
+        const reachability: Record<string, boolean> = {}
+        for (const endpoint of rankEndpoints(pair.endpoints)) {
+          reachability[endpoint.url] = await this.pingEndpoint(endpoint.url)
+        }
+        await this.store.recordSeen(pair.deviceId, reachability)
+      }
+    } finally {
+      this.probing = false
+    }
+    this.publish({ type: 'pair-status' })
+  }
+
+  /** One bounded liveness read against a peer's anonymous ping route. */
+  private async pingEndpoint(url: string): Promise<boolean> {
+    try {
+      const response = await fetch(`${stripSlash(url)}/api/connections/pair/ping`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(4_000),
+      })
+      return response.ok
+    } catch {
+      return false
+    }
   }
 
   private publish(event: ConnectionsEvent): void {
@@ -193,9 +292,41 @@ export class ConnectionsService extends TypertRemoteService {
     expiresAt: number
     hostName: string
     hostFingerprint: string
+    endpoint: string
   }> {
     if (typeof request.token !== 'string') throw new RemoteError('gateway/bad-request', 'join requires a token', {})
-    return await this.store.join(request.token, request.endpoints)
+    const result = await this.store.join(request.token, request.endpoints)
+    // The joiner has no UI loop of its own: settle the request here and write
+    // the pair the moment the other device accepts, so both sides list each
+    // other without a manual refresh.
+    void this.pollJoinUntilSettled(result)
+    return result
+  }
+
+  /** Poll one accepted/denied request in the background; emits the outcome. */
+  private async pollJoinUntilSettled(join: {
+    requestId: string
+    pollToken: string
+    expiresAt: number
+    endpoint: string
+  }): Promise<void> {
+    const deadline = Math.min(join.expiresAt, Date.now() + 120_000)
+    while (Date.now() < deadline) {
+      await new Promise<void>((resolve) => { setTimeout(resolve, 2_000).unref?.() })
+      try {
+        const result = await this.store.pollJoin(join.endpoint, join.requestId, join.pollToken)
+        if (result.status === 'pending') continue
+        this.publish({
+          type: result.status === 'accepted' ? 'pair-accepted' : `join-${result.status}`,
+          requestId: join.requestId,
+          ...result.view === undefined ? {} : { deviceId: result.view.deviceId },
+        })
+        if (result.status === 'accepted' && result.view !== undefined) this.syncEngine?.onPairAccepted(result.view.deviceId)
+        return
+      } catch {
+        // The host may still be restarting; keep trying until the deadline.
+      }
+    }
   }
 
   /** Poll one join; callers repeat until the status settles. */
@@ -306,25 +437,43 @@ export class ConnectionsService extends TypertRemoteService {
   }
 
   private async notifyEndpoints(view: PairView, sealKey: string): Promise<boolean> {
-    const endpoint = view.endpoints[0]?.url
-    if (endpoint === undefined) return false
     const identity = this.store.identity()
-    const path = '/api/connections/pair/update'
-    const body = seal(
-      sealKey,
-      JSON.stringify({ endpoints: this.advertisedEndpoints() }),
-      requestAad('POST', path, identity.deviceId),
-    )
-    const response = await fetch(`${endpoint.replace(/\/$/u, '')}${path}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-enpoi-pair-id': identity.deviceId,
-        'x-enpoi-pair-sealed': '1',
-      },
-      body: JSON.stringify(body),
+    return await this.postSealed(view, '/api/connections/pair/update', identity.deviceId, sealKey, {
+      endpoints: this.advertisedEndpoints(),
     })
-    return response.ok
+  }
+
+  /**
+   * POST one sealed control message to a peer, trying its reachable endpoints
+   * in rank order. Endpoint changes are announced this way; a single
+   * unreachable served MagicDNS name must not stop the LAN/loopback route.
+   */
+  private async postSealed(
+    view: PairView | undefined,
+    path: string,
+    identityId: string,
+    sealKey: string,
+    payload: unknown,
+  ): Promise<boolean> {
+    if (view === undefined) return false
+    const ranked = [...rankEndpoints(view.endpoints, view.reachability)]
+    // No probe snapshot yet: try every advertised endpoint in kind order.
+    if (ranked.length === 0) ranked.push(...rankEndpoints(view.endpoints))
+    if (ranked.length === 0) return false
+    const body = JSON.stringify(seal(sealKey, JSON.stringify(payload), requestAad('POST', path, identityId)))
+    for (const endpoint of ranked) {
+      try {
+        const response = await fetch(`${endpoint.url.replace(/\/$/u, '')}${path}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-enpoi-pair-id': identityId, 'x-enpoi-pair-sealed': '1' },
+          body,
+        })
+        if (response.ok) return true
+      } catch {
+        // Try the next transport.
+      }
+    }
+    return false
   }
 
   /** Live pair events for Web/TUI. */
@@ -360,16 +509,7 @@ export class ConnectionsService extends TypertRemoteService {
     next: { sealKey: string; outboundToken: string; inboundToken: string },
   ): Promise<boolean> {
     const view = this.store.listPairs().find(pair => pair.deviceId === deviceId)
-    const endpoint = view?.endpoints[0]?.url
-    if (endpoint === undefined) return false
-    const path = '/api/connections/pair/rekey'
-    const body = seal(oldSealKey, JSON.stringify(next), requestAad('POST', path, deviceId))
-    const response = await fetch(`${endpoint.replace(/\/$/u, '')}/api/connections/pair/rekey`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-enpoi-pair-id': deviceId, 'x-enpoi-pair-sealed': '1' },
-      body: JSON.stringify(body),
-    })
-    return response.ok
+    return await this.postSealed(view, '/api/connections/pair/rekey', deviceId, oldSealKey, next)
   }
 
   /**
@@ -461,11 +601,21 @@ export class ConnectionsService extends TypertRemoteService {
   private async route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://dsh.internal')
     const suffix = url.pathname.slice('/api/connections/pair'.length)
-    if (!this.admit(req.socket.remoteAddress ?? 'unknown')) {
+    // Only the invite-bearing request is a nonce oracle worth limiting. Polls
+    // carry a private token, health pings are harmless, and the joiner polls
+    // every couple of seconds — a 10/min cap on those stalls a legitimate pair.
+    if (suffix === '/request' && !this.admit(req.socket.remoteAddress ?? 'unknown')) {
       respond(res, 429, { ok: false, error: 'too many pairing requests' })
       return
     }
     try {
+      // Unauthenticated liveness read used by a peer's endpoint health probe.
+      // It answers before any invite/pair state is touched, so a reachable
+      // address can be labelled without proving a pair.
+      if (req.method === 'GET' && suffix === '/ping') {
+        respond(res, 200, { ok: true })
+        return
+      }
       if (req.method === 'POST' && suffix === '/request') {
         const body = await readJson(req)
         const value = await this.store.handleJoin(body)
@@ -552,6 +702,31 @@ function isEndpoint(value: unknown): value is ConnectionEndpoint {
   return value !== null && typeof value === 'object' && typeof (value as ConnectionEndpoint).url === 'string'
 }
 
+/**
+ * Project the Phase-1 status addresses into failover endpoints. Reachable
+ * rows only; the status seam already ranks tailnet → LAN → loopback.
+ */
+function endpointsFromStatus(status: ConnectionsStatus): readonly ConnectionEndpoint[] {
+  const rows: ConnectionEndpoint[] = []
+  for (const address of status.addresses) {
+    // A served MagicDNS name is advertised even when this process cannot
+    // resolve it: the peer on the tailnet is the one that must reach it. Other
+    // unreachable rows are dropped.
+    if (address.reachable === false && address.kind !== 'tailnet-dns') continue
+    const kind = address.kind === 'tailnet-dns' || address.kind === 'tailnet-ip'
+      ? 'tailnet'
+      : address.kind === 'lan'
+        ? 'lan'
+        : address.kind === 'loopback' ? 'loopback' : 'last-known'
+    rows.push({ url: stripSlash(address.url), kind })
+  }
+  return rankEndpoints(rows)
+}
+
+function stripSlash(url: string): string {
+  return url.replace(/\/+$/u, '')
+}
+
 function kindOf(url: string): ConnectionEndpoint['kind'] {
   if (/^https:\/\//u.test(url)) return 'tailnet'
   try {
@@ -564,7 +739,12 @@ function kindOf(url: string): ConnectionEndpoint['kind'] {
 }
 
 function toView(view: PairView): ConnectionsPairView {
-  return { ...view, endpoints: rankEndpoints(view.endpoints, view.reachability) }
+  // The UI lists every advertised endpoint with its reachability, so a failed
+  // probe must not erase it. Reachable rows lead, then the rest keep kind order.
+  const ordered = rankEndpoints(view.endpoints)
+  const reachable = ordered.filter(endpoint => view.reachability?.[endpoint.url] === true)
+  const rest = ordered.filter(endpoint => view.reachability?.[endpoint.url] !== true)
+  return { ...view, endpoints: [...reachable, ...rest] }
 }
 
 function fingerprintOf(x25519: string, ed25519: string): string {

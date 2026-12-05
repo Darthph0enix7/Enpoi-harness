@@ -15,6 +15,8 @@ export interface ConnectionsState {
   phase: 'loading' | 'ready' | 'error' | 'setting'
   /** The remote switch click is in flight; the Host may restart to apply it. */
   pendingRemote: boolean
+  /** A UI-requested restart is in progress; the page reloads when the Host is back. */
+  restartRequested: boolean
 }
 
 /** Registration-side state and actions for the device card. */
@@ -28,12 +30,22 @@ export interface ConnectionsFace {
 
 /** Polls the status while the page is open and owns the switch write. */
 export class ConnectionsController {
-  readonly store = createSnapshotStore<ConnectionsState>({ status: null, phase: 'loading', pendingRemote: false })
+  readonly store = createSnapshotStore<ConnectionsState>({ status: null, phase: 'loading', pendingRemote: false, restartRequested: false })
   private timer: ReturnType<typeof setInterval> | undefined
   private live = true
+  /** Session marker so a reload survives the restart and is consumed once. */
+  private readonly restartKey = 'dsh.connections.restart-requested'
 
-  /** @param remote - generated `connections` namespace methods. */
-  constructor(private readonly remote: Pick<ConnectionsApi, 'status' | 'setRemote'>, readonly pairsAvailable = false) {}
+  /**
+   * @param remote - generated `connections` namespace methods.
+   * @param pairsAvailable - whether `connections.pairs` is served.
+   * @param reload - page reload seam; defaults to `window.location.reload()`.
+   */
+  constructor(
+    private readonly remote: Pick<ConnectionsApi, 'status' | 'setRemote'>,
+    readonly pairsAvailable = false,
+    private readonly reload: () => void = defaultReload,
+  ) {}
 
   /** Begin periodic reads; the Host also probes Tailscale every 30 s. */
   start(): void {
@@ -91,10 +103,42 @@ export class ConnectionsController {
         state.status = result.value
         state.phase = 'ready'
         state.pendingRemote = false
+        // The Host re-reads the listener at boot, so a changed setting means a
+        // restart is coming. Mark it so the reconnect reloads the page.
+        if (result.value.remote.restartRequired || result.value.remote.restarting) state.restartRequested = true
       })
+      if (this.store.getSnapshot().restartRequested) this.markRestart()
     } catch {
       if (!this.live) return
       this.store.update((state) => { state.pendingRemote = false })
+    }
+  }
+
+  /** Reload once the Host is back after a UI-requested restart. */
+  onConnectionReset(): void {
+    if (!this.tookRestartMarker()) return
+    this.store.update((state) => { state.restartRequested = false })
+    this.reload()
+  }
+
+  private markRestart(): void {
+    try { globalThis.sessionStorage?.setItem(this.restartKey, '1') } catch { /* private mode */ }
+    // If the Host cannot actually restart (an unmanaged checkout), stop
+    // claiming it will and fall back to the honest "restart required" notice.
+    setTimeout(() => {
+      if (!this.live) return
+      try { globalThis.sessionStorage?.removeItem(this.restartKey) } catch { /* private mode */ }
+      this.store.update((state) => { state.restartRequested = false })
+    }, 120_000)
+  }
+
+  private tookRestartMarker(): boolean {
+    try {
+      if (globalThis.sessionStorage?.getItem(this.restartKey) !== '1') return false
+      globalThis.sessionStorage.removeItem(this.restartKey)
+      return true
+    } catch {
+      return false
     }
   }
 }
@@ -318,4 +362,9 @@ export class ConnectionsPairsController {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** Default reload: a clean re-boot of the authenticated page after a restart. */
+function defaultReload(): void {
+  if (typeof window !== 'undefined') window.location.reload()
 }
