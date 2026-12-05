@@ -25,7 +25,7 @@ var __runInitializers = (array, flags, self, value) => {
   return value;
 };
 var __decorateElement = (array, flags, name2, decorators, target, extra) => {
-  var fn, it, done, ctx, access, k = flags & 7, s = !!(flags & 8), p = !!(flags & 16);
+  var fn, it, done, ctx, access2, k = flags & 7, s = !!(flags & 8), p = !!(flags & 16);
   var j = k > 3 ? array.length + 1 : k ? s ? 1 : 2 : 0, key = __decoratorStrings[k + 5];
   var initializers = k > 3 && (array[j - 1] = []), extraInitializers = array[j] || (array[j] = []);
   var desc = k && (!p && !s && (target = target.prototype), k < 5 && (k > 3 || !p) && __getOwnPropDesc(k < 4 ? target : { get [name2]() {
@@ -37,9 +37,9 @@ var __decorateElement = (array, flags, name2, decorators, target, extra) => {
   for (var i = decorators.length - 1; i >= 0; i--) {
     ctx = __decoratorContext(k, name2, done = {}, array[3], extraInitializers);
     if (k) {
-      ctx.static = s, ctx.private = p, access = ctx.access = { has: p ? (x) => __privateIn(target, x) : (x) => name2 in x };
-      if (k ^ 3) access.get = p ? (x) => (k ^ 1 ? __privateGet : __privateMethod)(x, target, k ^ 4 ? extra : desc.get) : (x) => x[name2];
-      if (k > 2) access.set = p ? (x, y) => __privateSet(x, target, y, k ^ 4 ? extra : desc.set) : (x, y) => x[name2] = y;
+      ctx.static = s, ctx.private = p, access2 = ctx.access = { has: p ? (x) => __privateIn(target, x) : (x) => name2 in x };
+      if (k ^ 3) access2.get = p ? (x) => (k ^ 1 ? __privateGet : __privateMethod)(x, target, k ^ 4 ? extra : desc.get) : (x) => x[name2];
+      if (k > 2) access2.set = p ? (x, y) => __privateSet(x, target, y, k ^ 4 ? extra : desc.set) : (x, y) => x[name2] = y;
     }
     it = (0, decorators[i])(k ? k < 4 ? p ? extra : desc[key] : k > 4 ? void 0 : { get: desc.get, set: desc.set } : target, ctx), done._ = 1;
     if (k ^ 4 || it === void 0) __expectFn(it) && (k > 4 ? initializers.unshift(it) : k ? p ? extra = it : desc[key] = it : target = it);
@@ -133,7 +133,8 @@ init_errors();
 init_errors();
 import Schema from "@deepseek-ai/schemastery";
 import { join, dirname, basename, resolve, isAbsolute, relative } from "node:path";
-import { mkdir, rename, stat, writeFile, rm, open, readFile, readdir } from "node:fs/promises";
+import { homedir } from "node:os";
+import { mkdir, rename, stat, writeFile, rm, open, readFile, readdir, access } from "node:fs/promises";
 import { randomUUID, createHash } from "node:crypto";
 import { dshHomePath } from "@deepseek-ai/dsh-home-paths";
 import { isSkillName } from "@deepseek-ai/dsh-skill";
@@ -193,7 +194,9 @@ async function backupBytes(bytes) {
 }
 var Config = Schema.object({
   /** Skills directory the `skills.*` routes manage. Defaults to `$DSH_HOME/skills`. */
-  skillsDir: Schema.string()
+  skillsDir: Schema.string(),
+  /** Operator agent skills directory. Defaults to `~/.agents/skills`. */
+  agentsSkillsDir: Schema.string()
 });
 var PROTECTED_SKILL_NAMES = /* @__PURE__ */ new Set([
   "tier1-workflow",
@@ -205,6 +208,22 @@ var SKILL_FILE_NAME = "SKILL.md";
 function resolveSkillsRoot(config) {
   if (typeof config.skillsDir === "string" && config.skillsDir !== "") return resolve(config.skillsDir);
   return dshHomePath("skills");
+}
+function resolveSkillsRoots(config) {
+  const agents = typeof config.agentsSkillsDir === "string" && config.agentsSkillsDir !== "" ? resolve(config.agentsSkillsDir) : join(homedir(), ".agents", "skills");
+  return { user: resolveSkillsRoot(config), agents };
+}
+function isInside(parent, child) {
+  const rel = relative(parent, child);
+  return rel === "" || !rel.startsWith("..") && !isAbsolute(rel);
+}
+async function directoryExists(path) {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 function requireSkillName(payload) {
   const name2 = requireString(payload, "name");
@@ -536,7 +555,7 @@ async function readSkillEntry(path, entry, rootPath, format) {
   if (parsed.name === void 0 || !isSkillName(parsed.name) || parsed.description === void 0 || parsed.description === "") return void 0;
   return { entry, name: parsed.name, description: parsed.description, mcp: parsed.mcp ?? [], path, rootPath, format };
 }
-async function listSkillEntries(root) {
+async function listSkillEntries(root, source = "profile") {
   let dirents;
   try {
     dirents = await readdir(root, { withFileTypes: true });
@@ -551,7 +570,7 @@ async function listSkillEntries(root) {
       const entry = await readSkillEntry(join(root, dirent.name, SKILL_FILE_NAME), dirent.name, join(root, dirent.name), "directory");
       if (entry !== void 0 && !seen.has(entry.name)) {
         seen.add(entry.name);
-        entries.push(entry);
+        entries.push({ ...entry, source, root, deletable: !isProtectedSkill(entry), syncable: true });
       }
     } else if (dirent.isFile() && dirent.name.endsWith(".md")) {
       const stem = dirent.name.slice(0, -".md".length);
@@ -560,7 +579,7 @@ async function listSkillEntries(root) {
       const entry = await readSkillEntry(path, stem, path, "file");
       if (entry !== void 0 && !seen.has(entry.name)) {
         seen.add(entry.name);
-        entries.push(entry);
+        entries.push({ ...entry, source, root, deletable: !isProtectedSkill(entry), syncable: true });
       }
     }
   }
@@ -576,6 +595,22 @@ async function findSkillEntry(root, name2) {
     if (entry !== void 0) return entry;
   }
   return (await listSkillEntries(root)).find((entry) => entry.name === name2);
+}
+async function listAllSkillEntries(roots) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const [root, source] of [[roots.user, "profile"], [roots.agents, "agents"]]) {
+    if (!await directoryExists(root)) continue;
+    for (const entry of await listSkillEntries(root, source)) {
+      if (seen.has(entry.name)) continue;
+      seen.add(entry.name);
+      out.push(entry);
+    }
+  }
+  return out.sort((left, right) => left.name.localeCompare(right.name));
+}
+async function findSkillEntryAcross(roots, name2) {
+  return await findSkillEntry(roots.user, name2) ?? await findSkillEntry(roots.agents, name2);
 }
 async function trashSkill(entry) {
   const dest = join(dshHomePath("trash", "skills"), `${Date.now()}-${randomUUID()}-${basename(entry.rootPath)}`);
@@ -985,8 +1020,9 @@ function apply(ctx, config) {
       return { sha256: newSha, mtimeMs: info.mtimeMs, size: bytes.length, backup };
     },
     "skills.list": async (payload) => {
-      const root = resolveSkillsRoot(config);
-      const entries = await listSkillEntries(root);
+      const roots = resolveSkillsRoots(config);
+      const root = roots.user;
+      const entries = await listAllSkillEntries(roots);
       const rows = entries.map((entry) => ({
         name: entry.name,
         entry: entry.entry,
@@ -994,25 +1030,34 @@ function apply(ctx, config) {
         mcp: entry.mcp,
         path: entry.path,
         format: entry.format,
-        source: isProtectedSkill(entry) ? "default" : "profile",
+        source: isProtectedSkill(entry) ? "default" : entry.source ?? "profile",
         protected: isProtectedSkill(entry),
-        editable: !isProtectedSkill(entry)
+        editable: !isProtectedSkill(entry),
+        deletable: !isProtectedSkill(entry),
+        syncable: true,
+        root: entry.root
       }));
       const record = payload;
       const sessionId = typeof record?.sessionId === "string" && record.sessionId !== "" ? record.sessionId : void 0;
       const registry = await readRegistrySkills(ctx, sessionId);
       const known = new Set(rows.flatMap((row) => [row.name, row.entry]));
-      const registryRows = registry.skills.filter((skill) => !known.has(skill.name)).map((skill) => ({
-        name: skill.name,
-        entry: skill.name,
-        description: skill.description,
-        mcp: [],
-        ...skill.path === void 0 ? {} : { path: skill.path },
-        format: "file",
-        source: PROTECTED_SKILL_NAMES.has(skill.name) ? "default" : "registry",
-        protected: PROTECTED_SKILL_NAMES.has(skill.name),
-        editable: false
-      }));
+      const registryRows = registry.skills.filter((skill) => !known.has(skill.name)).map((skill) => {
+        const ownedRoot = skill.path !== void 0 && (isInside(roots.agents, skill.path) ? "agents" : isInside(roots.user, skill.path) ? "profile" : void 0);
+        const shipped = PROTECTED_SKILL_NAMES.has(skill.name);
+        return {
+          name: skill.name,
+          entry: skill.name,
+          description: skill.description,
+          mcp: [],
+          ...skill.path === void 0 ? {} : { path: skill.path },
+          format: "file",
+          source: shipped ? "default" : ownedRoot ?? "registry",
+          protected: shipped,
+          editable: !shipped && ownedRoot !== void 0,
+          deletable: !shipped && ownedRoot !== void 0,
+          syncable: ownedRoot !== void 0
+        };
+      });
       return {
         root,
         skills: [...rows, ...registryRows].sort((left, right) => left.name.localeCompare(right.name)),
@@ -1021,8 +1066,8 @@ function apply(ctx, config) {
     },
     "skills.read": async (payload) => {
       const name2 = requireSkillName(payload);
-      const root = resolveSkillsRoot(config);
-      const entry = await findSkillEntry(root, name2);
+      const roots = resolveSkillsRoots(config);
+      const entry = await findSkillEntryAcross(roots, name2);
       if (entry === void 0) {
         throw new FsOpsError("not-found", `skill "${name2}" does not exist`, 404);
       }
@@ -1037,8 +1082,11 @@ function apply(ctx, config) {
         content,
         path: entry.path,
         format: entry.format,
-        source: isProtectedSkill(entry) ? "default" : "profile",
-        protected: isProtectedSkill(entry)
+        source: isProtectedSkill(entry) ? "default" : entry.source ?? "profile",
+        protected: isProtectedSkill(entry),
+        editable: !isProtectedSkill(entry),
+        deletable: !isProtectedSkill(entry),
+        syncable: true
       };
     },
     "skills.create": async (payload) => {
@@ -1080,8 +1128,8 @@ function apply(ctx, config) {
       const description = requireField(payload, "description").trim();
       const body = requireField(payload, "body", true);
       const mcp = readMcpField(payload);
-      const root = resolveSkillsRoot(config);
-      const entry = await findSkillEntry(root, name2);
+      const roots = resolveSkillsRoots(config);
+      const entry = await findSkillEntryAcross(roots, name2);
       if (entry === void 0) {
         throw new FsOpsError("not-found", `skill "${name2}" does not exist`, 404);
       }
@@ -1100,8 +1148,8 @@ function apply(ctx, config) {
     "skills.delete": async (payload) => {
       const name2 = requireSkillName(payload);
       requireUnprotectedSkill(name2, "deleted");
-      const root = resolveSkillsRoot(config);
-      const entry = await findSkillEntry(root, name2);
+      const roots = resolveSkillsRoots(config);
+      const entry = await findSkillEntryAcross(roots, name2);
       if (entry === void 0) {
         throw new FsOpsError("not-found", `skill "${name2}" does not exist`, 404);
       }
@@ -1109,7 +1157,7 @@ function apply(ctx, config) {
         throw new FsOpsError("protected", `skill "${entry.name}" is a shipped default of this profile and cannot be deleted`, 400);
       }
       const dest = await trashSkill(entry);
-      return { name: entry.name, dest };
+      return { name: entry.name, dest, source: entry.source ?? "profile" };
     }
   };
   ctx.effect(() => {
