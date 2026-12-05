@@ -1,8 +1,25 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-05T01:17:04.343Z",
+  "generatedAt": "2026-12-05T16:47:45.881Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.5",
+      "commit": "b187d8e",
+      "releasedAt": "2026-12-05T16:15:58.000Z",
+      "notes": [
+        "docs(release-2.5): pairing blocker fix report, Web-only pairing proofs, artifact sha256",
+        "fix(release-2.5): admit sealed LAN peer calls and clarify CLI accept when the Host is down",
+        "fix(release-2.5): Host-wide persisted pairing, current endpoints, CLI accept over Host RPC",
+        "docs(release-2.5): integration report, gates, artifact sha256, proofs",
+        "fix(release-2.5): pair routes refuse on remote-off for every transport",
+        "feat(release-2.5): remote-connection model, R25 integration fixes",
+        "fix(update): quarantine profile strays, truthful from-version, real failure reason",
+        "fix(connections): real device pairing, transports, LAN switch, safe restart",
+        "fix(update): single stop/swap/start sequence, HMR install hold, lock release, worker adopt",
+        "feat(sidebar,capabilities): one Other group and one continuous drawer"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.4",
       "commit": "c501aac",
@@ -6924,15 +6941,6 @@
       "notes": [
         "fix(update): guard launchd removal against live engine runs; sweep only non-running jobs",
         "fix(update): remove launchd submit jobs when runs rest — stop the macOS relaunch loop"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.94",
-      "commit": "22cf26e",
-      "releasedAt": "2026-10-15T12:37:58.000Z",
-      "notes": [
-        "fix(profile): harden the skin-guard restore (array guard, EEXIST self-heal)",
-        "feat(profile): enpoi-skin-guard — cross-platform frozen-skin restore"
       ]
     }
   ]
