@@ -1,0 +1,104 @@
+  ╭────────────────────────────────────────────────────────────────────────────╮
+  │   Enpoi Harness — System Updater                                           │
+  │   Channel: stable                                                          │
+  ╰────────────────────────────────────────────────────────────────────────────╯
+
+[1/9] environment: existing install under /tmp/opencode/r25/prefix
+  ℹ cleanup: sweeping experimental updater residue…
+  cleanup: no experimental updater residue (0s)
+
+[2/9] source: stable channel archive
+  ℹ resolving the release commit…
+  ✓ release commit resolved (0s)
+  ⏳ Fetching prebuilt release (linux-x64, parallel)...  ✗ Fetching prebuilt release (linux-x64, parallel) failed (exit code 2, 0s)
+
+Last 15 lines of log (/tmp/opencode/r25/prefix/logs/install.log):
+─────────────────────────────────────────────────────────────────
+dsh-install: service: installing the background web service (login persistence)
+dsh-install: browser: no live tokenized Web URL recorded; run 'dsh web' (it opens the browser once the service is up)
+=================================================================
+dsh-install session: 2026-12-05T10:02:40Z
+channel: stable, os/arch: linux/x64 (Ubuntu 24.04.4 LTS)
+=================================================================
+dsh-install: cleanup: no experimental updater residue found
+dsh-install: update: active 0.2.3-enpoi.2.4 on the stable channel
+dsh-install: update strategy: full prebuilt release (delta strategy disabled; set DSH_DELTA=1 or pass --delta to enable the archived delta path)
+dsh-install: prebuilt: fetching dsh-harness-0.2.3-enpoi.2.5-linux-x64.tar.gz
+dsh-install: prebuilt: downloading with parallel chunk engine (Node.js)
+
+--- START: Fetching prebuilt release (linux-x64, parallel) (dir: /tmp/opencode/r25/prefix) ---
+
+--- END: Fetching prebuilt release (linux-x64, parallel) (exit: 2) ---
+─────────────────────────────────────────────────────────────────
+
+  ⏳ Downloading prebuilt harness (linux-x64)...  ⏳ Downloading prebuilt harness (linux-x64): 245 MB (0s)
+  ✓ Downloading prebuilt harness (linux-x64) (0s)
+  ℹ prebuilt: verifying checksum (380 MiB)…
+  ✓ prebuilt: checksum verified (1s)
+  ⏳ Unpacking prebuilt release (380 MiB)...  ✓ Unpacking prebuilt release (380 MiB) (20s)
+  ✓ Prebuilt release v0.2.3-enpoi.2.5 installed (linux-x64)
+
+[3/9] pnpm: corepack
+  ⏳ Pinning pnpm 11.28.5 (corepack)...  ✓ Pinning pnpm 11.28.5 (corepack) (1s)
+  ✓ pnpm pinned to 11.28.5
+
+[4/9] dependencies and build: prebuilt release (no local build)
+
+[5/9] transport: full prebuilt install (unpack + atomic switch)
+  ℹ installing the prebuilt tree (finalize + atomic switch prep)…
+  ✓ Prebuilt tree installed (no build required)
+
+[6/9] profile: web
+  ℹ refreshing profile: fetch → copy → merges → pairings
+  … still copying profile tree (116 entries)
+  … still copying profile tree (431 entries)
+
+[7/9] home, dependencies and migrations
+  ⏳ Pinning pnpm 11.28.5 (corepack)...  ✓ Pinning pnpm 11.28.5 (corepack) (0s)
+  ✓ pnpm pinned to 11.28.5
+  ⏳ Installing Enpoi profile dependencies (pnpm install)...  ✓ Installing Enpoi profile dependencies (pnpm install) (12s)
+  ⏳ Verifying Enpoi profile plugins...  ✓ Verifying Enpoi profile plugins (3s)
+
+[8/9] switch, service and backfill
+  ℹ switch: current → 0.2.3-enpoi.2.5 (atomic symlink replace)
+  ✓ current → 0.2.3-enpoi.2.5
+  ✓ Background service verified serving (dsh-r25test.service)
+  ℹ backfill: projection status and run
+  ℹ projection backfill: dsh-projections-backfill.mjs
+  ℹ service: restarting dsh-r25test.service
+! WARNING: service: restarting dsh-r25test.service now interrupts any agent turn still running in it; run 'dsh restart --after-turn' if a turn must finish first
+
+[9/9] self-check
+  ℹ self-check: CLI version/help, profile smoke, error audit
+  ✓ self-check passed
+  ℹ health: post-update proof (identity, service, profile, shim)
+  health: identity PASS — current=0.2.3-enpoi.2.5 marker=0.2.3-enpoi.2.5 state=0.2.3-enpoi.2.5 cli=0.2.3-enpoi.2.5 (stable, commit c501aac)
+  health: web      PASS (HTTP 200 on 127.0.0.1:3391)
+  health: service  PASS (dsh-r25test.service)
+  health: profile  PASS (/tmp/opencode/r25/home/profiles/web)
+  health: shim     PASS (/tmp/opencode/r25/bin/dsh --version)
+  health: PASS
+
+  ╭────────────────────────────────────────────────────────────────────────────╮
+  │   Enpoi Harness successfully updated!                                      │
+  │                                                                            │
+  │   Version:   0.2.3-enpoi.2.5 (stable)                                      │
+  │   Location:  /tmp/opencode/r25/prefix                                      │
+  │                                                                            │
+  │   Web:       http://127.0.0.1:3391                                         │
+  │   Tailnet:   not enabled — run dsh tailscale serve                         │
+  │   LAN:       http://192.168.188.139:3391 (plain HTTP — Tailscale recommended) │
+  │   Terminal:  dsh (or dsh tui) opens the terminal UI                        │
+  │                                                                            │
+  │   Commands:                                                                │
+  │     dsh                    terminal UI                                     │
+  │     dsh web                open or attach to the Web UI                    │
+  │     dsh update             update to the newest release                    │
+  │     dsh doctor             system diagnostics                              │
+  │     dsh tailscale serve    expose the Web UI on this tailnet               │
+  │     dsh -h                 all commands and options                        │
+  │                                                                            │
+  │   Log:       /tmp/opencode/r25/prefix/logs/install.log                     │
+  ╰────────────────────────────────────────────────────────────────────────────╯
+
+  ! Note: Add /tmp/opencode/r25/bin to your PATH (restart your shell, or source its startup file: ~/.profile, ~/.bashrc, ~/.zshrc, or fish config)

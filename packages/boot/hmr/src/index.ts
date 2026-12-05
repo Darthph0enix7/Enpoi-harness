@@ -6,6 +6,7 @@ import { Context, FiberState, Inject, Service, type Fiber, type Plugin } from '@
 import type { Entry, ModuleLoader, ModuleJob, ResolveResult } from '@deepseek-ai/cordis-plugin-loader'
 import type { Include } from '@deepseek-ai/cordis-plugin-include'
 import { FSWatcher, watch, type ChokidarOptions } from 'chokidar'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import {
@@ -258,8 +259,23 @@ class Hmr extends Service {
   private readonly configPaths = new Set<string>()
   private readonly manifests = new PackageManifests()
   private readonly files = new ModuleFiles()
+  /** Marker files an installer creates while it rewrites the live profile. */
+  private installerHoldFiles: string[] = []
   /** Every module statically reachable from the process entry point, including those under node_modules; collected on first use. */
   private hostModules!: () => Promise<Set<string>>
+
+  /** Whether an installer currently owns the profile tree. */
+  private installerHolds(): boolean {
+    return this.installerHoldFiles.some(file => existsSync(file))
+  }
+
+  /** Wait, bounded, for the installer to finish writing the profile tree. */
+  private async waitForInstallerRelease(): Promise<void> {
+    const deadline = Date.now() + 15 * 60_000
+    while (!this.closing && this.installerHolds() && Date.now() < deadline) {
+      await sleep(250, undefined, { ref: false })
+    }
+  }
 
   /** Serialize a caller-owned mutation with all automatic reload paths.
    * @param operation Work that must not overlap module or configuration replacement.
@@ -268,6 +284,11 @@ class Hmr extends Service {
   runExclusive<T>(operation: () => Promise<T>): Promise<T> {
     if (this.executing.getStore()) return Promise.reject(new Error('HMR transactions cannot be nested'))
     const task = this.operations.then(async () => {
+      if (this.closing) throw new Error('HMR is disposed')
+      // The installer holds this marker while it rewrites the live profile. A
+      // reload during that window restarts plugins against half-written files;
+      // defer until it finishes instead.
+      await this.waitForInstallerRelease()
       if (this.closing) throw new Error('HMR is disposed')
       return this.executing.run(true, operation)
     })
@@ -370,6 +391,13 @@ class Hmr extends Service {
       if (ready === undefined) throw new Error('Profile HMR requires application readiness')
       const started = Promise.withResolvers<boolean>()
       this.applicationReady = started.promise
+      // The installer writes this marker before it touches the live profile and
+      // removes it after the new tree is serving. Watching files still report
+      // changes, but no reload may run against a profile mid-rewrite.
+      this.installerHoldFiles = [
+        join(profile.home, '.dsh-installer-writes'),
+        join(profile.dir, '.dsh-installer-writes'),
+      ]
       const unsubscribe = ready.onReady(() => {
         // Plugins started with the application are recorded; modules loaded later are compared by modification time.
         try {
@@ -978,7 +1006,7 @@ class Hmr extends Service {
           return job !== undefined && namespaceOf(job) === undefined
         }))
       }, undefined)
-      const result = await recomposeProfile(this.ownerContext[Context.root], patches, 'dsh', { requiredIds, running })
+      const result = await this.executing.exit(() => recomposeProfile(this.ownerContext[Context.root], patches, 'dsh', { requiredIds, running }))
       const restartReason = compared === undefined || unavailable ? 'module-comparison' : result.restartReason
       return { warnings: result.warnings, pending, ...restartReason === undefined ? {} : { restartReason } }
     } finally {

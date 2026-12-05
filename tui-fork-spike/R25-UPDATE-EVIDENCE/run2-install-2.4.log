@@ -1,0 +1,82 @@
+  ╭────────────────────────────────────────────────────────────────────────────╮
+  │   Enpoi Harness — System Installer                                         │
+  │   Channel: stable                                                          │
+  ╰────────────────────────────────────────────────────────────────────────────╯
+
+[1/6] Detecting platform & environment
+  ✓ Platform: linux/x64 (Ubuntu 24.04.4 LTS)
+  ✓ Prefix: /tmp/opencode/r25/prefix (zero sudo)
+
+[2/6] Preparing Node.js runtime & Corepack
+  ✓ Node.js: /data/enpoi-merge-20261127/toolchain/node-v24.22.3-linux-x64/bin/node (PATH)
+  ⏳ Enabling pnpm via corepack...  ✓ Enabling pnpm via corepack (0s)
+  ✓ Corepack pnpm: enabled
+
+[3/6] Fetching release archive (stable)
+  ℹ resolving the release commit…
+  ✓ release commit resolved (0s)
+  ⏳ Fetching prebuilt release (linux-x64, parallel)...  ✗ Fetching prebuilt release (linux-x64, parallel) failed (exit code 2, 1s)
+
+Last 15 lines of log (/tmp/opencode/r25/prefix/logs/install.log):
+─────────────────────────────────────────────────────────────────
+=================================================================
+dsh-install session: 2026-12-05T10:36:59Z
+channel: stable, os/arch: linux/x64 (Ubuntu 24.04.4 LTS)
+=================================================================
+dsh-install: update lock acquired: /tmp/opencode/r25/prefix/harness/.update.lock (PID 1023999)
+
+--- START: Enabling pnpm via corepack (dir: /tmp/opencode/r25/prefix) ---
+
+--- END: Enabling pnpm via corepack (exit: 0) ---
+dsh-install: prebuilt: fetching dsh-harness-0.2.3-enpoi.2.4-linux-x64.tar.gz
+dsh-install: prebuilt: downloading with parallel chunk engine (Node.js)
+
+--- START: Fetching prebuilt release (linux-x64, parallel) (dir: /tmp/opencode/r25/prefix) ---
+
+--- END: Fetching prebuilt release (linux-x64, parallel) (exit: 2) ---
+─────────────────────────────────────────────────────────────────
+
+  ⏳ Downloading prebuilt harness (linux-x64)...  ⏳ Downloading prebuilt harness (linux-x64): 246 MB (0s)
+  ✓ Downloading prebuilt harness (linux-x64) (0s)
+  ℹ prebuilt: verifying checksum (431 MiB)…
+  ✓ prebuilt: checksum verified (1s)
+  ⏳ Unpacking prebuilt release (431 MiB)...  ✓ Unpacking prebuilt release (431 MiB) (20s)
+  ✓ Prebuilt release v0.2.3-enpoi.2.4 installed (linux-x64)
+  ✓ Target version: 0.2.3-enpoi.2.4 (prebuilt release)
+
+[4/6] Building core harness & dependencies
+  ✓ Prebuilt tree installed (no build required)
+
+[5/6] Configuring Enpoi profile & plugins
+  ⏳ Pinning pnpm 11.28.5 (corepack)...  ✓ Pinning pnpm 11.28.5 (corepack) (1s)
+  ✓ pnpm pinned to 11.28.5
+  ⏳ Installing Enpoi profile dependencies (pnpm install)...  ✓ Installing Enpoi profile dependencies (pnpm install) (14s)
+  ⏳ Verifying Enpoi profile plugins...  ✓ Verifying Enpoi profile plugins (3s)
+
+[6/6] Configuring CLI shims & shell environment
+  ✓ Installed launcher: /tmp/opencode/r25/bin/dsh, /tmp/opencode/r25/bin/ds
+  ✓ System self-check passed
+  ✓ Background service installed and started (dsh-r25test.service)
+
+  ╭────────────────────────────────────────────────────────────────────────────╮
+  │   Enpoi Harness successfully installed!                                    │
+  │                                                                            │
+  │   Version:   0.2.3-enpoi.2.4 (stable)                                      │
+  │   Location:  /tmp/opencode/r25/prefix                                      │
+  │                                                                            │
+  │   Web:       http://127.0.0.1:3391                                         │
+  │   Tailnet:   not enabled — run dsh tailscale serve                         │
+  │   Terminal:  dsh (or dsh tui) opens the terminal UI                        │
+  │                                                                            │
+  │   Commands:                                                                │
+  │     dsh                    terminal UI                                     │
+  │     dsh web                open or attach to the Web UI                    │
+  │     dsh update             update to the newest release                    │
+  │     dsh doctor             system diagnostics                              │
+  │     dsh tailscale serve    expose the Web UI on this tailnet               │
+  │     dsh -h                 all commands and options                        │
+  │                                                                            │
+  │   Log:       /tmp/opencode/r25/prefix/logs/install.log                     │
+  ╰────────────────────────────────────────────────────────────────────────────╯
+
+  ! Note: Add /tmp/opencode/r25/bin to your PATH (restart your shell, or source its startup file: ~/.profile, ~/.bashrc, ~/.zshrc, or fish config)

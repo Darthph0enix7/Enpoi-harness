@@ -122,6 +122,12 @@ BIN_DIR_EXPLICIT=0
 SERVICE_UNIT=""
 SERVICE_INSTALL=1
 SERVICE_INSTALL_EXPLICIT=0
+# Update sequencing: one stop -> profile/tree swap -> one start. `..._STOPPED`
+# makes the EXIT trap restart the unit when a failure lands between those two
+# points; `..._STARTED` disarms it once the single start succeeded.
+SERVICE_STOPPED_FOR_UPDATE=0
+SERVICE_STARTED_AFTER_UPDATE=0
+INSTALLER_HOLD_FILE=""
 # Set when the installed unit file is rewritten during this run: a changed
 # plist/systemd unit needs a full reload (bootout/bootstrap, daemon-reload),
 # not a kickstart/restart of the OLD loaded definition.
@@ -943,7 +949,7 @@ USAGE
 # (attach/cancel contract) from the exit status; it and the launchd release
 # are definition-guarded because the trap is registered before the functions
 # and must never break a library-only source.
-trap 'exit_rc=$?; if [ "${RUN_MARKER_ACTIVE:-0}" = 1 ] && command -v run_marker_exit_hook >/dev/null 2>&1; then run_marker_exit_hook "$exit_rc"; fi; if [ -n "${STAGED:-}" ]; then rm -rf "$STAGED"; fi; if [ -n "${PROFILE_STAGE:-}" ]; then rm -rf "$PROFILE_STAGE"; fi; if [ -n "${PRE_SWITCH_RESTORE:-}" ]; then restore_pre_switch "$PRE_SWITCH_RESTORE" "the update"; fi; if [ -n "${UPDATE_LOCK_DIR:-}" ]; then rm -rf "$UPDATE_LOCK_DIR" 2>/dev/null; fi; if [ -n "${UPDATE_LOCK_FILE:-}" ]; then exec 9>&- 2>/dev/null || true; fi; if [ -n "${CURRENT_RUN_LOGGED_PID:-}" ]; then kill -TERM "$CURRENT_RUN_LOGGED_PID" 2>/dev/null || true; fi; if command -v release_update_job_at_exit >/dev/null 2>&1; then release_update_job_at_exit; fi' EXIT
+trap 'exit_rc=$?; if [ -n "${INSTALLER_HOLD_FILE:-}" ]; then rm -f "$INSTALLER_HOLD_FILE" 2>/dev/null || true; fi; if command -v recover_stopped_service_on_exit >/dev/null 2>&1; then recover_stopped_service_on_exit; fi; if [ "${RUN_MARKER_ACTIVE:-0}" = 1 ] && command -v run_marker_exit_hook >/dev/null 2>&1; then run_marker_exit_hook "$exit_rc"; fi; if [ -n "${STAGED:-}" ]; then rm -rf "$STAGED"; fi; if [ -n "${PROFILE_STAGE:-}" ]; then rm -rf "$PROFILE_STAGE"; fi; if [ -n "${PRE_SWITCH_RESTORE:-}" ]; then restore_pre_switch "$PRE_SWITCH_RESTORE" "the update"; fi; if [ -n "${UPDATE_LOCK_DIR:-}" ]; then rm -rf "$UPDATE_LOCK_DIR" 2>/dev/null; fi; if [ -n "${UPDATE_LOCK_FILE:-}" ]; then exec 9>&- 2>/dev/null || true; fi; if [ -n "${CURRENT_RUN_LOGGED_PID:-}" ]; then kill -TERM "$CURRENT_RUN_LOGGED_PID" 2>/dev/null || true; fi; if command -v release_update_job_at_exit >/dev/null 2>&1; then release_update_job_at_exit; fi' EXIT
 
 # ── Argument parsing ────────────────────────────────────────────────────────
 need_value() { [ "$#" -ge 2 ] || die "option $1 needs a value"; }
@@ -5499,6 +5505,107 @@ restart_service() {
   return 0
 }
 
+# ── One-stop update sequencing ─────────────────────────────────────────────
+# The old behavior switched `current` and rewrote the profile while the old
+# Host was still watching it, so HMR raced the installer's writes (nested
+# transactions, a lock held through shutdown, duplicate restarts). The update
+# now stops the unit, rewrites, switches, starts once, waits for health, and
+# runs the backfill against that one runtime.
+
+# Create the marker HMR consults before running any reload. The old Host keeps
+# serving but ignores file events while the installer owns the profile tree.
+installer_hold_begin() {
+  [ -n "${INSTALLER_HOLD_FILE:-}" ] && return 0
+  INSTALLER_HOLD_FILE="${DSH_HOME:-$HOME/.dsh}/.dsh-installer-writes"
+  mkdir -p "$(dirname "$INSTALLER_HOLD_FILE")" 2>/dev/null || { INSTALLER_HOLD_FILE=""; return 0; }
+  printf '%s\n' "$$" > "$INSTALLER_HOLD_FILE" 2>/dev/null || INSTALLER_HOLD_FILE=""
+  return 0
+}
+
+installer_hold_end() {
+  [ -n "${INSTALLER_HOLD_FILE:-}" ] && rm -f "$INSTALLER_HOLD_FILE" 2>/dev/null
+  INSTALLER_HOLD_FILE=""
+  return 0
+}
+
+# Stop the installed unit before the profile/tree swap. Only a running unit is
+# relevant; a missing or inactive one leaves the update's existing behavior.
+stop_service_for_update() {
+  [ -n "$SERVICE_UNIT" ] || return 0
+  unit_is_active "$SERVICE_UNIT" || return 0
+  case "$OS" in
+    linux) command -v systemctl >/dev/null 2>&1 || return 0;;
+    darwin) command -v launchctl >/dev/null 2>&1 || return 0;;
+    *) return 0;;
+  esac
+  substep_info "service: stopping $SERVICE_UNIT before replacing the profile"
+  case "$OS" in
+    linux)
+      systemctl --user stop "$SERVICE_UNIT" >/dev/null 2>&1 || true
+      ;;
+    darwin)
+      launchctl bootout "gui/$(id -u)/$SERVICE_UNIT" >/dev/null 2>&1 || true
+      ;;
+  esac
+  local waited=0
+  while [ "$waited" -lt 150 ] && unit_is_active "$SERVICE_UNIT"; do
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  if unit_is_active "$SERVICE_UNIT"; then
+    warn "service: $SERVICE_UNIT did not stop; refusing to rewrite its profile under a running Host"
+    return 1
+  fi
+  SERVICE_STOPPED_FOR_UPDATE=1
+  return 0
+}
+
+# Start the unit exactly once after the swap; the caller proves health next.
+start_service_after_update() {
+  [ -n "$SERVICE_UNIT" ] || return 0
+  case "$OS" in
+    linux)
+      systemctl --user daemon-reload >/dev/null 2>&1 || warn "service: systemctl --user daemon-reload failed"
+      systemctl --user reset-failed "$SERVICE_UNIT" >/dev/null 2>&1 || true
+      if ! systemctl --user start "$SERVICE_UNIT"; then
+        warn "service: could not start $SERVICE_UNIT after the switch"
+        return 1
+      fi
+      systemd_verify_execstart "$SERVICE_UNIT" \
+        || warn "service: restart it manually after 'systemctl --user daemon-reload': $SERVICE_UNIT"
+      ;;
+    darwin)
+      local plist="$HOME/Library/LaunchAgents/$SERVICE_UNIT.plist" rc
+      if [ -f "$plist" ]; then
+        launchagent_reload "$SERVICE_UNIT" "$plist"
+        rc=$?
+        [ "$rc" = 2 ] && return 0
+        [ "$rc" = 0 ] || { warn "service: could not start $SERVICE_UNIT after the switch"; return 1; }
+      fi
+      ;;
+  esac
+  SERVICE_STARTED_AFTER_UPDATE=1
+  return 0
+}
+
+# EXIT-trap safety net: a failure after the stop but before the single start
+# leaves the unit down; bring the previous tree back up.
+recover_stopped_service_on_exit() {
+  [ "${SERVICE_STOPPED_FOR_UPDATE:-0}" = 1 ] || return 0
+  [ "${SERVICE_STARTED_AFTER_UPDATE:-0}" = 1 ] && return 0
+  [ -n "${SERVICE_UNIT:-}" ] || return 0
+  case "${OS:-}" in
+    linux)
+      command -v systemctl >/dev/null 2>&1 && systemctl --user start "$SERVICE_UNIT" >/dev/null 2>&1 || true
+      ;;
+    darwin)
+      local plist="$HOME/Library/LaunchAgents/$SERVICE_UNIT.plist"
+      command -v launchctl >/dev/null 2>&1 && [ -f "$plist" ] && launchctl bootstrap "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
+      ;;
+  esac
+  return 0
+}
+
 service_unit_present() { # unit -> 0 when the service manager knows the unit
   local u="$1"
   [ -n "$u" ] || return 1
@@ -8559,6 +8666,27 @@ reconcile_worker_homes() {
     || warn "worker reconcile: one or more workers were deferred or failed; inspect with 'dsh worker status --home <home>'"
 }
 
+# An `enpoi-worker*.service` unit that install-state.json does not record is
+# invisible to `dsh update`'s reconcile step: it never gets reseeded. Point the
+# operator at `dsh worker adopt` instead of silently leaving it stale.
+hint_unrecorded_workers() {
+  command -v systemctl >/dev/null 2>&1 || return 0
+  local state="$PREFIX/harness/install-state.json" node_bin units unit recorded
+  [ -f "$state" ] || return 0
+  node_bin="$(json_field "$state" node 2>/dev/null || true)"
+  [ -n "$node_bin" ] && [ -x "$node_bin" ] || node_bin="$(command -v node 2>/dev/null || true)"
+  [ -n "$node_bin" ] || return 0
+  units="$(systemctl --user list-unit-files --type=service --no-legend 2>/dev/null | awk '{print $1}' | grep -E '^enpoi-worker[^.]*\.service$' || true)"
+  [ -n "$units" ] || return 0
+  recorded="$("$node_bin" -e 'const fs=require("fs");const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));for(const w of s.workers||[]) if(typeof w.unit==="string") console.log(w.unit)' "$state" 2>/dev/null || true)"
+  for unit in $units; do
+    printf '%s\n' "$recorded" | grep -qxF "$unit" && continue
+    warn "worker: $unit is installed but not recorded in install-state.json; its profile will not be reseeded by updates"
+    warn "worker: record it without touching it: dsh worker adopt --unit $unit --home <worker-home>"
+  done
+  return 0
+}
+
 # Apply the user's declared pnpm patches to the freshly installed tree. The
 # declaration source is the tree's own pnpm-workspace.yaml (the engine keeps the
 # user's merged copy through a delta update); the previous tree's copy is the
@@ -10608,9 +10736,27 @@ do_update() {
   # re-applied to the fresh shipped node_modules (a refused patch keeps the
   # shipped bytes and is reported).
   apply_user_patches "$HARNESS" "$PREFIX/harness/$current"
+  # From here the installer owns the live profile. Mark the write window so a
+  # Host that keeps running (prepare mode, or an in-service update that cannot
+  # stop itself) defers every HMR reload until the marker is gone.
+  installer_hold_begin
+  # A plain update stops the old Host before any profile write: that removes the
+  # watcher/HMR race at its source. The in-service path cannot stop its own
+  # process tree and relies on the marker plus the deferred restart instead.
+  if [ "$UPDATE_PREPARE" != 1 ] && ! running_under_service; then
+    if ! stop_service_for_update; then
+      installer_hold_end
+      warn "update aborted before the profile refresh: the running service could not be stopped"
+      restore_pre_switch "$backup" "the pre-stop"
+      write_diagnostics install-failed
+      emit_json update 0
+      exit 1
+    fi
+  fi
   step "profile: $PROFILE"
   substep_info "refreshing profile: fetch → copy → merges → pairings"
   if ! prepare_profile; then
+    installer_hold_end
     warn "profile refresh failed before switching; $current remains active"
     restore_pre_switch "$backup" "the profile refresh"
     write_diagnostics profile-failed
@@ -10664,6 +10810,7 @@ do_update() {
     say "  tree:    $PREFIX/harness/$TREE_DIR_NAME"
     say "  active:  $current (unchanged)"
     say "  apply:   dsh update --apply  (switch, restart, self-check, health)"
+    installer_hold_end
     emit_json update-prepared 1
     return 0
   fi
@@ -10697,19 +10844,39 @@ do_update() {
   # does every durable step first — backfill and self-check included — and
   # delegates the restart only after the result is reported, so the caller
   # always receives it. A plain out-of-session `dsh update` restarts as before.
-  ensure_service
-  substep_info "backfill: projection status and run"
-  run_backfill
-  # Restart AFTER the backfill: a service reboot mid-backfill produced a
-  # transient "projection backfill run failed" warning.
+  # One start, then health, then the backfill against that runtime. When the
+  # update stopped the unit before the profile writes, this is its only start;
+  # no second restart follows. The in-service path cannot stop itself and
+  # defers both the restart and the backfill to the after-turn handoff.
   deferred_restart=0
   if running_under_service; then deferred_restart=1; fi
   if [ "$deferred_restart" = 0 ]; then
-    [ -n "$SERVICE_UNIT" ] && substep_info "service: restarting $SERVICE_UNIT"
-    restart_service
+    refresh_service_runtime
+    if [ "$SERVICE_STOPPED_FOR_UPDATE" = 1 ]; then
+      if ! start_service_after_update; then
+        warn "service: the new tree did not start; rolling back"
+        SERVICE_STARTED_AFTER_UPDATE=1
+        rollback "$current" "${PRE_MIGRATION_BACKUP:-$backup}" "$TREE_DIR_NAME"
+        exit 1
+      fi
+      # A heavy live profile can take far longer than the default 60 s to
+      # answer after a cold start. Wait generously and never let this wait
+      # restart the unit: the post-update health proof owns that decision, so a
+      # slow boot still produces exactly one start.
+      if ! web_health_probe "${DSH_HEALTH_TIMEOUT:-180}"; then
+        warn "service: $SERVICE_UNIT did not answer within ${DSH_HEALTH_TIMEOUT:-180}s after the start; health will decide"
+      fi
+    else
+      # No unit was running (or one was just installed): ensure_service brings
+      # it up and proves HTTP once, so no restart is issued afterwards.
+      ensure_service
+    fi
+    substep_info "backfill: projection status and run"
+    run_backfill require-web
   else
-    substep_info "service: restart deferred to after the current turn"
+    substep_info "service: restart and projection backfill deferred to after the current turn"
   fi
+  installer_hold_end
 
   step "self-check"
   substep_info "self-check: CLI version/help, profile smoke, error audit"
@@ -10737,6 +10904,7 @@ do_update() {
     fi
   fi
   reconcile_worker_homes
+  hint_unrecorded_workers
   prune_versions "$TREE_DIR_NAME" "$current"
   prune_update_artifacts
   if [ "${DSH_DELTA:-0}" != 1 ]; then sweep_old_tree_backups; fi
@@ -10906,6 +11074,13 @@ process.stdout.write(fields.join("\n"));
 
   step "switch, service and backfill"
   substep_info "switch: current → $tree (atomic symlink replace)"
+  installer_hold_begin
+  if ! running_under_service; then
+    if ! stop_service_for_update; then
+      installer_hold_end
+      die "the running service could not be stopped; nothing was switched"
+    fi
+  fi
   run_marker_phase switching
   switch_current "$tree" || die "could not switch $PREFIX/harness/current to $tree"
   substep_ok "current → $tree"
@@ -10922,13 +11097,25 @@ process.stdout.write(fields.join("\n"));
   if [ "$deferred_restart" = 0 ]; then
     if [ -n "$SERVICE_UNIT" ]; then
       baseline="$(service_generation "$SERVICE_UNIT")"
-      substep_info "service: restarting $SERVICE_UNIT"
     fi
-    restart_service
+    if [ "$SERVICE_STOPPED_FOR_UPDATE" = 1 ]; then
+      if ! start_service_after_update; then
+        installer_hold_end
+        fail_staged_apply 'service start failed' "$prev" "$tree" "$staged" "$record" "$staged_backup" "$backup_record" "$deferred_restart" "$previous_state"
+        return 1
+      fi
+      if ! web_health_probe "${DSH_HEALTH_TIMEOUT:-180}"; then
+        warn "service: $SERVICE_UNIT did not answer within ${DSH_HEALTH_TIMEOUT:-180}s after the start; health will decide"
+      fi
+    else
+      [ -n "$SERVICE_UNIT" ] && substep_info "service: restarting $SERVICE_UNIT"
+      restart_service
+    fi
     run_backfill require-web "$baseline"
   else
     substep_info "service: restart and projection backfill deferred to after the current turn"
   fi
+  installer_hold_end
 
   step "self-check"
   substep_info "self-check: CLI version/help, profile smoke, error audit"
@@ -10943,6 +11130,7 @@ process.stdout.write(fields.join("\n"));
     return 1
   fi
   prune_versions "$tree" "$prev"
+  hint_unrecorded_workers
   prune_update_artifacts
   if ! staged_record_unchanged "$staged" "$record"; then
     warn "apply: staged record changed after the switch; leaving $staged untouched"

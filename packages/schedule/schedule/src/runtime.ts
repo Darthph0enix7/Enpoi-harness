@@ -216,11 +216,17 @@ export class ScheduleRuntime {
       && !this.executing.has(task.record.id))
       .reduce<number | undefined>((at, task) => {
         const target = Math.max(Date.parse(task.record.scheduledAt), this.nextAdmissionAt(task))
+        // A malformed `scheduledAt` or delivery receipt yields NaN. Feeding it
+        // to setTimeout makes Node warn (TimeoutNaNWarning) and arm a 1 ms
+        // timer, so a corrupt record would spin the driver. Such a task cannot
+        // be due (its comparison is NaN too); leave it out of the timer.
+        if (!Number.isFinite(target)) return at
         return at === undefined ? target : Math.min(at, target)
       }, undefined)
     if (next !== undefined) {
-      this.timer = setTimeout(() => { this.timer = undefined; this.requestDrive() },
-        Math.max(0, Math.min(next - Date.now(), MAX_TIMER_DELAY_MS)))
+      const delay = Math.max(0, Math.min(next - Date.now(), MAX_TIMER_DELAY_MS))
+      if (!Number.isFinite(delay)) return
+      this.timer = setTimeout(() => { this.timer = undefined; this.requestDrive() }, delay)
       this.timer.unref()
     }
   }

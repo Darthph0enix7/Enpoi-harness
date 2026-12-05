@@ -1,0 +1,4 @@
+dsh worker: adopted /tmp/opencode/r25/wh
+  unit:  enpoi-worker-r25test.service
+  port:  3299
+  state: /tmp/opencode/r25/prefix/harness/install-state.json

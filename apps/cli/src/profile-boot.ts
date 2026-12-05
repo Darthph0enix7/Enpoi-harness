@@ -36,6 +36,7 @@ import { DSH_LAUNCH_ENVIRONMENT_KEY, type LaunchEnvironmentSnapshot } from '@dee
 import { provideCmdline, type AppReady } from '@deepseek-ai/dsh-cmdline'
 import { createProcessShutdown, type ProcessShutdown } from './process-shutdown.ts'
 import { installRestartAfterTurn } from './restart-after-turn.ts'
+import { releaseProcessLocksSync } from '@deepseek-ai/dsh-atomic-write'
 
 const NAME = 'dsh'
 
@@ -296,6 +297,9 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
     for (const release of [() => app.current?.fiber.dispose(), disposeProxy]) {
       try { await release() } catch (error) { failures.push(error) }
     }
+    // A SIGTERM-driven teardown must not leave a writer lock naming this
+    // process behind: the next boot would spend its wait budget reclaiming it.
+    releaseProcessLocksSync()
     if (failures.length === 1) throw failures[0]
     if (failures.length > 1) throw new AggregateError(failures, 'dsh: profile cleanup failed')
   })()

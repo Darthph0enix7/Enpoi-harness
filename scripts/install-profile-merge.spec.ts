@@ -1238,10 +1238,11 @@ describe('pre-switch failure restore', () => {
     const install = readFileSync(installSh, 'utf8')
     const doUpdate = /do_update\(\) \{[\s\S]*?\n\}/.exec(install)?.[0]
     expect(doUpdate).toBeDefined()
-    expect(doUpdate!.match(/restore_pre_switch "\$backup"/g)).toHaveLength(8)
+    expect(doUpdate!.match(/restore_pre_switch "\$backup"/g)).toHaveLength(9)
     // (the sixth is the post-update health-proof failure on the no-op path,
     //  the seventh the no-op path's failed profile refresh, the eighth a failed
-    //  two-phase prepare record publish)
+    //  two-phase prepare record publish, the ninth a service that could not be
+    //  stopped before the profile write)
     expect(doUpdate).toMatch(/if ! install_tree; then[\s\S]*?restore_pre_switch/)
     expect(doUpdate).toMatch(/if ! delta_prepare_full_fallback; then[\s\S]*?restore_pre_switch/)
     expect(doUpdate).toMatch(/if ! prepare_profile; then[\s\S]*?restore_pre_switch/)
