@@ -315,3 +315,12 @@ pre-existing unrelated compile errors in untouched files. Details:
 11. **A pre-existing explicit `syncNow` could no-op behind a scheduled run.**
     The per-pair run guard returned early; it is removed because `serialize`
     already orders runs for a pair.
+
+12. **2.6 OBSERVATION 1 is test-only, not a product bug.** A direct
+    `node apps/cli/lib/bin.js web` from a staged artifact mounts only the
+    bundle Host services; the user profile at `$DSH_HOME/profiles/web`
+    (`enpoi-connections`, `enpoi-peer-bridge`) is composed by the installer,
+    not by the staged tree. The product path (install → managed unit → profile)
+    mounts it; the staged-tree direct boot is a proof-harness shortcut. The
+    Web pairing proof must therefore use `scripts/install.sh`, which remains the
+    reason §9.3 could not run here.
