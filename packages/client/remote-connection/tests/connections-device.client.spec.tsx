@@ -105,7 +105,16 @@ describe('Connections device card', () => {
   })
 
   it('omits the hint when Tailscale is serving, and folds sign-in into the sheet', () => {
-    const { create } = renderCard({}, { tailscale: { installed: true, running: true, loggedIn: true, ips: [], served: true, url: 'https://host.tail.ts.net' } })
+    // A served Host with the Remote switch off is "Tailscale (UI only)": the
+    // tailnet serves the operator UI, but no LAN listener exists.
+    const { create } = renderCard({}, {
+      remote: { enabled: false, applied: false, restartRequired: false, restarting: false },
+      listeners: [{ host: '127.0.0.1', port: 3193, protocol: 'http', kind: 'loopback', url: 'http://127.0.0.1:3193' }],
+      lan: { addresses: [] },
+      addresses: [{ kind: 'loopback', label: 'This device', host: '127.0.0.1', port: 3193, url: 'http://127.0.0.1:3193', reachable: true, rank: 0 }],
+      tailscale: { installed: true, running: true, loggedIn: true, ips: [], served: true, url: 'https://host.tail.ts.net' },
+      warning: undefined as never,
+    })
     expect(screen.queryByText(en.lanPlainHttpShort)).toBeNull()
     expect(screen.getByText(en.statusTailscale)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: en.showQr }))

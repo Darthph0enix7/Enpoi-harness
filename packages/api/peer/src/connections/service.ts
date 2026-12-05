@@ -634,10 +634,12 @@ export class ConnectionsService extends TypertRemoteService {
   private async route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://dsh.internal')
     const suffix = url.pathname.slice('/api/connections/pair'.length)
-    // Device-to-device pairing is refused while "Remote connection" is off,
-    // over LAN and over Tailscale. A loopback caller is the local operator
-    // (including the loopback fleet worker) and keeps working.
-    if (remoteGateRefuses(this.remoteAllowed(), req.headers.host)
+    // The connection-pairing routes are device-to-device only: refuse them
+    // whenever "Remote connection" is off, over every transport (a same-machine
+    // join over loopback is still another device's pairing attempt). The local
+    // fleet worker does not use these routes; its `/api/peer/*` calls are gated
+    // separately by authority below.
+    if (!this.remoteAllowed()
       && (suffix === '/request' || suffix === '/poll' || suffix === '/revoke' || suffix === '/update' || suffix === '/rekey')) {
       respond(res, 403, { ok: false, error: `Remote connection is off on ${this.store.identity().name}` })
       return

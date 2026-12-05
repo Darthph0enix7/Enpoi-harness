@@ -136,7 +136,11 @@ describe('symmetric pair store', () => {
     const acceptedWait = await a.handleJoin(body)
     expect(acceptedWait.requestId).toBe(requestId)
     expect(a.listPending()).toHaveLength(1)
-    await expect(a.handleJoin(body)).rejects.toThrow(/single|pending|used/iu)
+    // Retrying the same device's join is idempotent: it reuses the pending
+    // request instead of failing (the 2.4 join lost its request on failover).
+    const retried = await a.handleJoin(body)
+    expect(retried.requestId).toBe(requestId)
+    expect(a.listPending()).toHaveLength(1)
 
     const accepted = await a.answerJoin(requestId, true)
     expect(accepted?.deviceId).toBe(identityB.deviceId)
