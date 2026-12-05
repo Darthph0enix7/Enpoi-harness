@@ -964,6 +964,51 @@ export async function toggleCapability(kind: 'tool' | 'skill' | 'mcp', id: strin
   }
 }
 
+/**
+ * Drop one stored capability flag that no longer names a live tool (a stale
+ * `capabilities.tools.<id>` key). Optimistic 0ms removal with rollback.
+ * @param id - stored tool flag key to remove.
+ * @returns whether the write persisted.
+ */
+export async function removeToolFlag(id: string): Promise<boolean> {
+  const previous = globalCapsState
+  const next: CapabilitiesState = {
+    tools: Object.fromEntries(Object.entries(previous.tools).filter(([key]) => key !== id)),
+    skills: { ...previous.skills },
+    mcp: { ...previous.mcp },
+  }
+  globalCapsState = next
+  notify()
+  try {
+    const res = await fetch('/api/settings.mutate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        method: 'settings.mutate',
+        rpcId: nextRpcId('caps-stale-remove'),
+        payload: { args: { ns: 'enpoi-orchestration', ops: [{ op: 'unset', path: ['capabilities', 'tools', id] }] } },
+      }),
+    })
+    if (!res.ok) {
+      globalCapsState = previous
+      notify()
+      return false
+    }
+    const json = await res.json() as { result?: { ok?: boolean } }
+    if (json?.result?.ok !== true) {
+      globalCapsState = previous
+      notify()
+      return false
+    }
+    return true
+  } catch {
+    globalCapsState = previous
+    notify()
+    return false
+  }
+}
+
 export type CapabilitiesBodyProps = PropsRuntime<'sidebar.right.pane.tab'> & PropsLocale<'brandEnpoi'>
 
 /** Outcome of one MCP catalog write: persisted, or the reason to show the operator. */
@@ -1185,8 +1230,12 @@ interface LiveRow {
   kind: 'tool' | 'skill' | 'mcp'
   /** Small trailing tag: registry group, 'retired', 'user-only', … */
   badge?: string
-  /** Discovery source bucket (skills only); drives the source sub-grouping. */
+  /** Discovery source bucket (skills only). */
   source?: string
+  /** Localized discovery-source chip rendered beside a skill row. */
+  sourceTag?: string
+  /** A stored flag that no longer names a live tool: dimmed with a remove action. */
+  stale?: boolean
 }
 
 /** Whether one row reads as enabled under the same rule the enforcement applies. */
@@ -1273,6 +1322,10 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
 
   // Live rows, in each registry's own order. No entry is listed that the host
   // does not report, and a new entry needs no code change.
+  const [skillFilter, setSkillFilter] = useState<string>('all')
+  const [openDesc, setOpenDesc] = useState<Record<string, boolean>>({})
+  const [openMcp, setOpenMcp] = useState<Record<string, boolean>>({})
+
   const mcpRows: LiveRow[] = Object.entries(view.mcpServers).map(([id, def]) => {
     const friendly = def.serverName !== undefined && def.serverName !== ''
       ? def.serverName.charAt(0).toUpperCase() + def.serverName.slice(1)
@@ -1285,28 +1338,32 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
     }
     return { id, name: `${friendly} MCP`, description: desc, kind: 'mcp' as const }
   })
+  // One continuous skill list: the discovery source is a small per-row chip, not
+  // a separate block. An unknown source is shown verbatim, never hidden.
   const skillRows: LiveRow[] = view.skills.map(s => ({
     id: s.name,
     name: titleCaseId(s.name),
     description: s.description,
     kind: 'skill' as const,
-    ...(s.userInvocable === false ? { badge: 'model-only' } : {}),
-    ...(s.source !== undefined ? { source: s.source } : {}),
+    ...(s.userInvocable === false ? { badge: t('capsModelOnly') } : {}),
+    ...(s.source !== undefined ? { source: s.source, sourceTag: sourceLabel(s.source, t) } : {}),
   }))
-  // Group skills by the discovery source the runtime reported, so a bundled
-  // skill, a profile/user drop-in, a project skill, and a runtime/plugin skill
-  // are visibly distinct. An unknown source is shown verbatim, never hidden.
-  const skillGroups = new Map<string, LiveRow[]>()
+  // Source chips (filter row) are only useful when a skill set spans more than
+  // one discovery source.
+  const skillSourceCounts = new Map<string, { label: string; count: number }>()
   for (const row of skillRows) {
     const key = row.source ?? 'session'
-    const rows = skillGroups.get(key)
-    if (rows === undefined) skillGroups.set(key, [row])
-    else rows.push(row)
+    const label = row.sourceTag ?? sourceLabel(key, t)
+    const entry = skillSourceCounts.get(key)
+    if (entry === undefined) skillSourceCounts.set(key, { label, count: 1 })
+    else entry.count += 1
   }
+  const filteredSkillRows = skillFilter === 'all'
+    ? skillRows
+    : skillRows.filter(row => (row.source ?? 'session') === skillFilter)
   // Delegatable roles only: a tool-only role (the Oracle) has no spawn
   // affordance here — its switch lives on its always-listed supervision tool
-  // flag below, under the tool's own enforcement key. Dynamic by data, no id
-  // list.
+  // flag below, under the tool's own enforcement key. Dynamic by data.
   const roleRows: LiveRow[] = view.roles
     .filter(r => r.spawnable !== false)
     .map(r => ({
@@ -1326,16 +1383,18 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
       badge: council.enabled === false ? 'retired' : 'council',
     }
   })
-  // Every tool the runtime registers (native, plugin, MCP) is a row. The
-  // stored capability flags and the shipped supervision seeds are unioned in
-  // so an operator's saved off-switch for a since-unregistered tool still has
-  // a row, and the Oracle/Keeper stay reachable before the registry answers.
-  // A role/council row with the same id wins (never rendered twice).
+  // Every tool the runtime registers (native, plugin) plus stored core flags and
+  // the supervision seeds. A stored flag that no longer names a live tool is a
+  // stale flag (dimmed, removable) rather than a live capability row.
   const registryIds = new Set([...roleRows, ...councilRows].map(row => row.id))
-  const toolFlagIds = new Set<string>(Object.keys(caps.tools))
-  for (const tool of view.tools) toolFlagIds.add(tool.name)
-  for (const id of SUPERVISION_TOOL_FLAG_IDS) toolFlagIds.add(id)
-  const toolFlagRows: LiveRow[] = [...toolFlagIds]
+  const registeredToolNames = new Set(view.tools.map(tool => tool.name))
+  const coreFlagIds = new Set<string>()
+  for (const id of Object.keys(caps.tools)) if (!id.startsWith('mcp__')) coreFlagIds.add(id)
+  for (const name of registeredToolNames) if (!name.startsWith('mcp__')) coreFlagIds.add(name)
+  for (const id of SUPERVISION_TOOL_FLAG_IDS) coreFlagIds.add(id)
+  // A core stored flag stays a live guard row (the D54 contract): only MCP
+  // `mcp__*` flags whose tool disappeared are treated as stale.
+  const coreToolRows: LiveRow[] = [...coreFlagIds]
     .filter(id => !registryIds.has(id))
     .map((id) => {
       const keys = TOOL_FLAG_KEYS[id]
@@ -1347,8 +1406,6 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
         ...(keys?.badgeKey !== undefined ? { badge: t(keys.badgeKey) } : {}),
       }
     })
-  const mcpToolRows = toolFlagRows.filter(row => row.id.startsWith('mcp__'))
-  const coreToolRows = toolFlagRows.filter(row => !row.id.startsWith('mcp__'))
   const groupRows: LiveRow[] = view.toolGroups.map(group => ({
     id: group.id,
     name: group.label,
@@ -1356,6 +1413,54 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
     kind: 'tool' as const,
     badge: group.mode === 'on-demand' ? (group.attached ? 'attached' : 'on-demand') : 'static',
   }))
+
+  // MCP is one section: each configured server is a row with its switch,
+  // expandable to the tools it exposes. Stored `mcp__*` flags with no live tool
+  // stay visible under their server as dimmed stale rows with a remove action,
+  // never as a live capability.
+  const registeredMcpNames = [...registeredToolNames].filter(name => name.startsWith('mcp__'))
+  const storedMcpIds = Object.keys(caps.tools).filter(id => id.startsWith('mcp__'))
+  const liveMcpToolRow = (name: string): LiveRow => ({
+    id: name,
+    name: titleCaseId(name.replace(/^mcp__/, '')),
+    description: '',
+    kind: 'tool' as const,
+  })
+  interface McpSection {
+    key: string
+    server?: LiveRow
+    name: string
+    description: string
+    tools: LiveRow[]
+    stale: string[]
+  }
+  const usedToolNames = new Set<string>()
+  const usedStaleIds = new Set<string>()
+  const mcpSections: McpSection[] = []
+  for (const row of mcpRows) {
+    const def = view.mcpServers[row.id]
+    const ids = [def?.serverName, row.id].filter((value): value is string => typeof value === 'string' && value !== '')
+    const prefixes = ids.map(value => `mcp__${value}__`)
+    const matches = (name: string): boolean => prefixes.some(prefix => name.startsWith(prefix))
+    const tools = registeredMcpNames.filter(name => !usedToolNames.has(name) && matches(name))
+    const stale = storedMcpIds.filter(id => !usedStaleIds.has(id) && !registeredToolNames.has(id) && matches(id))
+    for (const name of tools) usedToolNames.add(name)
+    for (const id of stale) usedStaleIds.add(id)
+    mcpSections.push({
+      key: row.id, server: row, name: row.name, description: row.description,
+      tools: tools.map(liveMcpToolRow), stale,
+    })
+  }
+  // Tools/flags whose server is no longer configured still need a home; group
+  // them under one explicit "Unassigned" disclosure.
+  const leftoverTools = registeredMcpNames.filter(name => !usedToolNames.has(name))
+  const leftoverStale = storedMcpIds.filter(id => !usedStaleIds.has(id) && !registeredToolNames.has(id))
+  if (leftoverTools.length > 0 || leftoverStale.length > 0) {
+    mcpSections.push({
+      key: '__unassigned_mcp__', name: t('capsMcpUnassigned'), description: '',
+      tools: leftoverTools.map(liveMcpToolRow), stale: leftoverStale,
+    })
+  }
 
   /** The override family behind one row kind. */
   const familyOf = (kind: LiveRow['kind']): 'skills' | 'tools' | 'mcp' =>
@@ -1377,8 +1482,7 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
 
   /**
    * Whether the session's own layer is what turns one row ON — a durable mount
-   * or a `true` override. These rows carry the distinct mounted treatment, so
-   * a session pull never reads like a profile default or an always-on server.
+   * or a `true` override.
    */
   const rowSessionMounted = (row: LiveRow): boolean =>
     mode === 'session' && isSessionMounted(familyOf(row.kind), row.id, effectiveOverrides, effectiveMounted, rowOnDemand(row))
@@ -1449,7 +1553,18 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
       })
   }
 
-  /** The live session tool-group writes address: the bound session, else the first candidate. */
+  /** Remove one stale stored tool flag (a key with no live tool behind it). */
+  const onRemoveStale = (id: string): void => {
+    setWriteError(null)
+    const key = `tool:${id}`
+    setPending(current => ({ ...current, [key]: true }))
+    void removeToolFlag(id).then((accepted) => {
+      setPending(current => ({ ...current, [key]: false }))
+      if (!accepted) setWriteError(`Could not remove stale flag ${id}.`)
+    })
+  }
+
+  /** The live session tool-group write address: the bound session, else the first candidate. */
   const groupSessionId = typeof sessionId === 'string' && sessionId !== '' ? sessionId : (candidates[0] ?? '')
 
   /** Toggle one tool group; on-demand groups attach/detach, static groups flip their setting. */
@@ -1460,6 +1575,10 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
       setGroupPending(current => ({ ...current, [group.id]: false }))
       if (!accepted) setGroupError(`Could not ${next ? 'enable' : 'disable'} tool group ${group.label}.`)
     })
+  }
+
+  const toggleDesc = (key: string): void => {
+    setOpenDesc(current => ({ ...current, [key]: !current[key] }))
   }
 
   const errorBanner = view.skillsError !== null
@@ -1484,9 +1603,159 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
     )
     : undefined
 
-  const renderGroup = (title: string, icon: ReactNode, rows: readonly LiveRow[], banner?: ReactNode) => {
-    const activeCount = rows.filter(row => rowEnabled(row, caps)).length
+  // Connection heartbeat for one MCP server row.
+  const mcpDot = (id: string): { color: string; glow: string; title: string } => {
+    const st = view.mcpStatus[id]
+    const enabled = caps.mcp[id] === true
+    let color = enabled ? '#34d399' : '#64748b'
+    let glow = enabled ? '0 0 5px rgba(52, 211, 153, 0.6)' : 'none'
+    let title = ''
+    if (st !== undefined) {
+      const fresh = Date.now() - st.checkedAt <= 45_000
+      if (!fresh) {
+        color = '#475569'; glow = 'none'; title = t('capsConnChecking')
+      } else if (st.error !== undefined) {
+        color = '#e5716f'; glow = '0 0 4px rgba(229, 113, 111, 0.35)'
+        title = t('capsConnMountFailed', { reason: st.error })
+      } else if (st.state === 'down') {
+        color = '#e5716f'; glow = '0 0 4px rgba(229, 113, 111, 0.35)'; title = t('capsConnDown')
+      } else if (st.mounted) {
+        color = '#34d399'; glow = '0 0 5px rgba(52, 211, 153, 0.6)'; title = t('capsConnMounted')
+      } else {
+        color = '#67dce7'; glow = '0 0 5px rgba(103, 220, 231, 0.45)'
+        title = st.authError === true ? t('capsConnAuthRejected') : t('capsConnOff')
+      }
+    }
+    return { color, glow, title }
+  }
 
+  /** One live capability row: name, source/badge tags, one-line description, switch. */
+  const renderRow = (row: LiveRow): ReactNode => {
+    const isProtected = PROTECTED_CAPABILITIES.has(row.id)
+    const enabled = isProtected ? true : rowEffective(row)
+    const overridden = !isProtected && rowOverridden(row)
+    const sessionMounted = !isProtected && rowSessionMounted(row)
+    const key = `${row.kind}:${row.id}`
+    const descOpen = openDesc[key] === true
+    const dot = mcpDot(row.id)
+    return (
+      <div
+        className={`${c('row')} ${sessionMounted ? c('rowMounted') : ''} ${row.stale ? c('rowStale') : ''}`}
+        key={key}
+        data-stale-capability={row.stale ? row.id : undefined}
+      >
+        <div className={c('rowInfo')}>
+          <div className={c('rowName')}>
+            <span
+              className={c('dot')}
+              title={row.kind === 'mcp' ? dot.title : undefined}
+              style={{ background: dot.color, boxShadow: dot.glow, cursor: row.kind === 'mcp' ? 'help' : undefined }}
+            />
+            <span>{row.name}</span>
+            {row.sourceTag !== undefined && <span className={c('sourceTag')}>{row.sourceTag}</span>}
+            {isProtected && <span className={c('coreBadge')}>{t('capsCore')}</span>}
+            {row.badge !== undefined && <span className={c('coreBadge')}>{row.badge}</span>}
+            {row.stale && <span className={c('staleBadge')}>{t('capsStale')}</span>}
+            {sessionMounted
+              ? (
+                <span className={c('mountBadge')} data-capability-mount={row.id} title={t('capsMountTitle')}>
+                  {t('capsMounted')}
+                </span>
+              )
+              : overridden && (
+                <span className={c('overrideBadge')} data-capability-override={row.id}>{t('capsSession')}</span>
+              )}
+          </div>
+          {row.description !== '' && (
+            <div
+              className={`${c('rowDesc')} ${descOpen ? c('rowDescOpen') : ''}`}
+              title={row.description}
+              data-capability-desc={row.id}
+              onClick={() => { toggleDesc(key) }}
+            >
+              {row.description}
+            </div>
+          )}
+          {row.kind === 'mcp' && view.mcpStatus[row.id]?.error !== undefined
+            && Date.now() - (view.mcpStatus[row.id]?.checkedAt ?? 0) <= 45_000 && (
+            <div className={c('rowError')} title={view.mcpStatus[row.id]?.error}>
+              {t('capsMountFailed', { reason: view.mcpStatus[row.id]?.error })}
+            </div>
+          )}
+        </div>
+        <div className={c('rowActions')}>
+          {row.stale
+            ? (
+              <button
+                type="button"
+                className={c('resetBtn')}
+                data-capability-remove-stale={row.id}
+                title={t('capsStaleTitle')}
+                disabled={pending[key] === true}
+                onClick={() => { onRemoveStale(row.id) }}
+              >
+                {t('capsRemoveStale')}
+              </button>
+            )
+            : (
+              <>
+                {overridden && (
+                  <button
+                    type="button"
+                    className={c('resetBtn')}
+                    data-capability-reset={row.id}
+                    title={t('capsResetTitle')}
+                    aria-label={t('capsResetAria', { name: row.name })}
+                    disabled={pending[key] === true}
+                    onClick={() => { onReset(row.kind, row.id) }}
+                  >
+                    {t('capsReset')}
+                  </button>
+                )}
+                <Switch
+                  checked={enabled}
+                  onChange={(next) => { onToggle(row.kind, row.id, next) }}
+                  label={enabled ? t('capsSwitchDisable', { name: row.name }) : t('capsSwitchEnable', { name: row.name })}
+                  disabled={isProtected || pending[key] === true}
+                  title={isProtected ? t('capsProtectedTitle') : undefined}
+                />
+              </>
+            )}
+        </div>
+      </div>
+    )
+  }
+
+  /** The stale-flag row inside one MCP server disclosure. */
+  const renderStaleRow = (id: string): ReactNode => {
+    const key = `tool:${id}`
+    return (
+      <div className={`${c('row')} ${c('rowStale')}`} key={`stale:${id}`} data-stale-capability={id}>
+        <div className={c('rowInfo')}>
+          <div className={c('rowName')}>
+            <span>{titleCaseId(id.replace(/^mcp__/, ''))}</span>
+            <span className={c('staleBadge')}>{t('capsStale')}</span>
+          </div>
+          <div className={c('rowDesc')} title={t('capsStaleTitle')}>{t('capsStaleTitle')}</div>
+        </div>
+        <div className={c('rowActions')}>
+          <button
+            type="button"
+            className={c('resetBtn')}
+            data-capability-remove-stale={id}
+            disabled={pending[key] === true}
+            onClick={() => { onRemoveStale(id) }}
+          >
+            {t('capsRemoveStale')}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  const renderGroup = (title: string, icon: ReactNode, rows: readonly LiveRow[], banner?: ReactNode) => {
+    const live = rows.filter(row => row.stale !== true)
+    const activeCount = live.filter(row => rowEnabled(row, caps)).length
     return (
       <section className={c('group')} key={title}>
         <div className={c('groupHead')}>
@@ -1494,125 +1763,178 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
             <span className={c('groupIcon')}>{icon}</span>
             <span className={c('groupTitle')}>{title}</span>
           </div>
-          <span className={c('countBadge')}>{activeCount} / {rows.length}</span>
+          <span className={c('countBadge')}>{activeCount} / {live.length}</span>
         </div>
         {banner}
         <div className={c('list')}>
-          {rows.map((row) => {
-            const isProtected = PROTECTED_CAPABILITIES.has(row.id)
-            const enabled = isProtected ? true : rowEffective(row)
-            const overridden = !isProtected && rowOverridden(row)
-            const sessionMounted = !isProtected && rowSessionMounted(row)
-            const key = `${row.kind}:${row.id}`
-
-            // MCP rows: connection heartbeat beside the switch. The host's
-            // last mount failure outranks online/down while it is fresh.
-            const st = row.kind === 'mcp' ? view.mcpStatus[row.id] : undefined
-            const stFresh = st !== undefined && Date.now() - st.checkedAt <= 45_000
-            let dotColor = enabled ? '#34d399' : '#64748b'
-            let dotGlow = enabled ? '0 0 5px rgba(52, 211, 153, 0.6)' : 'none'
-            let connTitle = ''
-            if (row.kind === 'mcp' && st !== undefined) {
-              if (!stFresh) {
-                dotColor = '#475569'; dotGlow = 'none'
-                connTitle = t('capsConnChecking')
-              } else if (st.error !== undefined) {
-                dotColor = '#e5716f'; dotGlow = '0 0 4px rgba(229, 113, 111, 0.35)'
-                connTitle = t('capsConnMountFailed', { reason: st.error })
-              } else if (st.state === 'down') {
-                dotColor = '#e5716f'; dotGlow = '0 0 4px rgba(229, 113, 111, 0.35)'
-                connTitle = t('capsConnDown')
-              } else if (st.mounted) {
-                dotColor = '#34d399'; dotGlow = '0 0 5px rgba(52, 211, 153, 0.6)'
-                connTitle = t('capsConnMounted')
-              } else {
-                dotColor = '#67dce7'; dotGlow = '0 0 5px rgba(103, 220, 231, 0.45)'
-                connTitle = st.authError === true ? t('capsConnAuthRejected') : t('capsConnOff')
-              }
-            }
-
-            return (
-              <div className={`${c('row')} ${sessionMounted ? c('rowMounted') : ''}`} key={key}>
-                <div className={c('rowInfo')}>
-                  <div className={c('rowName')}>
-                    <span
-                      className={c('dot')}
-                      title={row.kind === 'mcp' ? connTitle : undefined}
-                      style={{
-                        background: dotColor,
-                        boxShadow: dotGlow,
-                        cursor: row.kind === 'mcp' ? 'help' : undefined,
-                      }}
-                    />
-                    <span>{row.name}</span>
-                    {isProtected && <span className={c('coreBadge')}>{t('capsCore')}</span>}
-                    {row.badge !== undefined && <span className={c('coreBadge')}>{row.badge}</span>}
-                    {sessionMounted
-                      ? (
-                        <span
-                          className={c('mountBadge')}
-                          data-capability-mount={row.id}
-                          title={t('capsMountTitle')}
-                        >
-                          {t('capsMounted')}
-                        </span>
-                      )
-                      : overridden && (
-                        <span className={c('overrideBadge')} data-capability-override={row.id}>{t('capsSession')}</span>
-                      )}
-                  </div>
-                  <div className={c('rowDesc')}>{row.description}</div>
-                  {row.kind === 'mcp' && stFresh && st.error !== undefined && (
-                    <div className={c('rowError')} title={st.error}>{t('capsMountFailed', { reason: st.error })}</div>
-                  )}
-                </div>
-                <div className={c('rowActions')}>
-                  {overridden && (
-                    <button
-                      type="button"
-                      className={c('resetBtn')}
-                      data-capability-reset={row.id}
-                      title={t('capsResetTitle')}
-                      aria-label={t('capsResetAria', { name: row.name })}
-                      disabled={pending[key] === true}
-                      onClick={() => { onReset(row.kind, row.id) }}
-                    >
-                      {t('capsReset')}
-                    </button>
-                  )}
-                  <Switch
-                    checked={enabled}
-                    onChange={(next) => { onToggle(row.kind, row.id, next) }}
-                    label={enabled ? t('capsSwitchDisable', { name: row.name }) : t('capsSwitchEnable', { name: row.name })}
-                    disabled={isProtected || pending[key] === true}
-                    title={isProtected ? t('capsProtectedTitle') : undefined}
-                  />
-                </div>
-              </div>
-            )
-          })}
+          {rows.map(renderRow)}
         </div>
       </section>
     )
   }
 
+  // Skills: one section, one continuous list, a source chip per row and a
+  // source filter row when more than one source is present.
+  const skillsChips = skillSourceCounts.size > 1
+    ? (
+      <div className={c('chips')} role="group" aria-label={t('capsGroupSkills')}>
+        <button
+          type="button"
+          className={`${c('chip')} ${skillFilter === 'all' ? c('chipActive') : ''}`}
+          onClick={() => { setSkillFilter('all') }}
+        >
+          {t('capsSkillsFilterAll')}
+        </button>
+        {[...skillSourceCounts.entries()].map(([key, { label, count }]) => (
+          <button
+            key={key}
+            type="button"
+            className={`${c('chip')} ${skillFilter === key ? c('chipActive') : ''}`}
+            onClick={() => { setSkillFilter(key) }}
+          >
+            {label} {count}
+          </button>
+        ))}
+      </div>
+    )
+    : undefined
+  const skillsBanner = (
+    <>
+      {errorBanner}
+      {skillsChips}
+    </>
+  )
   const skillsEmpty = view.skillsError !== null
-    ? errorBanner
+    ? undefined
     : view.skillsLoading && skillRows.length === 0
       ? <div className={c('empty')}>{t('capsLoadingSkillCatalog')}</div>
       : (
-        <div className={c('empty')}>
-          {t('capsSkillsEmpty')}
-        </div>
+        <div className={c('empty')}>{t('capsSkillsEmpty')}</div>
       )
-  const skillsSections = skillRows.length === 0
-    ? [renderGroup(t('capsGroupSkills'), iconSparkle(), [], skillsEmpty)]
-    : [...skillGroups.entries()].map(([source, rows]) =>
-      renderGroup(`${t('capsGroupSkills')} · ${sourceLabel(source, t)}`, iconSparkle(), rows))
+  const skillsSection = renderGroup(
+    t('capsGroupSkills'), iconSparkle(), filteredSkillRows,
+    <>
+      {skillsBanner}
+      {filteredSkillRows.length === 0 ? skillsEmpty : undefined}
+    </>,
+  )
+
+  // MCP: one section; server rows expand to their tools and stale flags.
+  const mcpServerSections = mcpSections.filter(section => section.server !== undefined)
+  const mcpEnabledCount = mcpServerSections.filter(section => section.server !== undefined && rowEffective(section.server)).length
+  const mcpSection = (
+    <section className={c('group')} key="mcp">
+      <div className={c('groupHead')}>
+        <div className={c('groupHeadLeft')}>
+          <span className={c('groupIcon')}>{iconPlug(12, 1.3)}</span>
+          <span className={c('groupTitle')}>{t('capsGroupMcp')}</span>
+        </div>
+        <span className={c('countBadge')}>{mcpEnabledCount} / {mcpServerSections.length}</span>
+      </div>
+      <div className={c('list')}>
+        {mcpSections.length === 0
+          ? <div className={c('empty')}>{t('capsMcpEmpty')}</div>
+          : mcpSections.map((section) => {
+            const open = openMcp[section.key] === true
+            const hashChildren = section.tools.length + section.stale.length
+            const toggle = (): void => { setOpenMcp(current => ({ ...current, [section.key]: !current[section.key] })) }
+            const server = section.server
+            const serverId = server?.id
+            const dot = server === undefined ? undefined : mcpDot(server.id)
+            const serverEnabled = server === undefined ? false : rowEffective(server)
+            const serverOverridden = server !== undefined && rowOverridden(server)
+            const serverMounted = server !== undefined && rowSessionMounted(server)
+            return (
+              <div className={c('mcpServer')} key={`mcp-server:${section.key}`}>
+                <div className={c('row')}>
+                  <div className={c('rowInfo')}>
+                    <div className={c('rowName')}>
+                      <button
+                        type="button"
+                        className={c('mcpDisclosure')}
+                        aria-expanded={open}
+                        aria-label={section.name}
+                        onClick={toggle}
+                        disabled={hashChildren === 0}
+                      >
+                        <span className={c('mcpChevron')}>{open ? '▾' : '▸'}</span>
+                        {dot !== undefined && (
+                          <span className={c('dot')} title={dot.title} style={{ background: dot.color, boxShadow: dot.glow }} />
+                        )}
+                        <span>{section.name}</span>
+                      </button>
+                      {hashChildren > 0 && <span className={c('sourceTag')}>{hashChildren}</span>}
+                      {serverMounted
+                        ? (
+                          <span
+                            className={c('mountBadge')}
+                            data-capability-mount={serverId}
+                            title={t('capsMountTitle')}
+                          >
+                            {t('capsMounted')}
+                          </span>
+                        )
+                        : serverOverridden && (
+                          <span className={c('overrideBadge')} data-capability-override={serverId}>{t('capsSession')}</span>
+                        )}
+                    </div>
+                    {section.description !== '' && (
+                      <div className={c('rowDesc')} title={section.description}>{section.description}</div>
+                    )}
+                    {server !== undefined && view.mcpStatus[server.id]?.error !== undefined
+                      && Date.now() - (view.mcpStatus[server.id]?.checkedAt ?? 0) <= 45_000 && (
+                      <div className={c('rowError')} title={view.mcpStatus[server.id]?.error}>
+                        {t('capsMountFailed', { reason: view.mcpStatus[server.id]?.error })}
+                      </div>
+                    )}
+                  </div>
+                  <div className={c('rowActions')}>
+                    {serverOverridden && server !== undefined && (
+                      <button
+                        type="button"
+                        className={c('resetBtn')}
+                        data-capability-reset={server.id}
+                        title={t('capsResetTitle')}
+                        aria-label={t('capsResetAria', { name: section.name })}
+                        disabled={pending[`mcp:${server.id}`] === true}
+                        onClick={() => { onReset('mcp', server.id) }}
+                      >
+                        {t('capsReset')}
+                      </button>
+                    )}
+                    {server !== undefined && (
+                      <Switch
+                        checked={serverEnabled}
+                        onChange={(next) => { onToggle('mcp', server.id, next) }}
+                        label={serverEnabled
+                          ? t('capsSwitchDisable', { name: section.name })
+                          : t('capsSwitchEnable', { name: section.name })}
+                        disabled={pending[`mcp:${server.id}`] === true}
+                      />
+                    )}
+                  </div>
+                </div>
+                {open && (
+                  <div className={c('mcpTools')} role="group">
+                    {hashChildren === 0
+                      ? <div className={c('empty')}>{t('capsMcpNoTools')}</div>
+                      : (
+                        <>
+                          {section.tools.map(renderRow)}
+                          {section.stale.map(renderStaleRow)}
+                        </>
+                      )}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+      </div>
+    </section>
+  )
 
   // Tool groups are session-scoped and toggle through the seat control, not
-  // the capabilities flag map, so they get their own rows instead of
-  // renderGroup's capability writer.
+  // the capabilities flag map.
   const groupActiveCount = groupRows.filter((row) => {
     const group = view.toolGroups.find(g => g.id === row.id)
     return group !== undefined && (group.mode === 'on-demand' ? group.attached : group.enabled)
@@ -1707,11 +2029,8 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
 
       <div className={c('groups')}>
         <PermissionsSection t={t} />
-        {renderGroup(t('capsGroupMcp'), iconPlug(12, 1.3), mcpRows,
-          mcpRows.length === 0
-            ? <div className={c('empty')}>{t('capsMcpEmpty')}</div>
-            : undefined)}
-        {skillsSections}
+        {mcpSection}
+        {skillsSection}
         {renderGroup(t('capsGroupSubagents'), iconCouncil(), roleRows,
           registryError(view.rolesError, () => { void refreshRoles() }))}
         {renderGroup(t('capsGroupCouncils'), iconCouncil(), councilRows,
@@ -1719,7 +2038,6 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
         {toolGroupsSection}
         {renderGroup(t('capsGroupTools'), iconTerminal(), coreToolRows,
           registryError(view.toolsError, () => { void refreshTools() }))}
-        {renderGroup(t('capsGroupMcpTools'), iconTerminal(), mcpToolRows)}
       </div>
 
       <footer className={c('foot')}>

@@ -135,17 +135,17 @@ describe('Workspace header actions under the page access snapshot', () => {
     }
   })
 
-  it('never offers New Session on a virtual cwd folder header, even under a global grant', async () => {
+  it('never offers New Session on the Other sessions group header, even under a global grant', async () => {
     const access = new ClientAccessState({ type: 'baseline', owner: false, grants: [] })
     const runtime = await bench(access, { ungroupedSession: 'loose' as SessionId })
     try {
       runtime.renderRoot()
-      await screen.findByText('/elsewhere')
+      await screen.findByText('其他会话')
       expect(screen.queryByRole('button', { name: /新建会话/ })).toBeNull()
       act(() => {
         access.update({ type: 'upsert', grant: { resource: { kind: 'global' }, actions: ['session/create'] } })
       })
-      const header = screen.getByText('/elsewhere').closest<HTMLElement>('[class*="groupSection"]')!
+      const header = screen.getByText('其他会话').closest<HTMLElement>('[class*="groupSection"]')!
       expect(within(header).queryByRole('button', { name: /新建会话/ })).toBeNull()
     } finally {
       await runtime.dispose()

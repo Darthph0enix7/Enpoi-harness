@@ -1,7 +1,7 @@
 /**
  * Derives the workspace browser tree from caller-projected Workspace and
- * Session order. Unassigned Sessions trail under Ungrouped; only the selected
- * blank Session remains visible.
+ * Session order. Every Session outside a Workspace trails in one collapsed
+ * "Other sessions" group; only the selected blank Session remains visible.
  */
 import {
   type SessionListState, type SessionSearchResultItem, type SessionSummary,
@@ -121,7 +121,7 @@ export interface GroupNode {
   /** Workspace creation time (epoch ms); absent for ungrouped and virtual groups. */
   createdAt: number | undefined
   label: string
-  /** True for a synthetic folder group of Ungrouped Sessions sharing one cwd. */
+  /** True for the synthetic Other group (Sessions outside every Workspace). */
   virtual?: boolean
   /** Total visible sessions in the group. */
   sessionCount: number
@@ -163,9 +163,8 @@ export interface TreeView {
   /** Browser-local order for Sessions without a backing Workspace account. */
   ungroupedOrder?: readonly string[]
   /**
-   * Host aggregate counts keyed by the same normalized cwd string
-   * {@link virtualCwdKey} uses. Virtual folder headers show the aggregate
-   * count before every member row has been paged in.
+   * Host aggregate counts keyed by normalized cwd. The Other group total uses
+   * this aggregate so it paints before every member row has been paged in.
    */
   cwdCounts?: Readonly<Record<string, number>>
 }
@@ -360,13 +359,6 @@ function buildGroup(
   }
 }
 
-/** Newest Session update instant among members, or 0 for an empty group. */
-function newestUpdatedAt(members: readonly SessionSummary[]): number {
-  let newest = 0
-  for (const session of members) if (session.updatedAt > newest) newest = session.updatedAt
-  return newest
-}
-
 /** Apply a stored Ungrouped order and append newly loose Sessions by recency. */
 function orderedUngrouped(
   members: readonly SessionSummary[],
@@ -386,9 +378,16 @@ function orderedUngrouped(
 
 /**
  * Group Sessions by Workspace: one group per caller-ordered entity, with
- * members resolved from caller-ordered sessionIds. Sessions outside every
- * Workspace trail in the browser-local Ungrouped order, which falls back to
- * recency before that order is initialized.
+ * members resolved from caller-ordered sessionIds.
+ *
+ * A Session whose cwd exactly equals a registered Workspace root is shown
+ * under that Workspace even when the registry does not list it as a member.
+ * This is a display-only projection — nothing is written — and it fixes the
+ * bare `~` bucket that used to sit beside the Workspace that owns `/home/adam`.
+ * Every other Session outside a Workspace lands in the single Other group,
+ * ordered newest-first (or by the browser-local Ungrouped order). The Other
+ * group total uses the Host `cwdCounts` aggregate so it paints before its
+ * member rows are paged in.
  */
 function groupByWorkspace(
   list: SessionListState,
@@ -401,6 +400,7 @@ function groupByWorkspace(
   const current = mainSessionId(list)
   const groups: Group[] = []
   const accounted = new Set<SessionId>()
+  const groupByPath = new Map<string, Group>()
   for (const workspace of workspaces) {
     const members: SessionSummary[] = []
     for (const id of workspace.sessionIds) {
@@ -413,74 +413,64 @@ function groupByWorkspace(
     // The archived-only view lists archives, not the Workspace inventory, so
     // a Workspace without archived Sessions contributes no group.
     if (archivedFilter === 'only' && members.length === 0) continue
-    groups.push(buildGroup(
+    // The Host root-cwd aggregate makes the header count truthful for the
+    // Sessions that display-attach to this Workspace (a large `adam` root) even
+    // before their rows page in; `max` avoids double-counting the loaded set.
+    const rootAggregate = cwdCounts?.[folderPath(workspace.path)]
+    const group = buildGroup(
       workspace.workspaceId, workspace.workspaceId, workspace.path,
       Date.parse(workspace.createdAt), workspace.title, members,
-    ))
+      rootAggregate === undefined ? undefined : Math.max(rootAggregate, members.length),
+    )
+    groups.push(group)
+    groupByPath.set(folderPath(workspace.path), group)
   }
   const stray = list.ids
     .map(id => list.byId[id])
     .filter((s): s is SessionSummary =>
       s !== undefined && !accounted.has(s.id) && sessionVisible(s, current, archived, archivedFilter))
-  // Ungrouped Sessions are split into virtual folders by cwd so a large tail
-  // of roots from distinct directories renders as named, countable sections
-  // instead of one collapsed bucket. Sessions without a cwd keep the
-  // label-less Ungrouped bucket.
-  const byCwd = new Map<string, SessionSummary[]>()
-  const cwdless: SessionSummary[] = []
+  // Partition the strays: an exact Workspace-root cwd display-attaches to that
+  // Workspace; everything else is Other.
+  const other: SessionSummary[] = []
+  const attached = new Map<Group, SessionSummary[]>()
   for (const session of stray) {
-    if (session.cwd === undefined || session.cwd === '') {
-      cwdless.push(session)
-      continue
+    const cwd = session.cwd
+    if (cwd !== undefined && cwd !== '') {
+      const owner = groupByPath.get(folderPath(cwd))
+      if (owner !== undefined) {
+        const bucket = attached.get(owner)
+        if (bucket === undefined) attached.set(owner, [session])
+        else bucket.push(session)
+        continue
+      }
     }
-    const key = virtualCwdKey(session.cwd)
-    const bucket = byCwd.get(key)
-    if (bucket === undefined) byCwd.set(key, [session])
-    else bucket.push(session)
+    other.push(session)
   }
-  // The Host aggregate names every cwd in the catalog, including folders whose
-  // member rows are still several pages away. Synthesize an empty bucket for
-  // each so headers and counts paint on the first frame; rows stream in when
-  // the folder is expanded. A cwd that exactly matches a registered Workspace
-  // path is already accounted there and gets no virtual folder.
+  // Display-attached strays follow the Workspace's authoritative members,
+  // newest first, without joining its persisted order.
+  for (const [group, extra] of attached) {
+    group.sessions.push(...orderedUngrouped(extra, ungroupedOrder, list.byId))
+  }
+  // Other total: the catalog-wide aggregate minus cwds owned by a Workspace
+  // root, plus loaded cwd-less rows the aggregate cannot know. This is
+  // best-effort (the aggregate does not distinguish Workspace members whose
+  // cwd is a subdirectory) but it paints a useful total before paging.
   const workspacePaths = new Set(workspaces.map(workspace => folderPath(workspace.path)))
-  const cwdOrder = cwdCounts === undefined
-    ? new Map<string, number>()
-    : new Map(Object.keys(cwdCounts).map((key, index) => [key, index]))
-  for (const cwdKey of cwdOrder.keys()) {
-    if (workspacePaths.has(cwdKey)) continue
-    const key = `${VIRTUAL_CWD_PREFIX}${cwdKey}`
-    if (!byCwd.has(key)) byCwd.set(key, [])
+  let aggregate = 0
+  for (const [cwd, count] of Object.entries(cwdCounts ?? {})) {
+    if (workspacePaths.has(cwd)) continue
+    aggregate += count
   }
-  const virtualGroups = [...byCwd].map(([key, members]) => ({ key, members }))
-    .sort((left, right) => {
-      const leftRank = cwdOrder.get(left.key.slice(VIRTUAL_CWD_PREFIX.length))
-      const rightRank = cwdOrder.get(right.key.slice(VIRTUAL_CWD_PREFIX.length))
-      if (leftRank !== undefined && rightRank !== undefined && leftRank !== rightRank) return leftRank - rightRank
-      return newestUpdatedAt(right.members) - newestUpdatedAt(left.members)
-        || left.key.localeCompare(right.key)
-    })
-  for (const { key, members } of virtualGroups) {
-    const cwd = members[0]?.cwd ?? key.slice(VIRTUAL_CWD_PREFIX.length)
-    const reported = cwdCounts?.[folderPath(cwd)]
-    groups.push(buildGroup(
-      key,
-      undefined,
-      cwd,
-      undefined,
-      folderPath(cwd),
-      orderedUngrouped(members, ungroupedOrder, list.byId),
-      reported === undefined ? undefined : Math.max(reported, members.length),
-    ))
-  }
-  if (cwdless.length > 0) {
+  const cwdless = other.reduce((sum, session) => sum + (session.cwd === undefined || session.cwd === '' ? 1 : 0), 0)
+  if (other.length > 0 || aggregate > 0) {
     groups.push(buildGroup(
       UNGROUPED_KEY,
       undefined,
       undefined,
       undefined,
       '',
-      orderedUngrouped(cwdless, ungroupedOrder, list.byId),
+      orderedUngrouped(other, ungroupedOrder, list.byId),
+      Math.max(aggregate + cwdless, other.length),
     ))
   }
   return groups
@@ -559,11 +549,13 @@ export function deriveGroups(
   const pinned = new Set(rowState.pinnedSessionIds)
   const expandedGroups = new Set(view.expandedGroups)
   const current = mainSessionId(list)
-  const currentCwd = current === undefined ? undefined : list.byId[current]?.cwd
+  // Every Session outside a Workspace belongs to the single Other group; an
+  // exact Workspace-root cwd is display-attached there, so the owner lookup is
+  // the Workspace membership only.
   const currentGroup = current === undefined
     ? undefined
     : (workspaces.find(workspace => workspace.sessionIds.includes(current))?.workspaceId
-      ?? (currentCwd === undefined || currentCwd === '' ? UNGROUPED_KEY : virtualCwdKey(currentCwd)))
+      ?? UNGROUPED_KEY)
   const groups: GroupNode[] = []
   for (const g of groupByWorkspace(
     list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder, view.cwdCounts,
@@ -575,7 +567,8 @@ export function deriveGroups(
       cwd: g.cwd,
       createdAt: g.createdAt,
       label: g.label,
-      virtual: isVirtualGroupKey(g.key),
+      // Synthetic (non-Workspace) groups: today only the Other group.
+      virtual: g.workspaceId === undefined,
       sessionCount: g.reportedCount ?? g.sessions.length,
       expanded,
       containsCurrent: g.key === currentGroup,
