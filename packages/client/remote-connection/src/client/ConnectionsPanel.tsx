@@ -12,7 +12,9 @@ import css from './ConnectionsPage.module.css'
  * content, so this component never stacks a second wall of cards.
  */
 export function ConnectionsPanel(props: RemoteConnectionContentProps & PropsLocale<'remoteConnection'>) {
+  const remoteOff = props.useConnections(state => state.status?.remote.enabled === false)
   return <div className={css.page}>
+    {remoteOff && <p className={css.remoteOffBanner} role="status">{props.t('remoteOffHint')}</p>}
     <PendingJoins {...props} />
     <ConnectionsDeviceCard {...props} />
   </div>

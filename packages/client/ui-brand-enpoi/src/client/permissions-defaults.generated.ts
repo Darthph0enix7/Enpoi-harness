@@ -18,9 +18,9 @@
  * tool-defaults completeness spec verifies it from the other side.
  */
 
-export const HOST_DEFAULTS_DIGEST = 'baf4dbe4d60c33da9a13e553abdfdea424d853869ca0b6ddc41d52f502b3c38d'
+export const HOST_DEFAULTS_DIGEST = 'd6d357f94d276720f7d775a09edeb9215f585bbbd9f5384d1c69e2b6abe799ae'
 
-export const MIRROR_SOURCE_DIGEST = '1241acf67cbc30fc68bb39b7931e337404db01677e922264a17b5276a9ccd104'
+export const MIRROR_SOURCE_DIGEST = '2f98c9b86fe5af2204555b8c6ae744975626dbdc5f6fc41e25c1a96eb14df3a2'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -28,6 +28,19 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'bash': 'ask',
   'chorus': 'allow',
   'compressor_retrieve': 'allow',
+  'connections_accept': 'ask',
+  'connections_deny': 'ask',
+  'connections_invite': 'ask',
+  'connections_join': 'ask',
+  'connections_pending': 'allow',
+  'connections_remote_set': 'ask',
+  'connections_remove': 'ask',
+  'connections_rename': 'ask',
+  'connections_status': 'allow',
+  'connections_sync_now': 'ask',
+  'connections_sync_resolve': 'ask',
+  'connections_sync_set': 'ask',
+  'connections_sync_status': 'allow',
   'cordis_inspect': 'allow',
   'council_list': 'allow',
   'council_register': 'ask',
@@ -230,6 +243,16 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     purpose: 'inspect and manage the harness plugin composition',
     mode: 'on-demand',
     members: Object.freeze(['cordis_inspect', 'plugin_manager']),
+    preAttach: Object.freeze(['creator']),
+    seats: Object.freeze(['creator']),
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'connections',
+    label: 'Connections & sync',
+    purpose: 'pair devices, inspect connections, and drive selective sync',
+    mode: 'on-demand',
+    members: Object.freeze(['connections_status', 'connections_invite', 'connections_join', 'connections_pending', 'connections_accept', 'connections_deny', 'connections_remove', 'connections_rename', 'connections_sync_status', 'connections_sync_set', 'connections_sync_now', 'connections_sync_resolve', 'connections_remote_set']),
     preAttach: Object.freeze(['creator']),
     seats: Object.freeze(['creator']),
     enabled: true,

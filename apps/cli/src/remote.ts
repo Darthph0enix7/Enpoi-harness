@@ -29,8 +29,8 @@ export const REMOTE_USAGE = `Usage: dsh remote <command>
 
 Commands:
   status                show the remote switch and every advertised address
-  on                    allow LAN access (same port as the Web UI)
-  off                   keep the Web UI on loopback only
+  on                    enable remote connection: pair devices and sync over LAN/Tailscale
+  off                   disable device-to-device; this Host is loopback-only (Tailscale UI still works)
   help                  show this help
 
 The setting lives in the profile document (connections.remote.enabled), so

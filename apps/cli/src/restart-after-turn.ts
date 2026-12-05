@@ -362,9 +362,14 @@ Safe service restart: it never kills the turn that requested it.
                     only for --session and warns which sessions it stops waiting
                     for (default 600)
   --wait-all        force whole-service idle scope (the --after-turn default)
+  --all             schedule a whole-service restart without --session (implies
+                    --after-turn and --wait-all); the UI restart form
   --json            machine-readable output
   -h, --help        print this help
 `
+
+/** Marker session id for a whole-service restart that has no real session. */
+export const SERVICE_SCOPE_SESSION = 'service'
 
 /** Thrown for argv that commander would have rejected; the caller prints usage. */
 export class RestartUsageError extends Error {}
@@ -387,6 +392,7 @@ export function parseRestartArgs(
   let profile = env.DSH_PROFILE ?? DEFAULT_RESTART_PROFILE
   let maxWaitMs = DEFAULT_MAX_WAIT_MS
   let waitAll: boolean | undefined
+  let all = false
   let json = false
   const iterator = args.values()
   for (let argument = iterator.next(); !argument.done; argument = iterator.next()) {
@@ -396,6 +402,7 @@ export function parseRestartArgs(
       case '--now': nowFlag = true; break
       case '--cancel': cancel = true; break
       case '--wait-all': waitAll = true; break
+      case '--all': all = true; break
       case '--json': json = true; break
       case '-h':
       case '--help': return { action: 'help', unit, profile, maxWaitMs, waitAll: waitAll ?? false, json }
@@ -421,15 +428,23 @@ export function parseRestartArgs(
         throw new RestartUsageError(`unexpected argument ${JSON.stringify(value)}`)
     }
   }
+  if (all) { afterTurn = true; waitAll = true }
   const requested = [afterTurn, nowFlag, cancel].filter(Boolean).length
   if (requested > 1) throw new RestartUsageError('--after-turn, --now, and --cancel are mutually exclusive')
+  if (all && sessionExplicit) throw new RestartUsageError('--all cannot be combined with --session')
   if (sessionId !== undefined && !afterTurn) throw new RestartUsageError('--session applies only to --after-turn')
   if (afterTurn && sessionId === undefined) {
-    const ambient = env.DSH_SESSION_ID
-    if (ambient === undefined || ambient === '') {
-      throw new RestartUsageError('--after-turn needs the session id: run from a session shell or pass --session <id>')
+    if (all || waitAll === true) {
+      // Whole-service scope needs no real session; a sentinel keeps the marker
+      // parser's non-empty contract while every live session counts as a peer.
+      sessionId = SERVICE_SCOPE_SESSION
+    } else {
+      const ambient = env.DSH_SESSION_ID
+      if (ambient === undefined || ambient === '') {
+        throw new RestartUsageError('--after-turn needs the session id: run from a session shell or pass --session <id>')
+      }
+      sessionId = ambient
     }
-    sessionId = ambient
   }
   // Whole-service idle is the --after-turn default; an explicit --session
   // selects the per-session scope, and --wait-all forces the default back.

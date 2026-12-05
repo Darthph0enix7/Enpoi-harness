@@ -38,13 +38,17 @@ export function hasLanAddress(status: ConnectionsStatusView): boolean {
     || status.addresses.some(address => address.kind === 'lan' && address.reachable)
 }
 
-/** Reachability family the status chip names, from what is actually bound. */
+/**
+ * Reachability family the status chip names, from the Remote switch and
+ * whether Tailscale serve is up. The four chips match the product model:
+ * local only / Tailscale (UI only) / LAN / LAN + Tailscale.
+ */
 export function connectionReach(status: ConnectionsStatusView): ConnectionReach {
   const served = status.tailscale.served === true
-  const lan = status.remote.enabled || hasLanAddress(status)
-  if (served && lan) return 'lan-tailscale'
+  const remote = status.remote.enabled === true
+  if (served && remote) return 'lan-tailscale'
   if (served) return 'tailscale'
-  if (lan) return 'lan'
+  if (remote) return 'lan'
   return 'local'
 }
 
@@ -137,4 +141,37 @@ export function countdown(expiresAt: number, now = Date.now()): string {
   const minutes = Math.floor(total / 60)
   const seconds = total % 60
   return `${String(minutes)}:${String(seconds).padStart(2, '0')}`
+}
+
+/** Safe origin of a URL, or `''` when it cannot be parsed. */
+function safeOrigin(raw: string): string {
+  try { return new URL(raw).origin } catch { return '' }
+}
+
+/**
+ * When the operator is viewing the Host from a LAN URL that the off switch is
+ * about to remove, pick a reachable replacement (Tailscale first, then
+ * loopback) so the page can reconnect instead of dead-ending. Returns
+ * `undefined` when the current origin is not a LAN address (nothing to do).
+ * @param status - the post-toggle status.
+ * @param currentOrigin - the browser's current origin.
+ * @returns a replacement URL, or `undefined`.
+ */
+export function reconnectAddress(status: ConnectionsStatusView, currentOrigin: string): string | undefined {
+  const current = safeOrigin(currentOrigin)
+  if (current === '') return undefined
+  const lanOrigins = new Set(
+    status.addresses.filter(address => address.kind === 'lan').map(address => safeOrigin(address.url)),
+  )
+  if (!lanOrigins.has(current)) return undefined
+  const rank = (kind: string): number =>
+    kind === 'tailnet-dns' ? 0 : kind === 'tailnet-ip' ? 1 : kind === 'loopback' ? 2 : 3
+  const candidates = [...status.addresses]
+    .filter(address => address.reachable !== false && address.kind !== 'lan')
+    .sort((left, right) => rank(left.kind) - rank(right.kind) || left.rank - right.rank)
+  for (const address of candidates) {
+    const url = address.loginUrl ?? address.url
+    if (safeOrigin(url) !== current && safeOrigin(url) !== '') return url
+  }
+  return undefined
 }

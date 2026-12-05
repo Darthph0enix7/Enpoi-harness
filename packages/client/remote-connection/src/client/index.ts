@@ -1,4 +1,5 @@
 /** Remote connection settings registration; invitation credentials stay in this plugin's memory. */
+import { createElement, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import remoteConnectionRemote from '@deepseek-ai/dsh-client-remote-connection/remote'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
@@ -69,14 +70,27 @@ export async function apply(ctx: Context): Promise<void> {
       () => controller.store.getSnapshot().deployment?.url ?? null,
       () => loginAddress !== null)
     const pairing = requestsResource(scope.remote.remoteConnection)
+    // The Remote switch lives on the device controller snapshot; the pair and
+    // sync sections render a disabled hint while it is off instead of letting
+    // the operator start a pairing that the Host would refuse.
+    type PairsProps = Parameters<typeof ConnectionsPairs>[0]
+    type SyncProps = Parameters<typeof ConnectionsSync>[0]
+    const PairsSection = (slotProps: PairsProps) => {
+      const remoteEnabled = useSyncExternalStore(device.store.subscribe, () => device.store.getSnapshot().status?.remote.enabled === true)
+      return createElement(ConnectionsPairs, { ...slotProps, remoteEnabled })
+    }
+    const SyncSection = (slotProps: SyncProps) => {
+      const remoteEnabled = useSyncExternalStore(device.store.subscribe, () => device.store.getSnapshot().status?.remote.enabled === true)
+      return createElement(ConnectionsSync, { ...slotProps, remoteEnabled })
+    }
     // The same controller instance registers in both seats; a p1 page and the
     // Remote extensions seat never disagree about pair state.
     scope.effect(() => scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
       name: 'settings.connections.pairs', id: 'connections-pairs', locale: 'connections', inject: () => pairsFace,
-    }, ConnectionsPairs)), 'connections: p1 slot')
+    }, PairsSection)), 'connections: p1 slot')
     scope.effect(() => scope.slots.inject('settings.connections.sync', () => scope.slots.register({
       name: 'settings.connections.sync', id: 'connections-sync', locale: 'connections', inject: () => sync.inject(),
-    }, ConnectionsSync)), 'connections: sync slot')
+    }, SyncSection)), 'connections: sync slot')
     const approval = new PairingApproval(scope.remote.remoteConnection, id => pairing.confirmed(id))
     const pairingFace = (): PairingInjected => ({
       hooks: { approval: approval.state },

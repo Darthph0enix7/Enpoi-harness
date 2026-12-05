@@ -10,6 +10,8 @@ export {
   Config as ConnectionsConfigSchema,
   apply as applyConnections,
   enqueueConnectionCommand,
+  isLoopbackAuthority,
+  remoteGateRefuses,
 } from './connections/service.ts'
 export { ConnectionsSyncEngine } from './connections/sync/engine.ts'
 export type { SyncBundles, SyncBundle, SyncCredentials, SyncEngineDeps, SyncPathOp, SyncSettings } from './connections/sync/engine.ts'

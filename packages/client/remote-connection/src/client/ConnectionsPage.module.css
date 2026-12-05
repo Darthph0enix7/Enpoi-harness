@@ -666,3 +666,14 @@
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
 }
+
+.remoteOffBanner {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-warning, rgba(200, 140, 30, 0.35));
+  background: var(--dsw-alias-bg-warning, rgba(200, 140, 30, 0.08));
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}

@@ -177,6 +177,9 @@ INSTALLED_COMMIT=""
 TREE_DIR_NAME=""
 REUSED_TREE_DIR=""
 PRE_SWITCH_RESTORE=""
+# Root of the last profile-stray quarantine; restored only if the update fails
+# before the switch (a successful update leaves the strays quarantined).
+PROFILE_STRAYS_BACKUP=""
 UPDATE_LOCK_DIR=""
 UPDATE_LOCK_FILE=""
 UPDATE_LOCK_OWNED=0
@@ -3402,6 +3405,7 @@ quarantine_profile_package_strays() { # shipped-profile live-profile
   [ -d "$shipped/packages" ] && [ -d "$live/packages" ] || return 0
   ts="$(date +%Y%m%d-%H%M%S)"
   backup_root="$DSH_HOME/backups/profile-strays-$ts"
+  local restore_manifest="$backup_root/restore.tsv" moved=0
   for pkg in "$shipped/packages"/*/; do
     [ -d "$pkg" ] || continue
     pkg="${pkg%/}"; pkg="${pkg##*/}"
@@ -3421,12 +3425,19 @@ quarantine_profile_package_strays() { # shipped-profile live-profile
       dest="$backup_root/packages/$pkg/$rel"
       mkdir -p "$(dirname "$dest")" 2>/dev/null || continue
       if mv "$live/packages/$pkg/$rel" "$dest" 2>/dev/null; then
+        printf '%s\t%s\n' "$live/packages/$pkg/$rel" "$dest" >> "$restore_manifest" 2>/dev/null || true
+        moved=$((moved + 1))
         warn "profile refresh: quarantined stray file packages/$pkg/$rel (not shipped by this release) -> $dest"
       else
         warn "profile refresh: could not quarantine stray file packages/$pkg/$rel; verification may still see it"
       fi
     done < <( cd "$live/packages/$pkg" 2>/dev/null && find . -mindepth 1 \( -type f -o -type l \) -print0 )
   done
+  if [ "$moved" -gt 0 ]; then
+    # Only a pre-switch failure must undo this; a successful update keeps the
+    # strays in backups. restore_pre_switch consumes this on failure.
+    PROFILE_STRAYS_BACKUP="$backup_root"
+  fi
   return 0
 }
 
@@ -4481,6 +4492,88 @@ console.log(`${counts.join(", ")}${detail ? ` (${detail})` : ""}`)
 # patchedDependencies block stays byte-identical. The patch file itself is
 # copied by the refresh tree copy; the following profile `pnpm install`
 # reconciles pnpm-lock.yaml (patch_hash included).
+# Ensure the live profile workspace lists every `packages:` glob the shipped
+# workspace declares. `pnpm-workspace.yaml` is operator state on refresh (the
+# shipped copy is only seeded when the live one is absent), and the
+# patchedDependencies merge never touched the `packages:` list. A live workspace
+# seeded from an older template (or by the CLI default-config seed) can lack
+# `- packages/*`, so `profile/packages/enpoi-*` are not members and pnpm aborts
+# the profile install with ERR_PNPM_WORKSPACE_PKG_NOT_FOUND. This union is
+# additive: shipped globs are added, user-only globs are kept, and the rest of
+# the file is byte-identical.
+ensure_profile_workspace_packages() { # shipped live
+  local shipped="$1" live="$2" tmp="$2.merge-pkgs-$$" out rc
+  if [ ! -s "$shipped" ] || [ ! -s "$live" ]; then
+    return 0
+  fi
+  if ! grep -q '^packages:' "$shipped"; then
+    return 0
+  fi
+  out="$("$NODE" -e '
+const fs = require("fs")
+const [shippedPath, livePath, outPath] = process.argv.slice(1)
+function packagesBlock(text) {
+  const lines = text.split("\n")
+  let start = -1
+  for (let i = 0; i < lines.length; i += 1) {
+    if (/^packages:\s*(?:#.*)?$/.test(lines[i])) { start = i; break }
+  }
+  if (start === -1) return { lines, start: -1, entries: [] }
+  let end = start + 1
+  const entries = []
+  while (end < lines.length) {
+    const line = lines[end]
+    if (/^\s*$/.test(line) || /^\s*#/.test(line)) { end += 1; continue }
+    if (!/^\s/.test(line)) break
+    const m = /^\s*-\s*(.+?)\s*$/.exec(line)
+    if (m !== null) entries.push({ value: m[1], line: end })
+    end += 1
+  }
+  return { lines, start, entries, end }
+}
+const shipped = packagesBlock(fs.readFileSync(shippedPath, "utf8"))
+const shippedValues = shipped.entries.map((entry) => entry.value)
+if (shippedValues.length === 0) { process.exit(2) }
+const liveText = fs.readFileSync(livePath, "utf8")
+const live = packagesBlock(liveText)
+if (live.start === -1) {
+  let text = liveText
+  if (!text.endsWith("\n")) text += "\n"
+  text += "\npackages:\n" + shippedValues.map((value) => `  - ${value}`).join("\n") + "\n"
+  fs.writeFileSync(outPath, text)
+  console.log(`added packages: ${shippedValues.join(", ")}`)
+  process.exit(0)
+}
+const liveValues = new Set(live.entries.map((entry) => entry.value))
+const missing = shippedValues.filter((value) => !liveValues.has(value))
+if (missing.length === 0) { process.exit(2) }
+const lines = [...live.lines]
+const at = live.entries.length > 0 ? live.entries[live.entries.length - 1].line + 1 : live.start + 1
+lines.splice(at, 0, ...missing.map((value) => `  - ${value}`))
+fs.writeFileSync(outPath, lines.join("\n"))
+console.log(`added packages glob${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}`)
+' "$shipped" "$live" "$tmp" 2>&1)"
+  rc=$?
+  case "$rc" in
+    0)
+      if mv "$tmp" "$live" 2>/dev/null; then
+        log "profile workspace packages: $out"
+      else
+        rm -f "$tmp"
+        warn "profile workspace packages: could not write $live"
+      fi
+      ;;
+    2)
+      rm -f "$tmp"
+      ;;
+    *)
+      rm -f "$tmp"
+      warn "profile workspace packages skipped (exit $rc): $out"
+      ;;
+  esac
+  return 0
+}
+
 merge_profile_workspace_patched_dependencies() { # shipped live
   local shipped="$1" live="$2" tmp="$2.merge-patch-$$" out rc
   if [ ! -s "$shipped" ]; then
@@ -4637,6 +4730,7 @@ refresh_profile_merges() {
     retire_profile_patch_rows "$shipped" "$PROFILE_DIR/cordis.patch.yml"
   fi
   merge_profile_package_json "$shipped/package.json" "$PROFILE_DIR/package.json"
+  ensure_profile_workspace_packages "$shipped/pnpm-workspace.yaml" "$PROFILE_DIR/pnpm-workspace.yaml"
   merge_profile_workspace_patched_dependencies "$shipped/pnpm-workspace.yaml" "$PROFILE_DIR/pnpm-workspace.yaml"
   return 0
 }
@@ -4745,6 +4839,9 @@ prepare_profile() {
   if ! copy_profile_tree "$PROFILE_STAGE" "$PROFILE_DIR" "$mode"; then
     warn "profile seed did not complete for $PROFILE_DIR"
   fi
+  # A seeded workspace must still list every shipped packages glob, or the
+  # profile install cannot resolve its `workspace:*` dependencies.
+  ensure_profile_workspace_packages "$PROFILE_STAGE/pnpm-workspace.yaml" "$PROFILE_DIR/pnpm-workspace.yaml"
   # Release-owned package trees: quarantine strays before any verification so a
   # leftover source file cannot invalidate the shipped prebuilt fingerprint.
   if [ "$mode" = refresh ]; then
@@ -6917,8 +7014,33 @@ EOF
 # by the profile merge, the dependency union, pnpm, or migrations: restore the
 # pristine early backup before exiting. Clearing the marker disarms the EXIT
 # trap's catch-all so a die() path restores exactly once.
+# Move quarantined profile strays back to their original paths. Used only when
+# the update fails before the switch: the operator's files must be exactly where
+# they were, not stranded in a backups directory that only a successful update
+# is meant to produce.
+restore_profile_strays() {
+  local root="${PROFILE_STRAYS_BACKUP:-}" orig dest
+  if [ -z "$root" ] || [ ! -f "$root/restore.tsv" ]; then
+    PROFILE_STRAYS_BACKUP=""
+    return 0
+  fi
+  while IFS="$(printf '\t')" read -r orig dest; do
+    [ -n "$orig" ] && [ -n "$dest" ] || continue
+    [ -e "$dest" ] || continue
+    [ -e "$orig" ] && continue
+    if mkdir -p "$(dirname "$orig")" && mv "$dest" "$orig" 2>/dev/null; then
+      log "restored quarantined stray $orig"
+    else
+      warn "could not restore quarantined stray $orig (kept at $dest)"
+    fi
+  done < "$root/restore.tsv"
+  PROFILE_STRAYS_BACKUP=""
+  return 0
+}
+
 restore_pre_switch() { # backup [label]
   local b="$1" label="${2:-the update}"
+  restore_profile_strays
   [ -n "$b" ] && [ -d "$b/root" ] || return 0
   log "$label failed before the switch; restoring user files from $b"
   restore_user_files "$b" || warn "pre-switch restore from $b did not complete; restore the remaining files from $b/root/ manually"

@@ -204,7 +204,17 @@ describe('role-surface mirror', () => {
       expect(BUILT_ROLE_SURFACE.orchestrator).not.toContain(tool)
       expect(BUILT_ROLE_SURFACE.sysadmin).not.toContain(tool)
     }
-    expect(BUILT_ROLE_SURFACE.creator).toHaveLength(OPERATOR_SURFACE.length + CREATOR_ONLY.length)
+    // The creator surface is the shared inventory plus every enabled catalog
+    // group the creator owns (seats OR preAttach), minus its seat deny. The
+    // Connections group joined that set, so derive it from the catalog instead
+    // of a hand-maintained extra count.
+    const creatorOwned = SHIPPED_TOOL_GROUP_CATALOG
+      .filter(group => group.enabled && [...(group.seats ?? []), ...group.preAttach].includes('creator'))
+      .flatMap(group => group.members)
+    const expectedCreator = new Set([...OPERATOR_SURFACE, ...creatorOwned])
+    const creatorDenied: readonly string[] = SHIPPED_SEAT_TOOL_DENY.creator ?? []
+    for (const denied of creatorDenied) expectedCreator.delete(denied)
+    expect([...(BUILT_ROLE_SURFACE.creator ?? [])].sort()).toEqual([...expectedCreator].sort())
     // The seat guard is the execution backstop; a shipped surface never names
     // a tool its own seat denies.
     for (const [seat, denied] of Object.entries(SHIPPED_SEAT_TOOL_DENY)) {

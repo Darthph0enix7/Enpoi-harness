@@ -2,6 +2,7 @@
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { ConnectionsStatusView } from './connections-model.ts'
+import { reconnectAddress } from './connections-ui.ts'
 
 /** Generated owner-authenticated Connections methods. */
 export interface ConnectionsApi {
@@ -41,10 +42,14 @@ export class ConnectionsController {
    * @param pairsAvailable - whether `connections.pairs` is served.
    * @param reload - page reload seam; defaults to `window.location.reload()`.
    */
+  private pendingReconnect: string | null = null
+
   constructor(
     private readonly remote: Pick<ConnectionsApi, 'status' | 'setRemote'>,
     readonly pairsAvailable = false,
     private readonly reload: () => void = defaultReload,
+    private readonly redirect: (url: string) => void = defaultRedirect,
+    private readonly origin: () => string = defaultOrigin,
   ) {}
 
   /** Begin periodic reads; the Host also probes Tailscale every 30 s. */
@@ -107,7 +112,18 @@ export class ConnectionsController {
         // restart is coming. Mark it so the reconnect reloads the page.
         if (result.value.remote.restartRequired || result.value.remote.restarting) state.restartRequested = true
       })
-      if (this.store.getSnapshot().restartRequested) this.markRestart()
+      // Turning the switch off while viewing over a LAN URL removes that
+      // origin at restart. Pick a tailnet/loopback replacement first.
+      if (!enabled) {
+        const target = reconnectAddress(result.value, this.origin())
+        if (target !== undefined) this.pendingReconnect = target
+      }
+      if (this.store.getSnapshot().restartRequested) {
+        this.markRestart()
+        if (!result.value.remote.restartRequired && !result.value.remote.restarting) this.applyReconnect()
+      } else if (!enabled) {
+        this.applyReconnect()
+      }
     } catch {
       if (!this.live) return
       this.store.update((state) => { state.pendingRemote = false })
@@ -118,7 +134,22 @@ export class ConnectionsController {
   onConnectionReset(): void {
     if (!this.tookRestartMarker()) return
     this.store.update((state) => { state.restartRequested = false })
+    if (this.applyReconnect()) return
     this.reload()
+  }
+
+  /** Follow a pending LAN→tailnet/loopback redirect; true when it navigated. */
+  private applyReconnect(): boolean {
+    const target = this.pendingReconnect
+    if (target === null) return false
+    this.pendingReconnect = null
+    try {
+      if (new URL(target).origin === this.origin()) return false
+      this.redirect(target)
+      return true
+    } catch {
+      return false
+    }
   }
 
   private markRestart(): void {
@@ -365,6 +396,14 @@ function errorText(error: unknown): string {
 }
 
 /** Default reload: a clean re-boot of the authenticated page after a restart. */
+function defaultRedirect(url: string): void {
+  try { globalThis.location?.assign(url) } catch { /* no window */ }
+}
+
+function defaultOrigin(): string {
+  try { return globalThis.location?.origin ?? '' } catch { return '' }
+}
+
 function defaultReload(): void {
   if (typeof window !== 'undefined') window.location.reload()
 }

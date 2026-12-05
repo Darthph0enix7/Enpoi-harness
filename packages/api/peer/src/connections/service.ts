@@ -132,30 +132,44 @@ export class ConnectionsService extends TypertRemoteService {
       ctx, 'credentials/record-updated', ((key: string) => { this.syncEngine?.onCredentialUpdated(String(key)) }) as never,
     )
     ctx.effect(() => () => { this.syncEngine?.dispose() }, 'connections: sync engine')
-    // Keep the advertised endpoint list fresh: the Phase-1 status seam owns
-    // Tailscale/LAN discovery, and a served/unserved change reaches paired
-    // devices without a restart on the next sweep. (The status emitter also
-    // bumps `updatedAt` every probe, so subscribing to its change event here
-    // would re-enter the probe; the timer and on-demand reads are the seam.)
-    ctx.effect(() => {
-      void this.refreshAdvertised(true)
-      const timer = setInterval(() => { void this.refreshAdvertised(true) }, ENDPOINT_REFRESH_MS)
-      timer.unref?.()
-      return () => clearInterval(timer)
-    }, 'connections: advertised endpoints')
-    // Bounded reachability probe per pair, so the UI can name the transport in
-    // use and mark every endpoint without waiting for a manual sync.
-    ctx.effect(() => {
-      const timer = setInterval(() => { void this.probePairs() }, HEALTH_PROBE_INTERVAL_MS)
-      timer.unref?.()
-      return () => clearInterval(timer)
-    }, 'connections: pair health')
+    // The plugin is composed once per agent seat, so each seat would otherwise
+    // start its own 30 s endpoint and health timers on the same Host. Register
+    // with the per-connections-dir timer singleton instead: one sweeping timer
+    // per Host, no matter how many seats mount the plugin.
+    registerHostTimers(ctx, this)
   }
 
   /** The selective-sync engine (state, merge, peer serving). */
   get sync(): ConnectionsSyncEngine {
     if (this.syncEngine === undefined) throw new Error('connections sync engine is not initialized')
     return this.syncEngine
+  }
+
+  /**
+   * Whether device-to-device remote access is enabled. The Phase-1
+   * `connections` service owns the "Remote connection" switch. When that seam
+   * is absent (a CLI-only or standalone peer host) the legacy behaviour is
+   * kept, so this defaults to allowed.
+   */
+  private remoteAllowed(): boolean {
+    const phase1 = (this.ctx as unknown as { get(key: string): unknown }).get('connections') as
+      { isRemoteEnabled?: () => boolean } | undefined
+    if (phase1?.isRemoteEnabled === undefined) return true
+    try { return phase1.isRemoteEnabled() } catch { return true }
+  }
+
+  /** The clear refusal used everywhere device-to-device is gated. */
+  private remoteOffError(): RemoteError {
+    return new RemoteError(
+      'peer/forbidden',
+      `Remote connection is off on ${this.store.identity().name}`,
+      { reason: 'remote-connection-off' },
+    )
+  }
+
+  /** Refuse a Remote initiator when the switch is off. */
+  private assertRemoteAllowed(): void {
+    if (!this.remoteAllowed()) throw this.remoteOffError()
   }
 
   /** Endpoints this Host advertises; config wins, then the environment. */
@@ -209,7 +223,7 @@ export class ConnectionsService extends TypertRemoteService {
   }
 
   /** Probe every paired endpoint and record per-URL reachability. */
-  private async probePairs(): Promise<void> {
+  async probePairs(): Promise<void> {
     if (this.probing) return
     const pairs = this.store.listPairs()
     if (pairs.length === 0) return
@@ -235,7 +249,11 @@ export class ConnectionsService extends TypertRemoteService {
         method: 'GET',
         signal: AbortSignal.timeout(4_000),
       })
-      return response.ok
+      // Reachable means the address answered as a Host, not that it was happy:
+      // a redirect, auth challenge (401/403), or any 2xx/3xx proves the
+      // listener is alive. Only 4xx (other than auth) and 5xx mean a bad route.
+      const status = response.status
+      return (status >= 200 && status < 400) || status === 401 || status === 403
     } catch {
       return false
     }
@@ -281,6 +299,7 @@ export class ConnectionsService extends TypertRemoteService {
   /** Create a single-use invite token. */
   @Remote('invite')
   async invite(): Promise<{ token: string; expiresAt: number }> {
+    this.assertRemoteAllowed()
     return await this.store.createInvite()
   }
 
@@ -294,6 +313,7 @@ export class ConnectionsService extends TypertRemoteService {
     hostFingerprint: string
     endpoint: string
   }> {
+    this.assertRemoteAllowed()
     if (typeof request.token !== 'string') throw new RemoteError('gateway/bad-request', 'join requires a token', {})
     const result = await this.store.join(request.token, request.endpoints)
     // The joiner has no UI loop of its own: settle the request here and write
@@ -373,6 +393,7 @@ export class ConnectionsService extends TypertRemoteService {
    */
   @Remote('rekey')
   async rekey(request: { deviceId: string }): Promise<{ pair: ConnectionsPairView; notified: boolean }> {
+    this.assertRemoteAllowed()
     const entry = this.store.secretFor(request.deviceId)
     if (entry === undefined) throw new RemoteError('gateway/bad-request', 'device is not paired', {})
     const newSecrets = {
@@ -399,6 +420,7 @@ export class ConnectionsService extends TypertRemoteService {
    */
   @Remote('advertise')
   async advertise(request: { endpoints: readonly ConnectionEndpoint[] }): Promise<{ updated: number }> {
+    this.assertRemoteAllowed()
     this.advertised = request.endpoints.map(endpoint => ({ url: endpoint.url, kind: endpoint.kind }))
     let updated = 0
     for (const pair of this.store.listPairs()) {
@@ -509,7 +531,11 @@ export class ConnectionsService extends TypertRemoteService {
     next: { sealKey: string; outboundToken: string; inboundToken: string },
   ): Promise<boolean> {
     const view = this.store.listPairs().find(pair => pair.deviceId === deviceId)
-    return await this.postSealed(view, '/api/connections/pair/rekey', deviceId, oldSealKey, next)
+    // The receiver looks the pair up by the *sender's* device id (the header and
+    // the AAD), exactly like endpoint updates. Sending our own peer's id made
+    // the receiver resolve the wrong entry (or none), so the re-key never landed.
+    const identity = this.store.identity()
+    return await this.postSealed(view, '/api/connections/pair/rekey', identity.deviceId, oldSealKey, next)
   }
 
   /**
@@ -533,12 +559,19 @@ export class ConnectionsService extends TypertRemoteService {
     ;(ctx.on as unknown as (
       event: string,
       listener: (req: IncomingMessage, res: ServerResponse, next: () => Promise<void>) => Promise<void>,
-    ) => void).call(ctx, 'connection/request', async (req, _res, next) => {
+    ) => void).call(ctx, 'connection/request', async (req, res, next) => {
       if (!req.url?.startsWith('/api/peer/') || !isSealedRequest(req)) {
         await next()
         return
       }
-      await prepareSealedRequest(req, _res, this.store, this.replay)
+      // Device-to-device peer calls are refused while the switch is off, over
+      // LAN and over Tailscale. A loopback peer (the local fleet worker,
+      // 127.0.0.1) is the operator's own machine and is never gated.
+      if (remoteGateRefuses(this.remoteAllowed(), req.headers.host)) {
+        respond(res, 403, { ok: false, error: `Remote connection is off on ${this.store.identity().name}` })
+        return
+      }
+      await prepareSealedRequest(req, res, this.store, this.replay)
       await next()
     })
     // Commands written by `dsh connections accept|deny` for a Host that is
@@ -601,6 +634,14 @@ export class ConnectionsService extends TypertRemoteService {
   private async route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://dsh.internal')
     const suffix = url.pathname.slice('/api/connections/pair'.length)
+    // Device-to-device pairing is refused while "Remote connection" is off,
+    // over LAN and over Tailscale. A loopback caller is the local operator
+    // (including the loopback fleet worker) and keeps working.
+    if (remoteGateRefuses(this.remoteAllowed(), req.headers.host)
+      && (suffix === '/request' || suffix === '/poll' || suffix === '/revoke' || suffix === '/update' || suffix === '/rekey')) {
+      respond(res, 403, { ok: false, error: `Remote connection is off on ${this.store.identity().name}` })
+      return
+    }
     // Only the invite-bearing request is a nonce oracle worth limiting. Polls
     // carry a private token, health pings are harmless, and the joiner polls
     // every couple of seconds — a 10/min cap on those stalls a legitimate pair.
@@ -703,6 +744,38 @@ function isEndpoint(value: unknown): value is ConnectionEndpoint {
 }
 
 /**
+ * Whether a request's `Host` authority is loopback. Tailscale serve proxies to
+ * the loopback bind but preserves the MagicDNS `Host`, so the authority (not
+ * the socket address) is what distinguishes the operator's own loopback from a
+ * LAN or tailnet peer.
+ * @param host - the `Host` header, with or without a port / IPv6 brackets.
+ * @returns true for loopback and absent authorities.
+ */
+export function isLoopbackAuthority(host: string | undefined): boolean {
+  if (host === undefined || host === '') return true // CLI/internal: no Host header
+  let hostname = host.trim().toLowerCase()
+  const bracketed = /^\[([^\]]+)\](?::\d+)?$/u.exec(hostname)
+  if (bracketed !== null) hostname = bracketed[1] ?? ''
+  else hostname = hostname.replace(/:\d+$/u, '')
+  if (hostname === 'localhost' || hostname === '::1') return true
+  return /^127\./u.test(hostname)
+}
+
+/**
+ * The single routing decision for device-to-device traffic: refused when the
+ * Remote switch is off *and* the request did not come from loopback. This is
+ * the predicate the pairing routes and the sealed `/api/peer` middleware use,
+ * exported so the four remote × tailscale combinations are unit-testable at
+ * the routing level without a live Host.
+ * @param remoteEnabled - the "Remote connection" switch.
+ * @param host - the request `Host` authority.
+ * @returns true when the request must be refused.
+ */
+export function remoteGateRefuses(remoteEnabled: boolean, host: string | undefined): boolean {
+  return !remoteEnabled && !isLoopbackAuthority(host)
+}
+
+/**
  * Project the Phase-1 status addresses into failover endpoints. Reachable
  * rows only; the status seam already ranks tailnet → LAN → loopback.
  */
@@ -781,6 +854,48 @@ export async function enqueueConnectionCommand(connectionsDir: string, command: 
   }
   existing.push(command)
   await writeFileAtomic(path, `${JSON.stringify(existing)}\n`, { mode: 0o600, dirMode: 0o700 })
+}
+
+/** One Host's shared timer sweep, keyed by the connections directory. */
+interface HostTimerState {
+  readonly owners: Set<ConnectionsService>
+  readonly timers: ReturnType<typeof setInterval>[]
+}
+const HOST_TIMERS = new Map<string, HostTimerState>()
+
+/**
+ * Start the endpoint-refresh and pair-health timers once per connections
+ * directory. Every seat that mounts the plugin registers as an owner; the
+ * first owner runs the sweep and the rest join it. When the last owner
+ * unmounts the timers stop. This keeps a multi-seat composition from running
+ * five probe loops against the same Host.
+ */
+function registerHostTimers(ctx: Context, service: ConnectionsService): void {
+  const dir = service.store.connectionsDir
+  let state = HOST_TIMERS.get(dir)
+  if (state === undefined) {
+    const owners = new Set<ConnectionsService>([service])
+    const primary = (): ConnectionsService | undefined => owners.values().next().value
+    const timers = [
+      setInterval(() => { const owner = primary(); if (owner) void owner.refreshAdvertised(true) }, ENDPOINT_REFRESH_MS),
+      setInterval(() => { const owner = primary(); if (owner) void owner.probePairs() }, HEALTH_PROBE_INTERVAL_MS),
+    ]
+    for (const timer of timers) timer.unref?.()
+    state = { owners, timers }
+    HOST_TIMERS.set(dir, state)
+  } else {
+    state.owners.add(service)
+  }
+  void service.refreshAdvertised(true)
+  ctx.effect(() => () => {
+    const current = HOST_TIMERS.get(dir)
+    if (current === undefined) return
+    current.owners.delete(service)
+    if (current.owners.size === 0) {
+      for (const timer of current.timers) clearInterval(timer)
+      HOST_TIMERS.delete(dir)
+    }
+  }, 'connections: host timers')
 }
 
 /** Stable plugin name. */

@@ -86,6 +86,10 @@ function runPatchedDependenciesMerge(shipped: string, live: string) {
   return runBash('NODE="$(command -v node)"\nmerge_profile_workspace_patched_dependencies "$SHIPPED" "$LIVE" 2>&1', shipped, live)
 }
 
+function runEnsurePackagesMerge(shipped: string, live: string) {
+  return runBash('NODE="$(command -v node)"\nensure_profile_workspace_packages "$SHIPPED" "$LIVE" 2>&1', shipped, live)
+}
+
 const SHIPPED_TEMPLATE = `# shipped template
 - id: subagent
   name: "@deepseek-ai/dsh-subagent"
@@ -1624,6 +1628,54 @@ onlyBuiltDependencies:
     } finally {
       rmSync(home, { recursive: true, force: true })
     }
+  })
+})
+
+
+describe('profile workspace packages union', () => {
+  const SHIPPED = `packages:
+  - .
+  - packages/*
+
+nodeLinker: hoisted
+`
+
+  it('adds the shipped packages glob to a live workspace that lost it', () => {
+    const shipped = fixture('shipped-pkgs.pnpm-workspace.yaml', SHIPPED)
+    const live = fixture('live-pkgs.pnpm-workspace.yaml', `packages:
+  - .
+
+nodeLinker: hoisted
+
+onlyBuiltDependencies:
+  - esbuild
+`)
+    const result = runEnsurePackagesMerge(shipped, live)
+    expect(result.status).toBe(0)
+    const merged = readFileSync(live, 'utf8')
+    // The missing glob is added under `packages:`; everything else is untouched.
+    expect(merged).toContain('packages:\n  - .\n  - packages/*')
+    expect(merged).toContain('onlyBuiltDependencies:\n  - esbuild')
+    expect(result.output).toContain('added packages glob: packages/*')
+    // Idempotent.
+    const after = readFileSync(live, 'utf8')
+    const second = runEnsurePackagesMerge(shipped, live)
+    expect(second.status).toBe(0)
+    expect(readFileSync(live, 'utf8')).toBe(after)
+  })
+
+  it('keeps user-only globs and does not duplicate a present glob', () => {
+    const shipped = fixture('shipped-pkgs2.pnpm-workspace.yaml', SHIPPED)
+    const liveBefore = `packages:
+  - .
+  - packages/*
+  - local-tools/*
+`
+    const live = fixture('live-pkgs2.pnpm-workspace.yaml', liveBefore)
+    const result = runEnsurePackagesMerge(shipped, live)
+    expect(result.status).toBe(0)
+    expect(readFileSync(live, 'utf8')).toBe(liveBefore)
+    expect(result.output).not.toContain('added packages')
   })
 })
 

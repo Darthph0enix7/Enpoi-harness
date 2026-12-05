@@ -2211,7 +2211,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-hmr`
 
 - `refs`: `ChokidarOptions` (`chokidar`)
-- `source`: [`packages/boot/hmr/src/index.ts:56`](../packages/boot/hmr/src/index.ts)
+- `source`: [`packages/boot/hmr/src/index.ts:57`](../packages/boot/hmr/src/index.ts)
 
 ```ts config-catalog
 /** Module roots and watcher timing, with Chokidar deployment options. */
@@ -2346,6 +2346,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-host-connections`
 
+- `refs`: `Volatile` (`@deepseek-ai/cordis`)
 - `source`: [`packages/host/connections/src/index.ts:80`](../packages/host/connections/src/index.ts)
 
 ```ts config-catalog
@@ -2353,8 +2354,16 @@ export interface Config {
 export interface Config {
   /** The remote-access switch; persisted per install as `connections.remote.enabled`. */
   readonly remote: {
-    /** Whether the Host additionally listens on the default-route LAN address. Default false. */
-    readonly enabled: boolean
+    /**
+     * Whether device-to-device remote access is enabled. Default false.
+     *
+     * This is a Schemastery `volatile()` field, so the resolved value is the
+     * live `Volatile<boolean>` wrapper, not a plain boolean. Typing it as a
+     * plain `boolean` was the type lie that let `=== true` compile and silently
+     * read off on every boot (the live 2.4 bug). Accept both so a hand-built
+     * test config still type-checks; read it through {@link unwrapVolatile}.
+     */
+    readonly enabled: Volatile<boolean> | boolean
   }
 }
 ```

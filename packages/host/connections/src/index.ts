@@ -17,7 +17,7 @@
 
 import { spawn } from 'node:child_process'
 import { isIP } from 'node:net'
-import type { Context } from '@deepseek-ai/cordis'
+import type { Context, Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-settings'
@@ -80,9 +80,30 @@ export interface ConnectionsInternals {
 export interface Config {
   /** The remote-access switch; persisted per install as `connections.remote.enabled`. */
   readonly remote: {
-    /** Whether the Host additionally listens on the default-route LAN address. Default false. */
-    readonly enabled: boolean
+    /**
+     * Whether device-to-device remote access is enabled. Default false.
+     *
+     * This is a Schemastery `volatile()` field, so the resolved value is the
+     * live `Volatile<boolean>` wrapper, not a plain boolean. Typing it as a
+     * plain `boolean` was the type lie that let `=== true` compile and silently
+     * read off on every boot (the live 2.4 bug). Accept both so a hand-built
+     * test config still type-checks; read it through {@link unwrapVolatile}.
+     */
+    readonly enabled: Volatile<boolean> | boolean
   }
+}
+
+/**
+ * Unwrap a Schemastery `volatile()` wrapper to its live value. A plain value
+ * passes through unchanged, so this also accepts a hand-built config.
+ * @param value - a volatile wrapper or a plain value.
+ * @returns the live value.
+ */
+export function unwrapVolatile<T>(value: T | Volatile<T>): T {
+  if (value !== null && typeof value === 'object' && typeof (value as { get?: unknown }).get === 'function') {
+    return (value as { get: () => T }).get()
+  }
+  return value as T
 }
 
 /** Host service backing the `connections` Remote namespace and boot helpers. */
@@ -143,13 +164,8 @@ export class ConnectionsService extends TypertRemoteService {
     // `remote.enabled` is a Schemastery `volatile()` field, so the resolved
     // value is a `Volatile<boolean>` wrapper, not the boolean itself. Reading
     // it with `=== true` silently reported off on every boot (the live 2.4
-    // bug). Accept both the wrapper and a plain boolean.
-    const raw = this.config.remote?.enabled as unknown
-    const value = typeof raw === 'object' && raw !== null
-      && typeof (raw as { get?: unknown }).get === 'function'
-      ? (raw as { get: () => unknown }).get()
-      : raw
-    return value === true
+    // bug). Unwrap the wrapper, accepting a plain boolean too.
+    return unwrapVolatile(this.config.remote?.enabled as Volatile<boolean> | boolean) === true
   }
 
   /**
@@ -375,7 +391,12 @@ export class ConnectionsService extends TypertRemoteService {
     }
     this.cached = { record, at: Date.now() }
     const status = this.buildStatus()
-    if (this.lastStatus === undefined || JSON.stringify(status) !== JSON.stringify(this.lastStatus)) {
+    // Compare without `updatedAt`. Every probe stamps a fresh `updatedAt`, so
+    // a JSON diff of the whole record always "changed" and a status-changed
+    // subscriber that called `status()` again re-entered the probe until boot
+    // wedged. The stable fields are what a subscriber must react to.
+    const signature = statusSignature(status)
+    if (this.lastStatus === undefined || signature !== statusSignature(this.lastStatus)) {
       this.lastStatus = status
       this.ctx.emit(CONNECTIONS_STATUS_CHANGED, status)
     }
@@ -582,7 +603,7 @@ export class ConnectionsService extends TypertRemoteService {
       return
     }
     await new Promise<void>((resolve) => {
-      const child = spawn(process.execPath, [bin, 'restart', '--after-turn', '--session', 'host', '--wait-all', '--max-wait', '60', '--profile', 'web'], {
+      const child = spawn(process.execPath, [bin, 'restart', '--all', '--max-wait', '60', '--profile', 'web'], {
         detached: true,
         stdio: 'ignore',
         env: process.env,
@@ -620,6 +641,16 @@ interface ConnectionsSyncEngineLike {
 /** URL host form: bracket IPv6 literals. */
 function urlHost(host: string): string {
   return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
+}
+
+/**
+ * A change signature that ignores the per-probe `updatedAt` stamp. Two status
+ * records are "the same" for the emitter when every other field matches, so a
+ * subscriber re-reading `status()` cannot re-enter the probe forever.
+ */
+export function statusSignature(status: ConnectionsStatus): string {
+  const { updatedAt: _updatedAt, ...stable } = status
+  return JSON.stringify(stable)
 }
 
 export default ConnectionsService

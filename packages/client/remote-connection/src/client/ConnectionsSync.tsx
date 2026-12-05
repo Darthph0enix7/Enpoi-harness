@@ -15,7 +15,7 @@ import type { ConnectionsLocaleKey } from './connections-locales.ts'
 import card from './ConnectionsPage.module.css'
 import css from './ConnectionsSync.module.css'
 
-type Props = InjectFace<ConnectionsSyncFace> & PropsLocale<'connections'>
+type Props = InjectFace<ConnectionsSyncFace> & PropsLocale<'connections'> & { /** Remote switch state; false disables the matrix. */ remoteEnabled?: boolean }
 
 const CATEGORIES: readonly ConnectionsSyncCategory[] = [
   'providers', 'provider-keys', 'search', 'groups', 'catalog', 'default-model',
@@ -55,13 +55,14 @@ const CATEGORY_LABEL: Record<ConnectionsSyncCategory, ConnectionsLocaleKey> = {
  * @returns the sync section.
  */
 export function ConnectionsSync(props: Props) {
-  const { t, useSync, load, setMode, setKeys, setGrants, syncNow, unpin, resolve, applyDeletion, keepDeletion, dismiss } = props
+  const { t, useSync, load, setMode, setKeys, setGrants, syncNow, unpin, resolve, applyDeletion, keepDeletion, dismiss, remoteEnabled } = props
   const state = useSync(value => value)
   useEffect(() => { load() }, [load])
 
   const categoryLabel = (category: ConnectionsSyncCategory): string => t(CATEGORY_LABEL[category])
   const pairs = state.status?.pairs ?? []
-  const ready = state.phase === 'ready' && state.status !== null
+  const remoteOff = remoteEnabled === false
+  const ready = !remoteOff && state.phase === 'ready' && state.status !== null
   const conflicts = state.conflicts
   const pending = state.pending
   const activity = (state.log ?? []).slice(-50).reverse()
@@ -75,6 +76,7 @@ export function ConnectionsSync(props: Props) {
       </div>
     </header>
     <p className={card.muted}>{t('syncFlowHint')}</p>
+    {remoteOff && <p className={card.muted} role="status">{t('remoteOffHint')}</p>}
 
     {state.phase === 'loading' && state.status === null && <p className={card.muted} role="status">{t('syncLoading')}</p>}
     {state.phase === 'error' && <p className={card.muted} role="status">{t('syncFailed')}</p>}

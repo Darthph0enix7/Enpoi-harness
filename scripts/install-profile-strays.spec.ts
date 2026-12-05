@@ -94,6 +94,25 @@ printf 'RC=%s\n' "$?"
     expect(readFileSync(join(f.live, 'packages/operator-extra/src/index.ts'), 'utf8')).toBe('export default 2\n')
   })
 
+  it('restores quarantined strays when the update fails before the switch', () => {
+    const f = fixture()
+    const stray = join(f.live, 'packages/enpoi-one/src/contracts.d.ts')
+    writeFileSync(stray, 'export type Stray = true\n')
+    const result = runLib(String.raw`
+DSH_HOME="$HOME_DIR"; LOG_FILE="$LOG"
+quarantine_profile_package_strays "$STAGE" "$LIVE"
+test -e "$LIVE/packages/enpoi-one/src/contracts.d.ts" && { echo "stray-not-moved"; }
+restore_profile_strays
+test -e "$LIVE/packages/enpoi-one/src/contracts.d.ts" && echo "RESTORED"
+printf 'RC=%s\n' "$?"
+`, { HOME_DIR: f.home, LOG: f.log, STAGE: f.stage, LIVE: f.live })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toContain('RESTORED')
+    expect(result.stdout).not.toContain('stray-not-moved')
+    expect(readFileSync(stray, 'utf8')).toContain('Stray')
+    expect(readFileSync(f.log, 'utf8')).toContain('restored quarantined stray')
+  })
+
   it('is a no-op when the profile has no shipped package tree', () => {
     const f = fixture()
     writeFileSync(join(f.live, 'packages/enpoi-one/src/contracts.d.ts'), 'export type Stray = true\n')

@@ -13,7 +13,7 @@ import { activeTransport, countdown, pairOnline, shortFingerprint, transportKey,
 import { useConnectionsClock } from './use-connections-clock.ts'
 import card from './ConnectionsPage.module.css'
 
-type Props = InjectFace<ConnectionsPairsFace> & PropsLocale<'connections'>
+type Props = InjectFace<ConnectionsPairsFace> & PropsLocale<'connections'> & { /** Remote switch state; false disables pairing. */ remoteEnabled?: boolean }
 
 type PairTab = 'show' | 'enter'
 
@@ -25,7 +25,7 @@ const PAIRS_POLL_MS = 5_000
  * "Show code" / "Enter code" switch.
  */
 export function ConnectionsPairs(props: Props) {
-  const { t, usePairs, load, invite, join, accept, deny, remove, rename, rekey, dismiss, setPageVisible } = props
+  const { t, usePairs, load, invite, join, accept, deny, remove, rename, rekey, dismiss, setPageVisible, remoteEnabled } = props
   const state = usePairs(value => value)
   const pendingNow = useConnectionsClock(state.pending.length > 0)
   const [sheetOpen, setSheetOpen] = useState(false)
@@ -72,9 +72,10 @@ export function ConnectionsPairs(props: Props) {
         <h3 className={card.cardTitle}>{t('title')}</h3>
         {state.pairs.length > 0 && <Tag tone="neutral">{String(state.pairs.length)}</Tag>}
       </div>
-      <Button variant="primary" size="sm" icon={<IconPlusOutlineMedium />} disabled={state.busy}
+      <Button variant="primary" size="sm" icon={<IconPlusOutlineMedium />} disabled={state.busy || remoteEnabled === false}
         onClick={() => { openSheet('show') }}>{t('pairDevice')}</Button>
     </header>
+    {remoteEnabled === false && <p className={card.muted} role="status">{t('remoteOffHint')}</p>}
 
     {state.phase === 'loading' && <p className={card.muted} role="status">{t('loading')}</p>}
     {state.phase === 'failed' && <p className={card.muted} role="status">{t('failed')}</p>}
