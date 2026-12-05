@@ -1,6 +1,7 @@
 /** Live Connections status for the settings device card. */
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import type { ConnectionTransport } from '@deepseek-ai/dsh-connections-contract'
 import type { ConnectionsStatusView } from './connections-model.ts'
 import { reconnectAddress } from './connections-ui.ts'
 
@@ -132,8 +133,14 @@ export class ConnectionsController {
 
   /** Reload once the Host is back after a UI-requested restart. */
   onConnectionReset(): void {
-    if (!this.tookRestartMarker()) return
-    this.store.update((state) => { state.restartRequested = false })
+    const restarting = this.tookRestartMarker()
+    if (restarting) this.store.update((state) => { state.restartRequested = false })
+    // A managed restart rebinds the listener and re-reads the persisted
+    // switch. Read status once now instead of waiting for the 15 s poll: the
+    // first post-restart read is authoritative, so the switch cannot sit on a
+    // stale OFF value.
+    void this.load()
+    if (!restarting) return
     if (this.applyReconnect()) return
     this.reload()
   }
@@ -191,6 +198,8 @@ export interface ConnectionsPair {
   readonly endpoints: readonly ConnectionsEndpoint[]
   readonly lastSeen?: number
   readonly reachability?: Readonly<Record<string, boolean>>
+  /** Transport the last outbound call actually used (Host-recorded). */
+  readonly activeTransport?: ConnectionTransport
   readonly createdAt: number
 }
 

@@ -23,7 +23,6 @@ import {
   rankEndpoints,
   ReplayWindow,
   requestAad,
-  seal,
 } from './crypto.ts'
 import { readFile, rm } from 'node:fs/promises'
 import type {
@@ -264,6 +263,23 @@ export class ConnectionsService extends TypertRemoteService {
     this.publish({ type: 'pair-status' })
   }
 
+  /**
+   * Probe one pair immediately and record reachability. Used right after
+   * Accept so the inviter verifies the joiner's join-time endpoints rather
+   * than trusting that the joiner's announce will arrive.
+   * @param deviceId - the paired peer to probe.
+   */
+  async probePair(deviceId: string): Promise<void> {
+    const pair = this.store.listPairs().find(entry => entry.deviceId === deviceId)
+    if (pair === undefined) return
+    const reachability: Record<string, boolean> = {}
+    for (const endpoint of rankEndpoints(pair.endpoints)) {
+      reachability[endpoint.url] = await this.pingEndpoint(endpoint.url)
+    }
+    await this.store.recordSeen(deviceId, reachability)
+    this.publish({ type: 'pair-status' })
+  }
+
   /** One bounded liveness read against a peer's anonymous ping route. */
   private async pingEndpoint(url: string): Promise<boolean> {
     try {
@@ -403,6 +419,10 @@ export class ConnectionsService extends TypertRemoteService {
     // response already carries them; this sealed push is the second half of
     // "both directions" and refreshes a pair that existed with stale addresses.
     void this.store.announceEndpoints(result.deviceId, this.advertisedEndpoints()).catch(() => false)
+    // The inviter trusts the joiner's join-time endpoint list, but must prove
+    // it itself: probe the joiner's addresses now so the UI shows the actual
+    // transport instead of waiting for a later announce.
+    void this.probePair(result.deviceId).catch(() => {})
     return { pair: toView(result.view) }
   }
 
@@ -516,25 +536,9 @@ export class ConnectionsService extends TypertRemoteService {
     sealKey: string,
     payload: unknown,
   ): Promise<boolean> {
-    if (view === undefined) return false
-    const ranked = [...rankEndpoints(view.endpoints, view.reachability)]
-    // No probe snapshot yet: try every advertised endpoint in kind order.
-    if (ranked.length === 0) ranked.push(...rankEndpoints(view.endpoints))
-    if (ranked.length === 0) return false
-    const body = JSON.stringify(seal(sealKey, JSON.stringify(payload), requestAad('POST', path, identityId)))
-    for (const endpoint of ranked) {
-      try {
-        const response = await fetch(`${endpoint.url.replace(/\/$/u, '')}${path}`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-enpoi-pair-id': identityId, 'x-enpoi-pair-sealed': '1' },
-          body,
-        })
-        if (response.ok) return true
-      } catch {
-        // Try the next transport.
-      }
-    }
-    return false
+    // The store owns the one ranked device transport; re-key and endpoint
+    // announcements share it with sync and every other peer call.
+    return await this.store.postSealed(view, path, identityId, sealKey, payload)
   }
 
   /** Live pair events for Web/TUI. */

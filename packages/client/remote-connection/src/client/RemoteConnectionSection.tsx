@@ -1,8 +1,10 @@
 /** Access address, QR login, and pairing approvals for browser sign-in. */
+import { useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { Button, IconWarningOutlineMedium, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { RemoteConnectionContentProps } from './slots.ts'
+import { QrPreview } from './QrPreview.tsx'
 import { PairingRequests } from './PairingRequests.tsx'
 import css from './RemoteConnectionSection.module.css'
 
@@ -58,6 +60,8 @@ function QrLoginCard({ t, useRemoteConnection, create, cancel, reload }: Pick<Re
   const showDetails = visibleTicket !== null || retainDetails
   const regenerate = ticket !== null || retainDetails || phase === 'used' || phase === 'expired' || phase === 'replaced'
   const showQrBody = phase !== 'ready' && phase !== 'cancelled'
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const qrValue = visibleTicket?.url ?? ''
   return <section className={css.card} aria-label={t('qrTitle')} aria-busy={busy || undefined}>
     <header className={css.cardHeader}>
       <h3 className={css.methodTitle}>{t('qrTitle')}</h3>
@@ -70,7 +74,11 @@ function QrLoginCard({ t, useRemoteConnection, create, cancel, reload }: Pick<Re
     </header>
     {showQrBody && <div className={css.cardBody}>
       {showQrPreview && <div className={css.symbol}>
-        {visibleTicket !== null && <QRCodeSVG className={css.qr} value={visibleTicket.url} size={240} marginSize={4} level="M" role="img" aria-label={t('qr')} title={t('qr')} />}
+        {visibleTicket !== null && <button type="button" className={css.qrButton} aria-label={t('qr')}
+          onClick={() => { setPreviewOpen(true) }}>
+          <QRCodeSVG className={css.qr} value={visibleTicket.url} size={288} marginSize={4} level="M" role="img"
+            aria-label={t('qr')} title={t('qr')} bgColor="#ffffff" fgColor="#000000" />
+        </button>}
         {busy && <div className={css.progress} role="status" aria-label={t(phase)}><StateDot state="ongoing" size={20} /></div>}
       </div>}
       <div className={css.field}>
@@ -92,6 +100,14 @@ function QrLoginCard({ t, useRemoteConnection, create, cancel, reload }: Pick<Re
         </div>}
       </div>
     </div>}
+    <QrPreview
+      open={previewOpen}
+      value={qrValue}
+      title={t('qr')}
+      detail={qrValue}
+      closeLabel={t('close')}
+      onClose={() => { setPreviewOpen(false) }}
+    />
   </section>
 }
 

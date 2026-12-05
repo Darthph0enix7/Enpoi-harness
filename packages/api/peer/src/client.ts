@@ -77,6 +77,14 @@ export interface PeerBackoff {
 export interface PeerClientOptions {
   /** Base URL of the target's HTTP surface, e.g. `https://serverlocal.pike-acrux.ts.net:8443`. */
   readonly endpoint: string
+  /**
+   * Additional failover endpoints, tried in the given order after `endpoint`.
+   * Device-to-device callers pass the peer's reachability-ranked list so a
+   * dead first address cannot block sync.
+   */
+  readonly endpoints?: readonly string[]
+  /** Called with the endpoint that answered each call (transport labelling). */
+  readonly onTransport?: (endpoint: string) => void
   /** Caller device name reported in the handshake. */
   readonly device: PeerDeviceName
   /** Optional outbound pairing bearer token sent as `Authorization: Bearer <outboundToken>`. */
@@ -124,7 +132,8 @@ type WireFrame = { readonly type: 'item' | 'error' | 'end'; readonly value: unkn
  * One instance is cheap; `follow` owns its socket per generation.
  */
 export class PeerClient {
-  private readonly endpoint: string
+  private endpoint: string
+  private readonly candidates: readonly string[]
   private readonly headers: Readonly<Record<string, string>>
   private readonly bearer: string | undefined
   private readonly fetchImpl: typeof fetch
@@ -137,7 +146,15 @@ export class PeerClient {
    * @param options - target endpoint, identity, and carrier replacements.
    */
   constructor(private readonly options: PeerClientOptions) {
-    this.endpoint = options.endpoint.replace(/\/+$/, '')
+    const primary = options.endpoint.replace(/\/+$/, '')
+    const seen = new Set<string>()
+    this.candidates = [primary, ...(options.endpoints ?? []).map(value => value.replace(/\/+$/, ''))]
+      .filter((endpoint) => {
+        if (endpoint === '' || seen.has(endpoint)) return false
+        seen.add(endpoint)
+        return true
+      })
+    this.endpoint = this.candidates[0] ?? primary
     const baseHeaders = options.headers ?? {}
     const hasAuthorization = baseHeaders.authorization !== undefined || baseHeaders.Authorization !== undefined
     const explicit = options.outboundToken ?? options.token
@@ -458,6 +475,7 @@ export class PeerClient {
   async *follow(request: PeerFollowRequest, signal: AbortSignal): AsyncGenerator<PeerFollowFrame> {
     let lastCursor: number | undefined
     let attempt = 0
+    let candidateIndex = Math.max(0, this.candidates.indexOf(this.endpoint))
     while (!signal.aborted) {
       let progressed = false
       let reportedGap = false
@@ -486,6 +504,14 @@ export class PeerClient {
         if (!reportedGap && error instanceof RemoteError && error.code === 'peer/gap') {
           const gap = (error.details as { readonly gap?: PeerFollowGapFrame }).gap
           if (gap !== undefined) yield gap
+        }
+        // A dead transport rotates to the next ranked address before the
+        // backoff, so a follow stream survives the same failover as unary
+        // calls instead of re-dialling a dead first endpoint forever.
+        if (failure?.code === 'peer/target-unreachable' && this.candidates.length > 1 && !progressed) {
+          candidateIndex = (candidateIndex + 1) % this.candidates.length
+          const next = this.candidates[candidateIndex]
+          if (next !== undefined) this.endpoint = next
         }
       }
       if (isAborted(signal)) return
@@ -560,7 +586,30 @@ export class PeerClient {
   }
 
   private async rpc<T>(method: string, args: unknown): Promise<T> {
-    const endpoint = `${this.endpoint}/api/peer/${method}`
+    let last: unknown
+    for (const candidate of this.candidates) {
+      try {
+        const value = await this.rpcAt<T>(candidate, method, args)
+        // Remember the route that answered so a follow stream and later calls
+        // keep using a reachable transport instead of the dead first address.
+        this.endpoint = candidate
+        this.options.onTransport?.(candidate)
+        return value
+      } catch (error) {
+        last = error
+        if (!isTransportFailure(error)) throw error
+      }
+    }
+    throw last instanceof Error ? last : unreachable(this.endpoint)
+  }
+
+  /** The endpoint that last answered; the initial candidate before any call. */
+  get activeEndpoint(): string {
+    return this.endpoint
+  }
+
+  private async rpcAt<T>(target: string, method: string, args: unknown): Promise<T> {
+    const endpoint = `${target}/api/peer/${method}`
     const envelope = {
       type: 'client-request',
       rpcId: `peer-${randomToken()}`,
@@ -601,18 +650,18 @@ export class PeerClient {
         })
       }
     } catch (error) {
-      throw unreachable(this.endpoint, error)
+      throw unreachable(target, error)
     }
     if (!response.ok) {
       throw new RemoteError('peer/target-unreachable', `peer ${method} failed over HTTP ${String(response.status)}`, {
-        endpoint: this.endpoint,
+        endpoint: target,
       })
     }
     let rawBody: unknown
     try {
       rawBody = await response.json()
     } catch (error) {
-      throw unreachable(this.endpoint, error)
+      throw unreachable(target, error)
     }
     const path = new URL(endpoint).pathname
     const body = (seal !== undefined
@@ -625,7 +674,7 @@ export class PeerClient {
       throw new RemoteError('gateway/internal', `peer ${method} returned no result envelope`, {})
     }
     if (result.ok) return result.value
-    throw decodeFailure(result.error, this.endpoint)
+    throw decodeFailure(result.error, target)
   }
 
   private muxUrl(): string {
@@ -649,9 +698,13 @@ function isPlainNonLoopback(endpoint: string): boolean {
   }
 }
 
+/** Whether a failure means the address did not answer and another should be tried. */
+function isTransportFailure(error: unknown): boolean {
+  return error instanceof RemoteError && error.code === 'peer/target-unreachable'
+}
+
 /** Raise the caller-side unreachable failure with its transport cause. */
-function unreachable(endpoint: string, cause?: unknown): RemoteError<'peer/target-unreachable'> {
-  return new RemoteError('peer/target-unreachable', `peer target ${endpoint} is unreachable`, { endpoint }, { cause })
+function unreachable(endpoint: string, cause?: unknown): RemoteError<'peer/target-unreachable'> {  return new RemoteError('peer/target-unreachable', `peer target ${endpoint} is unreachable`, { endpoint }, { cause })
 }
 
 /** Restore one structured peer failure from the wire envelope. */

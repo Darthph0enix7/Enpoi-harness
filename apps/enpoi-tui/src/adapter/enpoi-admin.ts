@@ -175,6 +175,8 @@ export interface HostPairedDevice {
   readonly endpoints: readonly HostConnectionEndpoint[]
   readonly lastSeen?: number
   readonly reachability?: Readonly<Record<string, boolean>>
+  /** Transport the Host's last outbound call actually used. */
+  readonly activeTransport?: { readonly url: string; readonly kind: HostConnectionEndpoint['kind']; readonly at: number }
   readonly createdAt: number
 }
 

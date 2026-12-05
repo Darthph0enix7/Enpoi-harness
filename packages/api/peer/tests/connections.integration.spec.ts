@@ -12,12 +12,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { PeerClient } from '../src/client.ts'
 import { PeerPairingsStore } from '../src/pairings.ts'
 import {
+  DeviceTransport,
   PairStore,
   ReplayWindow,
   decodeInvite,
   isSealedRequest,
   open,
   prepareSealedRequest,
+  rankPairEndpoints,
   verifyPairingToken,
 } from '../src/index.ts'
 import { requestAad } from '../src/connections/crypto.ts'
@@ -206,6 +208,44 @@ describe('two-device pairing over plain HTTP', () => {
     // A revokes B locally: B's inbound token stops working immediately.
     await a.store.removePair(bIdentity.deviceId)
     await expect(fromB.invoke('echo', { pairId: aIdentity.deviceId, text: 'after revoke' })).rejects.toThrow()
+  })
+
+  it('promotes the next endpoint and records the transport actually used', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-connections-int-'))
+    roots.push(root)
+    const a = await device(root, 'a')
+    const b = await device(root, 'b')
+    await pairBoth(a, b)
+    const aId = a.store.identity().deviceId
+    // B believes A's dead tailnet address is first and its live LAN address
+    // second, matching what an old probe snapshot could leave behind.
+    await b.store.updateEndpoints(aId, [
+      { url: 'http://127.0.0.1:1', kind: 'tailnet' },
+      { url: a.endpoint, kind: 'lan' },
+    ])
+    // A's advertised endpoints are the same dead-then-live list for the control
+    // path (announce) and the unary peer path (echo).
+    a.advertised.splice(0, a.advertised.length,
+      { url: 'http://127.0.0.1:1', kind: 'tailnet' },
+      { url: a.endpoint, kind: 'lan' },
+    )
+    const pair = b.store.listPairs().find(entry => entry.deviceId === aId)
+    expect(pair).toBeDefined()
+    expect(rankPairEndpoints(pair!)[0]?.url).toBe('http://127.0.0.1:1')
+
+    const transport = new DeviceTransport({ store: b.store })
+    const result = await transport.invoke<{ from: string; text: string }>(pair!, 'echo', { pairId: aId, text: 'over the next hop' })
+    expect(result.value.from).toBe(a.store.identity().name)
+    expect(result.value.text).toBe('over the next hop')
+    expect(result.transport.url).toBe(a.endpoint)
+    // The pair row now reports the route that answered, not the dead first one.
+    const recorded = b.store.listPairs().find(entry => entry.deviceId === aId)
+    expect(recorded?.activeTransport?.url).toBe(a.endpoint)
+
+    // Control messages (endpoint announce / re-key path) use the same ranking.
+    b.advertised.splice(0, b.advertised.length, { url: b.endpoint, kind: 'lan' })
+    expect(await b.store.announceEndpoints(aId)).toBe(true)
+    expect(b.store.listPairs().find(entry => entry.deviceId === aId)?.activeTransport?.url).toBe(a.endpoint)
   })
 
   it('fails over past an unreachable endpoint without hitting its own loopback', async () => {

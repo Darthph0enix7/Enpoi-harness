@@ -15,3 +15,4 @@ export const CONNECTIONS_STATUS_CHANGED = 'connections/status-changed' as const
 
 
 export type * from './types.ts'
+export * from './catalog.ts'

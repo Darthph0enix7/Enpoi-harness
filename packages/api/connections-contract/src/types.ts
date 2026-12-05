@@ -119,6 +119,16 @@ export interface ConnectionEndpoint {
   readonly kind: 'tailnet' | 'lan' | 'loopback' | 'last-known'
 }
 
+/** The transport an outbound device-to-device call last succeeded on. */
+export interface ConnectionTransport {
+  /** Endpoint base URL that answered. */
+  readonly url: string
+  /** Failover class recorded at success time. */
+  readonly kind: ConnectionEndpoint['kind']
+  /** Epoch milliseconds of the successful call. */
+  readonly at: number
+}
+
 /** One paired device as projected to clients; never carries secrets. */
 export interface ConnectionsPairView {
   readonly deviceId: string
@@ -128,6 +138,8 @@ export interface ConnectionsPairView {
   readonly endpoints: readonly ConnectionEndpoint[]
   readonly lastSeen?: number
   readonly reachability?: Readonly<Record<string, boolean>>
+  /** Transport the last outbound call actually used; absent before any call. */
+  readonly activeTransport?: ConnectionTransport
   readonly createdAt: number
   readonly rekeyedAt?: number
 }

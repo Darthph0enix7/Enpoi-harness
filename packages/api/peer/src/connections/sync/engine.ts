@@ -23,8 +23,7 @@
 import type { CredentialRecord } from '@deepseek-ai/dsh-credentials'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { PeerClient } from '../../client.ts'
-import type { PeerDeviceName } from '../../types.ts'
+import { DeviceTransport } from '../device-transport.ts'
 import { open, seal, type SealedEnvelope } from '../crypto.ts'
 import type { PairStore, PairView } from '../store.ts'
 import { SyncStateStore } from './state.ts'
@@ -87,6 +86,8 @@ export interface SyncEngineDeps {
   readonly fetch?: typeof fetch
   /** Test seam: replace the HTTP peer call. */
   readonly invoke?: (pair: PairView, method: string, args: unknown) => Promise<unknown>
+  /** Shared ranked transport; defaults to one over the store. */
+  readonly transport?: DeviceTransport
   readonly now?: () => number
   /** Extra log sink (state log always receives the row). */
   readonly log?: (level: SyncLogEntry['level'], message: string) => void
@@ -175,6 +176,7 @@ export class ConnectionsSyncEngine {
   private readonly debounceMs: number
   private readonly pullMs: number
   private readonly logSink: ((level: SyncLogEntry['level'], message: string) => void) | undefined
+  private readonly transport: DeviceTransport
   private timer: ReturnType<typeof setInterval> | undefined
   private pushTimer: ReturnType<typeof setTimeout> | undefined
   private disposed = false
@@ -189,6 +191,11 @@ export class ConnectionsSyncEngine {
     this.debounceMs = deps.pushDebounceMs ?? 3_000
     this.pullMs = deps.pullIntervalMs ?? 5 * 60_000
     this.logSink = deps.log
+    this.transport = deps.transport ?? new DeviceTransport({
+      store: deps.store,
+      ...deps.fetch === undefined ? {} : { fetch: deps.fetch },
+      now: deps.now ?? Date.now,
+    })
     this.state = new SyncStateStore(deps.connectionsDir, () => deps.store.identity().deviceId, (message) => {
       this.logSink?.('warn', message)
     })
@@ -1266,19 +1273,11 @@ export class ConnectionsSyncEngine {
 
   private async invoke<T>(pair: PairView, method: string, args: unknown): Promise<T> {
     if (this.deps.invoke !== undefined) return await this.deps.invoke(pair, method, args) as T
-    const secret = this.deps.store.secretFor(pair.deviceId)
-    const endpoint = pair.endpoints[0]?.url
-    if (secret === undefined || endpoint === undefined) throw new Error(`pair ${pair.deviceId} has no usable endpoint`)
-    const identity = this.deps.store.identity()
-    const plain = endpoint.startsWith('http:')
-    const client = new PeerClient({
-      endpoint,
-      device: identity.deviceId as PeerDeviceName,
-      outboundToken: secret.outboundToken,
-      ...(plain ? { seal: { pairId: identity.deviceId, sealKey: secret.sealKey } } : {}),
-      ...this.deps.fetch === undefined ? {} : { fetch: this.deps.fetch },
-    })
-    return await client.invoke<T>(method, args)
+    const { value, transport } = await this.transport.invoke<T>(pair, method, args)
+    // Record which transport actually carried the sync so the log and the
+    // pair row agree even when an earlier endpoint was dead.
+    this.logOnly('info', `${method} via ${transport.label} (${transport.url})`)
+    return value
   }
 
   private sealValue(sealKey: string, category: SyncCategoryId, itemId: string, value: unknown): SealedValue {

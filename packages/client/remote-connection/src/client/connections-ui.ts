@@ -1,4 +1,5 @@
 /** Pure presentation helpers shared by the Connections page components. */
+import { transportFamilyOf, type TransportFamily } from '@deepseek-ai/dsh-connections-contract'
 import type {
   ConnectionsAddressView,
   ConnectionsStatusView,
@@ -102,37 +103,38 @@ export function pairOnline(pair: ConnectionsPair, now = Date.now()): boolean {
 }
 
 /** Transport family of one endpoint URL, normalized for the pair row. */
-export type PairTransportKind = 'tailnet' | 'lan' | 'loopback' | 'last-known' | 'none'
-
-function transportOf(kind: string): PairTransportKind {
-  return kind === 'tailnet' || kind === 'lan' || kind === 'loopback' || kind === 'last-known' ? kind : 'last-known'
-}
+export type PairTransportKind = TransportFamily | 'none'
 
 /**
- * The endpoint the pair currently uses: the first reachable one the health
- * probe found, else the best-ranked endpoint (endpoints are already ranked).
+ * The endpoint the pair currently uses. The Host records the transport that
+ * actually carried the last outbound call; before any call (or when the peer
+ * re-advertised) fall back to the first reachable, then the best-ranked row.
  */
 export function activeTransport(pair: ConnectionsPair): { kind: PairTransportKind; url: string } | undefined {
+  if (pair.activeTransport !== undefined) {
+    return { kind: transportFamilyOf(pair.activeTransport), url: pair.activeTransport.url }
+  }
   const reach = pair.reachability ?? {}
   const reachable = pair.endpoints.find(endpoint => reach[endpoint.url] === true)
   const chosen = reachable ?? pair.endpoints[0]
-  return chosen === undefined ? undefined : { kind: transportOf(chosen.kind), url: chosen.url }
+  return chosen === undefined ? undefined : { kind: transportFamilyOf(chosen), url: chosen.url }
 }
 
 /** Locale key naming one transport family. */
 export function transportKey(kind: PairTransportKind):
-  'transportTailscale' | 'transportLan' | 'transportLoopback' | 'transportLastKnown' | 'transportNone' {
-  if (kind === 'tailnet') return 'transportTailscale'
+  'transportTailnetDns' | 'transportTailnetIp' | 'transportLan' | 'transportLoopback' | 'transportLastKnown' | 'transportNone' {
+  if (kind === 'tailnet-dns') return 'transportTailnetDns'
+  if (kind === 'tailnet-ip') return 'transportTailnetIp'
   if (kind === 'lan') return 'transportLan'
   if (kind === 'loopback') return 'transportLoopback'
   if (kind === 'last-known') return 'transportLastKnown'
   return 'transportNone'
 }
 
-/** Locale key for an arbitrary endpoint kind string. */
-export function transportKeyOf(kind: string):
-  'transportTailscale' | 'transportLan' | 'transportLoopback' | 'transportLastKnown' | 'transportNone' {
-  return transportKey(transportOf(kind))
+/** Locale key for an arbitrary endpoint's transport family. */
+export function transportKeyOf(endpoint: { url: string; kind: string }):
+  'transportTailnetDns' | 'transportTailnetIp' | 'transportLan' | 'transportLoopback' | 'transportLastKnown' | 'transportNone' {
+  return transportKey(transportFamilyOf(endpoint))
 }
 
 /** `m:ss` countdown for a future epoch, clamped at zero. */

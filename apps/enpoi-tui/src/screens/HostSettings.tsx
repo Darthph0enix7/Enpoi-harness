@@ -18,7 +18,14 @@ import { Box, Text, useInput, useTerminalSize } from '../ui.js'
 import { Divider } from '../components/design-system/Divider.js'
 import { truncateWidth } from '../sessions/format.js'
 import { fitKeyHints, KeyHelpOverlay, type KeyHint } from './settingsKeys.js'
-import { renderTerminalQr } from '../utils/terminal-qr.js'
+import { qrMatrix, renderTerminalQr } from '../utils/terminal-qr.js'
+import {
+  CONNECTIONS_CATALOG,
+  SYNC_CATEGORY_LABELS,
+  SYNC_MODE_LABELS,
+  transportFamilyOf,
+  transportLabel,
+} from '../adapter/connections-catalog.js'
 import { HOST_SETTINGS_PAGES, compactTabStrip, type HostSettingsPageId } from '../adapter/enpoi-admin-pages.js'
 import type { ChannelUi as Channel } from '../adapter/channel/ui-policy.js'
 import {
@@ -265,26 +272,40 @@ async function loadData(sessionId: string): Promise<HostSettingsData> {
   return { orch, theme, roles, councils, caps, skills, catalog, chains, toolGroups, capToggles, bundles, update, updateRun, remote, connections, pairings, sync, errors: uniqueErrors }
 }
 
-/** On-demand QR for the primary login URL; no code sits in the list. */
-function ConnectionsQrOverlay({ connections, onClose }: { connections?: HostConnectionsStatus; onClose: () => void }): React.ReactNode {
-  const primary = connections === undefined
-    ? undefined
-    : [...connections.addresses].filter(address => address.reachable).sort((left, right) => left.rank - right.rank)[0] ?? connections.addresses[0]
-  const value = primary?.loginUrl ?? primary?.url ?? ''
+/** Full-terminal QR overlay; `q` opens the address code, invite opens the pair code. */
+function ConnectionsQrOverlay({ value, title, detail, columns, rows, onClose }: {
+  value: string
+  title: string
+  detail?: string
+  columns: number
+  rows: number
+  onClose: () => void
+}): React.ReactNode {
   let lines: string[] = []
   if (value !== '') {
-    try { lines = renderTerminalQr(value) } catch { lines = [] }
+    try {
+      // Grow the quiet zone until the code fills the shorter viewport axis, so
+      // the overlay uses the whole terminal instead of a fixed small square.
+      const modules = qrMatrix(value).length
+      const availableCols = Math.max(modules, columns - 2)
+      const availableRows = Math.max(modules, (rows - 5) * 2)
+      const target = Math.min(availableCols, availableRows)
+      const margin = Math.max(2, Math.floor((target - modules) / 2))
+      lines = renderTerminalQr(value, margin)
+    } catch {
+      lines = []
+    }
   }
   return (
-    <Box flexDirection="column">
-      <Text bold>Scan to connect</Text>
+    <Box flexDirection="column" width={columns} height={rows} justifyContent="center" alignItems="center">
+      <Text bold>{title}</Text>
       {value === ''
         ? <Text dimColor>No reachable address yet.</Text>
         : <>
-          <Text dimColor>{`${primary?.label ?? ''} · ${value}`}</Text>
+          {detail !== undefined && detail !== '' && <Text dimColor>{detail}</Text>}
           {lines.map((line, index) => <Text key={String(index)}>{line}</Text>)}
         </>}
-      <Text dimColor>Press q or Esc to close</Text>
+      <Text dimColor>Esc closes</Text>
     </Box>
   )
 }
@@ -328,7 +349,7 @@ export function HostSettings({
   const [detail, setDetail] = React.useState(false)
   const [confirm, setConfirm] = React.useState<{ text: string; action: () => void } | undefined>(undefined)
   const [helpOpen, setHelpOpen] = React.useState(false)
-  const [qrOpen, setQrOpen] = React.useState(false)
+  const [qr, setQr] = React.useState<{ value: string; title: string; detail?: string } | undefined>(undefined)
   const generation = React.useRef(0)
 
   const reload = React.useCallback(() => {
@@ -984,7 +1005,11 @@ export function HostSettings({
     const connections = data?.connections
     if (connections === undefined) return []
     const ts = connections.tailscale
-    const reach = ts.served ? 'Tailscale' : connections.remote.enabled ? 'LAN' : 'Local only'
+    const reach = ts.served && connections.remote.enabled
+      ? CONNECTIONS_CATALOG.statusLanTailscale
+      : ts.served
+        ? CONNECTIONS_CATALOG.statusTailscale
+        : connections.remote.enabled ? CONNECTIONS_CATALOG.statusLan : CONNECTIONS_CATALOG.statusLocalOnly
     const primary = [...connections.addresses].filter(address => address.reachable)
       .sort((left, right) => left.rank - right.rank)[0] ?? connections.addresses[0]
     const others = connections.addresses.filter(address => address.url !== primary?.url)
@@ -997,7 +1022,9 @@ export function HostSettings({
       },
       {
         id: 'conn-toggle',
-        label: connections.remote.enabled ? 'Remote connection: on' : 'Remote connection: off',
+        label: connections.remote.enabled
+          ? `${CONNECTIONS_CATALOG.remoteConnection}: on`
+          : `${CONNECTIONS_CATALOG.remoteConnection}: off`,
         detail: connections.remote.restartRequired
           ? (connections.remote.restarting ? 'restarting…' : 'restart required to apply')
           : 'Enter to change (the Host restarts)',
@@ -1052,6 +1079,13 @@ export function HostSettings({
           run('connections-invite', async () => {
             const invite = await createPairInvite()
             setNotice({ text: `Pairing code: ${invite.token} (expires ${new Date(invite.expiresAt).toLocaleTimeString()})`, tone: 'success' })
+            // The same full-terminal preview the address QR uses, now for the
+            // single-use pairing code.
+            setQr({
+              value: invite.token,
+              title: 'Pairing code',
+              detail: `Expires ${new Date(invite.expiresAt).toLocaleTimeString()} · single use`,
+            })
             return invite
           })
         },
@@ -1105,14 +1139,13 @@ export function HostSettings({
       const online = pair.reachability === undefined
         ? pair.lastSeen !== undefined && Date.now() - pair.lastSeen < 10 * 60_000
         : Object.values(pair.reachability).some(Boolean)
-      const active = pair.endpoints.find(endpoint => pair.reachability?.[endpoint.url] === true) ?? pair.endpoints[0]
-      const transport = active?.kind === 'tailnet' ? 'Tailscale' : active?.kind === 'lan' ? 'LAN'
-        : active?.kind === 'loopback' ? 'local' : active === undefined ? 'no transport' : 'last known'
+      const active = pair.activeTransport ?? pair.endpoints.find(endpoint => pair.reachability?.[endpoint.url] === true) ?? pair.endpoints[0]
+      const transport = active === undefined ? CONNECTIONS_CATALOG.transportNone : transportLabel(transportFamilyOf(active))
       const endpointStatus = pair.endpoints.map(endpoint => `${endpoint.kind}:${pair.reachability?.[endpoint.url] === true ? 'up' : pair.reachability?.[endpoint.url] === false ? 'down' : '?'}`).join(' ')
       rows.push({
         id: `conn-pair:${pair.deviceId}`,
         label: pair.name,
-        detail: `${online ? 'online' : 'offline'} · ${transport} · fp=${shortFingerprint(pair.fingerprint)} · ${pair.lastSeen === undefined ? 'never seen' : new Date(pair.lastSeen).toLocaleString()}${endpointStatus === '' ? '' : ` · ${endpointStatus}`}`,
+        detail: `${online ? CONNECTIONS_CATALOG.online : CONNECTIONS_CATALOG.offline} · ${transport} · fp=${shortFingerprint(pair.fingerprint)} · ${pair.lastSeen === undefined ? 'never seen' : new Date(pair.lastSeen).toLocaleString()}${endpointStatus === '' ? '' : ` · ${endpointStatus}`}`,
         tone: online ? 'success' as const : 'subtle' as const,
         activate: () => {
           ask(`Remove ${pair.name}?`, () => {
@@ -1140,22 +1173,10 @@ export function HostSettings({
   const syncRows = React.useMemo<Row[]>(() => {
     const snapshot = data?.sync
     if (snapshot === undefined) return []
-    const categories: Array<{ id: HostSyncCategory; label: string }> = [
-      { id: 'providers', label: 'Providers & models' },
-      { id: 'search', label: 'Search & fetch' },
-      { id: 'groups', label: 'Model groups' },
-      { id: 'catalog', label: 'Catalog rules' },
-      { id: 'default-model', label: 'Default model' },
-      { id: 'skills', label: 'Skills' },
-      { id: 'plugins', label: 'Plugins & bundles' },
-      { id: 'mcp', label: 'MCP servers' },
-      { id: 'roles', label: 'Roles & personas' },
-      { id: 'councils', label: 'Councils' },
-      { id: 'presets', label: 'Agent presets' },
-      { id: 'tool-groups', label: 'Tool groups' },
-      { id: 'permissions', label: 'Permissions' },
-      { id: 'settings', label: 'General settings' },
-    ]
+    const categories: Array<{ id: HostSyncCategory; label: string }> = ([
+      'providers', 'provider-keys', 'search', 'groups', 'catalog', 'default-model',
+      'skills', 'plugins', 'mcp', 'roles', 'councils', 'presets', 'tool-groups', 'permissions', 'settings',
+    ] as HostSyncCategory[]).map(id => ({ id, label: SYNC_CATEGORY_LABELS[id] ?? id }))
     const next = (mode: HostSyncMode): HostSyncMode => mode === 'off' ? 'send' : mode === 'send' ? 'receive' : mode === 'receive' ? 'both' : 'off'
     const rows: Row[] = [{ id: 'sync-header', label: 'Selective sync', header: true }]
     for (const pair of snapshot.status.pairs) {
@@ -1164,7 +1185,7 @@ export function HostSettings({
         const mode = pair.modes[category.id]
         rows.push({
           id: `sync-mode:${pair.deviceId}:${category.id}`,
-          label: `${category.label}: ${mode}`,
+          label: `${category.label}: ${SYNC_MODE_LABELS[mode] ?? mode}`,
           detail: 'Enter cycles off → send → receive → both',
           activate: () => {
             run('sync-mode', async () => { await setSyncMode(pair.deviceId, category.id, next(mode)) })
@@ -1282,8 +1303,8 @@ export function HostSettings({
 
   // Permissions page: ←/→ move the subject rail, ↑/↓ move the detail rows.
   useInput((input, key) => {
-    if (qrOpen) {
-      if (key.escape || input === 'q') setQrOpen(false)
+    if (qr !== undefined) {
+      if (key.escape || input === 'q') setQr(undefined)
       return
     }
     if (helpOpen) {
@@ -1327,7 +1348,15 @@ export function HostSettings({
     // would be a misleading no-op.
     if (data === undefined) return
     if (page === 'connections' && input === 'q') {
-      setQrOpen(true)
+      const connections = data.connections
+      const primary = connections === undefined
+        ? undefined
+        : [...connections.addresses].filter(address => address.reachable).sort((left, right) => left.rank - right.rank)[0] ?? connections.addresses[0]
+      setQr({
+        value: primary?.loginUrl ?? primary?.url ?? '',
+        title: 'Scan to connect',
+        detail: primary === undefined ? '' : `${primary.label} · ${primary.url}`,
+      })
       return
     }
     if (page === 'connections' && input === 'd' && selected?.secondary !== undefined) {
@@ -1460,7 +1489,7 @@ export function HostSettings({
         ].filter(hint => hint.label !== '—')
 
   const body = () => {
-    if (qrOpen) return <ConnectionsQrOverlay connections={data?.connections} onClose={() => setQrOpen(false)} />
+    if (qr !== undefined) return <ConnectionsQrOverlay {...qr} columns={columns} rows={terminalRows} onClose={() => setQr(undefined)} />
     if (helpOpen) return <KeyHelpOverlay title={HOST_SETTINGS_PAGES.find(entry => entry.id === page)?.label ?? page} page={page} hints={pageHints} />
     if (loading && data === undefined) return <Text dimColor>Loading Host settings…</Text>
     if (page === 'permissions' && !detail) {

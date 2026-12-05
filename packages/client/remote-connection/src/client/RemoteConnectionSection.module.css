@@ -94,10 +94,25 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 240px;
-  max-width: 100%;
+  width: 100%;
+  max-width: 288px;
   aspect-ratio: 1 / 1;
   margin-inline: auto;
+}
+
+.qrButton {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+  border-radius: var(--dsw-radius-md);
+}
+
+.qrButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-accent-primary, #4c7dff);
+  outline-offset: 4px;
 }
 
 .qr {

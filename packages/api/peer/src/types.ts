@@ -18,6 +18,7 @@ import type { AskUserQuestionAnswer, AskUserQuestionItem } from '@deepseek-ai/ds
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 export type {
   ConnectionEndpoint,
+  ConnectionTransport,
   ConnectionsEvent,
   ConnectionsPairView,
   PendingJoin,

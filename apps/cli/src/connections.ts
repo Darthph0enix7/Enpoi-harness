@@ -17,7 +17,14 @@ import {
   SyncStateStore,
   decodeInvite,
   enqueueConnectionCommand,
+  type PairView,
 } from '@deepseek-ai/dsh-api-peer'
+import {
+  CONNECTIONS_CATALOG,
+  SYNC_CATEGORY_LABELS,
+  transportFamilyOf,
+  transportLabel,
+} from '@deepseek-ai/dsh-connections-contract'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { probeTailscale } from '@deepseek-ai/dsh-tailscale-probe'
 import { detectLanAddresses } from '@deepseek-ai/dsh-host-connections'
@@ -198,6 +205,35 @@ function webPort(): number {
   return 3080
 }
 
+/**
+ * The loopback bind the running Host actually uses. A Host started with
+ * `--host 127.0.0.2` (or the two-host proof's B) advertises that literal, not
+ * `127.0.0.1`; reading the state record keeps the CLI list truthful.
+ * @returns the state host, or `127.0.0.1` when absent/wildcard.
+ */
+function listenerHost(): string {
+  try {
+    const state = JSON.parse(readFileSync(join(connectionsDir(), '..', 'state', 'web-url.json'), 'utf8')) as { host?: unknown }
+    if (typeof state.host === 'string' && state.host !== '' && state.host !== '0.0.0.0' && state.host !== '::') {
+      return state.host
+    }
+  } catch {
+    // No running Web record; the conventional loopback is the fallback.
+  }
+  return '127.0.0.1'
+}
+
+/** The transport a pair currently uses, as a single CLI column. */
+function pairTransport(pair: PairView): string {
+  const active = pair.activeTransport
+  if (active !== undefined) return `${transportLabel(transportFamilyOf(active))} ${active.url}`
+  const reachable = pair.endpoints.find(endpoint => pair.reachability?.[endpoint.url] === true)
+  const chosen = reachable ?? pair.endpoints[0]
+  return chosen === undefined
+    ? CONNECTIONS_CATALOG.transportNone
+    : `${transportLabel(transportFamilyOf(chosen))} ${chosen.url}`
+}
+
 function hostOf(ip: string): string {
   return ip.includes(':') ? `[${ip}]` : ip
 }
@@ -237,7 +273,7 @@ export async function liveEndpoints(token?: string): Promise<ConnectionEndpoint[
   for (const ip of [...lan.ipv4, ...lan.ipv6]) {
     rows.push({ url: `http://${hostOf(ip)}:${String(port)}`, kind: 'lan' })
   }
-  rows.push({ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' })
+  rows.push({ url: `http://${hostOf(listenerHost())}:${String(port)}`, kind: 'loopback' })
   return rows
 }
 
@@ -269,7 +305,11 @@ export async function runConnections(argv: readonly string[]): Promise<number> {
         out.write(`Paired devices: ${String(pairs.length)}\n`)
         for (const pair of pairs) {
           const seen = pair.lastSeen === undefined ? 'never' : new Date(pair.lastSeen).toISOString()
-          out.write(`  ${pair.name} [${pair.alias}] ${pair.deviceId}  fp=${pair.fingerprint || 'unknown'}  last seen ${seen}\n`)
+          const probes = Object.values(pair.reachability ?? {})
+          const online = probes.length > 0
+            ? probes.some(Boolean)
+            : pair.lastSeen !== undefined && Date.now() - pair.lastSeen < 10 * 60_000
+          out.write(`  ${pair.name} [${pair.alias}] ${pair.deviceId}  ${online ? CONNECTIONS_CATALOG.online : CONNECTIONS_CATALOG.offline}  transport=${pairTransport(pair)}  fp=${pair.fingerprint || 'unknown'}  last seen ${seen}\n`)
         }
         if (pending.length > 0) {
           out.write(`Pending requests: ${String(pending.length)}\n`)
@@ -282,7 +322,7 @@ export async function runConnections(argv: readonly string[]): Promise<number> {
       case 'list': {
         const pairs = local.listPairs()
         if (pairs.length === 0) out.write('No paired devices.\n')
-        for (const pair of pairs) out.write(`${pair.deviceId}\t${pair.alias}\t${pair.name}\t${pair.endpoints.map(endpoint => endpoint.url).join(',')}\n`)
+        for (const pair of pairs) out.write(`${pair.deviceId}\t${pair.alias}\t${pair.name}\t${pair.endpoints.map(endpoint => endpoint.url).join(',')}\t${pairTransport(pair)}\n`)
         return 0
       }
       case 'invite': {
@@ -295,7 +335,7 @@ export async function runConnections(argv: readonly string[]): Promise<number> {
         const token = rest[0]
         if (token === undefined) throw new Error('join needs a pairing code')
         const join = await local.join(token)
-        out.write(`Asked ${join.hostName} (${join.hostFingerprint}) to pair. Waiting for confirmation…\n`)
+        out.write(`${CONNECTIONS_CATALOG.joined.replace('{host}', join.hostName).replace('{fingerprint}', join.hostFingerprint)}\n`)
         const deadline = Date.now() + Math.max(5_000, join.expiresAt - Date.now())
         while (Date.now() < deadline) {
           const poll = await local.pollJoin(join.endpoint, join.requestId, join.pollToken)
@@ -370,7 +410,7 @@ export async function runConnections(argv: readonly string[]): Promise<number> {
             if (Object.keys(document.pairs).length === 0) out.write('No sync pairs configured.\n')
             for (const [deviceId, pair] of Object.entries(document.pairs)) {
               out.write(`${deviceId}\tkeys=${pair.withKeys ? 'on' : 'off'}\tconflicts=${String(pair.conflicts.length)}\tpending=${String(pair.pending.length)}\tlast=${pair.lastSyncAt === undefined ? 'never' : new Date(pair.lastSyncAt).toISOString()}\n`)
-              out.write(`  ${Object.entries(pair.modes).map(([category, mode]) => `${category}=${mode}`).join(' ')}\n`)
+              out.write(`  ${Object.entries(pair.modes).map(([category, mode]) => `${SYNC_CATEGORY_LABELS[category as keyof typeof SYNC_CATEGORY_LABELS] ?? category}: ${mode}`).join('  ')}\n`)
             }
             if (document.pins && Object.keys(document.pins).length > 0) out.write(`Pins: ${Object.keys(document.pins).join(', ')}\n`)
             return 0

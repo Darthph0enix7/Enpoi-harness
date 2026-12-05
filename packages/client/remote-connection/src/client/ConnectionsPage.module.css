@@ -478,6 +478,23 @@
   line-height: 0;
 }
 
+/* The inline QR is a button: tap/click opens the full-screen preview. */
+.qrButton {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: zoom-in;
+  max-width: 100%;
+}
+
+.qrButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-accent-primary, #4c7dff);
+  outline-offset: 4px;
+  border-radius: var(--dsw-radius-lg);
+}
+
 .qrFrame svg {
   display: block;
   max-width: 100%;

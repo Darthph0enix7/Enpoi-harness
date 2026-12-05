@@ -1,4 +1,5 @@
 /** Copy for the Remote connection settings section. */
+import { CONNECTIONS_CATALOG } from '@deepseek-ai/dsh-connections-contract'
 import * as pairing from './pairing-locales.ts'
 
 /** Connections device-card copy, shared by every dictionary below. */
@@ -27,12 +28,12 @@ const connectionExtras = {
     syncTitle: 'Sync',
     syncComing: 'Selective sync arrives in Phase 2.',
     syncReady: 'Sync settings are available.',
-    remoteSwitchLabel: 'Remote connection',
-    statusLocalOnly: 'Local only',
-    statusLan: 'LAN',
-    statusTailscale: 'Tailscale (UI only)',
-    statusLanTailscale: 'LAN + Tailscale',
-    lanAccessHint: 'Turn on to pair this Host with your other devices and sync over LAN or Tailscale. When off, this Host is reachable only from this device.',
+    remoteSwitchLabel: CONNECTIONS_CATALOG.remoteConnection,
+    statusLocalOnly: CONNECTIONS_CATALOG.statusLocalOnly,
+    statusLan: CONNECTIONS_CATALOG.statusLan,
+    statusTailscale: CONNECTIONS_CATALOG.statusTailscale,
+    statusLanTailscale: CONNECTIONS_CATALOG.statusLanTailscale,
+    lanAccessHint: CONNECTIONS_CATALOG.remoteConnectionHint,
     remoteOffHint: 'Remote connection is off. Turn it on to pair devices and sync.',
     tailscaleServedState: 'Served',
     tailscaleNotServedState: 'Not served',

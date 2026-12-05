@@ -1,0 +1,157 @@
+/**
+ * One shared outbound transport for every device-to-device call.
+ *
+ * Pairing state stores an endpoint list per peer; earlier code dialled only
+ * `endpoints[0]` for sync while control messages ranked by reachability. This
+ * module is the single path all outbound traffic uses: it orders the peer's
+ * endpoints by recent reachability (Tailscale MagicDNS → tailnet IP → LAN →
+ * loopback), tries the next after a transport failure, and records the route
+ * that actually answered so Web, TUI, and CLI can show it.
+ *
+ * @module @deepseek-ai/dsh-api-peer/connections/device-transport
+ */
+
+import { requestAad, seal } from './crypto.ts'
+import { PeerClient } from '../client.ts'
+import {
+  rankConnectionEndpoints,
+  transportFamilyOf,
+  transportLabel,
+  type TransportFamily,
+} from '@deepseek-ai/dsh-connections-contract'
+import type { ConnectionEndpoint, ConnectionTransport, PeerDeviceName } from '../types.ts'
+import type { PairStore, PairView } from './store.ts'
+
+/** One successful transport, annotated with its human family and label. */
+export interface UsedTransport extends ConnectionTransport {
+  readonly family: TransportFamily
+  readonly label: string
+}
+
+/** Result of one ranked outbound call. */
+export interface TransportCallResult<T> {
+  readonly value: T
+  readonly transport: UsedTransport
+}
+
+/** Dependencies: the pair store, an injectable fetch, and the clock. */
+export interface DeviceTransportDeps {
+  readonly store: PairStore
+  readonly fetch?: typeof fetch
+  readonly now?: () => number
+}
+
+/**
+ * Rank a pair's endpoints for failover and probe the recorded reachability.
+ * @param pair - the peer's pair view.
+ * @returns endpoints reachable-first, then by transport family.
+ */
+export function rankPairEndpoints(pair: PairView): readonly ConnectionEndpoint[] {
+  return rankConnectionEndpoints(pair.endpoints, pair.reachability ?? {})
+}
+
+/** Shared client used by sync, control messages, and peer calls. */
+export class DeviceTransport {
+  constructor(private readonly deps: DeviceTransportDeps) {}
+
+  /** The ordered candidate list for one pair. */
+  ranked(pair: PairView): readonly ConnectionEndpoint[] {
+    return rankPairEndpoints(pair)
+  }
+
+  /**
+   * Invoke one peer method, trying each ranked endpoint until one answers.
+   * @param pair - the peer's pair view.
+   * @param method - peer method name below `peer.`.
+   * @param args - method argument object.
+   * @returns the value and the transport that answered.
+   */
+  async invoke<T>(pair: PairView, method: string, args: unknown): Promise<TransportCallResult<T>> {
+    const endpoints = this.ranked(pair)
+    if (endpoints.length === 0) throw new Error(`pair ${pair.deviceId} has no usable endpoint`)
+    const secret = this.deps.store.secretFor(pair.deviceId)
+    if (secret === undefined) throw new Error(`pair ${pair.deviceId} has no usable secret`)
+    const identity = this.deps.store.identity()
+    const urls = endpoints.map(endpoint => endpoint.url)
+    const first = urls[0]
+    if (first === undefined) throw new Error(`pair ${pair.deviceId} has no usable endpoint`)
+    const plain = first.startsWith('http:')
+    const client = new PeerClient({
+      endpoint: first,
+      endpoints: urls,
+      device: identity.deviceId as PeerDeviceName,
+      outboundToken: secret.outboundToken,
+      ...plain ? { seal: { pairId: identity.deviceId, sealKey: secret.sealKey } } : {},
+      ...this.deps.fetch === undefined ? {} : { fetch: this.deps.fetch },
+    })
+    const value = await client.invoke<T>(method, args)
+    const used = this.resolveUsed(endpoints, client.activeEndpoint)
+    await this.record(pair, used)
+    return { value, transport: used }
+  }
+
+  /**
+   * POST one sealed control message (endpoint announce, re-key, revoke) over
+   * the ranked endpoint list.
+   * @param view - the peer's pair view.
+   * @param path - control route below `/api/connections/pair`.
+   * @param identityId - this device's id (the peer resolves the sender by it).
+   * @param sealKey - the shared sealing key.
+   * @param payload - JSON payload to seal.
+   * @returns whether one transport answered and which one.
+   */
+  async postSealed(
+    view: PairView | undefined,
+    path: string,
+    identityId: string,
+    sealKey: string,
+    payload: unknown,
+  ): Promise<{ ok: boolean; transport?: UsedTransport }> {
+    if (view === undefined) return { ok: false }
+    const endpoints = this.ranked(view)
+    if (endpoints.length === 0) return { ok: false }
+    const body = JSON.stringify(seal(sealKey, JSON.stringify(payload), requestAad('POST', path, identityId)))
+    const fetchImpl = this.deps.fetch ?? globalThis.fetch
+    for (const endpoint of endpoints) {
+      try {
+        const response = await fetchImpl(`${endpoint.url.replace(/\/$/u, '')}${path}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-enpoi-pair-id': identityId,
+            'x-enpoi-pair-sealed': '1',
+          },
+          body,
+        })
+        if (response.ok) {
+          const used = this.describe(endpoint)
+          await this.record(view, used)
+          return { ok: true, transport: used }
+        }
+        // A live Host answered but refused the control message (wrong peer,
+        // stale key). That is not a transport failure; try the next address so
+        // a same-host decoy on an earlier port cannot block the real peer.
+        if (response.status >= 500) continue
+      } catch {
+        // Try the next transport.
+      }
+    }
+    return { ok: false }
+  }
+
+  private resolveUsed(endpoints: readonly ConnectionEndpoint[], active: string): UsedTransport {
+    const match = endpoints.find(endpoint => endpoint.url.replace(/\/$/u, '') === active.replace(/\/$/u, ''))
+    const chosen = match ?? endpoints[0]
+    if (chosen === undefined) throw new Error('device transport has no endpoint to attribute')
+    return this.describe(chosen)
+  }
+
+  private describe(endpoint: ConnectionEndpoint): UsedTransport {
+    const family = transportFamilyOf(endpoint)
+    return { url: endpoint.url, kind: endpoint.kind, at: (this.deps.now ?? Date.now)(), family, label: transportLabel(family) }
+  }
+
+  private async record(pair: PairView, used: UsedTransport): Promise<void> {
+    await this.deps.store.recordActiveTransport(pair.deviceId, used)
+  }
+}

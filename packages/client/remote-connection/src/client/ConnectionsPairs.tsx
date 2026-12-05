@@ -9,6 +9,7 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ConnectionsPair, ConnectionsPairsFace, ConnectionsPairsState } from './connections-controller.ts'
 import { ConnectionsCopyButton } from './ConnectionsCopyButton.tsx'
+import { QrPreview } from './QrPreview.tsx'
 import { activeTransport, countdown, pairOnline, shortFingerprint, transportKey, transportKeyOf } from './connections-ui.ts'
 import { useConnectionsClock } from './use-connections-clock.ts'
 import card from './ConnectionsPage.module.css'
@@ -170,7 +171,7 @@ function PairRow({ pair, t, busy, onRename, onRekey, onRemove }: {
         const reach = pair.reachability?.[endpoint.url]
         return <li className={card.endpointStatusRow} key={endpoint.url}>
           <StateDot state={reach === true ? 'done' : reach === false ? 'warning' : 'idle'} size={8} />
-          <span className={card.endpointStatusKind}>{t(transportKeyOf(endpoint.kind))}</span>
+          <span className={card.endpointStatusKind}>{t(transportKeyOf(endpoint))}</span>
           <code className={card.endpointStatusUrl} title={endpoint.url}>{endpoint.url}</code>
           <span className={card.endpointStatusState}>
             {reach === true ? t('endpointReachable') : reach === false ? t('endpointUnreachable') : t('transportNone')}
@@ -245,65 +246,80 @@ function PairSheet({
   join: (token: string) => void
 }) {
   const now = useConnectionsClock(open && tab === 'show' && state.invite !== null)
+  const [previewOpen, setPreviewOpen] = useState(false)
   const expiresAt = state.inviteExpiresAt
   const expired = expiresAt !== null && expiresAt <= now
-  return <Sheet
-    open={open}
-    onClose={onClose}
-    title={t('pairSheetTitle')}
-    closeLabel={t('dismiss')}
-    description={t('pairSheetDescription')}
-    contentClassName={card.sheetContent ?? ''}
-  >
-    <div className={card.segmentScroller}>
-      <SegmentedControl
-        id="connections-pair-tab"
-        label={t('pairTabs')}
-        value={tab}
-        options={[{ value: 'show', label: t('showCode') }, { value: 'enter', label: t('enterCode') }]}
-        onChange={(value) => { onTab(value) }}
-      />
-    </div>
-
-    {tab === 'show' && <div className={card.sheetSection}>
-      <p className={card.muted}>{t('showCodeHelp')}</p>
-      {state.invite !== null && !expired ? <>
-        <div className={card.qrStage}>
-          <div className={card.qrFrame}>
-            <QRCodeSVG value={state.invite} size={184} marginSize={2} level="M" role="img"
-              aria-label={t('pairCodeTitle')} title={t('pairCodeTitle')} />
-          </div>
-          {expiresAt !== null && <p className={card.countdown} role="timer">
-            {t('pairCodeExpires', { time: countdown(expiresAt, now) })}
-          </p>}
-        </div>
-        <div className={card.sheetUrlRow}>
-          <code className={card.code} title={state.invite}>{state.invite}</code>
-          <ConnectionsCopyButton text={state.invite} label={t('copyCode')} copiedLabel={t('codeCopied')} />
-        </div>
-        <div className={card.sheetActions}>
-          <Button variant="outline" size="sm" disabled={state.busy} onClick={invite}>{t('regenerateCode')}</Button>
-        </div>
-      </> : <div className={card.sheetSection}>
-        <p className={card.muted}>{expired ? t('pairCodeExpired') : t('creating')}</p>
-        <Button variant="primary" size="sm" disabled={state.busy} onClick={invite}>{t('createInvite')}</Button>
-      </div>}
-    </div>}
-
-    {tab === 'enter' && <div className={card.sheetSection}>
-      <p className={card.muted}>{t('enterCodeHelp')}</p>
-      <div className={card.enterRow}>
-        <Input
-          aria-label={t('joinTitle')}
-          placeholder={t('joinPlaceholder')}
-          value={joinCode}
-          onChange={(event) => { onJoinCode(event.target.value) }}
+  return <>
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={t('pairSheetTitle')}
+      closeLabel={t('dismiss')}
+      description={t('pairSheetDescription')}
+      contentClassName={card.sheetContent ?? ''}
+    >
+      <div className={card.segmentScroller}>
+        <SegmentedControl
+          id="connections-pair-tab"
+          label={t('pairTabs')}
+          value={tab}
+          options={[{ value: 'show', label: t('showCode') }, { value: 'enter', label: t('enterCode') }]}
+          onChange={(value) => { onTab(value) }}
         />
-        <Button variant="primary" size="sm" disabled={state.busy || joinCode.trim() === ''}
-          onClick={() => { join(joinCode.trim()) }}>{t('join')}</Button>
       </div>
-    </div>}
-  </Sheet>
+
+      {tab === 'show' && <div className={card.sheetSection}>
+        <p className={card.muted}>{t('showCodeHelp')}</p>
+        {state.invite !== null && !expired ? <>
+          <div className={card.qrStage}>
+            <button type="button" className={card.qrButton} aria-label={t('pairCodeTitle')}
+              onClick={() => { setPreviewOpen(true) }}>
+              <span className={card.qrFrame}>
+                <QRCodeSVG value={state.invite} size={232} marginSize={2} level="M" role="img"
+                  aria-label={t('pairCodeTitle')} title={t('pairCodeTitle')}
+                  bgColor="#ffffff" fgColor="#000000" />
+              </span>
+            </button>
+            {expiresAt !== null && <p className={card.countdown} role="timer">
+              {t('pairCodeExpires', { time: countdown(expiresAt, now) })}
+            </p>}
+          </div>
+          <div className={card.sheetUrlRow}>
+            <code className={card.code} title={state.invite}>{state.invite}</code>
+            <ConnectionsCopyButton text={state.invite} label={t('copyCode')} copiedLabel={t('codeCopied')} />
+          </div>
+          <div className={card.sheetActions}>
+            <Button variant="outline" size="sm" disabled={state.busy} onClick={invite}>{t('regenerateCode')}</Button>
+          </div>
+        </> : <div className={card.sheetSection}>
+          <p className={card.muted}>{expired ? t('pairCodeExpired') : t('creating')}</p>
+          <Button variant="primary" size="sm" disabled={state.busy} onClick={invite}>{t('createInvite')}</Button>
+        </div>}
+      </div>}
+
+      {tab === 'enter' && <div className={card.sheetSection}>
+        <p className={card.muted}>{t('enterCodeHelp')}</p>
+        <div className={card.enterRow}>
+          <Input
+            aria-label={t('joinTitle')}
+            placeholder={t('joinPlaceholder')}
+            value={joinCode}
+            onChange={(event) => { onJoinCode(event.target.value) }}
+          />
+          <Button variant="primary" size="sm" disabled={state.busy || joinCode.trim() === ''}
+            onClick={() => { join(joinCode.trim()) }}>{t('join')}</Button>
+        </div>
+      </div>}
+    </Sheet>
+    <QrPreview
+      open={previewOpen}
+      value={state.invite ?? ''}
+      title={t('pairCodeTitle')}
+      detail={state.invite ?? ''}
+      closeLabel={t('dismiss')}
+      onClose={() => { setPreviewOpen(false) }}
+    />
+  </>
 }
 
 /** Rename one device's local alias. */

@@ -24,14 +24,12 @@ import {
   encodeInvite,
   fingerprint,
   rankEndpoints,
-  requestAad,
-  seal,
   signWithIdentity,
   verifyWithIdentity,
   type PairSecrets,
   type PublicKeys,
 } from './crypto.ts'
-import type { ConnectionEndpoint, PendingJoin as PendingJoinView } from '../types.ts'
+import type { ConnectionEndpoint, ConnectionTransport, PendingJoin as PendingJoinView } from '../types.ts'
 import {
   defaultConnectionsDir,
   defaultIdentityPath,
@@ -41,6 +39,7 @@ import {
   type DeviceIdentity,
 } from './identity.ts'
 import { hashPairingToken, parsePairingsDocument } from '../pairings.ts'
+import { DeviceTransport } from './device-transport.ts'
 
 /** Persistent invite lifetime cannot exceed ten minutes. */
 export const MAX_INVITE_TTL_MS = INVITE_TTL_MS
@@ -76,6 +75,8 @@ export interface PairView {
   readonly endpoints: readonly ConnectionEndpoint[]
   readonly lastSeen?: number
   readonly reachability?: Readonly<Record<string, boolean>>
+  /** Transport the last outbound call succeeded on. */
+  readonly activeTransport?: ConnectionTransport
   readonly createdAt: number
   readonly rekeyedAt?: number
 }
@@ -89,6 +90,7 @@ interface PairMeta {
   createdAt: number
   lastSeen?: number
   reachability?: Record<string, boolean>
+  activeTransport?: ConnectionTransport
   rekeyedAt?: number
 }
 
@@ -595,6 +597,21 @@ export class PairStore {
   }
 
   /**
+   * Persist the endpoint that just carried a device-to-device call, so every
+   * surface can show the transport actually in use instead of a guess.
+   * @param deviceId - the paired peer.
+   * @param transport - the endpoint that answered.
+   */
+  async recordActiveTransport(deviceId: string, transport: ConnectionTransport): Promise<void> {
+    await this.mutate((document) => {
+      const meta = document.meta[deviceId]
+      if (meta === undefined) return
+      meta.activeTransport = { url: transport.url, kind: transport.kind, at: transport.at }
+    })
+    this.options.emit?.({ type: 'pair-transport', deviceId })
+  }
+
+  /**
    * Push this device's current advertised endpoints to one paired peer over
    * its sealed control channel. A joiner calls this after the inviter accepts
    * so both sides hold the other's *current* list instead of the snapshot
@@ -637,34 +654,23 @@ export class PairStore {
     payload: unknown,
   ): Promise<boolean> {
     if (view === undefined) return false
-    const ranked = [...rankEndpoints(view.endpoints, view.reachability)]
-    if (ranked.length === 0) ranked.push(...rankEndpoints(view.endpoints))
-    if (ranked.length === 0) return false
-    const body = JSON.stringify(seal(sealKey, JSON.stringify(payload), requestAad('POST', path, identityId)))
-    for (const endpoint of ranked) {
-      try {
-        const response = await this.fetchImpl(`${endpoint.url.replace(/\/$/u, '')}${path}`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-enpoi-pair-id': identityId,
-            'x-enpoi-pair-sealed': '1',
-          },
-          body,
-        })
-        if (response.ok) return true
-      } catch {
-        // Try the next transport.
-      }
-    }
-    return false
+    const result = await new DeviceTransport({ store: this, fetch: this.fetchImpl, now: this.now })
+      .postSealed(view, path, identityId, sealKey, payload)
+    return result.ok
   }
 
   /** Merge an endpoint update received from the peer. */
   async updateEndpoints(deviceId: string, endpoints: readonly ConnectionEndpoint[]): Promise<void> {
     await this.mutate(async (document) => {
       const meta = document.meta[deviceId]
-      if (meta !== undefined) meta.endpoints = endpoints.map(endpoint => ({ ...endpoint }))
+      if (meta !== undefined) {
+        meta.endpoints = endpoints.map(endpoint => ({ ...endpoint }))
+        // A recorded transport that the peer no longer advertises is stale;
+        // drop it so the UI falls back to the new ranked list.
+        if (meta.activeTransport !== undefined && !endpoints.some(endpoint => endpoint.url === meta.activeTransport?.url)) {
+          delete meta.activeTransport
+        }
+      }
       const raw = this.readPairDocument(deviceId)
       const pairing = raw.pairings[0]
       if (pairing !== undefined) {
@@ -845,6 +851,7 @@ export class PairStore {
       createdAt: meta?.createdAt ?? 0,
       ...(meta?.lastSeen === undefined ? {} : { lastSeen: meta.lastSeen }),
       ...(meta?.reachability === undefined ? {} : { reachability: meta.reachability }),
+      ...(meta?.activeTransport === undefined ? {} : { activeTransport: meta.activeTransport }),
       ...(meta?.rekeyedAt === undefined ? {} : { rekeyedAt: meta.rekeyedAt }),
     }
   }

@@ -83,6 +83,13 @@ export {
   SEALED_PAIR_HEADER,
 } from './connections/transport.ts'
 export {
+  DeviceTransport,
+  rankPairEndpoints,
+  type DeviceTransportDeps,
+  type TransportCallResult,
+  type UsedTransport,
+} from './connections/device-transport.ts'
+export {
   defaultConnectionsDir,
   defaultIdentityPath,
   ensureIdentity,
