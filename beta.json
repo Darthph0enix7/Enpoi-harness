@@ -1,8 +1,30 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-05T16:47:45.937Z",
+  "generatedAt": "2026-12-06T01:20:45.275Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.6",
+      "commit": "e754358",
+      "releasedAt": "2026-12-06T00:51:48.000Z",
+      "notes": [
+        "fix(ci): drop FORCE_BUILD from release workflow (runners have no esbuild; verified prebuilt bundles ship)",
+        "docs(release-2.6): finish-lane notes, gates, and partial sync screenshots",
+        "fix(build): project harness peers before profile declaration builds",
+        "feat(settings): inline pending deletions and conflicts where the item lives",
+        "feat(sync): forward live progress, show flow/progress in CLI, consume in Web",
+        "docs(release-2.6): note OBSERVATION 1 is installer/test-harness, not product",
+        "docs(release-2.6): point artifact sha256 at the rebuilt sync artifact",
+        "docs(release-2.6): sync rework report, gates, real-2.5 migration, artifact sha256",
+        "build(profile): rebuild prebuilt web plugin bundles with the sync/skills changes",
+        "test(sync): poll for the deferred bundle install instead of a fixed sleep",
+        "fix(sync): exclude the fetched provider model catalog from provider identity",
+        "feat(sync-ui): peer modes, effective flow, progress, keys popover, per-page deletion",
+        "feat(sync): portable normalization, first-contact baseline, convergent resolve, run state",
+        "docs(release-2.6): integration report, gates, artifact sha256, evidence",
+        "feat(release-2.6): shared ranked device transport, Connections parity, QR preview"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.5",
       "commit": "b187d8e",
@@ -6932,15 +6954,6 @@
         "fix(update): sweep progress residue, scope progress display, bound install.log, drop manual-lock advice",
         "chore(profile): drop the dead package.json pnpm block and orphaned frontend patch",
         "fix(update): treat completed pnpm output as success when the process lingers"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.95",
-      "commit": "121fc89",
-      "releasedAt": "2026-10-15T17:04:58.000Z",
-      "notes": [
-        "fix(update): guard launchd removal against live engine runs; sweep only non-running jobs",
-        "fix(update): remove launchd submit jobs when runs rest — stop the macOS relaunch loop"
       ]
     }
   ]
