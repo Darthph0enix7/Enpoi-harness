@@ -656,6 +656,30 @@ describe('sync rework — normalization, first contact, convergence, direction, 
     expect(conflict!.diff?.some(entry => entry.path === 'displayName')).toBe(true)
   })
 
+  it('a first-contact resolution on one device clears the mirror conflict on the other', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Mine' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Theirs' } } }
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    expect(b.engine.listConflicts().some(entry => entry.itemId === 'shared')).toBe(true)
+    const conflict = a.engine.listConflicts().find(entry => entry.itemId === 'shared')!
+    await a.engine.resolveConflict(bid, conflict.id, 'mine')
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    expect(a.engine.listConflicts()).toHaveLength(0)
+    expect(b.engine.listConflicts()).toHaveLength(0)
+    expect((b.settings.value('llm-pi-ai')?.providers as Record<string, { displayName: string }>).shared?.displayName).toBe('Mine')
+  })
+
   it('resolve(mine) merges both vectors so neither side re-conflicts', async () => {
     const root = scratch()
     const a = hostAt(root, 'a', () => nowClock)

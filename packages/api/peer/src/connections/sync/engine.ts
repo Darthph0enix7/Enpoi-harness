@@ -1481,7 +1481,11 @@ export class ConnectionsSyncEngine {
       })
       return 'applied'
     }
-    if (neverSynced(stored.vector, document.deviceId)) {
+    // First contact only when the histories really are disjoint. An incoming
+    // vector that already contains our own counter (`before`) is the peer's
+    // answer to something we sent — e.g. its resolution of a conflict — and
+    // must apply, not reopen the conflict on this side.
+    if (order === 'concurrent' && neverSynced(stored.vector, document.deviceId)) {
       // First contact: no common ancestor yet. The authoritative direction wins
       // silently; only `both` asks, tagged `first-contact`.
       if (state.modes[category] === 'receive') {
