@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createSnapshotStore, defineStore, shallowEqual } from '../src/index.ts'
+import {
+  createSnapshotStore, defineStore, publishClientReleaseIdentity, readClientReleaseIdentity, sameJsonValue, shallowEqual,
+  subscribeClientReleaseIdentity,
+} from '../src/index.ts'
 
 interface State {
   a: { n: number }
@@ -291,5 +294,34 @@ describe('shallowEqual', () => {
     expect(shallowEqual({ x: 1, y: { deep: 1 } }, { x: 1, y: { deep: 1 } })).toBe(false)
     expect(shallowEqual([1, 2], [1, 2])).toBe(true)
     expect(shallowEqual([1, 2], [2, 1])).toBe(false)
+  })
+})
+
+describe('sameJsonValue', () => {
+  it('treats structurally identical snapshots as equal', () => {
+    expect(sameJsonValue({ a: 1, b: [1, { c: 2 }] }, { a: 1, b: [1, { c: 2 }] })).toBe(true)
+  })
+
+  it('detects a changed leaf, array length, and object key set', () => {
+    expect(sameJsonValue({ a: 1 }, { a: 2 })).toBe(false)
+    expect(sameJsonValue([1, 2], [1])).toBe(false)
+    expect(sameJsonValue({ a: 1 }, { b: 1 })).toBe(false)
+  })
+
+  it('treats an undefined property as absent', () => {
+    expect(sameJsonValue({ a: 1 }, { a: 1, b: undefined })).toBe(true)
+  })
+})
+
+describe('client release identity', () => {
+  it('publishes the Host identity and reads it back, no-op for the same identity', () => {
+    const seen: number[] = []
+    publishClientReleaseIdentity({ version: '1.2.3', commit: 'abc', channel: 'stable' })
+    const off = subscribeClientReleaseIdentity(() => { seen.push(1) })
+    publishClientReleaseIdentity({ version: '1.2.3', commit: 'abc', channel: 'stable' })
+    publishClientReleaseIdentity({ version: '1.2.4', commit: 'abc', channel: 'stable' })
+    off()
+    expect(readClientReleaseIdentity()).toEqual({ version: '1.2.4', commit: 'abc', channel: 'stable' })
+    expect(seen.length).toBeLessThanOrEqual(1)
   })
 })

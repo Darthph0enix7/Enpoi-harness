@@ -1,5 +1,5 @@
 /** Live Connections status for the settings device card. */
-import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { createSnapshotStore, sameJsonValue, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { ConnectionTransport } from '@deepseek-ai/dsh-connections-contract'
 import type { ConnectionsStatusView } from './connections-model.ts'
@@ -35,6 +35,8 @@ export class ConnectionsController {
   readonly store = createSnapshotStore<ConnectionsState>({ status: null, phase: 'loading', pendingRemote: false, restartRequested: false })
   private timer: ReturnType<typeof setInterval> | undefined
   private live = true
+  /** A card mounted (or start() ran): only then is a post-reconnect read needed. */
+  private activated = false
   /** Session marker so a reload survives the restart and is consumed once. */
   private readonly restartKey = 'dsh.connections.restart-requested'
 
@@ -55,6 +57,7 @@ export class ConnectionsController {
 
   /** Begin periodic reads; the Host also probes Tailscale every 30 s. */
   start(): void {
+    this.activated = true
     void this.load()
     this.timer = setInterval(() => { void this.load() }, 15_000)
   }
@@ -78,6 +81,7 @@ export class ConnectionsController {
 
   /** Read the Host status without hiding the last good value on failure. */
   async load(): Promise<void> {
+    this.activated = true
     try {
       const result = await this.remote.status()
       if (!this.live) return
@@ -86,6 +90,10 @@ export class ConnectionsController {
         return
       }
       this.store.update((state) => {
+        // A poll that returns the same status is not a state change: writing it
+        // would re-render the whole card (and every selector) every interval
+        // and can jump the page scroll while the operator is reading it.
+        if (state.phase === 'ready' && sameJsonValue(state.status, result.value)) return
         state.status = result.value
         state.phase = 'ready'
       })
@@ -138,8 +146,9 @@ export class ConnectionsController {
     // A managed restart rebinds the listener and re-reads the persisted
     // switch. Read status once now instead of waiting for the 15 s poll: the
     // first post-restart read is authoritative, so the switch cannot sit on a
-    // stale OFF value.
-    void this.load()
+    // stale OFF value. Before any card/start consumer asks for status there is
+    // nothing to refresh: a boot-time connection reset must not fire a read.
+    if (this.activated) void this.load()
     if (!restarting) return
     if (this.applyReconnect()) return
     this.reload()
@@ -377,13 +386,29 @@ export class ConnectionsPairsController {
       'connections.pairs/list', {},
     )
     const pending = await this.call<readonly ConnectionsPending[]>('connections.pairs/pending', {})
+    const current = this.store.getSnapshot()
+    // The waited-for device showing up in the list ends the wait.
+    const joining = current.joining !== null
+      && base.pairs.some(pair => sameFingerprint(pair.fingerprint, current.joining?.fingerprint ?? ''))
+      ? null
+      : current.joining
+    // The 3 s poll returns the same list most of the time. Writing it anyway
+    // re-renders every paired row and can shift the page under the reader, so
+    // fold an unchanged read into a no-op.
+    const unchanged = current.phase === 'ready'
+      && current.deviceId === base.deviceId
+      && current.deviceName === base.deviceName
+      && current.fingerprint === base.fingerprint
+      && sameJsonValue(current.endpoints, base.endpoints)
+      && sameJsonValue(current.pairs, base.pairs)
+      && sameJsonValue(current.pending, pending)
+      && sameJsonValue(current.joining, joining)
+    if (unchanged) return
     this.store.update((state) => {
       Object.assign(state, base)
       state.pending = pending
       state.phase = 'ready'
-      // The waited-for device showing up in the list ends the wait.
-      const joining = state.joining
-      if (joining !== null && state.pairs.some(pair => sameFingerprint(pair.fingerprint, joining.fingerprint))) state.joining = null
+      state.joining = joining
     })
   }
 

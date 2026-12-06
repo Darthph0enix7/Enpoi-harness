@@ -17,6 +17,7 @@
  * host rejects the write.
  */
 import { useEffect, useMemo, useState } from 'react'
+import { sameJsonValue } from '@deepseek-ai/dsh-client-store'
 import { KNOWN_CAPABILITIES } from '../capability-catalog.ts'
 import {
   addMcpServer,
@@ -257,9 +258,14 @@ export function McpPanel({ t }: { t: BrandT }) {
     }
     setLoadError(null)
     const value = view.value ?? {}
-    setServers(isRecord(value.mcpServers) ? value.mcpServers as Record<string, McpServerEntry> : {})
-    setMcpStatus(isRecord(value.mcpStatus) ? value.mcpStatus as Record<string, McpStatusEntry> : {})
-    setCaps(isRecord(value.capabilities?.mcp) ? value.capabilities.mcp as Record<string, boolean> : {})
+    const nextServers = isRecord(value.mcpServers) ? value.mcpServers as Record<string, McpServerEntry> : {}
+    const nextStatus = isRecord(value.mcpStatus) ? value.mcpStatus as Record<string, McpStatusEntry> : {}
+    const nextCaps = isRecord(value.capabilities?.mcp) ? value.capabilities.mcp as Record<string, boolean> : {}
+    // The 15 s heartbeat poll usually returns the same maps; keeping the old
+    // references when nothing moved stops an idle editor from re-rendering.
+    setServers(previous => sameJsonValue(previous, nextServers) ? previous : nextServers)
+    setMcpStatus(previous => sameJsonValue(previous, nextStatus) ? previous : nextStatus)
+    setCaps(previous => sameJsonValue(previous, nextCaps) ? previous : nextCaps)
   }
 
   useEffect(() => {

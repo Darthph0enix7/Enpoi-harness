@@ -12,6 +12,7 @@
  */
 import { useEffect, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
+import { sameJsonValue } from '@deepseek-ai/dsh-client-store'
 
 /** One pending deletion row. */
 interface PendingRow {
@@ -117,8 +118,12 @@ export function SyncItemRow({ category, itemId, onChanged }: SyncItemRowProps): 
         readRows<ConflictRow>('connections/sync.conflicts'),
       ])
       if (!live) return
-      setPending(pendingRows.filter(row => row.category === category && row.itemId === itemId))
-      setConflicts(conflictRows.filter(row => row.category === category && row.itemId === itemId))
+      const nextPending = pendingRows.filter(row => row.category === category && row.itemId === itemId)
+      const nextConflicts = conflictRows.filter(row => row.category === category && row.itemId === itemId)
+      // The 4 s poll returns the same rows almost always; keeping the previous
+      // array reference when nothing moved stops an idle panel from re-rendering.
+      setPending(previous => sameJsonValue(previous, nextPending) ? previous : nextPending)
+      setConflicts(previous => sameJsonValue(previous, nextConflicts) ? previous : nextConflicts)
     }
     void load()
     const timer = setInterval(() => { void load() }, 4_000)
@@ -132,8 +137,10 @@ export function SyncItemRow({ category, itemId, onChanged }: SyncItemRowProps): 
       readRows<PendingRow>('connections/sync.pending'),
       readRows<ConflictRow>('connections/sync.conflicts'),
     ])
-    setPending(pendingRows.filter(row => row.category === category && row.itemId === itemId))
-    setConflicts(conflictRows.filter(row => row.category === category && row.itemId === itemId))
+    const nextPending = pendingRows.filter(row => row.category === category && row.itemId === itemId)
+    const nextConflicts = conflictRows.filter(row => row.category === category && row.itemId === itemId)
+    setPending(previous => sameJsonValue(previous, nextPending) ? previous : nextPending)
+    setConflicts(previous => sameJsonValue(previous, nextConflicts) ? previous : nextConflicts)
     onChanged?.()
   }
 

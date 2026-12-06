@@ -348,8 +348,9 @@ export function installedKernelVersion(): string | undefined {
  * @returns installed harness release version, or undefined when unknown.
  */
 export function installedHarnessReleaseVersion(): string | undefined {
-  const fromBuild = process.env.DSH_CLIENT_VERSION?.trim()
-  if (fromBuild !== undefined && fromBuild !== '') return fromBuild
+  // Prefer the installer's record, exactly like `dsh --version`: a rolling
+  // install can carry a build stamp older than the release tree it runs from,
+  // and the footer must name the same release the CLI reports.
   let directory = dirname(fileURLToPath(import.meta.url))
   for (let depth = 0; depth < 12; depth += 1) {
     if (basename(directory) === 'harness') {
@@ -358,7 +359,7 @@ export function installedHarnessReleaseVersion(): string | undefined {
         const version = (parsed as { version?: unknown } | null)?.version
         if (typeof version === 'string' && version !== '') return version
       } catch {
-        // No record beside this tree; the kernel manifest below is the fallback.
+        // No record beside this tree; the build stamp below is the fallback.
       }
       break
     }
@@ -366,6 +367,8 @@ export function installedHarnessReleaseVersion(): string | undefined {
     if (parent === directory) break
     directory = parent
   }
+  const fromBuild = process.env.DSH_CLIENT_VERSION?.trim()
+  if (fromBuild !== undefined && fromBuild !== '') return fromBuild
   return installedKernelVersion()
 }
 

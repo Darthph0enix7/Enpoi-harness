@@ -9,6 +9,7 @@
  */
 import { useEffect, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
+import { sameJsonValue } from '@deepseek-ai/dsh-client-store'
 
 /** One pending deletion row. */
 interface PendingRow {
@@ -101,13 +102,20 @@ export function ProviderSyncRow({ providerId, onChanged }: ProviderSyncRowProps)
   const [pending, setPending] = useState<readonly PendingRow[]>([])
   const [conflicts, setConflicts] = useState<readonly ConflictRow[]>([])
 
+  /** Fold an unchanged 4 s poll into a no-op so it cannot re-render the page. */
+  const publishFiltered = (pendingRows: readonly PendingRow[], conflictRows: readonly ConflictRow[]): void => {
+    const nextPending = pendingRows.filter(row => row.category === 'providers' && row.itemId === providerId)
+    const nextConflicts = conflictRows.filter(row => row.category === 'providers' && row.itemId === providerId)
+    setPending(previous => sameJsonValue(previous, nextPending) ? previous : nextPending)
+    setConflicts(previous => sameJsonValue(previous, nextConflicts) ? previous : nextConflicts)
+  }
+
   const refresh = async (): Promise<void> => {
     const [pendingRows, conflictRows] = await Promise.all([
       readRows<PendingRow>('connections/sync.pending'),
       readRows<ConflictRow>('connections/sync.conflicts'),
     ])
-    setPending(pendingRows.filter(row => row.category === 'providers' && row.itemId === providerId))
-    setConflicts(conflictRows.filter(row => row.category === 'providers' && row.itemId === providerId))
+    publishFiltered(pendingRows, conflictRows)
     onChanged?.()
   }
 
@@ -119,8 +127,10 @@ export function ProviderSyncRow({ providerId, onChanged }: ProviderSyncRowProps)
         readRows<ConflictRow>('connections/sync.conflicts'),
       ])
       if (!live) return
-      setPending(pendingRows.filter(row => row.category === 'providers' && row.itemId === providerId))
-      setConflicts(conflictRows.filter(row => row.category === 'providers' && row.itemId === providerId))
+      const nextPending = pendingRows.filter(row => row.category === 'providers' && row.itemId === providerId)
+      const nextConflicts = conflictRows.filter(row => row.category === 'providers' && row.itemId === providerId)
+      setPending(previous => sameJsonValue(previous, nextPending) ? previous : nextPending)
+      setConflicts(previous => sameJsonValue(previous, nextConflicts) ? previous : nextConflicts)
     }
     void load()
     const timer = setInterval(() => { void load() }, 4_000)
