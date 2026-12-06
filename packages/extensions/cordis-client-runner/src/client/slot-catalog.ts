@@ -4176,7 +4176,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     slotInject: 'ConnectionsPairsFace',
     declaredBy: 'an entry in \'settings.section\' (client-remote-connection), so it exists while that entry is mounted',
     occupants: [
-      'client-remote-connection PairsSection id \'connections-pairs\'',
+      'client-remote-connection DevicesSection id \'connections-devices\'',
     ],
     replaceRisk: 'none',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'settings.connections.pairs\', () => ctx.slots.register(\n      { name: \'settings.connections.pairs\', id: \'my-entry\', order: 100, label: \'My entry\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
@@ -4228,9 +4228,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     hookContext: '',
     slotInject: 'ConnectionsSyncFace',
     declaredBy: 'an entry in \'settings.section\' (client-remote-connection), so it exists while that entry is mounted',
-    occupants: [
-      'client-remote-connection SyncSection id \'connections-sync\'',
-    ],
+    occupants: [],
     replaceRisk: 'none',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'settings.connections.sync\', () => ctx.slots.register(\n      { name: \'settings.connections.sync\', id: \'my-entry\', order: 100, label: \'My entry\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
     source: 'packages/client/remote-connection/src/client/slots.ts:50',
