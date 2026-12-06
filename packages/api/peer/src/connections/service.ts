@@ -133,6 +133,20 @@ export class ConnectionsService extends TypertRemoteService {
       ...config.skillsRoot === undefined ? {} : { skillsRoot: config.skillsRoot },
       bundles: () => (ctx as unknown as { get(key: string): unknown }).get('pluginManager') as SyncBundles | undefined,
       onProgress: (run) => { this.publish({ type: 'sync-progress', deviceId: run.deviceId, run }) },
+      // A provider route that lands by sync must become usable on this device
+      // without waiting for the hourly catalog pass: announce the model change
+      // to UI consumers and ask enpoi-provider-sync for an immediate pass. Both
+      // are observer notifications and must never fail the committed apply.
+      onProvidersApplied: (providers) => {
+        for (const provider of providers) {
+          try { ctx.emit('llm/models-updated', provider) } catch (error) { ctx.logger.warn(error) }
+        }
+        try {
+          ;(ctx.emit as unknown as (event: string, arg?: unknown) => void).call(
+            ctx, 'enpoi-provider-sync/refresh-requested', providers,
+          )
+        } catch (error) { ctx.logger.warn(error) }
+      },
       log: (level: SyncLogEntry['level'], message: string) => {
         const line = `connections-sync: ${message}`
         if (level === 'error') ctx.logger.error(line)

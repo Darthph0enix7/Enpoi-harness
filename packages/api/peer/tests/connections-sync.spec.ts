@@ -110,6 +110,8 @@ interface Host {
   profileRoot?: string
   commandExists?: (command: string) => boolean
   bundles?: SyncBundles
+  /** Routes the engine asked the provider runtime to refresh after an apply. */
+  readonly providersApplied: string[]
   engine: ConnectionsSyncEngine
 }
 
@@ -127,7 +129,7 @@ function hostAt(root: string, name: string, now: () => number): Host {
     'agent-default-model': { provider: 'kilo', model: 'free/default' },
   })
   const credentials = new FakeCredentials()
-  return { store, settings, credentials, skillsRoot: join(root, name, 'skills'), engine: undefined as never }
+  return { store, settings, credentials, skillsRoot: join(root, name, 'skills'), providersApplied: [], engine: undefined as never }
 }
 
 function engineFor(host: Host, invoke?: (pair: unknown, method: string, args: unknown) => Promise<unknown>): ConnectionsSyncEngine {
@@ -143,6 +145,7 @@ function engineFor(host: Host, invoke?: (pair: unknown, method: string, args: un
     skills: { userRoot: host.skillsRoot, ...host.profileRoot === undefined ? {} : { profileRoot: host.profileRoot } },
     ...host.commandExists === undefined ? {} : { commandExists: host.commandExists },
     ...host.bundles === undefined ? {} : { bundles: () => host.bundles },
+    onProvidersApplied: (providers) => { host.providersApplied.push(...providers) },
     ...(invoke === undefined ? {} : { invoke: invoke as never }),
   })
 }
@@ -270,6 +273,75 @@ describe('selective sync engine', () => {
     const sealedItem = JSON.stringify(keyWire).includes('"sealed"')
     expect(sealedItem).toBe(true)
     expect(JSON.stringify(wireAll)).not.toContain('sk-secret')
+  })
+
+  it('merges a synced provider without erasing local catalog and pool, then asks the runtime to refresh', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+
+    // Converge a baseline first, as a real pair does.
+    a.settings.namespaces.get('llm-pi-ai')!.value = {
+      providers: { opencode: { displayName: 'OpenCode Zen', apiKeyEnv: 'SYNCED_KEY' } },
+    }
+    await a.engine.syncNow()
+
+    // The receiver then fetches its own catalog and binds a local credential
+    // pool. Those fields are device-local and must survive later applies.
+    const localPool = { strategy: 'priority-sticky', identities: [{ id: 'primary', credentialRef: 'LOCAL_KEY', priority: 1 }] }
+    b.settings.namespaces.get('llm-pi-ai')!.value = {
+      providers: {
+        opencode: {
+          displayName: 'OpenCode Zen',
+          apiKeyEnv: 'SYNCED_KEY',
+          pool: localPool,
+          models: [{ id: 'local-only-model' }],
+        },
+      },
+    }
+    b.providersApplied.length = 0
+
+    // A later portable edit from the sender.
+    a.settings.namespaces.get('llm-pi-ai')!.value = {
+      providers: { opencode: { displayName: 'OpenCode Zen (Free & Paid)', apiKeyEnv: 'SYNCED_KEY' } },
+    }
+    await a.engine.syncNow()
+
+    const profile = (b.settings.value('llm-pi-ai')?.providers as Record<string, Record<string, unknown>>).opencode!
+    expect(profile.displayName).toBe('OpenCode Zen (Free & Paid)')
+    expect(profile.apiKeyEnv).toBe('SYNCED_KEY')
+    // Device-local runtime state survives the apply.
+    expect(profile.pool).toEqual(localPool)
+    expect(profile.models).toEqual([{ id: 'local-only-model' }])
+    expect(b.providersApplied).toContain('opencode')
+  })
+
+  it('creates a brand-new synced provider and triggers its catalog refresh', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = {
+      providers: { fresh: { displayName: 'Fresh Route', apiKeyEnv: 'FRESH_KEY', models: [{ id: 'seed-model' }] } },
+    }
+
+    await a.engine.syncNow()
+
+    expect((b.settings.value('llm-pi-ai')?.providers as Record<string, unknown>).fresh).toEqual({
+      displayName: 'Fresh Route', apiKeyEnv: 'FRESH_KEY', models: [{ id: 'seed-model' }],
+    })
+    expect(b.providersApplied).toContain('fresh')
   })
 
   it('does not echo applied changes back to the sender', async () => {

@@ -35,7 +35,10 @@ import { applyFenced, fencedFailureText } from './fenced-mutate.ts'
 import { refreshRoutesViaPlugin, type ProviderSyncRouteStatusView } from './provider-sync-rpc.ts'
 import type { ModelPickerFace } from './picker-face.ts'
 import { IconSearch, IconServer } from './capability-icons.tsx'
-import { protocolChoices, providerKeyConfigured, reasoningLevelChoices, type ModelsSettingsStore, type ProviderRow, type ModelsWire } from './store.ts'
+import {
+  protocolChoices, providerKeyConfigured, providerUsable, reasoningLevelChoices,
+  type ModelsSettingsStore, type ProviderRow, type ModelsWire,
+} from './store.ts'
 import { loadHostHeavyManifests, resolveHeavyManifest, useHeavyManifestState } from './heavy-manifest-source.ts'
 import { heavyApi, heavyStatusCache, type HeavyStatusView } from './heavy-rpc.ts'
 import { HeavyDashboardLinks, HeavyStatusDot } from './HeavyProviderStatus.tsx'
@@ -91,7 +94,15 @@ export function ModelsSection(props: ModelsSectionProps): ReactNode {
     || schema === undefined || t === undefined
   ) return null
   const fallbackModelT = ((key: string) => key) as TranslateNS<'model'>
-  return <Loaded injected={{ controller, useSnapshot, api, ...operations === undefined ? {} : { operations }, schema, t, picker: picker ?? null, modelT: modelT ?? fallbackModelT }} renderSlot={renderSlot} />
+  return (
+    <Loaded
+      injected={{
+        controller, useSnapshot, api, ...operations === undefined ? {} : { operations },
+        schema, t, picker: picker ?? null, modelT: modelT ?? fallbackModelT,
+      }}
+      renderSlot={renderSlot}
+    />
+  )
 }
 
 function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderSlot: ModelsRenderSlot }): ReactNode {
@@ -511,6 +522,11 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
   const renderProviderRow = (row: ProviderRow): ReactNode => {
     const isSelected = row.entry.provider === selectedProviderId
     const isConfigured = row.accountAvailable === true || providerKeyConfigured(row)
+    // One source for the dot and the picker: both require the route to be
+    // registered with the provider runtime. A route that only has a key in
+    // settings but was never registered (the state a synced provider stayed in
+    // until its catalog pass ran) is config-present, not usable.
+    const isUsable = providerUsable(row)
     const modelCount = modelCountByProvider.get(row.entry.provider)
 
     return (
@@ -527,7 +543,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
       >
         <span
           className={`${styles['providerStatusDot']} ${
-            isConfigured ? styles['statusDotGreen'] : styles['statusDotYellow']
+            isUsable ? styles['statusDotGreen'] : styles['statusDotYellow']
           }`}
           title={row.accountAvailable ? t('accountSignedIn') : isConfigured ? t('providerConnected') : t('providerMissingKey')}
         />

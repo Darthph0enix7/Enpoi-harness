@@ -142,6 +142,16 @@ export interface SyncEngineDeps {
   readonly bundles?: () => SyncBundles | undefined
   /** Test seam: command existence lookup for device-local MCP servers. */
   readonly commandExists?: (command: string) => boolean
+  /**
+   * Called after one or more provider routes land through `applyValue`.
+   *
+   * The receiver's provider runtime (llm-pi-ai registration and the
+   * enpoi-provider-sync catalog pass) otherwise waits for its next periodic
+   * tick. A sync apply is exactly the moment a route needs to be registered
+   * and its models fetched, so the Host wires this to those refresh entry
+   * points. It must fail open: a refresh problem never fails the sync apply.
+   */
+  readonly onProvidersApplied?: (providers: readonly string[]) => void
 }
 
 /** Stable bundle facts the plugin-manager service exposes. */
@@ -2445,6 +2455,22 @@ export class ConnectionsSyncEngine {
     return undefined
   }
 
+  /**
+   * Tell the provider runtime that routes just changed, so a synced provider is
+   * registered and its models are fetched now instead of on the next hourly
+   * pass. The Host callback is fail-open: a refresh problem must never turn a
+   * committed settings write into a sync failure.
+   * @param providers - routes whose profile was just written or removed.
+   */
+  private notifyProvidersApplied(providers: readonly string[]): void {
+    if (providers.length === 0) return
+    try {
+      this.deps.onProvidersApplied?.(providers)
+    } catch (error) {
+      this.logOnly('warn', `provider refresh after sync apply failed: ${messageOf(error)}`)
+    }
+  }
+
   /** Apply one remote value through the owning API. */
   private async applyValue(category: SyncCategoryId, itemId: string, value: unknown, _state?: SyncPairState): Promise<void> {
     if (category === 'provider-keys') {
@@ -2464,9 +2490,19 @@ export class ConnectionsSyncEngine {
     const settings = this.deps.settings?.()
     if (settings === undefined) throw new Error('settings service is not mounted')
     switch (category) {
-      case 'providers':
-        await this.mutate(settings, PROVIDER_NS, [{ op: 'set', path: ['providers', itemId], value }])
+      case 'providers': {
+        // The wire carries portable intent, but a provider entry also owns
+        // device-local runtime state: the fetched `models` catalog and the
+        // credential-routing `pool`/`credentialRef`. Replacing the whole entry
+        // erased the receiver's catalog and pool, so a synced provider showed
+        // up in Settings while its picker and credential binding went empty.
+        // Merge portable fields over the local entry and keep local fields.
+        const local = asRecord(recordField(this.namespace(PROVIDER_NS) ?? {}, 'providers')?.[itemId])
+        const next = local === undefined ? value : mergeProviderProfile(local, value)
+        await this.mutate(settings, PROVIDER_NS, [{ op: 'set', path: ['providers', itemId], value: next }])
+        this.notifyProvidersApplied([itemId])
         return
+      }
       case 'groups':
         await this.mutate(settings, ORCH_NS, [{ op: 'set', path: ['chains', itemId], value }])
         return
@@ -2559,7 +2595,10 @@ export class ConnectionsSyncEngine {
     if (settings === undefined) throw new Error('settings service is not mounted')
     const op = (path: readonly string[]): SyncPathOp => ({ op: 'unset', path })
     switch (category) {
-      case 'providers': await this.mutate(settings, PROVIDER_NS, [op(['providers', itemId])]); return { deleted: true }
+      case 'providers':
+        await this.mutate(settings, PROVIDER_NS, [op(['providers', itemId])])
+        this.notifyProvidersApplied([itemId])
+        return { deleted: true }
       case 'groups': await this.mutate(settings, ORCH_NS, [op(['chains', itemId])]); return { deleted: true }
       case 'catalog': await this.mutate(settings, ORCH_NS, [op([itemId])]); return { deleted: true }
       case 'search': await this.mutate(settings, WEB_NS, [op(['searchProvider']), op(['fetchProvider'])]); return { deleted: true }
@@ -3122,6 +3161,40 @@ function isLocalBundleSource(source: string | undefined): boolean {
 /** Whether an MCP env value names a local path rather than a portable token. */
 function looksLikePath(value: string): boolean {
   return /^(?:~|\/|[A-Za-z]:[\\/]|\\)/u.test(value)
+}
+
+/**
+ * Fields that belong to one device's provider runtime, not to shared intent.
+ * Mirrors `PROVIDER_LOCAL_FIELDS` in normalize.ts: `pool`/`credentialRef` bind
+ * credentials this device owns and `models` is the catalog it fetched itself.
+ */
+const PROVIDER_LOCAL_FIELDS: ReadonlySet<string> = new Set(['pool', 'credentialRef', 'models'])
+
+/**
+ * Merge a synced provider value into the receiver's entry without erasing the
+ * device-local runtime fields. Portable fields (displayName, apiKeyEnv, api,
+ * baseURL, compat, headers, …) take the sender's value; `pool`,
+ * `credentialRef`, and `models` stay local because a device's credentials and
+ * fetched catalog cannot be transplanted. Nested portable objects merge field
+ * by field so a partial synced object does not drop unaffected local settings.
+ * @param local - the receiver's current profile, or undefined for a new route.
+ * @param incoming - the decoded synced profile.
+ * @returns the value to store.
+ */
+function mergeProviderProfile(local: Record<string, unknown>, incoming: unknown): unknown {
+  const next = asRecord(incoming)
+  if (next === undefined) return local
+  const merged: Record<string, unknown> = { ...local }
+  for (const [key, value] of Object.entries(next)) {
+    if (PROVIDER_LOCAL_FIELDS.has(key)) continue
+    const current = merged[key]
+    const currentRecord = asRecord(current)
+    const nextRecord = asRecord(value)
+    merged[key] = currentRecord !== undefined && nextRecord !== undefined
+      ? mergeProviderProfile(currentRecord, nextRecord)
+      : value
+  }
+  return merged
 }
 
 /** Disabled placeholder for a command-based MCP server this device cannot run. */

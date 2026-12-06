@@ -3923,6 +3923,30 @@ export function apply(ctx: Context, config: Config): void {
     return inFlight
   }
 
+  // A provider route can arrive from another device through connections sync.
+  // That apply already writes the profile, but this plugin's catalog pass is
+  // otherwise on its own hourly timer, so the route would stay unusable (no
+  // discovered models, no cache) until then. The connections engine emits this
+  // event after each applied route; debounce the burst and run the same pass
+  // the interval runs. The scheduler still owns its own tick, and `syncOnce`
+  // collapses an overlap with an in-flight pass.
+  ctx.effect(() => {
+    let timer: NodeJS.Timeout | undefined
+    const onRequested = (): void => {
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = undefined
+        void syncOnce()
+      }, 1_000)
+    }
+    ;(ctx.on as unknown as (event: string, listener: () => void) => void).call(
+      ctx, 'enpoi-provider-sync/refresh-requested', onRequested,
+    )
+    return () => {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, 'enpoi-provider-sync requested refresh')
+
   async function runSyncPass(): Promise<boolean> {
     // Refresh models.dev metadata on every pass (not just startup) so new
     // models and corrected limits appear within one interval; the pass cadence
