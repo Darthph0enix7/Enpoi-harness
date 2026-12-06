@@ -1,8 +1,18 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-06T02:53:22.097Z",
+  "generatedAt": "2026-12-06T11:35:26.059Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.8",
+      "commit": "9bbfad8",
+      "releasedAt": "2026-12-06T11:12:25.000Z",
+      "notes": [
+        "feat(connections): verified online, one-time sync setup, conflict summaries, worker-state fix",
+        "feat(connections): one Devices card with per-device sync, pair dialog, QR on top (2.8)",
+        "fix(ui): dialogs never lose their footer; update changelog collapses (2.8)"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.7",
       "commit": "1bb2ef4",
@@ -6933,21 +6943,6 @@
         "fix(compaction): record the summarizer failure cause on the mechanical stub",
         "fix(compaction): mirror the 60% trigger default in the settings panel",
         "fix(compaction): ship a 60% trigger default"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.97",
-      "commit": "5cd5373",
-      "releasedAt": "2026-10-17T16:44:57.000Z",
-      "notes": [
-        "fix(subagent): pin the dispatch delivery contract and stop the false interrupt card",
-        "fix(web): surface slot crashes — visible retryable failure faces, never a silent panel",
-        "docs(chat): record gesture-gated follow attribution in the scroll-ownership contract",
-        "fix(web): never leave a blank workspace — root boundary, self-heal watchdog, client diagnostics",
-        "fix(chat): keep pinned bottom-follow through streaming corrections",
-        "fix(chat): take back a failed turn — revert commit relaxation, receipt surfacing, rail jump fallback",
-        "fix(update): make a broken profile unable to take the web UI down — installer guards + reload fail-safe",
-        "feat(client): terminal copy/paste keyboard routing"
       ]
     }
   ]
