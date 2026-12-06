@@ -7339,8 +7339,20 @@ print_banner() {
 tailnet_url_from_state() {
   local state="$PREFIX/harness/install-state.json" url
   [ -f "$state" ] || return 0
-  grep -q '"enabled": true' "$state" 2>/dev/null || return 0
-  url="$(sed -n 's/.*"url": "\([^"]*\)".*/\1/p' "$state" | head -n 1)"
+  # Parse, never grep: the state writer emits `tailnet` as compact JSON
+  # (`"enabled":true`), which a spaced grep missed — every summary then said
+  # "not enabled" on a served tailnet.
+  if [ -n "${NODE:-}" ] && [ -x "$NODE" ]; then
+    "$NODE" -e '
+      try {
+        const t = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).tailnet
+        if (t && t.enabled === true && typeof t.url === "string") process.stdout.write(t.url)
+      } catch {}
+    ' "$state" 2>/dev/null
+    return 0
+  fi
+  grep -Eq '"tailnet": *\{[^}]*"enabled": *true' "$state" 2>/dev/null || return 0
+  url="$(grep -Eo '"tailnet": *\{[^}]*"url": *"[^"]*"' "$state" | sed -E 's/.*"url": *"([^"]*)"/\1/' | head -n 1)"
   printf '%s' "$url"
 }
 
@@ -12110,8 +12122,8 @@ uninstall_rc_lines() {
 uninstall_tailnet_serve() {
   local state="$PREFIX/harness/install-state.json" port bin=""
   [ -f "$state" ] || return 0
-  grep -q '"enabled": true' "$state" 2>/dev/null || return 0
-  port="$(sed -n 's/.*"httpsPort": \([0-9][0-9]*\).*/\1/p' "$state" | head -n 1)"
+  grep -Eq '"enabled": *true' "$state" 2>/dev/null || return 0
+  port="$(grep -Eo '"httpsPort": *[0-9]+' "$state" | grep -Eo '[0-9]+$' | head -n 1)"
   case "$port" in ''|*[!0-9]*) port="${DSH_TAILNET_PORT:-8443}";; esac
   if command -v tailscale >/dev/null 2>&1; then
     bin="$(command -v tailscale)"
