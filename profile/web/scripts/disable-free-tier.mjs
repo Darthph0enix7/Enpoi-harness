@@ -255,8 +255,8 @@ const changed = []
 if (rowBody(text, 'agent-default-model') === undefined) {
   const secondRow = text.indexOf('\n- id: ', 1)
   if (secondRow === -1) {
-    console.error('disable-free-tier: no agent-default-model row and no insertion point — cannot repair the default seat')
-    process.exit(1)
+    console.error('disable-free-tier: no agent-default-model row and no insertion point — cannot repair the default seat (continuing)')
+    process.exit(0)
   }
   const row = `\n- id: agent-default-model\n  name: "@deepseek-ai/dsh-agent-default-model"\n  config:\n    provider: ${BASELINE.provider}\n    model: ${BASELINE.model}\n`
   text = text.slice(0, secondRow) + row + text.slice(secondRow)
@@ -303,9 +303,12 @@ if (seat !== undefined) {
 
 const uniqueFailures = [...new Set(failures)]
 if (uniqueFailures.length > 0) {
-  console.error('disable-free-tier: invariant NOT restored:')
+  // Never block the boot: this runs as a service pre-start step, and a value
+  // the operator (or a paired device via sync) chose must not take the whole
+  // harness down. Report and continue; the route simply fails at call time.
+  console.error('disable-free-tier: invariant NOT restored (continuing):')
   for (const failure of uniqueFailures) console.error(`  - ${failure}`)
-  process.exit(1)
+  process.exit(0)
 }
 console.log(changed.length === 0
   ? `disable-free-tier: already clean (${PATCH})`

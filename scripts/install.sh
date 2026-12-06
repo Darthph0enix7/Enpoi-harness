@@ -5745,6 +5745,20 @@ stop_service_for_update() {
   return 0
 }
 
+# After a rollback still cannot start the previous release, the blocker is
+# outside the harness tree: usually an operator drop-in whose ExecStartPre
+# exits non-zero. Point at it precisely instead of leaving the box dark.
+rollback_unit_dropin_hint() { # unit
+  local dir="$HOME/.config/systemd/user/$1.d" f
+  [ -d "$dir" ] || return 0
+  for f in "$dir"/*.conf; do
+    [ -f "$f" ] || continue
+    if grep -Eq '^ExecStartPre=[^-]' "$f" 2>/dev/null; then
+      warn "  $f has a blocking ExecStartPre (no '-' prefix): any non-zero exit stops the Web from starting"
+    fi
+  done
+}
+
 # Start the unit exactly once after the swap; the caller proves health next.
 start_service_after_update() {
   [ -n "$SERVICE_UNIT" ] || return 0
@@ -5754,6 +5768,9 @@ start_service_after_update() {
       systemctl --user reset-failed "$SERVICE_UNIT" >/dev/null 2>&1 || true
       if ! systemctl --user start "$SERVICE_UNIT"; then
         warn "service: could not start $SERVICE_UNIT after the switch"
+        # Name the cause: a failing ExecStartPre (operator drop-in) or a boot
+        # crash is otherwise invisible behind a bare "could not start".
+        web_log_tail 15
         return 1
       fi
       systemd_verify_execstart "$SERVICE_UNIT" \
@@ -9167,7 +9184,12 @@ rollback() { # prev backup failed_version
         ;;
       linux)
         systemctl --user daemon-reload >/dev/null 2>&1 || true
-        systemctl --user restart "$SERVICE_UNIT" >/dev/null 2>&1 || warn "rollback: could not restart $SERVICE_UNIT"
+        systemctl --user reset-failed "$SERVICE_UNIT" >/dev/null 2>&1 || true
+        if ! systemctl --user restart "$SERVICE_UNIT" >/dev/null 2>&1; then
+          warn "rollback: could not restart $SERVICE_UNIT — the cause is NOT the new release (the previous one fails too):"
+          web_log_tail 15
+          rollback_unit_dropin_hint "$SERVICE_UNIT"
+        fi
         systemd_verify_execstart "$SERVICE_UNIT" >/dev/null 2>&1 \
           || warn "rollback: loaded $SERVICE_UNIT ExecStart still differs from the restored unit (daemon-reload / dsh service install --force)"
         ;;
