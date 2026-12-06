@@ -311,61 +311,6 @@
 
 /* ── Paired devices ────────────────────────────────────────────────────── */
 
-.pairList {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.pairRow {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  padding: 8px 4px;
-  border-top: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-sm);
-  flex-wrap: wrap;
-}
-
-.pairRow:first-child {
-  border-top: 0;
-}
-
-@media (hover: hover) {
-  .pairRow:hover {
-    background: var(--dsw-alias-interactive-bg-hover);
-  }
-}
-
-.pairIdentity {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  flex: 1;
-  min-width: 0;
-}
-
-.pairName {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 14px;
-  line-height: 22px;
-  color: var(--dsw-alias-label-primary);
-}
-
-.pairMeta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  min-width: 0;
-}
-
 .fingerprint {
   flex: none;
   padding: 0 4px;
@@ -377,66 +322,6 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-.pairSeen {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-/* The transport a paired device is currently using (Tailscale / LAN / local). */
-.transportTag {
-  flex: none;
-  padding: 0 6px;
-  border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-alias-interactive-bg-hover);
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--dsw-alias-label-secondary);
-}
-
-/* Per-endpoint status expanded from the row's ⋯ menu. */
-.endpointStatusList {
-  flex-basis: 100%;
-  width: 100%;
-  margin: 0;
-  padding: 4px 0 2px;
-  list-style: none;
-  border-top: 0.5px dashed var(--dsw-alias-border-l2);
-}
-
-.endpointStatusRow {
-  display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 0;
-  font-size: 11px;
-  line-height: 16px;
-}
-
-.endpointStatusKind {
-  color: var(--dsw-alias-label-secondary);
-  white-space: nowrap;
-}
-
-.endpointStatusUrl {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-family: var(--dsw-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.endpointStatusState {
-  color: var(--dsw-alias-label-tertiary);
-  white-space: nowrap;
-}
-
 /* ── Sheets ────────────────────────────────────────────────────────────── */
 
 .sheetContent {
@@ -445,18 +330,6 @@
   gap: 14px;
 }
 
-.segmentScroller {
-  display: flex;
-  justify-content: center;
-  max-width: 100%;
-  overflow-x: auto;
-  padding-bottom: 2px;
-  scrollbar-width: none;
-}
-
-.segmentScroller::-webkit-scrollbar {
-  display: none;
-}
 
 .qrStage {
   display: flex;
@@ -569,13 +442,6 @@
   color: var(--dsw-alias-label-primary);
 }
 
-.sheetActions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .enterRow {
   display: flex;
   align-items: center;
@@ -628,25 +494,9 @@
     justify-content: flex-start;
   }
 
-  .pairRow {
-    align-items: flex-start;
-  }
-
-  .pairSeen {
-    white-space: normal;
-  }
-
   .enterRow {
     align-items: stretch;
     flex-direction: column;
-  }
-
-  .sheetActions {
-    justify-content: stretch;
-  }
-
-  .sheetActions > button {
-    flex: 1;
   }
 }
 
