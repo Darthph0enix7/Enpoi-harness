@@ -155,8 +155,3 @@ export function uniqueAlias(desired: string, taken: ReadonlySet<string>, deviceI
   }
   return `${base}-${deviceId.slice(0, 8)}`
 }
-
-/** Ensure the parent directory exists for a path (0600 files need 0700 parents). */
-export function ensureDirFor(path: string): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-}

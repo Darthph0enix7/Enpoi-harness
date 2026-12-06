@@ -21,5 +21,7 @@ import { CONNECTIONS_NAMESPACE, CONNECTIONS_STATUS_CHANGED } from '@deepseek-ai/
 
 ## Known Limitations
 
-Phase 1 ships the status/switch contract; `ConnectionsPairsContract` is a
-placeholder Phase 2 fills.
+Phase 3 is the current surface: the contract describes the live status/switch
+namespace and the selective-sync types both front doors use. The Phase 2
+pairing shapes were superseded by the concrete `connections.pairs` namespace
+in `@deepseek-ai/dsh-api-remotes`.

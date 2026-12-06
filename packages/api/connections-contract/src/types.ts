@@ -85,30 +85,6 @@ export interface ConnectionsStatus {
   readonly updatedAt: number
 }
 
-/**
- * The `connections` Remote namespace. Phase 2 adds `pairs.*` methods beside
- * these; existing methods never change shape.
- */
-export interface ConnectionsRemote {
-  /** Read the live status; the Host probes Tailscale every 30 s and on demand. */
-  status(): Promise<ConnectionsStatus>
-  /** Persist `connections.remote.enabled` and request a managed Host restart. */
-  setRemote(enabled: boolean): Promise<ConnectionsStatus>
-}
-
-/**
- * Phase 2 placeholder shape. It is intentionally optional so Phase 1 clients
- * feature-detect `connections.pairs` and render a "coming" state when absent.
- */
-export interface ConnectionsPairsContract {
-  readonly devices: readonly {
-    readonly id: string
-    readonly name: string
-    readonly endpoints: readonly string[]
-    readonly lastSeen?: number
-  }[]
-}
-
 // ── Symmetric pairing (Phase 2) ────────────────────────────────────────────
 
 /** One advertised device address used for failover. */
@@ -201,16 +177,6 @@ export interface ConnectionsPairsView {
   readonly endpoints: readonly ConnectionEndpoint[]
   readonly pairs: readonly ConnectionsPairView[]
   readonly pending: readonly PendingJoin[]
-}
-
-/**
- * Phase 1's `connections` Remote namespace. Phase 2's pair methods live in
- * the separate `connections.pairs` namespace so each namespace has one Host
- * provider.
- */
-export interface ConnectionsRemoteNamespace {
-  status(): Promise<ConnectionsStatus>
-  setRemote(enabled: boolean): Promise<ConnectionsStatus>
 }
 
 // ── Selective sync (Phase 3) ───────────────────────────────────────────────
@@ -433,36 +399,4 @@ export interface ConnectionsSyncPending {
   /** Why a Keep is recommended / why Apply may be limited. */
   readonly reason?: ConnectionsSyncBlockReason
   readonly at: number
-}
-
-/** The `connections.sync.*` Remote surface. */
-export interface ConnectionsSyncRemote {
-  status(): Promise<ConnectionsSyncStatus>
-  /** One-time baseline setup for a pair; defaults to every category but provider keys. */
-  setup(request: {
-    pairId: string
-    strategy: ConnectionsSyncSetupStrategy
-    categories?: readonly ConnectionsSyncCategory[]
-  }): Promise<ConnectionsSyncSetupResult>
-  setMode(request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode }): Promise<ConnectionsSyncStatus>
-  /** Set every category at once; keys/grants toggles are not categories and stay unchanged. */
-  setModes(request: { deviceId: string; mode: ConnectionsSyncMode }): Promise<ConnectionsSyncStatus>
-  setKeys(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>
-  setGrants(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>
-  pin(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<readonly ConnectionsSyncPin[]>
-  unpin(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<readonly ConnectionsSyncPin[]>
-  pins(): Promise<readonly ConnectionsSyncPin[]>
-  conflicts(request?: { deviceId?: string }): Promise<readonly ConnectionsSyncConflict[]>
-  resolve(request: { deviceId: string; id: string; choice: 'mine' | 'theirs' | 'both' }): Promise<ConnectionsSyncStatus>
-  /** Undo the last incoming change applied to one item, per the activity log. */
-  undo(request: { deviceId: string; category: ConnectionsSyncCategory; itemId: string }): Promise<ConnectionsSyncStatus>
-  pending(request?: { deviceId?: string }): Promise<readonly ConnectionsSyncPending[]>
-  applyDeletion(request: { deviceId: string; id: string }): Promise<ConnectionsSyncStatus>
-  keepDeletion(request: { deviceId: string; id: string }): Promise<ConnectionsSyncStatus>
-  setAutoApplyDeletions(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>
-  cancel(request?: { deviceId?: string }): Promise<ConnectionsSyncStatus>
-  pendingFor(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<readonly ConnectionsSyncPending[]>
-  report(request?: { deviceId?: string }): Promise<ConnectionsSyncRunReport | null>
-  now(request?: { deviceId?: string }): Promise<ConnectionsSyncStatus>
-  log(): Promise<readonly ConnectionsSyncLog[]>
 }

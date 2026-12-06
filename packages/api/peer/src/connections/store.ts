@@ -12,7 +12,7 @@
  */
 
 import { randomBytes, randomUUID } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
@@ -1355,9 +1355,4 @@ async function responseJson(response: Response): Promise<Record<string, unknown>
   } catch {
     return {}
   }
-}
-
-/** Remove one pair entry file without touching the rest (used by tests). */
-export function removePairFile(pairsDir: string, deviceId: string): void {
-  rmSync(join(pairsDir, `${deviceId}.yaml`), { force: true })
 }
