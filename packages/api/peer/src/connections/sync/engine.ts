@@ -291,6 +291,57 @@ export class ConnectionsSyncEngine {
     this.schedulePairSync(deviceId)
   }
 
+  /**
+   * A pair entry was created. A device that was removed and paired again must
+   * behave exactly like a brand-new device: any sync state left behind by an
+   * older pair generation is discarded before the first run.
+   * @param deviceId - the paired device.
+   * @param generation - the new pair entry's opaque generation.
+   */
+  async onPairCreated(deviceId: string, generation?: string): Promise<void> {
+    await this.serialize(deviceId, async () => {
+      this.clearPairRuntime(deviceId)
+      const current = this.state.load().pairs[deviceId]
+      if (current === undefined) return
+      if (generation !== undefined && current.pairGeneration === generation) return
+      await this.state.transact((document) => {
+        const state = document.pairs[deviceId]
+        if (state === undefined) return
+        if (generation !== undefined && state.pairGeneration === generation) return
+        Reflect.deleteProperty(document.pairs, deviceId)
+        document.log = document.log.filter(entry => entry.pairId !== deviceId)
+      })
+    })
+  }
+
+  /**
+   * A pair was removed (locally or by a peer revoke). Drop its whole sync state
+   * entry, per-pair log rows, queued setup, and in-memory run bookkeeping so a
+   * later re-pair starts from an empty state. Device-wide pins are intentionally
+   * kept: they are a local "never sync this item" choice, not pair data.
+   * @param deviceId - the device whose pair went away.
+   */
+  async forgetPair(deviceId: string): Promise<void> {
+    await this.serialize(deviceId, async () => {
+      this.clearPairRuntime(deviceId)
+      await this.state.transact((document) => {
+        Reflect.deleteProperty(document.pairs, deviceId)
+        document.log = document.log.filter(entry => entry.pairId !== deviceId)
+      })
+    })
+  }
+
+  /** Forget live timers and progress maps for a pair that no longer exists. */
+  private clearPairRuntime(deviceId: string): void {
+    const timer = this.modeTimers.get(deviceId)
+    if (timer !== undefined) clearTimeout(timer)
+    this.modeTimers.delete(deviceId)
+    this.cancelled.delete(deviceId)
+    this.runs.delete(deviceId)
+    this.reports.delete(deviceId)
+    this.setupRuns.delete(deviceId)
+  }
+
   private schedulePush(): void {
     if (this.disposed) return
     if (this.pushTimer !== undefined) clearTimeout(this.pushTimer)

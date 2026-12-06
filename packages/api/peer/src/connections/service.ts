@@ -109,6 +109,12 @@ export class ConnectionsService extends TypertRemoteService {
         if (event.type === 'pair-accepted' && event.deviceId !== undefined) {
           this.syncEngine?.onPairAccepted(event.deviceId)
         }
+        if (event.type === 'pair-created' && event.deviceId !== undefined) {
+          void this.syncEngine?.onPairCreated(event.deviceId, event.generation).catch(() => {})
+        }
+        if (event.type === 'pair-removed' && event.deviceId !== undefined) {
+          void this.syncEngine?.forgetPair(event.deviceId).catch(() => {})
+        }
       },
     })
     this.syncEngine = acquireSharedEngine(this.store.connectionsDir, () => new ConnectionsSyncEngine({
@@ -431,6 +437,7 @@ export class ConnectionsService extends TypertRemoteService {
     // it itself: probe the joiner's addresses now so the UI shows the actual
     // transport instead of waiting for a later announce.
     void this.probePair(result.deviceId).catch(() => {})
+    await this.syncEngine?.onPairCreated(result.deviceId, result.view.generation)
     return { pair: toView(result.view) }
   }
 
@@ -445,6 +452,7 @@ export class ConnectionsService extends TypertRemoteService {
   @Remote('remove')
   async remove(request: { deviceId: string }): Promise<{ removed: boolean }> {
     const removed = await this.store.removePair(request.deviceId)
+    if (removed) await this.syncEngine?.forgetPair(request.deviceId)
     return { removed }
   }
 
@@ -689,7 +697,10 @@ export class ConnectionsService extends TypertRemoteService {
       try {
         if (record.op === 'accept' && typeof record.requestId === 'string') await this.store.answerJoin(record.requestId, true)
         else if (record.op === 'deny' && typeof record.requestId === 'string') await this.store.answerJoin(record.requestId, false)
-        else if (record.op === 'remove' && typeof record.deviceId === 'string') await this.store.removePair(record.deviceId)
+        else if (record.op === 'remove' && typeof record.deviceId === 'string') {
+          const removed = await this.store.removePair(record.deviceId)
+          if (removed) await this.syncEngine?.forgetPair(record.deviceId)
+        }
         else if (record.op === 'rename' && typeof record.deviceId === 'string' && typeof record.name === 'string') {
           await this.store.renamePair(record.deviceId, record.name)
         } else if (record.op === 'rekey' && typeof record.deviceId === 'string') {
@@ -822,7 +833,8 @@ export class ConnectionsService extends TypertRemoteService {
       return
     }
     if (suffix === '/revoke') {
-      await this.store.removePair(pairId)
+      const removed = await this.store.removePair(pairId)
+      if (removed) await this.syncEngine?.forgetPair(pairId)
     } else if (suffix === '/update' && Array.isArray(value.endpoints)) {
       const endpoints = value.endpoints.filter(isEndpoint)
       await this.store.updateEndpoints(pairId, endpoints)

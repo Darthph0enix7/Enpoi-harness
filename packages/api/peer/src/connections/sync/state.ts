@@ -161,6 +161,7 @@ function normalizePair(value: unknown, legacy: boolean, normalize: StateNormaliz
       : {},
     ...typeof record.peerModesAt === 'number' ? { peerModesAt: record.peerModesAt } : {},
     ...record.setupComplete === true ? { setupComplete: true } : {},
+    ...typeof record.pairGeneration === 'string' ? { pairGeneration: record.pairGeneration } : {},
     ...setupPending === undefined ? {} : { setupPending },
     items,
     conflicts,

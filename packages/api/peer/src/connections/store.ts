@@ -84,6 +84,8 @@ export interface PairView {
   readonly activeTransport?: ConnectionTransport
   readonly createdAt: number
   readonly rekeyedAt?: number
+  /** Opaque generation stamped when this pair entry was created. */
+  readonly generation?: string
 }
 
 /** Per-pair metadata that is not part of the peer pairing schema. */
@@ -101,6 +103,8 @@ interface PairMeta {
   reachability?: Record<string, boolean>
   activeTransport?: ConnectionTransport
   rekeyedAt?: number
+  /** Opaque generation stamped at pair creation; a re-pair gets a new one. */
+  generation?: string
 }
 
 interface StoreDocument {
@@ -141,7 +145,12 @@ export interface PairStoreOptions {
   /** Current advertised endpoints, from the Phase 1 status seam. */
   readonly endpoints?: () => readonly ConnectionEndpoint[] | Promise<readonly ConnectionEndpoint[]>
   /** Event sink for Web/TUI/CLI observers. */
-  readonly emit?: (event: { readonly type: string; readonly deviceId?: string; readonly requestId?: string }) => void
+  readonly emit?: (event: {
+    readonly type: string
+    readonly deviceId?: string
+    readonly requestId?: string
+    readonly generation?: string
+  }) => void
   readonly now?: () => number
 }
 
@@ -782,13 +791,16 @@ export class PairStore {
     }
     const doc = { version: 1 as const, device: identity.name, pairings: [pairing] }
     await writeFileAtomic(join(this.pairsDir, `${input.deviceId}.yaml`), stringifyYaml(doc), { mode: 0o600, dirMode: 0o700 })
+    const generation = randomUUID()
     document.meta[input.deviceId] = {
       deviceId: input.deviceId,
       name: sanitizeName(input.name) || alias,
       fingerprint: input.fingerprint,
       endpoints: input.endpoints.map(endpoint => ({ ...endpoint })),
       createdAt: this.now(),
+      generation,
     }
+    this.options.emit?.({ type: 'pair-created', deviceId: input.deviceId, generation })
     const view = this.readPairFile(join(this.pairsDir, `${input.deviceId}.yaml`), document)
     if (view === undefined) throw new Error('pair entry did not validate after write')
     return view
@@ -894,6 +906,7 @@ export class PairStore {
       fingerprint: meta?.fingerprint ?? '',
       endpoints: meta?.endpoints ?? endpoints,
       createdAt: meta?.createdAt ?? 0,
+      ...(meta?.generation === undefined ? {} : { generation: meta.generation }),
       ...(meta?.lastSeen === undefined ? {} : { lastSeen: meta.lastSeen }),
       ...(meta?.lastError === undefined ? {} : { lastError: meta.lastError }),
       // Online is derived, never persisted as a bare claim: the last verified

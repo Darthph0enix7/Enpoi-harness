@@ -920,3 +920,123 @@ describe('effective flow', () => {
     expect(effectiveFlow('receive', 'send', 'permissions', true, false)).toBe('blocked:grants-off')
   })
 })
+
+describe('pair removal resets sync state', () => {
+  function seedPairState(host: Host, peerId: string, generation: string | undefined): void {
+    const path = join(host.store.connectionsDir, 'sync-state.json')
+    const document = JSON.parse(readFileSync(path, 'utf8')) as {
+      pairs: Record<string, Record<string, unknown>>
+      log: Array<Record<string, unknown>>
+    }
+    const state = document.pairs[peerId]
+    if (state === undefined) throw new Error('seed needs existing pair state')
+    state.items = {
+      'providers:kilo': { hash: 'old-hash', vector: { [host.store.identity().deviceId]: 1 }, updatedAt: 1 },
+    }
+    state.conflicts = [{
+      id: `${peerId}:providers:kilo`, category: 'providers', itemId: 'kilo', deviceId: peerId,
+      mine: { a: 1 }, theirs: { a: 2 }, mineVector: {}, theirsVector: {}, at: 1,
+    }]
+    state.pending = [{
+      id: `${peerId}:providers:old`, category: 'providers', itemId: 'old', deviceId: peerId, vector: {}, at: 1,
+    }]
+    state.setupComplete = true
+    if (generation !== undefined) state.pairGeneration = generation
+    document.log.push({ at: 2, level: 'info', message: 'old pair row', pairId: peerId })
+    document.log.push({ at: 3, level: 'info', message: 'other row', pairId: 'someone-else' })
+    writeFileSync(path, JSON.stringify(document))
+  }
+
+  it('remove then re-pair starts all categories Off with no conflicts, pending, items, or log rows', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    a.engine = engineFor(a)
+    const bid = b.store.identity().deviceId
+    const before = a.store.listPairs().find(view => view.deviceId === bid)
+    expect(before).toBeDefined()
+    await a.engine.setMode(bid, 'providers', 'both')
+    await a.engine.setKeys(bid, true)
+    seedPairState(a, bid, before?.generation)
+
+    // Local remove (service calls forgetPair; the store emit path covers CLI).
+    const removed = await a.store.removePair(bid)
+    await a.engine.forgetPair(bid)
+    expect(removed).toBe(true)
+    const afterRemove = a.engine.status()
+    expect(afterRemove.pairs).toHaveLength(0)
+    const document = JSON.parse(readFileSync(join(a.store.connectionsDir, 'sync-state.json'), 'utf8')) as {
+      pairs: Record<string, unknown>
+      log: Array<{ pairId?: string }>
+    }
+    expect(document.pairs[bid]).toBeUndefined()
+    expect(document.log.some(entry => entry.pairId === bid)).toBe(false)
+    expect(document.log.some(entry => entry.pairId === 'someone-else')).toBe(true)
+
+    // Re-pair: the new pair view has a new generation and starts empty.
+    const bi = b.store.identity()
+    const fresh = await a.store.commitPair({
+      deviceId: bid, name: 'B',
+      peerPublicKeys: { x25519: bi.keys.x25519Public, ed25519: bi.keys.ed25519Public },
+      nonce: 'nonce-2', endpoints: [{ url: 'http://127.0.0.2:3198', kind: 'lan' }], fingerprint: 'bbbb',
+    })
+    expect(fresh.generation).toBeDefined()
+    expect(fresh.generation).not.toBe(before?.generation)
+    await a.engine.onPairCreated(bid, fresh.generation)
+    const freshStatus = a.engine.status().pairs.find(view => view.deviceId === bid)
+    expect(freshStatus).toBeDefined()
+    expect(Object.values(freshStatus!.modes).every(mode => mode === 'off')).toBe(true)
+    expect(freshStatus!.withKeys).toBe(false)
+    expect(freshStatus!.conflicts).toBe(0)
+    expect(freshStatus!.pending).toBe(0)
+    expect(freshStatus!.setupNeeded).toBe(true)
+  })
+
+  it('a remote revoke clears the pair state as well', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    a.engine = engineFor(a)
+    const bid = b.store.identity().deviceId
+    await a.engine.setMode(bid, 'skills', 'both')
+    seedPairState(a, bid, a.store.listPairs().find(view => view.deviceId === bid)?.generation)
+    // Remote revoke path: the peer entry is gone locally and the engine forgets it.
+    await a.store.removePair(bid)
+    await a.engine.forgetPair(bid)
+    const document = JSON.parse(readFileSync(join(a.store.connectionsDir, 'sync-state.json'), 'utf8')) as {
+      pairs: Record<string, unknown>
+      log: Array<{ pairId?: string }>
+    }
+    expect(document.pairs[bid]).toBeUndefined()
+    expect(document.log.some(entry => entry.pairId === bid)).toBe(false)
+  })
+
+  it('the generation guard resets leftover state that predates the current pair', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    a.engine = engineFor(a)
+    const bid = b.store.identity().deviceId
+    const old = a.store.listPairs().find(view => view.deviceId === bid)
+    await a.engine.setMode(bid, 'providers', 'both')
+    seedPairState(a, bid, 'stale-generation')
+
+    // Simulate a crash between removing and re-pairing: the old sync state is
+    // still on disk when a new pair generation is written.
+    const bi = b.store.identity()
+    const fresh = await a.store.commitPair({
+      deviceId: bid, name: 'B',
+      peerPublicKeys: { x25519: bi.keys.x25519Public, ed25519: bi.keys.ed25519Public },
+      nonce: 'nonce-3', endpoints: [{ url: 'http://127.0.0.2:3198', kind: 'lan' }], fingerprint: 'bbbb',
+    })
+    expect(fresh.generation).not.toBe(old?.generation)
+    await a.engine.onPairCreated(bid, fresh.generation)
+    const state = a.engine.status().pairs.find(view => view.deviceId === bid)
+    expect(state?.conflicts).toBe(0)
+    expect(state?.pending).toBe(0)
+    expect(state?.setupNeeded).toBe(true)
+  })
+})

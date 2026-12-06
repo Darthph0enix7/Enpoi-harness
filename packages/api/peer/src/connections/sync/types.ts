@@ -311,6 +311,8 @@ export interface SyncPairState {
   peerModesAt?: number
   /** True once a one-time baseline setup completed for this pair. */
   setupComplete?: boolean
+  /** Opaque generation of the pair this sync state belongs to. */
+  pairGeneration?: string
   /** A sealed peer setup control message still has to be delivered. */
   setupPending?: { readonly strategy: SetupStrategy; readonly categories: readonly SyncCategoryId[]; readonly at: number }
   /** Item key (`<category>:<itemId>`) to metadata. */
