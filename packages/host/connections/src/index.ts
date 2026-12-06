@@ -39,6 +39,8 @@ import type {
   ConnectionsSyncPin,
   ConnectionsSyncStatus,
   ConnectionsSyncRunReport,
+  ConnectionsSyncSetupResult,
+  ConnectionsSyncSetupStrategy,
   ConnectionsTailscale,
 } from '@deepseek-ai/dsh-connections-contract/types'
 import { detectLanAddresses, lanListenerAddresses, type LanAddressDeps } from './network.ts'
@@ -313,6 +315,18 @@ export class ConnectionsService extends TypertRemoteService {
    */
   @Remote('sync.status')
   syncStatus(): ConnectionsSyncStatus { return this.syncEngine().status() }
+
+  /**
+   * `connections/sync.setup`
+   * @param request - pair, baseline strategy, and optional categories.
+   * @returns the new status, setup run state, and whether the peer is pending.
+   */
+  @Remote('sync.setup')
+  async syncSetup(
+    request: { pairId: string; strategy: ConnectionsSyncSetupStrategy; categories?: readonly ConnectionsSyncCategory[] },
+  ): Promise<ConnectionsSyncSetupResult> {
+    return await this.syncEngine().setup(request.pairId, request.strategy, request.categories)
+  }
 
   /**
    * `connections/sync.setMode`
@@ -733,6 +747,11 @@ export class ConnectionsService extends TypertRemoteService {
 /** Structural view of the peer sync engine the `connections` owner delegates to. */
 interface ConnectionsSyncEngineLike {
   status(): ConnectionsSyncStatus
+  setup(
+    deviceId: string,
+    strategy: ConnectionsSyncSetupStrategy,
+    categories?: readonly ConnectionsSyncCategory[],
+  ): Promise<ConnectionsSyncSetupResult>
   setMode(deviceId: string, category: ConnectionsSyncCategory, mode: ConnectionsSyncMode): Promise<void>
   setKeys(deviceId: string, enabled: boolean): Promise<void>
   setGrants(deviceId: string, enabled: boolean): Promise<void>

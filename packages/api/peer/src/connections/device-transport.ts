@@ -35,6 +35,9 @@ export interface TransportCallResult<T> {
 }
 
 /** Dependencies: the pair store, an injectable fetch, and the clock. */
+/** Sealed ping path: a 200 with the receiver's own device id proves the pair. */
+export const VERIFY_PATH = '/api/connections/pair/verify'
+
 export interface DeviceTransportDeps {
   readonly store: PairStore
   readonly fetch?: typeof fetch
@@ -139,6 +142,56 @@ export class DeviceTransport {
     return { ok: false }
   }
 
+  /**
+   * Verify that one pair's advertised endpoint really is that peer. Sends a
+   * sealed control message and requires a successful response whose `deviceId`
+   * is the paired device's id. An unauthenticated `/ping` (or a same-host
+   * decoy on a loopback/port collision) can never satisfy this.
+   * @param view - the peer's pair view.
+   * @param identityId - this device's id (the peer resolves the sender by it).
+   * @param sealKey - the shared sealing key.
+   * @returns ok plus the transport that answered, or the last failure.
+   */
+  async probe(
+    view: PairView,
+    identityId: string,
+    sealKey: string,
+  ): Promise<{ ok: boolean; error?: string; transport?: UsedTransport }> {
+    const endpoints = this.ranked(view)
+    if (endpoints.length === 0) return { ok: false, error: 'no usable endpoint' }
+    const body = JSON.stringify(seal(sealKey, JSON.stringify({}), requestAad('POST', VERIFY_PATH, identityId)))
+    const fetchImpl = this.deps.fetch ?? globalThis.fetch
+    let error = 'unreachable'
+    for (const endpoint of endpoints) {
+      try {
+        const response = await fetchImpl(`${endpoint.url.replace(/\/$/u, '')}${VERIFY_PATH}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-enpoi-pair-id': identityId,
+            'x-enpoi-pair-sealed': '1',
+          },
+          body,
+          signal: AbortSignal.timeout(4_000),
+        })
+        if (!response.ok) {
+          error = `HTTP ${String(response.status)}`
+          continue
+        }
+        const parsed = await response.json().catch(() => undefined) as { ok?: unknown; deviceId?: unknown } | undefined
+        if (parsed?.ok === true && parsed.deviceId === view.deviceId) {
+          const used = this.describe(endpoint)
+          await this.record(view, used)
+          return { ok: true, transport: used }
+        }
+        error = parsed?.ok === true ? 'peer id mismatch' : 'unexpected verify response'
+      } catch (cause) {
+        error = cause instanceof Error ? cause.message : String(cause)
+      }
+    }
+    return { ok: false, error }
+  }
+
   private resolveUsed(endpoints: readonly ConnectionEndpoint[], active: string): UsedTransport {
     const match = endpoints.find(endpoint => endpoint.url.replace(/\/$/u, '') === active.replace(/\/$/u, ''))
     const chosen = match ?? endpoints[0]
@@ -153,5 +206,9 @@ export class DeviceTransport {
 
   private async record(pair: PairView, used: UsedTransport): Promise<void> {
     await this.deps.store.recordActiveTransport(pair.deviceId, used)
+    // A response on a sealed/authenticated call is the only success that
+    // proves this exact peer answered, so it is the only thing that advances
+    // last-seen.
+    await this.deps.store.recordVerifiedContact(pair.deviceId, used.at)
   }
 }

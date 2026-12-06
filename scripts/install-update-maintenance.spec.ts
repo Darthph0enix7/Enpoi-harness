@@ -931,3 +931,55 @@ init_log_file
     expect(kept).toContain('dsh-install session')
   })
 })
+
+describe.skipIf(win32)('install-state volatile fields', () => {
+  it('preserves workers[] (and tailnet) when write_state rebuilds the file', () => {
+    const dir = scratch()
+    const prefix = join(dir, 'prefix')
+    const home = join(dir, 'home')
+    mkdirSync(join(prefix, 'harness'), { recursive: true })
+    mkdirSync(home, { recursive: true })
+    const workers = [
+      { unit: 'enpoi-worker-mainpc.service', home: '/home/adam/.dsh-worker', profile: 'web' },
+      { unit: 'enpoi-worker-b.service', home: '/home/adam/.dsh-worker-b', profile: 'web' },
+    ]
+    const tailnet = { url: 'https://serverlocal.example.ts.net', httpsPort: 8443 }
+    writeFileSync(join(prefix, 'harness/install-state.json'), `${JSON.stringify({
+      version: '0.2.3-enpoi.2.6', workers, tailnet,
+    }, null, 2)}\n`)
+
+    const result = runLib(String.raw`
+PREFIX="$PREFIX_DIR"
+VERSION="0.2.3-enpoi.2.7"
+BUILD_COMMIT="cafebabe"
+CHANNEL="stable"
+REF="stable"
+SOURCE="prebuilt"
+SOURCE_URL="https://example.invalid/archive.tgz"
+PROFILE="web"
+PROFILE_SOURCE="default"
+PROFILE_REF="web"
+PROFILE_REF_DERIVED=0
+BIN_DIR="$PREFIX/bin"
+DSH_HOME="$HOME_DIR"
+NODE="$NODE_BIN"
+NODE_ORIGIN="managed"
+PNPM="pnpm"
+SERVICE_UNIT=""
+SERVICE_INSTALL=0
+DSH_WEB_PORT=3080
+write_state
+cat "$PREFIX/harness/install-state.json"
+`, { PREFIX_DIR: prefix, HOME_DIR: home, NODE_BIN: process.execPath })
+
+    expect(result.status).toBe(0)
+    const state = JSON.parse(result.stdout) as {
+      version?: string
+      workers?: unknown
+      tailnet?: unknown
+    }
+    expect(state.version).toBe('0.2.3-enpoi.2.7')
+    expect(state.workers).toEqual(workers)
+    expect(state.tailnet).toEqual(tailnet)
+  })
+})

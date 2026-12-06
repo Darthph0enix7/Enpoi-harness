@@ -105,6 +105,7 @@ function normalizeConflict(value: unknown): SyncConflict | undefined {
     ...typeof record.reason === 'string' ? { reason: record.reason as NonNullable<SyncConflict['reason']> } : {},
     ...typeof record.baseHash === 'string' ? { baseHash: record.baseHash } : {},
     ...Array.isArray(record.diff) ? { diff: record.diff as NonNullable<SyncConflict['diff']> } : {},
+    ...typeof record.summary === 'string' ? { summary: record.summary } : {},
     at: typeof record.at === 'number' ? record.at : 0,
   }
 }
@@ -149,6 +150,7 @@ function normalizePair(value: unknown, legacy: boolean, normalize: StateNormaliz
     }
   }
   const pending = Array.isArray(record.pending) ? (record.pending as SyncPairState['pending']) : []
+  const setupPending = isSetupPending(record.setupPending) ? record.setupPending : undefined
   return {
     modes: normalizeModes(record.modes),
     withKeys: record.withKeys === true,
@@ -158,11 +160,20 @@ function normalizePair(value: unknown, legacy: boolean, normalize: StateNormaliz
       ? { peerModes: normalizeModes(record.peerModes) }
       : {},
     ...typeof record.peerModesAt === 'number' ? { peerModesAt: record.peerModesAt } : {},
+    ...record.setupComplete === true ? { setupComplete: true } : {},
+    ...setupPending === undefined ? {} : { setupPending },
     items,
     conflicts,
     pending,
     ...record.lastSyncAt === undefined ? {} : { lastSyncAt: Number(record.lastSyncAt) },
   }
+}
+
+function isSetupPending(value: unknown): value is NonNullable<SyncPairState['setupPending']> {
+  if (value === null || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return (record.strategy === 'adopt-theirs' || record.strategy === 'send-mine' || record.strategy === 'merge')
+    && Array.isArray(record.categories)
 }
 
 function normalize(document: unknown, deviceId: string, normalizeValue: StateNormalizer | undefined): SyncStateDocument {

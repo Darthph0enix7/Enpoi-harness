@@ -36,6 +36,7 @@ import type { ConnectionsStatus } from '@deepseek-ai/dsh-connections-contract/ty
 import { PairStore, type PairView } from './store.ts'
 import { defaultConnectionsDir, defaultIdentityPath } from './identity.ts'
 import { prepareSealedRequest, isSealedRequest } from './transport.ts'
+import { DeviceTransport } from './device-transport.ts'
 import { ConnectionsSyncEngine, type SyncBundles, type SyncCredentials, type SyncSettings } from './sync/engine.ts'
 import type {
   SyncCategoryId,
@@ -249,20 +250,18 @@ export class ConnectionsService extends TypertRemoteService {
     return next
   }
 
-  /** Probe every paired endpoint and record per-URL reachability. */
+  /**
+   * Probe every pair with a sealed, peer-id-checked request. A green dot and
+   * last-seen only ever come from this verified answer, never from an
+   * unauthenticated same-host ping.
+   */
   async probePairs(): Promise<void> {
     if (this.probing) return
     const pairs = this.store.listPairs()
     if (pairs.length === 0) return
     this.probing = true
     try {
-      for (const pair of pairs) {
-        const reachability: Record<string, boolean> = {}
-        for (const endpoint of rankEndpoints(pair.endpoints)) {
-          reachability[endpoint.url] = await this.pingEndpoint(endpoint.url)
-        }
-        await this.store.recordSeen(pair.deviceId, reachability)
-      }
+      for (const pair of pairs) await this.probePair(pair.deviceId)
     } finally {
       this.probing = false
     }
@@ -278,29 +277,20 @@ export class ConnectionsService extends TypertRemoteService {
   async probePair(deviceId: string): Promise<void> {
     const pair = this.store.listPairs().find(entry => entry.deviceId === deviceId)
     if (pair === undefined) return
-    const reachability: Record<string, boolean> = {}
-    for (const endpoint of rankEndpoints(pair.endpoints)) {
-      reachability[endpoint.url] = await this.pingEndpoint(endpoint.url)
+    const secret = this.store.secretFor(deviceId)
+    if (secret === undefined) {
+      await this.store.recordProbeFailure(deviceId, 'not paired')
+      return
     }
-    await this.store.recordSeen(deviceId, reachability)
+    const identity = this.store.identity()
+    const result = await new DeviceTransport({ store: this.store, now: () => Date.now() })
+      .probe(pair, identity.deviceId, secret.sealKey)
+    if (result.ok) {
+      await this.store.recordVerifiedContact(deviceId)
+    } else {
+      await this.store.recordProbeFailure(deviceId, result.error ?? 'unreachable')
+    }
     this.publish({ type: 'pair-status' })
-  }
-
-  /** One bounded liveness read against a peer's anonymous ping route. */
-  private async pingEndpoint(url: string): Promise<boolean> {
-    try {
-      const response = await fetch(`${stripSlash(url)}/api/connections/pair/ping`, {
-        method: 'GET',
-        signal: AbortSignal.timeout(4_000),
-      })
-      // Reachable means the address answered as a Host, not that it was happy:
-      // a redirect, auth challenge (401/403), or any 2xx/3xx proves the
-      // listener is alive. Only 4xx (other than auth) and 5xx mean a bad route.
-      const status = response.status
-      return (status >= 200 && status < 400) || status === 401 || status === 403
-    } catch {
-      return false
-    }
   }
 
   private publish(event: ConnectionsEvent): void {
@@ -317,13 +307,14 @@ export class ConnectionsService extends TypertRemoteService {
 
   /** Identity, advertised endpoints, and paired devices. */
   @Remote('list')
-  list(): {
+  list(request?: { readonly deviceId?: string }): {
     deviceId: string
     deviceName: string
     fingerprint: string
     endpoints: readonly ConnectionEndpoint[]
     pairs: readonly ConnectionsPairView[]
   } {
+    void request
     const identity = this.store.identity()
     const pairs = this.store.listPairs().map(view => toView(view))
     return {
@@ -335,9 +326,14 @@ export class ConnectionsService extends TypertRemoteService {
     }
   }
 
-  /** Pending join confirmations. */
+  /**
+   * Pending join confirmations. The optional request makes both wire shapes
+   * (`args:{}` and the generated `args:{request:{}}`) valid, so a Web build
+   * that always wraps the single request argument is not refused.
+   */
   @Remote('pending')
-  pending(): readonly PendingJoin[] {
+  pending(request?: { readonly deviceId?: string }): readonly PendingJoin[] {
+    void request
     return this.store.listPending().map(entry => ({
       ...entry,
       // Poll tokens are bearer secrets for the joiner; never project them to
@@ -734,7 +730,8 @@ export class ConnectionsService extends TypertRemoteService {
     // fleet worker does not use these routes; its `/api/peer/*` calls are gated
     // separately by authority below.
     if (!this.remoteAllowed()
-      && (suffix === '/request' || suffix === '/poll' || suffix === '/revoke' || suffix === '/update' || suffix === '/rekey')) {
+      && (suffix === '/request' || suffix === '/poll' || suffix === '/revoke' || suffix === '/update'
+        || suffix === '/rekey' || suffix === '/verify' || suffix === '/sync-setup')) {
       respond(res, 403, { ok: false, error: `Remote connection is off on ${this.store.identity().name}` })
       return
     }
@@ -766,7 +763,8 @@ export class ConnectionsService extends TypertRemoteService {
         respond(res, 200, { ok: true, value })
         return
       }
-      if (req.method === 'POST' && (suffix === '/revoke' || suffix === '/update' || suffix === '/rekey')) {
+      if (req.method === 'POST' && (suffix === '/revoke' || suffix === '/update' || suffix === '/rekey'
+        || suffix === '/verify' || suffix === '/sync-setup')) {
         await this.sealedControl(req, res, suffix)
         return
       }
@@ -806,6 +804,23 @@ export class ConnectionsService extends TypertRemoteService {
       respond(res, 409, { ok: false, error: 'sealed request replayed or expired' }); return
     }
     const value = JSON.parse(plaintext.toString('utf8')) as Record<string, unknown>
+    if (suffix === '/verify') {
+      // Sealed proof of possession: only the paired peer can open this
+      // envelope, so echoing our own device id proves which peer answered.
+      respond(res, 200, { ok: true, deviceId: this.store.identity().deviceId })
+      return
+    }
+    if (suffix === '/sync-setup') {
+      const categories = Array.isArray(value.categories)
+        ? value.categories.filter((entry): entry is SyncCategoryId => typeof entry === 'string')
+        : []
+      const strategy = value.strategy === 'adopt-theirs' || value.strategy === 'send-mine' || value.strategy === 'merge'
+        ? value.strategy
+        : 'merge'
+      await this.sync.applyPeerSetup(pairId, categories, strategy)
+      respond(res, 200, { ok: true })
+      return
+    }
     if (suffix === '/revoke') {
       await this.store.removePair(pairId)
     } else if (suffix === '/update' && Array.isArray(value.endpoints)) {

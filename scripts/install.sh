@@ -5276,15 +5276,21 @@ write_peer_cli() {
 }
 
 write_state() {
-  local file="$PREFIX/harness/install-state.json" tmp now prior_tailnet=""
+  local file="$PREFIX/harness/install-state.json" tmp now prior_tailnet="" prior_workers=""
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   tmp="$file.tmp.$$"
   # An install/update must not erase the tailnet exposure `dsh tailscale
   # serve` recorded: the field is owned by the CLI, not the installer, and
   # losing it would make `dsh tailscale stop`/`uninstall` leave a live serve
   # mapping behind. Carry it verbatim from the previous state.
+  #
+  # `workers[]` is owned by `dsh worker` (the CLI records each adopted worker
+  # home/unit there). Rebuilding this file without it silently unrecorded every
+  # worker on the 2.6→2.7 update, so the next update could not reseed them.
+  # Carry the array verbatim, exactly like `tailnet`.
   if [ -f "$file" ] && [ -n "${NODE:-}" ] && [ -x "$NODE" ]; then
     prior_tailnet="$("$NODE" -e 'const fs=require("fs");try{const o=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(o&&o.tailnet)process.stdout.write(JSON.stringify(o.tailnet))}catch{}' "$file" 2>/dev/null || true)"
+    prior_workers="$("$NODE" -e 'const fs=require("fs");try{const o=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(o&&Array.isArray(o.workers)&&o.workers.length)process.stdout.write(JSON.stringify(o.workers))}catch{}' "$file" 2>/dev/null || true)"
   fi
   {
     printf '{\n'
@@ -5324,6 +5330,9 @@ write_state() {
     printf '  "webPort": %s,\n' "$web_port"
     if [ -n "$prior_tailnet" ]; then
       printf '  "tailnet": %s,\n' "$prior_tailnet"
+    fi
+    if [ -n "$prior_workers" ]; then
+      printf '  "workers": %s,\n' "$prior_workers"
     fi
     printf '  "updatedAt": "%s"\n' "$now"
     printf '}\n'

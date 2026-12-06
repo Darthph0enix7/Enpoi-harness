@@ -37,6 +37,7 @@ import { fieldDiff, normalizeValue, type ChainResolver } from './normalize.ts'
 import {
   defaultModes,
   effectiveFlow,
+  SETUP_STRATEGIES,
   SYNC_CATEGORIES,
   type SealedValue,
   type SyncBlockReason,
@@ -61,6 +62,8 @@ import {
   type SyncPushRequest,
   type SyncPushResult,
   type SyncPushValue,
+  type SetupRun,
+  type SetupStrategy,
   type SyncRunPhase,
   type SyncRunReport,
   type SyncRunState,
@@ -226,6 +229,8 @@ export class ConnectionsSyncEngine {
   private readonly reports = new Map<string, SyncRunReport>()
   /** Coalesced immediate sync after a mode change. */
   private readonly modeTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Last (or running) one-time setup per pair, reported in status. */
+  private readonly setupRuns = new Map<string, SetupRun>()
 
   /**
    * @param deps - paths, seams, and pacing.
@@ -343,6 +348,9 @@ export class ConnectionsSyncEngine {
         effective[category] = effectiveFlow(state.modes[category], peerModes[category], category, state.withKeys, state.withGrants === true)
       }
       const runState = this.runs.get(pair.deviceId)
+      const setup = this.setupRuns.get(pair.deviceId)
+      const allOff = SYNC_CATEGORIES.every(category => state.modes[category] === 'off')
+      const setupNeeded = allOff && Object.keys(state.items).length === 0 && state.setupComplete !== true
       return {
         deviceId: pair.deviceId,
         name: pair.name,
@@ -357,6 +365,8 @@ export class ConnectionsSyncEngine {
         pending: state.pending.length,
         ...runState === undefined ? {} : { runState },
         ...state.lastSyncAt === undefined ? {} : { lastSyncAt: state.lastSyncAt },
+        setupNeeded,
+        ...setup === undefined ? {} : { setup },
       }
     })
     return { deviceId: document.deviceId, pairs, pins: this.pinRows(document), log: [...document.log].slice(-50) }
@@ -430,7 +440,14 @@ export class ConnectionsSyncEngine {
   listConflicts(deviceId?: string): SyncConflict[] {
     const document = this.state.load()
     const devices = deviceId === undefined ? Object.keys(document.pairs) : [deviceId]
-    return devices.flatMap(device => (document.pairs[device]?.conflicts ?? []).map(conflict => ({ ...conflict })))
+    return devices.flatMap((device) => {
+      const name = this.pairOf(device)?.name ?? 'peer'
+      return (document.pairs[device]?.conflicts ?? []).map((conflict) => {
+        const summary = conflict.summary
+          ?? conflictSummary(conflict.category, conflict.itemId, conflict.mine, conflict.theirs, conflict.diff, name)
+        return { ...conflict, summary }
+      })
+    })
   }
 
   /** Pending deletions, optionally narrowed to one pair. */
@@ -608,6 +625,231 @@ export class ConnectionsSyncEngine {
     return this.status()
   }
 
+  /**
+   * One-time baseline setup. `adopt-theirs` pulls the peer's values as this
+   * device's baseline, `send-mine` pushes this device's values for the peer to
+   * adopt, and `merge` just turns both sides on and lets first-contact rules
+   * surface genuine differences. Every strategy then sets Both locally and
+   * asks the peer to do the same over its sealed control channel.
+   * @param deviceId - the paired device.
+   * @param strategy - baseline direction.
+   * @param requested - categories; defaults to every category except provider keys.
+   * @returns the new status, the setup run, and whether the peer is still pending.
+   */
+  async setup(
+    deviceId: string,
+    strategy: SetupStrategy,
+    requested?: readonly SyncCategoryId[],
+  ): Promise<{ status: SyncStatusValue; setup: SetupRun; peerPending: boolean }> {
+    if (!SETUP_STRATEGIES.includes(strategy)) throw new Error(`unknown setup strategy ${String(strategy)}`)
+    if (this.pairOf(deviceId) === undefined) throw new Error(`device ${deviceId} is not paired`)
+    const categories = (requested ?? SYNC_CATEGORIES.filter(category => category !== 'provider-keys'))
+      .filter((category, index, all) => SYNC_CATEGORIES.includes(category) && all.indexOf(category) === index)
+    if (categories.length === 0) throw new Error('setup needs at least one category')
+    const startedAt = this.now()
+    const run: SetupRun = { strategy, categories, phase: 'running', peerPending: false, startedAt }
+    this.setupRuns.set(deviceId, run)
+
+    // Both locally before anything travels, so the follow-up pull/push is
+    // allowed through this side's mode gate.
+    await this.state.transact((document) => {
+      const state = ensurePair(document, deviceId)
+      for (const category of categories) state.modes[category] = 'both'
+      state.setupPending = { strategy, categories, at: startedAt }
+      this.log(document, 'info', `setup ${strategy} for ${deviceId} (${categories.join(', ')})`, {
+        pairId: deviceId, action: 'scan',
+      })
+    })
+
+    let peerPending = false
+    let applied = 0
+    const pushed = 0
+    let error: string | undefined
+    try {
+      // The peer must accept a receive/send direction before a directed
+      // baseline can travel. A failure is queued and retried on the next run.
+      const delivered = await this.sendSetupControl(deviceId, categories, strategy)
+      if (!delivered) {
+        peerPending = true
+      } else if (strategy === 'adopt-theirs') {
+        applied = await this.serialize(deviceId, async () => await this.adoptTheirs(deviceId, categories))
+      } else if (strategy === 'send-mine') {
+        await this.serialize(deviceId, async () => { await this.pushTo(deviceId, { baselineCategories: categories }) })
+      }
+      if (!peerPending) {
+        await this.state.transact((document) => {
+          const state = ensurePair(document, deviceId)
+          state.setupComplete = true
+          delete state.setupPending
+        })
+      }
+    } catch (cause) {
+      error = messageOf(cause)
+      peerPending = true
+    }
+    const finished: SetupRun = {
+      ...run,
+      phase: error === undefined && !peerPending ? 'done' : error === undefined ? 'done' : 'error',
+      peerPending,
+      finishedAt: this.now(),
+      applied,
+      pushed,
+      ...error === undefined ? {} : { lastError: error },
+    }
+    this.setupRuns.set(deviceId, finished)
+    return { status: this.status(), setup: finished, peerPending }
+  }
+
+  /**
+   * Apply a peer's sealed setup control message: set Both for the selected
+   * categories. The same pair auth and remote-on gate protect this path; the
+   * sender resolves as the caller device id.
+   * @param callerDeviceId - the paired sender.
+   * @param categories - requested categories.
+   * @param _strategy - baseline direction the sender used.
+   */
+  async applyPeerSetup(callerDeviceId: string, categories: readonly SyncCategoryId[], _strategy: SetupStrategy): Promise<void> {
+    const selected = categories.filter(category => SYNC_CATEGORIES.includes(category))
+    await this.state.transact((document) => {
+      const state = ensurePair(document, callerDeviceId)
+      for (const category of selected) state.modes[category] = 'both'
+      state.setupComplete = true
+      this.log(document, 'info', `received setup from ${callerDeviceId} (${selected.join(', ')})`, {
+        pairId: callerDeviceId, action: 'scan',
+      })
+    })
+  }
+
+  /** Send (or retry) the sealed setup control message for one pair. */
+  private async sendSetupControl(
+    deviceId: string,
+    categories: readonly SyncCategoryId[],
+    strategy: SetupStrategy,
+  ): Promise<boolean> {
+    const pair = this.pairOf(deviceId)
+    const secret = this.deps.store.secretFor(deviceId)
+    if (pair === undefined || secret === undefined) return false
+    const identity = this.deps.store.identity()
+    return await this.deps.store.postSealed(
+      pair, '/api/connections/pair/sync-setup', identity.deviceId, secret.sealKey, { categories, strategy },
+    )
+  }
+
+  /** Retry a queued setup control once the peer is reachable again. */
+  private async flushSetupPending(deviceId: string): Promise<void> {
+    const pending = this.state.load().pairs[deviceId]?.setupPending
+    if (pending === undefined) return
+    if (!await this.sendSetupControl(deviceId, pending.categories, pending.strategy)) return
+    try {
+      // The control message only flips the peer's modes. Replay the directed
+      // baseline the operator chose while that peer was offline, so a queued
+      // setup merges into the same first-contact baseline instead of asking
+      // about every item next time.
+      if (pending.strategy === 'adopt-theirs') {
+        await this.adoptTheirs(deviceId, pending.categories)
+      } else if (pending.strategy === 'send-mine') {
+        await this.pushTo(deviceId, { baselineCategories: pending.categories })
+      }
+      await this.state.transact((document) => {
+        const state = ensurePair(document, deviceId)
+        state.setupComplete = true
+        delete state.setupPending
+      })
+    } catch {
+      // Keep the pending marker; the next run retries the whole setup.
+    }
+  }
+
+  /**
+   * Pull every selected category and apply the peer's values as this device's
+   * baseline. No conflict is opened: this is a directed first sync.
+   * @param deviceId - the paired device.
+   * @param categories - categories to adopt.
+   * @returns number of applied items.
+   */
+  private async adoptTheirs(deviceId: string, categories: readonly SyncCategoryId[]): Promise<number> {
+    const pair = this.pairOf(deviceId)
+    if (pair === undefined) return 0
+    const manifest = await this.invoke<SyncManifest>(pair, 'syncManifest', undefined)
+    await this.recordPeerModes(deviceId, manifest)
+    const pulled = new Map<SyncCategoryId, readonly SyncWireItem[]>()
+    for (const category of categories) {
+      const row = manifest.categories.find(entry => entry.category === category)
+      if (row === undefined || row.items.length === 0) continue
+      const ids = row.items.map(item => item.id)
+      const value = await this.invoke<SyncPullValue>(pair, 'syncPull', { category, ids })
+      pulled.set(category, value.items)
+    }
+    const secret = this.deps.store.secretFor(deviceId)
+    let applied = 0
+    await this.state.transact(async (document) => {
+      const state = ensurePair(document, deviceId)
+      await this.scanLocal(document, state)
+      for (const [category, items] of pulled) {
+        for (const item of items) {
+          if (category === 'provider-keys' && !state.withKeys) continue
+          let value: unknown
+          if (item.sealed !== undefined) {
+            if (secret === undefined) continue
+            try { value = this.openSealed(secret.sealKey, category, item.id, item.sealed) } catch { continue }
+          } else {
+            value = item.value
+          }
+          try {
+            await this.applyBaselineItem(document, state, deviceId, category, item, value)
+            applied += 1
+          } catch (cause) {
+            this.log(document, 'warn', `setup adopt failed ${category}:${item.id}: ${messageOf(cause)}`, {
+              pairId: deviceId, category, itemId: item.id, action: 'blocked', reason: 'error',
+            })
+          }
+        }
+      }
+      state.lastSyncAt = this.now()
+    })
+    return applied
+  }
+
+  /** Apply one incoming item as the new baseline, never as a conflict. */
+  private async applyBaselineItem(
+    document: SyncStateDocument,
+    state: SyncPairState,
+    deviceId: string,
+    category: SyncCategoryId,
+    incoming: SyncWireItem,
+    value: unknown,
+  ): Promise<void> {
+    const key = itemKey(category, incoming.id)
+    const stored = state.items[key]
+    if (incoming.deleted === true) {
+      if (stored?.deleted !== true) await this.deleteValue(category, incoming.id)
+      const merged = mergeVectors(stored?.vector ?? {}, incoming.vector)
+      state.items[key] = {
+        hash: incoming.hash,
+        vector: merged,
+        baseHash: incoming.hash,
+        baseVector: merged,
+        deleted: true,
+        updatedAt: this.now(),
+      }
+    } else {
+      await this.applyValue(category, incoming.id, value, state)
+      const merged = mergeVectors(stored?.vector ?? {}, incoming.vector)
+      state.items[key] = {
+        hash: incoming.hash,
+        vector: merged,
+        baseHash: incoming.hash,
+        baseVector: merged,
+        updatedAt: this.now(),
+      }
+    }
+    state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
+    state.pending = state.pending.filter(pending => !(pending.category === category && pending.itemId === incoming.id))
+    this.log(document, 'info', `setup adopted ${category}:${incoming.id} from ${deviceId}`, {
+      pairId: deviceId, category, itemId: incoming.id, action: 'applied',
+    })
+  }
+
   /** Pull then push every paired device. */
   async syncAll(): Promise<void> {
     await Promise.all(this.deps.store.listPairs().map(pair =>
@@ -702,6 +944,7 @@ export class ConnectionsSyncEngine {
     try {
       await this.pullFrom(deviceId)
       await this.pushTo(deviceId)
+      await this.flushSetupPending(deviceId)
       this.finishRun(deviceId, 'done')
     } catch (error) {
       const message = messageOf(error)
@@ -801,9 +1044,10 @@ export class ConnectionsSyncEngine {
     if (!SYNC_CATEGORIES.includes(category)) throw new Error(`unknown sync category ${String(category)}`)
     const secret = this.deps.store.secretFor(callerDeviceId)
     const results: SyncPushResult[] = []
+    const baseline = request.baseline === true
     await this.state.transact(async (document) => {
       const state = ensurePair(document, callerDeviceId)
-      if (state.modes[category] !== 'receive' && state.modes[category] !== 'both') {
+      if (!baseline && state.modes[category] !== 'receive' && state.modes[category] !== 'both') {
         for (const item of request.items.slice(0, 500)) results.push({ id: item.id, outcome: 'ignored' })
         return
       }
@@ -828,6 +1072,25 @@ export class ConnectionsSyncEngine {
           }
         } else {
           value = incoming.value
+        }
+        if (baseline) {
+          if (category === 'provider-keys' && !state.withKeys) {
+            results.push({ id: incoming.id, outcome: 'blocked', reason: 'keys-off' })
+            continue
+          }
+          const blocked = incoming.deleted === true ? undefined : this.blockReasonFor(category, value)
+          if (blocked !== undefined) {
+            results.push({ id: incoming.id, outcome: 'blocked', reason: blocked })
+            continue
+          }
+          try {
+            await this.applyBaselineItem(document, state, callerDeviceId, category, incoming, value)
+            const meta = state.items[itemKey(category, incoming.id)]
+            results.push({ id: incoming.id, outcome: 'applied', ...meta === undefined ? {} : { vector: meta.vector, hash: meta.hash } })
+          } catch {
+            results.push({ id: incoming.id, outcome: 'error' })
+          }
+          continue
         }
         const outcome = await this.receiveItem(document, state, callerDeviceId, category, incoming, value)
         const meta = state.items[itemKey(category, incoming.id)]
@@ -905,9 +1168,10 @@ export class ConnectionsSyncEngine {
   }
 
   /** Push this device's newer items to one pair. */
-  async pushTo(deviceId: string): Promise<void> {
+  async pushTo(deviceId: string, options: { readonly baselineCategories?: readonly SyncCategoryId[] } = {}): Promise<void> {
     const pair = this.pairOf(deviceId)
     if (pair === undefined) return
+    const baselineCategories = new Set(options.baselineCategories ?? [])
     const snapshot = await this.state.transact(async (document) => {
       const state = ensurePair(document, deviceId)
       await this.scanLocal(document, state)
@@ -924,9 +1188,10 @@ export class ConnectionsSyncEngine {
       if (stop !== undefined) { this.abortRun(deviceId, stop); break }
       this.updateRun(deviceId, { phase: 'push', category: row.category, index })
       const state = snapshot.state
+      const baseline = baselineCategories.has(row.category)
       const mode = state.modes[row.category]
-      if (mode !== 'send' && mode !== 'both') continue
-      if (row.mode !== 'receive' && row.mode !== 'both') continue
+      if (!baseline && mode !== 'send' && mode !== 'both') continue
+      if (!baseline && row.mode !== 'receive' && row.mode !== 'both') continue
       if (row.category === 'provider-keys' && !state.withKeys) continue
       const remote = new Map(row.items.map(item => [item.id, item]))
       const outgoing: SyncWireItem[] = []
@@ -936,7 +1201,7 @@ export class ConnectionsSyncEngine {
         if (snapshot.pins[key] === true) continue
         if (row.category === 'permissions' && parsed.itemId === 'grants' && !state.withGrants) continue
         const peerItem = remote.get(parsed.itemId)
-        if (peerItem !== undefined) {
+        if (!baseline && peerItem !== undefined) {
           const order = compareVectors(meta.vector, peerItem.vector)
           if (order === 'before' || order === 'equal') continue
           const sameContent = peerItem.hash === meta.hash && (peerItem.deleted === true) === (meta.deleted === true)
@@ -963,7 +1228,11 @@ export class ConnectionsSyncEngine {
         outgoing.push(item)
       }
       if (outgoing.length === 0) continue
-      const pushed = await this.invoke<SyncPushValue>(pair, 'syncPush', { category: row.category, items: outgoing })
+      const pushed = await this.invoke<SyncPushValue>(pair, 'syncPush', {
+        category: row.category,
+        items: outgoing,
+        ...baseline ? { baseline: true } : {},
+      })
       const pass = await this.applyPushResults(deviceId, row.category, outgoing, pushed.results)
       this.bumpCounts(deviceId, pass)
     }
@@ -1087,6 +1356,17 @@ export class ConnectionsSyncEngine {
             diff: fieldDiff(
               this.normalized(category, category === 'provider-keys' ? mineValues.get(result.id) : item.value),
               this.normalized(category, result.theirs),
+            ),
+            summary: conflictSummary(
+              category,
+              result.id,
+              category === 'provider-keys' ? mineValues.get(result.id) : item.value,
+              result.theirs,
+              fieldDiff(
+                this.normalized(category, category === 'provider-keys' ? mineValues.get(result.id) : item.value),
+                this.normalized(category, result.theirs),
+              ),
+              this.pairOf(deviceId)?.name ?? 'peer',
             ),
             at: this.now(),
           })
@@ -1300,6 +1580,14 @@ export class ConnectionsSyncEngine {
       reason,
       ...stored?.baseHash === undefined ? {} : { baseHash: stored.baseHash },
       diff: fieldDiff(this.normalized(category, mine), this.normalized(category, value)),
+      summary: conflictSummary(
+        category,
+        incoming.id,
+        mine,
+        value,
+        fieldDiff(this.normalized(category, mine), this.normalized(category, value)),
+        this.pairOf(deviceId)?.name ?? 'peer',
+      ),
       at: this.now(),
     })
     this.log(document, 'warn', `conflict ${category}:${incoming.id} with ${deviceId} (${reason})`, {
@@ -1867,6 +2155,61 @@ export class ConnectionsSyncEngine {
     const detail = { ...extra, ...transport === undefined ? {} : { transport } }
     void this.state.transact((document) => { this.log(document, level, message, detail) }).catch(() => {})
   }
+}
+
+/** Short display value for a conflict summary. */
+function shortValue(value: unknown): string {
+  if (value === null || value === undefined) return '—'
+  if (typeof value === 'string') return value.length > 60 ? `${value.slice(0, 57)}…` : value
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  const json = JSON.stringify(value)
+  return json.length > 60 ? `${json.slice(0, 57)}…` : json
+}
+
+/** A route-shaped value rendered as `provider/model` or `chain:<id>`. */
+function routeLabel(value: unknown): string | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (typeof record['provider'] === 'string' && typeof record['model'] === 'string') {
+    return `${record['provider']}/${record['model']}`
+  }
+  if (typeof record['chain'] === 'string') return `chain:${record['chain']}`
+  return undefined
+}
+
+/** Human label for one conflict field path. */
+function fieldLabel(path: string): string {
+  return path === '(value)' ? 'value' : path
+}
+
+/**
+ * One-line conflict summary for the device row, e.g.
+ * `default model: kilo/a (here) vs opencode/b (mainpc)`.
+ * @param category - sync category.
+ * @param itemId - item id.
+ * @param mine - this device's value.
+ * @param theirs - the peer's value.
+ * @param diff - bounded field differences.
+ * @param peerName - the paired device's display name.
+ * @returns a compact summary string.
+ */
+function conflictSummary(
+  category: SyncCategoryId,
+  itemId: string,
+  mine: unknown,
+  theirs: unknown,
+  diff: readonly { readonly path: string; readonly mine: SyncJson; readonly theirs: SyncJson }[] | undefined,
+  peerName: string,
+): string {
+  const subject = category === 'default-model' ? 'default model' : `${category}: ${itemId}`
+  const mineRoute = routeLabel(mine)
+  const theirsRoute = routeLabel(theirs)
+  if (mineRoute !== undefined || theirsRoute !== undefined) {
+    return `${subject}: ${mineRoute ?? shortValue(mine)} (here) vs ${theirsRoute ?? shortValue(theirs)} (${peerName})`
+  }
+  const first = diff?.[0]
+  if (first === undefined) return `${subject}: ${shortValue(mine)} (here) vs ${shortValue(theirs)} (${peerName})`
+  return `${subject}: ${fieldLabel(first.path)} ${shortValue(first.mine)} (here) vs ${shortValue(first.theirs)} (${peerName})`
 }
 
 function emptyPair(): SyncPairState {

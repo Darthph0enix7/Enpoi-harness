@@ -136,7 +136,19 @@ export interface ConnectionsPairView {
   readonly alias: string
   readonly fingerprint: string
   readonly endpoints: readonly ConnectionEndpoint[]
+  /**
+   * Epoch milliseconds of the last *verified* contact: a sealed/authenticated
+   * response from this exact peer. Local activity, own heartbeats, and an
+   * unauthenticated same-host ping never advance it.
+   */
   readonly lastSeen?: number
+  /**
+   * True only when the last verified contact is under 90 s old and the last
+   * probe succeeded. Online is never inferred from an advertised address.
+   */
+  readonly online?: boolean
+  /** Why the last verified probe failed, for the device row. */
+  readonly lastError?: string
   readonly reachability?: Readonly<Record<string, boolean>>
   /** Transport the last outbound call actually used; absent before any call. */
   readonly activeTransport?: ConnectionTransport
@@ -331,6 +343,31 @@ export interface ConnectionsSyncPair {
   readonly pending: number
   readonly runState?: ConnectionsSyncRunState
   readonly lastSyncAt?: number
+  /** True when every category is off and no item baseline was ever recorded. */
+  readonly setupNeeded?: boolean
+  /** The last (or running) one-time baseline setup for this pair. */
+  readonly setup?: ConnectionsSyncSetupRun
+}
+
+// ── One-time baseline setup ────────────────────────────────────────────────
+
+/** Which side becomes the baseline when sync is first turned on. */
+export type ConnectionsSyncSetupStrategy = 'adopt-theirs' | 'send-mine' | 'merge'
+
+/** State of one pair's one-time setup run. */
+export interface ConnectionsSyncSetupRun {
+  readonly strategy: ConnectionsSyncSetupStrategy
+  readonly categories: readonly ConnectionsSyncCategory[]
+  /** `running` until the synchronous baseline pass finishes. */
+  readonly phase: 'running' | 'done' | 'error'
+  /** The peer still has to receive the mode/baseline control message. */
+  readonly peerPending: boolean
+  /** Epoch milliseconds when the run started. */
+  readonly startedAt: number
+  readonly finishedAt?: number
+  readonly applied?: number
+  readonly pushed?: number
+  readonly lastError?: string
 }
 
 /** `connections/sync.status` payload. */
@@ -339,6 +376,14 @@ export interface ConnectionsSyncStatus {
   readonly pairs: readonly ConnectionsSyncPair[]
   readonly pins: readonly ConnectionsSyncPin[]
   readonly log: readonly ConnectionsSyncLog[]
+}
+
+/** `connections/sync.setup` response: the new matrix plus whether the peer still needs the control message. */
+export interface ConnectionsSyncSetupResult {
+  readonly status: ConnectionsSyncStatus
+  /** The peer did not accept the mode/baseline control message yet (offline). */
+  readonly peerPending: boolean
+  readonly setup: ConnectionsSyncSetupRun
 }
 
 /** One open conflict. */
@@ -357,6 +402,8 @@ export interface ConnectionsSyncConflict {
   readonly baseHash?: string
   /** Bounded field-level differences of the normalized values. */
   readonly diff?: readonly ConnectionsSyncFieldDiff[]
+  /** One-line human summary, e.g. `default model: kilo/a (here) vs opencode/b (device)`. */
+  readonly summary?: string
   readonly at: number
 }
 
@@ -375,6 +422,12 @@ export interface ConnectionsSyncPending {
 /** The `connections.sync.*` Remote surface. */
 export interface ConnectionsSyncRemote {
   status(): Promise<ConnectionsSyncStatus>
+  /** One-time baseline setup for a pair; defaults to every category but provider keys. */
+  setup(request: {
+    pairId: string
+    strategy: ConnectionsSyncSetupStrategy
+    categories?: readonly ConnectionsSyncCategory[]
+  }): Promise<ConnectionsSyncSetupResult>
   setMode(request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode }): Promise<ConnectionsSyncStatus>
   setKeys(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>
   setGrants(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>

@@ -73,7 +73,12 @@ export interface PairView {
   readonly alias: string
   readonly fingerprint: string
   readonly endpoints: readonly ConnectionEndpoint[]
+  /** Epoch ms of the last verified (sealed/auth) contact with this exact peer. */
   readonly lastSeen?: number
+  /** True only when the last verified contact is < 90 s old and the last probe succeeded. */
+  readonly online?: boolean
+  /** Why the last verified probe failed. */
+  readonly lastError?: string
   readonly reachability?: Readonly<Record<string, boolean>>
   /** Transport the last outbound call succeeded on. */
   readonly activeTransport?: ConnectionTransport
@@ -89,6 +94,10 @@ interface PairMeta {
   endpoints: ConnectionEndpoint[]
   createdAt: number
   lastSeen?: number
+  online?: boolean
+  lastError?: string
+  /** Consecutive failed verified probes; two mark the pair offline. */
+  probeFailures?: number
   reachability?: Record<string, boolean>
   activeTransport?: ConnectionTransport
   rekeyedAt?: number
@@ -582,16 +591,52 @@ export class PairStore {
     return view
   }
 
-  /** Update last-seen and reachability metadata without touching credentials. */
+  /**
+   * Record one *verified* contact: a sealed or authenticated response from the
+   * exact paired peer. This is the only path that advances `lastSeen`; local
+   * activity, the Host's own heartbeat, and an unauthenticated same-host ping
+   * must never make a dead device look online.
+   * @param deviceId - the peer that answered.
+   * @param at - contact time; defaults to now.
+   */
+  async recordVerifiedContact(deviceId: string, at: number = this.now()): Promise<void> {
+    await this.mutate((document) => {
+      const meta = document.meta[deviceId]
+      if (meta === undefined) return
+      meta.lastSeen = at
+      meta.online = true
+      meta.probeFailures = 0
+      delete meta.lastError
+    })
+  }
+
+  /**
+   * Record one failed verified probe. One failure keeps the previous online
+   * flag (transient blips); two consecutive failures mark the pair offline.
+   * @param deviceId - the peer that failed.
+   * @param error - short reason for the device row.
+   */
+  async recordProbeFailure(deviceId: string, error: string): Promise<void> {
+    await this.mutate((document) => {
+      const meta = document.meta[deviceId]
+      if (meta === undefined) return
+      const failures = (meta.probeFailures ?? 0) + 1
+      meta.probeFailures = failures
+      meta.lastError = error
+      if (failures >= 2) meta.online = false
+    })
+  }
+
+  /**
+   * Update per-endpoint reachability without touching `lastSeen`. Kept for
+   * transport diagnostics; reachability alone is not proof the peer is alive.
+   * @param deviceId - the paired peer.
+   * @param reachability - per-URL result of the last verified probe.
+   */
   async recordSeen(deviceId: string, reachability?: Readonly<Record<string, boolean>>): Promise<void> {
     await this.mutate((document) => {
       const meta = document.meta[deviceId]
       if (meta === undefined) return
-      // Last-seen advances only while at least one endpoint answers; an
-      // unreachable peer keeps its previous timestamp instead of pretending
-      // to be fresh.
-      const reachable = reachability === undefined ? true : Object.values(reachability).some(Boolean)
-      if (reachable) meta.lastSeen = this.now()
       if (reachability !== undefined) meta.reachability = { ...reachability }
     })
   }
@@ -850,10 +895,22 @@ export class PairStore {
       endpoints: meta?.endpoints ?? endpoints,
       createdAt: meta?.createdAt ?? 0,
       ...(meta?.lastSeen === undefined ? {} : { lastSeen: meta.lastSeen }),
+      ...(meta?.lastError === undefined ? {} : { lastError: meta.lastError }),
+      // Online is derived, never persisted as a bare claim: the last verified
+      // contact must be fresh *and* the last probe must have succeeded.
+      ...(this.isOnline(meta) ? { online: true } : { online: false }),
       ...(meta?.reachability === undefined ? {} : { reachability: meta.reachability }),
       ...(meta?.activeTransport === undefined ? {} : { activeTransport: meta.activeTransport }),
       ...(meta?.rekeyedAt === undefined ? {} : { rekeyedAt: meta.rekeyedAt }),
     }
+  }
+
+  /** Freshness window for the green dot; a verified contact older than this is stale. */
+  private static readonly ONLINE_TTL_MS = 90_000
+
+  private isOnline(meta: PairMeta | undefined): boolean {
+    if (meta === undefined || meta.online !== true || meta.lastSeen === undefined) return false
+    return this.now() - meta.lastSeen < PairStore.ONLINE_TTL_MS
   }
 
   private readEntryFile(deviceId: string): {

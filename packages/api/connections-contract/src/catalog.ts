@@ -32,6 +32,16 @@ export const CONNECTIONS_CATALOG = {
   /** Pair liveness words. */
   online: 'Online',
   offline: 'Offline',
+  /** One-time sync setup. */
+  setupTitle: 'Set up sync',
+  setupAdoptTheirs: "Use that device's settings here",
+  setupSendMine: "Send this device's settings",
+  setupMerge: 'Merge',
+  setupNotNow: 'Not now',
+  setupNeeded: 'Set up sync with {device}',
+  setupWaiting: 'Waiting for {device}',
+  setupDone: 'Sync set up',
+  setupPeerPending: 'Waiting for {device} to receive the setup',
   /** Transport names used in rows, logs, and CLI output. */
   transportTailnetDns: 'Tailscale MagicDNS',
   transportTailnetIp: 'Tailscale IP',
@@ -92,6 +102,14 @@ export const SYNC_MODE_LABELS: Readonly<Record<ConnectionsSyncMode, string>> = {
   send: CONNECTIONS_CATALOG.syncModeSend,
   receive: CONNECTIONS_CATALOG.syncModeReceive,
   both: CONNECTIONS_CATALOG.syncModeBoth,
+}
+
+
+/** One-time setup strategy names, keyed by the wire strategy. */
+export const SYNC_SETUP_LABELS: Readonly<Record<'adopt-theirs' | 'send-mine' | 'merge', string>> = {
+  'adopt-theirs': CONNECTIONS_CATALOG.setupAdoptTheirs,
+  'send-mine': CONNECTIONS_CATALOG.setupSendMine,
+  merge: CONNECTIONS_CATALOG.setupMerge,
 }
 
 /** Whether a URL hostname is an IP literal (as opposed to a MagicDNS name). */

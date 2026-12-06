@@ -51,6 +51,25 @@ export type SyncMode = 'off' | 'send' | 'receive' | 'both'
 /** All four modes, in toggle order. */
 export const SYNC_MODES: readonly SyncMode[] = ['off', 'send', 'receive', 'both']
 
+/** Which side becomes the baseline when sync is first turned on. */
+export type SetupStrategy = 'adopt-theirs' | 'send-mine' | 'merge'
+
+/** Valid setup strategies. */
+export const SETUP_STRATEGIES: readonly SetupStrategy[] = ['adopt-theirs', 'send-mine', 'merge']
+
+/** State of one pair's one-time setup run (reported in status). */
+export interface SetupRun {
+  readonly strategy: SetupStrategy
+  readonly categories: readonly SyncCategoryId[]
+  readonly phase: 'running' | 'done' | 'error'
+  readonly peerPending: boolean
+  readonly startedAt: number
+  readonly finishedAt?: number
+  readonly applied?: number
+  readonly pushed?: number
+  readonly lastError?: string
+}
+
 /** Version vector `{deviceId: counter}`; absent devices are 0. */
 export type VersionVector = Readonly<Record<string, number>>
 
@@ -161,6 +180,12 @@ export interface SyncPullValue {
 export interface SyncPushRequest {
   readonly category: SyncCategoryId
   readonly items: readonly SyncWireItem[]
+  /**
+   * One-time baseline adoption: the receiver applies every item without
+   * opening a conflict and records it as the common ancestor. Only sent for an
+   * operator-approved `send-mine` setup after the sealed control message.
+   */
+  readonly baseline?: boolean
 }
 
 /** One push outcome row. */
@@ -205,6 +230,8 @@ export interface SyncConflict {
   readonly baseHash?: string
   /** Bounded field-level differences of the normalized values. */
   readonly diff?: readonly SyncFieldDiff[]
+  /** One-line human summary, e.g. `default model: kilo/a (here) vs opencode/b (device)`. */
+  readonly summary?: string
   readonly at: number
 }
 
@@ -282,6 +309,10 @@ export interface SyncPairState {
   peerModes?: Record<SyncCategoryId, SyncMode>
   /** Epoch milliseconds of the last peer manifest. */
   peerModesAt?: number
+  /** True once a one-time baseline setup completed for this pair. */
+  setupComplete?: boolean
+  /** A sealed peer setup control message still has to be delivered. */
+  setupPending?: { readonly strategy: SetupStrategy; readonly categories: readonly SyncCategoryId[]; readonly at: number }
   /** Item key (`<category>:<itemId>`) to metadata. */
   items: Record<string, SyncItemMeta>
   conflicts: SyncConflict[]
@@ -379,6 +410,10 @@ export interface SyncPairStatus {
   readonly pending: number
   readonly runState?: SyncRunState
   readonly lastSyncAt?: number
+  /** Every category is off and no item baseline exists yet. */
+  readonly setupNeeded?: boolean
+  /** Last (or running) one-time setup. */
+  readonly setup?: SetupRun
 }
 
 /** Public status payload. */
