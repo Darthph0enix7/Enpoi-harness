@@ -272,8 +272,12 @@ describe('two-host selective sync over sealed plain HTTP', () => {
     expect(keyOf(b)).toBeUndefined()
 
     a.credentials.records.set('llm-pi-ai/kilo', { kind: 'api-key', key: 'sk-live-test' })
-    await enable(a, bid, ['provider-keys'], true)
+    // Enable the receiver first and let its scheduled mode run settle, so the
+    // key provably travels as A's push (B pulling it on its own run is valid
+    // behaviour but not what this step asserts).
     await enable(b, aid, ['provider-keys'], true)
+    await new Promise(resolve => setTimeout(resolve, 100))
+    await enable(a, bid, ['provider-keys'], true)
     await a.engine.syncNow()
     expect(keyOf(b)).toBe('sk-live-test')
     // Mock provider call: the transferred key is usable as a bearer credential.
