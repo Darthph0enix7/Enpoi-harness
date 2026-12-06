@@ -247,7 +247,7 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
           </>}
       </div>
 
-      {(conflicts.length > 0 || pending.length > 0) && <Attention {...props} busy={busy} />}
+      {(conflicts.length > 0 || pending.length > 0) && <Attention {...props} busy={disabled} />}
 
       <ul className={css.categories} aria-label={t('syncMatrix')}>
         {CATEGORIES.map(category => <CategoryRow key={category} t={t} category={category} syncPair={syncPair}
@@ -317,31 +317,38 @@ function Attention(props: AttentionProps) {
   return <section className={css.attention} aria-label={t('needsAttention')}>
     <p className={css.attentionTitle}>{t('needsAttention')}</p>
     <ul className={css.attentionList}>
-      {shown.map(row => row.kind === 'conflict'
-        ? <li key={row.item.id} className={css.attentionRow}>
+      {shown.map((row) => {
+        const working = props.sync.working[row.item.id]
+        const error = props.sync.itemErrors[row.item.id]
+        const off = busy || working !== undefined
+        const action = (label: string, key: string, run: () => void) => <Button variant="ghost" size="sm" disabled={off}
+          aria-busy={working === key ? 'true' : undefined} onClick={run}>
+          {working === key && <span className={css.spinner} aria-hidden="true" />}{label}
+        </Button>
+        const detail = row.kind === 'conflict'
+          ? `${t(CATEGORY_LABEL[row.item.category])} · ${row.item.summary ?? diffSummary(row.item) ?? t('conflictDiffers', { device: pair.name })}`
+          : `${t(CATEGORY_LABEL[row.item.category])} · ${t('deletedOn', { device: pair.name })}`
+        return <li key={row.item.id} className={css.attentionRow} data-working={working === undefined ? undefined : 'true'}>
           <div className={css.attentionMain}>
             <span className={css.attentionName}>{row.item.itemId}</span>
-            <span className={css.attentionDetail}>
-              {t(CATEGORY_LABEL[row.item.category])} · {row.item.summary ?? diffSummary(row.item) ?? t('conflictDiffers', { device: pair.name })}
-            </span>
+            <span className={css.attentionDetail}>{working !== undefined ? t('applying') : detail}</span>
+            {error !== undefined && <span className={css.error} role="alert">{error}</span>}
           </div>
           <div className={css.attentionActions}>
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => { props.resolve(pair.deviceId, row.item.id, 'mine') }}>{t('syncKeepMine')}</Button>
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => { props.resolve(pair.deviceId, row.item.id, 'theirs') }}>{t('syncTakeTheirs')}</Button>
-            {KEEP_BOTH.has(row.item.category) && <Button variant="ghost" size="sm" disabled={busy}
-              onClick={() => { props.resolve(pair.deviceId, row.item.id, 'both') }}>{t('syncKeepBoth')}</Button>}
+            {row.kind === 'conflict'
+              ? <>
+                {action(t('syncKeepMine'), 'mine', () => { props.resolve(pair.deviceId, row.item.id, 'mine') })}
+                {action(t('syncTakeTheirs'), 'theirs', () => { props.resolve(pair.deviceId, row.item.id, 'theirs') })}
+                {KEEP_BOTH.has(row.item.category)
+                  && action(t('syncKeepBoth'), 'both', () => { props.resolve(pair.deviceId, row.item.id, 'both') })}
+              </>
+              : <>
+                {action(t('deleteHere'), 'apply', () => { props.applyDeletion(pair.deviceId, row.item.id) })}
+                {action(t('syncKeep'), 'keep', () => { props.keepDeletion(pair.deviceId, row.item.id) })}
+              </>}
           </div>
         </li>
-        : <li key={row.item.id} className={css.attentionRow}>
-          <div className={css.attentionMain}>
-            <span className={css.attentionName}>{row.item.itemId}</span>
-            <span className={css.attentionDetail}>{t(CATEGORY_LABEL[row.item.category])} · {t('deletedOn', { device: pair.name })}</span>
-          </div>
-          <div className={css.attentionActions}>
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => { props.applyDeletion(pair.deviceId, row.item.id) }}>{t('deleteHere')}</Button>
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => { props.keepDeletion(pair.deviceId, row.item.id) }}>{t('syncKeep')}</Button>
-          </div>
-        </li>)}
+      })}
     </ul>
     {rows.length > ATTENTION_PREVIEW && <Button variant="ghost" size="sm" onClick={() => { setAll(value => !value) }}>
       {all ? t('showLess') : t('showAll', { count: String(rows.length) })}

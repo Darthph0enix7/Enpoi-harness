@@ -604,3 +604,11 @@
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
 }
+
+.attentionRow[data-working='true'] .attentionName {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.attentionActions :global(button) {
+  gap: 4px;
+}

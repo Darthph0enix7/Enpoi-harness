@@ -547,7 +547,10 @@ export class ConnectionsSyncEngine {
     })
     // Push the merged+bumped vector now so the peer clears its mirror row.
     // A failure here must not undo the local resolution: the next sync retries.
-    await this.serialize(deviceId, async () => { await this.pushTo(deviceId).catch(() => {}) })
+    // Fire-and-forget: an offline or slow peer must never hold the resolve
+    // call open (that froze the UI on every conflict button). The next sync
+    // carries the bumped vector if this push fails.
+    void this.serialize(deviceId, async () => { await this.pushTo(deviceId).catch(() => {}) }).catch(() => {})
   }
 
   /** Apply one pending deletion. */

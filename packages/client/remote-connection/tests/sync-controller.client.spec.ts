@@ -80,7 +80,9 @@ describe('ConnectionsSyncController', () => {
       'sync.resolve': async () => ({ ok: false, error: { code: 'settings/conflict', message: 'boom' } }) as never,
     }))
     await controller.resolve('b', 'conflict-1', 'theirs')
-    expect(controller.store.getSnapshot().notice).toContain('boom')
+    // The failure lands on that conflict's row; the row is actionable again.
+    expect(controller.store.getSnapshot().itemErrors['conflict-1']).toContain('boom')
+    expect(controller.store.getSnapshot().working['conflict-1']).toBeUndefined()
     expect(controller.store.getSnapshot().busy).toBe(false)
     controller.dispose()
   })

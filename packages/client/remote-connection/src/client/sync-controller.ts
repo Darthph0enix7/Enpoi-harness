@@ -52,6 +52,10 @@ export interface ConnectionsSyncState {
   phase: 'loading' | 'ready' | 'error'
   busy: boolean
   notice: string | null
+  /** Per-item actions in flight (conflict/deletion id → what was pressed). */
+  working: Readonly<Record<string, string>>
+  /** Per-item failures shown on that row only. */
+  itemErrors: Readonly<Record<string, string>>
 }
 
 /** Registration-side face injected into the slot. */
@@ -77,6 +81,7 @@ export interface ConnectionsSyncFace {
 export class ConnectionsSyncController {
   readonly store = createSnapshotStore<ConnectionsSyncState>({
     status: null, conflicts: [], pending: [], pins: [], log: [], report: null, phase: 'loading', busy: false, notice: null,
+    working: {}, itemErrors: {},
   })
   private timer: ReturnType<typeof setTimeout> | undefined
   private live = true
@@ -249,11 +254,51 @@ export class ConnectionsSyncController {
   }
 
   async resolve(deviceId: string, id: string, choice: 'mine' | 'theirs' | 'both'): Promise<void> {
-    await this.write(() => this.api['sync.resolve']({ deviceId, id, choice }), `conflict ${choice}`, 'Could not resolve')
+    await this.itemAction(id, choice, () => this.api['sync.resolve']({ deviceId, id, choice }))
   }
 
   async applyDeletion(deviceId: string, id: string): Promise<void> {
-    await this.write(() => this.api['sync.applyDeletion']({ deviceId, id }), 'deletion applied', 'Could not apply deletion')
+    await this.itemAction(id, 'apply', () => this.api['sync.applyDeletion']({ deviceId, id }))
+  }
+
+  /**
+   * One row's action: only that row shows a spinner, the others stay usable,
+   * a success removes the row at once, a failure (or 30 s without an answer)
+   * shows on that row and leaves it actionable again.
+   */
+  private async itemAction(id: string, label: string, run: () => Promise<RemoteResult<ConnectionsSyncStatus>>): Promise<void> {
+    if (this.store.getSnapshot().working[id] !== undefined) return
+    this.store.update((state) => {
+      state.working = { ...state.working, [id]: label }
+      state.itemErrors = Object.fromEntries(Object.entries(state.itemErrors).filter(([key]) => key !== id))
+    })
+    const finish = (error?: string): void => {
+      if (!this.live) return
+      this.store.update((state) => {
+        state.working = Object.fromEntries(Object.entries(state.working).filter(([key]) => key !== id))
+        if (error === undefined) {
+          state.conflicts = state.conflicts.filter(item => item.id !== id)
+          state.pending = state.pending.filter(item => item.id !== id)
+        } else {
+          state.itemErrors = { ...state.itemErrors, [id]: error }
+        }
+      })
+    }
+    try {
+      const result = await Promise.race([
+        run(),
+        new Promise<never>((_, reject) => { setTimeout(() => { reject(new Error('No answer from this device after 30 s')) }, 30_000) }),
+      ])
+      if (result.ok) {
+        if (this.live) this.store.update((state) => { state.status = result.value })
+        finish()
+      } else {
+        finish(errorText(result.error))
+      }
+    } catch (error) {
+      finish(errorText(error))
+    }
+    void this.load()
   }
 
   async setup(deviceId: string, strategy: ConnectionsSyncSetupStrategy): Promise<void> {
@@ -266,7 +311,7 @@ export class ConnectionsSyncController {
   }
 
   async keepDeletion(deviceId: string, id: string): Promise<void> {
-    await this.write(() => this.api['sync.keepDeletion']({ deviceId, id }), 'kept and pinned', 'Could not keep item')
+    await this.itemAction(id, 'keep', () => this.api['sync.keepDeletion']({ deviceId, id }))
   }
 }
 

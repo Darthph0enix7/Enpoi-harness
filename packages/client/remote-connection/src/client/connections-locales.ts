@@ -182,6 +182,7 @@ export const en = {
   waitingFor: 'Waiting for {device} to accept',
   waitingHint: 'Accept the request on that device. Check that it shows {fingerprint}.',
   cancelWaiting: 'Stop waiting',
+  applying: 'Applying…',
 }
 
 /** Key authority for the panel. */

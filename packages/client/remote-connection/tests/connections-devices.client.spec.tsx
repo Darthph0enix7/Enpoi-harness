@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** The Devices card: collapsible per-device rows owning their own sync, the pair dialog, and the QR preview layering. */
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
@@ -61,7 +61,7 @@ function setup(opts: SetupOptions = {}) {
   const sync = createSnapshotStore<ConnectionsSyncState>({
     status: { deviceId: 'server', pairs: opts.sync ?? [syncPair()], pins: [], log: [] },
     conflicts: opts.conflicts ?? [], pending: [], pins: [], log: [], report: null,
-    phase: 'ready', busy: false, notice: null,
+    phase: 'ready', busy: false, notice: null, working: {}, itemErrors: {},
   })
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
@@ -128,6 +128,20 @@ describe('Devices card', () => {
     expect(region.textContent).toContain('default model: kilo/a (here) vs opencode/b (mainpc)')
     fireEvent.click(within(region).getByRole('button', { name: en.syncTakeTheirs }))
     expect(actions.resolve).toHaveBeenCalledWith('mainpc', 'c1', 'theirs')
+  })
+
+  it('busies only the pressed conflict row and keeps the others actionable', () => {
+    const make = (id: string, itemId: string) => ({
+      id, category: 'providers', itemId, deviceId: 'mainpc', mine: 'a', theirs: 'b', mineVector: {}, theirsVector: {}, at: 1,
+    }) as ConnectionsSyncConflict
+    const { sync } = setup({ conflicts: [make('c1', 'kilo'), make('c2', 'openrouter')] })
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    act(() => { sync.update((state) => { state.working = { c1: 'theirs' }; state.itemErrors = { c2: 'peer refused' } }) })
+    const rows = within(screen.getByRole('region', { name: en.needsAttention })).getAllByRole('listitem')
+    expect(rows[0]?.textContent).toContain(en.applying)
+    expect(within(rows[0] as HTMLElement).getAllByRole('button').every(b => (b as HTMLButtonElement).disabled)).toBe(true)
+    expect(within(rows[1] as HTMLElement).getAllByRole('button').every(b => !(b as HTMLButtonElement).disabled)).toBe(true)
+    expect(within(rows[1] as HTMLElement).getByRole('alert').textContent).toBe('peer refused')
   })
 
   it('opens the pair dialog and shows the waiting state after a join', () => {
