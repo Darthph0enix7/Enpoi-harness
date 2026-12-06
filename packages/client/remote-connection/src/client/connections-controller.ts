@@ -346,8 +346,12 @@ export class ConnectionsPairsController {
 
   private async rekeyNow(deviceId: string): Promise<void> {
     await this.run(async () => {
-      await this.call('connections.pairs/rekey', { deviceId })
-      this.setNotice('Key rotated and sent to the peer.', 'success')
+      const value = await this.call<{ notified: boolean; message?: string }>('connections.pairs/rekey', { deviceId })
+      if (value.notified === false) {
+        this.setNotice(value.message ?? 'The peer did not confirm the re-key; the keys were not changed.', 'error')
+      } else {
+        this.setNotice(value.message ?? 'Key rotated and sent to the peer.', 'success')
+      }
       await this.refresh()
     })
   }

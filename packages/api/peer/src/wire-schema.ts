@@ -374,6 +374,25 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
     ],
   },
   {
+    method: 'peer.syncResolve',
+    mode: 'unary',
+    request: [
+      { name: 'conflictId', type: 'string' },
+      { name: 'category', type: 'string' },
+      { name: 'itemId', type: 'string' },
+      { name: 'hash', type: 'string' },
+      { name: 'vector', type: 'Record<string, number>' },
+      { name: 'decidedAt', type: 'number' },
+      { name: 'decidedBy', type: 'string' },
+      { name: 'peerId', type: 'string' },
+      { name: 'value', type: 'unknown', optional: true },
+      { name: 'sealed', type: 'object', optional: true },
+    ],
+    response: [
+      { name: 'ok', type: 'boolean' },
+    ],
+  },
+  {
     method: 'peer.answer',
     mode: 'unary',
     request: [

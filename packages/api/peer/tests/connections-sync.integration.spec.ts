@@ -182,7 +182,8 @@ async function startHost(host: Host, bind: string, port: number): Promise<void> 
           const request = args as { category: string; items: Array<Record<string, unknown>> }
           host.pushes.push(request)
           value = await host.engine.servePush(caller, request as never)
-        } else { respond(res, 404, {}); return }
+        } else if (method === 'syncResolve') value = await host.engine.serveResolve(caller, args as never)
+        else { respond(res, 404, {}); return }
         if (method === 'syncManifest' && host.compatOverride !== undefined) {
           value = { ...(value as Record<string, unknown>), compat: host.compatOverride }
         }

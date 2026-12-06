@@ -243,6 +243,48 @@ export interface SyncConflict {
   readonly at: number
 }
 
+/**
+ * One conflict resolution decision shared by both paired devices.
+ *
+ * `conflictId` is deterministic on both sides (sorted device ids + category +
+ * item id + sorted value hashes), so a decision made before the peer ever saw
+ * the conflict can still clear the mirror row. `vector` already dominates both
+ * conflicting vectors and is bumped once, so a later ordinary edit on either
+ * device syncs as a plain change.
+ */
+export interface SyncResolution {
+  readonly conflictId: string
+  readonly category: SyncCategoryId
+  readonly itemId: string
+  readonly hash: string
+  readonly vector: VersionVector
+  readonly decidedAt: number
+  readonly decidedBy: string
+  /** The other device of the shared decision. */
+  readonly peerId: string
+  /** The chosen value; omitted for sealed key material. */
+  readonly value?: SyncJson
+  /** Nested AEAD of the chosen value when the category carries key material. */
+  readonly sealed?: SealedValue
+}
+
+/** One applied resolution retained to stop a matching conflict reopening. */
+export interface SyncResolutionRecord {
+  readonly conflictId: string
+  readonly category: SyncCategoryId
+  readonly itemId: string
+  readonly hash: string
+  readonly vector: VersionVector
+  readonly decidedAt: number
+  readonly decidedBy: string
+  readonly at: number
+}
+
+/** `syncResolve` response. */
+export interface SyncResolveValue {
+  readonly ok: boolean
+}
+
 /** One pending deletion awaiting Apply/Keep. */
 export interface SyncPendingDeletion {
   readonly id: string
@@ -345,6 +387,10 @@ export interface SyncPairState {
   items: Record<string, SyncItemMeta>
   conflicts: SyncConflict[]
   pending: SyncPendingDeletion[]
+  /** Applied shared decisions keyed by the deterministic conflict id. */
+  resolved?: Record<string, SyncResolutionRecord>
+  /** Decisions still to deliver; retried on the next run when the peer was offline. */
+  pendingResolutions?: SyncResolution[]
   lastSyncAt?: number
 }
 

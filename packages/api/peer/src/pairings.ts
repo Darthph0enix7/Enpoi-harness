@@ -709,6 +709,10 @@ const PAIRING_KEYS: ReadonlySet<string> = new Set([
   'inboundToken',
   'tokenHash',
   'outboundToken',
+  'previousTokenHash',
+  'previousSealKey',
+  'previousOutboundToken',
+  'previousExpiresAt',
   'insecure',
   'runawayCeiling',
   'allowModelChange',
@@ -780,6 +784,16 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
   const inboundToken = optionalString(value, 'inboundToken', subject)
   const explicitTokenHash = optionalString(value, 'tokenHash', subject)
   const outboundToken = optionalString(value, 'outboundToken', subject)
+  const previousTokenHash = optionalString(value, 'previousTokenHash', subject)
+  const previousSealKey = optionalString(value, 'previousSealKey', subject)
+  const previousOutboundToken = optionalString(value, 'previousOutboundToken', subject)
+  const previousExpiresAt = optionalPositiveInteger(value, 'previousExpiresAt', subject)
+  if (previousTokenHash !== undefined && !isValidTokenHash(previousTokenHash)) {
+    throw new PeerConfigError(`${subject}: previousTokenHash must be scrypt$<salt>$<hash> or sha256$<hex>`)
+  }
+  if (previousSealKey !== undefined && !/^[A-Za-z0-9_-]{43}$/u.test(previousSealKey)) {
+    throw new PeerConfigError(`${subject}: previousSealKey must be 32-byte base64url`)
+  }
   const insecure = optionalBoolean(value, 'insecure', subject)
   if (inboundToken !== undefined && explicitTokenHash !== undefined) {
     throw new PeerConfigError(`${subject}: declare either inboundToken or tokenHash, not both`)
@@ -846,6 +860,10 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
     ...(sealKey === undefined ? {} : { sealKey }),
     ...(tokenHash === undefined ? {} : { tokenHash }),
     ...(outboundToken === undefined ? {} : { outboundToken }),
+    ...(previousTokenHash === undefined ? {} : { previousTokenHash }),
+    ...(previousSealKey === undefined ? {} : { previousSealKey }),
+    ...(previousOutboundToken === undefined ? {} : { previousOutboundToken }),
+    ...(previousExpiresAt === undefined ? {} : { previousExpiresAt }),
     ...(insecure === true ? { insecure: true } : {}),
     ...(runawayCeiling === undefined ? {} : { runawayCeiling }),
     ...(allowModelChange === undefined ? {} : { allowModelChange }),

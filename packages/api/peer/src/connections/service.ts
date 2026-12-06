@@ -48,6 +48,8 @@ import type {
   SyncPullValue,
   SyncPushRequest,
   SyncPushValue,
+  SyncResolution,
+  SyncResolveValue,
 } from './sync/types.ts'
 
 /** Service config for the connections plugin. */
@@ -294,6 +296,9 @@ export class ConnectionsService extends TypertRemoteService {
       .probe(pair, identity.deviceId, secret.sealKey)
     if (result.ok) {
       await this.store.recordVerifiedContact(deviceId)
+      // A probe answered through the grace set means a re-key half-applied;
+      // re-send the stored decision so the peer also switches.
+      void this.store.retryPendingRekey(deviceId).catch(() => {})
     } else {
       await this.store.recordProbeFailure(deviceId, result.error ?? 'unreachable')
     }
@@ -469,7 +474,7 @@ export class ConnectionsService extends TypertRemoteService {
    * be reached keeps failing closed until the operator re-pairs.
    */
   @Remote('rekey')
-  async rekey(request: { deviceId: string }): Promise<{ pair: ConnectionsPairView; notified: boolean }> {
+  async rekey(request: { deviceId: string }): Promise<{ pair: ConnectionsPairView; notified: boolean; message: string }> {
     this.assertRemoteAllowed()
     const entry = this.store.secretFor(request.deviceId)
     if (entry === undefined) throw new RemoteError('gateway/bad-request', 'device is not paired', {})
@@ -484,10 +489,22 @@ export class ConnectionsService extends TypertRemoteService {
     } catch {
       notified = false
     }
-    await this.store.rewriteSecrets(request.deviceId, newSecrets)
     const view = this.store.listPairs().find(pair => pair.deviceId === request.deviceId)
     if (view === undefined) throw new RemoteError('gateway/internal', 'pair disappeared after re-key', {})
-    return { pair: toView(view), notified }
+    // Two-phase: switch locally only after the peer acknowledged storing the
+    // new set. A peer that is offline keeps the old keys valid and nothing
+    // changes on this side either.
+    if (!notified) {
+      return {
+        pair: toView(view),
+        notified: false,
+        message: `Could not reach ${view.name}; the keys were not changed. Try again when it is online.`,
+      }
+    }
+    await this.store.rewriteSecrets(request.deviceId, newSecrets, { keepPrevious: true })
+    const updated = this.store.listPairs().find(pair => pair.deviceId === request.deviceId)
+    if (updated === undefined) throw new RemoteError('gateway/internal', 'pair disappeared after re-key', {})
+    return { pair: toView(updated), notified: true, message: 'Key rotated and sent to the peer.' }
   }
 
   /**
@@ -533,6 +550,11 @@ export class ConnectionsService extends TypertRemoteService {
   /** Peer gate: `sync.push`. */
   serveSyncPush(callerDeviceId: string, request: SyncPushRequest): Promise<SyncPushValue> {
     return this.sync.servePush(callerDeviceId, request)
+  }
+
+  /** Peer gate: `sync.resolve` — one shared conflict decision. */
+  serveSyncResolve(callerDeviceId: string, resolution: SyncResolution): Promise<SyncResolveValue> {
+    return this.sync.serveResolve(callerDeviceId, resolution)
   }
 
   private async notifyEndpoints(view: PairView, _sealKey: string): Promise<boolean> {
@@ -811,7 +833,13 @@ export class ConnectionsService extends TypertRemoteService {
     const raw = await readJson(req)
     const envelope = raw as Parameters<typeof open>[1]
     const aad = requestAad(req.method ?? 'POST', req.url ?? '', pairId)
-    const plaintext = open(secret.sealKey, envelope, aad)
+    // Try the current key, then the unexpired grace key left by a half-applied
+    // re-key, so the peer's acknowledgement path keeps working.
+    let plaintext: Buffer | undefined
+    for (const key of this.store.sealKeysForOpening(pairId)) {
+      try { plaintext = open(key, envelope, aad); break } catch { /* try the next key */ }
+    }
+    if (plaintext === undefined) { respond(res, 400, { ok: false }); return }
     if (!this.replay.accept(`${pairId}:${suffix}`, envelope.nonce, envelope.ts)) {
       respond(res, 409, { ok: false, error: 'sealed request replayed or expired' }); return
     }
@@ -849,11 +877,15 @@ export class ConnectionsService extends TypertRemoteService {
       // bearer is what we must accept, its inbound bearer is what we present.
       // Storing them unswapped left both sides presenting the same token and
       // each rejecting the other ("peer authentication failed" after re-key).
-      await this.store.rewriteSecrets(pairId, {
+      // The old set is retained for the grace window; the explicit ack tells
+      // the initiator it may switch.
+      const result = await this.store.applyIncomingRekey(pairId, {
         sealKey: value.sealKey,
-        outboundToken: value.inboundToken,
-        inboundToken: value.outboundToken,
+        outboundToken: value.outboundToken,
+        inboundToken: value.inboundToken,
       })
+      respond(res, 200, { ok: true, ack: result.ack })
+      return
     }
     respond(res, 200, { ok: true })
   }

@@ -38,12 +38,18 @@ import {
   uniqueAlias,
   type DeviceIdentity,
 } from './identity.ts'
-import { hashPairingToken, parsePairingsDocument } from '../pairings.ts'
+import { hashPairingToken, parsePairingsDocument, verifyPairingToken } from '../pairings.ts'
 import { DeviceTransport } from './device-transport.ts'
 import type { SyncCompatDescriptor } from './sync/formats.ts'
 
 /** Persistent invite lifetime cannot exceed ten minutes. */
 export const MAX_INVITE_TTL_MS = INVITE_TTL_MS
+/**
+ * How long both sides keep accepting the pre-re-key secret set. A re-key is
+ * two-phase but a lost acknowledgement must not strand a pair; inside this
+ * window the old inbound bearer and seal key still open requests.
+ */
+export const REKEY_GRACE_MS = 24 * 60 * 60 * 1000
 /**
  * Historical pending-join cap. Pending joins now expire with their invite
  * ({@link InvitePayload.expiresAt}), which is the only TTL an operator sees;
@@ -110,6 +116,11 @@ interface PairMeta {
   generation?: string
   /** The peer's last compatibility descriptor. */
   peerCompat?: SyncCompatDescriptor
+  /**
+   * Re-key payload to re-send (in this side's point of view) if a half-applied
+   * re-key left the peer on the old secrets. Cleared once the new set is used.
+   */
+  pendingRekey?: { readonly sealKey: string; readonly outboundToken: string; readonly inboundToken: string }
 }
 
 interface StoreDocument {
@@ -554,6 +565,162 @@ export class PairStore {
   }
 
   /**
+   * Inbound credential hashes this device should accept: the current one plus
+   * any unexpired `previous` hash retained for the re-key grace window.
+   * @param deviceId - the paired peer.
+   * @returns one or two hashes, current first.
+   */
+  inboundTokenHashes(deviceId: string): readonly string[] {
+    const entry = this.readEntryFile(deviceId)
+    if (entry === undefined || entry.tokenHash === undefined) return []
+    const hashes = [entry.tokenHash]
+    const previous = this.previousOf(entry)
+    if (previous !== undefined) hashes.push(previous.tokenHash)
+    return hashes
+  }
+
+  /** Seal keys that may open an inbound request (current, then grace). */
+  sealKeysForOpening(deviceId: string): readonly string[] {
+    const entry = this.readEntryFile(deviceId)
+    if (entry === undefined || entry.sealKey === undefined) return []
+    const keys = [entry.sealKey]
+    const previous = this.previousOf(entry)
+    if (previous !== undefined && previous.sealKey !== entry.sealKey) keys.push(previous.sealKey)
+    return keys
+  }
+
+  /** Outbound credentials to try: current first, then an unexpired previous. */
+  outboundCredentials(deviceId: string): readonly {
+    readonly sealKey: string
+    readonly outboundToken: string
+    readonly current: boolean
+  }[] {
+    const entry = this.readEntryFile(deviceId)
+    if (entry === undefined || entry.sealKey === undefined || entry.outboundToken === undefined) return []
+    const credentials = [{ sealKey: entry.sealKey, outboundToken: entry.outboundToken, current: true }]
+    const previous = this.previousOf(entry)
+    if (previous !== undefined && previous.outboundToken !== entry.outboundToken) {
+      credentials.push({ sealKey: previous.sealKey, outboundToken: previous.outboundToken, current: false })
+    }
+    return credentials
+  }
+
+  /** The unexpired previous secret set retained after a re-key, if any. */
+  private previousOf(entry: {
+    previousSealKey?: string
+    previousTokenHash?: string
+    previousOutboundToken?: string
+    previousExpiresAt?: number
+  }): { sealKey: string; tokenHash: string; outboundToken: string } | undefined {
+    if (entry.previousSealKey === undefined || entry.previousTokenHash === undefined
+      || entry.previousOutboundToken === undefined || entry.previousExpiresAt === undefined) return undefined
+    if (entry.previousExpiresAt <= this.now()) return undefined
+    return {
+      sealKey: entry.previousSealKey,
+      tokenHash: entry.previousTokenHash,
+      outboundToken: entry.previousOutboundToken,
+    }
+  }
+
+  /**
+   * Drop the grace secret set once a call has succeeded with the new keys (or
+   * the window expired). Idempotent and cheap when no previous set exists.
+   * @param deviceId - the paired peer.
+   */
+  async clearPreviousRekey(deviceId: string, options: { readonly force?: boolean } = {}): Promise<void> {
+    const entry = this.readEntryFile(deviceId)
+    if (entry === undefined || entry.previousSealKey === undefined) return
+    if (options.force !== true && entry.previousExpiresAt !== undefined && entry.previousExpiresAt > this.now()) return
+    await this.dropPrevious(deviceId)
+  }
+
+  private async dropPrevious(deviceId: string): Promise<void> {
+    await this.mutate(async (document) => {
+      const meta = document.meta[deviceId]
+      if (meta !== undefined) Reflect.deleteProperty(meta, 'pendingRekey')
+      const raw = this.readPairDocument(deviceId)
+      const pairing = raw.pairings[0]
+      if (pairing === undefined) return
+      Reflect.deleteProperty(pairing, 'previousSealKey')
+      Reflect.deleteProperty(pairing, 'previousTokenHash')
+      Reflect.deleteProperty(pairing, 'previousOutboundToken')
+      Reflect.deleteProperty(pairing, 'previousExpiresAt')
+      await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+    })
+  }
+
+  /**
+   * Apply an incoming re-key from the peer. The payload is written from the
+   * sender's point of view (its outbound is our inbound), so the bearer fields
+   * are swapped. The old secret set is retained as `previous` for the grace
+   * window; repeating the same payload is a no-op.
+   * @param deviceId - the paired peer that sent the re-key.
+   * @param payload - the sender's new secret set.
+   * @param at - decision time; defaults to now.
+   * @returns whether the new set is stored.
+   */
+  async applyIncomingRekey(
+    deviceId: string,
+    payload: { readonly sealKey: string; readonly outboundToken: string; readonly inboundToken: string },
+    at: number = this.now(),
+  ): Promise<{ readonly ack: boolean }> {
+    if (typeof payload.sealKey !== 'string' || typeof payload.outboundToken !== 'string' || typeof payload.inboundToken !== 'string') {
+      return { ack: false }
+    }
+    const next = { sealKey: payload.sealKey, outboundToken: payload.inboundToken }
+    const entry = this.readEntryFile(deviceId)
+    // Same secrets twice is fine: compare the seal/outbound material and verify
+    // the inbound bearer against the stored hash (a hash is salted, so equality
+    // of two hashes would never hold for the same plaintext).
+    if (entry !== undefined && entry.sealKey === next.sealKey && entry.outboundToken === next.outboundToken
+      && entry.tokenHash !== undefined && verifyPairingToken(payload.outboundToken, entry.tokenHash)) {
+      return { ack: true }
+    }
+    await this.rewriteSecrets(deviceId, {
+      sealKey: next.sealKey,
+      outboundToken: next.outboundToken,
+      inboundToken: payload.outboundToken,
+    }, { keepPrevious: true, at })
+    // Remember how to re-send the decision to a peer whose acknowledgement was
+    // lost: this side's point of view swaps the sender's bearer fields back.
+    await this.mutate((document) => {
+      const meta = document.meta[deviceId]
+      if (meta === undefined) return
+      meta.pendingRekey = {
+        sealKey: payload.sealKey,
+        outboundToken: payload.inboundToken,
+        inboundToken: payload.outboundToken,
+      }
+    })
+    return { ack: true }
+  }
+
+  /**
+   * Re-send a half-applied re-key while the grace window is open, so both
+   * sides converge on the new secrets without a manual re-pair.
+   * @param deviceId - the paired peer that may still use the old set.
+   * @returns true when the peer acknowledged the stored secrets.
+   */
+  async retryPendingRekey(deviceId: string): Promise<boolean> {
+    const entry = this.readEntryFile(deviceId)
+    const previous = entry === undefined ? undefined : this.previousOf(entry)
+    if (previous === undefined) return false
+    const pending = this.loadDocument().meta[deviceId]?.pendingRekey
+    if (pending === undefined) return false
+    const view = this.listPairs().find(pair => pair.deviceId === deviceId)
+    if (view === undefined) return false
+    const ok = await this.postSealed(view, '/api/connections/pair/rekey', this.identity().deviceId, previous.sealKey, pending)
+    if (ok) {
+      await this.mutate((document) => {
+        const meta = document.meta[deviceId]
+        if (meta === undefined) return
+        Reflect.deleteProperty(meta, 'pendingRekey')
+      })
+    }
+    return ok
+  }
+
+  /**
    * Remove a pair locally immediately and notify the peer best effort.
    * @param deviceId - device to remove.
    * @returns whether a local entry existed.
@@ -828,23 +995,57 @@ export class PairStore {
 
   /**
    * Replace one pair's key material from an explicit secret set. Used by
-   * re-key after both sides agreed on the new nonce.
+   * re-key after both sides agreed on the new nonce. With `keepPrevious`, the
+   * old set is retained for the grace window so a half-applied re-key still
+   * authenticates.
    */
-  async rewriteSecrets(deviceId: string, secret: PairSecrets): Promise<void> {
+  async rewriteSecrets(
+    deviceId: string,
+    secret: PairSecrets,
+    options: { readonly keepPrevious?: boolean; readonly at?: number } = {},
+  ): Promise<void> {
     await this.mutate(async (document) => {
       const raw = this.readPairDocument(deviceId)
       const pairing = raw.pairings[0]
       if (pairing === undefined) throw new Error('device is not paired')
+      const nextSealKey = secret.sealKey
+      const nextTokenHash = hashPairingToken(secret.inboundToken)
+      const nextOutbound = secret.outboundToken
+      const old = {
+        sealKey: typeof pairing.sealKey === 'string' ? pairing.sealKey : undefined,
+        tokenHash: typeof pairing.tokenHash === 'string' ? pairing.tokenHash : undefined,
+        outboundToken: typeof pairing.outboundToken === 'string' ? pairing.outboundToken : undefined,
+      }
+      const changed = old.sealKey !== nextSealKey || old.tokenHash !== nextTokenHash || old.outboundToken !== nextOutbound
+      const previous = options.keepPrevious === true && changed
+        && old.sealKey !== undefined && old.tokenHash !== undefined && old.outboundToken !== undefined
+        ? {
+          previousSealKey: old.sealKey,
+          previousTokenHash: old.tokenHash,
+          previousOutboundToken: old.outboundToken,
+          previousExpiresAt: (options.at ?? this.now()) + REKEY_GRACE_MS,
+        }
+        : {}
+      if (options.keepPrevious !== true) {
+        Reflect.deleteProperty(pairing, 'previousSealKey')
+        Reflect.deleteProperty(pairing, 'previousTokenHash')
+        Reflect.deleteProperty(pairing, 'previousOutboundToken')
+        Reflect.deleteProperty(pairing, 'previousExpiresAt')
+      }
       raw.pairings = [{
         ...pairing,
-        sealKey: secret.sealKey,
-        tokenHash: hashPairingToken(secret.inboundToken),
-        outboundToken: secret.outboundToken,
+        sealKey: nextSealKey,
+        tokenHash: nextTokenHash,
+        outboundToken: nextOutbound,
+        ...previous,
       }]
       await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
       const meta = document.meta[deviceId]
       if (meta !== undefined) meta.rekeyedAt = this.now()
     })
+    // Drop the grace set once it has expired; a successful call with the new
+    // keys clears it earlier through `clearPreviousRekey`.
+    await this.clearPreviousRekey(deviceId)
     this.options.emit?.({ type: 'pair-rekeyed', deviceId })
   }
 
@@ -953,6 +1154,10 @@ export class PairStore {
     sealKey?: string
     outboundToken?: string
     tokenHash?: string
+    previousSealKey?: string
+    previousTokenHash?: string
+    previousOutboundToken?: string
+    previousExpiresAt?: number
   } | undefined {
     const path = join(this.pairsDir, `${deviceId}.yaml`)
     let parsed
@@ -969,6 +1174,10 @@ export class PairStore {
       ...(pairing.sealKey === undefined ? {} : { sealKey: pairing.sealKey }),
       ...(pairing.outboundToken === undefined ? {} : { outboundToken: pairing.outboundToken }),
       ...(pairing.tokenHash === undefined ? {} : { tokenHash: pairing.tokenHash }),
+      ...(typeof pairing.previousSealKey === 'string' ? { previousSealKey: pairing.previousSealKey } : {}),
+      ...(typeof pairing.previousTokenHash === 'string' ? { previousTokenHash: pairing.previousTokenHash } : {}),
+      ...(typeof pairing.previousOutboundToken === 'string' ? { previousOutboundToken: pairing.previousOutboundToken } : {}),
+      ...(typeof pairing.previousExpiresAt === 'number' ? { previousExpiresAt: pairing.previousExpiresAt } : {}),
     }
   }
 

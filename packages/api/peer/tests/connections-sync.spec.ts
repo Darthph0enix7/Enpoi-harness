@@ -175,11 +175,26 @@ function pairUp(a: Host, b: Host): void {
   b.engine = engineFor(b, async (_pair, method, args) => await dispatch(a, b.store.identity().deviceId, method, args))
 }
 
+/** Pair with a mutable reachability switch, to simulate an offline peer. */
+function pairUpReach(a: Host, b: Host, reach: { aToB: boolean; bToA: boolean }): void {
+  const aid = a.store.identity().deviceId
+  const bid = b.store.identity().deviceId
+  a.engine = engineFor(a, async (_pair, method, args) => {
+    if (!reach.aToB) throw new Error('peer offline')
+    return await dispatch(b, aid, method, args)
+  })
+  b.engine = engineFor(b, async (_pair, method, args) => {
+    if (!reach.bToA) throw new Error('peer offline')
+    return await dispatch(a, bid, method, args)
+  })
+}
+
 async function dispatch(host: Host, caller: string, method: string, args: unknown): Promise<unknown> {
   let result: unknown
   if (method === 'syncManifest') result = await host.engine.serveManifest(caller)
   else if (method === 'syncPull') result = await host.engine.servePull(caller, args as never)
   else if (method === 'syncPush') result = await host.engine.servePush(caller, args as never)
+  else if (method === 'syncResolve') result = await host.engine.serveResolve(caller, args as never)
   else throw new Error(`unknown method ${method}`)
   wireAll.push({ method, args, result })
   return result
@@ -730,6 +745,119 @@ describe('sync rework — normalization, first contact, convergence, direction, 
     expect(a.engine.listConflicts()).toHaveLength(0)
     expect(b.engine.listConflicts()).toHaveLength(0)
     expect((a.settings.value('llm-pi-ai')?.providers as Record<string, { displayName: string }>).shared?.displayName).toBe('Theirs')
+  })
+
+  it('a decision on A clears B\'s mirror conflict in one exchange and B takes A\'s value', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Mine' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Theirs' } } }
+    await a.engine.syncNow()
+    expect(a.engine.listConflicts().some(entry => entry.itemId === 'shared')).toBe(true)
+    expect(b.engine.listConflicts().some(entry => entry.itemId === 'shared')).toBe(true)
+    const conflict = a.engine.listConflicts().find(entry => entry.itemId === 'shared')!
+    await a.engine.resolveConflict(bid, conflict.id, 'mine')
+    // One exchange: A flushes the shared decision and B applies it.
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    expect(a.engine.listConflicts()).toHaveLength(0)
+    expect(b.engine.listConflicts()).toHaveLength(0)
+    expect((b.settings.value('llm-pi-ai')?.providers as Record<string, { displayName: string }>).shared?.displayName).toBe('Mine')
+  })
+
+  it('two different decisions made before exchanging converge with zero conflicts', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    const reach = { aToB: true, bToA: true }
+    pairUpReach(a, b, reach)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'From A' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'From B' } } }
+    await a.engine.syncNow()
+    const aConflict = a.engine.listConflicts().find(entry => entry.itemId === 'shared')!
+    const bConflict = b.engine.listConflicts().find(entry => entry.itemId === 'shared')!
+    // Both devices decide independently while the link is down.
+    reach.aToB = false
+    reach.bToA = false
+    await a.engine.resolveConflict(bid, aConflict.id, 'mine')
+    await b.engine.resolveConflict(aid, bConflict.id, 'mine')
+    reach.aToB = true
+    reach.bToA = true
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    const aValue = (a.settings.value('llm-pi-ai')?.providers as Record<string, { displayName: string }>).shared?.displayName
+    const bValue = (b.settings.value('llm-pi-ai')?.providers as Record<string, { displayName: string }>).shared?.displayName
+    expect(aValue).toBe(bValue)
+    expect(a.engine.listConflicts()).toHaveLength(0)
+    expect(b.engine.listConflicts()).toHaveLength(0)
+    expect(a.engine.listLog().concat(b.engine.listLog()).some(entry => entry.message.includes('decided on'))).toBe(true)
+  })
+
+  it('after a resolution an edit on B syncs to A as a plain change', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Base' } } }
+    await a.engine.syncNow()
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Mine' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Theirs' } } }
+    await a.engine.syncNow()
+    const conflict = a.engine.listConflicts().find(entry => entry.itemId === 'shared')!
+    await a.engine.resolveConflict(bid, conflict.id, 'mine')
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    // A later ordinary edit on the losing side is not concurrent any more.
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'After' } } }
+    await b.engine.syncNow()
+    await a.engine.syncNow()
+    expect((a.settings.value('llm-pi-ai')?.providers as Record<string, { displayName: string }>).shared?.displayName).toBe('After')
+    expect(a.engine.listConflicts()).toHaveLength(0)
+    expect(b.engine.listConflicts()).toHaveLength(0)
+  })
+
+  it('converges from a resolution queued while the peer was offline', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    const reach = { aToB: true, bToA: true }
+    pairUpReach(a, b, reach)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Mine' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Theirs' } } }
+    await a.engine.syncNow()
+    const conflict = a.engine.listConflicts().find(entry => entry.itemId === 'shared')!
+    reach.aToB = false
+    await a.engine.resolveConflict(bid, conflict.id, 'mine')
+    // The failed delivery must not lose the decision.
+    await a.engine.syncNow().catch(() => undefined)
+    expect(b.engine.listConflicts().some(entry => entry.itemId === 'shared')).toBe(true)
+    reach.aToB = true
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    expect(b.engine.listConflicts()).toHaveLength(0)
+    expect((b.settings.value('llm-pi-ai')?.providers as Record<string, { displayName: string }>).shared?.displayName).toBe('Mine')
   })
 
   it('surfaces a real difference for both-edited conflicts after a baseline', async () => {

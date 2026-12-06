@@ -85,6 +85,7 @@ export function ConnectionsDevices(props: ConnectionsDevicesProps) {
   const [openId, setOpenId] = useState<string | null>(null)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [renaming, setRenaming] = useState<ConnectionsPair | null>(null)
+  const [rekeying, setRekeying] = useState<ConnectionsPair | null>(null)
   const known = useRef<ReadonlySet<string> | null>(null)
   const remoteOff = remoteEnabled === false
   const now = useConnectionsClock(true, 30_000)
@@ -149,12 +150,15 @@ export function ConnectionsDevices(props: ConnectionsDevicesProps) {
         disabled={remoteOff}
         onToggle={() => { setOpenId(current => current === pair.deviceId ? null : pair.deviceId) }}
         onRename={() => { setRenaming(pair) }}
+        onRekey={() => { setRekeying(pair) }}
       />)}
     </ul>}
 
     <PairSheet {...props} open={sheetOpen} state={pairsState} onClose={() => { setSheetOpen(false) }} />
     <RenameSheet pair={renaming} t={t} onClose={() => { setRenaming(null) }}
       onSave={(name) => { if (renaming !== null) props.rename(renaming.deviceId, name); setRenaming(null) }} />
+    <RekeySheet pair={rekeying} t={t} onClose={() => { setRekeying(null) }}
+      onConfirm={() => { if (rekeying !== null) props.rekey(rekeying.deviceId); setRekeying(null) }} />
   </section>
 }
 
@@ -167,6 +171,7 @@ type RowProps = ConnectionsDevicesProps & {
   disabled: boolean
   onToggle: () => void
   onRename: () => void
+  onRekey: () => void
 }
 
 /** One device: a one-line header that expands into its own settings. */
@@ -344,7 +349,9 @@ function Attention(props: AttentionProps) {
         return <li key={row.item.id} className={css.attentionRow} data-working={working === undefined ? undefined : 'true'}>
           <div className={css.attentionMain}>
             <span className={css.attentionName}>{row.item.itemId}</span>
-            <span className={css.attentionDetail}>{working !== undefined ? t('applying') : detail}</span>
+            <span className={css.attentionDetail}>{working !== undefined
+              ? row.kind === 'conflict' ? t('conflictDecidedApplying', { device: pair.name }) : t('applying')
+              : detail}</span>
             {error !== undefined && <span className={css.error} role="alert">{error}</span>}
           </div>
           <div className={css.attentionActions}>
@@ -447,7 +454,7 @@ function Activity({ t, entries }: { t: T; entries: ConnectionsSyncState['log'] }
 }
 
 /** ⋯ menu for one device. */
-function DeviceMenu({ t, pair, onRename, ...props }: RowProps) {
+function DeviceMenu({ t, pair, onRename, onRekey, ...props }: RowProps) {
   const [open, setOpen] = useState(false)
   const [details, setDetails] = useState(false)
   const anchor = useRef<HTMLButtonElement>(null)
@@ -471,7 +478,7 @@ function DeviceMenu({ t, pair, onRename, ...props }: RowProps) {
         setOpen(false)
         if (id === 'details') setDetails(true)
         else if (id === 'rename') onRename()
-        else if (id === 'rekey') props.rekey(pair.deviceId)
+        else if (id === 'rekey') onRekey()
         else if (id === 'remove') props.remove(pair.deviceId)
       }}
     />
@@ -568,6 +575,23 @@ function PairSheet({ t, open, onClose, state, invite, join, cancelJoin }: Connec
 }
 
 /** Rename one device's local alias. */
+function RekeySheet({ pair, t, onClose, onConfirm }: {
+  pair: ConnectionsPair | null
+  t: T
+  onClose: () => void
+  onConfirm: () => void
+}) {
+  return <Sheet open={pair !== null} onClose={onClose} title={t('rekeyConfirmTitle')} closeLabel={t('dismiss')}
+    contentClassName={card.sheetContent ?? ''}
+    footer={<>
+      <Button variant="outline" size="sm" onClick={onClose}>{t('dismiss')}</Button>
+      <Button variant="primary" size="sm" onClick={onConfirm}>{t('rekeyConfirm')}</Button>
+    </>}>
+    <p className={card.muted}>{t('rekeyConfirmBody', { device: pair?.name ?? '' })}</p>
+    {pair !== null && <p className={css.subtle}>{pair.name}</p>}
+  </Sheet>
+}
+
 function RenameSheet({ pair, t, onClose, onSave }: {
   pair: ConnectionsPair | null
   t: T

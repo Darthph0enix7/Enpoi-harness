@@ -21,6 +21,8 @@ export const SEALED_HEADER = 'x-enpoi-pair-sealed'
 /** Secret source for inbound sealed requests. */
 export interface SealSecretSource {
   secretFor(deviceId: string): { readonly sealKey: string } | undefined
+  /** Current then grace seal keys; older peers only implement `secretFor`. */
+  sealKeysForOpening?(deviceId: string): readonly string[]
 }
 
 /** The plaintext carried inside one sealed peer request. */
@@ -75,6 +77,7 @@ export async function prepareSealedRequest(
   const pairId = req.headers[SEALED_PAIR_HEADER] as string
   const secret = source.secretFor(pairId)
   if (secret === undefined) throw new Error('sealed request names an unknown pair')
+  const keys = source.sealKeysForOpening?.(pairId) ?? [secret.sealKey]
   const path = req.url ?? '/'
   const method = req.method ?? 'POST'
   // The bridge consumes the request stream after this middleware returns, so
@@ -98,7 +101,18 @@ export async function prepareSealedRequest(
   }
   if (envelope === undefined) throw new Error('sealed request body is not an envelope')
   if (!replay.accept(pairId, envelope.nonce, envelope.ts)) throw new Error('sealed request replayed or expired')
-  const plaintext = open(secret.sealKey, envelope, requestAad(method, path, pairId))
+  let plaintext: Buffer | undefined
+  let openedKey: string | undefined
+  for (const key of keys) {
+    try {
+      plaintext = open(key, envelope, requestAad(method, path, pairId))
+      openedKey = key
+      break
+    } catch {
+      // A half-applied re-key may still be presenting the previous seal key.
+    }
+  }
+  if (plaintext === undefined || openedKey === undefined) throw new Error('sealed request could not be opened')
   let inner: SealedRequestPayload | undefined
   try {
     const parsed = JSON.parse(plaintext.toString('utf8')) as unknown
@@ -149,7 +163,7 @@ export async function prepareSealedRequest(
     return body
   }
 
-  wrapSealedResponse(res, pairId, secret.sealKey, method, path)
+  wrapSealedResponse(res, pairId, openedKey, method, path)
   return true
 }
 

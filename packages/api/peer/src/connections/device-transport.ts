@@ -73,25 +73,40 @@ export class DeviceTransport {
   async invoke<T>(pair: PairView, method: string, args: unknown): Promise<TransportCallResult<T>> {
     const endpoints = this.ranked(pair)
     if (endpoints.length === 0) throw new Error(`pair ${pair.deviceId} has no usable endpoint`)
-    const secret = this.deps.store.secretFor(pair.deviceId)
-    if (secret === undefined) throw new Error(`pair ${pair.deviceId} has no usable secret`)
+    // Current credentials first, then an unexpired re-key grace set. A peer
+    // that stored a re-key whose acknowledgement was lost still authenticates
+    // this side's previous bearer, and this side falls back to the previous one
+    // while the peer presents its old bearer.
+    const credentials = this.deps.store.outboundCredentials(pair.deviceId)
+    if (credentials.length === 0) throw new Error(`pair ${pair.deviceId} has no usable secret`)
     const identity = this.deps.store.identity()
     const urls = endpoints.map(endpoint => endpoint.url)
     const first = urls[0]
     if (first === undefined) throw new Error(`pair ${pair.deviceId} has no usable endpoint`)
-    const plain = first.startsWith('http:')
-    const client = new PeerClient({
-      endpoint: first,
-      endpoints: urls,
-      device: identity.deviceId as PeerDeviceName,
-      outboundToken: secret.outboundToken,
-      ...plain ? { seal: { pairId: identity.deviceId, sealKey: secret.sealKey } } : {},
-      ...this.deps.fetch === undefined ? {} : { fetch: this.deps.fetch },
-    })
-    const value = await client.invoke<T>(method, args)
-    const used = this.resolveUsed(endpoints, client.activeEndpoint)
-    await this.record(pair, used)
-    return { value, transport: used }
+    let lastError: unknown
+    for (const credential of credentials) {
+      try {
+        const plain = first.startsWith('http:')
+        const client = new PeerClient({
+          endpoint: first,
+          endpoints: urls,
+          device: identity.deviceId as PeerDeviceName,
+          outboundToken: credential.outboundToken,
+          ...plain ? { seal: { pairId: identity.deviceId, sealKey: credential.sealKey } } : {},
+          ...this.deps.fetch === undefined ? {} : { fetch: this.deps.fetch },
+        })
+        const value = await client.invoke<T>(method, args)
+        const used = this.resolveUsed(endpoints, client.activeEndpoint)
+        await this.record(pair, used)
+        // A call that authenticated with the current set has settled the
+        // re-key; the grace set is no longer needed.
+        if (credential.current) await this.deps.store.clearPreviousRekey(pair.deviceId, { force: true }).catch(() => {})
+        return { value, transport: used }
+      } catch (error) {
+        lastError = error
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(`pair ${pair.deviceId} call failed`)
   }
 
   /**
@@ -117,30 +132,36 @@ export class DeviceTransport {
     const withCompat = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
       ? { ...payload, compat: localCompatDescriptor() }
       : payload
-    const body = JSON.stringify(seal(sealKey, JSON.stringify(withCompat), requestAad('POST', path, identityId)))
+    // Try the current seal key, then a re-key grace key. A peer that stored a
+    // re-key whose acknowledgement was lost only accepts the previous key.
+    const graceKeys = this.deps.store.sealKeysForOpening(view.deviceId)
+    const keys = graceKeys.includes(sealKey) ? graceKeys : [sealKey, ...graceKeys]
     const fetchImpl = this.deps.fetch ?? globalThis.fetch
-    for (const endpoint of endpoints) {
-      try {
-        const response = await fetchImpl(`${endpoint.url.replace(/\/$/u, '')}${path}`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-enpoi-pair-id': identityId,
-            'x-enpoi-pair-sealed': '1',
-          },
-          body,
-        })
-        if (response.ok) {
-          const used = this.describe(endpoint)
-          await this.record(view, used)
-          return { ok: true, transport: used }
+    for (const key of keys) {
+      const body = JSON.stringify(seal(key, JSON.stringify(withCompat), requestAad('POST', path, identityId)))
+      for (const endpoint of endpoints) {
+        try {
+          const response = await fetchImpl(`${endpoint.url.replace(/\/$/u, '')}${path}`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-enpoi-pair-id': identityId,
+              'x-enpoi-pair-sealed': '1',
+            },
+            body,
+          })
+          if (response.ok) {
+            const used = this.describe(endpoint)
+            await this.record(view, used)
+            return { ok: true, transport: used }
+          }
+          // A live Host answered but refused the control message (wrong peer,
+          // stale key). That is not a transport failure; try the next address so
+          // a same-host decoy on an earlier port cannot block the real peer.
+          if (response.status >= 500) continue
+        } catch {
+          // Try the next transport.
         }
-        // A live Host answered but refused the control message (wrong peer,
-        // stale key). That is not a transport failure; try the next address so
-        // a same-host decoy on an earlier port cannot block the real peer.
-        if (response.status >= 500) continue
-      } catch {
-        // Try the next transport.
       }
     }
     return { ok: false }
@@ -163,36 +184,40 @@ export class DeviceTransport {
   ): Promise<{ ok: boolean; error?: string; transport?: UsedTransport }> {
     const endpoints = this.ranked(view)
     if (endpoints.length === 0) return { ok: false, error: 'no usable endpoint' }
-    const body = JSON.stringify(seal(sealKey, JSON.stringify({}), requestAad('POST', VERIFY_PATH, identityId)))
+    const graceKeys = this.deps.store.sealKeysForOpening(view.deviceId)
+    const keys = graceKeys.includes(sealKey) ? graceKeys : [sealKey, ...graceKeys]
     const fetchImpl = this.deps.fetch ?? globalThis.fetch
     let error = 'unreachable'
-    for (const endpoint of endpoints) {
-      try {
-        const response = await fetchImpl(`${endpoint.url.replace(/\/$/u, '')}${VERIFY_PATH}`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-enpoi-pair-id': identityId,
-            'x-enpoi-pair-sealed': '1',
-          },
-          body,
-          signal: AbortSignal.timeout(4_000),
-        })
-        if (!response.ok) {
-          error = `HTTP ${String(response.status)}`
-          continue
+    for (const key of keys) {
+      const body = JSON.stringify(seal(key, JSON.stringify({}), requestAad('POST', VERIFY_PATH, identityId)))
+      for (const endpoint of endpoints) {
+        try {
+          const response = await fetchImpl(`${endpoint.url.replace(/\/$/u, '')}${VERIFY_PATH}`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-enpoi-pair-id': identityId,
+              'x-enpoi-pair-sealed': '1',
+            },
+            body,
+            signal: AbortSignal.timeout(4_000),
+          })
+          if (!response.ok) {
+            error = `HTTP ${String(response.status)}`
+            continue
+          }
+          const parsed = await response.json().catch(() => undefined) as { ok?: unknown; deviceId?: unknown; compat?: unknown } | undefined
+          if (parsed?.ok === true && parsed.deviceId === view.deviceId) {
+            const compat = normalizeCompatDescriptor(parsed.compat)
+            if (compat !== undefined) await this.deps.store.recordPeerCompat(view.deviceId, compat)
+            const used = this.describe(endpoint)
+            await this.record(view, used)
+            return { ok: true, transport: used }
+          }
+          error = parsed?.ok === true ? 'peer id mismatch' : 'unexpected verify response'
+        } catch (cause) {
+          error = cause instanceof Error ? cause.message : String(cause)
         }
-        const parsed = await response.json().catch(() => undefined) as { ok?: unknown; deviceId?: unknown; compat?: unknown } | undefined
-        if (parsed?.ok === true && parsed.deviceId === view.deviceId) {
-          const compat = normalizeCompatDescriptor(parsed.compat)
-          if (compat !== undefined) await this.deps.store.recordPeerCompat(view.deviceId, compat)
-          const used = this.describe(endpoint)
-          await this.record(view, used)
-          return { ok: true, transport: used }
-        }
-        error = parsed?.ok === true ? 'peer id mismatch' : 'unexpected verify response'
-      } catch (cause) {
-        error = cause instanceof Error ? cause.message : String(cause)
       }
     }
     return { ok: false, error }

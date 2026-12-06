@@ -138,7 +138,7 @@ describe('Devices card', () => {
     fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
     act(() => { sync.update((state) => { state.working = { c1: 'theirs' }; state.itemErrors = { c2: 'peer refused' } }) })
     const rows = within(screen.getByRole('region', { name: en.needsAttention })).getAllByRole('listitem')
-    expect(rows[0]?.textContent).toContain(en.applying)
+    expect(rows[0]?.textContent).toContain(en.conflictDecidedApplying.replace('{device}', 'mainpc'))
     expect(within(rows[0] as HTMLElement).getAllByRole('button').every(b => (b as HTMLButtonElement).disabled)).toBe(true)
     expect(within(rows[1] as HTMLElement).getAllByRole('button').every(b => !(b as HTMLButtonElement).disabled)).toBe(true)
     expect(within(rows[1] as HTMLElement).getByRole('alert').textContent).toBe('peer refused')

@@ -26,6 +26,8 @@ import type {
   SyncItemMeta,
   SyncLogEntry,
   SyncPairState,
+  SyncResolution,
+  SyncResolutionRecord,
   SyncStateDocument,
 } from './types.ts'
 import { defaultModes, SYNC_CATEGORIES } from './types.ts'
@@ -111,6 +113,50 @@ function normalizeConflict(value: unknown): SyncConflict | undefined {
   }
 }
 
+function isVector(value: unknown): value is Record<string, number> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  return Object.values(value as Record<string, unknown>).every(entry => typeof entry === 'number' && Number.isFinite(entry))
+}
+
+function normalizeResolutionRecord(value: unknown): SyncResolutionRecord | undefined {
+  if (value === null || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  if (typeof record.conflictId !== 'string' || typeof record.category !== 'string' || typeof record.itemId !== 'string'
+    || typeof record.hash !== 'string' || typeof record.decidedBy !== 'string' || !isVector(record.vector)) return undefined
+  return {
+    conflictId: record.conflictId,
+    category: record.category as SyncCategoryId,
+    itemId: record.itemId,
+    hash: record.hash,
+    vector: record.vector,
+    decidedAt: typeof record.decidedAt === 'number' ? record.decidedAt : 0,
+    decidedBy: record.decidedBy,
+    at: typeof record.at === 'number' ? record.at : 0,
+  }
+}
+
+function normalizeResolution(value: unknown): SyncResolution | undefined {
+  if (value === null || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  if (typeof record.conflictId !== 'string' || typeof record.category !== 'string' || typeof record.itemId !== 'string'
+    || typeof record.hash !== 'string' || typeof record.decidedBy !== 'string'
+    || typeof record.peerId !== 'string' || !isVector(record.vector)) return undefined
+  return {
+    conflictId: record.conflictId,
+    category: record.category as SyncCategoryId,
+    itemId: record.itemId,
+    hash: record.hash,
+    vector: record.vector,
+    decidedAt: typeof record.decidedAt === 'number' ? record.decidedAt : 0,
+    decidedBy: record.decidedBy,
+    peerId: record.peerId,
+    ...record.value === undefined ? {} : { value: record.value as NonNullable<SyncResolution['value']> },
+    ...record.sealed !== null && typeof record.sealed === 'object'
+      ? { sealed: record.sealed as NonNullable<SyncResolution['sealed']> }
+      : {},
+  }
+}
+
 function normalizePair(value: unknown, legacy: boolean, normalize: StateNormalizer | undefined): SyncPairState {
   const base = emptyPairState()
   if (value === null || typeof value !== 'object') return base
@@ -156,6 +202,16 @@ function normalizePair(value: unknown, legacy: boolean, normalize: StateNormaliz
   const quarantine = Array.isArray(record.quarantine)
     ? (record.quarantine as SyncPairState['quarantine'])
     : undefined
+  const resolved: Record<string, SyncResolutionRecord> = {}
+  if (record.resolved !== null && typeof record.resolved === 'object' && !Array.isArray(record.resolved)) {
+    for (const [id, entry] of Object.entries(record.resolved as Record<string, unknown>)) {
+      const normalized = normalizeResolutionRecord(entry)
+      if (normalized !== undefined) resolved[id] = normalized
+    }
+  }
+  const pendingResolutions = Array.isArray(record.pendingResolutions)
+    ? record.pendingResolutions.map(normalizeResolution).filter((entry): entry is SyncResolution => entry !== undefined).slice(-200)
+    : []
   return {
     modes: normalizeModes(record.modes),
     withKeys: record.withKeys === true,
@@ -173,6 +229,8 @@ function normalizePair(value: unknown, legacy: boolean, normalize: StateNormaliz
     items,
     conflicts,
     pending,
+    ...Object.keys(resolved).length === 0 ? {} : { resolved },
+    ...pendingResolutions.length === 0 ? {} : { pendingResolutions },
     ...record.lastSyncAt === undefined ? {} : { lastSyncAt: Number(record.lastSyncAt) },
   }
 }

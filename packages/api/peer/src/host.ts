@@ -106,7 +106,7 @@ import { clampTokenCeiling } from './routing-policy.ts'
 import { HARNESS_VERSION } from './version.ts'
 import { PeerAskRegistry, summarizeApprovalArguments } from './registry.ts'
 import type { ConnectionsService } from './connections/service.ts'
-import type { SyncManifest, SyncPullRequest, SyncPullValue, SyncPushRequest, SyncPushValue } from './connections/sync/types.ts'
+import type { SyncManifest, SyncPullRequest, SyncPullValue, SyncPushRequest, SyncPushValue, SyncResolution, SyncResolveValue } from './connections/sync/types.ts'
 import { BoundedFollow, FollowAdmission, followDefaults, untilAborted } from './follow.ts'
 import {
   PEER_METHODS_DIGEST,
@@ -833,6 +833,21 @@ export class PeerService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', 'syncPush requires a request object', {})
     }
     return await this.requireSyncSeam().serveSyncPush(this.syncCallerDevice(), request)
+  }
+
+  /**
+   * `sync.resolve`: one shared conflict decision (chosen value/hash, merged
+   * vector, decidedAt/decidedBy) from the paired peer.
+   * @param request - the decision to apply.
+   * @returns acknowledgement once it is recorded.
+   */
+  @Remote('syncResolve')
+  async syncResolve(request: SyncResolution): Promise<SyncResolveValue> {
+    const raw: unknown = request
+    if (raw === null || typeof raw !== 'object') {
+      throw new RemoteError('gateway/bad-request', 'syncResolve requires a request object', {})
+    }
+    return await this.requireSyncSeam().serveSyncResolve(this.syncCallerDevice(), request)
   }
 
   /** Authenticate a sync call and require a user-owned pair entry. */
@@ -4190,9 +4205,15 @@ export class PeerService extends TypertRemoteService {
       const matches: PeerPairing[] = []
       let ranScrypt = false
       for (const pairing of loaded.pairings) {
-        if (pairing.tokenHash === undefined) continue
-        if (pairing.tokenHash.startsWith('scrypt$')) ranScrypt = true
-        if (verifyPairingToken(bearer, pairing.tokenHash)) matches.push(pairing)
+        const hashes = pairingTokenHashes(pairing)
+        if (hashes.length === 0) continue
+        for (const hash of hashes) {
+          if (hash.startsWith('scrypt$')) ranScrypt = true
+          if (verifyPairingToken(bearer, hash)) {
+            matches.push(pairing)
+            break
+          }
+        }
       }
       if (matches.length === 0) {
         if (!ranScrypt) dummyVerifyToken(bearer)
@@ -4212,11 +4233,12 @@ export class PeerService extends TypertRemoteService {
     if (rawAuth !== undefined) {
       const bearer = parseBearerAuthorization(rawAuth)
       if (bearer === undefined) throw unauthorizedError()
-      if (pairing === undefined || pairing.tokenHash === undefined) {
+      const hashes = pairing === undefined ? [] : pairingTokenHashes(pairing)
+      if (pairing === undefined || hashes.length === 0) {
         dummyVerifyToken(bearer)
         throw unauthorizedError()
       }
-      if (!verifyPairingToken(bearer, pairing.tokenHash)) throw unauthorizedError()
+      if (!hashes.some(hash => verifyPairingToken(bearer, hash))) throw unauthorizedError()
       return { device: pairing.peer, via: 'bearer', alias: pairing.alias }
     }
     if (pairing !== undefined && pairing.insecure === true && pairing.tokenHash === undefined) {
@@ -4933,4 +4955,15 @@ function truncateWire(value: string, max: number): { value: string; truncated: b
   return value.length <= max
     ? { value, truncated: false }
     : { value: value.slice(0, max), truncated: true }
+}
+
+/** Bearer hashes accepted for one pairing: current plus an unexpired re-key grace hash. */
+function pairingTokenHashes(pairing: PeerPairing): readonly string[] {
+  const hashes: string[] = []
+  if (pairing.tokenHash !== undefined) hashes.push(pairing.tokenHash)
+  if (pairing.previousTokenHash !== undefined
+    && (pairing.previousExpiresAt === undefined || pairing.previousExpiresAt > Date.now())) {
+    hashes.push(pairing.previousTokenHash)
+  }
+  return hashes
 }

@@ -1304,6 +1304,14 @@ export interface PeerPairing {
   readonly tokenHash?: string
   /** Plaintext bearer credential this host sends when dialing `endpoint` as a caller; never logged or echoed in RPC replies. */
   readonly outboundToken?: string
+  /** Grace set written by a re-key: the previous inbound bearer hash, valid until `previousExpiresAt`. */
+  readonly previousTokenHash?: string
+  /** Grace set: the previous seal key, valid until `previousExpiresAt`. */
+  readonly previousSealKey?: string
+  /** Grace set: the previous outbound bearer, used as a fallback while a re-key settles. */
+  readonly previousOutboundToken?: string
+  /** Epoch milliseconds after which the grace set is no longer accepted. */
+  readonly previousExpiresAt?: number
   /** Explicit opt-out allowing unauthenticated inbound calls to this pairing when no credential is configured. */
   readonly insecure?: boolean
   /** Optional emergency stop (doc 69 §9.3); absent means unbounded agent-to-agent exchange. */
@@ -1607,6 +1615,8 @@ export type {
   SyncPushRequest,
   SyncPushResult,
   SyncPushValue,
+  SyncResolution,
+  SyncResolveValue,
   SyncStatusValue,
   SyncWireItem,
   VersionVector,

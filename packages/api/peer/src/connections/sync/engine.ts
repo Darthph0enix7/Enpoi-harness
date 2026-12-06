@@ -75,6 +75,8 @@ import {
   type SyncPushResult,
   type SyncPushValue,
   type SyncQuarantineEntry,
+  type SyncResolution,
+  type SyncResolveValue,
   type SetupRun,
   type SetupStrategy,
   type SyncRunPhase,
@@ -577,28 +579,19 @@ export class ConnectionsSyncEngine {
       const key = itemKey(conflict.category, conflict.itemId)
       const stored = state.items[key]
       const merged = mergeVectors(mergeVectors(stored?.vector ?? {}, conflict.mineVector), conflict.theirsVector)
+      // One bump after merging both prior vectors: the decision dominates both
+      // sides, so a later ordinary edit on either device is a plain change.
+      const resolvedVector = nextVector(document, merged)
+      let itemId = conflict.itemId
+      let chosen: unknown
       if (choice === 'mine') {
-        const hash = this.hashOf(conflict.category, conflict.mine)
-        state.items[key] = {
-          hash,
-          vector: nextVector(document, merged),
-          baseHash: hash,
-          baseVector: merged,
-          updatedAt: this.now(),
-        }
+        chosen = conflict.mine
         this.log(document, 'info', `conflict ${conflictIdValue}: kept mine`, {
           pairId: deviceId, category: conflict.category, itemId: conflict.itemId, action: 'resolved', reason: 'mine',
         })
       } else if (choice === 'theirs') {
+        chosen = conflict.theirs
         await this.applyValue(conflict.category, conflict.itemId, conflict.theirs, state)
-        const hash = this.hashOf(conflict.category, conflict.theirs)
-        state.items[key] = {
-          hash,
-          vector: nextVector(document, merged),
-          baseHash: hash,
-          baseVector: merged,
-          updatedAt: this.now(),
-        }
         this.log(document, 'info', `conflict ${conflictIdValue}: took theirs`, {
           pairId: deviceId, category: conflict.category, itemId: conflict.itemId, action: 'resolved', reason: 'theirs',
         })
@@ -606,28 +599,90 @@ export class ConnectionsSyncEngine {
         if (!KEEP_BOTH_CATEGORIES.has(conflict.category)) {
           throw new Error('keep-both is only meaningful for collection categories')
         }
-        const itemId = await this.bothItemId(conflict.category, conflict.itemId, deviceId)
+        itemId = await this.bothItemId(conflict.category, conflict.itemId, deviceId)
+        chosen = conflict.theirs
         await this.applyValue(conflict.category, itemId, conflict.theirs, state)
-        const hash = this.hashOf(conflict.category, conflict.theirs)
-        state.items[itemKey(conflict.category, itemId)] = {
-          hash,
-          vector: nextVector(document, conflict.theirsVector),
-          baseHash: hash,
-          baseVector: conflict.theirsVector,
-          updatedAt: this.now(),
-        }
         this.log(document, 'info', `conflict ${conflictIdValue}: kept both as ${itemId}`, {
           pairId: deviceId, category: conflict.category, itemId, action: 'resolved', reason: 'both',
         })
       }
+      const hash = this.hashOf(conflict.category, chosen)
+      state.items[itemKey(conflict.category, itemId)] = {
+        hash,
+        vector: resolvedVector,
+        baseHash: hash,
+        baseVector: resolvedVector,
+        updatedAt: this.now(),
+      }
       state.conflicts = state.conflicts.filter(entry => entry.id !== conflictIdValue)
+      const decidedAt = this.now()
+      if (state.resolved === undefined) state.resolved = {}
+      state.resolved[conflict.id] = {
+        conflictId: conflict.id,
+        category: conflict.category,
+        itemId,
+        hash,
+        vector: resolvedVector,
+        decidedAt,
+        decidedBy: document.deviceId,
+        at: decidedAt,
+      }
+      this.boundResolutions(state)
+      const resolution = this.buildResolution(
+        document, state, deviceId, conflict, itemId, chosen, hash, resolvedVector, decidedAt,
+      )
+      // Queue before sending: a failed immediate delivery is retried on the
+      // next run instead of being lost with the process.
+      state.pendingResolutions = [
+        ...(state.pendingResolutions ?? []).filter(entry => entry.conflictId !== resolution.conflictId),
+        resolution,
+      ].slice(-200)
     })
-    // Push the merged+bumped vector now so the peer clears its mirror row.
-    // A failure here must not undo the local resolution: the next sync retries.
-    // Fire-and-forget: an offline or slow peer must never hold the resolve
-    // call open (that froze the UI on every conflict button). The next sync
-    // carries the bumped vector if this push fails.
-    void this.serialize(deviceId, async () => { await this.pushTo(deviceId).catch(() => {}) }).catch(() => {})
+    // Deliver the shared decision and then the merged value, best effort. An
+    // offline or slow peer must never hold the resolve call open; the next run
+    // flushes the queued resolution first.
+    void this.serialize(deviceId, async () => {
+      await this.flushResolutions(deviceId).catch(() => {})
+      await this.pushTo(deviceId).catch(() => {})
+    }).catch(() => {})
+  }
+
+  /** Build the wire resolution for one decided conflict. */
+  private buildResolution(
+    document: SyncStateDocument,
+    state: SyncPairState,
+    deviceId: string,
+    conflict: SyncConflict,
+    itemId: string,
+    chosen: unknown,
+    hash: string,
+    vector: VersionVector,
+    decidedAt: number,
+  ): SyncResolution {
+    const base: SyncResolution = {
+      conflictId: conflict.id,
+      category: conflict.category,
+      itemId,
+      hash,
+      vector,
+      decidedAt,
+      decidedBy: document.deviceId,
+      peerId: deviceId,
+    }
+    const encoded = encodeForPeer(conflict.category, asJson(chosen), this.targetVersion(state.peerCompat, conflict.category))
+    if (conflict.category !== 'provider-keys') return { ...base, value: encoded }
+    const secret = this.deps.store.secretFor(deviceId)
+    if (secret === undefined) return base
+    return { ...base, sealed: this.sealValue(secret.sealKey, conflict.category, itemId, encoded) }
+  }
+
+  /** Keep the retained decision list bounded. */
+  private boundResolutions(state: SyncPairState): void {
+    const entries = Object.entries(state.resolved ?? {})
+    if (entries.length <= 200) return
+    entries.sort((left, right) => left[1].at - right[1].at)
+    const keep = entries.slice(entries.length - 200)
+    state.resolved = Object.fromEntries(keep)
   }
 
   /** Apply one pending deletion. */
@@ -878,7 +933,7 @@ export class ConnectionsSyncEngine {
           let value: unknown
           if (item.sealed !== undefined) {
             if (secret === undefined) continue
-            try { value = this.openSealed(secret.sealKey, category, item.id, item.sealed) } catch { continue }
+            try { value = this.openSealedWithGrace(deviceId, secret.sealKey, category, item.id, item.sealed) } catch { continue }
           } else {
             value = item.value
           }
@@ -1042,6 +1097,9 @@ export class ConnectionsSyncEngine {
     // still finishing: this call is queued behind it and must run.
     this.beginRun(deviceId)
     try {
+      // Deliver any decision made while the peer was offline before pulling:
+      // the peer then never sees the stale conflict at all.
+      await this.flushResolutions(deviceId).catch(() => {})
       await this.pullFrom(deviceId)
       await this.pushTo(deviceId)
       await this.flushSetupPending(deviceId)
@@ -1181,7 +1239,7 @@ export class ConnectionsSyncEngine {
             continue
           }
           try {
-            value = this.openSealed(secret.sealKey, category, incoming.id, incoming.sealed)
+            value = this.openSealedWithGrace(callerDeviceId, secret.sealKey, category, incoming.id, incoming.sealed)
           } catch {
             results.push({ id: incoming.id, outcome: 'error' })
             continue
@@ -1240,6 +1298,155 @@ export class ConnectionsSyncEngine {
       state.lastSyncAt = this.now()
     })
     return { category, results }
+  }
+
+  /**
+   * Serve `syncResolve`: apply one shared conflict decision from the peer.
+   * The decision clears the matching conflict (even one this side never saw)
+   * and prevents that exact conflict from being opened afterwards.
+   */
+  async serveResolve(callerDeviceId: string, resolution: SyncResolution): Promise<SyncResolveValue> {
+    if (this.pairOf(callerDeviceId) === undefined) throw new Error('caller is not paired')
+    if (resolution === null || typeof resolution !== 'object') throw new Error('resolution must be an object')
+    if (typeof resolution.conflictId !== 'string' || resolution.conflictId.length === 0 || resolution.conflictId.length > 2048) {
+      throw new Error('resolution needs a bounded conflict id')
+    }
+    const category = resolution.category
+    if (!SYNC_CATEGORIES.includes(category)) throw new Error(`unknown sync category ${String(category)}`)
+    await this.state.transact(async (document) => {
+      const state = ensurePair(document, callerDeviceId)
+      let value: unknown
+      if (resolution.sealed !== undefined) {
+        const secret = this.deps.store.secretFor(callerDeviceId)
+        if (secret !== undefined) {
+          const keys = this.deps.store.sealKeysForOpening?.(callerDeviceId) ?? [secret.sealKey]
+          for (const key of keys) {
+            try {
+              value = this.openSealed(key, category, resolution.itemId, resolution.sealed)
+              break
+            } catch {
+              // try the next grace key
+            }
+          }
+        }
+      } else {
+        value = resolution.value
+      }
+      if (value !== undefined) {
+        try {
+          value = decodeFromPeer(category, asJson(value), this.targetVersion(state.peerCompat, category))
+        } catch (error) {
+          this.quarantine(document, state, callerDeviceId, category, {
+            id: resolution.itemId, hash: resolution.hash, vector: resolution.vector,
+          }, value, `decode failed: ${messageOf(error)}`)
+          value = undefined
+        }
+        if (value !== undefined) {
+          const invalid = validateCategoryValue(category, value)
+          if (invalid !== undefined) {
+            this.quarantine(document, state, callerDeviceId, category, {
+              id: resolution.itemId, hash: resolution.hash, vector: resolution.vector,
+            }, value, invalid)
+            value = undefined
+          }
+        }
+      }
+      await this.applyIncomingResolution(document, state, callerDeviceId, resolution, value)
+    })
+    return { ok: true }
+  }
+
+  /**
+   * Apply one resolution, with a deterministic tie-break when both devices
+   * decided independently: the later `decidedAt` wins and the greater device
+   * id breaks a tie. The loser applies the winner silently, never a conflict.
+   */
+  private async applyIncomingResolution(
+    document: SyncStateDocument,
+    state: SyncPairState,
+    peerId: string,
+    resolution: SyncResolution,
+    value: unknown,
+  ): Promise<void> {
+    const id = resolution.conflictId
+    const existing = state.resolved?.[id]
+    if (existing !== undefined && existing.hash === resolution.hash) {
+      // Same decision on both sides; only clear the mirror row.
+      state.conflicts = state.conflicts.filter(conflict => conflict.id !== id)
+      return
+    }
+    let apply = true
+    if (existing !== undefined) {
+      const incomingWins = resolution.decidedAt !== existing.decidedAt
+        ? resolution.decidedAt > existing.decidedAt
+        : resolution.decidedBy > existing.decidedBy
+      const used = incomingWins ? resolution.decidedBy : existing.decidedBy
+      this.log(document, 'info', `decided on ${existing.decidedBy} and ${resolution.decidedBy}; used ${used}'s choice`, {
+        pairId: peerId, category: resolution.category, itemId: resolution.itemId, action: 'resolved', reason: 'tie-break',
+      })
+      apply = incomingWins
+      if (!apply) {
+        state.conflicts = state.conflicts.filter(conflict => conflict.id !== id)
+        return
+      }
+    }
+    const key = itemKey(resolution.category, resolution.itemId)
+    if (value !== undefined && this.blockReasonFor(resolution.category, value) === undefined) {
+      await this.applyValue(resolution.category, resolution.itemId, value, state)
+      const hash = this.hashOf(resolution.category, value)
+      state.items[key] = {
+        hash,
+        vector: resolution.vector,
+        baseHash: hash,
+        baseVector: resolution.vector,
+        updatedAt: this.now(),
+      }
+    } else {
+      // No value (e.g. key material the receiver may not store): still adopt
+      // the dominating vector so the item never reopens as a conflict.
+      const stored = state.items[key]
+      if (stored !== undefined) {
+        state.items[key] = { ...stored, vector: mergeVectors(stored.vector, resolution.vector), updatedAt: this.now() }
+      }
+    }
+    state.conflicts = state.conflicts.filter(conflict => conflict.id !== id)
+    if (state.resolved === undefined) state.resolved = {}
+    state.resolved[id] = {
+      conflictId: id,
+      category: resolution.category,
+      itemId: resolution.itemId,
+      hash: resolution.hash,
+      vector: resolution.vector,
+      decidedAt: resolution.decidedAt,
+      decidedBy: resolution.decidedBy,
+      at: this.now(),
+    }
+    this.boundResolutions(state)
+    this.log(document, 'info', `resolution ${resolution.category}:${resolution.itemId} from ${resolution.decidedBy}`, {
+      pairId: peerId, category: resolution.category, itemId: resolution.itemId, action: 'resolved', reason: 'peer',
+    })
+  }
+
+  /** Deliver queued resolutions; stop on the first failure so the rest retry. */
+  private async flushResolutions(deviceId: string): Promise<void> {
+    const pair = this.pairOf(deviceId)
+    if (pair === undefined) return
+    const pending = this.state.load().pairs[deviceId]?.pendingResolutions
+    if (pending === undefined || pending.length === 0) return
+    for (const resolution of pending) {
+      try {
+        await this.invoke<SyncResolveValue>(pair, 'syncResolve', resolution)
+      } catch {
+        return
+      }
+      await this.state.transact((document) => {
+        const state = ensurePair(document, deviceId)
+        state.pendingResolutions = (state.pendingResolutions ?? []).filter(entry =>
+          !(entry.conflictId === resolution.conflictId
+            && entry.decidedAt === resolution.decidedAt
+            && entry.decidedBy === resolution.decidedBy))
+      })
+    }
   }
 
   // ── Pull / push ──────────────────────────────────────────────────────────
@@ -1450,7 +1657,7 @@ export class ConnectionsSyncEngine {
         if (item.sealed !== undefined) {
           if (category !== 'provider-keys' || !state.withKeys || secret === undefined) continue
           try {
-            value = this.openSealed(secret.sealKey, category, item.id, item.sealed)
+            value = this.openSealedWithGrace(deviceId, secret.sealKey, category, item.id, item.sealed)
           } catch {
             this.log(document, 'warn', `refused sealed ${category}:${item.id}`, { pairId: deviceId, category, itemId: item.id, action: 'blocked', reason: 'sealed' })
             counts.blocked += 1
@@ -1520,30 +1727,38 @@ export class ConnectionsSyncEngine {
         }
         if (result.outcome === 'conflict') {
           counts.conflicted += 1
-          const id = conflictId(deviceId, category, result.id)
+          const mineValue = category === 'provider-keys' ? mineValues.get(result.id) : item.value
+          const id = sharedConflictId(
+            document.deviceId, deviceId, category, result.id,
+            this.hashOf(category, mineValue), this.hashOf(category, result.theirs),
+          )
+          if (state.resolved?.[id] !== undefined) {
+            state.conflicts = state.conflicts.filter(conflict => conflict.id !== id)
+            continue
+          }
           if (state.conflicts.some(conflict => conflict.id === id)) continue
           state.conflicts.push({
             id,
             category,
             itemId: result.id,
             deviceId,
-            mine: asJson(category === 'provider-keys' ? mineValues.get(result.id) : item.value),
+            mine: asJson(mineValue),
             theirs: asJson(result.theirs),
             mineVector: current?.vector ?? item.vector,
             theirsVector: result.vector ?? item.vector,
             reason: current?.legacyBaseline === true ? 'first-contact' : 'both-edited',
             ...current?.baseHash === undefined ? {} : { baseHash: current.baseHash },
             diff: fieldDiff(
-              this.normalized(category, category === 'provider-keys' ? mineValues.get(result.id) : item.value),
+              this.normalized(category, mineValue),
               this.normalized(category, result.theirs),
             ),
             summary: conflictSummary(
               category,
               result.id,
-              category === 'provider-keys' ? mineValues.get(result.id) : item.value,
+              mineValue,
               result.theirs,
               fieldDiff(
-                this.normalized(category, category === 'provider-keys' ? mineValues.get(result.id) : item.value),
+                this.normalized(category, mineValue),
                 this.normalized(category, result.theirs),
               ),
               this.pairOf(deviceId)?.name ?? 'peer',
@@ -1747,9 +1962,18 @@ export class ConnectionsSyncEngine {
     value: unknown,
     reason: SyncConflictReason,
     label: SyncLogAction,
-  ): Promise<'conflict'> {
+  ): Promise<ReceiveOutcome> {
     const mine = await this.readValue(category, incoming.id, state)
-    const id = conflictId(deviceId, category, incoming.id)
+    const id = sharedConflictId(
+      document.deviceId, deviceId, category, incoming.id,
+      this.hashOf(category, mine), this.hashOf(category, value),
+    )
+    // A decision for this exact pair of values already exists (possibly made
+    // before this side ever saw the conflict): never ask again.
+    if (state.resolved?.[id] !== undefined) {
+      state.conflicts = state.conflicts.filter(conflict => conflict.id !== id)
+      return 'ignored'
+    }
     if (state.conflicts.some(conflict => conflict.id === id)) return 'conflict'
     const stored = state.items[itemKey(category, incoming.id)]
     state.conflicts.push({
@@ -2383,6 +2607,22 @@ export class ConnectionsSyncEngine {
     return JSON.parse(open(sealKey, sealed as SealedEnvelope, `${KEY_AAD}:${category}:${itemId}`).toString('utf8')) as unknown
   }
 
+  /** Open nested key material, trying the current then any re-key grace key. */
+  private openSealedWithGrace(
+    deviceId: string,
+    sealKey: string,
+    category: SyncCategoryId,
+    itemId: string,
+    sealed: SealedValue,
+  ): unknown {
+    const keys = this.deps.store.sealKeysForOpening?.(deviceId) ?? [sealKey]
+    let last: unknown
+    for (const key of keys) {
+      try { return this.openSealed(key, category, itemId, sealed) } catch (error) { last = error }
+    }
+    throw last instanceof Error ? last : new Error('sealed value could not be opened')
+  }
+
   private pinRows(document: SyncStateDocument): SyncPinRow[] {
     return Object.keys(document.pins).sort().flatMap((key) => {
       const parsed = splitKey(key)
@@ -2502,6 +2742,25 @@ function splitKey(key: string): { category: SyncCategoryId; itemId: string } | u
 
 function conflictId(deviceId: string, category: SyncCategoryId, itemId: string): string {
   return `${deviceId}:${category}:${itemId}`
+}
+
+/**
+ * Deterministic conflict id computed identically on both paired devices: the
+ * sorted device ids, category, item id, and the sorted hashes of the two
+ * conflicting values. Both sides see the same two values, so a decision made
+ * on either device names the same conflict on the other.
+ */
+function sharedConflictId(
+  selfDeviceId: string,
+  peerDeviceId: string,
+  category: SyncCategoryId,
+  itemId: string,
+  leftHash: string,
+  rightHash: string,
+): string {
+  const devices = [selfDeviceId, peerDeviceId].sort()
+  const hashes = [leftHash, rightHash].sort()
+  return `${devices[0]}|${devices[1]}|${category}|${itemId}|${hashes[0]}|${hashes[1]}`
 }
 
 function pendingOf(deviceId: string, category: SyncCategoryId, itemId: string, vector: VersionVector, at: number): SyncPendingDeletion {

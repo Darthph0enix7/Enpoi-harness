@@ -32,6 +32,9 @@ export const en = {
   renamePrompt: 'New name for this device',
   rekey: 'Re-key',
   rekeyHint: 'Rotates the shared key and notifies the peer.',
+  rekeyConfirmTitle: 'Re-key this device?',
+  rekeyConfirmBody: 'Creates new keys and asks {device} to store them before this device switches, so a failure leaves the pair unchanged.',
+  rekeyConfirm: 'Re-key',
   loading: 'Loading paired devices…',
   failed: 'Could not load paired devices.',
   lastSeen: 'Last seen {time}',
@@ -187,6 +190,7 @@ export const en = {
   waitingHint: 'Accept the request on that device. Check that it shows {fingerprint}.',
   cancelWaiting: 'Stop waiting',
   applying: 'Applying…',
+  conflictDecidedApplying: 'Decided on {device} — applying…',
 }
 
 /** Key authority for the panel. */

@@ -39,6 +39,8 @@ export {
   type SyncPushRequest,
   type SyncPushResult,
   type SyncPushValue,
+  type SyncResolution,
+  type SyncResolveValue,
   type SyncStateDocument,
   type SyncStatusValue,
   type SyncWireItem,
