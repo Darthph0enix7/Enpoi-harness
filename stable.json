@@ -1,8 +1,16 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-06T17:49:41.465Z",
+  "generatedAt": "2026-12-06T18:15:20.873Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.14",
+      "commit": "48bc4ae",
+      "releasedAt": "2026-12-06T17:27:53.000Z",
+      "notes": [
+        "fix(sync): a resolution on one device clears the conflict on the other"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.13",
       "commit": "48cf4a2",
@@ -6924,20 +6932,6 @@
       "releasedAt": "2026-10-23T16:47:23.000Z",
       "notes": [
         "docs(memory): say when to save and what a search actually returns"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.103",
-      "commit": "3e59450",
-      "releasedAt": "2026-10-23T15:23:47.000Z",
-      "notes": [
-        "docs(context): record the compaction-facts decision and the new knobs",
-        "chore(gates): drop the stale durable-facts path alias and trim the driver README summary",
-        "feat(profile): wire prompt pinning, recall footer and a shared memory doctrine",
-        "feat(oracle): one persistent reviewer per session",
-        "feat(ui): visible compaction, Enter-again steering, Tab agent cycling",
-        "feat(memory): compaction facts become searchable memory; recall tools always on",
-        "feat(compaction): pin leading prompts, durable facts, and a recall footer"
       ]
     }
   ]
