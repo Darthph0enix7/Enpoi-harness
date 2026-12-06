@@ -1,8 +1,16 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-06T19:12:28.471Z",
+  "generatedAt": "2026-12-06T20:27:02.240Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.17",
+      "commit": "5fe205e",
+      "releasedAt": "2026-12-06T19:58:02.000Z",
+      "notes": [
+        "fix(update): a pre-start check can never brick the Web; name the real start failure"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.16",
       "commit": "b37870e",
@@ -6925,16 +6933,6 @@
         "fix(compaction): never condense a span the summariser cannot see",
         "feat(compaction): coordinate the summariser with what it can actually take",
         "fix(providers): Meridian speaks Anthropic Messages, and discovery reads advertised capabilities"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.106",
-      "commit": "c4fda65",
-      "releasedAt": "2026-10-23T19:07:39.000Z",
-      "notes": [
-        "chore(providers): rebuild the heavy-providers bundle for the Meridian row",
-        "feat(providers): list Claude Code (Meridian) as an opt-in heavy provider",
-        "feat(loop): continue a turn the output ceiling cut off"
       ]
     }
   ]
