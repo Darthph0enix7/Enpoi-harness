@@ -1576,8 +1576,11 @@ describe('version compatibility', () => {
     expect(unknown.categories.providers.state).toBe('ok')
 
     const legacy = assessCompat(undefined)
-    expect(legacy.compat).toBe('ok')
+    // A legacy peer speaks provider-keys v1, so reference items are skipped:
+    // the pair still syncs, but that category is degraded rather than full.
+    expect(legacy.compat).toBe('degraded')
     expect(legacy.peerRelease).toBe('legacy')
+    expect(legacy.categories['provider-keys']).toMatchObject({ state: 'degraded', effective: 1 })
     for (const category of Object.keys(SYNC_FORMAT_VERSIONS) as SyncCategoryId[]) {
       expect(legacy.categories[category].effective).toBe(1)
     }

@@ -43,7 +43,10 @@ export interface SyncFormatVersion {
 /** The only place category formats are declared. */
 export const SYNC_FORMAT_VERSIONS: Readonly<Record<SyncCategoryId, SyncFormatVersion>> = {
   providers: { v: 1, min: 1 },
-  'provider-keys': { v: 1, min: 1 },
+  // v2 adds credential-reference items alongside records. A v1 peer cannot
+  // store a reference item, so the engine skips them when the negotiated
+  // version is below 2.
+  'provider-keys': { v: 2, min: 1 },
   search: { v: 1, min: 1 },
   groups: { v: 1, min: 1 },
   catalog: { v: 1, min: 1 },

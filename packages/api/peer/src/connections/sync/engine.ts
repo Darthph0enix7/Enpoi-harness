@@ -1327,8 +1327,12 @@ export class ConnectionsSyncEngine {
     const secret = this.deps.store.secretFor(callerDeviceId)
     if (secret === undefined) throw new Error('caller is not paired')
     const items: SyncWireItem[] = []
+    const peerVersion = this.targetVersion(state.peerCompat, category)
     for (const id of request.ids.slice(0, 500)) {
       if (!isSyncId(id)) continue
+      // Reference items are provider-keys v2; a v1 peer would try to store a
+      // string as a record and fail, so never send them to it.
+      if (category === 'provider-keys' && referenceOfItem(id) !== undefined && peerVersion < 2) continue
       const key = itemKey(category, id)
       if (document.pins[key] === true) continue
       const meta = state.items[key]
@@ -1339,7 +1343,6 @@ export class ConnectionsSyncEngine {
       }
       const value = await this.readValue(category, id, state)
       if (value === undefined) continue
-      const peerVersion = this.targetVersion(state.peerCompat, category)
       if (category === 'provider-keys') {
         const sealed = this.sealValue(
           secret.sealKey, category, id, encodeForPeer(category, asJson(value), peerVersion),
@@ -1699,6 +1702,8 @@ export class ConnectionsSyncEngine {
         if (parsed === undefined || parsed.category !== row.category) continue
         if (snapshot.pins[key] === true) continue
         if (row.category === 'permissions' && parsed.itemId === 'grants' && !state.withGrants) continue
+        if (row.category === 'provider-keys' && referenceOfItem(parsed.itemId) !== undefined
+          && this.targetVersion(peerCompat, row.category) < 2) continue
         const peerItem = remote.get(parsed.itemId)
         if (!baseline && peerItem !== undefined) {
           const order = compareVectors(meta.vector, peerItem.vector)
