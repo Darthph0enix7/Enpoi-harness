@@ -324,3 +324,95 @@ pre-existing unrelated compile errors in untouched files. Details:
     mounts it; the staged-tree direct boot is a proof-harness shortcut. The
     Web pairing proof must therefore use `scripts/install.sh`, which remains the
     reason §9.3 could not run here.
+
+## 10. Finish lane (2026-12-06)
+
+A cancelled lane left ~60 uncommitted entries in worktree `wt-r26`. They were
+reviewed, trimmed to coherent product work, and committed on
+`enpoi/release-2.6` (HEAD before this lane: `677bf62107`).
+
+### 10.1 Kept (commits `0d6f876ec2`, `a4272e9ce4`, `1bd613c90e`)
+
+- **(a) Per-page sync state.** `SyncItemRow` (Skills/MCP) and
+  `ProviderSyncRow` (Models) render a pending peer deletion ("Apply / Keep") or
+  an open conflict ("Take theirs / Keep mine") beside the item it affects. The
+  inline Capabilities cache now carries pending deletions **and** conflicts keyed
+  `category:itemId`; the brand-enpoi MCP/Skills panels and the sidebar-patch
+  Capabilities view mount the same component. All reads/writes use the existing
+  owner-authenticated `client-request` envelope.
+- **(b) CLI effective flow + progress.** `dsh connections sync status` prefers
+  the running Host (precomputed `SYNC_FLOW_LABELS` + live run state) and the
+  offline fallback computes the same `local→peer (flow)` from last-seen modes.
+  New `dsh connections sync progress [deviceId]` prints the live phase/counters.
+- **(c) Web consumes live progress.** Host emits `connections/sync-progress`
+  (`connections/service.ts`) and it is on the forwarded allowlist; the client
+  controller's `consumeProgress` applies it immediately and falls back to the
+  poll when an event is dropped. A 3 s pairs poll makes an accepted join appear
+  without a reload. The wire contract is inlined into client bundles
+  (`contract-catalog.ts` mirror + `tsdown.client.ts`), dropping the stale
+  `external` entry that made the shell module table throw.
+- **(d) Whiteboard declaration build.** `scripts/profile-release-links.mjs`
+  projects the harness `@deepseek-ai/*` peers a profile plugin externalizes
+  before `build:types`; `build-plugins.sh` and `install.sh` both run it, and the
+  release workflow passes `FORCE_BUILD=1` (documented authoritative all-bundle
+  build). Two `types` subpath maps added to `tsconfig.base.json`.
+- **(e) TUI.** No uncommitted TUI changes remained; the release build is clean
+  (see gates).
+
+### 10.2 Reverted / left out
+
+- **`QrPreview.tsx` `createPortal`.** Out of (a)–(e); it introduced an
+  unresolved `react-dom` import that failed the client vitest suite. Reverted.
+- **Grants-confirmation staging.** The engine staged `permissions/grants` as a
+  first-contact conflict with Sync-page labels, but
+  `connections-sync.integration.spec.ts` still expected a direct apply (test
+  failed) and the feature is outside (a)–(e). Reverted the engine hunk, unit
+  assertions, Sync-page labels and locale strings; grants apply directly as
+  before.
+- Removed failure-only scratch (`gate-failure-a/b.png`, `gate-observed.txt`);
+  kept the completed-step captures (`gate-a-*`, `gate-b-*`, `gate-d-*`,
+  `gate-e-*`) in `RELEASE-2.6-EVIDENCE/` as **partial** evidence of (a)/(c).
+  The headless two-host gate still aborts at gate-f and was **not** redone.
+
+### 10.3 Gates (2026-12-06, Node 22.22.2, pnpm 11.28.5)
+
+| Gate | Result |
+|------|--------|
+| `pnpm run typecheck` | **5/5 PASS** |
+| `pnpm run build:official` (`DSH_CLIENT_VERSION=0.2.3-enpoi.2.6`) | **10/10 PASS** (415 artifacts) |
+| catalogs: client / tool / config / cordis / cordis-api / official-bundle `--check` | **PASS** |
+| `gen-cli-help --check` | **BLOCKED** — CLI refuses Node 22 (`requires ^24.22.3`); env limitation, not a code failure |
+| `FORCE_BUILD=1 bash profile/web/build-plugins.sh profile/web` | **PASS** — every bundle OK, `enpoi-whiteboard` OK |
+| `bash scripts/build-enpoi-tui.sh` | **PASS** (73M runtime, 22M compiled) |
+| vitest peer/connections/remote-connection/fs-ops/remotes | **466 passed** (30 files) |
+| install/update specs (profile-deps/merge/strays/update-policy/update-delta/inspect) | **150 passed** |
+| `bash -n scripts/install.sh` + `build-plugins.sh` | **PASS** |
+
+Known pre-existing / unrelated (not chased): `verify-client-route-resolution`
+fails broadly on existing `/api/...` envelope call sites (the new rows follow the
+same style; not in the required gate set); `peer/tests/host.spec.ts`
+workspaceRegistry fixture; `ui-brand-enpoi` agent-models `Groups` spec; TUI
+typings outside the release build.
+
+Observation: `gen-cordis-catalog` emits two `connections/sync-progress` entries
+(and two doc anchors) because the event is declared in both compiler faces
+(`peer/src/connections/sync/types.ts` for the Host, `api/remotes/src/types.ts`
+for the client `$on` key face). Both declarations are required; the duplicate
+generated entries are cosmetic and `--check` passes.
+
+### 10.4 Manual testing for Adam
+
+1. On a scratch host: delete a skill/MCP server/provider on the peer; the owning
+   page shows "deleted on peer · Apply / Keep" inline; a genuine edit shows a
+   conflict with inline "Take theirs / Keep mine".
+2. Two hosts: start a sync and confirm the progress line and Cancel appear
+   immediately (no 12 s wait); reload mid-run → the poll converges.
+3. `dsh connections sync status` shows `mode→peer (flow)` and live progress;
+   `dsh connections sync progress` shows an active run; offline `status` still
+   renders the effective flow.
+4. Fresh install/update on a clean prefix: shipped connections/whiteboard
+   plugins load and their Settings sections register (harness peer links).
+5. Release build: `FORCE_BUILD=1 bash profile/web/build-plugins.sh profile/web`
+   has no whiteboard failure; `bash scripts/build-enpoi-tui.sh` is clean.
+6. Re-run the headless two-host installer+Chromium gate (gate-f onward) — the
+   prior lane hung there; not attempted here.
