@@ -1,8 +1,16 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-06T15:57:20.752Z",
+  "generatedAt": "2026-12-06T16:43:36.207Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.12",
+      "commit": "29cbf0e",
+      "releasedAt": "2026-12-06T16:17:13.000Z",
+      "notes": [
+        "fix(install): read tailnet state by parsing JSON, not a spaced grep"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.11",
       "commit": "4a9d129",
@@ -6930,14 +6938,6 @@
       "releasedAt": "2026-10-22T17:54:18.000Z",
       "notes": [
         "fix(update): display staged target version, aggregate changelog, and bypass catalog CDN cache"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.101",
-      "commit": "34b9177",
-      "releasedAt": "2026-10-22T15:59:23.000Z",
-      "notes": [
-        "fix(session): heal split tool batches so a poisoned history can send again"
       ]
     }
   ]
