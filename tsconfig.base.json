@@ -164,6 +164,8 @@
       "@deepseek-ai/dsh-api-settings-controller/types": ["./packages/api/settings-controller/src/types.ts"],
       "@deepseek-ai/dsh-connections-contract": ["./packages/api/connections-contract/src/index.ts"],
       "@deepseek-ai/dsh-connections-contract/types": ["./packages/api/connections-contract/src/types.ts"],
+      "@deepseek-ai/dsh-permission-presets/types": ["./packages/interaction/permission-presets/src/types.ts"],
+      "@deepseek-ai/dsh-web/types": ["./packages/web/web/src/types.ts"],
       "@deepseek-ai/dsh-api-remote-access": ["./packages/api/remote-access/src/index.ts"],
       "@deepseek-ai/dsh-api-remote-access/client": ["./packages/api/remote-access/src/client/index.ts"],
       "@deepseek-ai/dsh-api-remote-access/types": ["./packages/api/remote-access/src/types.ts"],

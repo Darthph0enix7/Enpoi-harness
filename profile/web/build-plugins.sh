@@ -206,6 +206,14 @@ fail=0
 if [ -f "$SCRIPT_DIR/../../scripts/worker-release-links.mjs" ] && [ "$PROFILE_ROOT" = "$SCRIPT_DIR" ]; then
   "$NODE_BIN" "$SCRIPT_DIR/../../scripts/worker-release-links.mjs" || exit 1
 fi
+# A source release checkout has no profile dependency install, so a
+# `build:types` producer cannot resolve the harness `@deepseek-ai/*` peers its
+# runtime bundle externalizes. Project those links the way an installed profile
+# carries them, before any declaration build. An installed profile already has
+# the links; the helper only fills missing/inside-tree rows.
+if [ -f "$SCRIPT_DIR/../../scripts/profile-release-links.mjs" ] && [ "$PROFILE_ROOT" = "$SCRIPT_DIR" ]; then
+  "$NODE_BIN" "$SCRIPT_DIR/../../scripts/profile-release-links.mjs" "$PROFILE_ROOT" "${HARNESS_ROOT:-$SCRIPT_DIR/../..}" || exit 1
+fi
 for dir in enpoi-*/; do
   [ -d "$dir" ] || continue
   pkg="${dir%/}"

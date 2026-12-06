@@ -5105,6 +5105,21 @@ fs.writeFileSync(out, JSON.stringify(pkg, null, 2) + "\n")
   return 0
 }
 
+# Project the harness `@deepseek-ai/*` packages a profile plugin imports into
+# the profile's node_modules. `pnpm install --prod` prunes links it did not
+# create; a fresh install has no foreign-link snapshot to restore, so without
+# this the shipped connections/whiteboard plugins cannot resolve the harness
+# packages they externalize at build time (they fail to load and their Settings
+# sections never register). Relative links keep the version tree relocatable.
+link_profile_harness_packages() {
+  local harness="${HARNESS:-$PREFIX/harness/current}"
+  local helper="$harness/scripts/profile-release-links.mjs"
+  [ -f "$helper" ] || return 0
+  [ -n "${NODE:-}" ] || return 0
+  "$NODE" "$helper" "$PROFILE_DIR" "$harness" || warn "profile links: could not project harness packages into $PROFILE_DIR/node_modules"
+  return 0
+}
+
 profile_install() {
   resolve_home
   [ -n "$PROFILE_SOURCE" ] || return 0
@@ -5141,6 +5156,7 @@ profile_install() {
   if [ -n "$deps_hash" ] && [ -d "$PROFILE_DIR/node_modules" ] && [ -f "$hash_file" ]; then
     if [ "$deps_hash" = "$(cat "$hash_file" 2>/dev/null || true)" ]; then
       log "profile deps: dependencies already up to date (hash match); skipping pnpm install"
+      link_profile_harness_packages
       substep_ok "Profile dependencies up to date (cached)"
       return 0
     fi
@@ -5167,6 +5183,7 @@ profile_install() {
     run_logged --completed-regex '^Done in .+ using pnpm' "Installing Enpoi profile dependencies (pnpm install)" "$PROFILE_INSTALL_TIMEOUT" "$PROFILE_DIR" "$PNPM" install --prod --reporter=append-only --prefer-offline --config.confirmModulesPurge=false --store-dir "${PNPM_STORE_DIR:-$PREFIX/.pnpm-store}" \
     || install_rc=$?
   profile_foreign_links_restore "$foreign_links"
+  link_profile_harness_packages
   rm -f "$foreign_links" 2>/dev/null || true
   if [ "$install_rc" != 0 ]; then
     warn "profile pnpm install failed"
