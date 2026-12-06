@@ -13,7 +13,7 @@
  * @module @deepseek-ai/dsh-client-ui-update/client/UpdateIndicator
  */
 
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Button, Modal, StateDot, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -342,11 +342,7 @@ export function UpdateIndicator({ useUpdate, actions, t }: UpdateIndicatorProps)
           {!executing && failedRun === null && latest !== undefined && (
             <section className={css.section}>
               <p className={css.logHead}>{t('dialog.notes')}</p>
-              {latest.notes.length > 0 && (
-                <ul className={css.notes} data-dsh-update-notes>
-                  {latest.notes.map((note, index) => <li key={`${String(index)}:${note}`}>{note}</li>)}
-                </ul>
-              )}
+              {latest.notes.length > 0 && <ReleaseNotes notes={latest.notes} t={t} />}
               {latest.notes.length === 0 && <p className={css.reason}>{t('dialog.notesEmpty')}</p>}
             </section>
           )}
@@ -360,4 +356,26 @@ export function UpdateIndicator({ useUpdate, actions, t }: UpdateIndicatorProps)
       </Modal>
     </>
   )
+}
+
+/** Notes shown before "Show all": a long changelog never pushes the actions away. */
+const NOTES_PREVIEW = 8
+
+/**
+ * The changelog list, collapsed to a short preview when long.
+ * @param props - the release notes and the dictionary.
+ * @returns the bounded, scrollable note list with its expand toggle.
+ */
+function ReleaseNotes({ notes, t }: { notes: readonly string[]; t: UpdateIndicatorProps['t'] }): ReactNode {
+  const [all, setAll] = useState(false)
+  const long = notes.length > NOTES_PREVIEW
+  const shown = all || !long ? notes : notes.slice(0, NOTES_PREVIEW)
+  return <>
+    <ul className={css.notes} data-dsh-update-notes>
+      {shown.map((note, index) => <li key={`${String(index)}:${note}`}>{note}</li>)}
+    </ul>
+    {long && <button type="button" className={css.checkAction} data-dsh-update-notes-toggle onClick={() => { setAll(value => !value) }}>
+      {all ? t('dialog.notesLess') : t('dialog.notesMore', { count: notes.length })}
+    </button>}
+  </>
 }

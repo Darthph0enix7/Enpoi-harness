@@ -222,10 +222,15 @@ describe('UpdateIndicator dialog', () => {
     expect(actions.skip).toHaveBeenCalledTimes(1)
   })
 
-  it('renders a generously scrollable notes list for a long changelog', () => {
+  it('collapses a long changelog so the footer actions stay reachable', () => {
     const notes = Array.from({ length: 40 }, (_, index) => `fix(surface): a fairly long commit subject number ${String(index)}`)
     mount({ status: { ...availableStatus, latest: { ...availableStatus.latest, notes } }, dialogOpen: true })
+    expect(document.querySelectorAll('[data-dsh-update-notes] li')).toHaveLength(8)
+    expect(screen.getByRole('button', { name: en['action.updateNow'] })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: en['dialog.notesMore'].replace('{count}', '40') }))
     expect(document.querySelectorAll('[data-dsh-update-notes] li')).toHaveLength(40)
+    fireEvent.click(screen.getByRole('button', { name: en['dialog.notesLess'] }))
+    expect(document.querySelectorAll('[data-dsh-update-notes] li')).toHaveLength(8)
   })
 
   it('renders the empty-notes copy when the release carries none', () => {
