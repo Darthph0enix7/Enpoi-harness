@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
-import { ConnectionsPairs } from '../src/client/ConnectionsPairs.tsx'
 import { ConnectionsPendingToast } from '../src/client/ConnectionsPendingToast.tsx'
 import { ConnectionsPairsController } from '../src/client/connections-controller.ts'
 import { en, zh } from '../src/client/connections-locales.ts'
@@ -78,46 +77,7 @@ function setup(values: Record<string, unknown> = {}) {
   return { fetch, controller, props, actions, t }
 }
 
-describe('paired-device panel', () => {
-  it('renders compact rows with a fingerprint short, last seen, and a ⋯ menu', async () => {
-    const { props } = setup()
-    render(<ConnectionsPairs {...props} />)
-    expect(await screen.findByText('Pixel 9')).toBeTruthy()
-    expect(screen.getByText('a1b2 c3d4 e5f6')).toBeTruthy()
-    expect(screen.getByText(en.lastSeen.replace('{time}', new Date(pair.lastSeen).toLocaleString()))).toBeTruthy()
-    expect(screen.getByRole('button', { name: en.more })).toBeTruthy()
-    expect(screen.getByRole('button', { name: en.pairDevice })).toBeTruthy()
-  })
-
-  it('opens the pair sheet, switches tabs, and joins with a pasted code', async () => {
-    const { fetch, props } = setup()
-    render(<ConnectionsPairs {...props} />)
-    fireEvent.click(await screen.findByRole('button', { name: en.pairDevice }))
-    const sheet = await screen.findByRole('dialog', { name: en.pairSheetTitle })
-    const tabs = within(sheet).getByRole('tablist', { name: en.pairTabs })
-    fireEvent.click(within(tabs).getByRole('tab', { name: en.enterCode }))
-    const input = within(sheet).getByRole('textbox')
-    fireEvent.change(input, { target: { value: 'enpoi-pair:v1:join-me' } })
-    fireEvent.click(within(sheet).getByRole('button', { name: en.join }))
-    await waitFor(() => {
-      expect(fetch.mock.calls.some(([input]) => (input as URL).pathname === '/api/connections.pairs/join')).toBe(true)
-    })
-  })
-
-  it('shows a code with one QR on the Show tab and mints another code', async () => {
-    const { fetch, props } = setup()
-    render(<ConnectionsPairs {...props} />)
-    fireEvent.click(await screen.findByRole('button', { name: en.pairDevice }))
-    const sheet = await screen.findByRole('dialog', { name: en.pairSheetTitle })
-    expect(within(sheet).getByRole('img', { name: en.pairCodeTitle })).toBeTruthy()
-    expect(within(sheet).getByText('enpoi-pair:v1:test-code')).toBeTruthy()
-    expect(within(sheet).getByRole('timer')).toBeTruthy()
-    fireEvent.click(within(sheet).getByRole('button', { name: en.regenerateCode }))
-    await waitFor(() => {
-      expect(fetch.mock.calls.filter(([input]) => (input as URL).pathname === '/api/connections.pairs/invite')).toHaveLength(2)
-    })
-  })
-
+describe('pair controller', () => {
   it('drops the consumed invite after accepting so the next sheet mints a fresh code', async () => {
     const { controller, actions } = setup()
     await controller.load()
@@ -131,22 +91,12 @@ describe('paired-device panel', () => {
     })
   })
 
-  it('renames from the ⋯ menu and re-keys from the same menu', async () => {
-    const { fetch, props } = setup()
-    render(<ConnectionsPairs {...props} />)
-    fireEvent.click(await screen.findByRole('button', { name: en.more }))
-    fireEvent.click(await screen.findByRole('menuitem', { name: en.rename }))
-    const rename = await screen.findByRole('dialog', { name: en.renameTitle })
-    fireEvent.change(within(rename).getByRole('textbox'), { target: { value: 'Kitchen phone' } })
-    fireEvent.click(within(rename).getByRole('button', { name: en.renameSave }))
-    await waitFor(() => {
-      expect(fetch.mock.calls.some(([input]) => (input as URL).pathname === '/api/connections.pairs/rename')).toBe(true)
-    })
-    fireEvent.click(screen.getByRole('button', { name: en.more }))
-    fireEvent.click(await screen.findByRole('menuitem', { name: en.rekey }))
-    await waitFor(() => {
-      expect(fetch.mock.calls.some(([input]) => (input as URL).pathname === '/api/connections.pairs/rekey')).toBe(true)
-    })
+  it('enters a waiting state after join and ends it when the device appears', async () => {
+    const { controller, actions } = setup({ 'connections.pairs/join': { hostName: 'Pixel 9', hostFingerprint: 'a1b2c3d4' } })
+    await controller.load()
+    actions.join('enpoi-pair:v1:join-me')
+    // `Pixel 9` (fingerprint a1b2…) is already in the list, so the wait ends on refresh.
+    await waitFor(() => { expect(controller.store.getSnapshot().joining).toBeNull() })
   })
 })
 

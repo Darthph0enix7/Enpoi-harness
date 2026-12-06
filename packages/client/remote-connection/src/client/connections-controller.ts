@@ -197,6 +197,10 @@ export interface ConnectionsPair {
   readonly fingerprint: string
   readonly endpoints: readonly ConnectionsEndpoint[]
   readonly lastSeen?: number
+  /** Host verdict: verified contact under 90 s and last probe ok (2.8+). */
+  readonly online?: boolean
+  /** Why the last verified probe failed. */
+  readonly lastError?: string
   readonly reachability?: Readonly<Record<string, boolean>>
   /** Transport the last outbound call actually used (Host-recorded). */
   readonly activeTransport?: ConnectionTransport
@@ -228,6 +232,8 @@ export interface ConnectionsPairsState {
   busy: boolean
   /** The Connections page is showing its inline pending banner. */
   pageVisible: boolean
+  /** A join this device sent and is waiting on the other side to accept. */
+  joining: { hostName: string; fingerprint: string; at: number } | null
 }
 
 /** Injection face shared with the panel and any p1-owned Connections page. */
@@ -245,11 +251,13 @@ export interface ConnectionsPairsFace {
   dismiss: () => void
   /** Tell the global pending toast whether the inline banner is on screen. */
   setPageVisible: (visible: boolean) => void
+  /** Stop waiting for a sent join locally (the request still expires on the peer). */
+  cancelJoin: () => void
 }
 
 const EMPTY: ConnectionsPairsState = {
   phase: 'loading', deviceId: '', deviceName: '', fingerprint: '', endpoints: [], pairs: [], pending: [],
-  invite: null, inviteExpiresAt: null, notice: null, busy: false, pageVisible: false,
+  invite: null, inviteExpiresAt: null, notice: null, busy: false, pageVisible: false, joining: null,
 }
 
 /** Owns one fetch of `connections.pairs/*` and its mutations. */
@@ -280,6 +288,7 @@ export class ConnectionsPairsController {
       rekey: (deviceId) => { void this.rekeyNow(deviceId) },
       dismiss: () => { this.store.update((state) => { state.notice = null }) },
       setPageVisible: (visible) => { this.store.update((state) => { state.pageVisible = visible }) },
+      cancelJoin: () => { this.store.update((state) => { state.joining = null }) },
     }
   }
 
@@ -297,7 +306,8 @@ export class ConnectionsPairsController {
   private async joinNow(token: string): Promise<void> {
     await this.run(async () => {
       const value = await this.call<{ hostName: string; hostFingerprint: string }>('connections.pairs/join', { token })
-      this.setNotice(`Asked ${value.hostName} (${value.hostFingerprint}) to pair. Accept it on that device.`, 'success')
+      // The pair dialog shows a waiting state for this; no page notice.
+      this.store.update((state) => { state.joining = { hostName: value.hostName, fingerprint: value.hostFingerprint, at: Date.now() } })
       await this.refresh()
     })
   }
@@ -359,7 +369,14 @@ export class ConnectionsPairsController {
       'connections.pairs/list', {},
     )
     const pending = await this.call<readonly ConnectionsPending[]>('connections.pairs/pending', {})
-    this.store.update((state) => { Object.assign(state, base); state.pending = pending; state.phase = 'ready' })
+    this.store.update((state) => {
+      Object.assign(state, base)
+      state.pending = pending
+      state.phase = 'ready'
+      // The waited-for device showing up in the list ends the wait.
+      const joining = state.joining
+      if (joining !== null && state.pairs.some(pair => sameFingerprint(pair.fingerprint, joining.fingerprint))) state.joining = null
+    })
   }
 
   private async run(action: () => Promise<void>): Promise<void> {
@@ -402,6 +419,14 @@ export class ConnectionsPairsController {
     if (!body.result.ok) throw new Error(body.result.error.message ?? 'Connections request failed')
     return body.result.value
   }
+}
+
+/** Compare a full and a short fingerprint form (join returns either). */
+export function sameFingerprint(a: string, b: string): boolean {
+  const norm = (value: string): string => value.replace(/[^0-9a-f]/gi, '').toLowerCase()
+  const x = norm(a)
+  const y = norm(b)
+  return x !== '' && y !== '' && (x.startsWith(y) || y.startsWith(x))
 }
 
 function errorText(error: unknown): string {

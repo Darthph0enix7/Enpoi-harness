@@ -1,0 +1,165 @@
+// @vitest-environment jsdom
+/** The Devices card: collapsible per-device rows owning their own sync, the pair dialog, and the QR preview layering. */
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
+import type {
+  ConnectionsSyncCategory, ConnectionsSyncConflict, ConnectionsSyncMode, ConnectionsSyncPair,
+} from '@deepseek-ai/dsh-connections-contract'
+import { ConnectionsDevices } from '../src/client/ConnectionsDevices.tsx'
+import type { ConnectionsPair, ConnectionsPairsState } from '../src/client/connections-controller.ts'
+import type { ConnectionsSyncState } from '../src/client/sync-controller.ts'
+import { en, zh } from '../src/client/connections-locales.ts'
+
+afterEach(cleanup)
+
+const CATEGORIES: readonly ConnectionsSyncCategory[] = [
+  'providers', 'provider-keys', 'search', 'groups', 'catalog', 'default-model',
+  'skills', 'plugins', 'mcp', 'roles', 'councils', 'presets', 'tool-groups', 'permissions', 'settings',
+]
+
+function matrix<V>(value: V, overrides: Partial<Record<ConnectionsSyncCategory, V>> = {}): Record<ConnectionsSyncCategory, V> {
+  return Object.fromEntries(CATEGORIES.map(category => [category, overrides[category] ?? value])) as Record<ConnectionsSyncCategory, V>
+}
+
+function device(overrides: Partial<ConnectionsPair> = {}): ConnectionsPair {
+  return {
+    deviceId: 'mainpc', name: 'mainpc', alias: 'mainpc', fingerprint: 'a1b2c3d4e5f6a7b8',
+    endpoints: [{ url: 'https://mainpc.tail.ts.net', kind: 'tailnet-dns' } as never],
+    lastSeen: Date.now() - 30_000, online: true, createdAt: 1, ...overrides,
+  }
+}
+
+function syncPair(overrides: Partial<ConnectionsSyncPair> = {}): ConnectionsSyncPair {
+  return {
+    deviceId: 'mainpc', name: 'mainpc',
+    modes: matrix<ConnectionsSyncMode>('off', { skills: 'both' }),
+    peerModes: matrix<ConnectionsSyncMode>('off', { skills: 'both' }),
+    effective: matrix('off' as never, { skills: 'both' as never }),
+    withKeys: false, withGrants: false, autoApplyDeletions: false, pins: [], conflicts: 0, pending: 0,
+    lastSyncAt: Date.now() - 120_000, ...overrides,
+  }
+}
+
+interface SetupOptions {
+  pairs?: ConnectionsPair[]
+  sync?: ConnectionsSyncPair[]
+  conflicts?: ConnectionsSyncConflict[]
+  remoteEnabled?: boolean
+  pairsState?: Partial<ConnectionsPairsState>
+}
+
+function setup(opts: SetupOptions = {}) {
+  const pairs = createSnapshotStore<ConnectionsPairsState>({
+    phase: 'ready', deviceId: 'server', deviceName: 'server', fingerprint: '00', endpoints: [],
+    pairs: opts.pairs ?? [device()], pending: [], invite: null, inviteExpiresAt: null, notice: null,
+    busy: false, pageVisible: false, joining: null, ...opts.pairsState,
+  })
+  const sync = createSnapshotStore<ConnectionsSyncState>({
+    status: { deviceId: 'server', pairs: opts.sync ?? [syncPair()], pins: [], log: [] },
+    conflicts: opts.conflicts ?? [], pending: [], pins: [], log: [], report: null,
+    phase: 'ready', busy: false, notice: null,
+  })
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  const locale = new LocaleRuntime(ctx)
+  locale.register('connections', { en, zh })
+  locale.setLocale('en')
+  const actions = {
+    load: vi.fn(), loadSync: vi.fn(), invite: vi.fn(() => {
+      pairs.update((state) => { state.invite = 'enpoi-pair:v1:code'; state.inviteExpiresAt = Date.now() + 600_000 })
+    }),
+    join: vi.fn(), accept: vi.fn(), deny: vi.fn(), remove: vi.fn(), rename: vi.fn(), rekey: vi.fn(), dismiss: vi.fn(),
+    dismissSync: vi.fn(), setPageVisible: vi.fn(), cancelJoin: vi.fn(),
+    setMode: vi.fn(), setKeys: vi.fn(), setGrants: vi.fn(), setAutoApply: vi.fn(), syncNow: vi.fn(), cancel: vi.fn(),
+    pin: vi.fn(), unpin: vi.fn(), resolve: vi.fn(), applyDeletion: vi.fn(), keepDeletion: vi.fn(), setup: vi.fn(),
+  }
+  const props = {
+    ...actions, usePairs: bindSnapshotSelector(pairs), useSync: bindSnapshotSelector(sync),
+    t: locale.bind('connections'), remoteEnabled: opts.remoteEnabled ?? true,
+  } as unknown as Parameters<typeof ConnectionsDevices>[0]
+  render(<ConnectionsDevices {...props} />)
+  return { actions, pairs, sync }
+}
+
+describe('Devices card', () => {
+  it('shows each device as one collapsed line and expands into its own sync settings', () => {
+    const { actions } = setup()
+    const head = screen.getByRole('button', { name: /mainpc/ })
+    expect(head.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('list', { name: en.syncMatrix })).toBeNull()
+    fireEvent.click(head)
+    const categories = screen.getByRole('list', { name: en.syncMatrix })
+    const skills = within(categories).getByRole('combobox', { name: en.syncCategorySkills }) as HTMLSelectElement
+    expect(skills.value).toBe('both')
+    fireEvent.change(skills, { target: { value: 'receive' } })
+    expect(actions.setMode).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'mainpc' }), 'skills', 'receive')
+    fireEvent.click(screen.getByRole('button', { name: en.syncNow }))
+    expect(actions.syncNow).toHaveBeenCalledWith('mainpc')
+  })
+
+  it('renders an offline device gray with its real last-seen, never green', () => {
+    setup({ pairs: [device({ online: false, lastSeen: Date.now() - 9 * 3_600_000, lastError: 'connect ECONNREFUSED' })] })
+    const head = screen.getByRole('button', { name: /mainpc/ })
+    expect(head.textContent).toContain(en.offline)
+    expect(head.textContent).toContain('9 h ago')
+  })
+
+  it('offers the one-time setup for a fresh pair and runs the chosen strategy', () => {
+    const { actions } = setup({ sync: [syncPair({ setupNeeded: true, modes: matrix<ConnectionsSyncMode>('off') })] })
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Use mainpc’s settings here/ }))
+    expect(actions.setup).toHaveBeenCalledWith('mainpc', 'adopt-theirs')
+  })
+
+  it('lists conflicts under the device with a readable summary and working actions', () => {
+    const conflict = {
+      id: 'c1', category: 'default-model', itemId: 'default', deviceId: 'mainpc', mine: 'a', theirs: 'b',
+      mineVector: {}, theirsVector: {}, summary: 'default model: kilo/a (here) vs opencode/b (mainpc)', at: 1,
+    } as ConnectionsSyncConflict
+    const { actions } = setup({ conflicts: [conflict] })
+    const head = screen.getByRole('button', { name: /mainpc/ })
+    expect(head.textContent).toContain('1 to review')
+    fireEvent.click(head)
+    const region = screen.getByRole('region', { name: en.needsAttention })
+    expect(region.textContent).toContain('default model: kilo/a (here) vs opencode/b (mainpc)')
+    fireEvent.click(within(region).getByRole('button', { name: en.syncTakeTheirs }))
+    expect(actions.resolve).toHaveBeenCalledWith('mainpc', 'c1', 'theirs')
+  })
+
+  it('opens the pair dialog and shows the waiting state after a join', () => {
+    const { pairs } = setup()
+    fireEvent.click(screen.getByRole('button', { name: en.pairShort }))
+    const dialog = screen.getByRole('dialog', { name: en.pairSheetTitle })
+    expect(within(dialog).getByRole('img', { name: en.pairCodeTitle })).toBeTruthy()
+    pairs.update((state) => { state.joining = { hostName: 'serverlocal', fingerprint: 'ffee', at: Date.now() } })
+    return waitFor(() => {
+      expect(within(screen.getByRole('dialog', { name: en.pairSheetTitle })).getByText(/Waiting for serverlocal to accept/)).toBeTruthy()
+    })
+  })
+
+  it('stacks the QR preview above the open pair dialog and Escape closes only the preview', async () => {
+    setup()
+    fireEvent.click(screen.getByRole('button', { name: en.pairShort }))
+    const dialog = screen.getByRole('dialog', { name: en.pairSheetTitle })
+    fireEvent.click(within(dialog).getByRole('button', { name: en.pairCodeTitle }))
+    const dialogs = screen.getAllByRole('dialog')
+    // The preview is portaled after the sheet, so it paints on top of it.
+    expect(dialogs.at(-1)?.getAttribute('aria-label')).toBe(en.pairCodeTitle)
+    const all = [...document.body.children]
+    const previewRoot = dialogs.at(-1)?.closest('body > *')
+    const sheetRoot = dialog.closest('body > *')
+    expect(all.indexOf(previewRoot as Element)).toBeGreaterThan(all.indexOf(sheetRoot as Element))
+    fireEvent.keyDown(dialogs.at(-1) as Element, { key: 'Escape' })
+    await waitFor(() => { expect(screen.getAllByRole('dialog')).toHaveLength(1) })
+    expect(screen.getByRole('dialog', { name: en.pairSheetTitle })).toBeTruthy()
+  })
+
+  it('disables pairing while Remote connection is off', () => {
+    setup({ remoteEnabled: false })
+    expect((screen.getByRole('button', { name: en.pairShort }) as HTMLButtonElement).disabled).toBe(true)
+  })
+})

@@ -96,6 +96,8 @@ export function shortFingerprint(fingerprint: string): string {
 
 /** Whether a paired device looks reachable right now. */
 export function pairOnline(pair: ConnectionsPair, now = Date.now()): boolean {
+  // A 2.8+ Host decides from verified contact only; trust it over any guess.
+  if (pair.online !== undefined) return pair.online
   const probes = Object.values(pair.reachability ?? {})
   if (probes.some(Boolean)) return true
   if (probes.length > 0) return false

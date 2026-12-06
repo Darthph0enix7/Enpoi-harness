@@ -19,6 +19,5 @@ export function RemoteConnectionSettings({ close, renderSlot, onLeave }: Props) 
     {renderSlot('settings.remoteConnection.content', { close })}
     {renderSlot('settings.remoteConnection.extensions', { close })}
     {renderSlot('settings.connections.pairs', { close })}
-    {renderSlot('settings.connections.sync', { close })}
   </div>
 }

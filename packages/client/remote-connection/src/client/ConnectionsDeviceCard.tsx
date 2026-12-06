@@ -3,7 +3,7 @@ import { useEffect, useId, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import {
   Button, IconEyeOffOutlineMedium, IconEyeOutlineMedium, IconInfoOutlineMedium,
-  IconRefreshOutlineMedium, IconWarningOutlineMedium, SegmentedControl, Sheet, StateDot, Switch, Tag,
+  IconRefreshOutlineMedium, IconWarningOutlineMedium, Sheet, StateDot, Switch, Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ConnectionsStatusView } from './connections-model.ts'
@@ -146,28 +146,31 @@ export function ConnectionsDeviceCard(props: ConnectionsDeviceCardProps) {
               </div>
             </div>
 
-            {others.length > 0 && <ul className={css.addressList} aria-label={t('otherAddresses')}>
-              {others.map(address => <li key={address.url} className={css.addressRow}>
-                <span className={css.addressLabel}>{addressLabel(address, t('deviceTitle'))}</span>
-                <code className={css.addressUrl} title={address.url}>{address.url}</code>
-                {!address.reachable && address.kind === 'lan' && <span className={css.afterRestart}>{t('afterRestart')}</span>}
-                <span className={css.rowActions}>
-                  <ConnectionsIconCopyButton
-                    text={address.loginUrl ?? address.url}
-                    label={`${t('copyAddress')}: ${address.label}`}
-                    copiedLabel={t('addressCopied')}
-                  />
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className={css.iconButton}
-                    aria-label={`${t('showQr')}: ${address.label}`}
-                    title={`${t('showQr')}: ${address.label}`}
-                    onClick={() => { openSheet(address.url) }}
-                  ><QrGlyph /></Button>
-                </span>
-              </li>)}
-            </ul>}
+            {others.length > 0 && <details className={css.addressFold}>
+              <summary className={css.addressFoldSummary}>{t('otherAddresses')} ({String(others.length)})</summary>
+              <ul className={css.addressList} aria-label={t('otherAddresses')}>
+                {others.map(address => <li key={address.url} className={css.addressRow}>
+                  <span className={css.addressLabel}>{addressLabel(address, t('deviceTitle'))}</span>
+                  <code className={css.addressUrl} title={address.url}>{address.url}</code>
+                  {!address.reachable && address.kind === 'lan' && <span className={css.afterRestart}>{t('afterRestart')}</span>}
+                  <span className={css.rowActions}>
+                    <ConnectionsIconCopyButton
+                      text={address.loginUrl ?? address.url}
+                      label={`${t('copyAddress')}: ${address.label}`}
+                      copiedLabel={t('addressCopied')}
+                    />
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className={css.iconButton}
+                      aria-label={`${t('showQr')}: ${address.label}`}
+                      title={`${t('showQr')}: ${address.label}`}
+                      onClick={() => { openSheet(address.url) }}
+                    ><QrGlyph /></Button>
+                  </span>
+                </li>)}
+              </ul>
+            </details>}
           </>}
 
           <div className={css.tailscaleRow}>
@@ -218,7 +221,6 @@ function QrSheet({
   const [previewOpen, setPreviewOpen] = useState(false)
   const signInRequests = useResource<'device-pairing'>('dsh-resource://device-pairing/requests?retry=0')
   const pendingSignIns = signInRequests.status === 'live' && (signInRequests.value?.requests.length ?? 0) > 0
-  const signInReadFailed = signInRequests.status === 'failed' || signInRequests.status === 'none'
   const headingId = useId()
   const reachable = status === null ? [] : status.addresses.filter(address => address.reachable)
   const pool = reachable.length > 0 ? reachable : (status?.addresses ?? [])
@@ -251,15 +253,15 @@ function QrSheet({
       description={t('qrSheetDescription')}
       contentClassName={css.sheetContent ?? ''}
     >
-      {pool.length > 1 && <div className={css.segmentScroller}>
-        <SegmentedControl
-          id={`${headingId}-address`}
-          label={t('qrAddressLabel')}
-          value={selected?.url ?? ''}
-          options={pool.map(address => ({ value: address.url, label: addressLabel(address, t('deviceTitle')) }))}
-          onChange={(value) => { setSelectedUrl(value) }}
-        />
-      </div>}
+      {pool.length > 1 && <label className={css.addressPicker}>
+        <span className={css.label}>{t('qrAddressLabel')}</span>
+        <select className={css.addressSelect} value={selected?.url ?? ''}
+          onChange={(event) => { setSelectedUrl(event.target.value) }}>
+          {pool.map(address => <option key={address.url} value={address.url}>
+            {addressLabel(address, t('deviceTitle'))} · {address.host}
+          </option>)}
+        </select>
+      </label>}
 
       <div className={css.qrStage}>
         {qrValue === ''
@@ -308,7 +310,7 @@ function QrSheet({
         {remote.phase === 'expired' && <p className={css.inlineNotice} role="status">{t('qrSignInExpired')}</p>}
         {remote.phase === 'replaced' && <p className={css.inlineNotice} role="status">{t('qrSignInReplaced')}</p>}
         {remote.error !== null && <p className={css.error} role="alert">{t(remote.error)}</p>}
-        {pairingAvailable && (pendingSignIns || signInReadFailed) && <PairingRequests
+        {pairingAvailable && pendingSignIns && <PairingRequests
           {...{ t, useResource, useApproval, decide, dismiss }} />}
       </section>
     </Sheet>

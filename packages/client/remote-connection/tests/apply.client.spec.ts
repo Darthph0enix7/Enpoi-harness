@@ -264,8 +264,9 @@ describe('remote connection settings registration', () => {
     expect(screen.queryByRole('region', { name: 'Earlier options' })).toBeNull()
     expect(within(laterRegion).getByRole('textbox')).toHaveProperty('value', 'Keep this draft')
     expect(within(sheet).getByRole('img', { name: new RegExp(zh.qr) })).toBe(qr)
-    // The selective-sync lane registers into the seat this plugin declares.
-    expect(slots.entries('settings.connections.sync')).toHaveLength(1)
+    // One Devices card owns pairing and per-device sync; the sync seat stays
+    // declared for external extensions but this plugin no longer fills it.
+    expect(slots.entries('settings.connections.sync')).toHaveLength(0)
     expect(slots.entries('settings.connections.pairs')).toHaveLength(1)
   })
 

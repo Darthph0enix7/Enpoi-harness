@@ -34,7 +34,12 @@ export interface ConnectionsSyncApi {
   'sync.report'(request?: { deviceId?: string }): Promise<RemoteResult<ConnectionsSyncRunReport | null>>
   'sync.now'(request?: { deviceId?: string }): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.log'(): Promise<RemoteResult<readonly ConnectionsSyncLog[]>>
+  /** One-time initial sync for a fresh pair (2.8 Host; absent on older Hosts). */
+  'sync.setup'?(request: { pairId: string; strategy: ConnectionsSyncSetupStrategy; categories?: readonly ConnectionsSyncCategory[] }): Promise<RemoteResult<ConnectionsSyncStatus>>
 }
+
+/** How the first sync with a new device establishes the shared baseline. */
+export type ConnectionsSyncSetupStrategy = 'adopt-theirs' | 'send-mine' | 'merge'
 
 /** Section state. */
 export interface ConnectionsSyncState {
@@ -65,6 +70,7 @@ export interface ConnectionsSyncFace {
   readonly applyDeletion: (deviceId: string, id: string) => void
   readonly keepDeletion: (deviceId: string, id: string) => void
   readonly dismiss: () => void
+  readonly setup: (deviceId: string, strategy: ConnectionsSyncSetupStrategy) => void
 }
 
 /** Owns the section reads and writes; one instance per open page. */
@@ -138,6 +144,7 @@ export class ConnectionsSyncController {
       applyDeletion: (deviceId, id) => { void this.applyDeletion(deviceId, id) },
       keepDeletion: (deviceId, id) => { void this.keepDeletion(deviceId, id) },
       dismiss: () => { this.store.update((state) => { state.notice = null }) },
+      setup: (deviceId, strategy) => { void this.setup(deviceId, strategy) },
     }
   }
 
@@ -247,6 +254,15 @@ export class ConnectionsSyncController {
 
   async applyDeletion(deviceId: string, id: string): Promise<void> {
     await this.write(() => this.api['sync.applyDeletion']({ deviceId, id }), 'deletion applied', 'Could not apply deletion')
+  }
+
+  async setup(deviceId: string, strategy: ConnectionsSyncSetupStrategy): Promise<void> {
+    const call = this.api['sync.setup']
+    if (call === undefined) {
+      this.store.update((state) => { state.notice = 'Initial sync needs a newer Host. Update this device.' })
+      return
+    }
+    await this.write(() => call.call(this.api, { pairId: deviceId, strategy }), 'initial sync started', 'Could not start initial sync')
   }
 
   async keepDeletion(deviceId: string, id: string): Promise<void> {

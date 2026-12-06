@@ -3,8 +3,9 @@
  * phone/browser sign-in). The code stays square, centred, on a white quiet zone
  * even in dark themes; backdrop, ×, and Escape close it and focus is trapped.
  */
-import { useEffect, useId, useRef } from 'react'
+import { useId } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
+import { Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import css from './QrPreview.module.css'
 
 /** Props for one full-screen code preview. */
@@ -22,70 +23,47 @@ export interface QrPreviewProps {
 }
 
 /**
- * Modal preview that scales the code to the viewport.
+ * Modal preview that scales the code to the viewport. It rides the shared
+ * body-portaled Modal layer, so it always stacks ABOVE an already-open sheet
+ * (pair dialog, scan-to-connect) instead of rendering behind its mask; Escape
+ * is consumed here so it closes only the preview, never the sheet beneath.
  * @param props - value, labels, and the close gesture.
  * @returns the overlay, or null when closed.
  */
 export function QrPreview({ open, value, title, detail, closeLabel, onClose }: QrPreviewProps): React.ReactNode {
   const headingId = useId()
-  const dialog = useRef<HTMLDivElement>(null)
-  const closeButton = useRef<HTMLButtonElement>(null)
-
-  useEffect(() => {
-    if (!open) return undefined
-    const previous = typeof document === 'undefined' ? null : document.activeElement
-    closeButton.current?.focus()
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        onClose()
-        return
-      }
-      if (event.key !== 'Tab' || dialog.current === null) return
-      // Focus trap: keep Tab inside the dialog.
-      const focusable = dialog.current.querySelectorAll<HTMLElement>('button, [href], input, [tabindex]:not([tabindex="-1"])')
-      if (focusable.length === 0) return
-      const first = focusable[0]
-      const last = focusable[focusable.length - 1]
-      if (first === undefined || last === undefined) return
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault()
-        last.focus()
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault()
-        first.focus()
-      }
-    }
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('keydown', onKey)
-      if (previous instanceof HTMLElement) previous.focus()
-    }
-  }, [open, onClose])
-
-  if (!open || value === '') return null
-
-  return <div className={css.backdrop} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-    <div className={css.dialog} role="dialog" aria-modal="true" aria-labelledby={headingId} ref={dialog}>
-      <button ref={closeButton} type="button" className={css.close} aria-label={closeLabel} title={closeLabel} onClick={onClose}>×</button>
-      <h2 id={headingId} className={css.title}>{title}</h2>
-      <div className={css.stage}>
-        <div className={css.frame}>
-          <QRCodeSVG
-            value={value}
-            size={1024}
-            marginSize={4}
-            level="M"
-            role="img"
-            aria-label={title}
-            title={title}
-            bgColor="#ffffff"
-            fgColor="#000000"
-            className={css.qr}
-          />
-        </div>
+  return <Modal
+    open={open && value !== ''}
+    onClose={onClose}
+    title={title}
+    headless
+    className={css.dialog ?? ''}
+    shortcutModal="qr-preview"
+    onKeyDownCapture={(event) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }}
+  >
+    <button type="button" className={css.close} aria-label={closeLabel} title={closeLabel} onClick={onClose} data-modal-autofocus="">×</button>
+    <h2 id={headingId} className={css.title}>{title}</h2>
+    <div className={css.stage}>
+      <div className={css.frame}>
+        <QRCodeSVG
+          value={value}
+          size={1024}
+          marginSize={4}
+          level="M"
+          role="img"
+          aria-label={title}
+          title={title}
+          bgColor="#ffffff"
+          fgColor="#000000"
+          className={css.qr}
+        />
       </div>
-      <p className={css.detail}>{detail ?? value}</p>
     </div>
-  </div>
+    <p className={css.detail}>{detail ?? value}</p>
+  </Modal>
 }

@@ -86,8 +86,10 @@ describe('Connections device card', () => {
     fireEvent.click(screen.getByRole('button', { name: en.showQr }))
     expect(screen.getAllByRole('img')).toHaveLength(1)
     expect(screen.getByRole('dialog', { name: en.qrSheetTitle })).toBeTruthy()
-    const tablist = screen.getByRole('tablist', { name: en.qrAddressLabel })
-    fireEvent.click(within(tablist).getByRole('tab', { name: 'This device' }))
+    // The address choice is one compact select (a segmented row clipped long names).
+    const picker = screen.getByRole('combobox', { name: en.qrAddressLabel }) as HTMLSelectElement
+    const local = [...picker.options].find(option => option.textContent?.startsWith('This device'))
+    fireEvent.change(picker, { target: { value: local?.value } })
     expect(screen.getAllByRole('img')).toHaveLength(1)
     expect(screen.getByRole('img', { name: `${en.qr}: This device` })).toBeTruthy()
   })

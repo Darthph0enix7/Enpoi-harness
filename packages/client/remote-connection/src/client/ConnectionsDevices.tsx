@@ -1,0 +1,565 @@
+/**
+ * Connections → Devices: one list of paired devices. Each row collapses to a
+ * single line (status, name, transport, last seen); expanding it shows
+ * everything that belongs to THAT device — first-time sync setup, sync state,
+ * items that need a decision, the per-category directions, and the rarely used
+ * switches under "Advanced". Pairing lives in one dialog behind "Pair".
+ */
+import { useEffect, useRef, useState } from 'react'
+import { QRCodeSVG } from 'qrcode.react'
+import {
+  Button, IconChevronDownOutlineMedium, IconEllipsisOutlineMedium, IconPlusOutlineMedium, Input, Menu,
+  SegmentedControl, Sheet, StateDot, Switch, Tag, relativeTime,
+} from '@deepseek-ai/dsh-client-ui-primitives'
+import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type {
+  ConnectionsSyncCategory, ConnectionsSyncConflict, ConnectionsSyncFlow, ConnectionsSyncMode,
+  ConnectionsSyncPair, ConnectionsSyncPending,
+} from '@deepseek-ai/dsh-connections-contract'
+import type { ConnectionsPair, ConnectionsPairsFace, ConnectionsPairsState } from './connections-controller.ts'
+import type { ConnectionsSyncFace, ConnectionsSyncSetupStrategy, ConnectionsSyncState } from './sync-controller.ts'
+import type { ConnectionsLocaleKey } from './connections-locales.ts'
+import { ConnectionsCopyButton } from './ConnectionsCopyButton.tsx'
+import { QrPreview } from './QrPreview.tsx'
+import { activeTransport, countdown, pairOnline, shortFingerprint, transportKey, transportKeyOf } from './connections-ui.ts'
+import { useConnectionsClock } from './use-connections-clock.ts'
+import card from './ConnectionsPage.module.css'
+import css from './ConnectionsDevices.module.css'
+
+type T = PropsLocale<'connections'>['t']
+
+/** Both controllers' faces plus the Remote switch state. */
+export type ConnectionsDevicesProps =
+  & InjectFace<ConnectionsPairsFace>
+  & Omit<InjectFace<ConnectionsSyncFace>, 'load' | 'dismiss'>
+  & PropsLocale<'connections'>
+  & { remoteEnabled?: boolean; loadSync: () => void; dismissSync: () => void }
+
+const CATEGORIES: readonly ConnectionsSyncCategory[] = [
+  'providers', 'provider-keys', 'search', 'groups', 'catalog', 'default-model',
+  'skills', 'plugins', 'mcp', 'roles', 'councils', 'presets', 'tool-groups', 'permissions', 'settings',
+]
+const MODES: readonly ConnectionsSyncMode[] = ['off', 'send', 'receive', 'both']
+const MODE_LABEL: Record<ConnectionsSyncMode, ConnectionsLocaleKey> = {
+  off: 'syncModeOff', send: 'syncModeSend', receive: 'syncModeReceive', both: 'syncModeBoth',
+}
+const FLOW_LABEL: Record<ConnectionsSyncFlow, ConnectionsLocaleKey> = {
+  send: 'syncFlowSend', receive: 'syncFlowReceive', both: 'syncFlowBoth', off: 'syncFlowOff',
+  'blocked:peer-off': 'syncFlowPeerOff', 'blocked:keys-off': 'syncFlowKeysOff', 'blocked:grants-off': 'syncFlowGrantsOff',
+}
+const CATEGORY_LABEL: Record<ConnectionsSyncCategory, ConnectionsLocaleKey> = {
+  providers: 'syncCategoryProviders', 'provider-keys': 'syncCategoryKeys', search: 'syncCategorySearch',
+  groups: 'syncCategoryGroups', catalog: 'syncCategoryCatalog', 'default-model': 'syncCategoryDefault',
+  skills: 'syncCategorySkills', plugins: 'syncCategoryPlugins', mcp: 'syncCategoryMcp', roles: 'syncCategoryRoles',
+  councils: 'syncCategoryCouncils', presets: 'syncCategoryPresets', 'tool-groups': 'syncCategoryToolGroups',
+  permissions: 'syncCategoryPermissions', settings: 'syncCategorySettings',
+}
+const KEEP_BOTH: ReadonlySet<ConnectionsSyncCategory> = new Set(['providers', 'groups', 'roles', 'councils', 'presets', 'tool-groups'])
+/** Decisions shown before "Show all". */
+const ATTENTION_PREVIEW = 5
+
+function isRunActive(phase: string | undefined): boolean {
+  return phase !== undefined && !['idle', 'done', 'error', 'cancelled'].includes(phase)
+}
+
+/** "just now" / "5 min ago" / "3 h ago" / "2 d ago". */
+export function ago(t: T, at: number, now: number): string {
+  const r = relativeTime(at, now)
+  if (r.unit === 'now') return t('timeNow')
+  if (r.unit === 'minutes') return t('timeMinutes', { n: String(r.n) })
+  if (r.unit === 'hours') return t('timeHours', { n: String(r.n) })
+  const days = Math.max(1, Math.floor((now - at) / 86_400_000))
+  return t('timeDays', { n: String(days) })
+}
+
+/**
+ * Render the Devices card.
+ * @param props - pair + sync actions and state, locale, Remote switch.
+ * @returns the card with its pair and rename dialogs.
+ */
+export function ConnectionsDevices(props: ConnectionsDevicesProps) {
+  const { t, usePairs, useSync, load, loadSync, setPageVisible, remoteEnabled } = props
+  const pairsState = usePairs(value => value)
+  const sync = useSync(value => value)
+  const [openId, setOpenId] = useState<string | null>(null)
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const [renaming, setRenaming] = useState<ConnectionsPair | null>(null)
+  const known = useRef<ReadonlySet<string> | null>(null)
+  const remoteOff = remoteEnabled === false
+  const now = useConnectionsClock(true, 30_000)
+
+  useEffect(() => {
+    setPageVisible(true)
+    load()
+    loadSync()
+    return () => { setPageVisible(false) }
+  }, [setPageVisible, load, loadSync])
+
+  // A device that appears while the page is open (a join just got accepted)
+  // opens itself, so the first-time sync step is right in front of the user.
+  useEffect(() => {
+    if (pairsState.phase !== 'ready') return
+    const ids = new Set(pairsState.pairs.map(pair => pair.deviceId))
+    const before = known.current
+    known.current = ids
+    if (before === null) return
+    const fresh = pairsState.pairs.find(pair => !before.has(pair.deviceId))
+    if (fresh !== undefined) {
+      setOpenId(fresh.deviceId)
+      setSheetOpen(false)
+      loadSync()
+    }
+  }, [pairsState.phase, pairsState.pairs, loadSync])
+
+  const syncFor = (deviceId: string): ConnectionsSyncPair | undefined =>
+    sync.status?.pairs.find(pair => pair.deviceId === deviceId)
+  const notice = pairsState.notice?.tone === 'error'
+    ? pairsState.notice.text
+    : sync.notice
+
+  return <section className={card.card} aria-label={t('devicesTitle')}>
+    <header className={card.cardHeader}>
+      <div className={card.titleRow}>
+        <h3 className={card.cardTitle}>{t('devicesTitle')}</h3>
+        {pairsState.pairs.length > 0 && <Tag tone="neutral">{String(pairsState.pairs.length)}</Tag>}
+      </div>
+      <Button variant="primary" size="sm" icon={<IconPlusOutlineMedium />} disabled={remoteOff}
+        onClick={() => { setSheetOpen(true) }}>{t('pairShort')}</Button>
+    </header>
+    {remoteOff && <p className={card.muted} role="status">{t('remoteOffHint')}</p>}
+    {notice !== null && <p className={css.notice} role="status">
+      <span className={css.noticeText}>{notice}</span>
+      <Button variant="ghost" size="sm" onClick={() => { props.dismiss(); props.dismissSync() }}>{t('dismiss')}</Button>
+    </p>}
+
+    {pairsState.phase === 'loading' && pairsState.pairs.length === 0 && <p className={card.muted} role="status">{t('loading')}</p>}
+    {pairsState.phase === 'failed' && <p className={card.muted} role="status">{t('failed')}</p>}
+    {pairsState.phase === 'ready' && pairsState.pairs.length === 0 && <p className={card.muted}>{t('devicesEmpty')}</p>}
+
+    {pairsState.pairs.length > 0 && <ul className={css.list}>
+      {pairsState.pairs.map(pair => <DeviceRow
+        key={pair.deviceId}
+        {...props}
+        pair={pair}
+        syncPair={syncFor(pair.deviceId)}
+        sync={sync}
+        now={now}
+        open={openId === pair.deviceId}
+        disabled={remoteOff}
+        onToggle={() => { setOpenId(current => current === pair.deviceId ? null : pair.deviceId) }}
+        onRename={() => { setRenaming(pair) }}
+      />)}
+    </ul>}
+
+    <PairSheet {...props} open={sheetOpen} state={pairsState} onClose={() => { setSheetOpen(false) }} />
+    <RenameSheet pair={renaming} t={t} onClose={() => { setRenaming(null) }}
+      onSave={(name) => { if (renaming !== null) props.rename(renaming.deviceId, name); setRenaming(null) }} />
+  </section>
+}
+
+type RowProps = ConnectionsDevicesProps & {
+  pair: ConnectionsPair
+  syncPair: ConnectionsSyncPair | undefined
+  sync: ConnectionsSyncState
+  now: number
+  open: boolean
+  disabled: boolean
+  onToggle: () => void
+  onRename: () => void
+}
+
+/** One device: a one-line header that expands into its own settings. */
+function DeviceRow(props: RowProps) {
+  const { t, pair, syncPair, sync, now, open, onToggle } = props
+  const online = pairOnline(pair, now)
+  const transport = activeTransport(pair)
+  const run = syncPair?.runState
+  const running = isRunActive(run?.phase) || syncPair?.setup?.phase === 'running'
+  const conflicts = sync.conflicts.filter(item => item.deviceId === pair.deviceId)
+  const pending = sync.pending.filter(item => item.deviceId === pair.deviceId)
+  const attention = conflicts.length + pending.length
+  const seen = pair.lastSeen === undefined ? t('neverSeen') : ago(t, pair.lastSeen, now)
+  const meta = online
+    ? `${t(transportKey(transport?.kind ?? 'none'))} · ${seen}`
+    : `${t('offline')} · ${pair.lastSeen === undefined ? t('neverSeen') : t('seenAgo', { time: seen })}`
+  return <li className={css.device} data-open={open ? 'true' : undefined}>
+    <div className={css.head}>
+      <button type="button" className={css.headButton} aria-expanded={open} onClick={onToggle}>
+        <StateDot state={online ? 'done' : 'idle'} size={10} />
+        <span className={css.identity}>
+          <span className={css.name}>{pair.name}</span>
+          <span className={css.meta} title={pair.lastError}>{meta}</span>
+        </span>
+        {running && <span className={css.spinner} aria-label={t('syncRunningShort')} />}
+        {attention > 0 && <Tag tone="warning">{t('attentionCount', { count: String(attention) })}</Tag>}
+        {syncPair?.setupNeeded === true && attention === 0 && <Tag tone="info">{t('setupTag')}</Tag>}
+        <IconChevronDownOutlineMedium className={open ? css.chevronOpen : css.chevron} />
+      </button>
+      <DeviceMenu {...props} />
+    </div>
+    {open && <DeviceBody {...props} conflicts={conflicts} pending={pending} />}
+  </li>
+}
+
+/** Everything that belongs to one device. */
+function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConflict[]; pending: readonly ConnectionsSyncPending[] }) {
+  const { t, pair, syncPair, sync, now, conflicts, pending, disabled } = props
+  const [skipSetup, setSkipSetup] = useState(false)
+  if (syncPair === undefined) {
+    return <div className={css.body}><p className={card.muted}>{sync.phase === 'error' ? t('syncFailed') : t('syncLoading')}</p></div>
+  }
+  const run = syncPair.runState
+  const running = isRunActive(run?.phase)
+  const setup = syncPair.setup
+  const busy = sync.busy || disabled
+  const showSetup = syncPair.setupNeeded === true && !skipSetup && setup?.phase !== 'running'
+  return <div className={css.body}>
+    {!pairOnline(pair, now) && pair.lastError !== undefined && <p className={css.subtle}>{t('lastErrorLine', { error: pair.lastError })}</p>}
+
+    {showSetup && <SetupStep t={t} name={pair.name} busy={busy}
+      onPick={(strategy) => { props.setup(pair.deviceId, strategy) }}
+      onSkip={() => { setSkipSetup(true) }} />}
+    {setup !== undefined && setup.phase === 'running' && <p className={css.status} role="status">
+      <span className={css.spinner} aria-hidden="true" />{t('setupRunning', { device: pair.name })}
+    </p>}
+    {setup?.peerPending === true && setup.phase !== 'running' && <p className={css.subtle}>{t('setupPeerPending', { device: pair.name })}</p>}
+    {setup?.phase === 'error' && setup.lastError !== undefined && <p className={css.error}>{setup.lastError}</p>}
+
+    {!showSetup && <>
+      <div className={css.syncLine} role="status" aria-live="polite">
+        {running && run !== undefined
+          ? <>
+            <span className={css.spinner} aria-hidden="true" />
+            <span className={css.syncText}>
+              {t('syncRunningLine', {
+                what: run.category === undefined ? run.phase : t(CATEGORY_LABEL[run.category]),
+                index: String(run.index), total: String(run.total),
+              })}
+            </span>
+            <Button variant="ghost" size="sm" onClick={() => { props.cancel(pair.deviceId) }}>{t('syncCancel')}</Button>
+          </>
+          : <>
+            <span className={css.syncText}>
+              {syncPair.lastSyncAt === undefined ? t('syncNever') : t('syncLastShort', { time: ago(t, syncPair.lastSyncAt, now) })}
+              {run?.phase === 'error' && run.lastError !== undefined && ` · ${run.lastError}`}
+            </span>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => { props.syncNow(pair.deviceId) }}>{t('syncNow')}</Button>
+          </>}
+      </div>
+
+      {(conflicts.length > 0 || pending.length > 0) && <Attention {...props} busy={busy} />}
+
+      <ul className={css.categories} aria-label={t('syncMatrix')}>
+        {CATEGORIES.map(category => <CategoryRow key={category} t={t} category={category} syncPair={syncPair}
+          busy={busy} active={running && run?.category === category}
+          review={conflicts.filter(item => item.category === category).length + pending.filter(item => item.category === category).length}
+          onMode={(mode) => { props.setMode(syncPair, category, mode) }} />)}
+      </ul>
+
+      <details className={css.advanced}>
+        <summary className={css.advancedSummary}>{t('advanced')}</summary>
+        <div className={css.advancedBody}>
+          <SwitchRow label={t('syncKeysToggleShort')} hint={t('syncKeysWarning')} checked={syncPair.withKeys} disabled={busy}
+            onChange={(value) => { props.setKeys(syncPair, value) }} />
+          <SwitchRow label={t('syncGrantsToggleShort')} hint={t('syncGrantsHint')} checked={syncPair.withGrants} disabled={busy}
+            onChange={(value) => { props.setGrants(syncPair, value) }} />
+          <SwitchRow label={t('syncAutoApply')} hint={t('syncAutoApplyHint')} checked={syncPair.autoApplyDeletions} disabled={busy}
+            onChange={(value) => { props.setAutoApply(syncPair, value) }} />
+          <Activity t={t} entries={(sync.log ?? []).filter(entry => entry.pairId === undefined || entry.pairId === pair.deviceId)} />
+        </div>
+      </details>
+    </>}
+  </div>
+}
+
+/** The one-time "where do we start from" step for a fresh pair. */
+function SetupStep({ t, name, busy, onPick, onSkip }: {
+  t: T
+  name: string
+  busy: boolean
+  onPick: (strategy: ConnectionsSyncSetupStrategy) => void
+  onSkip: () => void
+}) {
+  const options: readonly { strategy: ConnectionsSyncSetupStrategy; title: ConnectionsLocaleKey; hint: ConnectionsLocaleKey }[] = [
+    { strategy: 'adopt-theirs', title: 'setupAdoptTheirs', hint: 'setupAdoptHint' },
+    { strategy: 'send-mine', title: 'setupSendMine', hint: 'setupSendHint' },
+    { strategy: 'merge', title: 'setupMerge', hint: 'setupMergeHint' },
+  ]
+  return <div className={css.setup}>
+    <p className={css.setupTitle}>{t('setupNeeded', { device: name })}</p>
+    <p className={css.subtle}>{t('setupBody')}</p>
+    <div className={css.setupOptions}>
+      {options.map(option => <button key={option.strategy} type="button" className={css.setupOption} disabled={busy}
+        onClick={() => { onPick(option.strategy) }}>
+        <span className={css.setupOptionTitle}>{t(option.title, { device: name })}</span>
+        <span className={css.setupOptionHint}>{t(option.hint, { device: name })}</span>
+      </button>)}
+    </div>
+    <Button variant="ghost" size="sm" onClick={onSkip}>{t('setupManual')}</Button>
+  </div>
+}
+
+/** Items waiting on a decision for this device. */
+type AttentionProps = RowProps & {
+  conflicts: readonly ConnectionsSyncConflict[]
+  pending: readonly ConnectionsSyncPending[]
+  busy: boolean
+}
+
+function Attention(props: AttentionProps) {
+  const { t, pair, conflicts, pending, busy } = props
+  const [all, setAll] = useState(false)
+  const rows: ({ kind: 'conflict'; item: ConnectionsSyncConflict } | { kind: 'pending'; item: ConnectionsSyncPending })[] = [
+    ...conflicts.map(item => ({ kind: 'conflict' as const, item })),
+    ...pending.map(item => ({ kind: 'pending' as const, item })),
+  ]
+  const shown = all ? rows : rows.slice(0, ATTENTION_PREVIEW)
+  return <section className={css.attention} aria-label={t('needsAttention')}>
+    <p className={css.attentionTitle}>{t('needsAttention')}</p>
+    <ul className={css.attentionList}>
+      {shown.map(row => row.kind === 'conflict'
+        ? <li key={row.item.id} className={css.attentionRow}>
+          <div className={css.attentionMain}>
+            <span className={css.attentionName}>{row.item.itemId}</span>
+            <span className={css.attentionDetail}>
+              {t(CATEGORY_LABEL[row.item.category])} · {row.item.summary ?? diffSummary(row.item) ?? t('conflictDiffers', { device: pair.name })}
+            </span>
+          </div>
+          <div className={css.attentionActions}>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => { props.resolve(pair.deviceId, row.item.id, 'mine') }}>{t('syncKeepMine')}</Button>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => { props.resolve(pair.deviceId, row.item.id, 'theirs') }}>{t('syncTakeTheirs')}</Button>
+            {KEEP_BOTH.has(row.item.category) && <Button variant="ghost" size="sm" disabled={busy}
+              onClick={() => { props.resolve(pair.deviceId, row.item.id, 'both') }}>{t('syncKeepBoth')}</Button>}
+          </div>
+        </li>
+        : <li key={row.item.id} className={css.attentionRow}>
+          <div className={css.attentionMain}>
+            <span className={css.attentionName}>{row.item.itemId}</span>
+            <span className={css.attentionDetail}>{t(CATEGORY_LABEL[row.item.category])} · {t('deletedOn', { device: pair.name })}</span>
+          </div>
+          <div className={css.attentionActions}>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => { props.applyDeletion(pair.deviceId, row.item.id) }}>{t('deleteHere')}</Button>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => { props.keepDeletion(pair.deviceId, row.item.id) }}>{t('syncKeep')}</Button>
+          </div>
+        </li>)}
+    </ul>
+    {rows.length > ATTENTION_PREVIEW && <Button variant="ghost" size="sm" onClick={() => { setAll(value => !value) }}>
+      {all ? t('showLess') : t('showAll', { count: String(rows.length) })}
+    </Button>}
+  </section>
+}
+
+/** A readable one-liner from the field diff when the Host sent no summary. */
+function diffSummary(conflict: ConnectionsSyncConflict): string | undefined {
+  const first = conflict.diff?.[0]
+  if (first === undefined) return undefined
+  const show = (value: unknown): string => {
+    const text = typeof value === 'string' ? value : JSON.stringify(value)
+    return text === undefined ? '—' : text.length > 40 ? `${text.slice(0, 37)}…` : text
+  }
+  const more = (conflict.diff?.length ?? 0) > 1 ? ` (+${String((conflict.diff?.length ?? 1) - 1)})` : ''
+  return `${first.path}: ${show(first.mine)} ↔ ${show(first.theirs)}${more}`
+}
+
+/** One category: label, compact direction select, and a short status. */
+function CategoryRow({ t, category, syncPair, busy, active, review, onMode }: {
+  t: T
+  category: ConnectionsSyncCategory
+  syncPair: ConnectionsSyncPair
+  busy: boolean
+  active: boolean
+  review: number
+  onMode: (mode: ConnectionsSyncMode) => void
+}) {
+  const mode = syncPair.modes[category]
+  const peer = syncPair.peerModes[category] ?? 'off'
+  const flow = syncPair.effective[category] ?? 'off'
+  let status: string
+  let tone: 'plain' | 'warn' | 'muted' = 'muted'
+  if (review > 0) { status = t('attentionCount', { count: String(review) }); tone = 'warn' }
+  else if (mode === 'off') status = ''
+  else if (flow.startsWith('blocked:')) { status = t(FLOW_LABEL[flow]); tone = 'warn' }
+  else if (peer === 'off' || flow === 'off') { status = t('peerSideOff'); tone = 'warn' }
+  else { status = t(FLOW_LABEL[flow]); tone = 'plain' }
+  const label = t(CATEGORY_LABEL[category])
+  return <li className={css.category} data-active={active ? 'true' : undefined}>
+    <span className={css.categoryLabel}>{label}</span>
+    <select className={css.select} aria-label={label} value={mode} disabled={busy}
+      onChange={(event) => { onMode(event.target.value as ConnectionsSyncMode) }}>
+      {MODES.map(value => <option key={value} value={value}>{t(MODE_LABEL[value])}</option>)}
+    </select>
+    <span className={css.categoryStatus} data-tone={tone}>{status}</span>
+  </li>
+}
+
+/** A labelled switch with its explanation always visible underneath. */
+function SwitchRow({ label, hint, checked, disabled, onChange }: {
+  label: string
+  hint: string
+  checked: boolean
+  disabled: boolean
+  onChange: (value: boolean) => void
+}) {
+  return <div className={css.switchRow}>
+    <div className={css.switchText}>
+      <span className={css.switchLabel}>{label}</span>
+      <span className={css.subtle}>{hint}</span>
+    </div>
+    <Switch checked={checked} label={label} disabled={disabled} onChange={onChange} />
+  </div>
+}
+
+/** The device's recent sync log, newest first. */
+function Activity({ t, entries }: { t: T; entries: ConnectionsSyncState['log'] }) {
+  const rows = entries.slice(-30).reverse()
+  if (rows.length === 0) return null
+  return <details className={css.activity}>
+    <summary className={css.activitySummary}>{t('syncActivity', { count: String(rows.length) })}</summary>
+    <ul className={css.logList}>
+      {rows.map((entry, index) => <li key={`${String(entry.at)}-${String(index)}`} className={css.logItem} data-level={entry.level}>
+        <span className={css.logTime}>{new Date(entry.at).toLocaleTimeString()}</span>
+        <span className={css.logMessage}>{entry.action !== undefined ? `${entry.action} · ` : ''}{entry.message}</span>
+      </li>)}
+    </ul>
+  </details>
+}
+
+/** ⋯ menu for one device. */
+function DeviceMenu({ t, pair, onRename, ...props }: RowProps) {
+  const [open, setOpen] = useState(false)
+  const [details, setDetails] = useState(false)
+  const anchor = useRef<HTMLButtonElement>(null)
+  return <>
+    <Menu
+      open={open}
+      anchor={<Button ref={anchor} variant="ghost" size="sm" className={card.iconButton} aria-label={t('more')} title={t('more')}
+        aria-haspopup="menu" aria-expanded={open} onClick={() => { setOpen(value => !value) }}><IconEllipsisOutlineMedium /></Button>}
+      anchorRef={anchor}
+      portal
+      align="end"
+      onClose={() => { setOpen(false) }}
+      items={[
+        { id: 'details', label: t('endpointDetails') },
+        { id: 'rename', label: t('rename') },
+        { id: 'rekey', label: t('rekey') },
+        { type: 'separator', id: 'sep' },
+        { id: 'remove', label: t('remove'), danger: true },
+      ]}
+      onSelect={(id) => {
+        setOpen(false)
+        if (id === 'details') setDetails(true)
+        else if (id === 'rename') onRename()
+        else if (id === 'rekey') props.rekey(pair.deviceId)
+        else if (id === 'remove') props.remove(pair.deviceId)
+      }}
+    />
+    <Sheet open={details} onClose={() => { setDetails(false) }} title={t('endpointDetails')} closeLabel={t('dismiss')}
+      description={`${pair.name} · ${shortFingerprint(pair.fingerprint)}`} contentClassName={card.sheetContent ?? ''}>
+      <ul className={css.endpoints}>
+        {pair.endpoints.map((endpoint) => {
+          const reach = pair.reachability?.[endpoint.url]
+          return <li key={endpoint.url} className={css.endpoint}>
+            <StateDot state={reach === true ? 'done' : reach === false ? 'warning' : 'idle'} size={8} />
+            <span className={css.endpointKind}>{t(transportKeyOf(endpoint))}</span>
+            <code className={css.endpointUrl} title={endpoint.url}>{endpoint.url}</code>
+          </li>
+        })}
+      </ul>
+    </Sheet>
+  </>
+}
+
+type PairTab = 'show' | 'enter'
+
+/** One pairing dialog: show a code, or enter one and wait for the other side. */
+function PairSheet({ t, open, onClose, state, invite, join, cancelJoin }: ConnectionsDevicesProps & {
+  open: boolean
+  onClose: () => void
+  state: ConnectionsPairsState
+}) {
+  const [tab, setTab] = useState<PairTab>('show')
+  const [code, setCode] = useState('')
+  const [preview, setPreview] = useState(false)
+  const now = useConnectionsClock(open)
+  const expiresAt = state.inviteExpiresAt
+  const expired = expiresAt !== null && expiresAt <= now
+  const waiting = state.joining
+
+  useEffect(() => {
+    if (!open || tab !== 'show') return
+    if (state.invite === null || expired) invite()
+  }, [open, tab])
+
+  const close = (): void => { setCode(''); setPreview(false); onClose() }
+
+  return <>
+    <Sheet open={open} onClose={close} title={t('pairSheetTitle')} closeLabel={t('dismiss')} contentClassName={css.pairSheet ?? ''}>
+      {waiting !== null
+        ? <div className={css.waiting} role="status" aria-live="polite">
+          <span className={css.bigSpinner} aria-hidden="true" />
+          <p className={css.waitingTitle}>{t('waitingFor', { device: waiting.hostName })}</p>
+          <p className={css.subtle}>{t('waitingHint', { fingerprint: shortFingerprint(waiting.fingerprint) })}</p>
+          <Button variant="ghost" size="sm" onClick={cancelJoin}>{t('cancelWaiting')}</Button>
+        </div>
+        : <>
+          <div className={css.tabs}>
+            <SegmentedControl id="connections-pair-tab" label={t('pairTabs')} value={tab}
+              options={[{ value: 'show', label: t('showCode') }, { value: 'enter', label: t('enterCode') }]}
+              onChange={(value) => { setTab(value) }} />
+          </div>
+          {tab === 'show' && <div className={css.pairPane}>
+            {state.invite !== null && !expired
+              ? <>
+                <button type="button" className={css.qrButton} aria-label={t('pairCodeTitle')} onClick={() => { setPreview(true) }}>
+                  <QRCodeSVG value={state.invite} size={220} marginSize={2} level="M" bgColor="#ffffff" fgColor="#000000"
+                    role="img" aria-label={t('pairCodeTitle')} />
+                </button>
+                {expiresAt !== null && <p className={css.countdown} role="timer">{t('pairCodeExpires', { time: countdown(expiresAt, now) })}</p>}
+                <div className={css.codeRow}>
+                  <code className={css.code} title={state.invite}>{state.invite}</code>
+                  <ConnectionsCopyButton text={state.invite} label={t('copyCode')} copiedLabel={t('codeCopied')} />
+                </div>
+                <p className={css.subtle}>{t('showCodeHelp')}</p>
+              </>
+              : <>
+                <p className={css.subtle}>{expired ? t('pairCodeExpired') : t('creating')}</p>
+                <Button variant="primary" size="sm" disabled={state.busy} onClick={invite}>{t('createInvite')}</Button>
+              </>}
+          </div>}
+          {tab === 'enter' && <form className={css.pairPane} onSubmit={(event) => {
+            event.preventDefault()
+            if (code.trim() !== '') { join(code.trim()); setCode('') }
+          }}>
+            <p className={css.subtle}>{t('enterCodeHelp')}</p>
+            <div className={css.enterRow}>
+              <Input aria-label={t('joinTitle')} placeholder={t('joinPlaceholder')} value={code}
+                onChange={(event) => { setCode(event.target.value) }} />
+              <Button type="submit" variant="primary" size="sm" disabled={state.busy || code.trim() === ''}>{t('join')}</Button>
+            </div>
+            {state.notice?.tone === 'error' && <p className={css.error}>{state.notice.text}</p>}
+          </form>}
+        </>}
+    </Sheet>
+    <QrPreview open={preview} value={state.invite ?? ''} title={t('pairCodeTitle')} detail={state.invite ?? ''}
+      closeLabel={t('dismiss')} onClose={() => { setPreview(false) }} />
+  </>
+}
+
+/** Rename one device's local alias. */
+function RenameSheet({ pair, t, onClose, onSave }: {
+  pair: ConnectionsPair | null
+  t: T
+  onClose: () => void
+  onSave: (name: string) => void
+}) {
+  const [value, setValue] = useState('')
+  useEffect(() => { if (pair !== null) setValue(pair.name) }, [pair])
+  return <Sheet open={pair !== null} onClose={onClose} title={t('renameTitle')} closeLabel={t('dismiss')}
+    contentClassName={card.sheetContent ?? ''}
+    footer={<>
+      <Button variant="outline" size="sm" onClick={onClose}>{t('dismiss')}</Button>
+      <Button variant="primary" size="sm" disabled={value.trim() === ''} onClick={() => { onSave(value.trim()) }}>{t('renameSave')}</Button>
+    </>}>
+    <Input aria-label={t('renamePrompt')} value={value} onChange={(event) => { setValue(event.target.value) }} />
+  </Sheet>
+}

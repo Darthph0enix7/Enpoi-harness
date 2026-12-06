@@ -19,10 +19,9 @@ import { ConnectionsPanel } from './ConnectionsPanel.tsx'
 import { ConnectionsController, type ConnectionsApi, ConnectionsPairsController } from './connections-controller.ts'
 import { RemoteConnectionSettings } from './RemoteConnectionSettings.tsx'
 import { PairingApproval } from './pairing-approval.ts'
-import { ConnectionsPairs } from './ConnectionsPairs.tsx'
 import { ConnectionsPendingToast } from './ConnectionsPendingToast.tsx'
 import { ConnectionsSyncController, type ConnectionsSyncApi } from './sync-controller.ts'
-import { ConnectionsSync } from './ConnectionsSync.tsx'
+import { ConnectionsDevices } from './ConnectionsDevices.tsx'
 import { de as connectionsDe, en as connectionsEn, es as connectionsEs, fr as connectionsFr, ja as connectionsJa, pt as connectionsPt, ru as connectionsRu, zh as connectionsZh, type ConnectionsLocaleKey } from './connections-locales.ts'
 import { requestsResource } from './pairing-resource.ts'
 import { PairingToast, type PairingInjected } from './PairingRequests.tsx'
@@ -70,27 +69,27 @@ export async function apply(ctx: Context): Promise<void> {
       () => controller.store.getSnapshot().deployment?.url ?? null,
       () => loginAddress !== null)
     const pairing = requestsResource(scope.remote.remoteConnection)
-    // The Remote switch lives on the device controller snapshot; the pair and
-    // sync sections render a disabled hint while it is off instead of letting
-    // the operator start a pairing that the Host would refuse.
-    type PairsProps = Parameters<typeof ConnectionsPairs>[0]
-    type SyncProps = Parameters<typeof ConnectionsSync>[0]
-    const PairsSection = (slotProps: PairsProps) => {
-      const remoteEnabled = useSyncExternalStore(device.store.subscribe, () => device.store.getSnapshot().status?.remote.enabled === true)
-      return createElement(ConnectionsPairs, { ...slotProps, remoteEnabled })
+    // One Devices card owns pairing AND per-device sync, so every setting
+    // sits under the device it belongs to. The Remote switch state disables
+    // pairing/sync instead of letting the Host refuse it.
+    const syncFace = sync.inject()
+    const devicesFace = {
+      ...pairsFace,
+      ...syncFace,
+      load: pairsFace.load,
+      dismiss: pairsFace.dismiss,
+      loadSync: syncFace.load,
+      dismissSync: syncFace.dismiss,
+      hooks: { ...pairsFace.hooks, ...syncFace.hooks },
     }
-    const SyncSection = (slotProps: SyncProps) => {
+    type DevicesProps = Parameters<typeof ConnectionsDevices>[0]
+    const DevicesSection = (slotProps: DevicesProps) => {
       const remoteEnabled = useSyncExternalStore(device.store.subscribe, () => device.store.getSnapshot().status?.remote.enabled === true)
-      return createElement(ConnectionsSync, { ...slotProps, remoteEnabled })
+      return createElement(ConnectionsDevices, { ...slotProps, remoteEnabled })
     }
-    // The same controller instance registers in both seats; a p1 page and the
-    // Remote extensions seat never disagree about pair state.
     scope.effect(() => scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
-      name: 'settings.connections.pairs', id: 'connections-pairs', locale: 'connections', inject: () => pairsFace,
-    }, PairsSection)), 'connections: p1 slot')
-    scope.effect(() => scope.slots.inject('settings.connections.sync', () => scope.slots.register({
-      name: 'settings.connections.sync', id: 'connections-sync', locale: 'connections', inject: () => sync.inject(),
-    }, SyncSection)), 'connections: sync slot')
+      name: 'settings.connections.pairs', id: 'connections-devices', locale: 'connections', inject: () => devicesFace,
+    }, DevicesSection)), 'connections: devices slot')
     const approval = new PairingApproval(scope.remote.remoteConnection, id => pairing.confirmed(id))
     const pairingFace = (): PairingInjected => ({
       hooks: { approval: approval.state },
@@ -134,8 +133,8 @@ export async function apply(ctx: Context): Promise<void> {
       children: {
         'settings.remoteConnection.content': { kind: 'single', scope: 'root', inject: face },
         'settings.remoteConnection.extensions': { kind: 'list', scope: 'root', inject: face },
-        'settings.connections.pairs': { kind: 'list', scope: 'root', inject: pairsFace },
-        'settings.connections.sync': { kind: 'list', scope: 'root', inject: sync.inject() },
+        'settings.connections.pairs': { kind: 'list', scope: 'root', inject: devicesFace },
+        'settings.connections.sync': { kind: 'list', scope: 'root', inject: syncFace },
       },
     }, RemoteConnectionSettings))
     scope.slots.inject('settings.remoteConnection.content', () => scope.slots.register({
@@ -192,6 +191,11 @@ function lazySync(resolve: () => ConnectionsSyncApi | undefined): ConnectionsSyn
     'sync.report': request => call(api => api['sync.report'](request)),
     'sync.now': request => call(api => api['sync.now'](request)),
     'sync.log': () => call(api => api['sync.log']()),
+    'sync.setup': request => call(async (api) => {
+      const setup = api['sync.setup']
+      if (setup === undefined) return { ok: false as const, error: { code: 'connections/unavailable', message: 'Initial sync needs a newer Host.' } } as never
+      return await setup.call(api, request)
+    }),
   }
 }
 
