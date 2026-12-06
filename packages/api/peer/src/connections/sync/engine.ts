@@ -1307,6 +1307,7 @@ export class ConnectionsSyncEngine {
    */
   async serveResolve(callerDeviceId: string, resolution: SyncResolution): Promise<SyncResolveValue> {
     if (this.pairOf(callerDeviceId) === undefined) throw new Error('caller is not paired')
+    this.assertWireCompatible(callerDeviceId)
     if (resolution === null || typeof resolution !== 'object') throw new Error('resolution must be an object')
     if (typeof resolution.conflictId !== 'string' || resolution.conflictId.length === 0 || resolution.conflictId.length > 2048) {
       throw new Error('resolution needs a bounded conflict id')
