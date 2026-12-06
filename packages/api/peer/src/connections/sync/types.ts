@@ -120,8 +120,20 @@ export interface SyncItemMeta {
   legacyBaseline?: boolean
   /** Tombstone marker. */
   deleted?: boolean
-  /** Epoch milliseconds of the last change. */
+  /** Epoch milliseconds of the last change of any kind. */
   updatedAt: number
+  /**
+   * Epoch milliseconds of the last *local user* change to this item. Used to
+   * protect an edit that is still in flight from being reverted by a stale
+   * incoming value. Absent means "never edited locally on this device".
+   */
+  editedAt?: number
+  /** The local value this device replaced when it last applied an incoming change. */
+  previousValue?: SyncJson
+  /** Epoch milliseconds of that applied incoming change. */
+  previousAt?: number
+  /** Normalized hash of {@link previousValue}, for the activity Undo row. */
+  previousHash?: string
 }
 
 /** One manifest row (hashes and vectors only, never values). */

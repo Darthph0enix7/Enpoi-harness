@@ -12,9 +12,11 @@
  *   of their wire order; genuinely ordered arrays are listed per category;
  * - a provider's credential-routing `pool` (and any `credentialRef`) never
  *   travels: `provider-keys` owns secrets;
- * - a route written as `{chain:"free"}` folds to the concrete
- *   `{provider,model}` link this device resolves it to, so the two spellings
- *   compare equal.
+ * - a route that names a `chain` keeps the chain as its identity: the concrete
+ *   `{provider,model}` beside it is only the head this device materialized from
+ *   its own catalog and is dropped from the projection. Two devices that chose
+ *   the same group therefore hash equal even when their catalogs resolve the
+ *   group to different first links.
  *
  * The projection is deliberately conservative: it removes known-device keys
  * and sorts arrays, but never invents or renames a field. The golden tests in
@@ -159,28 +161,23 @@ function walk(
   return value
 }
 
-/** Fold a chain-spelled route to its concrete link at every depth. */
-function foldRoutes(value: unknown, resolveChain: ChainResolver | undefined): unknown {
-  if (Array.isArray(value)) return value.map(entry => foldRoutes(entry, resolveChain))
+/**
+ * Project a route at every depth by its user choice.
+ *
+ * When a route carries a `chain`, the group is the choice: the adjacent
+ * `provider`/`model` is the head the local catalog materialized, which differs
+ * per device, so it is stripped from identity. A concrete route (no chain) is
+ * kept as-is. `resolveChain` is intentionally unused for identity now; it is
+ * retained in the signature so the engine's normalizer seam stays compatible.
+ */
+function foldRoutes(value: unknown, _resolveChain: ChainResolver | undefined): unknown {
+  if (Array.isArray(value)) return value.map(entry => foldRoutes(entry, _resolveChain))
   if (!isRecord(value)) return value
   const out: Record<string, unknown> = {}
-  for (const [key, entry] of Object.entries(value)) out[key] = foldRoutes(entry, resolveChain)
-  const provider = typeof out['provider'] === 'string' ? out['provider'] : undefined
-  const model = typeof out['model'] === 'string' ? out['model'] : undefined
-  const chain = typeof out['chain'] === 'string' ? out['chain'] : undefined
-  if (provider !== undefined && model !== undefined) {
-    // The concrete route is authoritative; a chain label alongside it is
-    // presentation, so it does not change identity.
-    Reflect.deleteProperty(out, 'chain')
-    return out
-  }
-  if (chain !== undefined && resolveChain !== undefined) {
-    const link = resolveChain(chain)
-    if (link !== undefined) {
-      Reflect.deleteProperty(out, 'chain')
-      out['provider'] = link.provider
-      out['model'] = link.model
-    }
+  for (const [key, entry] of Object.entries(value)) out[key] = foldRoutes(entry, _resolveChain)
+  if (typeof out['chain'] === 'string') {
+    Reflect.deleteProperty(out, 'provider')
+    Reflect.deleteProperty(out, 'model')
   }
   return out
 }

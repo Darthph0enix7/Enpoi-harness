@@ -78,6 +78,10 @@ function normalizeItem(meta: unknown, legacy: boolean): SyncItemMeta | undefined
     updatedAt: typeof record.updatedAt === 'number' ? record.updatedAt : 0,
   }
   if (record.deleted === true) item.deleted = true
+  if (typeof record.editedAt === 'number') item.editedAt = record.editedAt
+  if (record.previousValue !== undefined) item.previousValue = record.previousValue as NonNullable<SyncItemMeta['previousValue']>
+  if (typeof record.previousAt === 'number') item.previousAt = record.previousAt
+  if (typeof record.previousHash === 'string') item.previousHash = record.previousHash
   if (typeof record.baseHash === 'string') item.baseHash = record.baseHash
   if (record.baseVector !== null && typeof record.baseVector === 'object') item.baseVector = record.baseVector as SyncItemMeta['vector']
   if (record.legacyBaseline === true) item.legacyBaseline = true

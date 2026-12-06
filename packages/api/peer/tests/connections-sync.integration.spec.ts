@@ -323,7 +323,8 @@ describe('two-host selective sync over sealed plain HTTP', () => {
     a.settings.namespaces.get('agent-default-model')!.value = { provider: 'kilo', model: 'free/other', chain: 'stable' }
     await a.engine.syncNow()
     expect((b.settings.get('enpoi-orchestration')?.chains as Record<string, unknown>).stable).toBeDefined()
-    expect(b.settings.get('agent-default-model')).toMatchObject({ provider: 'kilo', model: 'free/other', chain: 'stable' })
+    // The group is the user's choice; the peer's materialized head is not applied.
+    expect(b.settings.get('agent-default-model')).toEqual({ chain: 'stable' })
 
     // Restart B's engine from disk and sync again: no duplication, no conflicts.
     b.engine.dispose()

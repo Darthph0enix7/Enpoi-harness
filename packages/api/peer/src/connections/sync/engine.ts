@@ -198,6 +198,45 @@ const SETTINGS_TRIGGERS = new Set([PROVIDER_NS, ORCH_NS, WEB_NS, DEFAULT_MODEL_N
 /** Collections where "keep both" is meaningful and gets a deterministic suffix. */
 const KEEP_BOTH_CATEGORIES: ReadonlySet<SyncCategoryId> = new Set(['providers', 'groups', 'roles', 'councils', 'presets', 'tool-groups'])
 
+/**
+ * How long a local edit counts as "in flight" for local-wins protection. An
+ * incoming value that would otherwise overwrite an edit made within this window
+ * is treated as a stale observation instead of a newer truth, so latency never
+ * reverts the operator's own action.
+ */
+const LOCAL_EDIT_GRACE_MS = 8_000
+
+/**
+ * Per-device settings state that must never travel. This is the single,
+ * data-driven exclusion list for the `settings` category: UI bookkeeping
+ * (notice/onboarding versions and dismissals), last-opened stamps, window and
+ * layout state, and anything timestamp-like describe one machine, not shared
+ * intent. Matching is by exact key plus the documented suffixes below, so a
+ * real preference such as `welcomeNoticeEnabled` is still synced.
+ */
+const SETTINGS_DEVICE_STATE_FIELDS: ReadonlySet<string> = new Set([
+  'welcomeNoticeVersion', 'welcomeNoticeDismissed', 'noticeVersion', 'noticesVersion',
+  'onboardingVersion', 'onboardingCompleted', 'onboardingDismissed', 'onboardingStep',
+  'lastOpened', 'lastOpenedAt', 'lastSeen', 'lastSeenAt', 'lastUsedAt',
+  'window', 'windowState', 'windowLayout', 'layout', 'layoutState', 'sidebarWidth',
+  'panelState', 'uiState', 'scrollState', 'selectedTab', 'activeTab', 'route',
+])
+/** Timestamp-like keys (e.g. `dismissedAt`, `updatedAt`, `closedAt`, `...Timestamp`). */
+const SETTINGS_DEVICE_STATE_PATTERN = /(?:At|Timestamp|Version)$/u
+
+/** Which sync categories one settings namespace can change. */
+function categoriesForNamespace(ns: string): readonly SyncCategoryId[] {
+  if (ns === PROVIDER_NS) return ['providers']
+  if (ns === WEB_NS) return ['search']
+  if (ns === DEFAULT_MODEL_NS) return ['default-model']
+  if (ns === PRESET_NS) return ['presets']
+  if (ns === ORCH_NS) {
+    return ['groups', 'catalog', 'mcp', 'roles', 'councils', 'tool-groups', 'permissions', 'settings']
+  }
+  if ((GENERAL_SETTINGS_NAMESPACES as readonly string[]).includes(ns)) return ['settings']
+  return []
+}
+
 /** Outcome of one incoming item. */
 type ReceiveOutcome = 'applied' | 'ignored' | 'pinned' | 'conflict' | 'pending' | 'blocked'
 
@@ -252,7 +291,10 @@ export class ConnectionsSyncEngine {
    */
   constructor(private readonly deps: SyncEngineDeps) {
     this.now = deps.now ?? Date.now
-    this.debounceMs = deps.pushDebounceMs ?? 3_000
+    // A local edit must reach an online peer within ~5 s end to end. The push
+    // is the only network hop for the originating device, so a sub-2 s debounce
+    // (coalescing a burst of settings writes) stays inside that budget.
+    this.debounceMs = deps.pushDebounceMs ?? 1_500
     this.pullMs = deps.pullIntervalMs ?? 5 * 60_000
     this.deadlineMs = deps.runDeadlineMs ?? 2 * 60_000
     this.logSink = deps.log
@@ -289,16 +331,39 @@ export class ConnectionsSyncEngine {
     this.pushTimer = undefined
   }
 
-  /** Settings namespace changed; relevant namespaces schedule a debounced push. */
+  /**
+   * A settings namespace changed.
+   *
+   * The local item's version vector is bumped *now* (not on the next periodic
+   * scan), so an older value arriving from the peer while the edit is still in
+   * flight orders as `before` and can never overwrite it. A single coalesced
+   * push follows, so the edit reaches an online peer within the debounce budget.
+   * @param ns - the namespace that changed.
+   */
   onSettingsUpdated(ns: string): void {
     if (!SETTINGS_TRIGGERS.has(ns)) return
-    this.schedulePush()
+    const categories = categoriesForNamespace(ns)
+    if (categories.length === 0) {
+      this.schedulePush()
+      return
+    }
+    void this.bumpLocalEdits(categories).finally(() => { this.schedulePush() })
   }
 
-  /** A credential record changed: provider/search key scopes schedule a debounced push. */
+  /** Stamp newly changed local items at edit time, before any network run. */
+  private async bumpLocalEdits(categories: readonly SyncCategoryId[]): Promise<void> {
+    const devices = this.deps.store.listPairs().map(pair => pair.deviceId)
+    await Promise.all(devices.map(deviceId => this.state.transact(async (document) => {
+      const state = ensurePair(document, deviceId)
+      if (!categories.some(category => state.modes[category] !== 'off')) return
+      await this.scanLocal(document, state, categories)
+    }).catch(() => {})))
+  }
+
+  /** A credential record changed: stamp the key item now, then push. */
   onCredentialUpdated(key: string): void {
     if (!isKeyScope(scopeOf(key))) return
-    this.schedulePush()
+    void this.bumpLocalEdits(['provider-keys', 'search']).finally(() => { this.schedulePush() })
   }
 
   /** A new pair was accepted: pull immediately (pull-on-connect). */
@@ -362,7 +427,10 @@ export class ConnectionsSyncEngine {
     if (this.pushTimer !== undefined) clearTimeout(this.pushTimer)
     this.pushTimer = setTimeout(() => {
       this.pushTimer = undefined
-      void this.syncAll()
+      // A local edit only needs to travel outbound; pulling here would add a
+      // second manifest round-trip before the change leaves and has nothing to
+      // do with the operator's gesture. The periodic pass still pulls.
+      void this.pushAll()
     }, this.debounceMs)
     this.pushTimer.unref?.()
   }
@@ -460,6 +528,24 @@ export class ConnectionsSyncEngine {
       state.modes[category] = mode
       this.log(document, 'info', `set ${category} ${mode} for ${deviceId}`, { pairId: deviceId, category, action: 'scan' })
     })
+    if (mode !== 'off') this.schedulePairSync(deviceId)
+  }
+
+  /**
+   * Set every category to one direction in a single atomic write, then run one
+   * coalesced reconcile. Keys and grants toggles are deliberately untouched:
+   * they are separate per-pair decisions, not categories.
+   * @param deviceId - the paired device.
+   * @param mode - direction applied to all 15 categories.
+   */
+  async setModes(deviceId: string, mode: SyncMode): Promise<void> {
+    if (mode !== 'off' && mode !== 'send' && mode !== 'receive' && mode !== 'both') throw new Error(`unknown sync mode ${String(mode)}`)
+    await this.state.transact((document) => {
+      const state = ensurePair(document, deviceId)
+      for (const category of SYNC_CATEGORIES) state.modes[category] = mode
+      this.log(document, 'info', `set all categories ${mode} for ${deviceId}`, { pairId: deviceId, action: 'scan' })
+    })
+    // Exactly one scheduled run for the whole bulk gesture, never fifteen.
     if (mode !== 'off') this.schedulePairSync(deviceId)
   }
 
@@ -746,6 +832,36 @@ export class ConnectionsSyncEngine {
       state.pending.splice(index, 1)
       this.log(document, 'info', `kept (pinned) ${pending.category}:${pending.itemId}`, {
         pairId: deviceId, category: pending.category, itemId: pending.itemId, action: 'kept',
+      })
+    })
+    this.schedulePairSync(deviceId)
+  }
+
+  /**
+   * Undo the last incoming change this device applied to one item. The stored
+   * previous value is restored, its vector bumps so the undo reaches the peer as
+   * a plain change, and only that item is touched.
+   * @param deviceId - the pair whose incoming change should be undone.
+   * @param category - the item's category.
+   * @param itemId - the item id.
+   */
+  async undoApplied(deviceId: string, category: SyncCategoryId, itemId: string): Promise<void> {
+    if (!SYNC_CATEGORIES.includes(category)) throw new Error(`unknown sync category ${String(category)}`)
+    await this.state.transact(async (document) => {
+      const state = ensurePair(document, deviceId)
+      const key = itemKey(category, itemId)
+      const meta = state.items[key]
+      if (meta === undefined || meta.previousAt === undefined) throw new Error(`nothing to undo for ${category}:${itemId}`)
+      const previous = meta.previousValue
+      await this.applyValue(category, itemId, previous, state)
+      const hash = this.hashOf(category, previous)
+      const vector = nextVector(document, meta.vector)
+      state.items[key] = {
+        hash, vector, baseHash: hash, baseVector: vector, updatedAt: this.now(), editedAt: this.now(),
+      }
+      state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === itemId))
+      this.log(document, 'info', `undo applied ${category}:${itemId} from ${deviceId}`, {
+        pairId: deviceId, category, itemId, action: 'resolved', reason: 'undo',
       })
     })
     this.schedulePairSync(deviceId)
@@ -1846,6 +1962,58 @@ export class ConnectionsSyncEngine {
       })
       return 'pending'
     }
+    // An invalid default route must never land, even when its vector looks old:
+    // a broken default model would affect every new session on this device.
+    if (category === 'default-model') {
+      const early = this.blockReasonFor(category, value)
+      if (early !== undefined) return this.refuse(document, state, deviceId, category, incoming, early)
+    }
+    if (category === 'roles' && stored !== undefined) {
+      // A persona that stores `null` is an explicit "inherit". It is a real
+      // value, but a concrete assignment must beat a *concurrent* inherit: the
+      // two devices seeded the null independently and it is not a newer choice.
+      // An inherit that is strictly newer (`before`) is an intentional clear
+      // and does apply. This is what lets every persona assignment sync instead
+      // of parking on a first-contact conflict and staying "inherit".
+      const local = await this.readValue(category, incoming.id, state)
+      const incomingIsNull = value === null
+      const localIsNull = local === null
+      if (incomingIsNull !== localIsNull) {
+        const recent = stored.editedAt !== undefined && this.now() > stored.editedAt
+          && this.now() - stored.editedAt <= LOCAL_EDIT_GRACE_MS
+        if (incomingIsNull) {
+          if (order !== 'before' || recent) {
+            // Keep the concrete local assignment; it dominates a concurrent or
+            // stale inherit.
+            return 'ignored'
+          }
+          await this.applyValue(category, incoming.id, null, state)
+          const merged = nextVector(document, mergeVectors(stored.vector, incoming.vector))
+          state.items[key] = {
+            ...withoutDeleted(stored), hash: incoming.hash, vector: merged,
+            baseHash: incoming.hash, baseVector: merged, updatedAt: this.now(),
+            previousValue: asJson(local), previousAt: this.now(), previousHash: this.hashOf(category, local),
+          }
+          this.log(document, 'info', `applied inherit ${category}:${incoming.id} from ${deviceId}`, {
+            pairId: deviceId, category, itemId: incoming.id, action: 'applied',
+          })
+          return 'applied'
+        }
+        // Incoming concrete assignment vs a local explicit inherit.
+        await this.applyValue(category, incoming.id, value, state)
+        const merged = nextVector(document, mergeVectors(stored.vector, incoming.vector))
+        state.items[key] = {
+          hash: incoming.hash, vector: merged, baseHash: incoming.hash, baseVector: merged,
+          updatedAt: this.now(), previousValue: asJson(local), previousAt: this.now(),
+          previousHash: this.hashOf(category, local),
+        }
+        state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
+        this.log(document, 'info', `assigned ${category}:${incoming.id} from ${deviceId}`, {
+          pairId: deviceId, category, itemId: incoming.id, action: 'applied',
+        })
+        return 'applied'
+      }
+    }
     if (order === 'after' || order === 'equal') return 'ignored'
     // Identical normalized content is already converged: merge the vectors
     // without asking the operator anything (this is what makes `pool`, model
@@ -1884,6 +2052,7 @@ export class ConnectionsSyncEngine {
       if (state.modes[category] === 'receive') {
         const blocked = this.blockReasonFor(category, value)
         if (blocked !== undefined) return this.refuse(document, state, deviceId, category, incoming, blocked)
+        const previous = await this.readValue(category, incoming.id, state)
         await this.applyValue(category, incoming.id, value, state)
         const merged = mergeVectors(stored.vector, incoming.vector)
         state.items[key] = {
@@ -1892,6 +2061,9 @@ export class ConnectionsSyncEngine {
           baseHash: incoming.hash,
           baseVector: merged,
           updatedAt: this.now(),
+          previousValue: asJson(previous),
+          previousAt: this.now(),
+          previousHash: this.hashOf(category, previous),
         }
         this.log(document, 'info', `adopted first contact ${category}:${incoming.id} from ${deviceId}`, {
           pairId: deviceId, category, itemId: incoming.id, action: 'applied',
@@ -1920,8 +2092,25 @@ export class ConnectionsSyncEngine {
       return await this.openConflict(document, state, deviceId, category, incoming, value, 'both-edited', 'conflict')
     }
     // order === 'before': the peer is newer since the last common ancestor.
+    // But a local edit made moments ago may still be in flight; never revert the
+    // operator's own action because the peer's observation is merely older.
+    const recentLocalEdit = stored.editedAt !== undefined
+      && this.now() > stored.editedAt
+      && this.now() - stored.editedAt <= LOCAL_EDIT_GRACE_MS
+      && stored.hash !== incoming.hash
+    if (recentLocalEdit) {
+      // Dominate the peer's vector so the next push carries this edit out and
+      // the peer adopts it instead of re-sending the stale value.
+      const merged = nextVector(document, mergeVectors(stored.vector, incoming.vector))
+      state.items[key] = { ...stored, vector: merged, updatedAt: this.now() }
+      this.log(document, 'info', `kept local edit ${category}:${incoming.id} (in flight)`, {
+        pairId: deviceId, category, itemId: incoming.id, action: 'scan', reason: 'local-wins',
+      })
+      return 'ignored'
+    }
     const blocked = this.blockReasonFor(category, value)
     if (blocked !== undefined) return this.refuse(document, state, deviceId, category, incoming, blocked)
+    const previous = await this.readValue(category, incoming.id, state)
     await this.applyValue(category, incoming.id, value, state)
     const merged = nextVector(document, mergeVectors(stored.vector, incoming.vector))
     state.items[key] = {
@@ -1931,6 +2120,9 @@ export class ConnectionsSyncEngine {
       baseHash: incoming.hash,
       baseVector: merged,
       updatedAt: this.now(),
+      previousValue: asJson(previous),
+      previousAt: this.now(),
+      previousHash: this.hashOf(category, previous),
     }
     state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
     this.log(document, 'info', `applied ${category}:${incoming.id} from ${deviceId}`, {
@@ -2005,9 +2197,20 @@ export class ConnectionsSyncEngine {
     return 'conflict'
   }
 
-  /** Detect local additions, edits, and deletions and bump their vectors. */
-  private async scanLocal(document: SyncStateDocument, state: SyncPairState): Promise<void> {
-    for (const category of SYNC_CATEGORIES) {
+  /**
+   * Detect local additions, edits, and deletions and bump their vectors.
+   * @param document - the transaction document (owns the counter).
+   * @param state - the pair state.
+   * @param only - when given, scan only these categories (an edit-time bump for
+   *   one namespace must not re-read every unrelated settings surface).
+   */
+  private async scanLocal(
+    document: SyncStateDocument,
+    state: SyncPairState,
+    only?: readonly SyncCategoryId[],
+  ): Promise<void> {
+    const categories = only ?? SYNC_CATEGORIES
+    for (const category of categories) {
       if (category === 'provider-keys' && !state.withKeys) continue
       const current = category === 'provider-keys'
         ? await this.localKeyItems()
@@ -2019,13 +2222,16 @@ export class ConnectionsSyncEngine {
         const stored = state.items[key]
         if (stored === undefined) {
           const vector = nextVector(document, {})
-          state.items[key] = { hash, vector, baseHash: hash, baseVector: vector, updatedAt: this.now() }
+          state.items[key] = {
+            hash, vector, baseHash: hash, baseVector: vector, updatedAt: this.now(), editedAt: this.now(),
+          }
         } else if (stored.hash !== hash || stored.deleted === true) {
           state.items[key] = {
             ...withoutDeleted(stored),
             hash,
             vector: nextVector(document, stored.vector),
             updatedAt: this.now(),
+            editedAt: this.now(),
           }
           state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === id))
         }
@@ -2036,7 +2242,13 @@ export class ConnectionsSyncEngine {
         if (meta.deleted === true) continue
         if (category === 'permissions' && parsed.itemId === 'grants' && state.withGrants !== true) continue
         if (current.has(parsed.itemId)) continue
-        state.items[key] = { ...meta, deleted: true, vector: nextVector(document, meta.vector), updatedAt: this.now() }
+        state.items[key] = {
+          ...meta,
+          deleted: true,
+          vector: nextVector(document, meta.vector),
+          updatedAt: this.now(),
+          editedAt: this.now(),
+        }
       }
     }
   }
@@ -2102,7 +2314,7 @@ export class ConnectionsSyncEngine {
         for (const field of ['provider', 'model', 'chain', 'reasoningEffort'] as const) {
           if (value[field] !== undefined) picked[field] = value[field]
         }
-        return Object.keys(picked).length === 0 ? new Map() : new Map([['default', picked]])
+        return Object.keys(picked).length === 0 ? new Map() : new Map([['default', chainChoice(picked)]])
       }
       case 'skills': {
         const read = readSkillTrees(this.skillRoots())
@@ -2138,7 +2350,10 @@ export class ConnectionsSyncEngine {
       case 'roles': {
         const value = this.namespace(ORCH_NS)
         if (value === undefined) return undefined
-        return prefixedEntries(value, ['roles', 'personas'])
+        const entries = prefixedEntries(value, ['roles', 'personas'])
+        const out: LocalItems = new Map()
+        for (const [id, entry] of entries) out.set(id, chainChoice(entry))
+        return out
       }
       case 'councils': {
         const value = this.namespace(ORCH_NS)
@@ -2203,7 +2418,11 @@ export class ConnectionsSyncEngine {
 
   /** Validate a peer value against this device's registry before applying it. */
   private blockReasonFor(category: SyncCategoryId, value: unknown): SyncBlockReason | undefined {
-    if (category === 'default-model' || category === 'roles') {
+    // Only the default model is validated: an invalid default would break new
+    // sessions. A per-persona route naming a provider/group this device has not
+    // materialized is still a valid *assignment* — the runtime falls back — so
+    // blocking it would silently leave the persona on "inherit".
+    if (category === 'default-model') {
       const chains = recordField(this.namespace(ORCH_NS) ?? {}, 'chains') ?? {}
       const providers = recordField(this.namespace(PROVIDER_NS) ?? {}, 'providers') ?? {}
       const providerKnown = (id: unknown): boolean => Object.hasOwn(providers, String(id))
@@ -2260,7 +2479,7 @@ export class ConnectionsSyncEngine {
         })))
         return
       case 'default-model': {
-        const fields = asRecord(value) ?? {}
+        const fields = asRecord(chainChoice(value)) ?? {}
         const ops: SyncPathOp[] = (['provider', 'model', 'chain', 'reasoningEffort'] as const).map(field =>
           Object.hasOwn(fields, field) && fields[field] !== undefined
             ? { op: 'set' as const, path: [field], value: fields[field] }
@@ -2283,7 +2502,7 @@ export class ConnectionsSyncEngine {
       case 'roles': {
         const parsed = splitPrefixed(itemId, ['roles', 'personas'])
         if (parsed === undefined) throw new Error(`unknown role item ${itemId}`)
-        await this.mutate(settings, ORCH_NS, [{ op: 'set', path: [parsed.prefix, parsed.id], value }])
+        await this.mutate(settings, ORCH_NS, [{ op: 'set', path: [parsed.prefix, parsed.id], value: chainChoice(value) }])
         return
       }
       case 'councils':
@@ -2772,6 +2991,10 @@ function pendingOf(deviceId: string, category: SyncCategoryId, itemId: string, v
 /** Copy an item meta without the tombstone flag (for an item that reappeared). */
 function withoutDeleted(meta: SyncItemMeta): SyncItemMeta {
   const out: SyncItemMeta = { hash: meta.hash, vector: meta.vector, updatedAt: meta.updatedAt }
+  if (meta.editedAt !== undefined) out.editedAt = meta.editedAt
+  if (meta.previousValue !== undefined) out.previousValue = meta.previousValue
+  if (meta.previousAt !== undefined) out.previousAt = meta.previousAt
+  if (meta.previousHash !== undefined) out.previousHash = meta.previousHash
   if (meta.baseHash !== undefined) out.baseHash = meta.baseHash
   if (meta.baseVector !== undefined) out.baseVector = meta.baseVector
   if (meta.legacyBaseline === true) out.legacyBaseline = true
@@ -2800,6 +3023,22 @@ function recordField(value: Record<string, unknown>, field: string): Record<stri
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+/**
+ * Keep a chain route's group id as the user's choice and drop the materialized
+ * `provider`/`model` head. A concrete route is returned unchanged; a null
+ * (explicit inherit) is passed through.
+ * @param value - a route-shaped value.
+ * @returns the route without a device-materialized head when it carries a chain.
+ */
+function chainChoice(value: unknown): unknown {
+  const record = asRecord(value)
+  if (record === undefined || typeof record['chain'] !== 'string') return value
+  const out: Record<string, unknown> = { ...record }
+  Reflect.deleteProperty(out, 'provider')
+  Reflect.deleteProperty(out, 'model')
+  return out
 }
 
 function scopeOf(key: string): string {
@@ -2861,9 +3100,14 @@ function filteredNamespace(settings: SyncSettings, ns: string): Record<string, u
 /** Drop device/config fields from one settings namespace by exact key. */
 function filteredFields(value: Record<string, unknown>, ns: string): Record<string, unknown> {
   const scoped = NAMESPACE_DEVICE_FIELDS[ns] ?? []
+  const settingsNamespace = (GENERAL_SETTINGS_NAMESPACES as readonly string[]).includes(ns)
   const out: Record<string, unknown> = {}
   for (const [key, entry] of Object.entries(value)) {
     if (DEVICE_FIELDS.has(key) || scoped.includes(key)) continue
+    // Only UI/general settings namespaces drop the documented per-device
+    // bookkeeping. `parameters` and other user data are never filtered by the
+    // timestamp-like rule.
+    if (settingsNamespace && (SETTINGS_DEVICE_STATE_FIELDS.has(key) || SETTINGS_DEVICE_STATE_PATTERN.test(key))) continue
     out[key] = entry
   }
   return out

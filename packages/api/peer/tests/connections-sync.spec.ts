@@ -205,7 +205,14 @@ async function enable(host: Host, peer: string, categories: readonly SyncCategor
   if (withKeys) await host.engine.setKeys(peer, true)
   // Let the coalesced setMode run settle before a test edits settings, so a
   // background reconcile cannot race the data the test is about to install.
-  await new Promise(resolve => setTimeout(resolve, 25))
+  // Wait for the actual run to finish rather than a fixed guess: the run can
+  // outlast any sleep under CI load.
+  await new Promise(resolve => setTimeout(resolve, 30))
+  for (let attempt = 0; attempt < 400; attempt += 1) {
+    const run = host.engine.status().pairs.find(entry => entry.deviceId === peer)?.runState
+    if (run === undefined || ['idle', 'done', 'error', 'cancelled'].includes(run.phase)) break
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
 }
 
 describe('version vectors', () => {
@@ -398,7 +405,8 @@ describe('selective sync engine', () => {
     await a.engine.syncNow()
 
     expect((b.settings.value('enpoi-orchestration')?.chains as Record<string, unknown>).stable).toBeDefined()
-    expect(b.settings.value('agent-default-model')).toMatchObject({ provider: 'kilo', model: 'free/other', chain: 'stable' })
+    // The group is the choice; the peer's materialized head is not applied.
+    expect(b.settings.value('agent-default-model')).toEqual({ chain: 'stable' })
   })
 
   it('survives a restart mid-sync without duplicating items', async () => {
@@ -617,7 +625,19 @@ describe('sync rework — normalization, first contact, convergence, direction, 
     expect(b.engine.listConflicts()).toHaveLength(0)
   })
 
-  it('treats {chain} and the resolved route as equal', async () => {
+  it('treats the chain as the choice and ignores the materialized head', async () => {
+    const { normalizeValue } = await import('../src/connections/sync/normalize.ts')
+    // Same group, different device catalog head: equal.
+    const left = normalizeValue('roles', { chain: 'free', provider: 'kilo', model: 'head-a' })
+    const right = normalizeValue('roles', { chain: 'free', provider: 'opencode', model: 'head-b' })
+    expect(left).toEqual({ chain: 'free' })
+    expect(hashValue(left)).toBe(hashValue(right))
+    // A chain choice and a concrete choice are different user intents.
+    expect(hashValue(normalizeValue('roles', { chain: 'free' })))
+      .not.toBe(hashValue(normalizeValue('roles', { provider: 'kilo', model: 'head-a' })))
+  })
+
+  it('syncs a chain persona by group even when each device resolves a different head', async () => {
     const root = scratch()
     const a = hostAt(root, 'a', () => nowClock)
     const b = hostAt(root, 'b', () => nowClock)
@@ -627,15 +647,18 @@ describe('sync rework — normalization, first contact, convergence, direction, 
     const bid = b.store.identity().deviceId
     const orch = (): Record<string, unknown> => a.settings.namespaces.get('enpoi-orchestration')!.value
     orch().chains = { free: { links: [{ provider: 'kilo', model: 'kilo-auto/free' }] } }
-    b.settings.namespaces.get('enpoi-orchestration')!.value.chains = { free: { links: [{ provider: 'kilo', model: 'kilo-auto/free' }] } }
+    b.settings.namespaces.get('enpoi-orchestration')!.value.chains = { free: { links: [{ provider: 'opencode', model: 'other-head' }] } }
     await enable(a, bid, ['roles'])
     await enable(b, aid, ['roles'])
-    orch().personas = { keeper: { chain: 'free' } }
-    b.settings.namespaces.get('enpoi-orchestration')!.value.personas = { keeper: { provider: 'kilo', model: 'kilo-auto/free' } }
+    orch().personas = { keeper: { chain: 'free', provider: 'kilo', model: 'kilo-auto/free' } }
+    b.settings.namespaces.get('enpoi-orchestration')!.value.personas = { keeper: { chain: 'free', provider: 'opencode', model: 'other-head' } }
     await a.engine.syncNow()
     await b.engine.syncNow()
     expect(a.engine.listConflicts()).toHaveLength(0)
     expect(b.engine.listConflicts()).toHaveLength(0)
+    // The group id is the choice; each device keeps its own materialized head.
+    expect((b.settings.value('enpoi-orchestration')!.personas as Record<string, unknown>).keeper)
+      .toMatchObject({ chain: 'free' })
   })
 
   it('adopts the peer on first contact when this side is the receiver', async () => {
@@ -1038,6 +1061,181 @@ describe('sync rework — normalization, first contact, convergence, direction, 
     expect(conflicts[0]?.itemId).toBe('real')
     expect(conflicts[0]?.reason).toBe('first-contact')
     expect(conflicts[0]?.diff?.some(entry => entry.path === 'displayName')).toBe(true)
+  })
+})
+
+describe('device-local settings, personas, user-truth, and bulk mode', () => {
+  it('never syncs device-local settings bookkeeping and never reverts the peer copy', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['settings'])
+    await enable(b, aid, ['settings'])
+    a.settings.namespaces.set('ui-settings-general', {
+      value: { welcomeNoticeVersion: 'A-1', welcomeNoticeEnabled: true, onboardingCompletedAt: 'A-DONE' }, revision: 0,
+    })
+    b.settings.namespaces.set('ui-settings-general', {
+      value: { welcomeNoticeVersion: 'B-1', welcomeNoticeEnabled: true }, revision: 0,
+    })
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    // Both keep their own notice/onboarding bookkeeping; the shared preference
+    // is equal so this is not a conflict.
+    expect(a.settings.value('ui-settings-general')).toMatchObject({ welcomeNoticeVersion: 'A-1', welcomeNoticeEnabled: true })
+    expect(b.settings.value('ui-settings-general')).toMatchObject({ welcomeNoticeVersion: 'B-1', welcomeNoticeEnabled: true })
+    expect(a.engine.listConflicts()).toHaveLength(0)
+    expect(b.engine.listConflicts()).toHaveLength(0)
+  })
+
+  it('syncs every persona assignment, including explicit inherit and unknown providers', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    const orchA = (): Record<string, unknown> => a.settings.namespaces.get('enpoi-orchestration')!.value
+    const orchB = (): Record<string, unknown> => b.settings.namespaces.get('enpoi-orchestration')!.value
+    // Both devices first agree that these personas are explicit "inherit".
+    orchA().personas = { oracle: null, fixer: null, explorer: null }
+    orchB().personas = { oracle: null, fixer: null, explorer: null }
+    await enable(a, bid, ['roles'])
+    await enable(b, aid, ['roles'])
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    // The server now assigns five style routes; cliproxyapi is not present on B.
+    orchA().personas = {
+      oracle: { provider: 'cliproxyapi', model: 'claude-fable' },
+      fixer: { provider: 'kilo', model: 'kilo-fast' },
+      explorer: { provider: 'kilo', model: 'kilo-fast' },
+      librarian: { provider: 'cliproxyapi', model: 'claude-fable' },
+      designer: { provider: 'kilo', model: 'kilo-fast' },
+      visionary: null,
+    }
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    const assigned = orchB().personas as Record<string, unknown>
+    expect(assigned.oracle).toEqual({ provider: 'cliproxyapi', model: 'claude-fable' })
+    expect(assigned.fixer).toEqual({ provider: 'kilo', model: 'kilo-fast' })
+    expect(assigned.explorer).toEqual({ provider: 'kilo', model: 'kilo-fast' })
+    expect(assigned.librarian).toEqual({ provider: 'cliproxyapi', model: 'claude-fable' })
+    expect(assigned.designer).toEqual({ provider: 'kilo', model: 'kilo-fast' })
+    expect(assigned.visionary).toBeNull()
+    expect(a.engine.listConflicts()).toHaveLength(0)
+    expect(b.engine.listConflicts()).toHaveLength(0)
+    // Clearing a concrete persona back to inherit is itself a value that travels.
+    orchA().personas = { ...(orchA().personas as Record<string, unknown>), oracle: null }
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    expect((orchB().personas as Record<string, unknown>).oracle).toBeNull()
+  })
+
+  it('keeps a local edit when an older value from the peer is still in flight', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { k: { displayName: 'v1' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { k: { displayName: 'v1' } } }
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    // A edits and the Host stamps the vector immediately.
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { k: { displayName: 'v2' } } }
+    a.engine.onSettingsUpdated('llm-pi-ai')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    // B's older write arrives before A's push has left.
+    const pushed = await a.engine.servePush(bid, {
+      category: 'providers',
+      items: [{ id: 'k', hash: hashValue({ displayName: 'v1' }), vector: { [bid]: 1 }, value: { displayName: 'v1' } }],
+    })
+    expect(pushed.results[0]?.outcome).toBe('ignored')
+    expect((a.settings.value('llm-pi-ai')!.providers as Record<string, { displayName: string }>).k!.displayName).toBe('v2')
+    await a.engine.pushTo(bid)
+    expect((b.settings.value('llm-pi-ai')!.providers as Record<string, { displayName: string }>).k!.displayName).toBe('v2')
+    expect(a.engine.listConflicts()).toHaveLength(0)
+    expect(b.engine.listConflicts()).toHaveLength(0)
+  })
+
+  it('opens one shared conflict when both devices edit', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { k: { displayName: 'v1' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { k: { displayName: 'v1' } } }
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    // Concurrent edits.
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { k: { displayName: 'A' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { k: { displayName: 'B' } } }
+    a.engine.onSettingsUpdated('llm-pi-ai')
+    b.engine.onSettingsUpdated('llm-pi-ai')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    const ca = a.engine.listConflicts(bid)
+    const cb = b.engine.listConflicts(aid)
+    expect(ca).toHaveLength(1)
+    expect(cb).toHaveLength(1)
+    expect(ca[0]?.id).toBe(cb[0]?.id)
+  })
+
+  it('undoes the last applied incoming change and restores the previous value', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { k: { displayName: 'v1' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { k: { displayName: 'v1' } } }
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    // B changes; A has no local edit and applies it, keeping v1 as previous.
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { k: { displayName: 'v2' } } }
+    await b.engine.syncNow()
+    expect((a.settings.value('llm-pi-ai')!.providers as Record<string, { displayName: string }>).k!.displayName).toBe('v2')
+    await a.engine.undoApplied(bid, 'providers', 'k')
+    expect((a.settings.value('llm-pi-ai')!.providers as Record<string, { displayName: string }>).k!.displayName).toBe('v1')
+  })
+
+  it('sets every category at once without touching the keys or grants toggles', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const bid = b.store.identity().deviceId
+    await a.engine.setKeys(bid, true)
+    await a.engine.setGrants(bid, true)
+    await a.engine.setModes(bid, 'send')
+    const sent = a.engine.status().pairs.find(pair => pair.deviceId === bid)!
+    for (const category of Object.keys(sent.modes) as SyncCategoryId[]) expect(sent.modes[category]).toBe('send')
+    expect(sent.withKeys).toBe(true)
+    expect(sent.withGrants).toBe(true)
+    await a.engine.setModes(bid, 'off')
+    const off = a.engine.status().pairs.find(pair => pair.deviceId === bid)!
+    for (const category of Object.keys(off.modes) as SyncCategoryId[]) expect(off.modes[category]).toBe('off')
+    expect(off.withKeys).toBe(true)
+    expect(off.withGrants).toBe(true)
   })
 })
 
