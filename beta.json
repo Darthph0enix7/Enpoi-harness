@@ -1,8 +1,18 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-06T18:15:20.914Z",
+  "generatedAt": "2026-12-06T18:41:17.288Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.15",
+      "commit": "27c067c",
+      "releasedAt": "2026-12-06T18:10:09.000Z",
+      "notes": [
+        "test(sync): order key enablement so the push assertion is deterministic",
+        "feat(connections): negotiate peer and sync format versions",
+        "fix(connections): removing a pair clears its sync state"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.14",
       "commit": "48bc4ae",
@@ -6924,14 +6934,6 @@
       "releasedAt": "2026-10-23T17:18:48.000Z",
       "notes": [
         "fix(updates): make pinning and recall reach installs the merge cannot touch"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.104",
-      "commit": "6dfd8f7",
-      "releasedAt": "2026-10-23T16:47:23.000Z",
-      "notes": [
-        "docs(memory): say when to save and what a search actually returns"
       ]
     }
   ]
