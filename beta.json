@@ -1,8 +1,17 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-06T18:41:17.288Z",
+  "generatedAt": "2026-12-06T19:12:28.471Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.16",
+      "commit": "b37870e",
+      "releasedAt": "2026-12-06T18:43:39.000Z",
+      "notes": [
+        "fix(sync): wire-compat check on incoming resolutions",
+        "fix(connections): share conflict decisions and make re-key two-phase"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.15",
       "commit": "27c067c",
@@ -6926,14 +6935,6 @@
         "chore(providers): rebuild the heavy-providers bundle for the Meridian row",
         "feat(providers): list Claude Code (Meridian) as an opt-in heavy provider",
         "feat(loop): continue a turn the output ceiling cut off"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.105",
-      "commit": "1944e61",
-      "releasedAt": "2026-10-23T17:18:48.000Z",
-      "notes": [
-        "fix(updates): make pinning and recall reach installs the merge cannot touch"
       ]
     }
   ]
