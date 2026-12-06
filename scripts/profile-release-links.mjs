@@ -14,13 +14,29 @@
  *
  * Usage: node scripts/profile-release-links.mjs <profile-root> <harness-root>
  */
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, unlinkSync } from 'node:fs'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
-const harness = realpathSync(process.argv[3] ?? join(scriptDir, '..'))
+const harnessArg = resolve(process.argv[3] ?? join(scriptDir, '..'))
+const harness = realpathSync(harnessArg)
 const profile = realpathSync(process.argv[2] ?? join(harness, 'profile/web'))
+// An installed harness is `<prefix>/harness/<version>` behind a stable
+// `<prefix>/harness/current` symlink. Links must go THROUGH `current`: a link
+// into the versioned directory pins the profile to that release, so after the
+// next update the profile loads a second copy of core packages (two
+// `dsh-tools` registries — "tool_groups did not register into this preset
+// scope" on every preset, the 2.10 bricking).
+// The installer may pass either `harness/current` or the versioned directory
+// it is about to switch to; anchor on the sibling `current` symlink whenever
+// one exists so links survive every later update and rollback.
+const releasesRoot = dirname(harness)
+const currentLink = join(releasesRoot, 'current')
+const hasCurrent = lstatSync(currentLink, { throwIfNoEntry: false })?.isSymbolicLink() === true
+const linkBase = basename(harnessArg) === 'current' && harnessArg !== harness
+  ? harnessArg
+  : hasCurrent ? currentLink : harness
 
 function manifest(file) {
   try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return undefined }
@@ -79,7 +95,7 @@ for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
     const target = byName.get(name)
     if (target === undefined) continue
     const link = join(profile, 'node_modules', name)
-    const wanted = relative(dirname(link), target)
+    const wanted = relative(dirname(link), join(linkBase, relative(harness, target)))
     const stat = lstatSync(link, { throwIfNoEntry: false })
     if (stat === undefined) {
       mkdirSync(dirname(link), { recursive: true })
@@ -90,11 +106,40 @@ for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
       // foreign/installer-owned target is left alone.
       let resolved
       try { resolved = realpathSync(link) } catch { resolved = undefined }
-      if (resolved !== undefined && (resolved === target || resolved.startsWith(`${harness}/`))) {
+      // Also repoint a link into a sibling release directory (or a pruned one):
+      // that is exactly the stale pin this projection exists to undo.
+      const target = readlinkSync(link)
+      const absolute = resolve(dirname(link), target)
+      const intoRelease = linkBase !== harness && dirname(dirname(absolute)) !== absolute
+        && absolute.startsWith(`${releasesRoot}/`)
+      if ((resolved !== undefined && (resolved === byName.get(name) || resolved.startsWith(`${harness}/`))) || intoRelease) {
+        unlinkSync(link)
         symlinkSync(wanted, link, 'dir')
         created += 1
       }
     }
+  }
+}
+// Sweep: any @deepseek-ai link (declared or not — e.g. `cordis`, pnpm-created
+// rows) that points into a versioned release directory is re-anchored on
+// `current` when the same package path exists there.
+if (linkBase !== harness) {
+  const scopeDir = join(profile, 'node_modules', '@deepseek-ai')
+  let names = []
+  try { names = readdirSync(scopeDir) } catch { names = [] }
+  for (const entry of names) {
+    const link = join(scopeDir, entry)
+    const stat = lstatSync(link, { throwIfNoEntry: false })
+    if (stat === undefined || !stat.isSymbolicLink()) continue
+    const absolute = resolve(dirname(link), readlinkSync(link))
+    if (!absolute.startsWith(`${releasesRoot}/`)) continue
+    const inRelease = relative(releasesRoot, absolute).split('/').slice(1).join('/')
+    if (inRelease === '' || absolute.startsWith(`${linkBase}/`)) continue
+    if (!existsSync(join(harness, inRelease))) continue
+    const wanted = relative(dirname(link), join(linkBase, inRelease))
+    unlinkSync(link)
+    symlinkSync(wanted, link, 'dir')
+    created += 1
   }
 }
 if (created > 0) console.log(`profile links: projected ${created} @deepseek-ai peer link(s) into ${relative(harness, profile)}/node_modules`)

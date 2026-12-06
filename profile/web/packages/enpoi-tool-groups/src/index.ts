@@ -536,8 +536,11 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
 
   // Mount verification: a registration that resolved to nothing would leave a
   // preset that looks healthy while the meta-tool is unreachable. Fail loud.
+  // Never throw: a throw here invalidated every agent preset, so no session
+  // could be created at all. Report loudly and keep the preset usable.
   if (typeof ctx.tools.get === 'function' && ctx.tools.get(TOOL_GROUPS_TOOL, scopeOf(ctx)) === undefined) {
-    throw new Error(`tool "${TOOL_GROUPS_TOOL}" did not register into this preset scope`)
+    process.stderr.write(`[enpoi-tool-groups] tool "${TOOL_GROUPS_TOOL}" did not register into this preset scope `
+      + '(two copies of @deepseek-ai/dsh-tools are loaded — run `dsh repair`); on-demand groups are unavailable\n')
   }
 
   // Boot witness lines: the preset row is otherwise silent on success; the
