@@ -1,8 +1,16 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-06T01:20:45.275Z",
+  "generatedAt": "2026-12-06T02:53:22.097Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.7",
+      "commit": "1bb2ef4",
+      "releasedAt": "2026-12-06T02:30:12.000Z",
+      "notes": [
+        "fix(boot): stop settings re-projection from starving the 2.6 Host"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.6",
       "commit": "e754358",
@@ -6940,20 +6948,6 @@
         "fix(chat): take back a failed turn — revert commit relaxation, receipt surfacing, rail jump fallback",
         "fix(update): make a broken profile unable to take the web UI down — installer guards + reload fail-safe",
         "feat(client): terminal copy/paste keyboard routing"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.96",
-      "commit": "07ef2a5",
-      "releasedAt": "2026-10-15T19:03:40.000Z",
-      "notes": [
-        "fix(update-ui): gate recovery on an offered release; parse the CLI download line",
-        "fix(update): reconcile the standalone fast downloader with the embedded copy",
-        "fix(update-ui): byte-driven download progress and structured recovery affordance",
-        "fix(update): self-healing run state — terminal pid cleanup, evidence-gated liveness, attach over refusal",
-        "fix(update): sweep progress residue, scope progress display, bound install.log, drop manual-lock advice",
-        "chore(profile): drop the dead package.json pnpm block and orphaned frontend patch",
-        "fix(update): treat completed pnpm output as success when the process lingers"
       ]
     }
   ]
