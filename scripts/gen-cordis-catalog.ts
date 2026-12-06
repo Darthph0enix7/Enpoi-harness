@@ -1176,6 +1176,7 @@ export const TYPE_LINK_EXEMPTIONS: Readonly<Record<string, string>> = {
   ConnectionsSyncRunReport: 'sync surface types are owned by packages/api/connections-contract/src/types.ts',
   ConnectionsSyncRunState: 'sync surface types are owned by packages/api/connections-contract/src/types.ts',
   ConnectionsSyncRunPhase: 'sync surface types are owned by packages/api/connections-contract/src/types.ts',
+  ConnectionsEvent: 'sync surface types are owned by packages/api/connections-contract/src/types.ts',
   ConnectionsSyncFlow: 'sync surface types are owned by packages/api/connections-contract/src/types.ts',
   ConnectionsSyncFieldDiff: 'sync surface types are owned by packages/api/connections-contract/src/types.ts',
   ConnectionsSyncBlockReason: 'sync surface types are owned by packages/api/connections-contract/src/types.ts',

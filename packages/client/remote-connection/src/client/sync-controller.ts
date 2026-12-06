@@ -5,6 +5,7 @@ import type {
   ConnectionsSyncCategory,
   ConnectionsSyncConflict,
   ConnectionsSyncLog,
+  ConnectionsEvent,
   ConnectionsSyncMode,
   ConnectionsSyncPair,
   ConnectionsSyncPending,
@@ -88,6 +89,36 @@ export class ConnectionsSyncController {
     this.live = false
     if (this.timer !== undefined) clearTimeout(this.timer)
     this.timer = undefined
+  }
+
+  /**
+   * Apply one forwarded `connections/sync-progress` event.
+   *
+   * The event updates the affected pair's live run state immediately, so the
+   * progress line and the cancel affordance appear without waiting for the
+   * poll. A terminal phase still triggers an authoritative read so counters,
+   * conflicts and pending rows converge; while a run is active the poll is the
+   * fallback for a dropped event.
+   * @param event - the forwarded pair id and run snapshot.
+   */
+  consumeProgress(event: ConnectionsEvent): void {
+    if (!this.live) return
+    const run = event.run
+    if (run === undefined || event.deviceId === undefined) return
+    this.store.update((state) => {
+      if (state.status === null) return
+      state.status = {
+        ...state.status,
+        pairs: state.status.pairs.map(pair => pair.deviceId === event.deviceId
+          ? { ...pair, runState: run, lastSyncAt: run.updatedAt }
+          : pair),
+      }
+      // Do not drive the action lock from a progress event: a dropped
+      // terminal event would leave Resolve/Sync permanently disabled. The
+      // runState itself is what the page renders as progress.
+    })
+    if (isRunActive(run.phase)) this.schedule(1_000)
+    else void this.load()
   }
 
   /** Bind stable actions for slot injection. */

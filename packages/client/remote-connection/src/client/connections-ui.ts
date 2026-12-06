@@ -1,5 +1,5 @@
 /** Pure presentation helpers shared by the Connections page components. */
-import { transportFamilyOf, type TransportFamily } from '@deepseek-ai/dsh-connections-contract'
+import { transportFamilyOf, type TransportFamily } from './contract-catalog.ts'
 import type {
   ConnectionsAddressView,
   ConnectionsStatusView,

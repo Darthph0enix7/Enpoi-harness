@@ -573,6 +573,44 @@ The Connections status changed (remote switch, listeners, or Tailscale).
 
 Source: [`packages/host/connections/src/index.ts`](../../packages/host/connections/src/index.ts)
 
+<a id="connectionssync-progress--emit"></a>
+
+#### `connections/sync-progress` — emit
+
+One pair's sync run advanced. Forwarded to Web/TUI by `@deepseek-ai/dsh-api-remotes`; the declaration also lives in that assembly so both compiler faces see it.
+
+```ts cordis-catalog
+/**
+ * One pair's sync run advanced. Forwarded to Web/TUI by
+ * `@deepseek-ai/dsh-api-remotes`; the declaration also lives in that
+ * assembly so both compiler faces see it.
+ * @param event - the pair device id and the live run state.
+ * @mode emit
+ */
+'connections/sync-progress'(event: ConnectionsEvent): void
+```
+
+Source: [`packages/api/peer/src/connections/sync/types.ts`](../../packages/api/peer/src/connections/sync/types.ts)
+
+<a id="connectionssync-progress--emit"></a>
+
+#### `connections/sync-progress` — emit
+
+One pair's sync run advanced. Web and the TUI consume this instead of relying on the slow status poll; a missed event still converges through the poll fallback.
+
+```ts cordis-catalog
+/**
+ * One pair's sync run advanced. Web and the TUI consume this instead of
+ * relying on the slow status poll; a missed event still converges through
+ * the poll fallback.
+ * @param event - the pair device id and the live run state.
+ * @mode emit
+ */
+'connections/sync-progress'(event: ConnectionsEvent): void
+```
+
+Source: [`packages/api/remotes/src/types.ts`](../../packages/api/remotes/src/types.ts)
+
 <a id="webserver-events"></a>
 
 ### `webserver/*` events

@@ -506,6 +506,11 @@ describe('selective sync engine', () => {
     }
     expect(calls).toEqual(['alpha-bundle@1.2.3'])
     expect(installed.get('alpha-bundle')?.enabled).toBe(true)
+    // The log entry is written after installBundle resolves; poll for it the
+    // same way the call above is polled instead of racing a microtask.
+    for (let waited = 0; !b.engine.listLog().some(entry => entry.message.includes('installed from the sync manifest')) && waited < 2_000; waited += 25) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
     expect(b.engine.listLog().some(entry => entry.message.includes('installed from the sync manifest'))).toBe(true)
   })
 

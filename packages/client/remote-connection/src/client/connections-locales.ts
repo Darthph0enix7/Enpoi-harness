@@ -4,7 +4,7 @@ import {
   SYNC_CATEGORY_LABELS,
   SYNC_FLOW_LABELS,
   SYNC_MODE_LABELS,
-} from '@deepseek-ai/dsh-connections-contract'
+} from './contract-catalog.ts'
 
 export const en = {
   title: 'Paired devices',

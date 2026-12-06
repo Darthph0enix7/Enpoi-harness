@@ -307,6 +307,12 @@ export class ConnectionsService extends TypertRemoteService {
     for (const listener of this.listeners) {
       try { listener(event) } catch { /* one bad observer must not stop the rest */ }
     }
+    // Forward live run progress to the Host event bus so the Web/TUI consume
+    // it without waiting for the 12 s status poll. The forwarded allowlist in
+    // `@deepseek-ai/dsh-api-remotes` selects this event for Clients.
+    if (event.type === 'sync-progress') {
+      try { this.ctx.emit('connections/sync-progress', event) } catch { /* no forwarder mounted (CLI/test) */ }
+    }
   }
 
   /** Identity, advertised endpoints, and paired devices. */
@@ -981,8 +987,16 @@ function registerHostTimers(ctx: Context, service: ConnectionsService): void {
     const owners = new Set<ConnectionsService>([service])
     const primary = (): ConnectionsService | undefined => owners.values().next().value
     const timers = [
-      setInterval(() => { const owner = primary(); if (owner) void owner.refreshAdvertised(true) }, ENDPOINT_REFRESH_MS),
-      setInterval(() => { const owner = primary(); if (owner) void owner.probePairs() }, HEALTH_PROBE_INTERVAL_MS),
+      setInterval(() => {
+        const owner = primary()
+        // A timer must never take the Host down: a transient state lock
+        // timeout during a long sync is retried on the next tick.
+        if (owner) void owner.refreshAdvertised(true).catch(() => {})
+      }, ENDPOINT_REFRESH_MS),
+      setInterval(() => {
+        const owner = primary()
+        if (owner) void owner.probePairs().catch(() => {})
+      }, HEALTH_PROBE_INTERVAL_MS),
     ]
     for (const timer of timers) timer.unref?.()
     state = { owners, timers }

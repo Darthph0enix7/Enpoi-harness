@@ -6479,6 +6479,22 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'status', description: 'the current record.' }],
   },
   {
+    name: 'connections/sync-progress',
+    mode: 'emit',
+    signature: '\'connections/sync-progress\'(event: ConnectionsEvent): void',
+    summary: 'One pair\'s sync run advanced.',
+    description: 'One pair\'s sync run advanced. Forwarded to Web/TUI by `@deepseek-ai/dsh-api-remotes`; the declaration also lives in that assembly so both compiler faces see it.',
+    parameters: [{ name: 'event', description: 'the pair device id and the live run state.' }],
+  },
+  {
+    name: 'connections/sync-progress',
+    mode: 'emit',
+    signature: '\'connections/sync-progress\'(event: ConnectionsEvent): void',
+    summary: 'One pair\'s sync run advanced.',
+    description: 'One pair\'s sync run advanced. Web and the TUI consume this instead of relying on the slow status poll; a missed event still converges through the poll fallback.',
+    parameters: [{ name: 'event', description: 'the pair device id and the live run state.' }],
+  },
+  {
     name: 'cordis/dynamic-package',
     mode: 'emit',
     signature: '\'cordis/dynamic-package\'(pkg: DynamicCordisPackage): void',
@@ -7869,6 +7885,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ConnectionsAddressKind',
     declaration: 'export type ConnectionsAddressKind = \'loopback\' | \'lan\' | \'tailnet-dns\' | \'tailnet-ip\' | \'custom\';',
+  },
+  {
+    name: 'ConnectionsEvent',
+    declaration: 'export interface ConnectionsEvent {\n    readonly type: string;\n    readonly deviceId?: string;\n    readonly requestId?: string;\n    readonly run?: ConnectionsSyncRunState;\n}',
   },
   {
     name: 'ConnectionsListener',

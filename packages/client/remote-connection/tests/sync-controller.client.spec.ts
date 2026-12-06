@@ -58,6 +58,23 @@ describe('ConnectionsSyncController', () => {
     controller.dispose()
   })
 
+  it('consumes a forwarded sync-progress event without waiting for the poll', async () => {
+    vi.useFakeTimers()
+    const controller = new ConnectionsSyncController(api())
+    await controller.load()
+    const before = controller.store.getSnapshot().status!.pairs[0]!.runState!
+    controller.consumeProgress({
+      type: 'sync-progress',
+      deviceId: 'b',
+      run: { ...before, phase: 'apply', index: 3, applied: 2, updatedAt: 99 },
+    })
+    const after = controller.store.getSnapshot().status!.pairs[0]!.runState!
+    expect(after.phase).toBe('apply')
+    expect(after.index).toBe(3)
+    expect(after.applied).toBe(2)
+    controller.dispose()
+  })
+
   it('surfaces a resolve failure instead of a silent spinner reset', async () => {
     const controller = new ConnectionsSyncController(api({
       'sync.resolve': async () => ({ ok: false, error: { code: 'settings/conflict', message: 'boom' } }) as never,

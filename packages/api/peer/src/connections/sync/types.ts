@@ -1,3 +1,5 @@
+import type { ConnectionsEvent } from '@deepseek-ai/dsh-connections-contract'
+
 /**
  * Selective sync wire and persisted-state types.
  *
@@ -408,4 +410,17 @@ export interface SyncRunReport {
   readonly blocked: number
   readonly transport?: string
   readonly lastError?: string
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /**
+     * One pair's sync run advanced. Forwarded to Web/TUI by
+     * `@deepseek-ai/dsh-api-remotes`; the declaration also lives in that
+     * assembly so both compiler faces see it.
+     * @param event - the pair device id and the live run state.
+     * @mode emit
+     */
+    'connections/sync-progress'(event: ConnectionsEvent): void
+  }
 }

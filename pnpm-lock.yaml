@@ -1750,6 +1750,9 @@ importers:
       '@deepseek-ai/dsh-api-peer':
         specifier: workspace:*
         version: link:../peer
+      '@deepseek-ai/dsh-connections-contract':
+        specifier: workspace:^
+        version: link:../connections-contract
       '@deepseek-ai/dsh-deque':
         specifier: workspace:*
         version: link:../../util/deque

@@ -22,8 +22,13 @@ import {
 import {
   CONNECTIONS_CATALOG,
   SYNC_CATEGORY_LABELS,
+  SYNC_FLOW_LABELS,
   transportFamilyOf,
   transportLabel,
+  type ConnectionsSyncCategory,
+  type ConnectionsSyncFlow,
+  type ConnectionsSyncMode,
+  type ConnectionsSyncStatus,
 } from '@deepseek-ai/dsh-connections-contract'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { probeTailscale } from '@deepseek-ai/dsh-tailscale-probe'
@@ -46,7 +51,8 @@ Usage:
   dsh connections remove <deviceId>      revoke one device locally
   dsh connections rename <deviceId> <name>
   dsh connections rekey <deviceId>       rotate the shared key
-  dsh connections sync status            selective-sync matrix, conflicts, pending
+  dsh connections sync status            flow matrix, progress, conflicts, pending
+  dsh connections sync progress [deviceId]  live run phase for a pair (running Host)
   dsh connections sync now [deviceId]    pull then push (running Host)
   dsh connections sync set <deviceId> <category> <off|send|receive|both>
   dsh connections sync keys <on|off> <deviceId>
@@ -282,6 +288,39 @@ export async function liveEndpoints(token?: string): Promise<ConnectionEndpoint[
  * @param argv - arguments after the command name.
  * @returns process exit status.
  */
+/** Effective flow for the CLI fallback when no Host is running to compute it. */
+function localFlow(
+  local: ConnectionsSyncMode,
+  peer: ConnectionsSyncMode,
+  category: ConnectionsSyncCategory,
+  withKeys: boolean,
+  withGrants: boolean,
+): ConnectionsSyncFlow {
+  const outbound = (local === 'send' || local === 'both') && (peer === 'receive' || peer === 'both')
+  const inbound = (local === 'receive' || local === 'both') && (peer === 'send' || peer === 'both')
+  const wants = local !== 'off' || peer !== 'off'
+  if (wants) {
+    if (category === 'provider-keys' && !withKeys) return 'blocked:keys-off'
+    if (category === 'permissions' && !withGrants && (local === 'both' || peer === 'both' || local === 'receive' || peer === 'send')) {
+      return 'blocked:grants-off'
+    }
+  }
+  if (outbound && inbound) return 'both'
+  if (outbound) return 'send'
+  if (inbound) return 'receive'
+  if (wants && (peer === 'off' || local === 'off')) return 'blocked:peer-off'
+  return 'off'
+}
+
+/** One CLI progress line for a live run, or an empty string when idle. */
+function progressLine(run: NonNullable<ConnectionsSyncStatus['pairs'][number]['runState']>): string {
+  const item = run.item === undefined ? '' : ` ${run.item}`
+  const error = run.lastError === undefined ? '' : `  error=${run.lastError}`
+  return `  progress: ${run.phase}${run.category === undefined ? '' : ` ${run.category}`}${item} (${String(run.index)}/${String(run.total)})`
+    + ` applied=${String(run.applied)} pushed=${String(run.pushed)} conflicts=${String(run.conflicted)} blocked=${String(run.blocked)}`
+    + `${run.cancelling === true ? ' cancelling' : ''}${error}`
+}
+
 export async function runConnections(argv: readonly string[]): Promise<number> {
   const [command = 'status', ...rest] = argv
   const out = process.stdout
@@ -406,13 +445,60 @@ export async function runConnections(argv: readonly string[]): Promise<number> {
         }
         switch (action) {
           case 'status': {
+            // Prefer the running Host: it owns the peer's last-seen modes, the
+            // precomputed effective flow, and the live run state. The persisted
+            // document is the offline fallback (modes + last-seen peer modes).
+            let live: ConnectionsSyncStatus | undefined
+            try {
+              live = await hostRpc<ConnectionsSyncStatus>('connections/sync.status')
+            } catch (error) {
+              if (!(error instanceof HostDownError)) throw error
+            }
+            if (live !== undefined) {
+              const pairs = live.pairs
+              if (pairs.length === 0) out.write('No sync pairs configured.\n')
+              for (const pair of pairs) {
+                out.write(`${pair.deviceId}\tkeys=${pair.withKeys ? 'on' : 'off'}\tgrants=${pair.withGrants ? 'on' : 'off'}\tconflicts=${String(pair.conflicts)}\tpending=${String(pair.pending)}\tlast=${pair.lastSyncAt === undefined ? 'never' : new Date(pair.lastSyncAt).toISOString()}\n`)
+                if (pair.runState !== undefined) out.write(`${progressLine(pair.runState)}\n`)
+                const rows = (Object.keys(pair.modes) as ConnectionsSyncCategory[]).map(category =>
+                  `${SYNC_CATEGORY_LABELS[category] ?? category}: ${pair.modes[category]} (${SYNC_FLOW_LABELS[pair.effective[category]] ?? pair.effective[category]})`)
+                out.write(`  ${rows.join('  ')}\n`)
+              }
+              if (live.pins.length > 0) out.write(`Pins: ${live.pins.map(pin => pin.key).join(', ')}\n`)
+              return 0
+            }
             const document = state.load()
             if (Object.keys(document.pairs).length === 0) out.write('No sync pairs configured.\n')
             for (const [deviceId, pair] of Object.entries(document.pairs)) {
-              out.write(`${deviceId}\tkeys=${pair.withKeys ? 'on' : 'off'}\tconflicts=${String(pair.conflicts.length)}\tpending=${String(pair.pending.length)}\tlast=${pair.lastSyncAt === undefined ? 'never' : new Date(pair.lastSyncAt).toISOString()}\n`)
-              out.write(`  ${Object.entries(pair.modes).map(([category, mode]) => `${SYNC_CATEGORY_LABELS[category as keyof typeof SYNC_CATEGORY_LABELS] ?? category}: ${mode}`).join('  ')}\n`)
+              out.write(`${deviceId}\tkeys=${pair.withKeys ? 'on' : 'off'}\tgrants=${pair.withGrants === true ? 'on' : 'off'}\tconflicts=${String(pair.conflicts.length)}\tpending=${String(pair.pending.length)}\tlast=${pair.lastSyncAt === undefined ? 'never' : new Date(pair.lastSyncAt).toISOString()}\n`)
+              const peerModes = pair.peerModes ?? {} as Record<string, ConnectionsSyncMode>
+              const rows = (Object.keys(pair.modes) as ConnectionsSyncCategory[]).map((category) => {
+                const peer = (peerModes[category] ?? 'off') as ConnectionsSyncMode
+                const flow = localFlow(pair.modes[category], peer, category, pair.withKeys, pair.withGrants === true)
+                return `${SYNC_CATEGORY_LABELS[category] ?? category}: ${pair.modes[category]}→${peer} (${SYNC_FLOW_LABELS[flow]})`
+              })
+              out.write(`  ${rows.join('  ')}\n`)
             }
             if (document.pins && Object.keys(document.pins).length > 0) out.write(`Pins: ${Object.keys(document.pins).join(', ')}\n`)
+            return 0
+          }
+          case 'progress': {
+            let live: ConnectionsSyncStatus
+            try {
+              live = await hostRpc<ConnectionsSyncStatus>('connections/sync.status')
+            } catch (error) {
+              if (error instanceof HostDownError) {
+                err.write('No running Host; live progress is unavailable. Use `dsh connections sync status` for the offline matrix.\n')
+                return 1
+              }
+              throw error
+            }
+            const filter = syncRest[0]
+            const pairs = filter === undefined ? live.pairs : live.pairs.filter(pair => pair.deviceId === filter)
+            const active = pairs.filter((pair): pair is typeof pair & { runState: NonNullable<typeof pair.runState> } =>
+              pair.runState !== undefined && !['idle', 'done', 'error', 'cancelled'].includes(pair.runState.phase))
+            if (active.length === 0) out.write('No sync run in progress.\n')
+            for (const pair of active) out.write(`${pair.deviceId}\n${progressLine(pair.runState)}\n`)
             return 0
           }
           case 'now': {

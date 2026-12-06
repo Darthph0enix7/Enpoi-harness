@@ -110,6 +110,13 @@ export async function apply(ctx: Context): Promise<void> {
     // whenever the pair list changes (pair-accepted, remove, rename, re-key).
     scope.effect(() => () => { controller.dispose(); device.dispose(); sync.dispose() }, 'remote-connection: invitation lifetime')
     scope.effect(() => pairsFace.hooks.pairs.subscribe(() => { void sync.load() }), 'connections: sync follows pairs')
+    // The pair list has no Host push event yet; a short poll makes an accepted
+    // join appear on the joiner without a page reload (and surfaces a new
+    // pending request on the inviter while the section stays open).
+    scope.effect(() => {
+      const timer = setInterval(() => { void pairs.load() }, 3_000)
+      return () => clearInterval(timer)
+    }, 'connections: pairs poll')
     scope.effect(() => () => link.dispose(), 'remote-connection: login link')
     scope.effect(() => controller.store.subscribe(() => {
       const deployment = controller.store.getSnapshot().deployment
@@ -150,6 +157,9 @@ export async function apply(ctx: Context): Promise<void> {
     })
     void controller.load()
     sync.start()
+    // Live progress comes from the Host event bus; the controller's timer is
+    // the fallback when an event is dropped (reconnect, slow consumer).
+    scope.effect(() => scope.remote.$on('connections/sync-progress', (event) => { sync.consumeProgress(event) }), 'connections: sync progress')
   })
 }
 

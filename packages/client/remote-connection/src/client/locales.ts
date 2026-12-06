@@ -1,5 +1,5 @@
 /** Copy for the Remote connection settings section. */
-import { CONNECTIONS_CATALOG } from '@deepseek-ai/dsh-connections-contract'
+import { CONNECTIONS_CATALOG } from './contract-catalog.ts'
 import * as pairing from './pairing-locales.ts'
 
 /** Connections device-card copy, shared by every dictionary below. */

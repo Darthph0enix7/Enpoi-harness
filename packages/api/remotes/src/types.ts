@@ -10,10 +10,24 @@
  */
 
 import type { API_REMOTE_FORWARDED_EVENTS } from './remote-events.ts'
+import type { ConnectionsEvent } from '@deepseek-ai/dsh-connections-contract/types'
 
 /** Type projection of the allowlist; the consumer and the Host read this one. */
 export type ApiRemoteForwardedEvent = typeof API_REMOTE_FORWARDED_EVENTS[number]['event']
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertRemoteEventSelection extends Record<ApiRemoteForwardedEvent, true> {}
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /**
+     * One pair's sync run advanced. Web and the TUI consume this instead of
+     * relying on the slow status poll; a missed event still converges through
+     * the poll fallback.
+     * @param event - the pair device id and the live run state.
+     * @mode emit
+     */
+    'connections/sync-progress'(event: ConnectionsEvent): void
+  }
 }

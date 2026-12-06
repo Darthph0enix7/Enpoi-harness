@@ -706,6 +706,16 @@ export class ConnectionsSyncEngine {
     } catch (error) {
       const message = messageOf(error)
       this.logOnly('error', `sync ${deviceId} failed: ${message}`)
+      // A peer with Remote connection OFF refuses the call; record its modes
+      // as all-off so the matrix renders `blocked: peer off` instead of
+      // leaving stale directions that look live.
+      if (/Remote connection is off/i.test(message)) {
+        await this.state.transact((document) => {
+          const state = ensurePair(document, deviceId)
+          state.peerModes = { ...defaultModes() }
+          state.peerModesAt = this.now()
+        }).catch(() => {})
+      }
       this.finishRun(deviceId, 'error', message)
     }
   }

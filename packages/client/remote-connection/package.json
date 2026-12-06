@@ -40,9 +40,6 @@
   "dsh": {
     "client": {
       "platform": "web",
-      "external": [
-        "@deepseek-ai/dsh-connections-contract"
-      ],
       "inject": [
         "@deepseek-ai/dsh-api-remotes",
         "@deepseek-ai/dsh-client-locale",
