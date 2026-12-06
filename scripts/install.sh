@@ -154,7 +154,6 @@ QUIET=0
 NO_OPEN=0
 STEP_NO=0
 STEP_TOTAL=0
-START_TIME="$(date +%s)"
 
 OS=""
 ARCH=""
@@ -792,16 +791,6 @@ run_logged() { # [--completed-regex RE] desc timeout workdir cmd...; DSH_RUN_LOG
     fi
     return "$rc"
   fi
-}
-
-elapsed_human() { # whole-second duration since START_TIME, e.g. "3m42s"
-  local s h m
-  s=$(( $(date +%s) - START_TIME ))
-  [ "$s" -ge 0 ] || s=0
-  h=$((s / 3600)); m=$((s / 60 % 60)); s=$((s % 60))
-  if [ "$h" -gt 0 ]; then printf '%dh%02dm' "$h" "$m"
-  elif [ "$m" -gt 0 ]; then printf '%dm%02ds' "$m" "$s"
-  else printf '%ds' "$s"; fi
 }
 
 usage() {
@@ -6505,12 +6494,22 @@ tailnet_https_port() { # -> DSH_TAILNET_PORT when it is a usable TCP port, else 
 }
 
 tailnet_dns_name() { # -> this node's MagicDNS FQDN without the trailing dot, empty when unavailable
-  local name=""
+  local name="" status_json=""
   if command -v tailscale >/dev/null 2>&1; then
-    # `status --json` prints Self before Peer, so the first DNSName is this
-    # node's. `grep -o` keeps the first match on compact JSON too (a greedy
-    # whole-line sed would return the last peer's name).
-    name="$(tailscale status --json 2>/dev/null | grep -o '"DNSName"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')"
+    status_json="$(tailscale status --json 2>/dev/null)" || status_json=""
+    # Parse, never grep: `status --json` uses a `Self` object for this node, so
+    # reading it directly is exact even when the compact JSON puts every peer
+    # on one line. The grep branch is only the no-Node fallback.
+    if [ -n "${NODE:-}" ] && [ -x "$NODE" ] && [ -n "$status_json" ]; then
+      name="$(printf '%s' "$status_json" | "$NODE" -e '
+        let s = ""
+        process.stdin.on("data", (d) => { s += d }).on("end", () => {
+          try { process.stdout.write(String(JSON.parse(s)?.Self?.DNSName ?? "")) } catch {}
+        })
+      ' 2>/dev/null)"
+    elif [ -n "$status_json" ]; then
+      name="$(printf '%s' "$status_json" | grep -o '"DNSName"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')"
+    fi
     name="${name%.}"
     case "$name" in
       -|local|localhost) name="";;
