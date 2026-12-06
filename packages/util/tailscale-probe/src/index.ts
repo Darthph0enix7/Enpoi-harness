@@ -17,7 +17,7 @@ import { accessSync, constants, statSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { join } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 
 /** The macOS Tailscale app binary path when the app is installed. */
 export const DARWIN_APP_BINARY = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
@@ -63,7 +63,7 @@ export interface TailscaleProbeOptions {
   /** Resolve the tailscale executable; undefined when not installed. */
   locate?: () => string | undefined
   /** Capture a command's stdout; undefined when it fails. */
-  capture?: (command: string, args: readonly string[]) => string | undefined
+  capture?: (command: string, args: readonly string[]) => string | undefined | Promise<string | undefined>
   /** Reachability probe for a URL; defaults to one bounded HEAD/GET. */
   probe?: (url: string) => Promise<boolean>
   /** Web port whose `serve` mapping counts as "ours". */
@@ -115,6 +115,22 @@ export function defaultCapture(command: string, args: readonly string[], env: No
   const result = spawnSync(command, [...args], { encoding: 'utf8', timeout: 5000, env })
   if (result.error !== undefined || result.status !== 0) return undefined
   return result.stdout
+}
+
+/**
+ * Non-blocking capture used by long-lived Hosts: a synchronous spawn inside
+ * the server froze every request for up to the 5 s timeout per call.
+ */
+export function defaultCaptureAsync(
+  command: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    execFile(command, [...args], { encoding: 'utf8', timeout: 5000, env, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
+      resolve(error === null ? stdout : undefined)
+    })
+  })
 }
 
 /** Parse `tailscale status --json`. */
@@ -218,13 +234,13 @@ export function tailnetUrl(dnsName: string, port: number): string {
  * the parsed status and the serve mapping for `webPort`.
  */
 export async function probeTailscale(options: TailscaleProbeOptions = {}): Promise<TailscaleProbeRecord> {
-  const capture = options.capture ?? ((command, args) => defaultCapture(command, args, options.env ?? process.env))
+  const capture = options.capture ?? ((command, args) => defaultCaptureAsync(command, args, options.env ?? process.env))
   const binary = options.locate !== undefined ? options.locate() : locateTailscale(options)
   if (binary === undefined) {
     return { installed: false, running: false, loggedIn: false, ips: [], served: false }
   }
-  const status = parseTailscaleStatus(capture(binary, ['status', '--json']))
-  const mappings = parseServeStatus(capture(binary, ['serve', 'status']))
+  const status = parseTailscaleStatus(await capture(binary, ['status', '--json']))
+  const mappings = parseServeStatus(await capture(binary, ['serve', 'status']))
   const webPort = options.webPort
   const mapping = webPort === undefined
     ? undefined

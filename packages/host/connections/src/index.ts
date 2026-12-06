@@ -67,7 +67,9 @@ declare module '@deepseek-ai/cordis' {
 }
 
 /** Probe cadence while the Host is running. */
-export const PROBE_INTERVAL_MS = 30_000
+export /** A status read reuses a probe younger than this. */
+const STATUS_FRESH_MS = 10_000
+const PROBE_INTERVAL_MS = 30_000
 
 /** Injected seams for tests; production uses the defaults. */
 export interface ConnectionsInternals {
@@ -137,6 +139,7 @@ export class ConnectionsService extends TypertRemoteService {
    */
   private persistedRemote: boolean | undefined
   private persistedRemoteResolved = false
+  private persistedRemoteReading = false
   /** Revision of the `connections` descriptor the cached value came from. */
   private persistedRemoteRevision: number | undefined
 
@@ -214,8 +217,13 @@ export class ConnectionsService extends TypertRemoteService {
   /** The `connections.remote.enabled` value from the live settings document, if mounted. */
   private persistedRemoteEnabled(): boolean | undefined {
     if (this.persistedRemoteResolved) return this.persistedRemote
+    // Re-entrancy guard: describing the namespace interpolates config that
+    // asks for trusted authorities, which asks this again. Without the guard
+    // every read recursed into another full settings describe.
+    if (this.persistedRemoteReading) return undefined
     const settings = this.ctx.get('settings')
     if (settings === undefined) return undefined
+    this.persistedRemoteReading = true
     try {
       const view = settings.describeNamespace('connections')
       // The entry is not composed yet: leave the cache cold so a later call can
@@ -223,12 +231,17 @@ export class ConnectionsService extends TypertRemoteService {
       if (view === undefined) return undefined
       const enabled = (view.value as { remote?: { enabled?: unknown } } | undefined)?.remote?.enabled
       const resolved = typeof enabled === 'boolean' ? enabled : undefined
+      // Cache "not set" too: a Host whose document never stored the switch
+      // (every fresh/upgraded install) re-described the whole namespace on
+      // each status/heartbeat/auth check — a pinned CPU and a hung UI.
       this.persistedRemote = resolved
       this.persistedRemoteResolved = true
       this.persistedRemoteRevision = view.revision
       return resolved
     } catch {
       return undefined
+    } finally {
+      this.persistedRemoteReading = false
     }
   }
 
@@ -267,7 +280,10 @@ export class ConnectionsService extends TypertRemoteService {
    */
   @Remote
   async status(): Promise<ConnectionsStatus> {
-    await this.refresh()
+    // Every Web/TUI/CLI status read used to spawn two `tailscale` processes
+    // and re-describe settings. A probe under 10 s old is served as-is; the
+    // 30 s timer and setRemote keep it current.
+    if (this.cached === undefined || Date.now() - this.cached.at > STATUS_FRESH_MS) await this.refresh()
     return this.buildStatus()
   }
 
@@ -506,6 +522,14 @@ export class ConnectionsService extends TypertRemoteService {
 
   /** Re-probe Tailscale and emit the change when the status differs. */
   async refresh(): Promise<void> {
+    // Single-flight: concurrent readers share one probe instead of stacking.
+    this.refreshing ??= this.refreshOnce().finally(() => { this.refreshing = undefined })
+    await this.refreshing
+  }
+
+  private refreshing: Promise<void> | undefined
+
+  private async refreshOnce(): Promise<void> {
     const webPort = this.webPort()
     let record: TailscaleProbeRecord
     try {
