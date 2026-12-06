@@ -121,6 +121,22 @@ export class ConnectionsService extends TypertRemoteService {
   private lastStatus: ConnectionsStatus | undefined
   private restarting = false
   private readonly internals: ConnectionsInternals
+  /**
+   * Resolved `connections.remote.enabled` from the settings document, memoized.
+   *
+   * `SettingsForms.describeNamespace()` projects the whole settings document the
+   * first time a generation is read; during boot the Web server asks for the
+   * trusted authorities (and therefore this switch) on every composition step,
+   * while plugin entries are still mounting and invalidating that projection.
+   * That turned one cheap boolean into a full-document clone per call and
+   * starved the event loop for minutes (the 2.6 boot regression). The document
+   * value only changes when the `connections` namespace revision changes, so
+   * cache the resolved boolean and drop it on that event.
+   */
+  private persistedRemote: boolean | undefined
+  private persistedRemoteResolved = false
+  /** Revision of the `connections` descriptor the cached value came from. */
+  private persistedRemoteRevision: number | undefined
 
   /**
    * @param ctx - Host context; `webServer` is resolved lazily so boot rows can
@@ -136,10 +152,25 @@ export class ConnectionsService extends TypertRemoteService {
       timer.unref?.()
       return () => clearInterval(timer)
     }, 'connections: tailscale probe')
-    ctx.on('settings/document-updated', (ns: string) => {
+    ctx.on('settings/document-updated', (ns: string, revision: number) => {
       if (ns !== 'connections') return
+      // Compare revisions: the first projection emits this event for the entry
+      // it just read, and only a changed revision should force a re-read.
+      if (revision !== this.persistedRemoteRevision) {
+        this.persistedRemoteResolved = false
+        this.persistedRemoteRevision = undefined
+      }
       void this.refresh()
     })
+    // `setRemote` updates the memoized value itself; a full profile reload can
+    // still change `connections.remote.enabled` out from under us, so drop the
+    // cache there too.
+    ;(ctx.on as unknown as (event: string, listener: () => void) => void).call(
+      ctx, 'app-boot/config-reload', () => {
+        this.persistedRemoteResolved = false
+        this.persistedRemoteRevision = undefined
+      },
+    )
     // `dsh web`, the installer summary, and every entry-url consumer print this
     // list. LAN entries stay `open: false`: a launcher must keep opening the
     // loopback URL, never a plain-HTTP LAN URL on the wrong interface.
@@ -180,12 +211,20 @@ export class ConnectionsService extends TypertRemoteService {
 
   /** The `connections.remote.enabled` value from the live settings document, if mounted. */
   private persistedRemoteEnabled(): boolean | undefined {
+    if (this.persistedRemoteResolved) return this.persistedRemote
     const settings = this.ctx.get('settings')
     if (settings === undefined) return undefined
     try {
-      const value = settings.describeNamespace('connections')?.value as { remote?: { enabled?: unknown } } | undefined
-      const enabled = value?.remote?.enabled
-      return typeof enabled === 'boolean' ? enabled : undefined
+      const view = settings.describeNamespace('connections')
+      // The entry is not composed yet: leave the cache cold so a later call can
+      // read the document once it exists.
+      if (view === undefined) return undefined
+      const enabled = (view.value as { remote?: { enabled?: unknown } } | undefined)?.remote?.enabled
+      const resolved = typeof enabled === 'boolean' ? enabled : undefined
+      this.persistedRemote = resolved
+      this.persistedRemoteResolved = true
+      this.persistedRemoteRevision = view.revision
+      return resolved
     } catch {
       return undefined
     }
@@ -246,6 +285,12 @@ export class ConnectionsService extends TypertRemoteService {
       } else {
         await settings.mutate('connections', [{ op: 'set', path: ['remote', 'enabled'], value: enabled }])
       }
+      // `settings/document-updated` will also invalidate this; set it eagerly so
+      // the restart decision below reads the value this call just wrote. The
+      // revision is unknown here, so a later event forces a fresh read.
+      this.persistedRemote = enabled
+      this.persistedRemoteResolved = true
+      this.persistedRemoteRevision = undefined
     }
     this.restarting = true
     await (this.internals.restart ?? (() => this.restartHost()))()

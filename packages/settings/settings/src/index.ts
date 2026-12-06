@@ -584,8 +584,13 @@ export class SettingsForms extends Service {
 
   /** Active-entry identities and lifecycle states; a change invalidates cached projections. */
   private entrySignature(): string {
+    // Sort by id: `entries()` order comes from the loader's live fibers and can
+    // differ between reads while the set is unchanged. An order-sensitive
+    // signature then misses the projection cache every call, so each settings
+    // read re-composes and clones the whole profile (the 2.6 boot regression).
     return this.ownerContext.configEditor.entries()
       .map(entry => `${entry.options.id}:${String(entry.fiber?.uid)}:${String(entry.fiber?.state)}`)
+      .sort()
       .join('|')
   }
 

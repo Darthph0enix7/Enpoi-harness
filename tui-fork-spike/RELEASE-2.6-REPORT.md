@@ -416,3 +416,71 @@ generated entries are cosmetic and `--check` passes.
    has no whiteboard failure; `bash scripts/build-enpoi-tui.sh` is clean.
 6. Re-run the headless two-host installer+Chromium gate (gate-f onward) — the
    prior lane hung there; not attempted here.
+
+## 11. Boot hotfix (2026-12-06)
+
+Live update to `0.2.3-enpoi.2.6` failed: the Host never answered (3m44s CPU,
+2.8G peak) and auto-rolled back to 2.5 (which boots the same home in ~6s).
+
+### Root cause (profile evidence)
+
+Reproduced with the release tree's `dsh web` on a scratch `DSH_HOME` copied from
+the live home (connections, profile patch, skills, cache, checkpointed
+diagnostics/memory DBs), port 3299, `--cpu-prof`, systemctl wrapper refusing
+live units. No live state was written.
+
+Before (`--cpu-prof`, never reached the listener; 305s sampled over ~4.5min):
+
+```
+162056ms structuredClone            node:internal/worker/js_transferable
+ 44324ms plainConfig                packages/settings/settings
+ 23099ms describe anon              packages/settings/settings
+ 18528ms GC
+  7315ms walk (redactSecrets)       packages/settings/settings
+```
+
+Call stack: `trustedAuthorities → isRemoteEnabled → persistedRemoteEnabled →
+settings.describeNamespace('connections') → describe() →
+configEditor.configuration() → loadProfileDirectory + structuredClone` — 540
+full-document projections in 45s. Two defects compounded:
+
+1. **2.6 regression:** `ConnectionsService.persistedRemoteEnabled()` (new in
+   2.6) called `describeNamespace('connections')` on every
+   `isRemoteEnabled()`. The Web-server composition asks for trusted
+   authorities/extra listeners many times while plugins mount, so this ran
+   hundreds of times during boot.
+2. **Cache never hit:** `SettingsForms.entrySignature()` joined
+   `configEditor.entries()` in loader order. That order is not stable between
+   reads, so the projection cache missed on every call; `configuration()` then
+   re-read and re-composed the 1.4 MB profile patch and cloned every entry.
+
+### Fix
+
+* `SettingsForms.entrySignature()` sorts its rows, so the cached projection is
+  reused when the active-entry set is unchanged (`packages/settings/settings`).
+* `ConnectionsService` memoizes the resolved `remote.enabled` and invalidates it
+  only on a changed `connections` revision or a profile reload
+  (`packages/host/connections`).
+* The sync engine's first pull/push is deferred until `appReady` + one idle
+  macrotask instead of starting inside `apply()`, so a paired home's first scan
+  no longer competes with plugin mounting (`packages/api/peer`).
+
+### After
+
+Same live-copy scratch, checkpointed DBs, `--cpu-prof`:
+
+```
+boot to HTTP 200 on :3299: 6.13s   (2.5 reference: ~6s)
+SIGTERM handled:           0.76s
+CPU sampled:               6.53s
+top: structuredClone 516ms, module compile 459ms, GC 269ms, record 196ms
+```
+
+`plainConfig`/`describe` no longer appear; the settings and sync loops are off
+the boot path. `persistedRemote` keeps the LAN switch semantics: it still reads
+the persisted document once, then serves the cached boolean.
+
+Gates: `typecheck`, `build:official`, `build-plugins.sh` (no `FORCE_BUILD`);
+connections sync/integration (55 tests), remote-connection (400), fs-ops (63)
+all pass. `pairings.spec.ts` (2) and `peer/host.spec.ts` (22) fail identically
+on the unmodified baseline commit in this environment; they are unrelated.

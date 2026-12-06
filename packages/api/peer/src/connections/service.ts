@@ -1058,6 +1058,53 @@ export const name = 'enpoi-connections'
 export const inject: string[] = []
 
 /**
+ * Delay between Host readiness and the first sync pass. Long enough for the
+ * loader to finish the last plugin compositions that would otherwise be starved
+ * by the scan, short enough that a paired Host still converges promptly.
+ */
+const SYNC_START_DELAY_MS = 250
+
+/**
+ * Start the periodic sync and the first pull only after the Host is ready and
+ * the current composition has settled.
+ *
+ * The engine's first pass scans every sync category and, on a real home,
+ * projects the settings document. Running that from `apply` competes with
+ * plugin mounting and the Web-server bind: on the live 2.6 boot the event loop
+ * was starved for minutes before the UI answered. When no `appReady` service
+ * exists (CLI-only or test Host) start immediately as before.
+ * @param ctx - Host context.
+ * @param service - the mounted connections service.
+ */
+function startSyncWhenReady(ctx: Context, service: ConnectionsService): void {
+  const ready = (ctx as unknown as { get(key: string): { onReady?(listener: () => void): () => void } | undefined }).get('appReady')
+  const onReady = ready?.onReady
+  if (onReady === undefined) {
+    service.sync.start()
+    return
+  }
+  ctx.effect(() => {
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const off = onReady(() => {
+      if (cancelled) return
+      // One macrotask after readiness so the boot loader drains the remaining
+      // composition work before the CPU-bound first scan begins.
+      timer = setTimeout(() => {
+        if (cancelled) return
+        service.sync.start()
+      }, SYNC_START_DELAY_MS)
+      timer.unref?.()
+    })
+    return () => {
+      cancelled = true
+      off()
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, 'connections: deferred sync start')
+}
+
+/**
  * Mount the connections service.
  * @param ctx - Host context.
  * @param config - paths and advertised endpoints.
@@ -1065,5 +1112,5 @@ export const inject: string[] = []
 export function apply(ctx: Context, config?: ConnectionsConfig): void {
   const service = new ConnectionsService(ctx, config ?? {})
   service.mount(ctx)
-  service.sync.start()
+  startSyncWhenReady(ctx, service)
 }
