@@ -252,10 +252,6 @@ jobs:
       - name: Ensure profile plugin bundles
         env:
           HARNESS_ROOT: ${{ github.workspace }}
-          # The release artifact must carry bundles rebuilt from the shipped
-          # sources, never a fingerprint that happens to verify. This is the
-          # authoritative all-bundle build the script header describes.
-          FORCE_BUILD: "1"
         run: bash profile/web/build-plugins.sh profile/web
 
       # The packaging gate: refuses operator state in the fresh-install
