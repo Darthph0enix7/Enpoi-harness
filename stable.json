@@ -1,8 +1,16 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-06T13:47:01.025Z",
+  "generatedAt": "2026-12-06T15:57:20.752Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.11",
+      "commit": "4a9d129",
+      "releasedAt": "2026-12-06T15:33:51.000Z",
+      "notes": [
+        "fix(update): never pin profile deps to an old release; tool-groups never bricks presets"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.10",
       "commit": "3d92038",
@@ -6930,17 +6938,6 @@
       "releasedAt": "2026-10-22T15:59:23.000Z",
       "notes": [
         "fix(session): heal split tool batches so a poisoned history can send again"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.100",
-      "commit": "6c94e94",
-      "releasedAt": "2026-10-21T18:03:11.000Z",
-      "notes": [
-        "fix(release): make the truncation, role, and tailnet-port contracts true for every composition",
-        "fix(subagent): require an explicit role, continue truncations, and keep settled children listed",
-        "feat(capabilities): protect tailnet infrastructure ports from tailscale serve hijacking",
-        "feat(orchestration): enforce delegation anti-duplication rule and fix subagent/oracle whiteboard visibility"
       ]
     }
   ]
