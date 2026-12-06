@@ -1,8 +1,17 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-06T20:27:02.186Z",
+  "generatedAt": "2026-12-06T21:58:25.860Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.18",
+      "commit": "46fb2cf",
+      "releasedAt": "2026-12-06T21:27:55.000Z",
+      "notes": [
+        "feat(connections): bulk sync mode control and undo surface",
+        "fix(sync): chain-authoritative routes, device-local settings, persona truth, user edits"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.17",
       "commit": "5fe205e",
@@ -6920,19 +6929,6 @@
         "fix(layout): a slim, durable right panel instead of a stamped 35%",
         "fix(llm): model-group failover actually fails over",
         "feat(provider-sync): carry capabilities in the cache, retain referenced models, refresh every route"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.107",
-      "commit": "4b2b165",
-      "releasedAt": "2026-10-24T18:02:29.000Z",
-      "notes": [
-        "chore(profile): rebuild the heavy-providers and provider-sync bundles",
-        "fix(provider-sync): a refresh must not drop the effort ladder an endpoint advertises",
-        "feat(providers): let a heavy route declare compat, and share one listing parser",
-        "fix(compaction): never condense a span the summariser cannot see",
-        "feat(compaction): coordinate the summariser with what it can actually take",
-        "fix(providers): Meridian speaks Anthropic Messages, and discovery reads advertised capabilities"
       ]
     }
   ]
