@@ -106,6 +106,16 @@ export interface SyncCredentials {
   readRecord(key: never): Promise<unknown>
   modifyRecord(key: never, mutate: (current: unknown) => Promise<unknown>): Promise<unknown>
   deleteRecord(key: never): Promise<void>
+  /**
+   * Resolve one credential reference (`apiKeyEnv` / pool `credentialRef`).
+   * The source is kept so the engine transfers only values stored in the
+   * provider-managed writable layer, never ambient environment secrets.
+   */
+  resolve?(ref: string): Promise<{ value: string; source?: string } | undefined>
+  /** Store one reference in the provider-managed writable layer. */
+  set?(ref: string, value: string): Promise<void>
+  /** Remove one reference from the provider-managed writable layer. */
+  unset?(ref: string): Promise<void>
 }
 
 /** Engine dependencies. */
@@ -374,6 +384,17 @@ export class ConnectionsSyncEngine {
   onCredentialUpdated(key: string): void {
     if (!isKeyScope(scopeOf(key))) return
     void this.bumpLocalEdits(['provider-keys', 'search']).finally(() => { this.schedulePush() })
+  }
+
+  /**
+   * A credential reference changed. Only references that a local provider row
+   * names are part of the provider-keys category; an unrelated ref costs a set
+   * lookup and is ignored.
+   * @param ref - the reference whose stored value changed.
+   */
+  onCredentialReferenceUpdated(ref: string): void {
+    if (!this.referencedCredentialRefs().has(ref)) return
+    void this.bumpLocalEdits(['provider-keys']).finally(() => { this.schedulePush() })
   }
 
   /** A new pair was accepted: pull immediately (pull-on-connect). */
@@ -2263,7 +2284,7 @@ export class ConnectionsSyncEngine {
     }
   }
 
-  /** Enumerate credential records that carry provider/search keys. */
+  /** Enumerate credential records and referenced refs that carry provider keys. */
   private async localKeyItems(): Promise<LocalItems | undefined> {
     const credentials = this.deps.credentials?.()
     if (credentials === undefined) return undefined
@@ -2279,7 +2300,54 @@ export class ConnectionsSyncEngine {
         // A record that cannot be read is skipped, never turned into a deletion.
       }
     }
+    // Provider rows name references (`apiKeyEnv`, pool `credentialRef`) that
+    // the credentials record half cannot enumerate. Carry the stored values of
+    // exactly those references, and only from the provider-managed writable
+    // layer: an ambient environment value belongs to this process, not to the
+    // paired device.
+    for (const ref of this.referencedCredentialRefs()) {
+      try {
+        const resolved = await credentials.resolve?.(ref)
+        if (resolved !== undefined && resolved.value.length > 0
+          && (resolved.source === undefined || resolved.source === 'file')) {
+          items.set(referenceItemId(ref), resolved.value)
+        }
+      } catch {
+        // An unreadable reference is absent, never a deletion.
+      }
+    }
     return items
+  }
+
+  /**
+   * Credential references named by the local provider rows. Records cannot
+   * discover these (the reference half has no enumeration), so the profiles
+   * are the discovery path. Only settings-shaped references are collected;
+   * pool internals themselves stay device-local and are not synchronized.
+   * @returns the referenced names, in profile order.
+   */
+  private referencedCredentialRefs(): Set<string> {
+    const refs = new Set<string>()
+    const providers = recordField(this.namespace(PROVIDER_NS) ?? {}, 'providers')
+    if (providers === undefined) return refs
+    const add = (value: unknown): void => {
+      if (typeof value === 'string' && isPortableReferenceName(value)) refs.add(value)
+    }
+    for (const profile of Object.values(providers)) {
+      const record = asRecord(profile)
+      if (record === undefined) continue
+      add(record['apiKeyEnv'])
+      add(record['credentialRef'])
+      const pool = asRecord(record['pool'])
+      const identities = Array.isArray(pool?.['identities']) ? pool['identities'] as readonly unknown[] : []
+      for (const identity of identities) {
+        const entry = asRecord(identity)
+        if (entry === undefined) continue
+        if (entry['enabled'] === false) continue
+        add(entry['credentialRef'])
+      }
+    }
+    return refs
   }
 
   // ── Category adapters ────────────────────────────────────────────────────
@@ -2416,11 +2484,15 @@ export class ConnectionsSyncEngine {
     }
   }
 
-  /** Current local item value (including credential records). */
+  /** Current local item value (including credential records and references). */
   private async readValue(category: SyncCategoryId, itemId: string, state?: SyncPairState): Promise<unknown> {
     if (category === 'provider-keys') {
       const credentials = this.deps.credentials?.()
       if (credentials === undefined) return undefined
+      const reference = referenceOfItem(itemId)
+      if (reference !== undefined) {
+        try { return (await credentials.resolve?.(reference))?.value } catch { return undefined }
+      }
       try { return await credentials.readRecord(itemId as never) } catch { return undefined }
     }
     return (await this.localItems(category, state))?.get(itemId)
@@ -2472,10 +2544,17 @@ export class ConnectionsSyncEngine {
   }
 
   /** Apply one remote value through the owning API. */
-  private async applyValue(category: SyncCategoryId, itemId: string, value: unknown, _state?: SyncPairState): Promise<void> {
+  private async applyValue(category: SyncCategoryId, itemId: string, value: unknown, state?: SyncPairState): Promise<void> {
     if (category === 'provider-keys') {
       const credentials = this.deps.credentials?.()
       if (credentials === undefined) throw new Error('credentials service is not mounted')
+      const reference = referenceOfItem(itemId)
+      if (reference !== undefined) {
+        if (typeof value !== 'string' || value.length === 0) throw new Error(`synced credential reference ${reference} is not a value`)
+        if (credentials.set === undefined) throw new Error('credentials service cannot store references')
+        await credentials.set(reference, value)
+        return
+      }
       await credentials.modifyRecord(itemId as never, async () => value)
       return
     }
@@ -2498,8 +2577,17 @@ export class ConnectionsSyncEngine {
         // up in Settings while its picker and credential binding went empty.
         // Merge portable fields over the local entry and keep local fields.
         const local = asRecord(recordField(this.namespace(PROVIDER_NS) ?? {}, 'providers')?.[itemId])
-        const next = local === undefined ? value : mergeProviderProfile(local, value)
-        await this.mutate(settings, PROVIDER_NS, [{ op: 'set', path: ['providers', itemId], value: next }])
+        const merged = local === undefined ? value : mergeProviderProfile(local, value)
+        const profile = asRecord(merged)
+        // A portable pool is device-local and never overwrites the receiver's.
+        // When the receiver has no pool of its own, fall back to the sender's
+        // first portable pool reference as the single-key `apiKeyEnv`, so the
+        // ref that provider-keys carries makes the route usable instead of
+        // leaving a pool-only profile with no credential address at all.
+        if (local !== undefined && profile !== undefined && state?.withKeys === true) {
+          bindProviderFallbackCredential(profile, local, value)
+        }
+        await this.mutate(settings, PROVIDER_NS, [{ op: 'set', path: ['providers', itemId], value: profile ?? merged }])
         this.notifyProvidersApplied([itemId])
         return
       }
@@ -2577,6 +2665,16 @@ export class ConnectionsSyncEngine {
     if (category === 'provider-keys') {
       const credentials = this.deps.credentials?.()
       if (credentials === undefined) throw new Error('credentials service is not mounted')
+      const reference = referenceOfItem(itemId)
+      if (reference !== undefined) {
+        // A receiver-local provider may still name this reference even after
+        // the sender stopped using it. Removing its value would silently break
+        // that local route, so keep it and let the local owner decide.
+        if (this.referencedCredentialRefs().has(reference)) return { deleted: false, reason: 'not-owned' }
+        if (credentials.unset === undefined) throw new Error('credentials service cannot remove references')
+        await credentials.unset(reference)
+        return { deleted: true }
+      }
       await credentials.deleteRecord(itemId as never)
       return { deleted: true }
     }
@@ -3195,6 +3293,65 @@ function mergeProviderProfile(local: Record<string, unknown>, incoming: unknown)
       : value
   }
   return merged
+}
+
+/** Item-id prefix that distinguishes a credential reference from a record key. */
+const REFERENCE_ITEM_PREFIX = 'ref:'
+
+/** The wire item id for one credential reference. */
+function referenceItemId(ref: string): string {
+  return `${REFERENCE_ITEM_PREFIX}${ref}`
+}
+
+/** The reference named by a provider-keys item id, or undefined for a record. */
+function referenceOfItem(itemId: string): string | undefined {
+  return itemId.startsWith(REFERENCE_ITEM_PREFIX) ? itemId.slice(REFERENCE_ITEM_PREFIX.length) : undefined
+}
+
+/** Whether a raw name can be a credential reference (`apiKeyEnv` grammar). */
+function isPortableReferenceName(value: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/u.test(value)
+}
+
+/**
+ * The first credential reference a synced provider's pool can supply, in
+ * identity order and only for enabled identities. Pool routing itself stays
+ * device-local; this reads only the reference name it names.
+ */
+function firstPortablePoolReference(value: unknown): string | undefined {
+  const pool = asRecord(asRecord(value)?.['pool'])
+  const identities = Array.isArray(pool?.['identities']) ? pool['identities'] as readonly unknown[] : []
+  for (const identity of identities) {
+    const entry = asRecord(identity)
+    if (entry === undefined || entry['enabled'] === false) continue
+    const ref = entry['credentialRef']
+    if (typeof ref === 'string' && isPortableReferenceName(ref)) return ref
+  }
+  return undefined
+}
+
+/**
+ * When a provider arrives with a portable pool but the receiver has no pool of
+ * its own, bind the pool's first portable reference as the single-key
+ * `apiKeyEnv`. The pool structure itself is not imported (it is device-local
+ * routing state), but the reference value now travels in provider-keys, so the
+ * route is usable instead of keeping a pool-only profile with no credential
+ * address on this device.
+ * @param profile - the merged profile to edit in place.
+ * @param local - the receiver's previous profile.
+ * @param incoming - the synced profile.
+ */
+function bindProviderFallbackCredential(
+  profile: Record<string, unknown>,
+  local: Record<string, unknown>,
+  incoming: unknown,
+): void {
+  const localPool = asRecord(local['pool'])
+  const localIdentities = Array.isArray(localPool?.['identities']) ? localPool['identities'] as readonly unknown[] : []
+  if (localIdentities.length > 0) return
+  if (typeof profile['apiKeyEnv'] === 'string' && profile['apiKeyEnv'].length > 0) return
+  const ref = firstPortablePoolReference(incoming)
+  if (ref !== undefined) profile['apiKeyEnv'] = ref
 }
 
 /** Disabled placeholder for a command-based MCP server this device cannot run. */

@@ -61,6 +61,7 @@ class FakeSettings implements SyncSettings {
 
 class FakeCredentials implements SyncCredentials {
   readonly records = new Map<string, unknown>()
+  readonly refs = new Map<string, string>()
 
   async listRecords(): Promise<readonly { key: string; kind: string }[]> {
     return [...this.records.keys()].map(key => ({ key, kind: 'api-key' }))
@@ -78,6 +79,19 @@ class FakeCredentials implements SyncCredentials {
 
   async deleteRecord(key: never): Promise<void> {
     this.records.delete(key)
+  }
+
+  async resolve(ref: string): Promise<{ value: string; source?: string } | undefined> {
+    const value = this.refs.get(ref)
+    return value === undefined ? undefined : { value, source: 'file' }
+  }
+
+  async set(ref: string, value: string): Promise<void> {
+    this.refs.set(ref, value)
+  }
+
+  async unset(ref: string): Promise<void> {
+    this.refs.delete(ref)
   }
 }
 
@@ -342,6 +356,91 @@ describe('selective sync engine', () => {
       displayName: 'Fresh Route', apiKeyEnv: 'FRESH_KEY', models: [{ id: 'seed-model' }],
     })
     expect(b.providersApplied).toContain('fresh')
+  })
+
+  it('carries a referenced API-key ref with its provider and refreshes the route', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers', 'provider-keys'], true)
+    await enable(b, aid, ['providers', 'provider-keys'], true)
+
+    a.settings.namespaces.get('llm-pi-ai')!.value = {
+      providers: { opencode: { displayName: 'OpenCode', apiKeyEnv: 'OPENCODE_ZEN_KEY' } },
+    }
+    a.credentials.refs.set('OPENCODE_ZEN_KEY', 'sk-ref-secret')
+
+    await a.engine.syncNow()
+
+    expect((b.settings.value('llm-pi-ai')?.providers as Record<string, unknown>).opencode).toEqual({
+      displayName: 'OpenCode', apiKeyEnv: 'OPENCODE_ZEN_KEY',
+    })
+    // The reference the synced row names resolves on the receiver.
+    expect(b.credentials.refs.get('OPENCODE_ZEN_KEY')).toBe('sk-ref-secret')
+    expect(b.providersApplied).toContain('opencode')
+  })
+
+  it('sends no refs while the pair keys toggle is off', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+
+    a.settings.namespaces.get('llm-pi-ai')!.value = {
+      providers: { opencode: { displayName: 'OpenCode', apiKeyEnv: 'OPENCODE_ZEN_KEY' } },
+    }
+    a.credentials.refs.set('OPENCODE_ZEN_KEY', 'sk-ref-secret')
+
+    await a.engine.syncNow()
+
+    expect((b.settings.value('llm-pi-ai')?.providers as Record<string, unknown>).opencode).toBeDefined()
+    expect(b.credentials.refs.has('OPENCODE_ZEN_KEY')).toBe(false)
+  })
+
+  it('binds the sender pool ref as apiKeyEnv when the receiver has no pool', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers', 'provider-keys'], true)
+    await enable(b, aid, ['providers', 'provider-keys'], true)
+
+    a.settings.namespaces.get('llm-pi-ai')!.value = {
+      providers: { pooled: { displayName: 'Pooled' } },
+    }
+    await a.engine.syncNow()
+    expect((b.settings.value('llm-pi-ai')?.providers as Record<string, unknown>).pooled).toEqual({ displayName: 'Pooled' })
+
+    a.credentials.refs.set('POOL_KEY', 'sk-pool')
+    a.settings.namespaces.get('llm-pi-ai')!.value = {
+      providers: {
+        pooled: {
+          displayName: 'Pooled (updated)',
+          pool: { strategy: 'priority-sticky', identities: [{ id: 'primary', credentialRef: 'POOL_KEY', priority: 1 }] },
+        },
+      },
+    }
+    await a.engine.syncNow()
+
+    const profile = (b.settings.value('llm-pi-ai')?.providers as Record<string, Record<string, unknown>>).pooled!
+    expect(profile.displayName).toBe('Pooled (updated)')
+    // The pool itself stays device-local, but its first portable ref becomes
+    // the receiver's single-key address so the synced ref makes it usable.
+    expect(profile.pool).toBeUndefined()
+    expect(profile.apiKeyEnv).toBe('POOL_KEY')
+    expect(b.credentials.refs.get('POOL_KEY')).toBe('sk-pool')
   })
 
   it('does not echo applied changes back to the sender', async () => {

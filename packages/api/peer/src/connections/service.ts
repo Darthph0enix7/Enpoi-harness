@@ -160,6 +160,9 @@ export class ConnectionsService extends TypertRemoteService {
     ;(ctx.on as unknown as (event: string, listener: (arg: never) => void) => void).call(
       ctx, 'credentials/record-updated', ((key: string) => { this.syncEngine?.onCredentialUpdated(String(key)) }) as never,
     )
+    ;(ctx.on as unknown as (event: string, listener: (arg: never) => void) => void).call(
+      ctx, 'credentials/reference-updated', ((ref: string) => { this.syncEngine?.onCredentialReferenceUpdated(String(ref)) }) as never,
+    )
     ctx.effect(() => () => { releaseSharedEngine(this.store.connectionsDir) }, 'connections: sync engine')
     // The plugin is composed once per agent seat, so each seat would otherwise
     // start its own 30 s endpoint and health timers on the same Host. Register

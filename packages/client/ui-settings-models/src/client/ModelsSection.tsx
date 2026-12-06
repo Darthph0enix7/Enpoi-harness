@@ -545,7 +545,9 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
           className={`${styles['providerStatusDot']} ${
             isUsable ? styles['statusDotGreen'] : styles['statusDotYellow']
           }`}
-          title={row.accountAvailable ? t('accountSignedIn') : isConfigured ? t('providerConnected') : t('providerMissingKey')}
+          title={isUsable
+            ? row.accountAvailable ? t('accountSignedIn') : t('providerConnected')
+            : isConfigured ? t('providerInactive') : t('providerMissingKey')}
         />
 
         <div className={styles['providerListInfo']}>
