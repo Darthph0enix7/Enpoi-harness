@@ -830,10 +830,14 @@ export class ConnectionsService extends TypertRemoteService {
       if (typeof value.sealKey !== 'string' || typeof value.outboundToken !== 'string' || typeof value.inboundToken !== 'string') {
         respond(res, 400, { ok: false }); return
       }
+      // The payload is written from the SENDER's point of view: its outbound
+      // bearer is what we must accept, its inbound bearer is what we present.
+      // Storing them unswapped left both sides presenting the same token and
+      // each rejecting the other ("peer authentication failed" after re-key).
       await this.store.rewriteSecrets(pairId, {
         sealKey: value.sealKey,
-        outboundToken: value.outboundToken,
-        inboundToken: value.inboundToken,
+        outboundToken: value.inboundToken,
+        inboundToken: value.outboundToken,
       })
     }
     respond(res, 200, { ok: true })
