@@ -267,6 +267,7 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
 
       {(conflicts.length > 0 || pending.length > 0) && <Attention {...props} busy={disabled} />}
 
+      <BulkMode t={t} pair={syncPair} busy={busy} onMode={(mode) => { props.setModes(syncPair, mode) }} />
       <ul className={css.categories} aria-label={t('syncMatrix')}>
         {CATEGORIES.map(category => <CategoryRow key={category} t={t} category={category} syncPair={syncPair}
           busy={busy} active={running && run?.category === category}
@@ -283,7 +284,8 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
             onChange={(value) => { props.setGrants(syncPair, value) }} />
           <SwitchRow label={t('syncAutoApply')} hint={t('syncAutoApplyHint')} checked={syncPair.autoApplyDeletions} disabled={busy}
             onChange={(value) => { props.setAutoApply(syncPair, value) }} />
-          <Activity t={t} entries={(sync.log ?? []).filter(entry => entry.pairId === undefined || entry.pairId === pair.deviceId)} />
+          <Activity t={t} deviceId={pair.deviceId} undo={props.undo}
+            entries={(sync.log ?? []).filter(entry => entry.pairId === undefined || entry.pairId === pair.deviceId)} />
         </div>
       </details>
     </>}
@@ -388,6 +390,28 @@ function diffSummary(conflict: ConnectionsSyncConflict): string | undefined {
   return `${first.path}: ${show(first.mine)} ↔ ${show(first.theirs)}${more}`
 }
 
+/**
+ * One compact control that sets every category at once. Keys and grants are
+ * separate switches in Advanced and are deliberately not touched here.
+ */
+function BulkMode({ t, pair, busy, onMode }: {
+  t: T
+  pair: ConnectionsSyncPair
+  busy: boolean
+  onMode: (mode: ConnectionsSyncMode) => void
+}) {
+  const first = pair.modes[CATEGORIES[0] as ConnectionsSyncCategory]
+  const allSame = CATEGORIES.every(category => pair.modes[category] === first)
+  return <div className={css.bulk}>
+    <label className={css.bulkLabel} htmlFor={`bulk-${pair.deviceId}`}>{t('syncAllCategories')}</label>
+    <select id={`bulk-${pair.deviceId}`} className={css.select} value={allSame ? first : ''} disabled={busy}
+      onChange={(event) => { if (event.target.value !== '') onMode(event.target.value as ConnectionsSyncMode) }}>
+      {!allSame && <option value="">{t('syncAllMixed')}</option>}
+      {MODES.map(value => <option key={value} value={value}>{t(MODE_LABEL[value])}</option>)}
+    </select>
+  </div>
+}
+
 /** One category: label, compact direction select, and a short status. */
 function CategoryRow({ t, category, syncPair, busy, active, review, onMode }: {
   t: T
@@ -438,8 +462,13 @@ function SwitchRow({ label, hint, checked, disabled, onChange }: {
   </div>
 }
 
-/** The device's recent sync log, newest first. */
-function Activity({ t, entries }: { t: T; entries: ConnectionsSyncState['log'] }) {
+/** The device's recent sync log, newest first; applied rows offer Undo. */
+function Activity({ t, deviceId, entries, undo }: {
+  t: T
+  deviceId: string
+  entries: ConnectionsSyncState['log']
+  undo: (deviceId: string, category: ConnectionsSyncCategory, itemId: string) => void
+}) {
   const rows = entries.slice(-30).reverse()
   if (rows.length === 0) return null
   return <details className={css.activity}>
@@ -448,6 +477,10 @@ function Activity({ t, entries }: { t: T; entries: ConnectionsSyncState['log'] }
       {rows.map((entry, index) => <li key={`${String(entry.at)}-${String(index)}`} className={css.logItem} data-level={entry.level}>
         <span className={css.logTime}>{new Date(entry.at).toLocaleTimeString()}</span>
         <span className={css.logMessage}>{entry.action !== undefined ? `${entry.action} · ` : ''}{entry.message}</span>
+        {entry.action === 'applied' && entry.category !== undefined && entry.itemId !== undefined
+          && <Button variant="ghost" size="sm" onClick={() => { undo(deviceId, entry.category as ConnectionsSyncCategory, entry.itemId as string) }}>
+            {t('undo')}
+          </Button>}
       </li>)}
     </ul>
   </details>

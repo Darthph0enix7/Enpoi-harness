@@ -14,10 +14,17 @@ import type {
   ConnectionsSyncStatus,
 } from '@deepseek-ai/dsh-connections-contract'
 
+/** Every category, in display order (the bulk switch applies to all of them). */
+const ALL_CATEGORIES: readonly ConnectionsSyncCategory[] = [
+  'providers', 'provider-keys', 'search', 'groups', 'catalog', 'default-model',
+  'skills', 'plugins', 'mcp', 'roles', 'councils', 'presets', 'tool-groups', 'permissions', 'settings',
+]
+
 /** Generated owner-authenticated `connections.sync.*` methods. */
 export interface ConnectionsSyncApi {
   'sync.status'(): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.setMode'(request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode }): Promise<RemoteResult<ConnectionsSyncStatus>>
+  'sync.setModes'?(request: { deviceId: string; mode: ConnectionsSyncMode }): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.setKeys'(request: { deviceId: string; enabled: boolean }): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.setGrants'(request: { deviceId: string; enabled: boolean }): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.setAutoApplyDeletions'(request: { deviceId: string; enabled: boolean }): Promise<RemoteResult<ConnectionsSyncStatus>>
@@ -26,6 +33,7 @@ export interface ConnectionsSyncApi {
   'sync.pins'(): Promise<RemoteResult<readonly ConnectionsSyncPin[]>>
   'sync.conflicts'(request?: { deviceId?: string }): Promise<RemoteResult<readonly ConnectionsSyncConflict[]>>
   'sync.resolve'(request: { deviceId: string; id: string; choice: 'mine' | 'theirs' | 'both' }): Promise<RemoteResult<ConnectionsSyncStatus>>
+  'sync.undo'?(request: { deviceId: string; category: ConnectionsSyncCategory; itemId: string }): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.pending'(request?: { deviceId?: string }): Promise<RemoteResult<readonly ConnectionsSyncPending[]>>
   'sync.pendingFor'(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<RemoteResult<readonly ConnectionsSyncPending[]>>
   'sync.applyDeletion'(request: { deviceId: string; id: string }): Promise<RemoteResult<ConnectionsSyncStatus>>
@@ -63,6 +71,8 @@ export interface ConnectionsSyncFace {
   readonly hooks: { sync: SnapshotStore<ConnectionsSyncState> }
   readonly load: () => void
   readonly setMode: (pair: ConnectionsSyncPair, category: ConnectionsSyncCategory, mode: ConnectionsSyncMode) => void
+  readonly setModes: (pair: ConnectionsSyncPair, mode: ConnectionsSyncMode) => void
+  readonly undo: (deviceId: string, category: ConnectionsSyncCategory, itemId: string) => void
   readonly setKeys: (pair: ConnectionsSyncPair, enabled: boolean) => void
   readonly setGrants: (pair: ConnectionsSyncPair, enabled: boolean) => void
   readonly setAutoApply: (pair: ConnectionsSyncPair, enabled: boolean) => void
@@ -138,6 +148,8 @@ export class ConnectionsSyncController {
       hooks: { sync: this.store },
       load: () => { void this.load() },
       setMode: (pair, category, mode) => { void this.setMode(pair, category, mode) },
+      setModes: (pair, mode) => { void this.setModes(pair, mode) },
+      undo: (deviceId, category, itemId) => { void this.undo(deviceId, category, itemId) },
       setKeys: (pair, enabled) => { void this.setKeys(pair, enabled) },
       setGrants: (pair, enabled) => { void this.setGrants(pair, enabled) },
       setAutoApply: (pair, enabled) => { void this.setAutoApply(pair, enabled) },
@@ -223,6 +235,16 @@ export class ConnectionsSyncController {
     await this.write(() => this.api['sync.setMode']({ deviceId: pair.deviceId, category, mode }), `${category} → ${mode}`, 'Could not change direction')
   }
 
+  async setModes(pair: ConnectionsSyncPair, mode: ConnectionsSyncMode): Promise<void> {
+    const call = this.api['sync.setModes']
+    if (call === undefined) {
+      // Fall back to one call per category on an older Host.
+      for (const category of ALL_CATEGORIES) await this.setMode(pair, category, mode)
+      return
+    }
+    await this.write(() => call.call(this.api, { deviceId: pair.deviceId, mode }), `all categories → ${mode}`, 'Could not change all directions')
+  }
+
   async setKeys(pair: ConnectionsSyncPair, enabled: boolean): Promise<void> {
     await this.write(() => this.api['sync.setKeys']({ deviceId: pair.deviceId, enabled }), enabled ? 'keys on' : 'keys off', 'Could not change keys')
   }
@@ -259,6 +281,16 @@ export class ConnectionsSyncController {
 
   async applyDeletion(deviceId: string, id: string): Promise<void> {
     await this.itemAction(id, 'apply', () => this.api['sync.applyDeletion']({ deviceId, id }))
+  }
+
+  /** Undo the last incoming change applied to one item (from the activity row). */
+  async undo(deviceId: string, category: ConnectionsSyncCategory, itemId: string): Promise<void> {
+    const call = this.api['sync.undo']
+    if (call === undefined) {
+      this.store.update((state) => { state.notice = 'Undo needs a newer Host. Update this device.' })
+      return
+    }
+    await this.write(() => call.call(this.api, { deviceId, category, itemId }), 'change undone', 'Could not undo')
   }
 
   /**

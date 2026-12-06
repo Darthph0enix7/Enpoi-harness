@@ -445,6 +445,8 @@ export interface ConnectionsSyncRemote {
     categories?: readonly ConnectionsSyncCategory[]
   }): Promise<ConnectionsSyncSetupResult>
   setMode(request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode }): Promise<ConnectionsSyncStatus>
+  /** Set every category at once; keys/grants toggles are not categories and stay unchanged. */
+  setModes(request: { deviceId: string; mode: ConnectionsSyncMode }): Promise<ConnectionsSyncStatus>
   setKeys(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>
   setGrants(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>
   pin(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<readonly ConnectionsSyncPin[]>
@@ -452,6 +454,8 @@ export interface ConnectionsSyncRemote {
   pins(): Promise<readonly ConnectionsSyncPin[]>
   conflicts(request?: { deviceId?: string }): Promise<readonly ConnectionsSyncConflict[]>
   resolve(request: { deviceId: string; id: string; choice: 'mine' | 'theirs' | 'both' }): Promise<ConnectionsSyncStatus>
+  /** Undo the last incoming change applied to one item, per the activity log. */
+  undo(request: { deviceId: string; category: ConnectionsSyncCategory; itemId: string }): Promise<ConnectionsSyncStatus>
   pending(request?: { deviceId?: string }): Promise<readonly ConnectionsSyncPending[]>
   applyDeletion(request: { deviceId: string; id: string }): Promise<ConnectionsSyncStatus>
   keepDeletion(request: { deviceId: string; id: string }): Promise<ConnectionsSyncStatus>

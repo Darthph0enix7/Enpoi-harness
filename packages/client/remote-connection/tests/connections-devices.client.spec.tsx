@@ -74,7 +74,8 @@ function setup(opts: SetupOptions = {}) {
     }),
     join: vi.fn(), accept: vi.fn(), deny: vi.fn(), remove: vi.fn(), rename: vi.fn(), rekey: vi.fn(), dismiss: vi.fn(),
     dismissSync: vi.fn(), setPageVisible: vi.fn(), cancelJoin: vi.fn(),
-    setMode: vi.fn(), setKeys: vi.fn(), setGrants: vi.fn(), setAutoApply: vi.fn(), syncNow: vi.fn(), cancel: vi.fn(),
+    setMode: vi.fn(), setModes: vi.fn(), undo: vi.fn(), setKeys: vi.fn(), setGrants: vi.fn(),
+    setAutoApply: vi.fn(), syncNow: vi.fn(), cancel: vi.fn(),
     pin: vi.fn(), unpin: vi.fn(), resolve: vi.fn(), applyDeletion: vi.fn(), keepDeletion: vi.fn(), setup: vi.fn(),
   }
   const props = {

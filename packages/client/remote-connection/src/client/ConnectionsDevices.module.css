@@ -323,6 +323,23 @@
   gap: 2px;
 }
 
+/* Bulk direction: one compact control above the per-category list. */
+.bulk {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  margin-bottom: 4px;
+}
+
+.bulkLabel {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
 /* Category directions: label | compact select | status. */
 .categories {
   display: grid;

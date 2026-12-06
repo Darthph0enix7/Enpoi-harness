@@ -733,6 +733,11 @@ export class ConnectionsService extends TypertRemoteService {
         } else if (record.op === 'sync-set' && typeof record.deviceId === 'string'
           && typeof record.category === 'string' && typeof record.mode === 'string') {
           await this.sync.setMode(record.deviceId, record.category as SyncCategoryId, record.mode as SyncMode)
+        } else if (record.op === 'sync-set-all' && typeof record.deviceId === 'string' && typeof record.mode === 'string') {
+          await this.sync.setModes(record.deviceId, record.mode as SyncMode)
+        } else if (record.op === 'sync-undo' && typeof record.deviceId === 'string'
+          && typeof record.category === 'string' && typeof record.itemId === 'string') {
+          await this.sync.undoApplied(record.deviceId, record.category as SyncCategoryId, record.itemId)
         } else if (record.op === 'sync-keys' && typeof record.deviceId === 'string' && typeof record.enabled === 'boolean') {
           await this.sync.setKeys(record.deviceId, record.enabled)
         } else if (record.op === 'sync-grants' && typeof record.deviceId === 'string' && typeof record.enabled === 'boolean') {

@@ -358,6 +358,17 @@ export class ConnectionsService extends TypertRemoteService {
   }
 
   /**
+   * `connections/sync.setModes`
+   * @param request - pair and one direction for every category.
+   * @returns the updated status.
+   */
+  @Remote('sync.setModes')
+  async syncSetModes(request: { deviceId: string; mode: ConnectionsSyncMode }): Promise<ConnectionsSyncStatus> {
+    await this.syncEngine().setModes(request.deviceId, request.mode)
+    return this.syncEngine().status()
+  }
+
+  /**
    * `connections/sync.setKeys`
    * @param request - pair and the key-transfer toggle.
    * @returns the updated status.
@@ -426,6 +437,19 @@ export class ConnectionsService extends TypertRemoteService {
   @Remote('sync.resolve')
   async syncResolve(request: { deviceId: string; id: string; choice: 'mine' | 'theirs' | 'both' }): Promise<ConnectionsSyncStatus> {
     await this.syncEngine().resolveConflict(request.deviceId, request.id, request.choice)
+    return this.syncEngine().status()
+  }
+
+  /**
+   * `connections/sync.undo`
+   * @param request - pair, category, and item whose last applied change to undo.
+   * @returns the updated status.
+   */
+  @Remote('sync.undo')
+  async syncUndo(
+    request: { deviceId: string; category: ConnectionsSyncCategory; itemId: string },
+  ): Promise<ConnectionsSyncStatus> {
+    await this.syncEngine().undoApplied(request.deviceId, request.category, request.itemId)
     return this.syncEngine().status()
   }
 
@@ -777,6 +801,7 @@ interface ConnectionsSyncEngineLike {
     categories?: readonly ConnectionsSyncCategory[],
   ): Promise<ConnectionsSyncSetupResult>
   setMode(deviceId: string, category: ConnectionsSyncCategory, mode: ConnectionsSyncMode): Promise<void>
+  setModes(deviceId: string, mode: ConnectionsSyncMode): Promise<void>
   setKeys(deviceId: string, enabled: boolean): Promise<void>
   setGrants(deviceId: string, enabled: boolean): Promise<void>
   pin(category: ConnectionsSyncCategory, itemId: string): Promise<void>
@@ -784,6 +809,7 @@ interface ConnectionsSyncEngineLike {
   listPins(): readonly ConnectionsSyncPin[]
   listConflicts(deviceId?: string): readonly ConnectionsSyncConflict[]
   resolveConflict(deviceId: string, id: string, choice: 'mine' | 'theirs' | 'both'): Promise<void>
+  undoApplied(deviceId: string, category: ConnectionsSyncCategory, itemId: string): Promise<void>
   listPending(deviceId?: string): readonly ConnectionsSyncPending[]
   applyDeletion(deviceId: string, id: string): Promise<void>
   keepDeletion(deviceId: string, id: string): Promise<void>
