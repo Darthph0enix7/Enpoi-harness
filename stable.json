@@ -1,8 +1,16 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-06T12:34:47.657Z",
+  "generatedAt": "2026-12-06T13:47:01.025Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.10",
+      "commit": "3d92038",
+      "releasedAt": "2026-12-06T13:09:10.000Z",
+      "notes": [
+        "fix(connections): stop the Host pinning a CPU core and hanging the UI"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.9",
       "commit": "602f2d0",
@@ -6933,14 +6941,6 @@
         "fix(subagent): require an explicit role, continue truncations, and keep settled children listed",
         "feat(capabilities): protect tailnet infrastructure ports from tailscale serve hijacking",
         "feat(orchestration): enforce delegation anti-duplication rule and fix subagent/oracle whiteboard visibility"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.99",
-      "commit": "2884c1f",
-      "releasedAt": "2026-10-18T06:58:35.000Z",
-      "notes": [
-        "fix(ui-update): prevent premature reload during step 9 pruning and fix completed-update dialog footer"
       ]
     }
   ]
