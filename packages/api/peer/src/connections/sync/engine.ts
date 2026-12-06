@@ -26,6 +26,7 @@
  */
 
 import type { CredentialRecord } from '@deepseek-ai/dsh-credentials'
+import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DeviceTransport } from '../device-transport.ts'
@@ -34,6 +35,17 @@ import type { PairStore, PairView } from '../store.ts'
 import { SyncStateStore } from './state.ts'
 import { deleteSkillTree, discoverSkillLocations, readSkillTrees, writeSkillTree, type SkillRoots, type SkillTreeValue } from './skills.ts'
 import { fieldDiff, normalizeValue, type ChainResolver } from './normalize.ts'
+import {
+  assessCompat,
+  decodeFromPeer,
+  encodeForPeer,
+  localCompatDescriptor,
+  negotiateCategory,
+  normalizeCompatDescriptor,
+  validateCategoryValue,
+  type CompatAssessment,
+  type SyncCompatDescriptor,
+} from './formats.ts'
 import {
   defaultModes,
   effectiveFlow,
@@ -62,6 +74,7 @@ import {
   type SyncPushRequest,
   type SyncPushResult,
   type SyncPushValue,
+  type SyncQuarantineEntry,
   type SetupRun,
   type SetupStrategy,
   type SyncRunPhase,
@@ -394,8 +407,17 @@ export class ConnectionsSyncEngine {
     const pairs: SyncPairStatus[] = this.deps.store.listPairs().map((pair) => {
       const state = document.pairs[pair.deviceId] ?? emptyPair()
       const peerModes = { ...defaultModes(), ...state.peerModes }
+      const peerCompat = state.peerCompat ?? pair.peerCompat
+      const assessment = assessCompat(peerCompat)
       const effective = {} as Record<SyncCategoryId, SyncFlow>
+      const categoryPause: Partial<Record<SyncCategoryId, string>> = {}
       for (const category of SYNC_CATEGORIES) {
+        const pause = this.pauseReasonFrom(assessment, pair.name, category)
+        if (pause !== undefined) {
+          categoryPause[category] = pause
+          effective[category] = 'paused-incompatible'
+          continue
+        }
         effective[category] = effectiveFlow(state.modes[category], peerModes[category], category, state.withKeys, state.withGrants === true)
       }
       const runState = this.runs.get(pair.deviceId)
@@ -418,6 +440,10 @@ export class ConnectionsSyncEngine {
         ...state.lastSyncAt === undefined ? {} : { lastSyncAt: state.lastSyncAt },
         setupNeeded,
         ...setup === undefined ? {} : { setup },
+        ...peerCompat?.release === undefined ? {} : { peerRelease: peerCompat.release },
+        compat: assessment.compat,
+        ...Object.keys(categoryPause).length === 0 ? {} : { categoryPause },
+        quarantine: state.quarantine?.length ?? 0,
       }
     })
     return { deviceId: document.deviceId, pairs, pins: this.pinRows(document), log: [...document.log].slice(-50) }
@@ -675,6 +701,13 @@ export class ConnectionsSyncEngine {
     const devices = deviceId === undefined
       ? this.deps.store.listPairs().map(pair => pair.deviceId)
       : [deviceId]
+    // An explicit run supersedes a mode-change run that has not fired yet, so
+    // a stale debounce cannot race the operator's Sync now with an older edit.
+    for (const device of devices) {
+      const timer = this.modeTimers.get(device)
+      if (timer !== undefined) clearTimeout(timer)
+      this.modeTimers.delete(device)
+    }
     await Promise.all(devices.map(device => this.serialize(device, async () => { await this.runPair(device) })))
     return this.status()
   }
@@ -848,6 +881,19 @@ export class ConnectionsSyncEngine {
             try { value = this.openSealed(secret.sealKey, category, item.id, item.sealed) } catch { continue }
           } else {
             value = item.value
+          }
+          if (item.deleted !== true) {
+            try {
+              value = decodeFromPeer(category, asJson(value), this.targetVersion(state.peerCompat, category))
+            } catch (error) {
+              this.quarantine(document, state, deviceId, category, item, value, `decode failed: ${messageOf(error)}`)
+              continue
+            }
+            const invalid = validateCategoryValue(category, value)
+            if (invalid !== undefined) {
+              this.quarantine(document, state, deviceId, category, item, value, invalid)
+              continue
+            }
           }
           try {
             await this.applyBaselineItem(document, state, deviceId, category, item, value)
@@ -1028,6 +1074,7 @@ export class ConnectionsSyncEngine {
    * nothing. Persisting here keeps the manifest and the pull in agreement.
    */
   async serveManifest(callerDeviceId: string): Promise<SyncManifest> {
+    this.assertWireCompatible(callerDeviceId)
     await this.state.transact(async (snapshot) => {
       const pairState = ensurePair(snapshot, callerDeviceId)
       await this.scanLocal(snapshot, pairState)
@@ -1052,15 +1099,19 @@ export class ConnectionsSyncEngine {
       }
       categories.push({ category, mode: state.modes[category], items })
     }
-    return { deviceId: document.deviceId, categories }
+    return { deviceId: document.deviceId, categories, compat: localCompatDescriptor() }
   }
 
   /** Serve `syncPull`: values for requested ids, encrypted for key material. */
   async servePull(callerDeviceId: string, request: SyncPullRequest): Promise<SyncPullValue> {
+    this.assertWireCompatible(callerDeviceId)
     const category = request.category
     if (!SYNC_CATEGORIES.includes(category)) throw new Error(`unknown sync category ${String(category)}`)
+    const callerCompat = normalizeCompatDescriptor(request.compat)
+    if (callerCompat !== undefined) await this.recordCompat(callerDeviceId, callerCompat)
     const document = this.state.load()
     const state = ensurePair(document, callerDeviceId)
+    if (this.categoryPauseReason(callerDeviceId, category) !== undefined) return { category, items: [] }
     if (state.modes[category] !== 'send' && state.modes[category] !== 'both') {
       return { category, items: [] }
     }
@@ -1083,10 +1134,14 @@ export class ConnectionsSyncEngine {
       }
       const value = await this.readValue(category, id, state)
       if (value === undefined) continue
+      const peerVersion = this.targetVersion(state.peerCompat, category)
       if (category === 'provider-keys') {
-        items.push({ id, hash: meta.hash, vector: meta.vector, sealed: this.sealValue(secret.sealKey, category, id, value) })
+        const sealed = this.sealValue(
+          secret.sealKey, category, id, encodeForPeer(category, asJson(value), peerVersion),
+        )
+        items.push({ id, hash: meta.hash, vector: meta.vector, sealed })
       } else {
-        items.push({ id, hash: meta.hash, vector: meta.vector, value: asJson(value) })
+        items.push({ id, hash: meta.hash, vector: meta.vector, value: encodeForPeer(category, asJson(value), peerVersion) })
       }
     }
     return { category, items }
@@ -1094,11 +1149,18 @@ export class ConnectionsSyncEngine {
 
   /** Serve `syncPush`: merge incoming items and answer one outcome per id. */
   async servePush(callerDeviceId: string, request: SyncPushRequest): Promise<SyncPushValue> {
+    this.assertWireCompatible(callerDeviceId)
     const category = request.category
     if (!SYNC_CATEGORIES.includes(category)) throw new Error(`unknown sync category ${String(category)}`)
+    const callerCompat = normalizeCompatDescriptor(request.compat)
+    if (callerCompat !== undefined) await this.recordCompat(callerDeviceId, callerCompat)
     const secret = this.deps.store.secretFor(callerDeviceId)
     const results: SyncPushResult[] = []
     const baseline = request.baseline === true
+    if (this.categoryPauseReason(callerDeviceId, category) !== undefined) {
+      for (const item of request.items.slice(0, 500)) results.push({ id: item.id, outcome: 'ignored' })
+      return { category, results }
+    }
     await this.state.transact(async (document) => {
       const state = ensurePair(document, callerDeviceId)
       if (!baseline && state.modes[category] !== 'receive' && state.modes[category] !== 'both') {
@@ -1126,6 +1188,21 @@ export class ConnectionsSyncEngine {
           }
         } else {
           value = incoming.value
+        }
+        if (incoming.deleted !== true) {
+          try {
+            value = decodeFromPeer(category, asJson(value), this.targetVersion(state.peerCompat, category))
+          } catch (error) {
+            this.quarantine(document, state, callerDeviceId, category, incoming, value, `decode failed: ${messageOf(error)}`)
+            results.push({ id: incoming.id, outcome: 'blocked', reason: 'error' })
+            continue
+          }
+          const invalid = validateCategoryValue(category, value)
+          if (invalid !== undefined) {
+            this.quarantine(document, state, callerDeviceId, category, incoming, value, invalid)
+            results.push({ id: incoming.id, outcome: 'blocked', reason: 'error' })
+            continue
+          }
         }
         if (baseline) {
           if (category === 'provider-keys' && !state.withKeys) {
@@ -1171,6 +1248,10 @@ export class ConnectionsSyncEngine {
   async pullFrom(deviceId: string): Promise<void> {
     const pair = this.pairOf(deviceId)
     if (pair === undefined) return
+    if (this.wireIncompatible(deviceId)) {
+      this.logOnly('warn', `sync ${deviceId} paused: incompatible sync protocol`)
+      return
+    }
     if (this.state.load().pairs[deviceId] === undefined) return
     await this.state.transact(async (document) => {
       const state = ensurePair(document, deviceId)
@@ -1189,6 +1270,7 @@ export class ConnectionsSyncEngine {
       const stop = this.stopReason(deviceId)
       if (stop !== undefined) { this.abortRun(deviceId, stop); break }
       this.updateRun(deviceId, { phase: 'pull', category: row.category, index })
+      if (this.categoryPauseReason(deviceId, row.category) !== undefined) continue
       const mode = this.state.load().pairs[deviceId]?.modes[row.category] ?? 'off'
       if (mode !== 'receive' && mode !== 'both') continue
       if (row.mode !== 'send' && row.mode !== 'both') continue
@@ -1207,7 +1289,9 @@ export class ConnectionsSyncEngine {
         return order === 'before' || order === 'concurrent'
       }).map(item => item.id)
       if (wanted.length === 0) continue
-      const pulled = await this.invoke<SyncPullValue>(pair, 'syncPull', { category: row.category, ids: wanted })
+      const pulled = await this.invoke<SyncPullValue>(pair, 'syncPull', {
+        category: row.category, ids: wanted, compat: localCompatDescriptor(),
+      })
       const pass = await this.ingest(deviceId, row.category, pulled.items)
       counts.applied += pass.applied
       counts.conflicted += pass.conflicted
@@ -1225,6 +1309,10 @@ export class ConnectionsSyncEngine {
   async pushTo(deviceId: string, options: { readonly baselineCategories?: readonly SyncCategoryId[] } = {}): Promise<void> {
     const pair = this.pairOf(deviceId)
     if (pair === undefined) return
+    if (this.wireIncompatible(deviceId)) {
+      this.logOnly('warn', `sync ${deviceId} paused: incompatible sync protocol`)
+      return
+    }
     const baselineCategories = new Set(options.baselineCategories ?? [])
     const snapshot = await this.state.transact(async (document) => {
       const state = ensurePair(document, deviceId)
@@ -1235,12 +1323,14 @@ export class ConnectionsSyncEngine {
     this.updateRun(deviceId, { phase: 'manifest' })
     const manifest = await this.invoke<SyncManifest>(pair, 'syncManifest', undefined)
     await this.recordPeerModes(deviceId, manifest)
+    const peerCompat = this.state.load().pairs[deviceId]?.peerCompat
     let index = 0
     for (const row of manifest.categories) {
       index += 1
       const stop = this.stopReason(deviceId)
       if (stop !== undefined) { this.abortRun(deviceId, stop); break }
       this.updateRun(deviceId, { phase: 'push', category: row.category, index })
+      if (this.categoryPauseReason(deviceId, row.category) !== undefined) continue
       const state = snapshot.state
       const baseline = baselineCategories.has(row.category)
       const mode = state.modes[row.category]
@@ -1270,13 +1360,14 @@ export class ConnectionsSyncEngine {
         if (meta.deleted !== true) {
           const value = await this.readValue(row.category, parsed.itemId, state)
           if (value === undefined) continue
+          const encoded = encodeForPeer(row.category, asJson(value), this.targetVersion(peerCompat, row.category))
           if (row.category === 'provider-keys') {
             const secret = this.deps.store.secretFor(deviceId)
             if (secret === undefined) continue
-            outgoing.push({ ...item, sealed: this.sealValue(secret.sealKey, row.category, parsed.itemId, value) })
+            outgoing.push({ ...item, sealed: this.sealValue(secret.sealKey, row.category, parsed.itemId, encoded) })
             continue
           }
-          outgoing.push({ ...item, value: asJson(value) })
+          outgoing.push({ ...item, value: encoded })
           continue
         }
         outgoing.push(item)
@@ -1285,6 +1376,7 @@ export class ConnectionsSyncEngine {
       const pushed = await this.invoke<SyncPushValue>(pair, 'syncPush', {
         category: row.category,
         items: outgoing,
+        compat: localCompatDescriptor(),
         ...baseline ? { baseline: true } : {},
       })
       const pass = await this.applyPushResults(deviceId, row.category, outgoing, pushed.results)
@@ -1321,14 +1413,30 @@ export class ConnectionsSyncEngine {
     }
   }
 
+  private async recordCompat(deviceId: string, compat: SyncCompatDescriptor): Promise<void> {
+    // The manifest is the authoritative descriptor each run; a request's copy
+    // is only a durable fallback stored beside the pair entry. Do not add a
+    // sync-state write here: the manifest transaction already records it.
+    const known = this.pairOf(deviceId)?.peerCompat
+    if (known !== undefined && sameCompat(known, compat)) return
+    await this.deps.store.recordPeerCompat(deviceId, compat)
+  }
+
   private async recordPeerModes(deviceId: string, manifest: SyncManifest): Promise<void> {
+    const compat = normalizeCompatDescriptor(manifest.compat)
     await this.state.transact((document) => {
       const state = ensurePair(document, deviceId)
       const modes = { ...defaultModes() }
       for (const row of manifest.categories) modes[row.category] = row.mode
       state.peerModes = modes
       state.peerModesAt = this.now()
+      if (compat === undefined) Reflect.deleteProperty(state, 'peerCompat')
+      else state.peerCompat = compat
     })
+    if (compat !== undefined) {
+      const known = this.pairOf(deviceId)?.peerCompat
+      if (known === undefined || !sameCompat(known, compat)) await this.deps.store.recordPeerCompat(deviceId, compat)
+    }
   }
 
   private async ingest(deviceId: string, category: SyncCategoryId, items: readonly SyncWireItem[]): Promise<PassCounts> {
@@ -1350,6 +1458,24 @@ export class ConnectionsSyncEngine {
           }
         } else {
           value = item.value
+        }
+        if (item.deleted === true) {
+          const deletedOutcome = await this.receiveItem(document, state, deviceId, category, item, value)
+          this.countOutcome(counts, deletedOutcome)
+          continue
+        }
+        try {
+          value = decodeFromPeer(category, asJson(value), this.targetVersion(state.peerCompat, category))
+        } catch (error) {
+          this.quarantine(document, state, deviceId, category, item, value, `decode failed: ${messageOf(error)}`)
+          counts.blocked += 1
+          continue
+        }
+        const invalid = validateCategoryValue(category, value)
+        if (invalid !== undefined) {
+          this.quarantine(document, state, deviceId, category, item, value, invalid)
+          counts.blocked += 1
+          continue
         }
         const outcome = await this.receiveItem(document, state, deviceId, category, item, value)
         this.countOutcome(counts, outcome)
@@ -2168,6 +2294,77 @@ export class ConnectionsSyncEngine {
     return this.deps.store.listPairs().find(pair => pair.deviceId === deviceId)
   }
 
+  private peerCompatOf(deviceId: string): SyncCompatDescriptor | undefined {
+    return this.state.load().pairs[deviceId]?.peerCompat ?? this.pairOf(deviceId)?.peerCompat
+  }
+
+  private assessmentOf(deviceId: string): CompatAssessment {
+    return assessCompat(this.peerCompatOf(deviceId))
+  }
+
+  /** Human reason a category is paused, or undefined when it may flow. */
+  private categoryPauseReason(deviceId: string, category: SyncCategoryId): string | undefined {
+    const assessment = this.assessmentOf(deviceId)
+    return this.pauseReasonFrom(assessment, this.pairOf(deviceId)?.name ?? deviceId, category)
+  }
+
+  private pauseReasonFrom(assessment: CompatAssessment, name: string, category: SyncCategoryId): string | undefined {
+    const row = assessment.categories[category]
+    if (row === undefined || row.state !== 'incompatible') return undefined
+    switch (row.reason) {
+      case 'wire-incompatible': return `update needed: ${name} speaks an incompatible sync protocol`
+      case 'peer-unknown-category': return `update needed on ${name} for ${category}`
+      case 'local-below-min': return `update this device for ${category}`
+      case 'peer-below-min': return `update ${name} for ${category}`
+      case 'both-below-min': return `update both devices for ${category}`
+      default: return `update needed for ${category}`
+    }
+  }
+
+  private wireIncompatible(deviceId: string): boolean {
+    return this.assessmentOf(deviceId).wireIncompatible
+  }
+
+  private assertWireCompatible(callerDeviceId: string): void {
+    if (!this.wireIncompatible(callerDeviceId)) return
+    const name = this.pairOf(callerDeviceId)?.name ?? callerDeviceId
+    throw new RemoteError(
+      'peer/version-incompatible',
+      `sync is paused: ${name} speaks an incompatible sync protocol; update one device`,
+      { reason: 'wire', device: name, required: String(localCompatDescriptor().wire) },
+    )
+  }
+
+  /** Version a peer can read for one category, or undefined when it does not know it. */
+  private targetVersion(peer: SyncCompatDescriptor | undefined, category: SyncCategoryId): number {
+    return negotiateCategory(peer, category) ?? 1
+  }
+
+  /** Hold an undecodable/invalid item instead of applying it. */
+  private quarantine(
+    document: SyncStateDocument,
+    state: SyncPairState,
+    deviceId: string,
+    category: SyncCategoryId,
+    incoming: SyncWireItem,
+    value: unknown,
+    reason: string,
+  ): void {
+    const entry: SyncQuarantineEntry = {
+      category,
+      itemId: incoming.id,
+      deviceId,
+      reason,
+      vector: incoming.vector,
+      at: this.now(),
+      ...category === 'provider-keys' ? {} : { value: asJson(value) },
+    }
+    state.quarantine = [...(state.quarantine ?? []), entry].slice(-100)
+    this.log(document, 'warn', `quarantined ${category}:${incoming.id} from ${deviceId}: ${reason}`, {
+      pairId: deviceId, category, itemId: incoming.id, action: 'blocked', reason: 'error',
+    })
+  }
+
   private async invoke<T>(pair: PairView, method: string, args: unknown): Promise<T> {
     if (this.deps.invoke !== undefined) return await this.deps.invoke(pair, method, args) as T
     const { value, transport } = await this.transport.invoke<T>(pair, method, args)
@@ -2361,6 +2558,11 @@ function asJson(value: unknown): SyncJson {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** Structural equality for two small compatibility descriptors. */
+function sameCompat(left: SyncCompatDescriptor, right: SyncCompatDescriptor): boolean {
+  return JSON.stringify(left) === JSON.stringify(right)
 }
 
 /** Agent-preset settings fields that may travel. */

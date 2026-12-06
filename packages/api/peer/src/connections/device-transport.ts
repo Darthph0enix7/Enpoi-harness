@@ -21,6 +21,7 @@ import {
 } from '@deepseek-ai/dsh-connections-contract'
 import type { ConnectionEndpoint, ConnectionTransport, PeerDeviceName } from '../types.ts'
 import type { PairStore, PairView } from './store.ts'
+import { localCompatDescriptor, normalizeCompatDescriptor } from './sync/formats.ts'
 
 /** One successful transport, annotated with its human family and label. */
 export interface UsedTransport extends ConnectionTransport {
@@ -113,7 +114,10 @@ export class DeviceTransport {
     if (view === undefined) return { ok: false }
     const endpoints = this.ranked(view)
     if (endpoints.length === 0) return { ok: false }
-    const body = JSON.stringify(seal(sealKey, JSON.stringify(payload), requestAad('POST', path, identityId)))
+    const withCompat = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+      ? { ...payload, compat: localCompatDescriptor() }
+      : payload
+    const body = JSON.stringify(seal(sealKey, JSON.stringify(withCompat), requestAad('POST', path, identityId)))
     const fetchImpl = this.deps.fetch ?? globalThis.fetch
     for (const endpoint of endpoints) {
       try {
@@ -178,8 +182,10 @@ export class DeviceTransport {
           error = `HTTP ${String(response.status)}`
           continue
         }
-        const parsed = await response.json().catch(() => undefined) as { ok?: unknown; deviceId?: unknown } | undefined
+        const parsed = await response.json().catch(() => undefined) as { ok?: unknown; deviceId?: unknown; compat?: unknown } | undefined
         if (parsed?.ok === true && parsed.deviceId === view.deviceId) {
+          const compat = normalizeCompatDescriptor(parsed.compat)
+          if (compat !== undefined) await this.deps.store.recordPeerCompat(view.deviceId, compat)
           const used = this.describe(endpoint)
           await this.record(view, used)
           return { ok: true, transport: used }

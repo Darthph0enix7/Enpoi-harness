@@ -1505,6 +1505,7 @@ export type PeerErrorCode =
   | 'peer/gap'
   | 'peer/hop-limit'
   | 'peer/version-skew'
+  | 'peer/version-incompatible'
   | 'peer/unavailable'
   | 'peer/target-unreachable'
   | 'peer/follow-unsealed-lan'
@@ -1535,6 +1536,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'peer/hop-limit': { readonly hopCount?: number; readonly ceiling?: number }
     /** Handshake protocol or schema divergence. */
     'peer/version-skew': { readonly expected?: number; readonly received?: number; readonly schemaDigest?: string }
+    /** The pair's wire/category versions cannot be negotiated. */
+    'peer/version-incompatible': { readonly reason?: string; readonly device?: string; readonly required?: string }
     /** Required receipt durability is unavailable or failed to write before the side effect. */
     'peer/unavailable': { readonly reason?: string; readonly retryable?: boolean; readonly cap?: number; readonly active?: number }
     /** Caller-side outcome: the target host could not be reached; the caller owns backoff. */

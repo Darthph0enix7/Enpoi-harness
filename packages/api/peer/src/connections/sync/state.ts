@@ -29,6 +29,7 @@ import type {
   SyncStateDocument,
 } from './types.ts'
 import { defaultModes, SYNC_CATEGORIES } from './types.ts'
+import { normalizeCompatDescriptor } from './formats.ts'
 import { hashValue } from './vector.ts'
 import { fieldDiff } from './normalize.ts'
 
@@ -151,6 +152,10 @@ function normalizePair(value: unknown, legacy: boolean, normalize: StateNormaliz
   }
   const pending = Array.isArray(record.pending) ? (record.pending as SyncPairState['pending']) : []
   const setupPending = isSetupPending(record.setupPending) ? record.setupPending : undefined
+  const peerCompat = normalizeCompatDescriptor(record.peerCompat)
+  const quarantine = Array.isArray(record.quarantine)
+    ? (record.quarantine as SyncPairState['quarantine'])
+    : undefined
   return {
     modes: normalizeModes(record.modes),
     withKeys: record.withKeys === true,
@@ -162,6 +167,8 @@ function normalizePair(value: unknown, legacy: boolean, normalize: StateNormaliz
     ...typeof record.peerModesAt === 'number' ? { peerModesAt: record.peerModesAt } : {},
     ...record.setupComplete === true ? { setupComplete: true } : {},
     ...typeof record.pairGeneration === 'string' ? { pairGeneration: record.pairGeneration } : {},
+    ...peerCompat === undefined ? {} : { peerCompat },
+    ...quarantine === undefined ? {} : { quarantine: quarantine.slice(-100) },
     ...setupPending === undefined ? {} : { setupPending },
     items,
     conflicts,

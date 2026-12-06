@@ -205,6 +205,10 @@ export interface ConnectionsPair {
   /** Transport the last outbound call actually used (Host-recorded). */
   readonly activeTransport?: ConnectionTransport
   readonly createdAt: number
+  /** The peer's release string (display only). */
+  readonly peerRelease?: string
+  /** Compatibility verdict from the peer's descriptor. */
+  readonly compat?: 'ok' | 'degraded' | 'incompatible'
 }
 
 /** One join request awaiting confirmation. */

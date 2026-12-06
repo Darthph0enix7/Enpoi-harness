@@ -40,6 +40,7 @@ import {
 } from './identity.ts'
 import { hashPairingToken, parsePairingsDocument } from '../pairings.ts'
 import { DeviceTransport } from './device-transport.ts'
+import type { SyncCompatDescriptor } from './sync/formats.ts'
 
 /** Persistent invite lifetime cannot exceed ten minutes. */
 export const MAX_INVITE_TTL_MS = INVITE_TTL_MS
@@ -86,6 +87,8 @@ export interface PairView {
   readonly rekeyedAt?: number
   /** Opaque generation stamped when this pair entry was created. */
   readonly generation?: string
+  /** The peer's last compatibility descriptor (display/negotiation input). */
+  readonly peerCompat?: SyncCompatDescriptor
 }
 
 /** Per-pair metadata that is not part of the peer pairing schema. */
@@ -105,6 +108,8 @@ interface PairMeta {
   rekeyedAt?: number
   /** Opaque generation stamped at pair creation; a re-pair gets a new one. */
   generation?: string
+  /** The peer's last compatibility descriptor. */
+  peerCompat?: SyncCompatDescriptor
 }
 
 interface StoreDocument {
@@ -666,6 +671,21 @@ export class PairStore {
   }
 
   /**
+   * Persist the last compatibility descriptor a peer sent, so Web/TUI can show
+   * its release and the sync engine can negotiate after a restart.
+   * @param deviceId - the paired peer.
+   * @param compat - the peer's descriptor.
+   */
+  async recordPeerCompat(deviceId: string, compat: SyncCompatDescriptor): Promise<void> {
+    await this.mutate((document) => {
+      const meta = document.meta[deviceId]
+      if (meta === undefined) return
+      meta.peerCompat = compat
+    })
+    this.options.emit?.({ type: 'pair-compat', deviceId })
+  }
+
+  /**
    * Push this device's current advertised endpoints to one paired peer over
    * its sealed control channel. A joiner calls this after the inviter accepts
    * so both sides hold the other's *current* list instead of the snapshot
@@ -907,6 +927,7 @@ export class PairStore {
       endpoints: meta?.endpoints ?? endpoints,
       createdAt: meta?.createdAt ?? 0,
       ...(meta?.generation === undefined ? {} : { generation: meta.generation }),
+      ...(meta?.peerCompat === undefined ? {} : { peerCompat: meta.peerCompat }),
       ...(meta?.lastSeen === undefined ? {} : { lastSeen: meta.lastSeen }),
       ...(meta?.lastError === undefined ? {} : { lastError: meta.lastError }),
       // Online is derived, never persisted as a bare claim: the last verified

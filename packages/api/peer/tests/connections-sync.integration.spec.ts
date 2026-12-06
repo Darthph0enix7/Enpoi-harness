@@ -7,6 +7,7 @@ import { ReplayWindow } from '../src/connections/crypto.ts'
 import { PairStore } from '../src/connections/store.ts'
 import { ConnectionsSyncEngine, type SyncBundles } from '../src/connections/sync/engine.ts'
 import type { SyncCategoryId } from '../src/connections/sync/types.ts'
+import { SYNC_FORMAT_VERSIONS, type SyncCompatDescriptor } from '../src/connections/sync/formats.ts'
 import { isSealedRequest, prepareSealedRequest } from '../src/connections/transport.ts'
 import { verifyPairingToken } from '../src/pairings.ts'
 
@@ -102,6 +103,8 @@ interface Host {
   skillsRoot: string
   commandExists?: (command: string) => boolean
   bundles?: SyncBundles
+  /** Test-only: advertise this descriptor instead of the build's own. */
+  compatOverride?: SyncCompatDescriptor
 }
 
 function hostAt(root: string, name: string, now: () => number): Host {
@@ -180,6 +183,9 @@ async function startHost(host: Host, bind: string, port: number): Promise<void> 
           host.pushes.push(request)
           value = await host.engine.servePush(caller, request as never)
         } else { respond(res, 404, {}); return }
+        if (method === 'syncManifest' && host.compatOverride !== undefined) {
+          value = { ...(value as Record<string, unknown>), compat: host.compatOverride }
+        }
         respond(res, 200, { type: 'server-response', rpcId: envelope?.rpcId ?? 'x', result: { ok: true, value } })
       } catch (error) {
         respond(res, 200, {
@@ -411,4 +417,38 @@ describe('two-host selective sync over sealed plain HTTP', () => {
     expect(() => readFileSync(join(b.skillsRoot, 'remote-skill', 'SKILL.md'))).toThrow()
   }, 30_000)
 
+})
+
+
+describe('compat negotiation over sealed HTTP', () => {
+  it('continues syncing while one peer advertises a higher category version and an extra unknown category', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await startHost(a, '127.0.0.1', 3207)
+    await startHost(b, '127.0.0.2', 3208)
+    await pair(a, b)
+    a.engine = engineFor(a)
+    b.engine = engineFor(b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    a.compatOverride = {
+      wire: 1,
+      minWire: 1,
+      formats: { ...SYNC_FORMAT_VERSIONS, skills: { v: 2, min: 1 }, future: { v: 1, min: 1 } },
+      release: '0.2.3-enpoi.2.9',
+    }
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { kilo: { apiKeyEnv: 'KILO_KEY' } } }
+    await a.engine.syncNow()
+    expect((b.settings.get('llm-pi-ai')?.providers as Record<string, unknown>).kilo).toEqual({ apiKeyEnv: 'KILO_KEY' })
+    const view = b.engine.status().pairs.find(pair => pair.deviceId === aid)
+    expect(view?.peerRelease).toBe('0.2.3-enpoi.2.9')
+    expect(view?.compat).toBe('degraded')
+    // A newer peer is negotiable: both use v1, so skills keeps syncing rather
+    // than pausing. The extra unknown category is simply ignored.
+    expect(view?.categoryPause?.skills).toBeUndefined()
+    expect(a.pushes.every(push => push.category in SYNC_FORMAT_VERSIONS)).toBe(true)
+  }, 30_000)
 })

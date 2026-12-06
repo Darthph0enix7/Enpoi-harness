@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { PairStore } from '../src/connections/store.ts'
 import { ConnectionsSyncEngine, type SyncBundles, type SyncCredentials, type SyncPathOp, type SyncSettings } from '../src/connections/sync/engine.ts'
 import type { SyncCategoryId } from '../src/connections/sync/types.ts'
+import { assessCompat, localCompatDescriptor, SYNC_FORMAT_VERSIONS } from '../src/connections/sync/formats.ts'
 import {
   compareVectors,
   hashValue,
@@ -187,6 +188,9 @@ async function dispatch(host: Host, caller: string, method: string, args: unknow
 async function enable(host: Host, peer: string, categories: readonly SyncCategoryId[], withKeys = false): Promise<void> {
   for (const category of categories) await host.engine.setMode(peer, category, 'both')
   if (withKeys) await host.engine.setKeys(peer, true)
+  // Let the coalesced setMode run settle before a test edits settings, so a
+  // background reconcile cannot race the data the test is about to install.
+  await new Promise(resolve => setTimeout(resolve, 25))
 }
 
 describe('version vectors', () => {
@@ -1038,5 +1042,126 @@ describe('pair removal resets sync state', () => {
     expect(state?.conflicts).toBe(0)
     expect(state?.pending).toBe(0)
     expect(state?.setupNeeded).toBe(true)
+  })
+})
+
+
+describe('version compatibility', () => {
+  it('negotiates equal, newer, older-below-min, unknown, and legacy peers', () => {
+    const mine = localCompatDescriptor()
+    const equal = assessCompat(mine)
+    expect(equal.compat).toBe('ok')
+    expect(equal.wireIncompatible).toBe(false)
+    expect(equal.categories.providers).toMatchObject({ state: 'ok', effective: 1 })
+
+    const newer = assessCompat({
+      ...mine,
+      release: '9.9.9',
+      formats: { ...SYNC_FORMAT_VERSIONS, skills: { v: 2, min: 1 } },
+    })
+    expect(newer.compat).toBe('degraded')
+    expect(newer.categories.skills).toMatchObject({ state: 'degraded', effective: 1 })
+
+    const older = assessCompat({
+      ...mine,
+      release: '0.0.1',
+      formats: { ...SYNC_FORMAT_VERSIONS, providers: { v: 1, min: 2 } },
+    })
+    expect(older.compat).toBe('degraded')
+    expect(older.categories.providers).toMatchObject({ state: 'incompatible', reason: 'peer-below-min' })
+    expect(older.categories.skills.state).toBe('ok')
+
+    const unknown = assessCompat({
+      ...mine,
+      formats: Object.fromEntries(Object.entries(SYNC_FORMAT_VERSIONS).filter(([category]) => category !== 'skills')),
+    })
+    expect(unknown.categories.skills).toMatchObject({ state: 'incompatible', reason: 'peer-unknown-category' })
+    expect(unknown.categories.providers.state).toBe('ok')
+
+    const legacy = assessCompat(undefined)
+    expect(legacy.compat).toBe('ok')
+    expect(legacy.peerRelease).toBe('legacy')
+    for (const category of Object.keys(SYNC_FORMAT_VERSIONS) as SyncCategoryId[]) {
+      expect(legacy.categories[category].effective).toBe(1)
+    }
+
+    const incompatible = assessCompat({ ...mine, wire: 2, minWire: 2 })
+    expect(incompatible.compat).toBe('incompatible')
+    expect(incompatible.wireIncompatible).toBe(true)
+    expect(incompatible.categories.providers.reason).toBe('wire-incompatible')
+  })
+
+  it('refuses peer sync calls when the wire protocol cannot be negotiated', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    b.engine = engineFor(b)
+    const aid = a.store.identity().deviceId
+    // First call records the peer's incompatible descriptor; the next call
+    // refuses with the stable code and a human message.
+    await b.engine.servePull(aid, {
+      category: 'providers', ids: [], compat: { ...localCompatDescriptor(), wire: 2, minWire: 2, release: 'future' },
+    })
+    await expect(b.engine.serveManifest(aid)).rejects.toMatchObject({ code: 'peer/version-incompatible' })
+    const view = b.engine.status().pairs.find(pair => pair.deviceId === aid)
+    expect(view?.compat).toBe('incompatible')
+    expect(view?.categoryPause?.providers).toContain('incompatible')
+  })
+
+  it('quarantines an invalid item and keeps the engine running', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    b.engine = engineFor(b)
+    const aid = a.store.identity().deviceId
+    await b.engine.setMode(aid, 'providers', 'receive')
+    const invalid = await b.engine.servePush(aid, {
+      category: 'providers',
+      items: [{ id: 'bad', hash: 'h', vector: { x: 1 }, value: 42 }],
+      compat: localCompatDescriptor(),
+    })
+    expect(invalid.results[0]).toMatchObject({ id: 'bad', outcome: 'blocked', reason: 'error' })
+    const afterInvalid = b.engine.status().pairs.find(view => view.deviceId === aid)
+    expect(afterInvalid?.quarantine).toBe(1)
+    expect(b.settings.value('llm-pi-ai')?.providers).toEqual({})
+
+    const valid = await b.engine.servePush(aid, {
+      category: 'providers',
+      items: [{ id: 'good', hash: 'h2', vector: { x: 2 }, value: { apiKeyEnv: 'GOOD_KEY' } }],
+      compat: localCompatDescriptor(),
+    })
+    expect(valid.results[0]).toMatchObject({ id: 'good', outcome: 'applied' })
+    expect((b.settings.value('llm-pi-ai')?.providers as Record<string, unknown>).good).toEqual({ apiKeyEnv: 'GOOD_KEY' })
+    expect(b.engine.status().pairs.find(view => view.deviceId === aid)?.quarantine).toBe(1)
+  })
+
+  it('round-trips unknown fields without reopening a conflict', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = {
+      providers: { kilo: { apiKeyEnv: 'K', futureField: { nested: [1, 2] } } },
+    }
+    await a.engine.syncNow()
+    const onB = (b.settings.value('llm-pi-ai')?.providers as Record<string, Record<string, unknown>>).kilo
+    expect(onB?.futureField).toEqual({ nested: [1, 2] })
+
+    const providersB = b.settings.namespaces.get('llm-pi-ai')!.value.providers as Record<string, Record<string, unknown>>
+    providersB.kilo = { ...providersB.kilo, displayName: 'On B' }
+    await b.engine.syncNow()
+    const onA = (a.settings.value('llm-pi-ai')?.providers as Record<string, Record<string, unknown>>).kilo
+    expect(onA?.displayName).toBe('On B')
+    expect(onA?.futureField).toEqual({ nested: [1, 2] })
+    await a.engine.syncNow()
+    expect(a.engine.listConflicts()).toHaveLength(0)
+    expect(b.engine.listConflicts()).toHaveLength(0)
   })
 })

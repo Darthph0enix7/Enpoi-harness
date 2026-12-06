@@ -154,7 +154,14 @@ export interface ConnectionsPairView {
   readonly activeTransport?: ConnectionTransport
   readonly createdAt: number
   readonly rekeyedAt?: number
+  /** The peer's release string (display only), when it advertised one. */
+  readonly peerRelease?: string
+  /** Compatibility verdict from the peer's last descriptor (assumed ok for legacy). */
+  readonly compat?: ConnectionsCompatState
 }
+
+/** Pair compatibility verdict. */
+export type ConnectionsCompatState = 'ok' | 'degraded' | 'incompatible'
 
 /** One event pushed to Connections observers. */
 export interface ConnectionsEvent {
@@ -271,6 +278,7 @@ export interface ConnectionsSyncLog {
 export type ConnectionsSyncFlow =
   | 'send' | 'receive' | 'both' | 'off'
   | 'blocked:peer-off' | 'blocked:keys-off' | 'blocked:grants-off'
+  | 'paused-incompatible'
 
 /** Why an item could not be applied. */
 export type ConnectionsSyncBlockReason =
@@ -347,6 +355,14 @@ export interface ConnectionsSyncPair {
   readonly setupNeeded?: boolean
   /** The last (or running) one-time baseline setup for this pair. */
   readonly setup?: ConnectionsSyncSetupRun
+  /** The peer's release string (display only). */
+  readonly peerRelease?: string
+  /** Whole-pair compatibility verdict from the last descriptor. */
+  readonly compat?: ConnectionsCompatState
+  /** Human reason for each category paused by incompatibility. */
+  readonly categoryPause?: Partial<Record<ConnectionsSyncCategory, string>>
+  /** Incoming items held instead of applied. */
+  readonly quarantine?: number
 }
 
 // ── One-time baseline setup ────────────────────────────────────────────────

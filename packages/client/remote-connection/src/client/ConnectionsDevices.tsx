@@ -46,6 +46,7 @@ const MODE_LABEL: Record<ConnectionsSyncMode, ConnectionsLocaleKey> = {
 const FLOW_LABEL: Record<ConnectionsSyncFlow, ConnectionsLocaleKey> = {
   send: 'syncFlowSend', receive: 'syncFlowReceive', both: 'syncFlowBoth', off: 'syncFlowOff',
   'blocked:peer-off': 'syncFlowPeerOff', 'blocked:keys-off': 'syncFlowKeysOff', 'blocked:grants-off': 'syncFlowGrantsOff',
+  'paused-incompatible': 'syncFlowPaused',
 }
 const CATEGORY_LABEL: Record<ConnectionsSyncCategory, ConnectionsLocaleKey> = {
   providers: 'syncCategoryProviders', 'provider-keys': 'syncCategoryKeys', search: 'syncCategorySearch',
@@ -182,6 +183,17 @@ function DeviceRow(props: RowProps) {
   const meta = online
     ? `${t(transportKey(transport?.kind ?? 'none'))} · ${seen}`
     : `${t('offline')} · ${pair.lastSeen === undefined ? t('neverSeen') : t('seenAgo', { time: seen })}`
+  const compat = syncPair?.compat ?? pair.compat
+  const release = syncPair?.peerRelease ?? pair.peerRelease
+  const pausedCategories = Object.keys(syncPair?.categoryPause ?? {})
+    .map(category => t(CATEGORY_LABEL[category as ConnectionsSyncCategory]))
+  const compatLine = compat !== undefined && compat !== 'ok' && release !== undefined
+    ? compat === 'incompatible'
+      ? t('compatIncompatible', { device: pair.name, release })
+      : pausedCategories.length > 0
+        ? t('compatLine', { device: pair.name, release, categories: pausedCategories.join(', ') })
+        : t('compatNewer', { device: pair.name, release })
+    : undefined
   return <li className={css.device} data-open={open ? 'true' : undefined}>
     <div className={css.head}>
       <button type="button" className={css.headButton} aria-expanded={open} onClick={onToggle}>
@@ -189,6 +201,7 @@ function DeviceRow(props: RowProps) {
         <span className={css.identity}>
           <span className={css.name}>{pair.name}</span>
           <span className={css.meta} title={pair.lastError}>{meta}</span>
+          {compatLine !== undefined && <span className={css.compatLine}>{compatLine}</span>}
         </span>
         {running && <span className={css.spinner} aria-label={t('syncRunningShort')} />}
         {attention > 0 && <Tag tone="warning">{t('attentionCount', { count: String(attention) })}</Tag>}
@@ -381,9 +394,11 @@ function CategoryRow({ t, category, syncPair, busy, active, review, onMode }: {
   const mode = syncPair.modes[category]
   const peer = syncPair.peerModes[category] ?? 'off'
   const flow = syncPair.effective[category] ?? 'off'
+  const paused = syncPair.categoryPause?.[category]
   let status: string
   let tone: 'plain' | 'warn' | 'muted' = 'muted'
-  if (review > 0) { status = t('attentionCount', { count: String(review) }); tone = 'warn' }
+  if (paused !== undefined) { status = paused; tone = 'warn' }
+  else if (review > 0) { status = t('attentionCount', { count: String(review) }); tone = 'warn' }
   else if (mode === 'off') status = ''
   else if (flow.startsWith('blocked:')) { status = t(FLOW_LABEL[flow]); tone = 'warn' }
   else if (peer === 'off' || flow === 'off') { status = t('peerSideOff'); tone = 'warn' }
@@ -391,7 +406,7 @@ function CategoryRow({ t, category, syncPair, busy, active, review, onMode }: {
   const label = t(CATEGORY_LABEL[category])
   return <li className={css.category} data-active={active ? 'true' : undefined}>
     <span className={css.categoryLabel}>{label}</span>
-    <select className={css.select} aria-label={label} value={mode} disabled={busy}
+    <select className={css.select} aria-label={label} value={mode} disabled={busy || paused !== undefined}
       onChange={(event) => { onMode(event.target.value as ConnectionsSyncMode) }}>
       {MODES.map(value => <option key={value} value={value}>{t(MODE_LABEL[value])}</option>)}
     </select>

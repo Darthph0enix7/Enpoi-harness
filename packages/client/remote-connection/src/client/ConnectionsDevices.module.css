@@ -79,6 +79,15 @@
   white-space: nowrap;
 }
 
+.compatLine {
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .chevron,
 .chevronOpen {
   flex: none;

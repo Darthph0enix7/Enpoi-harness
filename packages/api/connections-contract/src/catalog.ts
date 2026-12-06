@@ -94,6 +94,7 @@ export const SYNC_FLOW_LABELS: Readonly<Record<ConnectionsSyncFlow, string>> = {
   'blocked:peer-off': 'blocked: peer off',
   'blocked:keys-off': 'blocked: keys off',
   'blocked:grants-off': 'blocked: grants off',
+  'paused-incompatible': 'paused: incompatible',
 }
 
 /** Sync direction names, keyed by the wire mode. */

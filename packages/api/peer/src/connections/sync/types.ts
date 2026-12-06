@@ -1,4 +1,5 @@
 import type { ConnectionsEvent } from '@deepseek-ai/dsh-connections-contract'
+import type { CompatState, SyncCompatDescriptor } from './formats.ts'
 
 /**
  * Selective sync wire and persisted-state types.
@@ -103,6 +104,7 @@ export type SyncFlow =
   | 'blocked:peer-off'
   | 'blocked:keys-off'
   | 'blocked:grants-off'
+  | 'paused-incompatible'
 
 /** Persisted metadata for one item (never the value itself). */
 export interface SyncItemMeta {
@@ -142,6 +144,8 @@ export interface SyncManifestCategory {
 export interface SyncManifest {
   readonly deviceId: string
   readonly categories: readonly SyncManifestCategory[]
+  /** The sender's compatibility descriptor; absent on legacy peers. */
+  readonly compat?: SyncCompatDescriptor
 }
 
 /** One item crossing the wire (values omitted for keys; see `sealed`). */
@@ -168,6 +172,8 @@ export interface SealedValue {
 export interface SyncPullRequest {
   readonly category: SyncCategoryId
   readonly ids: readonly string[]
+  /** The caller's compatibility descriptor; absent on legacy peers. */
+  readonly compat?: SyncCompatDescriptor
 }
 
 /** `syncPull` response. */
@@ -180,6 +186,8 @@ export interface SyncPullValue {
 export interface SyncPushRequest {
   readonly category: SyncCategoryId
   readonly items: readonly SyncWireItem[]
+  /** The caller's compatibility descriptor; absent on legacy peers. */
+  readonly compat?: SyncCompatDescriptor
   /**
    * One-time baseline adoption: the receiver applies every item without
    * opening a conflict and records it as the common ancestor. Only sent for an
@@ -295,6 +303,20 @@ export interface SyncRunState {
   readonly cancelling?: boolean
 }
 
+/** One incoming item a peer sent in a shape this build cannot apply. */
+export interface SyncQuarantineEntry {
+  readonly category: SyncCategoryId
+  readonly itemId: string
+  readonly deviceId: string
+  /** Why it was held instead of applied. */
+  readonly reason: string
+  /** The peer's version vector for the item. */
+  readonly vector: VersionVector
+  /** Non-secret values are kept for inspection; key material is never stored here. */
+  readonly value?: SyncJson
+  readonly at: number
+}
+
 /** Persisted per-pair state. */
 export interface SyncPairState {
   /** Every category is present; `off` is the default. */
@@ -315,6 +337,10 @@ export interface SyncPairState {
   pairGeneration?: string
   /** A sealed peer setup control message still has to be delivered. */
   setupPending?: { readonly strategy: SetupStrategy; readonly categories: readonly SyncCategoryId[]; readonly at: number }
+  /** The peer's last compatibility descriptor. */
+  peerCompat?: SyncCompatDescriptor
+  /** Incoming items held back instead of applied; bounded. */
+  quarantine?: SyncQuarantineEntry[]
   /** Item key (`<category>:<itemId>`) to metadata. */
   items: Record<string, SyncItemMeta>
   conflicts: SyncConflict[]
@@ -416,6 +442,14 @@ export interface SyncPairStatus {
   readonly setupNeeded?: boolean
   /** Last (or running) one-time setup. */
   readonly setup?: SetupRun
+  /** The peer's release string (display only), when it sent one. */
+  readonly peerRelease?: string
+  /** Whole-pair compatibility verdict from the last descriptor. */
+  readonly compat?: CompatState
+  /** Human reason for each category that is paused by incompatibility. */
+  readonly categoryPause?: Partial<Record<SyncCategoryId, string>>
+  /** How many incoming items are held in quarantine. */
+  readonly quarantine?: number
 }
 
 /** Public status payload. */

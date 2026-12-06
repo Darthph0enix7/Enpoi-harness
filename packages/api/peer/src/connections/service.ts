@@ -38,6 +38,7 @@ import { defaultConnectionsDir, defaultIdentityPath } from './identity.ts'
 import { prepareSealedRequest, isSealedRequest } from './transport.ts'
 import { DeviceTransport } from './device-transport.ts'
 import { ConnectionsSyncEngine, type SyncBundles, type SyncCredentials, type SyncSettings } from './sync/engine.ts'
+import { assessCompat, localCompatDescriptor, normalizeCompatDescriptor } from './sync/formats.ts'
 import type {
   SyncCategoryId,
   SyncLogEntry,
@@ -815,10 +816,12 @@ export class ConnectionsService extends TypertRemoteService {
       respond(res, 409, { ok: false, error: 'sealed request replayed or expired' }); return
     }
     const value = JSON.parse(plaintext.toString('utf8')) as Record<string, unknown>
+    const senderCompat = normalizeCompatDescriptor(value.compat)
+    if (senderCompat !== undefined) await this.store.recordPeerCompat(pairId, senderCompat)
     if (suffix === '/verify') {
       // Sealed proof of possession: only the paired peer can open this
       // envelope, so echoing our own device id proves which peer answered.
-      respond(res, 200, { ok: true, deviceId: this.store.identity().deviceId })
+      respond(res, 200, { ok: true, deviceId: this.store.identity().deviceId, compat: localCompatDescriptor() })
       return
     }
     if (suffix === '/sync-setup') {
@@ -958,7 +961,13 @@ function toView(view: PairView): ConnectionsPairView {
   const ordered = rankEndpoints(view.endpoints)
   const reachable = ordered.filter(endpoint => view.reachability?.[endpoint.url] === true)
   const rest = ordered.filter(endpoint => view.reachability?.[endpoint.url] !== true)
-  return { ...view, endpoints: [...reachable, ...rest] }
+  const compat = assessCompat(view.peerCompat).compat
+  return {
+    ...view,
+    endpoints: [...reachable, ...rest],
+    ...view.peerCompat?.release === undefined ? {} : { peerRelease: view.peerCompat.release },
+    compat,
+  }
 }
 
 function fingerprintOf(x25519: string, ed25519: string): string {
