@@ -1,8 +1,16 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-06T16:43:36.207Z",
+  "generatedAt": "2026-12-06T17:49:41.465Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.13",
+      "commit": "48cf4a2",
+      "releasedAt": "2026-12-06T17:19:00.000Z",
+      "notes": [
+        "fix(connections): re-key stored the peer's bearers unswapped"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.12",
       "commit": "29cbf0e",
@@ -6930,14 +6938,6 @@
         "feat(ui): visible compaction, Enter-again steering, Tab agent cycling",
         "feat(memory): compaction facts become searchable memory; recall tools always on",
         "feat(compaction): pin leading prompts, durable facts, and a recall footer"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.102",
-      "commit": "fde7255",
-      "releasedAt": "2026-10-22T17:54:18.000Z",
-      "notes": [
-        "fix(update): display staged target version, aggregate changelog, and bypass catalog CDN cache"
       ]
     }
   ]
