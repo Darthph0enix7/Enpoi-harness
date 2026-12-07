@@ -68,6 +68,29 @@ export function shallowEqual(a: unknown, b: unknown): boolean {
   return shallow(a, b)
 }
 
+/**
+ * Structural equality for JSON-compatible snapshots (objects, arrays,
+ * primitives; `undefined` object properties are treated as absent). Controllers
+ * use this to diff a polled read against the last snapshot and skip the store
+ * write when nothing moved, so a timer cannot force a re-render / layout pass.
+ * @param a - one snapshot value.
+ * @param b - the other snapshot value.
+ * @returns whether both values carry the same data.
+ */
+export function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    return a.every((entry, index) => sameJsonValue(entry, b[index]))
+  }
+  const left = a as Record<string, unknown>
+  const right = b as Record<string, unknown>
+  const keys = Object.keys(left).filter(key => left[key] !== undefined)
+  if (keys.length !== Object.keys(right).filter(key => right[key] !== undefined).length) return false
+  return keys.every(key => sameJsonValue(left[key], right[key]))
+}
+
 /** Batches subscriber notification into one flush per animation frame. */
 function rafBatch(notify: () => void): () => void {
   // Fall back to microtask batching where rAF is absent (node unit tests);
@@ -248,3 +271,8 @@ export function defineStore<T, A extends ActionsDecl<T>>(
     },
   }
 }
+
+export {
+  CLIENT_RELEASE_CHANGED_EVENT, publishClientReleaseIdentity, readClientReleaseIdentity, subscribeClientReleaseIdentity,
+} from './release-identity.ts'
+export type { ClientReleaseIdentity } from './release-identity.ts'

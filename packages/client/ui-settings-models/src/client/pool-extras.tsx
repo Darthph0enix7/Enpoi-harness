@@ -14,6 +14,7 @@ import type { LlmPoolIdentityStatus } from '@deepseek-ai/dsh-llm/types'
 import type { SettingsNamespaceView, SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { sameJsonValue } from '@deepseek-ai/dsh-client-store'
 import { AddProviderModal } from './AddProviderModal.tsx'
 import { applyFenced, fencedFailureText } from './fenced-mutate.ts'
 import { messageOf, type ModelsWire } from './store.ts'
@@ -222,7 +223,10 @@ export function PoolProviderCardExtras(props: PoolProviderCardExtrasProps): Reac
 
   const refreshStatus = useCallback(async () => {
     const response = await llm.poolStatus(ns, providerId)
-    if (response.ok) setStatuses(response.value)
+    // The 15 s identity poll usually returns the same quota rows; keeping the
+    // previous reference when nothing moved keeps the dots from re-rendering
+    // (and reflowing) the whole provider card.
+    if (response.ok) setStatuses(previous => sameJsonValue(previous, response.value) ? previous : response.value)
   }, [llm, ns, providerId])
 
   useEffect(() => {
@@ -788,7 +792,8 @@ export function ModelsFooterExtras(props: ModelsFooterExtrasProps): ReactNode {
       const response = await llm.poolStatus(group.ns, group.provider)
       return [`${group.ns}\u0000${group.provider}`, response.ok ? response.value : []] as const
     }))
-    setStatuses(Object.fromEntries(entries))
+    const next = Object.fromEntries(entries)
+    setStatuses(previous => sameJsonValue(previous, next) ? previous : next)
   }, [llm, groups])
 
   useEffect(() => {

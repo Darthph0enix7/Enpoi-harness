@@ -155,7 +155,9 @@ export async function apply(ctx: Context): Promise<void> {
       }, ConnectionsPendingToast))
     })
     void controller.load()
-    sync.start()
+    // The Sync section starts its own poll when it mounts (see
+    // ConnectionsSyncController.load). Starting it at boot polled six
+    // endpoints every 12 s for users who never open Connections.
     // Live progress comes from the Host event bus; the controller's timer is
     // the fallback when an event is dropped (reconnect, slow consumer).
     scope.effect(() => scope.remote.$on('connections/sync-progress', (event) => { sync.consumeProgress(event) }), 'connections: sync progress')

@@ -17,7 +17,7 @@ import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { createSnapshotStore, sameJsonValue, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { WeakMapWithValues } from '@deepseek-ai/dsh-util-values'
 import { ModelCatalogDirectory } from './catalog.ts'
 import { ModelDirectory, type ModelDirectoryState } from './directory.ts'
@@ -135,7 +135,7 @@ export class ModelDirectoryResolver extends Service {
       ? null
       : catalog.value?.groups.some(group => group.id === selection.provider
         && group.models.some(model => model.id === selection.model)) ?? false
-    this.hero.set({
+    const next: ModelDirectoryState = {
       current: selection,
       ...retainedEffort === undefined ? {} : { retainedEffort },
       routable,
@@ -144,6 +144,11 @@ export class ModelDirectoryResolver extends Service {
       status: catalog.status === 'error' ? 'error' : catalog.status === 'ready' ? 'ready' : 'loading',
       pending: null,
       error: catalog.error,
-    })
+    }
+    // The catalog store notifies on every refresh (including the idle→ready
+    // pair around a settings push); republishing an identical hero state would
+    // re-render the session-less picker for no reason.
+    if (sameJsonValue(this.hero.getSnapshot(), next)) return
+    this.hero.set(next)
   }
 }

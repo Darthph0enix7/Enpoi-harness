@@ -39,6 +39,9 @@ export function ConnectionsDeviceCard(props: ConnectionsDeviceCardProps) {
   const [revealed, setRevealed] = useState(false)
 
   useEffect(() => {
+    // The card is the only status consumer while Settings is open, so it owns
+    // the poll. `ConnectionsController.load` diffs the answer, so an unchanged
+    // poll no longer re-renders the card or jumps the page scroll.
     reloadConnections()
     const timer = setInterval(reloadConnections, 15_000)
     return () => { clearInterval(timer) }

@@ -1,5 +1,5 @@
 /** State and actions for the Connections → Sync section. */
-import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { createSnapshotStore, sameJsonValue, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type {
   ConnectionsSyncCategory,
@@ -95,12 +95,18 @@ export class ConnectionsSyncController {
   })
   private timer: ReturnType<typeof setTimeout> | undefined
   private live = true
+  /** The Sync section mounted at least once; before that, polling is wasted. */
+  private started = false
 
   /** @param api - generated `connections` namespace with `sync.*` methods. */
   constructor(private readonly api: ConnectionsSyncApi) {}
 
-  /** Read once, then poll faster while a run is active. */
+  /**
+   * Read once, then poll while the section is open. Idempotent: a later mount
+   * (or pair-change refresh) reads immediately without adding a second loop.
+   */
   start(): void {
+    this.started = true
     void this.load()
     this.schedule(0)
   }
@@ -146,7 +152,9 @@ export class ConnectionsSyncController {
   inject(): ConnectionsSyncFace {
     return {
       hooks: { sync: this.store },
-      load: () => { void this.load() },
+      // Mounting the section is what turns polling on: no six-endpoint read
+      // every 12 s for a user who never opens Connections.
+      load: () => { this.start() },
       setMode: (pair, category, mode) => { void this.setMode(pair, category, mode) },
       setModes: (pair, mode) => { void this.setModes(pair, mode) },
       undo: (deviceId, category, itemId) => { void this.undo(deviceId, category, itemId) },
@@ -166,7 +174,7 @@ export class ConnectionsSyncController {
   }
 
   private schedule(ms: number): void {
-    if (!this.live) return
+    if (!this.live || !this.started) return
     if (this.timer !== undefined) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
       this.timer = undefined
@@ -183,15 +191,36 @@ export class ConnectionsSyncController {
       ])
       if (!this.live) return
       if (status.ok) {
-        this.store.update((state) => {
-          state.status = status.value
-          state.conflicts = conflicts.ok ? conflicts.value : []
-          state.pending = pending.ok ? pending.value : []
-          state.pins = pins.ok ? pins.value : []
-          state.log = log.ok ? log.value : []
-          state.report = report.ok ? report.value : null
-          state.phase = 'ready'
-        })
+        const next = {
+          status: status.value,
+          conflicts: conflicts.ok ? conflicts.value : [] as readonly ConnectionsSyncConflict[],
+          pending: pending.ok ? pending.value : [] as readonly ConnectionsSyncPending[],
+          pins: pins.ok ? pins.value : [] as readonly ConnectionsSyncPin[],
+          log: log.ok ? log.value : [] as readonly ConnectionsSyncLog[],
+          report: report.ok ? report.value : null,
+        }
+        const current = this.store.getSnapshot()
+        // The fallback poll returns the same section most of the time; fold an
+        // unchanged read into a no-op so the 12 s timer cannot re-render the
+        // open section (and jump its scroll position) while it sits idle.
+        const unchanged = current.phase === 'ready'
+          && sameJsonValue(current.status, next.status)
+          && sameJsonValue(current.conflicts, next.conflicts)
+          && sameJsonValue(current.pending, next.pending)
+          && sameJsonValue(current.pins, next.pins)
+          && sameJsonValue(current.log, next.log)
+          && sameJsonValue(current.report, next.report)
+        if (!unchanged) {
+          this.store.update((state) => {
+            state.status = next.status
+            state.conflicts = next.conflicts
+            state.pending = next.pending
+            state.pins = next.pins
+            state.log = next.log
+            state.report = next.report
+            state.phase = 'ready'
+          })
+        }
       } else {
         this.store.update((state) => {
           if (state.status === null) state.phase = 'error'

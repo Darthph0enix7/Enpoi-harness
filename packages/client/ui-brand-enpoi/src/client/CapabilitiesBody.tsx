@@ -49,6 +49,7 @@
  */
 import { useState, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import { DisclosureRow, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { sameJsonValue } from '@deepseek-ai/dsh-client-store'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { BrandEnpoiKey, BrandT } from './locales.ts'
 import { AGENT_MODELS_KIND } from './kinds.ts'
@@ -638,12 +639,18 @@ export async function refreshMcpStatus(): Promise<void> {
     const orch = await describeOrchestration()
     let changed = false
     if (orch?.value?.mcpStatus !== undefined && typeof orch.value.mcpStatus === 'object') {
-      globalMcpStatus = orch.value.mcpStatus
-      changed = true
+      // Notify only when the heartbeat actually moved; the 15 s poll otherwise
+      // forces every capability subscriber to re-render on an idle page.
+      if (!sameJsonValue(globalMcpStatus, orch.value.mcpStatus)) {
+        globalMcpStatus = orch.value.mcpStatus
+        changed = true
+      }
     }
     if (orch?.value?.mcpServers !== undefined && typeof orch.value.mcpServers === 'object') {
-      globalMcpServers = orch.value.mcpServers
-      changed = true
+      if (!sameJsonValue(globalMcpServers, orch.value.mcpServers)) {
+        globalMcpServers = orch.value.mcpServers
+        changed = true
+      }
     }
     if (changed) notify()
   } catch {

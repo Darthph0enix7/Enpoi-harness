@@ -12,7 +12,7 @@ import type {
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import type { RemoteResult, TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
 import type { ObservableSnapshot, SnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { createSnapshotStore, sameJsonValue } from '@deepseek-ai/dsh-client-store'
 import type { ModelCatalogDirectory } from './catalog.ts'
 
 /** Read the optional group id off a selection, ignoring non-string wiring. */
@@ -229,7 +229,7 @@ export class ModelDirectory {
     const retainedEffort = effort === undefined ? undefined
       : reasoning?.efforts.find(level => level.id === effort)?.name ?? effort
     if (catalog.status !== 'ready' || catalog.value === null || projected === undefined) {
-      this.store.set({
+      this.commit({
         current: catalog.value === null ? null : this.store.getSnapshot().current,
         ...retainedEffort === undefined ? {} : { retainedEffort },
         routable: null,
@@ -244,7 +244,7 @@ export class ModelDirectory {
     const selection = projected.next ?? catalog.value.default
     const routable = catalog.value.groups.some(group => group.id === selection.provider
       && group.models.some(model => model.id === selection.model))
-    this.store.set({
+    this.commit({
       current: selection,
       ...retainedEffort === undefined ? {} : { retainedEffort },
       routable,
@@ -256,6 +256,17 @@ export class ModelDirectory {
       pending: this.store.getSnapshot().pending,
       error: null,
     })
+  }
+
+  /**
+   * Publish a recomputed directory only when it differs from the last one.
+   * `open`/`load` re-runs this sync, and an unconditional write would re-render
+   * every mounted picker (and can jump its scroll position) even though the
+   * catalog did not move.
+   */
+  private commit(next: ModelDirectoryState): void {
+    if (sameJsonValue(this.store.getSnapshot(), next)) return
+    this.store.set(next)
   }
 }
 

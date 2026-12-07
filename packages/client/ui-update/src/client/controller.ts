@@ -20,7 +20,7 @@
  *   process is executing (`starting`/`preparing`/`applying`). A prepared
  *   record does not change without a user action, so it is not polled.
  */
-import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { createSnapshotStore, publishClientReleaseIdentity, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import {
   APPLY_SWITCH_STEP, isExecutingPhase, updateCheckRpc, type UpdateCancelOutcomeWire, type UpdateCheckStatusWire, type UpdateRunWire,
 } from './rpc.ts'
@@ -287,6 +287,7 @@ export class UpdateController {
         return
       }
       this.update({ checking: false, status: result.value as UpdateCheckStatusWire })
+      publishClientReleaseIdentity((result.value as UpdateCheckStatusWire).current)
       this.maybeCompleteUpdate()
     })
   }
@@ -462,6 +463,9 @@ export class UpdateController {
       if (this.disposed || !result.ok) return
       const status = result.value as UpdateCheckStatusWire
       this.update({ status })
+      // Every release-showing surface reads this one identity, so General
+      // settings cannot disagree with the update dialog / `dsh --version`.
+      publishClientReleaseIdentity(status.current)
       this.maybeCompleteUpdate()
       // The served install is current but the store still reads a run as
       // executing: that run record is stale (the success write may have been
