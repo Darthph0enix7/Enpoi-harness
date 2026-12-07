@@ -123,6 +123,11 @@ elif [ -x "$PROFILE_ROOT/node_modules/.bin/esbuild" ]; then
   ESBUILD_CMD=("$PROFILE_ROOT/node_modules/.bin/esbuild")
 elif [ -n "${HARNESS_ROOT:-}" ] && [ -x "$HARNESS_ROOT/node_modules/.bin/esbuild" ]; then
   ESBUILD_CMD=("$HARNESS_ROOT/node_modules/.bin/esbuild")
+# pnpm's hoisted fallback store: the release workflow installs only the root
+# workspace, so profile-local bins are absent on the runner; the root store
+# still links every hoisted bin (esbuild ships as a vite/vitest dependency).
+elif [ -n "${HARNESS_ROOT:-}" ] && [ -x "$HARNESS_ROOT/node_modules/.pnpm/node_modules/.bin/esbuild" ]; then
+  ESBUILD_CMD=("$HARNESS_ROOT/node_modules/.pnpm/node_modules/.bin/esbuild")
 elif [ -x "$PROFILE_ROOT/../../harness/current/node_modules/.bin/esbuild" ]; then
   ESBUILD_CMD=("$PROFILE_ROOT/../../harness/current/node_modules/.bin/esbuild")
 elif [ -f "$PROFILE_ROOT/node_modules/esbuild/bin/esbuild" ]; then

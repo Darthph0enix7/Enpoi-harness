@@ -2,14 +2,19 @@ var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
 var __defNormalProp = (obj, key, value2) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value: value2 }) : obj[key] = value2;
 var __name = (target, value2) => __defProp(target, "name", { value: value2, configurable: true });
-var __esm = (fn, res) => function __init() {
-  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+var __esm = (fn, res, err) => function __init() {
+  if (err) throw err[0];
+  try {
+    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+  } catch (e) {
+    throw err = [e], e;
+  }
 };
 var __export = (target, all) => {
   for (var name2 in all)
@@ -3301,6 +3306,24 @@ function apply(ctx, config) {
     });
     return inFlight;
   }
+  ctx.effect(() => {
+    let timer;
+    const onRequested = () => {
+      if (timer !== void 0) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = void 0;
+        void syncOnce();
+      }, 1e3);
+    };
+    ctx.on.call(
+      ctx,
+      "enpoi-provider-sync/refresh-requested",
+      onRequested
+    );
+    return () => {
+      if (timer !== void 0) clearTimeout(timer);
+    };
+  }, "enpoi-provider-sync requested refresh");
   async function runSyncPass() {
     const onlineOk = await refreshModelsDevOnline(reportSyncDiagnostic, modelsDevUrl);
     void refreshRegistrySources();
