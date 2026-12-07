@@ -12,7 +12,7 @@ import { ok, RemoteMock } from '@deepseek-ai/dsh-remote-mock'
 import { apply as settingsApply, inject as settingsInject } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { apply, inject, refreshIfLoaded } from '@deepseek-ai/dsh-client-ui-settings-models/client'
 import {
-  WELCOME_NOTICE_ACK_FIELD, WELCOME_NOTICE_SETTINGS_NAMESPACE, WELCOME_NOTICE_VERSION,
+  WELCOME_NOTICE_ACK_FIELD, WELCOME_NOTICE_ENABLED_FIELD, WELCOME_NOTICE_SETTINGS_NAMESPACE, WELCOME_NOTICE_VERSION,
 } from '../src/onboarding-copy.ts'
 import { ModelsSection } from '../src/client/ModelsSection.tsx'
 import { SetupRow } from '../src/client/SetupRow.tsx'
@@ -344,8 +344,14 @@ describe('pushed invalidations', () => {
     const mock = RemoteMock.create().load(remoteDefaultResponses)
     const namespace = {
       ns: WELCOME_NOTICE_SETTINGS_NAMESPACE,
-      schema: JSON.parse(JSON.stringify(Schema.object({ [WELCOME_NOTICE_ACK_FIELD]: Schema.string() }).toJSON())) as JsonValue,
-      value: {},
+      schema: JSON.parse(JSON.stringify(Schema.object({
+        [WELCOME_NOTICE_ACK_FIELD]: Schema.string(),
+        [WELCOME_NOTICE_ENABLED_FIELD]: Schema.boolean(),
+      }).toJSON())) as JsonValue,
+      // The Enpoi notice is opt-in: an empty section means the notice is off,
+      // which reads as acknowledged. The test asserts the follow-through of a
+      // document commit, so it opts the notice in.
+      value: { [WELCOME_NOTICE_ENABLED_FIELD]: true },
       autoGenerate: true, applies: 'live' as const,
       secrets: [],
       revision: 0,

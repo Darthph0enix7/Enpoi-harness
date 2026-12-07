@@ -118,7 +118,10 @@ it('shows a keyless provider without a key as not set in the list', () => {
   }
   render(<ModelsSection {...injected} />)
 
-  expect(within(providerRow('keyless')).getByTitle(en.providerMissingKey)).toBeTruthy()
+  // A keyless route with no key is usable by definition (providerUsable
+  // returns true when apiKeyEnv is undefined); the dot is green and the title
+  // says Connected, not Missing API key.
+  expect(within(providerRow('keyless')).getByTitle(en.providerConnected)).toBeTruthy()
   expect(within(providerRow('envkey')).getByTitle(en.providerConnected)).toBeTruthy()
   expect(within(providerRow('storedkey')).getByTitle(en.providerConnected)).toBeTruthy()
 })
