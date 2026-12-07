@@ -430,7 +430,9 @@ export function ModelSelect({
       {query !== '' && <button type="button" className={css.clearSearchBtn} aria-label={t('search.clear')}
         onClick={() => { resetQuery(); search.current?.focus() }}><IconCloseFillRegular /></button>}
     </div>}
-    {state.status === 'loading' && <div className={css.status}>{t('status.loading')}</div>}
+    {/* A catalog refresh behind an existing selection must not flash a
+        loading row; only the first answer (nothing to show yet) does. */}
+    {state.status === 'loading' && active === null && <div className={css.status}>{t('status.loading')}</div>}
     {state.error !== null && lastAction.current === 'load' && <div className={css.error}>
       <span>{t('error.action', { message: state.error })}</span><button type="button" className={css.retry} onClick={reload}>{t('retry')}</button>
     </div>}

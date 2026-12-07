@@ -119,4 +119,25 @@ describe('ModelDirectory group selections', () => {
     })
     expect(directory.store.getSnapshot().status).toBe('error')
   })
+
+  it('applies the choice synchronously and only reconciles on a failure', async () => {
+    let reject: (error: unknown) => void = () => {}
+    const selectModel = vi.fn(() => new Promise<never>((_resolve, deny) => { reject = deny }))
+    const { directory } = fakeDirectory(selectModel)
+
+    // The click paints the new selection in the same synchronous turn; no host
+    // round trip precedes the badge update.
+    const pending = directory.select(ANTI)
+    expect(directory.store.getSnapshot().current).toEqual(ANTI)
+    expect(directory.store.getSnapshot().status).toBe('selecting')
+
+    // Only a failure walks it back; the error is surfaced to the caller.
+    reject(new Error('offline'))
+    await expect(pending).rejects.toThrow('offline')
+    expect(directory.store.getSnapshot().current).toEqual({
+      provider: 'deepseek-official',
+      model: 'deepseek-v4-flash',
+    })
+    expect(directory.store.getSnapshot().status).toBe('error')
+  })
 })
