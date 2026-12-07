@@ -743,6 +743,7 @@ export const en = {
   addIdentityFailedAlert: 'Failed to add identity: {message}',
   convertToPoolFailedAlert: 'Convert to pool failed: {message}',
   removeIdentityConfirm: 'Remove identity "{id}" from pool?',
+  poolActionRetry: 'Retry',
 
   // Add-provider modal.
   addProviderTitle: 'Add {provider}',
@@ -1517,6 +1518,7 @@ export const zh: { [Key in keyof typeof en]: string } = {
   addIdentityFailedAlert: '添加身份失败：{message}',
   convertToPoolFailedAlert: '转换为密钥池失败：{message}',
   removeIdentityConfirm: '从密钥池中移除身份“{id}”？',
+  poolActionRetry: '重试',
 
   // 添加提供商弹窗。
   addProviderTitle: '添加 {provider}',

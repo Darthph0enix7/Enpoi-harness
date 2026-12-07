@@ -125,6 +125,23 @@ describe('SettingsDescribeMirror', () => {
     expect(describeCall).toHaveBeenCalledTimes(1)
   })
 
+  it('ignores a write answer older than the held row instead of reverting it', async () => {
+    const describeCall = vi.fn().mockResolvedValueOnce(described([view('theme', 5)]))
+    const mirror = new SettingsDescribeMirror(ctxWith(describeCall))
+    await mirror.load()
+    const held = mirror.namespace('theme')
+    let wakes = 0
+    mirror.subscribe(() => { wakes += 1 })
+
+    // A burst of writes answered out of order: the older revision must not
+    // replace the newer held row.
+    mirror.acceptView(view('theme', 4))
+
+    expect(mirror.namespace('theme')).toBe(held)
+    expect(mirror.namespace('theme')?.revision).toBe(5)
+    expect(wakes).toBe(0)
+  })
+
   it('keeps the held snapshot when a refresh answers the held view reference', async () => {
     // A 304 revalidation repeats the same `view` reference; replacing the
     // snapshot with it would wake every derived store for nothing.

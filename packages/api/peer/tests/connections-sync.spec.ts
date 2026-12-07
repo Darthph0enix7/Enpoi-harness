@@ -336,8 +336,57 @@ describe('selective sync engine', () => {
     expect(b.providersApplied).toContain('opencode')
   })
 
-  it('creates a brand-new synced provider and triggers its catalog refresh', async () => {
+  it('re-merges a provider apply against a pool write that landed during the conflict retry', async () => {
     const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+
+    const baselinePool = { strategy: 'priority-sticky', identities: [{ id: 'primary', credentialRef: 'LOCAL_KEY', priority: 1 }] }
+    a.settings.namespaces.get('llm-pi-ai')!.value = {
+      providers: { opencode: { displayName: 'OpenCode', apiKeyEnv: 'SYNCED_KEY' } },
+    }
+    b.settings.namespaces.get('llm-pi-ai')!.value = {
+      providers: { opencode: { displayName: 'OpenCode', apiKeyEnv: 'SYNCED_KEY', pool: baselinePool } },
+    }
+    await a.engine.syncNow()
+
+    // A local key-pool edit commits on the receiver between the apply's read
+    // and its write, moving the revision. The apply must re-read and merge
+    // against THIS pool instead of replaying the snapshot it read first.
+    const concurrentPool = { strategy: 'balanced', identities: [{ id: 'backup', credentialRef: 'BACKUP_KEY', priority: 1 }] }
+    let raced = false
+    const originalMutate = b.settings.mutate.bind(b.settings)
+    b.settings.mutate = async (ns, ops, expectedRevision) => {
+      if (!raced && ns === 'llm-pi-ai') {
+        raced = true
+        const entry = b.settings.namespaces.get('llm-pi-ai')!
+        entry.value = { providers: { opencode: { displayName: 'OpenCode', apiKeyEnv: 'SYNCED_KEY', pool: concurrentPool } } }
+        entry.revision += 1
+        const error = new Error('settings conflict') as Error & { code: string }
+        error.code = 'SETTINGS_CONFLICT'
+        throw error
+      }
+      return originalMutate(ns, ops, expectedRevision)
+    }
+
+    a.settings.namespaces.get('llm-pi-ai')!.value = {
+      providers: { opencode: { displayName: 'OpenCode Zen', apiKeyEnv: 'SYNCED_KEY' } },
+    }
+    await a.engine.syncNow()
+
+    const profile = (b.settings.value('llm-pi-ai')?.providers as Record<string, Record<string, unknown>>).opencode!
+    expect(profile.displayName).toBe('OpenCode Zen')
+    // The concurrent pool write is not reverted by the retried provider apply.
+    expect(profile.pool).toEqual(concurrentPool)
+  })
+
+  it('creates a brand-new synced provider and triggers its catalog refresh', async () => {    const root = scratch()
     const a = hostAt(root, 'a', () => nowClock)
     const b = hostAt(root, 'b', () => nowClock)
     await pair(a, b)

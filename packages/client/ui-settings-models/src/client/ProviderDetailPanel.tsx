@@ -5,6 +5,7 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { CredentialInfo } from '@deepseek-ai/dsh-credentials/types'
 import type { LlmPoolIdentityStatus } from '@deepseek-ai/dsh-llm/types'
 import { Button, IconEditOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { sameJsonValue } from '@deepseek-ai/dsh-client-store'
 import type { LlmDiscoveredModel } from '@deepseek-ai/dsh-api-remotes/client'
 import {
   IconEye, IconEyeOff, IconTools, IconBrain, IconVision, IconAudio, IconVideo, IconFile,
@@ -813,16 +814,39 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
 
   const [localPool, setLocalPool] = useState<PoolShape>(serverPool)
 
+  // In-flight pool writes. While one is pending, a settings echo must not
+  // replace the optimistic pool: a poll or a reload carrying a snapshot taken
+  // before this write committed would visibly revert the click. The count is
+  // mirrored into state so settling the last write re-runs the reconciliation
+  // effect against the then-current server value.
+  const pendingPoolRef = useRef(0)
+  const [pendingPoolWrites, setPendingPoolWrites] = useState(0)
+  const [poolActionError, setPoolActionError] = useState<{ message: string; retry: () => void } | null>(null)
+  const beginPoolWrite = useCallback((): (() => void) => {
+    pendingPoolRef.current += 1
+    setPendingPoolWrites(pendingPoolRef.current)
+    let settled = false
+    return () => {
+      if (settled) return
+      settled = true
+      pendingPoolRef.current -= 1
+      setPendingPoolWrites(pendingPoolRef.current)
+    }
+  }, [])
+
   // Reconcile against the stored pool VALUE, not the object identity a settings
   // echo republishes: an unrelated write (or our own hidden-model toggle) must
-  // not reset an in-progress pool edit. Only a moved pool applies.
+  // not reset an in-progress pool edit. Only a moved pool applies, and only
+  // once no local action is in flight — a pending action owns the optimistic
+  // state until its own confirmed answer (or its rollback) lands.
   const lastServerPool = useRef<PoolShape>(serverPool)
   useEffect(() => {
     const previous = lastServerPool.current
-    lastServerPool.current = serverPool
     if (samePool(previous, serverPool)) return
+    if (pendingPoolRef.current > 0) return
+    lastServerPool.current = serverPool
     setLocalPool(serverPool)
-  }, [serverPool])
+  }, [serverPool, pendingPoolWrites])
 
   const poolConfig = localPool
 
@@ -837,26 +861,32 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
   const [newKeyShow, setNewKeyShow] = useState(false)
 
   // Fetch live pool status from host — fire-and-forget, never blocks provider switch (0ms optimistic)
+  const applyPoolStatus = useCallback((next: LlmPoolIdentityStatus[]): void => {
+    // The 15 s poll usually returns the same rows; keeping the previous array
+    // when nothing moved stops an unrelated timer from re-rendering the card.
+    setPoolStatusList(previous => sameJsonValue(previous, next) ? previous : next)
+  }, [])
+
   const fetchPoolStatus = useCallback(async () => {
     try {
       const pool = (api.llm as unknown as { poolStatus?: (ns: string, p: string) => Promise<unknown> }).poolStatus
       if (typeof pool !== 'function') return
       const res: unknown = await pool.call(api.llm, namespace.ns, providerId)
       if (Array.isArray(res)) {
-        setPoolStatusList(res as LlmPoolIdentityStatus[])
+        applyPoolStatus(res as LlmPoolIdentityStatus[])
       } else if (res && typeof res === 'object' && 'ok' in (res as Record<string, unknown>)) {
         const r = res as { ok: boolean; value?: LlmPoolIdentityStatus[]; error?: { message: string } }
-        if (r.ok && Array.isArray(r.value)) setPoolStatusList(r.value)
+        if (r.ok && Array.isArray(r.value)) applyPoolStatus(r.value)
       } else if (res && typeof res === 'object' && 'result' in (res as Record<string, unknown>)) {
         const r = res as { result: { ok: boolean; value?: { identities?: LlmPoolIdentityStatus[] } } }
-        if (r.result.ok) setPoolStatusList(r.result.value?.identities || [])
+        if (r.result.ok) applyPoolStatus(r.result.value?.identities || [])
       }
     } catch {
       // Ignored if host or route has no active pool engine
     } finally {
       setIsPoolLoading(false)
     }
-  }, [api.llm, namespace.ns, providerId])
+  }, [api.llm, namespace.ns, providerId, applyPoolStatus])
 
   useEffect(() => {
     void fetchPoolStatus()
@@ -1454,12 +1484,17 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
       }
       void fetchPoolStatus()
     } catch (err) {
-      alert(t('resetCooldownFailedAlert', { message: messageOf(err) }))
+      setPoolActionError({
+        message: t('resetCooldownFailedAlert', { message: messageOf(err) }),
+        retry: () => { void handleResetCooldown(identityId) },
+      })
     }
   }
 
   const handleToggleIdentityEnabled = async (identityId: string) => {
     if (!poolConfig?.identities || readOnly) return
+    setPoolActionError(null)
+    const endWrite = beginPoolWrite()
     const prev = poolConfig
     const nextIdentities = poolConfig.identities.map((i) => {
       if (i.id === identityId) {
@@ -1482,16 +1517,23 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
         }
       })
       if (outcome.error !== null) throw new Error(fencedFailureText(t, outcome.error))
-      onSaved()
+      onSaved(outcome.view)
       void fetchPoolStatus()
     } catch (err) {
       setLocalPool(prev)
-      alert(t('updateFailedAlert', { message: messageOf(err) }))
+      setPoolActionError({
+        message: t('updateFailedAlert', { message: messageOf(err) }),
+        retry: () => { void handleToggleIdentityEnabled(identityId) },
+      })
+    } finally {
+      endWrite()
     }
   }
 
   const handleStrategyChange = async (strategy: string) => {
     if (!poolConfig || readOnly) return
+    setPoolActionError(null)
+    const endWrite = beginPoolWrite()
     const prev = poolConfig
     const nextPool = { ...poolConfig, strategy }
 
@@ -1503,10 +1545,15 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
         ops: [{ op: 'set', path: [...row.entry.settingsPath, 'pool', 'strategy'], value: strategy as unknown as JsonValue }],
       }))
       if (outcome.error !== null) throw new Error(fencedFailureText(t, outcome.error))
-      onSaved()
+      onSaved(outcome.view)
     } catch (err) {
       setLocalPool(prev)
-      alert(t('strategyChangeFailedAlert', { message: messageOf(err) }))
+      setPoolActionError({
+        message: t('strategyChangeFailedAlert', { message: messageOf(err) }),
+        retry: () => { void handleStrategyChange(strategy) },
+      })
+    } finally {
+      endWrite()
     }
   }
 
@@ -1514,10 +1561,12 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
     if (!poolConfig?.identities || readOnly) return
     const targetIdx = index + direction
     if (targetIdx < 0 || targetIdx >= poolConfig.identities.length) return
+    setPoolActionError(null)
     const prev = poolConfig
     const list = [...poolConfig.identities]
     const item = list[index]
     if (!item) return
+    const endWrite = beginPoolWrite()
     list.splice(index, 1)
     list.splice(targetIdx, 0, item)
     // Update priorities according to new order
@@ -1547,17 +1596,24 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
         }
       })
       if (outcome.error !== null) throw new Error(fencedFailureText(t, outcome.error))
-      onSaved()
+      onSaved(outcome.view)
       void fetchPoolStatus()
     } catch (err) {
       setLocalPool(prev)
-      alert(t('reorderFailedAlert', { message: messageOf(err) }))
+      setPoolActionError({
+        message: t('reorderFailedAlert', { message: messageOf(err) }),
+        retry: () => { void handleMoveIdentity(index, direction) },
+      })
+    } finally {
+      endWrite()
     }
   }
 
   const handleDeleteIdentity = async (identityId: string) => {
     if (!poolConfig?.identities || readOnly) return
     if (!confirm(t('removeIdentityConfirm', { id: identityId }))) return
+    setPoolActionError(null)
+    const endWrite = beginPoolWrite()
     const prev = poolConfig
     const remaining = poolConfig.identities.filter(i => i.id !== identityId)
 
@@ -1577,15 +1633,64 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
         }
       })
       if (outcome.error !== null) throw new Error(fencedFailureText(t, outcome.error))
-      onSaved()
+      onSaved(outcome.view)
       void fetchPoolStatus()
     } catch (err) {
       setLocalPool(prev)
-      alert(t('deleteFailedAlert', { message: messageOf(err) }))
+      setPoolActionError({
+        message: t('deleteFailedAlert', { message: messageOf(err) }),
+        retry: () => { void handleDeleteIdentity(identityId) },
+      })
+    } finally {
+      endWrite()
     }
   }
 
-  const handleAddIdentitySubmit = async () => {
+  const persistAddedIdentity = async (
+    draft: { id: string; credentialRef: string; priority: number; secret: string },
+    prev: PoolShape,
+    endWrite: () => void,
+  ): Promise<void> => {
+    const { id, credentialRef, priority, secret } = draft
+    setBusy(true)
+    setPoolActionError(null)
+    try {
+      // 1. Store credential
+      const credRes = await api.credentials.set(credentialRef, secret)
+      if (!credRes.ok) throw new Error(credRes.error.message)
+
+      // 2. Persist pool settings: the draft identity is appended to whatever
+      // pool the fresh document carries, and an id already present is the
+      // previous attempt's own commit, so a retry never duplicates it.
+      const outcome = await applyFenced(api, namespace.ns, (view) => {
+        const fresh = poolAt(view)
+        if (fresh?.identities?.some(i => i.id === id)) return { ops: [] }
+        const identities = [...(fresh?.identities ?? []), { id, credentialRef, priority, enabled: true }]
+        return {
+          ops: [{
+            op: 'set',
+            path: [...row.entry.settingsPath, 'pool'],
+            value: { strategy: fresh?.strategy ?? 'priority-sticky', identities } as unknown as JsonValue,
+          }],
+        }
+      })
+      if (outcome.error !== null) throw new Error(fencedFailureText(t, outcome.error))
+
+      onSaved(outcome.view)
+      void fetchPoolStatus()
+    } catch (err) {
+      setLocalPool(prev)
+      setPoolActionError({
+        message: t('addIdentityFailedAlert', { message: messageOf(err) }),
+        retry: () => { void persistAddedIdentity(draft, prev, beginPoolWrite()) },
+      })
+    } finally {
+      setBusy(false)
+      endWrite()
+    }
+  }
+
+  const handleAddIdentitySubmit = async (): Promise<void> => {
     const id = newKeyId.trim()
     const ref = newKeyRef.trim() || `${providerId.toUpperCase().replace(/[^A-Z0-9_]/g, '_')}_KEY_${Date.now().toString().slice(-4)}`
     const val = newKeyValue.trim()
@@ -1593,7 +1698,6 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
       alert(t('identityRequiredAlert'))
       return
     }
-    setBusy(true)
     const prev = poolConfig
     const currentList = poolConfig?.identities ? [...poolConfig.identities] : []
     const newIdentity = {
@@ -1615,44 +1719,21 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
     setNewKeyValue('')
     setNewKeyPriority(1)
 
-    try {
-      // 1. Store credential
-      const credRes = await api.credentials.set(ref, val)
-      if (!credRes.ok) throw new Error(credRes.error.message)
-
-      // 2. Persist pool settings: the draft identity is appended to whatever
-      // pool the fresh document carries, and an id already present is the
-      // previous attempt's own commit, so a retry never duplicates it.
-      const outcome = await applyFenced(api, namespace.ns, (view) => {
-        const fresh = poolAt(view)
-        if (fresh?.identities?.some(i => i.id === id)) return { ops: [] }
-        const identities = [...(fresh?.identities ?? []), newIdentity]
-        return {
-          ops: [{
-            op: 'set',
-            path: [...row.entry.settingsPath, 'pool'],
-            value: { strategy: fresh?.strategy ?? 'priority-sticky', identities } as unknown as JsonValue,
-          }],
-        }
-      })
-      if (outcome.error !== null) throw new Error(fencedFailureText(t, outcome.error))
-
-      onSaved()
-      void fetchPoolStatus()
-    } catch (err) {
-      setLocalPool(prev)
-      alert(t('addIdentityFailedAlert', { message: messageOf(err) }))
-    } finally {
-      setBusy(false)
-    }
+    await persistAddedIdentity(
+      { id, credentialRef: ref, priority: newIdentity.priority, secret: val },
+      prev,
+      beginPoolWrite(),
+    )
   }
 
-  const handleConvertToPool = async () => {
+  const handleConvertToPool = async (): Promise<void> => {
     if (!row.apiKeyEnv) {
       // No key configured yet, just open add key modal
       setShowAddKeyModal(true)
       return
     }
+    setPoolActionError(null)
+    const endWrite = beginPoolWrite()
     const initialIdentity = {
       id: 'primary',
       credentialRef: row.apiKeyEnv,
@@ -1682,11 +1763,16 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
         }
       })
       if (outcome.error !== null) throw new Error(fencedFailureText(t, outcome.error))
-      onSaved()
+      onSaved(outcome.view)
       void fetchPoolStatus()
     } catch (err) {
       setLocalPool(undefined)
-      alert(t('convertToPoolFailedAlert', { message: messageOf(err) }))
+      setPoolActionError({
+        message: t('convertToPoolFailedAlert', { message: messageOf(err) }),
+        retry: () => { void handleConvertToPool() },
+      })
+    } finally {
+      endWrite()
     }
   }
 
@@ -1795,6 +1881,32 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
           </div>
 
           <div className={styles['cardBody']}>
+            {poolActionError !== null
+              ? (
+                <div className={styles['poolActionError']} role="alert">
+                  <span className={styles['poolActionErrorText']}>{poolActionError.message}</span>
+                  <button
+                    type="button"
+                    className={styles['poolActionRetry']}
+                    onClick={() => {
+                      const retry = poolActionError.retry
+                      setPoolActionError(null)
+                      retry()
+                    }}
+                  >
+                    {t('poolActionRetry')}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles['poolActionDismiss']}
+                    aria-label={t('close')}
+                    onClick={() => { setPoolActionError(null) }}
+                  >
+                    ×
+                  </button>
+                </div>
+              )
+              : null}
             <div className={styles['identitiesList']}>
               {poolConfig.identities.map((identity, idx) => {
                 const status = poolStatusList.find(s => s.id === identity.id)

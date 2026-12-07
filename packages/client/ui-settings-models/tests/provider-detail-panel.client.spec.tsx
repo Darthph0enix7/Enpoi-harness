@@ -212,6 +212,98 @@ it('keeps an in-progress pool edit across a settings echo with the same pool', (
   expect(screen.getByTitle<HTMLSelectElement>('How the pool picks among healthy keys').value).toBe('balanced')
 })
 
+it('keeps a burst of pool actions optimistic across a stale echo while writes are pending', () => {
+  // Five identities disabled in quick succession. The writes never settle, so
+  // every action is still pending when an older server snapshot arrives; that
+  // snapshot must not restore the five rows (the "action reverted later" bug).
+  const identities = Array.from({ length: 5 }, (_, index) => ({
+    id: `key-${index + 1}`,
+    credentialRef: `OPENCODE_KEY_${index + 1}`,
+    priority: index + 1,
+    enabled: true,
+  }))
+  const ns = namespace('opencode', MODELS, { strategy: 'priority-sticky', identities })
+  const never = new Promise<never>(() => {})
+  const wireFace = { ...wire(ns), settings: { ...wire(ns).settings, mutate: vi.fn(() => never) } } as ModelsWire
+  const element = (view: SettingsNamespaceView): ReactElement => (
+    <ProviderDetailPanel
+      row={row('opencode')}
+      namespace={view}
+      schema={settingsSchema}
+      api={wireFace}
+      t={t}
+      readOnly={false}
+      onDelete={vi.fn()}
+      onSaved={vi.fn()}
+    />
+  )
+  const view = render(element(ns))
+  const disableButtons = screen.getAllByTitle<HTMLButtonElement>(en.poolDisable)
+  expect(disableButtons).toHaveLength(5)
+  for (const button of disableButtons) fireEvent.click(button)
+  // All five optimistic changes are on screen.
+  expect(screen.getAllByTitle(en.poolEnable)).toHaveLength(5)
+
+  // An echo carrying the pre-action pool (all enabled) lands while pending.
+  view.rerender(element(ns))
+  expect(screen.getAllByTitle(en.poolEnable)).toHaveLength(5)
+  expect(screen.queryAllByTitle(en.poolDisable)).toHaveLength(0)
+})
+
+it('rolls back a failed pool action and surfaces a retry toast', async () => {
+  const ns = namespace('opencode', MODELS, pool('priority-sticky'))
+  const mutate = vi.fn(async () => { throw new Error('boom') })
+  const wireFace = { ...wire(ns), settings: { ...wire(ns).settings, mutate } } as ModelsWire
+  render(
+    <ProviderDetailPanel
+      row={row('opencode')}
+      namespace={ns}
+      schema={settingsSchema}
+      api={wireFace}
+      t={t}
+      readOnly={false}
+      onDelete={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  )
+
+  fireEvent.click(screen.getByTitle(en.poolDisable))
+  // The put persists until the failure settles, then the row returns to its
+  // stored state and the error offers a Retry.
+  expect(screen.getAllByTitle(en.poolEnable)).toHaveLength(1)
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toContain(en.updateFailedAlert.replace('{message}', 'boom'))
+  const retry = within(alert).getByRole('button', { name: en.poolActionRetry })
+  expect(retry).toBeTruthy()
+  await waitFor(() => { expect(screen.getAllByTitle(en.poolDisable)).toHaveLength(1) })
+})
+
+it('folds the committed write view so the pool does not wait for another describe', async () => {
+  const ns = namespace('opencode', MODELS, pool('priority-sticky'))
+  const committed = namespace('opencode', MODELS, {
+    strategy: 'priority-sticky',
+    identities: [{ id: 'primary', credentialRef: 'OPENAI_API_KEY', priority: 1, enabled: false }],
+  })
+  const mutate = vi.fn(async () => ({ ok: true as const, value: committed }))
+  const wireFace = { ...wire(ns), settings: { ...wire(ns).settings, mutate } } as ModelsWire
+  const onSaved = vi.fn()
+  render(
+    <ProviderDetailPanel
+      row={row('opencode')}
+      namespace={ns}
+      schema={settingsSchema}
+      api={wireFace}
+      t={t}
+      readOnly={false}
+      onDelete={vi.fn()}
+      onSaved={onSaved}
+    />,
+  )
+
+  fireEvent.click(screen.getByTitle(en.poolDisable))
+  await waitFor(() => { expect(onSaved).toHaveBeenCalledWith(committed) })
+})
+
 it('resets the search only when the panel switches provider', () => {
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ result: { ok: true } }) })))
   const view = render(panel('openai'))

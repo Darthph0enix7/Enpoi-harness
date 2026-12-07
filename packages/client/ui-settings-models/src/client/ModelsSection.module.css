@@ -2204,6 +2204,48 @@ select.input {
   width: 100%;
 }
 
+.poolActionError {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--dsw-alias-state-error-primary);
+  border-radius: var(--row-radius);
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+}
+
+.poolActionErrorText {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.poolActionRetry {
+  flex: none;
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 4px;
+  border: 1px solid var(--dsw-alias-state-error-primary);
+  background: transparent;
+  color: var(--dsw-alias-state-error-primary);
+  cursor: pointer;
+}
+
+.poolActionDismiss {
+  flex: none;
+  padding: 0 4px;
+  font-size: 14px;
+  line-height: 1;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-state-error-primary);
+  cursor: pointer;
+}
+
 .identityRow {
   display: flex;
   align-items: center;

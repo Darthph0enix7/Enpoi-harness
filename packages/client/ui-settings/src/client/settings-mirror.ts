@@ -257,6 +257,10 @@ export class SettingsDescribeMirror implements SettingsDescribeFace {
     const held = before.view.namespaces.find(row => row.ns === view.ns)
     const folded = this.foldedRevisions.get(view.ns)
     if (folded === undefined || view.revision > folded) this.foldedRevisions.set(view.ns, view.revision)
+    // A write answer that is older than the held row is a burst landing out of
+    // order: applying it would revert a newer commit. Keep the newest row and
+    // still fold its revision so the echoed announcement is recognised.
+    if (held !== undefined && view.revision < held.revision) return
     // Folding the exact held row is a no-op: no replacement, no wake, no
     // invalidation of an in-flight read. A value-equal answer with a fresh
     // reference still publishes — consumers that only act on value movement

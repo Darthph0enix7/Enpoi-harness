@@ -2581,18 +2581,22 @@ export class ConnectionsSyncEngine {
         // erased the receiver's catalog and pool, so a synced provider showed
         // up in Settings while its picker and credential binding went empty.
         // Merge portable fields over the local entry and keep local fields.
-        const local = asRecord(recordField(this.namespace(PROVIDER_NS) ?? {}, 'providers')?.[itemId])
-        const merged = local === undefined ? value : mergeProviderProfile(local, value)
-        const profile = asRecord(merged)
-        // A portable pool is device-local and never overwrites the receiver's.
-        // When the receiver has no pool of its own, fall back to the sender's
-        // first portable pool reference as the single-key `apiKeyEnv`, so the
-        // ref that provider-keys carries makes the route usable instead of
-        // leaving a pool-only profile with no credential address at all.
-        if (local !== undefined && profile !== undefined && state?.withKeys === true) {
-          bindProviderFallbackCredential(profile, local, value)
-        }
-        await this.mutate(settings, PROVIDER_NS, [{ op: 'set', path: ['providers', itemId], value: profile ?? merged }])
+        // The merge base is re-read on every attempt: a conflict retry triggered
+        // by a concurrent key-pool write must not replay a stale local pool.
+        await this.mutatePlanned(settings, PROVIDER_NS, (view) => {
+          const local = asRecord(recordField(asRecord(view?.value) ?? {}, 'providers')?.[itemId])
+          const merged = local === undefined ? value : mergeProviderProfile(local, value)
+          const profile = asRecord(merged)
+          // A portable pool is device-local and never overwrites the receiver's.
+          // When the receiver has no pool of its own, fall back to the sender's
+          // first portable pool reference as the single-key `apiKeyEnv`, so the
+          // ref that provider-keys carries makes the route usable instead of
+          // leaving a pool-only profile with no credential address at all.
+          if (local !== undefined && profile !== undefined && state?.withKeys === true) {
+            bindProviderFallbackCredential(profile, local, value)
+          }
+          return [{ op: 'set', path: ['providers', itemId], value: profile ?? merged }]
+        })
         this.notifyProvidersApplied([itemId])
         return
       }
@@ -2842,11 +2846,31 @@ export class ConnectionsSyncEngine {
 
   /** Fenced settings write with conflict/lock re-read and retry. */
   private async mutate(settings: SyncSettings, ns: string, ops: readonly SyncPathOp[]): Promise<void> {
+    return this.mutatePlanned(settings, ns, () => ops)
+  }
+
+  /**
+   * Fenced settings write whose operations are *replanned* from each fresh
+   * namespace view. A read-modify-write merge (the provider profile keeps the
+   * device-local `pool`/`models` read out of the current document) must not
+   * replay the value it computed from a snapshot a concurrent writer has since
+   * moved: doing so would overwrite that writer's commit — the race that
+   * silently reverted a burst of key-pool edits. Re-reading on every attempt
+   * keeps the merge base current.
+   * @param settings - the settings seam.
+   * @param ns - namespace to write.
+   * @param plan - builds the operations from the freshly described namespace.
+   */
+  private async mutatePlanned(
+    settings: SyncSettings,
+    ns: string,
+    plan: (view: { value: unknown; revision: number } | undefined) => readonly SyncPathOp[],
+  ): Promise<void> {
     let attempt = 0
     for (;;) {
       const view = settings.describeNamespace(ns)
       try {
-        await settings.mutate(ns, ops, view?.revision)
+        await settings.mutate(ns, plan(view), view?.revision)
         return
       } catch (error) {
         const code = (error as { code?: unknown }).code
