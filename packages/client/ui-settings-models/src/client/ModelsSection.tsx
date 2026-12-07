@@ -105,6 +105,27 @@ export function ModelsSection(props: ModelsSectionProps): ReactNode {
   )
 }
 
+/**
+ * Show a flag only once it has stayed true for `delayMs`. A load that settles
+ * inside the window never paints a spinner, so a fast host read cannot flash
+ * one; a slow one still gets its affordance after the window.
+ * @param active - whether the underlying condition currently holds.
+ * @param delayMs - how long the condition must persist before showing.
+ * @returns whether the affordance should render now.
+ */
+function useDelayedFlag(active: boolean, delayMs = 300): boolean {
+  const [shown, setShown] = useState(false)
+  useEffect(() => {
+    if (!active) {
+      setShown(false)
+      return undefined
+    }
+    const timer = setTimeout(() => { setShown(true) }, delayMs)
+    return () => { clearTimeout(timer) }
+  }, [active, delayMs])
+  return shown
+}
+
 function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderSlot: ModelsRenderSlot }): ReactNode {
   const { controller, api, operations, schema, t, picker, modelT } = injected
   const snapshot = injected.useSnapshot(value => value)
@@ -114,6 +135,11 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
       ? { ...row, entry: { ...row.entry, displayName: t('deepSeekAccount') } }
       : row),
   }
+  // A whole-page spinner is a last resort: hold it for 300 ms so a fast load
+  // never flashes it, and keep the same (empty) container while it is held so
+  // the layout does not jump when the real rows arrive.
+  const loadingEmpty = (state.status === 'idle' || state.status === 'loading') && state.rows.length === 0
+  const showLoadingSpinner = useDelayedFlag(loadingEmpty)
 
   // The host's `enpoiHeavy.manifests` reply is the single manifest source:
   // one accepted reply replaces the labelled fallback table and re-renders
@@ -572,13 +598,15 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
       </div>
     )
   }
-  if ((state.status === 'idle' || state.status === 'loading') && state.rows.length === 0) {
-    return (
-      <div className={styles['loadingState']}>
-        <div className={styles['spinner']} />
-        <span>{t('providersLoading')}</span>
-      </div>
-    )
+  if (loadingEmpty) {
+    return showLoadingSpinner
+      ? (
+        <div className={styles['loadingState']}>
+          <div className={styles['spinner']} />
+          <span>{t('providersLoading')}</span>
+        </div>
+      )
+      : <div className={styles['loadingState']} aria-busy="true" />
   }
 
   if (state.status === 'error') {

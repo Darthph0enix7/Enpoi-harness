@@ -337,14 +337,18 @@ export class ModelsSettingsStore {
       row.apiKeyEnv === undefined ? [deriveKeyRef(row.entry.provider), ...row.entry.nativeAuth?.env ?? []] : [row.apiKeyEnv]))]
     const credentials: Record<string, CredentialInfo> = {}
     let credentialError: string | null = null
-    // credentials.describe accepts at most 64 references per request.
-    for (let index = 0; index < refs.length; index += 64) {
-      const response = await this.ctx.remote.credentials.describe(refs.slice(index, index + 64))
+    // credentials.describe accepts at most 64 references per request. The
+    // batches are independent, so they go out together instead of serially:
+    // a large provider list used to pay one round trip per 64 refs.
+    const batches: string[][] = []
+    for (let index = 0; index < refs.length; index += 64) batches.push(refs.slice(index, index + 64))
+    const responses = await Promise.all(batches.map(batch => this.ctx.remote.credentials.describe(batch)))
+    for (const response of responses) {
       // Credential state is an enrichment for the Models page: a failure
       // degrades the badge instead of failing the load. The onboarding
       // projection below retains the failure distinction.
       if (response.ok) Object.assign(credentials, response.value)
-      else { credentialError = response.error.message; break }
+      else if (credentialError === null) credentialError = response.error.message
     }
     if (generation !== this.generation) return
     this.store.update((s) => {
