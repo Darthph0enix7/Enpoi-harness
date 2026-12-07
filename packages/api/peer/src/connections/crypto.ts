@@ -95,11 +95,6 @@ export function generateDeviceKeys(): DeviceKeys {
   }
 }
 
-/** The public half of a local identity. */
-export function publicKeysOf(keys: DeviceKeys): PublicKeys {
-  return { x25519: keys.x25519Public, ed25519: keys.ed25519Public }
-}
-
 function x25519PublicKey(raw: string): KeyObject {
   return createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x: raw }, format: 'jwk' })
 }

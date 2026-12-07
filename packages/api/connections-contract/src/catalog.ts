@@ -106,13 +106,6 @@ export const SYNC_MODE_LABELS: Readonly<Record<ConnectionsSyncMode, string>> = {
 }
 
 
-/** One-time setup strategy names, keyed by the wire strategy. */
-export const SYNC_SETUP_LABELS: Readonly<Record<'adopt-theirs' | 'send-mine' | 'merge', string>> = {
-  'adopt-theirs': CONNECTIONS_CATALOG.setupAdoptTheirs,
-  'send-mine': CONNECTIONS_CATALOG.setupSendMine,
-  merge: CONNECTIONS_CATALOG.setupMerge,
-}
-
 /** Whether a URL hostname is an IP literal (as opposed to a MagicDNS name). */
 function isIpHost(hostname: string): boolean {
   const bare = hostname.replace(/^\[/u, '').replace(/\]$/u, '')
@@ -138,7 +131,7 @@ export function transportFamilyOf(endpoint: { readonly url: string; readonly kin
 }
 
 /** Rank within one reachability bucket: MagicDNS → tailnet IP → LAN → loopback. */
-export function transportFamilyRank(family: TransportFamily): number {
+function transportFamilyRank(family: TransportFamily): number {
   switch (family) {
     case 'tailnet-dns': return 0
     case 'tailnet-ip': return 1
