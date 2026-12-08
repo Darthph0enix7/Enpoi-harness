@@ -78,11 +78,15 @@ export {
 } from './connections/store.ts'
 export {
   buildSealedRequest,
+  isSealedFollowFrame,
   isSealedRequest,
+  openFollowFrame,
   openSealedResponse,
   prepareSealedRequest,
+  sealFollowFrame,
   SEALED_HEADER,
   SEALED_PAIR_HEADER,
+  type SealedFollowFrame,
 } from './connections/transport.ts'
 export {
   DeviceTransport,
@@ -221,3 +225,6 @@ export { PeerExecService, type PeerExecServiceDeps } from './remote-exec/service
 export type * from './remote-exec/types.ts'
 
 export { PeerService as default } from './host.ts'
+
+export { PeerShareService } from './share-service.ts'
+export type { PeerShareListValue, PeerShareSetRequest, PeerShareSetValue } from './types.ts'

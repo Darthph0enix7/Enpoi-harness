@@ -20,6 +20,11 @@ executes anything remotely.
 | `peer_asks {alias}` | Reads the host ask journal when the host advertises `durable-asks`, including `answered`, `expired`, and `cancelled` asks. On older hosts, warns and reads the live pending list instead. |
 | `peer_answer {alias, askId, requestId?, outcome \| answers[]}` | Submits one approval (`allowed-once` \| `rejected`) or question decision (`answers: [{id, selected[], custom?}]`). Reusing the ID with the same decision can confirm a prior settlement (`replayed: true`) without delivering it again. |
 | `peer_cancel {alias}` | Requests Stop with peer attribution. `stopIntent` separates the request from execution observations; `keepInbox: true` preserves queued work. A lost reply and an inactive turn do not prove the request took effect. |
+| `peer_dispatch {device, task, preset?, cwd?, provider?, model?, chain?, reasoningEffort?, waitMs?}` | Starts a background remote session and returns a `dispatch-…` handle immediately. The outbox is durable under `$DSH_HOME`, so `peer_result` keeps working across a bridge reload or Host restart and the settlement notice is delivered when the remote finishes (a running handle resumes its follow on boot). |
+| `peer_result {handle}` | Fetches one durable dispatch handle: status, final answer, terminal state, and structured error. Use after the settlement notification or to poll. |
+| `peer_exec {device, command, cwd?, timeoutMs?, stdin?}` | Runs a command on the paired device (native mode A) with that pair's `off`/`ask`/`allow` policy, workspace-root containment, deny list, and audit log. |
+| `peer_fs_read` / `peer_fs_write` / `peer_fs_list` / `peer_fs_stat` / `peer_fs_grep` / `peer_sysinfo` | Remote filesystem reads/writes/list/stat/grep and OS facts. Paths are realpath-contained inside the pair's workspace roots, so a symlink cannot escape. Writes ride the same approval seam as commands. |
+| `peer_debug {device, what, sessionId?, childId?, includeBodies?, recentTools?, since?, limit?}` | Debug-exposure read surface: `digest`, `snapshot`, `diagnostics`, or a child stream (`child`), for full transparency of a remote session. |
 
 ## Pairing document
 

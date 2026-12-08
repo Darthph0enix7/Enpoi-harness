@@ -12,7 +12,7 @@
  */
 
 import { homedir } from 'node:os'
-import { isAbsolute, normalize, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, normalize, relative, resolve, sep } from 'node:path'
 import type { PeerExecMode, PeerExecPolicy } from './types.ts'
 
 /** Default per-call output ceiling (1 MiB combined). */
@@ -200,4 +200,63 @@ export function toolAllowed(tool: string | undefined, allowlist: readonly string
 /** Normalize a Windows/POSIX path for display; exported for tests. */
 export function displayPath(path: string): string {
   return normalize(path).split(sep).join('/')
+}
+
+/**
+ * Resolve a real path inside one of the workspace roots, following symlinks.
+ *
+ * The lexical {@link resolveWithinRoots} check alone lets a symlink that lives
+ * inside a root point outside it. This resolves the candidate (or its nearest
+ * existing ancestor, for a not-yet-created write target) with `fs.realpath` and
+ * requires the real target to sit inside a real root. Roots themselves are
+ * resolved too, so a root that is a symlink still compares in real space.
+ *
+ * @param candidate - path from the request.
+ * @param roots - configured workspace roots.
+ * @param base - base directory for a relative path; defaults to the first root.
+ * @returns the real absolute path to operate on.
+ * @throws an Error whose message names the containment failure.
+ */
+export async function realpathWithinRoots(candidate: string, roots: readonly string[], base?: string): Promise<string> {
+  const bootstrap = await import('node:fs/promises')
+  if (typeof candidate !== 'string' || candidate.length === 0) throw new Error('path must be a non-empty string')
+  const fallback = roots[0]
+  if (fallback === undefined) throw new Error('no workspace root is configured')
+  const start = base ?? fallback
+  const lexical = isAbsolute(candidate) ? normalize(candidate) : resolve(start, candidate)
+  const realRoots: string[] = []
+  for (const root of roots) {
+    try { realRoots.push(await bootstrap.realpath(root)) } catch { realRoots.push(resolve(root)) }
+  }
+  const real = await realpathOfNearest(lexical, bootstrap.realpath)
+  for (const root of realRoots) {
+    const rel = relative(root, real)
+    if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) return real
+  }
+  throw new Error(`path ${JSON.stringify(real)} is outside the workspace roots (${realRoots.join(', ')})`)
+}
+
+/**
+ * Realpath a path that may not exist yet: walk up to the nearest existing
+ * ancestor, realpath it, then re-append the missing tail. This is what makes a
+ * create still safe when the file does not exist.
+ */
+async function realpathOfNearest(
+  path: string,
+  realpath: (path: string) => Promise<string>,
+): Promise<string> {
+  const missing: string[] = []
+  let current = path
+  for (let guard = 0; guard < 256; guard += 1) {
+    try {
+      const real = await realpath(current)
+      return missing.length === 0 ? real : resolve(real, ...missing.reverse())
+    } catch {
+      const parent = dirname(current)
+      if (parent === current) return path
+      missing.push(basename(current))
+      current = parent
+    }
+  }
+  return path
 }

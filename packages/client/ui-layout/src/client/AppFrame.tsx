@@ -44,6 +44,8 @@ export interface AppFrameInjected {
   }
   /** Dismiss the top registered surface through the shared stack. */
   readonly dismissBack: () => boolean
+  /** Scope forwarded approval asks to the Sessions this page has open. */
+  readonly subscribeAsks: (sessions: readonly string[]) => void
 }
 
 /** Full composed props: runtime, child slots, store, locale, and injected posture. */
@@ -151,8 +153,20 @@ export function AppFrame({
   actions,
   renderSlot,
   t,
+  subscribeAsks,
 }: AppFrameProps) {
   const layoutInfo = useStore(state => state.layoutInfo)
+  // The open (main-view-retained) Sessions are this page's ask scope. A page
+  // with no open Session declares `all` so the global pending-ask badge keeps
+  // working; with one or more open it receives only their asks.
+  const openSessionIds = useSessions(state => Object.values(state.byId)
+    .filter(session => (session.retainedBy.mainView ?? 0) > 0)
+    .map(session => session.id)
+    .sort()
+    .join('\n'))
+  useEffect(() => {
+    subscribeAsks(openSessionIds === '' ? [] : openSessionIds.split('\n'))
+  }, [openSessionIds, subscribeAsks])
   // A global main panel (Plugins, Automation, …) owns the whole centre: the
   // right column is a Session surface, so it must not reserve a track or draw
   // beneath a page that has no Session. The rightbar seat deliberately leaves

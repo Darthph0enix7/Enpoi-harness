@@ -107,6 +107,7 @@ export class ConnectionsService extends TypertRemoteService {
       identityPath: config.identityPath ?? defaultIdentityPath(),
       pairsDir: config.pairsDir ?? join(config.connectionsDir ?? defaultConnectionsDir(), 'pairs'),
       endpoints: async () => await this.refreshAdvertised(false),
+      log: (message) => { ctx.logger.warn(message) },
       emit: (event) => {
         this.publish(event)
         if (event.type === 'pair-accepted' && event.deviceId !== undefined) {
@@ -324,7 +325,7 @@ export class ConnectionsService extends TypertRemoteService {
       // re-send the stored decision so the peer also switches.
       void this.store.retryPendingRekey(deviceId).catch(() => {})
     } else {
-      await this.store.recordProbeFailure(deviceId, result.error ?? 'unreachable')
+      await this.store.recordProbeFailure(deviceId, result.error ?? 'unreachable', result.remoteOff === true ? { remoteOff: true } : {})
     }
     this.publish({ type: 'pair-status' })
   }
@@ -842,8 +843,11 @@ export class ConnectionsService extends TypertRemoteService {
     // separately by authority below.
     if (!this.remoteAllowed()
       && (suffix === '/request' || suffix === '/poll' || suffix === '/revoke' || suffix === '/update'
-        || suffix === '/rekey' || suffix === '/verify' || suffix === '/sync-setup')) {
-      respond(res, 403, { ok: false, error: `Remote connection is off on ${this.store.identity().name}` })
+        || suffix === '/rekey' || suffix === '/verify' || suffix === '/sync-setup' || suffix === '/ping')) {
+      // Structured and identical to the `/api/peer` refusal so a prober can say
+      // "Remote connection off on <device>" instead of "offline/unreachable".
+      const device = this.store.identity().name
+      respond(res, 403, { ok: false, code: 'peer/remote-off', device, error: `Remote connection is off on ${device}` })
       return
     }
     // Only the invite-bearing request is a nonce oracle worth limiting. Polls

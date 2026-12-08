@@ -24,7 +24,7 @@ import { authenticateExecCaller } from './auth.ts'
 import { ExecAuditLog, DEFAULT_EXEC_AUDIT_PATH, type ExecAuditEntry } from './audit.ts'
 import { fsGlob, fsGrep, fsList, fsRead, fsStat, fsWrite } from './fs.ts'
 import {
-  classifyDangerousCommand, commandToolName, resolveExecPolicy, resolveWithinRoots, toolAllowed,
+  classifyDangerousCommand, commandToolName, realpathWithinRoots, resolveExecPolicy, toolAllowed,
   type ResolvedExecPolicy,
 } from './policy.ts'
 import { runCommand } from './run.ts'
@@ -191,7 +191,7 @@ export class PeerExecService extends TypertRemoteService {
     const roots = policy.workspaceRoots
     let cwd: string
     try {
-      cwd = resolveWithinRoots(typeof record.cwd === 'string' ? record.cwd : (roots[0] ?? this.home), roots)
+      cwd = await realpathWithinRoots(typeof record.cwd === 'string' ? record.cwd : (roots[0] ?? this.home), roots)
     } catch (error) {
       throw pathForbidden(error)
     }
@@ -291,7 +291,7 @@ export class PeerExecService extends TypertRemoteService {
     this.assertRemoteAllowed()
     const record = requireRequest(request, 'fsRead')
     const { policy } = this.authorize(optionalAlias(record))
-    const path = this.resolvePath(record.path, policy)
+    const path = await this.resolvePath(record.path, policy)
     const offset = typeof record.offset === 'number' ? record.offset : undefined
     const limit = typeof record.limit === 'number' ? record.limit : undefined
     const encoding = record.encoding === 'base64' ? 'base64' : 'utf8'
@@ -314,7 +314,7 @@ export class PeerExecService extends TypertRemoteService {
     const record = requireRequest(request, 'fsWrite')
     const { caller, policy } = this.authorize(optionalAlias(record))
     if (policy.mode === 'off') throw execForbidden('exec-off', 'native execution is off for this pair')
-    const path = this.resolvePath(record.path, policy)
+    const path = await this.resolvePath(record.path, policy)
     if (policy.mode === 'ask') {
       const decision = await this.askTarget(caller, policy, {
         kind: 'write', path, reason: `peer.exec.fsWrite: ${path}`,
@@ -355,7 +355,7 @@ export class PeerExecService extends TypertRemoteService {
     this.assertRemoteAllowed()
     const record = requireRequest(request, 'fsList')
     const { policy } = this.authorize(optionalAlias(record))
-    const path = this.resolvePath(record.path, policy)
+    const path = await this.resolvePath(record.path, policy)
     return fsList(path, {
       ...(typeof record.limit === 'number' ? { limit: record.limit } : {}),
       ...(typeof record.includeHidden === 'boolean' ? { includeHidden: record.includeHidden } : {}),
@@ -372,7 +372,7 @@ export class PeerExecService extends TypertRemoteService {
     this.assertRemoteAllowed()
     const record = requireRequest(request, 'fsStat')
     const { policy } = this.authorize(optionalAlias(record))
-    return fsStat(this.resolvePath(record.path, policy))
+    return fsStat(await this.resolvePath(record.path, policy))
   }
 
   /**
@@ -387,7 +387,7 @@ export class PeerExecService extends TypertRemoteService {
     const { policy } = this.authorize(optionalAlias(record))
     const pattern = typeof record.pattern === 'string' ? record.pattern : ''
     if (pattern === '') throw new RemoteError('gateway/bad-request', 'pattern must be a non-empty string', {})
-    const cwd = this.resolvePath(typeof record.cwd === 'string' ? record.cwd : (policy.workspaceRoots[0] ?? this.home), policy)
+    const cwd = await this.resolvePath(typeof record.cwd === 'string' ? record.cwd : (policy.workspaceRoots[0] ?? this.home), policy)
     return fsGlob(cwd, pattern, typeof record.limit === 'number' ? record.limit : 500)
   }
 
@@ -403,7 +403,7 @@ export class PeerExecService extends TypertRemoteService {
     const { policy } = this.authorize(optionalAlias(record))
     const pattern = typeof record.pattern === 'string' ? record.pattern : ''
     if (pattern === '') throw new RemoteError('gateway/bad-request', 'pattern must be a non-empty string', {})
-    const cwd = this.resolvePath(typeof record.cwd === 'string' ? record.cwd : (policy.workspaceRoots[0] ?? this.home), policy)
+    const cwd = await this.resolvePath(typeof record.cwd === 'string' ? record.cwd : (policy.workspaceRoots[0] ?? this.home), policy)
     return fsGrep(cwd, {
       pattern,
       ...(typeof record.glob === 'string' ? { glob: record.glob } : {}),
@@ -431,9 +431,11 @@ export class PeerExecService extends TypertRemoteService {
     return { caller, policy: resolveExecPolicy(pairing.exec, this.home) }
   }
 
-  private resolvePath(candidate: unknown, policy: ResolvedExecPolicy): string {
+  private async resolvePath(candidate: unknown, policy: ResolvedExecPolicy): Promise<string> {
     try {
-      return resolveWithinRoots(typeof candidate === 'string' ? candidate : '', policy.workspaceRoots)
+      // Real-path containment: a symlink inside a root must not escape it, and
+      // a create target that does not exist is checked at its nearest ancestor.
+      return await realpathWithinRoots(typeof candidate === 'string' ? candidate : '', policy.workspaceRoots)
     } catch (error) {
       throw pathForbidden(error)
     }

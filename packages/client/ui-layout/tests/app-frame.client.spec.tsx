@@ -115,6 +115,7 @@ function mountFrame(windowWidth = frameWidth, sidebarWidth = 280, content?: AppF
       useWorkspaces={sel => sel(workspaceState)}
       useDevice={selector => selector(desktopDevice)}
       dismissBack={() => false}
+      subscribeAsks={() => undefined}
       {...allowAllAccess}
       t={key => key === 'brand.localBuild' ? 'DSH Local Build' : key}
     />

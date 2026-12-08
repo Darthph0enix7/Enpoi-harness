@@ -217,9 +217,14 @@ function DeviceRow(props: RowProps) {
   const pending = (sync.pending ?? []).filter(item => item.deviceId === pair.deviceId)
   const attention = conflicts.length + pending.length
   const seen = pair.lastSeen === undefined ? t('neverSeen') : ago(t, pair.lastSeen, now)
-  const meta = online
-    ? `${t(transportKey(transport?.kind ?? 'none'))} · ${seen}`
-    : `${t('offline')} · ${pair.lastSeen === undefined ? t('neverSeen') : t('seenAgo', { time: seen })}`
+  const remoteOff = pair.remoteOff === true
+  // "Reachable but switched off" is its own state: the peer answered with the
+  // structured remote-off refusal, so it is not offline and not unreachable.
+  const meta = remoteOff
+    ? t('remoteOffDevice', { device: pair.name })
+    : online
+      ? `${t(transportKey(transport?.kind ?? 'none'))} · ${seen}`
+      : `${t('offline')} · ${pair.lastSeen === undefined ? t('neverSeen') : t('seenAgo', { time: seen })}`
   const compat = syncPair?.compat ?? pair.compat
   const release = syncPair?.peerRelease ?? pair.peerRelease
   const pausedCategories = Object.keys(syncPair?.categoryPause ?? {})
@@ -235,7 +240,7 @@ function DeviceRow(props: RowProps) {
   return <li className={css.device} data-open={open ? 'true' : undefined}>
     <div className={css.head}>
       <button type="button" className={css.headButton} aria-expanded={open} onClick={onToggle}>
-        <StateDot state={online ? 'done' : 'idle'} size={10} />
+        <StateDot state={remoteOff ? 'warning' : online ? 'done' : 'idle'} size={10} />
         <span className={css.identity}>
           <span className={css.name}>{pair.name}</span>
           <span className={css.meta} title={pair.lastError}>{meta}</span>
@@ -265,7 +270,8 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
   const busy = sync.busy || disabled
   const showSetup = syncPair.setupNeeded === true && !skipSetup && setup?.phase !== 'running'
   return <div className={css.body}>
-    {!pairOnline(pair, now) && errorText(pair.lastError) !== '' && <p className={css.subtle}>{t('lastErrorLine', { error: errorText(pair.lastError) })}</p>}
+    {pair.remoteOff === true && <p className={css.subtle} role="status">{t('remoteOffDevice', { device: pair.name })}</p>}
+    {pair.remoteOff !== true && !pairOnline(pair, now) && errorText(pair.lastError) !== '' && <p className={css.subtle}>{t('lastErrorLine', { error: errorText(pair.lastError) })}</p>}
 
     {showSetup && <SetupStep t={t} name={pair.name} busy={busy}
       onPick={(strategy) => { props.setup(pair.deviceId, strategy) }}

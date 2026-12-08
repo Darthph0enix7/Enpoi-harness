@@ -468,6 +468,28 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
       }]
     },
   }), 'ui-workspace: addAsWorkspace menu')
+  // Peer session sharing: the same durable flag `peer.share` writes, exposed to
+  // the owner's Session row menu through the local `peerShare` Remote
+  // namespace (never the peer-authenticated `peer.share` path).
+  const shareMenu = (id: string, label: 'menu.shareWithDevices' | 'menu.stopSharing', shared: boolean, order: number): void => {
+    ctx.effect(() => ctx.contextMenus.register({
+      id, target: 'session', order,
+      observe: () => [ctx.locale],
+      resolve: ({ sessionId }) => viewerPage() ? [] : [{
+        id: shared ? 'stopSharing' : 'shareWithDevices',
+        label: wt(label),
+        icon: { key: shared ? 'workspace.export' : 'workspace.add' },
+        run: () => {
+          const remote = (ctx as unknown as {
+            remote?: { peerShare?: { set?: (request: { sessionId: string; shared: boolean }) => Promise<unknown> } }
+          }).remote
+          void remote?.peerShare?.set?.({ sessionId, shared }).catch(() => {})
+        },
+      }],
+    }), `ui-workspace: ${id} menu`)
+  }
+  shareMenu('session.shareWithDevices', 'menu.shareWithDevices', true, 465)
+  shareMenu('session.stopSharing', 'menu.stopSharing', false, 466)
   ctx.effect(() => ctx.contextMenus.register({
     id: 'session.download', target: 'session', order: 480,
     observe: () => [ctx.locale],

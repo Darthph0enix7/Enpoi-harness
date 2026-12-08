@@ -6,8 +6,12 @@ import {
 import { applyToolGroupsProjection, toolGroupsProjection } from '../src/projection.js'
 import { apply, TOOL_GROUPS_TOOL } from '../src/index.js'
 
-const PEER = ['peer_status', 'peer_sessions', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel']
-const DEBUG = ['diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace']
+const PEER = [
+  'peer_status', 'peer_sessions', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel',
+  'peer_dispatch', 'peer_result',
+  'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo',
+]
+const DEBUG = ['diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace', 'peer_debug']
 const RECALL = ['session_event_read', 'session_event_search', 'session_search']
 const CORE = ['read', 'write', 'edit', 'bash', 'glob', 'grep', 'subagent']
 const CREATOR = ['cordis_inspect', 'plugin_manager']
@@ -26,12 +30,13 @@ const ON_DEMAND = [...PEER, ...DEBUG, ...CREATOR, ...CONNECTIONS]
  * peer tool that stays ungrouped would remain presented after `detach peer`.
  */
 function peerBridgeRegistrations(): string[] {
-  const file = new URL('../../enpoi-peer-bridge/src/index.ts', import.meta.url)
+  const files = ['index.ts', 'debug-tools.ts', 'remote-exec-tools.ts']
+    .map(name => new URL(`../../enpoi-peer-bridge/src/${name}`, import.meta.url))
   // A profile-only checkout without the sibling source skips the contract.
-  if (!existsSync(file)) return [...PEER]
-  const source = readFileSync(file, 'utf8')
-  return [...source.matchAll(/ctx\.tools\.register\(\{\s*name:\s*'([^']+)'/gu)]
-    .map(match => match[1] as string)
+  if (files.some(file => !existsSync(file))) return [...PEER]
+  return files.flatMap(file => [...readFileSync(file, 'utf8')
+    .matchAll(/ctx\.tools\.register\(\{\s*name:\s*'([^']+)'/gu)]
+    .map(match => match[1] as string))
 }
 /** A live-registry roster covering every shipped member plus two ungrouped tools. */
 const ROSTER: ReadonlySet<string> = new Set([
@@ -219,9 +224,10 @@ describe('tool-group catalog', () => {
     const registered = peerBridgeRegistrations()
     // The bridge registers exactly this family today; the guard is not tied to
     // one id, so a future peer tool fails here until the catalog owns it.
-    expect(registered).toEqual([...PEER])
-    expect([...registered].sort()).toEqual([...PEER].sort())
-    expect(SHIPPED_TOOL_GROUPS.find(group => group.id === 'peer')?.members).toEqual(registered)
+    expect([...registered].sort()).toEqual([...PEER, 'peer_debug'].sort())
+    expect(registered).toHaveLength(PEER.length + 1)
+    expect(SHIPPED_TOOL_GROUPS.find(group => group.id === 'peer')?.members).toEqual(PEER)
+    expect(SHIPPED_TOOL_GROUPS.find(group => group.id === 'debug')?.members).toContain('peer_debug')
     // In particular, the read-only discovery listing that leaked from a
     // detached group is a member and is denied at the default attach state.
     expect(denyNames(catalogWith(), new Set())).toContain('peer_sessions')
@@ -368,10 +374,10 @@ describe('tool-group catalog', () => {
     expect(text).toContain('attach')
     expect(text).toContain('- peer —')
     expect(text).toContain('cross-device peer sessions')
-    expect(text).toContain('(8 tools, attached)')
+    expect(text).toContain('(17 tools, attached)')
     expect(text).toContain('- debug —')
     expect(text).toContain('session log, event trace, and diagnostics inspection')
-    expect(text).toContain('(4 tools, not attached)')
+    expect(text).toContain('(5 tools, not attached)')
     // The creator group is seat-restricted: orchestrator reads a seat-only
     // notice, never an attach state.
     expect(text).toContain('- creator — Creator-seat-only family (2 tools)')
@@ -389,8 +395,8 @@ describe('tool-group catalog', () => {
 
   it('lists every on-demand family in the fresh menu: visible ones with state, hidden ones as a notice', () => {
     const text = renderMenuText(catalogWith(), new Set(), [], 'orchestrator')
-    expect(text).toContain('- peer — cross-device peer sessions: status, models, switch, ask, answer, cancel (8 tools, not attached)')
-    expect(text).toContain('- debug — session log, event trace, and diagnostics inspection (4 tools, not attached)')
+    expect(text).toContain('- peer — cross-device peer sessions, dispatch, and native execution: status, discovery, asks, files, commands (17 tools, not attached)')
+    expect(text).toContain('- debug — session log, event trace, and diagnostics inspection (5 tools, not attached)')
     expect(text).toContain('- creator — Creator-seat-only family (2 tools)')
     // A disabled family is offered nowhere, notice included.
     const disabled = renderMenuText(
@@ -622,7 +628,7 @@ describe('tool-group operator overrides', () => {
     expect(catalog.byId.get('core')).toMatchObject({ label: '核心', purpose: '日常实现所需的工具面' })
     expect(catalog.byId.get('house')).toMatchObject({ label: 'House rules', purpose: 'owner-authored surface' })
     expect(renderMenuText(catalog, new Set(), [], 'orchestrator'))
-      .toContain('- peer — 跨设备对等会话：状态、模型、切换、提问、回答、取消')
+      .toContain('- peer — 跨设备对等会话、派发与原生执行：状态、发现、提问、文件、命令')
     // The default locale keeps every shipped string byte-identical.
     expect(catalogWith(undefined).byId.get('core')).toMatchObject({
       label: SHIPPED_TOOL_GROUPS.find(group => group.id === 'core')?.label,
@@ -808,7 +814,7 @@ describe('tool_groups plugin', () => {
     expect(text).toContain('- debug —')
     // Aware of the hidden family, with no attach state for it.
     expect(text).toContain('- creator — Creator-seat-only family (2 tools)')
-    expect(text).toContain('(8 tools, not attached)')
+    expect(text).toContain('(17 tools, not attached)')
     expect(menu.text({ scope: undefined })).toBe('')
   })
 

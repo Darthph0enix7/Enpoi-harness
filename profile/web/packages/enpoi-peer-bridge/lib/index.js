@@ -2,7 +2,7 @@
 import Schema from "@deepseek-ai/schemastery";
 import { createHash as createHash2, randomUUID } from "node:crypto";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
-import { mkdirSync as mkdirSync2, writeFileSync } from "node:fs";
+import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync3, writeFileSync } from "node:fs";
 import { dirname as dirname4, join as join3 } from "node:path";
 
 // src/asks.ts
@@ -100,7 +100,7 @@ function defaultNoticesPath(dshHome) {
 
 // src/peer-client.ts
 import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION } from "@deepseek-ai/dsh-api-peer";
-import { buildSealedRequest, openSealedResponse } from "@deepseek-ai/dsh-api-peer";
+import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse } from "@deepseek-ai/dsh-api-peer";
 
 // src/caller-version.ts
 import { existsSync, readFileSync } from "node:fs";
@@ -214,7 +214,6 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
-  options;
   endpoint;
   endpoints;
   headers;
@@ -224,6 +223,8 @@ var PeerClient = class {
   maxReconnects;
   pageSize;
   boundedFollow;
+  /** Whether the negotiated host advertised sealed follow (undefined = not asked). */
+  sealedFollow;
   /** Negotiate against the target; a protocol mismatch surfaces `peer/version-skew`. */
   async handshake() {
     const schemaDigest = this.options.schemaDigest ?? SCHEMA_DIGEST;
@@ -379,9 +380,18 @@ var PeerClient = class {
    */
   async *followOnce(request, signal, endpoint = "peer/follow") {
     if (signal.aborted) return;
-    if (this.options.seal !== void 0 && isPlainNonLoopback(this.endpoint)) {
-      throw new PeerBridgeError("peer/follow-unsealed-lan", "peer/follow is refused on an unsealed plain-HTTP LAN pair; use Tailscale/HTTPS", this.endpoint);
+    const seal = this.options.seal;
+    const sealing = seal !== void 0 && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint));
+    if (sealing) {
+      if (this.sealedFollow === void 0) {
+        const negotiated = await this.handshake();
+        this.sealedFollow = negotiated.capabilities.includes("sealed-follow");
+      }
+      if (this.sealedFollow !== true) {
+        throw new PeerBridgeError("peer/follow-needs-update", "peer needs update for LAN follow", this.endpoint);
+      }
     }
+    let sealedSeq = 0;
     const socket = this.webSocketFactory(this.muxUrl(), this.headers);
     const streamId = `peer-${randomToken()}`;
     const queue = [];
@@ -391,6 +401,7 @@ var PeerClient = class {
     const openedSocket = () => opened;
     let frameNumber = 0;
     let cursor;
+    let integrity;
     const notify = () => {
       wake?.();
       wake = void 0;
@@ -407,7 +418,37 @@ var PeerClient = class {
       if (typeof parsed !== "object" || parsed === null) return;
       const frame = parsed;
       if (frame.streamId !== streamId || frame.type !== "item" && frame.type !== "error" && frame.type !== "end") return;
-      queue.push({ streamId, type: frame.type, value: frame.type === "error" ? frame.error ?? frame.value : frame.value });
+      let value = frame.type === "error" ? frame.error ?? frame.value : frame.value;
+      if (sealing && frame.type === "item") {
+        if (!isSealedFollowFrame(value)) {
+          integrity = new PeerBridgeError("peer/follow-integrity", "sealed follow frame expected", this.endpoint, { reason: "missing-seal" });
+          queue.length = 0;
+          closed = true;
+          notify();
+          socket.close();
+          return;
+        }
+        if (value.seq !== sealedSeq + 1) {
+          integrity = new PeerBridgeError("peer/follow-integrity", "sealed follow frame is out of order or replayed", this.endpoint, { reason: "sequence" });
+          queue.length = 0;
+          closed = true;
+          notify();
+          socket.close();
+          return;
+        }
+        try {
+          value = openFollowFrame(seal.pairId, seal.sealKey, streamId, value);
+          sealedSeq = frame.value.seq;
+        } catch {
+          integrity = new PeerBridgeError("peer/follow-integrity", "sealed follow frame failed authentication", this.endpoint, { reason: "tag" });
+          queue.length = 0;
+          closed = true;
+          notify();
+          socket.close();
+          return;
+        }
+      }
+      queue.push({ streamId, type: frame.type, value });
       notify();
     };
     const onClose = () => {
@@ -425,7 +466,7 @@ var PeerClient = class {
       clearTimeout(openTimer);
       if (isClosed()) return;
       try {
-        socket.send(JSON.stringify({ type: "open", streamId, endpoint, payload: { args: { request } } }));
+        socket.send(JSON.stringify({ type: "open", streamId, endpoint, payload: { args: { request: sealing ? { ...request, sealed: true, sealStreamId: streamId } : request } } }));
         opened = true;
       } catch {
         onAbort();
@@ -438,6 +479,7 @@ var PeerClient = class {
     signal.addEventListener("abort", onAbort, { once: true });
     try {
       while (!signal.aborted) {
+        if (integrity !== void 0) throw integrity;
         const frame = queue.shift();
         if (frame === void 0) {
           if (isClosed()) {
@@ -2095,6 +2137,7 @@ function plainConfig(config) {
 var Config = Schema.object({
   pairingsPath: live(Schema.string()),
   noticesPath: live(Schema.string()),
+  dispatchPath: live(Schema.string()),
   device: live(Schema.string()),
   participantName: live(Schema.string()),
   waitMs: live(Schema.number()),
@@ -2123,15 +2166,21 @@ function registerTools(ctx, config, deps = {}) {
   const settleMs = config.settleMs ?? DEFAULT_SETTLE_QUIET_MS;
   const probeIntervalMs = config.probeIntervalMs ?? DEFAULT_PROBE_INTERVAL_MS;
   const remoteApprovals = config.remoteApprovals ?? true;
-  const dispatches = /* @__PURE__ */ new Map();
+  const dispatchPath = config.dispatchPath ?? defaultDispatchPath(dirname4(pairingsPath));
+  const dispatches = loadDispatches(dispatchPath);
+  const persistDispatches = () => {
+    saveDispatches(dispatchPath, dispatches);
+  };
   const rememberDispatch = (record) => {
     dispatches.set(record.handle, record);
-    if (dispatches.size <= 50) return;
-    for (const [handle, candidate] of dispatches) {
-      if (candidate.status === "running") continue;
-      dispatches.delete(handle);
-      if (dispatches.size <= 50) break;
+    if (dispatches.size > 50) {
+      for (const [handle, candidate] of dispatches) {
+        if (candidate.status === "running") continue;
+        dispatches.delete(handle);
+        if (dispatches.size <= 50) break;
+      }
     }
+    persistDispatches();
   };
   const effectiveDeps = {
     ...deps,
@@ -3156,11 +3205,14 @@ function registerTools(ctx, config, deps = {}) {
         return failureFrom3(error, pairing.endpoint);
       }
       const controller = new AbortController();
+      const dispatchRequestId = `peer-dispatch-run-${randomUUID()}`;
       const record = {
         handle,
         caller: exec.agent,
+        ...exec.agent === void 0 ? {} : { callerSessionId: exec.agent.session.id },
         alias: pairing.alias,
         sessionId,
+        requestId: dispatchRequestId,
         createdAt: Date.now(),
         status: "running",
         notified: false
@@ -3184,6 +3236,7 @@ function registerTools(ctx, config, deps = {}) {
         ...hopCount === 0 ? {} : { hopCount },
         createRouting: {},
         allowCreate: false,
+        requestId: dispatchRequestId,
         deps: effectiveDeps
       };
       void (async () => {
@@ -3208,7 +3261,8 @@ function registerTools(ctx, config, deps = {}) {
           record.settledAt = Date.now();
           record.error = failureFrom3(error, pairing.endpoint).error;
         }
-        deliverDispatchNotice(record);
+        persistDispatches();
+        deliverDispatchNotice(record, persistDispatches);
       })();
       return {
         ok: true,
@@ -3354,6 +3408,124 @@ ${stopIntentText(record.stopIntent)}`}` : `peer_cancel failed: ${String(narrow3(
       }
     }
   });
+  for (const record of dispatches.values()) {
+    if (record.callerSessionId !== void 0 && record.caller === void 0) {
+      const agents = ctx.get?.("agents");
+      record.caller = agents?.get?.(record.callerSessionId);
+    }
+    if (record.status !== "running") {
+      if (!record.notified) deliverDispatchNotice(record, persistDispatches);
+      continue;
+    }
+    if (record.requestId === void 0) continue;
+    const controller = new AbortController();
+    void (async () => {
+      const baseOptions = {
+        pairingsPath,
+        noticesPath,
+        waitMs,
+        settleMs,
+        probeIntervalMs,
+        remoteApprovals,
+        config,
+        signal: controller.signal,
+        alias: record.alias,
+        message: "",
+        ...record.sessionId === void 0 ? {} : { sessionId: record.sessionId },
+        resume: record.requestId,
+        requestId: record.requestId,
+        createRouting: {},
+        allowCreate: false,
+        ...record.caller === void 0 ? {} : { agent: record.caller },
+        deps: effectiveDeps
+      };
+      const deadline = Date.now() + waitMs;
+      try {
+        let current = await runAsk(ctx, baseOptions);
+        while (!controller.signal.aborted && Date.now() < deadline) {
+          const shaped = narrow3(current);
+          if (shaped.status !== "waiting_approval" || typeof shaped.requestId !== "string") break;
+          await new Promise((resolve) => {
+            setTimeout(resolve, 1e3);
+          });
+          current = await runAsk(ctx, { ...baseOptions, resume: shaped.requestId });
+        }
+        record.status = "settled";
+        record.settledAt = Date.now();
+        record.result = current;
+      } catch (error) {
+        record.status = "failed";
+        record.settledAt = Date.now();
+        record.error = failureFrom3(error, record.alias).error;
+      }
+      persistDispatches();
+      deliverDispatchNotice(record, persistDispatches);
+    })().catch(() => {
+    });
+  }
+}
+function defaultDispatchPath(noticesDir) {
+  return join3(noticesDir, "peer-bridge", "dispatches.json");
+}
+function loadDispatches(path) {
+  const out = /* @__PURE__ */ new Map();
+  try {
+    if (!existsSync2(path)) return out;
+    const raw = JSON.parse(readFileSync3(path, "utf8"));
+    if (raw.version !== 1 || !Array.isArray(raw.records)) return out;
+    for (const value of raw.records) {
+      if (value === null || typeof value !== "object") continue;
+      const row = value;
+      if (typeof row.handle !== "string" || typeof row.alias !== "string" || typeof row.createdAt !== "number") continue;
+      const status = row.status === "settled" || row.status === "failed" ? row.status : "running";
+      out.set(row.handle, {
+        handle: row.handle,
+        caller: void 0,
+        ...typeof row.callerSessionId === "string" ? { callerSessionId: row.callerSessionId } : {},
+        alias: row.alias,
+        createdAt: row.createdAt,
+        ...typeof row.sessionId === "string" ? { sessionId: row.sessionId } : {},
+        ...typeof row.requestId === "string" ? { requestId: row.requestId } : {},
+        status,
+        ...typeof row.settledAt === "number" ? { settledAt: row.settledAt } : {},
+        ...row.result === void 0 ? {} : { result: row.result },
+        ...row.error !== void 0 && typeof row.error === "object" ? { error: row.error } : {},
+        notified: row.notified === true
+      });
+    }
+  } catch {
+  }
+  return out;
+}
+function saveDispatches(path, records) {
+  try {
+    mkdirSync2(dirname4(path), { recursive: true, mode: 448 });
+    const rows = [];
+    for (const record of records.values()) {
+      rows.push({
+        handle: record.handle,
+        ...record.callerSessionId === void 0 ? {} : { callerSessionId: record.callerSessionId },
+        alias: record.alias,
+        createdAt: record.createdAt,
+        ...record.sessionId === void 0 ? {} : { sessionId: record.sessionId },
+        ...record.requestId === void 0 ? {} : { requestId: record.requestId },
+        status: record.status,
+        ...record.settledAt === void 0 ? {} : { settledAt: record.settledAt },
+        ...record.result === void 0 ? {} : { result: record.result },
+        ...record.error === void 0 ? {} : { error: record.error },
+        notified: record.notified
+      });
+    }
+    let body = JSON.stringify({ version: 1, records: rows });
+    if (body.length > 15e5) {
+      for (const row of rows) {
+        if (row.status !== "running") row.result = void 0;
+      }
+      body = JSON.stringify({ version: 1, records: rows });
+    }
+    writeFileSync(path, body, { mode: 384 });
+  } catch {
+  }
 }
 function warnAskCapabilities(host, deps, capabilities) {
   for (const capability of capabilities) {
@@ -4247,7 +4419,7 @@ function requireAlias2(value) {
   }
   return value;
 }
-function deliverDispatchNotice(record) {
+function deliverDispatchNotice(record, onChanged) {
   const agent = record.caller;
   if (agent === void 0 || record.notified) return;
   const shaped = record.result === void 0 ? {} : narrow3(record.result);
@@ -4262,6 +4434,7 @@ ${detail}` }],
     });
     agent.send(message, "next-turn", true);
     record.notified = true;
+    onChanged?.();
   } catch {
   }
 }

@@ -66,20 +66,25 @@ widening native access.
   caller can inspect the device and decide whether to ask the owner to enable
   execution.
 - **`ask`** (default) — each command and write raises an approval on the
-  **target** device through the approval seam. A human confirms in their own
-  UI. If the pair sets `forwardAsk: true`, a `run` stream emits an
-  `{type:'ask'}` frame and parks until `peer.exec.answer(askId, …)`; this lets
-  the calling agent decide. Without an answerer the call **fails closed**
+  **target** device through the normal approval waterfall: the host provides
+  `peerExecApproval`, which raises a standard `approval/request` on an attached
+  Agent's scope so the ordinary client approval card appears without inventing
+  a turn. A human confirms in their own UI. If the pair sets `forwardAsk: true`,
+  a `run` stream emits an `{type:'ask'}` frame and parks until
+  `peer.exec.answer(askId, …)`; this lets the calling agent decide. Without an
+  attached session or answerer the call **fails closed**
   (`approval-unavailable`).
 - **`allow`** — no prompt. Still subject to roots, deny list, tool allowlist,
   and audit.
 
 ### Workspace-root allowlist
 
-Every path is resolved and proven lexically inside one of `workspaceRoots`
-(`..` traversal cannot escape). Relative paths resolve against the first root.
-Commands' `cwd` is held to the same rule. The default root is the target's
-home directory; production pairs should narrow it to real workspace paths.
+Every path is resolved with `fs.realpath` (the target, or its nearest existing
+ancestor for a create) and proven inside a real `workspaceRoots` entry, so a
+symlink inside a root cannot escape it and `..` traversal cannot either.
+Relative paths resolve against the first root. Commands' `cwd` is held to the
+same rule. The default root is the target's home directory; production pairs
+should narrow it to real workspace paths.
 
 ### Deny list
 
@@ -134,8 +139,8 @@ giving the paired device's owner a shell: only pair devices you trust, keep
 
 - A TTY is not allocated; interactive/full-screen programs are unsupported.
   Use non-interactive commands.
-- `ask` writes require a mounted target approval seam; forwarded asks are only
-  exposed on the streamed `run` path (writes cannot stream an ask).
+- `ask` writes require the host approval seam; forwarded asks are only exposed
+  on the streamed `run` path (a buffered write cannot stream an ask back).
 - Windows code paths exist (shell selection, path checks) but are exercised on
   Linux/macOS first.
 - The audit is policy evidence, not tamper-proof storage.

@@ -16,6 +16,7 @@ import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import {
   REMOTE_EVENT_RESULT_ENDPOINT,
   REMOTE_EVENT_STREAM_ENDPOINT,
+  REMOTE_EVENT_SUBSCRIBE_ENDPOINT,
   REMOTE_EVENT_STREAM_PAYLOAD,
   type RemoteEventClientLimits,
   isRemoteEventAgentId,
@@ -132,6 +133,10 @@ export class ClientRemoteEvents {
   private activeGeneration: Promise<void> | undefined
   private generationActivity: (() => void) | undefined
   private generationHeartbeat: (() => void) | undefined
+  /** The current generation's Host-assigned event client id. */
+  private clientId: RemoteEventClientId | undefined
+  /** Latest ask scoping declaration, replayed on every new generation. */
+  private askSubscriptions: { readonly all: boolean; readonly sessions: readonly string[] } | undefined
 
   /**
    * @param ownerCtx - Client Gateway root used for Agent Context resolution.
@@ -166,6 +171,42 @@ export class ClientRemoteEvents {
       listener as RemoteEventListener,
     )
     return () => { dispose() }
+  }
+
+  /**
+   * Declare the Sessions this Client currently has open, so the Host delivers
+   * ask waterfalls only for those (or every Session with `all`). A Client that
+   * never calls this keeps the legacy receive-everything behavior. Called again
+   * automatically on every new event-stream generation.
+   * @param input - open Session ids, or `all: true`.
+   * @returns whether the current generation accepted the declaration.
+   */
+  async setAskSubscriptions(input: { readonly sessions?: readonly string[]; readonly all?: boolean }): Promise<boolean> {
+    const all = input.all === true
+    const sessions = all ? [] : [...new Set((input.sessions ?? []).filter(value => typeof value === 'string' && value !== ''))]
+    if (!all && sessions.length === 0) return false
+    this.askSubscriptions = { all, sessions }
+    return await this.sendAskSubscriptions()
+  }
+
+  /** Send the cached declaration for the current generation, if any. */
+  private reapplyAskSubscriptions(): void {
+    void this.sendAskSubscriptions()
+  }
+
+  /** One `$events/subscribe` call for the cached declaration. */
+  private async sendAskSubscriptions(): Promise<boolean> {
+    const declaration = this.askSubscriptions
+    const clientId = this.clientId
+    if (declaration === undefined || clientId === undefined) return false
+    try {
+      const result = await this.connection.rpc.call('/api', REMOTE_EVENT_SUBSCRIBE_ENDPOINT, {
+        args: declaration.all ? { clientId, all: true } : { clientId, sessions: declaration.sessions },
+      })
+      return result.ok === true
+    } catch {
+      return false
+    }
   }
 
   /** Withdraw the generation source and wait for active listener work to quiesce. */
@@ -205,6 +246,7 @@ export class ClientRemoteEvents {
       this.activeGeneration = undefined
       this.generationActivity = undefined
       this.generationHeartbeat = undefined
+      this.clientId = undefined
     })
     this.activeGeneration = tracked
     return tracked
@@ -248,7 +290,9 @@ export class ClientRemoteEvents {
         if (clientId === undefined) {
           const opening = parseRemoteEventReady(value)
           clientId = opening.clientId
+          this.clientId = opening.clientId
           ready(opening.host)
+          this.reapplyAskSubscriptions()
           continue
         }
         const frame = parseRemoteEventFrame(value)

@@ -136,10 +136,15 @@ describe('remote switch gates every /api/peer and /api/connections transport', (
   it('OFF refuses /api/connections/pair routes from a remote authority', async () => {
     const { ctx, run } = await mountService(false)
     try {
-      const { captured, nextCalls } = await run(makeRequest('/api/connections/pair/request', '192.168.1.5:3000'))
-      expect(nextCalls).toBe(0)
-      expect(captured.status).toBe(403)
-      expect((JSON.parse(captured.body ?? '{}') as { code?: string }).code).toBe('peer/remote-off')
+      for (const path of ['/api/connections/pair/request', '/api/connections/pair/ping', '/api/connections/pair/verify']) {
+        const { captured, nextCalls } = await run(makeRequest(path, '192.168.1.5:3000'))
+        expect(nextCalls, path).toBe(0)
+        expect(captured.status, path).toBe(403)
+        const body = JSON.parse(captured.body ?? '{}') as { code?: string; device?: string; error?: string }
+        expect(body.code, path).toBe('peer/remote-off')
+        expect(body.device, path).toBeDefined()
+        expect(body.error, path).toMatch(/Remote connection is off/u)
+      }
     } finally { await ctx.fiber.dispose() }
   })
 
@@ -261,6 +266,39 @@ describe('remote-off refusal decoding and failover', () => {
       failure = error
     }
     expect((failure as { code?: string }).code).toBe('peer/remote-off')
+    expect(fetches).toBe(1)
+  })
+
+  it('probe reports a reachable-but-remote-off peer instead of offline', async () => {
+    let fetches = 0
+    const sealKey = randomBytes(32).toString('base64url')
+    const store = {
+      sealKeysForOpening: () => [sealKey],
+      recordPeerCompat: async () => undefined,
+      recordActiveTransport: async () => undefined,
+      recordVerifiedContact: async () => undefined,
+    }
+    const pair = {
+      deviceId: 'peer-1', name: 'peer', alias: 'peer',
+      endpoints: [{ url: 'http://127.0.0.1:1', kind: 'lan' }],
+      createdAt: 1, reachability: {},
+    } as unknown as PairView
+    const transport = new DeviceTransport({
+      store: store as never,
+      fetch: (async () => {
+        fetches += 1
+        return new Response(JSON.stringify({ ok: false, code: 'peer/remote-off', device: 'peer',
+          error: 'Remote connection is off on peer' }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        })
+      }) as typeof fetch,
+    })
+    await expect(transport.probe(pair, 'self', sealKey)).resolves.toMatchObject({
+      ok: false,
+      remoteOff: true,
+      error: 'Remote connection is off on peer',
+    })
     expect(fetches).toBe(1)
   })
 })

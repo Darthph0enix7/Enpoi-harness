@@ -467,7 +467,7 @@ export class PeerClient {
       if (closed) return
       socketOpen = true
       try {
-        const framed = sealing ? { ...request, sealed: true as const } : request
+        const framed = sealing ? { ...request, sealed: true as const, sealStreamId: streamId } : request
         socket.send(JSON.stringify({ type: 'open', streamId, endpoint: 'peer/follow', payload: { args: { request: framed } } }))
       } catch (error) {
         void error

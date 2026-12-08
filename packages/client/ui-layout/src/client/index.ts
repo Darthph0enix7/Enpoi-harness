@@ -284,6 +284,12 @@ export function apply(ctx: ClientContext): void {
       inject: (): AppFrameInjected => ({
         hooks: { device: getDeviceRuntime(), foldedLandscape },
         dismissBack: () => backStack.dismissTop(),
+        subscribeAsks: (sessions) => {
+          const remote = (ctx as unknown as {
+            remote?: { $subscribeAsks?: (input: { sessions?: readonly string[]; all?: boolean }) => Promise<boolean> }
+          }).remote
+          void remote?.$subscribeAsks?.(sessions.length === 0 ? { all: true } : { sessions }).catch(() => {})
+        },
       }),
     }, AppFrame)
     const disposeShortcut = ctx.shortcuts.register({

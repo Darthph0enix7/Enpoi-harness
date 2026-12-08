@@ -41,7 +41,7 @@ import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
 import { createHash, randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { AskNotice, AskRecord, LocalAskDecision, QuestionSelection } from './asks.js'
 import {
@@ -91,6 +91,8 @@ export interface Config {
   pairingsPath?: Volatile<string>
   /** Durable ask-notice file; defaults to `<pairing dir>/peer-bridge/asks.jsonl`. */
   noticesPath?: Volatile<string>
+  /** Durable dispatch handle/outbox file; defaults to `<pairing dir>/peer-bridge/dispatches.json`. */
+  dispatchPath?: Volatile<string>
   /** Caller identity reported on the handshake and stamped on prompts. */
   device?: Volatile<string>
   /** Participant name stamped on peer-originated records; defaults to the pairing document's device. */
@@ -111,6 +113,7 @@ export interface Config {
 export const Config = Schema.object({
   pairingsPath: live(Schema.string()),
   noticesPath: live(Schema.string()),
+  dispatchPath: live(Schema.string()),
   device: live(Schema.string()),
   participantName: live(Schema.string()),
   waitMs: live(Schema.number()),
@@ -124,6 +127,8 @@ export const Config = Schema.object({
 export interface ResolvedConfig {
   pairingsPath?: string
   noticesPath?: string
+  /** Durable dispatch handle/outbox path; defaults beside the notices file. */
+  dispatchPath?: string
   device?: string
   participantName?: string
   waitMs?: number
@@ -202,16 +207,22 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
   const settleMs = config.settleMs ?? DEFAULT_SETTLE_QUIET_MS
   const probeIntervalMs = config.probeIntervalMs ?? DEFAULT_PROBE_INTERVAL_MS
   const remoteApprovals = config.remoteApprovals ?? true
-  /** Background dispatches by handle; bounded, oldest settled entries evicted. */
-  const dispatches = new Map<string, DispatchRecord>()
+  // Background dispatches are durable: a bridge reload or Host restart must
+  // keep peer_result serving and still deliver the settlement notice, so the
+  // handle/outbox lives under $DSH_HOME beside the ask notices, bounded.
+  const dispatchPath = config.dispatchPath ?? defaultDispatchPath(dirname(pairingsPath))
+  const dispatches = loadDispatches(dispatchPath)
+  const persistDispatches = (): void => { saveDispatches(dispatchPath, dispatches) }
   const rememberDispatch = (record: DispatchRecord): void => {
     dispatches.set(record.handle, record)
-    if (dispatches.size <= 50) return
-    for (const [handle, candidate] of dispatches) {
-      if (candidate.status === 'running') continue
-      dispatches.delete(handle)
-      if (dispatches.size <= 50) break
+    if (dispatches.size > 50) {
+      for (const [handle, candidate] of dispatches) {
+        if (candidate.status === 'running') continue
+        dispatches.delete(handle)
+        if (dispatches.size <= 50) break
+      }
     }
+    persistDispatches()
   }
   const effectiveDeps: BridgeDeps = {
     ...deps,
@@ -1264,11 +1275,14 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         return failureFrom(error, pairing.endpoint)
       }
       const controller = new AbortController()
+      const dispatchRequestId = `peer-dispatch-run-${randomUUID()}`
       const record: DispatchRecord = {
         handle,
         caller: exec.agent,
+        ...(exec.agent === undefined ? {} : { callerSessionId: exec.agent.session.id }),
         alias: pairing.alias,
         sessionId,
+        requestId: dispatchRequestId,
         createdAt: Date.now(),
         status: 'running',
         notified: false,
@@ -1294,6 +1308,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         ...(hopCount === 0 ? {} : { hopCount }),
         createRouting: {},
         allowCreate: false,
+        requestId: dispatchRequestId,
         deps: effectiveDeps,
       }
       void (async () => {
@@ -1316,7 +1331,8 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           record.settledAt = Date.now()
           record.error = failureFrom(error, pairing.endpoint).error
         }
-        deliverDispatchNotice(record)
+        persistDispatches()
+        deliverDispatchNotice(record, persistDispatches)
       })()
       return {
         ok: true,
@@ -1469,20 +1485,170 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       }
     },
   })
+
+  // Resume the durable outbox from a previous process. Settled-but-unnotified
+  // rows redeliver their notice; running rows reopen the follow (no prompt is
+  // resent because the stored request id makes the turn admission idempotent).
+  for (const record of dispatches.values()) {
+    if (record.callerSessionId !== undefined && record.caller === undefined) {
+      const agents = (ctx as unknown as { get?: (key: string) => unknown }).get?.('agents') as
+        | { get?: (id: string) => Agent | undefined } | undefined
+      record.caller = agents?.get?.(record.callerSessionId)
+    }
+    if (record.status !== 'running') {
+      if (!record.notified) deliverDispatchNotice(record, persistDispatches)
+      continue
+    }
+    if (record.requestId === undefined) continue
+    const controller = new AbortController()
+    void (async () => {
+      const baseOptions: AskRunOptions = {
+        pairingsPath,
+        noticesPath,
+        waitMs,
+        settleMs,
+        probeIntervalMs,
+        remoteApprovals,
+        config,
+        signal: controller.signal,
+        alias: record.alias,
+        message: '',
+        ...(record.sessionId === undefined ? {} : { sessionId: record.sessionId }),
+        resume: record.requestId,
+        requestId: record.requestId,
+        createRouting: {},
+        allowCreate: false,
+        ...(record.caller === undefined ? {} : { agent: record.caller }),
+        deps: effectiveDeps,
+      }
+      const deadline = Date.now() + waitMs
+      try {
+        let current = await runAsk(ctx, baseOptions)
+        while (!controller.signal.aborted && Date.now() < deadline) {
+          const shaped = narrow(current)
+          if (shaped.status !== 'waiting_approval' || typeof shaped.requestId !== 'string') break
+          await new Promise<void>((resolve) => { setTimeout(resolve, 1_000) })
+          current = await runAsk(ctx, { ...baseOptions, resume: shaped.requestId })
+        }
+        record.status = 'settled'
+        record.settledAt = Date.now()
+        record.result = current
+      } catch (error) {
+        record.status = 'failed'
+        record.settledAt = Date.now()
+        record.error = failureFrom(error, record.alias).error
+      }
+      persistDispatches()
+      deliverDispatchNotice(record, persistDispatches)
+    })().catch(() => {
+      // A resumed dispatch that fails to start stays running for the next boot.
+    })
+  }
 }
 
 /** One background remote dispatch the bridge tracks until its turn settles. */
 interface DispatchRecord {
   readonly handle: string
-  readonly caller: Agent | undefined
+  /** Live caller, resolved from `callerSessionId` on load; never persisted. */
+  caller: Agent | undefined
+  readonly callerSessionId?: string
   readonly alias: string
   readonly createdAt: number
   sessionId?: string
+  /** Prompt request id, deterministic so a resume is idempotent after restart. */
+  readonly requestId?: string
   status: 'running' | 'settled' | 'failed'
   settledAt?: number
   result?: unknown
   error?: { readonly code: string; readonly message: string; readonly endpoint?: string }
   notified: boolean
+}
+
+/** On-disk dispatch shape (no live Agent; result is bounded). */
+interface StoredDispatch {
+  readonly handle: string
+  readonly callerSessionId?: string
+  readonly alias: string
+  readonly createdAt: number
+  readonly sessionId?: string
+  readonly requestId?: string
+  readonly status: 'running' | 'settled' | 'failed'
+  readonly settledAt?: number
+  readonly result?: unknown
+  readonly error?: { readonly code: string; readonly message: string; readonly endpoint?: string }
+  readonly notified: boolean
+}
+
+/** Default durable dispatch-outbox path under the same home as the notices. */
+function defaultDispatchPath(noticesDir: string): string {
+  return join(noticesDir, 'peer-bridge', 'dispatches.json')
+}
+
+/** Load the bounded outbox; a malformed file is ignored rather than fatal. */
+function loadDispatches(path: string): Map<string, DispatchRecord> {
+  const out = new Map<string, DispatchRecord>()
+  try {
+    if (!existsSync(path)) return out
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as { readonly version?: unknown; readonly records?: unknown }
+    if (raw.version !== 1 || !Array.isArray(raw.records)) return out
+    for (const value of raw.records) {
+      if (value === null || typeof value !== 'object') continue
+      const row = value as Record<string, unknown>
+      if (typeof row.handle !== 'string' || typeof row.alias !== 'string' || typeof row.createdAt !== 'number') continue
+      const status = row.status === 'settled' || row.status === 'failed' ? row.status : 'running'
+      out.set(row.handle, {
+        handle: row.handle,
+        caller: undefined,
+        ...(typeof row.callerSessionId === 'string' ? { callerSessionId: row.callerSessionId } : {}),
+        alias: row.alias,
+        createdAt: row.createdAt,
+        ...(typeof row.sessionId === 'string' ? { sessionId: row.sessionId } : {}),
+        ...(typeof row.requestId === 'string' ? { requestId: row.requestId } : {}),
+        status,
+        ...(typeof row.settledAt === 'number' ? { settledAt: row.settledAt } : {}),
+        ...(row.result === undefined ? {} : { result: row.result }),
+        ...(row.error !== undefined && typeof row.error === 'object' ? { error: row.error as StoredDispatch['error'] } : {}),
+        notified: row.notified === true,
+      })
+    }
+  } catch {
+    // A corrupt outbox only loses historical results; peer_result reports not-found.
+  }
+  return out
+}
+
+/** Persist the bounded outbox atomically enough for a best-effort handle store. */
+function saveDispatches(path: string, records: ReadonlyMap<string, DispatchRecord>): void {
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    const rows: StoredDispatch[] = []
+    for (const record of records.values()) {
+      rows.push({
+        handle: record.handle,
+        ...(record.callerSessionId === undefined ? {} : { callerSessionId: record.callerSessionId }),
+        alias: record.alias,
+        createdAt: record.createdAt,
+        ...(record.sessionId === undefined ? {} : { sessionId: record.sessionId }),
+        ...(record.requestId === undefined ? {} : { requestId: record.requestId }),
+        status: record.status,
+        ...(record.settledAt === undefined ? {} : { settledAt: record.settledAt }),
+        ...(record.result === undefined ? {} : { result: record.result }),
+        ...(record.error === undefined ? {} : { error: record.error }),
+        notified: record.notified,
+      })
+    }
+    let body = JSON.stringify({ version: 1, records: rows })
+    // Bound the file: drop settled result bodies first, then the oldest rows.
+    if (body.length > 1_500_000) {
+      for (const row of rows) {
+        if (row.status !== 'running') (row as { result?: unknown; status: StoredDispatch['status'] }).result = undefined
+      }
+      body = JSON.stringify({ version: 1, records: rows })
+    }
+    writeFileSync(path, body, { mode: 0o600 })
+  } catch {
+    // Best-effort persistence; the live map still serves this process.
+  }
 }
 
 interface AskRunOptions {
@@ -2609,7 +2775,7 @@ function requireAlias(value: unknown): string {
  * notification message, mirroring a subagent settlement. A missing caller or
  * a throwing send leaves the record for `peer_result` to serve.
  */
-function deliverDispatchNotice(record: DispatchRecord): void {
+function deliverDispatchNotice(record: DispatchRecord, onChanged?: () => void): void {
   const agent = record.caller
   if (agent === undefined || record.notified) return
   const shaped = record.result === undefined ? {} : narrow(record.result)
@@ -2627,6 +2793,7 @@ ${detail}` }],
     })
     agent.send(message, 'next-turn', true)
     record.notified = true
+    onChanged?.()
   } catch {
     // The caller may be gone; the durable handle still serves peer_result.
   }

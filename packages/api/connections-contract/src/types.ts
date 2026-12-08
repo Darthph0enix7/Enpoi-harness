@@ -125,6 +125,8 @@ export interface ConnectionsPairView {
   readonly online?: boolean
   /** Why the last verified probe failed, for the device row. */
   readonly lastError?: string
+  /** The peer is reachable but answered that its Remote connection is off. */
+  readonly remoteOff?: boolean
   readonly reachability?: Readonly<Record<string, boolean>>
   /** Transport the last outbound call actually used; absent before any call. */
   readonly activeTransport?: ConnectionTransport

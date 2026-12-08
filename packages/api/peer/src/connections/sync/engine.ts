@@ -327,6 +327,9 @@ type LocalItems = Map<string, unknown>
  * the Host service shares exactly one per connections directory, and
  * `PeerService` gates the three peer methods with pair bearer authentication.
  */
+/** How long a non-winner waits for a peer's first-sync baseline before normal sync. */
+const SETUP_PENDING_TIMEOUT_MS = 10 * 60_000
+
 export class ConnectionsSyncEngine {
   private readonly state: SyncStateStore
   private readonly now: () => number
@@ -1865,14 +1868,23 @@ export class ConnectionsSyncEngine {
     // its ordinary values now would adopt a value that predates the baseline,
     // so wait until it reports the direction done. The winner itself is never
     // gated: it pulls to adopt.
-    const localSetupPending = this.state.load().pairs[deviceId]?.setupPending
+    const localSetupPending = local?.setupPending
     if (manifest.setupPending === true && localSetupPending === undefined) {
-      this.logOnly('info', `sync ${deviceId}: waiting for its first-sync baseline`)
-      await this.state.transact((document) => {
-        const state = ensurePair(document, deviceId)
-        this.touchLastSync(state)
-      })
-      return
+      // The peer announced it is mid-baseline. Wait for it, but never forever:
+      // a winner that crashed or can no longer complete must not park ordinary
+      // sync indefinitely. After the bounded wait, proceed with a normal pull
+      // and record why (the peer will converge once its baseline recovers).
+      const decidedAt = local?.setupDecision?.decidedAt
+      const waitedMs = typeof decidedAt === 'number' ? this.now() - decidedAt : 0
+      if (waitedMs < SETUP_PENDING_TIMEOUT_MS) {
+        this.logOnly('info', `sync ${deviceId}: waiting for its first-sync baseline`)
+        await this.state.transact((document) => {
+          const state = ensurePair(document, deviceId)
+          this.touchLastSync(state)
+        })
+        return
+      }
+      this.logOnly('warn', `sync ${deviceId}: first-sync baseline still pending after ${String(Math.round(waitedMs / 60_000))}m; falling back to normal sync`)
     }
     const counts = emptyCounts()
     let index = 0

@@ -1204,6 +1204,12 @@ export interface PeerFollowRequest {
    * the capability, and a host must seal every item when it is set.
    */
   readonly sealed?: true
+  /**
+   * Opaque 1-based stream id the caller binds into every sealed frame's AAD.
+   * The mux stream id is generated caller-side, so the host needs it to seal
+   * matching frames; required when {@link sealed} is set.
+   */
+  readonly sealStreamId?: string
 }
 
 // ── Debug surface (doc 69 §9.1; debug exposure only) ───────────────────────
@@ -1832,3 +1838,22 @@ export type {
   SyncWireItem,
   VersionVector,
 } from './connections/sync/types.ts'
+
+// ── Owner UI session share (`peerShare`) ────────────────────────────────────
+
+/** One `peerShare.set` request from the owner UI. */
+export interface PeerShareSetRequest {
+  readonly sessionId: string
+  readonly shared: boolean
+}
+
+/** `peerShare.set` result. */
+export interface PeerShareSetValue {
+  readonly sessionId: string
+  readonly shared: boolean
+}
+
+/** `peerShare.list` result: every Session this host shares with paired devices. */
+export interface PeerShareListValue {
+  readonly sessions: readonly string[]
+}

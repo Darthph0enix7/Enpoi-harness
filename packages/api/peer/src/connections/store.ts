@@ -71,6 +71,8 @@ const CONNECTIONS_LOCK_WAIT_MS = 10_000
  * 30 s probes cannot turn into one lock acquisition per call.
  */
 const META_FLUSH_DELAY_MS = 2_000
+/** Ceiling for exponential retry after repeated non-lock flush failures (5 min). */
+const META_FLUSH_BACKOFF_MAX_MS = 5 * 60_000
 
 /** One coalesced metadata patch; an explicit `undefined` removes the field. */
 type MetaPatch = { [K in keyof PairMeta]?: PairMeta[K] | undefined }
@@ -115,6 +117,8 @@ export interface PairView {
   readonly online?: boolean
   /** Why the last verified probe failed. */
   readonly lastError?: string
+  /** True when the peer answered that its Remote connection is switched off. */
+  readonly remoteOff?: boolean
   readonly reachability?: Readonly<Record<string, boolean>>
   /** Transport the last outbound call succeeded on. */
   readonly activeTransport?: ConnectionTransport
@@ -136,6 +140,8 @@ interface PairMeta {
   lastSeen?: number
   online?: boolean
   lastError?: string
+  /** The peer answered that its Remote connection is switched off. */
+  remoteOff?: boolean
   /** Consecutive failed verified probes; two mark the pair offline. */
   probeFailures?: number
   reachability?: Record<string, boolean>
@@ -197,6 +203,8 @@ export interface PairStoreOptions {
     readonly generation?: string
   }) => void
   readonly now?: () => number
+  /** Diagnostics sink for repeated metadata flush failures (never gates progress). */
+  readonly log?: (message: string) => void
 }
 
 /** Filesystem-backed symmetric pair state. */
@@ -213,6 +221,11 @@ export class PairStore {
   private readonly pendingMeta = new Map<string, MetaPatch>()
   private metaFlushTimer: ReturnType<typeof setTimeout> | undefined
   private metaFlushInFlight = false
+  /** Consecutive non-lock failures of the same kind (drives the retry backoff). */
+  private metaFailureKind: string | undefined
+  private metaFailureCount = 0
+  /** Failure kinds already reported, so a persistent error logs once. */
+  private readonly metaFailureLogged = new Set<string>()
 
   /**
    * @param options - paths, endpoint provider, fetch seam, and event sink.
@@ -833,7 +846,7 @@ export class PairStore {
    * @param at - contact time; defaults to now.
    */
   async recordVerifiedContact(deviceId: string, at: number = this.now()): Promise<void> {
-    this.enqueueMeta(deviceId, { lastSeen: at, online: true, probeFailures: 0, lastError: undefined })
+    this.enqueueMeta(deviceId, { lastSeen: at, online: true, probeFailures: 0, lastError: undefined, remoteOff: undefined })
   }
 
   /**
@@ -841,14 +854,16 @@ export class PairStore {
    * flag (transient blips); two consecutive failures mark the pair offline.
    * @param deviceId - the peer that failed.
    * @param error - short reason for the device row.
+   * @param options - `remoteOff` marks the peer as reachable but switched off.
    */
-  async recordProbeFailure(deviceId: string, error: string): Promise<void> {
+  async recordProbeFailure(deviceId: string, error: string, options: { readonly remoteOff?: boolean } = {}): Promise<void> {
     const meta = this.pendingMeta.get(deviceId)
       ?? this.loadDocument().meta[deviceId]
     const failures = (meta?.probeFailures ?? 0) + 1
     this.enqueueMeta(deviceId, {
       probeFailures: failures,
       lastError: error,
+      ...options.remoteOff === true ? { remoteOff: true } : { remoteOff: undefined },
       ...failures >= 2 ? { online: false } : {},
     })
   }
@@ -896,14 +911,28 @@ export class PairStore {
     this.scheduleMetaFlush()
   }
 
-  private scheduleMetaFlush(): void {
+  private scheduleMetaFlush(delayMs: number = META_FLUSH_DELAY_MS): void {
     if (this.metaFlushTimer !== undefined) return
     this.metaFlushTimer = setTimeout(() => {
       this.metaFlushTimer = undefined
       void this.flushMeta()
-    }, META_FLUSH_DELAY_MS)
+    }, Math.max(1, delayMs))
     // Never keep a CLI process alive just to persist best-effort metadata.
     ;(this.metaFlushTimer as { unref?: () => void }).unref?.()
+  }
+
+  /** Classify a flush failure: lock contention is expected and never backed off. */
+  private metaFailureOf(error: unknown): { readonly kind: string; readonly retryableBackoff: boolean } {
+    const code = (error as { readonly code?: unknown } | null | undefined)?.code
+    if (code === 'FILE_LOCK_TIMEOUT') return { kind: 'lock', retryableBackoff: false }
+    const name = error instanceof Error ? error.name : typeof error
+    return { kind: `non-lock:${typeof code === 'string' ? code : name}`, retryableBackoff: true }
+  }
+
+  /** Exponential retry delay for repeated non-lock failures, capped. */
+  private metaBackoffDelay(): number {
+    const exponent = Math.min(8, Math.max(0, this.metaFailureCount - 1))
+    return Math.min(META_FLUSH_BACKOFF_MAX_MS, META_FLUSH_DELAY_MS * 2 ** exponent)
   }
 
   /**
@@ -922,15 +951,35 @@ export class PairStore {
         const document = this.loadDocument()
         if (this.applyMetaBatch(document, batch)) this.saveDocument(document)
       }, { waitMs: CONNECTIONS_LOCK_WAIT_MS })
-    } catch {
+      // A clean commit ends any failure streak; the next new failure kind is
+      // reported again.
+      this.metaFailureKind = undefined
+      this.metaFailureCount = 0
+    } catch (error) {
       // Re-queue; a later flush retries. Never rethrow: metadata is not worth
       // aborting a sync run or setup over.
       for (const [deviceId, patch] of batch) {
         this.pendingMeta.set(deviceId, { ...(this.pendingMeta.get(deviceId) ?? {}), ...patch })
       }
+      const failure = this.metaFailureOf(error)
+      if (failure.kind === this.metaFailureKind) this.metaFailureCount += 1
+      else {
+        this.metaFailureKind = failure.kind
+        this.metaFailureCount = 1
+      }
+      // Report each failure kind once so a persistent filesystem problem does
+      // not flood the log on every retry, and only non-lock failures back off.
+      if (failure.retryableBackoff && !this.metaFailureLogged.has(failure.kind)) {
+        this.metaFailureLogged.add(failure.kind)
+        const detail = error instanceof Error ? error.message : String(error)
+        this.options.log?.(`connections: metadata flush failed (${failure.kind}): ${detail}`)
+      }
+      if (failure.retryableBackoff && this.pendingMeta.size > 0) {
+        this.scheduleMetaFlush(this.metaBackoffDelay())
+      }
     } finally {
       this.metaFlushInFlight = false
-      if (this.pendingMeta.size > 0) this.scheduleMetaFlush()
+      if (this.pendingMeta.size > 0 && this.metaFlushTimer === undefined) this.scheduleMetaFlush()
     }
   }
 
@@ -1288,6 +1337,7 @@ export class PairStore {
       ...(meta?.peerCompat === undefined ? {} : { peerCompat: meta.peerCompat }),
       ...(meta?.lastSeen === undefined ? {} : { lastSeen: meta.lastSeen }),
       ...(meta?.lastError === undefined ? {} : { lastError: meta.lastError }),
+      ...(meta?.remoteOff === true ? { remoteOff: true } : {}),
       // Online is derived, never persisted as a bare claim: the last verified
       // contact must be fresh *and* the last probe must have succeeded.
       ...(this.isOnline(meta) ? { online: true } : { online: false }),

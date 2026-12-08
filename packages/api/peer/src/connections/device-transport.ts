@@ -208,7 +208,7 @@ export class DeviceTransport {
     view: PairView,
     identityId: string,
     sealKey: string,
-  ): Promise<{ ok: boolean; error?: string; transport?: UsedTransport }> {
+  ): Promise<{ ok: boolean; error?: string; remoteOff?: boolean; transport?: UsedTransport }> {
     const endpoints = this.ranked(view)
     if (endpoints.length === 0) return { ok: false, error: 'no usable endpoint' }
     const graceKeys = this.deps.store.sealKeysForOpening(view.deviceId)
@@ -230,6 +230,21 @@ export class DeviceTransport {
             signal: AbortSignal.timeout(4_000),
           })
           if (!response.ok) {
+            // A structured remote-off refusal is definitive: the device is up
+            // but has remote access switched off, which the UI shows as its own
+            // state rather than "offline". Stop instead of trying more keys or
+            // endpoints (they cannot answer differently).
+            const refusal = await response.json().catch(() => undefined) as
+              | { code?: unknown; device?: unknown; error?: unknown }
+              | undefined
+            if (refusal?.code === 'peer/remote-off') {
+              const device = typeof refusal.device === 'string' ? refusal.device : view.name
+              return {
+                ok: false,
+                remoteOff: true,
+                error: typeof refusal.error === 'string' ? refusal.error : `Remote connection is off on ${device}`,
+              }
+            }
             error = `HTTP ${String(response.status)}`
             continue
           }

@@ -651,11 +651,13 @@ describe('enpoi-peer-bridge tools', () => {
     expect(harness.calls.find(call => call.method === 'create')!.args).toMatchObject({ agentPreset: 'reviewer' })
   })
 
-  it('registers the eight bridge tools with model-facing descriptions and renders', () => {
+  it('registers the bridge tools with model-facing descriptions and renders', () => {
     const harness = createHarness()
     expect([...harness.tools.keys()]).toEqual([
+      'peer_debug',
+      'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo',
       'peer_status', 'peer_sessions', 'peer_models', 'peer_switch_model',
-      'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_result',
+      'peer_ask', 'peer_asks', 'peer_answer', 'peer_dispatch', 'peer_result', 'peer_cancel',
     ])
     for (const tool of harness.tools.values()) {
       expect(tool.description.length).toBeGreaterThan(40)
@@ -1268,15 +1270,15 @@ describe('enpoi-peer-bridge tools', () => {
   it('fails loud on an unknown alias', async () => {
     const harness = createHarness()
     await expect(harness.tools.get('peer_status')!.execute({ alias: 'nope' }, harness.exec))
-      .rejects.toThrowError('no caller-role pairing with alias "nope"; available: scratch → serverlocal')
+      .rejects.toThrowError('no caller-role pairing with alias or device "nope"; available: scratch → serverlocal')
   })
 
   it('peer_ask names the available aliases and their targets for an unknown alias', async () => {
     // The fleet convention resolves one alias both directions: asking for the
     // target host name is the confusion this listing prevents.
     const harness = createHarness()
-    await expect(harness.tools.get('peer_ask')!.execute({ alias: 'serverlocal', message: 'hi' }, harness.exec))
-      .rejects.toThrowError('no caller-role pairing with alias "serverlocal"; available: scratch → serverlocal')
+    await expect(harness.tools.get('peer_ask')!.execute({ alias: 'ghost-device', message: 'hi' }, harness.exec))
+      .rejects.toThrowError('no caller-role pairing with alias or device "ghost-device"; available: scratch → serverlocal')
   })
 
   it('states in the peer_status and peer_ask descriptions that the alias names the pairing, not the host', () => {

@@ -782,6 +782,7 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
       { name: 'maxMessages', type: 'number', optional: true },
       { name: 'assistantStream', type: 'true', optional: true },
       { name: 'sealed', type: 'true', optional: true },
+      { name: 'sealStreamId', type: 'string', optional: true },
     ],
     response: [],
     frames: FOLLOW_FRAME_DESCRIPTORS,

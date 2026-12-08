@@ -18,7 +18,7 @@
  */
 
 import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION } from '@deepseek-ai/dsh-api-peer'
-import { buildSealedRequest, openSealedResponse } from '@deepseek-ai/dsh-api-peer'
+import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse } from '@deepseek-ai/dsh-api-peer'
 import { resolveCallerHarnessVersion } from './caller-version.js'
 
 /** One structured peer failure, mirroring the harness `RemoteError` surface. */
@@ -92,6 +92,8 @@ export interface PeerClientOptions {
   readonly onWarning?: (hole: PeerRepairHole) => void
   /** Seal plain-HTTP peer bodies with the pair key (LAN transport). */
   readonly seal?: { readonly pairId: string; readonly sealKey: string }
+  /** Force per-frame follow sealing even on a loopback plain-HTTP endpoint (tests). */
+  readonly requireSealedFollow?: boolean
   /** Receives an advisory digest mismatch without echoing untrusted wire text. */
   readonly onCompatibilityWarning?: (message: string) => void
 }
@@ -551,6 +553,8 @@ export class PeerClient {
   private readonly maxReconnects: number | undefined
   private readonly pageSize: number
   private boundedFollow: boolean | undefined
+  /** Whether the negotiated host advertised sealed follow (undefined = not asked). */
+  private sealedFollow: boolean | undefined
 
   /**
    * @param options - target endpoint, identity, and carrier replacements.
@@ -814,13 +818,23 @@ export class PeerClient {
    */
   async *followOnce(request: { readonly target: PeerTarget; readonly maxMessages?: number; readonly childId?: string }, signal: AbortSignal, endpoint: string = 'peer/follow'): AsyncGenerator<PeerFollowFrame> {
     if (signal.aborted) return
-    // Follow frames carry session text over the mux WebSocket, which has no
-    // per-frame sealing. On a sealed plain-HTTP LAN pair, refuse rather than
-    // put model output and asks on the wire in clear; Tailscale/HTTPS keeps
-    // working because that transport is already encrypted.
-    if (this.options.seal !== undefined && isPlainNonLoopback(this.endpoint)) {
-      throw new PeerBridgeError('peer/follow-unsealed-lan', 'peer/follow is refused on an unsealed plain-HTTP LAN pair; use Tailscale/HTTPS', this.endpoint)
+    // Follow frames carry session text over the mux WebSocket. A plain-HTTP LAN
+    // pair seals each item with the shared key (AAD binds pair+stream+seq); an
+    // older host without the capability is refused with an upgrade message
+    // rather than leaking model output in clear.
+    const seal = this.options.seal
+    const sealing = seal !== undefined
+      && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint))
+    if (sealing) {
+      if (this.sealedFollow === undefined) {
+        const negotiated = await this.handshake()
+        this.sealedFollow = negotiated.capabilities.includes('sealed-follow')
+      }
+      if (this.sealedFollow !== true) {
+        throw new PeerBridgeError('peer/follow-needs-update', 'peer needs update for LAN follow', this.endpoint)
+      }
     }
+    let sealedSeq = 0
     // The follow stream is authenticated by the SAME bearer the unary calls use:
     // the gateway hands the upgrade request's Authorization header to the peer
     // host, and Node's WebSocket accepts it as the per-connection header set.
@@ -833,6 +847,7 @@ export class PeerClient {
     const openedSocket = (): boolean => opened
     let frameNumber = 0
     let cursor: number | undefined
+    let integrity: PeerBridgeError | undefined
     const notify = (): void => {
       wake?.()
       wake = undefined
@@ -849,7 +864,27 @@ export class PeerClient {
       if (typeof parsed !== 'object' || parsed === null) return
       const frame = parsed as Record<string, unknown>
       if (frame.streamId !== streamId || (frame.type !== 'item' && frame.type !== 'error' && frame.type !== 'end')) return
-      queue.push({ streamId, type: frame.type, value: frame.type === 'error' ? frame.error ?? frame.value : frame.value })
+      let value: unknown = frame.type === 'error' ? frame.error ?? frame.value : frame.value
+      if (sealing && frame.type === 'item') {
+        // Strict ordering before the tag: a reorder/replay/drop is rejected
+        // below even if the ciphertext is authentic.
+        if (!isSealedFollowFrame(value)) {
+          integrity = new PeerBridgeError('peer/follow-integrity', 'sealed follow frame expected', this.endpoint, { reason: 'missing-seal' })
+          queue.length = 0; closed = true; notify(); socket.close(); return
+        }
+        if (value.seq !== sealedSeq + 1) {
+          integrity = new PeerBridgeError('peer/follow-integrity', 'sealed follow frame is out of order or replayed', this.endpoint, { reason: 'sequence' })
+          queue.length = 0; closed = true; notify(); socket.close(); return
+        }
+        try {
+          value = openFollowFrame<PeerFollowFrame>(seal!.pairId, seal!.sealKey, streamId, value)
+          sealedSeq = (frame.value as { seq: number }).seq
+        } catch {
+          integrity = new PeerBridgeError('peer/follow-integrity', 'sealed follow frame failed authentication', this.endpoint, { reason: 'tag' })
+          queue.length = 0; closed = true; notify(); socket.close(); return
+        }
+      }
+      queue.push({ streamId, type: frame.type, value })
       notify()
     }
     const onClose = (): void => {
@@ -867,7 +902,7 @@ export class PeerClient {
       clearTimeout(openTimer)
       if (isClosed()) return
       try {
-        socket.send(JSON.stringify({ type: 'open', streamId, endpoint, payload: { args: { request } } }))
+        socket.send(JSON.stringify({ type: 'open', streamId, endpoint, payload: { args: { request: sealing ? { ...request, sealed: true, sealStreamId: streamId } : request } } }))
         opened = true
       } catch {
         onAbort()
@@ -880,6 +915,7 @@ export class PeerClient {
     signal.addEventListener('abort', onAbort, { once: true })
     try {
       while (!signal.aborted) {
+        if (integrity !== undefined) throw integrity
         const frame = queue.shift()
         if (frame === undefined) {
           if (isClosed()) {

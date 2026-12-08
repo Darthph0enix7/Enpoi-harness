@@ -185,7 +185,7 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
   {
     id: 'peer',
     label: 'Peer interconnect',
-    purpose: 'cross-device peer sessions: status, models, switch, ask, answer, cancel',
+    purpose: 'cross-device peer sessions, dispatch, and native execution: status, discovery, asks, files, commands',
     mode: 'on-demand',
     preAttach: [],
     enabled: true,
@@ -194,7 +194,12 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     // would stay presented after `detach peer`, so the family could never be
     // hidden as a whole. The bridge's registration names are pinned against
     // this list by tests/tool-groups.spec.ts (read from its source keylessly).
-    members: ['peer_status', 'peer_sessions', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel'],
+    // `peer_debug` is the one bridge tool in the debug family (below).
+    members: [
+      'peer_status', 'peer_sessions', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel',
+      'peer_dispatch', 'peer_result',
+      'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo',
+    ],
   },
   {
     id: 'debug',
@@ -209,7 +214,7 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     preAttach: [],
     enabled: true,
     members: [
-      'diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace',
+      'diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace', 'peer_debug',
     ],
   },
   {

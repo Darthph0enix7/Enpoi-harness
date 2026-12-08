@@ -116,9 +116,12 @@ import { PeerSessionShareStore } from './share-store.ts'
 import { HARNESS_VERSION } from './version.ts'
 import { PeerAskRegistry, summarizeApprovalArguments } from './registry.ts'
 import { PeerExecService } from './remote-exec/service.ts'
+import { PeerShareService } from './share-service.ts'
+import { installExecApprovalSeam } from './remote-exec/approval.ts'
 import type { ConnectionsService } from './connections/service.ts'
 import type { SyncManifest, SyncPullRequest, SyncPullValue, SyncPushRequest, SyncPushValue, SyncResolution, SyncResolveValue } from './connections/sync/types.ts'
 import { BoundedFollow, FollowAdmission, followDefaults, untilAborted } from './follow.ts'
+import { sealFollowFrame } from './connections/transport.ts'
 import {
   PEER_METHODS_DIGEST,
   PEER_SCHEMA_DIGEST,
@@ -349,10 +352,10 @@ export const PEER_CAPABILITY_LEDGER: Readonly<Record<PeerCapability, 'served' | 
   'wait-quiescent': 'served',
   'bounded-follow': 'served',
   'follow-gap-frames': 'served',
-  // Declared so callers can negotiate it; this build does not seal follow
-  // frames yet, so it is not advertised (a caller then refuses LAN follow with
-  // `peer/follow-needs-update` instead of leaking frames in clear).
-  'sealed-follow': 'planned',
+  // The host seals every follow item with the calling pair's shared key on a
+  // plain-HTTP LAN transport, so a caller may negotiate this and set
+  // `request.sealed`. Paired LAN follow no longer leaks model output in clear.
+  'sealed-follow': 'served',
   'debug-surface': 'served',
   'session-discovery': 'served',
   'session-attach': 'served',
@@ -735,6 +738,10 @@ export class PeerService extends TypertRemoteService {
       has: (sessionId: SessionId) => this.shareStore.has(sessionId),
       set: (sessionId: SessionId, shared: boolean) => this.shareStore.set(sessionId, shared),
     })
+    // Owner UI surface: the Session row menu toggles the same durable flag.
+    if ((ctx as unknown as { get?: (key: string) => unknown }).get?.('peerShareService') === undefined) {
+      new PeerShareService(ctx, this.shareStore)
+    }
     this.receipts = new PeerReceiptStore(this.resolved.receiptsPath, this.resolved.receiptLimit)
     this.inputReceipts = new PeerInputReceiptStore(
       this.resolved.inputReceiptsPath,
@@ -776,6 +783,10 @@ export class PeerService extends TypertRemoteService {
     // this plugin's fiber and shares the same pairing store and credential
     // context. It is skipped if another mount already provided it.
     if ((ctx as unknown as { get?: (key: string) => unknown }).get?.('peerExecService') === undefined) {
+      // A host-level approval seam lets `ask` mode put the card in front of the
+      // human on this device through the normal approval waterfall. An operator
+      // may pre-provide `peerExecApproval`; this only fills the default.
+      installExecApprovalSeam(ctx)
       new PeerExecService(ctx, { pairings: this.pairings })
     }
     ctx.effect(() => {
@@ -4043,11 +4054,14 @@ export class PeerService extends TypertRemoteService {
     }
     const invocation = this.ctx.invocation
     const carrier = AbortSignal.any([signal, this.lifetime.signal])
+    const seal = this.followSeal(resolved, request)
     const open = (): AsyncIterator<PeerFollowFrame> => {
       const ack = invocation?.uplink<PeerFollowAck>()[Symbol.asyncIterator]()
       const release = this.followAdmission.admit(resolved.pairing.alias)
       return new BoundedFollow(this.resolved, carrier,
-        control => authenticatedContextStorage.run(auth, () => this.followStream(resolved, request, control)), ack, release).read()
+        control => authenticatedContextStorage.run(auth, () => seal === undefined
+          ? this.followStream(resolved, request, control)
+          : sealFollowItems(this.followStream(resolved, request, control), seal)), ack, release).read()
     }
     return (async function* () {
       if (!carrier.aborted) yield* { [Symbol.asyncIterator]: open }
@@ -4126,6 +4140,31 @@ export class PeerService extends TypertRemoteService {
     }
     const carrier = AbortSignal.any([signal, this.lifetime.signal])
     return this.followStream(child, followRequest, carrier)
+  }
+
+  /**
+   * Resolve the caller's pair seal context for one sealed follow generation.
+   * A sealed request must name the caller-generated stream id (bound into each
+   * frame's AAD) and the pair must carry a shared seal key. Fleet-rendered
+   * pairs without a symmetric key cannot serve LAN follow and are refused with
+   * the upgrade code rather than emitting clear frames.
+   */
+  private followSeal(
+    resolved: ResolvedPeerPairing,
+    request: PeerFollowRequest,
+  ): { readonly pairId: string; readonly sealKey: string; readonly streamId: string } | undefined {
+    if (request.sealed !== true) return undefined
+    const streamId = request.sealStreamId
+    if (typeof streamId !== 'string' || streamId.length === 0) {
+      throw new RemoteError('gateway/bad-request', 'sealed follow requires sealStreamId', {})
+    }
+    const pairing = resolved.pairing
+    const pairId = pairing.pairId ?? pairing.peer
+    const sealKey = pairing.sealKey
+    if (typeof pairId !== 'string' || pairId.length === 0 || typeof sealKey !== 'string' || sealKey.length === 0) {
+      throw new RemoteError('peer/follow-needs-update', 'this pairing has no shared seal key for LAN follow', {})
+    }
+    return { pairId, sealKey, streamId }
   }
 
   private async *followStream(
@@ -5465,4 +5504,28 @@ function participantsOfEvents(events: readonly PeerFoldEvent[]): PeerSessionPart
     out.push(participant)
   }
   return out
+}
+
+/**
+ * Seal every item a follow generation yields with the caller's pair key. The
+ * stream id and 1-based frame position are bound into each envelope's AAD, so
+ * the receiver rejects a reordered, dropped, duplicated, or moved frame before
+ * it decodes the frame. Error/gap/end frames are ordinary items on the mux and
+ * are sealed identically; the caller opens them before its own gap handling.
+ */
+async function *sealFollowItems(
+  source: AsyncIterable<PeerFollowFrame>,
+  seal: { readonly pairId: string; readonly sealKey: string; readonly streamId: string },
+): AsyncGenerator<PeerFollowFrame> {
+  let seq = 0
+  for await (const frame of source) {
+    seq += 1
+    yield sealFollowFrame({
+      pairId: seal.pairId,
+      sealKey: seal.sealKey,
+      streamId: seal.streamId,
+      seq,
+      frame,
+    }) as unknown as PeerFollowFrame
+  }
 }

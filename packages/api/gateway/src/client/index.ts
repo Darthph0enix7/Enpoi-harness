@@ -116,6 +116,13 @@ export interface ClientRemote extends TypertClientRemote {
    * the latest one afterwards.
    */
   readonly $host: RemoteHostFacts
+  /**
+   * Declare the Sessions this Client has open so ask waterfalls are scoped to
+   * them (the global pending-ask badge stays visible). Replayed on reconnect.
+   * @param input - open Session ids, or `all: true`.
+   * @returns whether the current event generation accepted it.
+   */
+  $subscribeAsks(input: { readonly sessions?: readonly string[]; readonly all?: boolean }): Promise<boolean>
 }
 
 /** The fixed Host facts exposed on `ctx.remote.$host`. */
@@ -236,6 +243,11 @@ class ClientRemoteService extends Service implements ClientRemote {
   ): () => void {
     if (this.events === undefined) throw new Error('client api: forwarded events require interactions=answer')
     return this.events.subscribe(this.ctx, event, listener)
+  }
+
+  $subscribeAsks(input: { readonly sessions?: readonly string[]; readonly all?: boolean }): Promise<boolean> {
+    if (this.events === undefined) return Promise.resolve(false)
+    return this.events.setAskSubscriptions(input)
   }
 
   /** Open one Remote stream and normalize a worker-local carrier's structural failures. */
