@@ -1,8 +1,35 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-08T19:23:30.860Z",
+  "generatedAt": "2026-12-08T22:17:08.091Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.24",
+      "commit": "814e953",
+      "releasedAt": "2026-12-08T21:51:09.000Z",
+      "notes": [
+        "chore(catalog): register peer share/exec services and new peer wire types; regenerate cordis catalog",
+        "fix(integration): classify peer settings endpoints, optional remote in AppFrame ask scoping, orchestrator peer seat policy for new tools, test defaults",
+        "test(plugin-manager): exercise pnpm 11 build approval and nonce lock contention",
+        "test(client): align fixtures with model-groups artifact, connections rename, Web settings launcher",
+        "test(peer,session): repair harnesses for workspace-aware create and pair overlays",
+        "feat(peer-bridge): engagement windows, failure settlements, settings/worker parity",
+        "feat(peer): policy-gated settings control and unified model-selection path",
+        "chore(liveshare): classify the peer Remote surface as owner-only",
+        "feat(peer): close W35 integration gaps (sealed LAN follow, exec approval, durable dispatch, scoped asks, remote-off state)",
+        "fix(peer): type the narrowed question agent in ask registry",
+        "feat(peer): session discovery/attach/sharing, scoped asks, dispatch, hop propagation",
+        "feat(peer-bridge): peer_exec and peer_fs_* caller tools for peer.exec",
+        "feat(peer): native remote-execution host service (peer.exec.*)",
+        "test(sync): absolute sync — one-way, LWW, opt-in rows, legacy auto-resolve",
+        "feat(sync): absolute sync — one-way authority, LWW both/both, opt-in review",
+        "test(peer): keep the debug spec staged with a lint-clean deferral gate",
+        "fix(peer): gate Remote switch on every transport and seal LAN follow frames",
+        "feat(enpoi-peer-bridge): add peer_debug caller tool; rebuild profile bundles",
+        "feat(peer): add debug digest/snapshot/diagnostics/child surface gated on debug exposure",
+        "feat(session-controller): complete the debug digest (sizes, usage, compaction, child preset)"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.23",
       "commit": "6cd0aa9",
@@ -6922,14 +6949,6 @@
         "fix(update): install published releases, never build on a client",
         "fix(llm-pi-ai): keep the HTTP status and Retry-After a pre-stream failure names",
         "test(llm-pi-ai): stop leaking pool engines between specs"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.113",
-      "commit": "e0acea9",
-      "releasedAt": "2026-10-31T16:49:58.000Z",
-      "notes": [
-        "ci(e2e): let a keyless fork's nightly skip instead of failing forever"
       ]
     }
   ]
