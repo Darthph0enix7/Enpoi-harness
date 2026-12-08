@@ -264,8 +264,8 @@ function normalize(document: unknown, deviceId: string, normalizeValue: StateNor
     }
   }
   let counter = typeof record.counter === 'number' && Number.isSafeInteger(record.counter) ? record.counter : 0
-  for (const pair of Object.values(pairs)) {
-    counter = healPairConflicts(pair, deviceId, normalizeValue, counter)
+  for (const [peerId, pair] of Object.entries(pairs)) {
+    counter = healPairConflicts(pair, deviceId, peerId, normalizeValue, counter)
   }
   return {
     version: 2,
@@ -279,15 +279,53 @@ function normalize(document: unknown, deviceId: string, normalizeValue: StateNor
 }
 
 /**
- * Drop conflicts that a three-way read of the stored base settles on its own.
+ * Deterministic shared conflict id, identical to the engine's helper.
+ * @param self - this device's id.
+ * @param peer - the paired device's id.
+ * @param category - sync category.
+ * @param itemId - item id.
+ * @param left - one normalized value hash.
+ * @param right - the other normalized value hash.
+ * @returns the shared id.
+ */
+function sharedConflictKey(
+  self: string,
+  peer: string,
+  category: SyncCategoryId,
+  itemId: string,
+  left: string,
+  right: string,
+): string {
+  const devices = [self, peer].sort()
+  const hashes = [left, right].sort()
+  return `${devices[0]}|${devices[1]}|${category}|${itemId}|${hashes[0]}|${hashes[1]}`
+}
+
+/** One normalized conflict row before deduplication. */
+interface HealRow {
+  readonly conflict: SyncConflict
+  readonly mineHash: string
+  readonly theirsHash: string
+}
+
+/**
+ * Repair the conflict list on load.
  *
- * A conflict is only genuine when both sides moved away from the common base
- * and the values differ. When either side still equals the base, the other
- * side is simply the latest edit and must apply instead of asking. Healing on
- * load is symmetric: both devices see the same base and reach the same
- * verdict, so the mirror row disappears without a round-trip.
+ * Two jobs:
+ * 1. **One row per item.** Persisted state can accumulate a legacy id
+ *    (`<device>:<category>:<item>`) beside the newer shared id for the same
+ *    item, and a stale row from an older value beside the current one. Keep
+ *    the row that matches the current local hash (newest as tie-break), rewrite
+ *    a legacy id to the shared id, and drop the rest.
+ * 2. **Settle what the three-way read can settle.** A conflict is genuine only
+ *    when both sides moved away from the common base and differ. A first
+ *    contact whose two values now normalize equal is no longer a difference;
+ *    a row where either side equals the base is the latest ordinary edit. Both
+ *    devices read the same base, so both drop their mirror row without a
+ *    round-trip.
  * @param pair - the pair state being normalized.
- * @param self - this device's id (used when a kept local edit must dominate).
+ * @param self - this device's id (used for the shared id and a dominance bump).
+ * @param peer - the paired device's id.
  * @param normalize - portable projection for value comparison.
  * @param counter - this document's global vector counter.
  * @returns the counter after any dominance bump.
@@ -295,34 +333,55 @@ function normalize(document: unknown, deviceId: string, normalizeValue: StateNor
 function healPairConflicts(
   pair: SyncPairState,
   self: string,
+  peer: string,
   normalize: StateNormalizer | undefined,
   counter: number,
 ): number {
   if (pair.conflicts.length === 0) return counter
   const project = (category: SyncCategoryId, value: unknown): unknown =>
     normalize === undefined ? value : normalize(category, value)
+  const rows: HealRow[] = pair.conflicts.map(conflict => ({
+    conflict,
+    mineHash: hashValue(project(conflict.category, conflict.mine)),
+    theirsHash: hashValue(project(conflict.category, conflict.theirs)),
+  }))
+  const groups = new Map<string, HealRow[]>()
+  for (const row of rows) {
+    const key = `${row.conflict.category}\u0000${row.conflict.itemId}`
+    const bucket = groups.get(key)
+    if (bucket === undefined) groups.set(key, [row])
+    else bucket.push(row)
+  }
   const remaining: SyncConflict[] = []
-  for (const conflict of pair.conflicts) {
-    const mineHash = hashValue(project(conflict.category, conflict.mine))
-    const theirsHash = hashValue(project(conflict.category, conflict.theirs))
+  for (const bucket of groups.values()) {
+    const first = bucket[0] as HealRow
+    const item = pair.items[`${first.conflict.category}:${first.conflict.itemId}`]
+    // Prefer a row whose local value is the item's current value; otherwise
+    // fall back to the newest observation. Then keep exactly one.
+    const matching = item === undefined ? [] : bucket.filter(row => row.mineHash === item.hash)
+    const candidates = matching.length > 0 ? matching : bucket
+    const chosen = candidates.reduce((newest, row) => row.conflict.at > newest.conflict.at ? row : newest)
+    const conflict = chosen.conflict
     // Values that normalize equal were never a real difference.
-    if (mineHash === theirsHash) continue
-    const item = pair.items[`${conflict.category}:${conflict.itemId}`]
-    // First contact is a setup decision, not a replicated-setting conflict; a
-    // legacy baseline is synthetic, so neither can be settled from the base.
+    if (chosen.mineHash === chosen.theirsHash) continue
+    const id = sharedConflictKey(self, peer, conflict.category, conflict.itemId, chosen.mineHash, chosen.theirsHash)
+    const migrated: SyncConflict = conflict.id === id ? conflict : { ...conflict, id }
+    // First contact stays a setup decision, but a stale duplicate is gone and a
+    // value that converged is not asked about again. A legacy baseline is
+    // synthetic, so it cannot be settled from the base.
     if (conflict.reason === 'first-contact' || item?.legacyBaseline === true) {
-      remaining.push(conflict)
+      remaining.push(migrated)
       continue
     }
     const base = conflict.baseHash ?? item?.baseHash
-    if (base === undefined) { remaining.push(conflict); continue }
-    const localAtBase = mineHash === base || (item !== undefined && item.hash === base)
+    if (base === undefined) { remaining.push(migrated); continue }
+    const localAtBase = chosen.mineHash === base || (item !== undefined && item.hash === base)
     if (localAtBase) {
       // This side is still at the common base: the peer's value wins. The next
       // pull applies it (the item no longer has a conflict blocking it).
       continue
     }
-    if (theirsHash === base) {
+    if (chosen.theirsHash === base) {
       // The peer is still at the common base: this side's edit wins. Make the
       // observation dominate so the next push carries it instead of waiting.
       if (item !== undefined) {
@@ -331,7 +390,7 @@ function healPairConflicts(
       }
       continue
     }
-    remaining.push(conflict)
+    remaining.push(migrated)
   }
   pair.conflicts = remaining
   return counter
