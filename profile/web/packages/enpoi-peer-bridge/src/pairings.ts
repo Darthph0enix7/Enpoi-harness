@@ -221,10 +221,23 @@ export function describeCallerPairings(callers: readonly DialablePairing[]): str
  */
 export function resolveCallerPairing(document: PairingDocument, alias: string): DialablePairing {
   const callers = callerPairings(document)
-  const found = callers.find(pairing => pairing.alias === alias)
-  if (found !== undefined) return found
+  const exact = callers.find(pairing => pairing.alias === alias)
+  if (exact !== undefined) return exact
+  // Device-name targeting: an agent may name the paired device instead of the
+  // alias (`serverlocal` rather than `laptop-server`). A device name is
+  // accepted only when exactly one caller-role entry targets it, so an
+  // ambiguous name fails loud instead of picking one of N devices.
+  const needle = alias.toLowerCase()
+  const byDevice = callers.filter(pairing => pairing.peer.toLowerCase() === needle)
+  if (byDevice.length === 1) return byDevice[0]!
+  if (byDevice.length > 1) {
+    throw new PairingDocumentError(
+      `device ${JSON.stringify(alias)} is paired through ${String(byDevice.length)} aliases (${byDevice.map(pairing => pairing.alias).join(', ')}); name the alias`,
+      0,
+    )
+  }
   throw new PairingDocumentError(
-    `no caller-role pairing with alias ${JSON.stringify(alias)}; ${describeCallerPairings(callers)}`,
+    `no caller-role pairing with alias or device ${JSON.stringify(alias)}; ${describeCallerPairings(callers)}`,
     0,
   )
 }

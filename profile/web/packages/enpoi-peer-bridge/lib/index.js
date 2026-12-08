@@ -1,6 +1,7 @@
 // src/index.ts
 import Schema from "@deepseek-ai/schemastery";
 import { createHash as createHash2, randomUUID } from "node:crypto";
+import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { mkdirSync as mkdirSync2, writeFileSync } from "node:fs";
 import { dirname as dirname4, join as join3 } from "node:path";
 
@@ -250,6 +251,18 @@ var PeerClient = class {
   list(request = {}) {
     return this.rpc("list", request);
   }
+  /** List the host's Sessions this pairing may discover, newest first. */
+  sessions(request) {
+    return this.rpc("sessions", request);
+  }
+  /** Bind an existing Session to the pairing so later calls resolve to it. */
+  attach(request) {
+    return this.rpc("attach", request);
+  }
+  /** Mark or unmark one of the host's Sessions as shared. */
+  share(request) {
+    return this.rpc("share", request);
+  }
   /**
    * Read the policy-filtered chains and models one alias may select.
    * @param request - alias, participant, optional filter, cursor, and page limit.
@@ -314,6 +327,28 @@ var PeerClient = class {
   page(request, signal) {
     return this.rpc("page", request, signal);
   }
+  /** Read the one-call Session digest (debug exposure only). */
+  debugDigest(request, signal) {
+    return this.rpc("debugDigest", request, signal);
+  }
+  /** Read what the model was last sent; bodies only on a user-owned debug pair. */
+  debugSnapshot(request, signal) {
+    return this.rpc("debugSnapshot", request, signal);
+  }
+  /** Read the target's incident store (list + patterns; debug exposure only). */
+  debugDiagnostics(request) {
+    return this.rpc("debugDiagnostics", request);
+  }
+  /**
+   * Open one descendant child's own stream (debug exposure only). Shares the
+   * `peer.follow` frame contract; the caller normally reads a bounded prefix.
+   * @param request - parent target, child id, and opening window.
+   * @param signal - caller cancellation closing the socket.
+   * @returns frames exactly as the host sends them.
+   */
+  async *followDebugChild(request, signal) {
+    yield* this.followOnce(request, signal, "peer/debugFollowChild");
+  }
   /**
    * Cheap reachability probe: one bounded `peer.state` read.
    *
@@ -342,7 +377,7 @@ var PeerClient = class {
    * @param signal - caller cancellation closing the socket.
    * @returns frames exactly as the host sends them.
    */
-  async *followOnce(request, signal) {
+  async *followOnce(request, signal, endpoint = "peer/follow") {
     if (signal.aborted) return;
     if (this.options.seal !== void 0 && isPlainNonLoopback(this.endpoint)) {
       throw new PeerBridgeError("peer/follow-unsealed-lan", "peer/follow is refused on an unsealed plain-HTTP LAN pair; use Tailscale/HTTPS", this.endpoint);
@@ -390,7 +425,7 @@ var PeerClient = class {
       clearTimeout(openTimer);
       if (isClosed()) return;
       try {
-        socket.send(JSON.stringify({ type: "open", streamId, endpoint: "peer/follow", payload: { args: { request } } }));
+        socket.send(JSON.stringify({ type: "open", streamId, endpoint, payload: { args: { request } } }));
         opened = true;
       } catch {
         onAbort();
@@ -777,74 +812,6 @@ function delay(ms, signal) {
   });
 }
 
-// src/follow.ts
-var DEFAULT_SETTLE_QUIET_MS = 2e3;
-function isPeerSessionSettled(state) {
-  if (state === void 0 || state.terminal === void 0) return false;
-  if ((state.pendingAskCount ?? 0) > 0) return false;
-  if ((state.activeDescendants ?? 0) > 0) return false;
-  if (state.descendantsExact === false) return false;
-  return state.latch === void 0 || state.latch === "unknown" || state.latch === "idle";
-}
-function recordRpcId(record) {
-  if (record.type !== "user/message") return void 0;
-  const source = field(record.data, "source");
-  const rpcId = field(source, "rpcId");
-  return typeof rpcId === "string" ? rpcId : void 0;
-}
-var PEER_PROMPT_RPC_PREFIX = "peer.prompt:";
-function recordPromptRequestId(record) {
-  const raw = recordRpcId(record);
-  if (raw === void 0) return void 0;
-  if (!raw.startsWith(PEER_PROMPT_RPC_PREFIX)) return raw;
-  const rest = raw.slice(PEER_PROMPT_RPC_PREFIX.length);
-  if (!rest.startsWith('"')) return raw;
-  const separator = rest.indexOf('":');
-  if (separator < 0) return raw;
-  const requestId = rest.slice(separator + 2);
-  return requestId === "" ? void 0 : requestId;
-}
-function recordTurn(record) {
-  const turn = field(record.data, "turn");
-  return typeof turn === "number" && Number.isFinite(turn) ? turn : void 0;
-}
-function recordTerminal(record) {
-  if (record.type !== "turn/end") return void 0;
-  const turn = recordTurn(record);
-  if (turn === void 0) return void 0;
-  const reason = field(record.data, "reason");
-  const kind = field(reason, "kind");
-  const error = field(reason, "error");
-  return {
-    turn,
-    reason: typeof kind === "string" ? kind : "unknown",
-    ...error === void 0 ? {} : { error }
-  };
-}
-function recordAssistantText(record) {
-  if (record.type !== "assistant/message") return "";
-  const message = field(record.data, "message");
-  return contentText(field(message, "content"));
-}
-function contentText(content) {
-  if (!Array.isArray(content)) return "";
-  const parts = [];
-  for (const block of content) {
-    const text = field(block, "text");
-    if (field(block, "type") === "text" && typeof text === "string") parts.push(text);
-  }
-  return parts.join("\n");
-}
-function recordSourceKind(record) {
-  if (record.type !== "user/message") return void 0;
-  const kind = field(field(record.data, "source"), "kind");
-  return typeof kind === "string" ? kind : void 0;
-}
-function field(value, key) {
-  if (typeof value !== "object" || value === null) return void 0;
-  return value[key];
-}
-
 // src/pairings.ts
 import { readFileSync as readFileSync2, readdirSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
@@ -935,10 +902,19 @@ function describeCallerPairings(callers) {
 }
 function resolveCallerPairing(document, alias) {
   const callers = callerPairings(document);
-  const found = callers.find((pairing) => pairing.alias === alias);
-  if (found !== void 0) return found;
+  const exact = callers.find((pairing) => pairing.alias === alias);
+  if (exact !== void 0) return exact;
+  const needle = alias.toLowerCase();
+  const byDevice = callers.filter((pairing) => pairing.peer.toLowerCase() === needle);
+  if (byDevice.length === 1) return byDevice[0];
+  if (byDevice.length > 1) {
+    throw new PairingDocumentError(
+      `device ${JSON.stringify(alias)} is paired through ${String(byDevice.length)} aliases (${byDevice.map((pairing) => pairing.alias).join(", ")}); name the alias`,
+      0
+    );
+  }
   throw new PairingDocumentError(
-    `no caller-role pairing with alias ${JSON.stringify(alias)}; ${describeCallerPairings(callers)}`,
+    `no caller-role pairing with alias or device ${JSON.stringify(alias)}; ${describeCallerPairings(callers)}`,
     0
   );
 }
@@ -1200,6 +1176,387 @@ function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// src/debug-tools.ts
+var WHAT = ["digest", "snapshot", "diagnostics", "child"];
+var CHILD_EVENT_LIMIT = 40;
+var CHILD_DEADLINE_MS = 8e3;
+var PREVIEW_CHARS = 300;
+var DESCRIPTION = [
+  "Debug a paired device's session (doc 69 \xA79.1 debug exposure only). `what`:",
+  "'digest' returns the execution latch, model/chain, recent tool calls (with sizes), injection index,",
+  "subagent tree, failures, usage, and compaction; 'snapshot' returns what the model was last sent",
+  "(bodies only when includeBodies AND the pair is user-owned, redacted always); 'diagnostics' returns the",
+  "target incident store (list + patterns); 'child' follows a descendant subagent's own stream and returns",
+  "a bounded prefix. A non-debug pair is refused with a structured peer/forbidden reason=exposure. Read-only."
+].join(" ");
+function registerPeerDebugTool(ctx, config, deps = {}) {
+  const pairingsPath = config.pairingsPath ?? defaultPairingsPath();
+  ctx.tools.register({
+    name: "peer_debug",
+    description: DESCRIPTION,
+    parameters: {
+      type: "object",
+      properties: {
+        alias: { type: "string", description: "Pairing alias from the caller-role entries in the pairings document." },
+        what: { type: "string", enum: [...WHAT], description: "Which debug read to perform (default digest)." },
+        sessionId: { type: "string", description: "Session to inspect; defaults to the alias binding / pinned remoteSessionId." },
+        childId: { type: "string", description: "Required with what='child': the descendant subagent Session id to follow." },
+        recentTools: { type: "number", description: "Digest recent tool calls (0..50, default 10)." },
+        includeBodies: { type: "boolean", description: "HEAVY + SECRET-BEARING: request the captured system prompt/tool schemas/message bodies. Only honored on a user-owned debug pair; redacted always." },
+        since: { type: "number", description: "Diagnostics: only incidents at or after this epoch-ms." },
+        limit: { type: "number", description: "Diagnostics: max rows (1..500, default 50)." },
+        maxMessages: { type: "number", description: "Child stream: opening message window." }
+      },
+      required: ["alias"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          alias: { type: "string" },
+          device: { type: "string" },
+          what: { type: "string" },
+          note: { type: "string" },
+          error: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              code: { type: "string" },
+              message: { type: "string" },
+              endpoint: { type: "string" },
+              hint: { type: "string" }
+            },
+            required: ["code", "message"]
+          },
+          digest: { type: "object", additionalProperties: true },
+          snapshot: { type: "object", additionalProperties: true },
+          diagnostics: { type: "object", additionalProperties: true },
+          child: { type: "object", additionalProperties: true }
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => [{ type: "text", text: renderPeerDebug(value) }]
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow(args);
+      const alias = typeof request.alias === "string" && request.alias !== "" ? request.alias : void 0;
+      if (alias === void 0) return badRequest("alias must be a non-empty string");
+      const what = WHAT.includes(String(request.what)) ? request.what : "digest";
+      let entry;
+      try {
+        entry = loadCallerPairing(pairingsPath, alias);
+      } catch (error) {
+        return failureFrom(error, "");
+      }
+      const { pairing } = entry;
+      const client = makeClient(pairing, config, deps);
+      const sessionId = typeof request.sessionId === "string" && request.sessionId !== "" ? request.sessionId : void 0;
+      const target = sessionId !== void 0 ? { kind: "session", sessionId } : pairing.remoteSessionId !== void 0 ? { kind: "session", sessionId: pairing.remoteSessionId } : { kind: "alias", alias };
+      try {
+        if (what === "digest") {
+          const value = await client.debugDigest({
+            target,
+            ...typeof request.recentTools === "number" ? { recentTools: request.recentTools } : {}
+          });
+          return { ok: true, alias, device: pairing.peer, what, note: "", digest: compactDigest(value.digest) };
+        }
+        if (what === "snapshot") {
+          const value = await client.debugSnapshot({ target, includeBodies: request.includeBodies === true });
+          return {
+            ok: true,
+            alias,
+            device: pairing.peer,
+            what,
+            note: value.bodiesPolicy === "included" ? "bodies included: secret-bearing; do not echo credentials" : value.bodiesPolicy === "forbidden" ? "bodies refused: includeBodies only applies to a user-owned debug pair" : "snapshot bodies excluded",
+            snapshot: value.snapshot
+          };
+        }
+        if (what === "diagnostics") {
+          const value = await client.debugDiagnostics({
+            alias,
+            ...typeof request.since === "number" ? { since: request.since } : {},
+            ...typeof request.limit === "number" ? { limit: request.limit } : {}
+          });
+          return {
+            ok: true,
+            alias,
+            device: pairing.peer,
+            what,
+            note: "",
+            diagnostics: { generatedAt: value.generatedAt, incidents: value.incidents, patterns: value.patterns }
+          };
+        }
+        const childId = typeof request.childId === "string" && request.childId !== "" ? request.childId : void 0;
+        if (childId === void 0) return badRequest("what=child requires childId");
+        const child = await readChildPrefix(client, {
+          target,
+          childId,
+          ...typeof request.maxMessages === "number" ? { maxMessages: request.maxMessages } : {}
+        });
+        return { ok: true, alias, device: pairing.peer, what, note: "", child };
+      } catch (error) {
+        return failureFrom(error, pairing.endpoint);
+      }
+    }
+  });
+}
+async function readChildPrefix(client, request) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CHILD_DEADLINE_MS);
+  const events = [];
+  let cursor = 0;
+  let terminal = "prefix-limit";
+  let targetSessionId = request.childId;
+  try {
+    for await (const frame of client.followDebugChild(request, controller.signal)) {
+      if (frame.type === "snapshot") {
+        targetSessionId = frame.target.sessionId;
+        cursor = frame.cursor;
+        for (const record of frame.records) events.push(compactEvent(record));
+      } else if (frame.type === "event") {
+        cursor = frame.cursor;
+        events.push(compactEvent(frame.record));
+      } else if (frame.type === "end") {
+        terminal = `end:${frame.reason}`;
+        break;
+      } else if (frame.type === "gap") {
+        terminal = `gap:${frame.reason}`;
+        break;
+      } else if (frame.type === "assistant-stream") {
+        continue;
+      }
+      if (events.length >= CHILD_EVENT_LIMIT) break;
+    }
+  } catch (error) {
+    if (controller.signal.aborted) terminal = "deadline";
+    else throw error;
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+  return {
+    childId: request.childId,
+    sessionId: targetSessionId,
+    cursor,
+    terminal,
+    events: events.slice(0, CHILD_EVENT_LIMIT),
+    eventCount: events.length,
+    truncated: events.length >= CHILD_EVENT_LIMIT
+  };
+}
+function compactEvent(record) {
+  return {
+    seq: record.seq,
+    time: record.time,
+    type: record.type,
+    dataPreview: preview(typeof record.data === "string" ? record.data : JSON.stringify(record.data))
+  };
+}
+function compactDigest(digest) {
+  const state = digest["state"];
+  const model = digest["model"];
+  const toolCalls = Array.isArray(digest["recentToolCalls"]) ? digest["recentToolCalls"] : [];
+  const subagents = Array.isArray(digest["subagentTree"]) ? digest["subagentTree"] : [];
+  const injections = Array.isArray(digest["injectionIndex"]) ? digest["injectionIndex"] : [];
+  const failures = Array.isArray(digest["recentFailures"]) ? digest["recentFailures"] : [];
+  return {
+    latch: state?.["latch"] ?? digest["latch"] ?? "unknown",
+    since: state?.["since"],
+    activeDescendants: state?.["activeDescendants"],
+    descendantsExact: state?.["descendantsExact"],
+    model: model === void 0 ? void 0 : `${model.provider ?? "?"}/${model.model ?? "?"}${model.chain === void 0 ? "" : ` (${model.chain})`}`,
+    lastTurnEnd: state?.["lastTurnEnd"] ?? void 0,
+    lastParticipantAction: digest["lastParticipantAction"] ?? void 0,
+    pendingInteractions: digest["pendingInteractions"] ?? [],
+    recentFailures: failures.slice(0, 5).map((row) => ({
+      provider: row["provider"],
+      model: row["model"],
+      code: row["code"],
+      message: preview(row["message"])
+    })),
+    recentToolCalls: toolCalls.slice(0, 10).map((row) => ({
+      tool: row["tool"],
+      status: row["status"],
+      argumentChars: row["argumentChars"],
+      resultChars: row["resultChars"],
+      argumentPreview: preview(row["argumentPreview"]),
+      resultPreview: preview(row["resultPreview"])
+    })),
+    injectionIndex: injections.slice(0, 15).map((row) => ({ kind: row["kind"], label: row["label"], chars: row["chars"], seq: row["seq"] })),
+    subagentTree: subagents.slice(0, 20).map((row) => ({
+      childSessionId: row["childSessionId"],
+      mode: row["mode"],
+      quiet: row["quiet"],
+      status: row["status"],
+      preset: row["preset"],
+      queryPreview: preview(row["queryPreview"])
+    })),
+    usage: digest["usage"],
+    compaction: digest["compaction"]
+  };
+}
+function renderPeerDebug(value) {
+  const result = value;
+  if (result.ok !== true) {
+    return `peer_debug FAILED ${result.error?.code ?? "unknown"}: ${result.error?.message ?? "no detail"}`;
+  }
+  const lines = [`peer_debug ${String(result.alias)} (${String(result.what)}) \u2192 ${String(result.device ?? "")}`];
+  if (result.note !== void 0 && result.note !== "") lines.push(`  ${result.note}`);
+  if (result.digest !== void 0 && result.digest !== null) {
+    const d = result.digest;
+    lines.push(`  latch=${String(d.latch)} descendants=${String(d.activeDescendants)}${d.descendantsExact === false ? " (inexact)" : ""} model=${String(d.model ?? "?")}`);
+    const tools = d.recentToolCalls ?? [];
+    lines.push(`  recent tools (${String(tools.length)})`);
+    for (const tool of tools) {
+      lines.push(`    \xB7 ${String(tool.tool)} ${String(tool.status)} args=${String(tool.argumentChars ?? "?")} result=${String(tool.resultChars ?? "?")}`);
+    }
+    const subs = d.subagentTree ?? [];
+    lines.push(`  subagents (${String(subs.length)})`);
+    for (const sub of subs) {
+      lines.push(`    \xB7 ${String(sub.childSessionId)} ${String(sub.mode)} ${String(sub.status)}${sub.preset === void 0 ? "" : ` preset=${String(sub.preset)}`}`);
+    }
+    const failures = d.recentFailures ?? [];
+    if (failures.length > 0) {
+      lines.push(`  recent failures (${String(failures.length)})`);
+      for (const failure of failures) lines.push(`    \xB7 ${String(failure.provider)}/${String(failure.model)} ${String(failure.code)}: ${String(failure.message)}`);
+    }
+    if (d.usage !== void 0) lines.push(`  usage=${JSON.stringify(d.usage)}`);
+    if (d.compaction !== void 0) lines.push(`  compaction=${JSON.stringify(d.compaction)}`);
+  }
+  if (result.snapshot !== void 0 && result.snapshot !== null) {
+    const s = result.snapshot;
+    lines.push(`  snapshot ${String(s.provider ?? "?")}/${String(s.model ?? "?")} bodies=${String(s.bodiesIncluded ?? false)} tools=${Array.isArray(s.tools) ? String(s.tools.length) : "?"} messages=${Array.isArray(s.messages) ? String(s.messages.length) : "?"}`);
+  }
+  if (result.diagnostics !== void 0 && result.diagnostics !== null) {
+    const incidents = result.diagnostics.incidents;
+    const patterns = result.diagnostics.patterns;
+    lines.push(`  diagnostics incidents=${String(incidents?.items?.length ?? 0)} patterns=${String(patterns?.items?.length ?? 0)}`);
+  }
+  if (result.child !== void 0 && result.child !== null) {
+    const c = result.child;
+    lines.push(`  child ${String(c.childId)} cursor=${String(c.cursor)} events=${String(c.eventCount)} terminal=${String(c.terminal)}`);
+    for (const event of c.events ?? []) {
+      lines.push(`    \xB7 #${String(event.seq)} ${String(event.type)} ${String(event.dataPreview ?? "")}`);
+    }
+  }
+  return lines.join("\n");
+}
+function narrow(args) {
+  return typeof args === "object" && args !== null ? args : {};
+}
+function preview(value) {
+  if (typeof value !== "string" || value === "") return void 0;
+  const text = value.replaceAll(/\s+/gu, " ").trim();
+  if (text === "") return void 0;
+  return text.length <= PREVIEW_CHARS ? text : `${text.slice(0, PREVIEW_CHARS - 1)}\u2026`;
+}
+function badRequest(message) {
+  return { ok: false, error: { code: "gateway/bad-request", message } };
+}
+function failureFrom(error, endpoint) {
+  if (error instanceof PeerBridgeError) {
+    return {
+      ok: false,
+      error: {
+        code: error.code,
+        message: error.code === "peer/target-unreachable" ? `REMOTE TARGET UNREACHABLE: ${error.endpoint}` : error.message,
+        endpoint: error.endpoint,
+        ...error.code === "peer/forbidden" && error.details.reason === "exposure" ? { hint: "the pairing exposure is answer-only; ask the owner to set exposure: debug" } : {}
+      }
+    };
+  }
+  const code = error?.code;
+  return {
+    ok: false,
+    error: { code: typeof code === "string" ? code : "gateway/internal", message: error instanceof Error ? error.message : String(error), endpoint }
+  };
+}
+function makeClient(pairing, config, deps) {
+  const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
+  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
+  return new PeerClient({
+    endpoint: pairing.endpoint,
+    ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
+    device: config.device ?? pairing.peer,
+    headers,
+    ...seal === void 0 ? {} : { seal },
+    ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
+    ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
+    ...deps.webSocket === void 0 ? {} : { webSocket: deps.webSocket }
+  });
+}
+
+// src/follow.ts
+var DEFAULT_SETTLE_QUIET_MS = 2e3;
+function isPeerSessionSettled(state) {
+  if (state === void 0 || state.terminal === void 0) return false;
+  if ((state.pendingAskCount ?? 0) > 0) return false;
+  if ((state.activeDescendants ?? 0) > 0) return false;
+  if (state.descendantsExact === false) return false;
+  return state.latch === void 0 || state.latch === "unknown" || state.latch === "idle";
+}
+function recordRpcId(record) {
+  if (record.type !== "user/message") return void 0;
+  const source = field(record.data, "source");
+  const rpcId = field(source, "rpcId");
+  return typeof rpcId === "string" ? rpcId : void 0;
+}
+var PEER_PROMPT_RPC_PREFIX = "peer.prompt:";
+function recordPromptRequestId(record) {
+  const raw = recordRpcId(record);
+  if (raw === void 0) return void 0;
+  if (!raw.startsWith(PEER_PROMPT_RPC_PREFIX)) return raw;
+  const rest = raw.slice(PEER_PROMPT_RPC_PREFIX.length);
+  if (!rest.startsWith('"')) return raw;
+  const separator = rest.indexOf('":');
+  if (separator < 0) return raw;
+  const requestId = rest.slice(separator + 2);
+  return requestId === "" ? void 0 : requestId;
+}
+function recordTurn(record) {
+  const turn = field(record.data, "turn");
+  return typeof turn === "number" && Number.isFinite(turn) ? turn : void 0;
+}
+function recordTerminal(record) {
+  if (record.type !== "turn/end") return void 0;
+  const turn = recordTurn(record);
+  if (turn === void 0) return void 0;
+  const reason = field(record.data, "reason");
+  const kind = field(reason, "kind");
+  const error = field(reason, "error");
+  return {
+    turn,
+    reason: typeof kind === "string" ? kind : "unknown",
+    ...error === void 0 ? {} : { error }
+  };
+}
+function recordAssistantText(record) {
+  if (record.type !== "assistant/message") return "";
+  const message = field(record.data, "message");
+  return contentText(field(message, "content"));
+}
+function contentText(content) {
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  for (const block of content) {
+    const text = field(block, "text");
+    if (field(block, "type") === "text" && typeof text === "string") parts.push(text);
+  }
+  return parts.join("\n");
+}
+function recordSourceKind(record) {
+  if (record.type !== "user/message") return void 0;
+  const kind = field(field(record.data, "source"), "kind");
+  return typeof kind === "string" ? kind : void 0;
+}
+function field(value, key) {
+  if (typeof value !== "object" || value === null) return void 0;
+  return value[key];
+}
+
 // src/remote-exec-tools.ts
 var ERROR_SCHEMA = {
   type: "object",
@@ -1211,7 +1568,7 @@ var ERROR_SCHEMA = {
   },
   required: ["code", "message"]
 };
-function makeClient(config, alias, deps) {
+function makeClient2(config, alias, deps) {
   const { pairing } = loadCallerPairing(config.pairingsPath, alias);
   const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
   const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
@@ -1227,17 +1584,17 @@ function makeClient(config, alias, deps) {
   });
   return { client, pairing };
 }
-function narrow(args) {
+function narrow2(args) {
   return typeof args === "object" && args !== null && !Array.isArray(args) ? args : {};
 }
 function requireAlias(value) {
   if (typeof value !== "string" || value.length === 0) throw new Error("device must be a non-empty pairing alias");
   return value;
 }
-function badRequest(message) {
+function badRequest2(message) {
   return { ok: false, error: { code: "gateway/bad-request", message } };
 }
-function failureFrom(error, endpoint) {
+function failureFrom2(error, endpoint) {
   if (error instanceof PeerBridgeError) {
     return { ok: false, error: { code: error.code, message: error.message, endpoint: error.endpoint } };
   }
@@ -1305,10 +1662,10 @@ ${result.stderr}`);
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow(args);
+      const request = narrow2(args);
       try {
         const alias = requireAlias(request.device);
-        const { client } = makeClient(config, alias, deps);
+        const { client } = makeClient2(config, alias, deps);
         const value = await client.callNamespace("peer.exec", "exec", {
           command: typeof request.command === "string" ? request.command : "",
           ...textField(request.cwd) === void 0 ? {} : { cwd: textField(request.cwd) },
@@ -1327,7 +1684,7 @@ ${result.stderr}`);
           cancelled: value.cancelled
         };
       } catch (error) {
-        return failureFrom(error, aliasSafe(request.device));
+        return failureFrom2(error, aliasSafe(request.device));
       }
     }
   });
@@ -1376,10 +1733,10 @@ ${result.content ?? ""}` }];
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow(args);
+      const request = narrow2(args);
       try {
         const alias = requireAlias(request.device);
-        const { client } = makeClient(config, alias, deps);
+        const { client } = makeClient2(config, alias, deps);
         const value = await client.callNamespace("peer.exec", "fsRead", {
           path: typeof request.path === "string" ? request.path : "",
           ...numberField(request.offset) === void 0 ? {} : { offset: numberField(request.offset) },
@@ -1388,7 +1745,7 @@ ${result.content ?? ""}` }];
         });
         return { ok: true, device: alias, path: request.path, ...value };
       } catch (error) {
-        return failureFrom(error, aliasSafe(request.device));
+        return failureFrom2(error, aliasSafe(request.device));
       }
     }
   });
@@ -1434,13 +1791,13 @@ ${result.content ?? ""}` }];
     },
     isConcurrencySafe: () => false,
     async execute(args) {
-      const request = narrow(args);
+      const request = narrow2(args);
       const content = textField(request.content);
       const base64 = textField(request.base64);
-      if (content === void 0 === (base64 === void 0)) return badRequest("exactly one of content or base64 is required");
+      if (content === void 0 === (base64 === void 0)) return badRequest2("exactly one of content or base64 is required");
       try {
         const alias = requireAlias(request.device);
-        const { client } = makeClient(config, alias, deps);
+        const { client } = makeClient2(config, alias, deps);
         const value = await client.callNamespace("peer.exec", "fsWrite", {
           path: typeof request.path === "string" ? request.path : "",
           ...content === void 0 ? {} : { content },
@@ -1450,7 +1807,7 @@ ${result.content ?? ""}` }];
         });
         return { ok: true, device: alias, path: request.path, ...value };
       } catch (error) {
-        return failureFrom(error, aliasSafe(request.device));
+        return failureFrom2(error, aliasSafe(request.device));
       }
     }
   });
@@ -1508,10 +1865,10 @@ ${result.content ?? ""}` }];
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow(args);
+      const request = narrow2(args);
       try {
         const alias = requireAlias(request.device);
-        const { client } = makeClient(config, alias, deps);
+        const { client } = makeClient2(config, alias, deps);
         const value = await client.callNamespace("peer.exec", "fsList", {
           path: typeof request.path === "string" ? request.path : "",
           ...numberField(request.limit) === void 0 ? {} : { limit: numberField(request.limit) },
@@ -1519,7 +1876,7 @@ ${result.content ?? ""}` }];
         });
         return { ok: true, device: alias, path: request.path, ...value };
       } catch (error) {
-        return failureFrom(error, aliasSafe(request.device));
+        return failureFrom2(error, aliasSafe(request.device));
       }
     }
   });
@@ -1560,16 +1917,16 @@ ${result.content ?? ""}` }];
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow(args);
+      const request = narrow2(args);
       try {
         const alias = requireAlias(request.device);
-        const { client } = makeClient(config, alias, deps);
+        const { client } = makeClient2(config, alias, deps);
         const value = await client.callNamespace("peer.exec", "fsStat", {
           path: typeof request.path === "string" ? request.path : ""
         });
         return { ok: true, device: alias, ...value };
       } catch (error) {
-        return failureFrom(error, aliasSafe(request.device));
+        return failureFrom2(error, aliasSafe(request.device));
       }
     }
   });
@@ -1627,10 +1984,10 @@ ${lines.join("\n")}` }];
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow(args);
+      const request = narrow2(args);
       try {
         const alias = requireAlias(request.device);
-        const { client } = makeClient(config, alias, deps);
+        const { client } = makeClient2(config, alias, deps);
         const value = await client.callNamespace("peer.exec", "fsGrep", {
           pattern: typeof request.pattern === "string" ? request.pattern : "",
           ...textField(request.cwd) === void 0 ? {} : { cwd: textField(request.cwd) },
@@ -1641,7 +1998,7 @@ ${lines.join("\n")}` }];
         });
         return { ok: true, device: alias, ...value };
       } catch (error) {
-        return failureFrom(error, aliasSafe(request.device));
+        return failureFrom2(error, aliasSafe(request.device));
       }
     }
   });
@@ -1702,14 +2059,14 @@ ${lines.join("\n")}` }];
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow(args);
+      const request = narrow2(args);
       try {
         const alias = requireAlias(request.device);
-        const { client } = makeClient(config, alias, deps);
+        const { client } = makeClient2(config, alias, deps);
         const value = await client.callNamespace("peer.exec", "sysinfo", {});
         return { ok: true, device: alias, ...value };
       } catch (error) {
-        return failureFrom(error, aliasSafe(request.device));
+        return failureFrom2(error, aliasSafe(request.device));
       }
     }
   });
@@ -1766,6 +2123,16 @@ function registerTools(ctx, config, deps = {}) {
   const settleMs = config.settleMs ?? DEFAULT_SETTLE_QUIET_MS;
   const probeIntervalMs = config.probeIntervalMs ?? DEFAULT_PROBE_INTERVAL_MS;
   const remoteApprovals = config.remoteApprovals ?? true;
+  const dispatches = /* @__PURE__ */ new Map();
+  const rememberDispatch = (record) => {
+    dispatches.set(record.handle, record);
+    if (dispatches.size <= 50) return;
+    for (const [handle, candidate] of dispatches) {
+      if (candidate.status === "running") continue;
+      dispatches.delete(handle);
+      if (dispatches.size <= 50) break;
+    }
+  };
   const effectiveDeps = {
     ...deps,
     onWarning: deps.onWarning ?? ((hole) => {
@@ -1775,6 +2142,7 @@ function registerTools(ctx, config, deps = {}) {
       ctx.logger?.warn?.(`enpoi-peer-bridge: ${message}`);
     })
   };
+  registerPeerDebugTool(ctx, config, deps);
   registerRemoteExecTools(ctx, {
     pairingsPath,
     ...config.device === void 0 ? {} : { device: config.device },
@@ -1839,10 +2207,10 @@ function registerTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow2(args);
+      const request = narrow3(args);
       const alias = requireAlias2(request.alias);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
-      const client = makeClient2(pairing, config, document.device, effectiveDeps);
+      const client = makeClient3(pairing, config, document.device, effectiveDeps);
       try {
         const handshake = await client.handshake();
         warnAskCapabilities(handshake, effectiveDeps, ["stop-intent"]);
@@ -1884,22 +2252,30 @@ function registerTools(ctx, config, deps = {}) {
           note: bound ? "" : "alias is not bound to a session and the pairing pins no remoteSessionId \u2014 peer_ask creates one when the host pairing has a create block"
         };
       } catch (error) {
-        return failureFrom2(error, pairing.endpoint);
+        return failureFrom3(error, pairing.endpoint);
       }
     }
   });
   ctx.tools.register({
     name: "peer_sessions",
     description: [
-      "List paired peer sessions: for every caller-role pairing in the local document, the bound remote",
-      "session id (the local remoteSessionId pin or the session the host reports), the latch summary, and",
-      "last activity. Use it to discover which session an alias currently addresses before peer_ask or",
-      "peer_asks. Read-only; an unreachable host appears as that row's error."
+      "List remote sessions on paired devices. Target any paired device by its alias OR its device name",
+      '(e.g. "serverlocal"); with no target it walks every caller-role pairing (N devices). On hosts that',
+      "advertise session-discovery this returns the host's own sessions the pairing is allowed to see \u2014",
+      "human UI sessions included, with title, agent preset, model, cwd/workspace, running state, last",
+      "activity, and observed participants \u2014 filtered by `query` and paginated with `cursor`/`limit`.",
+      "Call peer_ask with sessionId to attach and prompt one of these. On older hosts it falls back to the",
+      "bound-session listing (alias plus pinned/remoteSessionId). Read-only; an unreachable host is that",
+      "device's row error."
     ].join(" "),
     parameters: {
       type: "object",
       properties: {
-        alias: { type: "string", description: "Limit the listing to one caller-role pairing alias." }
+        device: { type: "string", description: "Pairing alias OR device name to list. Omit to list every paired device." },
+        alias: { type: "string", description: "Alias form of `device` (kept for compatibility)." },
+        query: { type: "string", description: "Case-insensitive filter over title, cwd, workspace, preset, and session id." },
+        cursor: { type: "string", description: "Continuation cursor from a prior page (single-device listing)." },
+        limit: { type: "number", description: "Rows for this page (default host page size)." }
       },
       required: []
     },
@@ -1910,6 +2286,8 @@ function registerTools(ctx, config, deps = {}) {
         properties: {
           ok: { type: "boolean" },
           device: { type: "string" },
+          access: { type: "string" },
+          nextCursor: { type: "string" },
           sessions: {
             type: "array",
             items: {
@@ -1919,11 +2297,20 @@ function registerTools(ctx, config, deps = {}) {
                 alias: { type: "string" },
                 peer: { type: "string" },
                 endpoint: { type: "string" },
+                sessionId: { type: "string" },
                 remoteSessionId: { type: "string" },
                 exposure: { type: "string" },
+                title: { type: "string" },
+                agentPreset: { type: "string" },
+                model: { type: "string" },
+                cwd: { type: "string" },
+                workspace: { type: "string" },
+                running: { type: "boolean" },
                 bound: { type: "boolean" },
+                shared: { type: "boolean" },
                 latch: { type: "string" },
                 lastActivity: { type: "string" },
+                participants: { type: "array", items: { type: "string" } },
                 summary: { type: "string" },
                 error: failureSchema()
               },
@@ -1939,55 +2326,121 @@ function registerTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow2(args);
-      const filter = typeof request.alias === "string" && request.alias !== "" ? request.alias : void 0;
+      const request = narrow3(args);
+      const filterRaw = typeof request.device === "string" && request.device !== "" ? request.device : typeof request.alias === "string" && request.alias !== "" ? request.alias : void 0;
+      const query = typeof request.query === "string" && request.query.trim() !== "" ? request.query.trim() : void 0;
+      const cursor = typeof request.cursor === "string" && request.cursor !== "" ? request.cursor : void 0;
+      const limit = typeof request.limit === "number" && Number.isSafeInteger(request.limit) && request.limit > 0 ? request.limit : void 0;
       let document;
       try {
         document = readPairingDocument(pairingsPath);
       } catch (error) {
-        return { ok: false, device: "", sessions: [], error: badRequest2(errorText(error)).error };
+        return { ok: false, device: "", sessions: [], error: badRequest3(errorText(error)).error };
       }
       const callers = callerPairings(document);
-      const dialable = callers.filter((pairing) => filter === void 0 || pairing.alias === filter);
+      let dialable;
+      if (filterRaw !== void 0) {
+        try {
+          dialable = [resolveEntry(pairingsPath, filterRaw).pairing];
+        } catch (error) {
+          return { ok: false, device: document.device, sessions: [], error: badRequest3(errorText(error)).error };
+        }
+      } else {
+        dialable = callers;
+      }
       if (dialable.length === 0) {
         return {
           ok: false,
           device: document.device,
           sessions: [],
-          error: badRequest2(filter === void 0 ? "no caller-role pairings in the pairing document" : `no caller-role pairing with alias ${JSON.stringify(filter)}; ${describeCallerPairings(callers)}`).error
+          error: badRequest3("no caller-role pairings in the pairing document").error
         };
       }
       const sessions = [];
+      let access;
+      let nextCursor;
       for (const pairing of dialable) {
         const base = {
           alias: pairing.alias,
           peer: pairing.peer,
           endpoint: pairing.endpoint,
-          remoteSessionId: pairing.remoteSessionId ?? "",
           exposure: pairing.exposure ?? ""
         };
         try {
-          const listed = await makeClient2(pairing, config, document.device, effectiveDeps).list({});
-          const entry = listed.pairings.find((candidate) => candidate.alias === pairing.alias);
-          sessions.push({
-            ...base,
-            remoteSessionId: pairing.remoteSessionId ?? entry?.sessionId ?? "",
-            exposure: entry?.exposure ?? base.exposure,
-            bound: entry?.bound ?? false,
-            ...entry?.latch === void 0 ? {} : { latch: entry.latch },
-            ...entry?.lastActivity === void 0 ? {} : { lastActivity: new Date(entry.lastActivity).toISOString() },
-            summary: entry === void 0 ? "the host lists no pairing under this alias" : entry.summary
-          });
+          const client = makeClient3(pairing, config, document.device, effectiveDeps);
+          const handshake = await client.handshake();
+          if (handshake.capabilities.includes("session-discovery")) {
+            const page = await client.sessions({
+              alias: pairing.alias,
+              ...query === void 0 ? {} : { query },
+              ...cursor === void 0 ? {} : { cursor },
+              ...limit === void 0 ? {} : { limit }
+            });
+            if (access === void 0) access = page.access;
+            if (dialable.length === 1 && page.nextCursor !== void 0) nextCursor = page.nextCursor;
+            if (page.sessions.length === 0) {
+              sessions.push({ ...base, sessionId: "", remoteSessionId: "", bound: false, running: false, shared: false, participants: [], summary: "no visible sessions" });
+            }
+            for (const entry of page.sessions) {
+              sessions.push({
+                ...base,
+                sessionId: entry.sessionId,
+                remoteSessionId: pairing.remoteSessionId ?? (entry.bound ? entry.sessionId : ""),
+                exposure: handshake.capabilities.includes("session-discovery") ? base.exposure : base.exposure,
+                ...entry.title === void 0 ? {} : { title: entry.title },
+                ...entry.agentPreset === void 0 ? {} : { agentPreset: entry.agentPreset },
+                ...entry.model === void 0 ? {} : { model: `${entry.model.provider}/${entry.model.model}${entry.model.chain === void 0 ? "" : ` (${entry.model.chain})`}` },
+                ...entry.cwd === void 0 ? {} : { cwd: entry.cwd },
+                ...entry.workspaceTitle === void 0 && entry.workspaceId === void 0 ? {} : { workspace: entry.workspaceTitle ?? entry.workspaceId },
+                running: entry.running,
+                bound: entry.bound,
+                shared: entry.shared,
+                ...entry.latch === void 0 ? {} : { latch: entry.latch },
+                lastActivity: new Date(entry.lastActivity).toISOString(),
+                participants: entry.participants.map((participant) => participant.name === void 0 ? participant.kind : `${participant.kind}:${participant.name}${participant.device === void 0 ? "" : `@${participant.device}`}`),
+                summary: `${entry.running ? "running" : entry.latch ?? "idle"}${entry.shared ? " \xB7 shared" : ""}${entry.bound ? " \xB7 bound" : ""}`
+              });
+            }
+          } else {
+            warnAskCapabilities(handshake, effectiveDeps, ["session-discovery"]);
+            const listed = await client.list({});
+            const entry = listed.pairings.find((candidate) => candidate.alias === pairing.alias);
+            sessions.push({
+              ...base,
+              sessionId: entry?.sessionId ?? "",
+              remoteSessionId: pairing.remoteSessionId ?? entry?.sessionId ?? "",
+              exposure: entry?.exposure ?? base.exposure,
+              bound: entry?.bound ?? false,
+              running: false,
+              shared: false,
+              participants: [],
+              ...entry?.latch === void 0 ? {} : { latch: entry.latch },
+              ...entry?.lastActivity === void 0 ? {} : { lastActivity: new Date(entry.lastActivity).toISOString() },
+              summary: entry === void 0 ? "the host lists no pairing under this alias" : entry.summary
+            });
+          }
         } catch (error) {
           sessions.push({
             ...base,
+            sessionId: "",
+            remoteSessionId: pairing.remoteSessionId ?? "",
+            running: false,
+            shared: false,
+            participants: [],
             bound: false,
             summary: "",
-            error: failureFrom2(error, pairing.endpoint).error
+            error: failureFrom3(error, pairing.endpoint).error
           });
         }
       }
-      return { ok: true, device: document.device, sessions };
+      return {
+        ok: true,
+        device: document.device,
+        ...access === void 0 ? {} : { access },
+        sessions,
+        ...nextCursor === void 0 ? {} : { nextCursor },
+        ...dialable.length > 1 && nextCursor === void 0 ? { note: "pagination cursor is per-device; target one device to page a long listing" } : {}
+      };
     }
   });
   ctx.tools.register({
@@ -2089,16 +2542,16 @@ function registerTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow2(args);
+      const request = narrow3(args);
       const alias = requireAlias2(request.alias);
       const filter = modelsFilterOf(request);
-      if (filter !== void 0 && !filter.ok) return badRequest2(filter.message);
+      if (filter !== void 0 && !filter.ok) return badRequest3(filter.message);
       const limit = positiveIntegerOf("limit", request.limit);
-      if (limit !== void 0 && !limit.ok) return badRequest2(limit.message);
+      if (limit !== void 0 && !limit.ok) return badRequest3(limit.message);
       const cursor = nonEmptyTextOf("cursor", request.cursor);
-      if (cursor !== void 0 && !cursor.ok) return badRequest2(cursor.message);
+      if (cursor !== void 0 && !cursor.ok) return badRequest3(cursor.message);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
-      const client = makeClient2(pairing, config, document.device, effectiveDeps);
+      const client = makeClient3(pairing, config, document.device, effectiveDeps);
       try {
         const handshake = await client.handshake();
         const gap = capabilityGap(handshake.capabilities, "model-discovery");
@@ -2119,7 +2572,7 @@ function registerTools(ctx, config, deps = {}) {
           selectable: value.selectableByThisAlias
         };
       } catch (error) {
-        return failureFrom2(error, pairing.endpoint);
+        return failureFrom3(error, pairing.endpoint);
       }
     }
   });
@@ -2190,14 +2643,14 @@ function registerTools(ctx, config, deps = {}) {
       render: (_args, value) => [{ type: "text", text: renderSwitch(value) }]
     },
     async execute(args) {
-      const request = narrow2(args);
+      const request = narrow3(args);
       const alias = requireAlias2(request.alias);
       const route = switchRouteOf(request);
-      if (!route.ok) return badRequest2(route.message);
+      if (!route.ok) return badRequest3(route.message);
       const requestId = nonEmptyTextOf("requestId", request.requestId);
-      if (requestId !== void 0 && !requestId.ok) return badRequest2(requestId.message);
+      if (requestId !== void 0 && !requestId.ok) return badRequest3(requestId.message);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
-      const client = makeClient2(pairing, config, document.device, effectiveDeps);
+      const client = makeClient3(pairing, config, document.device, effectiveDeps);
       const id = requestId === void 0 ? `peer-bridge-${randomUUID()}` : requestId.value;
       try {
         const handshake = await client.handshake();
@@ -2222,7 +2675,7 @@ function registerTools(ctx, config, deps = {}) {
           note: value.replayed === true ? "this switch was already applied; the result is the original one" : "the remote session will run the selected route on its next turn"
         };
       } catch (error) {
-        const failure = failureFrom2(error, pairing.endpoint);
+        const failure = failureFrom3(error, pairing.endpoint);
         return { ...failure, alias, requestId: id };
       }
     }
@@ -2247,8 +2700,17 @@ function registerTools(ctx, config, deps = {}) {
     parameters: {
       type: "object",
       properties: {
-        alias: { type: "string", description: "Pairing alias of the peer session to prompt." },
+        alias: { type: "string", description: "Pairing alias or device name of the peer session to prompt." },
         message: { type: "string", description: "The message to send (plain text); omit when resuming." },
+        sessionId: {
+          type: "string",
+          description: [
+            "Attach and prompt an EXISTING session discovered with peer_sessions instead of the alias-pinned",
+            "pinned/created session. The host enforces its sessionAccess policy and records attribution."
+          ].join(" ")
+        },
+        preset: { type: "string", description: "When this call creates a session: the agent preset to compose it with." },
+        agent: { type: "string", description: "Alias of `preset`, for callers that name an agent role." },
         waitMs: { type: "number", description: `How long to follow, in milliseconds (default ${String(waitMs)}).` },
         resume: {
           type: "string",
@@ -2313,7 +2775,7 @@ function registerTools(ctx, config, deps = {}) {
       render: (_args, value) => [{ type: "text", text: renderAsk(value) }]
     },
     async execute(args, exec) {
-      const request = narrow2(args);
+      const request = narrow3(args);
       const alias = requireAlias2(request.alias);
       const message = typeof request.message === "string" ? request.message : "";
       const resumeRaw = request.resume;
@@ -2322,8 +2784,8 @@ function registerTools(ctx, config, deps = {}) {
       }
       const resume = typeof resumeRaw === "string" ? resumeRaw : void 0;
       const requestId = nonEmptyTextOf("requestId", request.requestId);
-      if (requestId !== void 0 && !requestId.ok) return badRequest2(requestId.message);
-      if (resume !== void 0 && requestId !== void 0) return badRequest2("peer_ask takes either resume or requestId, not both");
+      if (requestId !== void 0 && !requestId.ok) return badRequest3(requestId.message);
+      if (resume !== void 0 && requestId !== void 0) return badRequest3("peer_ask takes either resume or requestId, not both");
       if (resume !== void 0 && message.trim() !== "") {
         return { ok: false, error: { code: "gateway/bad-request", message: "resume continues a followed turn; drop message (the first peer_ask already sent it)" } };
       }
@@ -2332,7 +2794,16 @@ function registerTools(ctx, config, deps = {}) {
         return { ok: false, error: { code: "gateway/bad-request", message: `peer_ask message exceeds ${String(MAX_MESSAGE_CHARS)} characters` } };
       }
       const createRouting = askCreateRoutingOf(request);
-      if (!createRouting.ok) return badRequest2(createRouting.message);
+      if (!createRouting.ok) return badRequest3(createRouting.message);
+      const sessionIdArg = nonEmptyTextOf("sessionId", request.sessionId);
+      if (sessionIdArg !== void 0 && !sessionIdArg.ok) return badRequest3(sessionIdArg.message);
+      const presetArg = nonEmptyTextOf("preset", request.preset) ?? nonEmptyTextOf("agent", request.agent);
+      if (presetArg !== void 0 && !presetArg.ok) return badRequest3(presetArg.message);
+      const sessionId = sessionIdArg?.ok === true ? sessionIdArg.value : void 0;
+      const createPreset = presetArg?.ok === true ? presetArg.value : void 0;
+      if (sessionId !== void 0 && Object.keys(createRouting.value).length > 0) {
+        return badRequest3("sessionId prompts an existing session; model/preset options apply only when creating a new one \u2014 use peer_switch_model to change its route");
+      }
       const requestedWait = typeof request.waitMs === "number" && Number.isFinite(request.waitMs) && request.waitMs > 0 ? Math.trunc(request.waitMs) : waitMs;
       return runAsk(ctx, {
         pairingsPath,
@@ -2349,6 +2820,9 @@ function registerTools(ctx, config, deps = {}) {
         ...resume === void 0 ? {} : { resume },
         ...requestId === void 0 ? {} : { requestId: requestId.value },
         ...exec.agent?.session === void 0 ? {} : { toolCallKey: JSON.stringify([exec.agent.session.id, exec.callId]) },
+        ...sessionId === void 0 ? {} : { sessionId },
+        ...createPreset === void 0 ? {} : { createPreset },
+        ...exec.agent === void 0 ? {} : { hopCount: outboundHopCountOf(exec.agent) },
         createRouting: createRouting.value,
         allowCreate: true,
         deps: effectiveDeps
@@ -2387,10 +2861,10 @@ function registerTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow2(args);
+      const request = narrow3(args);
       const alias = requireAlias2(request.alias);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
-      const client = makeClient2(pairing, config, document.device, effectiveDeps);
+      const client = makeClient3(pairing, config, document.device, effectiveDeps);
       try {
         const handshake = await client.handshake();
         if (handshake.capabilities.includes("durable-asks")) {
@@ -2413,7 +2887,7 @@ function registerTools(ctx, config, deps = {}) {
           asks: value.state.pendingAsks.map((ask) => ({ ...askPayload(ask), state: "pending" }))
         };
       } catch (error) {
-        return failureFrom2(error, pairing.endpoint);
+        return failureFrom3(error, pairing.endpoint);
       }
     }
   });
@@ -2472,7 +2946,7 @@ function registerTools(ctx, config, deps = {}) {
       render: (_args, value) => [{ type: "text", text: renderAnswer(value) }]
     },
     async execute(args) {
-      const request = narrow2(args);
+      const request = narrow3(args);
       const alias = requireAlias2(request.alias);
       const askId = typeof request.askId === "string" && request.askId !== "" ? request.askId : void 0;
       if (askId === void 0) return { ok: false, error: { code: "gateway/bad-request", message: "peer_answer needs an askId" } };
@@ -2486,20 +2960,20 @@ function registerTools(ctx, config, deps = {}) {
         };
       }
       const retry = nonEmptyTextOf("requestId", request.requestId);
-      if (retry !== void 0 && !retry.ok) return badRequest2(retry.message);
+      if (retry !== void 0 && !retry.ok) return badRequest3(retry.message);
       const outcome = request.outcome;
       const rawAnswers = Array.isArray(request.answers) ? request.answers : void 0;
       if (outcome !== void 0 && rawAnswers !== void 0) {
-        return badRequest2("peer_answer takes either outcome (approval) or answers (question), not both");
+        return badRequest3("peer_answer takes either outcome (approval) or answers (question), not both");
       }
       if (outcome === void 0 && rawAnswers === void 0) {
-        return badRequest2("peer_answer needs outcome for an approval ask or answers[] for a question ask");
+        return badRequest3("peer_answer needs outcome for an approval ask or answers[] for a question ask");
       }
       if (outcome !== void 0 && outcome !== "allowed-once" && outcome !== "rejected") {
-        return badRequest2("peer_answer outcome must be allowed-once or rejected (allowed-always is not grantable from a peer)");
+        return badRequest3("peer_answer outcome must be allowed-once or rejected (allowed-always is not grantable from a peer)");
       }
       const { pairing, document } = resolveEntry(pairingsPath, alias);
-      const client = makeClient2(pairing, config, document.device, effectiveDeps);
+      const client = makeClient3(pairing, config, document.device, effectiveDeps);
       const participant = participantOf(config, document);
       let target = targetOf(pairing);
       let answer;
@@ -2509,13 +2983,13 @@ function registerTools(ctx, config, deps = {}) {
         warnAskCapabilities(handshake, effectiveDeps, ["ask-idempotent-answer"]);
         durableAsks = handshake.capabilities.includes("durable-asks");
       } catch (error) {
-        return failureFrom2(error, pairing.endpoint);
+        return failureFrom3(error, pairing.endpoint);
       }
       if (outcome !== void 0) {
         answer = { kind: "approval", outcome };
       } else {
         const parsed = parseQuestionSelections(rawAnswers ?? []);
-        if (!parsed.ok) return badRequest2(parsed.message);
+        if (!parsed.ok) return badRequest3(parsed.message);
         let pending;
         try {
           if (durableAsks) {
@@ -2528,16 +3002,16 @@ function registerTools(ctx, config, deps = {}) {
             pending = value.state.pendingAsks.find((candidate) => candidate.askId === askId);
           }
         } catch (error) {
-          return failureFrom2(error, pairing.endpoint);
+          return failureFrom3(error, pairing.endpoint);
         }
         if (pending === void 0) {
-          return badRequest2(`no pending ask ${askId} on ${alias} \u2014 it may have settled or the session changed; re-run peer_asks`);
+          return badRequest3(`no pending ask ${askId} on ${alias} \u2014 it may have settled or the session changed; re-run peer_asks`);
         }
         if (pending.kind !== "question") {
-          return badRequest2(`ask ${askId} is an approval ask; answer it with outcome allowed-once or rejected`);
+          return badRequest3(`ask ${askId} is an approval ask; answer it with outcome allowed-once or rejected`);
         }
         const normalized = normalizeQuestionSelections(pending.questions ?? [], parsed.selections);
-        if (!normalized.ok) return badRequest2(normalized.message);
+        if (!normalized.ok) return badRequest3(normalized.message);
         answer = { kind: "question", answer: normalized.answer };
       }
       let requestId;
@@ -2575,7 +3049,7 @@ function registerTools(ctx, config, deps = {}) {
           return { ok: false, alias, askId, requestId, settled: false, confirmation: "lost", note: message, error: { code: "peer/target-unreachable", message } };
         }
         const refusal = answerRefusal(error);
-        const failure = failureFrom2(error, pairing.endpoint);
+        const failure = failureFrom3(error, pairing.endpoint);
         return {
           ok: false,
           alias,
@@ -2586,6 +3060,230 @@ function registerTools(ctx, config, deps = {}) {
           error: refusal === void 0 ? failure.error : { ...failure.error, message: refusal }
         };
       }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_dispatch",
+    description: [
+      "Start a background task on a paired device and return immediately with a handle. Creates a NEW",
+      "remote session (optionally with a chosen agent preset, model, and cwd), prompts it with `task`,",
+      "and keeps following out of band. When the remote turn settles, the result (final assistant text,",
+      "terminal status, errors, and any ask summary) is delivered back into THIS session as a notification",
+      "message, and peer_result(handle) fetches it on demand. Use peer_sessions to find an existing",
+      "session and peer_ask to prompt it synchronously instead. The alias names the pairing or the device."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias OR device name to dispatch to." },
+        alias: { type: "string", description: "Alias form of `device` (kept for compatibility)." },
+        task: { type: "string", description: "The prompt to send to the new remote session." },
+        preset: { type: "string", description: "Agent preset to compose the remote session with." },
+        agent: { type: "string", description: "Alias of `preset`." },
+        cwd: { type: "string", description: "Working directory for the new remote session (within the pairing create limit)." },
+        provider: { type: "string", description: "Provider of the route the new session starts on (with model)." },
+        model: { type: "string", description: "Model the new session starts on (with provider)." },
+        chain: { type: "string", description: "Chain id the new session starts on." },
+        reasoningEffort: { type: "string", description: "Reasoning effort for the chosen route/chain." },
+        waitMs: { type: "number", description: "Overall background wall-clock bound before the handle is reported failed." }
+      },
+      required: []
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          handle: { type: "string" },
+          alias: { type: "string" },
+          peer: { type: "string" },
+          sessionId: { type: "string" },
+          status: { type: "string" },
+          note: { type: "string" },
+          error: failureSchema()
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const record = narrow3(value);
+        return [{
+          type: "text",
+          text: record.ok === true ? `dispatched ${String(record.handle)} \u2192 ${String(record.peer)} session ${String(record.sessionId)} \xB7 the result arrives here when the turn settles (peer_result("${String(record.handle)}"))` : `peer_dispatch failed [${String(narrow3(record.error).code ?? "unknown")}]: ${String(narrow3(record.error).message ?? "")}`
+        }];
+      }
+    },
+    async execute(args, exec) {
+      const request = narrow3(args);
+      const target = typeof request.device === "string" && request.device !== "" ? request.device : typeof request.alias === "string" && request.alias !== "" ? request.alias : void 0;
+      if (target === void 0) return badRequest3("peer_dispatch needs device (alias or device name)");
+      const task = typeof request.task === "string" ? request.task : "";
+      if (task.trim() === "") return badRequest3("peer_dispatch needs a non-empty task");
+      if (task.length > MAX_MESSAGE_CHARS) return badRequest3(`task exceeds ${String(MAX_MESSAGE_CHARS)} characters`);
+      const routing = askCreateRoutingOf({ ...request, maxTotalTokens: void 0 });
+      if (!routing.ok) return badRequest3(routing.message);
+      const presetArg = nonEmptyTextOf("preset", request.preset) ?? nonEmptyTextOf("agent", request.agent);
+      if (presetArg !== void 0 && !presetArg.ok) return badRequest3(presetArg.message);
+      const cwdArg = nonEmptyTextOf("cwd", request.cwd);
+      if (cwdArg !== void 0 && !cwdArg.ok) return badRequest3(cwdArg.message);
+      const preset = presetArg?.ok === true ? presetArg.value : void 0;
+      const cwd = cwdArg?.ok === true ? cwdArg.value : void 0;
+      let resolved;
+      try {
+        resolved = resolveEntry(pairingsPath, target);
+      } catch (error) {
+        return badRequest3(errorText(error));
+      }
+      const { pairing, document } = resolved;
+      const participant = participantOf(config, document);
+      const client = makeClient3(pairing, config, document.device, effectiveDeps);
+      const handle = `dispatch-${randomUUID()}`;
+      const createRequestId = `peer-dispatch-create-${randomUUID()}`;
+      let sessionId;
+      try {
+        const handshake = await client.handshake();
+        warnAskCapabilities(handshake, effectiveDeps, ["session-create", "session-attach", "create-receipts"]);
+        const value = await client.create({
+          alias: pairing.alias,
+          participant,
+          requestId: createRequestId,
+          ...cwd === void 0 ? {} : { cwd },
+          ...preset === void 0 ? {} : { agentPreset: preset },
+          ...routing.value
+        });
+        sessionId = value.target.sessionId;
+      } catch (error) {
+        return failureFrom3(error, pairing.endpoint);
+      }
+      const controller = new AbortController();
+      const record = {
+        handle,
+        caller: exec.agent,
+        alias: pairing.alias,
+        sessionId,
+        createdAt: Date.now(),
+        status: "running",
+        notified: false
+      };
+      rememberDispatch(record);
+      const overallMs = typeof request.waitMs === "number" && Number.isFinite(request.waitMs) && request.waitMs > 0 ? Math.trunc(request.waitMs) : waitMs;
+      const hopCount = exec.agent === void 0 ? 0 : outboundHopCountOf(exec.agent);
+      const baseOptions = {
+        pairingsPath,
+        noticesPath,
+        waitMs: overallMs,
+        settleMs,
+        probeIntervalMs,
+        remoteApprovals,
+        config,
+        signal: controller.signal,
+        ...exec.agent === void 0 ? {} : { agent: exec.agent },
+        alias: pairing.alias,
+        message: task,
+        sessionId,
+        ...hopCount === 0 ? {} : { hopCount },
+        createRouting: {},
+        allowCreate: false,
+        deps: effectiveDeps
+      };
+      void (async () => {
+        const deadline = Date.now() + overallMs;
+        let result;
+        try {
+          let current = await runAsk(ctx, baseOptions);
+          while (!controller.signal.aborted && Date.now() < deadline) {
+            const shaped = narrow3(current);
+            if (shaped.status !== "waiting_approval" || typeof shaped.requestId !== "string") break;
+            await new Promise((resolve) => {
+              setTimeout(resolve, 1e3);
+            });
+            current = await runAsk(ctx, { ...baseOptions, message: "", resume: shaped.requestId });
+          }
+          result = current;
+          record.status = "settled";
+          record.settledAt = Date.now();
+          record.result = current;
+        } catch (error) {
+          record.status = "failed";
+          record.settledAt = Date.now();
+          record.error = failureFrom3(error, pairing.endpoint).error;
+        }
+        deliverDispatchNotice(record);
+      })();
+      return {
+        ok: true,
+        handle,
+        alias: pairing.alias,
+        peer: pairing.peer,
+        sessionId,
+        status: "running",
+        note: "background dispatch started; its result is delivered into this session when the remote turn settles"
+      };
+    }
+  });
+  ctx.tools.register({
+    name: "peer_result",
+    description: "Fetch the recorded outcome of a peer_dispatch handle (status, final answer, structured errors). Use after the settlement notification, or to poll a running dispatch.",
+    parameters: {
+      type: "object",
+      properties: {
+        handle: { type: "string", description: "The handle returned by peer_dispatch." }
+      },
+      required: ["handle"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          handle: { type: "string" },
+          alias: { type: "string" },
+          sessionId: { type: "string" },
+          status: { type: "string" },
+          createdAt: { type: "string" },
+          settledAt: { type: "string" },
+          answer: { type: "string" },
+          terminalState: { type: "string" },
+          result: {},
+          error: failureSchema(),
+          note: { type: "string" }
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const record = narrow3(value);
+        return [{
+          type: "text",
+          text: record.ok === true ? `peer_result ${String(record.handle)} [${String(record.status)}]${typeof record.answer === "string" && record.answer !== "" ? ` \u2014 ${record.answer}` : ""}${typeof record.note === "string" && record.note !== "" ? ` (${record.note})` : ""}` : `peer_result failed: ${String(narrow3(record.error).message ?? "")}`
+        }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow3(args);
+      const handle = typeof request.handle === "string" && request.handle !== "" ? request.handle : void 0;
+      if (handle === void 0) return badRequest3("peer_result needs a handle");
+      const record = dispatches.get(handle);
+      if (record === void 0) {
+        return { ok: false, error: { code: "peer/not-found", message: `no dispatch handle ${JSON.stringify(handle)} on this host` } };
+      }
+      const shaped = record.result === void 0 ? {} : narrow3(record.result);
+      const answer = typeof shaped.answer === "string" ? shaped.answer : "";
+      return {
+        ok: true,
+        handle,
+        alias: record.alias,
+        ...record.sessionId === void 0 ? {} : { sessionId: record.sessionId },
+        status: record.status,
+        createdAt: new Date(record.createdAt).toISOString(),
+        ...record.settledAt === void 0 ? {} : { settledAt: new Date(record.settledAt).toISOString() },
+        ...answer === "" ? {} : { answer },
+        ...typeof shaped.terminalState === "string" ? { terminalState: shaped.terminalState } : {},
+        ...record.result === void 0 ? {} : { result: record.result },
+        ...record.error === void 0 ? {} : { error: record.error },
+        note: record.status === "running" ? "remote turn still running; the result is also delivered as a notification when it settles" : ""
+      };
     }
   });
   ctx.tools.register({
@@ -2614,19 +3312,19 @@ function registerTools(ctx, config, deps = {}) {
         required: ["ok"]
       },
       render: (_args, value) => {
-        const record = narrow2(value);
+        const record = narrow3(value);
         return [{
           type: "text",
           text: record.ok === true ? `${record.cancelled === true ? "Stop requested on" : "No active turn reported on"} ${String(record.alias)} \u2014 ${String(record.note ?? "")}${record.stopIntent === void 0 ? "" : `
-${stopIntentText(record.stopIntent)}`}` : `peer_cancel failed: ${String(narrow2(record.error).message ?? "")}`
+${stopIntentText(record.stopIntent)}`}` : `peer_cancel failed: ${String(narrow3(record.error).message ?? "")}`
         }];
       }
     },
     async execute(args) {
-      const request = narrow2(args);
+      const request = narrow3(args);
       const alias = requireAlias2(request.alias);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
-      const client = makeClient2(pairing, config, document.device, effectiveDeps);
+      const client = makeClient3(pairing, config, document.device, effectiveDeps);
       try {
         const value = await client.cancel({ target: targetOf(pairing), participant: participantOf(config, document) });
         if (value.stopIntent === void 0) effectiveDeps.onCompatibilityWarning?.("peer cancel did not report stop-intent");
@@ -2652,7 +3350,7 @@ ${stopIntentText(record.stopIntent)}`}` : `peer_cancel failed: ${String(narrow2(
             };
           }
         }
-        return failureFrom2(error, pairing.endpoint);
+        return failureFrom3(error, pairing.endpoint);
       }
     }
   });
@@ -2685,7 +3383,7 @@ function lostInputReply(client, kind, alias, requestId, createRequestId, error) 
 }
 async function runAsk(ctx, options) {
   const { pairing, document } = resolveEntry(options.pairingsPath, options.alias);
-  const client = makeClient2(pairing, options.config, document.device, options.deps);
+  const client = makeClient3(pairing, options.config, document.device, options.deps);
   const participant = participantOf(options.config, document);
   const resumed = options.resume !== void 0 && options.resume !== "";
   const requestId = options.resume ?? options.requestId ?? (options.toolCallKey === void 0 ? `peer-bridge-${randomUUID()}` : `peer-bridge-${createHash2("sha256").update(options.toolCallKey).digest("hex")}`);
@@ -2697,9 +3395,18 @@ async function runAsk(ctx, options) {
     handshake = await client.handshake();
     warnAskCapabilities(handshake, options.deps, ["bounded-follow", "ask-idempotent-answer"]);
   } catch (error) {
-    return failureFrom2(error, pairing.endpoint);
+    return failureFrom3(error, pairing.endpoint);
   }
-  let requestedTarget = targetOf(pairing);
+  let requestedTarget = options.sessionId === void 0 ? targetOf(pairing) : { kind: "session", sessionId: options.sessionId };
+  if (options.sessionId !== void 0 && !resumed) {
+    warnAskCapabilities(handshake, options.deps, ["session-attach"]);
+    try {
+      await client.attach({ alias: pairing.alias, participant, sessionId: options.sessionId });
+    } catch (error) {
+      return failureFrom3(error, pairing.endpoint);
+    }
+  }
+  const hopCount = options.hopCount;
   let baseline;
   const createOrReplay = async () => {
     createAttempted = true;
@@ -2712,12 +3419,13 @@ async function runAsk(ctx, options) {
       ...routing.provider !== void 0 || routing.chain !== void 0 ? ["model-routing-at-create"] : [],
       ...routing.maxTotalTokens === void 0 ? [] : ["token-ceiling"]
     ]);
+    const preset = options.createPreset ?? (typeof defaults.agentPreset === "string" ? defaults.agentPreset : void 0);
     const value = await client.create({
       alias: pairing.alias,
       participant,
       requestId: createRequestId,
       ...typeof defaults.cwd === "string" ? { cwd: defaults.cwd } : {},
-      ...typeof defaults.agentPreset === "string" ? { agentPreset: defaults.agentPreset } : {},
+      ...preset === void 0 ? {} : { agentPreset: preset },
       ...routing
     });
     created = value.created;
@@ -2729,12 +3437,12 @@ async function runAsk(ctx, options) {
   } catch (error) {
     const code = error instanceof PeerBridgeError ? error.code : "";
     if (resumed || !options.allowCreate || requestedTarget.kind !== "alias" || code !== "peer/not-paired" && code !== "peer/not-found") {
-      return failureFrom2(error, pairing.endpoint);
+      return failureFrom3(error, pairing.endpoint);
     }
     try {
       baseline = await createOrReplay();
     } catch (createError) {
-      return lostInputReply(client, "create", pairing.alias, requestId, createRequestId, createError) ?? { ...failureFrom2(createError, pairing.endpoint), requestId, createRequestId };
+      return lostInputReply(client, "create", pairing.alias, requestId, createRequestId, createError) ?? { ...failureFrom3(createError, pairing.endpoint), requestId, createRequestId };
     }
   }
   if (!resumed && !createAttempted && requestedTarget.kind === "alias" && handshake.capabilities.includes("input-disposition") && (options.requestId !== void 0 || Object.keys(options.createRouting).length > 0)) {
@@ -2742,11 +3450,11 @@ async function runAsk(ctx, options) {
       const prior = await client.receipt({ alias: pairing.alias, requestId: createRequestId, kind: "create" }, AbortSignal.timeout(HOST_PROBE_TIMEOUT_MS));
       if (prior.found) baseline = await createOrReplay();
     } catch (error) {
-      return (createAttempted ? lostInputReply(client, "create", pairing.alias, requestId, createRequestId, error) : void 0) ?? { ...failureFrom2(error, pairing.endpoint), requestId, createRequestId };
+      return (createAttempted ? lostInputReply(client, "create", pairing.alias, requestId, createRequestId, error) : void 0) ?? { ...failureFrom3(error, pairing.endpoint), requestId, createRequestId };
     }
   }
   if (!createAttempted && Object.keys(options.createRouting).length > 0) {
-    return badRequest2(resumed ? "peer_ask resume cannot change the model; call peer_switch_model first if the turn needs another route" : "peer_ask model options apply only when this call creates the session; this session already exists \u2014 use peer_switch_model to change its model");
+    return badRequest3(resumed ? "peer_ask resume cannot change the model; call peer_switch_model first if the turn needs another route" : "peer_ask model options apply only when this call creates the session; this session already exists \u2014 use peer_switch_model to change its model");
   }
   let prompt;
   if (!resumed) {
@@ -2765,7 +3473,7 @@ async function runAsk(ctx, options) {
         requestedTarget = { kind: "session", sessionId };
       }
     } catch (error) {
-      return { ...failureFrom2(error, pairing.endpoint), requestId };
+      return { ...failureFrom3(error, pairing.endpoint), requestId };
     }
     try {
       prompt = await client.prompt({
@@ -2773,10 +3481,10 @@ async function runAsk(ctx, options) {
         participant,
         requestId,
         content: [{ type: "text", text: options.message }],
-        hopCount: 0
+        ...hopCount === void 0 ? {} : { hopCount }
       });
     } catch (error) {
-      return lostInputReply(client, "prompt", pairing.alias, requestId, createRequestId, error) ?? { ...failureFrom2(error, pairing.endpoint), requestId };
+      return lostInputReply(client, "prompt", pairing.alias, requestId, createRequestId, error) ?? { ...failureFrom3(error, pairing.endpoint), requestId };
     }
   }
   const input = {
@@ -2998,10 +3706,10 @@ async function runAsk(ctx, options) {
       } catch {
       }
       if (!settledNow()) {
-        return { ...failureFrom2(error, pairing.endpoint), ...input, requestId, admitted, alias: pairing.alias, sessionId: baseline.target.sessionId };
+        return { ...failureFrom3(error, pairing.endpoint), ...input, requestId, admitted, alias: pairing.alias, sessionId: baseline.target.sessionId };
       }
     } else if (!timedOut && !controller.signal.aborted) {
-      return { ...failureFrom2(error, pairing.endpoint), ...input, requestId, admitted, alias: pairing.alias, sessionId: baseline.target.sessionId };
+      return { ...failureFrom3(error, pairing.endpoint), ...input, requestId, admitted, alias: pairing.alias, sessionId: baseline.target.sessionId };
     }
   } finally {
     clearTimeout(timer);
@@ -3404,7 +4112,7 @@ function participantOf(config, document) {
   const device = config.device ?? document.device;
   return { kind: "peer", name: config.participantName ?? device, device };
 }
-function makeClient2(pairing, config, device, deps = {}) {
+function makeClient3(pairing, config, device, deps = {}) {
   const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
   const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
   return new PeerClient({
@@ -3420,7 +4128,7 @@ function makeClient2(pairing, config, device, deps = {}) {
     ...deps.onCompatibilityWarning === void 0 ? {} : { onCompatibilityWarning: deps.onCompatibilityWarning }
   });
 }
-function narrow2(args) {
+function narrow3(args) {
   return typeof args === "object" && args !== null ? args : {};
 }
 function capabilityGap(capabilities, capability) {
@@ -3509,7 +4217,7 @@ function askCreateRoutingOf(request) {
     }
   };
 }
-function badRequest2(message) {
+function badRequest3(message) {
   return { ok: false, error: { code: "gateway/bad-request", message } };
 }
 function parseQuestionSelections(raw) {
@@ -3539,7 +4247,41 @@ function requireAlias2(value) {
   }
   return value;
 }
-function failureFrom2(error, endpoint) {
+function deliverDispatchNotice(record) {
+  const agent = record.caller;
+  if (agent === void 0 || record.notified) return;
+  const shaped = record.result === void 0 ? {} : narrow3(record.result);
+  const answer = typeof shaped.answer === "string" ? shaped.answer : "";
+  const heading = `[peer_dispatch ${record.handle}] remote turn ${record.status} on ${record.alias}${record.sessionId === void 0 ? "" : ` session ${record.sessionId}`}`;
+  const detail = record.status === "failed" ? `error [${record.error?.code ?? "unknown"}]: ${record.error?.message ?? "unknown failure"}` : answer === "" ? "no assistant text was returned" : answer;
+  try {
+    const message = createUserMessage({
+      content: [{ type: "text", text: `${heading}
+${detail}` }],
+      source: { kind: "user", participant: { kind: "peer", name: `peer-dispatch:${record.handle}` } }
+    });
+    agent.send(message, "next-turn", true);
+    record.notified = true;
+  } catch {
+  }
+}
+function outboundHopCountOf(agent) {
+  try {
+    const events = agent.session.snapshotEvents();
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index];
+      if (event.type !== "user/message") continue;
+      const source = event.data.source;
+      if (source?.kind !== "user") continue;
+      const participant = source.participant;
+      if (participant?.kind !== "peer") return 0;
+      return typeof participant.hopCount === "number" && Number.isSafeInteger(participant.hopCount) && participant.hopCount >= 0 ? participant.hopCount + 1 : 1;
+    }
+  } catch {
+  }
+  return 0;
+}
+function failureFrom3(error, endpoint) {
   if (error instanceof PeerBridgeError) {
     const reason = error.details.reason;
     const safeMessage = error.code === "peer/conflict" && reason === "request-id-reuse" ? "This request ID already belongs to a different payload. Reuse the original payload, or use a new ID for new work." : error.code === "peer/unavailable" && typeof reason === "string" && reason.startsWith("receipt-") ? reason === "receipt-write-failed" ? "The host could not persist the input receipt." : "The host receipt store could not confirm this request." : error.message;
@@ -3656,12 +4398,12 @@ function askLines(asks) {
   });
 }
 function renderStatus(value) {
-  const record = narrow2(value);
+  const record = narrow3(value);
   if (record.ok !== true) {
-    const error = narrow2(record.error);
+    const error = narrow3(record.error);
     return `peer_status failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}${error.endpoint === void 0 ? "" : ` (${String(error.endpoint)})`}`;
   }
-  const host = narrow2(record.host);
+  const host = narrow3(record.host);
   const pendingAsks = Array.isArray(record.pendingAsks) ? record.pendingAsks : [];
   return [
     `peer ${String(record.alias)} \u2192 ${String(host.device ?? "")} @ ${String(record.endpoint)}${host.instanceId === void 0 ? "" : ` (instance ${String(host.instanceId)})`}`,
@@ -3684,24 +4426,38 @@ function stopIntentSchema() {
   return { type: "object", additionalProperties: false, properties: Object.fromEntries(Object.entries(keys).map(([key, type]) => [key, { type }])) };
 }
 function stopIntentText(value) {
-  const stop = narrow2(value);
+  const stop = narrow3(value);
   const tools = stop.inFlightTools === void 0 ? "" : `, in-flight tools ${String(stop.inFlightTools)}`;
   return `Stop ${stop.requestedAt === void 0 ? "not recorded" : "requested"}; inbox kept; turn ${String(stop.turnState)}, descendants ${String(stop.activeDescendants)} (exact=${String(stop.descendantsExact)})${tools}; quiescence ${stop.quiescence === "observed" ? "observed, not proof of teardown" : "unknown"}.`;
 }
 function renderSessions(value) {
-  const record = narrow2(value);
+  const record = narrow3(value);
   const sessions = Array.isArray(record.sessions) ? record.sessions : [];
   if (record.ok !== true && sessions.length === 0) {
-    const error = narrow2(record.error);
+    const error = narrow3(record.error);
     return `peer_sessions failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}`;
   }
-  if (sessions.length === 0) return `no caller-role pairings on ${String(record.device ?? "")}`;
+  if (sessions.length === 0) return `no sessions on ${String(record.device ?? "")}${record.access === void 0 ? "" : ` (access ${String(record.access)})`}`;
+  const header = record.access === void 0 ? `device ${String(record.device ?? "")} \xB7 ${String(sessions.length)} pairing(s)` : `device ${String(record.device ?? "")} \xB7 ${String(sessions.length)} session row(s) \xB7 access ${String(record.access)}`;
   return [
-    `device ${String(record.device ?? "")} \xB7 ${String(sessions.length)} pairing(s)`,
+    header,
     ...sessions.map((session) => {
-      const error = session.error === void 0 ? void 0 : narrow2(session.error);
-      const state = error !== void 0 ? `unreachable [${String(error.code ?? "unknown")}] ${String(error.message ?? "")}` : `${session.remoteSessionId === "" ? "not bound" : `session ${String(session.remoteSessionId)}`} (${String(session.exposure ?? "")}) bound=${String(session.bound === true)} latch=${String(session.latch ?? "unknown")}${session.summary === "" ? "" : ` \u2014 ${String(session.summary)}`}`;
-      return `\u2022 ${String(session.alias)} \u2192 ${String(session.peer)} @ ${String(session.endpoint)} \xB7 ${state}`;
+      const error = session.error === void 0 ? void 0 : narrow3(session.error);
+      if (error !== void 0) {
+        return `\u2022 ${String(session.alias)} \u2192 ${String(session.peer)} @ ${String(session.endpoint)} \xB7 unreachable [${String(error.code ?? "unknown")}] ${String(error.message ?? "")}`;
+      }
+      const discovered = typeof session.title === "string" || typeof session.model === "string" || typeof session.cwd === "string" || typeof session.agentPreset === "string" || Array.isArray(session.participants) && session.participants.length > 0;
+      if (!discovered) {
+        const state = `${session.remoteSessionId === "" ? "not bound" : `session ${String(session.remoteSessionId)}`} (${String(session.exposure ?? "")}) bound=${String(session.bound === true)} latch=${String(session.latch ?? "unknown")}${session.summary === "" ? "" : ` \u2014 ${String(session.summary)}`}`;
+        return `\u2022 ${String(session.alias)} \u2192 ${String(session.peer)} @ ${String(session.endpoint)} \xB7 ${state}`;
+      }
+      const id = String(session.sessionId || session.remoteSessionId || "");
+      const title = typeof session.title === "string" && session.title !== "" ? ` ${JSON.stringify(session.title)}` : "";
+      const model = typeof session.model === "string" && session.model !== "" ? ` model=${session.model}` : "";
+      const cwd = typeof session.cwd === "string" && session.cwd !== "" ? ` cwd=${session.cwd}` : "";
+      const preset = typeof session.agentPreset === "string" && session.agentPreset !== "" ? ` preset=${session.agentPreset}` : "";
+      const parts = Array.isArray(session.participants) && session.participants.length > 0 ? ` people=${session.participants.join(",")}` : "";
+      return `\u2022 ${String(session.alias)} \u2192 ${String(session.peer)} \xB7 ${id === "" ? "no session" : id}${title}${preset}${model}${cwd} [${session.running === true ? "running" : String(session.latch ?? "idle")}${session.bound === true ? ", bound" : ""}${session.shared === true ? ", shared" : ""}]${parts}${typeof session.summary === "string" && session.summary !== "" ? ` \u2014 ${session.summary}` : ""}`;
     })
   ].join("\n");
 }
@@ -3724,9 +4480,9 @@ function listOrNone(value) {
   return items.length === 0 ? "none" : items.join(", ");
 }
 function renderModels(value) {
-  const record = narrow2(value);
+  const record = narrow3(value);
   if (record.ok !== true) {
-    const error = narrow2(record.error);
+    const error = narrow3(record.error);
     return `peer_models failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}`;
   }
   const chains = Array.isArray(record.chains) ? record.chains : [];
@@ -3742,7 +4498,7 @@ function renderModels(value) {
   }
   if (models.length === 0 && chains.length === 0) lines.push("no route is selectable on this peer");
   for (const model of models) lines.push(`\u2022 ${String(model.provider)}/${String(model.model)} \u2014 ${routeFacts(model)}`);
-  const selectable = narrow2(record.selectable);
+  const selectable = narrow3(record.selectable);
   lines.push([
     `selectable: chains ${listOrNone(selectable.chains)}`,
     `models ${listOrNone(selectable.models)}`,
@@ -3757,18 +4513,18 @@ function renderModels(value) {
   return lines.join("\n");
 }
 function renderSwitch(value) {
-  const record = narrow2(value);
+  const record = narrow3(value);
   if (record.ok !== true) {
-    const error = narrow2(record.error);
+    const error = narrow3(record.error);
     return `peer_switch_model failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}`;
   }
-  const selection = narrow2(record.selection);
+  const selection = narrow3(record.selection);
   const details = [
     selection.chain === void 0 ? void 0 : `chain ${String(selection.chain)}`,
     selection.reasoningEffort === void 0 ? void 0 : `effort ${String(selection.reasoningEffort)}`
   ].filter((part) => part !== void 0);
   const lines = [`switched ${String(record.alias)} to ${String(selection.provider)}/${String(selection.model)}${details.length === 0 ? "" : ` (${details.join(", ")})`}`];
-  const previous = record.previous === void 0 ? void 0 : narrow2(record.previous);
+  const previous = record.previous === void 0 ? void 0 : narrow3(record.previous);
   if (previous !== void 0) {
     lines.push(`previous route ${String(previous.provider)}/${String(previous.model)}${previous.chain === void 0 ? "" : ` (chain ${String(previous.chain)})`}`);
   }
@@ -3777,16 +4533,16 @@ function renderSwitch(value) {
   return lines.join("\n");
 }
 function renderAsk(value) {
-  const record = narrow2(value);
+  const record = narrow3(value);
   if (record.disposition !== void 0 && (record.error !== void 0 || record.disposition === "cancelled_before_dispatch")) {
     const outcome = record.terminalState === void 0 ? "" : ` (${String(record.terminalState)})`;
     const create = record.createRequestId === void 0 ? "" : `; create requestId ${String(record.createRequestId)}`;
-    const error = narrow2(record.error);
+    const error = narrow3(record.error);
     const detail = typeof error.message === "string" ? ` ${error.message}` : "";
     return `Remote input disposition: ${String(record.disposition)}${outcome} \u2014 requestId ${String(record.requestId)}${create}.${detail} No automatic resend.`;
   }
   if (record.error !== void 0 && record.ok !== true && record.pending !== true) {
-    const error = narrow2(record.error);
+    const error = narrow3(record.error);
     if (error.code === "peer/target-unreachable") {
       const message = String(error.message ?? "");
       return message.startsWith("REMOTE TARGET UNREACHABLE") ? message : `REMOTE TARGET UNREACHABLE: ${message}`;
@@ -3814,7 +4570,7 @@ function renderAsk(value) {
     if (Array.isArray(record.asks) && record.asks.length > 0) lines.push(`asks: ${record.asks.join("; ")}`);
     return lines.join("\n");
   }
-  const remoteError = record.remoteError === void 0 ? void 0 : narrow2(record.remoteError);
+  const remoteError = record.remoteError === void 0 ? void 0 : narrow3(record.remoteError);
   if (record.terminal === "cancelled" || record.terminal === "aborted") {
     lines.push(`REMOTE TURN ${String(record.terminal).toUpperCase()} on ${String(record.alias)} (session ${String(record.sessionId)}, turn ${String(record.turn)}).`);
     if (remoteError !== void 0) lines.push(`remote error [${String(remoteError.code)}] ${String(remoteError.message)}`);
@@ -3830,8 +4586,8 @@ function renderAsk(value) {
   return lines.join("\n");
 }
 function renderAsks(value) {
-  const record = narrow2(value);
-  if (record.ok !== true) return `peer_asks failed: ${String(narrow2(record.error).message ?? "")}`;
+  const record = narrow3(value);
+  if (record.ok !== true) return `peer_asks failed: ${String(narrow3(record.error).message ?? "")}`;
   const asks = Array.isArray(record.asks) ? record.asks : [];
   if (asks.length === 0) return record.instanceId === void 0 ? `no pending asks on ${String(record.alias)} (latch ${String(record.latch)})` : `no retained asks on ${String(record.alias)}`;
   return [
@@ -3853,10 +4609,10 @@ function renderAsks(value) {
   ].join("\n");
 }
 function renderAnswer(value) {
-  const record = narrow2(value);
+  const record = narrow3(value);
   const retry = typeof record.requestId === "string" ? ` (requestId ${record.requestId})` : "";
   if (record.ok === true) return `${record.settled === true ? "Answer settled" : "Answer not confirmed"} for ${String(record.askId)} on ${String(record.alias)} \u2014 ${String(record.note ?? "")}${retry}`;
-  const error = narrow2(record.error);
+  const error = narrow3(record.error);
   const detail = typeof record.note === "string" && record.note !== "" ? record.note : String(error.message ?? "");
   return `peer_answer failed [${String(error.code ?? "unknown")}] ${String(record.askId ?? "")}: ${detail}${retry}`;
 }

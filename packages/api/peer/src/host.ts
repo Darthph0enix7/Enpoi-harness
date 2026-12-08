@@ -35,6 +35,7 @@ import type {
   SessionHistoryRecord,
   SessionPromptRequest,
   SessionRequestId,
+  SessionSummary,
 } from '@deepseek-ai/dsh-api-session-controller/types'
 import z from '@deepseek-ai/schemastery'
 import { decideWorkerAdmission, reconcileCapacity, type CapacityObservation } from './capacity.ts'
@@ -111,6 +112,7 @@ import {
   type ValidatedCreateJob,
 } from './job-bindings.ts'
 import { clampTokenCeiling } from './routing-policy.ts'
+import { PeerSessionShareStore } from './share-store.ts'
 import { HARNESS_VERSION } from './version.ts'
 import { PeerAskRegistry, summarizeApprovalArguments } from './registry.ts'
 import { PeerExecService } from './remote-exec/service.ts'
@@ -210,6 +212,15 @@ import type {
   PeerRoutingVerdict,
   PeerSelectModelRequest,
   PeerSelectModelValue,
+  PeerSessionAccess,
+  PeerSessionEntry,
+  PeerSessionParticipant,
+  PeerSessionsRequest,
+  PeerSessionsValue,
+  PeerAttachRequest,
+  PeerAttachValue,
+  PeerShareRequest,
+  PeerShareValue,
   PeerStateRequest,
   PeerStateValue,
   PeerStopIntent,
@@ -343,6 +354,9 @@ export const PEER_CAPABILITY_LEDGER: Readonly<Record<PeerCapability, 'served' | 
   // `peer/follow-needs-update` instead of leaking frames in clear).
   'sealed-follow': 'planned',
   'debug-surface': 'served',
+  'session-discovery': 'served',
+  'session-attach': 'served',
+  'session-share': 'served',
 }
 
 /**
@@ -524,6 +538,13 @@ interface ObservationView {
   readonly projections: Readonly<Record<string, unknown>> | undefined
 }
 
+/** One Session's discovery facts: header, full event log, and projection values. */
+interface SessionFacts {
+  readonly header: SessionObservation['header']
+  readonly events: readonly PeerFoldEvent[]
+  readonly projections: Readonly<Record<string, unknown>> | undefined
+}
+
 const askDefaults = { askLimit: 256, askMaxBytes: 1_048_576, askRecordMaxBytes: 16_384, askParkTimeoutMs: 4 * 60 * 60 * 1000 }
 const waitDefaults = { waitQuiescentMaxMs: 10_000, waitQuiescentPollMs: 100 }
 const maxTimerDelayMs = 2_147_483_647
@@ -602,6 +623,8 @@ export class PeerService extends TypertRemoteService {
   readonly inputReceipts: PeerInputReceiptStore
   /** Restart-safe non-secret worker job bindings and `peer.jobUpdate` receipts. */
   private readonly jobBindings: PeerJobBindingStore
+  /** Durable set of Sessions a human explicitly shared with `sessionAccess: shared` pairs. */
+  private readonly shareStore: PeerSessionShareStore
 
   private readonly resolved: Required<Config>
   private readonly followAdmission: FollowAdmission
@@ -701,6 +724,16 @@ export class PeerService extends TypertRemoteService {
       onConfigError: (message) => { ctx.logger.warn(`peer-api: pairings reload rejected; previous snapshot kept: ${message}`) },
       onWarning: (message) => { ctx.logger.warn(message) },
       pairsDir: this.resolved.pairsDir,
+    })
+    this.shareStore = new PeerSessionShareStore(
+      join(dirname(this.resolved.inputReceiptsPath), 'peer-shared-sessions.json'),
+      (message) => { ctx.logger.warn(message) },
+    )
+    // Local (human UI) hook: a session menu can mark one of this host's
+    // Sessions shared without going through a peer alias.
+    ctx.provide('peerSessionShare', {
+      has: (sessionId: SessionId) => this.shareStore.has(sessionId),
+      set: (sessionId: SessionId, shared: boolean) => this.shareStore.set(sessionId, shared),
     })
     this.receipts = new PeerReceiptStore(this.resolved.receiptsPath, this.resolved.receiptLimit)
     this.inputReceipts = new PeerInputReceiptStore(
@@ -1061,6 +1094,314 @@ export class PeerService extends TypertRemoteService {
       latch: latch.latch,
       ...(lastActivity === undefined ? {} : { lastActivity }),
       summary: latchSummary(latch, pendingAsks),
+    }
+  }
+
+  /**
+   * List this host's Sessions a pairing may discover, newest first.
+   *
+   * Visibility is the pairing's `sessionAccess` (`all` by default for
+   * user-owned pairs, `shared` for explicitly shared Sessions only, `none`
+   * for discovery-off). Subagent children are never advertised. A page row
+   * carries the facts a controller needs to choose a Session — title, preset,
+   * model, workspace, running state, last activity, and observed participants
+   * — while the expensive per-row observation is paid only for this page.
+   * @param request - alias, optional query, cursor, and page limit.
+   * @param signal - carrier cancellation for the catalog read.
+   * @returns one page of visible Sessions plus the policy that shaped it.
+   * @throws {@link RemoteError} `peer/forbidden` on bad credentials;
+   * `peer/not-paired` when the alias is unknown.
+   */
+  @Remote('sessions')
+  async sessions(request: PeerSessionsRequest, signal?: AbortSignal): Promise<PeerSessionsValue> {
+    const alias = this.requiredAlias(request, 'sessions') as PeerAlias
+    const pairing = this.pairings.load().pairings.find(candidate => candidate.alias === alias)
+    if (pairing === undefined) throw new RemoteError('peer/not-paired', `alias ${JSON.stringify(alias)} is not paired`, { alias })
+    const auth = this.authenticatePairing(pairing)
+    return authenticatedContextStorage.run(auth, async () => {
+      const access: PeerSessionAccess = pairing.sessionAccess ?? 'all'
+      const device = this.pairings.device()
+      if (access === 'none') {
+        return { device, access, sessions: [] }
+      }
+      const limit = request.limit === undefined ? 25 : request.limit
+      if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 100) {
+        throw new RemoteError('gateway/bad-request', 'sessions limit must be an integer between 1 and 100', {})
+      }
+      const offset = parseSessionCursor(request.cursor)
+      const query = typeof request.query === 'string' && request.query.trim() !== ''
+        ? request.query.trim().toLowerCase()
+        : undefined
+      const summaries = await this.visibleSessionSummaries(pairing, access, signal)
+      const filtered: SessionSummary[] = []
+      if (query === undefined) {
+        for (const summary of summaries) filtered.push(summary)
+      } else {
+        for (const summary of summaries) {
+          if (matchesSessionQuery(summary, query)) filtered.push(summary)
+        }
+      }
+      const slice = filtered.slice(offset, offset + limit)
+      const boundAlias = this.bindingsForSession(slice.map(row => row.sessionId))
+      const shared = this.shareStore.all()
+      const sessions: PeerSessionEntry[] = []
+      for (const summary of slice) {
+        const boundElsewhere = boundAlias.get(summary.sessionId)
+        sessions.push(await this.sessionEntryOf(summary, {
+          access,
+          shared: shared.has(summary.sessionId),
+          ...(boundElsewhere === undefined ? {} : { alias: boundElsewhere }),
+          bound: boundAlias.has(summary.sessionId),
+        }, signal))
+      }
+      const nextOffset = offset + sessions.length
+      return {
+        device,
+        access,
+        sessions,
+        ...(nextOffset < filtered.length ? { nextCursor: String(nextOffset) } : {}),
+      }
+    })
+  }
+
+  /**
+   * Bind an existing Session to a pairing without a pre-configured pin.
+   *
+   * The pairing's `sessionAccess` is enforced here before any binding is
+   * written: `all` accepts any non-subagent Session, `shared` only an
+   * explicitly shared (or already bound) one, `none` refuses. The binding is
+   * durable, so every later prompt/follow/answer/cancel addressed by the alias
+   * resolves to this Session and records the caller's attribution.
+   * @param request - alias, participant, and the Session to attach.
+   * @returns the bound target and its discovery facts.
+   * @throws {@link RemoteError} `peer/forbidden`; `peer/not-found` for an
+   * unknown Session.
+   */
+  @Remote('attach')
+  async attach(request: PeerAttachRequest): Promise<PeerAttachValue> {
+    const alias = this.requiredAlias(request, 'attach') as PeerAlias
+    const pairing = this.pairings.load().pairings.find(candidate => candidate.alias === alias)
+    if (pairing === undefined) throw new RemoteError('peer/not-paired', `alias ${JSON.stringify(alias)} is not paired`, { alias })
+    const auth = this.authenticatePairing(pairing)
+    return authenticatedContextStorage.run(auth, async () => {
+      const participant = requireParticipant(request.participant, auth.device)
+      const sessionId = typeof request.sessionId === 'string' && request.sessionId !== ''
+        ? brandString<SessionId>(request.sessionId)
+        : undefined
+      if (sessionId === undefined) {
+        throw new RemoteError('gateway/bad-request', 'attach requires a non-empty sessionId', {})
+      }
+      const access: PeerSessionAccess = pairing.sessionAccess ?? 'all'
+      const bound = this.pairings.resolve({ kind: 'alias', alias })?.sessionId === sessionId
+      if (access === 'none') {
+        throw routingForbidden('session-access', 'this pairing does not allow session discovery or attach', sessionId)
+      }
+      const facts = await this.sessionFactsOf(sessionId)
+      if (facts === undefined) {
+        throw new RemoteError('peer/not-found', `session ${JSON.stringify(sessionId)} was not found`, { sessionId })
+      }
+      if (facts.header.origin === 'subagent') {
+        throw routingForbidden('session-adoption', 'a subagent child Session cannot be attached', sessionId)
+      }
+      if (access === 'shared' && !bound && !this.shareStore.has(sessionId)) {
+        throw routingForbidden('session-access', 'the Session is not shared with this pairing', sessionId)
+      }
+      await this.pairings.bind(alias, pairing.peer, sessionId)
+      this.recordPeerAction(sessionId, { action: 'attach', actor: participant, at: Date.now() })
+      const summary = this.summaryFromObservation(sessionId, facts)
+      return {
+        target: { device: pairing.peer, sessionId, exposure: pairing.exposure, alias },
+        session: this.entryFromFacts(summary, facts, {
+          access,
+          shared: this.shareStore.has(sessionId),
+          alias,
+          bound: true,
+        }),
+      }
+    })
+  }
+
+  /**
+   * Mark or unmark one of this host's Sessions as shared with paired devices.
+   * The flag is host-owned metadata; a `sessionAccess: shared` pairing
+   * discovers exactly these Sessions (plus the one it is bound to).
+   * @param request - alias (for authentication), participant, Session, and flag.
+   * @returns the Session and its applied share state.
+   */
+  @Remote('share')
+  async share(request: PeerShareRequest): Promise<PeerShareValue> {
+    const alias = this.requiredAlias(request, 'share') as PeerAlias
+    const pairing = this.pairings.load().pairings.find(candidate => candidate.alias === alias)
+    if (pairing === undefined) throw new RemoteError('peer/not-paired', `alias ${JSON.stringify(alias)} is not paired`, { alias })
+    const auth = this.authenticatePairing(pairing)
+    return authenticatedContextStorage.run(auth, async () => {
+      requireParticipant(request.participant, auth.device)
+      const sessionId = typeof request.sessionId === 'string' && request.sessionId !== ''
+        ? brandString<SessionId>(request.sessionId)
+        : undefined
+      if (sessionId === undefined) {
+        throw new RemoteError('gateway/bad-request', 'share requires a non-empty sessionId', {})
+      }
+      if (typeof request.shared !== 'boolean') {
+        throw new RemoteError('gateway/bad-request', 'share requires a boolean shared flag', {})
+      }
+      if (!(await this.sessionExistsSafe(sessionId))) {
+        throw new RemoteError('peer/not-found', `session ${JSON.stringify(sessionId)} was not found`, { sessionId })
+      }
+      const shared = await this.shareStore.set(sessionId, request.shared)
+      return { sessionId, shared }
+    })
+  }
+
+  /** The newest-first catalog rows this pairing may discover under its policy. */
+  private async visibleSessionSummaries(
+    pairing: PeerPairing,
+    access: PeerSessionAccess,
+    signal?: AbortSignal,
+  ): Promise<readonly SessionSummary[]> {
+    const boundSessionId = this.pairings.resolve({ kind: 'alias', alias: pairing.alias })?.sessionId
+      ?? pairing.sessionId
+    const shared = this.shareStore.all()
+    let records: Awaited<ReturnType<typeof this.ctx.sessionQuery.listSessions>>
+    try {
+      records = await this.ctx.sessionQuery.listSessions(signal)
+    } catch {
+      // A host without a session-query catalog cannot advertise discovery; an
+      // empty page is honest and attach still refuses for want of a fact read.
+      return []
+    }
+    const rows: SessionSummary[] = []
+    for (const record of records) {
+      signal?.throwIfAborted()
+      const header = record.header
+      if (header.origin === 'subagent') continue
+      const isBound = header.id === boundSessionId
+      if (access === 'shared' && !isBound && !shared.has(header.id)) continue
+      const agent = this.ctx.agents.get(header.id)
+      rows.push({
+        sessionId: header.id,
+        updatedAt: header.createdAt,
+        agentAvailable: agent !== undefined,
+        running: agent?.status === 'running',
+        blank: false,
+        ...(record.formatStatus === undefined ? {} : { formatStatus: record.formatStatus }),
+        ...(header.cwd === undefined ? {} : { cwd: header.cwd }),
+        ...(header.agentPreset === undefined ? {} : { agentPreset: header.agentPreset }),
+      })
+    }
+    rows.sort((left, right) => right.updatedAt - left.updatedAt)
+    return rows
+  }
+
+  /** Map each Session to the alias binding it, for page rows and guards. */
+  private bindingsForSession(sessionIds: readonly SessionId[]): ReadonlyMap<SessionId, PeerAlias> {
+    const wanted = new Set(sessionIds)
+    const out = new Map<SessionId, PeerAlias>()
+    const loaded = this.pairings.load()
+    for (const pairing of loaded.pairings) {
+      if (pairing.sessionId !== undefined && wanted.has(pairing.sessionId)) out.set(pairing.sessionId, pairing.alias)
+    }
+    for (const [alias, binding] of Object.entries(loaded.bindings)) {
+      if (wanted.has(binding.sessionId) && !out.has(binding.sessionId)) {
+        out.set(binding.sessionId, brandString<PeerAlias>(alias))
+      }
+    }
+    return out
+  }
+
+  /** Fill one discovery row from a catalog summary plus its observed facts. */
+  private async sessionEntryOf(
+    summary: SessionSummary,
+    facts: { readonly access: PeerSessionAccess; readonly shared: boolean; readonly alias?: PeerAlias; readonly bound: boolean },
+    signal?: AbortSignal,
+  ): Promise<PeerSessionEntry> {
+    const observed = await this.sessionFactsOf(summary.sessionId, signal)
+    if (observed === undefined) {
+      const latch = this.hostLatchOf(summary.sessionId)
+      return {
+        sessionId: summary.sessionId,
+        running: summary.running,
+        lastActivity: summary.updatedAt,
+        shared: facts.shared,
+        bound: facts.bound,
+        ...(facts.alias === undefined ? {} : { alias: facts.alias }),
+        ...(summary.agentPreset === undefined ? {} : { agentPreset: summary.agentPreset }),
+        ...(summary.cwd === undefined ? {} : { cwd: summary.cwd }),
+        ...(summary.workspaceId === undefined ? {} : { workspaceId: summary.workspaceId }),
+        ...(summary.workspaceTitle === undefined ? {} : { workspaceTitle: summary.workspaceTitle }),
+        ...(latch === undefined ? {} : { latch: latch.latch }),
+        participants: [],
+      }
+    }
+    return this.entryFromFacts(summary, observed, facts)
+  }
+
+  /** Build one discovery row from an already-observed Session. */
+  private entryFromFacts(
+    summary: SessionSummary,
+    observed: SessionFacts,
+    facts: { readonly access: PeerSessionAccess; readonly shared: boolean; readonly alias?: PeerAlias; readonly bound: boolean },
+  ): PeerSessionEntry {
+    const latch = this.hostLatchOf(summary.sessionId)
+    const participants = participantsOfEvents(observed.events)
+    const owner = participants.find(participant => participant.kind === 'human')
+    const title = typeof observed.projections?.title === 'string' ? observed.projections.title : undefined
+    const model = readModelSelectionProjection(observed.projections)
+    const lastActivity = observed.events.at(-1)?.time ?? summary.updatedAt
+    return {
+      sessionId: summary.sessionId,
+      running: summary.running,
+      lastActivity,
+      shared: facts.shared,
+      bound: facts.bound,
+      ...(facts.alias === undefined ? {} : { alias: facts.alias }),
+      ...(title === undefined ? {} : { title }),
+      ...(summary.agentPreset === undefined ? {} : { agentPreset: summary.agentPreset }),
+      ...(observed.header.agentPreset === undefined ? {} : { agentPreset: observed.header.agentPreset }),
+      ...(model === undefined ? {} : { model }),
+      ...(summary.cwd === undefined ? {} : { cwd: summary.cwd }),
+      ...(summary.workspaceId === undefined ? {} : { workspaceId: summary.workspaceId }),
+      ...(summary.workspaceTitle === undefined ? {} : { workspaceTitle: summary.workspaceTitle }),
+      ...(latch === undefined ? {} : { latch: latch.latch }),
+      ...(owner === undefined ? {} : { owner }),
+      participants,
+    }
+  }
+
+  /** Read one Session's header, projections, and events for discovery. */
+  private async sessionFactsOf(sessionId: SessionId, signal?: AbortSignal): Promise<SessionFacts | undefined> {
+    let observation: SessionObservation
+    try {
+      observation = await this.ctx.sessionQuery.observeSession(sessionId, {
+        projectionMode: 'all',
+        ...(signal === undefined ? {} : { signal }),
+      })
+    } catch (error) {
+      if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') return undefined
+      throw error
+    }
+    try {
+      return {
+        header: observation.header,
+        events: [...observation.events],
+        projections: observation.projections?.values as unknown as Readonly<Record<string, unknown>> | undefined,
+      }
+    } finally {
+      observation[Symbol.dispose]()
+    }
+  }
+
+  /** A catalog-shaped summary for a Session observed outside the list read. */
+  private summaryFromObservation(sessionId: SessionId, facts: SessionFacts): SessionSummary {
+    return {
+      sessionId,
+      updatedAt: facts.events.at(-1)?.time ?? facts.header.createdAt,
+      agentAvailable: this.ctx.agents.get(sessionId) !== undefined,
+      running: this.ctx.agents.get(sessionId)?.status === 'running',
+      blank: facts.events.every(event => event.type !== 'turn/start'),
+      ...(facts.header.cwd === undefined ? {} : { cwd: facts.header.cwd }),
+      ...(facts.header.origin === undefined ? {} : { origin: facts.header.origin }),
+      ...(facts.header.agentPreset === undefined ? {} : { agentPreset: facts.header.agentPreset }),
     }
   }
 
@@ -2433,6 +2774,7 @@ export class PeerService extends TypertRemoteService {
             error,
           )
         }
+        const attributedParticipant = { ...participant, hopCount: hopCount + 1 }
         const promptRequest: SessionPromptRequest = {
           requestId: peerPromptRpcId(resolved.pairing.alias, requestId),
           sessionId: resolved.sessionId,
@@ -2441,7 +2783,9 @@ export class PeerService extends TypertRemoteService {
           content,
           // Durable attribution: the target log's `user/message` carries the peer
           // tag, which is what the host latch's `lastParticipantAction` reports.
-          participant,
+          // The hop count rides the same tag so a forwarding bridge can read it
+          // back and add its own hop.
+          participant: attributedParticipant,
         }
         try {
           if (resolved.pairing.worker !== undefined) this.requireLiveJob(resolved)
@@ -3601,6 +3945,9 @@ export class PeerService extends TypertRemoteService {
         }
       }
     }
+    // A pending browser-attached ask must not outlive the turn it belongs to:
+    // settling it here tells both the waiting tool and the peer it is gone.
+    this.registry.cancelForSession(resolved.sessionId)
     this.stopRequested.set(resolved.sessionId, requestedAt)
     this.recordPeerAction(resolved.sessionId, { action, actor: participant, at: requestedAt })
     this.clearWatchdog(resolved.sessionId)
@@ -5073,4 +5420,49 @@ function pairingTokenHashes(pairing: PeerPairing): readonly string[] {
     hashes.push(pairing.previousTokenHash)
   }
   return hashes
+}
+
+/** Parse a `peer.sessions` cursor (a non-negative visible-list offset). */
+function parseSessionCursor(cursor: string | undefined): number {
+  if (cursor === undefined) return 0
+  if (!/^(0|[1-9]\d*)$/u.test(cursor)) {
+    throw new RemoteError('gateway/bad-request', 'sessions cursor must be a non-negative integer offset', {})
+  }
+  return Number(cursor)
+}
+
+/** Whether one catalog row matches a case-insensitive discovery query. */
+function matchesSessionQuery(summary: SessionSummary, query: string): boolean {
+  const haystack = [summary.sessionId, summary.cwd, summary.workspaceId, summary.workspaceTitle, summary.agentPreset]
+    .filter((value): value is string => typeof value === 'string')
+    .join('\n')
+    .toLowerCase()
+  if (haystack.includes(query)) return true
+  const projections = summary.projections?.values as Record<string, unknown> | undefined
+  return typeof projections?.title === 'string' && projections.title.toLowerCase().includes(query)
+}
+
+/** Distinct human/peer actors that authored user messages, first seen first. */
+function participantsOfEvents(events: readonly PeerFoldEvent[]): PeerSessionParticipant[] {
+  const seen = new Set<string>()
+  const out: PeerSessionParticipant[] = []
+  for (const event of events) {
+    if (event.type !== 'user/message') continue
+    const data = event.data as { readonly source?: { readonly kind?: unknown; readonly participant?: unknown } } | undefined
+    const source = data?.source
+    if (source?.kind !== 'user') continue
+    const tag = source.participant as { readonly kind?: unknown; readonly name?: unknown; readonly device?: unknown } | undefined
+    const participant: PeerSessionParticipant = tag !== undefined && (tag.kind === 'human' || tag.kind === 'peer') && typeof tag.name === 'string'
+      ? {
+        kind: tag.kind,
+        name: tag.name,
+        ...(typeof tag.device === 'string' ? { device: tag.device } : {}),
+      }
+      : { kind: 'human' }
+    const key = `${participant.kind}\u0000${participant.name ?? ''}\u0000${participant.device ?? ''}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(participant)
+  }
+  return out
 }

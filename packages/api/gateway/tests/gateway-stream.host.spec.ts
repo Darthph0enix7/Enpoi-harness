@@ -1605,6 +1605,42 @@ describe('Typert Remote streams', () => {
     await unregister()
   })
 
+  it('delivers a pending ask only to the Client with that Session open, plus a badge to all', async () => {
+    const { ctx } = await setup(true)
+    const source = new RemoteEventSourceProbe()
+    const unregister = ctx.typertGateway.registerRemoteEvents(source.source, REMOTE_HOST)
+    const agent = ctx.extend()
+    const watching = await openEventClient(ctx, 'events-scope-watching')
+    const elsewhere = await openEventClient(ctx, 'events-scope-elsewhere')
+    await sendAskSubscription(watching, { sessions: ['agent-scoped'] })
+    await sendAskSubscription(elsewhere, { sessions: ['agent-other'] })
+
+    const pending = pendingInvocation(agent, undefined, 'scoped ask', agentId('agent-scoped'))
+    source.push(pending.dispatch)
+
+    await vi.waitFor(() => {
+      expect(deliveredInvocation(watching)).toBeDefined()
+      // The non-subscriber learns the global badge count but never sees the ask itself.
+      expect(elsewhere.frames.some((frame) => {
+        const value = frame.value as { readonly type?: unknown; readonly event?: unknown }
+        return value.type === 'emit' && value.event === 'peer-ask/badge'
+      })).toBe(true)
+    })
+    expect(deliveredInvocation(elsewhere)).toBeUndefined()
+    // Both clients still receive the badge; only the watcher may answer.
+    expect(watching.frames.some((frame) => {
+      const value = frame.value as { readonly type?: unknown; readonly event?: unknown }
+      return value.type === 'emit' && value.event === 'peer-ask/badge'
+    })).toBe(true)
+
+    const frame = deliveredInvocation(watching)!
+    await sendEventResult(watching, frame, { kind: 'result', value: 'allowed' })
+    await expect(pending.outcome).resolves.toEqual({ kind: 'result', value: 'allowed' })
+    watching.socket.close()
+    elsewhere.socket.close()
+    await unregister()
+  })
+
   it('does not replay a settled ask to a Client that attaches afterwards', async () => {
     const { ctx } = await setup(true)
     const source = new RemoteEventSourceProbe()
@@ -2109,6 +2145,37 @@ async function sendEventResult(
   const body = await response.json() as { readonly result?: { readonly ok?: boolean; readonly error?: { message?: string } } }
   if (body.result?.ok !== true) {
     throw new Error(body.result?.error?.message ?? 'Remote event result failed')
+  }
+}
+
+/**
+ * Declare which Sessions one open event Client has visible, so ask delivery is
+ * scoped to it. `all: true` keeps the receive-everything behavior.
+ */
+async function sendAskSubscription(
+  client: RemoteEventTestClient,
+  declaration: { readonly sessions?: readonly string[]; readonly all?: boolean },
+): Promise<void> {
+  const response = await fetch(`${client.origin}/api/$events/subscribe`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: client.cookie },
+    body: JSON.stringify({
+      type: 'client-request',
+      rpcId: `ask-subscribe-${client.streamId}`,
+      method: '$events/subscribe',
+      payload: {
+        args: {
+          clientId: client.clientId,
+          ...(declaration.all === true ? { all: true } : {}),
+          ...(declaration.sessions === undefined ? {} : { sessions: [...declaration.sessions] }),
+        },
+      },
+    }),
+  })
+  expect(response.status).toBe(200)
+  const body = await response.json() as { readonly result?: { readonly ok?: boolean; readonly error?: { message?: string } } }
+  if (body.result?.ok !== true) {
+    throw new Error(body.result?.error?.message ?? 'ask subscription failed')
   }
 }
 

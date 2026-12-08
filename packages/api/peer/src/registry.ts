@@ -38,11 +38,24 @@ type ForwardedApprovalMeta = {
 }
 
 type AskDescriptor =
-  | { readonly kind: 'approval'; readonly toolName: string; readonly callId?: string; readonly reason?: string
-      readonly summary?: string; readonly choices?: readonly ('allowed-once' | 'allowed-always-job' | 'rejected')[]
-      readonly jobId?: string; readonly fence?: number; readonly origin?: PeerAskOrigin }
-  | { readonly kind: 'question'; readonly questions: readonly AskUserQuestionItem[]
-      readonly jobId?: string; readonly fence?: number; readonly origin?: PeerAskOrigin }
+  | {
+    readonly kind: 'approval'
+    readonly toolName: string
+    readonly callId?: string
+    readonly reason?: string
+    readonly summary?: string
+    readonly choices?: readonly ('allowed-once' | 'allowed-always-job' | 'rejected')[]
+    readonly jobId?: string
+    readonly fence?: number
+    readonly origin?: PeerAskOrigin
+  }
+  | {
+    readonly kind: 'question'
+    readonly questions: readonly AskUserQuestionItem[]
+    readonly jobId?: string
+    readonly fence?: number
+    readonly origin?: PeerAskOrigin
+  }
 
 /**
  * Tracks asks a peer may answer and resolves the local-versus-peer race.
@@ -52,7 +65,7 @@ type AskDescriptor =
 export class PeerAskRegistry {
   private readonly pending = new Map<PeerAskId, {
     readonly accept: (answer: PeerAnswer) => void
-    readonly expire: (reason: 'park-timeout' | 'generation-ended') => boolean
+    readonly expire: (reason: 'park-timeout' | 'generation-ended' | 'local-cancelled') => boolean
   }>()
   /** Per-session, per-tool always-allow grants bound to the live job/fence. */
   private readonly grants = new Map<string, { readonly jobId: string; readonly fence: number; readonly toolName: string }>()
@@ -323,11 +336,12 @@ export class PeerAskRegistry {
   ): Promise<AskUserQuestionAnswer> {
     const local = next()
     // An ask that cannot be attributed to an agent stays local (§9.1 fallback).
-    if (request.agent === undefined) return local
+    const questionAgent = request.agent
+    if (questionAgent === undefined) return local
     const forwarded = request as AskUserQuestionRequestEvent & {
-      origin?: { childSessionId: string, label?: string, depth?: number, callId?: string }
+      origin?: { childSessionId: string; label?: string; depth?: number; callId?: string }
     }
-    return this.race(request.agent, local, request.signal, (rootSessionId) => {
+    return this.race(questionAgent, local, request.signal, (rootSessionId) => {
       const binding = this.liveBinding(rootSessionId)
       const plan = request.questions.find(question => question.intent?.kind === 'plan-review')
       const planCallId = plan?.intent !== undefined && 'callId' in plan.intent ? plan.intent.callId : undefined
@@ -345,13 +359,13 @@ export class PeerAskRegistry {
             ...(forwarded.origin.label === undefined ? {} : { label: forwarded.origin.label }),
             ...(forwarded.origin.depth === undefined ? {} : { depth: forwarded.origin.depth }),
           }
-          : request.agent!.session.id !== rootSessionId
+          : questionAgent.session.id !== rootSessionId
             ? {
               kind: 'child' as const,
-              sessionId: request.agent!.session.id,
+              sessionId: questionAgent.session.id,
               ...((request as AskUserQuestionRequestEvent & { sourceCallId?: string }).sourceCallId === undefined
                 ? {} : { callId: (request as AskUserQuestionRequestEvent & { sourceCallId?: string }).sourceCallId }),
-              ...childDescriptorOf(request.agent!.session),
+              ...childDescriptorOf(questionAgent.session),
             }
             : undefined
       return {
@@ -415,10 +429,10 @@ export class PeerAskRegistry {
       this.ctx.logger.warn('peer-api: ask kept local: %s', String(error))
       return local
     }
-    const expire = (reason: 'park-timeout' | 'generation-ended'): boolean => {
+    const expire = (reason: 'park-timeout' | 'generation-ended' | 'local-cancelled'): boolean => {
       if (!this.pending.delete(askId)) return false
       try {
-        this.store.set({ ...ask, state: 'expired', settledAt: Date.now(), settlementReason: reason })
+        this.store.set({ ...ask, state: reason === 'local-cancelled' ? 'cancelled' : 'expired', settledAt: Date.now(), settlementReason: reason })
       } catch (error) {
         this.store.available = false
         this.ctx.logger.warn('peer-api: ask journal disabled after expiry write failed: %s', String(error))
@@ -469,7 +483,12 @@ export class PeerAskRegistry {
    */
   private liveBinding(sessionId: SessionId): { readonly jobId: string; readonly fence: number } | undefined {
     const bindings = this.ctx.get('peerJobBindings') as {
-      get?: (id: SessionId) => { readonly jobId: string; readonly fence: number; readonly expiresAt: number; readonly revoked?: boolean } | undefined
+      get?: (id: SessionId) => {
+        readonly jobId: string
+        readonly fence: number
+        readonly expiresAt: number
+        readonly revoked?: boolean
+      } | undefined
     } | undefined
     const binding = bindings?.get?.(sessionId)
     if (binding === undefined || binding.revoked === true || binding.expiresAt <= Date.now()) return undefined
@@ -547,7 +566,7 @@ export class PeerAskRegistry {
   private summarizeToolCall(session: Session, callId: string | undefined, toolName: string): string | undefined {
     if (callId === undefined || callId === '') return undefined
     const events = (session as {
-      ownEvents?: () => readonly { type?: string, data?: Record<string, unknown> }[]
+      ownEvents?: () => readonly { type?: string; data?: Record<string, unknown> }[]
     }).ownEvents?.() ?? []
     for (let index = events.length - 1; index >= 0; index -= 1) {
       const event = events[index]
@@ -579,6 +598,25 @@ export class PeerAskRegistry {
       current = header.parentSession
     }
     return undefined
+  }
+
+  /**
+   * Cancel every pending ask raised by one Session because its turn ended
+   * (a local stop, a caller cancel, or a watchdog park). The waiting tool
+   * and every observing peer learn the ask is gone instead of holding a
+   * card that can no longer be answered.
+   * @param sessionId - Session whose turn is no longer live.
+   * @returns the number of asks cancelled.
+   */
+  cancelForSession(sessionId: SessionId): number {
+    let cancelled = 0
+    for (const ask of this.store.all()) {
+      if (ask.sessionId !== sessionId) continue
+      const pending = this.pending.get(ask.askId)
+      if (pending === undefined) continue
+      if (pending.expire('local-cancelled')) cancelled++
+    }
+    return cancelled
   }
 
   private retire(ask: StoredAsk, answered: boolean): boolean {
@@ -613,7 +651,7 @@ export class PeerAskRegistry {
 function redactSummaryText(text: string, max = 160): string {
   const redacted = text
     .replace(/\/\/[^\s/@:]+:[^\s/@]+@/gu, '//[redacted]@')
-    .replace(/\b(?:bearer|basic)\s+[A-Za-z0-9._~+/-]+=*/giu, '[redacted-auth]')
+    .replace(/\b(?:bearer|basic)\s+[A-Z0-9._~+/-]+=*/giu, '[redacted-auth]')
     .replace(/\b(password|passwd|token|secret|api[_-]?key|authorization|cookie|credential)\s*[:=]\s*["']?[^\s"']+/giu, '$1=[redacted]')
     .replace(/\b[A-Za-z0-9_-]{32,}\b/gu, '[redacted]')
     .replace(/\s+/gu, ' ')
@@ -686,13 +724,13 @@ export function summarizeApprovalArguments(toolName: string, value: unknown): st
 }
 
 /** Read the subagent label/depth from a child session without trusting model text. */
-function childDescriptorOf(session: Session): { label?: string, depth?: number } {
+function childDescriptorOf(session: Session): { label?: string; depth?: number } {
   const header = session.header as { readonly delegationDepth?: unknown } | undefined
   const depth = typeof header?.delegationDepth === 'number' && Number.isSafeInteger(header.delegationDepth)
     ? header.delegationDepth
     : undefined
   let label: string | undefined
-  for (const event of (session as { ownEvents?: () => readonly { type?: string, data?: Record<string, unknown> }[] }).ownEvents?.() ?? []) {
+  for (const event of (session as { ownEvents?: () => readonly { type?: string; data?: Record<string, unknown> }[] }).ownEvents?.() ?? []) {
     if (event.type !== 'subagent/descriptor') continue
     if (typeof event.data?.label === 'string' && event.data.label.trim() !== '') label = event.data.label.trim()
     break
