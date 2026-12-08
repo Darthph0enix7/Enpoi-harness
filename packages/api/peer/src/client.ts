@@ -15,7 +15,7 @@ import { RemoteError, remoteErrorOf, type RemoteErrorCode } from '@deepseek-ai/d
 import { HARNESS_VERSION } from './version.ts'
 import { PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION } from './wire-schema.ts'
 import { followCursor, followDefaults, followGapError } from './follow.ts'
-import { buildSealedRequest, openSealedResponse } from './connections/transport.ts'
+import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse } from './connections/transport.ts'
 import type {
   PeerCreateRequest,
   PeerCreateValue,
@@ -119,6 +119,19 @@ export interface PeerClientOptions {
   readonly followQueueMaxItems?: number
   /** Local queued wire envelope byte cap; default 8 MiB. */
   readonly followQueueMaxBytes?: number
+  /**
+   * Capabilities the peer advertised at handshake. When omitted, the client
+   * performs one lazy handshake before a LAN follow to learn whether the peer
+   * can seal follow frames. Callers that already handshook pass this to avoid
+   * a second round-trip.
+   */
+  readonly peerCapabilities?: readonly string[]
+  /**
+   * Force sealed follow even on a loopback plain-HTTP endpoint. Production
+   * turns sealing on automatically for a non-loopback plain-HTTP endpoint;
+   * this exists for tests and same-host proofs.
+   */
+  readonly requireSealedFollow?: boolean
 }
 
 const DEFAULT_BACKOFF: PeerBackoff = { initialMs: 250, maxMs: 4_000, factor: 2 }
@@ -141,6 +154,8 @@ export class PeerClient {
   private readonly backoff: PeerBackoff
   private readonly maxReconnects: number | undefined
   private readonly pageSize: number
+  private handshakeCapabilities: readonly string[] | undefined
+  private capabilityLoad: Promise<readonly string[]> | undefined
 
   /**
    * @param options - target endpoint, identity, and carrier replacements.
@@ -182,7 +197,27 @@ export class PeerClient {
       schemaDigest: this.options.schemaDigest ?? PEER_SCHEMA_DIGEST,
       device: this.options.device,
     }
-    return this.rpc('handshake', request)
+    const value = await this.rpc<PeerHandshakeValue>('handshake', request)
+    this.handshakeCapabilities = value.capabilities
+    return value
+  }
+
+  /**
+   * Capabilities the peer advertised. Uses the caller-supplied set when given
+   * (a bridge that already handshook), otherwise performs and caches one
+   * handshake so a LAN follow can negotiate sealed frames without the caller
+   * threading the capability list through.
+   */
+  private async peerCapabilities(): Promise<readonly string[]> {
+    if (this.options.peerCapabilities !== undefined) return this.options.peerCapabilities
+    if (this.handshakeCapabilities !== undefined) return this.handshakeCapabilities
+    this.capabilityLoad ??= this.handshake()
+      .then(value => value.capabilities)
+      .catch((error: unknown) => {
+        this.capabilityLoad = undefined
+        throw error
+      })
+    return this.capabilityLoad
   }
 
   /** Read the latch for one target. */
@@ -313,12 +348,18 @@ export class PeerClient {
    */
   async *followOnce(request: PeerFollowRequest, signal: AbortSignal): AsyncGenerator<PeerFollowFrame> {
     if (signal.aborted) return
-    // Follow frames carry session text over the mux WebSocket, which has no
-    // per-frame sealing. On a sealed plain-HTTP LAN pair, refuse rather than
-    // put model output and asks on the wire in clear; Tailscale/HTTPS keeps
-    // working because that transport is already encrypted.
-    if (this.options.seal !== undefined && isPlainNonLoopback(this.endpoint)) {
-      throw new RemoteError('peer/follow-unsealed-lan', 'peer/follow is refused on an unsealed plain-HTTP LAN pair; use Tailscale/HTTPS', { endpoint: this.endpoint })
+    // Follow frames carry session text over the mux WebSocket. A plain-HTTP
+    // LAN pair seals no transport, so each frame is sealed with the pair key
+    // (AAD binds pair+stream+seq). If the peer cannot do that, refuse with a
+    // clear upgrade message instead of putting model output on the wire.
+    const seal = this.options.seal
+    const sealing = seal !== undefined
+      && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint))
+    if (sealing) {
+      const capabilities = await this.peerCapabilities()
+      if (!capabilities.includes('sealed-follow')) {
+        throw new RemoteError('peer/follow-needs-update', 'peer needs update for LAN follow', { endpoint: this.endpoint })
+      }
     }
     const socket = this.webSocketFactory(this.muxUrl(), this.headers)
     const streamId = `peer-${randomToken()}`
@@ -334,6 +375,11 @@ export class PeerClient {
     let cursor: SessionSeq | undefined
     let gap: PeerFollowGapFrame | undefined
     let idle: ReturnType<typeof setTimeout> | undefined
+    // Sealed-follow ordering: the first item is seq 1, then strictly +1. A
+    // duplicate, reorder, drop, or replay fails before the tags are even tried;
+    // a tampered ciphertext fails the GCM tag. Either is a hard integrity error.
+    let sealedSeq = 0
+    let integrity: RemoteError | undefined
     const notify = (): void => {
       wake?.()
       wake = undefined
@@ -376,9 +422,42 @@ export class PeerClient {
       if (typeof parsed !== 'object' || parsed === null) return
       const frame = parsed as Record<string, unknown>
       if (frame.streamId !== streamId || (frame.type !== 'item' && frame.type !== 'error' && frame.type !== 'end')) return
-      queue.push({ type: frame.type, value: frame.type === 'error' ? frame.error ?? frame.value : frame.value, bytes: size })
+      let value: unknown = frame.type === 'error' ? frame.error ?? frame.value : frame.value
+      if (sealing && frame.type === 'item') {
+        const decoded = decodeSealedFollow(value)
+        if ('error' in decoded) {
+          integrity = decoded.error
+          queue.length = 0
+          close()
+          return
+        }
+        value = decoded.frame
+      }
+      queue.push({ type: frame.type, value, bytes: size })
       bytes += size
       notify()
+    }
+    /** Verify ordering then open one sealed item; return the frame or an integrity error. */
+    const decodeSealedFollow = (value: unknown): { frame: PeerFollowFrame } | { error: RemoteError } => {
+      if (!isSealedFollowFrame(value)) {
+        return { error: new RemoteError('peer/follow-integrity', 'sealed follow frame expected', { streamId, reason: 'missing-seal' }) }
+      }
+      if (value.seq !== sealedSeq + 1) {
+        return { error: new RemoteError('peer/follow-integrity', 'sealed follow frame is out of order or replayed',
+          { streamId, seq: value.seq, reason: 'sequence' }) }
+      }
+      if (seal === undefined) {
+        return { error: new RemoteError('peer/follow-integrity', 'sealed follow frame has no pair key',
+          { streamId, seq: value.seq, reason: 'no-key' }) }
+      }
+      try {
+        const decoded = openFollowFrame<PeerFollowFrame>(seal.pairId, seal.sealKey, streamId, value)
+        sealedSeq = value.seq
+        return { frame: decoded }
+      } catch {
+        return { error: new RemoteError('peer/follow-integrity', 'sealed follow frame failed authentication',
+          { streamId, seq: value.seq, reason: 'tag' }) }
+      }
     }
     const onClose = (): void => {
       closed = true
@@ -388,7 +467,8 @@ export class PeerClient {
       if (closed) return
       socketOpen = true
       try {
-        socket.send(JSON.stringify({ type: 'open', streamId, endpoint: 'peer/follow', payload: { args: { request } } }))
+        const framed = sealing ? { ...request, sealed: true as const } : request
+        socket.send(JSON.stringify({ type: 'open', streamId, endpoint: 'peer/follow', payload: { args: { request: framed } } }))
       } catch (error) {
         void error
         close()
@@ -402,6 +482,7 @@ export class PeerClient {
     signal.addEventListener('abort', close, { once: true })
     try {
       while (!signal.aborted) {
+        if (integrity !== undefined) throw integrity
         const lost = gap
         if (lost !== undefined) {
           yield lost
@@ -501,6 +582,11 @@ export class PeerClient {
         if (isAborted(signal)) return
         const failure = remoteErrorOf(error)
         if (failure?.code === 'peer/version-skew') throw error
+        // A peer that cannot seal LAN follow, or a frame that failed its seal,
+        // will not heal by reconnecting: surface it instead of looping.
+        if (failure !== undefined && (failure.code === 'peer/follow-needs-update'
+          || failure.code === 'peer/follow-integrity' || failure.code === 'peer/follow-unsealed-lan'
+          || failure.code === 'peer/remote-off')) throw error
         if (!reportedGap && error instanceof RemoteError && error.code === 'peer/gap') {
           const gap = (error.details as { readonly gap?: PeerFollowGapFrame }).gap
           if (gap !== undefined) yield gap
@@ -653,6 +739,29 @@ export class PeerClient {
       throw unreachable(target, error)
     }
     if (!response.ok) {
+      // A live listener that answers with a refusal is not an unreachable
+      // target. The Remote-switch refusal is always written as a plain JSON
+      // body (the seal is never opened for a gated request), so read it here
+      // even on a sealed transport and surface its structured code/message
+      // instead of collapsing every status into `peer/target-unreachable`.
+      let refusal: Record<string, unknown> | undefined
+      try {
+        const parsed = await response.json() as unknown
+        refusal = typeof parsed === 'object' && parsed !== null ? parsed as Record<string, unknown> : undefined
+      } catch {
+        refusal = undefined
+      }
+      if (refusal?.code === 'peer/remote-off') {
+        const device = typeof refusal.device === 'string' ? refusal.device : target
+        throw new RemoteError('peer/remote-off', `Remote connection is off on ${device}`, { device })
+      }
+      if (response.status >= 400 && response.status < 500) {
+        const code = typeof refusal?.code === 'string' ? refusal.code : 'gateway/bad-request'
+        const message = typeof refusal?.error === 'string'
+          ? refusal.error
+          : `peer ${method} failed over HTTP ${String(response.status)}`
+        throw new RemoteError(code as RemoteErrorCode, message, { status: response.status, endpoint: target })
+      }
       throw new RemoteError('peer/target-unreachable', `peer ${method} failed over HTTP ${String(response.status)}`, {
         endpoint: target,
       })

@@ -11,7 +11,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { open, requestAad, responseAad, seal, ReplayWindow, type SealedEnvelope } from './crypto.ts'
+import { open, followAad, requestAad, responseAad, seal, ReplayWindow, type SealedEnvelope } from './crypto.ts'
 
 /** Request header naming the pair whose key seals the body. */
 export const SEALED_PAIR_HEADER = 'x-enpoi-pair-id'
@@ -258,4 +258,74 @@ export function openSealedResponse(
   const envelope = readEnvelope(body)
   if (envelope === undefined) throw new Error('sealed response is not an envelope')
   return JSON.parse(open(sealKey, envelope, responseAad(method, path, pairId)).toString('utf8')) as unknown
+}
+
+/**
+ * One `peer/follow` item sealed on a plain-HTTP LAN transport. The mux envelope
+ * still carries `streamId`/`type`, but the session content itself lives only in
+ * the ciphertext. `seq` is the 1-based stream position and is bound into the
+ * AAD, so the receiver rejects a frame that was reordered, dropped, duplicated,
+ * or moved to another stream before it ever decodes the payload.
+ */
+export interface SealedFollowFrame {
+  readonly sealed: true
+  readonly seq: number
+  readonly envelope: SealedEnvelope
+}
+
+/** Whether a mux item value is a sealed follow frame. */
+export function isSealedFollowFrame(value: unknown): value is SealedFollowFrame {
+  const raw = record(value)
+  return raw !== undefined
+    && raw.sealed === true
+    && typeof raw.seq === 'number'
+    && Number.isSafeInteger(raw.seq)
+    && raw.seq >= 1
+    && readEnvelope(raw.envelope) !== undefined
+}
+
+/**
+ * Seal one follow frame for the plain-HTTP LAN transport.
+ * @param input - pair id, shared seal key, mux stream id, 1-based sequence, and the frame value.
+ * @returns the wire value the host puts in `{type:'item', value}`.
+ */
+export function sealFollowFrame(input: {
+  readonly pairId: string
+  readonly sealKey: string
+  readonly streamId: string
+  readonly seq: number
+  readonly frame: unknown
+}): SealedFollowFrame {
+  return {
+    sealed: true,
+    seq: input.seq,
+    envelope: seal(
+      input.sealKey,
+      JSON.stringify(input.frame),
+      followAad(input.pairId, input.streamId, input.seq),
+    ),
+  }
+}
+
+/**
+ * Open one sealed follow frame from the peer.
+ * @param pairId - the calling device's pair id (this receiver's known id).
+ * @param sealKey - the shared pair seal key.
+ * @param streamId - the mux stream the frame arrived on.
+ * @param value - the mux item value.
+ * @returns the decoded frame.
+ * @throws when the value is not a sealed frame or its tag/AAD does not verify.
+ */
+export function openFollowFrame<T>(
+  pairId: string,
+  sealKey: string,
+  streamId: string,
+  value: unknown,
+): T {
+  if (!isSealedFollowFrame(value)) throw new Error('follow frame is not sealed')
+  const envelope = readEnvelope(value.envelope)
+  if (envelope === undefined) throw new Error('sealed follow frame is not an envelope')
+  return JSON.parse(
+    open(sealKey, envelope, followAad(pairId, streamId, value.seq)).toString('utf8'),
+  ) as T
 }

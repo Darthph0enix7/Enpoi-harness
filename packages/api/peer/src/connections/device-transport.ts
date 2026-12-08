@@ -35,6 +35,27 @@ export interface TransportCallResult<T> {
   readonly transport: UsedTransport
 }
 
+/**
+ * Peer codes a live listener returns when the call itself is refused. A second
+ * credential or endpoint cannot change them, so the transport loop stops and
+ * surfaces the structured refusal instead of hammering the peer.
+ */
+const DEFINITIVE_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  'peer/remote-off',
+  'peer/forbidden',
+  'peer/not-paired',
+  'peer/not-found',
+  'peer/version-skew',
+  'peer/version-incompatible',
+  'gateway/bad-request',
+  'peer/follow-needs-update',
+])
+
+function isDefinitiveRefusal(error: unknown): boolean {
+  const code = (error as { readonly code?: unknown } | null | undefined)?.code
+  return typeof code === 'string' && DEFINITIVE_REFUSAL_CODES.has(code)
+}
+
 /** Dependencies: the pair store, an injectable fetch, and the clock. */
 /** Sealed ping path: a 200 with the receiver's own device id proves the pair. */
 export const VERIFY_PATH = '/api/connections/pair/verify'
@@ -104,6 +125,10 @@ export class DeviceTransport {
         return { value, transport: used }
       } catch (error) {
         lastError = error
+        // A live listener refused this call (e.g. Remote is off, exposure,
+        // bad request). Another credential/endpoint reaches the same peer, so
+        // stop here and surface the structured failure.
+        if (isDefinitiveRefusal(error)) break
       }
     }
     throw lastError instanceof Error ? lastError : new Error(`pair ${pair.deviceId} call failed`)
