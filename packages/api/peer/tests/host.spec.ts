@@ -4134,8 +4134,8 @@ describe('peer hardening P-01 / P-03 / P-05', () => {
     expect(admitted).toMatchObject({ accepted: true, replayed: false })
 
     const original = ctx.sessionController.prompt.bind(ctx.sessionController)
-    const gate = Promise.withResolvers<void>()
-    const entered = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<undefined>()
+    const entered = Promise.withResolvers<undefined>()
     const spy = vi.spyOn(ctx.sessionController, 'prompt').mockImplementation((async (
       request: Parameters<typeof original>[0],
       signal: AbortSignal,
@@ -4250,3 +4250,100 @@ describe('peer hardening P-01 / P-03 / P-05', () => {
     expect(JSON.stringify(after.diagnostics)).not.toContain('secret')
   })
 })
+
+describe('peer debug surface', () => {
+  it('serves digest/snapshot/diagnostics, gates exposure, and redacts secrets', async () => {
+    const { ctx, peer, sessionId, target } = await setup({ exposures: ['debug', 'answer-only'] })
+    const answerOnly = { kind: 'alias', alias: 'answer-only' } as never
+
+    // A non-debug pair is refused with the structured exposure reason.
+    await expect(peer.debugDigest({ target: answerOnly })).rejects.toMatchObject({
+      code: 'peer/forbidden', details: { reason: 'exposure' },
+    })
+
+    // Digest passes through the host controller and reports the debug target.
+    const digest = await peer.debugDigest({ target })
+    expect(digest.target.sessionId).toBe(sessionId)
+    expect(digest.target.exposure).toBe('debug')
+    expect(digest.digest.sessionId).toBe(sessionId)
+    expect(digest.digest.state.latch).toBe('idle')
+
+    // Snapshot bodies: summary by default; includeBodies is forbidden on this
+    // non-user-owned (insecure) pair even though its exposure is debug.
+    const snapshotFixture = {
+      capturedAt: 1,
+      sessionId,
+      provider: 'scripted',
+      model: 'mock',
+      system: { chars: 10, sha256: 'a'.repeat(64) },
+      tools: ['read'],
+      messages: [{ role: 'user', chars: 5 }],
+      bodiesIncluded: false,
+    }
+    const snapshotSpy = vi.spyOn(ctx.sessionController, 'requestSnapshot').mockResolvedValue(snapshotFixture as never)
+    const summary = await peer.debugSnapshot({ target }, NEVER_ABORTED)
+    expect(summary.bodiesPolicy).toBe('summary')
+    expect(snapshotSpy).toHaveBeenCalledTimes(1)
+    const omitted = snapshotSpy.mock.calls[0]?.[0] as { includeBodies?: boolean }
+    expect(omitted.includeBodies).toBeUndefined()
+    const forbidden = await peer.debugSnapshot({ target, includeBodies: true }, NEVER_ABORTED)
+    expect(forbidden.bodiesPolicy).toBe('forbidden')
+    const stillOmitted = snapshotSpy.mock.calls[1]?.[0] as { includeBodies?: boolean }
+    expect(stillOmitted.includeBodies).toBeUndefined()
+
+    // Diagnostics: incident rows come from the target store and secrets are
+    // redacted by key and by value shape before crossing the wire.
+    ctx.provide('diagnostics', {
+      list: () => ({
+        generatedAt: 5,
+        items: [{ at: 1, message: 'boom sk-live-abcdefghijklmnop', token: 'sk-live-abcdefghijklmnop' }],
+      }),
+      patterns: () => ({ items: [{ fingerprint: 'fp', count: 1 }] }),
+    } as never)
+    const diagnostics = await peer.debugDiagnostics({ alias: 'debug' as never })
+    expect(diagnostics.generatedAt).toBeGreaterThan(0)
+    const items = (diagnostics.incidents as unknown as { items: readonly Record<string, unknown>[] }).items
+    expect(items[0]?.token).toBe('[redacted]')
+    expect(String(items[0]?.message)).not.toContain('sk-live-')
+    await expect(peer.debugDiagnostics({ alias: 'answer-only' as never })).rejects.toMatchObject({
+      code: 'peer/forbidden', details: { reason: 'exposure' },
+    })
+
+    // Redaction keeps token counters while hiding credential shapes.
+    const { redactSecrets } = await import('../src/debug.ts')
+    expect(redactSecrets({
+      usage: { uncachedInputTokens: 5, outputTokens: 2 },
+      maxTotalTokens: 100,
+      token: 'sk-live-abcdefghijklmnop',
+      apiKey: 'plain-key',
+    })).toEqual({
+      usage: { uncachedInputTokens: 5, outputTokens: 2 },
+      maxTotalTokens: 100,
+      token: '[redacted]',
+      apiKey: '[redacted]',
+    })
+
+    // followChild refuses a child that is not below the addressed session.
+    await expect(collectChildFrames(peer, target as never, 'not-a-child')).rejects.toMatchObject({
+      code: 'peer/not-found', details: { reason: 'not-a-descendant' },
+    })
+  })
+})
+
+/** Drain a bounded prefix of a debugFollowChild stream for the tests. */
+async function collectChildFrames(
+  peer: PeerService,
+  target: PeerTarget,
+  childId: string,
+): Promise<PeerFollowFrame[]> {
+  const frames: PeerFollowFrame[] = []
+  const stream = peer.debugFollowChild(
+    { target, childId: childId as never, maxMessages: 5 },
+    NEVER_ABORTED,
+  )
+  for await (const frame of stream) {
+    frames.push(frame)
+    if (frames.length >= 3) break
+  }
+  return frames
+}

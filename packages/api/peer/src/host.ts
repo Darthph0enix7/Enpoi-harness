@@ -52,6 +52,14 @@ import {
 } from './result.ts'
 import { toPeerRecords } from './exposure.ts'
 import {
+  debugTargetOf,
+  requireDebugExposure,
+  requireDescendant,
+  serveDebugDiagnostics,
+  serveDebugDigest,
+  serveDebugSnapshot,
+} from './debug.ts'
+import {
   PEER_BUDGET_STOP_REASON,
   PeerLatchFold,
   readExecutionStateValue,
@@ -128,6 +136,13 @@ import type {
   PeerCreateDisposition,
   PeerCreateRequest,
   PeerCreateValue,
+  PeerDebugChildRequest,
+  PeerDebugDiagnosticsRequest,
+  PeerDebugDiagnosticsValue,
+  PeerDebugDigestRequest,
+  PeerDebugDigestValue,
+  PeerDebugSnapshotRequest,
+  PeerDebugSnapshotValue,
   PeerDeviceName,
   PeerExecutionState,
   PeerExportFetchRequest,
@@ -316,6 +331,7 @@ export const PEER_CAPABILITY_LEDGER: Readonly<Record<PeerCapability, 'served' | 
   'wait-quiescent': 'served',
   'bounded-follow': 'served',
   'follow-gap-frames': 'served',
+  'debug-surface': 'served',
 }
 
 /**
@@ -3672,6 +3688,80 @@ export class PeerService extends TypertRemoteService {
     return (async function* () {
       if (!carrier.aborted) yield* { [Symbol.asyncIterator]: open }
     })()
+  }
+
+  // ── Debug read surface (doc 69 §9.1; debug exposure only) ──────────────
+  // These four methods are the only additions for the debug surface; all
+  // bounded logic lives in `debug.ts`. Each authenticates and resolves the
+  // target through the same pairing gate as `state`, then refuses unless the
+  // resolved exposure is `debug`.
+
+  /**
+   * One-call Session digest: latch, model/chain, recent tool traffic with
+   * sizes, injection index, subagent tree, failures, usage, and compaction.
+   * @param request - target/sessionId and the recent-tool-call budget.
+   * @returns the resolved target and the bounded digest.
+   */
+  @Remote('debugDigest')
+  async debugDigest(request: PeerDebugDigestRequest): Promise<PeerDebugDigestValue> {
+    const { resolved } = this.authenticateTarget(debugTargetOf(request))
+    requireDebugExposure(resolved)
+    return {
+      target: this.pairings.describe(resolved),
+      digest: await serveDebugDigest(this.ctx, resolved.sessionId, request),
+    }
+  }
+
+  /**
+   * What the model was last sent for one target. Bodies require `includeBodies`
+   * on a user-owned `debug` pair and are redacted even then.
+   * @param request - target/sessionId and the body opt-in.
+   * @param signal - carrier cancellation for the capture read.
+   * @returns the snapshot and the body policy applied.
+   */
+  @Remote('debugSnapshot')
+  async debugSnapshot(request: PeerDebugSnapshotRequest, signal: AbortSignal): Promise<PeerDebugSnapshotValue> {
+    const { resolved } = this.authenticateTarget(debugTargetOf(request))
+    requireDebugExposure(resolved)
+    const { snapshot, bodiesPolicy } = await serveDebugSnapshot(this.ctx, resolved, resolved.sessionId, request, signal)
+    return { target: this.pairings.describe(resolved), snapshot, bodiesPolicy }
+  }
+
+  /**
+   * The target's incident store (list plus pattern rollups), bounded.
+   * @param request - authorized alias plus `since`/`limit`.
+   * @returns incident rows and patterns from the target's diagnostics store.
+   */
+  @Remote('debugDiagnostics')
+  async debugDiagnostics(request: PeerDebugDiagnosticsRequest): Promise<PeerDebugDiagnosticsValue> {
+    const { resolved } = this.authenticateTarget({ kind: 'alias', alias: this.requiredAlias(request, 'debugDiagnostics') })
+    requireDebugExposure(resolved)
+    return {
+      target: this.pairings.describe(resolved),
+      ...await serveDebugDiagnostics(this.ctx, request),
+    }
+  }
+
+  /**
+   * Follow a descendant child's own stream, exposure-filtered exactly like
+   * `peer.follow` on the parent. The child must resolve below the addressed
+   * session; debug exposure is full transparency, not ambient access.
+   * @param request - parent target/sessionId, child id, and window budget.
+   * @param signal - carrier cancellation owned by the Remote stream.
+   * @returns the same follow frames, addressed to the child session.
+   */
+  @Remote({ mode: 'stream' })
+  debugFollowChild(request: PeerDebugChildRequest, signal: AbortSignal): RemoteStream<PeerFollowFrame, PeerFollowAck> {
+    const { resolved } = this.authenticateTarget(debugTargetOf(request))
+    requireDebugExposure(resolved)
+    requireDescendant(this.ctx, resolved.sessionId, request.childId)
+    const child: ResolvedPeerPairing = { ...resolved, sessionId: request.childId }
+    const followRequest: PeerFollowRequest = {
+      target: { kind: 'session', sessionId: request.childId },
+      ...(request.maxMessages === undefined ? {} : { maxMessages: request.maxMessages }),
+    }
+    const carrier = AbortSignal.any([signal, this.lifetime.signal])
+    return this.followStream(child, followRequest, carrier)
   }
 
   private async *followStream(

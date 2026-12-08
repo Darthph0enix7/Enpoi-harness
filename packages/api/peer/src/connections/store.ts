@@ -1114,7 +1114,10 @@ export class PairStore {
     const pairing = {
       alias,
       peer: input.deviceId,
-      exposure: 'answer-only' as const,
+      // Owner directive: a device the operator paired themselves is fully
+      // transparent to their own agents by default. The per-pair `exposure`
+      // knob can still narrow this to `answer-only`.
+      exposure: 'debug' as const,
       endpoints,
       endpoint: endpoints[0],
       pairId: input.deviceId,

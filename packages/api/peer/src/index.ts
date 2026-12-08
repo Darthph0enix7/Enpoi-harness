@@ -200,6 +200,15 @@ export {
   toPeerRecords,
 } from './exposure.ts'
 export {
+  debugTargetOf,
+  redactSecrets,
+  requireDebugExposure,
+  requireDescendant,
+  serveDebugDiagnostics,
+  serveDebugDigest,
+  serveDebugSnapshot,
+} from './debug.ts'
+export {
   PeerClient,
   type PeerBackoff,
   type PeerClientOptions,
