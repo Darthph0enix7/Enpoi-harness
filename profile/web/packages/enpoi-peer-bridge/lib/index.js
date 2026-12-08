@@ -213,6 +213,7 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
+  options;
   endpoint;
   endpoints;
   headers;
@@ -585,11 +586,11 @@ var PeerClient = class {
     collected.sort((left, right) => left.seq - right.seq);
     for (const record of collected) yield { type: "event", record, cursor: record.seq };
   }
-  async rpc(method, args, signal) {
+  async rpc(method, args, signal, namespace = "peer") {
     let last;
     for (const candidate of this.endpoints) {
       try {
-        const value = await this.rpcAt(candidate, method, args, signal);
+        const value = await this.rpcAt(candidate, method, args, signal, namespace);
         this.endpoint = candidate;
         noteEndpointHealth(candidate, true);
         return value;
@@ -602,12 +603,24 @@ var PeerClient = class {
     }
     throw last instanceof Error ? last : unreachable(this.endpoint);
   }
-  async rpcAt(target, method, args, signal) {
-    const endpoint = `${target}/api/peer/${method}`;
+  /**
+   * Call one method on a different Typert namespace over the same carrier.
+   * Used by the native remote-execution tools (`peer.exec.*`), which ride the
+   * same pairing credential, seal, and endpoint failover as `peer.*`.
+   * @param namespace - wire namespace, e.g. `peer.exec`.
+   * @param method - method export name.
+   * @param request - the method's business request.
+   * @returns the decoded value.
+   */
+  callNamespace(namespace, method, request) {
+    return this.rpc(method, request, void 0, namespace);
+  }
+  async rpcAt(target, method, args, signal, namespace = "peer") {
+    const endpoint = `${target}/api/${namespace}/${method}`;
     const envelope = {
       type: "client-request",
       rpcId: `peer-${randomToken()}`,
-      method: `peer/${method}`,
+      method: `${namespace}/${method}`,
       // SRC-derived host descriptors name the business parameter `request`.
       payload: { args: { request: args } }
     };
@@ -1187,6 +1200,528 @@ function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// src/remote-exec-tools.ts
+var ERROR_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    code: { type: "string" },
+    message: { type: "string" },
+    endpoint: { type: "string" }
+  },
+  required: ["code", "message"]
+};
+function makeClient(config, alias, deps) {
+  const { pairing } = loadCallerPairing(config.pairingsPath, alias);
+  const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
+  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
+  const client = new PeerClient({
+    endpoint: pairing.endpoint,
+    ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
+    device: config.device ?? pairing.peer,
+    headers,
+    ...seal === void 0 ? {} : { seal },
+    ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
+    ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
+    ...deps.webSocket === void 0 ? {} : { webSocket: deps.webSocket }
+  });
+  return { client, pairing };
+}
+function narrow(args) {
+  return typeof args === "object" && args !== null && !Array.isArray(args) ? args : {};
+}
+function requireAlias(value) {
+  if (typeof value !== "string" || value.length === 0) throw new Error("device must be a non-empty pairing alias");
+  return value;
+}
+function badRequest(message) {
+  return { ok: false, error: { code: "gateway/bad-request", message } };
+}
+function failureFrom(error, endpoint) {
+  if (error instanceof PeerBridgeError) {
+    return { ok: false, error: { code: error.code, message: error.message, endpoint: error.endpoint } };
+  }
+  return { ok: false, error: { code: "peer/target-unreachable", message: error instanceof Error ? error.message : String(error), endpoint } };
+}
+function textField(value) {
+  return typeof value === "string" && value !== "" ? value : void 0;
+}
+function numberField(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : void 0;
+}
+function boolField(value) {
+  return typeof value === "boolean" ? value : void 0;
+}
+function registerRemoteExecTools(ctx, config, deps = {}) {
+  ctx.tools.register({
+    name: "peer_exec",
+    description: [
+      "Run a shell command on a paired device and return its exit code, stdout, and stderr.",
+      "Native execution (Mode A): the command runs in the peer's own shell and filesystem,",
+      "subject to that pair's policy (off / ask / allow), workspace roots, deny list, and audit log.",
+      "Use it to build, test, inspect, or diagnose on another machine. The device argument is the",
+      "pairing alias (the same string on both devices), NOT the host name. Large output is truncated",
+      "with a marker; set timeoutMs for long builds. Requires the host to expose `peer.exec`."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias of the target device." },
+        command: { type: "string", description: "Shell command to run." },
+        cwd: { type: "string", description: "Working directory inside a workspace root; defaults to the first root." },
+        timeoutMs: { type: "number", description: "Wall-clock timeout in milliseconds (host clamps)." },
+        stdin: { type: "string", description: "Optional text written to the command stdin." }
+      },
+      required: ["device", "command"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          device: { type: "string" },
+          exitCode: { oneOf: [{ type: "number" }, { type: "null" }] },
+          stdout: { type: "string" },
+          stderr: { type: "string" },
+          truncated: { type: "boolean" },
+          durationMs: { type: "number" },
+          timedOut: { type: "boolean" },
+          cancelled: { type: "boolean" },
+          error: ERROR_SCHEMA
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
+        const parts = [`exit ${result.exitCode === null ? "signal" : String(result.exitCode)} in ${String(result.durationMs ?? 0)}ms${result.truncated === true ? " (truncated)" : ""}`];
+        if (result.stdout !== void 0 && result.stdout !== "") parts.push(`--- stdout ---
+${result.stdout}`);
+        if (result.stderr !== void 0 && result.stderr !== "") parts.push(`--- stderr ---
+${result.stderr}`);
+        return [{ type: "text", text: parts.join("\n") }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow(args);
+      try {
+        const alias = requireAlias(request.device);
+        const { client } = makeClient(config, alias, deps);
+        const value = await client.callNamespace("peer.exec", "exec", {
+          command: typeof request.command === "string" ? request.command : "",
+          ...textField(request.cwd) === void 0 ? {} : { cwd: textField(request.cwd) },
+          ...numberField(request.timeoutMs) === void 0 ? {} : { timeoutMs: numberField(request.timeoutMs) },
+          ...textField(request.stdin) === void 0 ? {} : { stdin: textField(request.stdin) }
+        });
+        return {
+          ok: true,
+          device: alias,
+          exitCode: value.code,
+          stdout: value.stdout,
+          stderr: value.stderr,
+          truncated: value.truncated,
+          durationMs: value.durationMs,
+          timedOut: value.timedOut,
+          cancelled: value.cancelled
+        };
+      } catch (error) {
+        return failureFrom(error, aliasSafe(request.device));
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_fs_read",
+    description: [
+      'Read a byte range from a file on a paired device. Binary-safe with encoding:"base64";',
+      "UTF-8 by default. Use offset/limit to page large files; the result reports size and truncation.",
+      "The path must resolve inside one of the pair's workspace roots."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias of the target device." },
+        path: { type: "string", description: "Absolute path inside a workspace root." },
+        offset: { type: "number", description: "Byte offset; defaults to 0." },
+        limit: { type: "number", description: "Maximum bytes to read." },
+        encoding: { type: "string", enum: ["utf8", "base64"], description: "Text (default) or base64 bytes." }
+      },
+      required: ["device", "path"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          device: { type: "string" },
+          path: { type: "string" },
+          size: { type: "number" },
+          offset: { type: "number" },
+          bytesRead: { type: "number" },
+          truncated: { type: "boolean" },
+          encoding: { type: "string" },
+          content: { type: "string" },
+          error: ERROR_SCHEMA
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
+        return [{ type: "text", text: `${result.path ?? ""} (${String(result.bytesRead ?? 0)}/${String(result.size ?? 0)} bytes${result.truncated === true ? ", truncated" : ""})
+${result.content ?? ""}` }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow(args);
+      try {
+        const alias = requireAlias(request.device);
+        const { client } = makeClient(config, alias, deps);
+        const value = await client.callNamespace("peer.exec", "fsRead", {
+          path: typeof request.path === "string" ? request.path : "",
+          ...numberField(request.offset) === void 0 ? {} : { offset: numberField(request.offset) },
+          ...numberField(request.limit) === void 0 ? {} : { limit: numberField(request.limit) },
+          ...request.encoding === "base64" ? { encoding: "base64" } : {}
+        });
+        return { ok: true, device: alias, path: request.path, ...value };
+      } catch (error) {
+        return failureFrom(error, aliasSafe(request.device));
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_fs_write",
+    description: [
+      "Write text (content) or base64 bytes (base64) to a file on a paired device. Exactly one of",
+      "content/base64 is required. Defaults to mode 0644; set createParents to create missing",
+      "directories. Under the pair's ask policy a human on the target confirms before the write."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias of the target device." },
+        path: { type: "string", description: "Absolute path inside a workspace root." },
+        content: { type: "string", description: "UTF-8 text content." },
+        base64: { type: "string", description: "Base64-encoded bytes." },
+        mode: { type: "number", description: "File mode for created files (default 420 / 0644)." },
+        createParents: { type: "boolean", description: "Create missing parent directories." }
+      },
+      required: ["device", "path"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          device: { type: "string" },
+          path: { type: "string" },
+          bytesWritten: { type: "number" },
+          mode: { type: "number" },
+          created: { type: "boolean" },
+          error: ERROR_SCHEMA
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
+        return [{ type: "text", text: `${result.created === true ? "created" : "overwrote"} ${result.path ?? ""} (${String(result.bytesWritten ?? 0)} bytes)` }];
+      }
+    },
+    isConcurrencySafe: () => false,
+    async execute(args) {
+      const request = narrow(args);
+      const content = textField(request.content);
+      const base64 = textField(request.base64);
+      if (content === void 0 === (base64 === void 0)) return badRequest("exactly one of content or base64 is required");
+      try {
+        const alias = requireAlias(request.device);
+        const { client } = makeClient(config, alias, deps);
+        const value = await client.callNamespace("peer.exec", "fsWrite", {
+          path: typeof request.path === "string" ? request.path : "",
+          ...content === void 0 ? {} : { content },
+          ...base64 === void 0 ? {} : { base64 },
+          ...numberField(request.mode) === void 0 ? {} : { mode: numberField(request.mode) },
+          ...boolField(request.createParents) === void 0 ? {} : { createParents: boolField(request.createParents) }
+        });
+        return { ok: true, device: alias, path: request.path, ...value };
+      } catch (error) {
+        return failureFrom(error, aliasSafe(request.device));
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_fs_list",
+    description: [
+      "List a directory on a paired device. Returns name, path, type, size, and mtime per entry,",
+      "bounded by limit. The path must resolve inside a workspace root."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias of the target device." },
+        path: { type: "string", description: "Absolute directory path inside a workspace root." },
+        limit: { type: "number", description: "Maximum entries (host clamps)." },
+        includeHidden: { type: "boolean", description: "Include dotfiles; defaults to true." }
+      },
+      required: ["device", "path"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          device: { type: "string" },
+          path: { type: "string" },
+          truncated: { type: "boolean" },
+          entries: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                name: { type: "string" },
+                path: { type: "string" },
+                type: { type: "string" },
+                size: { type: "number" },
+                mtimeMs: { type: "number" }
+              },
+              required: ["name", "path", "type"]
+            }
+          },
+          error: ERROR_SCHEMA
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
+        const lines = (result.entries ?? []).map((entry) => `${entry.type === "dir" ? "d" : entry.type === "symlink" ? "l" : "-"} ${entry.name}${entry.size === void 0 ? "" : ` (${String(entry.size)}b)`}`);
+        if (result.truncated === true) lines.push("\u2026 (truncated)");
+        return [{ type: "text", text: lines.join("\n") }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow(args);
+      try {
+        const alias = requireAlias(request.device);
+        const { client } = makeClient(config, alias, deps);
+        const value = await client.callNamespace("peer.exec", "fsList", {
+          path: typeof request.path === "string" ? request.path : "",
+          ...numberField(request.limit) === void 0 ? {} : { limit: numberField(request.limit) },
+          ...boolField(request.includeHidden) === void 0 ? {} : { includeHidden: boolField(request.includeHidden) }
+        });
+        return { ok: true, device: alias, path: request.path, ...value };
+      } catch (error) {
+        return failureFrom(error, aliasSafe(request.device));
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_fs_stat",
+    description: "Stat a path on a paired device (existence, type, size, mode, times) without following symlinks.",
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias of the target device." },
+        path: { type: "string", description: "Absolute path inside a workspace root." }
+      },
+      required: ["device", "path"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          device: { type: "string" },
+          path: { type: "string" },
+          exists: { type: "boolean" },
+          type: { type: "string" },
+          size: { type: "number" },
+          mode: { type: "number" },
+          mtimeMs: { type: "number" },
+          isSymlink: { type: "boolean" },
+          error: ERROR_SCHEMA
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
+        return [{ type: "text", text: `${result.path ?? ""}: ${result.exists === true ? `${result.type ?? "?"} ${String(result.size ?? 0)}b` : "missing"}` }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow(args);
+      try {
+        const alias = requireAlias(request.device);
+        const { client } = makeClient(config, alias, deps);
+        const value = await client.callNamespace("peer.exec", "fsStat", {
+          path: typeof request.path === "string" ? request.path : ""
+        });
+        return { ok: true, device: alias, ...value };
+      } catch (error) {
+        return failureFrom(error, aliasSafe(request.device));
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_fs_grep",
+    description: [
+      "Search files on a paired device (ripgrep when installed on the peer, otherwise a JS scan).",
+      "Returns path, line, column, and text for each matching line, bounded by limit. Optional glob",
+      "filters filenames. The base directory must resolve inside a workspace root."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias of the target device." },
+        pattern: { type: "string", description: "Regular expression, or a literal when fixed is true." },
+        cwd: { type: "string", description: "Directory searched; defaults to the first workspace root." },
+        glob: { type: "string", description: "Filename glob filter, e.g. *.ts." },
+        ignoreCase: { type: "boolean", description: "Case-insensitive match." },
+        fixed: { type: "boolean", description: "Treat pattern as a literal string." },
+        limit: { type: "number", description: "Maximum matching lines." }
+      },
+      required: ["device", "pattern"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          device: { type: "string" },
+          engine: { type: "string" },
+          truncated: { type: "boolean" },
+          matches: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: { path: { type: "string" }, line: { type: "number" }, column: { type: "number" }, text: { type: "string" } },
+              required: ["path", "line", "text"]
+            }
+          },
+          error: ERROR_SCHEMA
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
+        const lines = (result.matches ?? []).map((match) => `${match.path}:${String(match.line)}: ${match.text}`);
+        if (lines.length === 0) lines.push("(no matches)");
+        if (result.truncated === true) lines.push("\u2026 (truncated)");
+        return [{ type: "text", text: `[${result.engine ?? "js"}]
+${lines.join("\n")}` }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow(args);
+      try {
+        const alias = requireAlias(request.device);
+        const { client } = makeClient(config, alias, deps);
+        const value = await client.callNamespace("peer.exec", "fsGrep", {
+          pattern: typeof request.pattern === "string" ? request.pattern : "",
+          ...textField(request.cwd) === void 0 ? {} : { cwd: textField(request.cwd) },
+          ...textField(request.glob) === void 0 ? {} : { glob: textField(request.glob) },
+          ...boolField(request.ignoreCase) === void 0 ? {} : { ignoreCase: boolField(request.ignoreCase) },
+          ...boolField(request.fixed) === void 0 ? {} : { fixed: boolField(request.fixed) },
+          ...numberField(request.limit) === void 0 ? {} : { limit: numberField(request.limit) }
+        });
+        return { ok: true, device: alias, ...value };
+      } catch (error) {
+        return failureFrom(error, aliasSafe(request.device));
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_sysinfo",
+    description: [
+      "Read a paired device's OS, architecture, shell, PATH, which common tools/package managers are",
+      "installed, harness version, CPU/memory facts, and home/user. Use it to plan commands before",
+      "peer_exec (e.g. choose pnpm vs npm, or confirm git is present). Availability follows the pair's",
+      "exec policy; the call itself never runs a command."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias of the target device." }
+      },
+      required: ["device"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          device: { type: "string" },
+          os: { type: "string" },
+          platform: { type: "string" },
+          release: { type: "string" },
+          arch: { type: "string" },
+          hostname: { type: "string" },
+          shell: { type: "string" },
+          path: { type: "string" },
+          harnessVersion: { type: "string" },
+          nodeVersion: { type: "string" },
+          home: { type: "string" },
+          user: { type: "string" },
+          cpus: { type: "number" },
+          memoryBytes: { type: "number" },
+          uptimeSeconds: { type: "number" },
+          pathTools: { type: "object", additionalProperties: { oneOf: [{ type: "string" }, { type: "boolean" }] } },
+          packageManagers: { type: "object", additionalProperties: { oneOf: [{ type: "string" }, { type: "boolean" }] } },
+          error: ERROR_SCHEMA
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
+        const tools = Object.entries(result.pathTools ?? {}).filter(([, v]) => v !== false).map(([k]) => k);
+        const pms = Object.entries(result.packageManagers ?? {}).filter(([, v]) => v !== false).map(([k]) => k);
+        return [{ type: "text", text: [
+          `${result.os ?? ""} ${result.arch ?? ""} \xB7 ${result.hostname ?? ""} \xB7 ${result.shell ?? ""}`,
+          `harness ${result.harnessVersion ?? ""}`,
+          `tools: ${tools.join(", ") || "(none found)"}`,
+          `package managers: ${pms.join(", ") || "(none found)"}`
+        ].join("\n") }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow(args);
+      try {
+        const alias = requireAlias(request.device);
+        const { client } = makeClient(config, alias, deps);
+        const value = await client.callNamespace("peer.exec", "sysinfo", {});
+        return { ok: true, device: alias, ...value };
+      } catch (error) {
+        return failureFrom(error, aliasSafe(request.device));
+      }
+    }
+  });
+}
+function aliasSafe(value) {
+  return typeof value === "string" ? value : "";
+}
+function renderFailure(error) {
+  if (error === void 0) return "peer.exec call failed";
+  return `${error.code}: ${error.message}${error.endpoint === void 0 ? "" : ` (${error.endpoint})`}`;
+}
+
 // src/index.ts
 var name = "enpoi-peer-bridge";
 var inject = ["tools"];
@@ -1240,6 +1775,11 @@ function registerTools(ctx, config, deps = {}) {
       ctx.logger?.warn?.(`enpoi-peer-bridge: ${message}`);
     })
   };
+  registerRemoteExecTools(ctx, {
+    pairingsPath,
+    ...config.device === void 0 ? {} : { device: config.device },
+    ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects }
+  }, effectiveDeps);
   ctx.tools.register({
     name: "peer_status",
     description: [
@@ -1299,10 +1839,10 @@ function registerTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow(args);
-      const alias = requireAlias(request.alias);
+      const request = narrow2(args);
+      const alias = requireAlias2(request.alias);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
-      const client = makeClient(pairing, config, document.device, effectiveDeps);
+      const client = makeClient2(pairing, config, document.device, effectiveDeps);
       try {
         const handshake = await client.handshake();
         warnAskCapabilities(handshake, effectiveDeps, ["stop-intent"]);
@@ -1344,7 +1884,7 @@ function registerTools(ctx, config, deps = {}) {
           note: bound ? "" : "alias is not bound to a session and the pairing pins no remoteSessionId \u2014 peer_ask creates one when the host pairing has a create block"
         };
       } catch (error) {
-        return failureFrom(error, pairing.endpoint);
+        return failureFrom2(error, pairing.endpoint);
       }
     }
   });
@@ -1399,13 +1939,13 @@ function registerTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow(args);
+      const request = narrow2(args);
       const filter = typeof request.alias === "string" && request.alias !== "" ? request.alias : void 0;
       let document;
       try {
         document = readPairingDocument(pairingsPath);
       } catch (error) {
-        return { ok: false, device: "", sessions: [], error: badRequest(errorText(error)).error };
+        return { ok: false, device: "", sessions: [], error: badRequest2(errorText(error)).error };
       }
       const callers = callerPairings(document);
       const dialable = callers.filter((pairing) => filter === void 0 || pairing.alias === filter);
@@ -1414,7 +1954,7 @@ function registerTools(ctx, config, deps = {}) {
           ok: false,
           device: document.device,
           sessions: [],
-          error: badRequest(filter === void 0 ? "no caller-role pairings in the pairing document" : `no caller-role pairing with alias ${JSON.stringify(filter)}; ${describeCallerPairings(callers)}`).error
+          error: badRequest2(filter === void 0 ? "no caller-role pairings in the pairing document" : `no caller-role pairing with alias ${JSON.stringify(filter)}; ${describeCallerPairings(callers)}`).error
         };
       }
       const sessions = [];
@@ -1427,7 +1967,7 @@ function registerTools(ctx, config, deps = {}) {
           exposure: pairing.exposure ?? ""
         };
         try {
-          const listed = await makeClient(pairing, config, document.device, effectiveDeps).list({});
+          const listed = await makeClient2(pairing, config, document.device, effectiveDeps).list({});
           const entry = listed.pairings.find((candidate) => candidate.alias === pairing.alias);
           sessions.push({
             ...base,
@@ -1443,7 +1983,7 @@ function registerTools(ctx, config, deps = {}) {
             ...base,
             bound: false,
             summary: "",
-            error: failureFrom(error, pairing.endpoint).error
+            error: failureFrom2(error, pairing.endpoint).error
           });
         }
       }
@@ -1549,16 +2089,16 @@ function registerTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow(args);
-      const alias = requireAlias(request.alias);
+      const request = narrow2(args);
+      const alias = requireAlias2(request.alias);
       const filter = modelsFilterOf(request);
-      if (filter !== void 0 && !filter.ok) return badRequest(filter.message);
+      if (filter !== void 0 && !filter.ok) return badRequest2(filter.message);
       const limit = positiveIntegerOf("limit", request.limit);
-      if (limit !== void 0 && !limit.ok) return badRequest(limit.message);
+      if (limit !== void 0 && !limit.ok) return badRequest2(limit.message);
       const cursor = nonEmptyTextOf("cursor", request.cursor);
-      if (cursor !== void 0 && !cursor.ok) return badRequest(cursor.message);
+      if (cursor !== void 0 && !cursor.ok) return badRequest2(cursor.message);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
-      const client = makeClient(pairing, config, document.device, effectiveDeps);
+      const client = makeClient2(pairing, config, document.device, effectiveDeps);
       try {
         const handshake = await client.handshake();
         const gap = capabilityGap(handshake.capabilities, "model-discovery");
@@ -1579,7 +2119,7 @@ function registerTools(ctx, config, deps = {}) {
           selectable: value.selectableByThisAlias
         };
       } catch (error) {
-        return failureFrom(error, pairing.endpoint);
+        return failureFrom2(error, pairing.endpoint);
       }
     }
   });
@@ -1650,14 +2190,14 @@ function registerTools(ctx, config, deps = {}) {
       render: (_args, value) => [{ type: "text", text: renderSwitch(value) }]
     },
     async execute(args) {
-      const request = narrow(args);
-      const alias = requireAlias(request.alias);
+      const request = narrow2(args);
+      const alias = requireAlias2(request.alias);
       const route = switchRouteOf(request);
-      if (!route.ok) return badRequest(route.message);
+      if (!route.ok) return badRequest2(route.message);
       const requestId = nonEmptyTextOf("requestId", request.requestId);
-      if (requestId !== void 0 && !requestId.ok) return badRequest(requestId.message);
+      if (requestId !== void 0 && !requestId.ok) return badRequest2(requestId.message);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
-      const client = makeClient(pairing, config, document.device, effectiveDeps);
+      const client = makeClient2(pairing, config, document.device, effectiveDeps);
       const id = requestId === void 0 ? `peer-bridge-${randomUUID()}` : requestId.value;
       try {
         const handshake = await client.handshake();
@@ -1682,7 +2222,7 @@ function registerTools(ctx, config, deps = {}) {
           note: value.replayed === true ? "this switch was already applied; the result is the original one" : "the remote session will run the selected route on its next turn"
         };
       } catch (error) {
-        const failure = failureFrom(error, pairing.endpoint);
+        const failure = failureFrom2(error, pairing.endpoint);
         return { ...failure, alias, requestId: id };
       }
     }
@@ -1773,8 +2313,8 @@ function registerTools(ctx, config, deps = {}) {
       render: (_args, value) => [{ type: "text", text: renderAsk(value) }]
     },
     async execute(args, exec) {
-      const request = narrow(args);
-      const alias = requireAlias(request.alias);
+      const request = narrow2(args);
+      const alias = requireAlias2(request.alias);
       const message = typeof request.message === "string" ? request.message : "";
       const resumeRaw = request.resume;
       if (resumeRaw !== void 0 && (typeof resumeRaw !== "string" || resumeRaw === "")) {
@@ -1782,8 +2322,8 @@ function registerTools(ctx, config, deps = {}) {
       }
       const resume = typeof resumeRaw === "string" ? resumeRaw : void 0;
       const requestId = nonEmptyTextOf("requestId", request.requestId);
-      if (requestId !== void 0 && !requestId.ok) return badRequest(requestId.message);
-      if (resume !== void 0 && requestId !== void 0) return badRequest("peer_ask takes either resume or requestId, not both");
+      if (requestId !== void 0 && !requestId.ok) return badRequest2(requestId.message);
+      if (resume !== void 0 && requestId !== void 0) return badRequest2("peer_ask takes either resume or requestId, not both");
       if (resume !== void 0 && message.trim() !== "") {
         return { ok: false, error: { code: "gateway/bad-request", message: "resume continues a followed turn; drop message (the first peer_ask already sent it)" } };
       }
@@ -1792,7 +2332,7 @@ function registerTools(ctx, config, deps = {}) {
         return { ok: false, error: { code: "gateway/bad-request", message: `peer_ask message exceeds ${String(MAX_MESSAGE_CHARS)} characters` } };
       }
       const createRouting = askCreateRoutingOf(request);
-      if (!createRouting.ok) return badRequest(createRouting.message);
+      if (!createRouting.ok) return badRequest2(createRouting.message);
       const requestedWait = typeof request.waitMs === "number" && Number.isFinite(request.waitMs) && request.waitMs > 0 ? Math.trunc(request.waitMs) : waitMs;
       return runAsk(ctx, {
         pairingsPath,
@@ -1847,10 +2387,10 @@ function registerTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow(args);
-      const alias = requireAlias(request.alias);
+      const request = narrow2(args);
+      const alias = requireAlias2(request.alias);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
-      const client = makeClient(pairing, config, document.device, effectiveDeps);
+      const client = makeClient2(pairing, config, document.device, effectiveDeps);
       try {
         const handshake = await client.handshake();
         if (handshake.capabilities.includes("durable-asks")) {
@@ -1873,7 +2413,7 @@ function registerTools(ctx, config, deps = {}) {
           asks: value.state.pendingAsks.map((ask) => ({ ...askPayload(ask), state: "pending" }))
         };
       } catch (error) {
-        return failureFrom(error, pairing.endpoint);
+        return failureFrom2(error, pairing.endpoint);
       }
     }
   });
@@ -1932,8 +2472,8 @@ function registerTools(ctx, config, deps = {}) {
       render: (_args, value) => [{ type: "text", text: renderAnswer(value) }]
     },
     async execute(args) {
-      const request = narrow(args);
-      const alias = requireAlias(request.alias);
+      const request = narrow2(args);
+      const alias = requireAlias2(request.alias);
       const askId = typeof request.askId === "string" && request.askId !== "" ? request.askId : void 0;
       if (askId === void 0) return { ok: false, error: { code: "gateway/bad-request", message: "peer_answer needs an askId" } };
       if (!remoteApprovals) {
@@ -1946,20 +2486,20 @@ function registerTools(ctx, config, deps = {}) {
         };
       }
       const retry = nonEmptyTextOf("requestId", request.requestId);
-      if (retry !== void 0 && !retry.ok) return badRequest(retry.message);
+      if (retry !== void 0 && !retry.ok) return badRequest2(retry.message);
       const outcome = request.outcome;
       const rawAnswers = Array.isArray(request.answers) ? request.answers : void 0;
       if (outcome !== void 0 && rawAnswers !== void 0) {
-        return badRequest("peer_answer takes either outcome (approval) or answers (question), not both");
+        return badRequest2("peer_answer takes either outcome (approval) or answers (question), not both");
       }
       if (outcome === void 0 && rawAnswers === void 0) {
-        return badRequest("peer_answer needs outcome for an approval ask or answers[] for a question ask");
+        return badRequest2("peer_answer needs outcome for an approval ask or answers[] for a question ask");
       }
       if (outcome !== void 0 && outcome !== "allowed-once" && outcome !== "rejected") {
-        return badRequest("peer_answer outcome must be allowed-once or rejected (allowed-always is not grantable from a peer)");
+        return badRequest2("peer_answer outcome must be allowed-once or rejected (allowed-always is not grantable from a peer)");
       }
       const { pairing, document } = resolveEntry(pairingsPath, alias);
-      const client = makeClient(pairing, config, document.device, effectiveDeps);
+      const client = makeClient2(pairing, config, document.device, effectiveDeps);
       const participant = participantOf(config, document);
       let target = targetOf(pairing);
       let answer;
@@ -1969,13 +2509,13 @@ function registerTools(ctx, config, deps = {}) {
         warnAskCapabilities(handshake, effectiveDeps, ["ask-idempotent-answer"]);
         durableAsks = handshake.capabilities.includes("durable-asks");
       } catch (error) {
-        return failureFrom(error, pairing.endpoint);
+        return failureFrom2(error, pairing.endpoint);
       }
       if (outcome !== void 0) {
         answer = { kind: "approval", outcome };
       } else {
         const parsed = parseQuestionSelections(rawAnswers ?? []);
-        if (!parsed.ok) return badRequest(parsed.message);
+        if (!parsed.ok) return badRequest2(parsed.message);
         let pending;
         try {
           if (durableAsks) {
@@ -1988,16 +2528,16 @@ function registerTools(ctx, config, deps = {}) {
             pending = value.state.pendingAsks.find((candidate) => candidate.askId === askId);
           }
         } catch (error) {
-          return failureFrom(error, pairing.endpoint);
+          return failureFrom2(error, pairing.endpoint);
         }
         if (pending === void 0) {
-          return badRequest(`no pending ask ${askId} on ${alias} \u2014 it may have settled or the session changed; re-run peer_asks`);
+          return badRequest2(`no pending ask ${askId} on ${alias} \u2014 it may have settled or the session changed; re-run peer_asks`);
         }
         if (pending.kind !== "question") {
-          return badRequest(`ask ${askId} is an approval ask; answer it with outcome allowed-once or rejected`);
+          return badRequest2(`ask ${askId} is an approval ask; answer it with outcome allowed-once or rejected`);
         }
         const normalized = normalizeQuestionSelections(pending.questions ?? [], parsed.selections);
-        if (!normalized.ok) return badRequest(normalized.message);
+        if (!normalized.ok) return badRequest2(normalized.message);
         answer = { kind: "question", answer: normalized.answer };
       }
       let requestId;
@@ -2035,7 +2575,7 @@ function registerTools(ctx, config, deps = {}) {
           return { ok: false, alias, askId, requestId, settled: false, confirmation: "lost", note: message, error: { code: "peer/target-unreachable", message } };
         }
         const refusal = answerRefusal(error);
-        const failure = failureFrom(error, pairing.endpoint);
+        const failure = failureFrom2(error, pairing.endpoint);
         return {
           ok: false,
           alias,
@@ -2074,19 +2614,19 @@ function registerTools(ctx, config, deps = {}) {
         required: ["ok"]
       },
       render: (_args, value) => {
-        const record = narrow(value);
+        const record = narrow2(value);
         return [{
           type: "text",
           text: record.ok === true ? `${record.cancelled === true ? "Stop requested on" : "No active turn reported on"} ${String(record.alias)} \u2014 ${String(record.note ?? "")}${record.stopIntent === void 0 ? "" : `
-${stopIntentText(record.stopIntent)}`}` : `peer_cancel failed: ${String(narrow(record.error).message ?? "")}`
+${stopIntentText(record.stopIntent)}`}` : `peer_cancel failed: ${String(narrow2(record.error).message ?? "")}`
         }];
       }
     },
     async execute(args) {
-      const request = narrow(args);
-      const alias = requireAlias(request.alias);
+      const request = narrow2(args);
+      const alias = requireAlias2(request.alias);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
-      const client = makeClient(pairing, config, document.device, effectiveDeps);
+      const client = makeClient2(pairing, config, document.device, effectiveDeps);
       try {
         const value = await client.cancel({ target: targetOf(pairing), participant: participantOf(config, document) });
         if (value.stopIntent === void 0) effectiveDeps.onCompatibilityWarning?.("peer cancel did not report stop-intent");
@@ -2112,7 +2652,7 @@ ${stopIntentText(record.stopIntent)}`}` : `peer_cancel failed: ${String(narrow(r
             };
           }
         }
-        return failureFrom(error, pairing.endpoint);
+        return failureFrom2(error, pairing.endpoint);
       }
     }
   });
@@ -2145,7 +2685,7 @@ function lostInputReply(client, kind, alias, requestId, createRequestId, error) 
 }
 async function runAsk(ctx, options) {
   const { pairing, document } = resolveEntry(options.pairingsPath, options.alias);
-  const client = makeClient(pairing, options.config, document.device, options.deps);
+  const client = makeClient2(pairing, options.config, document.device, options.deps);
   const participant = participantOf(options.config, document);
   const resumed = options.resume !== void 0 && options.resume !== "";
   const requestId = options.resume ?? options.requestId ?? (options.toolCallKey === void 0 ? `peer-bridge-${randomUUID()}` : `peer-bridge-${createHash2("sha256").update(options.toolCallKey).digest("hex")}`);
@@ -2157,7 +2697,7 @@ async function runAsk(ctx, options) {
     handshake = await client.handshake();
     warnAskCapabilities(handshake, options.deps, ["bounded-follow", "ask-idempotent-answer"]);
   } catch (error) {
-    return failureFrom(error, pairing.endpoint);
+    return failureFrom2(error, pairing.endpoint);
   }
   let requestedTarget = targetOf(pairing);
   let baseline;
@@ -2189,12 +2729,12 @@ async function runAsk(ctx, options) {
   } catch (error) {
     const code = error instanceof PeerBridgeError ? error.code : "";
     if (resumed || !options.allowCreate || requestedTarget.kind !== "alias" || code !== "peer/not-paired" && code !== "peer/not-found") {
-      return failureFrom(error, pairing.endpoint);
+      return failureFrom2(error, pairing.endpoint);
     }
     try {
       baseline = await createOrReplay();
     } catch (createError) {
-      return lostInputReply(client, "create", pairing.alias, requestId, createRequestId, createError) ?? { ...failureFrom(createError, pairing.endpoint), requestId, createRequestId };
+      return lostInputReply(client, "create", pairing.alias, requestId, createRequestId, createError) ?? { ...failureFrom2(createError, pairing.endpoint), requestId, createRequestId };
     }
   }
   if (!resumed && !createAttempted && requestedTarget.kind === "alias" && handshake.capabilities.includes("input-disposition") && (options.requestId !== void 0 || Object.keys(options.createRouting).length > 0)) {
@@ -2202,11 +2742,11 @@ async function runAsk(ctx, options) {
       const prior = await client.receipt({ alias: pairing.alias, requestId: createRequestId, kind: "create" }, AbortSignal.timeout(HOST_PROBE_TIMEOUT_MS));
       if (prior.found) baseline = await createOrReplay();
     } catch (error) {
-      return (createAttempted ? lostInputReply(client, "create", pairing.alias, requestId, createRequestId, error) : void 0) ?? { ...failureFrom(error, pairing.endpoint), requestId, createRequestId };
+      return (createAttempted ? lostInputReply(client, "create", pairing.alias, requestId, createRequestId, error) : void 0) ?? { ...failureFrom2(error, pairing.endpoint), requestId, createRequestId };
     }
   }
   if (!createAttempted && Object.keys(options.createRouting).length > 0) {
-    return badRequest(resumed ? "peer_ask resume cannot change the model; call peer_switch_model first if the turn needs another route" : "peer_ask model options apply only when this call creates the session; this session already exists \u2014 use peer_switch_model to change its model");
+    return badRequest2(resumed ? "peer_ask resume cannot change the model; call peer_switch_model first if the turn needs another route" : "peer_ask model options apply only when this call creates the session; this session already exists \u2014 use peer_switch_model to change its model");
   }
   let prompt;
   if (!resumed) {
@@ -2225,7 +2765,7 @@ async function runAsk(ctx, options) {
         requestedTarget = { kind: "session", sessionId };
       }
     } catch (error) {
-      return { ...failureFrom(error, pairing.endpoint), requestId };
+      return { ...failureFrom2(error, pairing.endpoint), requestId };
     }
     try {
       prompt = await client.prompt({
@@ -2236,7 +2776,7 @@ async function runAsk(ctx, options) {
         hopCount: 0
       });
     } catch (error) {
-      return lostInputReply(client, "prompt", pairing.alias, requestId, createRequestId, error) ?? { ...failureFrom(error, pairing.endpoint), requestId };
+      return lostInputReply(client, "prompt", pairing.alias, requestId, createRequestId, error) ?? { ...failureFrom2(error, pairing.endpoint), requestId };
     }
   }
   const input = {
@@ -2458,10 +2998,10 @@ async function runAsk(ctx, options) {
       } catch {
       }
       if (!settledNow()) {
-        return { ...failureFrom(error, pairing.endpoint), ...input, requestId, admitted, alias: pairing.alias, sessionId: baseline.target.sessionId };
+        return { ...failureFrom2(error, pairing.endpoint), ...input, requestId, admitted, alias: pairing.alias, sessionId: baseline.target.sessionId };
       }
     } else if (!timedOut && !controller.signal.aborted) {
-      return { ...failureFrom(error, pairing.endpoint), ...input, requestId, admitted, alias: pairing.alias, sessionId: baseline.target.sessionId };
+      return { ...failureFrom2(error, pairing.endpoint), ...input, requestId, admitted, alias: pairing.alias, sessionId: baseline.target.sessionId };
     }
   } finally {
     clearTimeout(timer);
@@ -2864,7 +3404,7 @@ function participantOf(config, document) {
   const device = config.device ?? document.device;
   return { kind: "peer", name: config.participantName ?? device, device };
 }
-function makeClient(pairing, config, device, deps = {}) {
+function makeClient2(pairing, config, device, deps = {}) {
   const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
   const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
   return new PeerClient({
@@ -2880,7 +3420,7 @@ function makeClient(pairing, config, device, deps = {}) {
     ...deps.onCompatibilityWarning === void 0 ? {} : { onCompatibilityWarning: deps.onCompatibilityWarning }
   });
 }
-function narrow(args) {
+function narrow2(args) {
   return typeof args === "object" && args !== null ? args : {};
 }
 function capabilityGap(capabilities, capability) {
@@ -2969,7 +3509,7 @@ function askCreateRoutingOf(request) {
     }
   };
 }
-function badRequest(message) {
+function badRequest2(message) {
   return { ok: false, error: { code: "gateway/bad-request", message } };
 }
 function parseQuestionSelections(raw) {
@@ -2993,13 +3533,13 @@ function parseQuestionSelections(raw) {
   }
   return { ok: true, selections };
 }
-function requireAlias(value) {
+function requireAlias2(value) {
   if (typeof value !== "string" || value === "") {
     throw new PeerBridgeError("gateway/bad-request", "alias must be a non-empty string", "");
   }
   return value;
 }
-function failureFrom(error, endpoint) {
+function failureFrom2(error, endpoint) {
   if (error instanceof PeerBridgeError) {
     const reason = error.details.reason;
     const safeMessage = error.code === "peer/conflict" && reason === "request-id-reuse" ? "This request ID already belongs to a different payload. Reuse the original payload, or use a new ID for new work." : error.code === "peer/unavailable" && typeof reason === "string" && reason.startsWith("receipt-") ? reason === "receipt-write-failed" ? "The host could not persist the input receipt." : "The host receipt store could not confirm this request." : error.message;
@@ -3116,12 +3656,12 @@ function askLines(asks) {
   });
 }
 function renderStatus(value) {
-  const record = narrow(value);
+  const record = narrow2(value);
   if (record.ok !== true) {
-    const error = narrow(record.error);
+    const error = narrow2(record.error);
     return `peer_status failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}${error.endpoint === void 0 ? "" : ` (${String(error.endpoint)})`}`;
   }
-  const host = narrow(record.host);
+  const host = narrow2(record.host);
   const pendingAsks = Array.isArray(record.pendingAsks) ? record.pendingAsks : [];
   return [
     `peer ${String(record.alias)} \u2192 ${String(host.device ?? "")} @ ${String(record.endpoint)}${host.instanceId === void 0 ? "" : ` (instance ${String(host.instanceId)})`}`,
@@ -3144,22 +3684,22 @@ function stopIntentSchema() {
   return { type: "object", additionalProperties: false, properties: Object.fromEntries(Object.entries(keys).map(([key, type]) => [key, { type }])) };
 }
 function stopIntentText(value) {
-  const stop = narrow(value);
+  const stop = narrow2(value);
   const tools = stop.inFlightTools === void 0 ? "" : `, in-flight tools ${String(stop.inFlightTools)}`;
   return `Stop ${stop.requestedAt === void 0 ? "not recorded" : "requested"}; inbox kept; turn ${String(stop.turnState)}, descendants ${String(stop.activeDescendants)} (exact=${String(stop.descendantsExact)})${tools}; quiescence ${stop.quiescence === "observed" ? "observed, not proof of teardown" : "unknown"}.`;
 }
 function renderSessions(value) {
-  const record = narrow(value);
+  const record = narrow2(value);
   const sessions = Array.isArray(record.sessions) ? record.sessions : [];
   if (record.ok !== true && sessions.length === 0) {
-    const error = narrow(record.error);
+    const error = narrow2(record.error);
     return `peer_sessions failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}`;
   }
   if (sessions.length === 0) return `no caller-role pairings on ${String(record.device ?? "")}`;
   return [
     `device ${String(record.device ?? "")} \xB7 ${String(sessions.length)} pairing(s)`,
     ...sessions.map((session) => {
-      const error = session.error === void 0 ? void 0 : narrow(session.error);
+      const error = session.error === void 0 ? void 0 : narrow2(session.error);
       const state = error !== void 0 ? `unreachable [${String(error.code ?? "unknown")}] ${String(error.message ?? "")}` : `${session.remoteSessionId === "" ? "not bound" : `session ${String(session.remoteSessionId)}`} (${String(session.exposure ?? "")}) bound=${String(session.bound === true)} latch=${String(session.latch ?? "unknown")}${session.summary === "" ? "" : ` \u2014 ${String(session.summary)}`}`;
       return `\u2022 ${String(session.alias)} \u2192 ${String(session.peer)} @ ${String(session.endpoint)} \xB7 ${state}`;
     })
@@ -3184,9 +3724,9 @@ function listOrNone(value) {
   return items.length === 0 ? "none" : items.join(", ");
 }
 function renderModels(value) {
-  const record = narrow(value);
+  const record = narrow2(value);
   if (record.ok !== true) {
-    const error = narrow(record.error);
+    const error = narrow2(record.error);
     return `peer_models failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}`;
   }
   const chains = Array.isArray(record.chains) ? record.chains : [];
@@ -3202,7 +3742,7 @@ function renderModels(value) {
   }
   if (models.length === 0 && chains.length === 0) lines.push("no route is selectable on this peer");
   for (const model of models) lines.push(`\u2022 ${String(model.provider)}/${String(model.model)} \u2014 ${routeFacts(model)}`);
-  const selectable = narrow(record.selectable);
+  const selectable = narrow2(record.selectable);
   lines.push([
     `selectable: chains ${listOrNone(selectable.chains)}`,
     `models ${listOrNone(selectable.models)}`,
@@ -3217,18 +3757,18 @@ function renderModels(value) {
   return lines.join("\n");
 }
 function renderSwitch(value) {
-  const record = narrow(value);
+  const record = narrow2(value);
   if (record.ok !== true) {
-    const error = narrow(record.error);
+    const error = narrow2(record.error);
     return `peer_switch_model failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}`;
   }
-  const selection = narrow(record.selection);
+  const selection = narrow2(record.selection);
   const details = [
     selection.chain === void 0 ? void 0 : `chain ${String(selection.chain)}`,
     selection.reasoningEffort === void 0 ? void 0 : `effort ${String(selection.reasoningEffort)}`
   ].filter((part) => part !== void 0);
   const lines = [`switched ${String(record.alias)} to ${String(selection.provider)}/${String(selection.model)}${details.length === 0 ? "" : ` (${details.join(", ")})`}`];
-  const previous = record.previous === void 0 ? void 0 : narrow(record.previous);
+  const previous = record.previous === void 0 ? void 0 : narrow2(record.previous);
   if (previous !== void 0) {
     lines.push(`previous route ${String(previous.provider)}/${String(previous.model)}${previous.chain === void 0 ? "" : ` (chain ${String(previous.chain)})`}`);
   }
@@ -3237,16 +3777,16 @@ function renderSwitch(value) {
   return lines.join("\n");
 }
 function renderAsk(value) {
-  const record = narrow(value);
+  const record = narrow2(value);
   if (record.disposition !== void 0 && (record.error !== void 0 || record.disposition === "cancelled_before_dispatch")) {
     const outcome = record.terminalState === void 0 ? "" : ` (${String(record.terminalState)})`;
     const create = record.createRequestId === void 0 ? "" : `; create requestId ${String(record.createRequestId)}`;
-    const error = narrow(record.error);
+    const error = narrow2(record.error);
     const detail = typeof error.message === "string" ? ` ${error.message}` : "";
     return `Remote input disposition: ${String(record.disposition)}${outcome} \u2014 requestId ${String(record.requestId)}${create}.${detail} No automatic resend.`;
   }
   if (record.error !== void 0 && record.ok !== true && record.pending !== true) {
-    const error = narrow(record.error);
+    const error = narrow2(record.error);
     if (error.code === "peer/target-unreachable") {
       const message = String(error.message ?? "");
       return message.startsWith("REMOTE TARGET UNREACHABLE") ? message : `REMOTE TARGET UNREACHABLE: ${message}`;
@@ -3274,7 +3814,7 @@ function renderAsk(value) {
     if (Array.isArray(record.asks) && record.asks.length > 0) lines.push(`asks: ${record.asks.join("; ")}`);
     return lines.join("\n");
   }
-  const remoteError = record.remoteError === void 0 ? void 0 : narrow(record.remoteError);
+  const remoteError = record.remoteError === void 0 ? void 0 : narrow2(record.remoteError);
   if (record.terminal === "cancelled" || record.terminal === "aborted") {
     lines.push(`REMOTE TURN ${String(record.terminal).toUpperCase()} on ${String(record.alias)} (session ${String(record.sessionId)}, turn ${String(record.turn)}).`);
     if (remoteError !== void 0) lines.push(`remote error [${String(remoteError.code)}] ${String(remoteError.message)}`);
@@ -3290,8 +3830,8 @@ function renderAsk(value) {
   return lines.join("\n");
 }
 function renderAsks(value) {
-  const record = narrow(value);
-  if (record.ok !== true) return `peer_asks failed: ${String(narrow(record.error).message ?? "")}`;
+  const record = narrow2(value);
+  if (record.ok !== true) return `peer_asks failed: ${String(narrow2(record.error).message ?? "")}`;
   const asks = Array.isArray(record.asks) ? record.asks : [];
   if (asks.length === 0) return record.instanceId === void 0 ? `no pending asks on ${String(record.alias)} (latch ${String(record.latch)})` : `no retained asks on ${String(record.alias)}`;
   return [
@@ -3313,10 +3853,10 @@ function renderAsks(value) {
   ].join("\n");
 }
 function renderAnswer(value) {
-  const record = narrow(value);
+  const record = narrow2(value);
   const retry = typeof record.requestId === "string" ? ` (requestId ${record.requestId})` : "";
   if (record.ok === true) return `${record.settled === true ? "Answer settled" : "Answer not confirmed"} for ${String(record.askId)} on ${String(record.alias)} \u2014 ${String(record.note ?? "")}${retry}`;
-  const error = narrow(record.error);
+  const error = narrow2(record.error);
   const detail = typeof record.note === "string" && record.note !== "" ? record.note : String(error.message ?? "");
   return `peer_answer failed [${String(error.code ?? "unknown")}] ${String(record.askId ?? "")}: ${detail}${retry}`;
 }
