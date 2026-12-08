@@ -5,7 +5,7 @@
  * fake approval seam.
  */
 import { Context } from '@deepseek-ai/cordis'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync, symlinkSync, realpathSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync, symlinkSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -16,7 +16,7 @@ import { fsList, fsRead, fsStat, fsWrite, fsGlob, fsGrep, hasRipgrep } from '../
 import {
   classifyDangerousCommand, commandToolName, realpathWithinRoots, resolveExecPolicy, resolveWithinRoots, toolAllowed,
 } from '../src/remote-exec/policy.ts'
-import { runCommand } from '../src/remote-exec/run.ts'
+import { execShell, loginPath, resetExecShellCacheForTests, runCommand } from '../src/remote-exec/run.ts'
 import { PeerExecService } from '../src/remote-exec/service.ts'
 import type { PeerExecApprovalSeam, PeerExecStreamItem } from '../src/remote-exec/types.ts'
 
@@ -115,6 +115,38 @@ describe('exec policy resolution and path containment', () => {
 })
 
 describe('streamed command execution', () => {
+  it('uses a POSIX command shell and reports it on the started frame', async () => {
+    const shell = execShell()
+    if (process.platform !== 'win32') {
+      expect(shell.file === '/bin/sh' || shell.file.endsWith('/bash')).toBe(true)
+      expect(shell.args).toEqual(['-c'])
+    }
+    const frames: PeerExecStreamItem[] = []
+    for await (const frame of runCommand('printf shell-ok', {
+      cwd: tempRoot(), env: {}, timeoutMs: 5_000, maxOutputBytes: 4_096,
+    }, new AbortController().signal)) frames.push(frame)
+    const started = frames.find(frame => frame.type === 'started')
+    expect(started).toMatchObject({ type: 'started' })
+    if (started !== undefined && started.type === 'started') expect(typeof started.shell).toBe('string')
+    expect(frames.some(frame => frame.type === 'stdout' && frame.data.includes('shell-ok'))).toBe(true)
+  })
+
+  it('merges a login shell PATH so nvm/brew-style tools resolve', () => {
+    const root = tempRoot()
+    const login = join(root, 'fake-login-shell')
+    writeFileSync(login, '#!/bin/sh\nprintf %s "/opt/nvm/bin:/opt/brew/bin:$PATH"\n')
+    chmodSync(login, 0o755)
+    resetExecShellCacheForTests()
+    const path = loginPath(login, '/usr/bin:/bin')
+    expect(path.split(':')).toContain('/opt/nvm/bin')
+    expect(path.split(':')).toContain('/opt/brew/bin')
+    expect(path.split(':')).toContain('/usr/bin')
+    // Captured once: the second call reuses the cache even if the script changes.
+    writeFileSync(login, '#!/bin/sh\nprintf %s "/different"\n')
+    expect(loginPath(login, '/usr/bin:/bin')).toBe(path)
+    resetExecShellCacheForTests()
+  })
+
   it('streams stdout and a zero exit', async () => {
     const frames: PeerExecStreamItem[] = []
     for await (const frame of runCommand('printf hello', {
@@ -288,6 +320,30 @@ describe('service policy off / ask / allow', () => {
     await expect(withPeerAuth(undefined, () => service.fsRead({ path: '/etc/passwd' })))
       .rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'path-outside-workspace' } })
     await expect(collect(service, { command: 'echo curl-evil' })).rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'exec-denied' } })
+  })
+
+  it('shows the caller display name and dedupes identical pending asks', async () => {
+    const root = tempRoot()
+    let asked = 0
+    let callerName = ''
+    const gate = Promise.withResolvers<'allowed-once' | 'rejected' | 'unavailable'>()
+    const service = mount(root, ['    exec:', '      mode: ask', `      workspaceRoots: [${root}]`], {
+      request: async (request) => {
+        asked += 1
+        callerName = request.caller.name
+        return await gate.promise
+      },
+    })
+    const first = collect(service, { command: 'printf dedupe' })
+    for (let i = 0; i < 100 && asked === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+    const second = collect(service, { command: 'printf dedupe' })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(asked).toBe(1)
+    expect(callerName).toBe('caller')
+    gate.resolve('allowed-once')
+    const [firstFrames, secondFrames] = await Promise.all([first, second])
+    expect(firstFrames.some(frame => frame.type === 'stdout' && frame.data.includes('dedupe'))).toBe(true)
+    expect(secondFrames.some(frame => frame.type === 'stdout' && frame.data.includes('dedupe'))).toBe(true)
   })
 
   it('reports harness facts through sysinfo and handshake', async () => {

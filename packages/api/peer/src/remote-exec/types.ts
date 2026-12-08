@@ -39,8 +39,10 @@ export interface PeerExecPolicy {
 export interface PeerExecCaller {
   /** Pairing alias on this (the serving) host. */
   readonly alias: string
-  /** Device name of the caller. */
+  /** Device name of the caller (its stable device id, for logs/audit). */
   readonly device: string
+  /** Human-facing name of the caller (the pair alias), for cards and prose. */
+  readonly name: string
   /** Pairing peer device id, when the entry carries one. */
   readonly peerId?: string
 }
@@ -89,6 +91,8 @@ export type PeerExecStreamItem =
     readonly pid: number
     readonly cwd: string
     readonly command: string
+    /** Executable that runs the command (`/bin/bash`, `/bin/sh`, or `cmd.exe`). */
+    readonly shell: string
   }
   | {
     readonly type: 'stdout' | 'stderr'
@@ -118,6 +122,8 @@ export type PeerExecStreamItem =
 export interface PeerExecRunValue {
   readonly command: string
   readonly cwd: string
+  /** Shell executable used for this run, so agents know the command dialect. */
+  readonly shell: string
   readonly stdout: string
   readonly stderr: string
   readonly code: number | null

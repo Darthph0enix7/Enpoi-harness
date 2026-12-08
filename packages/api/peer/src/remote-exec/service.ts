@@ -27,7 +27,7 @@ import {
   classifyDangerousCommand, commandToolName, realpathWithinRoots, resolveExecPolicy, toolAllowed,
   type ResolvedExecPolicy,
 } from './policy.ts'
-import { runCommand } from './run.ts'
+import { execShell, runCommand } from './run.ts'
 import { readSysinfo } from './sysinfo.ts'
 import type {
   PeerExecAnswerRequest, PeerExecAnswerValue, PeerExecApprovalDecision, PeerExecApprovalSeam,
@@ -94,6 +94,12 @@ export class PeerExecService extends TypertRemoteService {
   private readonly home: string
   private readonly audit: ExecAuditLog
   private readonly pending = new Map<string, PendingAsk>()
+  /**
+   * In-flight human approval asks keyed by caller + action. Several identical
+   * `peer.exec.run` retries inside one bounded approval window must share one
+   * card, not stack duplicates.
+   */
+  private readonly approvals = new Map<string, Promise<PeerExecApprovalDecision>>()
 
   /**
    * @param ctx - owning context.
@@ -121,7 +127,7 @@ export class PeerExecService extends TypertRemoteService {
     const { caller, policy } = this.authorize(optionalAlias(requireRequest(request, 'handshake')))
     return {
       supported: true,
-      caller: caller.device,
+      caller: caller.name,
       mode: policy.mode,
       workspaceRoots: policy.workspaceRoots,
       forwardAsk: policy.forwardAsk,
@@ -160,10 +166,11 @@ export class PeerExecService extends TypertRemoteService {
     let exit: Extract<PeerExecStreamItem, { type: 'exit' }> | undefined
     let command = ''
     let cwd = ''
+    let shell = execShell().file
     for await (const frame of this.runStream(request, new AbortController().signal)) {
       if (frame.type === 'stdout') stdout += frame.data
       else if (frame.type === 'stderr') stderr += frame.data
-      else if (frame.type === 'started') { command = frame.command; cwd = frame.cwd }
+      else if (frame.type === 'started') { command = frame.command; cwd = frame.cwd; shell = frame.shell }
       else if (frame.type === 'ask') {
         throw execForbidden('approval-required', 'this pair forwards exec approval asks; use the streamed peer.exec.run plus peer.exec.answer', { askId: frame.askId })
       } else if (frame.type === 'exit') exit = frame
@@ -174,7 +181,7 @@ export class PeerExecService extends TypertRemoteService {
       truncated: false, cancelled: false, timedOut: false,
     }
     return {
-      command, cwd, stdout, stderr,
+      command, cwd, shell, stdout, stderr,
       code: settled.code, signal: settled.signal, durationMs: settled.durationMs,
       stdoutBytes: settled.stdoutBytes, stderrBytes: settled.stderrBytes,
       truncated: settled.truncated, cancelled: settled.cancelled, timedOut: settled.timedOut,
@@ -248,7 +255,7 @@ export class PeerExecService extends TypertRemoteService {
     this.audit.append({
       at: Date.now(),
       kind: 'exec',
-      caller: caller.device,
+      caller: caller.name,
       alias: caller.alias,
       command,
       cwd,
@@ -469,17 +476,25 @@ export class PeerExecService extends TypertRemoteService {
     void policy
     const seam = this.approvalSeam()
     if (seam === undefined) return 'unavailable'
+    const key = `${caller.alias}\u0000${detail.kind}\u0000${detail.command ?? detail.path ?? ''}`
+    const existing = this.approvals.get(key)
+    if (existing !== undefined) return await existing
+    // A pending exec ask must expire; bound it by the existing approval wait so
+    // an abandoned or retried call cannot leak a card forever.
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(APPROVAL_TIMEOUT_MS)])
+    const promise = seam.request({
+      kind: detail.kind,
+      caller,
+      ...(detail.command === undefined ? {} : { command: detail.command }),
+      ...(detail.path === undefined ? {} : { path: detail.path }),
+      ...(detail.cwd === undefined ? {} : { cwd: detail.cwd }),
+      reason: detail.reason,
+    }, bounded).catch((): PeerExecApprovalDecision => 'unavailable')
+    this.approvals.set(key, promise)
     try {
-      return await seam.request({
-        kind: detail.kind,
-        caller,
-        ...(detail.command === undefined ? {} : { command: detail.command }),
-        ...(detail.path === undefined ? {} : { path: detail.path }),
-        ...(detail.cwd === undefined ? {} : { cwd: detail.cwd }),
-        reason: detail.reason,
-      }, signal)
-    } catch {
-      return 'unavailable'
+      return await promise
+    } finally {
+      if (this.approvals.get(key) === promise) this.approvals.delete(key)
     }
   }
 

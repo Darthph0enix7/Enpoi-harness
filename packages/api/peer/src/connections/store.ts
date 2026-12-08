@@ -29,7 +29,7 @@ import {
   type PairSecrets,
   type PublicKeys,
 } from './crypto.ts'
-import type { ConnectionEndpoint, ConnectionTransport, PendingJoin as PendingJoinView } from '../types.ts'
+import type { ConnectionEndpoint, ConnectionTransport, PendingJoin as PendingJoinView, PeerExposure } from '../types.ts'
 import {
   defaultConnectionsDir,
   defaultIdentityPath,
@@ -128,6 +128,8 @@ export interface PairView {
   readonly generation?: string
   /** The peer's last compatibility descriptor (display/negotiation input). */
   readonly peerCompat?: SyncCompatDescriptor
+  /** What this pair exposes to the peer's agents (`debug` = full transparency). */
+  readonly exposure?: PeerExposure
 }
 
 /** Per-pair metadata that is not part of the peer pairing schema. */
@@ -838,6 +840,32 @@ export class PairStore {
   }
 
   /**
+   * Change one pair's exposure (agent access) and record it as a deliberate
+   * operator choice. The `exposureMigrated` marker is preserved so the
+   * one-time upgrade never undoes this value.
+   * @param deviceId - device to change.
+   * @param exposure - `debug` for full access, `answer-only` to narrow.
+   * @returns the updated view.
+   */
+  async setPairExposure(deviceId: string, exposure: PeerExposure): Promise<PairView> {
+    const entry = this.readEntryFile(deviceId)
+    if (entry === undefined) throw new Error('device is not paired')
+    const raw = this.readPairDocument(deviceId)
+    const pairing = raw.pairings[0]
+    if (pairing === undefined) throw new Error('pair entry is empty')
+    const migrated = typeof pairing.exposureMigrated === 'number' ? pairing.exposureMigrated : 1
+    raw.pairings = [{ ...pairing, exposure, exposureMigrated: migrated }]
+    await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+    const view = await this.mutate((document) => {
+      const next = this.readPairFile(join(this.pairsDir, `${deviceId}.yaml`), document)
+      if (next === undefined) throw new Error('pair entry disappeared after exposure change')
+      return next
+    })
+    this.options.emit?.({ type: 'pair-exposure', deviceId })
+    return view
+  }
+
+  /**
    * Record one *verified* contact: a sealed or authenticated response from the
    * exact paired peer. This is the only path that advances `lastSeen`; local
    * activity, the Host's own heartbeat, and an unauthenticated same-host ping
@@ -1167,6 +1195,7 @@ export class PairStore {
       // transparent to their own agents by default. The per-pair `exposure`
       // knob can still narrow this to `answer-only`.
       exposure: 'debug' as const,
+      exposureMigrated: 1,
       endpoints,
       endpoint: endpoints[0],
       pairId: input.deviceId,
@@ -1344,6 +1373,7 @@ export class PairStore {
       ...(meta?.reachability === undefined ? {} : { reachability: meta.reachability }),
       ...(meta?.activeTransport === undefined ? {} : { activeTransport: meta.activeTransport }),
       ...(meta?.rekeyedAt === undefined ? {} : { rekeyedAt: meta.rekeyedAt }),
+      exposure: pairing.exposure,
     }
   }
 

@@ -10,10 +10,40 @@
  * @module @deepseek-ai/dsh-api-peer/routing-policy
  */
 
-import type { PeerRoutingPolicy } from './types.ts'
+import type { PeerPairing, PeerRoutingPolicy } from './types.ts'
 
 /** Characters a routing pattern or chain id may contain. */
 const PATTERN_CHARS = /^[A-Za-z0-9._:/@*+-]+$/
+
+/**
+ * The routing policy a user-owned pair gets when it carries none of its own.
+ * It mirrors what the operator can do locally: every routable provider/model,
+ * every configured chain (`*` grants all), and mid-session switching while the
+ * Session is idle. No token ceiling beyond the deployment defaults is added.
+ */
+export const DEFAULT_USER_PAIR_ROUTING: PeerRoutingPolicy = {
+  allowChains: ['*'],
+  allowModels: ['*/*'],
+  allowSwitch: 'idle-only',
+}
+
+/**
+ * Resolve the routing policy governing one pairing. A user-owned pair (the
+ * connections-minted shape: it carries `localPairId` *and* `sealKey`) at
+ * `debug` exposure with no explicit policy runs as if the operator configured
+ * it by hand; fleet/worker rows keep exactly the policy their file declares.
+ * @param pairing - pairing row from this host's table.
+ * @returns the authoritative policy, or `undefined` when there is none.
+ */
+export function effectiveRoutingPolicy(
+  pairing: Pick<PeerPairing, 'routing' | 'exposure' | 'localPairId' | 'sealKey'>,
+): PeerRoutingPolicy | undefined {
+  if (pairing.routing !== undefined) return pairing.routing
+  if (pairing.exposure === 'debug' && pairing.localPairId !== undefined && pairing.sealKey !== undefined) {
+    return DEFAULT_USER_PAIR_ROUTING
+  }
+  return undefined
+}
 
 /**
  * Whether one operator-authored routing pattern or chain id is admissible.
@@ -41,13 +71,14 @@ export function matchesPattern(pattern: string, provider: string, model: string)
 
 /**
  * Whether a chain id is explicitly allowed. Chain ids are exact values, not
- * globs: a chain selection must name a configured chain the policy lists.
+ * globs, with one exception: the sentinel `*` grants every configured chain
+ * (the default policy for a user-owned debug pair).
  * @param policy - pairing routing policy.
  * @param id - chain id the caller wants to use.
- * @returns whether `allowChains` names the chain.
+ * @returns whether `allowChains` names the chain or grants all chains.
  */
 export function policyAllowsChain(policy: PeerRoutingPolicy, id: string): boolean {
-  return policy.allowChains?.includes(id) === true
+  return policy.allowChains?.includes(id) === true || policy.allowChains?.includes('*') === true
 }
 
 /**

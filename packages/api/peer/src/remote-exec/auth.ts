@@ -87,6 +87,7 @@ function callerOf(pairing: PeerPairing): PeerExecCaller {
   return {
     alias: pairing.alias,
     device: pairing.peer,
+    name: pairing.alias,
     ...(pairing.pairId === undefined ? {} : { peerId: pairing.pairId }),
   }
 }

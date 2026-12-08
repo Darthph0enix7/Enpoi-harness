@@ -1350,6 +1350,22 @@ describe('peer host service', () => {
       .toMatchObject({ accepted: true, cancelled: false })
   })
 
+  it('clamps an over-large waitQuiescent timeout and states the allowed range', async () => {
+    const { peer, adapter, target } = await setup({ peerConfig: { waitQuiescentMaxMs: 25, waitQuiescentPollMs: 5 } })
+    const hold = adapter.holdNext()
+    await peer.prompt({
+      target,
+      participant: { kind: 'peer', name: 'laptop' },
+      requestId: 'req-clamp' as never,
+      content: [{ type: 'text', text: 'hold' }],
+    }, NEVER_ABORTED)
+    await hold.started
+    const clamped = await peer.waitQuiescent({ alias: 'debug' as never, timeoutMs: 30_000 }, NEVER_ABORTED)
+    expect(clamped.timedOut).toBe(true)
+    await expect(peer.waitQuiescent({ alias: 'debug' as never, timeoutMs: 0 }, NEVER_ABORTED)).rejects.toThrow(/between 1 and 25/)
+    hold.release()
+  })
+
   it('falls back to the derived latch when the host latch is unavailable', async () => {
     const { ctx, peer, target } = await setup()
     const hostLatch = vi.spyOn(ctx.sessionController, 'executionState').mockImplementation(() => {

@@ -12,14 +12,14 @@
  */
 
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { chmodSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { SessionId as sessionIdOf } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { parse as parseYaml } from 'yaml'
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import type {
   PeerAlias,
   PeerBinding,
@@ -340,7 +340,9 @@ export class PeerPairingsStore {
     for (const file of files.sort()) {
       const path = `${this.pairsDir}/${file}`
       try {
-        const raw = readFileSync(path, 'utf8')
+        let raw = readFileSync(path, 'utf8')
+        const migrated = this.migrateUserPairExposure(path, raw)
+        if (migrated !== undefined) raw = migrated
         const parsed = parsePairingsDocument(raw, path)
         for (const entry of parsed.pairings) pairEntries.push(entry)
       } catch (error) {
@@ -370,6 +372,54 @@ export class PeerPairingsStore {
       return true
     })
     return { ...document, pairings: [...fleet, ...pairEntries] }
+  }
+
+  /**
+   * Upgrade one pre-existing user-owned pair from its implicit answer-only
+   * exposure to the debug default, once.
+   *
+   * Connections minted user pairs before the owner directive with an explicit
+   * `exposure: answer-only`; that stale value made debugDigest and settings
+   * control refuse forever. A *user-owned* pair is identifiable by both
+   * `localPairId` and `sealKey` (fleet rows carry neither). The migration
+   * stamps `exposureMigrated: 1`, so a later operator choice of answer-only is
+   * never overwritten again.
+   * @param path - pair entry file.
+   * @param raw - current file text.
+   * @returns rewritten YAML when the file changed, otherwise `undefined`.
+   */
+  private migrateUserPairExposure(path: string, raw: string): string | undefined {
+    let document: unknown
+    try {
+      document = parseYaml(raw)
+    } catch {
+      return undefined // parsePairingsDocument reports the malformed YAML.
+    }
+    if (!isRecord(document) || !Array.isArray(document.pairings)) return undefined
+    const pairing = document.pairings[0]
+    if (!isRecord(pairing)) return undefined
+    if (typeof pairing.localPairId !== 'string' || typeof pairing.sealKey !== 'string') return undefined
+    const migrated = pairing.exposureMigrated
+    if (typeof migrated === 'number' && Number.isSafeInteger(migrated) && migrated > 0) return undefined
+    if (pairing.exposure === 'debug' && migrated !== undefined) return undefined
+    const next = {
+      ...document,
+      pairings: [{ ...pairing, exposure: 'debug', exposureMigrated: 1 }, ...document.pairings.slice(1)],
+    }
+    const text = stringifyYaml(next)
+    try {
+      const temp = `${path}.migrate-${String(process.pid)}`
+      writeFileSync(temp, text, { mode: 0o600 })
+      chmodSync(temp, 0o600)
+      renameSync(temp, path)
+    } catch (error) {
+      // Serving the upgraded value for this run is still correct; the next
+      // successful load retries the write.
+      this.options.onWarning?.(
+        `peer-api: could not record user pair exposure migration for ${JSON.stringify(path)}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    return text
   }
 
   /** The local device name recorded in a pair entry document. */
@@ -708,6 +758,7 @@ const PAIRING_KEYS: ReadonlySet<string> = new Set([
   'endpoints',
   'pairId',
   'localPairId',
+  'exposureMigrated',
   'sealKey',
   'inboundToken',
   'tokenHash',
@@ -780,6 +831,7 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
   }
   const pairId = optionalString(value, 'pairId', subject)
   const localPairId = optionalString(value, 'localPairId', subject)
+  const exposureMigrated = optionalPositiveInteger(value, 'exposureMigrated', subject)
   const sealKey = optionalString(value, 'sealKey', subject)
   if (pairId !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$/u.test(pairId)) {
     throw new PeerConfigError(`${subject}: pairId must be a device id`)
@@ -877,6 +929,7 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
     ...(endpoints === undefined ? {} : { endpoints }),
     ...(pairId === undefined ? {} : { pairId }),
     ...(localPairId === undefined ? {} : { localPairId }),
+    ...(exposureMigrated === undefined ? {} : { exposureMigrated }),
     ...(sealKey === undefined ? {} : { sealKey }),
     ...(tokenHash === undefined ? {} : { tokenHash }),
     ...(outboundToken === undefined ? {} : { outboundToken }),

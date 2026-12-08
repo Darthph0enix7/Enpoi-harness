@@ -494,6 +494,18 @@ export class ConnectionsService extends TypertRemoteService {
   }
 
   /**
+   * Set one pair's agent access: `debug` exposes the full transcript, asks,
+   * tools, and model routing; `answer-only` narrows it back to dialogue. This
+   * is the deliberate operator way to override the user-pair debug default.
+   */
+  @Remote('access')
+  async access(request: { deviceId: string; access: 'full' | 'answer-only' }): Promise<{ pair: ConnectionsPairView }> {
+    const access = request.access === 'answer-only' ? 'answer-only' : request.access === 'full' ? 'debug' : undefined
+    if (access === undefined) throw new RemoteError('gateway/bad-request', 'access must be full or answer-only', {})
+    return { pair: toView(await this.store.setPairExposure(request.deviceId, access)) }
+  }
+
+  /**
    * Rotate one pair's sealing key and both directional bearers. The new
    * material is sent to the peer sealed with the old key; a peer that cannot
    * be reached keeps failing closed until the operator re-pairs.

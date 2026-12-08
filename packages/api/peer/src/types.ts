@@ -1501,6 +1501,13 @@ export interface PeerPairing {
   readonly endpoint?: string
   /** Advertised endpoint list in failover order (tailnet → LAN → last known). */
   readonly endpoints?: readonly string[]
+  /**
+   * One-shot marker recording that the pair-file exposure migration ran. A
+   * user-owned pair created before user pairs defaulted to `debug` carries an
+   * explicit `answer-only`; the migration upgrades it once and stamps this, so
+   * a later deliberate operator choice of `answer-only` is respected.
+   */
+  readonly exposureMigrated?: number
   /** Stable peer device id from the symmetric pair store; absent on fleet rows. */
   readonly pairId?: string
   /** This device's id, used as the sealed-request pair selector on this side. */

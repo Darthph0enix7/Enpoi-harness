@@ -111,7 +111,7 @@ import {
   validateExpiryWindow,
   type ValidatedCreateJob,
 } from './job-bindings.ts'
-import { clampTokenCeiling } from './routing-policy.ts'
+import { clampTokenCeiling, effectiveRoutingPolicy } from './routing-policy.ts'
 import { PeerSessionShareStore } from './share-store.ts'
 import { HARNESS_VERSION } from './version.ts'
 import { PeerAskRegistry, summarizeApprovalArguments } from './registry.ts'
@@ -1025,10 +1025,18 @@ export class PeerService extends TypertRemoteService {
   @Remote('waitQuiescent')
   async waitQuiescent(request: PeerWaitQuiescentRequest, signal: AbortSignal): Promise<PeerWaitQuiescentValue> {
     const { resolved, auth } = this.authenticateTarget({ kind: 'alias', alias: this.requiredAlias(request, 'waitQuiescent') })
-    const { timeoutMs } = request
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > this.resolved.waitQuiescentMaxMs) {
-      throw new RemoteError('gateway/bad-request', 'waitQuiescent timeoutMs is outside the configured bound', {})
+    const requested = request.timeoutMs
+    const maxTimeoutMs = this.resolved.waitQuiescentMaxMs
+    if (!Number.isSafeInteger(requested) || requested <= 0) {
+      throw new RemoteError(
+        'gateway/bad-request',
+        `waitQuiescent timeoutMs must be an integer between 1 and ${String(maxTimeoutMs)}`,
+        {},
+      )
     }
+    // Over-large values are clamped, not refused: a caller asking for a longer
+    // watch than this Host permits still gets the longest bounded observation.
+    const timeoutMs = Math.min(requested, maxTimeoutMs)
     const deadline = new AbortController()
     const cancel = AbortSignal.any([signal, this.lifetime.signal, deadline.signal])
     const timer = setTimeout(() => { deadline.abort() }, timeoutMs).unref()
@@ -1537,14 +1545,16 @@ export class PeerService extends TypertRemoteService {
         throw routingForbidden('plan-mode-worker-only', 'plan mode is a worker-contract seam only')
       }
       const createScope = resolveCreateScope(pairing.create, request)
-      const policy = pairing.routing
+      const policy = effectiveRoutingPolicy(pairing)
       const routingRequested = request.provider !== undefined
         || request.model !== undefined
         || request.chain !== undefined
         || request.reasoningEffort !== undefined
       // Policy decisions run before any create/adopt/select: a refusal must leave
-      // no Session and no selection event behind.
-      const policySelection = policy === undefined
+      // no Session and no selection event behind. A default policy (user-owned
+      // debug pair) only governs an explicitly routed create; it must not force
+      // every plain create to name a route.
+      const policySelection = policy === undefined || (!routingRequested && pairing.routing === undefined)
         ? undefined
         : await this.evaluateCreateRouting(policy, request)
       // A ceiling that is not a positive safe integer would disable enforcement
@@ -1644,7 +1654,7 @@ export class PeerService extends TypertRemoteService {
           )
         }
         created = false
-        if (pairing.routing === undefined && routingRequested && pairing.allowModelChange !== true) {
+        if (effectiveRoutingPolicy(pairing) === undefined && routingRequested && pairing.allowModelChange !== true) {
           throw new RemoteError(
             'peer/forbidden',
             'adopting an existing Session may not change its routing without allowModelChange',
@@ -1983,7 +1993,7 @@ export class PeerService extends TypertRemoteService {
             request.sessionId,
           )
         }
-        if (pairing.routing === undefined && routingRequested && pairing.allowModelChange !== true) {
+        if (effectiveRoutingPolicy(pairing) === undefined && routingRequested && pairing.allowModelChange !== true) {
           throw new RemoteError(
             'peer/forbidden',
             'adopting an existing Session may not change its routing without allowModelChange',
@@ -2199,7 +2209,7 @@ export class PeerService extends TypertRemoteService {
     return authenticatedContextStorage.run(auth, async () => {
       if (pairing === undefined) throw unauthorizedError()
       requireParticipant(request.participant, auth.device)
-      const policy = pairing.routing
+      const policy = effectiveRoutingPolicy(pairing)
       if (policy === undefined) {
         throw routingForbidden('routing-not-configured', 'this pairing configures no routing policy')
       }
@@ -2321,7 +2331,7 @@ export class PeerService extends TypertRemoteService {
     const { resolved, auth } = this.authenticateTarget(request.target)
     return authenticatedContextStorage.run(auth, async () => {
       const participant = requireParticipant(request.participant, auth.device)
-      const policy = resolved.pairing.routing
+      const policy = effectiveRoutingPolicy(resolved.pairing)
       if (policy === undefined) {
         throw routingForbidden('routing-not-configured', 'this pairing configures no routing policy')
       }
@@ -3154,10 +3164,11 @@ export class PeerService extends TypertRemoteService {
         missing.push('create-receipts', 'prompt-receipts', 'input-disposition')
         if (pairing.create?.freshOnly === true) missing.push('fresh-only-create')
       }
-      if (pairing.routing !== undefined && this.routingService() === undefined) {
+      const effectivePolicy = effectiveRoutingPolicy(pairing)
+      if (effectivePolicy !== undefined && this.routingService() === undefined) {
         missing.push('model-discovery', 'model-routing-at-create', 'model-switch')
       }
-      if ((pairing.routing?.maxTotalTokens !== undefined || pairing.worker?.maxLimits?.maxTotalTokens !== undefined)
+      if ((effectivePolicy?.maxTotalTokens !== undefined || pairing.worker?.maxLimits?.maxTotalTokens !== undefined)
         && !this.hasTokenUsageSeam()) {
         missing.push('token-ceiling')
       }

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -659,5 +659,50 @@ pairings:
     ${bad.includes('create:') ? bad : `create:\n      freshOnly: true\n    ${bad}`}
 `, '/tmp/pairings.yaml')).toThrow(PeerConfigError)
     }
+  })
+})
+
+describe('user pair exposure migration', () => {
+  const sealKey = 'a'.repeat(43)
+  function writePair(home: string, extra: string): string {
+    const dir = join(home, 'connections', 'pairs')
+    mkdirSync(dir, { recursive: true })
+    const path = join(dir, 'peer-device-0001.yaml')
+    write(path, `version: 1
+device: serverlocal
+pairings:
+  - alias: serverlocal
+    peer: peer-device-0001
+    exposure: ${extra}
+    pairId: peer-device-0001
+    localPairId: local-device-0001
+    sealKey: ${sealKey}
+    create:
+      freshOnly: true
+`)
+    return path
+  }
+
+  it('upgrades a legacy answer-only user pair to debug and records the migration', () => {
+    const home = process.env.DSH_HOME!
+    const path = writePair(home, 'answer-only')
+    const store = new PeerPairingsStore(join(home, 'pairings.yaml'), join(home, 'peer-state.json'))
+    const loaded = store.load()
+    expect(loaded.pairings).toHaveLength(1)
+    expect(loaded.pairings[0]?.exposure).toBe('debug')
+    expect(loaded.pairings[0]?.exposureMigrated).toBe(1)
+    expect(readFileSync(path, 'utf8')).toContain('exposureMigrated: 1')
+  })
+
+  it('respects a later deliberate answer-only choice once the marker is present', () => {
+    const home = process.env.DSH_HOME!
+    writePair(home, 'answer-only')
+    const first = new PeerPairingsStore(join(home, 'pairings.yaml'), join(home, 'peer-state.json'))
+    expect(first.load().pairings[0]?.exposure).toBe('debug')
+    const path = join(home, 'connections', 'pairs', 'peer-device-0001.yaml')
+    const narrowed = readFileSync(path, 'utf8').replace('exposure: debug', 'exposure: answer-only')
+    writeFileSync(path, narrowed)
+    const second = new PeerPairingsStore(join(home, 'pairings.yaml'), join(home, 'peer-state.json'))
+    expect(second.load().pairings[0]?.exposure).toBe('answer-only')
   })
 })

@@ -32,18 +32,24 @@ function decisionOf(outcome: ApprovalOutcome): PeerExecApprovalDecision {
   return 'unavailable'
 }
 
-/** Pick the Agent whose session the target UI is most likely showing. */
-function pickAgent(ctx: Context): Agent | undefined {
+/**
+ * Every attached Agent, in registration order. A host-level exec ask has no
+ * Agent turn of its own, so raising it on exactly one arbitrary Agent (the
+ * most recently attached, which may be a peer-created Session no human is
+ * looking at) hides the card. Dispatching to all attached Agents lets every
+ * open session window show it; the first decisive answer wins and the shared
+ * settle signal withdraws the rest.
+ */
+function agentsOf(ctx: Context): readonly Agent[] {
   const registry = (ctx as unknown as { get?: (key: string) => unknown }).get?.('agents') as AgentSource | undefined
-  const agents = registry?.list?.() ?? []
-  // `list()` is registration order; the last attached agent is the most recent
-  // and therefore the best default for a host-level card.
-  return agents.length === 0 ? undefined : agents[agents.length - 1]
+  return registry?.list?.() ?? []
 }
 
 /** Build the human-facing reason for one exec/write ask. */
 function reasonOf(request: PeerExecApprovalRequest): string {
-  const caller = request.caller.device
+  // Never a raw device UUID on a human card: the pair alias is the name the
+  // operator gave this device on their own side.
+  const caller = request.caller.name
   if (request.kind === 'write') return `Remote device ${caller} wants to write ${request.path ?? 'a file'}`
   const command = request.command ?? request.reason
   return `Remote device ${caller} wants to run: ${command}`
@@ -60,24 +66,46 @@ export function installExecApprovalSeam(ctx: Context): boolean {
   if (existing !== undefined) return true
   const seam: PeerExecApprovalSeam = {
     async request(request, signal) {
-      const agent = pickAgent(ctx)
-      if (agent === undefined) return 'unavailable'
-      try {
-        const outcome = await ctx.waterfall(
-          scopeTarget(agent, agent),
-          'approval/request',
-          {
-            agent,
-            toolName: request.kind === 'write' ? 'peer.exec.fsWrite' : 'peer.exec.run',
-            reason: reasonOf(request),
-            signal,
-          },
-          () => Promise.resolve<ApprovalOutcome>('unavailable'),
-        )
-        return decisionOf(outcome)
-      } catch {
-        return 'unavailable'
-      }
+      const agents = agentsOf(ctx)
+      if (agents.length === 0) return 'unavailable'
+      if (signal.aborted) return 'unavailable'
+      const reason = reasonOf(request)
+      const toolName = request.kind === 'write' ? 'peer.exec.fsWrite' : 'peer.exec.run'
+      // One settle signal shared by every Agent dispatch: the first decisive
+      // answer aborts the others so no stale card survives.
+      const settled = new AbortController()
+      return await new Promise<PeerExecApprovalDecision>((resolve) => {
+        let remaining = agents.length
+        let done = false
+        const finish = (decision: PeerExecApprovalDecision): void => {
+          if (done) return
+          done = true
+          signal.removeEventListener('abort', onAbort)
+          if (decision !== 'unavailable') settled.abort()
+          resolve(decision)
+        }
+        function onAbort(): void { finish('unavailable') }
+        signal.addEventListener('abort', onAbort, { once: true })
+        for (const agent of agents) {
+          void ctx.waterfall(
+            scopeTarget(agent, agent),
+            'approval/request',
+            {
+              agent,
+              toolName,
+              reason,
+              signal: AbortSignal.any([signal, settled.signal]),
+            },
+            () => Promise.resolve<ApprovalOutcome>('unavailable'),
+          ).then((outcome) => {
+            const decision = decisionOf(outcome)
+            if (decision !== 'unavailable') finish(decision)
+            else if (--remaining === 0) finish('unavailable')
+          }, () => {
+            if (--remaining === 0) finish('unavailable')
+          })
+        }
+      })
     },
   }
   ctx.provide('peerExecApproval', seam)

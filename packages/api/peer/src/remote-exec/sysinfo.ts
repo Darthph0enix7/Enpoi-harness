@@ -10,6 +10,7 @@ import { accessSync, constants } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { arch, cpus, homedir, hostname, platform, release, totalmem, uptime, userInfo } from 'node:os'
 import { HARNESS_VERSION } from '../version.ts'
+import { execShell } from './run.ts'
 import type { PeerSysinfoValue } from './types.ts'
 
 /** Tools reported in `pathTools` when present. */
@@ -67,7 +68,7 @@ export function readSysinfo(): PeerSysinfoValue {
     release: release(),
     arch: arch(),
     hostname: hostname(),
-    shell: process.env.SHELL ?? process.env.ComSpec ?? '',
+    shell: execShell().file,
     path: process.env.PATH ?? '',
     pathTools: toolMap(TOOLS),
     packageManagers: toolMap(PACKAGE_MANAGERS),

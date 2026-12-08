@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   clampTokenCeiling,
+  effectiveRoutingPolicy,
   isRoutingPattern,
   matchesPattern,
   policyAllowsChain,
@@ -49,13 +50,14 @@ describe('routing pattern matching', () => {
 })
 
 describe('policy helpers', () => {
-  it('allows only chain ids the policy names, exactly', () => {
+  it('allows named chain ids exactly, with * as the all-chains grant', () => {
     const policy: PeerRoutingPolicy = { allowChains: ['free', 'cheap'] }
     expect(policyAllowsChain(policy, 'free')).toBe(true)
     expect(policyAllowsChain(policy, 'cheap')).toBe(true)
     expect(policyAllowsChain(policy, 'paid')).toBe(false)
-    // Chain ids are exact values; a wildcard entry is not a glob.
-    expect(policyAllowsChain({ allowChains: ['*'] }, 'free')).toBe(false)
+    // `*` is the explicit all-chains sentinel; other globs stay literal.
+    expect(policyAllowsChain({ allowChains: ['*'] }, 'free')).toBe(true)
+    expect(policyAllowsChain({ allowChains: ['f*'] }, 'free')).toBe(false)
     expect(policyAllowsChain({}, 'free')).toBe(false)
   })
 
@@ -82,5 +84,33 @@ describe('policy helpers', () => {
     expect(clampTokenCeiling(policy, 400)).toBe(400)
     expect(clampTokenCeiling(policy, 1000)).toBe(1000)
     expect(clampTokenCeiling(policy, 1001)).toBe('over')
+  })
+})
+
+describe('effective routing policy', () => {
+  it('grants a user-owned debug pair the full local routing default', () => {
+    const policy = effectiveRoutingPolicy({
+      exposure: 'debug',
+      localPairId: 'local-device',
+      sealKey: 'a'.repeat(43),
+    })
+    expect(policy).toBeDefined()
+    expect(policyAllowsModel(policy!, 'scripted', 'routed')).toBe(true)
+    expect(policyAllowsModel(policy!, 'anything', 'at/all')).toBe(true)
+    expect(policyAllowsChain(policy!, 'free')).toBe(true)
+    expect(policy!.allowSwitch).toBe('idle-only')
+    expect(policy!.maxTotalTokens).toBeUndefined()
+  })
+
+  it('keeps an explicit policy authoritative even on a user pair', () => {
+    const explicit: PeerRoutingPolicy = { allowModels: ['free/*'], allowChains: [] }
+    expect(effectiveRoutingPolicy({
+      exposure: 'debug', localPairId: 'local-device', sealKey: 'a'.repeat(43), routing: explicit,
+    })).toBe(explicit)
+  })
+
+  it('does not invent a policy for fleet rows or narrowed pairs', () => {
+    expect(effectiveRoutingPolicy({ exposure: 'debug' })).toBeUndefined()
+    expect(effectiveRoutingPolicy({ exposure: 'answer-only', localPairId: 'local-device', sealKey: 'a'.repeat(43) })).toBeUndefined()
   })
 })
