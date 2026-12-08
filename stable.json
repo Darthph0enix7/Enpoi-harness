@@ -1,8 +1,19 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-08T14:13:18.070Z",
+  "generatedAt": "2026-12-08T19:23:30.860Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.23",
+      "commit": "6cd0aa9",
+      "releasedAt": "2026-12-08T18:49:31.000Z",
+      "notes": [
+        "test(connections): metadata contention, setup convergence, fail-soft card",
+        "fix(client): make the connections device card fail soft",
+        "fix(sync): converge first-sync decisions and settle runs",
+        "fix(connections): debounce pair metadata and widen writer-lock waits"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.22",
       "commit": "3ddfb3e",
@@ -6919,22 +6930,6 @@
       "releasedAt": "2026-10-31T16:49:58.000Z",
       "notes": [
         "ci(e2e): let a keyless fork's nightly skip instead of failing forever"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.112",
-      "commit": "8addce3",
-      "releasedAt": "2026-10-31T15:56:38.000Z",
-      "notes": [
-        "ci(release): build the arm64 mac on a supported runner label",
-        "chore(profile): rebuild the command-code bundle on the core batch rule",
-        "chore(catalog): regenerate the Cordis and persistence catalogs",
-        "fix(chat): a replaced turn stops showing its status",
-        "refactor(llm): one hint parser and one tool-batch rule for every provider",
-        "fix(core): close unanswered tool calls before a turn settles",
-        "fix(llm): read the reset hint the provider actually sent",
-        "fix(llm-retry): wait for the rate limit the provider names",
-        "fix(commandcode): keep a tool batch contiguous when hoisting images"
       ]
     }
   ]
