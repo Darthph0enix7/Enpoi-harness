@@ -194,6 +194,15 @@ function latestCompletedPrefixBoundary(events: readonly SessionEvent[]): Session
 }
 
 /** Implements Session business commands delegated by the Session Controller Remote service. */
+/** Whether one inbox message carries the prompt request id (user or retry source). */
+function promptRequestMatcher(requestId: SessionRequestId): (message: UserMessage) => boolean {
+  return (message) => {
+    const source = message.source
+    return (source.kind === 'user' || source.kind === 'retry')
+      && 'rpcId' in source && source.rpcId === requestId
+  }
+}
+
 export class SessionCommandController {
   /** Lazily built O(1) lookup indexes per Session, advanced by `session/event`. */
   private readonly commandIndexes = new Map<SessionId, SessionCommandIndex>()
@@ -204,6 +213,13 @@ export class SessionCommandController {
    * surface state.
    */
   private readonly restoringSessions = new Set<SessionId>()
+  /**
+   * Per-Session tail of in-flight `create` reuse requests. Workspace
+   * resolution awaits before the agent controller's own ordering point, so two
+   * creates naming the same blank Session could otherwise reach it out of
+   * arrival order; chaining them here keeps request order end to end.
+   */
+  private readonly createReuseTails = new Map<SessionId, Promise<unknown>>()
   /**
    * Recently handled iteration-restore request ids per Session, bounded to 32.
    * A restore appends no user message, so prompt-id idempotency cannot carry
@@ -298,11 +314,7 @@ export class SessionCommandController {
   }
 
   private async hasPromptRequest(agent: Agent, requestId: SessionRequestId): Promise<boolean> {
-    const matches = (message: UserMessage): boolean => {
-      const source = message.source
-      return (source.kind === 'user' || source.kind === 'retry')
-        && 'rpcId' in source && source.rpcId === requestId
-    }
+    const matches = promptRequestMatcher(requestId)
     if (agent.inbox.nextTurn.some(matches) || agent.inbox.nextStep.some(matches)) return true
     return (await this.indexFor(agent.session.id)).hasPromptRequest(requestId)
   }
@@ -313,11 +325,7 @@ export class SessionCommandController {
    * earlier identical request, so a racing retry sees it without another await.
    */
   private hasPromptRequestSync(agent: Agent, requestId: SessionRequestId): boolean {
-    const matches = (message: UserMessage): boolean => {
-      const source = message.source
-      return (source.kind === 'user' || source.kind === 'retry')
-        && 'rpcId' in source && source.rpcId === requestId
-    }
+    const matches = promptRequestMatcher(requestId)
     if (agent.inbox.nextTurn.some(matches) || agent.inbox.nextStep.some(matches)) return true
     return this.commandIndexes.get(agent.session.id)?.hasPromptRequest(requestId) ?? false
   }
@@ -329,6 +337,21 @@ export class SessionCommandController {
    * @returns the created or reused Session identity and its preset when configured.
    */
   async create(request: SessionCreateRequest): Promise<SessionCreateValue> {
+    const reuseId = request.sessionId
+    if (reuseId === undefined) return await this.createOrdered(request)
+    const previous = this.createReuseTails.get(reuseId) ?? Promise.resolve()
+    const run = previous.catch(() => undefined).then(() => this.createOrdered(request))
+    const tail = run.catch(() => undefined)
+    this.createReuseTails.set(reuseId, tail)
+    try {
+      return await run
+    } finally {
+      if (this.createReuseTails.get(reuseId) === tail) this.createReuseTails.delete(reuseId)
+    }
+  }
+
+  /** {@link create} body, run in arrival order per reused Session. */
+  private async createOrdered(request: SessionCreateRequest): Promise<SessionCreateValue> {
     if (request.workspaceId !== undefined && request.cwd !== undefined) {
       throw new RemoteError('gateway/bad-request', 'session.create accepts workspaceId or cwd, not both', {})
     }

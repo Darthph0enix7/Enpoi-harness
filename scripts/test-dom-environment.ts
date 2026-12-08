@@ -39,3 +39,18 @@ afterAll(() => {
   if (original === undefined) Reflect.deleteProperty(globalThis, 'ResizeObserver')
   else Object.defineProperty(globalThis, 'ResizeObserver', original)
 })
+
+/**
+ * Testing Library's `findBy*`/`waitFor` default (1 s) is tuned for a quiet
+ * machine; the full parallel gate renders whole settings shells under heavy
+ * contention and missed it intermittently. A longer ceiling only delays
+ * genuine failures — passing assertions still resolve as soon as they hold.
+ */
+if (typeof document !== 'undefined') {
+  try {
+    const dom = await import('@testing-library/dom')
+    dom.configure({ asyncUtilTimeout: 10_000 })
+  } catch {
+    // Suites without Testing Library keep their own waits.
+  }
+}
