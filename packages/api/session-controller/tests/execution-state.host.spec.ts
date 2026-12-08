@@ -508,6 +508,40 @@ describe('session digest', () => {
       status: 'inactive',
     })
   })
+
+  it('reports full tool input/output sizes and compaction activity', async () => {
+    const test = await harness()
+    const { ctx, remote, sessionId } = test
+    const session = ctx.sessions.get(sessionId)
+    expect(session).toBeDefined()
+    if (session === undefined) return
+
+    const callSeq = session.append('tool/call', {
+      turn: 1,
+      step: 0,
+      callId: ToolCallId('sig-call'),
+      name: 'shell',
+      arguments: 'a'.repeat(400),
+    }).seq
+    session.append('tool/result', {
+      turn: 1,
+      step: 0,
+      message: createToolResultMessage({
+        callId: ToolCallId('sig-call'),
+        content: [{ type: 'text', text: 'r'.repeat(250) }],
+        isError: false,
+      }),
+    }, { surfaceOp: 'append', sourceEventSeqs: [callSeq] })
+    appendForkEvent(session, 'compaction/start', { compactionId: 'c-1', turn: null })
+
+    const digest = valueOf(await remote.digest({ sessionId, recentTools: 5 }))
+    const call = digest.recentToolCalls.find(row => row.tool === 'shell')
+    // The preview is truncated but the full sizes survive.
+    expect(call?.argumentChars).toBe(400)
+    expect(call?.resultChars).toBe(250)
+    expect(call?.argumentPreview?.length).toBeLessThanOrEqual(200)
+    expect(digest.compaction).toEqual({ count: 1, active: true, lastAt: expect.any(Number) })
+  })
 })
 
 /** Dispatch the user-questions waterfall as the real seam does, with a signal-bound answerer. */
