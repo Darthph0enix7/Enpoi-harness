@@ -12,6 +12,12 @@ export const REMOTE_EVENT_STREAM_ENDPOINT = '$events'
 /** Gateway-internal unary endpoint returning one Client Remote Event outcome. */
 export const REMOTE_EVENT_RESULT_ENDPOINT = '$events/result'
 
+/** Gateway-internal unary endpoint declaring which Sessions a Client has open. */
+export const REMOTE_EVENT_SUBSCRIBE_ENDPOINT = '$events/subscribe'
+
+/** Emit event name carrying the global pending-ask badge count to every answer Client. */
+export const PEER_ASK_BADGE_EVENT = 'peer-ask/badge'
+
 /** Empty standard Remote payload used to open the forwarded-event stream. */
 export const REMOTE_EVENT_STREAM_PAYLOAD = { args: {} } as const
 

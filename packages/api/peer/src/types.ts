@@ -60,6 +60,12 @@ export interface PeerParticipant {
   readonly kind: 'peer'
   readonly name: string
   readonly device?: PeerDeviceName
+  /**
+   * Hop count the host stamps on the durable user message it admits for this
+   * prompt. A forwarding bridge reads it back and sends `hopCount + 1`, so a
+   * configured `runawayCeiling` counts real agent-to-agent hops.
+   */
+  readonly hopCount?: number
 }
 
 /** Who acted, including local humans, for the participant-action records a peer stream carries. */
@@ -176,7 +182,7 @@ export interface PeerModelSelection {
 
 /** One durable participant action the peer stream surfaces (doc 69 §11.2). */
 export interface PeerParticipantAction {
-  readonly action: 'prompt' | 'steer' | 'cancel' | 'interrupt' | 'queue-edit' | 'answer' | 'model-change' | 'create'
+  readonly action: 'prompt' | 'steer' | 'cancel' | 'interrupt' | 'queue-edit' | 'answer' | 'model-change' | 'create' | 'attach'
   readonly actor: PeerActor
   readonly at: number
   readonly detail?: string
@@ -400,6 +406,12 @@ export type PeerCapability =
   | 'wait-quiescent'
   | 'bounded-follow'
   | 'follow-gap-frames'
+  /** `peer.sessions`: policy-scoped, paginated discovery of this host's Sessions. */
+  | 'session-discovery'
+  /** `peer.attach`: bind an existing Session to the pairing without a pre-configured pin. */
+  | 'session-attach'
+  /** `peer.share`: mark a Session as visible under a `sessionAccess: shared` pairing. */
+  | 'session-share'
 
 /** One pairing as the serving host reports it; never carries a token. */
 export interface PeerPairingSummary {
@@ -1245,6 +1257,98 @@ export type PeerFollowFrame =
   | PeerFollowGapFrame
   | PeerFollowEndFrame
 
+// ── Session discovery, attach, and sharing ──────────────────────────────────
+
+/**
+ * Per-pair visibility of this host's sessions. `all` (the default for
+ * user-owned pairs, where paired devices are equal) advertises every
+ * non-subagent Session; `shared` advertises only Sessions explicitly shared
+ * through `peer.share` (plus the pair's own bound Session); `none` advertises
+ * nothing and refuses attach outside the pin.
+ */
+export type PeerSessionAccess = 'none' | 'shared' | 'all'
+
+/** One Session a pairing may discover, with the facts a controller needs to choose it. */
+export interface PeerSessionEntry {
+  readonly sessionId: SessionId
+  /** Latest logged title, when the Session has one. */
+  readonly title?: string
+  /** Durable agent preset id, when the Session was composed from one. */
+  readonly agentPreset?: string
+  /** Effective model selection at the observation cut, when recorded. */
+  readonly model?: PeerModelSelection
+  readonly cwd?: string
+  readonly workspaceId?: string
+  readonly workspaceTitle?: string
+  /** Whether an Agent is currently running a turn on this Session. */
+  readonly running: boolean
+  /** Host latch, when a live execution state answers cheaply. */
+  readonly latch?: PeerLatch
+  /** Last activity time (epoch ms). */
+  readonly lastActivity: number
+  /** Whether this Session is explicitly shared by the host's human. */
+  readonly shared: boolean
+  /** Whether the pairing is currently bound to this Session (pin or attach). */
+  readonly bound: boolean
+  /** Alias through which this Session is bound, when it is. */
+  readonly alias?: PeerAlias
+  /** First human actor observed in the Session, when one authored a message. */
+  readonly owner?: PeerSessionParticipant
+  /** Distinct human/peer actors that authored messages in the Session, first seen first. */
+  readonly participants: readonly PeerSessionParticipant[]
+}
+
+/** One actor observed in a Session's log. */
+export interface PeerSessionParticipant {
+  readonly kind: 'human' | 'peer'
+  readonly name?: string
+  readonly device?: PeerDeviceName
+}
+
+/** `peer.sessions` request: policy-scoped discovery of the host's Sessions for one alias. */
+export interface PeerSessionsRequest {
+  readonly alias: PeerAlias
+  /** Case-insensitive substring over title, cwd, workspace title, and session id. */
+  readonly query?: string
+  readonly cursor?: string
+  readonly limit?: number
+}
+
+/** `peer.sessions` value: one newest-first page of visible Sessions. */
+export interface PeerSessionsValue {
+  readonly device: PeerDeviceName
+  readonly access: PeerSessionAccess
+  readonly sessions: readonly PeerSessionEntry[]
+  readonly nextCursor?: string
+}
+
+/** `peer.attach` request: bind an existing Session to the pairing without a pre-configured pin. */
+export interface PeerAttachRequest {
+  readonly alias: PeerAlias
+  readonly participant: PeerParticipant
+  readonly sessionId: SessionId
+}
+
+/** `peer.attach` value: the newly bound target and its discovery facts. */
+export interface PeerAttachValue {
+  readonly target: PeerTargetResolved
+  readonly session: PeerSessionEntry
+}
+
+/** `peer.share` request: mark or unmark one of this host's Sessions as shared with paired devices. */
+export interface PeerShareRequest {
+  readonly alias: PeerAlias
+  readonly participant: PeerParticipant
+  readonly sessionId: SessionId
+  readonly shared: boolean
+}
+
+/** `peer.share` value: the session and its new share state. */
+export interface PeerShareValue {
+  readonly sessionId: SessionId
+  readonly shared: boolean
+}
+
 // ── Pairing file schema ──────────────────────────────────────────────────────
 
 /** Defaults and scope limits stamped on a session a peer creates or adopts through an alias (doc 69 §10.2). */
@@ -1314,6 +1418,13 @@ export interface PeerPairing {
   readonly previousExpiresAt?: number
   /** Explicit opt-out allowing unauthenticated inbound calls to this pairing when no credential is configured. */
   readonly insecure?: boolean
+  /**
+   * Which of this host's Sessions the pairing may discover and attach. Absent
+   * means `all` (user-owned pairs treat paired devices as equal); `shared`
+   * limits discovery to explicitly shared Sessions plus the bound one; `none`
+   * hides discovery entirely.
+   */
+  readonly sessionAccess?: PeerSessionAccess
   /** Optional emergency stop (doc 69 §9.3); absent means unbounded agent-to-agent exchange. */
   readonly runawayCeiling?: number
   /** Allows an adopting `peer.create` to change routing (doc 69 §10.1); default off. Legacy: ignored when `routing` is present. */

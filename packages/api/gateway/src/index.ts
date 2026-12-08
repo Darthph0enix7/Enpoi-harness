@@ -54,6 +54,8 @@ import {
   REMOTE_EVENT_STREAM_READY,
   REMOTE_EVENT_LIMITS_GLOBAL,
   REMOTE_EVENT_RESULT_ENDPOINT,
+  REMOTE_EVENT_SUBSCRIBE_ENDPOINT,
+  PEER_ASK_BADGE_EVENT,
   REMOTE_STREAM_MUX_PATH,
   isRemoteEventAgentId,
   parseRemoteEventResult,
@@ -132,6 +134,12 @@ interface RemoteEventClient {
   readonly principal: Principal
   /** Only owner streams receive scoped waterfalls they could answer; other Peers receive admitted broadcasts only. */
   readonly answers: boolean
+  /**
+   * Sessions this Client declares open. `undefined` means the Client never
+   * registered (legacy), which keeps the historical receive-everything
+   * behavior; an explicit set scopes ask delivery to the Sessions in it.
+   */
+  subscriptions?: { readonly all: boolean; readonly sessions: ReadonlySet<string> }
 }
 
 interface PendingRemoteEvent {
@@ -482,7 +490,7 @@ export class TypertGatewayService extends Service implements TypertGateway {
 
   private claimsEndpoint(endpoint: string): boolean {
     const normalized = normalizeEndpoint(endpoint)
-    if (normalized === REMOTE_EVENT_RESULT_ENDPOINT) return true
+    if (normalized === REMOTE_EVENT_RESULT_ENDPOINT || normalized === REMOTE_EVENT_SUBSCRIBE_ENDPOINT) return true
     const segments = normalized.split('/')
     if (segments.length !== 2 || segments[0] === '' || segments[1] === '') return false
     if (this.ctx.typert.local.get(normalized) !== undefined || this.ctx.typert.local.hasSeen(normalized)) return true
@@ -623,6 +631,46 @@ export class TypertGatewayService extends Service implements TypertGateway {
         return rpcFailure(error)
       }
     }
+    if (endpoint === REMOTE_EVENT_SUBSCRIBE_ENDPOINT) {
+      try {
+        assertPeerLive(peer, endpoint)
+        requireInteractions(peer, endpoint)
+        // oxlint-disable-next-line typescript/no-unnecessary-condition -- other packages merge non-owner kinds into PrincipalMap.
+        if (peer.principal.kind !== 'owner') {
+          throw new TypertGatewayError('gateway/invocation-unavailable', endpoint, 'only owner Peers declare ask subscriptions')
+        }
+        const declaration = parseAskSubscription(payload)
+        const client = this.remoteEventClients.get(declaration.clientId)
+        if (client === undefined) {
+          throw new Error('typert gateway: ask subscription identifies no active event stream')
+        }
+        if (client.peer !== peer) {
+          throw new TypertGatewayError(
+            'gateway/interactions-forbidden', endpoint,
+            'ask subscription belongs to another Peer',
+          )
+        }
+        client.subscriptions = declaration.all
+          ? { all: true, sessions: new Set() }
+          : { all: false, sessions: declaration.sessions }
+        // Replay asks that were dispatched before this Client declared the
+        // Session open: the pending set is authoritative and already filtered.
+        for (const pending of this.pendingRemoteEvents.values()) {
+          if (client.deliveries.has(pending.id)) continue
+          if (!this.mayDeliverAsk(client, pending.frame.agentId)) continue
+          if (this.remoteEventReplayMaxAgeMs > 0
+            && Date.now() - pending.since > this.remoteEventReplayMaxAgeMs) {
+            this.cancelRemoteEvent(pending, new Error('typert gateway: pending Remote event expired before a Client could answer it'))
+            continue
+          }
+          this.deliverRemoteEvent(pending, client)
+        }
+        this.broadcastAskBadge()
+        return { ok: true, value: undefined }
+      } catch (error) {
+        return rpcFailure(error)
+      }
+    }
     return this.invokeRpc(endpoint, payload, signal, peer)
   }
 
@@ -692,6 +740,7 @@ export class TypertGatewayService extends Service implements TypertGateway {
       for (const pending of this.pendingRemoteEvents.values()) {
         // Self-healing replay: a crash-tail ask older than the sane window is
         // cancelled rather than re-offered to every connecting Client.
+        if (!this.mayDeliverAsk(client, pending.frame.agentId)) continue
         if (this.remoteEventReplayMaxAgeMs > 0
           && Date.now() - pending.since > this.remoteEventReplayMaxAgeMs) {
           this.cancelRemoteEvent(
@@ -808,11 +857,46 @@ export class TypertGatewayService extends Service implements TypertGateway {
       if ([...signals].some(signal => signal.aborted)) abort()
       else {
         for (const client of this.remoteEventClients.values()) {
-          if (client.answers) this.deliverRemoteEvent(pending, client)
+          if (client.answers && this.mayDeliverAsk(client, source.context.agentId)) this.deliverRemoteEvent(pending, client)
         }
+        this.broadcastAskBadge()
       }
     } catch (error) {
       source.reject(error)
+    }
+  }
+
+  /**
+   * Whether one answer Client has the ask's Session open. A Client that never
+   * declared subscriptions keeps the legacy receive-everything behavior; a
+   * Client that did receives only its declared Sessions (or every Session when
+   * it declared `all`).
+   */
+  private mayDeliverAsk(client: RemoteEventClient, agentId: string): boolean {
+    const subscriptions = client.subscriptions
+    if (subscriptions === undefined) return true
+    return subscriptions.all || subscriptions.sessions.has(agentId)
+  }
+
+  /** Number of pending ask-shaped waterfalls awaiting an answer. */
+  private pendingAskCount(): number {
+    let count = 0
+    for (const pending of this.pendingRemoteEvents.values()) {
+      if (pending.frame.event === 'approval/request' || pending.frame.event === 'user-questions/request') count++
+    }
+    return count
+  }
+
+  /** Publish the global pending-ask badge to every answer Client. */
+  private broadcastAskBadge(): void {
+    const count = this.pendingAskCount()
+    for (const client of this.remoteEventClients.values()) {
+      if (!client.answers || client.subscriptions === undefined || client.signal.aborted) continue
+      try {
+        client.queue.push({ type: 'emit', event: PEER_ASK_BADGE_EVENT, args: [{ count }] })
+      } catch {
+        // A closing queue is not a delivery failure; the Client will resync.
+      }
     }
   }
 
@@ -876,6 +960,7 @@ export class TypertGatewayService extends Service implements TypertGateway {
       eventId: pending.id,
     }
     for (const client of clients) client.queue.push(cancellation)
+    this.broadcastAskBadge()
   }
 
   private closeRemoteEvents(reason: unknown): void {
@@ -1943,3 +2028,40 @@ function isObject(value: unknown): value is object {
 }
 
 export default TypertGatewayService
+
+/** One validated ask-subscription declaration from a Client. */
+interface ParsedAskSubscription {
+  readonly clientId: RemoteEventClientId
+  readonly all: boolean
+  readonly sessions: ReadonlySet<string>
+}
+
+/** Parse the `$events/subscribe` payload, rejecting unknown or malformed fields. */
+function parseAskSubscription(payload: unknown): ParsedAskSubscription {
+  const unwrapped = typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+    && Object.hasOwn(payload, 'args')
+    ? (payload as { readonly args?: unknown }).args
+    : payload
+  payload = unwrapped
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    throw new TypertGatewayError('gateway/arguments-invalid', REMOTE_EVENT_SUBSCRIBE_ENDPOINT, 'ask subscription requires an object')
+  }
+  const record = payload as Record<string, unknown>
+  const clientId = record.clientId
+  if (typeof clientId !== 'string' || clientId === '') {
+    throw new TypertGatewayError('gateway/arguments-invalid', REMOTE_EVENT_SUBSCRIBE_ENDPOINT, 'ask subscription requires a clientId')
+  }
+  const all = record.all === true
+  const rawSessions = record.sessions
+  const sessions = new Set<string>()
+  if (rawSessions !== undefined) {
+    if (!Array.isArray(rawSessions) || rawSessions.some(value => typeof value !== 'string' || value === '')) {
+      throw new TypertGatewayError('gateway/arguments-invalid', REMOTE_EVENT_SUBSCRIBE_ENDPOINT, 'sessions must be an array of non-empty strings')
+    }
+    for (const value of rawSessions as string[]) sessions.add(value)
+  }
+  if (!all && sessions.size === 0) {
+    throw new TypertGatewayError('gateway/arguments-invalid', REMOTE_EVENT_SUBSCRIBE_ENDPOINT, 'ask subscription must name sessions or set all: true')
+  }
+  return { clientId: clientId as RemoteEventClientId, all, sessions }
+}

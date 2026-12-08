@@ -31,6 +31,7 @@ import type {
   PeerPairing,
   PeerPairingsFile,
   PeerRoutingPolicy,
+  PeerSessionAccess,
   PeerTarget,
   PeerTargetResolved,
   PeerWorkerPolicy,
@@ -48,6 +49,7 @@ export const DEFAULT_PAIRINGS_PATH = dshHomePath('pairings.yaml')
 export const DEFAULT_BINDINGS_PATH = dshHomePath('peer-state.json')
 
 const EXPOSURES: readonly PeerExposure[] = ['answer-only', 'debug']
+const SESSION_ACCESS: readonly PeerSessionAccess[] = ['none', 'shared', 'all']
 const ALIAS_PATTERN = /^[A-Za-z0-9._-]+$/
 const PRIVATE_MODE = 0o600
 /** Distinct rejected-reload diagnostics one store reports before staying silent. */
@@ -714,6 +716,7 @@ const PAIRING_KEYS: ReadonlySet<string> = new Set([
   'previousOutboundToken',
   'previousExpiresAt',
   'insecure',
+  'sessionAccess',
   'runawayCeiling',
   'allowModelChange',
   'create',
@@ -807,6 +810,11 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
   const tokenHash = explicitTokenHash ?? (inboundToken === undefined ? undefined : hashPairingToken(inboundToken))
   const runawayCeiling = optionalPositiveInteger(value, 'runawayCeiling', subject)
   const allowModelChange = optionalBoolean(value, 'allowModelChange', subject)
+  const sessionAccessRaw = optionalString(value, 'sessionAccess', subject)
+  if (sessionAccessRaw !== undefined && !SESSION_ACCESS.includes(sessionAccessRaw as PeerSessionAccess)) {
+    throw new PeerConfigError(`${subject}: sessionAccess must be none, shared, or all (received ${JSON.stringify(sessionAccessRaw)})`)
+  }
+  const sessionAccess = sessionAccessRaw as PeerSessionAccess | undefined
   let create: PeerCreateDefaults | undefined
   if (value.create !== undefined) {
     if (!isRecord(value.create)) throw new PeerConfigError(`${subject}: create must be a mapping`)
@@ -833,7 +841,7 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
       ...(freshOnly === undefined ? {} : { freshOnly }),
     }
   }
-  if (sessionId === undefined && create === undefined) {
+  if (sessionId === undefined && create === undefined && sessionAccess === undefined) {
     throw new PeerConfigError(`${subject}: declare sessionId, create, or both; an entry with neither is unreachable`)
   }
   const routing = value.routing === undefined
@@ -867,6 +875,7 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
     ...(insecure === true ? { insecure: true } : {}),
     ...(runawayCeiling === undefined ? {} : { runawayCeiling }),
     ...(allowModelChange === undefined ? {} : { allowModelChange }),
+    ...(sessionAccess === undefined ? {} : { sessionAccess }),
     ...(routing === undefined ? {} : { routing }),
   }
 }

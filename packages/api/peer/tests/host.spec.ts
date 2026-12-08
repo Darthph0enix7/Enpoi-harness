@@ -4134,13 +4134,13 @@ describe('peer hardening P-01 / P-03 / P-05', () => {
     expect(admitted).toMatchObject({ accepted: true, replayed: false })
 
     const original = ctx.sessionController.prompt.bind(ctx.sessionController)
-    const gate = Promise.withResolvers<void>()
-    const entered = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<undefined>()
+    const entered = Promise.withResolvers<undefined>()
     const spy = vi.spyOn(ctx.sessionController, 'prompt').mockImplementation((async (
       request: Parameters<typeof original>[0],
       signal: AbortSignal,
     ) => {
-      entered.resolve()
+      entered.resolve(undefined)
       await gate.promise
       return original(request, signal)
     }) as never)
@@ -4156,7 +4156,7 @@ describe('peer hardening P-01 / P-03 / P-05', () => {
       alias: 'worker' as never, requestId: 'race-bump' as never, jobId: 'job-1', fence: 2,
       expiresAt: Date.now() + 60_000,
     }))
-    gate.resolve()
+    gate.resolve(undefined)
     const error = await pending
     expect(error).toMatchObject({ code: 'peer/conflict', details: { reason: 'stale-generation' } })
 
@@ -4248,5 +4248,137 @@ describe('peer hardening P-01 / P-03 / P-05', () => {
     const after = await withPeerAuth(`Bearer ${token}`, () => peer.ready({ alias: 'worker' as never }))
     expect(after.diagnostics).toMatchObject({ status: 'verified', hash: 'stable-hash', settings: { revision: 'rev-2' } })
     expect(JSON.stringify(after.diagnostics)).not.toContain('secret')
+  })
+})
+
+describe('peer session surface: discovery, policy, attach, and asked-turn cancellation', () => {
+  it('lists human sessions under the default all policy and honors shared/none access', async () => {
+    const { peer, ctx, root } = await setup()
+    const human = await ctx.sessionController.create({ cwd: join(root, 'human') })
+    const listed = await peer.sessions({ alias: 'debug' as never })
+    expect(listed.access).toBe('all')
+    expect(listed.sessions.map(row => row.sessionId)).toContain(human.sessionId)
+    expect(listed.sessions.every(row => row.participants !== undefined)).toBe(true)
+
+    // A pair restricted to explicitly shared Sessions sees none until the human
+    // shares one, and attach refuses the unshared Session.
+    const pairingsPath = join(root, 'pairings.yaml')
+    writeFileSync(pairingsPath, [
+      readFileSync(pairingsPath, 'utf8').trimEnd(),
+      '  - alias: scoped',
+      '    peer: laptop',
+      '    exposure: debug',
+      '    insecure: true',
+      '    sessionAccess: shared',
+      '  - alias: hidden',
+      '    peer: laptop',
+      '    exposure: debug',
+      '    insecure: true',
+      '    sessionAccess: none',
+    ].join('\n') + '\n')
+    const scoped = await peer.sessions({ alias: 'scoped' as never })
+    expect(scoped).toMatchObject({ access: 'shared', sessions: [] })
+    await expect(peer.attach({
+      alias: 'scoped' as never,
+      participant: { kind: 'peer', name: 'laptop' },
+      sessionId: human.sessionId,
+    })).rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'session-access' } })
+    await peer.share({
+      alias: 'scoped' as never,
+      participant: { kind: 'peer', name: 'laptop' },
+      sessionId: human.sessionId,
+      shared: true,
+    })
+    const afterShare = await peer.sessions({ alias: 'scoped' as never })
+    expect(afterShare.sessions.map(row => row.sessionId)).toContain(human.sessionId)
+    const attached = await peer.attach({
+      alias: 'scoped' as never,
+      participant: { kind: 'peer', name: 'laptop' },
+      sessionId: human.sessionId,
+    })
+    expect(attached).toMatchObject({ target: { sessionId: human.sessionId, alias: 'scoped' } })
+    expect(attached.session.shared).toBe(true)
+
+    const hidden = await peer.sessions({ alias: 'hidden' as never })
+    expect(hidden).toMatchObject({ access: 'none', sessions: [] })
+    await expect(peer.attach({
+      alias: 'hidden' as never,
+      participant: { kind: 'peer', name: 'laptop' },
+      sessionId: human.sessionId,
+    })).rejects.toMatchObject({ code: 'peer/forbidden' })
+    void peer
+  })
+
+  it('attaches, prompts, and follows a human session with peer attribution', async () => {
+    const { peer, ctx, root } = await setup()
+    const human = await ctx.sessionController.create({ cwd: join(root, 'human') })
+    const attached = await peer.attach({
+      alias: 'debug' as never,
+      participant: { kind: 'peer', name: 'laptop' },
+      sessionId: human.sessionId,
+    })
+    expect(attached.target.sessionId).toBe(human.sessionId)
+    const target = { kind: 'alias' as const, alias: 'debug' as never }
+    const admitted = await peer.prompt({
+      target,
+      participant: { kind: 'peer', name: 'laptop' },
+      requestId: 'attach-prompt' as never,
+      content: [{ type: 'text', text: 'hello from the peer' }],
+    }, NEVER_ABORTED)
+    expect(admitted.accepted).toBe(true)
+    const observation = await ctx.sessionQuery.observeSession(human.sessionId, { projectionMode: 'none' })
+    try {
+      const message = observation.events.find((event) => {
+        if (event.type !== 'user/message') return false
+        const data = event.data as {
+          readonly source?: { readonly kind?: unknown }
+          readonly content?: readonly { readonly type?: unknown; readonly text?: unknown }[]
+        }
+        return data.source?.kind === 'user'
+          && Array.isArray(data.content)
+          && data.content.some(part => part.type === 'text' && part.text === 'hello from the peer')
+      })
+      expect(message).toBeDefined()
+      const messageSource = (message!.data as { source: { participant?: { kind?: string; name?: string; hopCount?: number } } }).source
+      expect(messageSource.participant).toMatchObject({ kind: 'peer', name: 'laptop' })
+      // The forwarded hop count rides the durable participant tag.
+      expect(messageSource.participant?.hopCount).toBe(1)
+    } finally {
+      observation[Symbol.dispose]()
+    }
+  })
+
+  it('cancels a parked ask when the calling turn is stopped so no side deadlocks', async () => {
+    const { peer, ctx, adapter, sessionId, target } = await setup()
+    const hold = adapter.holdNext()
+    await peer.prompt({
+      target,
+      participant: { kind: 'peer', name: 'laptop' },
+      requestId: 'parked-cancel' as never,
+      content: [{ type: 'text', text: 'ask then cancel' }],
+    }, NEVER_ABORTED)
+    await hold.started
+    // Browser-attached approval: the local answerer parks until a human acts.
+    const localDecision = Promise.withResolvers<ApprovalOutcome>()
+    ctx.on('approval/request', () => localDecision.promise)
+    const agent = ctx.agents.get(sessionId) as Agent
+    const decision = ctx.approval.request({ agent, toolName: 'peer-park', reason: 'parked' })
+    await waitFor(async () => (await peer.state({ target })).state.latch === 'waiting_approval')
+    expect((await peer.state({ target })).state.pendingAsks).toHaveLength(1)
+
+    const cancelled = await peer.cancel({
+      target,
+      participant: { kind: 'peer', name: 'laptop' },
+    })
+    expect(cancelled.accepted).toBe(true)
+    // Both sides learn: the parked approval settles (fail-closed) and the ask
+    // journal records a cancellation, so no observer waits forever.
+    await expect(decision).resolves.toBe('unavailable')
+    const after = await peer.state({ target })
+    expect(after.state.pendingAsks).toHaveLength(0)
+    const journal = peer.asks({ alias: 'debug' as never, sessionId })
+    expect(journal.asks.some(ask => ask.kind === 'approval' && ask.state === 'cancelled')).toBe(true)
+    hold.release()
+    await waitFor(async () => (await peer.state({ target })).state.latch === 'idle')
   })
 })

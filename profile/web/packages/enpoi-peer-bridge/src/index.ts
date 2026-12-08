@@ -40,6 +40,7 @@ import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
 import { createHash, randomUUID } from 'node:crypto'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { AskNotice, AskRecord, LocalAskDecision, QuestionSelection } from './asks.js'
@@ -199,6 +200,17 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
   const settleMs = config.settleMs ?? DEFAULT_SETTLE_QUIET_MS
   const probeIntervalMs = config.probeIntervalMs ?? DEFAULT_PROBE_INTERVAL_MS
   const remoteApprovals = config.remoteApprovals ?? true
+  /** Background dispatches by handle; bounded, oldest settled entries evicted. */
+  const dispatches = new Map<string, DispatchRecord>()
+  const rememberDispatch = (record: DispatchRecord): void => {
+    dispatches.set(record.handle, record)
+    if (dispatches.size <= 50) return
+    for (const [handle, candidate] of dispatches) {
+      if (candidate.status === 'running') continue
+      dispatches.delete(handle)
+      if (dispatches.size <= 50) break
+    }
+  }
   const effectiveDeps: BridgeDeps = {
     ...deps,
     onWarning: deps.onWarning ?? ((hole: PeerRepairHole): void => {
@@ -323,15 +335,23 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
   ctx.tools.register({
     name: 'peer_sessions',
     description: [
-      'List paired peer sessions: for every caller-role pairing in the local document, the bound remote',
-      'session id (the local remoteSessionId pin or the session the host reports), the latch summary, and',
-      'last activity. Use it to discover which session an alias currently addresses before peer_ask or',
-      'peer_asks. Read-only; an unreachable host appears as that row\'s error.',
+      'List remote sessions on paired devices. Target any paired device by its alias OR its device name',
+      '(e.g. "serverlocal"); with no target it walks every caller-role pairing (N devices). On hosts that',
+      'advertise session-discovery this returns the host\'s own sessions the pairing is allowed to see —',
+      'human UI sessions included, with title, agent preset, model, cwd/workspace, running state, last',
+      'activity, and observed participants — filtered by `query` and paginated with `cursor`/`limit`.',
+      'Call peer_ask with sessionId to attach and prompt one of these. On older hosts it falls back to the',
+      'bound-session listing (alias plus pinned/remoteSessionId). Read-only; an unreachable host is that',
+      'device\'s row error.',
     ].join(' '),
     parameters: {
       type: 'object',
       properties: {
-        alias: { type: 'string', description: 'Limit the listing to one caller-role pairing alias.' },
+        device: { type: 'string', description: 'Pairing alias OR device name to list. Omit to list every paired device.' },
+        alias: { type: 'string', description: 'Alias form of `device` (kept for compatibility).' },
+        query: { type: 'string', description: 'Case-insensitive filter over title, cwd, workspace, preset, and session id.' },
+        cursor: { type: 'string', description: 'Continuation cursor from a prior page (single-device listing).' },
+        limit: { type: 'number', description: 'Rows for this page (default host page size).' },
       },
       required: [],
     },
@@ -342,6 +362,8 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         properties: {
           ok: { type: 'boolean' },
           device: { type: 'string' },
+          access: { type: 'string' },
+          nextCursor: { type: 'string' },
           sessions: {
             type: 'array',
             items: {
@@ -351,11 +373,20 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
                 alias: { type: 'string' },
                 peer: { type: 'string' },
                 endpoint: { type: 'string' },
+                sessionId: { type: 'string' },
                 remoteSessionId: { type: 'string' },
                 exposure: { type: 'string' },
+                title: { type: 'string' },
+                agentPreset: { type: 'string' },
+                model: { type: 'string' },
+                cwd: { type: 'string' },
+                workspace: { type: 'string' },
+                running: { type: 'boolean' },
                 bound: { type: 'boolean' },
+                shared: { type: 'boolean' },
                 latch: { type: 'string' },
                 lastActivity: { type: 'string' },
+                participants: { type: 'array', items: { type: 'string' } },
                 summary: { type: 'string' },
                 error: failureSchema(),
               },
@@ -372,7 +403,14 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow(args)
-      const filter = typeof request.alias === 'string' && request.alias !== '' ? request.alias : undefined
+      const filterRaw = typeof request.device === 'string' && request.device !== ''
+        ? request.device
+        : typeof request.alias === 'string' && request.alias !== '' ? request.alias : undefined
+      const query = typeof request.query === 'string' && request.query.trim() !== '' ? request.query.trim() : undefined
+      const cursor = typeof request.cursor === 'string' && request.cursor !== '' ? request.cursor : undefined
+      const limit = typeof request.limit === 'number' && Number.isSafeInteger(request.limit) && request.limit > 0
+        ? request.limit
+        : undefined
       let document: PairingDocument
       try {
         document = readPairingDocument(pairingsPath)
@@ -380,48 +418,111 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         return { ok: false, device: '', sessions: [], error: badRequest(errorText(error)).error }
       }
       const callers = callerPairings(document)
-      const dialable = callers.filter(pairing => filter === undefined || pairing.alias === filter)
+      let dialable: readonly DialablePairing[]
+      if (filterRaw !== undefined) {
+        try {
+          dialable = [resolveEntry(pairingsPath, filterRaw).pairing]
+        } catch (error) {
+          return { ok: false, device: document.device, sessions: [], error: badRequest(errorText(error)).error }
+        }
+      } else {
+        dialable = callers
+      }
       if (dialable.length === 0) {
         return {
           ok: false,
           device: document.device,
           sessions: [],
-          error: badRequest(filter === undefined
-            ? 'no caller-role pairings in the pairing document'
-            : `no caller-role pairing with alias ${JSON.stringify(filter)}; ${describeCallerPairings(callers)}`).error,
+          error: badRequest('no caller-role pairings in the pairing document').error,
         }
       }
       const sessions: Record<string, unknown>[] = []
+      let access: string | undefined
+      let nextCursor: string | undefined
       for (const pairing of dialable) {
         const base = {
           alias: pairing.alias,
           peer: pairing.peer,
           endpoint: pairing.endpoint,
-          remoteSessionId: pairing.remoteSessionId ?? '',
           exposure: pairing.exposure ?? '',
         }
         try {
-          const listed = await makeClient(pairing, config, document.device, effectiveDeps).list({})
-          const entry = listed.pairings.find(candidate => candidate.alias === pairing.alias)
-          sessions.push({
-            ...base,
-            remoteSessionId: pairing.remoteSessionId ?? entry?.sessionId ?? '',
-            exposure: entry?.exposure ?? base.exposure,
-            bound: entry?.bound ?? false,
-            ...(entry?.latch === undefined ? {} : { latch: entry.latch }),
-            ...(entry?.lastActivity === undefined ? {} : { lastActivity: new Date(entry.lastActivity).toISOString() }),
-            summary: entry === undefined ? 'the host lists no pairing under this alias' : entry.summary,
-          })
+          const client = makeClient(pairing, config, document.device, effectiveDeps)
+          const handshake = await client.handshake()
+          if (handshake.capabilities.includes('session-discovery')) {
+            const page = await client.sessions({
+              alias: pairing.alias,
+              ...(query === undefined ? {} : { query }),
+              ...(cursor === undefined ? {} : { cursor }),
+              ...(limit === undefined ? {} : { limit }),
+            })
+            if (access === undefined) access = page.access
+            if (dialable.length === 1 && page.nextCursor !== undefined) nextCursor = page.nextCursor
+            if (page.sessions.length === 0) {
+              sessions.push({ ...base, sessionId: '', remoteSessionId: '', bound: false, running: false, shared: false, participants: [], summary: 'no visible sessions' })
+            }
+            for (const entry of page.sessions) {
+              sessions.push({
+                ...base,
+                sessionId: entry.sessionId,
+                remoteSessionId: pairing.remoteSessionId ?? (entry.bound ? entry.sessionId : ''),
+                exposure: handshake.capabilities.includes('session-discovery') ? base.exposure : base.exposure,
+                ...(entry.title === undefined ? {} : { title: entry.title }),
+                ...(entry.agentPreset === undefined ? {} : { agentPreset: entry.agentPreset }),
+                ...(entry.model === undefined ? {} : { model: `${entry.model.provider}/${entry.model.model}${entry.model.chain === undefined ? '' : ` (${entry.model.chain})`}` }),
+                ...(entry.cwd === undefined ? {} : { cwd: entry.cwd }),
+                ...(entry.workspaceTitle === undefined && entry.workspaceId === undefined ? {} : { workspace: entry.workspaceTitle ?? entry.workspaceId }),
+                running: entry.running,
+                bound: entry.bound,
+                shared: entry.shared,
+                ...(entry.latch === undefined ? {} : { latch: entry.latch }),
+                lastActivity: new Date(entry.lastActivity).toISOString(),
+                participants: entry.participants.map(participant => participant.name === undefined ? participant.kind : `${participant.kind}:${participant.name}${participant.device === undefined ? '' : `@${participant.device}`}`),
+                summary: `${entry.running ? 'running' : (entry.latch ?? 'idle')}${entry.shared ? ' · shared' : ''}${entry.bound ? ' · bound' : ''}`,
+              })
+            }
+          } else {
+            warnAskCapabilities(handshake, effectiveDeps, ['session-discovery'])
+            const listed = await client.list({})
+            const entry = listed.pairings.find(candidate => candidate.alias === pairing.alias)
+            sessions.push({
+              ...base,
+              sessionId: entry?.sessionId ?? '',
+              remoteSessionId: pairing.remoteSessionId ?? entry?.sessionId ?? '',
+              exposure: entry?.exposure ?? base.exposure,
+              bound: entry?.bound ?? false,
+              running: false,
+              shared: false,
+              participants: [],
+              ...(entry?.latch === undefined ? {} : { latch: entry.latch }),
+              ...(entry?.lastActivity === undefined ? {} : { lastActivity: new Date(entry.lastActivity).toISOString() }),
+              summary: entry === undefined ? 'the host lists no pairing under this alias' : entry.summary,
+            })
+          }
         } catch (error) {
           sessions.push({
             ...base,
+            sessionId: '',
+            remoteSessionId: pairing.remoteSessionId ?? '',
+            running: false,
+            shared: false,
+            participants: [],
             bound: false,
             summary: '',
             error: failureFrom(error, pairing.endpoint).error,
           })
         }
       }
-      return { ok: true, device: document.device, sessions }
+      return {
+        ok: true,
+        device: document.device,
+        ...(access === undefined ? {} : { access }),
+        sessions,
+        ...(nextCursor === undefined ? {} : { nextCursor }),
+        ...(dialable.length > 1 && nextCursor === undefined
+          ? { note: 'pagination cursor is per-device; target one device to page a long listing' }
+          : {}),
+      }
     },
   })
 
@@ -686,8 +787,17 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     parameters: {
       type: 'object',
       properties: {
-        alias: { type: 'string', description: 'Pairing alias of the peer session to prompt.' },
+        alias: { type: 'string', description: 'Pairing alias or device name of the peer session to prompt.' },
         message: { type: 'string', description: 'The message to send (plain text); omit when resuming.' },
+        sessionId: {
+          type: 'string',
+          description: [
+            'Attach and prompt an EXISTING session discovered with peer_sessions instead of the alias-pinned',
+            'pinned/created session. The host enforces its sessionAccess policy and records attribution.',
+          ].join(' '),
+        },
+        preset: { type: 'string', description: 'When this call creates a session: the agent preset to compose it with.' },
+        agent: { type: 'string', description: 'Alias of `preset`, for callers that name an agent role.' },
         waitMs: { type: 'number', description: `How long to follow, in milliseconds (default ${String(waitMs)}).` },
         resume: {
           type: 'string',
@@ -772,6 +882,15 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       }
       const createRouting = askCreateRoutingOf(request)
       if (!createRouting.ok) return badRequest(createRouting.message)
+      const sessionIdArg = nonEmptyTextOf('sessionId', request.sessionId)
+      if (sessionIdArg !== undefined && !sessionIdArg.ok) return badRequest(sessionIdArg.message)
+      const presetArg = nonEmptyTextOf('preset', request.preset) ?? nonEmptyTextOf('agent', request.agent)
+      if (presetArg !== undefined && !presetArg.ok) return badRequest(presetArg.message)
+      const sessionId = sessionIdArg?.ok === true ? sessionIdArg.value : undefined
+      const createPreset = presetArg?.ok === true ? presetArg.value : undefined
+      if (sessionId !== undefined && Object.keys(createRouting.value).length > 0) {
+        return badRequest('sessionId prompts an existing session; model/preset options apply only when creating a new one — use peer_switch_model to change its route')
+      }
       const requestedWait = typeof request.waitMs === 'number' && Number.isFinite(request.waitMs) && request.waitMs > 0
         ? Math.trunc(request.waitMs)
         : waitMs
@@ -790,6 +909,9 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         ...(resume === undefined ? {} : { resume }),
         ...(requestId === undefined ? {} : { requestId: requestId.value }),
         ...(exec.agent?.session === undefined ? {} : { toolCallKey: JSON.stringify([exec.agent.session.id, exec.callId]) }),
+        ...(sessionId === undefined ? {} : { sessionId }),
+        ...(createPreset === undefined ? {} : { createPreset }),
+        ...(exec.agent === undefined ? {} : { hopCount: outboundHopCountOf(exec.agent) }),
         createRouting: createRouting.value,
         allowCreate: true,
         deps: effectiveDeps,
@@ -1034,6 +1156,238 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
   })
 
   ctx.tools.register({
+    name: 'peer_dispatch',
+    description: [
+      'Start a background task on a paired device and return immediately with a handle. Creates a NEW',
+      'remote session (optionally with a chosen agent preset, model, and cwd), prompts it with `task`,',
+      'and keeps following out of band. When the remote turn settles, the result (final assistant text,',
+      'terminal status, errors, and any ask summary) is delivered back into THIS session as a notification',
+      'message, and peer_result(handle) fetches it on demand. Use peer_sessions to find an existing',
+      'session and peer_ask to prompt it synchronously instead. The alias names the pairing or the device.',
+    ].join(' '),
+    parameters: {
+      type: 'object',
+      properties: {
+        device: { type: 'string', description: 'Pairing alias OR device name to dispatch to.' },
+        alias: { type: 'string', description: 'Alias form of `device` (kept for compatibility).' },
+        task: { type: 'string', description: 'The prompt to send to the new remote session.' },
+        preset: { type: 'string', description: 'Agent preset to compose the remote session with.' },
+        agent: { type: 'string', description: 'Alias of `preset`.' },
+        cwd: { type: 'string', description: 'Working directory for the new remote session (within the pairing create limit).' },
+        provider: { type: 'string', description: 'Provider of the route the new session starts on (with model).' },
+        model: { type: 'string', description: 'Model the new session starts on (with provider).' },
+        chain: { type: 'string', description: 'Chain id the new session starts on.' },
+        reasoningEffort: { type: 'string', description: 'Reasoning effort for the chosen route/chain.' },
+        waitMs: { type: 'number', description: 'Overall background wall-clock bound before the handle is reported failed.' },
+      },
+      required: [],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          handle: { type: 'string' },
+          alias: { type: 'string' },
+          peer: { type: 'string' },
+          sessionId: { type: 'string' },
+          status: { type: 'string' },
+          note: { type: 'string' },
+          error: failureSchema(),
+        },
+        required: ['ok'],
+      },
+      render: (_args, value) => {
+        const record = narrow(value)
+        return [{
+          type: 'text',
+          text: record.ok === true
+            ? `dispatched ${String(record.handle)} → ${String(record.peer)} session ${String(record.sessionId)} · the result arrives here when the turn settles (peer_result("${String(record.handle)}"))`
+            : `peer_dispatch failed [${String(narrow(record.error).code ?? 'unknown')}]: ${String(narrow(record.error).message ?? '')}`,
+        }]
+      },
+    },
+    async execute(args, exec) {
+      const request = narrow(args)
+      const target = typeof request.device === 'string' && request.device !== ''
+        ? request.device
+        : typeof request.alias === 'string' && request.alias !== '' ? request.alias : undefined
+      if (target === undefined) return badRequest('peer_dispatch needs device (alias or device name)')
+      const task = typeof request.task === 'string' ? request.task : ''
+      if (task.trim() === '') return badRequest('peer_dispatch needs a non-empty task')
+      if (task.length > MAX_MESSAGE_CHARS) return badRequest(`task exceeds ${String(MAX_MESSAGE_CHARS)} characters`)
+      const routing = askCreateRoutingOf({ ...request, maxTotalTokens: undefined })
+      if (!routing.ok) return badRequest(routing.message)
+      const presetArg = nonEmptyTextOf('preset', request.preset) ?? nonEmptyTextOf('agent', request.agent)
+      if (presetArg !== undefined && !presetArg.ok) return badRequest(presetArg.message)
+      const cwdArg = nonEmptyTextOf('cwd', request.cwd)
+      if (cwdArg !== undefined && !cwdArg.ok) return badRequest(cwdArg.message)
+      const preset = presetArg?.ok === true ? presetArg.value : undefined
+      const cwd = cwdArg?.ok === true ? cwdArg.value : undefined
+      let resolved: { readonly pairing: DialablePairing; readonly document: PairingDocument }
+      try {
+        resolved = resolveEntry(pairingsPath, target)
+      } catch (error) {
+        return badRequest(errorText(error))
+      }
+      const { pairing, document } = resolved
+      const participant = participantOf(config, document)
+      const client = makeClient(pairing, config, document.device, effectiveDeps)
+      const handle = `dispatch-${randomUUID()}`
+      const createRequestId = `peer-dispatch-create-${randomUUID()}`
+      let sessionId: string
+      try {
+        const handshake = await client.handshake()
+        warnAskCapabilities(handshake, effectiveDeps, ['session-create', 'session-attach', 'create-receipts'])
+        const value = await client.create({
+          alias: pairing.alias,
+          participant,
+          requestId: createRequestId,
+          ...(cwd === undefined ? {} : { cwd }),
+          ...(preset === undefined ? {} : { agentPreset: preset }),
+          ...routing.value,
+        })
+        sessionId = value.target.sessionId
+      } catch (error) {
+        return failureFrom(error, pairing.endpoint)
+      }
+      const controller = new AbortController()
+      const record: DispatchRecord = {
+        handle,
+        caller: exec.agent,
+        alias: pairing.alias,
+        sessionId,
+        createdAt: Date.now(),
+        status: 'running',
+        notified: false,
+      }
+      rememberDispatch(record)
+      const overallMs = typeof request.waitMs === 'number' && Number.isFinite(request.waitMs) && request.waitMs > 0
+        ? Math.trunc(request.waitMs)
+        : waitMs
+      const hopCount = exec.agent === undefined ? 0 : outboundHopCountOf(exec.agent)
+      const baseOptions: AskRunOptions = {
+        pairingsPath,
+        noticesPath,
+        waitMs: overallMs,
+        settleMs,
+        probeIntervalMs,
+        remoteApprovals,
+        config,
+        signal: controller.signal,
+        ...(exec.agent === undefined ? {} : { agent: exec.agent }),
+        alias: pairing.alias,
+        message: task,
+        sessionId,
+        ...(hopCount === 0 ? {} : { hopCount }),
+        createRouting: {},
+        allowCreate: false,
+        deps: effectiveDeps,
+      }
+      void (async () => {
+        const deadline = Date.now() + overallMs
+        let result: unknown
+        try {
+          let current = await runAsk(ctx, baseOptions)
+          while (!controller.signal.aborted && Date.now() < deadline) {
+            const shaped = narrow(current)
+            if (shaped.status !== 'waiting_approval' || typeof shaped.requestId !== 'string') break
+            await new Promise<void>((resolve) => { setTimeout(resolve, 1_000) })
+            current = await runAsk(ctx, { ...baseOptions, message: '', resume: shaped.requestId })
+          }
+          result = current
+          record.status = 'settled'
+          record.settledAt = Date.now()
+          record.result = current
+        } catch (error) {
+          record.status = 'failed'
+          record.settledAt = Date.now()
+          record.error = failureFrom(error, pairing.endpoint).error
+        }
+        deliverDispatchNotice(record)
+      })()
+      return {
+        ok: true,
+        handle,
+        alias: pairing.alias,
+        peer: pairing.peer,
+        sessionId,
+        status: 'running',
+        note: 'background dispatch started; its result is delivered into this session when the remote turn settles',
+      }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'peer_result',
+    description: 'Fetch the recorded outcome of a peer_dispatch handle (status, final answer, structured errors). Use after the settlement notification, or to poll a running dispatch.',
+    parameters: {
+      type: 'object',
+      properties: {
+        handle: { type: 'string', description: 'The handle returned by peer_dispatch.' },
+      },
+      required: ['handle'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          handle: { type: 'string' },
+          alias: { type: 'string' },
+          sessionId: { type: 'string' },
+          status: { type: 'string' },
+          createdAt: { type: 'string' },
+          settledAt: { type: 'string' },
+          answer: { type: 'string' },
+          terminalState: { type: 'string' },
+          result: {},
+          error: failureSchema(),
+          note: { type: 'string' },
+        },
+        required: ['ok'],
+      },
+      render: (_args, value) => {
+        const record = narrow(value)
+        return [{
+          type: 'text',
+          text: record.ok === true
+            ? `peer_result ${String(record.handle)} [${String(record.status)}]${typeof record.answer === 'string' && record.answer !== '' ? ` — ${record.answer}` : ''}${typeof record.note === 'string' && record.note !== '' ? ` (${record.note})` : ''}`
+            : `peer_result failed: ${String(narrow(record.error).message ?? '')}`,
+        }]
+      },
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow(args)
+      const handle = typeof request.handle === 'string' && request.handle !== '' ? request.handle : undefined
+      if (handle === undefined) return badRequest('peer_result needs a handle')
+      const record = dispatches.get(handle)
+      if (record === undefined) {
+        return { ok: false, error: { code: 'peer/not-found', message: `no dispatch handle ${JSON.stringify(handle)} on this host` } }
+      }
+      const shaped = record.result === undefined ? {} : narrow(record.result)
+      const answer = typeof shaped.answer === 'string' ? shaped.answer : ''
+      return {
+        ok: true,
+        handle,
+        alias: record.alias,
+        ...(record.sessionId === undefined ? {} : { sessionId: record.sessionId }),
+        status: record.status,
+        createdAt: new Date(record.createdAt).toISOString(),
+        ...(record.settledAt === undefined ? {} : { settledAt: new Date(record.settledAt).toISOString() }),
+        ...(answer === '' ? {} : { answer }),
+        ...(typeof shaped.terminalState === 'string' ? { terminalState: shaped.terminalState } : {}),
+        ...(record.result === undefined ? {} : { result: record.result }),
+        ...(record.error === undefined ? {} : { error: record.error }),
+        note: record.status === 'running' ? 'remote turn still running; the result is also delivered as a notification when it settles' : '',
+      }
+    },
+  })
+
+  ctx.tools.register({
     name: 'peer_cancel',
     description: 'Cancel the active turn on a paired peer session, attributed to this caller. A human on the remote preempts peers; this asks the remote to stop.',
     parameters: {
@@ -1106,6 +1460,20 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
   })
 }
 
+/** One background remote dispatch the bridge tracks until its turn settles. */
+interface DispatchRecord {
+  readonly handle: string
+  readonly caller: Agent | undefined
+  readonly alias: string
+  readonly createdAt: number
+  sessionId?: string
+  status: 'running' | 'settled' | 'failed'
+  settledAt?: number
+  result?: unknown
+  error?: { readonly code: string; readonly message: string; readonly endpoint?: string }
+  notified: boolean
+}
+
 interface AskRunOptions {
   readonly pairingsPath: string
   readonly noticesPath: string
@@ -1133,6 +1501,12 @@ interface AskRunOptions {
     readonly maxTotalTokens?: number
   }
   readonly allowCreate: boolean
+  /** Existing Session to attach and prompt instead of the alias's pinned/created one. */
+  readonly sessionId?: string
+  /** Agent preset override for a created Session (caller-selected). */
+  readonly createPreset?: string
+  /** Hop count to send; defaults to the caller's inbound peer hop + 1. */
+  readonly hopCount?: number
   readonly deps: BridgeDeps
 }
 
@@ -1181,7 +1555,18 @@ async function runAsk(ctx: Context, options: AskRunOptions): Promise<unknown> {
   } catch (error) {
     return failureFrom(error, pairing.endpoint)
   }
-  let requestedTarget = targetOf(pairing)
+  let requestedTarget = options.sessionId === undefined
+    ? targetOf(pairing)
+    : ({ kind: 'session', sessionId: options.sessionId } as const)
+  if (options.sessionId !== undefined && !resumed) {
+    warnAskCapabilities(handshake, options.deps, ['session-attach'])
+    try {
+      await client.attach({ alias: pairing.alias, participant, sessionId: options.sessionId })
+    } catch (error) {
+      return failureFrom(error, pairing.endpoint)
+    }
+  }
+  const hopCount = options.hopCount
   let baseline: Awaited<ReturnType<PeerClient['state']>>
   const createOrReplay = async () => {
     createAttempted = true
@@ -1193,10 +1578,11 @@ async function runAsk(ctx: Context, options: AskRunOptions): Promise<unknown> {
       ...(routing.provider !== undefined || routing.chain !== undefined ? ['model-routing-at-create'] : []),
       ...(routing.maxTotalTokens === undefined ? [] : ['token-ceiling']),
     ])
+    const preset = options.createPreset ?? (typeof defaults.agentPreset === 'string' ? defaults.agentPreset : undefined)
     const value = await client.create({
       alias: pairing.alias, participant, requestId: createRequestId,
       ...(typeof defaults.cwd === 'string' ? { cwd: defaults.cwd } : {}),
-      ...(typeof defaults.agentPreset === 'string' ? { agentPreset: defaults.agentPreset } : {}),
+      ...(preset === undefined ? {} : { agentPreset: preset }),
       ...routing,
     })
     created = value.created
@@ -1258,7 +1644,7 @@ async function runAsk(ctx: Context, options: AskRunOptions): Promise<unknown> {
         participant,
         requestId,
         content: [{ type: 'text', text: options.message }],
-        hopCount: 0,
+        ...(hopCount === undefined ? {} : { hopCount }),
       })
     } catch (error) {
       return lostInputReply(client, 'prompt', pairing.alias, requestId, createRequestId, error)
@@ -2201,6 +2587,61 @@ function requireAlias(value: unknown): string {
   return value
 }
 
+/**
+ * Hop count to stamp on an outbound prompt. A call made while serving an
+ * inbound peer turn forwards that turn's hop count plus one, so a host's
+ * configured `runawayCeiling` counts real agent-to-agent hops; a locally
+ * initiated call starts at zero.
+ */
+/**
+ * Deliver one completed background dispatch back into the calling session as a
+ * notification message, mirroring a subagent settlement. A missing caller or
+ * a throwing send leaves the record for `peer_result` to serve.
+ */
+function deliverDispatchNotice(record: DispatchRecord): void {
+  const agent = record.caller
+  if (agent === undefined || record.notified) return
+  const shaped = record.result === undefined ? {} : narrow(record.result)
+  const answer = typeof shaped.answer === 'string' ? shaped.answer : ''
+  const heading = `[peer_dispatch ${record.handle}] remote turn ${record.status} on ${record.alias}`
+    + `${record.sessionId === undefined ? '' : ` session ${record.sessionId}`}`
+  const detail = record.status === 'failed'
+    ? `error [${record.error?.code ?? 'unknown'}]: ${record.error?.message ?? 'unknown failure'}`
+    : answer === '' ? 'no assistant text was returned' : answer
+  try {
+    const message = createUserMessage({
+      content: [{ type: 'text', text: `${heading}
+${detail}` }],
+      source: { kind: 'user', participant: { kind: 'peer', name: `peer-dispatch:${record.handle}` } },
+    })
+    agent.send(message, 'next-turn', true)
+    record.notified = true
+  } catch {
+    // The caller may be gone; the durable handle still serves peer_result.
+  }
+}
+
+function outboundHopCountOf(agent: Agent): number {
+  try {
+    // oxlint-disable-next-line typescript/no-deprecated -- settlement-style read of the live log tail.
+    const events = agent.session.snapshotEvents()
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index]!
+      if (event.type !== 'user/message') continue
+      const source = (event.data as { readonly source?: { readonly kind?: unknown; readonly participant?: unknown } }).source
+      if (source?.kind !== 'user') continue
+      const participant = source.participant as { readonly kind?: unknown; readonly hopCount?: unknown } | undefined
+      if (participant?.kind !== 'peer') return 0
+      return typeof participant.hopCount === 'number' && Number.isSafeInteger(participant.hopCount) && participant.hopCount >= 0
+        ? participant.hopCount + 1
+        : 1
+    }
+  } catch {
+    // A session without a readable log hosts a local call; hop accounting starts at zero.
+  }
+  return 0
+}
+
 function failureFrom(error: unknown, endpoint: string): ToolFailure {
   if (error instanceof PeerBridgeError) {
     const reason = error.details.reason
@@ -2377,17 +2818,37 @@ function renderSessions(value: unknown): string {
     const error = narrow(record.error)
     return `peer_sessions failed [${String(error.code ?? 'unknown')}]: ${String(error.message ?? '')}`
   }
-  if (sessions.length === 0) return `no caller-role pairings on ${String(record.device ?? '')}`
+  if (sessions.length === 0) return `no sessions on ${String(record.device ?? '')}${record.access === undefined ? '' : ` (access ${String(record.access)})`}`
+  const header = record.access === undefined
+    ? `device ${String(record.device ?? '')} · ${String(sessions.length)} pairing(s)`
+    : `device ${String(record.device ?? '')} · ${String(sessions.length)} session row(s) · access ${String(record.access)}`
   return [
-    `device ${String(record.device ?? '')} · ${String(sessions.length)} pairing(s)`,
-    ...sessions.map(session => {
+    header,
+    ...sessions.map((session) => {
       const error = session.error === undefined ? undefined : narrow(session.error)
-      const state = error !== undefined
-        ? `unreachable [${String(error.code ?? 'unknown')}] ${String(error.message ?? '')}`
-        : `${session.remoteSessionId === '' ? 'not bound' : `session ${String(session.remoteSessionId)}`}`
+      if (error !== undefined) {
+        return `• ${String(session.alias)} → ${String(session.peer)} @ ${String(session.endpoint)} · unreachable [${String(error.code ?? 'unknown')}] ${String(error.message ?? '')}`
+      }
+      const discovered = typeof session.title === 'string' || typeof session.model === 'string'
+        || typeof session.cwd === 'string' || typeof session.agentPreset === 'string'
+        || (Array.isArray(session.participants) && session.participants.length > 0)
+      if (!discovered) {
+        const state = `${session.remoteSessionId === '' ? 'not bound' : `session ${String(session.remoteSessionId)}`}`
           + ` (${String(session.exposure ?? '')}) bound=${String(session.bound === true)} latch=${String(session.latch ?? 'unknown')}`
           + `${session.summary === '' ? '' : ` — ${String(session.summary)}`}`
-      return `• ${String(session.alias)} → ${String(session.peer)} @ ${String(session.endpoint)} · ${state}`
+        return `• ${String(session.alias)} → ${String(session.peer)} @ ${String(session.endpoint)} · ${state}`
+      }
+      const id = String(session.sessionId || session.remoteSessionId || '')
+      const title = typeof session.title === 'string' && session.title !== '' ? ` ${JSON.stringify(session.title)}` : ''
+      const model = typeof session.model === 'string' && session.model !== '' ? ` model=${session.model}` : ''
+      const cwd = typeof session.cwd === 'string' && session.cwd !== '' ? ` cwd=${session.cwd}` : ''
+      const preset = typeof session.agentPreset === 'string' && session.agentPreset !== '' ? ` preset=${session.agentPreset}` : ''
+      const parts = Array.isArray(session.participants) && session.participants.length > 0
+        ? ` people=${(session.participants as unknown[]).join(',')}`
+        : ''
+      return `• ${String(session.alias)} → ${String(session.peer)} · ${id === '' ? 'no session' : id}${title}${preset}${model}${cwd}`
+        + ` [${session.running === true ? 'running' : String(session.latch ?? 'idle')}${session.bound === true ? ', bound' : ''}${session.shared === true ? ', shared' : ''}]`
+        + `${parts}${typeof session.summary === 'string' && session.summary !== '' ? ` — ${session.summary}` : ''}`
     }),
   ].join('\n')
 }

@@ -344,6 +344,39 @@ export interface PeerListValue {
   readonly pairings: readonly PeerListEntry[]
 }
 
+/** One Session `peer.sessions` reports. */
+export interface PeerSessionEntry {
+  readonly sessionId: string
+  readonly title?: string
+  readonly agentPreset?: string
+  readonly model?: { readonly provider: string; readonly model: string; readonly chain?: string }
+  readonly cwd?: string
+  readonly workspaceId?: string
+  readonly workspaceTitle?: string
+  readonly running: boolean
+  readonly latch?: string
+  readonly lastActivity: number
+  readonly shared: boolean
+  readonly bound: boolean
+  readonly alias?: string
+  readonly owner?: { readonly kind: 'human' | 'peer'; readonly name?: string; readonly device?: string }
+  readonly participants: readonly { readonly kind: 'human' | 'peer'; readonly name?: string; readonly device?: string }[]
+}
+
+/** `peer.sessions` value. */
+export interface PeerSessionsValue {
+  readonly device: string
+  readonly access: 'none' | 'shared' | 'all'
+  readonly sessions: readonly PeerSessionEntry[]
+  readonly nextCursor?: string
+}
+
+/** `peer.attach` value. */
+export interface PeerAttachValue {
+  readonly target: { readonly device: string; readonly sessionId: string; readonly exposure: string; readonly alias?: string }
+  readonly session: PeerSessionEntry
+}
+
 /** `peer.create` value. */
 export interface PeerCreateValue {
   readonly target: { readonly device: string; readonly sessionId: string; readonly exposure: string; readonly alias?: string }
@@ -548,6 +581,35 @@ export class PeerClient {
   /** List the pairings the host exposes, optionally narrowed to one resolved target. */
   list(request: { readonly target?: PeerTarget } = {}): Promise<PeerListValue> {
     return this.rpc('list', request)
+  }
+
+  /** List the host's Sessions this pairing may discover, newest first. */
+  sessions(request: {
+    readonly alias: string
+    readonly query?: string
+    readonly cursor?: string
+    readonly limit?: number
+  }): Promise<PeerSessionsValue> {
+    return this.rpc('sessions', request)
+  }
+
+  /** Bind an existing Session to the pairing so later calls resolve to it. */
+  attach(request: {
+    readonly alias: string
+    readonly participant: PeerParticipant
+    readonly sessionId: string
+  }): Promise<PeerAttachValue> {
+    return this.rpc('attach', request)
+  }
+
+  /** Mark or unmark one of the host's Sessions as shared. */
+  share(request: {
+    readonly alias: string
+    readonly participant: PeerParticipant
+    readonly sessionId: string
+    readonly shared: boolean
+  }): Promise<{ readonly sessionId: string; readonly shared: boolean }> {
+    return this.rpc('share', request)
   }
 
   /**

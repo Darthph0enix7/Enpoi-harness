@@ -221,6 +221,28 @@ function createHarness(options: HostOptions = {}) {
           target: { device: 'serverlocal', sessionId: 'sess-1', exposure: 'debug', alias: 'scratch' },
           created: true,
         })
+      case 'attach':
+        boundNow = true
+        return ok({
+          target: { device: 'serverlocal', sessionId: String(args.sessionId), exposure: 'debug', alias: 'scratch' },
+          session: {
+            sessionId: String(args.sessionId), running: false, lastActivity: 1_700_000_000_000,
+            shared: false, bound: true, participants: [],
+          },
+        })
+      case 'sessions':
+        return ok({
+          device: 'serverlocal',
+          access: 'all',
+          sessions: [{
+            sessionId: 'sess-9', title: 'Human work', agentPreset: 'general',
+            model: { provider: 'antigravity', model: 'gemini-3.8-flash-tiered' },
+            cwd: '/work', running: false, lastActivity: 1_700_000_000_000,
+            shared: false, bound: false, participants: [{ kind: 'human', name: 'adam' }],
+          }],
+        })
+      case 'share':
+        return ok({ sessionId: String(args.sessionId), shared: args.shared === true })
       case 'list':
         return ok({
           hostDevice: 'serverlocal',
@@ -606,11 +628,34 @@ describe('enpoi-peer-bridge tools', () => {
     expect(status.stopIntent).toEqual(stopIntent)
     expect(tools.get('peer_status')!.output.render({}, status)[0]?.text).toContain('not proof')
   })
+  it('peer_sessions discovers remote sessions by device and passes the query through', async () => {
+    const harness = createHarness({ capabilities: ['state-latch', 'session-discovery'] })
+    const result = await harness.tools.get('peer_sessions')!.execute({ device: 'serverlocal', query: 'human' }, harness.exec)
+    expect(result).toMatchObject({ ok: true, access: 'all' })
+    const rows = result.sessions as Record<string, unknown>[]
+    expect(rows[0]).toMatchObject({ sessionId: 'sess-9', title: 'Human work', agentPreset: 'general', cwd: '/work' })
+    expect(harness.calls.find(call => call.method === 'sessions')!.args).toMatchObject({ alias: 'scratch', query: 'human' })
+    expect(harness.tools.get('peer_sessions')!.output.render({}, result)[0]!.text).toContain('Human work')
+  })
+
+  it('peer_ask attaches a discovered session before prompting it', async () => {
+    const harness = createHarness({ capabilities: ['state-latch', 'session-attach'] })
+    await harness.tools.get('peer_ask')!.execute({ alias: 'scratch', sessionId: 'sess-9', message: 'continue' }, harness.exec)
+    expect(harness.calls.find(call => call.method === 'attach')!.args).toMatchObject({ alias: 'scratch', sessionId: 'sess-9' })
+    expect(harness.calls.some(call => call.method === 'prompt')).toBe(true)
+  })
+
+  it('peer_ask creates a session with a caller-chosen preset', async () => {
+    const harness = createHarness({ unbound: true, capabilities: ['state-latch', 'session-create'] })
+    await harness.tools.get('peer_ask')!.execute({ alias: 'scratch', message: 'hi', preset: 'reviewer' }, harness.exec)
+    expect(harness.calls.find(call => call.method === 'create')!.args).toMatchObject({ agentPreset: 'reviewer' })
+  })
+
   it('registers the eight bridge tools with model-facing descriptions and renders', () => {
     const harness = createHarness()
     expect([...harness.tools.keys()]).toEqual([
       'peer_status', 'peer_sessions', 'peer_models', 'peer_switch_model',
-      'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel',
+      'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_result',
     ])
     for (const tool of harness.tools.values()) {
       expect(tool.description.length).toBeGreaterThan(40)
@@ -889,7 +934,7 @@ describe('enpoi-peer-bridge tools', () => {
     const missing = await failing.tools.get('peer_sessions')!.execute({ alias: 'nope' }, failing.exec)
     expect(missing.ok).toBe(false)
     expect(String((missing.error as Record<string, unknown>).message))
-      .toContain('no caller-role pairing with alias "nope"; available: scratch → serverlocal')
+      .toContain('no caller-role pairing with alias or device "nope"; available: scratch → serverlocal')
   })
 
   it('leaves a local ask answerable while a non-approval follow stays open, then relays the answer', async () => {

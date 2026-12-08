@@ -142,16 +142,16 @@ describe('pairing document parser', () => {
     // The alias names the pairing, not the target host: the caller-role alias
     // is the same string on both devices, so each entry reports its peer.
     expect(() => resolveCallerPairing(parsed, 'host-only'))
-      .toThrowError('no caller-role pairing with alias "host-only"; available: co-dev → laptop, caller-only → macbook')
+      .toThrowError('no caller-role pairing with alias or device "host-only"; available: co-dev → laptop, caller-only → macbook')
     expect(() => resolveCallerPairing(parsed, 'missing'))
-      .toThrowError('no caller-role pairing with alias "missing"; available: co-dev → laptop, caller-only → macbook')
+      .toThrowError('no caller-role pairing with alias or device "missing"; available: co-dev → laptop, caller-only → macbook')
     expect(() => resolveCallerPairing(parsed, 'missing')).toThrowError(PairingDocumentError)
   })
 
   it('names the missing-entry reason when no caller-role entry is dialable', () => {
     const parsed = parsePairingDocument('version: 1\ndevice: x\npairings:\n  - alias: host-only\n    peer: desktop\n', 't')
     expect(() => resolveCallerPairing(parsed, 'pc'))
-      .toThrowError('no caller-role pairing with alias "pc"; no caller-role entries (an entry needs `endpoint` and `peer`)')
+      .toThrowError('no caller-role pairing with alias or device "pc"; no caller-role entries (an entry needs `endpoint` and `peer`)')
   })
 
   it('rejects bad version, aliases, endpoints, and trailing content', () => {
@@ -161,6 +161,26 @@ describe('pairing document parser', () => {
     expect(parsePairingDocument('version: 1\ndevice: x\npairings: []\n', 't').pairings).toEqual([])
     expect(() => parsePairingDocument('version: 1\ndevice: x\npairings: []\n  stray: 1\n', 't')).toThrowError(/trailing content/u)
     expect(() => parsePairingDocument('', 't')).toThrowError(/is empty/u)
+  })
+
+  it('targets any paired device by its device name when exactly one entry dials it', () => {
+    const parsed = parsePairingDocument(DOCUMENT, 't')
+    // `macbook` is the device of the caller-only entry; naming the device
+    // resolves the same entry the alias does.
+    expect(resolveCallerPairing(parsed, 'macbook').alias).toBe('caller-only')
+    expect(resolveCallerPairing(parsed, 'LAPTOP').alias).toBe('co-dev')
+    const duplicate = parsePairingDocument([
+      'version: 1',
+      'device: x',
+      'pairings:',
+      '  - alias: one',
+      '    peer: same',
+      '    endpoint: https://same:1',
+      '  - alias: two',
+      '    peer: same',
+      '    endpoint: https://same:2',
+    ].join('\n'), 't')
+    expect(() => resolveCallerPairing(duplicate, 'same')).toThrowError(/paired through 2 aliases/u)
   })
 
   it('reads from disk and defaults the path under DSH_HOME', () => {

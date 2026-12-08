@@ -1003,6 +1003,49 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
     ],
   },
   {
+    method: 'peer.sessions',
+    mode: 'unary',
+    request: [
+      { name: 'alias', type: 'PeerAlias' },
+      { name: 'query', type: 'string', optional: true },
+      { name: 'cursor', type: 'string', optional: true },
+      { name: 'limit', type: 'number', optional: true },
+    ],
+    response: [
+      { name: 'device', type: 'string' },
+      { name: 'access', type: '"none" | "shared" | "all"' },
+      { name: 'sessions', type: 'PeerSessionEntry[]' },
+      { name: 'nextCursor', type: 'string', optional: true },
+    ],
+  },
+  {
+    method: 'peer.attach',
+    mode: 'unary',
+    request: [
+      { name: 'alias', type: 'PeerAlias' },
+      PARTICIPANT_FIELD,
+      { name: 'sessionId', type: 'SessionId' },
+    ],
+    response: [
+      { name: 'target', type: 'object', fields: RESOLVED_TARGET_FIELDS },
+      { name: 'session', type: 'PeerSessionEntry' },
+    ],
+  },
+  {
+    method: 'peer.share',
+    mode: 'unary',
+    request: [
+      { name: 'alias', type: 'PeerAlias' },
+      PARTICIPANT_FIELD,
+      { name: 'sessionId', type: 'SessionId' },
+      { name: 'shared', type: 'boolean' },
+    ],
+    response: [
+      { name: 'sessionId', type: 'SessionId' },
+      { name: 'shared', type: 'boolean' },
+    ],
+  },
+  {
     method: 'peer.state',
     mode: 'unary',
     request: [TARGET_FIELD],
