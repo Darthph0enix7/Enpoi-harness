@@ -274,6 +274,26 @@ describe('symmetric pair store', () => {
     expect(a.secretFor(identityB.deviceId)).toBeUndefined()
     void identityA
   })
+  it('marks new user pairs and lets the operator narrow access without re-upgrade', async () => {
+    const root = scratch()
+    const a = storeAt(root, 'a')
+    const b = storeAt(root, 'b')
+    const identityB = b.identity()
+    await a.commitPair({
+      deviceId: identityB.deviceId, name: identityB.name,
+      peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      nonce: 'nonce-access', endpoints: [{ url: 'http://127.0.0.1:3196', kind: 'loopback' }], fingerprint: 'f',
+    })
+    const path = join(root, 'a', 'connections', 'pairs', `${identityB.deviceId}.yaml`)
+    expect(a.listPairs()[0]?.exposure).toBe('debug')
+    expect(readFileSync(path, 'utf8')).toContain('exposureMigrated: 1')
+    const narrowed = await a.setPairExposure(identityB.deviceId, 'answer-only')
+    expect(narrowed.exposure).toBe('answer-only')
+    const merged = new PeerPairingsStore(join(root, 'a', 'pairings.yaml'), join(root, 'a', 'peer-state.json'), {
+      pairsDir: join(root, 'a', 'connections', 'pairs'),
+    })
+    expect(merged.load().pairings[0]?.exposure).toBe('answer-only')
+  })
 })
 
 describe('PeerPairingsStore pair-directory merge', () => {
