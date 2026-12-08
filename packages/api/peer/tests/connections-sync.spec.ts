@@ -1938,3 +1938,103 @@ describe('replicated-setting convergence and sync-state healing', () => {
     expect(compaction(b)).toEqual(OPENCODE)
   })
 })
+
+describe('conflict list repair on load', () => {
+  it('keeps one row per item, migrates legacy ids, and drops superseded first-contact rows', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    const h = (category: SyncCategoryId, value: unknown): string => hashValue(normalizeValue(category, value))
+    const shared = (category: SyncCategoryId, itemId: string, left: string, right: string): string =>
+      `${[aid, bid].sort().join('|')}|${category}|${itemId}|${[left, right].sort().join('|')}`
+    const mine = { displayName: 'Mine' }
+    const theirs = { displayName: 'Theirs', pool: { identities: [{ credentialRef: 'B' }] } }
+    const base = { displayName: 'Base' }
+    const mineHash = h('providers', mine)
+    const theirsHash = h('providers', theirs)
+    const baseHash = h('providers', base)
+    const uiMine = { layout: 'wide' }
+    const uiOld = { layout: 'narrow' }
+    const uiNew = { layout: 'compact' }
+    const uiMineHash = h('catalog', uiMine)
+    const compaction = { chain: 'free' }
+    const compactionHash = h('roles', compaction)
+    const otherRoute = { provider: 'opencode-go', model: 'deepseek-v4.1-flash' }
+    const statePath = join(a.store.connectionsDir, 'sync-state.json')
+    mkdirSync(a.store.connectionsDir, { recursive: true, mode: 0o700 })
+    writeFileSync(statePath, JSON.stringify({
+      version: 2,
+      deviceId: aid,
+      counter: 2000,
+      revision: 8,
+      pins: {},
+      log: [],
+      pairs: {
+        [bid]: {
+          modes: { providers: 'both', catalog: 'both', roles: 'both' }, withKeys: false, withGrants: false,
+          items: {
+            'providers:openrouter': { hash: mineHash, vector: { [aid]: 10, [bid]: 5 }, baseHash, baseVector: { [aid]: 9, [bid]: 5 }, updatedAt: 1 },
+            'providers:opencode': { hash: mineHash, vector: { [aid]: 11, [bid]: 5 }, baseHash, baseVector: { [aid]: 9, [bid]: 5 }, updatedAt: 1 },
+            'catalog:uiPreferences': { hash: uiMineHash, vector: { [aid]: 12, [bid]: 5 }, baseHash: h('catalog', uiOld), baseVector: { [aid]: 9, [bid]: 5 }, updatedAt: 1 },
+            'roles:personas.compaction': { hash: compactionHash, vector: { [aid]: 13, [bid]: 5 }, baseHash: compactionHash, baseVector: { [aid]: 9, [bid]: 5 }, updatedAt: 1 },
+            'providers:converged': { hash: mineHash, vector: { [aid]: 14, [bid]: 5 }, updatedAt: 1 },
+          },
+          conflicts: [
+            // Legacy + shared duplicate for the same provider item.
+            { id: `${bid}:providers:openrouter`, category: 'providers', itemId: 'openrouter', deviceId: bid, mine, theirs, mineVector: { [aid]: 10 }, theirsVector: { [bid]: 5 }, reason: 'first-contact', baseHash, at: 1 },
+            { id: shared('providers', 'openrouter', mineHash, theirsHash), category: 'providers', itemId: 'openrouter', deviceId: bid, mine, theirs, mineVector: { [aid]: 10 }, theirsVector: { [bid]: 5 }, reason: 'first-contact', baseHash, at: 2 },
+            { id: `${bid}:providers:opencode`, category: 'providers', itemId: 'opencode', deviceId: bid, mine, theirs, mineVector: { [aid]: 11 }, theirsVector: { [bid]: 5 }, reason: 'first-contact', baseHash, at: 1 },
+            { id: shared('providers', 'opencode', mineHash, theirsHash), category: 'providers', itemId: 'opencode', deviceId: bid, mine, theirs, mineVector: { [aid]: 11 }, theirsVector: { [bid]: 5 }, reason: 'first-contact', baseHash, at: 2 },
+            // Two shared rows for one item; the newest is the live value.
+            { id: shared('catalog', 'uiPreferences', uiMineHash, h('catalog', uiOld)), category: 'catalog', itemId: 'uiPreferences', deviceId: bid, mine: uiMine, theirs: uiOld, mineVector: { [aid]: 12 }, theirsVector: { [bid]: 4 }, reason: 'first-contact', at: 1 },
+            { id: shared('catalog', 'uiPreferences', uiMineHash, h('catalog', uiNew)), category: 'catalog', itemId: 'uiPreferences', deviceId: bid, mine: uiMine, theirs: uiNew, mineVector: { [aid]: 12 }, theirsVector: { [bid]: 5 }, reason: 'first-contact', at: 2 },
+            // A first-contact row that is still a real difference stays.
+            { id: shared('roles', 'personas.compaction', compactionHash, h('roles', otherRoute)), category: 'roles', itemId: 'personas.compaction', deviceId: bid, mine: compaction, theirs: otherRoute, mineVector: { [aid]: 13 }, theirsVector: { [bid]: 5 }, reason: 'first-contact', baseHash: compactionHash, at: 1 },
+            // Values that normalize equal are dropped.
+            { id: `${bid}:providers:converged`, category: 'providers', itemId: 'converged', deviceId: bid, mine, theirs: { displayName: 'Mine', extra: undefined }, mineVector: { [aid]: 14 }, theirsVector: { [bid]: 5 }, reason: 'first-contact', at: 1 },
+          ],
+          pending: [],
+        },
+      },
+    }))
+    pairUp(a, b)
+    const conflicts = a.engine.listConflicts(bid)
+    expect(conflicts.map(entry => entry.itemId).sort()).toEqual(['opencode', 'openrouter', 'personas.compaction', 'uiPreferences'])
+    // Every id is the shared form, not the legacy `<device>:<category>:<item>`.
+    expect(conflicts.every(entry => entry.id.startsWith(`${[aid, bid].sort().join('|')}|`))).toBe(true)
+    const ui = conflicts.find(entry => entry.itemId === 'uiPreferences')
+    expect(ui?.theirs).toEqual(uiNew)
+  })
+
+  it('replaces an existing conflict row for an item instead of appending', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { k: { displayName: 'v1' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { k: { displayName: 'v1' } } }
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { k: { displayName: 'A' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { k: { displayName: 'B1' } } }
+    await a.engine.syncNow()
+    expect(a.engine.listConflicts(bid).filter(entry => entry.itemId === 'k')).toHaveLength(1)
+
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { k: { displayName: 'B2' } } }
+    b.engine.onSettingsUpdated('llm-pi-ai')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    await a.engine.syncNow()
+    const rows = a.engine.listConflicts(bid).filter(entry => entry.itemId === 'k')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.theirs).toEqual({ displayName: 'B2' })
+  })
+})
