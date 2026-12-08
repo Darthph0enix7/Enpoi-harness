@@ -34,6 +34,7 @@ import type {
   PeerTarget,
   PeerTargetResolved,
   PeerWorkerPolicy,
+  PeerExecPolicy,
   RetiredPeerBinding,
 } from './types.ts'
 import { isRoutingPattern } from './routing-policy.ts'
@@ -719,6 +720,7 @@ const PAIRING_KEYS: ReadonlySet<string> = new Set([
   'create',
   'routing',
   'worker',
+  'exec',
 ])
 
 const CREATE_KEYS: ReadonlySet<string> = new Set([
@@ -842,6 +844,9 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
   const worker = value.worker === undefined
     ? undefined
     : parseWorkerPolicy(value.worker, `${subject}.worker`)
+  const exec = value.exec === undefined
+    ? undefined
+    : parseExecPolicy(value.exec, `${subject}.exec`)
   if (worker !== undefined && (create === undefined || sessionId !== undefined || create.freshOnly === false)) {
     throw new PeerConfigError(`${subject}: worker requires fresh create and cannot pin a sessionId`)
   }
@@ -852,6 +857,7 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
     ...(sessionId === undefined ? {} : { sessionId: sessionIdOf(sessionId) }),
     ...(create === undefined ? {} : { create }),
     ...(worker === undefined ? {} : { worker }),
+    ...(exec === undefined ? {} : { exec }),
     ...(remoteSessionId === undefined ? {} : { remoteSessionId: sessionIdOf(remoteSessionId) }),
     ...(endpoint === undefined ? {} : { endpoint }),
     ...(endpoints === undefined ? {} : { endpoints }),
@@ -967,6 +973,57 @@ function parseWorkerPolicy(value: unknown, subject: string): PeerWorkerPolicy {
     ...(allowedMcpEndpoints === undefined ? {} : { allowedMcpEndpoints }),
     ...(allowedToolNames === undefined ? {} : { allowedToolNames }),
   }
+}
+
+const EXEC_KEYS: ReadonlySet<string> = new Set([
+  'mode',
+  'workspaceRoots',
+  'denyPatterns',
+  'allowedTools',
+  'forwardAsk',
+  'maxOutputBytes',
+  'maxTimeoutMs',
+])
+
+/**
+ * Strictly validate one pairing's native-execution policy. A typo in `exec`
+ * must fail host load rather than silently widening native access, so unknown
+ * keys and wrong types are configuration errors.
+ */
+function parseExecPolicy(value: unknown, subject: string): PeerExecPolicy {
+  if (!isRecord(value)) throw new PeerConfigError(`${subject} must be a mapping`)
+  rejectUnknownKeys(value, EXEC_KEYS, subject)
+  const mode = optionalString(value, 'mode', subject)
+  if (mode !== undefined && mode !== 'off' && mode !== 'ask' && mode !== 'allow') {
+    throw new PeerConfigError(`${subject}: mode must be off, ask, or allow (received ${JSON.stringify(mode)})`)
+  }
+  const workspaceRoots = optionalStringList(value, 'workspaceRoots', subject)
+  if (workspaceRoots !== undefined) {
+    for (const [index, root] of workspaceRoots.entries()) {
+      if (!isAbsolutePath(root)) {
+        throw new PeerConfigError(`${subject}: workspaceRoots[${index}] must be an absolute path`)
+      }
+    }
+  }
+  const denyPatterns = optionalStringList(value, 'denyPatterns', subject)
+  const allowedTools = optionalStringList(value, 'allowedTools', subject)
+  const forwardAsk = optionalBoolean(value, 'forwardAsk', subject)
+  const maxOutputBytes = optionalPositiveInteger(value, 'maxOutputBytes', subject)
+  const maxTimeoutMs = optionalPositiveInteger(value, 'maxTimeoutMs', subject)
+  return {
+    ...(mode === undefined ? {} : { mode }),
+    ...(workspaceRoots === undefined ? {} : { workspaceRoots }),
+    ...(denyPatterns === undefined ? {} : { denyPatterns }),
+    ...(allowedTools === undefined ? {} : { allowedTools }),
+    ...(forwardAsk === undefined ? {} : { forwardAsk }),
+    ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
+    ...(maxTimeoutMs === undefined ? {} : { maxTimeoutMs }),
+  }
+}
+
+/** Portable absolute-path check for configuration validation. */
+function isAbsolutePath(path: string): boolean {
+  return path.startsWith('/') || /^[A-Za-z]:[\\/]/u.test(path) || path.startsWith('\\\\')
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

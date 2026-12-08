@@ -58,6 +58,7 @@ import type { PeerHandshakeValue, PeerInputReceiptKind, PeerPromptValue, PeerSto
 import { PeerBridgeError, PeerClient } from './peer-client.js'
 import { registerPeerDebugTool } from './debug-tools.js'
 import { DEFAULT_SETTLE_QUIET_MS, isPeerSessionSettled, recordAssistantText, recordPromptRequestId, recordSourceKind, recordTerminal, recordTurn } from './follow.js'
+import { registerRemoteExecTools } from './remote-exec-tools.js'
 import type { DialablePairing, PairingDocument } from './pairings.js'
 import { callerPairings, defaultPairingsPath, describeCallerPairings, loadCallerPairing, readPairingDocument } from './pairings.js'
 
@@ -210,6 +211,14 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     }),
   }
   registerPeerDebugTool(ctx, config, deps)
+
+  // Native remote-execution tools (peer.exec.*) ride the same pairing document
+  // and carrier; they are a self-contained module registered here.
+  registerRemoteExecTools(ctx, {
+    pairingsPath,
+    ...(config.device === undefined ? {} : { device: config.device }),
+    ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
+  }, effectiveDeps)
 
   ctx.tools.register({
     name: 'peer_status',

@@ -1012,11 +1012,11 @@ export class PeerClient {
     for (const record of collected) yield { type: 'event', record, cursor: record.seq }
   }
 
-  private async rpc<T>(method: string, args: unknown, signal?: AbortSignal): Promise<T> {
+  private async rpc<T>(method: string, args: unknown, signal?: AbortSignal, namespace = 'peer'): Promise<T> {
     let last: unknown
     for (const candidate of this.endpoints) {
       try {
-        const value = await this.rpcAt<T>(candidate, method, args, signal)
+        const value = await this.rpcAt<T>(candidate, method, args, signal, namespace)
         this.endpoint = candidate
         noteEndpointHealth(candidate, true)
         return value
@@ -1030,12 +1030,25 @@ export class PeerClient {
     throw last instanceof Error ? last : unreachable(this.endpoint)
   }
 
-  private async rpcAt<T>(target: string, method: string, args: unknown, signal?: AbortSignal): Promise<T> {
-    const endpoint = `${target}/api/peer/${method}`
+  /**
+   * Call one method on a different Typert namespace over the same carrier.
+   * Used by the native remote-execution tools (`peer.exec.*`), which ride the
+   * same pairing credential, seal, and endpoint failover as `peer.*`.
+   * @param namespace - wire namespace, e.g. `peer.exec`.
+   * @param method - method export name.
+   * @param request - the method's business request.
+   * @returns the decoded value.
+   */
+  callNamespace<T>(namespace: string, method: string, request: unknown): Promise<T> {
+    return this.rpc<T>(method, request, undefined, namespace)
+  }
+
+  private async rpcAt<T>(target: string, method: string, args: unknown, signal?: AbortSignal, namespace = 'peer'): Promise<T> {
+    const endpoint = `${target}/api/${namespace}/${method}`
     const envelope = {
       type: 'client-request',
       rpcId: `peer-${randomToken()}`,
-      method: `peer/${method}`,
+      method: `${namespace}/${method}`,
       // SRC-derived host descriptors name the business parameter `request`.
       payload: { args: { request: args } },
     }

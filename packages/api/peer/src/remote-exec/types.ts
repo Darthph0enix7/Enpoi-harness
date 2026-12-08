@@ -1,0 +1,322 @@
+/**
+ * Wire and policy types for the native remote-execution service (`peer.exec.*`).
+ *
+ * Mode A of the peer-to-peer vision: a paired device may use another device's
+ * terminal, filesystem, and OS facts as if they were local. Every call is
+ * authenticated against the same pairing document the session API uses, and
+ * every command is gated by a per-pair policy, a workspace-root path policy,
+ * a deny list, and a bounded audit log.
+ *
+ * @module @deepseek-ai/dsh-api-peer/remote-exec/types
+ */
+
+/** How much native execution a pair exposes: none, ask-per-action, or unprompted. */
+export type PeerExecMode = 'off' | 'ask' | 'allow'
+
+/**
+ * Per-pair native-execution policy, read from the pairing entry's `exec`
+ * block (data-driven; a user-owned symmetric pair with no block defaults to
+ * `ask`). Unknown fields fail host load in the pairing parser.
+ */
+export interface PeerExecPolicy {
+  /** Mode; defaults to `ask`. */
+  readonly mode?: PeerExecMode
+  /** Absolute workspace roots a path must resolve inside; empty/absent means the home directory. */
+  readonly workspaceRoots?: readonly string[]
+  /** Extra `bash`-like patterns always blocked (substring or `/regex/flags`). */
+  readonly denyPatterns?: readonly string[]
+  /** Optional argv[0] allowlist (tool names on PATH, e.g. `git`, `node`). Empty/absent allows any. */
+  readonly allowedTools?: readonly string[]
+  /** Let the calling agent answer an `ask` itself through `peer.exec.answer` (in addition to the target UI). */
+  readonly forwardAsk?: boolean
+  /** Per-call stdout+stderr byte cap; defaults to 1 MiB. */
+  readonly maxOutputBytes?: number
+  /** Per-call timeout ceiling in milliseconds; defaults to 120000. */
+  readonly maxTimeoutMs?: number
+}
+
+/** Identity of the authenticated caller, resolved from the pairing document. */
+export interface PeerExecCaller {
+  /** Pairing alias on this (the serving) host. */
+  readonly alias: string
+  /** Device name of the caller. */
+  readonly device: string
+  /** Pairing peer device id, when the entry carries one. */
+  readonly peerId?: string
+}
+
+/** Request for `peer.exec.handshake`: describes the caller's policy without running anything. */
+export interface PeerExecHandshakeRequest {
+  /** Optional alias hint; the bearer token already selects the pairing. */
+  readonly alias?: string
+}
+
+/** Handshake facts so a caller can decide what to attempt before running. */
+export interface PeerExecHandshakeValue {
+  readonly supported: true
+  readonly caller: string
+  readonly mode: PeerExecMode
+  readonly workspaceRoots: readonly string[]
+  readonly forwardAsk: boolean
+  readonly maxOutputBytes: number
+  readonly maxTimeoutMs: number
+  readonly capabilities: readonly string[]
+  readonly harnessVersion: string
+  readonly platform: string
+  readonly arch: string
+}
+
+/** One `peer.exec.run` invocation. */
+export interface PeerExecRunRequest {
+  /** Shell command run through the platform shell. */
+  readonly command: string
+  /** Working directory; defaults to the first workspace root. Must resolve inside a workspace root. */
+  readonly cwd?: string
+  /** Extra environment variables merged over the host environment. */
+  readonly env?: Readonly<Record<string, string>>
+  /** Wall-clock timeout in milliseconds, clamped to the policy ceiling. */
+  readonly timeoutMs?: number
+  /** Data written to the child's stdin, then the stream is closed. */
+  readonly stdin?: string
+  /** Optional alias hint; the bearer token already selects the pairing. */
+  readonly alias?: string
+}
+
+/** One streamed frame from `peer.exec.run`. */
+export type PeerExecStreamItem =
+  | {
+    readonly type: 'started'
+    readonly pid: number
+    readonly cwd: string
+    readonly command: string
+  }
+  | {
+    readonly type: 'stdout' | 'stderr'
+    readonly data: string
+  }
+  | {
+    readonly type: 'ask'
+    readonly askId: string
+    readonly kind: 'exec'
+    readonly command: string
+    readonly cwd: string
+    readonly reason: string
+  }
+  | {
+    readonly type: 'exit'
+    readonly code: number | null
+    readonly signal: string | null
+    readonly durationMs: number
+    readonly stdoutBytes: number
+    readonly stderrBytes: number
+    readonly truncated: boolean
+    readonly cancelled: boolean
+    readonly timedOut: boolean
+  }
+
+/** Buffered result of `peer.exec.exec` (a non-streaming run for simple callers). */
+export interface PeerExecRunValue {
+  readonly command: string
+  readonly cwd: string
+  readonly stdout: string
+  readonly stderr: string
+  readonly code: number | null
+  readonly signal: string | null
+  readonly durationMs: number
+  readonly stdoutBytes: number
+  readonly stderrBytes: number
+  readonly truncated: boolean
+  readonly cancelled: boolean
+  readonly timedOut: boolean
+}
+
+/** Answer one forwarded `ask` frame; only a policy with `forwardAsk` accepts this. */
+export interface PeerExecAnswerRequest {
+  readonly askId: string
+  readonly outcome: 'allowed-once' | 'rejected'
+  readonly alias?: string
+}
+
+/** Result of `peer.exec.answer`. */
+export interface PeerExecAnswerValue {
+  readonly accepted: boolean
+  readonly askId: string
+}
+
+/** Request for `peer.exec.fsRead`. */
+export interface PeerFsReadRequest {
+  readonly path: string
+  /** Byte offset; defaults to 0. */
+  readonly offset?: number
+  /** Maximum bytes to read; clamped to the service cap. */
+  readonly limit?: number
+  /** Text (utf8, default) or a binary-safe base64 payload. */
+  readonly encoding?: 'utf8' | 'base64'
+  readonly alias?: string
+}
+
+/** Result of `peer.exec.fsRead`. */
+export interface PeerFsReadValue {
+  readonly path: string
+  readonly size: number
+  readonly offset: number
+  readonly bytesRead: number
+  readonly truncated: boolean
+  readonly encoding: 'utf8' | 'base64'
+  readonly content: string
+}
+
+/** Request for `peer.exec.fsWrite`. */
+export interface PeerFsWriteRequest {
+  readonly path: string
+  /** UTF-8 text content. Exactly one of `content`/`base64` is required. */
+  readonly content?: string
+  /** Binary-safe base64 content. */
+  readonly base64?: string
+  /** Octal file mode for created files; defaults to 0644. */
+  readonly mode?: number
+  /** Create missing parent directories; defaults to false. */
+  readonly createParents?: boolean
+  readonly alias?: string
+}
+
+/** Result of `peer.exec.fsWrite`. */
+export interface PeerFsWriteValue {
+  readonly path: string
+  readonly bytesWritten: number
+  readonly mode: number
+  readonly created: boolean
+}
+
+/** One entry from `peer.exec.fsList`. */
+export interface PeerFsEntry {
+  readonly name: string
+  readonly path: string
+  readonly type: 'file' | 'dir' | 'symlink' | 'other'
+  readonly size?: number
+  readonly mtimeMs?: number
+}
+
+/** Request for `peer.exec.fsList`. */
+export interface PeerFsListRequest {
+  readonly path: string
+  /** Maximum entries; clamped. */
+  readonly limit?: number
+  /** Include dotfiles; defaults to true. */
+  readonly includeHidden?: boolean
+  readonly alias?: string
+}
+
+/** Result of `peer.exec.fsList`. */
+export interface PeerFsListValue {
+  readonly path: string
+  readonly entries: readonly PeerFsEntry[]
+  readonly truncated: boolean
+}
+
+/** Request for `peer.exec.fsStat`. */
+export interface PeerFsStatRequest {
+  readonly path: string
+  readonly alias?: string
+}
+
+/** Result of `peer.exec.fsStat`. */
+export interface PeerFsStatValue {
+  readonly path: string
+  readonly exists: boolean
+  readonly type: 'file' | 'dir' | 'symlink' | 'other' | 'missing'
+  readonly size: number
+  readonly mode: number
+  readonly mtimeMs: number
+  readonly atimeMs: number
+  readonly ctimeMs: number
+  readonly isSymlink: boolean
+}
+
+/** Request for `peer.exec.fsGlob`. */
+export interface PeerFsGlobRequest {
+  readonly pattern: string
+  /** Directory the pattern is resolved under; defaults to the first workspace root. */
+  readonly cwd?: string
+  /** Maximum matches; clamped. */
+  readonly limit?: number
+  readonly alias?: string
+}
+
+/** Result of `peer.exec.fsGlob`. */
+export interface PeerFsGlobValue {
+  readonly pattern: string
+  readonly cwd: string
+  readonly matches: readonly string[]
+  readonly truncated: boolean
+}
+
+/** Request for `peer.exec.fsGrep`. */
+export interface PeerFsGrepRequest {
+  readonly pattern: string
+  /** Directory searched; defaults to the first workspace root. */
+  readonly cwd?: string
+  /** Optional filename glob filter (e.g. `*.ts`). */
+  readonly glob?: string
+  readonly ignoreCase?: boolean
+  /** Treat `pattern` as a literal string instead of a regular expression. */
+  readonly fixed?: boolean
+  /** Maximum matching lines; clamped. */
+  readonly limit?: number
+  readonly alias?: string
+}
+
+/** One grep hit. */
+export interface PeerFsGrepMatch {
+  readonly path: string
+  readonly line: number
+  readonly column: number
+  readonly text: string
+}
+
+/** Result of `peer.exec.fsGrep`. */
+export interface PeerFsGrepValue {
+  readonly pattern: string
+  readonly cwd: string
+  readonly engine: 'ripgrep' | 'js'
+  readonly matches: readonly PeerFsGrepMatch[]
+  readonly truncated: boolean
+}
+
+/** OS, shell, tool, and harness facts for `peer.exec.sysinfo`. */
+export interface PeerSysinfoValue {
+  readonly os: string
+  readonly platform: NodeJS.Platform
+  readonly release: string
+  readonly arch: string
+  readonly hostname: string
+  readonly shell: string
+  readonly path: string
+  readonly pathTools: Readonly<Record<string, string | false>>
+  readonly packageManagers: Readonly<Record<string, string | false>>
+  readonly harnessVersion: string
+  readonly nodeVersion: string
+  readonly home: string
+  readonly user: string
+  readonly cpus: number
+  readonly memoryBytes: number
+  readonly uptimeSeconds: number
+}
+
+/** Approval seam a deployment (or a test) mounts as `ctx.peerExecApproval`. */
+export interface PeerExecApprovalRequest {
+  readonly kind: 'exec' | 'write'
+  readonly caller: PeerExecCaller
+  readonly command?: string
+  readonly path?: string
+  readonly cwd?: string
+  readonly reason: string
+}
+
+/** Closed outcome of one target-local approval ask. */
+export type PeerExecApprovalDecision = 'allowed-once' | 'rejected' | 'unavailable'
+
+/** Target-local human approval seam. Missing/unavailable fails closed. */
+export interface PeerExecApprovalSeam {
+  request(request: PeerExecApprovalRequest, signal: AbortSignal): Promise<PeerExecApprovalDecision>
+}

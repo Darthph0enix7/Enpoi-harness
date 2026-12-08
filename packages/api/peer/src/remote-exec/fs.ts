@@ -1,0 +1,391 @@
+/**
+ * Filesystem primitives for `peer.exec.fs*`.
+ *
+ * Every entry point takes an already-containment-checked absolute path from
+ * the service; these helpers never widen access themselves. Reads are
+ * binary-safe (base64 mode), writes are atomic-enough single calls, and
+ * glob/grep bound both the number of returned rows and the traversal.
+ *
+ * @module @deepseek-ai/dsh-api-peer/remote-exec/fs
+ */
+
+import { spawnSync } from 'node:child_process'
+import { open, lstat, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { basename, join, relative, resolve, sep } from 'node:path'
+import type {
+  PeerFsEntry, PeerFsGlobValue, PeerFsGrepMatch, PeerFsGrepValue, PeerFsListValue,
+  PeerFsReadValue, PeerFsStatValue, PeerFsWriteValue,
+} from './types.ts'
+
+/** Default bytes returned by one read (128 KiB); the service clamps higher. */
+export const DEFAULT_READ_BYTES = 131_072
+/** Hard read ceiling (8 MiB). */
+export const HARD_READ_BYTES = 8 * 1_048_576
+
+/**
+ * Read a byte range from a file.
+ * @param path - absolute path.
+ * @param options - offset, limit, and encoding.
+ * @returns content plus the facts a caller needs to page the rest.
+ */
+export async function fsRead(
+  path: string,
+  options: { readonly offset?: number; readonly limit?: number; readonly encoding?: 'utf8' | 'base64'; readonly maxBytes?: number },
+): Promise<PeerFsReadValue> {
+  const encoding = options.encoding === 'base64' ? 'base64' : 'utf8'
+  const offset = Number.isSafeInteger(options.offset) && (options.offset ?? 0) >= 0 ? (options.offset ?? 0) : 0
+  const hardMax = Math.min(HARD_READ_BYTES, Math.max(1, options.maxBytes ?? HARD_READ_BYTES))
+  const requested = Number.isSafeInteger(options.limit) && (options.limit ?? 0) > 0 ? (options.limit ?? 0) : DEFAULT_READ_BYTES
+  const limit = Math.min(requested, hardMax)
+  const info = await stat(path)
+  if (!info.isFile()) throw new Error(`${path} is not a regular file`)
+  const handle = await open(path, 'r')
+  try {
+    const buffer = Buffer.alloc(Math.max(0, Math.min(limit, Math.max(0, info.size - offset))))
+    const { bytesRead } = buffer.length === 0
+      ? { bytesRead: 0 }
+      : await handle.read(buffer, 0, buffer.length, offset)
+    const slice = buffer.subarray(0, bytesRead)
+    return {
+      path,
+      size: info.size,
+      offset,
+      bytesRead,
+      truncated: offset + bytesRead < info.size,
+      encoding,
+      content: encoding === 'base64' ? slice.toString('base64') : slice.toString('utf8'),
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * Write text or base64 bytes to a file inside a workspace root.
+ * @param path - absolute path.
+ * @param options - content, mode, and parent creation.
+ * @returns the write facts.
+ */
+export async function fsWrite(
+  path: string,
+  options: { readonly content?: string; readonly base64?: string; readonly mode?: number; readonly createParents?: boolean },
+): Promise<PeerFsWriteValue> {
+  const hasText = typeof options.content === 'string'
+  const hasBase64 = typeof options.base64 === 'string'
+  if (hasText === hasBase64) throw new Error('exactly one of content or base64 is required')
+  const data = hasBase64
+    ? Buffer.from(options.base64 as string, 'base64')
+    : Buffer.from(options.content as string, 'utf8')
+  const mode = Number.isInteger(options.mode) && (options.mode ?? 0) >= 0 ? (options.mode as number) : 0o644
+  let created = true
+  try {
+    await stat(path)
+    created = false
+  } catch {
+    created = true
+  }
+  if (created && options.createParents === true) {
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(join(path, '..'), { recursive: true, mode: 0o700 })
+  }
+  await writeFile(path, data, { mode })
+  return { path, bytesWritten: data.byteLength, mode, created }
+}
+
+/**
+ * List one directory.
+ * @param path - absolute directory path.
+ * @param options - limit and hidden filtering.
+ * @returns entries plus a truncation flag.
+ */
+export async function fsList(
+  path: string,
+  options: { readonly limit?: number; readonly includeHidden?: boolean },
+): Promise<PeerFsListValue> {
+  const limit = Math.min(Math.max(1, options.limit ?? 500), 5_000)
+  const includeHidden = options.includeHidden !== false
+  const dirents = await readdir(path, { withFileTypes: true })
+  const entries: PeerFsEntry[] = []
+  let truncated = false
+  for (const dirent of dirents) {
+    if (!includeHidden && dirent.name.startsWith('.')) continue
+    if (entries.length >= limit) { truncated = true; break }
+    const entryPath = join(path, dirent.name)
+    const type = dirent.isSymbolicLink() ? 'symlink' : dirent.isDirectory() ? 'dir' : dirent.isFile() ? 'file' : 'other'
+    let size: number | undefined
+    let mtimeMs: number | undefined
+    try {
+      const info = await lstat(entryPath)
+      size = info.size
+      mtimeMs = info.mtimeMs
+    } catch {
+      // Raced deletion; still list the name.
+    }
+    entries.push({
+      name: dirent.name,
+      path: entryPath,
+      type,
+      ...(size === undefined ? {} : { size }),
+      ...(mtimeMs === undefined ? {} : { mtimeMs }),
+    })
+  }
+  return { path, entries, truncated }
+}
+
+/**
+ * Stat one path (no symlink following).
+ * @param path - absolute path.
+ * @returns existence and metadata.
+ */
+export async function fsStat(path: string): Promise<PeerFsStatValue> {
+  try {
+    const info = await lstat(path)
+    const type = info.isSymbolicLink() ? 'symlink' : info.isDirectory() ? 'dir' : info.isFile() ? 'file' : 'other'
+    return {
+      path, exists: true, type, size: info.size, mode: info.mode,
+      mtimeMs: info.mtimeMs, atimeMs: info.atimeMs, ctimeMs: info.ctimeMs,
+      isSymlink: info.isSymbolicLink(),
+    }
+  } catch {
+    return {
+      path, exists: false, type: 'missing', size: 0, mode: 0,
+      mtimeMs: 0, atimeMs: 0, ctimeMs: 0, isSymlink: false,
+    }
+  }
+}
+
+/** Translate a glob (supporting `*`, `**`, `?`) to an anchored RegExp. */
+export function globToRegExp(pattern: string): RegExp {
+  let out = ''
+  let i = 0
+  while (i < pattern.length) {
+    const ch = pattern[i] as string
+    if (ch === '*') {
+      if (pattern[i + 1] === '*') {
+        // `**/` spans zero or more directories; bare `**` spans anything.
+        if (pattern[i + 2] === '/') { out += '(?:[^/]+/)*'; i += 3; continue }
+        out += '.*'
+        i += 2
+        continue
+      }
+      out += '[^/]*'
+      i += 1
+      continue
+    }
+    if (ch === '?') { out += '[^/]'; i += 1; continue }
+    out += ch.replace(/[.+^${}()|[\]\\]/gu, '\\$&')
+    i += 1
+  }
+  return new RegExp(`^${out}$`, 'u')
+}
+
+const GLOB_MAX_ENTRIES = 20_000
+const GLOB_MAX_DEPTH = 24
+
+/** Recursive walk collecting paths relative to `root` that match. */
+async function walkGlob(
+  root: string,
+  matcher: RegExp,
+  limit: number,
+): Promise<{ matches: string[]; truncated: boolean }> {
+  const matches: string[] = []
+  let scanned = 0
+  let truncated = false
+  const stack: string[] = [root]
+  while (stack.length > 0) {
+    const dir = stack.pop() as string
+    let dirents
+    try {
+      dirents = await readdir(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const dirent of dirents) {
+      scanned += 1
+      if (scanned > GLOB_MAX_ENTRIES) { truncated = true; break }
+      const full = join(dir, dirent.name)
+      const rel = relative(root, full).split(sep).join('/')
+      const depth = rel.split('/').length
+      if (dirent.isDirectory()) {
+        if (depth < GLOB_MAX_DEPTH) stack.push(full)
+        if (matcher.test(rel) || matcher.test(`${rel}/`)) {
+          if (matches.length >= limit) { truncated = true; break }
+          matches.push(full)
+        }
+        continue
+      }
+      if (matcher.test(rel)) {
+        if (matches.length >= limit) { truncated = true; break }
+        matches.push(full)
+      }
+    }
+    if (truncated) break
+  }
+  return { matches, truncated }
+}
+
+/**
+ * Glob under a directory.
+ * @param cwd - resolved directory.
+ * @param pattern - glob expression.
+ * @param limit - maximum matches.
+ */
+export async function fsGlob(cwd: string, pattern: string, limit: number): Promise<PeerFsGlobValue> {
+  if (typeof pattern !== 'string' || pattern.length === 0) throw new Error('pattern must be a non-empty string')
+  const matcher = globToRegExp(pattern)
+  const { matches, truncated } = await walkGlob(cwd, matcher, Math.min(Math.max(1, limit), 5_000))
+  return { pattern, cwd, matches, truncated }
+}
+
+/** Cached ripgrep availability probe. */
+let ripgrepAvailable: boolean | undefined
+
+/** Whether `rg` is on PATH. */
+export function hasRipgrep(): boolean {
+  if (ripgrepAvailable !== undefined) return ripgrepAvailable
+  try {
+    const probe = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['rg'], { stdio: 'ignore' })
+    ripgrepAvailable = probe.status === 0
+  } catch {
+    ripgrepAvailable = false
+  }
+  return ripgrepAvailable
+}
+
+/** Escape a literal string for use as a RegExp body. */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+}
+
+/** Try ripgrep first, then a JS walk. Returns the engine actually used. */
+export async function fsGrep(
+  cwd: string,
+  options: {
+    readonly pattern: string
+    readonly glob?: string
+    readonly ignoreCase?: boolean
+    readonly fixed?: boolean
+    readonly limit: number
+  },
+): Promise<PeerFsGrepValue> {
+  if (typeof options.pattern !== 'string' || options.pattern.length === 0) throw new Error('pattern must be a non-empty string')
+  const limit = Math.min(Math.max(1, options.limit), 5_000)
+  if (hasRipgrep()) {
+    const result = ripgrepSearch(cwd, options, limit)
+    if (result !== undefined) return result
+  }
+  return jsGrep(cwd, options, limit)
+}
+
+function ripgrepSearch(
+  cwd: string,
+  options: { readonly pattern: string; readonly glob?: string; readonly ignoreCase?: boolean; readonly fixed?: boolean },
+  limit: number,
+): PeerFsGrepValue | undefined {
+  const args = ['--json', '--line-number', '--no-heading', '--color', 'never']
+  if (options.ignoreCase === true) args.push('--ignore-case')
+  if (options.fixed === true) args.push('--fixed-strings')
+  if (options.glob !== undefined && options.glob !== '') args.push('--glob', options.glob)
+  args.push('--', options.pattern, '.', cwd)
+  const probe = spawnSync('rg', args, { encoding: 'utf8', maxBuffer: 32 * 1_048_576 })
+  if (probe.error !== undefined || probe.status === 2) return undefined
+  const matches: PeerFsGrepMatch[] = []
+  let truncated = false
+  const lines = (probe.stdout ?? '').split('\n')
+  for (const line of lines) {
+    if (line.trim() === '') continue
+    let parsed: Record<string, unknown>
+    try {
+      parsed = JSON.parse(line) as Record<string, unknown>
+    } catch {
+      continue
+    }
+    if (parsed.type !== 'match') continue
+    const data = parsed.data as Record<string, unknown> | undefined
+    if (data === undefined) continue
+    const pathField = data.path as { text?: string } | undefined
+    const lineNumber = typeof data.line_number === 'number' ? data.line_number : 0
+    const submatches = Array.isArray(data.submatches) ? data.submatches as Array<{ start?: number }> : []
+    const column = typeof submatches[0]?.start === 'number' ? (submatches[0]?.start ?? 0) + 1 : 1
+    const textField = data.lines as { text?: string } | undefined
+    const text = (textField?.text ?? '').replace(/\n$/u, '')
+    if (matches.length >= limit) { truncated = true; break }
+    matches.push({ path: pathField?.text ?? '', line: lineNumber, column, text })
+  }
+  return { pattern: options.pattern, cwd, engine: 'ripgrep', matches, truncated }
+}
+
+const GREP_MAX_BYTES = 16 * 1_048_576
+const GREP_MAX_FILES = 20_000
+
+async function jsGrep(
+  cwd: string,
+  options: { readonly pattern: string; readonly glob?: string; readonly ignoreCase?: boolean; readonly fixed?: boolean },
+  limit: number,
+): Promise<PeerFsGrepValue> {
+  let regex: RegExp
+  try {
+    regex = options.fixed === true
+      ? new RegExp(escapeRegExp(options.pattern), options.ignoreCase === true ? 'iu' : 'u')
+      : new RegExp(options.pattern, options.ignoreCase === true ? 'iu' : 'u')
+  } catch (error) {
+    throw new Error(`invalid grep pattern: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const matcher = options.glob === undefined || options.glob === '' ? undefined : globToRegExp(options.glob)
+  const matches: PeerFsGrepMatch[] = []
+  let truncated = false
+  let files = 0
+  let bytes = 0
+  const stack: string[] = [cwd]
+  while (stack.length > 0 && !truncated) {
+    const dir = stack.pop() as string
+    let dirents
+    try {
+      dirents = await readdir(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const dirent of dirents) {
+      const full = join(dir, dirent.name)
+      if (dirent.isDirectory()) {
+        if (dirent.name !== 'node_modules' && dirent.name !== '.git') stack.push(full)
+        continue
+      }
+      if (!dirent.isFile()) continue
+      const rel = relative(cwd, full).split(sep).join('/')
+      if (matcher !== undefined && !matcher.test(rel) && !matcher.test(basename(full))) continue
+      files += 1
+      if (files > GREP_MAX_FILES) { truncated = true; break }
+      let buffer: Buffer
+      try {
+        const info = await stat(full)
+        if (info.size > GREP_MAX_BYTES) continue
+        bytes += info.size
+        if (bytes > GREP_MAX_BYTES * 4) { truncated = true; break }
+        buffer = await readFile(full)
+      } catch {
+        continue
+      }
+      if (buffer.includes(0)) continue
+      const text = buffer.toString('utf8')
+      const lines = text.split('\n')
+      for (let index = 0; index < lines.length; index += 1) {
+        const lineText = lines[index] ?? ''
+        const hit = regex.exec(lineText)
+        if (hit === null) continue
+        if (matches.length >= limit) { truncated = true; break }
+        matches.push({ path: full, line: index + 1, column: hit.index + 1, text: lineText.slice(0, 4_000) })
+      }
+      if (truncated) break
+    }
+  }
+  return { pattern: options.pattern, cwd, engine: 'js', matches, truncated }
+}
+
+/**
+ * Resolve a glob/grep base directory under the first root (service-side path
+ * policy already validated it). Exposed for tests.
+ */
+export function baseOf(cwd: string | undefined, roots: readonly string[]): string {
+  return resolve(cwd ?? roots[0] ?? process.cwd())
+}

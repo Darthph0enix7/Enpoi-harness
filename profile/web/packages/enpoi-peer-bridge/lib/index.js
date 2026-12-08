@@ -314,28 +314,6 @@ var PeerClient = class {
   page(request, signal) {
     return this.rpc("page", request, signal);
   }
-  /** Read the one-call Session digest (debug exposure only). */
-  debugDigest(request, signal) {
-    return this.rpc("debugDigest", request, signal);
-  }
-  /** Read what the model was last sent; bodies only on a user-owned debug pair. */
-  debugSnapshot(request, signal) {
-    return this.rpc("debugSnapshot", request, signal);
-  }
-  /** Read the target's incident store (list + patterns; debug exposure only). */
-  debugDiagnostics(request) {
-    return this.rpc("debugDiagnostics", request);
-  }
-  /**
-   * Open one descendant child's own stream (debug exposure only). Shares the
-   * `peer.follow` frame contract; the caller normally reads a bounded prefix.
-   * @param request - parent target, child id, and opening window.
-   * @param signal - caller cancellation closing the socket.
-   * @returns frames exactly as the host sends them.
-   */
-  async *followDebugChild(request, signal) {
-    yield* this.followOnce(request, signal, "peer/debugFollowChild");
-  }
   /**
    * Cheap reachability probe: one bounded `peer.state` read.
    *
@@ -364,7 +342,7 @@ var PeerClient = class {
    * @param signal - caller cancellation closing the socket.
    * @returns frames exactly as the host sends them.
    */
-  async *followOnce(request, signal, endpoint = "peer/follow") {
+  async *followOnce(request, signal) {
     if (signal.aborted) return;
     if (this.options.seal !== void 0 && isPlainNonLoopback(this.endpoint)) {
       throw new PeerBridgeError("peer/follow-unsealed-lan", "peer/follow is refused on an unsealed plain-HTTP LAN pair; use Tailscale/HTTPS", this.endpoint);
@@ -412,7 +390,7 @@ var PeerClient = class {
       clearTimeout(openTimer);
       if (isClosed()) return;
       try {
-        socket.send(JSON.stringify({ type: "open", streamId, endpoint, payload: { args: { request } } }));
+        socket.send(JSON.stringify({ type: "open", streamId, endpoint: "peer/follow", payload: { args: { request } } }));
         opened = true;
       } catch {
         onAbort();
@@ -608,11 +586,11 @@ var PeerClient = class {
     collected.sort((left, right) => left.seq - right.seq);
     for (const record of collected) yield { type: "event", record, cursor: record.seq };
   }
-  async rpc(method, args, signal) {
+  async rpc(method, args, signal, namespace = "peer") {
     let last;
     for (const candidate of this.endpoints) {
       try {
-        const value = await this.rpcAt(candidate, method, args, signal);
+        const value = await this.rpcAt(candidate, method, args, signal, namespace);
         this.endpoint = candidate;
         noteEndpointHealth(candidate, true);
         return value;
@@ -625,12 +603,24 @@ var PeerClient = class {
     }
     throw last instanceof Error ? last : unreachable(this.endpoint);
   }
-  async rpcAt(target, method, args, signal) {
-    const endpoint = `${target}/api/peer/${method}`;
+  /**
+   * Call one method on a different Typert namespace over the same carrier.
+   * Used by the native remote-execution tools (`peer.exec.*`), which ride the
+   * same pairing credential, seal, and endpoint failover as `peer.*`.
+   * @param namespace - wire namespace, e.g. `peer.exec`.
+   * @param method - method export name.
+   * @param request - the method's business request.
+   * @returns the decoded value.
+   */
+  callNamespace(namespace, method, request) {
+    return this.rpc(method, request, void 0, namespace);
+  }
+  async rpcAt(target, method, args, signal, namespace = "peer") {
+    const endpoint = `${target}/api/${namespace}/${method}`;
     const envelope = {
       type: "client-request",
       rpcId: `peer-${randomToken()}`,
-      method: `peer/${method}`,
+      method: `${namespace}/${method}`,
       // SRC-derived host descriptors name the business parameter `request`.
       payload: { args: { request: args } }
     };
@@ -785,6 +775,74 @@ function delay(ms, signal) {
     }, ms);
     signal.addEventListener("abort", onAbort, { once: true });
   });
+}
+
+// src/follow.ts
+var DEFAULT_SETTLE_QUIET_MS = 2e3;
+function isPeerSessionSettled(state) {
+  if (state === void 0 || state.terminal === void 0) return false;
+  if ((state.pendingAskCount ?? 0) > 0) return false;
+  if ((state.activeDescendants ?? 0) > 0) return false;
+  if (state.descendantsExact === false) return false;
+  return state.latch === void 0 || state.latch === "unknown" || state.latch === "idle";
+}
+function recordRpcId(record) {
+  if (record.type !== "user/message") return void 0;
+  const source = field(record.data, "source");
+  const rpcId = field(source, "rpcId");
+  return typeof rpcId === "string" ? rpcId : void 0;
+}
+var PEER_PROMPT_RPC_PREFIX = "peer.prompt:";
+function recordPromptRequestId(record) {
+  const raw = recordRpcId(record);
+  if (raw === void 0) return void 0;
+  if (!raw.startsWith(PEER_PROMPT_RPC_PREFIX)) return raw;
+  const rest = raw.slice(PEER_PROMPT_RPC_PREFIX.length);
+  if (!rest.startsWith('"')) return raw;
+  const separator = rest.indexOf('":');
+  if (separator < 0) return raw;
+  const requestId = rest.slice(separator + 2);
+  return requestId === "" ? void 0 : requestId;
+}
+function recordTurn(record) {
+  const turn = field(record.data, "turn");
+  return typeof turn === "number" && Number.isFinite(turn) ? turn : void 0;
+}
+function recordTerminal(record) {
+  if (record.type !== "turn/end") return void 0;
+  const turn = recordTurn(record);
+  if (turn === void 0) return void 0;
+  const reason = field(record.data, "reason");
+  const kind = field(reason, "kind");
+  const error = field(reason, "error");
+  return {
+    turn,
+    reason: typeof kind === "string" ? kind : "unknown",
+    ...error === void 0 ? {} : { error }
+  };
+}
+function recordAssistantText(record) {
+  if (record.type !== "assistant/message") return "";
+  const message = field(record.data, "message");
+  return contentText(field(message, "content"));
+}
+function contentText(content) {
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  for (const block of content) {
+    const text = field(block, "text");
+    if (field(block, "type") === "text" && typeof text === "string") parts.push(text);
+  }
+  return parts.join("\n");
+}
+function recordSourceKind(record) {
+  if (record.type !== "user/message") return void 0;
+  const kind = field(field(record.data, "source"), "kind");
+  return typeof kind === "string" ? kind : void 0;
+}
+function field(value, key) {
+  if (typeof value !== "object" || value === null) return void 0;
+  return value[key];
 }
 
 // src/pairings.ts
@@ -1142,308 +1200,22 @@ function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// src/debug-tools.ts
-var WHAT = ["digest", "snapshot", "diagnostics", "child"];
-var CHILD_EVENT_LIMIT = 40;
-var CHILD_DEADLINE_MS = 8e3;
-var PREVIEW_CHARS = 300;
-var DESCRIPTION = [
-  "Debug a paired device's session (doc 69 \xA79.1 debug exposure only). `what`:",
-  "'digest' returns the execution latch, model/chain, recent tool calls (with sizes), injection index,",
-  "subagent tree, failures, usage, and compaction; 'snapshot' returns what the model was last sent",
-  "(bodies only when includeBodies AND the pair is user-owned, redacted always); 'diagnostics' returns the",
-  "target incident store (list + patterns); 'child' follows a descendant subagent's own stream and returns",
-  "a bounded prefix. A non-debug pair is refused with a structured peer/forbidden reason=exposure. Read-only."
-].join(" ");
-function registerPeerDebugTool(ctx, config, deps = {}) {
-  const pairingsPath = config.pairingsPath ?? defaultPairingsPath();
-  ctx.tools.register({
-    name: "peer_debug",
-    description: DESCRIPTION,
-    parameters: {
-      type: "object",
-      properties: {
-        alias: { type: "string", description: "Pairing alias from the caller-role entries in the pairings document." },
-        what: { type: "string", enum: [...WHAT], description: "Which debug read to perform (default digest)." },
-        sessionId: { type: "string", description: "Session to inspect; defaults to the alias binding / pinned remoteSessionId." },
-        childId: { type: "string", description: "Required with what='child': the descendant subagent Session id to follow." },
-        recentTools: { type: "number", description: "Digest recent tool calls (0..50, default 10)." },
-        includeBodies: { type: "boolean", description: "HEAVY + SECRET-BEARING: request the captured system prompt/tool schemas/message bodies. Only honored on a user-owned debug pair; redacted always." },
-        since: { type: "number", description: "Diagnostics: only incidents at or after this epoch-ms." },
-        limit: { type: "number", description: "Diagnostics: max rows (1..500, default 50)." },
-        maxMessages: { type: "number", description: "Child stream: opening message window." }
-      },
-      required: ["alias"]
-    },
-    output: {
-      schema: {
-        type: "object",
-        additionalProperties: false,
-        properties: {
-          ok: { type: "boolean" },
-          alias: { type: "string" },
-          device: { type: "string" },
-          what: { type: "string" },
-          note: { type: "string" },
-          error: {
-            type: "object",
-            additionalProperties: false,
-            properties: {
-              code: { type: "string" },
-              message: { type: "string" },
-              endpoint: { type: "string" },
-              hint: { type: "string" }
-            },
-            required: ["code", "message"]
-          },
-          digest: { type: "object", additionalProperties: true },
-          snapshot: { type: "object", additionalProperties: true },
-          diagnostics: { type: "object", additionalProperties: true },
-          child: { type: "object", additionalProperties: true }
-        },
-        required: ["ok"]
-      },
-      render: (_args, value) => [{ type: "text", text: renderPeerDebug(value) }]
-    },
-    isConcurrencySafe: () => true,
-    async execute(args) {
-      const request = narrow(args);
-      const alias = typeof request.alias === "string" && request.alias !== "" ? request.alias : void 0;
-      if (alias === void 0) return badRequest("alias must be a non-empty string");
-      const what = WHAT.includes(String(request.what)) ? request.what : "digest";
-      let entry;
-      try {
-        entry = loadCallerPairing(pairingsPath, alias);
-      } catch (error) {
-        return failureFrom(error, "");
-      }
-      const { pairing } = entry;
-      const client = makeClient(pairing, config, deps);
-      const sessionId = typeof request.sessionId === "string" && request.sessionId !== "" ? request.sessionId : void 0;
-      const target = sessionId !== void 0 ? { kind: "session", sessionId } : pairing.remoteSessionId !== void 0 ? { kind: "session", sessionId: pairing.remoteSessionId } : { kind: "alias", alias };
-      try {
-        if (what === "digest") {
-          const value = await client.debugDigest({
-            target,
-            ...typeof request.recentTools === "number" ? { recentTools: request.recentTools } : {}
-          });
-          return { ok: true, alias, device: pairing.peer, what, note: "", digest: compactDigest(value.digest) };
-        }
-        if (what === "snapshot") {
-          const value = await client.debugSnapshot({ target, includeBodies: request.includeBodies === true });
-          return {
-            ok: true,
-            alias,
-            device: pairing.peer,
-            what,
-            note: value.bodiesPolicy === "included" ? "bodies included: secret-bearing; do not echo credentials" : value.bodiesPolicy === "forbidden" ? "bodies refused: includeBodies only applies to a user-owned debug pair" : "snapshot bodies excluded",
-            snapshot: value.snapshot
-          };
-        }
-        if (what === "diagnostics") {
-          const value = await client.debugDiagnostics({
-            alias,
-            ...typeof request.since === "number" ? { since: request.since } : {},
-            ...typeof request.limit === "number" ? { limit: request.limit } : {}
-          });
-          return {
-            ok: true,
-            alias,
-            device: pairing.peer,
-            what,
-            note: "",
-            diagnostics: { generatedAt: value.generatedAt, incidents: value.incidents, patterns: value.patterns }
-          };
-        }
-        const childId = typeof request.childId === "string" && request.childId !== "" ? request.childId : void 0;
-        if (childId === void 0) return badRequest("what=child requires childId");
-        const child = await readChildPrefix(client, {
-          target,
-          childId,
-          ...typeof request.maxMessages === "number" ? { maxMessages: request.maxMessages } : {}
-        });
-        return { ok: true, alias, device: pairing.peer, what, note: "", child };
-      } catch (error) {
-        return failureFrom(error, pairing.endpoint);
-      }
-    }
-  });
-}
-async function readChildPrefix(client, request) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), CHILD_DEADLINE_MS);
-  const events = [];
-  let cursor = 0;
-  let terminal = "prefix-limit";
-  let targetSessionId = request.childId;
-  try {
-    for await (const frame of client.followDebugChild(request, controller.signal)) {
-      if (frame.type === "snapshot") {
-        targetSessionId = frame.target.sessionId;
-        cursor = frame.cursor;
-        for (const record of frame.records) events.push(compactEvent(record));
-      } else if (frame.type === "event") {
-        cursor = frame.cursor;
-        events.push(compactEvent(frame.record));
-      } else if (frame.type === "end") {
-        terminal = `end:${frame.reason}`;
-        break;
-      } else if (frame.type === "gap") {
-        terminal = `gap:${frame.reason}`;
-        break;
-      } else if (frame.type === "assistant-stream") {
-        continue;
-      }
-      if (events.length >= CHILD_EVENT_LIMIT) break;
-    }
-  } catch (error) {
-    if (controller.signal.aborted) terminal = "deadline";
-    else throw error;
-  } finally {
-    clearTimeout(timer);
-    controller.abort();
-  }
-  return {
-    childId: request.childId,
-    sessionId: targetSessionId,
-    cursor,
-    terminal,
-    events: events.slice(0, CHILD_EVENT_LIMIT),
-    eventCount: events.length,
-    truncated: events.length >= CHILD_EVENT_LIMIT
-  };
-}
-function compactEvent(record) {
-  return {
-    seq: record.seq,
-    time: record.time,
-    type: record.type,
-    dataPreview: preview(typeof record.data === "string" ? record.data : JSON.stringify(record.data))
-  };
-}
-function compactDigest(digest) {
-  const state = digest["state"];
-  const model = digest["model"];
-  const toolCalls = Array.isArray(digest["recentToolCalls"]) ? digest["recentToolCalls"] : [];
-  const subagents = Array.isArray(digest["subagentTree"]) ? digest["subagentTree"] : [];
-  const injections = Array.isArray(digest["injectionIndex"]) ? digest["injectionIndex"] : [];
-  const failures = Array.isArray(digest["recentFailures"]) ? digest["recentFailures"] : [];
-  return {
-    latch: state?.["latch"] ?? digest["latch"] ?? "unknown",
-    since: state?.["since"],
-    activeDescendants: state?.["activeDescendants"],
-    descendantsExact: state?.["descendantsExact"],
-    model: model === void 0 ? void 0 : `${model.provider ?? "?"}/${model.model ?? "?"}${model.chain === void 0 ? "" : ` (${model.chain})`}`,
-    lastTurnEnd: state?.["lastTurnEnd"] ?? void 0,
-    lastParticipantAction: digest["lastParticipantAction"] ?? void 0,
-    pendingInteractions: digest["pendingInteractions"] ?? [],
-    recentFailures: failures.slice(0, 5).map((row) => ({
-      provider: row["provider"],
-      model: row["model"],
-      code: row["code"],
-      message: preview(row["message"])
-    })),
-    recentToolCalls: toolCalls.slice(0, 10).map((row) => ({
-      tool: row["tool"],
-      status: row["status"],
-      argumentChars: row["argumentChars"],
-      resultChars: row["resultChars"],
-      argumentPreview: preview(row["argumentPreview"]),
-      resultPreview: preview(row["resultPreview"])
-    })),
-    injectionIndex: injections.slice(0, 15).map((row) => ({ kind: row["kind"], label: row["label"], chars: row["chars"], seq: row["seq"] })),
-    subagentTree: subagents.slice(0, 20).map((row) => ({
-      childSessionId: row["childSessionId"],
-      mode: row["mode"],
-      quiet: row["quiet"],
-      status: row["status"],
-      preset: row["preset"],
-      queryPreview: preview(row["queryPreview"])
-    })),
-    usage: digest["usage"],
-    compaction: digest["compaction"]
-  };
-}
-function renderPeerDebug(value) {
-  const result = value;
-  if (result.ok !== true) {
-    return `peer_debug FAILED ${result.error?.code ?? "unknown"}: ${result.error?.message ?? "no detail"}`;
-  }
-  const lines = [`peer_debug ${String(result.alias)} (${String(result.what)}) \u2192 ${String(result.device ?? "")}`];
-  if (result.note !== void 0 && result.note !== "") lines.push(`  ${result.note}`);
-  if (result.digest !== void 0 && result.digest !== null) {
-    const d = result.digest;
-    lines.push(`  latch=${String(d.latch)} descendants=${String(d.activeDescendants)}${d.descendantsExact === false ? " (inexact)" : ""} model=${String(d.model ?? "?")}`);
-    const tools = d.recentToolCalls ?? [];
-    lines.push(`  recent tools (${String(tools.length)})`);
-    for (const tool of tools) {
-      lines.push(`    \xB7 ${String(tool.tool)} ${String(tool.status)} args=${String(tool.argumentChars ?? "?")} result=${String(tool.resultChars ?? "?")}`);
-    }
-    const subs = d.subagentTree ?? [];
-    lines.push(`  subagents (${String(subs.length)})`);
-    for (const sub of subs) {
-      lines.push(`    \xB7 ${String(sub.childSessionId)} ${String(sub.mode)} ${String(sub.status)}${sub.preset === void 0 ? "" : ` preset=${String(sub.preset)}`}`);
-    }
-    const failures = d.recentFailures ?? [];
-    if (failures.length > 0) {
-      lines.push(`  recent failures (${String(failures.length)})`);
-      for (const failure of failures) lines.push(`    \xB7 ${String(failure.provider)}/${String(failure.model)} ${String(failure.code)}: ${String(failure.message)}`);
-    }
-    if (d.usage !== void 0) lines.push(`  usage=${JSON.stringify(d.usage)}`);
-    if (d.compaction !== void 0) lines.push(`  compaction=${JSON.stringify(d.compaction)}`);
-  }
-  if (result.snapshot !== void 0 && result.snapshot !== null) {
-    const s = result.snapshot;
-    lines.push(`  snapshot ${String(s.provider ?? "?")}/${String(s.model ?? "?")} bodies=${String(s.bodiesIncluded ?? false)} tools=${Array.isArray(s.tools) ? String(s.tools.length) : "?"} messages=${Array.isArray(s.messages) ? String(s.messages.length) : "?"}`);
-  }
-  if (result.diagnostics !== void 0 && result.diagnostics !== null) {
-    const incidents = result.diagnostics.incidents;
-    const patterns = result.diagnostics.patterns;
-    lines.push(`  diagnostics incidents=${String(incidents?.items?.length ?? 0)} patterns=${String(patterns?.items?.length ?? 0)}`);
-  }
-  if (result.child !== void 0 && result.child !== null) {
-    const c = result.child;
-    lines.push(`  child ${String(c.childId)} cursor=${String(c.cursor)} events=${String(c.eventCount)} terminal=${String(c.terminal)}`);
-    for (const event of c.events ?? []) {
-      lines.push(`    \xB7 #${String(event.seq)} ${String(event.type)} ${String(event.dataPreview ?? "")}`);
-    }
-  }
-  return lines.join("\n");
-}
-function narrow(args) {
-  return typeof args === "object" && args !== null ? args : {};
-}
-function preview(value) {
-  if (typeof value !== "string" || value === "") return void 0;
-  const text = value.replaceAll(/\s+/gu, " ").trim();
-  if (text === "") return void 0;
-  return text.length <= PREVIEW_CHARS ? text : `${text.slice(0, PREVIEW_CHARS - 1)}\u2026`;
-}
-function badRequest(message) {
-  return { ok: false, error: { code: "gateway/bad-request", message } };
-}
-function failureFrom(error, endpoint) {
-  if (error instanceof PeerBridgeError) {
-    return {
-      ok: false,
-      error: {
-        code: error.code,
-        message: error.code === "peer/target-unreachable" ? `REMOTE TARGET UNREACHABLE: ${error.endpoint}` : error.message,
-        endpoint: error.endpoint,
-        ...error.code === "peer/forbidden" && error.details.reason === "exposure" ? { hint: "the pairing exposure is answer-only; ask the owner to set exposure: debug" } : {}
-      }
-    };
-  }
-  const code = error?.code;
-  return {
-    ok: false,
-    error: { code: typeof code === "string" ? code : "gateway/internal", message: error instanceof Error ? error.message : String(error), endpoint }
-  };
-}
-function makeClient(pairing, config, deps) {
+// src/remote-exec-tools.ts
+var ERROR_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    code: { type: "string" },
+    message: { type: "string" },
+    endpoint: { type: "string" }
+  },
+  required: ["code", "message"]
+};
+function makeClient(config, alias, deps) {
+  const { pairing } = loadCallerPairing(config.pairingsPath, alias);
   const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
   const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
-  return new PeerClient({
+  const client = new PeerClient({
     endpoint: pairing.endpoint,
     ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
     device: config.device ?? pairing.peer,
@@ -1453,74 +1225,501 @@ function makeClient(pairing, config, deps) {
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
     ...deps.webSocket === void 0 ? {} : { webSocket: deps.webSocket }
   });
+  return { client, pairing };
 }
-
-// src/follow.ts
-var DEFAULT_SETTLE_QUIET_MS = 2e3;
-function isPeerSessionSettled(state) {
-  if (state === void 0 || state.terminal === void 0) return false;
-  if ((state.pendingAskCount ?? 0) > 0) return false;
-  if ((state.activeDescendants ?? 0) > 0) return false;
-  if (state.descendantsExact === false) return false;
-  return state.latch === void 0 || state.latch === "unknown" || state.latch === "idle";
+function narrow(args) {
+  return typeof args === "object" && args !== null && !Array.isArray(args) ? args : {};
 }
-function recordRpcId(record) {
-  if (record.type !== "user/message") return void 0;
-  const source = field(record.data, "source");
-  const rpcId = field(source, "rpcId");
-  return typeof rpcId === "string" ? rpcId : void 0;
+function requireAlias(value) {
+  if (typeof value !== "string" || value.length === 0) throw new Error("device must be a non-empty pairing alias");
+  return value;
 }
-var PEER_PROMPT_RPC_PREFIX = "peer.prompt:";
-function recordPromptRequestId(record) {
-  const raw = recordRpcId(record);
-  if (raw === void 0) return void 0;
-  if (!raw.startsWith(PEER_PROMPT_RPC_PREFIX)) return raw;
-  const rest = raw.slice(PEER_PROMPT_RPC_PREFIX.length);
-  if (!rest.startsWith('"')) return raw;
-  const separator = rest.indexOf('":');
-  if (separator < 0) return raw;
-  const requestId = rest.slice(separator + 2);
-  return requestId === "" ? void 0 : requestId;
+function badRequest(message) {
+  return { ok: false, error: { code: "gateway/bad-request", message } };
 }
-function recordTurn(record) {
-  const turn = field(record.data, "turn");
-  return typeof turn === "number" && Number.isFinite(turn) ? turn : void 0;
-}
-function recordTerminal(record) {
-  if (record.type !== "turn/end") return void 0;
-  const turn = recordTurn(record);
-  if (turn === void 0) return void 0;
-  const reason = field(record.data, "reason");
-  const kind = field(reason, "kind");
-  const error = field(reason, "error");
-  return {
-    turn,
-    reason: typeof kind === "string" ? kind : "unknown",
-    ...error === void 0 ? {} : { error }
-  };
-}
-function recordAssistantText(record) {
-  if (record.type !== "assistant/message") return "";
-  const message = field(record.data, "message");
-  return contentText(field(message, "content"));
-}
-function contentText(content) {
-  if (!Array.isArray(content)) return "";
-  const parts = [];
-  for (const block of content) {
-    const text = field(block, "text");
-    if (field(block, "type") === "text" && typeof text === "string") parts.push(text);
+function failureFrom(error, endpoint) {
+  if (error instanceof PeerBridgeError) {
+    return { ok: false, error: { code: error.code, message: error.message, endpoint: error.endpoint } };
   }
-  return parts.join("\n");
+  return { ok: false, error: { code: "peer/target-unreachable", message: error instanceof Error ? error.message : String(error), endpoint } };
 }
-function recordSourceKind(record) {
-  if (record.type !== "user/message") return void 0;
-  const kind = field(field(record.data, "source"), "kind");
-  return typeof kind === "string" ? kind : void 0;
+function textField(value) {
+  return typeof value === "string" && value !== "" ? value : void 0;
 }
-function field(value, key) {
-  if (typeof value !== "object" || value === null) return void 0;
-  return value[key];
+function numberField(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : void 0;
+}
+function boolField(value) {
+  return typeof value === "boolean" ? value : void 0;
+}
+function registerRemoteExecTools(ctx, config, deps = {}) {
+  ctx.tools.register({
+    name: "peer_exec",
+    description: [
+      "Run a shell command on a paired device and return its exit code, stdout, and stderr.",
+      "Native execution (Mode A): the command runs in the peer's own shell and filesystem,",
+      "subject to that pair's policy (off / ask / allow), workspace roots, deny list, and audit log.",
+      "Use it to build, test, inspect, or diagnose on another machine. The device argument is the",
+      "pairing alias (the same string on both devices), NOT the host name. Large output is truncated",
+      "with a marker; set timeoutMs for long builds. Requires the host to expose `peer.exec`."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias of the target device." },
+        command: { type: "string", description: "Shell command to run." },
+        cwd: { type: "string", description: "Working directory inside a workspace root; defaults to the first root." },
+        timeoutMs: { type: "number", description: "Wall-clock timeout in milliseconds (host clamps)." },
+        stdin: { type: "string", description: "Optional text written to the command stdin." }
+      },
+      required: ["device", "command"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          device: { type: "string" },
+          exitCode: { oneOf: [{ type: "number" }, { type: "null" }] },
+          stdout: { type: "string" },
+          stderr: { type: "string" },
+          truncated: { type: "boolean" },
+          durationMs: { type: "number" },
+          timedOut: { type: "boolean" },
+          cancelled: { type: "boolean" },
+          error: ERROR_SCHEMA
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
+        const parts = [`exit ${result.exitCode === null ? "signal" : String(result.exitCode)} in ${String(result.durationMs ?? 0)}ms${result.truncated === true ? " (truncated)" : ""}`];
+        if (result.stdout !== void 0 && result.stdout !== "") parts.push(`--- stdout ---
+${result.stdout}`);
+        if (result.stderr !== void 0 && result.stderr !== "") parts.push(`--- stderr ---
+${result.stderr}`);
+        return [{ type: "text", text: parts.join("\n") }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow(args);
+      try {
+        const alias = requireAlias(request.device);
+        const { client } = makeClient(config, alias, deps);
+        const value = await client.callNamespace("peer.exec", "exec", {
+          command: typeof request.command === "string" ? request.command : "",
+          ...textField(request.cwd) === void 0 ? {} : { cwd: textField(request.cwd) },
+          ...numberField(request.timeoutMs) === void 0 ? {} : { timeoutMs: numberField(request.timeoutMs) },
+          ...textField(request.stdin) === void 0 ? {} : { stdin: textField(request.stdin) }
+        });
+        return {
+          ok: true,
+          device: alias,
+          exitCode: value.code,
+          stdout: value.stdout,
+          stderr: value.stderr,
+          truncated: value.truncated,
+          durationMs: value.durationMs,
+          timedOut: value.timedOut,
+          cancelled: value.cancelled
+        };
+      } catch (error) {
+        return failureFrom(error, aliasSafe(request.device));
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_fs_read",
+    description: [
+      'Read a byte range from a file on a paired device. Binary-safe with encoding:"base64";',
+      "UTF-8 by default. Use offset/limit to page large files; the result reports size and truncation.",
+      "The path must resolve inside one of the pair's workspace roots."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias of the target device." },
+        path: { type: "string", description: "Absolute path inside a workspace root." },
+        offset: { type: "number", description: "Byte offset; defaults to 0." },
+        limit: { type: "number", description: "Maximum bytes to read." },
+        encoding: { type: "string", enum: ["utf8", "base64"], description: "Text (default) or base64 bytes." }
+      },
+      required: ["device", "path"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          device: { type: "string" },
+          path: { type: "string" },
+          size: { type: "number" },
+          offset: { type: "number" },
+          bytesRead: { type: "number" },
+          truncated: { type: "boolean" },
+          encoding: { type: "string" },
+          content: { type: "string" },
+          error: ERROR_SCHEMA
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
+        return [{ type: "text", text: `${result.path ?? ""} (${String(result.bytesRead ?? 0)}/${String(result.size ?? 0)} bytes${result.truncated === true ? ", truncated" : ""})
+${result.content ?? ""}` }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow(args);
+      try {
+        const alias = requireAlias(request.device);
+        const { client } = makeClient(config, alias, deps);
+        const value = await client.callNamespace("peer.exec", "fsRead", {
+          path: typeof request.path === "string" ? request.path : "",
+          ...numberField(request.offset) === void 0 ? {} : { offset: numberField(request.offset) },
+          ...numberField(request.limit) === void 0 ? {} : { limit: numberField(request.limit) },
+          ...request.encoding === "base64" ? { encoding: "base64" } : {}
+        });
+        return { ok: true, device: alias, path: request.path, ...value };
+      } catch (error) {
+        return failureFrom(error, aliasSafe(request.device));
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_fs_write",
+    description: [
+      "Write text (content) or base64 bytes (base64) to a file on a paired device. Exactly one of",
+      "content/base64 is required. Defaults to mode 0644; set createParents to create missing",
+      "directories. Under the pair's ask policy a human on the target confirms before the write."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias of the target device." },
+        path: { type: "string", description: "Absolute path inside a workspace root." },
+        content: { type: "string", description: "UTF-8 text content." },
+        base64: { type: "string", description: "Base64-encoded bytes." },
+        mode: { type: "number", description: "File mode for created files (default 420 / 0644)." },
+        createParents: { type: "boolean", description: "Create missing parent directories." }
+      },
+      required: ["device", "path"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          device: { type: "string" },
+          path: { type: "string" },
+          bytesWritten: { type: "number" },
+          mode: { type: "number" },
+          created: { type: "boolean" },
+          error: ERROR_SCHEMA
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
+        return [{ type: "text", text: `${result.created === true ? "created" : "overwrote"} ${result.path ?? ""} (${String(result.bytesWritten ?? 0)} bytes)` }];
+      }
+    },
+    isConcurrencySafe: () => false,
+    async execute(args) {
+      const request = narrow(args);
+      const content = textField(request.content);
+      const base64 = textField(request.base64);
+      if (content === void 0 === (base64 === void 0)) return badRequest("exactly one of content or base64 is required");
+      try {
+        const alias = requireAlias(request.device);
+        const { client } = makeClient(config, alias, deps);
+        const value = await client.callNamespace("peer.exec", "fsWrite", {
+          path: typeof request.path === "string" ? request.path : "",
+          ...content === void 0 ? {} : { content },
+          ...base64 === void 0 ? {} : { base64 },
+          ...numberField(request.mode) === void 0 ? {} : { mode: numberField(request.mode) },
+          ...boolField(request.createParents) === void 0 ? {} : { createParents: boolField(request.createParents) }
+        });
+        return { ok: true, device: alias, path: request.path, ...value };
+      } catch (error) {
+        return failureFrom(error, aliasSafe(request.device));
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_fs_list",
+    description: [
+      "List a directory on a paired device. Returns name, path, type, size, and mtime per entry,",
+      "bounded by limit. The path must resolve inside a workspace root."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias of the target device." },
+        path: { type: "string", description: "Absolute directory path inside a workspace root." },
+        limit: { type: "number", description: "Maximum entries (host clamps)." },
+        includeHidden: { type: "boolean", description: "Include dotfiles; defaults to true." }
+      },
+      required: ["device", "path"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          device: { type: "string" },
+          path: { type: "string" },
+          truncated: { type: "boolean" },
+          entries: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                name: { type: "string" },
+                path: { type: "string" },
+                type: { type: "string" },
+                size: { type: "number" },
+                mtimeMs: { type: "number" }
+              },
+              required: ["name", "path", "type"]
+            }
+          },
+          error: ERROR_SCHEMA
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
+        const lines = (result.entries ?? []).map((entry) => `${entry.type === "dir" ? "d" : entry.type === "symlink" ? "l" : "-"} ${entry.name}${entry.size === void 0 ? "" : ` (${String(entry.size)}b)`}`);
+        if (result.truncated === true) lines.push("\u2026 (truncated)");
+        return [{ type: "text", text: lines.join("\n") }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow(args);
+      try {
+        const alias = requireAlias(request.device);
+        const { client } = makeClient(config, alias, deps);
+        const value = await client.callNamespace("peer.exec", "fsList", {
+          path: typeof request.path === "string" ? request.path : "",
+          ...numberField(request.limit) === void 0 ? {} : { limit: numberField(request.limit) },
+          ...boolField(request.includeHidden) === void 0 ? {} : { includeHidden: boolField(request.includeHidden) }
+        });
+        return { ok: true, device: alias, path: request.path, ...value };
+      } catch (error) {
+        return failureFrom(error, aliasSafe(request.device));
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_fs_stat",
+    description: "Stat a path on a paired device (existence, type, size, mode, times) without following symlinks.",
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias of the target device." },
+        path: { type: "string", description: "Absolute path inside a workspace root." }
+      },
+      required: ["device", "path"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          device: { type: "string" },
+          path: { type: "string" },
+          exists: { type: "boolean" },
+          type: { type: "string" },
+          size: { type: "number" },
+          mode: { type: "number" },
+          mtimeMs: { type: "number" },
+          isSymlink: { type: "boolean" },
+          error: ERROR_SCHEMA
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
+        return [{ type: "text", text: `${result.path ?? ""}: ${result.exists === true ? `${result.type ?? "?"} ${String(result.size ?? 0)}b` : "missing"}` }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow(args);
+      try {
+        const alias = requireAlias(request.device);
+        const { client } = makeClient(config, alias, deps);
+        const value = await client.callNamespace("peer.exec", "fsStat", {
+          path: typeof request.path === "string" ? request.path : ""
+        });
+        return { ok: true, device: alias, ...value };
+      } catch (error) {
+        return failureFrom(error, aliasSafe(request.device));
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_fs_grep",
+    description: [
+      "Search files on a paired device (ripgrep when installed on the peer, otherwise a JS scan).",
+      "Returns path, line, column, and text for each matching line, bounded by limit. Optional glob",
+      "filters filenames. The base directory must resolve inside a workspace root."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias of the target device." },
+        pattern: { type: "string", description: "Regular expression, or a literal when fixed is true." },
+        cwd: { type: "string", description: "Directory searched; defaults to the first workspace root." },
+        glob: { type: "string", description: "Filename glob filter, e.g. *.ts." },
+        ignoreCase: { type: "boolean", description: "Case-insensitive match." },
+        fixed: { type: "boolean", description: "Treat pattern as a literal string." },
+        limit: { type: "number", description: "Maximum matching lines." }
+      },
+      required: ["device", "pattern"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          device: { type: "string" },
+          engine: { type: "string" },
+          truncated: { type: "boolean" },
+          matches: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: { path: { type: "string" }, line: { type: "number" }, column: { type: "number" }, text: { type: "string" } },
+              required: ["path", "line", "text"]
+            }
+          },
+          error: ERROR_SCHEMA
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
+        const lines = (result.matches ?? []).map((match) => `${match.path}:${String(match.line)}: ${match.text}`);
+        if (lines.length === 0) lines.push("(no matches)");
+        if (result.truncated === true) lines.push("\u2026 (truncated)");
+        return [{ type: "text", text: `[${result.engine ?? "js"}]
+${lines.join("\n")}` }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow(args);
+      try {
+        const alias = requireAlias(request.device);
+        const { client } = makeClient(config, alias, deps);
+        const value = await client.callNamespace("peer.exec", "fsGrep", {
+          pattern: typeof request.pattern === "string" ? request.pattern : "",
+          ...textField(request.cwd) === void 0 ? {} : { cwd: textField(request.cwd) },
+          ...textField(request.glob) === void 0 ? {} : { glob: textField(request.glob) },
+          ...boolField(request.ignoreCase) === void 0 ? {} : { ignoreCase: boolField(request.ignoreCase) },
+          ...boolField(request.fixed) === void 0 ? {} : { fixed: boolField(request.fixed) },
+          ...numberField(request.limit) === void 0 ? {} : { limit: numberField(request.limit) }
+        });
+        return { ok: true, device: alias, ...value };
+      } catch (error) {
+        return failureFrom(error, aliasSafe(request.device));
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_sysinfo",
+    description: [
+      "Read a paired device's OS, architecture, shell, PATH, which common tools/package managers are",
+      "installed, harness version, CPU/memory facts, and home/user. Use it to plan commands before",
+      "peer_exec (e.g. choose pnpm vs npm, or confirm git is present). Availability follows the pair's",
+      "exec policy; the call itself never runs a command."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias of the target device." }
+      },
+      required: ["device"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          device: { type: "string" },
+          os: { type: "string" },
+          platform: { type: "string" },
+          release: { type: "string" },
+          arch: { type: "string" },
+          hostname: { type: "string" },
+          shell: { type: "string" },
+          path: { type: "string" },
+          harnessVersion: { type: "string" },
+          nodeVersion: { type: "string" },
+          home: { type: "string" },
+          user: { type: "string" },
+          cpus: { type: "number" },
+          memoryBytes: { type: "number" },
+          uptimeSeconds: { type: "number" },
+          pathTools: { type: "object", additionalProperties: { oneOf: [{ type: "string" }, { type: "boolean" }] } },
+          packageManagers: { type: "object", additionalProperties: { oneOf: [{ type: "string" }, { type: "boolean" }] } },
+          error: ERROR_SCHEMA
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
+        const tools = Object.entries(result.pathTools ?? {}).filter(([, v]) => v !== false).map(([k]) => k);
+        const pms = Object.entries(result.packageManagers ?? {}).filter(([, v]) => v !== false).map(([k]) => k);
+        return [{ type: "text", text: [
+          `${result.os ?? ""} ${result.arch ?? ""} \xB7 ${result.hostname ?? ""} \xB7 ${result.shell ?? ""}`,
+          `harness ${result.harnessVersion ?? ""}`,
+          `tools: ${tools.join(", ") || "(none found)"}`,
+          `package managers: ${pms.join(", ") || "(none found)"}`
+        ].join("\n") }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow(args);
+      try {
+        const alias = requireAlias(request.device);
+        const { client } = makeClient(config, alias, deps);
+        const value = await client.callNamespace("peer.exec", "sysinfo", {});
+        return { ok: true, device: alias, ...value };
+      } catch (error) {
+        return failureFrom(error, aliasSafe(request.device));
+      }
+    }
+  });
+}
+function aliasSafe(value) {
+  return typeof value === "string" ? value : "";
+}
+function renderFailure(error) {
+  if (error === void 0) return "peer.exec call failed";
+  return `${error.code}: ${error.message}${error.endpoint === void 0 ? "" : ` (${error.endpoint})`}`;
 }
 
 // src/index.ts
@@ -1576,7 +1775,11 @@ function registerTools(ctx, config, deps = {}) {
       ctx.logger?.warn?.(`enpoi-peer-bridge: ${message}`);
     })
   };
-  registerPeerDebugTool(ctx, config, deps);
+  registerRemoteExecTools(ctx, {
+    pairingsPath,
+    ...config.device === void 0 ? {} : { device: config.device },
+    ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects }
+  }, effectiveDeps);
   ctx.tools.register({
     name: "peer_status",
     description: [
@@ -1637,7 +1840,7 @@ function registerTools(ctx, config, deps = {}) {
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow2(args);
-      const alias = requireAlias(request.alias);
+      const alias = requireAlias2(request.alias);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient2(pairing, config, document.device, effectiveDeps);
       try {
@@ -1887,7 +2090,7 @@ function registerTools(ctx, config, deps = {}) {
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow2(args);
-      const alias = requireAlias(request.alias);
+      const alias = requireAlias2(request.alias);
       const filter = modelsFilterOf(request);
       if (filter !== void 0 && !filter.ok) return badRequest2(filter.message);
       const limit = positiveIntegerOf("limit", request.limit);
@@ -1988,7 +2191,7 @@ function registerTools(ctx, config, deps = {}) {
     },
     async execute(args) {
       const request = narrow2(args);
-      const alias = requireAlias(request.alias);
+      const alias = requireAlias2(request.alias);
       const route = switchRouteOf(request);
       if (!route.ok) return badRequest2(route.message);
       const requestId = nonEmptyTextOf("requestId", request.requestId);
@@ -2111,7 +2314,7 @@ function registerTools(ctx, config, deps = {}) {
     },
     async execute(args, exec) {
       const request = narrow2(args);
-      const alias = requireAlias(request.alias);
+      const alias = requireAlias2(request.alias);
       const message = typeof request.message === "string" ? request.message : "";
       const resumeRaw = request.resume;
       if (resumeRaw !== void 0 && (typeof resumeRaw !== "string" || resumeRaw === "")) {
@@ -2185,7 +2388,7 @@ function registerTools(ctx, config, deps = {}) {
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow2(args);
-      const alias = requireAlias(request.alias);
+      const alias = requireAlias2(request.alias);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient2(pairing, config, document.device, effectiveDeps);
       try {
@@ -2270,7 +2473,7 @@ function registerTools(ctx, config, deps = {}) {
     },
     async execute(args) {
       const request = narrow2(args);
-      const alias = requireAlias(request.alias);
+      const alias = requireAlias2(request.alias);
       const askId = typeof request.askId === "string" && request.askId !== "" ? request.askId : void 0;
       if (askId === void 0) return { ok: false, error: { code: "gateway/bad-request", message: "peer_answer needs an askId" } };
       if (!remoteApprovals) {
@@ -2421,7 +2624,7 @@ ${stopIntentText(record.stopIntent)}`}` : `peer_cancel failed: ${String(narrow2(
     },
     async execute(args) {
       const request = narrow2(args);
-      const alias = requireAlias(request.alias);
+      const alias = requireAlias2(request.alias);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient2(pairing, config, document.device, effectiveDeps);
       try {
@@ -3330,7 +3533,7 @@ function parseQuestionSelections(raw) {
   }
   return { ok: true, selections };
 }
-function requireAlias(value) {
+function requireAlias2(value) {
   if (typeof value !== "string" || value === "") {
     throw new PeerBridgeError("gateway/bad-request", "alias must be a non-empty string", "");
   }
