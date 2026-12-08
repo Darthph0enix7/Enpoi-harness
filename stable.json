@@ -1,8 +1,21 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-07T21:15:06.895Z",
+  "generatedAt": "2026-12-08T14:13:18.070Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.22",
+      "commit": "3ddfb3e",
+      "releasedAt": "2026-12-08T13:48:11.000Z",
+      "notes": [
+        "test(sync): conflict-list repair fixture and same-item replacement",
+        "fix(sync): replace a stale conflict row for the same item",
+        "fix(sync): collapse duplicate conflicts and migrate legacy ids on load",
+        "test(sync): replicated-setting toggles, live-evidence heal, vector stability",
+        "fix(sync): three-way base merge; only genuine concurrent edits conflict",
+        "fix(sync): heal base-resolvable conflicts on load and skip no-op writes"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.21",
       "commit": "6811158",
@@ -6922,18 +6935,6 @@
         "fix(llm): read the reset hint the provider actually sent",
         "fix(llm-retry): wait for the rate limit the provider names",
         "fix(commandcode): keep a tool batch contiguous when hoisting images"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.109",
-      "commit": "66db040",
-      "releasedAt": "2026-10-25T19:37:17.000Z",
-      "notes": [
-        "fix: every shipped default now names a free route that answers",
-        "feat(first-run): ship a free default that answers",
-        "fix(llm): a provider gate cools down like auth",
-        "fix(profile): the free-tier guard keeps its invariant, not its name magic",
-        "feat(model-groups): upgrade an untouched legacy free row to the shipped group"
       ]
     }
   ]
