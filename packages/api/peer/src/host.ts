@@ -117,6 +117,12 @@ import { HARNESS_VERSION } from './version.ts'
 import { PeerAskRegistry, summarizeApprovalArguments } from './registry.ts'
 import { PeerExecService } from './remote-exec/service.ts'
 import { PeerShareService } from './share-service.ts'
+import {
+  applyPeerSettings,
+  readPeerSettings,
+  type PeerSettingsLlm,
+  type PeerSettingsSeam,
+} from './settings-control.ts'
 import { installExecApprovalSeam } from './remote-exec/approval.ts'
 import type { ConnectionsService } from './connections/service.ts'
 import type { SyncManifest, SyncPullRequest, SyncPullValue, SyncPushRequest, SyncPushValue, SyncResolution, SyncResolveValue } from './connections/sync/types.ts'
@@ -215,6 +221,10 @@ import type {
   PeerRoutingVerdict,
   PeerSelectModelRequest,
   PeerSelectModelValue,
+  PeerSettingsGetRequest,
+  PeerSettingsSetRequest,
+  PeerSettingsSetValue,
+  PeerSettingsView,
   PeerSessionAccess,
   PeerSessionEntry,
   PeerSessionParticipant,
@@ -360,6 +370,9 @@ export const PEER_CAPABILITY_LEDGER: Readonly<Record<PeerCapability, 'served' | 
   'session-discovery': 'served',
   'session-attach': 'served',
   'session-share': 'served',
+  // The settings surface needs a mounted settings provider and the live LLM
+  // registry (for the provider directory); a host without either omits it.
+  'settings-control': 'served',
 }
 
 /**
@@ -2390,6 +2403,106 @@ export class PeerService extends TypertRemoteService {
       }
       return receiptPersisted ? value : { ...value, receiptPersisted: false }
     })
+  }
+
+  /**
+   * Read the deployment settings this pair may control. The response is the
+   * compact view (default route, persona routes, provider enablement, picker
+   * visibility), never raw namespace values or secrets.
+   * @param request - target and participant.
+   * @returns the current settings view.
+   * @throws {@link RemoteError} `peer/forbidden` when the pair is not allowed
+   * settings control or the settings service is absent.
+   */
+  @Remote('settingsGet')
+  async settingsGet(request: PeerSettingsGetRequest): Promise<PeerSettingsView> {
+    const rawRequest: unknown = request
+    if (rawRequest === null || typeof rawRequest !== 'object') {
+      this.authenticateAll(this.pairings.load())
+      throw new RemoteError('gateway/bad-request', 'settingsGet requires a request object', {})
+    }
+    const { resolved, auth } = this.authenticateTarget(request.target)
+    return authenticatedContextStorage.run(auth, async () => {
+      requireParticipant(request.participant, auth.device)
+      this.requireSettingsControl(resolved)
+      const seam = this.settingsService()
+      const llm = this.settingsLlm()
+      if (seam === undefined || llm === undefined) {
+        throw new RemoteError('peer/unavailable', 'this host has no settings service or provider registry', {
+          reason: 'settings-unavailable',
+        })
+      }
+      return readPeerSettings(seam, llm)
+    })
+  }
+
+  /**
+   * Apply one or more closed-set settings changes through the same
+   * `settings.mutate` path the Settings UI uses. Each write bumps the
+   * namespace revision, so the target's clients update live and connections
+   * sync treats it as an ordinary user edit.
+   * @param request - target, participant, and the changes to apply.
+   * @returns the settings view after the changes committed.
+   * @throws {@link RemoteError} `peer/forbidden` when policy refuses, or
+   * `gateway/bad-request` for a malformed change.
+   */
+  @Remote('settingsSet')
+  async settingsSet(request: PeerSettingsSetRequest): Promise<PeerSettingsSetValue> {
+    const rawRequest: unknown = request
+    if (rawRequest === null || typeof rawRequest !== 'object') {
+      this.authenticateAll(this.pairings.load())
+      throw new RemoteError('gateway/bad-request', 'settingsSet requires a request object', {})
+    }
+    const { resolved, auth } = this.authenticateTarget(request.target)
+    return authenticatedContextStorage.run(auth, async () => {
+      const participant = requireParticipant(request.participant, auth.device)
+      this.requireSettingsControl(resolved)
+      if (!Array.isArray(request.changes) || request.changes.length === 0) {
+        throw new RemoteError('gateway/bad-request', 'settingsSet requires a non-empty changes array', {})
+      }
+      const seam = this.settingsService()
+      const llm = this.settingsLlm()
+      if (seam === undefined || llm === undefined) {
+        throw new RemoteError('peer/unavailable', 'this host has no settings service or provider registry', {
+          reason: 'settings-unavailable',
+        })
+      }
+      const view = await applyPeerSettings(seam, llm, request.changes)
+      this.recordPeerAction(resolved.sessionId, {
+        action: 'model-change',
+        actor: participant,
+        at: Date.now(),
+        detail: `settings:${request.changes.map(change => change.kind).join(',')}`,
+      })
+      return { applied: true, view }
+    })
+  }
+
+  /**
+   * Settings control is default-allowed only for a user-owned pair at `debug`
+   * exposure (the connections-minted pair posture). Any other pairing must opt
+   * in with `settings: allowed`; an explicit `settings: refused` always wins.
+   */
+  private requireSettingsControl(resolved: ResolvedPeerPairing): void {
+    const policy = resolved.pairing.settings
+    if (policy === 'refused') {
+      throw new RemoteError('peer/forbidden', 'this pairing refuses peer settings control', { reason: 'settings-refused' })
+    }
+    if (policy === 'allowed') return
+    if (resolved.exposure === 'debug' && resolved.pairing.localPairId !== undefined) return
+    throw new RemoteError(
+      'peer/forbidden',
+      'peer settings control requires a user-owned debug pairing or an explicit settings: allowed policy',
+      { reason: 'settings-refused' },
+    )
+  }
+
+  private settingsService(): PeerSettingsSeam | undefined {
+    return this.ctx.get('settings') as PeerSettingsSeam | undefined
+  }
+
+  private settingsLlm(): PeerSettingsLlm | undefined {
+    return this.ctx.get('llm') as PeerSettingsLlm | undefined
   }
 
   /**

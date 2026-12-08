@@ -227,4 +227,13 @@ export type * from './remote-exec/types.ts'
 export { PeerService as default } from './host.ts'
 
 export { PeerShareService } from './share-service.ts'
+export {
+  applyPeerSettings,
+  readPeerSettings,
+  DEFAULT_MODEL_NS,
+  ORCHESTRATION_NS,
+  type PeerSettingsLlm,
+  type PeerSettingsSeam,
+  type SettingsOp,
+} from './settings-control.ts'
 export type { PeerShareListValue, PeerShareSetRequest, PeerShareSetValue } from './types.ts'

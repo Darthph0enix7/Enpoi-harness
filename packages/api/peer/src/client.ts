@@ -51,6 +51,10 @@ import type {
   PeerCancelValue,
   PeerSelectModelRequest,
   PeerSelectModelValue,
+  PeerSettingsGetRequest,
+  PeerSettingsSetRequest,
+  PeerSettingsSetValue,
+  PeerSettingsView,
   PeerStateRequest,
   PeerStateValue,
   PeerTarget,
@@ -333,6 +337,16 @@ export class PeerClient {
    */
   selectModel(request: PeerSelectModelRequest): Promise<PeerSelectModelValue> {
     return this.rpc('selectModel', request)
+  }
+
+  /** Read the deployment settings this pair may control. */
+  settingsGet(request: PeerSettingsGetRequest): Promise<PeerSettingsView> {
+    return this.rpc('settingsGet', request)
+  }
+
+  /** Apply closed-set settings changes through the ordinary settings seam. */
+  settingsSet(request: PeerSettingsSetRequest): Promise<PeerSettingsSetValue> {
+    return this.rpc('settingsSet', request)
   }
 
   /** Read one backwards history window for repair. */

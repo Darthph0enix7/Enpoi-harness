@@ -724,6 +724,7 @@ const PAIRING_KEYS: ReadonlySet<string> = new Set([
   'routing',
   'worker',
   'exec',
+  'settings',
 ])
 
 const CREATE_KEYS: ReadonlySet<string> = new Set([
@@ -855,6 +856,11 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
   const exec = value.exec === undefined
     ? undefined
     : parseExecPolicy(value.exec, `${subject}.exec`)
+  const settingsRaw = optionalString(value, 'settings', subject)
+  if (settingsRaw !== undefined && settingsRaw !== 'allowed' && settingsRaw !== 'refused') {
+    throw new PeerConfigError(`${subject}: settings must be allowed or refused (received ${JSON.stringify(settingsRaw)})`)
+  }
+  const settings = settingsRaw as 'allowed' | 'refused' | undefined
   if (worker !== undefined && (create === undefined || sessionId !== undefined || create.freshOnly === false)) {
     throw new PeerConfigError(`${subject}: worker requires fresh create and cannot pin a sessionId`)
   }
@@ -883,6 +889,7 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
     ...(allowModelChange === undefined ? {} : { allowModelChange }),
     ...(sessionAccess === undefined ? {} : { sessionAccess }),
     ...(routing === undefined ? {} : { routing }),
+    ...(settings === undefined ? {} : { settings }),
   }
 }
 

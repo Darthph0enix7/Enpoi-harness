@@ -425,6 +425,8 @@ export type PeerCapability =
   | 'session-attach'
   /** `peer.share`: mark a Session as visible under a `sessionAccess: shared` pairing. */
   | 'session-share'
+  /** `peer.settingsGet`/`peer.settingsSet`: policy-gated deployment settings control. */
+  | 'settings-control'
 
 /** One pairing as the serving host reports it; never carries a token. */
 export interface PeerPairingSummary {
@@ -1360,6 +1362,13 @@ export type PeerFollowFrame =
  */
 export type PeerSessionAccess = 'none' | 'shared' | 'all'
 
+/**
+ * Per-pair policy for `peer.settingsGet` / `peer.settingsSet`. Absent means
+ * `allowed` only for a user-owned pair (a `localPairId`) at `debug` exposure;
+ * every other pairing refuses settings control unless it opts in explicitly.
+ */
+export type PeerSettingsPolicy = 'allowed' | 'refused'
+
 /** One Session a pairing may discover, with the facts a controller needs to choose it. */
 export interface PeerSessionEntry {
   readonly sessionId: SessionId
@@ -1528,6 +1537,13 @@ export interface PeerPairing {
   readonly allowModelChange?: boolean
   /** Remote model-selection policy. When present it is authoritative for create, adopt, discovery, and switch. */
   readonly routing?: PeerRoutingPolicy
+  /**
+   * Whether this pair may read and change deployment settings through
+   * `peer.settingsGet`/`peer.settingsSet`. Absent keeps the conservative
+   * default: allowed only for a user-owned (`localPairId`) pair at `debug`
+   * exposure, refused otherwise.
+   */
+  readonly settings?: PeerSettingsPolicy
 }
 
 /**
@@ -1647,6 +1663,90 @@ export interface PeerSelectModelValue {
   readonly replayed: boolean
   /** False when the switch applied to the Session but its idempotency receipt failed to persist to disk; omitted when durable. */
   readonly receiptPersisted?: boolean
+}
+
+/** One model route a peer may read from or write to deployment settings. */
+export interface PeerSettingsModelRoute {
+  readonly provider: string
+  readonly model: string
+  readonly chain?: string
+  readonly reasoningEffort?: string
+}
+
+/** `peer.settingsGet` request: read the settings surface this pair may control. */
+export interface PeerSettingsGetRequest {
+  readonly target: PeerTarget
+  readonly participant: PeerParticipant
+}
+
+/** One mutation `peer.settingsSet` accepts. The closed set is deliberate. */
+export type PeerSettingsChange =
+  | {
+    /** Change the deployment default model selection (the same path the user's picker uses). */
+    readonly kind: 'default-model'
+    readonly provider: string
+    readonly model: string
+    readonly chain?: string
+    readonly reasoningEffort?: string
+  }
+  | {
+    /** Route one persona/seat to a model or chain; `clear` removes the override. */
+    readonly kind: 'persona-route'
+    readonly persona: string
+    readonly provider?: string
+    readonly model?: string
+    readonly chain?: string
+    readonly reasoningEffort?: string
+    readonly clear?: boolean
+  }
+  | {
+    /** Enable or disable a configurable provider route (whole-section routes only). */
+    readonly kind: 'provider-enabled'
+    readonly provider: string
+    readonly enabled: boolean
+  }
+  | {
+    /** Hide or show one model in the picker (the UI's visibility preferences). */
+    readonly kind: 'model-visibility'
+    readonly provider: string
+    readonly model: string
+    readonly hidden: boolean
+  }
+
+/** `peer.settingsSet` request: apply one or more closed-set settings changes. */
+export interface PeerSettingsSetRequest {
+  readonly target: PeerTarget
+  readonly participant: PeerParticipant
+  /** Optional caller-minted retry key; currently informational only. */
+  readonly requestId?: PeerRequestId
+  readonly changes: readonly PeerSettingsChange[]
+}
+
+/** One provider route in the settings view. */
+export interface PeerSettingsProviderEntry {
+  readonly provider: string
+  /** False when its whole-section namespace declares `disabled: true`. */
+  readonly enabled: boolean
+  /** Whether the route is currently registered and can serve a request. */
+  readonly usable: boolean
+}
+
+/** Compact settings view `peer.settingsGet` returns. */
+export interface PeerSettingsView {
+  readonly defaultModel: PeerSettingsModelRoute
+  /** Persona/seat routes; a null seat inherits the deployment default. */
+  readonly personas: Readonly<Record<string, PeerSettingsModelRoute | null>>
+  readonly providers: readonly PeerSettingsProviderEntry[]
+  readonly visibility: {
+    readonly hidden: Readonly<Record<string, readonly string[]>>
+    readonly shown: Readonly<Record<string, readonly string[]>>
+  }
+}
+
+/** `peer.settingsSet` value: the view after every change committed. */
+export interface PeerSettingsSetValue {
+  readonly applied: true
+  readonly view: PeerSettingsView
 }
 
 /** Verdict of evaluating one selection against a pairing's routing policy. */

@@ -1063,6 +1063,38 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
     ],
   },
   {
+    method: 'peer.settingsGet',
+    mode: 'unary',
+    request: [TARGET_FIELD, PARTICIPANT_FIELD],
+    response: [
+      { name: 'defaultModel', type: 'object', fields: MODEL_SELECTION_FIELDS },
+      { name: 'personas', type: 'object' },
+      { name: 'providers', type: 'object[]' },
+      {
+        name: 'visibility',
+        type: 'object',
+        fields: [
+          { name: 'hidden', type: 'object' },
+          { name: 'shown', type: 'object' },
+        ],
+      },
+    ],
+  },
+  {
+    method: 'peer.settingsSet',
+    mode: 'unary',
+    request: [
+      TARGET_FIELD,
+      PARTICIPANT_FIELD,
+      { name: 'requestId', type: 'PeerRequestId', optional: true },
+      { name: 'changes', type: 'object[]' },
+    ],
+    response: [
+      { name: 'applied', type: 'true' },
+      { name: 'view', type: 'object' },
+    ],
+  },
+  {
     method: 'peer.sessions',
     mode: 'unary',
     request: [
