@@ -284,6 +284,67 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'webSetup/status': 'owner-only',
   'webSetup/validateProvider': 'owner-only',
   'workspace/moveSession': 'owner-only',
+  // ── owner-only: device-to-device peer surface ─────────────────────────────────────
+  'connections.pairs/accept': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'connections.pairs/advertise': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'connections.pairs/deny': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'connections.pairs/invite': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'connections.pairs/join': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'connections.pairs/joinPoll': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'connections.pairs/list': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'connections.pairs/pending': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'connections.pairs/rekey': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'connections.pairs/remove': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'connections.pairs/rename': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'connections.pairs/watch': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer.exec/answer': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer.exec/exec': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer.exec/fsGlob': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer.exec/fsGrep': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer.exec/fsList': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer.exec/fsRead': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer.exec/fsStat': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer.exec/fsWrite': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer.exec/handshake': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer.exec/run': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer.exec/sysinfo': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/answer': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/asks': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/attach': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/cancel': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/create': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/debugDiagnostics': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/debugDigest': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/debugFollowChild': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/debugSnapshot': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/exportFetch': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/exportList': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/follow': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/handshake': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/health': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/interrupt': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/jobUpdate': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/list': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/models': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/page': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/progress': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/prompt': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/ready': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/receipt': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/result': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/resultFetch': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/selectModel': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/sessions': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/share': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/state': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/syncManifest': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/syncPull': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/syncPush': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/syncResolve': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/waitQuiescent': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peerShare/list': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peerShare/set': 'owner-only', // peer/device surface is never exposed to a share viewer
+
 } as const satisfies Readonly<Record<string, ViewerEndpointClass>>
 
 /**
