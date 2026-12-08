@@ -51,6 +51,13 @@ describe('settings shell frame ownership', () => {
   afterEach(() => { vi.unstubAllGlobals() })
 
   it('keeps one dialog, input, draft/selection, and scroll host across live 1440↔800 switches', async () => {
+    // jsdom omits the browser method the settings row calls when it receives focus.
+    const scrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value() {} })
+    onTestFinished(() => {
+      if (scrollIntoView === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+      else Object.defineProperty(Element.prototype, 'scrollIntoView', scrollIntoView)
+    })
     vi.stubGlobal('innerWidth', 1440)
     vi.stubGlobal('innerHeight', 900)
     const mock = RemoteMock.create().load(remoteDefaultResponses)

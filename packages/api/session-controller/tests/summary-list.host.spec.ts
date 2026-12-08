@@ -57,7 +57,7 @@ async function opening(
  * wire unit. The tool plugin needs a tool registry; the list path never
  * executes a tool, so a registration sink is enough.
  */
-async function harness(): Promise<{ ctx: Context; sessionContext: Context }> {
+async function harness(workspaceRegistry?: object): Promise<{ ctx: Context; sessionContext: Context }> {
   const ctx = new Context()
   ownedContexts.add(ctx)
   await ctx.plugin(SessionStore)
@@ -74,6 +74,9 @@ async function harness(): Promise<{ ctx: Context; sessionContext: Context }> {
     apply: toolTodoApply,
   }, { allowParallelInProgress: false })
   await ctx.plugin(TokenMeter)
+  // The shared remote helper installs an empty registry only when none exists,
+  // so a test that needs Workspace identity must supply one first.
+  if (workspaceRegistry !== undefined) ctx.provide('workspaceRegistry', workspaceRegistry as never)
   // Build the remote (and with it the list owner that registers
   // `sessionListMetadata`) before any Session exists, so every registered unit
   // seeds a cell at `session/created`.
@@ -147,20 +150,20 @@ describe('session.list summary payload', () => {
   })
 
   it('stamps the owning Workspace id and title on each row', async () => {
-    const { ctx } = await harness()
-    const { id } = seedSession(ctx)
-    ctx.provide('workspaceRegistry', {
+    const sessionIds: SessionId[] = []
+    const { ctx } = await harness({
       list: () => [{
         id: 'ws-main',
         path: '/workspace',
         title: 'Main workspace',
-        sessionIds: [id],
-        createdAt: '2026-01-01T00:00:00.000Z',
-        updatedAt: '2026-01-01T00:00:00.000Z',
+        sessionIds,
+        movedSessions: [],
+        archivedSessionIds: [],
       }],
-      movedSessions: [],
       archivedSessionIds: [],
-    } as never)
+    })
+    const { id } = seedSession(ctx)
+    sessionIds.push(id)
 
     const response = await (await remote(ctx)).list({})
     if (!response.ok) throw new Error('unreachable')

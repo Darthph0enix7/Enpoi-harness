@@ -12,6 +12,9 @@
       "path": "../store"
     },
     {
+      "path": "../../host/enpoi-terminal"
+    },
+    {
       "path": "../ui-conversation/tsconfig.client.json"
     },
     {

@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   PeerConfigError,
   PeerPairingsStore,
@@ -20,7 +20,21 @@ function write(path: string, content: string): void {
   writeFileSync(path, content)
 }
 
+let previousDshHome: string | undefined
+
+beforeEach(() => {
+  // The store always merges user-owned pair files from `$DSH_HOME/connections/pairs`
+  // next to the fleet document. Isolate that home per test so a developer's real
+  // pair entries never leak into a fixture that only writes its own temp file.
+  const home = mkdtempSync(join(tmpdir(), 'peer-pairings-home-'))
+  roots.push(home)
+  previousDshHome = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+})
+
 afterEach(() => {
+  if (previousDshHome === undefined) delete process.env.DSH_HOME
+  else process.env.DSH_HOME = previousDshHome
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 

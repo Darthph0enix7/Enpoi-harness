@@ -866,13 +866,20 @@ it('runs a real pnpm dependency script only after approval and retry', async () 
   policy.set('offline', true)
   policy.set('storeDir', join(profile.cwd, 'store'))
   writeFileSync(join(dir, 'pnpm-workspace.yaml'), String(policy))
-  const blocked = await manager.installBundle(addon, { enabled: false })
+  // pnpm 11 links a directory dependency without running its install script at
+  // all, so build approval only applies to a packed dependency. Pack the addon
+  // the way a published bundle arrives, then install that tarball.
+  const tarball = join(profile.cwd, 'approval-fixture-addon-1.0.0.tgz')
+  await execa('pnpm', ['pack', '--pack-destination', profile.cwd], { cwd: addon })
+  const blocked = await manager.installBundle(tarball, { enabled: false })
   expect(blocked, JSON.stringify(blocked)).toMatchObject({ application: 'failed', packageResult: { kind: 'build-blocked' } })
-  expect(blocked.pendingBuilds).toContain('approval-fixture-addon')
+  // pnpm names a file dependency by its full spec; that spec is the approval key it accepts.
+  expect(blocked.pendingBuilds).toHaveLength(1)
+  expect(blocked.pendingBuilds![0]!.startsWith('approval-fixture-addon@file:')).toBe(true)
   const built = join(dir, 'node_modules', 'approval-fixture-addon', 'built.txt')
   expect(existsSync(built)).toBe(false)
   expect(readProfileManifest('test', dir).dependencies?.['approval-fixture-addon']).toBeUndefined()
-  const allowed = await manager.installBundle(addon, { enabled: false, approvedBuilds: blocked.pendingBuilds! })
+  const allowed = await manager.installBundle(tarball, { enabled: false, approvedBuilds: blocked.pendingBuilds! })
   expect(allowed, JSON.stringify(allowed)).toMatchObject({ application: 'restart-required', packageResult: { exitCode: 0 } })
   expect(readFileSync(built, 'utf8')).toBe('built')
 })
@@ -2561,7 +2568,10 @@ it('reports profile read, lock, and disposal failures with error codes', async (
   await expect(unreadable).rejects.toHaveProperty('cause', expect.any(SyntaxError))
   writeFileSync(manifest, saved)
 
-  writeFileSync(`${manifest}.lock`, `${process.pid}\n`)
+  // A legacy `<pid>` record naming this very process is reclaimed as stale
+  // residue (this process holds no such lock), so contention must name another
+  // live process.
+  writeFileSync(`${manifest}.lock`, `${process.ppid}\n`)
   await expect(manager.setBundleEnabled('extra', false)).rejects.toMatchObject({
     name: 'FileLockError', code: 'FILE_LOCK_TIMEOUT',
   })
