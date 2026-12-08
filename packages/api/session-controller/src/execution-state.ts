@@ -256,6 +256,7 @@ interface ScannedToolCall {
   readonly seq: number
   readonly name: string
   readonly argumentPreview?: string
+  readonly argumentChars?: number
 }
 
 /** One tool-result row collected by the bounded reverse scan. */
@@ -265,6 +266,7 @@ interface ScannedToolResult {
   readonly status: 'ok' | 'error'
   readonly error?: SessionDigestToolCall['error']
   readonly resultPreview?: string
+  readonly resultChars?: number
 }
 
 /** One parent-owned spawn catalog row collected by the bounded reverse scan. */
@@ -283,6 +285,8 @@ interface ScannedTail {
   readonly answered: ReadonlySet<string>
   readonly injections: readonly SessionDigestInjection[]
   readonly catalog: readonly ScannedCatalogEntry[]
+  /** Compaction activity inside the tail window, when any was witnessed. */
+  readonly compaction?: SessionDigestValue['compaction']
 }
 
 /**
@@ -364,6 +368,7 @@ export class SessionExecutionStateReader {
     const maxTools = clampRecentTools(request.recentTools)
     const { ids } = this.descendants(sessionId)
     const tail = this.scanTail(session, maxTools)
+    const usage = this.usageOf(session)
     return this.subagentTree(tail.catalog, ids).then(subagentTree => ({
       sessionId,
       state,
@@ -374,7 +379,30 @@ export class SessionExecutionStateReader {
       injectionIndex: tail.injections,
       subagentTree,
       pendingInteractions: state.pendingAsks,
+      ...usage === undefined ? {} : { usage },
+      ...tail.compaction === undefined ? {} : { compaction: tail.compaction },
     }))
+  }
+
+  /** Cumulative provider token buckets from the live `tokenUsage` projection. */
+  private usageOf(session: Session): SessionDigestValue['usage'] | undefined {
+    try {
+      const values = this.ctx.sessionProjections.snapshot(session).values as Record<string, unknown>
+      const usage = values['tokenUsage']
+      if (usage === null || typeof usage !== 'object') return undefined
+      const record = usage as Record<string, unknown>
+      const keys = ['uncachedInputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'] as const
+      if (!keys.every(key => typeof record[key] === 'number' && Number.isFinite(record[key]))) return undefined
+      return {
+        uncachedInputTokens: record['uncachedInputTokens'] as number,
+        outputTokens: record['outputTokens'] as number,
+        cacheReadTokens: record['cacheReadTokens'] as number,
+        cacheWriteTokens: record['cacheWriteTokens'] as number,
+      }
+    } catch {
+      // The token-meter projection is optional; an absent unit leaves usage unknown.
+      return undefined
+    }
   }
 
   /** Attach + live-registry check for one addressed Session. */
@@ -528,6 +556,9 @@ export class SessionExecutionStateReader {
     const injections: SessionDigestInjection[] = []
     const failures: SessionDigestFailure[] = []
     const catalog = new Map<SessionId, ScannedCatalogEntry>()
+    let compactionCount = 0
+    let compactionActive: boolean | undefined
+    let compactionLastAt: number | undefined
     const end = Number(session.seq) - 1
     const floor = Math.max(0, end - DIGEST_SCAN_EVENTS + 1)
     for (let seq = end; seq >= floor; seq -= 1) {
@@ -540,12 +571,26 @@ export class SessionExecutionStateReader {
         if (failure !== undefined) failures.push(failure)
         continue
       }
+      // Compaction events are declared by the compaction plugin's augmentation;
+      // read the type structurally so this reader compiles without that import.
+      const rawType = event.type as string
+      if (rawType === 'compaction/start' || rawType === 'compaction/end') {
+        if (rawType === 'compaction/start') {
+          compactionCount += 1
+          if (compactionActive === undefined) compactionActive = true
+        } else if (compactionActive === undefined) {
+          compactionActive = false
+        }
+        compactionLastAt ??= event.time
+        continue
+      }
       switch (event.type) {
         case 'tool/call': {
           const argumentPreview = preview(event.data.arguments)
           calls.set(event.data.callId, {
             seq,
             name: event.data.name,
+            argumentChars: event.data.arguments.length,
             ...argumentPreview === undefined ? {} : { argumentPreview },
           })
           break
@@ -556,11 +601,13 @@ export class SessionExecutionStateReader {
           // a result must never be reported as still running.
           answered.add(message.toolCallId)
           if (results.length >= maxTools) break
-          const resultPreview = preview(messageText(message))
+          const text = messageText(message)
+          const resultPreview = preview(text)
           results.push({
             seq,
             callId: message.toolCallId,
             status: message.isError === true ? 'error' : 'ok',
+            resultChars: text.length,
             ...event.data.error === undefined ? {} : { error: { ...event.data.error } },
             ...resultPreview === undefined ? {} : { resultPreview },
           })
@@ -599,6 +646,15 @@ export class SessionExecutionStateReader {
       answered,
       injections: injections.reverse(),
       catalog: [...catalog.values()].reverse(),
+      ...compactionCount === 0
+        ? {}
+        : {
+          compaction: {
+            count: compactionCount,
+            active: compactionActive === true,
+            ...compactionLastAt === undefined ? {} : { lastAt: compactionLastAt },
+          },
+        },
     }
   }
 
@@ -612,9 +668,12 @@ export class SessionExecutionStateReader {
         call: {
           tool: call?.name ?? 'unknown',
           status: result.status,
+          seq: result.seq,
           ...result.error === undefined ? {} : { error: result.error },
           ...call?.argumentPreview === undefined ? {} : { argumentPreview: call.argumentPreview },
+          ...call?.argumentChars === undefined ? {} : { argumentChars: call.argumentChars },
           ...result.resultPreview === undefined ? {} : { resultPreview: result.resultPreview },
+          ...result.resultChars === undefined ? {} : { resultChars: result.resultChars },
         },
       })
     }
@@ -625,7 +684,9 @@ export class SessionExecutionStateReader {
         call: {
           tool: call.name,
           status: 'running',
+          seq: call.seq,
           ...call.argumentPreview === undefined ? {} : { argumentPreview: call.argumentPreview },
+          ...call.argumentChars === undefined ? {} : { argumentChars: call.argumentChars },
         },
       })
     }
@@ -695,7 +756,12 @@ export class SessionExecutionStateReader {
         const event = session.eventAt(SessionSeq(seq))
         if (event !== undefined) events.push(event)
       }
-      return childFactsFromEvents(events)
+      const settledAt = this.childStatus(childId) === 'inactive' ? this.lastEventTime(session) : undefined
+      return {
+        ...childFactsFromEvents(events),
+        ...session.header.agentPreset === undefined ? {} : { preset: session.header.agentPreset },
+        ...settledAt === undefined || settledAt === 0 ? {} : { settledAt },
+      }
     }
     const persistence = this.ctx.get('sessionPersistence') as SessionPersistence | undefined
     if (persistence === undefined) return {}
@@ -704,7 +770,10 @@ export class SessionExecutionStateReader {
       try {
         const start = Number(handle.inheritedEventCount)
         const { events } = await handle.read(start, CHILD_PREFIX_EVENTS)
-        return childFactsFromEvents(events)
+        return {
+          ...childFactsFromEvents(events),
+          ...handle.header.agentPreset === undefined ? {} : { preset: handle.header.agentPreset },
+        }
       } finally {
         await handle.close()
       }

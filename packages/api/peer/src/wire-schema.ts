@@ -284,6 +284,61 @@ const EVENT_RECORD_FIELDS: readonly PeerWireFieldDescriptor[] = [
   { name: 'data', type: 'JsonValue' },
 ]
 
+/** Frames shared by `peer.follow` and `peer.debugFollowChild`. */
+const FOLLOW_FRAME_DESCRIPTORS: PeerWireMethodDescriptor['frames'] = [
+  {
+    type: 'snapshot',
+    fields: [
+      { name: 'target', type: 'object', fields: RESOLVED_TARGET_FIELDS },
+      {
+        name: 'header',
+        type: 'object',
+        fields: [
+          { name: 'id', type: 'SessionId' },
+          { name: 'version', type: 'number' },
+          { name: 'createdAt', type: 'number' },
+          { name: 'cwd', type: 'string', optional: true },
+          { name: 'agentPreset', type: 'string', optional: true },
+        ],
+      },
+      { name: 'cursor', type: 'SessionSeq' },
+      { name: 'state', type: 'object', fields: EXECUTION_STATE_FIELDS },
+      { name: 'records', type: 'array', fields: EVENT_RECORD_FIELDS },
+      { name: 'hasMore', type: 'boolean' },
+    ],
+  },
+  {
+    type: 'event',
+    fields: [
+      { name: 'record', type: 'object', fields: EVENT_RECORD_FIELDS },
+      { name: 'cursor', type: 'SessionSeq' },
+    ],
+  },
+  {
+    type: 'state',
+    fields: [
+      { name: 'state', type: 'object', fields: EXECUTION_STATE_FIELDS },
+      { name: 'cursor', type: 'SessionSeq' },
+    ],
+  },
+  {
+    type: 'assistant-stream',
+    fields: [{ name: 'frame', type: 'JsonValue' }],
+  },
+  {
+    type: 'gap',
+    fields: [
+      { name: 'fromSeq', type: 'SessionSeq | null' }, { name: 'toSeq', type: 'SessionSeq | null' },
+      { name: 'reason', type: 'queue-overflow|sequence-discontinuity|upstream-closed|open-timeout|idle-timeout|lifetime-limit' },
+      { name: 'resync', type: '"refollow-and-page"' },
+    ],
+  },
+  {
+    type: 'end',
+    fields: [{ name: 'reason', type: '"closed" | "target-detached"' }],
+  },
+]
+
 /**
  * Authoritative runtime wire descriptor table for every `peer.*` method.
  * Maintained independently of TypeScript AST emission so both source and built
@@ -729,59 +784,62 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
       { name: 'sealed', type: 'true', optional: true },
     ],
     response: [],
-    frames: [
-      {
-        type: 'snapshot',
-        fields: [
-          { name: 'target', type: 'object', fields: RESOLVED_TARGET_FIELDS },
-          {
-            name: 'header',
-            type: 'object',
-            fields: [
-              { name: 'id', type: 'SessionId' },
-              { name: 'version', type: 'number' },
-              { name: 'createdAt', type: 'number' },
-              { name: 'cwd', type: 'string', optional: true },
-              { name: 'agentPreset', type: 'string', optional: true },
-            ],
-          },
-          { name: 'cursor', type: 'SessionSeq' },
-          { name: 'state', type: 'object', fields: EXECUTION_STATE_FIELDS },
-          { name: 'records', type: 'array', fields: EVENT_RECORD_FIELDS },
-          { name: 'hasMore', type: 'boolean' },
-        ],
-      },
-      {
-        type: 'event',
-        fields: [
-          { name: 'record', type: 'object', fields: EVENT_RECORD_FIELDS },
-          { name: 'cursor', type: 'SessionSeq' },
-        ],
-      },
-      {
-        type: 'state',
-        fields: [
-          { name: 'state', type: 'object', fields: EXECUTION_STATE_FIELDS },
-          { name: 'cursor', type: 'SessionSeq' },
-        ],
-      },
-      {
-        type: 'assistant-stream',
-        fields: [{ name: 'frame', type: 'JsonValue' }],
-      },
-      {
-        type: 'gap',
-        fields: [
-          { name: 'fromSeq', type: 'SessionSeq | null' }, { name: 'toSeq', type: 'SessionSeq | null' },
-          { name: 'reason', type: 'queue-overflow|sequence-discontinuity|upstream-closed|open-timeout|idle-timeout|lifetime-limit' },
-          { name: 'resync', type: '"refollow-and-page"' },
-        ],
-      },
-      {
-        type: 'end',
-        fields: [{ name: 'reason', type: '"closed" | "target-detached"' }],
-      },
+    frames: FOLLOW_FRAME_DESCRIPTORS,
+  },
+  {
+    method: 'peer.debugDigest',
+    mode: 'unary',
+    request: [
+      { ...TARGET_FIELD, optional: true },
+      { name: 'sessionId', type: 'SessionId', optional: true },
+      { name: 'recentTools', type: 'number', optional: true },
     ],
+    response: [
+      { name: 'target', type: 'object', fields: RESOLVED_TARGET_FIELDS },
+      { name: 'digest', type: 'object' },
+    ],
+  },
+  {
+    method: 'peer.debugSnapshot',
+    mode: 'unary',
+    request: [
+      { ...TARGET_FIELD, optional: true },
+      { name: 'sessionId', type: 'SessionId', optional: true },
+      { name: 'includeBodies', type: 'boolean', optional: true },
+    ],
+    response: [
+      { name: 'target', type: 'object', fields: RESOLVED_TARGET_FIELDS },
+      { name: 'snapshot', type: 'object' },
+      { name: 'bodiesPolicy', type: '"included" | "summary" | "forbidden"' },
+    ],
+  },
+  {
+    method: 'peer.debugDiagnostics',
+    mode: 'unary',
+    request: [
+      { name: 'alias', type: 'PeerAlias' },
+      { name: 'since', type: 'number', optional: true },
+      { name: 'limit', type: 'number', optional: true },
+    ],
+    response: [
+      { name: 'target', type: 'object', fields: RESOLVED_TARGET_FIELDS },
+      { name: 'generatedAt', type: 'number' },
+      { name: 'incidents', type: 'JsonValue' },
+      { name: 'patterns', type: 'JsonValue' },
+    ],
+  },
+  {
+    method: 'peer.debugFollowChild',
+    mode: 'stream',
+    uplink: [{ name: 'type', type: '"ack"' }, { name: 'frame', type: 'number' }],
+    request: [
+      { ...TARGET_FIELD, optional: true },
+      { name: 'sessionId', type: 'SessionId', optional: true },
+      { name: 'childId', type: 'SessionId' },
+      { name: 'maxMessages', type: 'number', optional: true },
+    ],
+    response: [],
+    frames: FOLLOW_FRAME_DESCRIPTORS,
   },
   {
     method: 'peer.handshake',

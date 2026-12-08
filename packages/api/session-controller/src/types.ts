@@ -640,6 +640,12 @@ export interface SessionDigestToolCall {
   readonly argumentPreview?: string
   /** Result text, truncated for display. */
   readonly resultPreview?: string
+  /** Full UTF-16 size of the raw argument string, before truncation. */
+  readonly argumentChars?: number
+  /** Full UTF-16 size of the result text, before truncation. */
+  readonly resultChars?: number
+  /** Durable seq of the call (or its result when one was witnessed). */
+  readonly seq?: number
 }
 
 /** One injected context block in a Session digest, in log order. */
@@ -662,6 +668,10 @@ export interface SessionDigestSubagent {
   readonly status: 'running' | 'idle' | 'inactive'
   /** First prompt text or durable creation label, truncated. */
   readonly queryPreview?: string
+  /** The child Session's agent preset, when its header names one. */
+  readonly preset?: string
+  /** Commit time of the child's last witnessed event; settlement is `status: 'inactive'`. */
+  readonly settledAt?: number
 }
 
 /** At-a-glance Session digest request (doc 69 §9.1). */
@@ -688,6 +698,20 @@ export interface SessionDigestValue {
   readonly injectionIndex: readonly SessionDigestInjection[]
   readonly subagentTree: readonly SessionDigestSubagent[]
   readonly pendingInteractions: readonly SessionPendingAsk[]
+  /** Cumulative provider token buckets, when the token-meter projection is composed. */
+  readonly usage?: SessionUsageTokens
+  /** Context-compaction machinery observed in the bounded tail. */
+  readonly compaction?: SessionDigestCompaction
+}
+
+/** Context-compaction activity witnessed in one digest's bounded tail. */
+export interface SessionDigestCompaction {
+  /** `compaction/start` events inside the tail window. */
+  readonly count: number
+  /** Whether the newest compaction event is a start with no later end. */
+  readonly active: boolean
+  /** Commit time of the most recent compaction event. */
+  readonly lastAt?: number
 }
 
 /** Read one Session's cumulative provider token usage and its currency cost, if priced. */

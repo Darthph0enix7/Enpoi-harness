@@ -13,6 +13,7 @@
  */
 
 import type { Branded } from '@deepseek-ai/dsh-brand'
+import type { SessionDigestValue, SessionRequestSnapshotValue } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { AskUserQuestionAnswer, AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
@@ -402,6 +403,8 @@ export type PeerCapability =
   | 'follow-gap-frames'
   /** `peer.follow` seals every item frame with the pair key when `request.sealed` is set (plain-HTTP LAN). */
   | 'sealed-follow'
+  /** `peer.debug*` read surface: digest, request snapshot, diagnostics, and child-stream follow under `debug` exposure. */
+  | 'debug-surface'
 
 /** One pairing as the serving host reports it; never carries a token. */
 export interface PeerPairingSummary {
@@ -1181,6 +1184,72 @@ export interface PeerFollowRequest {
    * the capability, and a host must seal every item when it is set.
    */
   readonly sealed?: true
+}
+
+// ── Debug surface (doc 69 §9.1; debug exposure only) ───────────────────────
+
+/**
+ * Common address for every debug read. A caller names a resolved `target`
+ * (alias or session) or, equivalently, a bare `sessionId`; the host maps either
+ * through the pairing table, so an unpaired id is refused exactly like `state`.
+ */
+export interface PeerDebugTargetRequest {
+  readonly target?: PeerTarget
+  readonly sessionId?: SessionId
+}
+
+/** `peer.debugDigest` request: one target and the recent-tool-call budget. */
+export interface PeerDebugDigestRequest extends PeerDebugTargetRequest {
+  readonly recentTools?: number
+}
+
+/** `peer.debugDigest` value: the resolved target and the one-call Session digest. */
+export interface PeerDebugDigestValue {
+  readonly target: PeerTargetResolved
+  readonly digest: SessionDigestValue
+}
+
+/**
+ * `peer.debugSnapshot` request: one target and whether secret-bearing request
+ * bodies are asked for. Bodies are returned only when the pairing is `debug`
+ * exposure, the pair is user-owned, and `includeBodies` is true.
+ */
+export interface PeerDebugSnapshotRequest extends PeerDebugTargetRequest {
+  readonly includeBodies?: boolean
+}
+
+/** Why a snapshot response carries (or omits) the captured request bodies. */
+export type PeerDebugBodiesPolicy = 'included' | 'summary' | 'forbidden'
+
+/** `peer.debugSnapshot` value: the resolved target, the snapshot, and the body policy applied. */
+export interface PeerDebugSnapshotValue {
+  readonly target: PeerTargetResolved
+  readonly snapshot: SessionRequestSnapshotValue
+  readonly bodiesPolicy: PeerDebugBodiesPolicy
+}
+
+/** `peer.debugDiagnostics` request: one authorized alias plus a bounded incident window. */
+export interface PeerDebugDiagnosticsRequest {
+  readonly alias: PeerAlias
+  readonly since?: number
+  readonly limit?: number
+}
+
+/** `peer.debugDiagnostics` value: incident rows and pattern rollups from the target's store. */
+export interface PeerDebugDiagnosticsValue {
+  readonly target: PeerTargetResolved
+  readonly generatedAt: number
+  readonly incidents: JsonValue
+  readonly patterns: JsonValue
+}
+
+/**
+ * `peer.debugFollowChild` request: the parent target plus the child whose own
+ * stream is followed. The child must be a descendant of the resolved session.
+ */
+export interface PeerDebugChildRequest extends PeerDebugTargetRequest {
+  readonly childId: SessionId
+  readonly maxMessages?: number
 }
 
 /** Opening frame: resolved target, wire header, latch, cursor, and a bounded recent window. */
