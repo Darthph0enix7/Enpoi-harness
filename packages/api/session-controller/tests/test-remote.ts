@@ -345,6 +345,17 @@ async function installControllers(
       retirePrompt: () => {},
     } as never)
   }
+  if (ctx.get('workspaceRegistry') === undefined) {
+    // `create` resolves a cwd to its owning Workspace and, when none owns it,
+    // asks the registry to register the directory. Unit harnesses have no
+    // Workspace store; an empty registry keeps the legacy Ungrouped behavior.
+    ctx.provide('workspaceRegistry', {
+      get: () => undefined,
+      list: () => [],
+      create: async () => { throw new Error('workspace registration is not configured in this test') },
+      archivedSessionIds: [],
+    } as never)
+  }
   await installSessionReadTestServices(ctx)
   if (ctx.get('remoteAccess') === undefined) new RemoteAccessService(ctx)
   const cwd = vi.spyOn(process, 'cwd').mockReturnValue(defaults.cwd)

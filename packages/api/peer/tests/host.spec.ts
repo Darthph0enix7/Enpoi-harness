@@ -58,6 +58,20 @@ const IMAGE_LIMITS: ImageAttachmentLimits = Object.freeze({
   mediaTypes: Object.freeze(['image/png'] as const),
 })
 
+/**
+ * Install the empty Workspace registry the Session Controller now injects.
+ * cwd-only creates fall back to an ungrouped Session when no Workspace owns
+ * the directory and the registry refuses to register a new one.
+ */
+function provideEmptyWorkspaceRegistry(ctx: Context): void {
+  ctx.provide('workspaceRegistry', {
+    get: () => undefined,
+    list: () => [],
+    create: async () => { throw new Error('workspace registration is not configured in this test') },
+    archivedSessionIds: [],
+  } as never)
+}
+
 class TestSessionQuery extends SessionQueryEngine {
   /** Run the service init (projection registration) that a plugin mount would otherwise drive. */
   initialize(): Promise<void> {
@@ -338,6 +352,7 @@ async function setup(options: {
     lookups: { configure: () => () => {} },
     contexts: { configureHost: () => () => {} },
   } as never)
+  provideEmptyWorkspaceRegistry(ctx)
   await new TestSessionQuery(ctx).initialize()
   new SessionController(ctx, { listPageSize: 50 }, { wireLogRoot: join(root, 'wire') })
   await ctx.plugin(ApprovalService)
@@ -2723,6 +2738,7 @@ describe('peer hardening P-01 / P-03 / P-05', () => {
       lookups: { configure: () => () => {} },
       contexts: { configureHost: () => () => {} },
     } as never)
+    provideEmptyWorkspaceRegistry(ctx)
     await new TestSessionQuery(ctx).initialize()
     new SessionController(ctx, { listPageSize: 50 }, { wireLogRoot: join(root, 'wire') })
     await ctx.plugin(ApprovalService)

@@ -118,7 +118,21 @@ async function harness(options: HarnessOptions = {}) {
     },
   }) as never)
   const { members, archived } = options.workspace ?? { members: [], archived: [] }
-  const workspace = { id: WORKSPACE, path: cwd, sessionIds: members, attachSession: () => Promise.resolve() }
+  // `create` reuses a blank Session only while it is an attached member of the
+  // Workspace that owns the cwd, so the stub records what it attaches. A test
+  // that declares an explicit workspace membership fixture wants that exact
+  // set, so only the default stub follows production attach behavior.
+  const trackAttach = options.workspace === undefined
+  const attached = [...members]
+  const workspace = {
+    id: WORKSPACE,
+    path: cwd,
+    get sessionIds(): readonly SessionId[] { return attached },
+    attachSession: (id: SessionId) => {
+      if (trackAttach && !attached.includes(id)) attached.push(id)
+      return Promise.resolve()
+    },
+  }
   ctx.provide('workspaceRegistry', {
     get: (id: WorkspaceId) => id === WORKSPACE ? workspace : undefined,
     list: () => [workspace],
