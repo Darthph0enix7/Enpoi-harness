@@ -10,7 +10,7 @@ function statusWithRun(phase: string): ConnectionsSyncStatus {
     pairs: [{
       deviceId: 'b', name: 'B',
       modes: {} as never, peerModes: {} as never, effective: {} as never,
-      withKeys: false, withGrants: false, autoApplyDeletions: false,
+      withKeys: false, withGrants: false, autoApplyDeletions: false, askOnSimultaneousEdits: false,
       pins: [], conflicts: 0, pending: 0,
       runState: { runId: 'r', deviceId: 'b', phase: phase as never, index: 1, total: 15, applied: 0, pushed: 0, conflicted: 0, pending: 0, blocked: 0, startedAt: 1, updatedAt: 1, deadline: 2 },
     }],

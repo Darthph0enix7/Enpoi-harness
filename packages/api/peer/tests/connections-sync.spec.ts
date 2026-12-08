@@ -221,6 +221,9 @@ async function dispatch(host: Host, caller: string, method: string, args: unknow
 async function enable(host: Host, peer: string, categories: readonly SyncCategoryId[], withKeys = false): Promise<void> {
   for (const category of categories) await host.engine.setMode(peer, category, 'both')
   if (withKeys) await host.engine.setKeys(peer, true)
+  // Legacy conflict-machinery tests opt in to reviewing simultaneous edits; the
+  // product default is off and is covered by the dedicated new tests below.
+  await host.engine.setAskOnSimultaneousEdits(peer, true)
   // Let the coalesced setMode run settle before a test edits settings, so a
   // background reconcile cannot race the data the test is about to install.
   // Wait for the actual run to finish rather than a fixed guess: the run can
@@ -2036,5 +2039,204 @@ describe('conflict list repair on load', () => {
     const rows = a.engine.listConflicts(bid).filter(entry => entry.itemId === 'k')
     expect(rows).toHaveLength(1)
     expect(rows[0]?.theirs).toEqual({ displayName: 'B2' })
+  })
+})
+
+describe('absolute synchronization — least decisions', () => {
+  /** Read a provider's display name from a host's settings. */
+  function providerName(host: Host, id = 'shared'): string | undefined {
+    const providers = host.settings.value('llm-pi-ai')?.providers as Record<string, { displayName?: string }> | undefined
+    return providers?.[id]?.displayName
+  }
+
+  it('one-way send→receive never conflicts and the receiver always ends at the sender value', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    // A is the sole author; B only receives.
+    await a.engine.setMode(bid, 'providers', 'send')
+    await b.engine.setMode(aid, 'providers', 'receive')
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'From A' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Local B' } } }
+    await a.engine.syncNow()
+    expect(providerName(b)).toBe('From A')
+
+    // B edits its receive-only copy; the next sender push overwrites it.
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'B edited' } } }
+    b.engine.onSettingsUpdated('llm-pi-ai')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    await b.engine.syncNow()
+    expect(providerName(b)).toBe('From A')
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'From A v2' } } }
+    await a.engine.syncNow()
+    expect(providerName(b)).toBe('From A v2')
+    // A is authoritative, so B's local edits never become rows on either side.
+    expect(a.engine.listConflicts(bid)).toHaveLength(0)
+    expect(b.engine.listConflicts(aid)).toHaveLength(0)
+  })
+
+  it('one-way deletion on the sender deletes on the receiver without a pending decision', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await a.engine.setMode(bid, 'providers', 'send')
+    await b.engine.setMode(aid, 'providers', 'receive')
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Gone' } } }
+    await a.engine.syncNow()
+    expect(providerName(b)).toBe('Gone')
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: {} }
+    await a.engine.syncNow()
+    expect(providerName(b)).toBeUndefined()
+    expect(b.engine.listPending()).toHaveLength(0)
+    expect(a.engine.listConflicts(bid)).toHaveLength(0)
+    expect(b.engine.listConflicts(aid)).toHaveLength(0)
+  })
+
+  it('both/both sequential alternating edits 10 times leave zero rows', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    await a.engine.setAskOnSimultaneousEdits(bid, false)
+    await b.engine.setAskOnSimultaneousEdits(aid, false)
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'start' } } }
+    await a.engine.syncNow()
+    for (let round = 0; round < 10; round += 1) {
+      const editor = round % 2 === 0 ? a : b
+      const viewer = round % 2 === 0 ? b : a
+      editor.settings.namespaces.get('llm-pi-ai')!.value = {
+        providers: { shared: { displayName: `v${String(round)}` } },
+      }
+      await editor.engine.syncNow()
+      expect(providerName(viewer)).toBe(`v${String(round)}`)
+    }
+    expect(a.engine.listConflicts(bid)).toHaveLength(0)
+    expect(b.engine.listConflicts(aid)).toHaveLength(0)
+  })
+
+  it('truly concurrent edits auto-pick the last writer, log an undoable row, and open no blocking row', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    await a.engine.setAskOnSimultaneousEdits(bid, false)
+    await b.engine.setAskOnSimultaneousEdits(aid, false)
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'base' } } }
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'A value' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'B value' } } }
+    a.engine.onSettingsUpdated('llm-pi-ai')
+    b.engine.onSettingsUpdated('llm-pi-ai')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+
+    // Equal edit clocks → the greater device id is the last writer.
+    const winnerName = aid > bid ? 'A value' : 'B value'
+    const loser = aid > bid ? b : a
+    const loserName = aid > bid ? 'B value' : 'A value'
+    expect(providerName(a)).toBe(winnerName)
+    expect(providerName(b)).toBe(winnerName)
+    expect(a.engine.listConflicts(bid)).toHaveLength(0)
+    expect(b.engine.listConflicts(aid)).toHaveLength(0)
+    // The loser recorded the replaced value as an undoable activity row.
+    const applied = loser.engine.listLog().filter(entry =>
+      entry.action === 'applied' && entry.category === 'providers' && entry.itemId === 'shared')
+    expect(applied.length).toBeGreaterThan(0)
+
+    const peer = loser === a ? bid : aid
+    await loser.engine.undoApplied(peer, 'providers', 'shared')
+    expect(providerName(loser)).toBe(loserName)
+  })
+
+  it('a truly simultaneous edit opens one shared row only when the pair opted in', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['providers'])
+    await enable(b, aid, ['providers'])
+    // enable() opts the legacy machinery in; this pair wants the review row.
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'base' } } }
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'A editor' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'B editor' } } }
+    a.engine.onSettingsUpdated('llm-pi-ai')
+    b.engine.onSettingsUpdated('llm-pi-ai')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    expect(a.engine.listConflicts(bid).some(entry => entry.itemId === 'shared')).toBe(true)
+    expect(b.engine.listConflicts(aid).some(entry => entry.itemId === 'shared')).toBe(true)
+  })
+
+  it('auto-resolves legacy first-contact and both-edited rows on run, symmetrically', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    const h = (value: unknown): string => hashValue(normalizeValue('providers', value))
+    const mine = { displayName: 'Mine' }
+    const theirs = { displayName: 'Theirs' }
+    const statePath = join(a.store.connectionsDir, 'sync-state.json')
+    mkdirSync(a.store.connectionsDir, { recursive: true, mode: 0o700 })
+    writeFileSync(statePath, JSON.stringify({
+      version: 2,
+      deviceId: aid,
+      counter: 50,
+      revision: 2,
+      pins: {},
+      log: [],
+      pairs: {
+        [bid]: {
+          modes: { providers: 'both' }, withKeys: false, withGrants: false,
+          items: {
+            'providers:first': { hash: h(mine), vector: { [aid]: 5 }, baseHash: h(mine), baseVector: { [aid]: 4 }, updatedAt: 1 },
+            'providers:edited': { hash: h(mine), vector: { [aid]: 6 }, baseHash: h({ displayName: 'Base' }), baseVector: { [aid]: 4 }, updatedAt: 1 },
+          },
+          conflicts: [
+            { id: `${bid}:providers:first`, category: 'providers', itemId: 'first', deviceId: bid, mine, theirs, mineVector: { [aid]: 5 }, theirsVector: { [bid]: 5 }, reason: 'first-contact', at: 1 },
+            { id: `${bid}:providers:edited`, category: 'providers', itemId: 'edited', deviceId: bid, mine, theirs, mineVector: { [aid]: 6 }, theirsVector: { [bid]: 6 }, reason: 'both-edited', baseHash: h({ displayName: 'Base' }), at: 2 },
+          ],
+          pending: [],
+        },
+      },
+    }))
+    pairUp(a, b)
+    // Give B a pair state so its pull is not skipped for an unknown pair.
+    await b.engine.setMode(aid, 'providers', 'both')
+    await a.engine.syncNow()
+    expect(a.engine.listConflicts(bid)).toHaveLength(0)
+    // The peer converges on the same value after its own run.
+    await b.engine.syncNow()
+    expect(b.engine.listConflicts(aid)).toHaveLength(0)
+    expect(providerName(a, 'first')).toBe(providerName(b, 'first'))
+    expect(providerName(a, 'edited')).toBe(providerName(b, 'edited'))
   })
 })

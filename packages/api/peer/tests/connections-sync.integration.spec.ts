@@ -265,6 +265,7 @@ async function pair(a: Host, b: Host): Promise<void> {
 async function enable(host: Host, peer: string, categories: readonly SyncCategoryId[], withKeys = false): Promise<void> {
   for (const category of categories) await host.engine.setMode(peer, category, 'both')
   if (withKeys) await host.engine.setKeys(peer, true)
+  await host.engine.setAskOnSimultaneousEdits(peer, true)
 }
 
 function keyOf(host: Host): string | undefined {
@@ -584,13 +585,66 @@ describe('first-sync setup convergence', () => {
     await Promise.all([a.engine.setup(bid, 'adopt-theirs'), b.engine.setup(aid, 'adopt-theirs')])
     await Promise.all([a.engine.syncNow(), b.engine.syncNow()])
 
-    // If A's decision wins it adopts B's value; if B's wins it adopts A's.
+    // If A's decision wins it adopts B's value; if B's wins it adopts A's. The
+    // baseline gate keeps the source from adopting the winner's pre-baseline
+    // value, so the result is deterministic on the greater device id.
     const expected = aid > bid ? 'B' : 'A'
     expect(displayName(a)).toBe(expected)
     expect(displayName(b)).toBe(expected)
-    // Both settle; a simultaneously delivered opposite choice may still leave a
-    // review row, but the value converges on the deterministic winner.
+    expect(a.engine.listConflicts(bid)).toHaveLength(0)
+    expect(b.engine.listConflicts(aid)).toHaveLength(0)
     expect(a.engine.status().pairs.find(pair => pair.deviceId === bid)?.runState?.phase).toBe('done')
     expect(b.engine.status().pairs.find(pair => pair.deviceId === aid)?.runState?.phase).toBe('done')
+  }, 40_000)
+})
+
+describe('absolute synchronization over sealed HTTP', () => {
+  it('one-way is conflict-free both ways and both/both converges on the last edit', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await startHost(a, '127.0.0.1', 3197)
+    await startHost(b, '127.0.0.2', 3198)
+    await pair(a, b)
+    a.engine = engineFor(a)
+    b.engine = engineFor(b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+
+    // One-way: A authored providers, B only receives.
+    await a.engine.setMode(bid, 'providers', 'send')
+    await b.engine.setMode(aid, 'providers', 'receive')
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'From A' } } }
+    await a.engine.syncNow()
+    expect((b.settings.get('llm-pi-ai')?.providers as Record<string, { displayName?: string }>).shared?.displayName).toBe('From A')
+    // A receiver-local edit is overwritten by the next sender push, never a row.
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'Local B' } } }
+    b.engine.onSettingsUpdated('llm-pi-ai')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    await b.engine.syncNow()
+    await a.engine.syncNow()
+    expect((b.settings.get('llm-pi-ai')?.providers as Record<string, { displayName?: string }>).shared?.displayName).toBe('From A')
+    expect(a.engine.listConflicts(bid)).toHaveLength(0)
+    expect(b.engine.listConflicts(aid)).toHaveLength(0)
+
+    // Both/both: truly concurrent edits auto-pick the last writer, no rows.
+    await a.engine.setMode(bid, 'providers', 'both')
+    await b.engine.setMode(aid, 'providers', 'both')
+    await a.engine.setAskOnSimultaneousEdits(bid, false)
+    await b.engine.setAskOnSimultaneousEdits(aid, false)
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'A edit' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'B edit' } } }
+    a.engine.onSettingsUpdated('llm-pi-ai')
+    b.engine.onSettingsUpdated('llm-pi-ai')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    const nameA = (a.settings.get('llm-pi-ai')?.providers as Record<string, { displayName?: string }>).shared?.displayName
+    const nameB = (b.settings.get('llm-pi-ai')?.providers as Record<string, { displayName?: string }>).shared?.displayName
+    expect(nameA).toBe(nameB)
+    expect(a.engine.listConflicts(bid)).toHaveLength(0)
+    expect(b.engine.listConflicts(aid)).toHaveLength(0)
   }, 40_000)
 })

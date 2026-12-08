@@ -39,7 +39,7 @@ function syncPair(overrides: Partial<ConnectionsSyncPair> = {}): ConnectionsSync
     modes: matrix<ConnectionsSyncMode>('off', { skills: 'both' }),
     peerModes: matrix<ConnectionsSyncMode>('off', { skills: 'both' }),
     effective: matrix('off' as never, { skills: 'both' as never }),
-    withKeys: false, withGrants: false, autoApplyDeletions: false, pins: [], conflicts: 0, pending: 0,
+    withKeys: false, withGrants: false, autoApplyDeletions: false, askOnSimultaneousEdits: false, pins: [], conflicts: 0, pending: 0,
     lastSyncAt: Date.now() - 120_000, ...overrides,
   }
 }
