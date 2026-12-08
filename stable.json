@@ -1,8 +1,16 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-08T22:17:08.091Z",
+  "generatedAt": "2026-12-08T22:50:39.451Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.25",
+      "commit": "1896604",
+      "releasedAt": "2026-12-08T22:06:26.000Z",
+      "notes": [
+        "fix(session-controller): order concurrent create reuse of one Session; test: DOM async-util headroom under parallel load"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.24",
       "commit": "814e953",
@@ -6939,16 +6947,6 @@
         "fix(client): avoid sibling shared chunks in ui-brand-enpoi by keeping eager bodies in entry",
         "fix(build): ensure profile plugins find esbuild in release workflow and record bundle fingerprints",
         "feat(session): accept Session format V5 with native media policy descriptor and identity body migration"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.114",
-      "commit": "2fb2cf4",
-      "releasedAt": "2026-10-31T17:53:14.000Z",
-      "notes": [
-        "fix(update): install published releases, never build on a client",
-        "fix(llm-pi-ai): keep the HTTP status and Retry-After a pre-stream failure names",
-        "test(llm-pi-ai): stop leaking pool engines between specs"
       ]
     }
   ]
