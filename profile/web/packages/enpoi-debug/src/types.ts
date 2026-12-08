@@ -87,6 +87,11 @@ export interface DigestToolCall {
   readonly error?: { readonly name: string; readonly code: string; readonly reason?: string }
   readonly argumentPreview?: string
   readonly resultPreview?: string
+  /** Full raw size before truncation (newer hosts). */
+  readonly argumentChars?: number
+  /** Full result size before truncation (newer hosts). */
+  readonly resultChars?: number
+  readonly seq?: number
 }
 
 /** One durable pre-commit attempt failure (model-group link / pool identity). */
@@ -116,6 +121,25 @@ export interface DigestSubagent {
   readonly quiet: boolean
   readonly status: 'running' | 'idle' | 'inactive'
   readonly queryPreview?: string
+  /** Child's agent preset when its header names one (newer hosts). */
+  readonly preset?: string
+  /** Commit time of the child's last witnessed event; settlement is `status:'inactive'`. */
+  readonly settledAt?: number
+}
+
+/** Compaction activity witnessed in one digest's bounded tail. */
+export interface DigestCompaction {
+  readonly count: number
+  readonly active: boolean
+  readonly lastAt?: number
+}
+
+/** Cumulative provider token buckets. */
+export interface DigestUsage {
+  readonly uncachedInputTokens: number
+  readonly outputTokens: number
+  readonly cacheReadTokens: number
+  readonly cacheWriteTokens: number
 }
 
 /** The one-call debug digest (`session.digest`). */
@@ -130,6 +154,10 @@ export interface DigestValue {
   readonly injectionIndex: readonly DigestInjection[]
   readonly subagentTree: readonly DigestSubagent[]
   readonly pendingInteractions: readonly PendingAsk[]
+  /** Newer hosts include cumulative token usage; older ones omit it. */
+  readonly usage?: DigestUsage
+  /** Newer hosts include compaction activity for the bounded tail. */
+  readonly compaction?: DigestCompaction
 }
 
 /** One request message's summary row. */

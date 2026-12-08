@@ -60,6 +60,8 @@ export function foldToolCall(call: DigestToolCall): Readonly<Record<string, unkn
   return {
     tool: call.tool,
     status: call.status,
+    ...call.argumentChars === undefined ? {} : { argumentChars: call.argumentChars },
+    ...call.resultChars === undefined ? {} : { resultChars: call.resultChars },
     ...call.argumentPreview === undefined ? {} : { argumentPreview: preview(call.argumentPreview) },
     ...call.resultPreview === undefined ? {} : { resultPreview: preview(call.resultPreview) },
     ...call.error === undefined
@@ -148,9 +150,13 @@ export function foldDigest(digest: DigestValue): Readonly<Record<string, unknown
       mode: child.mode,
       quiet: child.quiet,
       status: child.status,
+      ...child.preset === undefined ? {} : { preset: child.preset },
+      ...child.settledAt === undefined ? {} : { settledAt: child.settledAt },
       ...child.queryPreview === undefined ? {} : { queryPreview: preview(child.queryPreview) },
     })),
     subagentCount: digest.subagentTree.length,
+    ...digest.usage === undefined ? {} : { usage: digest.usage },
+    ...digest.compaction === undefined ? {} : { compaction: digest.compaction },
   }
 }
 

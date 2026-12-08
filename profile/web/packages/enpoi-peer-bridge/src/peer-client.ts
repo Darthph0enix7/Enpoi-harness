@@ -323,6 +323,27 @@ export interface PeerStateValue {
   readonly cursor: number
 }
 
+/** `peer.debugDigest` value: the resolved target and the one-call Session digest. */
+export interface PeerDebugDigestValue {
+  readonly target: { readonly device: string; readonly sessionId: string; readonly exposure: string; readonly alias?: string }
+  readonly digest: Readonly<Record<string, unknown>>
+}
+
+/** `peer.debugSnapshot` value: what the model was sent, plus the body policy applied. */
+export interface PeerDebugSnapshotValue {
+  readonly target: { readonly device: string; readonly sessionId: string; readonly exposure: string; readonly alias?: string }
+  readonly snapshot: Readonly<Record<string, unknown>>
+  readonly bodiesPolicy: 'included' | 'summary' | 'forbidden'
+}
+
+/** `peer.debugDiagnostics` value: the target's incident rows and pattern rollups. */
+export interface PeerDebugDiagnosticsValue {
+  readonly target: { readonly device: string; readonly sessionId: string; readonly exposure: string; readonly alias?: string }
+  readonly generatedAt: number
+  readonly incidents: unknown
+  readonly patterns: unknown
+}
+
 /** One pairing row `peer.list` reports. */
 export interface PeerListEntry {
   readonly alias: string
@@ -674,6 +695,32 @@ export class PeerClient {
     return this.rpc('page', request, signal)
   }
 
+  /** Read the one-call Session digest (debug exposure only). */
+  debugDigest(request: { readonly target?: PeerTarget; readonly sessionId?: string; readonly recentTools?: number }, signal?: AbortSignal): Promise<PeerDebugDigestValue> {
+    return this.rpc('debugDigest', request, signal)
+  }
+
+  /** Read what the model was last sent; bodies only on a user-owned debug pair. */
+  debugSnapshot(request: { readonly target?: PeerTarget; readonly sessionId?: string; readonly includeBodies?: boolean }, signal?: AbortSignal): Promise<PeerDebugSnapshotValue> {
+    return this.rpc('debugSnapshot', request, signal)
+  }
+
+  /** Read the target's incident store (list + patterns; debug exposure only). */
+  debugDiagnostics(request: { readonly alias: string; readonly since?: number; readonly limit?: number }): Promise<PeerDebugDiagnosticsValue> {
+    return this.rpc('debugDiagnostics', request)
+  }
+
+  /**
+   * Open one descendant child's own stream (debug exposure only). Shares the
+   * `peer.follow` frame contract; the caller normally reads a bounded prefix.
+   * @param request - parent target, child id, and opening window.
+   * @param signal - caller cancellation closing the socket.
+   * @returns frames exactly as the host sends them.
+   */
+  async *followDebugChild(request: { readonly target: PeerTarget; readonly childId: string; readonly maxMessages?: number }, signal: AbortSignal): AsyncGenerator<PeerFollowFrame> {
+    yield* this.followOnce(request, signal, 'peer/debugFollowChild')
+  }
+
   /**
    * Cheap reachability probe: one bounded `peer.state` read.
    *
@@ -703,7 +750,7 @@ export class PeerClient {
    * @param signal - caller cancellation closing the socket.
    * @returns frames exactly as the host sends them.
    */
-  async *followOnce(request: { readonly target: PeerTarget; readonly maxMessages?: number }, signal: AbortSignal): AsyncGenerator<PeerFollowFrame> {
+  async *followOnce(request: { readonly target: PeerTarget; readonly maxMessages?: number; readonly childId?: string }, signal: AbortSignal, endpoint: string = 'peer/follow'): AsyncGenerator<PeerFollowFrame> {
     if (signal.aborted) return
     // Follow frames carry session text over the mux WebSocket, which has no
     // per-frame sealing. On a sealed plain-HTTP LAN pair, refuse rather than
@@ -758,7 +805,7 @@ export class PeerClient {
       clearTimeout(openTimer)
       if (isClosed()) return
       try {
-        socket.send(JSON.stringify({ type: 'open', streamId, endpoint: 'peer/follow', payload: { args: { request } } }))
+        socket.send(JSON.stringify({ type: 'open', streamId, endpoint, payload: { args: { request } } }))
         opened = true
       } catch {
         onAbort()

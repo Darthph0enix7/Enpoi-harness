@@ -28,6 +28,8 @@ function foldToolCall(call) {
   return {
     tool: call.tool,
     status: call.status,
+    ...call.argumentChars === void 0 ? {} : { argumentChars: call.argumentChars },
+    ...call.resultChars === void 0 ? {} : { resultChars: call.resultChars },
     ...call.argumentPreview === void 0 ? {} : { argumentPreview: preview(call.argumentPreview) },
     ...call.resultPreview === void 0 ? {} : { resultPreview: preview(call.resultPreview) },
     ...call.error === void 0 ? {} : {
@@ -104,9 +106,13 @@ function foldDigest(digest) {
       mode: child.mode,
       quiet: child.quiet,
       status: child.status,
+      ...child.preset === void 0 ? {} : { preset: child.preset },
+      ...child.settledAt === void 0 ? {} : { settledAt: child.settledAt },
       ...child.queryPreview === void 0 ? {} : { queryPreview: preview(child.queryPreview) }
     })),
-    subagentCount: digest.subagentTree.length
+    subagentCount: digest.subagentTree.length,
+    ...digest.usage === void 0 ? {} : { usage: digest.usage },
+    ...digest.compaction === void 0 ? {} : { compaction: digest.compaction }
   };
 }
 function foldSnapshot(snapshot, includeBodies) {

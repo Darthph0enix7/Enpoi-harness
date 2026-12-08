@@ -56,6 +56,7 @@ import {
 import type { PeerEventRecord, PeerParticipant, PeerPendingAsk, PeerQuestionAnswer, PeerQuestionItem, PeerRepairHole, PeerWebSocket } from './peer-client.js'
 import type { PeerHandshakeValue, PeerInputReceiptKind, PeerPromptValue, PeerStopIntent } from './peer-client.js'
 import { PeerBridgeError, PeerClient } from './peer-client.js'
+import { registerPeerDebugTool } from './debug-tools.js'
 import { DEFAULT_SETTLE_QUIET_MS, isPeerSessionSettled, recordAssistantText, recordPromptRequestId, recordSourceKind, recordTerminal, recordTurn } from './follow.js'
 import type { DialablePairing, PairingDocument } from './pairings.js'
 import { callerPairings, defaultPairingsPath, describeCallerPairings, loadCallerPairing, readPairingDocument } from './pairings.js'
@@ -208,6 +209,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       ctx.logger?.warn?.(`enpoi-peer-bridge: ${message}`)
     }),
   }
+  registerPeerDebugTool(ctx, config, deps)
 
   ctx.tools.register({
     name: 'peer_status',
