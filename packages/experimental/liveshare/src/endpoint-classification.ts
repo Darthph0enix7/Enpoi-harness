@@ -285,6 +285,7 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'webSetup/validateProvider': 'owner-only',
   'workspace/moveSession': 'owner-only',
   // ── owner-only: device-to-device peer surface ─────────────────────────────────────
+  'connections.pairs/access': 'owner-only', // peer/device surface is never exposed to a share viewer
   'connections.pairs/accept': 'owner-only', // peer/device surface is never exposed to a share viewer
   'connections.pairs/advertise': 'owner-only', // peer/device surface is never exposed to a share viewer
   'connections.pairs/deny': 'owner-only', // peer/device surface is never exposed to a share viewer
