@@ -111,6 +111,7 @@ export {
   PeerService,
   currentPeerAuth,
   withPeerAuth,
+  readAuthorizationHeader,
   type AuthenticatedPeerContext,
   type Config,
   type PeerAuthContext,
@@ -207,5 +208,7 @@ export {
 } from './client.ts'
 export { HARNESS_VERSION } from './version.ts'
 export type * from './types.ts'
+export { PeerExecService, type PeerExecServiceDeps } from './remote-exec/service.ts'
+export type * from './remote-exec/types.ts'
 
 export { PeerService as default } from './host.ts'

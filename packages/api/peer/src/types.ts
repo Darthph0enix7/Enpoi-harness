@@ -16,6 +16,14 @@ import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { AskUserQuestionAnswer, AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import type { PeerExecPolicy } from './remote-exec/types.ts'
+
+/**
+ * Native remote-execution (`peer.exec.*`) wire types are re-exported through
+ * this public type subpath so the Typert generator can resolve every Remote
+ * boundary type from a non-wildcard package export.
+ */
+export type * from './remote-exec/types.ts'
 export type {
   ConnectionEndpoint,
   ConnectionTransport,
@@ -1285,6 +1293,11 @@ export interface PeerPairing {
   readonly create?: PeerCreateDefaults
   /** Optional worker policy bounding `job` scope, limits, MCP endpoints, and allowed tools. */
   readonly worker?: PeerWorkerPolicy
+  /**
+   * Native remote-execution policy (`peer.exec.*`): mode, workspace roots,
+   * deny list, tool allowlist, and ask forwarding. Absent means `ask`.
+   */
+  readonly exec?: PeerExecPolicy
   /** The session on `peer` this host calls; caller-role bookkeeping only. */
   readonly remoteSessionId?: SessionId
   /** Base URL of `peer`'s peer surface; caller-role addressing. */

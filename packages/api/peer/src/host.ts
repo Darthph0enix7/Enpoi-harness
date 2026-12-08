@@ -105,6 +105,7 @@ import {
 import { clampTokenCeiling } from './routing-policy.ts'
 import { HARNESS_VERSION } from './version.ts'
 import { PeerAskRegistry, summarizeApprovalArguments } from './registry.ts'
+import { PeerExecService } from './remote-exec/service.ts'
 import type { ConnectionsService } from './connections/service.ts'
 import type { SyncManifest, SyncPullRequest, SyncPullValue, SyncPushRequest, SyncPushValue, SyncResolution, SyncResolveValue } from './connections/sync/types.ts'
 import { BoundedFollow, FollowAdmission, followDefaults, untilAborted } from './follow.ts'
@@ -218,7 +219,13 @@ const peerAuthStorage = new AsyncLocalStorage<PeerAuthContext>()
 const authenticatedContextStorage = new AsyncLocalStorage<AuthenticatedPeerContext>()
 const STREAM_AUTHORIZATION_SYMBOL = Symbol.for('dsh.gateway.streamAuthorization')
 
-function readAuthorizationHeader(): string | undefined {
+/**
+ * Read the raw `Authorization` header bound to the current peer call, or
+ * `undefined` outside one. Exported so the native remote-exec service shares
+ * the exact credential context the session API establishes.
+ * @returns the raw header value, if bound.
+ */
+export function readAuthorizationHeader(): string | undefined {
   const peerStore = peerAuthStorage.getStore()
   if (peerStore !== undefined) return peerStore.authorization
   const candidate = (globalThis as Record<PropertyKey, unknown>)[STREAM_AUTHORIZATION_SYMBOL]
@@ -712,6 +719,12 @@ export class PeerService extends TypertRemoteService {
       parkTimeoutMs: this.resolved.askParkTimeoutMs,
     })
     this.registry.install()
+    // Native remote execution (Mode A) is a separate host surface that rides
+    // this plugin's fiber and shares the same pairing store and credential
+    // context. It is skipped if another mount already provided it.
+    if ((ctx as unknown as { get?: (key: string) => unknown }).get?.('peerExecService') === undefined) {
+      new PeerExecService(ctx, { pairings: this.pairings })
+    }
     ctx.effect(() => {
       const onConnectionRequest = (
         request: IncomingMessage,
