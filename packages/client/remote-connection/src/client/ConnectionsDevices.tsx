@@ -5,7 +5,7 @@
  * items that need a decision, the per-category directions, and the rarely used
  * switches under "Advanced". Pairing lives in one dialog behind "Pair".
  */
-import { useEffect, useRef, useState } from 'react'
+import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import {
   Button, IconChevronDownOutlineMedium, IconEllipsisOutlineMedium, IconPlusOutlineMedium, Input, Menu,
@@ -21,7 +21,7 @@ import type { ConnectionsSyncFace, ConnectionsSyncSetupStrategy, ConnectionsSync
 import type { ConnectionsLocaleKey } from './connections-locales.ts'
 import { ConnectionsCopyButton } from './ConnectionsCopyButton.tsx'
 import { QrPreview } from './QrPreview.tsx'
-import { activeTransport, countdown, pairOnline, shortFingerprint, transportKey, transportKeyOf } from './connections-ui.ts'
+import { activeTransport, countdown, errorText, pairOnline, shortFingerprint, transportKey, transportKeyOf } from './connections-ui.ts'
 import { useConnectionsClock } from './use-connections-clock.ts'
 import card from './ConnectionsPage.module.css'
 import css from './ConnectionsDevices.module.css'
@@ -61,6 +61,37 @@ const ATTENTION_PREVIEW = 5
 
 function isRunActive(phase: string | undefined): boolean {
   return phase !== undefined && !['idle', 'done', 'error', 'cancelled'].includes(phase)
+}
+
+/**
+ * Keep one device's render failure inside its own card. A bad field from the
+ * Host (an object where a string was expected, a missing array) shows an
+ * inline Retry instead of taking down the whole Connections page.
+ */
+class DeviceCardBoundary extends Component<{ t: T; children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false }
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true }
+  }
+
+  override componentDidCatch(error: Error, info: ErrorInfo): void {
+    console.error('connections: device card failed to render', error, info.componentStack)
+  }
+
+  override render(): ReactNode {
+    if (this.state.failed) {
+      return <li className={css.device}>
+        <div className={css.body}>
+          <p className={css.error} role="alert">{this.props.t('cardCrashed')}</p>
+          <Button variant="ghost" size="sm" onClick={() => { this.setState({ failed: false }) }}>
+            {this.props.t('retry')}
+          </Button>
+        </div>
+      </li>
+    }
+    return this.props.children
+  }
 }
 
 /** "just now" / "5 min ago" / "3 h ago" / "2 d ago". */
@@ -114,7 +145,7 @@ export function ConnectionsDevices(props: ConnectionsDevicesProps) {
   }, [pairsState.phase, pairsState.pairs, loadSync])
 
   const syncFor = (deviceId: string): ConnectionsSyncPair | undefined =>
-    sync.status?.pairs.find(pair => pair.deviceId === deviceId)
+    (sync.status?.pairs ?? []).find(pair => pair.deviceId === deviceId)
   const notice = pairsState.notice?.tone === 'error'
     ? pairsState.notice.text
     : sync.notice
@@ -138,20 +169,21 @@ export function ConnectionsDevices(props: ConnectionsDevicesProps) {
     {pairsState.phase === 'failed' && <p className={card.muted} role="status">{t('failed')}</p>}
     {pairsState.phase === 'ready' && pairsState.pairs.length === 0 && <p className={card.muted}>{t('devicesEmpty')}</p>}
 
-    {pairsState.pairs.length > 0 && <ul className={css.list}>
-      {pairsState.pairs.map(pair => <DeviceRow
-        key={pair.deviceId}
-        {...props}
-        pair={pair}
-        syncPair={syncFor(pair.deviceId)}
-        sync={sync}
-        now={now}
-        open={openId === pair.deviceId}
-        disabled={remoteOff}
-        onToggle={() => { setOpenId(current => current === pair.deviceId ? null : pair.deviceId) }}
-        onRename={() => { setRenaming(pair) }}
-        onRekey={() => { setRekeying(pair) }}
-      />)}
+    {(pairsState.pairs ?? []).length > 0 && <ul className={css.list}>
+      {(pairsState.pairs ?? []).map(pair => <DeviceCardBoundary key={pair.deviceId} t={t}>
+        <DeviceRow
+          {...props}
+          pair={pair}
+          syncPair={syncFor(pair.deviceId)}
+          sync={sync}
+          now={now}
+          open={openId === pair.deviceId}
+          disabled={remoteOff}
+          onToggle={() => { setOpenId(current => current === pair.deviceId ? null : pair.deviceId) }}
+          onRename={() => { setRenaming(pair) }}
+          onRekey={() => { setRekeying(pair) }}
+        />
+      </DeviceCardBoundary>)}
     </ul>}
 
     <PairSheet {...props} open={sheetOpen} state={pairsState} onClose={() => { setSheetOpen(false) }} />
@@ -181,8 +213,8 @@ function DeviceRow(props: RowProps) {
   const transport = activeTransport(pair)
   const run = syncPair?.runState
   const running = isRunActive(run?.phase) || syncPair?.setup?.phase === 'running'
-  const conflicts = sync.conflicts.filter(item => item.deviceId === pair.deviceId)
-  const pending = sync.pending.filter(item => item.deviceId === pair.deviceId)
+  const conflicts = (sync.conflicts ?? []).filter(item => item.deviceId === pair.deviceId)
+  const pending = (sync.pending ?? []).filter(item => item.deviceId === pair.deviceId)
   const attention = conflicts.length + pending.length
   const seen = pair.lastSeen === undefined ? t('neverSeen') : ago(t, pair.lastSeen, now)
   const meta = online
@@ -191,7 +223,8 @@ function DeviceRow(props: RowProps) {
   const compat = syncPair?.compat ?? pair.compat
   const release = syncPair?.peerRelease ?? pair.peerRelease
   const pausedCategories = Object.keys(syncPair?.categoryPause ?? {})
-    .map(category => t(CATEGORY_LABEL[category as ConnectionsSyncCategory]))
+    .filter((category): category is ConnectionsSyncCategory => category in CATEGORY_LABEL)
+    .map(category => t(CATEGORY_LABEL[category]))
   const compatLine = compat !== undefined && compat !== 'ok' && release !== undefined
     ? compat === 'incompatible'
       ? t('compatIncompatible', { device: pair.name, release })
@@ -232,7 +265,7 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
   const busy = sync.busy || disabled
   const showSetup = syncPair.setupNeeded === true && !skipSetup && setup?.phase !== 'running'
   return <div className={css.body}>
-    {!pairOnline(pair, now) && pair.lastError !== undefined && <p className={css.subtle}>{t('lastErrorLine', { error: pair.lastError })}</p>}
+    {!pairOnline(pair, now) && errorText(pair.lastError) !== '' && <p className={css.subtle}>{t('lastErrorLine', { error: errorText(pair.lastError) })}</p>}
 
     {showSetup && <SetupStep t={t} name={pair.name} busy={busy}
       onPick={(strategy) => { props.setup(pair.deviceId, strategy) }}
@@ -241,7 +274,7 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
       <span className={css.spinner} aria-hidden="true" />{t('setupRunning', { device: pair.name })}
     </p>}
     {setup?.peerPending === true && setup.phase !== 'running' && <p className={css.subtle}>{t('setupPeerPending', { device: pair.name })}</p>}
-    {setup?.phase === 'error' && setup.lastError !== undefined && <p className={css.error}>{setup.lastError}</p>}
+    {setup?.phase === 'error' && errorText(setup.lastError) !== '' && <p className={css.error} role="alert">{errorText(setup.lastError)}</p>}
 
     {!showSetup && <>
       <div className={css.syncLine} role="status" aria-live="polite">
@@ -250,8 +283,10 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
             <span className={css.spinner} aria-hidden="true" />
             <span className={css.syncText}>
               {t('syncRunningLine', {
-                what: run.category === undefined ? run.phase : t(CATEGORY_LABEL[run.category]),
-                index: String(run.index), total: String(run.total),
+                what: run.category === undefined || !(run.category in CATEGORY_LABEL)
+                  ? String(run.phase)
+                  : t(CATEGORY_LABEL[run.category]),
+                index: String(run.index ?? 0), total: String(run.total ?? 0),
               })}
             </span>
             <Button variant="ghost" size="sm" onClick={() => { props.cancel(pair.deviceId) }}>{t('syncCancel')}</Button>
@@ -259,7 +294,7 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
           : <>
             <span className={css.syncText}>
               {syncPair.lastSyncAt === undefined ? t('syncNever') : t('syncLastShort', { time: ago(t, syncPair.lastSyncAt, now) })}
-              {run?.phase === 'error' && run.lastError !== undefined && ` · ${run.lastError}`}
+              {run?.phase === 'error' && errorText(run.lastError) !== '' && ` · ${errorText(run.lastError)}`}
             </span>
             <Button variant="ghost" size="sm" disabled={busy} onClick={() => { props.syncNow(pair.deviceId) }}>{t('syncNow')}</Button>
           </>}
@@ -272,6 +307,7 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
         {CATEGORIES.map(category => <CategoryRow key={category} t={t} category={category} syncPair={syncPair}
           busy={busy} active={running && run?.category === category}
           review={conflicts.filter(item => item.category === category).length + pending.filter(item => item.category === category).length}
+          categoryError={run?.categoryErrors?.[category]}
           onMode={(mode) => { props.setMode(syncPair, category, mode) }} />)}
       </ul>
 
@@ -345,9 +381,12 @@ function Attention(props: AttentionProps) {
           aria-busy={working === key ? 'true' : undefined} onClick={run}>
           {working === key && <span className={css.spinner} aria-hidden="true" />}{label}
         </Button>
+        const label = row.item.category in CATEGORY_LABEL
+          ? t(CATEGORY_LABEL[row.item.category])
+          : String(row.item.category)
         const detail = row.kind === 'conflict'
-          ? `${t(CATEGORY_LABEL[row.item.category])} · ${row.item.summary ?? diffSummary(row.item) ?? t('conflictDiffers', { device: pair.name })}`
-          : `${t(CATEGORY_LABEL[row.item.category])} · ${t('deletedOn', { device: pair.name })}`
+          ? `${label} · ${errorText(row.item.summary) || diffSummary(row.item) || t('conflictDiffers', { device: pair.name })}`
+          : `${label} · ${t('deletedOn', { device: pair.name })}`
         return <li key={row.item.id} className={css.attentionRow} data-working={working === undefined ? undefined : 'true'}>
           <div className={css.attentionMain}>
             <span className={css.attentionName}>{row.item.itemId}</span>
@@ -383,8 +422,12 @@ function diffSummary(conflict: ConnectionsSyncConflict): string | undefined {
   const first = conflict.diff?.[0]
   if (first === undefined) return undefined
   const show = (value: unknown): string => {
-    const text = typeof value === 'string' ? value : JSON.stringify(value)
-    return text === undefined ? '—' : text.length > 40 ? `${text.slice(0, 37)}…` : text
+    let text: string
+    if (typeof value === 'string') text = value
+    else {
+      try { text = JSON.stringify(value) ?? '—' } catch { text = '—' }
+    }
+    return text.length > 40 ? `${text.slice(0, 37)}…` : text
   }
   const more = (conflict.diff?.length ?? 0) > 1 ? ` (+${String((conflict.diff?.length ?? 1) - 1)})` : ''
   return `${first.path}: ${show(first.mine)} ↔ ${show(first.theirs)}${more}`
@@ -400,8 +443,8 @@ function BulkMode({ t, pair, busy, onMode }: {
   busy: boolean
   onMode: (mode: ConnectionsSyncMode) => void
 }) {
-  const first = pair.modes[CATEGORIES[0] as ConnectionsSyncCategory]
-  const allSame = CATEGORIES.every(category => pair.modes[category] === first)
+  const first = pair.modes?.[CATEGORIES[0] as ConnectionsSyncCategory] ?? 'off'
+  const allSame = CATEGORIES.every(category => (pair.modes?.[category] ?? 'off') === first)
   return <div className={css.bulk}>
     <label className={css.bulkLabel} htmlFor={`bulk-${pair.deviceId}`}>{t('syncAllCategories')}</label>
     <select id={`bulk-${pair.deviceId}`} className={css.select} value={allSame ? first : ''} disabled={busy}
@@ -413,22 +456,24 @@ function BulkMode({ t, pair, busy, onMode }: {
 }
 
 /** One category: label, compact direction select, and a short status. */
-function CategoryRow({ t, category, syncPair, busy, active, review, onMode }: {
+function CategoryRow({ t, category, syncPair, busy, active, review, categoryError, onMode }: {
   t: T
   category: ConnectionsSyncCategory
   syncPair: ConnectionsSyncPair
   busy: boolean
   active: boolean
   review: number
+  categoryError?: string | undefined
   onMode: (mode: ConnectionsSyncMode) => void
 }) {
-  const mode = syncPair.modes[category]
-  const peer = syncPair.peerModes[category] ?? 'off'
-  const flow = syncPair.effective[category] ?? 'off'
+  const mode = syncPair.modes?.[category] ?? 'off'
+  const peer = syncPair.peerModes?.[category] ?? 'off'
+  const flow = syncPair.effective?.[category] ?? 'off'
   const paused = syncPair.categoryPause?.[category]
   let status: string
   let tone: 'plain' | 'warn' | 'muted' = 'muted'
-  if (paused !== undefined) { status = paused; tone = 'warn' }
+  if (categoryError !== undefined && categoryError !== '') { status = categoryError; tone = 'warn' }
+  else if (paused !== undefined) { status = paused; tone = 'warn' }
   else if (review > 0) { status = t('attentionCount', { count: String(review) }); tone = 'warn' }
   else if (mode === 'off') status = ''
   else if (flow.startsWith('blocked:')) { status = t(FLOW_LABEL[flow]); tone = 'warn' }

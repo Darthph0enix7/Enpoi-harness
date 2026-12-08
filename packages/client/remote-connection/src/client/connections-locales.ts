@@ -142,6 +142,8 @@ export const en = {
   cancelWaiting: 'Stop waiting',
   applying: 'Applying…',
   conflictDecidedApplying: 'Decided on {device} — applying…',
+  cardCrashed: 'Something went wrong showing this device.',
+  retry: 'Retry',
 }
 
 /** Key authority for the panel. */

@@ -87,6 +87,29 @@ export function maskUrl(raw: string): string {
   }
 }
 
+/**
+ * Render any server-supplied error as a string. A Host that serializes a thrown
+ * error object (a FileLockError, for example) would otherwise reach a React
+ * child and crash the render with "Objects are not valid as a React child".
+ */
+export function errorText(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (typeof value === 'object') {
+    const record = value as { message?: unknown; code?: unknown }
+    if (typeof record.message === 'string') {
+      return typeof record.code === 'string' ? `${record.code}: ${record.message}` : record.message
+    }
+    try {
+      return JSON.stringify(value)
+    } catch {
+      return 'unknown error'
+    }
+  }
+  return String(value)
+}
+
 /** Short, human-scannable fingerprint: the first 12 significant characters. */
 export function shortFingerprint(fingerprint: string): string {
   const compact = fingerprint.replace(/[^0-9a-zA-Z]/gu, '')
