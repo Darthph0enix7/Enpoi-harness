@@ -51,6 +51,8 @@ Usage:
   dsh connections remove <deviceId>      revoke one device locally
   dsh connections rename <deviceId> <name>
   dsh connections rekey <deviceId>       rotate the shared key
+  dsh connections access <device> full|answer-only
+                                          what this device exposes to that device's agents
   dsh connections sync status            flow matrix, progress, conflicts, pending
   dsh connections sync progress [deviceId]  live run phase for a pair (running Host)
   dsh connections sync now [deviceId]    pull then push (running Host)
@@ -435,6 +437,18 @@ export async function runConnections(argv: readonly string[]): Promise<number> {
             )
           }
         }
+      }
+      case 'access': {
+        const [device, access] = rest
+        if (device === undefined || (access !== 'full' && access !== 'answer-only')) {
+          throw new Error('access needs <device> full|answer-only')
+        }
+        const match = local.listPairs().find(pair =>
+          pair.deviceId === device || pair.alias === device || pair.name === device)
+        if (match === undefined) throw new Error(`no paired device matches ${JSON.stringify(device)}`)
+        await local.setPairExposure(match.deviceId, access === 'full' ? 'debug' : 'answer-only')
+        out.write(`Agent access for ${match.name} [${match.alias}] set to ${access}.\n`)
+        return 0
       }
       case 'sync': {
         const [action = 'status', ...syncRest] = rest

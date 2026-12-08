@@ -220,6 +220,8 @@ export interface ConnectionsPair {
   readonly peerRelease?: string
   /** Compatibility verdict from the peer's descriptor. */
   readonly compat?: 'ok' | 'degraded' | 'incompatible'
+  /** What this pair exposes to the peer's agents. */
+  readonly exposure?: 'debug' | 'answer-only'
 }
 
 /** One join request awaiting confirmation. */
@@ -263,6 +265,8 @@ export interface ConnectionsPairsFace {
   remove: (deviceId: string) => void
   rename: (deviceId: string, name: string) => void
   rekey: (deviceId: string) => void
+  /** Set this pair's agent access: `full` = debug, `answer-only` narrows it. */
+  setAccess: (deviceId: string, access: 'full' | 'answer-only') => void
   dismiss: () => void
   /** Tell the global pending toast whether the inline banner is on screen. */
   setPageVisible: (visible: boolean) => void
@@ -301,6 +305,7 @@ export class ConnectionsPairsController {
       remove: (deviceId) => { void this.removeNow(deviceId) },
       rename: (deviceId, name) => { void this.renameNow(deviceId, name) },
       rekey: (deviceId) => { void this.rekeyNow(deviceId) },
+      setAccess: (deviceId, access) => { void this.setAccessNow(deviceId, access) },
       dismiss: () => { this.store.update((state) => { state.notice = null }) },
       setPageVisible: (visible) => { this.store.update((state) => { state.pageVisible = visible }) },
       cancelJoin: () => { this.store.update((state) => { state.joining = null }) },
@@ -353,6 +358,16 @@ export class ConnectionsPairsController {
       this.setNotice('Device renamed.', 'success')
       await this.refresh()
     })
+  }
+
+  private async setAccessNow(deviceId: string, access: 'full' | 'answer-only'): Promise<void> {
+    try {
+      await this.call('connections.pairs/access', { deviceId, access })
+      this.setNotice(access === 'full' ? 'Agent access set to full (debug).' : 'Agent access set to answer only.', 'success')
+      await this.load()
+    } catch (error) {
+      this.setNotice(error instanceof Error ? error.message : String(error), 'error')
+    }
   }
 
   private async rekeyNow(deviceId: string): Promise<void> {

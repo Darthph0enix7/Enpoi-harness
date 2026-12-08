@@ -178,6 +178,8 @@ export interface HostPairedDevice {
   /** Transport the Host's last outbound call actually used. */
   readonly activeTransport?: { readonly url: string; readonly kind: HostConnectionEndpoint['kind']; readonly at: number }
   readonly createdAt: number
+  /** What this pair exposes to the peer's agents. */
+  readonly exposure?: 'debug' | 'answer-only'
 }
 
 /** One join request awaiting local confirmation. */
@@ -240,6 +242,11 @@ export async function renamePairedDevice(deviceId: string, name: string): Promis
 /** Rotate one pair's shared key. */
 export async function rekeyPairedDevice(deviceId: string): Promise<void> {
   await hostRpc('connections.pairs/rekey', { deviceId })
+}
+
+/** Set one pair's agent access (`full` exposes debug, `answer-only` narrows). */
+export async function setPairedDeviceAccess(deviceId: string, access: 'full' | 'answer-only'): Promise<void> {
+  await hostRpc('connections.pairs/access', { deviceId, access })
 }
 
 // ── connections/sync.* ───────────────────────────────────────────────────

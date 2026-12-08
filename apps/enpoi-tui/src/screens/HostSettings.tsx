@@ -68,6 +68,7 @@ import {
   removePairedDevice,
   renamePairedDevice,
   rekeyPairedDevice,
+  setPairedDeviceAccess,
   recordField,
   setCapabilityOverride,
   setCapabilityToggle,
@@ -1148,7 +1149,7 @@ export function HostSettings({
       rows.push({
         id: `conn-pair:${pair.deviceId}`,
         label: pair.name,
-        detail: `${online ? CONNECTIONS_CATALOG.online : CONNECTIONS_CATALOG.offline} · ${transport} · fp=${shortFingerprint(pair.fingerprint)} · ${pair.lastSeen === undefined ? 'never seen' : new Date(pair.lastSeen).toLocaleString()}${endpointStatus === '' ? '' : ` · ${endpointStatus}`}`,
+        detail: `${online ? CONNECTIONS_CATALOG.online : CONNECTIONS_CATALOG.offline} · ${transport} · access=${pair.exposure === 'answer-only' ? 'answer-only' : 'full'} · fp=${shortFingerprint(pair.fingerprint)} · ${pair.lastSeen === undefined ? 'never seen' : new Date(pair.lastSeen).toLocaleString()}${endpointStatus === '' ? '' : ` · ${endpointStatus}`}`,
         tone: online ? 'success' as const : 'subtle' as const,
         activate: () => {
           ask(`Remove ${pair.name}?`, () => {
@@ -1406,6 +1407,16 @@ export function HostSettings({
             run('connections-rename', async () => { await renamePairedDevice(pair.deviceId, value.trim()) })
           },
         })
+      }
+      return
+    }
+    if (page === 'connections' && input === 'a' && selected !== undefined && selected.id.startsWith('conn-pair:')) {
+      const deviceId = selected.id.slice('conn-pair:'.length)
+      const pair = data?.pairings?.pairs.find(entry => entry.deviceId === deviceId)
+      if (pair !== undefined) {
+        const next = pair.exposure === 'answer-only' ? 'full' : 'answer-only'
+        run('connections-access', async () => { await setPairedDeviceAccess(pair.deviceId, next) })
+        setNotice({ text: `${pair.name}: agent access ${next}.`, tone: 'success' })
       }
       return
     }

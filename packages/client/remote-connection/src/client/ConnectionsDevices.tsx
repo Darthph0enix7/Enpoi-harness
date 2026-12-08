@@ -328,6 +328,16 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
             onChange={(value) => { props.setAutoApply(syncPair, value) }} />
           <SwitchRow label={t('syncAskEdits')} hint={t('syncAskEditsHint')} checked={syncPair.askOnSimultaneousEdits} disabled={busy}
             onChange={(value) => { props.setAskEdits(syncPair, value) }} />
+          <div className={css.accessRow}>
+            <span className={css.switchLabel}>{t('agentAccess')}</span>
+            <span className={css.accessActions}>
+              <Button variant={pair.exposure === 'debug' ? 'primary' : 'ghost'} size="sm" disabled={busy}
+                onClick={() => { props.setAccess(pair.deviceId, 'full') }}>{t('agentAccessFull')}</Button>
+              <Button variant={pair.exposure === 'answer-only' ? 'primary' : 'ghost'} size="sm" disabled={busy}
+                onClick={() => { props.setAccess(pair.deviceId, 'answer-only') }}>{t('agentAccessAnswer')}</Button>
+            </span>
+            <span className={css.accessHint}>{t('agentAccessHint')}</span>
+          </div>
           <Activity t={t} deviceId={pair.deviceId} undo={props.undo}
             entries={(sync.log ?? []).filter(entry => entry.pairId === undefined || entry.pairId === pair.deviceId)} />
         </div>

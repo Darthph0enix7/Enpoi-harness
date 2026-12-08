@@ -132,6 +132,8 @@ export interface ConnectionsPairView {
   readonly activeTransport?: ConnectionTransport
   readonly createdAt: number
   readonly rekeyedAt?: number
+  /** What this pair exposes to the peer's agents: `debug` full or `answer-only`. */
+  readonly exposure?: 'debug' | 'answer-only'
   /** The peer's release string (display only), when it advertised one. */
   readonly peerRelease?: string
   /** Compatibility verdict from the peer's last descriptor (assumed ok for legacy). */
