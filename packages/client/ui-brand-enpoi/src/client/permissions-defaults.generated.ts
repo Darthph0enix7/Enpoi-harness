@@ -20,7 +20,7 @@
 
 export const HOST_DEFAULTS_DIGEST = 'd6d357f94d276720f7d775a09edeb9215f585bbbd9f5384d1c69e2b6abe799ae'
 
-export const MIRROR_SOURCE_DIGEST = '2f98c9b86fe5af2204555b8c6ae744975626dbdc5f6fc41e25c1a96eb14df3a2'
+export const MIRROR_SOURCE_DIGEST = '07cf89d750be20332361e299272cbcadb9060932ed7c3902229f88807db3c77d'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -222,9 +222,9 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
   Object.freeze({
     id: 'peer',
     label: 'Peer interconnect',
-    purpose: 'cross-device peer sessions: status, models, switch, ask, answer, cancel',
+    purpose: 'cross-device peer sessions, dispatch, and native execution: status, discovery, asks, files, commands',
     mode: 'on-demand',
-    members: Object.freeze(['peer_status', 'peer_sessions', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel']),
+    members: Object.freeze(['peer_status', 'peer_sessions', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_result', 'peer_settings_get', 'peer_settings_set', 'peer_providers', 'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
@@ -233,7 +233,7 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     label: 'Debug & observability',
     purpose: 'session log, event trace, and diagnostics inspection',
     mode: 'on-demand',
-    members: Object.freeze(['diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace']),
+    members: Object.freeze(['diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace', 'peer_debug']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
@@ -270,7 +270,7 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
 ])
 
 /** Tools blocked by the read-only session execution veto (`READ_ONLY_VETO_TOOLS`). */
-export const READ_ONLY_VETO_TOOLS: readonly string[] = Object.freeze(['bash', 'edit', 'write', 'str_replace_editor', 'peer_switch_model', 'peer_ask', 'peer_answer', 'peer_cancel'])
+export const READ_ONLY_VETO_TOOLS: readonly string[] = Object.freeze(['bash', 'edit', 'write', 'str_replace_editor', 'peer_switch_model', 'peer_ask', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_settings_set', 'peer_exec', 'peer_fs_write'])
 
 /** Tools the shipped seat guard denies per seat (`SHIPPED_SEAT_TOOL_DENY`). */
 export const SHIPPED_SEAT_TOOL_DENY: Readonly<Record<string, readonly string[]>> = Object.freeze({
@@ -285,10 +285,23 @@ export const SHIPPED_SEAT_TOOL_POLICY: Readonly<Record<string, Readonly<Record<s
     'peer_ask': 'allow',
     'peer_asks': 'allow',
     'peer_cancel': 'allow',
+    'peer_debug': 'allow',
+    'peer_dispatch': 'allow',
+    'peer_exec': 'allow',
+    'peer_fs_grep': 'allow',
+    'peer_fs_list': 'allow',
+    'peer_fs_read': 'allow',
+    'peer_fs_stat': 'allow',
+    'peer_fs_write': 'allow',
     'peer_models': 'allow',
+    'peer_providers': 'allow',
+    'peer_result': 'allow',
     'peer_sessions': 'allow',
+    'peer_settings_get': 'allow',
+    'peer_settings_set': 'allow',
     'peer_status': 'allow',
     'peer_switch_model': 'allow',
+    'peer_sysinfo': 'allow',
   }),
 })
 

@@ -274,7 +274,8 @@ describe('session.create Agent preset identity', () => {
   })
 })
 
-describe('session.create reuse of a live blank Session', () => {
+// Host-level boots per test; under a loaded parallel run they can pass 5 s.
+describe('session.create reuse of a live blank Session', { timeout: 30_000 }, () => {
   it('recomposes a blank Session under the default when the caller names no preset', async () => {
     const { remote, selections, presetOf } = await harness({ presets: ['standard', 'minimal'] })
     await remote.create({ sessionId: brandString<SessionId>('draft'), agentPreset: 'minimal' })

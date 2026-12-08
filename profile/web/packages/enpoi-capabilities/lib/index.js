@@ -1361,7 +1361,11 @@ var init_policy = __esm({
       "peer_switch_model",
       "peer_ask",
       "peer_answer",
-      "peer_cancel"
+      "peer_cancel",
+      "peer_dispatch",
+      "peer_settings_set",
+      "peer_exec",
+      "peer_fs_write"
     ]);
     MUTATION_TOOLS = new Set(READ_ONLY_VETO_TOOLS);
     FULL_ACCESS_ASK_REASON = "approved by the session's Full access mode";
@@ -1400,7 +1404,23 @@ var init_policy = __esm({
         peer_ask: "allow",
         peer_asks: "allow",
         peer_answer: "allow",
-        peer_cancel: "allow"
+        peer_cancel: "allow",
+        // Dispatch/result, settings, debug and native execution: the TARGET host
+        // independently enforces its pair policy (exec off/ask/allow, settings
+        // allowed/refused, debug exposure), so the caller seat does not card too.
+        peer_dispatch: "allow",
+        peer_result: "allow",
+        peer_settings_get: "allow",
+        peer_settings_set: "allow",
+        peer_providers: "allow",
+        peer_debug: "allow",
+        peer_exec: "allow",
+        peer_fs_read: "allow",
+        peer_fs_write: "allow",
+        peer_fs_list: "allow",
+        peer_fs_stat: "allow",
+        peer_fs_grep: "allow",
+        peer_sysinfo: "allow"
       })
     });
     SHIPPED_TOOL_DEFAULTS = {

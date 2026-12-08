@@ -86,6 +86,10 @@ export const READ_ONLY_VETO_TOOLS: readonly string[] = Object.freeze([
   'peer_ask',
   'peer_answer',
   'peer_cancel',
+  'peer_dispatch',
+  'peer_settings_set',
+  'peer_exec',
+  'peer_fs_write',
 ])
 
 /** Tools treated as mutations for the read-only session veto. */
@@ -211,6 +215,22 @@ export const SHIPPED_SEAT_TOOL_POLICY: Readonly<Record<string, Readonly<Record<s
     peer_asks: 'allow',
     peer_answer: 'allow',
     peer_cancel: 'allow',
+    // Dispatch/result, settings, debug and native execution: the TARGET host
+    // independently enforces its pair policy (exec off/ask/allow, settings
+    // allowed/refused, debug exposure), so the caller seat does not card too.
+    peer_dispatch: 'allow',
+    peer_result: 'allow',
+    peer_settings_get: 'allow',
+    peer_settings_set: 'allow',
+    peer_providers: 'allow',
+    peer_debug: 'allow',
+    peer_exec: 'allow',
+    peer_fs_read: 'allow',
+    peer_fs_write: 'allow',
+    peer_fs_list: 'allow',
+    peer_fs_stat: 'allow',
+    peer_fs_grep: 'allow',
+    peer_sysinfo: 'allow',
   }),
 })
 

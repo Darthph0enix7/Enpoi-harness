@@ -336,6 +336,8 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'peer/selectModel': 'owner-only', // peer/device surface is never exposed to a share viewer
   'peer/sessions': 'owner-only', // peer/device surface is never exposed to a share viewer
   'peer/share': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/settingsGet': 'owner-only', // peer/device surface is never exposed to a share viewer
+  'peer/settingsSet': 'owner-only', // peer/device surface is never exposed to a share viewer
   'peer/state': 'owner-only', // peer/device surface is never exposed to a share viewer
   'peer/syncManifest': 'owner-only', // peer/device surface is never exposed to a share viewer
   'peer/syncPull': 'owner-only', // peer/device surface is never exposed to a share viewer

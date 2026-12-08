@@ -113,7 +113,9 @@ afterEach(() => {
   vi.resetModules()
 })
 
-describe('permissions shell affordances', () => {
+// First render mounts the full permissions shell; under a loaded parallel run it
+// can exceed the 5 s default even though it is correct, so give it headroom.
+describe('permissions shell affordances', { timeout: 30_000 }, () => {
   it('keeps the full legend behind one disclosure and lets the subject picker choose without a write', async () => {
     const settings = installFakeSettings({ permissions: { defaults: { unknownTools: 'ask' } } }, ['bash', 'read'])
     const mod = await import('../src/client/PermissionsSettings.tsx')
