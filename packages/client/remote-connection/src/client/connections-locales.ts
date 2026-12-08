@@ -125,6 +125,8 @@ export const en = {
   syncGrantsToggleShort: 'Include standing permissions',
   syncGrantsHint: 'Always-allow rules. Each one still needs approval on the receiving device.',
   syncAutoApplyHint: 'Off: deletions from the other device wait here for your decision.',
+  syncAskEdits: 'Ask me on simultaneous edits',
+  syncAskEditsHint: 'Off: the last edit wins and appears in Activity with Undo.',
   setupTag: 'Set up sync',
   setupNeeded: 'Set up sync with {device}',
   setupBody: 'Choose where to start. Keys and permissions stay off; you can change every category afterwards.',
@@ -151,6 +153,8 @@ export type ConnectionsLocaleKey = keyof typeof en
 
 export const zh: Record<ConnectionsLocaleKey, string> = {
   ...en,
+  syncAskEdits: '同时编辑时询问我',
+  syncAskEditsHint: '关闭时：以最后一次编辑为准，并在活动中提供撤销。',
   syncLoading: '正在加载同步状态…',
   syncFailed: '无法加载同步状态。',
   syncKeysWarning: '警告：密钥只使用配对密钥嵌套加密。OAuth/轮换凭据可能在一台设备刷新并导致另一台退出登录。',
@@ -222,6 +226,8 @@ export const zh: Record<ConnectionsLocaleKey, string> = {
 
 export const ja: Record<ConnectionsLocaleKey, string> = {
   ...en,
+  syncAskEdits: '同時編集時に確認する',
+  syncAskEditsHint: 'オフ：最後の編集が優先され、アクティビティに元に戻す付きで表示されます。',
   syncLoading: '同期状態を読み込み中…',
   syncFailed: '同期状態を読み込めませんでした。',
   syncKeysWarning: '警告: キーはペアキーで入れ子暗号化されてのみ移動します。OAuth/ローテーション資格情報は一方で更新され、他方のログアウトを招くことがあります。',
@@ -271,6 +277,8 @@ export const ja: Record<ConnectionsLocaleKey, string> = {
 
 export const es: Record<ConnectionsLocaleKey, string> = {
   ...en,
+  syncAskEdits: 'Preguntarme en ediciones simultáneas',
+  syncAskEditsHint: 'Desactivado: gana la última edición y aparece en Actividad con Deshacer.',
   syncLoading: 'Cargando estado de sincronización…',
   syncFailed: 'No se pudo cargar el estado de sincronización.',
   syncKeysWarning: 'Aviso: las claves solo viajan cifradas de forma anidada con la clave del par. Las credenciales OAuth/rotativas pueden refrescarse en un dispositivo y cerrar sesión en el otro.',
@@ -320,6 +328,8 @@ export const es: Record<ConnectionsLocaleKey, string> = {
 
 export const fr: Record<ConnectionsLocaleKey, string> = {
   ...en,
+  syncAskEdits: 'Me demander lors d’éditions simultanées',
+  syncAskEditsHint: 'Désactivé : la dernière édition l’emporte et apparaît dans l’activité avec Annuler.',
   syncLoading: 'Chargement de l’état de synchronisation…',
   syncFailed: 'Impossible de charger l’état de synchronisation.',
   syncKeysWarning: 'Attention : les clés ne voyagent que chiffrées de façon imbriquée avec la clé de paire. Les identifiants OAuth/rotatifs peuvent se rafraîchir sur un appareil et déconnecter l’autre.',
@@ -369,6 +379,8 @@ export const fr: Record<ConnectionsLocaleKey, string> = {
 
 export const de: Record<ConnectionsLocaleKey, string> = {
   ...en,
+  syncAskEdits: 'Bei gleichzeitigen Änderungen fragen',
+  syncAskEditsHint: 'Aus: Die letzte Änderung gewinnt und erscheint mit Rückgängig im Verlauf.',
   syncLoading: 'Synchronisierungsstatus wird geladen…',
   syncFailed: 'Synchronisierungsstatus konnte nicht geladen werden.',
   syncKeysWarning: 'Warnung: Schlüssel reisen nur verschachtelt mit dem Pair-Schlüssel verschlüsselt. OAuth/rotierende Anmeldedaten können auf einem Gerät erneuert werden und das andere abmelden.',
@@ -418,6 +430,8 @@ export const de: Record<ConnectionsLocaleKey, string> = {
 
 export const ru: Record<ConnectionsLocaleKey, string> = {
   ...en,
+  syncAskEdits: 'Спрашивать при одновременных изменениях',
+  syncAskEditsHint: 'Выкл.: побеждает последнее изменение, оно появляется в журнале с отменой.',
   syncLoading: 'Загрузка состояния синхронизации…',
   syncFailed: 'Не удалось загрузить состояние синхронизации.',
   syncKeysWarning: 'Внимание: ключи передаются только вложенно зашифрованными ключом пары. Учётные данные OAuth/ротации могут обновиться на одном устройстве и разлогинить другое.',
@@ -467,6 +481,8 @@ export const ru: Record<ConnectionsLocaleKey, string> = {
 
 export const pt: Record<ConnectionsLocaleKey, string> = {
   ...en,
+  syncAskEdits: 'Perguntar em edições simultâneas',
+  syncAskEditsHint: 'Desativado: a última edição vence e aparece na atividade com Desfazer.',
   syncLoading: 'Carregando estado de sincronização…',
   syncFailed: 'Não foi possível carregar o estado de sincronização.',
   syncKeysWarning: 'Aviso: as chaves só viajam cifradas de forma aninhada com a chave do par. Credenciais OAuth/rotativas podem renovar em um dispositivo e desconectar o outro.',

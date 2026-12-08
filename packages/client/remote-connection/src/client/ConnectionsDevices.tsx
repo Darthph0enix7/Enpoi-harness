@@ -320,6 +320,8 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
             onChange={(value) => { props.setGrants(syncPair, value) }} />
           <SwitchRow label={t('syncAutoApply')} hint={t('syncAutoApplyHint')} checked={syncPair.autoApplyDeletions} disabled={busy}
             onChange={(value) => { props.setAutoApply(syncPair, value) }} />
+          <SwitchRow label={t('syncAskEdits')} hint={t('syncAskEditsHint')} checked={syncPair.askOnSimultaneousEdits} disabled={busy}
+            onChange={(value) => { props.setAskEdits(syncPair, value) }} />
           <Activity t={t} deviceId={pair.deviceId} undo={props.undo}
             entries={(sync.log ?? []).filter(entry => entry.pairId === undefined || entry.pairId === pair.deviceId)} />
         </div>

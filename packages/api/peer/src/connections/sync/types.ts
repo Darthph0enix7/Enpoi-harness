@@ -175,6 +175,12 @@ export interface SyncManifest {
   readonly categories: readonly SyncManifestCategory[]
   /** The sender's compatibility descriptor; absent on legacy peers. */
   readonly compat?: SyncCompatDescriptor
+  /**
+   * The sender still has to run a first-sync baseline direction. While true a
+   * non-winner must not pull ordinary values from it (they may predate the
+   * baseline), so an opposite/simultaneous setup cannot adopt a stale value.
+   */
+  readonly setupPending?: boolean
 }
 
 /** One item crossing the wire (values omitted for keys; see `sealed`). */
@@ -183,6 +189,8 @@ export interface SyncWireItem {
   readonly hash: string
   readonly vector: VersionVector
   readonly deleted?: boolean
+  /** Epoch milliseconds of the device's last *user* edit to this item. */
+  readonly editedAt?: number
   /** Plain JSON value; omitted for key material. */
   readonly value?: SyncJson
   /** Nested AEAD of the value under the pair key (key material only). */
@@ -400,6 +408,12 @@ export interface SyncPairState {
   withGrants?: boolean
   /** Apply peer deletions without an explicit Apply; default false. */
   autoApplyDeletions?: boolean
+  /**
+   * Block on a genuinely simultaneous edit (both devices changed the same item
+   * to different values within the concurrency window). Default false: the last
+   * edit wins and the change is recorded as an undoable activity row.
+   */
+  askOnSimultaneousEdits?: boolean
   /** Peer mode per category from the last manifest this device saw. */
   peerModes?: Record<SyncCategoryId, SyncMode>
   /** Epoch milliseconds of the last peer manifest. */
@@ -512,6 +526,8 @@ export interface SyncPairStatus {
   readonly withKeys: boolean
   readonly withGrants: boolean
   readonly autoApplyDeletions: boolean
+  /** Ask the operator to review a genuinely simultaneous edit; default false. */
+  readonly askOnSimultaneousEdits: boolean
   readonly pins: readonly string[]
   readonly conflicts: number
   readonly pending: number

@@ -182,6 +182,11 @@ export interface SyncEngineDeps {
   readonly autoStart?: boolean
   /** Overall deadline for one pair's run; default 2 minutes. */
   readonly runDeadlineMs?: number
+  /**
+   * Two edits of the same item count as "simultaneous" when their user-edit
+   * stamps are within this many milliseconds. Default 60 s.
+   */
+  readonly simultaneousEditWindowMs?: number
   /** Roots scanned for the skills category; defaults to `$DSH_HOME/skills` when omitted. */
   readonly skills?: SkillRoots
   /** Receiver root for an applied skill tree; defaults to `$DSH_HOME/skills`. */
@@ -264,6 +269,9 @@ const KEEP_BOTH_CATEGORIES: ReadonlySet<SyncCategoryId> = new Set(['providers', 
  */
 const LOCAL_EDIT_GRACE_MS = 8_000
 
+/** Default window under which two edits count as simultaneous. */
+const DEFAULT_SIMULTANEOUS_WINDOW_MS = 60_000
+
 /**
  * Per-device settings state that must never travel. This is the single,
  * data-driven exclusion list for the `settings` category: UI bookkeeping
@@ -325,6 +333,7 @@ export class ConnectionsSyncEngine {
   private readonly debounceMs: number
   private readonly pullMs: number
   private readonly deadlineMs: number
+  private readonly editWindowMs: number
   private readonly logSink: ((level: SyncLogEntry['level'], message: string) => void) | undefined
   private readonly progressSink: ((run: SyncRunState) => void) | undefined
   private readonly transport: DeviceTransport
@@ -357,6 +366,7 @@ export class ConnectionsSyncEngine {
     this.debounceMs = deps.pushDebounceMs ?? 1_500
     this.pullMs = deps.pullIntervalMs ?? 5 * 60_000
     this.deadlineMs = deps.runDeadlineMs ?? 2 * 60_000
+    this.editWindowMs = deps.simultaneousEditWindowMs ?? DEFAULT_SIMULTANEOUS_WINDOW_MS
     this.logSink = deps.log
     this.progressSink = deps.onProgress
     this.transport = deps.transport ?? new DeviceTransport({
@@ -577,6 +587,7 @@ export class ConnectionsSyncEngine {
         withKeys: state.withKeys,
         withGrants: state.withGrants === true,
         autoApplyDeletions: state.autoApplyDeletions === true,
+        askOnSimultaneousEdits: state.askOnSimultaneousEdits === true,
         pins: pinKeys,
         conflicts: state.conflicts.length,
         pending: state.pending.length,
@@ -650,6 +661,22 @@ export class ConnectionsSyncEngine {
       state.autoApplyDeletions = enabled
       this.log(document, 'warn', `${enabled ? 'enabled' : 'disabled'} automatic deletions for ${deviceId}`, { pairId: deviceId, action: 'scan' })
     })
+  }
+
+  /**
+   * Opt in/out of blocking on a genuinely simultaneous edit. Default off: the
+   * last edit wins silently and is recorded as an undoable activity row.
+   * @param deviceId - the paired device.
+   * @param enabled - true to ask the operator on simultaneous edits.
+   */
+  async setAskOnSimultaneousEdits(deviceId: string, enabled: boolean): Promise<void> {
+    await this.state.transact((document) => {
+      const state = ensurePair(document, deviceId)
+      state.askOnSimultaneousEdits = enabled
+      this.log(document, 'warn', `${enabled ? 'enabled' : 'disabled'} ask-on-simultaneous for ${deviceId}`, { pairId: deviceId, action: 'scan' })
+    })
+    // Turning the ask off auto-resolves any blocking rows it was holding.
+    if (!enabled) await this.autoResolveConflicts(deviceId)
   }
 
   /** Pin one item locally ("this device only"). */
@@ -1431,6 +1458,10 @@ export class ConnectionsSyncEngine {
     // still finishing: this call is queued behind it and must run.
     this.beginRun(deviceId)
     try {
+      // Existing blocking rows (including legacy first-contact and both-edited
+      // rows) are settled under the current rules before anything else, so a
+      // load never leaves the operator a decision this release would not ask.
+      await this.autoResolveConflicts(deviceId)
       // Deliver any decision made while the peer was offline before pulling:
       // the peer then never sees the stale conflict at all.
       await this.flushResolutions(deviceId).catch(() => {})
@@ -1504,7 +1535,12 @@ export class ConnectionsSyncEngine {
       }
       categories.push({ category, mode: state.modes[category], items })
     }
-    return { deviceId: document.deviceId, categories, compat: localCompatDescriptor() }
+    return {
+      deviceId: document.deviceId,
+      categories,
+      compat: localCompatDescriptor(),
+      ...state.setupPending === undefined && state.setupComplete === true ? {} : { setupPending: state.setupPending !== undefined },
+    }
   }
 
   /** Serve `syncPull`: values for requested ids, encrypted for key material. */
@@ -1538,18 +1574,22 @@ export class ConnectionsSyncEngine {
       const meta = state.items[key]
       if (meta === undefined) continue
       if (meta.deleted === true) {
-        items.push({ id, hash: meta.hash, vector: meta.vector, deleted: true })
+        items.push({
+          id, hash: meta.hash, vector: meta.vector, deleted: true,
+          ...meta.editedAt === undefined ? {} : { editedAt: meta.editedAt },
+        })
         continue
       }
       const value = await this.readValue(category, id, state)
       if (value === undefined) continue
+      const edited = meta.editedAt === undefined ? {} : { editedAt: meta.editedAt }
       if (category === 'provider-keys') {
         const sealed = this.sealValue(
           secret.sealKey, category, id, encodeForPeer(category, asJson(value), peerVersion),
         )
-        items.push({ id, hash: meta.hash, vector: meta.vector, sealed })
+        items.push({ id, hash: meta.hash, vector: meta.vector, sealed, ...edited })
       } else {
-        items.push({ id, hash: meta.hash, vector: meta.vector, value: encodeForPeer(category, asJson(value), peerVersion) })
+        items.push({ id, hash: meta.hash, vector: meta.vector, value: encodeForPeer(category, asJson(value), peerVersion), ...edited })
       }
     }
     return { category, items }
@@ -1821,6 +1861,19 @@ export class ConnectionsSyncEngine {
     this.updateRun(deviceId, { phase: 'manifest' })
     const manifest = await this.invoke<SyncManifest>(pair, 'syncManifest', undefined)
     await this.recordPeerModes(deviceId, manifest)
+    // The peer is still mid-baseline (it won the first-sync decision). Pulling
+    // its ordinary values now would adopt a value that predates the baseline,
+    // so wait until it reports the direction done. The winner itself is never
+    // gated: it pulls to adopt.
+    const localSetupPending = this.state.load().pairs[deviceId]?.setupPending
+    if (manifest.setupPending === true && localSetupPending === undefined) {
+      this.logOnly('info', `sync ${deviceId}: waiting for its first-sync baseline`)
+      await this.state.transact((document) => {
+        const state = ensurePair(document, deviceId)
+        this.touchLastSync(state)
+      })
+      return
+    }
     const counts = emptyCounts()
     let index = 0
     for (const row of manifest.categories) {
@@ -1833,11 +1886,15 @@ export class ConnectionsSyncEngine {
       if (mode !== 'receive' && mode !== 'both') continue
       if (row.mode !== 'send' && row.mode !== 'both') continue
       if (row.category === 'provider-keys' && !local.withKeys) continue
+      // One-way (peer sends, this device only receives): the sender is
+      // authoritative, so a local edit never blocks adopting the sender value.
+      const oneWayIn = mode === 'receive' && row.mode === 'send'
       const localState = this.state.load().pairs[deviceId] ?? emptyPair()
       const wanted = row.items.filter((item) => {
         const meta = localState.items[itemKey(row.category, item.id)]
         if (meta === undefined) return true
         const sameContent = meta.hash === item.hash && (meta.deleted === true) === (item.deleted === true)
+        if (oneWayIn) return !sameContent
         const order = compareVectors(meta.vector, item.vector)
         // Even if our vector looks newer, when this side is still at the common
         // base and the peer has a different value, the peer's edit is the one
@@ -1906,6 +1963,10 @@ export class ConnectionsSyncEngine {
       if (!baseline && mode !== 'send' && mode !== 'both') continue
       if (!baseline && row.mode !== 'receive' && row.mode !== 'both') continue
       if (row.category === 'provider-keys' && !state.withKeys) continue
+      // One-way (this device sends, peer only receives): the sender is
+      // authoritative. Never skip a push because the receiver's vector looks
+      // newer — the receiver's value is not an authority on this category.
+      const oneWayOut = mode === 'send' && row.mode === 'receive'
       const remote = new Map(row.items.map(item => [item.id, item]))
       const outgoing: SyncWireItem[] = []
       for (const [key, meta] of Object.entries(state.items)) {
@@ -1916,7 +1977,7 @@ export class ConnectionsSyncEngine {
         if (row.category === 'provider-keys' && referenceOfItem(parsed.itemId) !== undefined
           && this.targetVersion(peerCompat, row.category) < 2) continue
         const peerItem = remote.get(parsed.itemId)
-        if (!baseline && peerItem !== undefined) {
+        if (!baseline && !oneWayOut && peerItem !== undefined) {
           const order = compareVectors(meta.vector, peerItem.vector)
           const sameContent = peerItem.hash === meta.hash && (peerItem.deleted === true) === (meta.deleted === true)
           // Peer is causally newer: pull will bring that value, do not push ours.
@@ -1931,6 +1992,7 @@ export class ConnectionsSyncEngine {
           hash: meta.hash,
           vector: meta.vector,
           ...meta.deleted === true ? { deleted: true } : {},
+          ...meta.editedAt === undefined ? {} : { editedAt: meta.editedAt },
         }
         if (meta.deleted !== true) {
           const value = await this.readValue(row.category, parsed.itemId, state)
@@ -2181,15 +2243,20 @@ export class ConnectionsSyncEngine {
         }
         if (result.vector !== undefined || result.hash !== undefined) {
           const meta = current ?? { hash: item.hash, vector: item.vector, updatedAt: this.now() }
+          const sameContent = result.hash !== undefined && result.hash === item.hash
+          // The receiver kept a *different* value on purpose (its edit won or
+          // the item is pinned). Do not adopt the receiver's hash as ours: that
+          // made the next scan look like a fresh local edit and ping-pong. The
+          // next pull carries the receiver's value here instead.
+          if ((result.outcome === 'ignored' || result.outcome === 'pinned') && result.hash !== undefined && !sameContent) {
+            continue
+          }
           const hash = result.hash ?? meta.hash
           const vector = result.vector === undefined ? meta.vector : mergeVectors(meta.vector, result.vector)
           // A push-ack means the two sides agreed on this value: record it as
           // the new common base (and keep the peer's vector) so the next edit
-          // on either side is a plain change, not a conflict. An `ignored`
-          // outcome only counts when the receiver's value is the same content;
-          // otherwise the peer is newer and a pull will bring it.
-          const agreed = result.outcome === 'applied'
-            || (result.outcome === 'ignored' && hash === item.hash)
+          // on either side is a plain change, not a conflict.
+          const agreed = result.outcome === 'applied' || sameContent
           state.items[key] = {
             ...meta,
             hash,
@@ -2217,6 +2284,59 @@ export class ConnectionsSyncEngine {
     if (document.pins[key] === true) return 'pinned'
     const stored = state.items[key]
     const order = stored === undefined ? 'before' as const : compareVectors(stored.vector, incoming.vector)
+    // ── One-way authority ────────────────────────────────────────────────
+    // `send` makes this device the sole author of the category: a peer value or
+    // deletion never lands. `receive` makes the peer the sole author: the
+    // sender's value/deletion always wins, so the receiver ends exactly at the
+    // sender's value and no conflict is ever opened (an earlier local edit is
+    // simply overwritten, with the replaced value kept for Undo).
+    const mode = state.modes[category]
+    if (mode === 'send') return 'ignored'
+    if (mode === 'receive') {
+      state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
+      state.pending = state.pending.filter(pending => !(pending.category === category && pending.itemId === incoming.id))
+      if (incoming.deleted === true) {
+        if (stored === undefined || stored.deleted === true) return 'ignored'
+        const result = await this.deleteValue(category, incoming.id)
+        if (!result.deleted) {
+          if (category === 'skills') document.pins[key] = true
+          return 'ignored'
+        }
+        const merged = mergeVectors(stored.vector, incoming.vector)
+        state.items[key] = {
+          hash: this.hashOf(category, undefined), vector: merged,
+          baseHash: this.hashOf(category, undefined), baseVector: merged,
+          deleted: true, updatedAt: this.now(),
+        }
+        this.log(document, 'info', `applied deletion ${category}:${incoming.id} from ${deviceId} (one-way)`, {
+          pairId: deviceId, category, itemId: incoming.id, action: 'applied',
+        })
+        return 'applied'
+      }
+      const blocked = this.blockReasonFor(category, value)
+      if (blocked !== undefined) return this.refuse(document, state, deviceId, category, incoming, blocked)
+      const previous = await this.readValue(category, incoming.id, state)
+      await this.applyValue(category, incoming.id, value, state)
+      const merged = mergeVectors(stored?.vector ?? {}, incoming.vector)
+      const undoFields = previous === undefined ? {} : {
+        previousValue: asJson(previous),
+        previousAt: this.now(),
+        previousHash: this.hashOf(category, previous),
+      }
+      state.items[key] = {
+        ...stored === undefined ? {} : withoutDeleted(stored),
+        hash: incoming.hash,
+        vector: merged,
+        baseHash: incoming.hash,
+        baseVector: merged,
+        updatedAt: this.now(),
+        ...undoFields,
+      }
+      this.log(document, 'info', `applied ${category}:${incoming.id} from ${deviceId} (one-way receiver)`, {
+        pairId: deviceId, category, itemId: incoming.id, action: 'applied',
+      })
+      return 'applied'
+    }
     if (incoming.deleted === true) {
       if (stored === undefined || stored.deleted === true) return 'ignored'
       if (order === 'after' || order === 'equal') return 'ignored'
@@ -2397,7 +2517,7 @@ export class ConnectionsSyncEngine {
           state.items[key] = { ...stored, vector, updatedAt: this.now() }
           return 'ignored'
         }
-        return await this.openConflict(document, state, deviceId, category, incoming, value, 'both-edited', 'conflict')
+        return await this.mergeConcurrent(document, state, deviceId, category, incoming, value, 'both-edited')
       }
     }
     if (order === 'after' || order === 'equal') return 'ignored'
@@ -2428,54 +2548,15 @@ export class ConnectionsSyncEngine {
       })
       return 'applied'
     }
-    // First contact only when the histories really are disjoint. An incoming
-    // vector that already contains our own counter (`before`) is the peer's
-    // answer to something we sent — e.g. its resolution of a conflict — and
-    // must apply, not reopen the conflict on this side.
-    if (order === 'concurrent' && neverSynced(stored.vector, document.deviceId)) {
-      // First contact: no common ancestor yet. The authoritative direction wins
-      // silently; only `both` asks, tagged `first-contact`.
-      if (state.modes[category] === 'receive') {
-        const blocked = this.blockReasonFor(category, value)
-        if (blocked !== undefined) return this.refuse(document, state, deviceId, category, incoming, blocked)
-        const previous = await this.readValue(category, incoming.id, state)
-        await this.applyValue(category, incoming.id, value, state)
-        const merged = mergeVectors(stored.vector, incoming.vector)
-        state.items[key] = {
-          hash: incoming.hash,
-          vector: merged,
-          baseHash: incoming.hash,
-          baseVector: merged,
-          updatedAt: this.now(),
-          previousValue: asJson(previous),
-          previousAt: this.now(),
-          previousHash: this.hashOf(category, previous),
-        }
-        this.log(document, 'info', `adopted first contact ${category}:${incoming.id} from ${deviceId}`, {
-          pairId: deviceId, category, itemId: incoming.id, action: 'applied',
-        })
-        return 'applied'
-      }
-      if (state.modes[category] === 'send') {
-        // Keep local, but adopt the peer vector so the next push dominates and
-        // the peer adopts this side instead of conflicting.
-        const merged = mergeVectors(stored.vector, incoming.vector)
-        state.items[key] = {
-          ...stored,
-          vector: nextVector(document, merged),
-          baseHash: stored.baseHash ?? stored.hash,
-          baseVector: stored.baseVector ?? stored.vector,
-          updatedAt: this.now(),
-        }
-        this.log(document, 'info', `first contact ${category}:${incoming.id}: keeping local (send)`, {
-          pairId: deviceId, category, itemId: incoming.id, action: 'scan', reason: 'send',
-        })
-        return 'ignored'
-      }
-      return await this.openConflict(document, state, deviceId, category, incoming, value, 'first-contact', 'conflict')
-    }
+    // Concurrent histories: no common ancestor (first contact) or both sides
+    // moved away from the base. Both are settled the same way: the last user
+    // edit wins, deterministically. Only a genuinely simultaneous edit blocks,
+    // and only when the pair opted in.
     if (order === 'concurrent') {
-      return await this.openConflict(document, state, deviceId, category, incoming, value, 'both-edited', 'conflict')
+      return await this.mergeConcurrent(
+        document, state, deviceId, category, incoming, value,
+        neverSynced(stored.vector, document.deviceId) ? 'first-contact' : 'both-edited',
+      )
     }
     // order === 'before': the peer is newer since the last common ancestor.
     // But a local edit made moments ago may still be in flight; never revert the
@@ -2530,6 +2611,185 @@ export class ConnectionsSyncEngine {
       pairId: deviceId, category, itemId: incoming.id, action: 'blocked', reason,
     })
     return 'blocked'
+  }
+
+  /**
+   * True when two user edits happened close enough in time that neither device
+   * could have seen the other: both stamps known and within the window, or (no
+   * stamps) the vectors are already known concurrent.
+   */
+  private editsAreSimultaneous(localAt: number | undefined, peerAt: number | undefined): boolean {
+    if (localAt === undefined || peerAt === undefined) return true
+    return Math.abs(localAt - peerAt) <= this.editWindowMs
+  }
+
+  /**
+   * Last-writer-wins for a concurrent edit: the later user edit wins, and the
+   * greater device id breaks a tie. Computed identically on both devices.
+   */
+  private peerEditWins(self: string, peer: string, localAt: number | undefined, peerAt: number | undefined): boolean {
+    if (localAt !== undefined && peerAt !== undefined && localAt !== peerAt) return peerAt > localAt
+    return peer > self
+  }
+
+  /**
+   * Settle a concurrent edit with no operator prompt by default. The last user
+   * edit wins; if the peer's value wins it is applied and the replaced value is
+   * kept for Undo. A blocking row is opened only when the pair opted in to
+   * "Ask me on simultaneous edits" *and* the two edits were truly simultaneous.
+   */
+  private async mergeConcurrent(
+    document: SyncStateDocument,
+    state: SyncPairState,
+    deviceId: string,
+    category: SyncCategoryId,
+    incoming: SyncWireItem,
+    value: unknown,
+    reason: SyncConflictReason,
+  ): Promise<ReceiveOutcome> {
+    const key = itemKey(category, incoming.id)
+    const stored = state.items[key]
+    if (stored !== undefined && state.askOnSimultaneousEdits === true
+      && this.editsAreSimultaneous(stored.editedAt, incoming.editedAt)) {
+      return await this.openConflict(document, state, deviceId, category, incoming, value, reason, 'conflict')
+    }
+    if (this.peerEditWins(document.deviceId, deviceId, stored?.editedAt, incoming.editedAt)) {
+      const blocked = this.blockReasonFor(category, value)
+      if (blocked !== undefined) return this.refuse(document, state, deviceId, category, incoming, blocked)
+      const previous = stored === undefined ? undefined : await this.readValue(category, incoming.id, state)
+      await this.applyValue(category, incoming.id, value, state)
+      const merged = nextVector(document, mergeVectors(stored?.vector ?? {}, incoming.vector))
+      const undoFields = previous === undefined ? {} : {
+        previousValue: asJson(previous),
+        previousAt: this.now(),
+        previousHash: this.hashOf(category, previous),
+      }
+      state.items[key] = {
+        ...stored === undefined ? {} : withoutDeleted(stored),
+        hash: incoming.hash,
+        vector: merged,
+        baseHash: incoming.hash,
+        baseVector: merged,
+        updatedAt: this.now(),
+        ...undoFields,
+      }
+      state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
+      this.log(document, 'info', `kept ${category}:${incoming.id} from ${deviceId} (last edit wins), replaced the local value`, {
+        pairId: deviceId, category, itemId: incoming.id, action: 'applied', reason,
+      })
+      return 'applied'
+    }
+    if (stored !== undefined) {
+      const vector = dominateVector(document, stored.vector, incoming.vector)
+      state.items[key] = { ...stored, vector, updatedAt: this.now() }
+    }
+    state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
+    this.log(document, 'info', `kept local ${category}:${incoming.id} (last edit wins over ${deviceId})`, {
+      pairId: deviceId, category, itemId: incoming.id, action: 'scan', reason: 'local-wins',
+    })
+    return 'ignored'
+  }
+
+  /**
+   * Auto-resolve every stored conflict under the current rules so no blocking
+   * row survives a load or a mode change: one-way follows the authoritative
+   * side, `both` takes the last writer (vector order, then device id). Applied
+   * remote values are logged as undoable activity rows.
+   * @param deviceId - one pair, or every pair when omitted.
+   */
+  private async autoResolveConflicts(deviceId?: string): Promise<void> {
+    const snapshot = this.state.load()
+    const devices = deviceId === undefined ? Object.keys(snapshot.pairs) : [deviceId]
+    for (const device of devices) {
+      const pairState = snapshot.pairs[device]
+      // An opted-in pair keeps its blocking rows for the operator to decide.
+      if (pairState?.askOnSimultaneousEdits === true) continue
+      const pending = pairState?.conflicts ?? []
+      if (pending.length === 0) continue
+      const ids = pending.map(conflict => conflict.id)
+      await this.state.transact(async (document) => {
+        const state = ensurePair(document, device)
+        for (const id of ids) {
+          const conflict = state.conflicts.find(entry => entry.id === id)
+          if (conflict === undefined) continue
+          await this.settleConflict(document, state, device, conflict)
+        }
+      })
+    }
+  }
+
+  /** Settle one stored conflict deterministically and clear its row. */
+  private async settleConflict(
+    document: SyncStateDocument,
+    state: SyncPairState,
+    deviceId: string,
+    conflict: SyncConflict,
+  ): Promise<void> {
+    const key = itemKey(conflict.category, conflict.itemId)
+    const mode = state.modes[conflict.category]
+    const pinned = document.pins[key] === true
+    let takePeer: boolean
+    if (pinned || mode === 'send') {
+      takePeer = false
+    } else if (mode === 'receive') {
+      takePeer = true
+    } else {
+      const order = compareVectors(conflict.mineVector, conflict.theirsVector)
+      takePeer = order === 'before' ? true : order === 'after' ? false : conflict.deviceId > document.deviceId
+    }
+    state.conflicts = state.conflicts.filter(entry => entry.id !== conflict.id)
+    state.pending = state.pending.filter(entry => !(entry.category === conflict.category && entry.itemId === conflict.itemId))
+    const stored = state.items[key]
+    if (!takePeer) {
+      if (stored !== undefined) {
+        state.items[key] = {
+          ...stored,
+          vector: nextVector(document, mergeVectors(stored.vector, conflict.theirsVector)),
+          updatedAt: this.now(),
+        }
+      }
+      this.log(document, 'info', `kept local ${conflict.category}:${conflict.itemId} (auto-resolved over ${deviceId})`, {
+        pairId: deviceId, category: conflict.category, itemId: conflict.itemId, action: 'scan', reason: 'auto',
+      })
+      return
+    }
+    const deleting = conflict.reason === 'delete-vs-edit' && (conflict.theirs === null || conflict.theirs === undefined)
+    if (deleting) {
+      await this.deleteValue(conflict.category, conflict.itemId)
+      const hash = this.hashOf(conflict.category, undefined)
+      const vector = nextVector(document, mergeVectors(conflict.mineVector, conflict.theirsVector))
+      state.items[key] = { hash, vector, baseHash: hash, baseVector: vector, deleted: true, updatedAt: this.now() }
+    } else if (conflict.theirs !== undefined && this.blockReasonFor(conflict.category, conflict.theirs) === undefined) {
+      const previous = await this.readValue(conflict.category, conflict.itemId, state)
+      await this.applyValue(conflict.category, conflict.itemId, conflict.theirs, state)
+      const hash = this.hashOf(conflict.category, conflict.theirs)
+      const vector = nextVector(document, mergeVectors(conflict.mineVector, conflict.theirsVector))
+      const undoFields = previous === undefined ? {} : {
+        previousValue: asJson(previous),
+        previousAt: this.now(),
+        previousHash: this.hashOf(conflict.category, previous),
+      }
+      state.items[key] = {
+        ...stored === undefined ? {} : withoutDeleted(stored),
+        hash,
+        vector,
+        baseHash: hash,
+        baseVector: vector,
+        updatedAt: this.now(),
+        ...undoFields,
+      }
+    } else if (stored !== undefined) {
+      // No portable value (e.g. sealed key material this side cannot store):
+      // still adopt the dominating vector so it never reopens.
+      state.items[key] = {
+        ...stored,
+        vector: nextVector(document, mergeVectors(stored.vector, conflict.theirsVector)),
+        updatedAt: this.now(),
+      }
+    }
+    this.log(document, 'info', `kept ${conflict.category}:${conflict.itemId} from ${deviceId} (auto-resolved), replaced the local value`, {
+      pairId: deviceId, category: conflict.category, itemId: conflict.itemId, action: 'applied', reason: 'auto',
+    })
   }
 
   private async openConflict(
@@ -3501,6 +3761,7 @@ function conflictSummary(
 function emptyPair(): SyncPairState {
   return {
     modes: defaultModes(), withKeys: false, withGrants: false, autoApplyDeletions: false,
+    askOnSimultaneousEdits: false,
     items: {}, conflicts: [], pending: [],
   }
 }

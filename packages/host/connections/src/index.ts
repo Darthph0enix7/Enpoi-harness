@@ -497,6 +497,17 @@ export class ConnectionsService extends TypertRemoteService {
   }
 
   /**
+   * `connections/sync.setAskOnSimultaneousEdits`
+   * @param request - pair and the ask-on-simultaneous toggle.
+   * @returns the updated status.
+   */
+  @Remote('sync.setAskOnSimultaneousEdits')
+  async syncSetAskOnSimultaneousEdits(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus> {
+    await this.syncEngine().setAskOnSimultaneousEdits(request.deviceId, request.enabled)
+    return this.syncEngine().status()
+  }
+
+  /**
    * `connections/sync.cancel`
    * @param request - optional pair to cancel.
    * @returns the updated status.
@@ -814,6 +825,7 @@ interface ConnectionsSyncEngineLike {
   applyDeletion(deviceId: string, id: string): Promise<void>
   keepDeletion(deviceId: string, id: string): Promise<void>
   setAutoApplyDeletions(deviceId: string, enabled: boolean): Promise<void>
+  setAskOnSimultaneousEdits(deviceId: string, enabled: boolean): Promise<void>
   cancel(deviceId?: string): void
   pendingFor(category: ConnectionsSyncCategory, itemId: string): readonly ConnectionsSyncPending[]
   report(deviceId?: string): ConnectionsSyncRunReport | undefined

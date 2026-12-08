@@ -61,6 +61,7 @@ export function syncStatePath(connectionsDir: string): string {
 export function emptyPairState(): SyncPairState {
   return {
     modes: defaultModes(), withKeys: false, withGrants: false, autoApplyDeletions: false,
+    askOnSimultaneousEdits: false,
     items: {}, conflicts: [], pending: [],
   }
 }
@@ -230,6 +231,7 @@ function normalizePair(value: unknown, legacy: boolean, normalize: StateNormaliz
     withKeys: record.withKeys === true,
     withGrants: record.withGrants === true,
     autoApplyDeletions: record.autoApplyDeletions === true,
+    ...record.askOnSimultaneousEdits === true ? { askOnSimultaneousEdits: true } : {},
     ...record.peerModes !== null && typeof record.peerModes === 'object'
       ? { peerModes: normalizeModes(record.peerModes) }
       : {},

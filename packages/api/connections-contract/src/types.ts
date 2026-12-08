@@ -314,6 +314,8 @@ export interface ConnectionsSyncPair {
   readonly withKeys: boolean
   readonly withGrants: boolean
   readonly autoApplyDeletions: boolean
+  /** Ask the operator to review a genuinely simultaneous edit; default false. */
+  readonly askOnSimultaneousEdits: boolean
   readonly pins: readonly string[]
   readonly conflicts: number
   readonly pending: number

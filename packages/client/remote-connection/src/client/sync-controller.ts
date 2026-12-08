@@ -28,6 +28,7 @@ export interface ConnectionsSyncApi {
   'sync.setKeys'(request: { deviceId: string; enabled: boolean }): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.setGrants'(request: { deviceId: string; enabled: boolean }): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.setAutoApplyDeletions'(request: { deviceId: string; enabled: boolean }): Promise<RemoteResult<ConnectionsSyncStatus>>
+  'sync.setAskOnSimultaneousEdits'?(request: { deviceId: string; enabled: boolean }): Promise<RemoteResult<ConnectionsSyncStatus>>
   'sync.pin'(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<RemoteResult<readonly ConnectionsSyncPin[]>>
   'sync.unpin'(request: { category: ConnectionsSyncCategory; itemId: string }): Promise<RemoteResult<readonly ConnectionsSyncPin[]>>
   'sync.pins'(): Promise<RemoteResult<readonly ConnectionsSyncPin[]>>
@@ -76,6 +77,7 @@ export interface ConnectionsSyncFace {
   readonly setKeys: (pair: ConnectionsSyncPair, enabled: boolean) => void
   readonly setGrants: (pair: ConnectionsSyncPair, enabled: boolean) => void
   readonly setAutoApply: (pair: ConnectionsSyncPair, enabled: boolean) => void
+  readonly setAskEdits: (pair: ConnectionsSyncPair, enabled: boolean) => void
   readonly syncNow: (deviceId?: string) => void
   readonly cancel: (deviceId?: string) => void
   readonly pin: (category: ConnectionsSyncCategory, itemId: string) => void
@@ -161,6 +163,7 @@ export class ConnectionsSyncController {
       setKeys: (pair, enabled) => { void this.setKeys(pair, enabled) },
       setGrants: (pair, enabled) => { void this.setGrants(pair, enabled) },
       setAutoApply: (pair, enabled) => { void this.setAutoApply(pair, enabled) },
+      setAskEdits: (pair, enabled) => { void this.setAskEdits(pair, enabled) },
       syncNow: (deviceId) => { void this.syncNow(deviceId) },
       cancel: (deviceId) => { void this.cancel(deviceId) },
       pin: (category, itemId) => { void this.pin(category, itemId) },
@@ -284,6 +287,12 @@ export class ConnectionsSyncController {
 
   async setAutoApply(pair: ConnectionsSyncPair, enabled: boolean): Promise<void> {
     await this.write(() => this.api['sync.setAutoApplyDeletions']({ deviceId: pair.deviceId, enabled }), enabled ? 'auto-apply deletions on' : 'auto-apply deletions off', 'Could not change deletion policy')
+  }
+
+  async setAskEdits(pair: ConnectionsSyncPair, enabled: boolean): Promise<void> {
+    const call = this.api['sync.setAskOnSimultaneousEdits']
+    if (call === undefined) return
+    await this.write(() => call.call(this.api, { deviceId: pair.deviceId, enabled }), enabled ? 'ask on simultaneous edits on' : 'ask on simultaneous edits off', 'Could not change review policy')
   }
 
   async syncNow(deviceId?: string): Promise<void> {
