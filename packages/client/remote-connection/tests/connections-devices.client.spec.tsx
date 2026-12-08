@@ -173,6 +173,38 @@ describe('Devices card', () => {
     expect(screen.getByRole('dialog', { name: en.pairSheetTitle })).toBeTruthy()
   })
 
+  it('fails soft when setup and run state carry error objects and odd phase fields', () => {
+    const broken = syncPair({
+      setupNeeded: true,
+      setup: {
+        strategy: 'adopt-theirs', categories: ['settings'], phase: 'error', peerPending: true, startedAt: 1,
+        // A Host that serialized a thrown FileLockError yields an object here.
+        lastError: { code: 'FILE_LOCK_TIMEOUT', message: 'atomic-write: timed out waiting for the writer lock' } as unknown as string,
+      },
+      runState: {
+        runId: 'r1', deviceId: 'mainpc', phase: 'pull', category: 'not-a-category' as never,
+        index: 14, total: 15, applied: 0, pushed: 0, conflicted: 0, pending: 0, blocked: 0,
+        startedAt: 1, updatedAt: 1, deadline: 2,
+        categoryErrors: { settings: { message: 'settings failed' } as unknown as string },
+      },
+    })
+    expect(() => setup({ sync: [broken] })).not.toThrow()
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    expect(screen.getByText(/FILE_LOCK_TIMEOUT/)).toBeTruthy()
+    expect(screen.getByText(en.setupPeerPending.replace('{device}', 'mainpc'))).toBeTruthy()
+  })
+
+  it('contains a device render failure in its own card with retry', () => {
+    // React logs the caught error; silence it so the suite output stays clean.
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    onTestFinished(() => { spy.mockRestore() })
+    // A non-string name would be an invalid React child; the card boundary must
+    // catch it instead of taking down the whole Connections page.
+    setup({ pairs: [device({ name: { boom: true } as unknown as string })] })
+    expect(screen.getByText(en.cardCrashed)).toBeTruthy()
+    expect(screen.getByRole('button', { name: en.retry })).toBeTruthy()
+  })
+
   it('disables pairing while Remote connection is off', () => {
     setup({ remoteEnabled: false })
     expect((screen.getByRole('button', { name: en.pairShort }) as HTMLButtonElement).disabled).toBe(true)

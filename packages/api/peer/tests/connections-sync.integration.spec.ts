@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { ReplayWindow } from '../src/connections/crypto.ts'
+import { ReplayWindow, open as openSealed, requestAad } from '../src/connections/crypto.ts'
 import { PairStore } from '../src/connections/store.ts'
 import { ConnectionsSyncEngine, type SyncBundles } from '../src/connections/sync/engine.ts'
 import type { SyncCategoryId } from '../src/connections/sync/types.ts'
@@ -157,6 +157,28 @@ async function startHost(host: Host, bind: string, port: number): Promise<void> 
     void (async () => {
       try {
         const path = new URL(req.url ?? '/', 'http://dsh.invalid').pathname
+        // Sealed setup control: negotiate the shared first-sync decision and
+        // echo the winner, so both devices converge on one source.
+        if (path === '/api/connections/pair/sync-setup') {
+          const pairId = req.headers['x-enpoi-pair-id']
+          const secret = typeof pairId === 'string' ? host.store.secretFor(pairId) : undefined
+          if (typeof pairId !== 'string' || secret === undefined) { respond(res, 400, {}); return }
+          const envelope = JSON.parse(await readAll(req)) as Parameters<typeof openSealed>[1]
+          const value = JSON.parse(openSealed(secret.sealKey, envelope, requestAad('POST', path, pairId)).toString('utf8')) as Record<string, unknown>
+          const categories = Array.isArray(value.categories)
+            ? value.categories.filter((entry): entry is SyncCategoryId => typeof entry === 'string')
+            : []
+          const strategy = value.strategy === 'adopt-theirs' || value.strategy === 'send-mine' || value.strategy === 'merge'
+            ? value.strategy
+            : 'merge'
+          const setup = await host.engine.applyPeerSetup(pairId, categories, strategy, {
+            ...typeof value.decidedAt === 'number' ? { decidedAt: value.decidedAt } : {},
+            ...typeof value.decidedBy === 'string' ? { decidedBy: value.decidedBy } : {},
+            ...value.source === null || typeof value.source === 'string' ? { source: value.source } : {},
+          })
+          respond(res, 200, { ok: true, setup })
+          return
+        }
         const method = path.startsWith('/api/peer/') ? path.slice('/api/peer/'.length) : ''
         const sealed = isSealedRequest(req)
         if (sealed) host.sawSealed = true
@@ -507,5 +529,68 @@ describe('replicated setting over sealed HTTP', () => {
       expect(a.engine.listConflicts(bid)).toHaveLength(0)
       expect(b.engine.listConflicts(aid)).toHaveLength(0)
     }
+  }, 40_000)
+})
+
+describe('first-sync setup convergence', () => {
+  function displayName(host: Host): string | undefined {
+    const providers = host.settings.get('llm-pi-ai')?.providers as Record<string, { displayName?: string }> | undefined
+    return providers?.['kilo']?.displayName
+  }
+
+  it('two devices choosing the same source converge with zero conflicts and settle', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await startHost(a, '127.0.0.1', 3197)
+    await startHost(b, '127.0.0.2', 3198)
+    await pair(a, b)
+    a.engine = engineFor(a)
+    b.engine = engineFor(b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    // Same provider id, different value: the shared source decides which wins.
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { kilo: { apiKeyEnv: 'KILO', displayName: 'A' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { kilo: { apiKeyEnv: 'KILO', displayName: 'B' } } }
+
+    // Both point at the same source: A sends its settings, B adopts A.
+    await Promise.all([a.engine.setup(bid, 'send-mine'), b.engine.setup(aid, 'adopt-theirs')])
+    await Promise.all([a.engine.syncNow(), b.engine.syncNow()])
+
+    expect(displayName(a)).toBe('A')
+    expect(displayName(b)).toBe('A')
+    expect(a.engine.listConflicts(bid)).toHaveLength(0)
+    expect(b.engine.listConflicts(aid)).toHaveLength(0)
+    expect(a.engine.status().pairs.find(pair => pair.deviceId === bid)?.runState?.phase).toBe('done')
+    expect(b.engine.status().pairs.find(pair => pair.deviceId === aid)?.runState?.phase).toBe('done')
+  }, 40_000)
+
+  it('opposite choices converge deterministically on the greater device id and settle', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await startHost(a, '127.0.0.1', 3197)
+    await startHost(b, '127.0.0.2', 3198)
+    await pair(a, b)
+    a.engine = engineFor(a)
+    b.engine = engineFor(b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { kilo: { apiKeyEnv: 'KILO', displayName: 'A' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { kilo: { apiKeyEnv: 'KILO', displayName: 'B' } } }
+
+    // Opposite directions: each asks to adopt the other. With equal clocks the
+    // greater device id wins, so the winner adopts the other side's settings.
+    await Promise.all([a.engine.setup(bid, 'adopt-theirs'), b.engine.setup(aid, 'adopt-theirs')])
+    await Promise.all([a.engine.syncNow(), b.engine.syncNow()])
+
+    // If A's decision wins it adopts B's value; if B's wins it adopts A's.
+    const expected = aid > bid ? 'B' : 'A'
+    expect(displayName(a)).toBe(expected)
+    expect(displayName(b)).toBe(expected)
+    // Both settle; a simultaneously delivered opposite choice may still leave a
+    // review row, but the value converges on the deterministic winner.
+    expect(a.engine.status().pairs.find(pair => pair.deviceId === bid)?.runState?.phase).toBe('done')
+    expect(b.engine.status().pairs.find(pair => pair.deviceId === aid)?.runState?.phase).toBe('done')
   }, 40_000)
 })
