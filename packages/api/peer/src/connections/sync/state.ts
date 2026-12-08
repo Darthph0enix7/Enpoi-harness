@@ -263,15 +263,78 @@ function normalize(document: unknown, deviceId: string, normalizeValue: StateNor
       if (value === true) pins[key] = true
     }
   }
+  let counter = typeof record.counter === 'number' && Number.isSafeInteger(record.counter) ? record.counter : 0
+  for (const pair of Object.values(pairs)) {
+    counter = healPairConflicts(pair, deviceId, normalizeValue, counter)
+  }
   return {
     version: 2,
     deviceId,
-    counter: typeof record.counter === 'number' && Number.isSafeInteger(record.counter) ? record.counter : 0,
+    counter,
     revision: typeof record.revision === 'number' && Number.isSafeInteger(record.revision) ? record.revision : 0,
     pins,
     pairs,
     log: Array.isArray(record.log) ? (record.log as SyncLogEntry[]).slice(-SYNC_LOG_LIMIT) : [],
   }
+}
+
+/**
+ * Drop conflicts that a three-way read of the stored base settles on its own.
+ *
+ * A conflict is only genuine when both sides moved away from the common base
+ * and the values differ. When either side still equals the base, the other
+ * side is simply the latest edit and must apply instead of asking. Healing on
+ * load is symmetric: both devices see the same base and reach the same
+ * verdict, so the mirror row disappears without a round-trip.
+ * @param pair - the pair state being normalized.
+ * @param self - this device's id (used when a kept local edit must dominate).
+ * @param normalize - portable projection for value comparison.
+ * @param counter - this document's global vector counter.
+ * @returns the counter after any dominance bump.
+ */
+function healPairConflicts(
+  pair: SyncPairState,
+  self: string,
+  normalize: StateNormalizer | undefined,
+  counter: number,
+): number {
+  if (pair.conflicts.length === 0) return counter
+  const project = (category: SyncCategoryId, value: unknown): unknown =>
+    normalize === undefined ? value : normalize(category, value)
+  const remaining: SyncConflict[] = []
+  for (const conflict of pair.conflicts) {
+    const mineHash = hashValue(project(conflict.category, conflict.mine))
+    const theirsHash = hashValue(project(conflict.category, conflict.theirs))
+    // Values that normalize equal were never a real difference.
+    if (mineHash === theirsHash) continue
+    const item = pair.items[`${conflict.category}:${conflict.itemId}`]
+    // First contact is a setup decision, not a replicated-setting conflict; a
+    // legacy baseline is synthetic, so neither can be settled from the base.
+    if (conflict.reason === 'first-contact' || item?.legacyBaseline === true) {
+      remaining.push(conflict)
+      continue
+    }
+    const base = conflict.baseHash ?? item?.baseHash
+    if (base === undefined) { remaining.push(conflict); continue }
+    const localAtBase = mineHash === base || (item !== undefined && item.hash === base)
+    if (localAtBase) {
+      // This side is still at the common base: the peer's value wins. The next
+      // pull applies it (the item no longer has a conflict blocking it).
+      continue
+    }
+    if (theirsHash === base) {
+      // The peer is still at the common base: this side's edit wins. Make the
+      // observation dominate so the next push carries it instead of waiting.
+      if (item !== undefined) {
+        counter += 1
+        item.vector = { ...item.vector, [self]: counter }
+      }
+      continue
+    }
+    remaining.push(conflict)
+  }
+  pair.conflicts = remaining
+  return counter
 }
 
 /** Filesystem-backed sync state. */
@@ -337,7 +400,11 @@ export class SyncStateStore {
     let result!: T
     for (let attempt = 0; attempt < COMMIT_RETRIES; attempt += 1) {
       const document = this.load()
+      const before = JSON.stringify(document)
       result = await fn(document)
+      // A read-only pass (a scan that found nothing) must not rewrite the file
+      // and bump the revision: that turned idle periodic runs into state churn.
+      if (JSON.stringify(document) === before) return result
       if (await this.commit(document)) return result
     }
     // A permanently colliding writer should not wedge the Host. Do one last
