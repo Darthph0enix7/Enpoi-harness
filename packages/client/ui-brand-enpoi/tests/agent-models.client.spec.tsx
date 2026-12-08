@@ -181,8 +181,13 @@ describe('AgentModelsBody — dynamic fleet', () => {
   it('renders the embedded picker through the injected model translator, not raw keys', async () => {
     const CHAINS = {
       stable: {
+        id: 'stable',
         label: 'Stable',
         links: [
+          { provider: 'antigravity', model: 'gemini-3.8-flash-tiered' },
+          { provider: 'opencode-go', model: 'mimo-v2.5' },
+        ],
+        members: [
           { provider: 'antigravity', model: 'gemini-3.8-flash-tiered' },
           { provider: 'opencode-go', model: 'mimo-v2.5' },
         ],
@@ -193,8 +198,10 @@ describe('AgentModelsBody — dynamic fleet', () => {
       if (body.method === 'enpoiRoles.list') {
         return new Response(JSON.stringify({ result: { ok: true, value: { roles: [] } } }), { status: 200 })
       }
+      // The picker reads the host's resolved-group projection through the
+      // settings artifact channel, not the raw `chains` document.
       return new Response(JSON.stringify({
-        result: { value: { namespaces: [{ ns: 'enpoi-orchestration', value: { chains: CHAINS } }] } },
+        result: { ok: true, value: { revision: 1, changed: true, value: CHAINS } },
       }), { status: 200 })
     }))
     const translations: Record<string, string> = {
