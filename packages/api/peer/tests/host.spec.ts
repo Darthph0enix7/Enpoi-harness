@@ -2428,7 +2428,8 @@ describe('peer host service', () => {
     await adoptCeiling(peer, sessionId, 2)
     const cancelSpy = vi.spyOn(ctx.agents.get(sessionId)!, 'cancel')
     const original = ctx.sessionQuery.observeSession.bind(ctx.sessionQuery)
-    const gate = Promise.withResolvers<undefined>()
+    // oxlint-disable-next-line typescript/no-invalid-void-type -- deferral gate resolves with no value
+    const gate = Promise.withResolvers<void>()
     let reads = 0
     const observeSpy = vi.spyOn(ctx.sessionQuery, 'observeSession').mockImplementation((
       (id: SessionId, options?: SessionObservationOptions) => {
@@ -2480,7 +2481,8 @@ describe('peer host service', () => {
     const held = adapter.holdCall(3)
     const cancelSpy = vi.spyOn(ctx.agents.get(sessionId)!, 'cancel')
     const original = ctx.sessionQuery.observeSession.bind(ctx.sessionQuery)
-    const gate = Promise.withResolvers<undefined>()
+    // oxlint-disable-next-line typescript/no-invalid-void-type -- deferral gate resolves with no value
+    const gate = Promise.withResolvers<void>()
     let reads = 0
     const observeSpy = vi.spyOn(ctx.sessionQuery, 'observeSession').mockImplementation((
       (id: SessionId, options?: SessionObservationOptions) => {
@@ -4134,8 +4136,10 @@ describe('peer hardening P-01 / P-03 / P-05', () => {
     expect(admitted).toMatchObject({ accepted: true, replayed: false })
 
     const original = ctx.sessionController.prompt.bind(ctx.sessionController)
-    const gate = Promise.withResolvers<undefined>()
-    const entered = Promise.withResolvers<undefined>()
+    // oxlint-disable-next-line typescript/no-invalid-void-type -- deferral gate resolves with no value
+    const gate = Promise.withResolvers<void>()
+    // oxlint-disable-next-line typescript/no-invalid-void-type -- entry signal resolves with no value
+    const entered = Promise.withResolvers<void>()
     const spy = vi.spyOn(ctx.sessionController, 'prompt').mockImplementation((async (
       request: Parameters<typeof original>[0],
       signal: AbortSignal,
