@@ -204,6 +204,20 @@ export function responseAad(method: string, path: string, pairId: string): strin
 }
 
 /**
+ * Associated data binding one sealed `peer/follow` frame to its pair, mux
+ * stream, and position. Binding the stream id prevents a frame from being
+ * replayed into another generation, and the sequence number prevents reorder,
+ * duplication, and cross-frame substitution even before the replay window sees
+ * the nonce.
+ * @param pairId - the calling device's pair id (the receiver looks it up).
+ * @param streamId - the mux stream this frame belongs to.
+ * @param seq - 1-based position within the stream.
+ */
+export function followAad(pairId: string, streamId: string, seq: number): string {
+  return `FOLLOW ${pairId} ${streamId} ${String(seq)}`
+}
+
+/**
  * Seal one UTF-8 payload.
  * @param key - base64url 32-byte AES key.
  * @param plaintext - bytes to protect.

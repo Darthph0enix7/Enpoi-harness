@@ -316,6 +316,10 @@ export const PEER_CAPABILITY_LEDGER: Readonly<Record<PeerCapability, 'served' | 
   'wait-quiescent': 'served',
   'bounded-follow': 'served',
   'follow-gap-frames': 'served',
+  // Declared so callers can negotiate it; this build does not seal follow
+  // frames yet, so it is not advertised (a caller then refuses LAN follow with
+  // `peer/follow-needs-update` instead of leaking frames in clear).
+  'sealed-follow': 'planned',
 }
 
 /**

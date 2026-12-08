@@ -207,7 +207,10 @@ export class ConnectionsService extends TypertRemoteService {
     request: { readonly headers: unknown; readonly url?: string | undefined },
     peer: T,
   ): T | undefined {
-    if (!this.remoteAllowed()) return undefined
+    // Admit the sealed request at the fence even while Remote is off: the
+    // `connection/request` middleware below refuses it with the structured
+    // `peer/remote-off` 403 before the body is opened. Returning undefined here
+    // would let the generic admission answer a plain 401 and hide the reason.
     let pathname = ''
     try { pathname = new URL(request.url ?? '/', 'http://dsh.internal').pathname } catch { return undefined }
     if (!pathname.startsWith('/api/peer/')) return undefined
@@ -702,19 +705,67 @@ export class ConnectionsService extends TypertRemoteService {
       event: string,
       listener: (req: IncomingMessage, res: ServerResponse, next: () => Promise<void>) => Promise<void>,
     ) => void).call(ctx, 'connection/request', async (req, res, next) => {
-      if (!req.url?.startsWith('/api/peer/') || !isSealedRequest(req)) {
+      let pathname: string
+      try { pathname = new URL(req.url ?? '/', 'http://dsh.internal').pathname } catch { pathname = req.url ?? '/' }
+      const peerPath = pathname.startsWith('/api/peer/')
+      const connectionsPath = pathname.startsWith('/api/connections/')
+      if (!peerPath && !connectionsPath) {
         await next()
         return
       }
-      // Device-to-device peer calls are refused while the switch is off, over
-      // LAN and over Tailscale. A loopback peer (the local fleet worker,
-      // 127.0.0.1) is the operator's own machine and is never gated.
+      // Device-to-device traffic is refused while the switch is off, over every
+      // transport: sealed plain-HTTP LAN, unsealed HTTPS/Tailscale (bearer in
+      // the clear over TLS), and the follow mux (gated on the upgrade waterfall
+      // below). A loopback peer (the local fleet worker, 127.0.0.1) is the
+      // operator's own machine and is never gated. This runs before the sealed
+      // body is opened, so an OFF host does no crypto work for a refused peer.
       if (remoteGateRefuses(this.remoteAllowed(), req.headers.host)) {
-        respond(res, 403, { ok: false, error: `Remote connection is off on ${this.store.identity().name}` })
+        const device = this.store.identity().name
+        // A structured code lets the caller distinguish "the device is here and
+        // switched remote off" from an unreachable target; a definitive 403 must
+        // not rotate to another endpoint.
+        respond(res, 403, { ok: false, code: 'peer/remote-off', device, error: `Remote connection is off on ${device}` })
         return
       }
-      await prepareSealedRequest(req, res, this.store, this.replay)
+      // Sealed bodies are opened only after the gate admits the request; an
+      // unsealed HTTPS/Tailscale request keeps its bearer for the PeerService.
+      if (peerPath && isSealedRequest(req)) {
+        await prepareSealedRequest(req, res, this.store, this.replay)
+      }
       await next()
+    })
+    // The `/api/remote.mux` WebSocket carries `peer/follow` frames. It is a
+    // separate (gateway-owned) upgrade route, so the HTTP gate above cannot see
+    // it. Refuse the mux over a non-loopback authority while the switch is off;
+    // the physical socket is closed with a 403 before any stream opens.
+    ;(ctx.on as unknown as (
+      event: string,
+      listener: (
+        req: IncomingMessage,
+        socket: { end(chunk?: string): unknown; destroy(): unknown },
+        head: Buffer,
+        peer: unknown,
+        next: () => Promise<void>,
+      ) => Promise<void>,
+    ) => void).call(ctx, 'webserver/upgrade', async (req, socket, _head, _peer, next) => {
+      let pathname: string
+      try { pathname = new URL(req.url ?? '/', 'http://dsh.internal').pathname } catch { pathname = req.url ?? '/' }
+      if (pathname !== '/api/remote.mux') {
+        await next()
+        return
+      }
+      if (!remoteGateRefuses(this.remoteAllowed(), req.headers.host)) {
+        await next()
+        return
+      }
+      const body = JSON.stringify({ ok: false, code: 'peer/remote-off', device: this.store.identity().name,
+        error: `Remote connection is off on ${this.store.identity().name}` })
+      try {
+        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nCache-Control: no-store\r\n'
+          + `Content-Type: application/json; charset=utf-8\r\nContent-Length: ${String(Buffer.byteLength(body))}\r\n\r\n${body}`)
+      } catch {
+        socket.destroy()
+      }
     })
     // Commands written by `dsh connections accept|deny` for a Host that is
     // already running. The file is small, owner-only, and drained on a timer.

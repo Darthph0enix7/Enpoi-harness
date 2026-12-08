@@ -400,6 +400,8 @@ export type PeerCapability =
   | 'wait-quiescent'
   | 'bounded-follow'
   | 'follow-gap-frames'
+  /** `peer.follow` seals every item frame with the pair key when `request.sealed` is set (plain-HTTP LAN). */
+  | 'sealed-follow'
 
 /** One pairing as the serving host reports it; never carries a token. */
 export interface PeerPairingSummary {
@@ -1172,6 +1174,13 @@ export interface PeerFollowRequest {
   readonly maxMessages?: number
   /** Debug exposure only; `answer-only` rejects the stream with `peer/forbidden`. */
   readonly assistantStream?: true
+  /**
+   * Request per-frame sealing of the follow stream with the pair seal key
+   * (plain-HTTP LAN transport). A host that does not serve `sealed-follow`
+   * ignores nothing: the caller only sets this after the handshake advertised
+   * the capability, and a host must seal every item when it is set.
+   */
+  readonly sealed?: true
 }
 
 /** Opening frame: resolved target, wire header, latch, cursor, and a bounded recent window. */
@@ -1516,7 +1525,10 @@ export type PeerErrorCode =
   | 'peer/version-incompatible'
   | 'peer/unavailable'
   | 'peer/target-unreachable'
+  | 'peer/remote-off'
   | 'peer/follow-unsealed-lan'
+  | 'peer/follow-needs-update'
+  | 'peer/follow-integrity'
 
 /** One structured peer failure: a stable code plus a human-readable message. */
 export interface PeerError {
@@ -1550,8 +1562,14 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'peer/unavailable': { readonly reason?: string; readonly retryable?: boolean; readonly cap?: number; readonly active?: number }
     /** Caller-side outcome: the target host could not be reached; the caller owns backoff. */
     'peer/target-unreachable': { readonly endpoint?: string }
+    /** The peer answered but has "Remote connection" off; a definitive refusal, never retried elsewhere. */
+    'peer/remote-off': { readonly device?: string }
     /** Follow frames have no per-frame seal; plain-HTTP LAN pairs must use TLS. */
     'peer/follow-unsealed-lan': { readonly endpoint?: string }
+    /** The peer does not advertise sealed follow, so a LAN-only stream cannot open. */
+    'peer/follow-needs-update': { readonly device?: string; readonly endpoint?: string }
+    /** A sealed follow frame failed authentication, arrived out of order, or was replayed. */
+    'peer/follow-integrity': { readonly streamId?: string; readonly seq?: number; readonly reason?: string }
   }
 }
 
