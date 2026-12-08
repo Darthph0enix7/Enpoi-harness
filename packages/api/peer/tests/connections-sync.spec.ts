@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { PairStore } from '../src/connections/store.ts'
 import { ConnectionsSyncEngine, type SyncBundles, type SyncCredentials, type SyncPathOp, type SyncSettings } from '../src/connections/sync/engine.ts'
 import type { SyncCategoryId } from '../src/connections/sync/types.ts'
+import { normalizeValue } from '../src/connections/sync/normalize.ts'
 import { assessCompat, localCompatDescriptor, SYNC_FORMAT_VERSIONS } from '../src/connections/sync/formats.ts'
 import {
   compareVectors,
@@ -1712,5 +1713,228 @@ describe('version compatibility', () => {
     await a.engine.syncNow()
     expect(a.engine.listConflicts()).toHaveLength(0)
     expect(b.engine.listConflicts()).toHaveLength(0)
+  })
+})
+
+describe('replicated-setting convergence and sync-state healing', () => {
+  const ORCH = 'enpoi-orchestration'
+  const OPENCODE = { provider: 'opencode-go', model: 'deepseek-v4.1-flash' }
+  const FREE = { chain: 'free' }
+
+  function orch(host: Host): Record<string, unknown> {
+    return host.settings.namespaces.get(ORCH)!.value
+  }
+
+  function compaction(host: Host): unknown {
+    return (orch(host)['personas'] as Record<string, unknown> | undefined)?.['compaction']
+  }
+
+  function setCompaction(host: Host, value: unknown): void {
+    const valueRoot = orch(host)
+    valueRoot['personas'] = { ...(valueRoot['personas'] as Record<string, unknown> | undefined ?? {}), compaction: value }
+  }
+
+  it('applies an ordinary edit in both directions with zero conflicts, repeated 5 times', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['roles'])
+    await enable(b, aid, ['roles'])
+    setCompaction(a, FREE)
+    setCompaction(b, FREE)
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    expect(a.engine.listConflicts(bid)).toHaveLength(0)
+    expect(b.engine.listConflicts(aid)).toHaveLength(0)
+
+    for (let round = 0; round < 5; round += 1) {
+      // Device A changes; B adopts without a conflict.
+      setCompaction(a, OPENCODE)
+      await a.engine.syncNow()
+      expect(compaction(b)).toEqual(OPENCODE)
+      expect(a.engine.listConflicts(bid)).toHaveLength(0)
+      expect(b.engine.listConflicts(aid)).toHaveLength(0)
+
+      // Device B changes it back; A adopts without a conflict.
+      setCompaction(b, FREE)
+      await b.engine.syncNow()
+      expect(compaction(a)).toEqual(FREE)
+      expect(a.engine.listConflicts(bid)).toHaveLength(0)
+      expect(b.engine.listConflicts(aid)).toHaveLength(0)
+    }
+  })
+
+  it('adopts a pull-only change and then applies the peer revert (no divergent-base ping-pong)', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['roles'])
+    await enable(b, aid, ['roles'])
+    setCompaction(a, FREE)
+    setCompaction(b, FREE)
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+
+    // B changes; A adopts it by pulling, so B never receives a push ack and its
+    // base stays at FREE (the divergent-base situation from the live state).
+    setCompaction(b, OPENCODE)
+    await a.engine.syncNow()
+    expect(compaction(a)).toEqual(OPENCODE)
+
+    // A changes back to FREE; B must adopt it (it is causally later, even
+    // though the content equals B's old base).
+    setCompaction(a, FREE)
+    await a.engine.syncNow()
+    expect(compaction(b)).toEqual(FREE)
+    expect(a.engine.listConflicts(bid)).toHaveLength(0)
+    expect(b.engine.listConflicts(aid)).toHaveLength(0)
+  })
+
+  it('still opens one shared conflict for a genuine concurrent edit', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['roles'])
+    await enable(b, aid, ['roles'])
+    setCompaction(a, FREE)
+    setCompaction(b, FREE)
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+
+    setCompaction(a, OPENCODE)
+    setCompaction(b, { chain: 'other' })
+    a.engine.onSettingsUpdated(ORCH)
+    b.engine.onSettingsUpdated(ORCH)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    const ca = a.engine.listConflicts(bid)
+    const cb = b.engine.listConflicts(aid)
+    expect(ca).toHaveLength(1)
+    expect(cb).toHaveLength(1)
+    expect(ca[0]?.id).toBe(cb[0]?.id)
+    expect(ca[0]?.reason).toBe('both-edited')
+  })
+
+  it('heals the live-evidence conflict on load when the local side equals the base', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    const freeHash = hashValue(normalizeValue('roles', FREE))
+    const statePath = join(a.store.connectionsDir, 'sync-state.json')
+    mkdirSync(a.store.connectionsDir, { recursive: true, mode: 0o700 })
+    writeFileSync(statePath, JSON.stringify({
+      version: 2,
+      deviceId: aid,
+      counter: 1465,
+      revision: 3,
+      pins: {},
+      log: [],
+      pairs: {
+        [bid]: {
+          modes: { roles: 'both' }, withKeys: false, withGrants: false,
+          items: {
+            'roles:personas.compaction': {
+              hash: freeHash,
+              vector: { [aid]: 1465, [bid]: 94 },
+              baseHash: freeHash,
+              baseVector: { [aid]: 1366, [bid]: 94 },
+              updatedAt: 1,
+            },
+          },
+          conflicts: [{
+            id: `${[aid, bid].sort().join('|')}|roles|personas.compaction|${[freeHash, hashValue(normalizeValue('roles', OPENCODE))].sort().join('|')}`,
+            category: 'roles', itemId: 'personas.compaction', deviceId: bid,
+            mine: FREE, theirs: OPENCODE,
+            mineVector: { [aid]: 1465, [bid]: 94 },
+            theirsVector: { [bid]: 127, [aid]: 1366 },
+            reason: 'both-edited', baseHash: freeHash, at: 1,
+          }],
+          pending: [],
+        },
+      },
+    }))
+    pairUp(a, b)
+    // Loading the state heals the conflict: the local side still equals the
+    // common base, so the peer's value is simply the latest edit.
+    expect(a.engine.listConflicts(bid)).toHaveLength(0)
+  })
+
+  it('never bumps a vector on an unchanged scan or an idle sync run', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['roles'])
+    await enable(b, aid, ['roles'])
+    setCompaction(a, FREE)
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    await a.engine.syncNow()
+
+    const statePath = join(a.store.connectionsDir, 'sync-state.json')
+    const before = JSON.parse(readFileSync(statePath, 'utf8')) as {
+      counter: number
+      revision: number
+      pairs: Record<string, { items: Record<string, { vector: Record<string, number> }> }>
+    }
+    const vectorBefore = before.pairs[bid]!.items['roles:personas.compaction']!.vector
+    const counterBefore = before.counter
+    const revisionBefore = before.revision
+
+    // Repeated scans and idle runs with no local change.
+    await a.engine.serveManifest(bid)
+    await a.engine.serveManifest(bid)
+    await a.engine.syncNow()
+    await a.engine.syncNow()
+
+    const after = JSON.parse(readFileSync(statePath, 'utf8')) as typeof before
+    expect(after.counter).toBe(counterBefore)
+    expect(after.revision).toBe(revisionBefore)
+    expect(after.pairs[bid]!.items['roles:personas.compaction']!.vector).toEqual(vectorBefore)
+  })
+
+  it('a single pushed edit is one manifest + one push and at most two state writes', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['roles'])
+    await enable(b, a.store.identity().deviceId, ['roles'])
+    setCompaction(a, FREE)
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+
+    const statePath = join(a.store.connectionsDir, 'sync-state.json')
+    const revisionBefore = (JSON.parse(readFileSync(statePath, 'utf8')) as { revision: number }).revision
+    setCompaction(a, OPENCODE)
+    wireAll.length = 0
+    await a.engine.pushTo(bid)
+    const methods = wireAll.map(entry => entry.method)
+    expect(methods.filter(method => method === 'syncManifest')).toHaveLength(1)
+    expect(methods.filter(method => method === 'syncPush')).toHaveLength(1)
+    const revisionAfter = (JSON.parse(readFileSync(statePath, 'utf8')) as { revision: number }).revision
+    expect(revisionAfter - revisionBefore).toBeLessThanOrEqual(2)
+    expect(compaction(b)).toEqual(OPENCODE)
   })
 })

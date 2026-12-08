@@ -458,3 +458,54 @@ describe('compat negotiation over sealed HTTP', () => {
     expect(a.pushes.every(push => push.category in SYNC_FORMAT_VERSIONS)).toBe(true)
   }, 30_000)
 })
+
+describe('replicated setting over sealed HTTP', () => {
+  const ORCH = 'enpoi-orchestration'
+  const OPENCODE = { provider: 'opencode-go', model: 'deepseek-v4.1-flash' }
+  const FREE = { chain: 'free' }
+  function setCompaction(host: Host, value: unknown): void {
+    const root = host.settings.namespaces.get(ORCH)!.value
+    root['personas'] = { ...(root['personas'] as Record<string, unknown> | undefined ?? {}), compaction: value }
+  }
+  function compaction(host: Host): unknown {
+    const root = host.settings.namespaces.get(ORCH)!.value
+    return (root['personas'] as Record<string, unknown> | undefined)?.['compaction']
+  }
+
+  it('toggles a persona between two devices 5 times with zero conflicts and one push per edit', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await startHost(a, '127.0.0.1', 3211)
+    await startHost(b, '127.0.0.2', 3212)
+    await pair(a, b)
+    a.engine = engineFor(a)
+    b.engine = engineFor(b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['roles'])
+    await enable(b, aid, ['roles'])
+    setCompaction(a, FREE)
+    setCompaction(b, FREE)
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+
+    for (let round = 0; round < 5; round += 1) {
+      setCompaction(a, OPENCODE)
+      b.pushes.length = 0
+      await a.engine.pushTo(bid)
+      expect(compaction(b)).toEqual(OPENCODE)
+      expect(b.pushes.filter(push => push.category === 'roles')).toHaveLength(1)
+      expect(a.engine.listConflicts(bid)).toHaveLength(0)
+      expect(b.engine.listConflicts(aid)).toHaveLength(0)
+
+      setCompaction(b, FREE)
+      a.pushes.length = 0
+      await b.engine.pushTo(aid)
+      expect(compaction(a)).toEqual(FREE)
+      expect(a.pushes.filter(push => push.category === 'roles')).toHaveLength(1)
+      expect(a.engine.listConflicts(bid)).toHaveLength(0)
+      expect(b.engine.listConflicts(aid)).toHaveLength(0)
+    }
+  }, 40_000)
+})
