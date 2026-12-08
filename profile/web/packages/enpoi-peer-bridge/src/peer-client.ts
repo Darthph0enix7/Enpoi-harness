@@ -543,6 +543,12 @@ export interface PeerParticipant {
 }
 
 const DEFAULT_BACKOFF: PeerBackoff = { initialMs: 250, maxMs: 4_000, factor: 2 }
+/**
+ * Defensive upper bound for `waitQuiescent`. The Host publishes its exact bound
+ * in the refusal; the bridge never relies on that by sending an over-large
+ * value, and the host clamps anything above its own configured maximum.
+ */
+const WAIT_QUIESCENT_MAX_MS = 10_000
 const REPAIR_PAGE_LIMIT = 20
 const GAP_RECONNECT_LIMIT = 3
 
@@ -751,7 +757,10 @@ export class PeerClient {
 
   /** Wait for an observation, not proof of quiescence. */
   waitQuiescent(request: { readonly alias: string; readonly timeoutMs: number }): Promise<{ readonly observation: 'observed'; readonly timedOut: boolean; readonly last?: PeerStateValue }> {
-    return this.rpc('waitQuiescent', request)
+    const timeoutMs = Number.isSafeInteger(request.timeoutMs)
+      ? Math.max(1, Math.min(request.timeoutMs, WAIT_QUIESCENT_MAX_MS))
+      : WAIT_QUIESCENT_MAX_MS
+    return this.rpc('waitQuiescent', { alias: request.alias, timeoutMs })
   }
 
   /** Settle a pending ask. */

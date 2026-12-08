@@ -18,6 +18,22 @@ describe('PeerClient envelope', () => {
     await client.handshake()
     expect(requests[0]).toMatchObject({ schemaDigest: PEER_SCHEMA_DIGEST, protocolVersion: 1 })
   })
+  it('clamps waitQuiescent to the bridge bound before it reaches the host', async () => {
+    const requests: Record<string, unknown>[] = []
+    const client = new PeerClient({
+      endpoint: 'https://host', device: 'caller',
+      fetch: async (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as { payload: { args: { request: Record<string, unknown> } } }
+        requests.push(body.payload.args.request)
+        return rpcResponse({ observation: 'observed', timedOut: true })
+      },
+    })
+    await client.waitQuiescent({ alias: 'scratch', timeoutMs: 30_000 })
+    expect(requests[0]).toMatchObject({ alias: 'scratch', timeoutMs: 10_000 })
+    await client.waitQuiescent({ alias: 'scratch', timeoutMs: 2_500 })
+    expect(requests[1]).toMatchObject({ timeoutMs: 2_500 })
+  })
+
   it('compares both digests without refusing the host and preserves its instance identity', async () => {
     const warnings: string[] = []
     const client = new PeerClient({

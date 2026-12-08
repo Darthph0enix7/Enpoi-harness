@@ -178,7 +178,7 @@ function matchesPattern(pattern, value) {
   return new RegExp(`^${source}$`, "u").test(value);
 }
 function policyAllowsChain(policy, id) {
-  return policy.allowChains?.includes(id) === true;
+  return policy.allowChains?.includes(id) === true || policy.allowChains?.includes("*") === true;
 }
 function policyAllowsModel(policy, provider, model) {
   const patterns = policy.allowModels;
@@ -411,7 +411,9 @@ var PeerRoutingEngine = class _PeerRoutingEngine {
   chainInfos(policy, snapshot) {
     const chains = [];
     const seen = /* @__PURE__ */ new Set();
-    for (const id of policy.allowChains ?? []) {
+    const declared = policy.allowChains ?? [];
+    const ids = declared.includes("*") ? [...snapshot.chains.keys()] : declared;
+    for (const id of ids) {
       if (seen.has(id)) continue;
       seen.add(id);
       const chain = snapshot.chains.get(id);

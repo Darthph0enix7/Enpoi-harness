@@ -34,14 +34,14 @@ export function matchesPattern(pattern: string, value: string): boolean {
 }
 
 /**
- * Whether a chain id is explicitly allowed. Chain ids are exact values; an
- * absent or empty `allowChains` allows no chain at all.
+ * Whether a chain id is explicitly allowed. Chain ids are exact values, with
+ * one exception: the sentinel `*` grants every configured chain.
  * @param policy - pairing routing policy.
  * @param id - chain id the caller wants to select.
- * @returns whether `allowChains` names the chain.
+ * @returns whether `allowChains` names the chain or grants all chains.
  */
 export function policyAllowsChain(policy: PeerRoutingPolicy, id: string): boolean {
-  return policy.allowChains?.includes(id) === true
+  return policy.allowChains?.includes(id) === true || policy.allowChains?.includes('*') === true
 }
 
 /**

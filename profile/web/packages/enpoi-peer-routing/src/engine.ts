@@ -381,7 +381,10 @@ export class PeerRoutingEngine implements PeerRoutingService {
   private chainInfos(policy: PeerRoutingPolicy, snapshot: RoutingSnapshot): PeerChainInfo[] {
     const chains: PeerChainInfo[] = []
     const seen = new Set<string>()
-    for (const id of policy.allowChains ?? []) {
+    const declared = policy.allowChains ?? []
+    // `*` grants every configured chain; otherwise each id is exact.
+    const ids = declared.includes('*') ? [...snapshot.chains.keys()] : declared
+    for (const id of ids) {
       if (seen.has(id)) continue
       seen.add(id)
       const chain = snapshot.chains.get(id)

@@ -182,6 +182,7 @@ var SCHEMA_DIGEST = PEER_SCHEMA_DIGEST;
 var METHODS_DIGEST = PEER_METHODS_DIGEST;
 var PROTOCOL_VERSION = WIRE_PROTOCOL_VERSION;
 var DEFAULT_BACKOFF = { initialMs: 250, maxMs: 4e3, factor: 2 };
+var WAIT_QUIESCENT_MAX_MS = 1e4;
 var REPAIR_PAGE_LIMIT = 20;
 var GAP_RECONNECT_LIMIT = 3;
 var CALLER_TERMINAL_CODES = /* @__PURE__ */ new Set([
@@ -310,7 +311,8 @@ var PeerClient = class {
   }
   /** Wait for an observation, not proof of quiescence. */
   waitQuiescent(request) {
-    return this.rpc("waitQuiescent", request);
+    const timeoutMs = Number.isSafeInteger(request.timeoutMs) ? Math.max(1, Math.min(request.timeoutMs, WAIT_QUIESCENT_MAX_MS)) : WAIT_QUIESCENT_MAX_MS;
+    return this.rpc("waitQuiescent", { alias: request.alias, timeoutMs });
   }
   /** Settle a pending ask. */
   answer(request) {

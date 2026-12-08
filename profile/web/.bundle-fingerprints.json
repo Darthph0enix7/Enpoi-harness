@@ -118,8 +118,8 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-peer-bridge": {
-      "sourceInputs": "e5bd718a64a03cc695e3c86b22114c1f9bdafc406d904eb93d275d59a4fb8508",
-      "outputSha": "6fddc6024a46673e4493fea8c925ec19039632f179a0b223e9d10c338e957012",
+      "sourceInputs": "282372cd36a204f572101c3ef1d9036a9e0247f49d823acd07c8f4689061ea6d",
+      "outputSha": "077020be022acdfcbab7c1713b4a6a0e2ea3d3ea050b690786f2fe99449af305",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-peer-carrier": {
@@ -133,8 +133,8 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-peer-routing": {
-      "sourceInputs": "ae9b6d1134debb3dfa4984ba8f62363855cd221e17bb07784a1bbb77e4d5788d",
-      "outputSha": "2744d42a8a9f5cc8604420fc91523eca8ae1365daeb9ef48ce000e291f2b9586",
+      "sourceInputs": "ba6e8a227d225cd0ff10f63b9eb76eea1c795b89fad6927efabe7e62eb3a8e58",
+      "outputSha": "f75ee535391b5ff1b4762483ab21834a8b0466d12afea89d9e1e795af9bd6692",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-preset-authoring": {

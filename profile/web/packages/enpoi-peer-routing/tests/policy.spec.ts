@@ -32,6 +32,7 @@ describe('peer routing policy globs', () => {
   it('allows only chains explicitly listed, never globs', () => {
     expect(policyAllowsChain({ allowChains: ['free'] }, 'free')).toBe(true)
     expect(policyAllowsChain({ allowChains: ['f*'] }, 'free')).toBe(false)
+    expect(policyAllowsChain({ allowChains: ['*'] }, 'free')).toBe(true)
     expect(policyAllowsChain({ allowChains: [] }, 'free')).toBe(false)
     expect(policyAllowsChain({}, 'free')).toBe(false)
   })
