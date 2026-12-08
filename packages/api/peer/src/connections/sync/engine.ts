@@ -1919,6 +1919,10 @@ export class ConnectionsSyncEngine {
             continue
           }
           if (state.conflicts.some(conflict => conflict.id === id)) continue
+          // One row per item: a newer conflict for the same item replaces a
+          // stale row instead of stacking beside it.
+          state.conflicts = state.conflicts.filter(conflict =>
+            !(conflict.category === category && conflict.itemId === result.id))
           state.conflicts.push({
             id,
             category,
@@ -2333,7 +2337,10 @@ export class ConnectionsSyncEngine {
       state.conflicts = state.conflicts.filter(conflict => conflict.id !== id)
       return 'ignored'
     }
-    if (state.conflicts.some(conflict => conflict.id === id)) return 'conflict'
+    const existing = state.conflicts.find(conflict => conflict.category === category && conflict.itemId === incoming.id)
+    if (existing?.id === id) return 'conflict'
+    // Replace any older row for the same item; never keep two.
+    state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
     const stored = state.items[itemKey(category, incoming.id)]
     state.conflicts.push({
       id,
