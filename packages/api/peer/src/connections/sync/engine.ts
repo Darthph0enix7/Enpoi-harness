@@ -293,6 +293,8 @@ export class ConnectionsSyncEngine {
   private timer: ReturnType<typeof setInterval> | undefined
   private pushTimer: ReturnType<typeof setTimeout> | undefined
   private disposed = false
+  /** Depth of in-flight remote applies; user-edit notifications are muted inside. */
+  private applyingRemote = 0
   /** Per-pair serialization: one pull/push chain at a time for each device. */
   private readonly chains = new Map<string, Promise<unknown>>()
   /** Live run state per pair (shared across seats through the shared engine). */
@@ -362,6 +364,7 @@ export class ConnectionsSyncEngine {
    */
   onSettingsUpdated(ns: string): void {
     if (!SETTINGS_TRIGGERS.has(ns)) return
+    if (this.applyingRemote > 0) return
     const categories = categoriesForNamespace(ns)
     if (categories.length === 0) {
       this.schedulePush()
@@ -383,6 +386,7 @@ export class ConnectionsSyncEngine {
   /** A credential record changed: stamp the key item now, then push. */
   onCredentialUpdated(key: string): void {
     if (!isKeyScope(scopeOf(key))) return
+    if (this.applyingRemote > 0) return
     void this.bumpLocalEdits(['provider-keys', 'search']).finally(() => { this.schedulePush() })
   }
 
@@ -393,6 +397,7 @@ export class ConnectionsSyncEngine {
    * @param ref - the reference whose stored value changed.
    */
   onCredentialReferenceUpdated(ref: string): void {
+    if (this.applyingRemote > 0) return
     if (!this.referencedCredentialRefs().has(ref)) return
     void this.bumpLocalEdits(['provider-keys']).finally(() => { this.schedulePush() })
   }
@@ -1107,7 +1112,7 @@ export class ConnectionsSyncEngine {
           }
         }
       }
-      state.lastSyncAt = this.now()
+      this.touchLastSync(state)
     })
     return applied
   }
@@ -1445,7 +1450,7 @@ export class ConnectionsSyncEngine {
           ...outcome === 'conflict' ? { theirs: asJson(await this.readValue(category, incoming.id, state)) } : {},
         })
       }
-      state.lastSyncAt = this.now()
+      this.touchLastSync(state)
     })
     return { category, results }
   }
@@ -1639,6 +1644,11 @@ export class ConnectionsSyncEngine {
         if (meta === undefined) return true
         const sameContent = meta.hash === item.hash && (meta.deleted === true) === (item.deleted === true)
         const order = compareVectors(meta.vector, item.vector)
+        // Even if our vector looks newer, when this side is still at the common
+        // base and the peer has a different value, the peer's edit is the one
+        // that must land. (Vectors can be equal/concurrent after a heal.)
+        const localAtBase = meta.baseHash !== undefined && meta.legacyBaseline !== true && meta.hash === meta.baseHash
+        if (localAtBase && !sameContent) return true
         if (order === 'after' || order === 'equal') return false
         // Same content still needs a pull when the vectors differ: receiving it
         // merges the vectors and prevents a later concurrent-conflict false
@@ -1659,7 +1669,7 @@ export class ConnectionsSyncEngine {
     }
     await this.state.transact((document) => {
       const state = ensurePair(document, deviceId)
-      state.lastSyncAt = this.now()
+      this.touchLastSync(state)
     })
   }
 
@@ -1707,9 +1717,13 @@ export class ConnectionsSyncEngine {
         const peerItem = remote.get(parsed.itemId)
         if (!baseline && peerItem !== undefined) {
           const order = compareVectors(meta.vector, peerItem.vector)
-          if (order === 'before' || order === 'equal') continue
           const sameContent = peerItem.hash === meta.hash && (peerItem.deleted === true) === (meta.deleted === true)
-          if (sameContent && order !== 'after' && order !== 'concurrent') continue
+          // Peer is causally newer: pull will bring that value, do not push ours.
+          if (order === 'before') continue
+          // Same content already, and our observation is not newer: nothing to
+          // send. An equal vector with different content still has to travel so
+          // the receiver can settle it against its base.
+          if (order === 'equal' && sameContent) continue
         }
         const item: SyncWireItem = {
           id: parsed.itemId,
@@ -1744,7 +1758,7 @@ export class ConnectionsSyncEngine {
     }
     await this.state.transact((document) => {
       const state = ensurePair(document, deviceId)
-      state.lastSyncAt = this.now()
+      this.touchLastSync(state)
     })
   }
 
@@ -1788,6 +1802,11 @@ export class ConnectionsSyncEngine {
       const state = ensurePair(document, deviceId)
       const modes = { ...defaultModes() }
       for (const row of manifest.categories) modes[row.category] = row.mode
+      const modesChanged = state.peerModes === undefined
+        || SYNC_CATEGORIES.some(category => (state.peerModes?.[category] ?? 'off') !== modes[category])
+      const compatChanged = (state.peerCompat === undefined) !== (compat === undefined)
+        || (compat !== undefined && state.peerCompat !== undefined && !sameCompat(state.peerCompat, compat))
+      if (!modesChanged && !compatChanged) return
       state.peerModes = modes
       state.peerModesAt = this.now()
       if (compat === undefined) Reflect.deleteProperty(state, 'peerCompat')
@@ -1797,6 +1816,16 @@ export class ConnectionsSyncEngine {
       const known = this.pairOf(deviceId)?.peerCompat
       if (known === undefined || !sameCompat(known, compat)) await this.deps.store.recordPeerCompat(deviceId, compat)
     }
+  }
+
+  /**
+   * Record "last synced" without forcing a state write on every silent run.
+   * The UI only needs a coarse freshness stamp; writing it every few seconds
+   * churned the state file for no user-visible benefit.
+   */
+  private touchLastSync(state: SyncPairState): void {
+    if (state.lastSyncAt !== undefined && this.now() - state.lastSyncAt < 30_000) return
+    state.lastSyncAt = this.now()
   }
 
   private async ingest(deviceId: string, category: SyncCategoryId, items: readonly SyncWireItem[]): Promise<PassCounts> {
@@ -1934,11 +1963,18 @@ export class ConnectionsSyncEngine {
           const meta = current ?? { hash: item.hash, vector: item.vector, updatedAt: this.now() }
           const hash = result.hash ?? meta.hash
           const vector = result.vector === undefined ? meta.vector : mergeVectors(meta.vector, result.vector)
+          // A push-ack means the two sides agreed on this value: record it as
+          // the new common base (and keep the peer's vector) so the next edit
+          // on either side is a plain change, not a conflict. An `ignored`
+          // outcome only counts when the receiver's value is the same content;
+          // otherwise the peer is newer and a pull will bring it.
+          const agreed = result.outcome === 'applied'
+            || (result.outcome === 'ignored' && hash === item.hash)
           state.items[key] = {
             ...meta,
             hash,
             vector,
-            ...result.outcome === 'applied' ? { baseHash: hash, baseVector: vector } : {},
+            ...agreed ? { baseHash: hash, baseVector: vector } : {},
             updatedAt: this.now(),
           }
         }
@@ -2048,6 +2084,100 @@ export class ConnectionsSyncEngine {
           pairId: deviceId, category, itemId: incoming.id, action: 'applied',
         })
         return 'applied'
+      }
+    }
+    // ── Three-way decision against the stored common base ──────────────────
+    //
+    // After the initial setup the common ancestor is what decides, not the
+    // vector shape. A conflict means *both* devices moved away from the base:
+    // - this device still equals the base → adopt the peer, whatever the
+    //   vectors look like (this is the "normal replicated setting" path);
+    // - the peer still equals the base → keep this device's edit and let the
+    //   next push carry it out;
+    // - both moved away and differ → a genuine concurrent edit.
+    // Vectors are only a causal tie-break when the base cannot order the two
+    // sides (e.g. a legacy state without a base), never the sole reason.
+    const baseHash = stored?.baseHash
+    // A synthetic base (first observation, or a pre-2.6 legacy file) is not a
+    // real common ancestor: keep the first-contact handshake for it.
+    const hasCommonAncestor = stored !== undefined && baseHash !== undefined
+      && stored.legacyBaseline !== true
+      && !neverSynced(stored.vector, document.deviceId)
+    const localAtBase = hasCommonAncestor && stored.hash === baseHash
+    const remoteAtBase = hasCommonAncestor && incoming.hash === baseHash
+    if (stored !== undefined && stored.hash !== incoming.hash) {
+      if (localAtBase) {
+        // A strictly older observation is not the peer's current value; keep
+        // the agreed base rather than reverting to a stale in-flight write.
+        if (order === 'after') return 'ignored'
+        const blocked = this.blockReasonFor(category, value)
+        if (blocked !== undefined) return this.refuse(document, state, deviceId, category, incoming, blocked)
+        const previous = await this.readValue(category, incoming.id, state)
+        await this.applyValue(category, incoming.id, value, state)
+        const merged = mergeVectors(stored.vector, incoming.vector)
+        state.items[key] = {
+          ...withoutDeleted(stored),
+          hash: incoming.hash,
+          vector: merged,
+          baseHash: incoming.hash,
+          baseVector: merged,
+          updatedAt: this.now(),
+          previousValue: asJson(previous),
+          previousAt: this.now(),
+          previousHash: this.hashOf(category, previous),
+        }
+        state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
+        this.log(document, 'info', `applied ${category}:${incoming.id} from ${deviceId} (local at base)`, {
+          pairId: deviceId, category, itemId: incoming.id, action: 'applied',
+        })
+        return 'applied'
+      }
+      if (remoteAtBase && order !== 'before') {
+        // The peer's value is the last agreed one and its observation is not
+        // causally newer than ours: it has nothing new. Keep this device's edit
+        // and let it dominate so the next push applies it. When the peer *is*
+        // causally newer it reverted/changed after seeing us — fall through and
+        // apply it rather than ping-pong on divergent bases.
+        const vector = dominateVector(document, stored.vector, incoming.vector)
+        state.items[key] = { ...stored, vector, updatedAt: this.now() }
+        this.log(document, 'info', `kept local edit ${category}:${incoming.id} (peer at base)`, {
+          pairId: deviceId, category, itemId: incoming.id, action: 'scan', reason: 'local-wins',
+        })
+        return 'ignored'
+      }
+      if (hasCommonAncestor) {
+        // Both sides moved away from the base and differ. A vector that still
+        // orders them (one side saw the other's edit) settles it silently.
+        if (order === 'before') {
+          const blocked = this.blockReasonFor(category, value)
+          if (blocked !== undefined) return this.refuse(document, state, deviceId, category, incoming, blocked)
+          const previous = await this.readValue(category, incoming.id, state)
+          await this.applyValue(category, incoming.id, value, state)
+          const merged = mergeVectors(stored.vector, incoming.vector)
+          state.items[key] = {
+            ...withoutDeleted(stored),
+            hash: incoming.hash,
+            vector: merged,
+            baseHash: incoming.hash,
+            baseVector: merged,
+            updatedAt: this.now(),
+            previousValue: asJson(previous),
+            previousAt: this.now(),
+            previousHash: this.hashOf(category, previous),
+          }
+          state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
+          this.log(document, 'info', `applied ${category}:${incoming.id} from ${deviceId} (causally newer)`, {
+            pairId: deviceId, category, itemId: incoming.id, action: 'applied',
+          })
+          return 'applied'
+        }
+        if (order === 'after') {
+          // This device's edit already dominates the peer's observation.
+          const vector = dominateVector(document, stored.vector, incoming.vector)
+          state.items[key] = { ...stored, vector, updatedAt: this.now() }
+          return 'ignored'
+        }
+        return await this.openConflict(document, state, deviceId, category, incoming, value, 'both-edited', 'conflict')
       }
     }
     if (order === 'after' || order === 'equal') return 'ignored'
@@ -2245,7 +2375,10 @@ export class ConnectionsSyncEngine {
     state: SyncPairState,
     only?: readonly SyncCategoryId[],
   ): Promise<void> {
-    const categories = only ?? SYNC_CATEGORIES
+    // Only categories that can actually flow need a local read. Scanning an
+    // `off` category re-reads settings/credentials/skills for nothing on every
+    // run; when a category is switched back on the next scan picks it up.
+    const categories = only ?? SYNC_CATEGORIES.filter(category => state.modes[category] !== 'off')
     for (const category of categories) {
       if (category === 'provider-keys' && !state.withKeys) continue
       const current = category === 'provider-keys'
@@ -2265,7 +2398,11 @@ export class ConnectionsSyncEngine {
           state.items[key] = {
             ...withoutDeleted(stored),
             hash,
-            vector: nextVector(document, stored.vector),
+            // A local edit descends from the common ancestor: keep every
+            // device entry the base already knows, then advance ours. Bumping
+            // from `stored.vector` alone dropped entries and made a later
+            // edit look concurrent.
+            vector: nextVector(document, mergeVectors(stored.vector, stored.baseVector ?? {})),
             updatedAt: this.now(),
             editedAt: this.now(),
           }
@@ -2550,6 +2687,19 @@ export class ConnectionsSyncEngine {
 
   /** Apply one remote value through the owning API. */
   private async applyValue(category: SyncCategoryId, itemId: string, value: unknown, state?: SyncPairState): Promise<void> {
+    // A remote apply writes settings/credentials, which would otherwise fire a
+    // user-edit notification. That notification used to bump the item vector
+    // for a change the peer already knows about, manufacturing concurrency out
+    // of unrelated pulls. Suppress it for the duration of the apply.
+    this.applyingRemote += 1
+    try {
+      await this.applyValueUnchecked(category, itemId, value, state)
+    } finally {
+      this.applyingRemote -= 1
+    }
+  }
+
+  private async applyValueUnchecked(category: SyncCategoryId, itemId: string, value: unknown, state?: SyncPairState): Promise<void> {
     if (category === 'provider-keys') {
       const credentials = this.deps.credentials?.()
       if (credentials === undefined) throw new Error('credentials service is not mounted')
@@ -2606,11 +2756,18 @@ export class ConnectionsSyncEngine {
       case 'catalog':
         await this.mutate(settings, ORCH_NS, [{ op: 'set', path: [itemId], value }])
         return
-      case 'search':
-        await this.mutate(settings, WEB_NS, Object.entries(asRecord(value) ?? {}).map(([field, fieldValue]) => ({
-          op: 'set' as const, path: [field], value: fieldValue,
-        })))
+      case 'search': {
+        // Set the fields the sender has and clear the ones it does not: an
+        // omitted provider field means "unset", otherwise the receiver keeps a
+        // stale value and its next scan sees a phantom edit.
+        const record = asRecord(value) ?? {}
+        const ops: SyncPathOp[] = (['searchProvider', 'fetchProvider'] as const).map(field =>
+          Object.hasOwn(record, field) && record[field] !== undefined
+            ? { op: 'set' as const, path: [field], value: record[field] }
+            : { op: 'unset' as const, path: [field] })
+        await this.mutate(settings, WEB_NS, ops)
         return
+      }
       case 'default-model': {
         const fields = asRecord(chainChoice(value)) ?? {}
         const ops: SyncPathOp[] = (['provider', 'model', 'chain', 'reasoningEffort'] as const).map(field =>
@@ -2656,10 +2813,22 @@ export class ConnectionsSyncEngine {
         return
       case 'settings': {
         const fields = filteredFields(asRecord(value) ?? {}, itemId === 'parameters' ? ORCH_NS : itemId)
-        const ops: SyncPathOp[] = itemId === 'parameters'
-          ? Object.entries(fields).map(([field, fieldValue]) => ({ op: 'set' as const, path: ['parameters', field], value: fieldValue }))
-          : Object.entries(fields).map(([field, fieldValue]) => ({ op: 'set' as const, path: [field], value: fieldValue }))
-        await this.mutate(settings, itemId === 'parameters' ? ORCH_NS : itemId, ops)
+        const ns = itemId === 'parameters' ? ORCH_NS : itemId
+        const currentFields = itemId === 'parameters'
+          ? recordField(this.namespace(ORCH_NS) ?? {}, 'parameters') ?? {}
+          : filteredNamespace(settings, itemId) ?? {}
+        const ops: SyncPathOp[] = []
+        const prefix = itemId === 'parameters' ? ['parameters'] as const : [] as const
+        for (const [field, fieldValue] of Object.entries(fields)) {
+          ops.push({ op: 'set', path: [...prefix, field], value: fieldValue })
+        }
+        // A preference the sender removed must be removed here too, otherwise
+        // the next local scan sees it as an unsynced edit and re-pushes it.
+        for (const field of Object.keys(currentFields)) {
+          if (Object.hasOwn(fields, field)) continue
+          ops.push({ op: 'unset', path: [...prefix, field] })
+        }
+        await this.mutate(settings, ns, ops)
         return
       }
     }
@@ -2667,6 +2836,19 @@ export class ConnectionsSyncEngine {
 
   /** Remove one item through the owning API; returns why a skill was kept. */
   private async deleteValue(
+    category: SyncCategoryId,
+    itemId: string,
+    dryRun = false,
+  ): Promise<{ deleted: boolean; reason?: SyncBlockReason }> {
+    this.applyingRemote += 1
+    try {
+      return await this.deleteValueUnchecked(category, itemId, dryRun)
+    } finally {
+      this.applyingRemote -= 1
+    }
+  }
+
+  private async deleteValueUnchecked(
     category: SyncCategoryId,
     itemId: string,
     dryRun = false,
@@ -3182,6 +3364,21 @@ function nextVector(document: SyncStateDocument, base: VersionVector): VersionVe
   return { ...base, [document.deviceId]: document.counter }
 }
 
+/**
+ * Merge an incoming observation into the stored vector, bumping this device
+ * only when the merge alone does not already dominate the peer. A repeated
+ * stale observation must not keep advancing the counter: that is what made
+ * unrelated scans look like concurrent edits.
+ * @param document - the transaction document (owns the counter).
+ * @param stored - this item's current vector.
+ * @param incoming - the peer's observation.
+ * @returns a vector that dominates `incoming`.
+ */
+function dominateVector(document: SyncStateDocument, stored: VersionVector, incoming: VersionVector): VersionVector {
+  const merged = mergeVectors(stored, incoming)
+  return compareVectors(merged, incoming) === 'after' ? merged : nextVector(document, merged)
+}
+
 function recordField(value: Record<string, unknown>, field: string): Record<string, unknown> | undefined {
   const entry = value[field]
   return entry !== null && typeof entry === 'object' && !Array.isArray(entry) ? entry as Record<string, unknown> : undefined
@@ -3312,6 +3509,13 @@ function mergeProviderProfile(local: Record<string, unknown>, incoming: unknown)
   const next = asRecord(incoming)
   if (next === undefined) return local
   const merged: Record<string, unknown> = { ...local }
+  // A portable field the sender removed is a removal, not "keep the old one":
+  // otherwise the receiver's projection differs from the sender's and the next
+  // scan sees a phantom edit. Device-local routing/catalog fields are kept.
+  for (const key of Object.keys(merged)) {
+    if (PROVIDER_LOCAL_FIELDS.has(key)) continue
+    if (!Object.hasOwn(next, key)) Reflect.deleteProperty(merged, key)
+  }
   for (const [key, value] of Object.entries(next)) {
     if (PROVIDER_LOCAL_FIELDS.has(key)) continue
     const current = merged[key]
