@@ -58,6 +58,23 @@ export type SetupStrategy = 'adopt-theirs' | 'send-mine' | 'merge'
 /** Valid setup strategies. */
 export const SETUP_STRATEGIES: readonly SetupStrategy[] = ['adopt-theirs', 'send-mine', 'merge']
 
+/**
+ * One side's first-sync decision. `source` names the device whose settings
+ * win (`null` for a symmetric merge); `decidedBy` is the device that made the
+ * choice and `decidedAt` its clock. Two decisions converge with the same rule
+ * as conflict resolutions: the later `decidedAt` wins, the greater device id
+ * breaks a tie. Both sides compute the same winner from the same pair.
+ */
+export interface SetupDecision {
+  readonly strategy: SetupStrategy
+  /** Device whose settings win; `null` when the strategy is a symmetric merge. */
+  readonly source: string | null
+  /** Device that made the decision. */
+  readonly decidedBy: string
+  readonly decidedAt: number
+  readonly categories: readonly SyncCategoryId[]
+}
+
 /** State of one pair's one-time setup run (reported in status). */
 export interface SetupRun {
   readonly strategy: SetupStrategy
@@ -353,6 +370,8 @@ export interface SyncRunState {
   readonly updatedAt: number
   readonly deadline: number
   readonly lastError?: string
+  /** Per-category failure text; a failed category never leaves the run running. */
+  readonly categoryErrors?: Readonly<Record<string, string>>
   /** A cancel was requested; the run stops between items. */
   readonly cancelling?: boolean
 }
@@ -389,8 +408,10 @@ export interface SyncPairState {
   setupComplete?: boolean
   /** Opaque generation of the pair this sync state belongs to. */
   pairGeneration?: string
+  /** The winning first-sync decision shared by both sides. */
+  setupDecision?: SetupDecision
   /** A sealed peer setup control message still has to be delivered. */
-  setupPending?: { readonly strategy: SetupStrategy; readonly categories: readonly SyncCategoryId[]; readonly at: number }
+  setupPending?: SetupDecision & { readonly at: number }
   /** The peer's last compatibility descriptor. */
   peerCompat?: SyncCompatDescriptor
   /** Incoming items held back instead of applied; bounded. */

@@ -274,6 +274,8 @@ export interface ConnectionsSyncRunState {
   readonly updatedAt: number
   readonly deadline: number
   readonly lastError?: string
+  /** Per-category failure text from the last run. */
+  readonly categoryErrors?: Readonly<Record<string, string>>
   readonly cancelling?: boolean
 }
 

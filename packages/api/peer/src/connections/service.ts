@@ -169,6 +169,10 @@ export class ConnectionsService extends TypertRemoteService {
     // with the per-connections-dir timer singleton instead: one sweeping timer
     // per Host, no matter how many seats mount the plugin.
     registerHostTimers(ctx, this)
+    // Persist any coalesced pair metadata (last-seen, transport) before the
+    // Host tears down; losing it on shutdown would make the next boot show a
+    // stale offline row.
+    ctx.effect(() => () => { void this.store.flushMetaNow() }, 'connections: pair metadata flush')
   }
 
   /** The selective-sync engine (state, merge, peer serving). */
@@ -881,8 +885,14 @@ export class ConnectionsService extends TypertRemoteService {
       const strategy = value.strategy === 'adopt-theirs' || value.strategy === 'send-mine' || value.strategy === 'merge'
         ? value.strategy
         : 'merge'
-      await this.sync.applyPeerSetup(pairId, categories, strategy)
-      respond(res, 200, { ok: true })
+      const setup = await this.sync.applyPeerSetup(pairId, categories, strategy, {
+        ...typeof value.decidedAt === 'number' ? { decidedAt: value.decidedAt } : {},
+        ...typeof value.decidedBy === 'string' ? { decidedBy: value.decidedBy } : {},
+        ...value.source === null || typeof value.source === 'string' ? { source: value.source } : {},
+      })
+      // Echo the shared winner so the sender converges on the same decision
+      // and only one side runs the directed baseline.
+      respond(res, 200, { ok: true, setup })
       return
     }
     if (suffix === '/revoke') {

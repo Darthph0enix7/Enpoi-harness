@@ -77,6 +77,7 @@ import {
   type SyncQuarantineEntry,
   type SyncResolution,
   type SyncResolveValue,
+  type SetupDecision,
   type SetupRun,
   type SetupStrategy,
   type SyncRunPhase,
@@ -88,6 +89,43 @@ import {
   type VersionVector,
 } from './types.ts'
 import { compareVectors, hashValue, isSyncId, mergeVectors } from './vector.ts'
+
+/**
+ * Converge two first-sync decisions with the same rule conflict resolutions
+ * use: the later `decidedAt` wins and the greater device id breaks a tie. Both
+ * sides compute the same winner from the same pair, so a simultaneous or
+ * opposite choice settles deterministically instead of both running.
+ * @param existing - the decision already recorded (may be absent).
+ * @param incoming - the decision being compared.
+ * @returns the winning decision.
+ */
+export function combineSetupDecision(existing: SetupDecision | undefined, incoming: SetupDecision): SetupDecision {
+  if (existing === undefined) return incoming
+  if (existing.decidedBy === incoming.decidedBy && existing.decidedAt === incoming.decidedAt) return incoming
+  const incomingWins = incoming.decidedAt !== existing.decidedAt
+    ? incoming.decidedAt > existing.decidedAt
+    : incoming.decidedBy > existing.decidedBy
+  return incomingWins ? incoming : existing
+}
+
+/** Parse a setup decision returned by a peer's control reply. */
+function readPeerSetupDecision(value: unknown): SetupDecision | undefined {
+  if (value === null || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  const setup = record.setup
+  if (setup === null || typeof setup !== 'object') return undefined
+  const decision = setup as Record<string, unknown>
+  if (decision.strategy !== 'adopt-theirs' && decision.strategy !== 'send-mine' && decision.strategy !== 'merge') return undefined
+  return {
+    strategy: decision.strategy,
+    source: typeof decision.source === 'string' ? decision.source : null,
+    decidedBy: typeof decision.decidedBy === 'string' ? decision.decidedBy : '',
+    decidedAt: typeof decision.decidedAt === 'number' ? decision.decidedAt : 0,
+    categories: Array.isArray(decision.categories)
+      ? decision.categories.filter((entry): entry is SyncCategoryId => typeof entry === 'string')
+      : [],
+  }
+}
 
 /** One path edit accepted by `settings.mutate`. */
 export type SyncPathOp =
@@ -941,53 +979,70 @@ export class ConnectionsSyncEngine {
       .filter((category, index, all) => SYNC_CATEGORIES.includes(category) && all.indexOf(category) === index)
     if (categories.length === 0) throw new Error('setup needs at least one category')
     const startedAt = this.now()
-    const run: SetupRun = { strategy, categories, phase: 'running', peerPending: false, startedAt }
+    const self = this.state.load().deviceId
+    const local: SetupDecision = {
+      strategy,
+      source: strategy === 'adopt-theirs' ? deviceId : strategy === 'send-mine' ? self : null,
+      decidedBy: self,
+      decidedAt: startedAt,
+      categories,
+    }
+    const existing = this.state.load().pairs[deviceId]?.setupDecision
+    let decision = combineSetupDecision(existing, local)
+    const run: SetupRun = {
+      strategy: decision.strategy,
+      categories: decision.categories,
+      phase: 'running',
+      peerPending: false,
+      startedAt,
+    }
     this.setupRuns.set(deviceId, run)
 
     // Both locally before anything travels, so the follow-up pull/push is
-    // allowed through this side's mode gate.
+    // allowed through this side's mode gate. The execution itself waits for the
+    // decision exchange below: only the winning origin runs the direction.
     await this.state.transact((document) => {
       const state = ensurePair(document, deviceId)
-      for (const category of categories) state.modes[category] = 'both'
-      state.setupPending = { strategy, categories, at: startedAt }
-      this.log(document, 'info', `setup ${strategy} for ${deviceId} (${categories.join(', ')})`, {
+      for (const category of decision.categories) state.modes[category] = 'both'
+      state.setupDecision = decision
+      if (decision.decidedBy === self) state.setupPending = { ...decision, at: startedAt }
+      else delete state.setupPending
+      this.log(document, 'info', `setup ${decision.strategy} for ${deviceId} (${decision.categories.join(', ')})`, {
         pairId: deviceId, action: 'scan',
       })
     })
 
     let peerPending = false
-    let applied = 0
-    const pushed = 0
     let error: string | undefined
     try {
-      // The peer must accept a receive/send direction before a directed
-      // baseline can travel. A failure is queued and retried on the next run.
-      const delivered = await this.sendSetupControl(deviceId, categories, strategy)
-      if (!delivered) {
-        peerPending = true
-      } else if (strategy === 'adopt-theirs') {
-        applied = await this.serialize(deviceId, async () => await this.adoptTheirs(deviceId, categories))
-      } else if (strategy === 'send-mine') {
-        await this.serialize(deviceId, async () => { await this.pushTo(deviceId, { baselineCategories: categories }) })
-      }
-      if (!peerPending) {
-        await this.state.transact((document) => {
-          const state = ensurePair(document, deviceId)
-          state.setupComplete = true
-          delete state.setupPending
-        })
+      // Exchange decisions with the peer before running anything. The reply
+      // carries the peer's own choice, so a simultaneous or opposite choice
+      // converges on one winner and only that device runs the baseline pass.
+      const reply = await this.sendSetupControl(deviceId, decision)
+      if (!reply.delivered) {
+        peerPending = decision.decidedBy === self
+      } else if (reply.peerDecision !== undefined) {
+        decision = await this.reconcileSetupDecision(deviceId, decision, reply.peerDecision, startedAt)
+        if (decision.decidedBy !== self) {
+          await this.markSetupComplete(deviceId)
+          peerPending = false
+        }
       }
     } catch (cause) {
       error = messageOf(cause)
-      peerPending = true
+      peerPending = decision.decidedBy === self
     }
+    // A scheduled run delivers a queued control and executes the winning
+    // direction as soon as both decisions are known — the next run, not only a
+    // peer reconnect.
+    this.schedulePairSync(deviceId)
     const finished: SetupRun = {
       ...run,
-      phase: error === undefined && !peerPending ? 'done' : error === undefined ? 'done' : 'error',
+      strategy: decision.strategy,
+      categories: decision.categories,
+      phase: error === undefined ? 'done' : 'error',
       peerPending,
       finishedAt: this.now(),
-      applied,
-      pushed,
       ...error === undefined ? {} : { lastError: error },
     }
     this.setupRuns.set(deviceId, finished)
@@ -996,61 +1051,188 @@ export class ConnectionsSyncEngine {
 
   /**
    * Apply a peer's sealed setup control message: set Both for the selected
-   * categories. The same pair auth and remote-on gate protect this path; the
-   * sender resolves as the caller device id.
+   * categories and fold the peer's decision into this side's. Returns the
+   * winner so the caller can converge on the same rule.
    * @param callerDeviceId - the paired sender.
    * @param categories - requested categories.
-   * @param _strategy - baseline direction the sender used.
+   * @param strategy - baseline direction the sender used.
+   * @param meta - the sender's decision id, clock, and source device.
+   * @returns the winning decision both sides should act on.
    */
-  async applyPeerSetup(callerDeviceId: string, categories: readonly SyncCategoryId[], _strategy: SetupStrategy): Promise<void> {
+  async applyPeerSetup(
+    callerDeviceId: string,
+    categories: readonly SyncCategoryId[],
+    strategy: SetupStrategy,
+    meta: { readonly decidedAt?: number; readonly decidedBy?: string; readonly source?: string | null } = {},
+  ): Promise<SetupDecision> {
     const selected = categories.filter(category => SYNC_CATEGORIES.includes(category))
+    const self = this.state.load().deviceId
+    const incoming: SetupDecision = {
+      strategy,
+      categories: selected,
+      decidedBy: typeof meta.decidedBy === 'string' && meta.decidedBy !== '' ? meta.decidedBy : callerDeviceId,
+      decidedAt: typeof meta.decidedAt === 'number' ? meta.decidedAt : this.now(),
+      source: meta.source !== undefined
+        ? meta.source
+        : strategy === 'adopt-theirs' ? self : strategy === 'send-mine' ? callerDeviceId : null,
+    }
+    let winner = incoming
     await this.state.transact((document) => {
       const state = ensurePair(document, callerDeviceId)
       for (const category of selected) state.modes[category] = 'both'
-      state.setupComplete = true
-      this.log(document, 'info', `received setup from ${callerDeviceId} (${selected.join(', ')})`, {
-        pairId: callerDeviceId, action: 'scan',
+      winner = combineSetupDecision(state.setupDecision, incoming)
+      state.setupDecision = winner
+      if (winner.decidedBy === document.deviceId) {
+        // This device owns the winning direction. Keep (or create) a queued
+        // setup only while the pass has not completed, so a stale peer replay
+        // does not run the same baseline twice.
+        if (state.setupComplete !== true) state.setupPending = { ...winner, at: winner.decidedAt }
+      } else {
+        state.setupComplete = true
+        delete state.setupPending
+      }
+      const overridden = state.setupDecision !== undefined && winner.decidedBy !== incoming.decidedBy
+      this.log(document, 'info', `received setup from ${callerDeviceId} (${selected.join(', ')})`
+        + (overridden ? `; ${winner.decidedBy} wins the shared decision` : ''), {
+        pairId: callerDeviceId, action: 'scan', ...overridden ? { reason: 'tie-break' as const } : {},
       })
+    })
+    if (winner.decidedBy === self) this.schedulePairSync(callerDeviceId)
+    return winner
+  }
+
+  /** Fold a peer's setup decision into the local one and persist the winner. */
+  private async reconcileSetupDecision(
+    deviceId: string,
+    current: SetupDecision,
+    peer: SetupDecision,
+    at: number,
+  ): Promise<SetupDecision> {
+    let winner = current
+    await this.state.transact((document) => {
+      const state = ensurePair(document, deviceId)
+      winner = combineSetupDecision(state.setupDecision ?? current, peer)
+      state.setupDecision = winner
+      if (winner.decidedBy === document.deviceId) state.setupPending = { ...winner, at }
+      else {
+        state.setupComplete = true
+        delete state.setupPending
+      }
+      this.log(document, 'info', `setup decision for ${deviceId}: ${winner.decidedBy} (${winner.strategy})`, {
+        pairId: deviceId, action: 'scan',
+      })
+    })
+    return winner
+  }
+
+  /** Mark a pair's one-time setup settled and drop any queued control. */
+  private async markSetupComplete(deviceId: string): Promise<void> {
+    await this.state.transact((document) => {
+      const state = ensurePair(document, deviceId)
+      state.setupComplete = true
+      delete state.setupPending
     })
   }
 
-  /** Send (or retry) the sealed setup control message for one pair. */
-  private async sendSetupControl(
-    deviceId: string,
-    categories: readonly SyncCategoryId[],
-    strategy: SetupStrategy,
-  ): Promise<boolean> {
-    const pair = this.pairOf(deviceId)
-    const secret = this.deps.store.secretFor(deviceId)
-    if (pair === undefined || secret === undefined) return false
-    const identity = this.deps.store.identity()
-    return await this.deps.store.postSealed(
-      pair, '/api/connections/pair/sync-setup', identity.deviceId, secret.sealKey, { categories, strategy },
-    )
+  /** Update the reported setup run after a queued pass settles. */
+  private finishSetupRun(deviceId: string, phase: SetupRun['phase'], lastError?: string): void {
+    const run = this.setupRuns.get(deviceId)
+    if (run === undefined) return
+    this.setupRuns.set(deviceId, {
+      ...run,
+      phase,
+      peerPending: false,
+      finishedAt: this.now(),
+      ...lastError === undefined ? {} : { lastError },
+    })
   }
 
-  /** Retry a queued setup control once the peer is reachable again. */
+  /**
+   * Send (or retry) the sealed setup control message for one pair and read the
+   * peer's decision from the reply.
+   */
+  private async sendSetupControl(
+    deviceId: string,
+    decision: SetupDecision,
+  ): Promise<{ delivered: boolean; peerDecision?: SetupDecision }> {
+    const pair = this.pairOf(deviceId)
+    const secret = this.deps.store.secretFor(deviceId)
+    if (pair === undefined || secret === undefined) return { delivered: false }
+    const identity = this.deps.store.identity()
+    const result = await this.deps.store.postSealedResult(
+      pair,
+      '/api/connections/pair/sync-setup',
+      identity.deviceId,
+      secret.sealKey,
+      {
+        strategy: decision.strategy,
+        categories: decision.categories,
+        decidedBy: decision.decidedBy,
+        decidedAt: decision.decidedAt,
+        source: decision.source,
+      },
+    )
+    const peerDecision = readPeerSetupDecision(result.data)
+    return { delivered: result.ok, ...peerDecision === undefined ? {} : { peerDecision } }
+  }
+
+  /**
+   * Execute the winning first-sync direction exactly once: the source device
+   * pushes its settings, every other device adopts them.
+   */
+  private async runSetupDirection(deviceId: string, decision: SetupDecision): Promise<void> {
+    if (decision.strategy === 'merge') return
+    const self = this.state.load().deviceId
+    if (decision.source === self) {
+      await this.pushTo(deviceId, { baselineCategories: decision.categories })
+      return
+    }
+    await this.adoptTheirs(deviceId, decision.categories)
+  }
+
+  /**
+   * Retry a queued setup on the next run. Sends the decision, folds the peer's
+   * reply, and only the winning origin executes the baseline pass.
+   */
   private async flushSetupPending(deviceId: string): Promise<void> {
     const pending = this.state.load().pairs[deviceId]?.setupPending
     if (pending === undefined) return
-    if (!await this.sendSetupControl(deviceId, pending.categories, pending.strategy)) return
+    const decision: SetupDecision = {
+      strategy: pending.strategy,
+      source: pending.source,
+      decidedBy: pending.decidedBy,
+      decidedAt: pending.decidedAt,
+      categories: pending.categories,
+    }
+    const self = this.state.load().deviceId
+    let reply: { delivered: boolean; peerDecision?: SetupDecision }
     try {
-      // The control message only flips the peer's modes. Replay the directed
-      // baseline the operator chose while that peer was offline, so a queued
-      // setup merges into the same first-contact baseline instead of asking
-      // about every item next time.
-      if (pending.strategy === 'adopt-theirs') {
-        await this.adoptTheirs(deviceId, pending.categories)
-      } else if (pending.strategy === 'send-mine') {
-        await this.pushTo(deviceId, { baselineCategories: pending.categories })
-      }
-      await this.state.transact((document) => {
-        const state = ensurePair(document, deviceId)
-        state.setupComplete = true
-        delete state.setupPending
-      })
+      reply = await this.sendSetupControl(deviceId, decision)
     } catch {
+      return
+    }
+    if (!reply.delivered) return
+    let winner = decision
+    await this.state.transact((document) => {
+      const state = ensurePair(document, deviceId)
+      winner = combineSetupDecision(state.setupDecision ?? decision, reply.peerDecision ?? decision)
+      state.setupDecision = winner
+      if (winner.decidedBy === document.deviceId) state.setupPending = { ...winner, at: winner.decidedAt }
+      else delete state.setupPending
+    })
+    if (winner.decidedBy !== self) {
+      // The peer owns the direction; it runs the baseline and we just follow.
+      await this.markSetupComplete(deviceId)
+      this.finishSetupRun(deviceId, 'done')
+      return
+    }
+    try {
+      await this.runSetupDirection(deviceId, winner)
+      await this.markSetupComplete(deviceId)
+      this.finishSetupRun(deviceId, 'done')
+    } catch (cause) {
       // Keep the pending marker; the next run retries the whole setup.
+      this.finishSetupRun(deviceId, 'error', messageOf(cause))
     }
   }
 
@@ -1252,10 +1434,23 @@ export class ConnectionsSyncEngine {
       // Deliver any decision made while the peer was offline before pulling:
       // the peer then never sees the stale conflict at all.
       await this.flushResolutions(deviceId).catch(() => {})
+      // Deliver a queued first-sync decision before the ordinary pass so the
+      // baseline is established before any first-contact difference is judged.
+      await this.flushSetupPending(deviceId)
       await this.pullFrom(deviceId)
       await this.pushTo(deviceId)
-      await this.flushSetupPending(deviceId)
-      this.finishRun(deviceId, 'done')
+      // A cancel that landed between categories already settled the run; never
+      // overwrite that terminal phase with `done`.
+      if (this.cancelled.has(deviceId)) {
+        this.finishRun(deviceId, 'cancelled')
+        return
+      }
+      const categoryErrors = this.runs.get(deviceId)?.categoryErrors
+      if (categoryErrors !== undefined && Object.keys(categoryErrors).length > 0) {
+        this.finishRun(deviceId, 'error', `categories failed: ${Object.keys(categoryErrors).join(', ')}`)
+      } else {
+        this.finishRun(deviceId, 'done')
+      }
     } catch (error) {
       const message = messageOf(error)
       this.logOnly('error', `sync ${deviceId} failed: ${message}`)
@@ -1657,15 +1852,21 @@ export class ConnectionsSyncEngine {
         return order === 'before' || order === 'concurrent'
       }).map(item => item.id)
       if (wanted.length === 0) continue
-      const pulled = await this.invoke<SyncPullValue>(pair, 'syncPull', {
-        category: row.category, ids: wanted, compat: localCompatDescriptor(),
-      })
-      const pass = await this.ingest(deviceId, row.category, pulled.items)
-      counts.applied += pass.applied
-      counts.conflicted += pass.conflicted
-      counts.pending += pass.pending
-      counts.blocked += pass.blocked
-      this.bumpCounts(deviceId, pass)
+      try {
+        const pulled = await this.invoke<SyncPullValue>(pair, 'syncPull', {
+          category: row.category, ids: wanted, compat: localCompatDescriptor(),
+        })
+        const pass = await this.ingest(deviceId, row.category, pulled.items)
+        counts.applied += pass.applied
+        counts.conflicted += pass.conflicted
+        counts.pending += pass.pending
+        counts.blocked += pass.blocked
+        this.bumpCounts(deviceId, pass)
+      } catch (cause) {
+        // One failed category must not strand the run: record its error, keep
+        // going, and let the run settle as an error with the failing categories.
+        this.recordCategoryError(deviceId, row.category, messageOf(cause))
+      }
     }
     await this.state.transact((document) => {
       const state = ensurePair(document, deviceId)
@@ -1747,19 +1948,34 @@ export class ConnectionsSyncEngine {
         outgoing.push(item)
       }
       if (outgoing.length === 0) continue
-      const pushed = await this.invoke<SyncPushValue>(pair, 'syncPush', {
-        category: row.category,
-        items: outgoing,
-        compat: localCompatDescriptor(),
-        ...baseline ? { baseline: true } : {},
-      })
-      const pass = await this.applyPushResults(deviceId, row.category, outgoing, pushed.results)
-      this.bumpCounts(deviceId, pass)
+      try {
+        const pushed = await this.invoke<SyncPushValue>(pair, 'syncPush', {
+          category: row.category,
+          items: outgoing,
+          compat: localCompatDescriptor(),
+          ...baseline ? { baseline: true } : {},
+        })
+        const pass = await this.applyPushResults(deviceId, row.category, outgoing, pushed.results)
+        this.bumpCounts(deviceId, pass)
+      } catch (cause) {
+        this.recordCategoryError(deviceId, row.category, messageOf(cause))
+      }
     }
     await this.state.transact((document) => {
       const state = ensurePair(document, deviceId)
       this.touchLastSync(state)
     })
+  }
+
+  /** Record one category's failure on the live run without aborting the pass. */
+  private recordCategoryError(deviceId: string, category: SyncCategoryId, error: string): void {
+    const run = this.runs.get(deviceId)
+    if (run === undefined) return
+    this.updateRun(deviceId, {
+      categoryErrors: { ...(run.categoryErrors ?? {}), [category]: error },
+      lastError: error,
+    })
+    this.logOnly('warn', `sync ${deviceId} ${category} failed: ${error}`)
   }
 
   private bumpCounts(deviceId: string, pass: PassCounts): void {
