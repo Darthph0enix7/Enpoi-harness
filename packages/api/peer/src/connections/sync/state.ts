@@ -19,7 +19,7 @@
 
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
+import { FileLockError, withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import type {
   SyncCategoryId,
   SyncConflict,
@@ -29,6 +29,7 @@ import type {
   SyncResolution,
   SyncResolutionRecord,
   SyncStateDocument,
+  SetupDecision,
 } from './types.ts'
 import { defaultModes, SYNC_CATEGORIES } from './types.ts'
 import { normalizeCompatDescriptor } from './formats.ts'
@@ -40,6 +41,13 @@ export const SYNC_LOG_LIMIT = 50
 
 /** How many CAS retries a single logical mutation attempts before giving up. */
 const COMMIT_RETRIES = 12
+
+/**
+ * A sync commit is a short read-compare-rename; state writes from several
+ * callers still queue behind one another, so a contender waits well past the
+ * package default instead of failing a run on transient contention.
+ */
+const STATE_LOCK_WAIT_MS = 10_000
 
 /** Normalizer injected by the engine so migration can compare portable shapes. */
 export type StateNormalizer = (category: SyncCategoryId, value: unknown) => unknown
@@ -201,7 +209,8 @@ function normalizePair(value: unknown, legacy: boolean, normalize: StateNormaliz
     }
   }
   const pending = Array.isArray(record.pending) ? (record.pending as SyncPairState['pending']) : []
-  const setupPending = isSetupPending(record.setupPending) ? record.setupPending : undefined
+  const setupPending = normalizeSetupPending(record.setupPending)
+  const setupDecision = normalizeSetupDecision(record.setupDecision)
   const peerCompat = normalizeCompatDescriptor(record.peerCompat)
   const quarantine = Array.isArray(record.quarantine)
     ? (record.quarantine as SyncPairState['quarantine'])
@@ -230,6 +239,7 @@ function normalizePair(value: unknown, legacy: boolean, normalize: StateNormaliz
     ...peerCompat === undefined ? {} : { peerCompat },
     ...quarantine === undefined ? {} : { quarantine: quarantine.slice(-100) },
     ...setupPending === undefined ? {} : { setupPending },
+    ...setupDecision === undefined ? {} : { setupDecision },
     items,
     conflicts,
     pending,
@@ -244,6 +254,35 @@ function isSetupPending(value: unknown): value is NonNullable<SyncPairState['set
   const record = value as Record<string, unknown>
   return (record.strategy === 'adopt-theirs' || record.strategy === 'send-mine' || record.strategy === 'merge')
     && Array.isArray(record.categories)
+}
+
+function normalizeSetupDecision(value: unknown): SetupDecision | undefined {
+  if (value === null || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  if (record.strategy !== 'adopt-theirs' && record.strategy !== 'send-mine' && record.strategy !== 'merge') return undefined
+  return {
+    strategy: record.strategy,
+    source: typeof record.source === 'string' ? record.source : null,
+    decidedBy: typeof record.decidedBy === 'string' ? record.decidedBy : '',
+    decidedAt: typeof record.decidedAt === 'number' ? record.decidedAt : 0,
+    categories: Array.isArray(record.categories)
+      ? record.categories.filter((entry): entry is SyncCategoryId => typeof entry === 'string')
+      : [],
+  }
+}
+
+/** Normalize a persisted queued setup, upgrading the pre-2.8 shape without a decision. */
+function normalizeSetupPending(value: unknown): (SetupDecision & { at: number }) | undefined {
+  if (!isSetupPending(value)) return undefined
+  const record = value as unknown as Record<string, unknown>
+  const decision = normalizeSetupDecision(value) ?? {
+    strategy: record.strategy as SetupDecision['strategy'],
+    source: null,
+    decidedBy: '',
+    decidedAt: typeof record.at === 'number' ? record.at : 0,
+    categories: [],
+  }
+  return { ...decision, at: typeof record.at === 'number' ? record.at : decision.decidedAt }
 }
 
 function normalize(document: unknown, deviceId: string, normalizeValue: StateNormalizer | undefined): SyncStateDocument {
@@ -483,13 +522,20 @@ export class SyncStateStore {
 
   /** Locked compare-and-swap; returns false when another writer bumped `revision`. */
   private async commit(document: SyncStateDocument): Promise<boolean> {
-    return await withFileLock(this.path, async () => {
-      const fresh = this.load()
-      if (fresh.revision !== document.revision) return false
-      document.revision = fresh.revision + 1
-      await writeFileAtomic(this.path, this.prepare(document), { mode: 0o600, dirMode: 0o700 })
-      return true
-    })
+    try {
+      return await withFileLock(this.path, async () => {
+        const fresh = this.load()
+        if (fresh.revision !== document.revision) return false
+        document.revision = fresh.revision + 1
+        await writeFileAtomic(this.path, this.prepare(document), { mode: 0o600, dirMode: 0o700 })
+        return true
+      }, { waitMs: STATE_LOCK_WAIT_MS })
+    } catch (error) {
+      // Lock contention is a lost CAS race, not a fatal run failure: the
+      // caller re-reads and retries the whole mutation.
+      if (error instanceof FileLockError) return false
+      throw error
+    }
   }
 
   /** Locked unconditional write used only after every CAS retry lost. */
@@ -498,7 +544,7 @@ export class SyncStateStore {
       const fresh = this.load()
       document.revision = fresh.revision + 1
       await writeFileAtomic(this.path, this.prepare(document), { mode: 0o600, dirMode: 0o700 })
-    })
+    }, { waitMs: STATE_LOCK_WAIT_MS })
   }
 
   /** Append one log row without failing a caller when persistence fails. */

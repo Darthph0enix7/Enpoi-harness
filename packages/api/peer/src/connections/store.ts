@@ -57,6 +57,35 @@ export const REKEY_GRACE_MS = 24 * 60 * 60 * 1000
  */
 export const JOIN_TTL_MS = 2 * 60 * 1000
 
+/**
+ * Writer-lock wait for the connections document. Pair metadata is written on
+ * every verified contact, so under a busy sync several writers genuinely queue;
+ * the package default (2 s) failed those contenders and bubbled a lock timeout
+ * into a sync or setup run. A longer wait lets them serialize.
+ */
+const CONNECTIONS_LOCK_WAIT_MS = 10_000
+
+/**
+ * Per-pair metadata (lastSeen, health, active transport) is coalesced in memory
+ * and flushed at most once per this interval, so a 15-category setup plus the
+ * 30 s probes cannot turn into one lock acquisition per call.
+ */
+const META_FLUSH_DELAY_MS = 2_000
+
+/** One coalesced metadata patch; an explicit `undefined` removes the field. */
+type MetaPatch = { [K in keyof PairMeta]?: PairMeta[K] | undefined }
+
+/** Compare one metadata field so an unchanged write is skipped. */
+function sameMetaValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false
+  try {
+    return JSON.stringify(left) === JSON.stringify(right)
+  } catch {
+    return false
+  }
+}
+
 /** One invite token payload. */
 export interface InvitePayload {
   readonly v: 1
@@ -180,6 +209,10 @@ export class PairStore {
   private readonly fetchImpl: typeof fetch
   private readonly now: () => number
   private readonly options: PairStoreOptions
+  /** Coalesced metadata changes not yet committed to invites.json. */
+  private readonly pendingMeta = new Map<string, MetaPatch>()
+  private metaFlushTimer: ReturnType<typeof setTimeout> | undefined
+  private metaFlushInFlight = false
 
   /**
    * @param options - paths, endpoint provider, fetch seam, and event sink.
@@ -487,22 +520,38 @@ export class PairStore {
   async answerJoin(requestId: string, accept: boolean): Promise<AcceptedJoin | undefined> {
     const identity = this.identity()
     const ownEndpoints = await this.currentEndpoints()
-    const result = await this.mutate(async (document) => {
+    if (!accept) {
+      await this.mutate((document) => {
+        const pending = document.pending.find(entry => entry.requestId === requestId)
+        if (pending === undefined || pending.status !== 'pending') throw new Error('pair request is not pending')
+        pending.status = 'denied'
+      })
+      this.options.emit?.({ type: 'pair-denied', requestId })
+      return undefined
+    }
+    // Phase 1: validate the pending request and read what the pair needs. No
+    // file write runs inside the invites lock.
+    const source = await this.mutate((document) => {
       const pending = document.pending.find(entry => entry.requestId === requestId)
       if (pending === undefined || pending.status !== 'pending') throw new Error('pair request is not pending')
-      if (!accept) {
-        pending.status = 'denied'
-        return undefined
-      }
-      const endpoints = pending.endpoints.length > 0 ? pending.endpoints : ownEndpoints
-      const view = await this.commitPairInto(document, {
+      return {
         deviceId: pending.deviceId,
         name: pending.deviceName,
-        peerPublicKeys: pending.publicKeys,
+        publicKeys: pending.publicKeys,
         nonce: pending.inviteNonce,
-        endpoints,
+        endpoints: pending.endpoints.length > 0 ? pending.endpoints : ownEndpoints,
         fingerprint: pending.fingerprint,
-      })
+      }
+    })
+    // Phase 2: write the pair entry (a different file) outside the lock.
+    const planned = this.planPairEntry({ ...source, peerPublicKeys: source.publicKeys })
+    await writeFileAtomic(planned.path, stringifyYaml(planned.doc), { mode: 0o600, dirMode: 0o700 })
+    // Phase 3: commit metadata and settle the request. Re-check under the lock:
+    // a concurrent denial/accept must not be overwritten.
+    const result = await this.mutate((document) => {
+      const pending = document.pending.find(entry => entry.requestId === requestId)
+      if (pending === undefined || pending.status !== 'pending') throw new Error('pair request is not pending')
+      document.meta[source.deviceId] = planned.meta
       pending.status = 'accepted'
       pending.accepted = {
         deviceId: identity.deviceId,
@@ -510,14 +559,13 @@ export class PairStore {
         endpoints: ownEndpoints,
         nonce: pending.inviteNonce,
       }
-      return { deviceId: pending.deviceId, name: pending.deviceName, alias: view.alias, view }
+      return { deviceId: source.deviceId, name: source.name, alias: planned.meta.name, meta: planned.meta }
     })
-    if (result === undefined) {
-      this.options.emit?.({ type: 'pair-denied', requestId })
-      return undefined
-    }
+    this.options.emit?.({ type: 'pair-created', deviceId: result.deviceId, ...planned.meta.generation === undefined ? {} : { generation: planned.meta.generation } })
     this.options.emit?.({ type: 'pair-accepted', requestId, deviceId: result.deviceId })
-    return result
+    const view = this.readPairFile(planned.path, this.listPairsDocument())
+    if (view === undefined) throw new Error('pair entry did not validate after write')
+    return { deviceId: result.deviceId, name: result.name, alias: result.alias, view }
   }
 
   /**
@@ -541,6 +589,9 @@ export class PairStore {
   /** Every paired device, newest last. */
   listPairs(): readonly PairView[] {
     const document = this.loadDocument()
+    // Reflect not-yet-flushed metadata immediately so a probe's fresh last-seen
+    // and transport show without waiting for the debounced flush.
+    if (this.pendingMeta.size > 0) this.applyMetaBatch(document, this.pendingMeta)
     const views: PairView[] = []
     let files: string[] = []
     try {
@@ -635,17 +686,18 @@ export class PairStore {
   }
 
   private async dropPrevious(deviceId: string): Promise<void> {
-    await this.mutate(async (document) => {
-      const meta = document.meta[deviceId]
-      if (meta !== undefined) Reflect.deleteProperty(meta, 'pendingRekey')
-      const raw = this.readPairDocument(deviceId)
-      const pairing = raw.pairings[0]
-      if (pairing === undefined) return
+    const raw = this.readPairDocument(deviceId)
+    const pairing = raw.pairings[0]
+    if (pairing !== undefined) {
       Reflect.deleteProperty(pairing, 'previousSealKey')
       Reflect.deleteProperty(pairing, 'previousTokenHash')
       Reflect.deleteProperty(pairing, 'previousOutboundToken')
       Reflect.deleteProperty(pairing, 'previousExpiresAt')
       await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+    }
+    await this.mutate((document) => {
+      const meta = document.meta[deviceId]
+      if (meta !== undefined) Reflect.deleteProperty(meta, 'pendingRekey')
     })
   }
 
@@ -781,14 +833,7 @@ export class PairStore {
    * @param at - contact time; defaults to now.
    */
   async recordVerifiedContact(deviceId: string, at: number = this.now()): Promise<void> {
-    await this.mutate((document) => {
-      const meta = document.meta[deviceId]
-      if (meta === undefined) return
-      meta.lastSeen = at
-      meta.online = true
-      meta.probeFailures = 0
-      delete meta.lastError
-    })
+    this.enqueueMeta(deviceId, { lastSeen: at, online: true, probeFailures: 0, lastError: undefined })
   }
 
   /**
@@ -798,13 +843,13 @@ export class PairStore {
    * @param error - short reason for the device row.
    */
   async recordProbeFailure(deviceId: string, error: string): Promise<void> {
-    await this.mutate((document) => {
-      const meta = document.meta[deviceId]
-      if (meta === undefined) return
-      const failures = (meta.probeFailures ?? 0) + 1
-      meta.probeFailures = failures
-      meta.lastError = error
-      if (failures >= 2) meta.online = false
+    const meta = this.pendingMeta.get(deviceId)
+      ?? this.loadDocument().meta[deviceId]
+    const failures = (meta?.probeFailures ?? 0) + 1
+    this.enqueueMeta(deviceId, {
+      probeFailures: failures,
+      lastError: error,
+      ...failures >= 2 ? { online: false } : {},
     })
   }
 
@@ -815,11 +860,7 @@ export class PairStore {
    * @param reachability - per-URL result of the last verified probe.
    */
   async recordSeen(deviceId: string, reachability?: Readonly<Record<string, boolean>>): Promise<void> {
-    await this.mutate((document) => {
-      const meta = document.meta[deviceId]
-      if (meta === undefined) return
-      if (reachability !== undefined) meta.reachability = { ...reachability }
-    })
+    if (reachability !== undefined) this.enqueueMeta(deviceId, { reachability: { ...reachability } })
   }
 
   /**
@@ -829,11 +870,7 @@ export class PairStore {
    * @param transport - the endpoint that answered.
    */
   async recordActiveTransport(deviceId: string, transport: ConnectionTransport): Promise<void> {
-    await this.mutate((document) => {
-      const meta = document.meta[deviceId]
-      if (meta === undefined) return
-      meta.activeTransport = { url: transport.url, kind: transport.kind, at: transport.at }
-    })
+    this.enqueueMeta(deviceId, { activeTransport: { url: transport.url, kind: transport.kind, at: transport.at } })
     this.options.emit?.({ type: 'pair-transport', deviceId })
   }
 
@@ -844,12 +881,98 @@ export class PairStore {
    * @param compat - the peer's descriptor.
    */
   async recordPeerCompat(deviceId: string, compat: SyncCompatDescriptor): Promise<void> {
-    await this.mutate((document) => {
-      const meta = document.meta[deviceId]
-      if (meta === undefined) return
-      meta.peerCompat = compat
-    })
+    this.enqueueMeta(deviceId, { peerCompat: compat })
     this.options.emit?.({ type: 'pair-compat', deviceId })
+  }
+
+  /**
+   * Coalesce one metadata patch. Metadata is best-effort state (a fresh probe
+   * refreshes it), so it never takes the writer lock on the caller's path and
+   * never surfaces a lock timeout to a sync or setup run.
+   */
+  private enqueueMeta(deviceId: string, patch: MetaPatch): void {
+    const current = this.pendingMeta.get(deviceId) ?? {}
+    this.pendingMeta.set(deviceId, { ...current, ...patch })
+    this.scheduleMetaFlush()
+  }
+
+  private scheduleMetaFlush(): void {
+    if (this.metaFlushTimer !== undefined) return
+    this.metaFlushTimer = setTimeout(() => {
+      this.metaFlushTimer = undefined
+      void this.flushMeta()
+    }, META_FLUSH_DELAY_MS)
+    // Never keep a CLI process alive just to persist best-effort metadata.
+    ;(this.metaFlushTimer as { unref?: () => void }).unref?.()
+  }
+
+  /**
+   * Commit every coalesced metadata patch in one locked write. A contended or
+   * failed lock keeps the batch queued for the next attempt instead of failing
+   * the caller (a probe or sync that already succeeded).
+   */
+  private async flushMeta(): Promise<void> {
+    if (this.metaFlushInFlight) return
+    if (this.pendingMeta.size === 0) return
+    this.metaFlushInFlight = true
+    const batch = new Map(this.pendingMeta)
+    this.pendingMeta.clear()
+    try {
+      await withFileLock(this.invitesPath, async () => {
+        const document = this.loadDocument()
+        if (this.applyMetaBatch(document, batch)) this.saveDocument(document)
+      }, { waitMs: CONNECTIONS_LOCK_WAIT_MS })
+    } catch {
+      // Re-queue; a later flush retries. Never rethrow: metadata is not worth
+      // aborting a sync run or setup over.
+      for (const [deviceId, patch] of batch) {
+        this.pendingMeta.set(deviceId, { ...(this.pendingMeta.get(deviceId) ?? {}), ...patch })
+      }
+    } finally {
+      this.metaFlushInFlight = false
+      if (this.pendingMeta.size > 0) this.scheduleMetaFlush()
+    }
+  }
+
+  /** Merge a metadata batch into one document; true when anything changed. */
+  private applyMetaBatch(document: StoreDocument, batch: ReadonlyMap<string, MetaPatch>): boolean {
+    let changed = false
+    for (const [deviceId, patch] of batch) {
+      const meta = document.meta[deviceId]
+      if (meta === undefined) continue
+      for (const [key, value] of Object.entries(patch)) {
+        const record = meta as unknown as Record<string, unknown>
+        if (value === undefined) {
+          if (Object.hasOwn(record, key)) { Reflect.deleteProperty(record, key); changed = true }
+          continue
+        }
+        if (sameMetaValue(record[key], value)) continue
+        record[key] = value
+        changed = true
+      }
+    }
+    return changed
+  }
+
+  /**
+   * Flush coalesced metadata now and stop the timer. Called on Host shutdown so
+   * a last-seen or transport update is not lost; safe to call repeatedly.
+   */
+  async flushMetaNow(): Promise<void> {
+    if (this.metaFlushTimer !== undefined) {
+      clearTimeout(this.metaFlushTimer)
+      this.metaFlushTimer = undefined
+    }
+    while (this.metaFlushInFlight) await new Promise(resolve => setTimeout(resolve, 10))
+    await this.flushMeta()
+  }
+
+  /** Cancel the pending flush timer; the Host calls {@link flushMetaNow} first. */
+  dispose(): void {
+    if (this.metaFlushTimer !== undefined) {
+      clearTimeout(this.metaFlushTimer)
+      this.metaFlushTimer = undefined
+    }
   }
 
   /**
@@ -894,34 +1017,51 @@ export class PairStore {
     sealKey: string,
     payload: unknown,
   ): Promise<boolean> {
-    if (view === undefined) return false
+    return (await this.postSealedResult(view, path, identityId, sealKey, payload)).ok
+  }
+
+  /**
+   * POST one sealed control message and return the peer's JSON reply as well
+   * as success. Setup uses the reply to exchange the two sides' setup
+   * decisions and converge on one deterministic winner.
+   */
+  async postSealedResult(
+    view: PairView | undefined,
+    path: string,
+    identityId: string,
+    sealKey: string,
+    payload: unknown,
+  ): Promise<{ ok: boolean; data?: unknown }> {
+    if (view === undefined) return { ok: false }
     const result = await new DeviceTransport({ store: this, fetch: this.fetchImpl, now: this.now })
       .postSealed(view, path, identityId, sealKey, payload)
-    return result.ok
+    return { ok: result.ok, ...result.data === undefined ? {} : { data: result.data } }
   }
 
   /** Merge an endpoint update received from the peer. */
   async updateEndpoints(deviceId: string, endpoints: readonly ConnectionEndpoint[]): Promise<void> {
-    await this.mutate(async (document) => {
-      const meta = document.meta[deviceId]
-      if (meta !== undefined) {
-        meta.endpoints = endpoints.map(endpoint => ({ ...endpoint }))
-        // A recorded transport that the peer no longer advertises is stale;
-        // drop it so the UI falls back to the new ranked list.
-        if (meta.activeTransport !== undefined && !endpoints.some(endpoint => endpoint.url === meta.activeTransport?.url)) {
-          delete meta.activeTransport
-        }
-      }
-      const raw = this.readPairDocument(deviceId)
-      const pairing = raw.pairings[0]
-      if (pairing !== undefined) {
-        raw.pairings = [{
-          ...pairing,
-          endpoints: endpoints.map(endpoint => endpoint.url),
-          endpoint: endpoints[0]?.url,
-        }]
-        await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
-      }
+    // The pair entry is a separate file from the invites document, so writing
+    // it never needs the invites lock. Keep it out of the locked critical
+    // section so a slow replace cannot fail a concurrent metadata write.
+    const raw = this.readPairDocument(deviceId)
+    const pairing = raw.pairings[0]
+    if (pairing !== undefined) {
+      raw.pairings = [{
+        ...pairing,
+        endpoints: endpoints.map(endpoint => endpoint.url),
+        endpoint: endpoints[0]?.url,
+      }]
+      await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+    }
+    // A recorded transport that the peer no longer advertises is stale; drop it
+    // so the UI falls back to the new ranked list.
+    const current = this.pendingMeta.get(deviceId)?.activeTransport
+      ?? this.loadDocument().meta[deviceId]?.activeTransport
+    const staleTransport = current !== undefined
+      && !endpoints.some(endpoint => endpoint.url === current.url)
+    this.enqueueMeta(deviceId, {
+      endpoints: endpoints.map(endpoint => ({ ...endpoint })),
+      ...staleTransport ? { activeTransport: undefined } : {},
     })
     this.options.emit?.({ type: 'pair-endpoints', deviceId })
   }
@@ -939,18 +1079,26 @@ export class PairStore {
     readonly endpoints: readonly ConnectionEndpoint[]
     readonly fingerprint: string
   }): Promise<PairView> {
-    return await this.mutate(document => this.commitPairInto(document, input))
+    const planned = this.planPairEntry(input)
+    // The pair entry file is independent of invites.json; write it outside the
+    // writer lock so a slow filesystem replace never blocks metadata writers.
+    await writeFileAtomic(planned.path, stringifyYaml(planned.doc), { mode: 0o600, dirMode: 0o700 })
+    await this.mutate((document) => { document.meta[input.deviceId] = planned.meta })
+    this.options.emit?.({ type: 'pair-created', deviceId: input.deviceId, ...planned.meta.generation === undefined ? {} : { generation: planned.meta.generation } })
+    const view = this.readPairFile(planned.path, this.listPairsDocument())
+    if (view === undefined) throw new Error('pair entry did not validate after write')
+    return view
   }
 
-  /** Write one pair entry and its metadata into an already-locked document. */
-  private async commitPairInto(document: StoreDocument, input: {
+  /** Build one pair entry document and its metadata without touching the disk. */
+  private planPairEntry(input: {
     readonly deviceId: string
     readonly name: string
     readonly peerPublicKeys: PublicKeys
     readonly nonce: string
     readonly endpoints: readonly ConnectionEndpoint[]
     readonly fingerprint: string
-  }): Promise<PairView> {
+  }): { path: string; doc: Record<string, unknown>; meta: PairMeta } {
     const identity = this.identity()
     const secrets = derivePairSecrets(
       identity.keys,
@@ -976,21 +1124,25 @@ export class PairStore {
       outboundToken: secrets.outboundToken,
       create: { freshOnly: true },
     }
-    const doc = { version: 1 as const, device: identity.name, pairings: [pairing] }
-    await writeFileAtomic(join(this.pairsDir, `${input.deviceId}.yaml`), stringifyYaml(doc), { mode: 0o600, dirMode: 0o700 })
-    const generation = randomUUID()
-    document.meta[input.deviceId] = {
-      deviceId: input.deviceId,
-      name: sanitizeName(input.name) || alias,
-      fingerprint: input.fingerprint,
-      endpoints: input.endpoints.map(endpoint => ({ ...endpoint })),
-      createdAt: this.now(),
-      generation,
+    return {
+      path: join(this.pairsDir, `${input.deviceId}.yaml`),
+      doc: { version: 1, device: identity.name, pairings: [pairing] },
+      meta: {
+        deviceId: input.deviceId,
+        name: sanitizeName(input.name) || alias,
+        fingerprint: input.fingerprint,
+        endpoints: input.endpoints.map(endpoint => ({ ...endpoint })),
+        createdAt: this.now(),
+        generation: randomUUID(),
+      },
     }
-    this.options.emit?.({ type: 'pair-created', deviceId: input.deviceId, generation })
-    const view = this.readPairFile(join(this.pairsDir, `${input.deviceId}.yaml`), document)
-    if (view === undefined) throw new Error('pair entry did not validate after write')
-    return view
+  }
+
+  /** Current document with coalesced metadata included, for read-only views. */
+  private listPairsDocument(): StoreDocument {
+    const document = this.loadDocument()
+    if (this.pendingMeta.size > 0) this.applyMetaBatch(document, this.pendingMeta)
+    return document
   }
 
   /**
@@ -1004,42 +1156,44 @@ export class PairStore {
     secret: PairSecrets,
     options: { readonly keepPrevious?: boolean; readonly at?: number } = {},
   ): Promise<void> {
-    await this.mutate(async (document) => {
-      const raw = this.readPairDocument(deviceId)
-      const pairing = raw.pairings[0]
-      if (pairing === undefined) throw new Error('device is not paired')
-      const nextSealKey = secret.sealKey
-      const nextTokenHash = hashPairingToken(secret.inboundToken)
-      const nextOutbound = secret.outboundToken
-      const old = {
-        sealKey: typeof pairing.sealKey === 'string' ? pairing.sealKey : undefined,
-        tokenHash: typeof pairing.tokenHash === 'string' ? pairing.tokenHash : undefined,
-        outboundToken: typeof pairing.outboundToken === 'string' ? pairing.outboundToken : undefined,
+    // The pair entry lives in its own file; replace it outside the invites lock
+    // so a slow rename cannot contend with a concurrent metadata write.
+    const raw = this.readPairDocument(deviceId)
+    const pairing = raw.pairings[0]
+    if (pairing === undefined) throw new Error('device is not paired')
+    const nextSealKey = secret.sealKey
+    const nextTokenHash = hashPairingToken(secret.inboundToken)
+    const nextOutbound = secret.outboundToken
+    const old = {
+      sealKey: typeof pairing.sealKey === 'string' ? pairing.sealKey : undefined,
+      tokenHash: typeof pairing.tokenHash === 'string' ? pairing.tokenHash : undefined,
+      outboundToken: typeof pairing.outboundToken === 'string' ? pairing.outboundToken : undefined,
+    }
+    const changed = old.sealKey !== nextSealKey || old.tokenHash !== nextTokenHash || old.outboundToken !== nextOutbound
+    const previous = options.keepPrevious === true && changed
+      && old.sealKey !== undefined && old.tokenHash !== undefined && old.outboundToken !== undefined
+      ? {
+        previousSealKey: old.sealKey,
+        previousTokenHash: old.tokenHash,
+        previousOutboundToken: old.outboundToken,
+        previousExpiresAt: (options.at ?? this.now()) + REKEY_GRACE_MS,
       }
-      const changed = old.sealKey !== nextSealKey || old.tokenHash !== nextTokenHash || old.outboundToken !== nextOutbound
-      const previous = options.keepPrevious === true && changed
-        && old.sealKey !== undefined && old.tokenHash !== undefined && old.outboundToken !== undefined
-        ? {
-          previousSealKey: old.sealKey,
-          previousTokenHash: old.tokenHash,
-          previousOutboundToken: old.outboundToken,
-          previousExpiresAt: (options.at ?? this.now()) + REKEY_GRACE_MS,
-        }
-        : {}
-      if (options.keepPrevious !== true) {
-        Reflect.deleteProperty(pairing, 'previousSealKey')
-        Reflect.deleteProperty(pairing, 'previousTokenHash')
-        Reflect.deleteProperty(pairing, 'previousOutboundToken')
-        Reflect.deleteProperty(pairing, 'previousExpiresAt')
-      }
-      raw.pairings = [{
-        ...pairing,
-        sealKey: nextSealKey,
-        tokenHash: nextTokenHash,
-        outboundToken: nextOutbound,
-        ...previous,
-      }]
-      await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+      : {}
+    if (options.keepPrevious !== true) {
+      Reflect.deleteProperty(pairing, 'previousSealKey')
+      Reflect.deleteProperty(pairing, 'previousTokenHash')
+      Reflect.deleteProperty(pairing, 'previousOutboundToken')
+      Reflect.deleteProperty(pairing, 'previousExpiresAt')
+    }
+    raw.pairings = [{
+      ...pairing,
+      sealKey: nextSealKey,
+      tokenHash: nextTokenHash,
+      outboundToken: nextOutbound,
+      ...previous,
+    }]
+    await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+    await this.mutate((document) => {
       const meta = document.meta[deviceId]
       if (meta !== undefined) meta.rekeyedAt = this.now()
     })
@@ -1227,10 +1381,32 @@ export class PairStore {
     mkdirSync(this.connectionsDir, { recursive: true, mode: 0o700 })
     return await withFileLock(this.invitesPath, async () => {
       const document = this.loadDocument()
+      // Carry any coalesced metadata into this write so the fast metadata path
+      // and the invite/pair mutations never overwrite each other.
+      const batch = new Map(this.pendingMeta)
+      this.applyMetaBatch(document, batch)
       const result = await operation(document)
       this.saveDocument(document)
+      this.settlePendingMeta(batch)
       return result
-    })
+    }, { waitMs: CONNECTIONS_LOCK_WAIT_MS })
+  }
+
+  /** Drop a committed metadata batch, keeping any newer patch enqueued meanwhile. */
+  private settlePendingMeta(batch: ReadonlyMap<string, MetaPatch>): void {
+    for (const [deviceId, patch] of batch) {
+      const current = this.pendingMeta.get(deviceId)
+      if (current === undefined) continue
+      const remaining: MetaPatch = { ...current }
+      for (const [key, value] of Object.entries(patch)) {
+        const record = remaining as Record<string, unknown>
+        if (!Object.hasOwn(record, key)) continue
+        if (sameMetaValue(record[key], value)) Reflect.deleteProperty(record, key)
+      }
+      if (Object.keys(remaining).length === 0) this.pendingMeta.delete(deviceId)
+      else this.pendingMeta.set(deviceId, remaining)
+    }
+    if (this.pendingMeta.size > 0) this.scheduleMetaFlush()
   }
 
   private saveDocument(document: StoreDocument): void {

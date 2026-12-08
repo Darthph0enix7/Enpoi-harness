@@ -125,7 +125,7 @@ export class DeviceTransport {
     identityId: string,
     sealKey: string,
     payload: unknown,
-  ): Promise<{ ok: boolean; transport?: UsedTransport }> {
+  ): Promise<{ ok: boolean; transport?: UsedTransport; data?: unknown }> {
     if (view === undefined) return { ok: false }
     const endpoints = this.ranked(view)
     if (endpoints.length === 0) return { ok: false }
@@ -152,8 +152,10 @@ export class DeviceTransport {
           })
           if (response.ok) {
             const used = this.describe(endpoint)
+            // The reply is optional; callers that ignore it are unaffected.
+            const data = await response.json().catch(() => undefined) as unknown
             await this.record(view, used)
-            return { ok: true, transport: used }
+            return { ok: true, transport: used, ...data === undefined ? {} : { data } }
           }
           // A live Host answered but refused the control message (wrong peer,
           // stale key). That is not a transport failure; try the next address so
