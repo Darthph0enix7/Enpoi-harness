@@ -341,7 +341,7 @@ export class PeerAskRegistry {
     const forwarded = request as AskUserQuestionRequestEvent & {
       origin?: { childSessionId: string; label?: string; depth?: number; callId?: string }
     }
-    return this.race(request.agent, local, request.signal, (rootSessionId) => {
+    return this.race(questionAgent, local, request.signal, (rootSessionId) => {
       const binding = this.liveBinding(rootSessionId)
       const plan = request.questions.find(question => question.intent?.kind === 'plan-review')
       const planCallId = plan?.intent !== undefined && 'callId' in plan.intent ? plan.intent.callId : undefined
