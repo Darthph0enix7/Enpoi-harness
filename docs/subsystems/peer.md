@@ -537,6 +537,14 @@ Host service backing the generated `ctx.remote.peer` namespace.
 @Remote('syncPush') async syncPush(request: SyncPushRequest): Promise<SyncPushValue>
 
 /**
+ * `sync.resolve`: one shared conflict decision (chosen value/hash, merged
+ * vector, decidedAt/decidedBy) from the paired peer.
+ * @param request - the decision to apply.
+ * @returns acknowledgement once it is recorded.
+ */
+@Remote('syncResolve') async syncResolve(request: SyncResolution): Promise<SyncResolveValue>
+
+/**
  * Read the aggregate execution state for one paired Session. The host's
  * `session.executionState` latch wins when it answers (`source:'host-latch'`);
  * a cold Session or a host without that call keeps the derived fold.
@@ -572,6 +580,47 @@ Host service backing the generated `ctx.remote.peer` namespace.
  * is targeted.
  */
 @Remote('list') list(request?: PeerListRequest): PeerListValue
+
+/**
+ * List this host's Sessions a pairing may discover, newest first.
+ *
+ * Visibility is the pairing's `sessionAccess` (`all` by default for
+ * user-owned pairs, `shared` for explicitly shared Sessions only, `none`
+ * for discovery-off). Subagent children are never advertised. A page row
+ * carries the facts a controller needs to choose a Session — title, preset,
+ * model, workspace, running state, last activity, and observed participants
+ * — while the expensive per-row observation is paid only for this page.
+ * @param request - alias, optional query, cursor, and page limit.
+ * @param signal - carrier cancellation for the catalog read.
+ * @returns one page of visible Sessions plus the policy that shaped it.
+ * @throws {@link RemoteError} `peer/forbidden` on bad credentials;
+ * `peer/not-paired` when the alias is unknown.
+ */
+@Remote('sessions') async sessions(request: PeerSessionsRequest, signal?: AbortSignal): Promise<PeerSessionsValue>
+
+/**
+ * Bind an existing Session to a pairing without a pre-configured pin.
+ *
+ * The pairing's `sessionAccess` is enforced here before any binding is
+ * written: `all` accepts any non-subagent Session, `shared` only an
+ * explicitly shared (or already bound) one, `none` refuses. The binding is
+ * durable, so every later prompt/follow/answer/cancel addressed by the alias
+ * resolves to this Session and records the caller's attribution.
+ * @param request - alias, participant, and the Session to attach.
+ * @returns the bound target and its discovery facts.
+ * @throws {@link RemoteError} `peer/forbidden`; `peer/not-found` for an
+ * unknown Session.
+ */
+@Remote('attach') async attach(request: PeerAttachRequest): Promise<PeerAttachValue>
+
+/**
+ * Mark or unmark one of this host's Sessions as shared with paired devices.
+ * The flag is host-owned metadata; a `sessionAccess: shared` pairing
+ * discovers exactly these Sessions (plus the one it is bound to).
+ * @param request - alias (for authentication), participant, Session, and flag.
+ * @returns the Session and its applied share state.
+ */
+@Remote('share') async share(request: PeerShareRequest): Promise<PeerShareValue>
 
 /**
  * Create or explicitly adopt a Session and bind it to a pairing alias.
@@ -646,6 +695,29 @@ Host service backing the generated `ctx.remote.peer` namespace.
  * the receipt store cannot be read.
  */
 @Remote('selectModel') async selectModel(request: PeerSelectModelRequest): Promise<PeerSelectModelValue>
+
+/**
+ * Read the deployment settings this pair may control. The response is the
+ * compact view (default route, persona routes, provider enablement, picker
+ * visibility), never raw namespace values or secrets.
+ * @param request - target and participant.
+ * @returns the current settings view.
+ * @throws {@link RemoteError} `peer/forbidden` when the pair is not allowed
+ * settings control or the settings service is absent.
+ */
+@Remote('settingsGet') async settingsGet(request: PeerSettingsGetRequest): Promise<PeerSettingsView>
+
+/**
+ * Apply one or more closed-set settings changes through the same
+ * `settings.mutate` path the Settings UI uses. Each write bumps the
+ * namespace revision, so the target's clients update live and connections
+ * sync treats it as an ordinary user edit.
+ * @param request - target, participant, and the changes to apply.
+ * @returns the settings view after the changes committed.
+ * @throws {@link RemoteError} `peer/forbidden` when policy refuses, or
+ * `gateway/bad-request` for a malformed change.
+ */
+@Remote('settingsSet') async settingsSet(request: PeerSettingsSetRequest): Promise<PeerSettingsSetValue>
 
 /**
  * The total-token ceiling recorded for one created Session, for the
@@ -799,11 +871,68 @@ ceilingOf(sessionId: SessionId): number | undefined
  * @returns acknowledgement-paced peer frames; a gap item is followed by a `peer/gap` failure.
  */
 @Remote({ mode: 'stream' }) follow(request: PeerFollowRequest, signal: AbortSignal): RemoteStream<PeerFollowFrame, PeerFollowAck>
+
+/**
+ * One-call Session digest: latch, model/chain, recent tool traffic with
+ * sizes, injection index, subagent tree, failures, usage, and compaction.
+ * @param request - target/sessionId and the recent-tool-call budget.
+ * @returns the resolved target and the bounded digest.
+ */
+@Remote('debugDigest') async debugDigest(request: PeerDebugDigestRequest): Promise<PeerDebugDigestValue>
+
+/**
+ * What the model was last sent for one target. Bodies require `includeBodies`
+ * on a user-owned `debug` pair and are redacted even then.
+ * @param request - target/sessionId and the body opt-in.
+ * @param signal - carrier cancellation for the capture read.
+ * @returns the snapshot and the body policy applied.
+ */
+@Remote('debugSnapshot') async debugSnapshot(request: PeerDebugSnapshotRequest, signal: AbortSignal): Promise<PeerDebugSnapshotValue>
+
+/**
+ * The target's incident store (list plus pattern rollups), bounded.
+ * @param request - authorized alias plus `since`/`limit`.
+ * @returns incident rows and patterns from the target's diagnostics store.
+ */
+@Remote('debugDiagnostics') async debugDiagnostics(request: PeerDebugDiagnosticsRequest): Promise<PeerDebugDiagnosticsValue>
+
+/**
+ * Follow a descendant child's own stream, exposure-filtered exactly like
+ * `peer.follow` on the parent. The child must resolve below the addressed
+ * session; debug exposure is full transparency, not ambient access.
+ * @param request - parent target/sessionId, child id, and window budget.
+ * @param signal - carrier cancellation owned by the Remote stream.
+ * @returns the same follow frames, addressed to the child session.
+ */
+@Remote({ mode: 'stream' }) debugFollowChild(request: PeerDebugChildRequest, signal: AbortSignal): RemoteStream<PeerFollowFrame, PeerFollowAck>
 ```
 
 Types: [RemoteStream](typert.md) · [SessionId](core.md)
 
 Source: [`packages/api/peer/src/host.ts`](../../packages/api/peer/src/host.ts)
+
+<a id="ctxpeershareservice--peershareservice"></a>
+
+### `ctx.peerShareService` — `PeerShareService`
+
+Owner-facing share toggle shared with the peer host's `peer.share` path.
+
+```ts cordis-catalog
+/**
+ * Mark or unmark one Session as shared with paired devices.
+ * @param request - target Session and desired flag.
+ * @returns the applied share state.
+ */
+@Remote('set') async set(request: PeerShareSetRequest): Promise<PeerShareSetValue>
+
+/**
+ * List the Sessions this host currently shares.
+ * @returns shared Session ids.
+ */
+@Remote('list') list(): PeerShareListValue
+```
+
+Source: [`packages/api/peer/src/share-service.ts`](../../packages/api/peer/src/share-service.ts)
 <!-- END GENERATED cordis-surface -->
 
 ## Worker composition hash and restarts

@@ -925,9 +925,21 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'per-pair matrix, pins, and the sync log.',
       },
       {
+        signature: '@Remote(\'sync.setup\') async syncSetup( request: { pairId: string; strategy: ConnectionsSyncSetupStrategy; categories?: readonly ConnectionsSyncCategory[] }, ): Promise<ConnectionsSyncSetupResult>',
+        description: '`connections/sync.setup`',
+        parameters: [{ name: 'request', description: 'pair, baseline strategy, and optional categories.' }],
+        returns: 'the new status, setup run state, and whether the peer is pending.',
+      },
+      {
         signature: '@Remote(\'sync.setMode\') async syncSetMode( request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode }, ): Promise<ConnectionsSyncStatus>',
         description: '`connections/sync.setMode`',
         parameters: [{ name: 'request', description: 'pair, category, and direction.' }],
+        returns: 'the updated status.',
+      },
+      {
+        signature: '@Remote(\'sync.setModes\') async syncSetModes(request: { deviceId: string; mode: ConnectionsSyncMode }): Promise<ConnectionsSyncStatus>',
+        description: '`connections/sync.setModes`',
+        parameters: [{ name: 'request', description: 'pair and one direction for every category.' }],
         returns: 'the updated status.',
       },
       {
@@ -973,6 +985,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the updated status.',
       },
       {
+        signature: '@Remote(\'sync.undo\') async syncUndo( request: { deviceId: string; category: ConnectionsSyncCategory; itemId: string }, ): Promise<ConnectionsSyncStatus>',
+        description: '`connections/sync.undo`',
+        parameters: [{ name: 'request', description: 'pair, category, and item whose last applied change to undo.' }],
+        returns: 'the updated status.',
+      },
+      {
         signature: '@Remote(\'sync.pending\') syncPending(request?: { deviceId?: string }): readonly ConnectionsSyncPending[]',
         description: '`connections/sync.pending`',
         parameters: [{ name: 'request', description: 'optional pair filter.' }],
@@ -994,6 +1012,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         signature: '@Remote(\'sync.setAutoApplyDeletions\') async syncSetAutoApplyDeletions(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>',
         description: '`connections/sync.setAutoApplyDeletions`',
         parameters: [{ name: 'request', description: 'pair and the automatic-deletion toggle.' }],
+        returns: 'the updated status.',
+      },
+      {
+        signature: '@Remote(\'sync.setAskOnSimultaneousEdits\') async syncSetAskOnSimultaneousEdits(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>',
+        description: '`connections/sync.setAskOnSimultaneousEdits`',
+        parameters: [{ name: 'request', description: 'pair and the ask-on-simultaneous toggle.' }],
         returns: 'the updated status.',
       },
       {
@@ -3179,6 +3203,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'one outcome per pushed id.',
       },
       {
+        signature: '@Remote(\'syncResolve\') async syncResolve(request: SyncResolution): Promise<SyncResolveValue>',
+        description: '`sync.resolve`: one shared conflict decision (chosen value/hash, merged vector, decidedAt/decidedBy) from the paired peer.',
+        parameters: [{ name: 'request', description: 'the decision to apply.' }],
+        returns: 'acknowledgement once it is recorded.',
+      },
+      {
         signature: '@Remote(\'state\') async state(request: PeerStateRequest): Promise<PeerStateValue>',
         description: 'Read the aggregate execution state for one paired Session. The host\'s `session.executionState` latch wins when it answers (`source:\'host-latch\'`); a cold Session or a host without that call keeps the derived fold.',
         parameters: [{ name: 'request', description: 'resolved target.' }],
@@ -3204,6 +3234,26 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['{@link RemoteError} `peer/forbidden` (`reason: \'unauthorized\'`) on invalid credentials; `peer/not-paired` when an authenticated unbound alias is targeted.'],
       },
       {
+        signature: '@Remote(\'sessions\') async sessions(request: PeerSessionsRequest, signal?: AbortSignal): Promise<PeerSessionsValue>',
+        description: 'List this host\'s Sessions a pairing may discover, newest first.\n\nVisibility is the pairing\'s `sessionAccess` (`all` by default for user-owned pairs, `shared` for explicitly shared Sessions only, `none` for discovery-off). Subagent children are never advertised. A page row carries the facts a controller needs to choose a Session — title, preset, model, workspace, running state, last activity, and observed participants — while the expensive per-row observation is paid only for this page.',
+        parameters: [{ name: 'request', description: 'alias, optional query, cursor, and page limit.' }, { name: 'signal', description: 'carrier cancellation for the catalog read.' }],
+        returns: 'one page of visible Sessions plus the policy that shaped it.',
+        throws: ['{@link RemoteError} `peer/forbidden` on bad credentials; `peer/not-paired` when the alias is unknown.'],
+      },
+      {
+        signature: '@Remote(\'attach\') async attach(request: PeerAttachRequest): Promise<PeerAttachValue>',
+        description: 'Bind an existing Session to a pairing without a pre-configured pin.\n\nThe pairing\'s `sessionAccess` is enforced here before any binding is written: `all` accepts any non-subagent Session, `shared` only an explicitly shared (or already bound) one, `none` refuses. The binding is durable, so every later prompt/follow/answer/cancel addressed by the alias resolves to this Session and records the caller\'s attribution.',
+        parameters: [{ name: 'request', description: 'alias, participant, and the Session to attach.' }],
+        returns: 'the bound target and its discovery facts.',
+        throws: ['{@link RemoteError} `peer/forbidden`; `peer/not-found` for an unknown Session.'],
+      },
+      {
+        signature: '@Remote(\'share\') async share(request: PeerShareRequest): Promise<PeerShareValue>',
+        description: 'Mark or unmark one of this host\'s Sessions as shared with paired devices. The flag is host-owned metadata; a `sessionAccess: shared` pairing discovers exactly these Sessions (plus the one it is bound to).',
+        parameters: [{ name: 'request', description: 'alias (for authentication), participant, Session, and flag.' }],
+        returns: 'the Session and its applied share state.',
+      },
+      {
         signature: '@Remote(\'create\') async create(request: PeerCreateRequest): Promise<PeerCreateValue>',
         description: 'Create or explicitly adopt a Session and bind it to a pairing alias.\n\nPairing `create.*` values (`workspaceId`, `cwd`, `agentPreset`, `allowAgentPresets`) act as upper-bound limits: callers may narrow `cwd` within the pinned directory or select a preset within the allowed set, and any attempt to widen is refused with `peer/forbidden`. Adoption is restricted to sessions already bound to or created by this alias (`reason: \'session-adoption\'`).\n\nWhen `requestId` is supplied, the host derives a deterministic session id from `(alias, requestId)` when `sessionId` is omitted, writes a write-ahead payload-bound receipt before creating/adopting, replays identical retries with `replayed: true`, and rejects changed payloads under the same id with `peer/conflict` (`reason: \'request-id-reuse\'`). If the write-ahead receipt cannot be persisted, creation is refused with `peer/unavailable` before any session or binding side effect.\n\nA pairing with a `routing` policy is authoritative: every create (new or adopt) must name a route, the policy is evaluated before any session or selection exists, and the applied selection is the verdict\'s `selection` (a chain-only request is resolved there). Without a policy the legacy behavior is unchanged and `allowModelChange` gates adopt-time routing.',
         parameters: [{ name: 'request', description: 'pairing alias, participant, optional requestId/session, routing, and token ceiling.' }],
@@ -3223,6 +3273,20 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'request', description: 'target, participant, request id, and requested route.' }],
         returns: 'the applied selection, the previous one when known, replay status, and `receiptPersisted: false` when durable receipt storage failed.',
         throws: ['{@link RemoteError} `peer/forbidden` for auth, a policy refusal, or a disallowed switch, `peer/conflict` for a busy Session or a reused request id, `peer/not-paired` for an unresolved target, or `peer/unavailable` when the receipt store cannot be read.'],
+      },
+      {
+        signature: '@Remote(\'settingsGet\') async settingsGet(request: PeerSettingsGetRequest): Promise<PeerSettingsView>',
+        description: 'Read the deployment settings this pair may control. The response is the compact view (default route, persona routes, provider enablement, picker visibility), never raw namespace values or secrets.',
+        parameters: [{ name: 'request', description: 'target and participant.' }],
+        returns: 'the current settings view.',
+        throws: ['{@link RemoteError} `peer/forbidden` when the pair is not allowed settings control or the settings service is absent.'],
+      },
+      {
+        signature: '@Remote(\'settingsSet\') async settingsSet(request: PeerSettingsSetRequest): Promise<PeerSettingsSetValue>',
+        description: 'Apply one or more closed-set settings changes through the same `settings.mutate` path the Settings UI uses. Each write bumps the namespace revision, so the target\'s clients update live and connections sync treats it as an ordinary user edit.',
+        parameters: [{ name: 'request', description: 'target, participant, and the changes to apply.' }],
+        returns: 'the settings view after the changes committed.',
+        throws: ['{@link RemoteError} `peer/forbidden` when policy refuses, or `gateway/bad-request` for a malformed change.'],
       },
       {
         signature: 'ceilingOf(sessionId: SessionId): number | undefined',
@@ -3323,6 +3387,49 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Open a filtered stream: opening snapshot, then durable events and latch transitions.',
         parameters: [{ name: 'request', description: 'target, window budget, and debug-only assistant stream opt-in.' }, { name: 'signal', description: 'carrier cancellation owned by the Remote stream.' }],
         returns: 'acknowledgement-paced peer frames; a gap item is followed by a `peer/gap` failure.',
+      },
+      {
+        signature: '@Remote(\'debugDigest\') async debugDigest(request: PeerDebugDigestRequest): Promise<PeerDebugDigestValue>',
+        description: 'One-call Session digest: latch, model/chain, recent tool traffic with sizes, injection index, subagent tree, failures, usage, and compaction.',
+        parameters: [{ name: 'request', description: 'target/sessionId and the recent-tool-call budget.' }],
+        returns: 'the resolved target and the bounded digest.',
+      },
+      {
+        signature: '@Remote(\'debugSnapshot\') async debugSnapshot(request: PeerDebugSnapshotRequest, signal: AbortSignal): Promise<PeerDebugSnapshotValue>',
+        description: 'What the model was last sent for one target. Bodies require `includeBodies` on a user-owned `debug` pair and are redacted even then.',
+        parameters: [{ name: 'request', description: 'target/sessionId and the body opt-in.' }, { name: 'signal', description: 'carrier cancellation for the capture read.' }],
+        returns: 'the snapshot and the body policy applied.',
+      },
+      {
+        signature: '@Remote(\'debugDiagnostics\') async debugDiagnostics(request: PeerDebugDiagnosticsRequest): Promise<PeerDebugDiagnosticsValue>',
+        description: 'The target\'s incident store (list plus pattern rollups), bounded.',
+        parameters: [{ name: 'request', description: 'authorized alias plus `since`/`limit`.' }],
+        returns: 'incident rows and patterns from the target\'s diagnostics store.',
+      },
+      {
+        signature: '@Remote({ mode: \'stream\' }) debugFollowChild(request: PeerDebugChildRequest, signal: AbortSignal): RemoteStream<PeerFollowFrame, PeerFollowAck>',
+        description: 'Follow a descendant child\'s own stream, exposure-filtered exactly like `peer.follow` on the parent. The child must resolve below the addressed session; debug exposure is full transparency, not ambient access.',
+        parameters: [{ name: 'request', description: 'parent target/sessionId, child id, and window budget.' }, { name: 'signal', description: 'carrier cancellation owned by the Remote stream.' }],
+        returns: 'the same follow frames, addressed to the child session.',
+      },
+    ],
+  },
+  {
+    key: 'peerShareService',
+    summary: 'Owner-facing share toggle shared with the peer host\'s `peer.share` path.',
+    description: 'Owner-facing share toggle shared with the peer host\'s `peer.share` path.',
+    methods: [
+      {
+        signature: '@Remote(\'set\') async set(request: PeerShareSetRequest): Promise<PeerShareSetValue>',
+        description: 'Mark or unmark one Session as shared with paired devices.',
+        parameters: [{ name: 'request', description: 'target Session and desired flag.' }],
+        returns: 'the applied share state.',
+      },
+      {
+        signature: '@Remote(\'list\') list(): PeerShareListValue',
+        description: 'List the Sessions this host currently shares.',
+        parameters: [],
+        returns: 'shared Session ids.',
       },
     ],
   },
@@ -7887,6 +7994,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type ConnectionsAddressKind = \'loopback\' | \'lan\' | \'tailnet-dns\' | \'tailnet-ip\' | \'custom\';',
   },
   {
+    name: 'ConnectionsCompatState',
+    declaration: 'export type ConnectionsCompatState = \'ok\' | \'degraded\' | \'incompatible\';',
+  },
+  {
     name: 'ConnectionsEvent',
     declaration: 'export interface ConnectionsEvent {\n    readonly type: string;\n    readonly deviceId?: string;\n    readonly requestId?: string;\n    readonly run?: ConnectionsSyncRunState;\n}',
   },
@@ -7912,7 +8023,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ConnectionsSyncConflict',
-    declaration: 'export interface ConnectionsSyncConflict {\n    readonly id: string;\n    readonly category: ConnectionsSyncCategory;\n    readonly itemId: string;\n    readonly deviceId: string;\n    readonly mine: ConnectionsSyncJson;\n    readonly theirs: ConnectionsSyncJson;\n    readonly mineVector: ConnectionsVersionVector;\n    readonly theirsVector: ConnectionsVersionVector;\n    readonly reason?: \'both-edited\' | \'first-contact\' | \'delete-vs-edit\' | \'route-missing-on-receiver\';\n    readonly baseHash?: string;\n    readonly diff?: readonly ConnectionsSyncFieldDiff[];\n    readonly at: number;\n}',
+    declaration: 'export interface ConnectionsSyncConflict {\n    readonly id: string;\n    readonly category: ConnectionsSyncCategory;\n    readonly itemId: string;\n    readonly deviceId: string;\n    readonly mine: ConnectionsSyncJson;\n    readonly theirs: ConnectionsSyncJson;\n    readonly mineVector: ConnectionsVersionVector;\n    readonly theirsVector: ConnectionsVersionVector;\n    readonly reason?: \'both-edited\' | \'first-contact\' | \'delete-vs-edit\' | \'route-missing-on-receiver\';\n    readonly baseHash?: string;\n    readonly diff?: readonly ConnectionsSyncFieldDiff[];\n    readonly summary?: string;\n    readonly at: number;\n}',
   },
   {
     name: 'ConnectionsSyncFieldDiff',
@@ -7920,7 +8031,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ConnectionsSyncFlow',
-    declaration: 'export type ConnectionsSyncFlow = \'send\' | \'receive\' | \'both\' | \'off\' | \'blocked:peer-off\' | \'blocked:keys-off\' | \'blocked:grants-off\';',
+    declaration: 'export type ConnectionsSyncFlow = \'send\' | \'receive\' | \'both\' | \'off\' | \'blocked:peer-off\' | \'blocked:keys-off\' | \'blocked:grants-off\' | \'paused-incompatible\';',
   },
   {
     name: 'ConnectionsSyncJson',
@@ -7940,7 +8051,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ConnectionsSyncPair',
-    declaration: 'export interface ConnectionsSyncPair {\n    readonly deviceId: string;\n    readonly name: string;\n    readonly modes: Record<ConnectionsSyncCategory, ConnectionsSyncMode>;\n    readonly peerModes: Record<ConnectionsSyncCategory, ConnectionsSyncMode>;\n    readonly effective: Record<ConnectionsSyncCategory, ConnectionsSyncFlow>;\n    readonly withKeys: boolean;\n    readonly withGrants: boolean;\n    readonly autoApplyDeletions: boolean;\n    readonly pins: readonly string[];\n    readonly conflicts: number;\n    readonly pending: number;\n    readonly runState?: ConnectionsSyncRunState;\n    readonly lastSyncAt?: number;\n}',
+    declaration: 'export interface ConnectionsSyncPair {\n    readonly deviceId: string;\n    readonly name: string;\n    readonly modes: Record<ConnectionsSyncCategory, ConnectionsSyncMode>;\n    readonly peerModes: Record<ConnectionsSyncCategory, ConnectionsSyncMode>;\n    readonly effective: Record<ConnectionsSyncCategory, ConnectionsSyncFlow>;\n    readonly withKeys: boolean;\n    readonly withGrants: boolean;\n    readonly autoApplyDeletions: boolean;\n    readonly askOnSimultaneousEdits: boolean;\n    readonly pins: readonly string[];\n    readonly conflicts: number;\n    readonly pending: number;\n    readonly runState?: ConnectionsSyncRunState;\n    readonly lastSyncAt?: number;\n    readonly setupNeeded?: boolean;\n    readonly setup?: ConnectionsSyncSetupRun;\n    readonly peerRelease?: string;\n    readonly compat?: ConnectionsCompatState;\n    readonly categoryPause?: Partial<Record<ConnectionsSyncCategory, string>>;\n    readonly quarantine?: number;\n}',
   },
   {
     name: 'ConnectionsSyncPending',
@@ -7960,7 +8071,19 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ConnectionsSyncRunState',
-    declaration: 'export interface ConnectionsSyncRunState {\n    readonly runId: string;\n    readonly deviceId: string;\n    readonly phase: ConnectionsSyncRunPhase;\n    readonly category?: ConnectionsSyncCategory;\n    readonly index: number;\n    readonly total: number;\n    readonly item?: string;\n    readonly applied: number;\n    readonly pushed: number;\n    readonly conflicted: number;\n    readonly pending: number;\n    readonly blocked: number;\n    readonly startedAt: number;\n    readonly updatedAt: number;\n    readonly deadline: number;\n    readonly lastError?: string;\n    readonly cancelling?: boolean;\n}',
+    declaration: 'export interface ConnectionsSyncRunState {\n    readonly runId: string;\n    readonly deviceId: string;\n    readonly phase: ConnectionsSyncRunPhase;\n    readonly category?: ConnectionsSyncCategory;\n    readonly index: number;\n    readonly total: number;\n    readonly item?: string;\n    readonly applied: number;\n    readonly pushed: number;\n    readonly conflicted: number;\n    readonly pending: number;\n    readonly blocked: number;\n    readonly startedAt: number;\n    readonly updatedAt: number;\n    readonly deadline: number;\n    readonly lastError?: string;\n    readonly categoryErrors?: Readonly<Record<string, string>>;\n    readonly cancelling?: boolean;\n}',
+  },
+  {
+    name: 'ConnectionsSyncSetupResult',
+    declaration: 'export interface ConnectionsSyncSetupResult {\n    readonly status: ConnectionsSyncStatus;\n    readonly peerPending: boolean;\n    readonly setup: ConnectionsSyncSetupRun;\n}',
+  },
+  {
+    name: 'ConnectionsSyncSetupRun',
+    declaration: 'export interface ConnectionsSyncSetupRun {\n    readonly strategy: ConnectionsSyncSetupStrategy;\n    readonly categories: readonly ConnectionsSyncCategory[];\n    readonly phase: \'running\' | \'done\' | \'error\';\n    readonly peerPending: boolean;\n    readonly startedAt: number;\n    readonly finishedAt?: number;\n    readonly applied?: number;\n    readonly pushed?: number;\n    readonly lastError?: string;\n}',
+  },
+  {
+    name: 'ConnectionsSyncSetupStrategy',
+    declaration: 'export type ConnectionsSyncSetupStrategy = \'adopt-theirs\' | \'send-mine\' | \'merge\';',
   },
   {
     name: 'ConnectionsSyncStatus',
@@ -10048,7 +10171,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerAskRegistry',
-    declaration: 'export class PeerAskRegistry {\n    constructor(private readonly ctx: Context, private readonly pairings: PeerPairingsStore, options: AskStoreOptions & {\n        readonly parkTimeoutMs?: number;\n    });\n    install(): void;\n    onChange(listener: (sessionId: SessionId) => void): () => void;\n    pendingFor(sessionId: SessionId, resolved?: ResolvedPeerPairing): readonly PeerPendingAsk[];\n    isAvailable(): boolean;\n    list(resolved: ResolvedPeerPairing): readonly PeerAskRecord[];\n    answer(resolved: ResolvedPeerPairing, askId: PeerAskId, answer: PeerAnswer, requestId: PeerRequestId, participant?: PeerParticipant): PeerAnswerValue;\n    retireGenerations(sessionId: SessionId, jobId: string, currentFence: number | undefined): void;\n}',
+    declaration: 'export class PeerAskRegistry {\n    constructor(private readonly ctx: Context, private readonly pairings: PeerPairingsStore, options: AskStoreOptions & {\n        readonly parkTimeoutMs?: number;\n    });\n    install(): void;\n    onChange(listener: (sessionId: SessionId) => void): () => void;\n    pendingFor(sessionId: SessionId, resolved?: ResolvedPeerPairing): readonly PeerPendingAsk[];\n    isAvailable(): boolean;\n    list(resolved: ResolvedPeerPairing): readonly PeerAskRecord[];\n    answer(resolved: ResolvedPeerPairing, askId: PeerAskId, answer: PeerAnswer, requestId: PeerRequestId, participant?: PeerParticipant): PeerAnswerValue;\n    retireGenerations(sessionId: SessionId, jobId: string, currentFence: number | undefined): void;\n    cancelForSession(sessionId: SessionId): number;\n}',
   },
   {
     name: 'PeerAsksRequest',
@@ -10057,6 +10180,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'PeerAsksValue',
     declaration: 'export interface PeerAsksValue {\n    readonly instanceId: string;\n    readonly asks: readonly PeerAskRecord[];\n}',
+  },
+  {
+    name: 'PeerAttachRequest',
+    declaration: 'export interface PeerAttachRequest {\n    readonly alias: PeerAlias;\n    readonly participant: PeerParticipant;\n    readonly sessionId: SessionId;\n}',
+  },
+  {
+    name: 'PeerAttachValue',
+    declaration: 'export interface PeerAttachValue {\n    readonly target: PeerTargetResolved;\n    readonly session: PeerSessionEntry;\n}',
   },
   {
     name: 'PeerBinding',
@@ -10072,7 +10203,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerCapability',
-    declaration: 'export type PeerCapability = \'state-latch\' | \'derived-latch\' | \'assistant-stream\' | \'answer-routing\' | \'runaway-ceiling\' | \'session-create\' | \'model-discovery\' | \'model-routing-at-create\' | \'model-switch\' | \'model-attribution\' | \'token-ceiling\' | \'create-receipts\' | \'prompt-receipts\' | \'input-disposition\' | \'fresh-only-create\' | \'job-binding\' | \'profile-identity\' | \'worker-capacity\' | \'ready\' | \'job-result\' | \'prompt-steer\' | \'interrupt\' | \'progress-projection\' | \'health\' | \'export-root\' | \'shape-digest\' | \'durable-asks\' | \'ask-idempotent-answer\' | \'stop-intent\' | \'cancel-drop-queued\' | \'wait-quiescent\' | \'bounded-follow\' | \'follow-gap-frames\';',
+    declaration: 'export type PeerCapability = \'state-latch\' | \'derived-latch\' | \'assistant-stream\' | \'answer-routing\' | \'runaway-ceiling\' | \'session-create\' | \'model-discovery\' | \'model-routing-at-create\' | \'model-switch\' | \'model-attribution\' | \'token-ceiling\' | \'create-receipts\' | \'prompt-receipts\' | \'input-disposition\' | \'fresh-only-create\' | \'job-binding\' | \'profile-identity\' | \'worker-capacity\' | \'ready\' | \'job-result\' | \'prompt-steer\' | \'interrupt\' | \'progress-projection\' | \'health\' | \'export-root\' | \'shape-digest\' | \'durable-asks\' | \'ask-idempotent-answer\' | \'stop-intent\' | \'cancel-drop-queued\' | \'wait-quiescent\' | \'bounded-follow\' | \'follow-gap-frames\' | \'sealed-follow\' | \'debug-surface\' | \'session-discovery\' | \'session-attach\' | \'session-share\' | \'settings-control\';',
   },
   {
     name: 'PeerChainInfo',
@@ -10099,12 +10230,56 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface PeerCreateValue {\n    readonly target: PeerTargetResolved;\n    readonly created: boolean;\n    readonly replayed?: boolean;\n    readonly payloadHash?: string;\n    readonly instanceId?: string;\n    readonly profile?: PeerProfileSummary;\n    readonly diagnostics?: PeerReadyDiagnostics;\n}',
   },
   {
+    name: 'PeerDebugBodiesPolicy',
+    declaration: 'export type PeerDebugBodiesPolicy = \'included\' | \'summary\' | \'forbidden\';',
+  },
+  {
+    name: 'PeerDebugChildRequest',
+    declaration: 'export interface PeerDebugChildRequest extends PeerDebugTargetRequest {\n    readonly childId: SessionId;\n    readonly maxMessages?: number;\n}',
+  },
+  {
+    name: 'PeerDebugDiagnosticsRequest',
+    declaration: 'export interface PeerDebugDiagnosticsRequest {\n    readonly alias: PeerAlias;\n    readonly since?: number;\n    readonly limit?: number;\n}',
+  },
+  {
+    name: 'PeerDebugDiagnosticsValue',
+    declaration: 'export interface PeerDebugDiagnosticsValue {\n    readonly target: PeerTargetResolved;\n    readonly generatedAt: number;\n    readonly incidents: JsonValue;\n    readonly patterns: JsonValue;\n}',
+  },
+  {
+    name: 'PeerDebugDigestRequest',
+    declaration: 'export interface PeerDebugDigestRequest extends PeerDebugTargetRequest {\n    readonly recentTools?: number;\n}',
+  },
+  {
+    name: 'PeerDebugDigestValue',
+    declaration: 'export interface PeerDebugDigestValue {\n    readonly target: PeerTargetResolved;\n    readonly digest: SessionDigestValue;\n}',
+  },
+  {
+    name: 'PeerDebugSnapshotRequest',
+    declaration: 'export interface PeerDebugSnapshotRequest extends PeerDebugTargetRequest {\n    readonly includeBodies?: boolean;\n}',
+  },
+  {
+    name: 'PeerDebugSnapshotValue',
+    declaration: 'export interface PeerDebugSnapshotValue {\n    readonly target: PeerTargetResolved;\n    readonly snapshot: SessionRequestSnapshotValue;\n    readonly bodiesPolicy: PeerDebugBodiesPolicy;\n}',
+  },
+  {
+    name: 'PeerDebugTargetRequest',
+    declaration: 'export interface PeerDebugTargetRequest {\n    readonly target?: PeerTarget;\n    readonly sessionId?: SessionId;\n}',
+  },
+  {
     name: 'PeerDeviceName',
     declaration: 'export type PeerDeviceName = string;',
   },
   {
     name: 'PeerEventRecord',
     declaration: 'export interface PeerEventRecord {\n    readonly seq: SessionSeq;\n    readonly time: number;\n    readonly type: string;\n    readonly data: JsonValue;\n}',
+  },
+  {
+    name: 'PeerExecMode',
+    declaration: 'export type PeerExecMode = \'off\' | \'ask\' | \'allow\';',
+  },
+  {
+    name: 'PeerExecPolicy',
+    declaration: 'export interface PeerExecPolicy {\n    readonly mode?: PeerExecMode;\n    readonly workspaceRoots?: readonly string[];\n    readonly denyPatterns?: readonly string[];\n    readonly allowedTools?: readonly string[];\n    readonly forwardAsk?: boolean;\n    readonly maxOutputBytes?: number;\n    readonly maxTimeoutMs?: number;\n}',
   },
   {
     name: 'PeerExecutionState',
@@ -10160,7 +10335,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerFollowRequest',
-    declaration: 'export interface PeerFollowRequest {\n    readonly target: PeerTarget;\n    readonly maxMessages?: number;\n    readonly assistantStream?: true;\n}',
+    declaration: 'export interface PeerFollowRequest {\n    readonly target: PeerTarget;\n    readonly maxMessages?: number;\n    readonly assistantStream?: true;\n    readonly sealed?: true;\n    readonly sealStreamId?: string;\n}',
   },
   {
     name: 'PeerFollowSnapshotFrame',
@@ -10292,7 +10467,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerPairing',
-    declaration: 'export interface PeerPairing {\n    readonly alias: PeerAlias;\n    readonly peer: PeerDeviceName;\n    readonly exposure: PeerExposure;\n    readonly sessionId?: SessionId;\n    readonly create?: PeerCreateDefaults;\n    readonly worker?: PeerWorkerPolicy;\n    readonly remoteSessionId?: SessionId;\n    readonly endpoint?: string;\n    readonly endpoints?: readonly string[];\n    readonly pairId?: string;\n    readonly localPairId?: string;\n    readonly sealKey?: string;\n    readonly tokenHash?: string;\n    readonly outboundToken?: string;\n    readonly insecure?: boolean;\n    readonly runawayCeiling?: number;\n    readonly allowModelChange?: boolean;\n    readonly routing?: PeerRoutingPolicy;\n}',
+    declaration: 'export interface PeerPairing {\n    readonly alias: PeerAlias;\n    readonly peer: PeerDeviceName;\n    readonly exposure: PeerExposure;\n    readonly sessionId?: SessionId;\n    readonly create?: PeerCreateDefaults;\n    readonly worker?: PeerWorkerPolicy;\n    readonly exec?: PeerExecPolicy;\n    readonly remoteSessionId?: SessionId;\n    readonly endpoint?: string;\n    readonly endpoints?: readonly string[];\n    readonly pairId?: string;\n    readonly localPairId?: string;\n    readonly sealKey?: string;\n    readonly tokenHash?: string;\n    readonly outboundToken?: string;\n    readonly previousTokenHash?: string;\n    readonly previousSealKey?: string;\n    readonly previousOutboundToken?: string;\n    readonly previousExpiresAt?: number;\n    readonly insecure?: boolean;\n    readonly sessionAccess?: PeerSessionAccess;\n    readonly runawayCeiling?: number;\n    readonly allowModelChange?: boolean;\n    readonly routing?: PeerRoutingPolicy;\n    readonly settings?: PeerSettingsPolicy;\n}',
   },
   {
     name: 'PeerPairingsStore',
@@ -10308,11 +10483,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerParticipant',
-    declaration: 'export interface PeerParticipant {\n    readonly kind: \'peer\';\n    readonly name: string;\n    readonly device?: PeerDeviceName;\n}',
+    declaration: 'export interface PeerParticipant {\n    readonly kind: \'peer\';\n    readonly name: string;\n    readonly device?: PeerDeviceName;\n    readonly hopCount?: number;\n}',
   },
   {
     name: 'PeerParticipantAction',
-    declaration: 'export interface PeerParticipantAction {\n    readonly action: \'prompt\' | \'steer\' | \'cancel\' | \'interrupt\' | \'queue-edit\' | \'answer\' | \'model-change\' | \'create\';\n    readonly actor: PeerActor;\n    readonly at: number;\n    readonly detail?: string;\n}',
+    declaration: 'export interface PeerParticipantAction {\n    readonly action: \'prompt\' | \'steer\' | \'cancel\' | \'interrupt\' | \'queue-edit\' | \'answer\' | \'model-change\' | \'create\' | \'attach\';\n    readonly actor: PeerActor;\n    readonly at: number;\n    readonly detail?: string;\n}',
   },
   {
     name: 'PeerPendingAsk',
@@ -10481,6 +10656,78 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'PeerSelectModelValue',
     declaration: 'export interface PeerSelectModelValue {\n    readonly accepted: true;\n    readonly selected: PeerModelSelection;\n    readonly previous?: PeerModelSelection;\n    readonly replayed: boolean;\n    readonly receiptPersisted?: boolean;\n}',
+  },
+  {
+    name: 'PeerSessionAccess',
+    declaration: 'export type PeerSessionAccess = \'none\' | \'shared\' | \'all\';',
+  },
+  {
+    name: 'PeerSessionEntry',
+    declaration: 'export interface PeerSessionEntry {\n    readonly sessionId: SessionId;\n    readonly title?: string;\n    readonly agentPreset?: string;\n    readonly model?: PeerModelSelection;\n    readonly cwd?: string;\n    readonly workspaceId?: string;\n    readonly workspaceTitle?: string;\n    readonly running: boolean;\n    readonly latch?: PeerLatch;\n    readonly lastActivity: number;\n    readonly shared: boolean;\n    readonly bound: boolean;\n    readonly alias?: PeerAlias;\n    readonly owner?: PeerSessionParticipant;\n    readonly participants: readonly PeerSessionParticipant[];\n}',
+  },
+  {
+    name: 'PeerSessionParticipant',
+    declaration: 'export interface PeerSessionParticipant {\n    readonly kind: \'human\' | \'peer\';\n    readonly name?: string;\n    readonly device?: PeerDeviceName;\n}',
+  },
+  {
+    name: 'PeerSessionsRequest',
+    declaration: 'export interface PeerSessionsRequest {\n    readonly alias: PeerAlias;\n    readonly query?: string;\n    readonly cursor?: string;\n    readonly limit?: number;\n}',
+  },
+  {
+    name: 'PeerSessionsValue',
+    declaration: 'export interface PeerSessionsValue {\n    readonly device: PeerDeviceName;\n    readonly access: PeerSessionAccess;\n    readonly sessions: readonly PeerSessionEntry[];\n    readonly nextCursor?: string;\n}',
+  },
+  {
+    name: 'PeerSettingsChange',
+    declaration: 'export type PeerSettingsChange = {\n    readonly kind: \'default-model\';\n    readonly provider: string;\n    readonly model: string;\n    readonly chain?: string;\n    readonly reasoningEffort?: string;\n} | {\n    readonly kind: \'persona-route\';\n    readonly persona: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly chain?: string;\n    readonly reasoningEffort?: string;\n    readonly clear?: boolean;\n} | {\n    readonly kind: \'provider-enabled\';\n    readonly provider: string;\n    readonly enabled: boolean;\n} | {\n    readonly kind: \'model-visibility\';\n    readonly provider: string;\n    readonly model: string;\n    readonly hidden: boolean;\n};',
+  },
+  {
+    name: 'PeerSettingsGetRequest',
+    declaration: 'export interface PeerSettingsGetRequest {\n    readonly target: PeerTarget;\n    readonly participant: PeerParticipant;\n}',
+  },
+  {
+    name: 'PeerSettingsModelRoute',
+    declaration: 'export interface PeerSettingsModelRoute {\n    readonly provider: string;\n    readonly model: string;\n    readonly chain?: string;\n    readonly reasoningEffort?: string;\n}',
+  },
+  {
+    name: 'PeerSettingsPolicy',
+    declaration: 'export type PeerSettingsPolicy = \'allowed\' | \'refused\';',
+  },
+  {
+    name: 'PeerSettingsProviderEntry',
+    declaration: 'export interface PeerSettingsProviderEntry {\n    readonly provider: string;\n    readonly enabled: boolean;\n    readonly usable: boolean;\n}',
+  },
+  {
+    name: 'PeerSettingsSetRequest',
+    declaration: 'export interface PeerSettingsSetRequest {\n    readonly target: PeerTarget;\n    readonly participant: PeerParticipant;\n    readonly requestId?: PeerRequestId;\n    readonly changes: readonly PeerSettingsChange[];\n}',
+  },
+  {
+    name: 'PeerSettingsSetValue',
+    declaration: 'export interface PeerSettingsSetValue {\n    readonly applied: true;\n    readonly view: PeerSettingsView;\n}',
+  },
+  {
+    name: 'PeerSettingsView',
+    declaration: 'export interface PeerSettingsView {\n    readonly defaultModel: PeerSettingsModelRoute;\n    readonly personas: Readonly<Record<string, PeerSettingsModelRoute | null>>;\n    readonly providers: readonly PeerSettingsProviderEntry[];\n    readonly visibility: {\n        readonly hidden: Readonly<Record<string, readonly string[]>>;\n        readonly shown: Readonly<Record<string, readonly string[]>>;\n    };\n}',
+  },
+  {
+    name: 'PeerShareListValue',
+    declaration: 'export interface PeerShareListValue {\n    readonly sessions: readonly string[];\n}',
+  },
+  {
+    name: 'PeerShareRequest',
+    declaration: 'export interface PeerShareRequest {\n    readonly alias: PeerAlias;\n    readonly participant: PeerParticipant;\n    readonly sessionId: SessionId;\n    readonly shared: boolean;\n}',
+  },
+  {
+    name: 'PeerShareSetRequest',
+    declaration: 'export interface PeerShareSetRequest {\n    readonly sessionId: string;\n    readonly shared: boolean;\n}',
+  },
+  {
+    name: 'PeerShareSetValue',
+    declaration: 'export interface PeerShareSetValue {\n    readonly sessionId: string;\n    readonly shared: boolean;\n}',
+  },
+  {
+    name: 'PeerShareValue',
+    declaration: 'export interface PeerShareValue {\n    readonly sessionId: SessionId;\n    readonly shared: boolean;\n}',
   },
   {
     name: 'PeerStateRequest',
@@ -11499,6 +11746,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SessionDeleteValue {\n    readonly deleted: true;\n}',
   },
   {
+    name: 'SessionDigestCompaction',
+    declaration: 'export interface SessionDigestCompaction {\n    readonly count: number;\n    readonly active: boolean;\n    readonly lastAt?: number;\n}',
+  },
+  {
     name: 'SessionDigestFailure',
     declaration: 'export interface SessionDigestFailure {\n    readonly seq: number;\n    readonly provider: string;\n    readonly model: string;\n    readonly code: string;\n    readonly message: string;\n    readonly link?: number;\n    readonly identity?: string;\n    readonly next?: {\n        readonly provider: string;\n        readonly model: string;\n    };\n}',
   },
@@ -11512,15 +11763,15 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionDigestSubagent',
-    declaration: 'export interface SessionDigestSubagent {\n    readonly childSessionId: SessionId;\n    readonly mode: \'one-shot\' | \'continuable\' | \'unknown\' | \'external\';\n    readonly quiet: boolean;\n    readonly status: \'running\' | \'idle\' | \'inactive\';\n    readonly queryPreview?: string;\n}',
+    declaration: 'export interface SessionDigestSubagent {\n    readonly childSessionId: SessionId;\n    readonly mode: \'one-shot\' | \'continuable\' | \'unknown\' | \'external\';\n    readonly quiet: boolean;\n    readonly status: \'running\' | \'idle\' | \'inactive\';\n    readonly queryPreview?: string;\n    readonly preset?: string;\n    readonly settledAt?: number;\n}',
   },
   {
     name: 'SessionDigestToolCall',
-    declaration: 'export interface SessionDigestToolCall {\n    readonly tool: string;\n    readonly status: \'ok\' | \'error\' | \'running\';\n    readonly error?: {\n        readonly name: string;\n        readonly code: string;\n        readonly reason?: string;\n    };\n    readonly argumentPreview?: string;\n    readonly resultPreview?: string;\n}',
+    declaration: 'export interface SessionDigestToolCall {\n    readonly tool: string;\n    readonly status: \'ok\' | \'error\' | \'running\';\n    readonly error?: {\n        readonly name: string;\n        readonly code: string;\n        readonly reason?: string;\n    };\n    readonly argumentPreview?: string;\n    readonly resultPreview?: string;\n    readonly argumentChars?: number;\n    readonly resultChars?: number;\n    readonly seq?: number;\n}',
   },
   {
     name: 'SessionDigestValue',
-    declaration: 'export interface SessionDigestValue {\n    readonly sessionId: SessionId;\n    readonly state: SessionExecutionStateValue;\n    readonly model?: SessionModelSelection;\n    readonly lastParticipantAction?: SessionParticipantAction;\n    readonly recentFailures: readonly SessionDigestFailure[];\n    readonly recentToolCalls: readonly SessionDigestToolCall[];\n    readonly injectionIndex: readonly SessionDigestInjection[];\n    readonly subagentTree: readonly SessionDigestSubagent[];\n    readonly pendingInteractions: readonly SessionPendingAsk[];\n}',
+    declaration: 'export interface SessionDigestValue {\n    readonly sessionId: SessionId;\n    readonly state: SessionExecutionStateValue;\n    readonly model?: SessionModelSelection;\n    readonly lastParticipantAction?: SessionParticipantAction;\n    readonly recentFailures: readonly SessionDigestFailure[];\n    readonly recentToolCalls: readonly SessionDigestToolCall[];\n    readonly injectionIndex: readonly SessionDigestInjection[];\n    readonly subagentTree: readonly SessionDigestSubagent[];\n    readonly pendingInteractions: readonly SessionPendingAsk[];\n    readonly usage?: SessionUsageTokens;\n    readonly compaction?: SessionDigestCompaction;\n}',
   },
   {
     name: 'SessionEndInput',
@@ -12807,6 +13058,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SyncCategoryId = typeof SYNC_CATEGORIES[number];',
   },
   {
+    name: 'SyncCompatDescriptor',
+    declaration: 'export interface SyncCompatDescriptor {\n    readonly wire: number;\n    readonly minWire: number;\n    readonly formats: Readonly<Record<string, SyncFormatVersion>>;\n    readonly release: string;\n}',
+  },
+  {
     name: 'SyncedConfig',
     declaration: 'export type SyncedConfig<C> = {\n    readonly [K in keyof C as NonNullable<C[K]> extends Volatile<unknown> ? K : never]-?: NonNullable<C[K]> extends Volatile<infer V> ? SyncedConfigRef<V | undefined> : never;\n};',
   },
@@ -12819,12 +13074,16 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SyncedConfigValues = {\n    readonly [field: string]: JsonValue;\n};',
   },
   {
+    name: 'SyncFormatVersion',
+    declaration: 'export interface SyncFormatVersion {\n    readonly v: number;\n    readonly min: number;\n}',
+  },
+  {
     name: 'SyncJson',
     declaration: 'export type SyncJson = string | number | boolean | null | readonly SyncJson[] | {\n    readonly [key: string]: SyncJson;\n};',
   },
   {
     name: 'SyncManifest',
-    declaration: 'export interface SyncManifest {\n    readonly deviceId: string;\n    readonly categories: readonly SyncManifestCategory[];\n}',
+    declaration: 'export interface SyncManifest {\n    readonly deviceId: string;\n    readonly categories: readonly SyncManifestCategory[];\n    readonly compat?: SyncCompatDescriptor;\n    readonly setupPending?: boolean;\n}',
   },
   {
     name: 'SyncManifestCategory',
@@ -12840,7 +13099,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SyncPullRequest',
-    declaration: 'export interface SyncPullRequest {\n    readonly category: SyncCategoryId;\n    readonly ids: readonly string[];\n}',
+    declaration: 'export interface SyncPullRequest {\n    readonly category: SyncCategoryId;\n    readonly ids: readonly string[];\n    readonly compat?: SyncCompatDescriptor;\n}',
   },
   {
     name: 'SyncPullValue',
@@ -12848,7 +13107,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SyncPushRequest',
-    declaration: 'export interface SyncPushRequest {\n    readonly category: SyncCategoryId;\n    readonly items: readonly SyncWireItem[];\n}',
+    declaration: 'export interface SyncPushRequest {\n    readonly category: SyncCategoryId;\n    readonly items: readonly SyncWireItem[];\n    readonly compat?: SyncCompatDescriptor;\n    readonly baseline?: boolean;\n}',
   },
   {
     name: 'SyncPushResult',
@@ -12859,8 +13118,16 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SyncPushValue {\n    readonly category: SyncCategoryId;\n    readonly results: readonly SyncPushResult[];\n}',
   },
   {
+    name: 'SyncResolution',
+    declaration: 'export interface SyncResolution {\n    readonly conflictId: string;\n    readonly category: SyncCategoryId;\n    readonly itemId: string;\n    readonly hash: string;\n    readonly vector: VersionVector;\n    readonly decidedAt: number;\n    readonly decidedBy: string;\n    readonly peerId: string;\n    readonly value?: SyncJson;\n    readonly sealed?: SealedValue;\n}',
+  },
+  {
+    name: 'SyncResolveValue',
+    declaration: 'export interface SyncResolveValue {\n    readonly ok: boolean;\n}',
+  },
+  {
     name: 'SyncWireItem',
-    declaration: 'export interface SyncWireItem {\n    readonly id: string;\n    readonly hash: string;\n    readonly vector: VersionVector;\n    readonly deleted?: boolean;\n    readonly value?: SyncJson;\n    readonly sealed?: SealedValue;\n}',
+    declaration: 'export interface SyncWireItem {\n    readonly id: string;\n    readonly hash: string;\n    readonly vector: VersionVector;\n    readonly deleted?: boolean;\n    readonly editedAt?: number;\n    readonly value?: SyncJson;\n    readonly sealed?: SealedValue;\n}',
   },
   {
     name: 'SystemMessage',

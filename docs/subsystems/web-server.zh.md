@@ -239,11 +239,25 @@ trustedAuthorities(port: number): string[]
 @Remote('sync.status') syncStatus(): ConnectionsSyncStatus
 
 /**
+ * `connections/sync.setup`
+ * @param request - pair, baseline strategy, and optional categories.
+ * @returns the new status, setup run state, and whether the peer is pending.
+ */
+@Remote('sync.setup') async syncSetup( request: { pairId: string; strategy: ConnectionsSyncSetupStrategy; categories?: readonly ConnectionsSyncCategory[] }, ): Promise<ConnectionsSyncSetupResult>
+
+/**
  * `connections/sync.setMode`
  * @param request - pair, category, and direction.
  * @returns the updated status.
  */
 @Remote('sync.setMode') async syncSetMode( request: { deviceId: string; category: ConnectionsSyncCategory; mode: ConnectionsSyncMode }, ): Promise<ConnectionsSyncStatus>
+
+/**
+ * `connections/sync.setModes`
+ * @param request - pair and one direction for every category.
+ * @returns the updated status.
+ */
+@Remote('sync.setModes') async syncSetModes(request: { deviceId: string; mode: ConnectionsSyncMode }): Promise<ConnectionsSyncStatus>
 
 /**
  * `connections/sync.setKeys`
@@ -294,6 +308,13 @@ trustedAuthorities(port: number): string[]
 @Remote('sync.resolve') async syncResolve(request: { deviceId: string; id: string; choice: 'mine' | 'theirs' | 'both' }): Promise<ConnectionsSyncStatus>
 
 /**
+ * `connections/sync.undo`
+ * @param request - pair, category, and item whose last applied change to undo.
+ * @returns the updated status.
+ */
+@Remote('sync.undo') async syncUndo( request: { deviceId: string; category: ConnectionsSyncCategory; itemId: string }, ): Promise<ConnectionsSyncStatus>
+
+/**
  * `connections/sync.pending`
  * @param request - optional pair filter.
  * @returns every pending deletion.
@@ -320,6 +341,13 @@ trustedAuthorities(port: number): string[]
  * @returns the updated status.
  */
 @Remote('sync.setAutoApplyDeletions') async syncSetAutoApplyDeletions(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>
+
+/**
+ * `connections/sync.setAskOnSimultaneousEdits`
+ * @param request - pair and the ask-on-simultaneous toggle.
+ * @returns the updated status.
+ */
+@Remote('sync.setAskOnSimultaneousEdits') async syncSetAskOnSimultaneousEdits(request: { deviceId: string; enabled: boolean }): Promise<ConnectionsSyncStatus>
 
 /**
  * `connections/sync.cancel`

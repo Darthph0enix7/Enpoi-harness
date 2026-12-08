@@ -62,3 +62,10 @@ export class PeerShareService extends TypertRemoteService {
     return { sessions: [...this.store.all()] }
   }
 }
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** Owner-local session share toggle (namespace `peerShare`). */
+    peerShareService: PeerShareService
+  }
+}
