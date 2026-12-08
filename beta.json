@@ -1,8 +1,20 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-08T22:50:39.500Z",
+  "generatedAt": "2026-12-08T23:49:37.177Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.27",
+      "commit": "eba8a70",
+      "releasedAt": "2026-12-08T23:25:35.000Z",
+      "notes": [
+        "fix(liveshare): classify connections.pairs/access as owner-only",
+        "test(peer): cover user pair exposure migration and operator narrowing",
+        "chore: rebuild profile bundles/catalogs for peer bridge and routing changes",
+        "feat(connections): expose per-pair agent access in UI, CLI, and TUI",
+        "fix(peer): migrate user-pair exposure, default user routing, robust exec shell/approval"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.25",
       "commit": "1896604",
@@ -6937,16 +6949,6 @@
       "releasedAt": "2026-11-08T13:18:30.000Z",
       "notes": [
         "fix(connection): target native receiver on response proxy to avoid Illegal invocation"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.117",
-      "commit": "5128a87",
-      "releasedAt": "2026-11-07T22:58:53.000Z",
-      "notes": [
-        "fix(client): avoid sibling shared chunks in ui-brand-enpoi by keeping eager bodies in entry",
-        "fix(build): ensure profile plugins find esbuild in release workflow and record bundle fingerprints",
-        "feat(session): accept Session format V5 with native media policy descriptor and identity body migration"
       ]
     }
   ]
