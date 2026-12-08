@@ -16,12 +16,15 @@ executes anything remotely.
 | `peer_sessions {alias?}` | Discovery across every caller-role pairing: alias, peer, endpoint, the bound remote session id (local `remoteSessionId` pin or the host-reported session), exposure, latch summary, and last activity; an unreachable host is that row's error. Read-only. |
 | `peer_models {alias, limit?, cursor?, zeroPrice?, tools?}` | The policy-filtered models and chains the peer lets this caller select, with each route's capability facts (tools, vision, context window, zero price, gating, training, reasoning efforts) and each chain member's live state (`ready`, `cooldown` with `cooldownUntil`, `deprecated`); the policy is echoed as `selectable`. Read-only. A host that does not advertise model discovery answers `peer/capability-missing` with "host does not advertise model-discovery; upgrade the host". |
 | `peer_switch_model {alias, provider?, model?, chain?, reasoningEffort?, requestId?}` | Moves an idle remote session to another route for its next turn (`provider`+`model`, or a chain id alone for its first ready member; naming a route inside a chain is allowed). A `chain` or route named here replaces the pairing's pinned create route for this call only. Reports the applied route, the previous one, and `replayed` for a same-`requestId` retry. The peer enforces its own allow list; a refusal carries `peer/forbidden` and the policy reason (`model-not-allowed`, `chain-not-allowed`, `price-unproven`, …), and a busy session answers `peer/conflict` with the latch. A host that does not advertise model switching answers `peer/capability-missing` with "host does not advertise model-switch; upgrade the host". |
-| `peer_ask {alias, message?, waitMs?, resume?, requestId?, provider?, model?, chain?, reasoningEffort?, maxTotalTokens?}` | Adopts/creates the session when needed, prompts it as an attributed peer turn, follows through reconnects and `peer.page` repair, and returns the FINAL turn once the session is settled (no live descendant or ask, quiet window elapsed); otherwise the structured pending/failure result. The route options apply only when this call creates the session (a route named here replaces the pairing's pinned `create` route) and `maxTotalTokens` records the session's token ceiling; on an already-bound session they are refused with a pointer to `peer_switch_model` instead of being dropped. A followed turn that enters `waiting_approval` returns EARLY with `status: 'waiting_approval'` and the pending ask(s) (`askId`, `kind`, `toolName`, `reason`, question options); `resume: <requestId>` continues that same turn to completion without re-sending the message. A host that stops answering mid-follow returns `status: 'host_unreachable'` after `probeIntervalMs` (never cancelling the remote turn). |
+| `peer_ask {alias, message?, waitMs?, resume?, requestId?, sessionId?, preset?, cwd?, provider?, model?, chain?, reasoningEffort?, maxTotalTokens?, limits?}` | Adopts/creates the session when needed, prompts it as an attributed peer turn, follows through reconnects and `peer.page` repair, and returns the FINAL turn once the session is settled (no live descendant or ask, quiet window elapsed); otherwise the structured pending/failure result. The route options apply only when this call creates the session (a route named here replaces the pairing's pinned `create` route) and `maxTotalTokens` records the session's token ceiling; on an already-bound session they are refused with a pointer to `peer_switch_model` instead of being dropped. `cwd` and `limits` mirror the headless worker's per-job fields (`preset`, provider/model/chain, cwd, limits); on an ordinary host only `limits.maxTotalTokens` (the ceiling) is enforceable, so step/tool/wall limits are refused rather than ignored. A followed turn that enters `waiting_approval` returns EARLY with `status: 'waiting_approval'` and the pending ask(s) (`askId`, `kind`, `toolName`, `reason`, question options); `resume: <requestId>` continues that same turn to completion without re-sending the message. A host that stops answering mid-follow returns `status: 'host_unreachable'` after `probeIntervalMs` (never cancelling the remote turn). |
 | `peer_asks {alias}` | Reads the host ask journal when the host advertises `durable-asks`, including `answered`, `expired`, and `cancelled` asks. On older hosts, warns and reads the live pending list instead. |
 | `peer_answer {alias, askId, requestId?, outcome \| answers[]}` | Submits one approval (`allowed-once` \| `rejected`) or question decision (`answers: [{id, selected[], custom?}]`). Reusing the ID with the same decision can confirm a prior settlement (`replayed: true`) without delivering it again. |
 | `peer_cancel {alias}` | Requests Stop with peer attribution. `stopIntent` separates the request from execution observations; `keepInbox: true` preserves queued work. A lost reply and an inactive turn do not prove the request took effect. |
-| `peer_dispatch {device, task, preset?, cwd?, provider?, model?, chain?, reasoningEffort?, waitMs?}` | Starts a background remote session and returns a `dispatch-…` handle immediately. The outbox is durable under `$DSH_HOME`, so `peer_result` keeps working across a bridge reload or Host restart and the settlement notice is delivered when the remote finishes (a running handle resumes its follow on boot). |
-| `peer_result {handle}` | Fetches one durable dispatch handle: status, final answer, terminal state, and structured error. Use after the settlement notification or to poll. |
+| `peer_dispatch {device, task, preset?, cwd?, provider?, model?, chain?, reasoningEffort?, maxTotalTokens?, limits?, waitMs?}` | Starts a background remote session and returns a `dispatch-…` handle immediately. The outbox is durable under `$DSH_HOME`, so `peer_result` keeps working across a bridge reload or Host restart and the settlement notice is delivered when the remote finishes (a running handle resumes its follow on boot). |
+| `peer_result {handle}` | Fetches one durable dispatch handle: status, settlement kind, final answer, terminal state, and structured error. Use after the settlement notification or to poll. |
+| `peer_settings_get {alias}` | Reads the deployment settings this pair may control: default model/chain, persona/seat routes, provider enablement, and picker visibility. Requires the host to advertise `settings-control`. |
+| `peer_settings_set {alias, changes[], requestId?}` | Applies closed-set settings changes (`default-model`, `persona-route`, `provider-enabled`, `model-visibility`) through the target's ordinary `settings.mutate` seam, so its Settings UI updates live and connections sync sees a normal user edit. |
+| `peer_providers {alias}` | Lists the target's providers with enablement and whether each route is currently usable (a compact subset of `peer_settings_get`). |
 | `peer_exec {device, command, cwd?, timeoutMs?, stdin?}` | Runs a command on the paired device (native mode A) with that pair's `off`/`ask`/`allow` policy, workspace-root containment, deny list, and audit log. |
 | `peer_fs_read` / `peer_fs_write` / `peer_fs_list` / `peer_fs_stat` / `peer_fs_grep` / `peer_sysinfo` | Remote filesystem reads/writes/list/stat/grep and OS facts. Paths are realpath-contained inside the pair's workspace roots, so a symlink cannot escape. Writes ride the same approval seam as commands. |
 | `peer_debug {device, what, sessionId?, childId?, includeBodies?, recentTools?, since?, limit?}` | Debug-exposure read surface: `digest`, `snapshot`, `diagnostics`, or a child stream (`child`), for full transparency of a remote session. |
@@ -158,6 +161,63 @@ host that does not answer at all ends the follow early with
 `status: 'host_unreachable'`, `sessionId`, the last observed `latch`/`cursor`,
 and a note that the remote turn was NOT cancelled and may resume if the host
 wakes. `waitMs` remains the outer bound for reachable-but-silent turns.
+
+## Engagement windows and settlements
+
+Every `peer_ask` (including attach-with-prompt via `sessionId`) and every
+`peer_dispatch` opens one *engagement* for the caller session + target session.
+While it is open, structured notices are delivered into the caller session:
+
+- one **settlement** for the followed turn, classified as `completed`,
+  `cancelled` (operator stop), `interrupted` (target restart or interruption),
+  `budget` (token ceiling), `max-tokens`, `blocked`, `failed` (provider or
+  compaction failure), `target-unreachable` (follow reconnects/repairs, then a
+  bounded reachability probe fails), `remote-off`, `timeout`, `ask-timeout`, or
+  `detached`;
+- interim **steer/interrupt** notices when a human on the target types into or
+  stops the followed turn, with the turn number;
+
+The window closes at that settlement (or when the caller cancels/detaches).
+After it closes, the follow generation is torn down and no notice is queued, so
+the human continuing to use the target session cannot ping the caller. A later
+`peer_ask` opens a fresh window. The journal lives beside the dispatch outbox
+(`peer-bridge/engagements.json`) and is bounded; the dispatch outbox records
+each settlement kind so `peer_result` still serves it after a bridge reload or
+Host restart.
+
+`peer_ask` returns the same settlement synchronously as its tool result;
+`peer_dispatch` delivers it once as a notification (the `notified` flag makes
+the delivery exactly-once, including on boot redelivery).
+
+## Settings control (`peer_settings_get` / `peer_settings_set`)
+
+This is deliberately narrow and policy-gated. It is allowed by default only
+for a **user-owned** pair (`localPairId`) at **debug** exposure — the posture
+the connections store mints. Any other pairing must opt in with
+`settings: allowed`; `settings: refused` always wins. Every write goes through
+the same `settings.mutate` path the Settings UI uses, so the target's clients
+receive `settings/document-updated`, update live, and connections sync treats
+it as a normal user edit.
+
+Change kinds map to the Settings UI's own targets:
+
+| Kind | Settings path |
+|---|---|
+| `default-model` | `agent-default-model.{provider,model,chain,reasoningEffort}` |
+| `persona-route` | `enpoi-orchestration.personas.<seat>` (or unset on `clear`) |
+| `provider-enabled` | the provider's whole-section `disabled` flag (profile routes can only be disabled; re-enabling requires a stored profile) |
+| `model-visibility` | `enpoi-orchestration.uiPreferences.{hiddenModels,shownModels}.<provider>` |
+
+## Worker parity
+
+The fields a headless worker accepts per job — `preset`, provider/model/chain,
+`cwd`, and `limits` — are accepted on a normal host by `peer_ask` and
+`peer_dispatch` create paths and validated the same way. `preset` maps to
+`agentPreset`, route fields to `peer.create` routing, `cwd` to the created
+session's working directory, and `limits.maxTotalTokens` to the session token
+ceiling. `maxSteps`, `maxToolCalls`, and `maxWallMs` require a worker job
+binding (this host has none), so they are refused with a clear message rather
+than silently dropped. See [peer-engagement.md](../../docs/peer-engagement.md).
 
 ## Known limitations and deferred work
 

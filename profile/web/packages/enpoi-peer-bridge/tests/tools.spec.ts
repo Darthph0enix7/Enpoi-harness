@@ -651,12 +651,31 @@ describe('enpoi-peer-bridge tools', () => {
     expect(harness.calls.find(call => call.method === 'create')!.args).toMatchObject({ agentPreset: 'reviewer' })
   })
 
+  it('peer_ask maps worker-parity cwd and limits.maxTotalTokens into create', async () => {
+    const harness = createHarness({ unbound: true, capabilities: ['state-latch', 'session-create', 'token-ceiling'] })
+    await harness.tools.get('peer_ask')!.execute({
+      alias: 'scratch', message: 'hi', cwd: '/work/target', limits: { maxTotalTokens: 1200 },
+    }, harness.exec)
+    expect(harness.calls.find(call => call.method === 'create')!.args).toMatchObject({
+      cwd: '/work/target', maxTotalTokens: 1200,
+    })
+  })
+
+  it('peer_ask refuses a worker-only limit on an ordinary host', async () => {
+    const harness = createHarness({ unbound: true, capabilities: ['state-latch', 'session-create'] })
+    const result = await harness.tools.get('peer_ask')!.execute({
+      alias: 'scratch', message: 'hi', limits: { maxSteps: 4 },
+    }, harness.exec)
+    expect(result).toMatchObject({ ok: false, error: { code: 'gateway/bad-request' } })
+  })
+
   it('registers the bridge tools with model-facing descriptions and renders', () => {
     const harness = createHarness()
     expect([...harness.tools.keys()]).toEqual([
       'peer_debug',
       'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo',
       'peer_status', 'peer_sessions', 'peer_models', 'peer_switch_model',
+      'peer_settings_get', 'peer_settings_set', 'peer_providers',
       'peer_ask', 'peer_asks', 'peer_answer', 'peer_dispatch', 'peer_result', 'peer_cancel',
     ])
     for (const tool of harness.tools.values()) {

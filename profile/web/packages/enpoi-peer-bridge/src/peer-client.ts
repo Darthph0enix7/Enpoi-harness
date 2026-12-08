@@ -266,6 +266,32 @@ export interface PeerSelectModelValue {
   readonly receiptPersisted?: boolean
 }
 
+/** One model route in the settings surface. */
+export interface PeerSettingsModelRoute {
+  readonly provider: string
+  readonly model: string
+  readonly chain?: string
+  readonly reasoningEffort?: string
+}
+
+/** Compact settings view `peer.settingsGet` returns. */
+export interface PeerSettingsView {
+  readonly defaultModel: PeerSettingsModelRoute
+  readonly personas: Readonly<Record<string, PeerSettingsModelRoute | null>>
+  readonly providers: readonly { readonly provider: string; readonly enabled: boolean; readonly usable: boolean }[]
+  readonly visibility: {
+    readonly hidden: Readonly<Record<string, readonly string[]>>
+    readonly shown: Readonly<Record<string, readonly string[]>>
+  }
+}
+
+/** One closed-set settings change. */
+export type PeerSettingsChange =
+  | { readonly kind: 'default-model'; readonly provider: string; readonly model: string; readonly chain?: string; readonly reasoningEffort?: string }
+  | { readonly kind: 'persona-route'; readonly persona: string; readonly provider?: string; readonly model?: string; readonly chain?: string; readonly reasoningEffort?: string; readonly clear?: boolean }
+  | { readonly kind: 'provider-enabled'; readonly provider: string; readonly enabled: boolean }
+  | { readonly kind: 'model-visibility'; readonly provider: string; readonly model: string; readonly hidden: boolean }
+
 /** One durable event record on the peer wire. */
 export interface PeerEventRecord {
   readonly seq: number
@@ -754,6 +780,21 @@ export class PeerClient {
     readonly reasoningEffort?: string
   }): Promise<PeerSelectModelValue> {
     return this.rpc('selectModel', request)
+  }
+
+  /** Read the deployment settings this pair may control. */
+  settingsGet(request: { readonly target: PeerTarget; readonly participant: PeerParticipant }): Promise<PeerSettingsView> {
+    return this.rpc('settingsGet', request)
+  }
+
+  /** Apply closed-set settings changes through the ordinary settings seam. */
+  settingsSet(request: {
+    readonly target: PeerTarget
+    readonly participant: PeerParticipant
+    readonly requestId?: string
+    readonly changes: readonly PeerSettingsChange[]
+  }): Promise<{ readonly applied: true; readonly view: PeerSettingsView }> {
+    return this.rpc('settingsSet', request)
   }
 
   /** Read one backwards history window for repair. */

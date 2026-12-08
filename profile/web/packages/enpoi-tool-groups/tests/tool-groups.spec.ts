@@ -9,6 +9,7 @@ import { apply, TOOL_GROUPS_TOOL } from '../src/index.js'
 const PEER = [
   'peer_status', 'peer_sessions', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel',
   'peer_dispatch', 'peer_result',
+  'peer_settings_get', 'peer_settings_set', 'peer_providers',
   'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo',
 ]
 const DEBUG = ['diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace', 'peer_debug']
@@ -374,7 +375,7 @@ describe('tool-group catalog', () => {
     expect(text).toContain('attach')
     expect(text).toContain('- peer —')
     expect(text).toContain('cross-device peer sessions')
-    expect(text).toContain('(17 tools, attached)')
+    expect(text).toContain('(20 tools, attached)')
     expect(text).toContain('- debug —')
     expect(text).toContain('session log, event trace, and diagnostics inspection')
     expect(text).toContain('(5 tools, not attached)')
@@ -395,7 +396,7 @@ describe('tool-group catalog', () => {
 
   it('lists every on-demand family in the fresh menu: visible ones with state, hidden ones as a notice', () => {
     const text = renderMenuText(catalogWith(), new Set(), [], 'orchestrator')
-    expect(text).toContain('- peer — cross-device peer sessions, dispatch, and native execution: status, discovery, asks, files, commands (17 tools, not attached)')
+    expect(text).toContain('- peer — cross-device peer sessions, dispatch, and native execution: status, discovery, asks, files, commands (20 tools, not attached)')
     expect(text).toContain('- debug — session log, event trace, and diagnostics inspection (5 tools, not attached)')
     expect(text).toContain('- creator — Creator-seat-only family (2 tools)')
     // A disabled family is offered nowhere, notice included.
@@ -814,7 +815,7 @@ describe('tool_groups plugin', () => {
     expect(text).toContain('- debug —')
     // Aware of the hidden family, with no attach state for it.
     expect(text).toContain('- creator — Creator-seat-only family (2 tools)')
-    expect(text).toContain('(17 tools, not attached)')
+    expect(text).toContain('(20 tools, not attached)')
     expect(menu.text({ scope: undefined })).toBe('')
   })
 

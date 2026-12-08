@@ -2,8 +2,8 @@
 import Schema from "@deepseek-ai/schemastery";
 import { createHash as createHash2, randomUUID } from "node:crypto";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
-import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync3, writeFileSync } from "node:fs";
-import { dirname as dirname4, join as join3 } from "node:path";
+import { existsSync as existsSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync4, writeFileSync as writeFileSync2 } from "node:fs";
+import { dirname as dirname5, join as join3 } from "node:path";
 
 // src/asks.ts
 import { createHash } from "node:crypto";
@@ -324,6 +324,14 @@ var PeerClient = class {
   selectModel(request) {
     return this.rpc("selectModel", request);
   }
+  /** Read the deployment settings this pair may control. */
+  settingsGet(request) {
+    return this.rpc("settingsGet", request);
+  }
+  /** Apply closed-set settings changes through the ordinary settings seam. */
+  settingsSet(request) {
+    return this.rpc("settingsSet", request);
+  }
   /** Read one backwards history window for repair. */
   page(request, signal) {
     return this.rpc("page", request, signal);
@@ -407,11 +415,11 @@ var PeerClient = class {
       wake = void 0;
     };
     const onMessage = (event) => {
-      const text = messageText(event);
-      if (text === void 0) return;
+      const text2 = messageText(event);
+      if (text2 === void 0) return;
       let parsed;
       try {
-        parsed = JSON.parse(text);
+        parsed = JSON.parse(text2);
       } catch {
         return;
       }
@@ -643,8 +651,8 @@ var PeerClient = class {
         hole = { from: fromExclusive + 1, to: throughSeq + 1 };
         break;
       }
-      for (const record of value.records) {
-        if (record.seq > fromExclusive && record.seq < toExclusive) collected.push(record);
+      for (const record2 of value.records) {
+        if (record2.seq > fromExclusive && record2.seq < toExclusive) collected.push(record2);
       }
       const oldest = value.records[0]?.seq;
       if (oldest === void 0 || oldest <= fromExclusive + 1 || !value.hasMore) {
@@ -661,7 +669,7 @@ var PeerClient = class {
     }
     if (hole !== void 0) this.options.onWarning?.(hole);
     collected.sort((left, right) => left.seq - right.seq);
-    for (const record of collected) yield { type: "event", record, cursor: record.seq };
+    for (const record2 of collected) yield { type: "event", record: record2, cursor: record2.seq };
   }
   async rpc(method, args, signal, namespace = "peer") {
     let last;
@@ -809,10 +817,10 @@ function unreachable(endpoint, cause) {
 }
 function decodeFailure(value, endpoint) {
   if (typeof value !== "object" || value === null) return unreachable(endpoint);
-  const record = value;
-  const code = typeof record.code === "string" ? record.code : "gateway/internal";
-  const message = typeof record.message === "string" ? record.message : "peer call failed";
-  const details = typeof record.details === "object" && record.details !== null ? record.details : {};
+  const record2 = value;
+  const code = typeof record2.code === "string" ? record2.code : "gateway/internal";
+  const message = typeof record2.message === "string" ? record2.message : "peer call failed";
+  const details = typeof record2.details === "object" && record2.details !== null ? record2.details : {};
   return new PeerBridgeError(code, message, endpoint, details);
 }
 function defaultWebSocket(url, headers) {
@@ -1064,11 +1072,11 @@ function significantLines(raw) {
   const out = [];
   const rows = raw.split(/\r?\n/u);
   for (const [index, row] of rows.entries()) {
-    const text = stripComment(row);
-    if (text.trim() === "") continue;
+    const text2 = stripComment(row);
+    if (text2.trim() === "") continue;
     out.push({
-      indent: text.length - text.trimStart().length,
-      text: text.trim(),
+      indent: text2.length - text2.trimStart().length,
+      text: text2.trim(),
       line: index + 1
     });
   }
@@ -1097,31 +1105,31 @@ function parseBlock(lines, start, indent) {
   if (isSequenceLine(first.text)) return parseSequence(lines, start, first.indent);
   return parseMapping(lines, start, first.indent);
 }
-function isSequenceLine(text) {
-  return text === "-" || text.startsWith("- ");
+function isSequenceLine(text2) {
+  return text2 === "-" || text2.startsWith("- ");
 }
 function parseMapping(lines, start, indent, firstPair) {
   const out = {};
   let index = start;
   let pending = firstPair;
   while (true) {
-    let text;
+    let text2;
     let line;
     if (pending !== void 0) {
-      text = pending.text;
+      text2 = pending.text;
       line = pending.line;
       pending = void 0;
     } else {
       const current = lines[index];
       if (current === void 0 || current.indent !== indent || isSequenceLine(current.text)) break;
-      text = current.text;
+      text2 = current.text;
       line = current.line;
       index += 1;
     }
-    const colon = findColon(text);
+    const colon = findColon(text2);
     if (colon < 0) throw new PairingDocumentError(`expected "key: value"`, line);
-    const key = unquote(text.slice(0, colon).trim());
-    const rest = text.slice(colon + 1).trim();
+    const key = unquote(text2.slice(0, colon).trim());
+    const rest = text2.slice(colon + 1).trim();
     if (rest === "" || rest === "|" || rest === ">") {
       const next = lines[index];
       if (next !== void 0 && next.indent > indent) {
@@ -1169,10 +1177,10 @@ function parseSequence(lines, start, indent) {
   }
   return [out, index];
 }
-function findColon(text) {
+function findColon(text2) {
   let quote;
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index];
+  for (let index = 0; index < text2.length; index += 1) {
+    const char = text2[index];
     if (quote !== void 0) {
       if (char === quote) quote = void 0;
       continue;
@@ -1185,34 +1193,34 @@ function findColon(text) {
   }
   return -1;
 }
-function parseScalar(text, line) {
-  if (text === "null" || text === "~") return null;
-  if (text === "true") return true;
-  if (text === "false") return false;
-  if (text === "[]") return [];
-  if (text === "{}") return {};
-  if (/^-?\d+$/u.test(text)) return Number.parseInt(text, 10);
-  if (/^-?\d+\.\d+$/u.test(text)) return Number.parseFloat(text);
-  if (text.startsWith('"') && text.endsWith('"') || text.startsWith("'") && text.endsWith("'")) {
-    return unquote(text);
+function parseScalar(text2, line) {
+  if (text2 === "null" || text2 === "~") return null;
+  if (text2 === "true") return true;
+  if (text2 === "false") return false;
+  if (text2 === "[]") return [];
+  if (text2 === "{}") return {};
+  if (/^-?\d+$/u.test(text2)) return Number.parseInt(text2, 10);
+  if (/^-?\d+\.\d+$/u.test(text2)) return Number.parseFloat(text2);
+  if (text2.startsWith('"') && text2.endsWith('"') || text2.startsWith("'") && text2.endsWith("'")) {
+    return unquote(text2);
   }
-  if (text.startsWith('"') || text.startsWith("'")) {
+  if (text2.startsWith('"') || text2.startsWith("'")) {
     throw new PairingDocumentError("unterminated quoted scalar", line);
   }
-  return text;
+  return text2;
 }
-function unquote(text) {
-  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
-    return text.slice(1, -1).replace(/\\(["\\nt])/gu, (_match, escape) => {
+function unquote(text2) {
+  if (text2.length >= 2 && text2.startsWith('"') && text2.endsWith('"')) {
+    return text2.slice(1, -1).replace(/\\(["\\nt])/gu, (_match, escape) => {
       if (escape === "n") return "\n";
       if (escape === "t") return "	";
       return escape;
     });
   }
-  if (text.length >= 2 && text.startsWith("'") && text.endsWith("'")) {
-    return text.slice(1, -1).replace(/''/gu, "'");
+  if (text2.length >= 2 && text2.startsWith("'") && text2.endsWith("'")) {
+    return text2.slice(1, -1).replace(/''/gu, "'");
   }
-  return text;
+  return text2;
 }
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -1357,7 +1365,7 @@ async function readChildPrefix(client, request) {
       if (frame.type === "snapshot") {
         targetSessionId = frame.target.sessionId;
         cursor = frame.cursor;
-        for (const record of frame.records) events.push(compactEvent(record));
+        for (const record2 of frame.records) events.push(compactEvent(record2));
       } else if (frame.type === "event") {
         cursor = frame.cursor;
         events.push(compactEvent(frame.record));
@@ -1389,12 +1397,12 @@ async function readChildPrefix(client, request) {
     truncated: events.length >= CHILD_EVENT_LIMIT
   };
 }
-function compactEvent(record) {
+function compactEvent(record2) {
   return {
-    seq: record.seq,
-    time: record.time,
-    type: record.type,
-    dataPreview: preview(typeof record.data === "string" ? record.data : JSON.stringify(record.data))
+    seq: record2.seq,
+    time: record2.time,
+    type: record2.type,
+    dataPreview: preview(typeof record2.data === "string" ? record2.data : JSON.stringify(record2.data))
   };
 }
 function compactDigest(digest) {
@@ -1491,9 +1499,9 @@ function narrow(args) {
 }
 function preview(value) {
   if (typeof value !== "string" || value === "") return void 0;
-  const text = value.replaceAll(/\s+/gu, " ").trim();
-  if (text === "") return void 0;
-  return text.length <= PREVIEW_CHARS ? text : `${text.slice(0, PREVIEW_CHARS - 1)}\u2026`;
+  const text2 = value.replaceAll(/\s+/gu, " ").trim();
+  if (text2 === "") return void 0;
+  return text2.length <= PREVIEW_CHARS ? text2 : `${text2.slice(0, PREVIEW_CHARS - 1)}\u2026`;
 }
 function badRequest(message) {
   return { ok: false, error: { code: "gateway/bad-request", message } };
@@ -1540,15 +1548,15 @@ function isPeerSessionSettled(state) {
   if (state.descendantsExact === false) return false;
   return state.latch === void 0 || state.latch === "unknown" || state.latch === "idle";
 }
-function recordRpcId(record) {
-  if (record.type !== "user/message") return void 0;
-  const source = field(record.data, "source");
+function recordRpcId(record2) {
+  if (record2.type !== "user/message") return void 0;
+  const source = field(record2.data, "source");
   const rpcId = field(source, "rpcId");
   return typeof rpcId === "string" ? rpcId : void 0;
 }
 var PEER_PROMPT_RPC_PREFIX = "peer.prompt:";
-function recordPromptRequestId(record) {
-  const raw = recordRpcId(record);
+function recordPromptRequestId(record2) {
+  const raw = recordRpcId(record2);
   if (raw === void 0) return void 0;
   if (!raw.startsWith(PEER_PROMPT_RPC_PREFIX)) return raw;
   const rest = raw.slice(PEER_PROMPT_RPC_PREFIX.length);
@@ -1558,45 +1566,195 @@ function recordPromptRequestId(record) {
   const requestId = rest.slice(separator + 2);
   return requestId === "" ? void 0 : requestId;
 }
-function recordTurn(record) {
-  const turn = field(record.data, "turn");
-  return typeof turn === "number" && Number.isFinite(turn) ? turn : void 0;
-}
-function recordTerminal(record) {
-  if (record.type !== "turn/end") return void 0;
-  const turn = recordTurn(record);
-  if (turn === void 0) return void 0;
-  const reason = field(record.data, "reason");
-  const kind = field(reason, "kind");
-  const error = field(reason, "error");
+function recordParticipant(record2) {
+  if (record2.type !== "user/message") return void 0;
+  const participant = field(field(record2.data, "source"), "participant");
+  if (participant === void 0) return void 0;
   return {
-    turn,
-    reason: typeof kind === "string" ? kind : "unknown",
-    ...error === void 0 ? {} : { error }
+    ...typeof field(participant, "kind") === "string" ? { kind: field(participant, "kind") } : {},
+    ...typeof field(participant, "name") === "string" ? { name: field(participant, "name") } : {}
   };
 }
-function recordAssistantText(record) {
-  if (record.type !== "assistant/message") return "";
-  const message = field(record.data, "message");
+function recordTurn(record2) {
+  const turn = field(record2.data, "turn");
+  return typeof turn === "number" && Number.isFinite(turn) ? turn : void 0;
+}
+function recordTerminal(record2) {
+  if (record2.type !== "turn/end") return void 0;
+  const turn = recordTurn(record2);
+  if (turn === void 0) return void 0;
+  const reason = field(record2.data, "reason");
+  const kind = field(reason, "kind");
+  const error = field(reason, "error");
+  const cancel = field(reason, "reason");
+  const budget = kind === "aborted" && field(cancel, "kind") === "hook" && field(cancel, "reason") === "peer/budget";
+  return {
+    turn,
+    reason: budget ? "budget" : typeof kind === "string" ? kind : "unknown",
+    ...error === void 0 ? {} : { error },
+    ...budget ? { stop: "budget" } : {}
+  };
+}
+function recordAssistantText(record2) {
+  if (record2.type !== "assistant/message") return "";
+  const message = field(record2.data, "message");
   return contentText(field(message, "content"));
 }
 function contentText(content) {
   if (!Array.isArray(content)) return "";
   const parts = [];
   for (const block of content) {
-    const text = field(block, "text");
-    if (field(block, "type") === "text" && typeof text === "string") parts.push(text);
+    const text2 = field(block, "text");
+    if (field(block, "type") === "text" && typeof text2 === "string") parts.push(text2);
   }
   return parts.join("\n");
 }
-function recordSourceKind(record) {
-  if (record.type !== "user/message") return void 0;
-  const kind = field(field(record.data, "source"), "kind");
+function recordSourceKind(record2) {
+  if (record2.type !== "user/message") return void 0;
+  const kind = field(field(record2.data, "source"), "kind");
   return typeof kind === "string" ? kind : void 0;
 }
 function field(value, key) {
   if (typeof value !== "object" || value === null) return void 0;
   return value[key];
+}
+
+// src/engagement.ts
+import { mkdirSync as mkdirSync2, readFileSync as readFileSync3, writeFileSync } from "node:fs";
+import { dirname as dirname4 } from "node:path";
+function record(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
+}
+function text(value) {
+  return typeof value === "string" && value !== "" ? value : void 0;
+}
+function number(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : void 0;
+}
+function engagementKey(identity) {
+  return [identity.callerSessionId ?? "-", identity.alias, identity.sessionId ?? "-"].join("|");
+}
+function classifyPeerSettlement(result) {
+  const row = record(result) ?? {};
+  const error = record(row.error);
+  const code = text(error?.code);
+  const message = text(error?.message);
+  const status = text(row.status);
+  const terminal = text(row.terminal);
+  const turn = number(row.turn);
+  const pending = row.pending === true;
+  const settled = row.settled === true;
+  const detail = (kind, summary, extra) => ({
+    kind,
+    summary,
+    ...extra?.turn === void 0 && turn === void 0 ? {} : { turn: extra?.turn ?? turn },
+    ...extra?.code === void 0 && code === void 0 ? {} : { code: extra?.code ?? code },
+    ...extra?.message === void 0 && message === void 0 ? {} : { message: extra?.message ?? message }
+  });
+  if (status === "waiting_approval") {
+    return detail("waiting-approval", "the remote turn is waiting for an approval or question answer");
+  }
+  if (status === "host_unreachable" || code === "peer/target-unreachable") {
+    return detail("target-unreachable", "the remote target became unreachable; its turn was not cancelled");
+  }
+  if (code === "peer/remote-off") {
+    return detail("remote-off", "remote connection is off on the target");
+  }
+  if (terminal === "completed") return detail("completed", "the remote turn completed");
+  if (terminal === "interrupted") return detail("interrupted", "the remote turn was interrupted (target restart or operator)");
+  if (terminal === "aborted") return detail("cancelled", "the remote turn was cancelled");
+  if (terminal === "budget") return detail("budget", "the remote turn stopped at its token ceiling");
+  if (terminal === "max-tokens") return detail("max-tokens", "the remote turn stopped at the model output limit");
+  if (terminal === "blocked") return detail("blocked", "the remote turn was blocked");
+  if (terminal === "error") return detail("failed", message ?? "the remote turn failed");
+  if (record(row.remoteError) !== void 0 || code !== void 0) {
+    return detail("failed", message ?? "the remote call failed");
+  }
+  if (pending && terminal === void 0) {
+    return detail(status === "waiting_approval" ? "ask-timeout" : "timeout", "no settlement arrived before the deadline");
+  }
+  if (settled) return detail("completed", "the remote turn settled");
+  return detail("indeterminate", "the remote call returned no provable settlement");
+}
+function openEngagement(records, identity, kind, now = Date.now()) {
+  const key = engagementKey(identity);
+  const previous = records.get(key);
+  if (previous !== void 0 && previous.status === "open") {
+    previous.status = "settled";
+    previous.closedAt = now;
+    previous.settlement = { kind: "cancelled", summary: "superseded by a newer engagement" };
+  }
+  const entry = {
+    ...identity,
+    kind,
+    openedAt: now,
+    status: "open"
+  };
+  records.set(key, entry);
+  return entry;
+}
+function engagementOpen(entry) {
+  return entry !== void 0 && entry.status === "open" && entry.closedAt === void 0;
+}
+function appendEngagementNotice(entry, notice) {
+  if (!engagementOpen(entry)) return false;
+  entry.notices = [...entry.notices ?? [], notice];
+  return true;
+}
+function closeEngagement(entry, settlement, now = Date.now()) {
+  if (!engagementOpen(entry)) return false;
+  entry.status = "settled";
+  entry.closedAt = now;
+  entry.settlement = settlement;
+  return true;
+}
+function interimNoticeText(alias, sessionId, notice) {
+  const where = sessionId === void 0 ? alias : `${alias} session ${sessionId}`;
+  const turn = notice.turn === void 0 ? "" : ` on turn ${String(notice.turn)}`;
+  return `[peer engagement] ${where}${turn}: ${notice.detail ?? `the target operator ${notice.kind} the turn`}`;
+}
+function loadEngagements(path) {
+  const out = /* @__PURE__ */ new Map();
+  try {
+    const raw = JSON.parse(readFileSync3(path, "utf8"));
+    if (raw.version !== 1 || !Array.isArray(raw.records)) return out;
+    for (const value of raw.records) {
+      const row = record(value);
+      if (row === void 0) continue;
+      if (typeof row.key !== "string" || typeof row.alias !== "string" || typeof row.requestId !== "string") continue;
+      if (typeof row.openedAt !== "number" || typeof row.kind !== "string") continue;
+      const status = row.status === "settled" ? "settled" : "open";
+      out.set(row.key, {
+        ...typeof row.callerSessionId === "string" ? { callerSessionId: row.callerSessionId } : {},
+        alias: row.alias,
+        ...typeof row.sessionId === "string" ? { sessionId: row.sessionId } : {},
+        requestId: row.requestId,
+        ...typeof row.handle === "string" ? { handle: row.handle } : {},
+        kind: row.kind === "dispatch" ? "dispatch" : "ask",
+        openedAt: row.openedAt,
+        ...typeof row.closedAt === "number" ? { closedAt: row.closedAt } : {},
+        status,
+        ...record(row.settlement) === void 0 ? {} : { settlement: row.settlement },
+        notices: Array.isArray(row.notices) ? row.notices : void 0
+      });
+    }
+  } catch {
+  }
+  return out;
+}
+function saveEngagements(path, records) {
+  try {
+    mkdirSync2(dirname4(path), { recursive: true, mode: 448 });
+    const rows = [];
+    for (const [key, entry] of records) rows.push({ key, ...entry });
+    let body = JSON.stringify({ version: 1, records: rows });
+    if (body.length > 5e5) {
+      const recent = rows.filter((row) => row.status === "open").concat(rows.filter((row) => row.status !== "open").slice(-20));
+      body = JSON.stringify({ version: 1, records: recent });
+    }
+    writeFileSync(path, body, { mode: 384 });
+  } catch {
+  }
 }
 
 // src/remote-exec-tools.ts
@@ -2138,6 +2296,7 @@ var Config = Schema.object({
   pairingsPath: live(Schema.string()),
   noticesPath: live(Schema.string()),
   dispatchPath: live(Schema.string()),
+  engagementsPath: live(Schema.string()),
   device: live(Schema.string()),
   participantName: live(Schema.string()),
   waitMs: live(Schema.number()),
@@ -2161,18 +2320,68 @@ function apply(ctx, config = {}) {
 }
 function registerTools(ctx, config, deps = {}) {
   const pairingsPath = config.pairingsPath ?? defaultPairingsPath();
-  const noticesPath = config.noticesPath ?? defaultNoticesPath(dirname4(pairingsPath));
+  const noticesPath = config.noticesPath ?? defaultNoticesPath(dirname5(pairingsPath));
   const waitMs = config.waitMs ?? DEFAULT_WAIT_MS;
   const settleMs = config.settleMs ?? DEFAULT_SETTLE_QUIET_MS;
   const probeIntervalMs = config.probeIntervalMs ?? DEFAULT_PROBE_INTERVAL_MS;
   const remoteApprovals = config.remoteApprovals ?? true;
-  const dispatchPath = config.dispatchPath ?? defaultDispatchPath(dirname4(pairingsPath));
+  const dispatchPath = config.dispatchPath ?? defaultDispatchPath(dirname5(pairingsPath));
   const dispatches = loadDispatches(dispatchPath);
   const persistDispatches = () => {
     saveDispatches(dispatchPath, dispatches);
   };
-  const rememberDispatch = (record) => {
-    dispatches.set(record.handle, record);
+  const engagementsPath = config.engagementsPath ?? join3(dirname5(dispatchPath), "engagements.json");
+  const engagements = loadEngagements(engagementsPath);
+  const persistEngagements = () => {
+    saveEngagements(engagementsPath, engagements);
+  };
+  const dispatchEngagement = (record2, agent) => (event) => {
+    const key = engagementKey({
+      ...record2.callerSessionId === void 0 ? {} : { callerSessionId: record2.callerSessionId },
+      alias: record2.alias,
+      ...record2.sessionId === void 0 ? {} : { sessionId: record2.sessionId },
+      requestId: record2.requestId ?? record2.handle
+    });
+    let entry = engagements.get(key);
+    if (event.type === "open") {
+      if (entry !== void 0 && engagementOpen(entry) && entry.sessionId === event.sessionId) return;
+      entry = openEngagement(engagements, {
+        ...record2.callerSessionId === void 0 ? {} : { callerSessionId: record2.callerSessionId },
+        alias: record2.alias,
+        sessionId: event.sessionId,
+        requestId: record2.requestId ?? record2.handle,
+        handle: record2.handle
+      }, "dispatch");
+      persistEngagements();
+      return;
+    }
+    if (event.type === "notice") {
+      if (entry !== void 0 && appendEngagementNotice(entry, event.notice)) {
+        deliver(agent, interimNoticeText(record2.alias, record2.sessionId, event.notice));
+        persistEngagements();
+      }
+      return;
+    }
+    if (entry !== void 0 && closeEngagement(entry, event.settlement)) {
+      record2.settlement = event.settlement.kind;
+      persistEngagements();
+    }
+  };
+  const deliver = (agent, text2) => {
+    if (agent === void 0) return false;
+    if (effectiveDeps.deliverNotice !== void 0) return effectiveDeps.deliverNotice(agent, text2);
+    try {
+      agent.send(createUserMessage({
+        content: [{ type: "text", text: text2 }],
+        source: { kind: "user", participant: { kind: "peer", name: "peer-engagement" } }
+      }), "next-turn", true);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const rememberDispatch = (record2) => {
+    dispatches.set(record2.handle, record2);
     if (dispatches.size > 50) {
       for (const [handle, candidate] of dispatches) {
         if (candidate.status === "running") continue;
@@ -2730,6 +2939,177 @@ function registerTools(ctx, config, deps = {}) {
     }
   });
   ctx.tools.register({
+    name: "peer_settings_get",
+    description: [
+      "Read the deployment settings this pairing allows: the default model/chain, persona/seat routes,",
+      "provider enablement, and picker model visibility. Requires the host to advertise settings-control",
+      "and the pair to be user-owned at debug exposure (or explicitly opted in). Read-only."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: { alias: { type: "string", description: "Pairing alias of the target device." } },
+      required: ["alias"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          alias: { type: "string" },
+          settings: { type: "object" },
+          error: failureSchema()
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const record2 = narrow3(value);
+        if (record2.ok !== true) return [{ type: "text", text: `peer_settings_get failed [${String(narrow3(record2.error).code ?? "unknown")}]: ${String(narrow3(record2.error).message ?? "")}` }];
+        const settings = narrow3(record2.settings);
+        const model = narrow3(settings.defaultModel);
+        const providers = Array.isArray(settings.providers) ? settings.providers : [];
+        const enabled = providers.filter((provider) => narrow3(provider).enabled === true).map((provider) => String(narrow3(provider).provider));
+        return [{ type: "text", text: `settings on ${String(record2.alias)}: default ${String(model.provider)}/${String(model.model)}${model.chain === void 0 ? "" : ` chain ${String(model.chain)}`}; providers enabled: ${enabled.length === 0 ? "none" : enabled.join(", ")}` }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow3(args);
+      const alias = requireAlias2(request.alias);
+      const { pairing, document } = resolveEntry(pairingsPath, alias);
+      const client = makeClient3(pairing, config, document.device, effectiveDeps);
+      try {
+        const handshake = await client.handshake();
+        const gap = capabilityGap(handshake.capabilities, "settings-control");
+        if (gap !== void 0) return gap;
+        const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document) });
+        return { ok: true, alias, settings };
+      } catch (error) {
+        return failureFrom3(error, pairing.endpoint);
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_settings_set",
+    description: [
+      "Change deployment settings on a paired device through the same settings.mutate path its Settings UI",
+      "uses, so the target UI updates live and connections sync sees a normal user edit. Closed change kinds:",
+      "default-model (provider/model[/chain|reasoningEffort]), persona-route (persona + provider/model, or clear),",
+      "provider-enabled (provider, enabled), model-visibility (provider, model, hidden). Requires settings-control."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        alias: { type: "string", description: "Pairing alias of the target device." },
+        requestId: { type: "string", description: "Optional retry key for a lost reply." },
+        changes: {
+          type: "array",
+          description: "One or more closed-set settings changes, applied in order.",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              kind: { type: "string", enum: ["default-model", "persona-route", "provider-enabled", "model-visibility"] },
+              provider: { type: "string" },
+              model: { type: "string" },
+              chain: { type: "string" },
+              reasoningEffort: { type: "string" },
+              persona: { type: "string" },
+              clear: { type: "boolean" },
+              enabled: { type: "boolean" },
+              hidden: { type: "boolean" }
+            },
+            required: ["kind"]
+          }
+        }
+      },
+      required: ["alias", "changes"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          alias: { type: "string" },
+          settings: { type: "object" },
+          error: failureSchema()
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const record2 = narrow3(value);
+        return [{
+          type: "text",
+          text: record2.ok === true ? `settings applied on ${String(record2.alias)}` : `peer_settings_set failed [${String(narrow3(record2.error).code ?? "unknown")}]: ${String(narrow3(record2.error).message ?? "")}`
+        }];
+      }
+    },
+    async execute(args) {
+      const request = narrow3(args);
+      const alias = requireAlias2(request.alias);
+      const changes = request.changes;
+      if (!Array.isArray(changes) || changes.length === 0) return badRequest3("peer_settings_set needs a non-empty changes array");
+      const requestId = nonEmptyTextOf("requestId", request.requestId);
+      if (requestId !== void 0 && !requestId.ok) return badRequest3(requestId.message);
+      const { pairing, document } = resolveEntry(pairingsPath, alias);
+      const client = makeClient3(pairing, config, document.device, effectiveDeps);
+      try {
+        const handshake = await client.handshake();
+        const gap = capabilityGap(handshake.capabilities, "settings-control");
+        if (gap !== void 0) return gap;
+        const value = await client.settingsSet({
+          target: targetOf(pairing),
+          participant: participantOf(config, document),
+          ...requestId?.ok === true ? { requestId: requestId.value } : {},
+          changes
+        });
+        return { ok: true, alias, settings: value.view };
+      } catch (error) {
+        return failureFrom3(error, pairing.endpoint);
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_providers",
+    description: "List the providers a paired device reports (enablement and whether the route is currently usable). Compact view; requires settings-control.",
+    parameters: {
+      type: "object",
+      properties: { alias: { type: "string", description: "Pairing alias of the target device." } },
+      required: ["alias"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: { ok: { type: "boolean" }, alias: { type: "string" }, providers: { type: "array", items: { type: "object" } }, error: failureSchema() },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const record2 = narrow3(value);
+        if (record2.ok !== true) return [{ type: "text", text: `peer_providers failed [${String(narrow3(record2.error).code ?? "unknown")}]: ${String(narrow3(record2.error).message ?? "")}` }];
+        const providers = Array.isArray(record2.providers) ? record2.providers.map((provider) => narrow3(provider)) : [];
+        return [{ type: "text", text: providers.length === 0 ? `no providers reported on ${String(record2.alias)}` : providers.map((provider) => `\u2022 ${String(provider.provider)} ${provider.enabled === true ? "enabled" : "disabled"}${provider.usable === true ? "" : " (unusable)"}`).join("\n") }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow3(args);
+      const alias = requireAlias2(request.alias);
+      const { pairing, document } = resolveEntry(pairingsPath, alias);
+      const client = makeClient3(pairing, config, document.device, effectiveDeps);
+      try {
+        const handshake = await client.handshake();
+        const gap = capabilityGap(handshake.capabilities, "settings-control");
+        if (gap !== void 0) return gap;
+        const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document) });
+        return { ok: true, alias, providers: settings.providers };
+      } catch (error) {
+        return failureFrom3(error, pairing.endpoint);
+      }
+    }
+  });
+  ctx.tools.register({
     name: "peer_ask",
     description: [
       "Send a message to a paired peer session as an attributed peer turn, then follow the remote",
@@ -2773,7 +3153,13 @@ function registerTools(ctx, config, deps = {}) {
         model: { type: "string", description: "When this call creates the session: model it starts on (with provider)." },
         chain: { type: "string", description: "When this call creates the session: chain id it starts on (its first ready member runs)." },
         reasoningEffort: { type: "string", description: "When this call creates the session: reasoning effort for the chosen route or chain." },
-        maxTotalTokens: { type: "number", description: "When this call creates the session: token ceiling; the peer stops the session when it is reached." }
+        cwd: { type: "string", description: "When this call creates the session: working directory (within the pairing create limit)." },
+        maxTotalTokens: { type: "number", description: "When this call creates the session: token ceiling; the peer stops the session when it is reached." },
+        limits: {
+          type: "object",
+          description: "Worker-parity limits; on an ordinary host only limits.maxTotalTokens (the token ceiling) is enforceable.",
+          properties: { maxTotalTokens: { type: "number" } }
+        }
       },
       required: ["alias"]
     },
@@ -2842,18 +3228,50 @@ function registerTools(ctx, config, deps = {}) {
       if (message.length > MAX_MESSAGE_CHARS) {
         return { ok: false, error: { code: "gateway/bad-request", message: `peer_ask message exceeds ${String(MAX_MESSAGE_CHARS)} characters` } };
       }
-      const createRouting = askCreateRoutingOf(request);
+      const limits = createLimitsOf(request.limits);
+      if (limits !== void 0 && !limits.ok) return badRequest3(limits.message);
+      const createRouting = askCreateRoutingOf({
+        ...request,
+        maxTotalTokens: request.maxTotalTokens ?? (limits?.ok === true ? limits.value.maxTotalTokens : void 0)
+      });
       if (!createRouting.ok) return badRequest3(createRouting.message);
+      const cwdArg = nonEmptyTextOf("cwd", request.cwd);
+      if (cwdArg !== void 0 && !cwdArg.ok) return badRequest3(cwdArg.message);
       const sessionIdArg = nonEmptyTextOf("sessionId", request.sessionId);
       if (sessionIdArg !== void 0 && !sessionIdArg.ok) return badRequest3(sessionIdArg.message);
       const presetArg = nonEmptyTextOf("preset", request.preset) ?? nonEmptyTextOf("agent", request.agent);
       if (presetArg !== void 0 && !presetArg.ok) return badRequest3(presetArg.message);
       const sessionId = sessionIdArg?.ok === true ? sessionIdArg.value : void 0;
       const createPreset = presetArg?.ok === true ? presetArg.value : void 0;
-      if (sessionId !== void 0 && Object.keys(createRouting.value).length > 0) {
-        return badRequest3("sessionId prompts an existing session; model/preset options apply only when creating a new one \u2014 use peer_switch_model to change its route");
+      if (sessionId !== void 0 && (Object.keys(createRouting.value).length > 0 || cwdArg?.ok === true)) {
+        return badRequest3("sessionId prompts an existing session; model/preset/cwd options apply only when creating a new one \u2014 use peer_switch_model to change its route");
       }
       const requestedWait = typeof request.waitMs === "number" && Number.isFinite(request.waitMs) && request.waitMs > 0 ? Math.trunc(request.waitMs) : waitMs;
+      const engagementRequestId = requestId?.value ?? `peer-ask-${randomUUID()}`;
+      let engagement;
+      const onEngagement = (event) => {
+        if (event.type === "open") {
+          if (engagement !== void 0 && engagementOpen(engagement) && engagement.sessionId === event.sessionId) return;
+          engagement = openEngagement(engagements, {
+            ...exec.agent?.session === void 0 ? {} : { callerSessionId: exec.agent.session.id },
+            alias,
+            sessionId: event.sessionId,
+            requestId: engagementRequestId
+          }, "ask");
+          persistEngagements();
+          return;
+        }
+        if (event.type === "notice") {
+          if (engagement !== void 0 && appendEngagementNotice(engagement, event.notice)) {
+            deliver(exec.agent, interimNoticeText(alias, engagement.sessionId, event.notice));
+            persistEngagements();
+          }
+          return;
+        }
+        if (engagement !== void 0 && closeEngagement(engagement, event.settlement)) {
+          persistEngagements();
+        }
+      };
       return runAsk(ctx, {
         pairingsPath,
         noticesPath,
@@ -2871,9 +3289,11 @@ function registerTools(ctx, config, deps = {}) {
         ...exec.agent?.session === void 0 ? {} : { toolCallKey: JSON.stringify([exec.agent.session.id, exec.callId]) },
         ...sessionId === void 0 ? {} : { sessionId },
         ...createPreset === void 0 ? {} : { createPreset },
+        ...cwdArg?.ok === true ? { createCwd: cwdArg.value } : {},
         ...exec.agent === void 0 ? {} : { hopCount: outboundHopCountOf(exec.agent) },
         createRouting: createRouting.value,
         allowCreate: true,
+        onEngagement,
         deps: effectiveDeps
       });
     }
@@ -3065,7 +3485,7 @@ function registerTools(ctx, config, deps = {}) {
       }
       let requestId;
       try {
-        requestId = retry?.value ?? recordAnswerId(dirname4(noticesPath), pairing, participant, askId);
+        requestId = retry?.value ?? recordAnswerId(dirname5(noticesPath), pairing, participant, askId);
       } catch {
         return { ok: false, settled: false, error: { code: "peer/unavailable", message: "Could not record the local answer retry ID; no answer was sent." } };
       }
@@ -3134,6 +3554,12 @@ function registerTools(ctx, config, deps = {}) {
         model: { type: "string", description: "Model the new session starts on (with provider)." },
         chain: { type: "string", description: "Chain id the new session starts on." },
         reasoningEffort: { type: "string", description: "Reasoning effort for the chosen route/chain." },
+        maxTotalTokens: { type: "number", description: "Token ceiling for the new session; the peer stops it when reached." },
+        limits: {
+          type: "object",
+          description: "Worker-parity limits; on an ordinary host only limits.maxTotalTokens is enforceable.",
+          properties: { maxTotalTokens: { type: "number" } }
+        },
         waitMs: { type: "number", description: "Overall background wall-clock bound before the handle is reported failed." }
       },
       required: []
@@ -3155,10 +3581,10 @@ function registerTools(ctx, config, deps = {}) {
         required: ["ok"]
       },
       render: (_args, value) => {
-        const record = narrow3(value);
+        const record2 = narrow3(value);
         return [{
           type: "text",
-          text: record.ok === true ? `dispatched ${String(record.handle)} \u2192 ${String(record.peer)} session ${String(record.sessionId)} \xB7 the result arrives here when the turn settles (peer_result("${String(record.handle)}"))` : `peer_dispatch failed [${String(narrow3(record.error).code ?? "unknown")}]: ${String(narrow3(record.error).message ?? "")}`
+          text: record2.ok === true ? `dispatched ${String(record2.handle)} \u2192 ${String(record2.peer)} session ${String(record2.sessionId)} \xB7 the result arrives here when the turn settles (peer_result("${String(record2.handle)}"))` : `peer_dispatch failed [${String(narrow3(record2.error).code ?? "unknown")}]: ${String(narrow3(record2.error).message ?? "")}`
         }];
       }
     },
@@ -3169,7 +3595,12 @@ function registerTools(ctx, config, deps = {}) {
       const task = typeof request.task === "string" ? request.task : "";
       if (task.trim() === "") return badRequest3("peer_dispatch needs a non-empty task");
       if (task.length > MAX_MESSAGE_CHARS) return badRequest3(`task exceeds ${String(MAX_MESSAGE_CHARS)} characters`);
-      const routing = askCreateRoutingOf({ ...request, maxTotalTokens: void 0 });
+      const limits = createLimitsOf(request.limits);
+      if (limits !== void 0 && !limits.ok) return badRequest3(limits.message);
+      const routing = askCreateRoutingOf({
+        ...request,
+        maxTotalTokens: request.maxTotalTokens ?? (limits?.ok === true ? limits.value.maxTotalTokens : void 0)
+      });
       if (!routing.ok) return badRequest3(routing.message);
       const presetArg = nonEmptyTextOf("preset", request.preset) ?? nonEmptyTextOf("agent", request.agent);
       if (presetArg !== void 0 && !presetArg.ok) return badRequest3(presetArg.message);
@@ -3206,10 +3637,10 @@ function registerTools(ctx, config, deps = {}) {
       }
       const controller = new AbortController();
       const dispatchRequestId = `peer-dispatch-run-${randomUUID()}`;
-      const record = {
+      const record2 = {
         handle,
         caller: exec.agent,
-        ...exec.agent === void 0 ? {} : { callerSessionId: exec.agent.session.id },
+        ...exec.agent?.session === void 0 ? {} : { callerSessionId: exec.agent.session.id },
         alias: pairing.alias,
         sessionId,
         requestId: dispatchRequestId,
@@ -3217,7 +3648,8 @@ function registerTools(ctx, config, deps = {}) {
         status: "running",
         notified: false
       };
-      rememberDispatch(record);
+      rememberDispatch(record2);
+      const engagementHandler = dispatchEngagement(record2, exec.agent);
       const overallMs = typeof request.waitMs === "number" && Number.isFinite(request.waitMs) && request.waitMs > 0 ? Math.trunc(request.waitMs) : waitMs;
       const hopCount = exec.agent === void 0 ? 0 : outboundHopCountOf(exec.agent);
       const baseOptions = {
@@ -3237,6 +3669,7 @@ function registerTools(ctx, config, deps = {}) {
         createRouting: {},
         allowCreate: false,
         requestId: dispatchRequestId,
+        onEngagement: engagementHandler,
         deps: effectiveDeps
       };
       void (async () => {
@@ -3253,16 +3686,30 @@ function registerTools(ctx, config, deps = {}) {
             current = await runAsk(ctx, { ...baseOptions, message: "", resume: shaped.requestId });
           }
           result = current;
-          record.status = "settled";
-          record.settledAt = Date.now();
-          record.result = current;
+          const settlement = classifyPeerSettlement(current);
+          if (settlement.kind === "waiting-approval" && Date.now() >= deadline) {
+            const timedOut = { kind: "ask-timeout", summary: "the remote ask did not settle before the dispatch deadline" };
+            engagementHandler({ type: "settle", settlement: timedOut, sessionId });
+            record2.settlement = timedOut.kind;
+            record2.status = "failed";
+            record2.settledAt = Date.now();
+            record2.result = current;
+            persistDispatches();
+            deliverDispatchNotice(record2, persistDispatches);
+            return;
+          }
+          record2.settlement = settlement.kind;
+          record2.status = settlement.kind === "completed" || settlement.kind === "cancelled" || settlement.kind === "interrupted" || settlement.kind === "budget" || settlement.kind === "max-tokens" || settlement.kind === "blocked" || settlement.kind === "failed" ? "settled" : "failed";
+          record2.settledAt = Date.now();
+          record2.result = current;
         } catch (error) {
-          record.status = "failed";
-          record.settledAt = Date.now();
-          record.error = failureFrom3(error, pairing.endpoint).error;
+          record2.status = "failed";
+          record2.settledAt = Date.now();
+          record2.error = failureFrom3(error, pairing.endpoint).error;
+          record2.settlement = classifyPeerSettlement({ error: record2.error }).kind;
         }
         persistDispatches();
-        deliverDispatchNotice(record, persistDispatches);
+        deliverDispatchNotice(record2, persistDispatches);
       })();
       return {
         ok: true,
@@ -3297,6 +3744,7 @@ function registerTools(ctx, config, deps = {}) {
           status: { type: "string" },
           createdAt: { type: "string" },
           settledAt: { type: "string" },
+          settlement: { type: "string" },
           answer: { type: "string" },
           terminalState: { type: "string" },
           result: {},
@@ -3306,10 +3754,10 @@ function registerTools(ctx, config, deps = {}) {
         required: ["ok"]
       },
       render: (_args, value) => {
-        const record = narrow3(value);
+        const record2 = narrow3(value);
         return [{
           type: "text",
-          text: record.ok === true ? `peer_result ${String(record.handle)} [${String(record.status)}]${typeof record.answer === "string" && record.answer !== "" ? ` \u2014 ${record.answer}` : ""}${typeof record.note === "string" && record.note !== "" ? ` (${record.note})` : ""}` : `peer_result failed: ${String(narrow3(record.error).message ?? "")}`
+          text: record2.ok === true ? `peer_result ${String(record2.handle)} [${String(record2.status)}]${typeof record2.answer === "string" && record2.answer !== "" ? ` \u2014 ${record2.answer}` : ""}${typeof record2.note === "string" && record2.note !== "" ? ` (${record2.note})` : ""}` : `peer_result failed: ${String(narrow3(record2.error).message ?? "")}`
         }];
       }
     },
@@ -3318,25 +3766,26 @@ function registerTools(ctx, config, deps = {}) {
       const request = narrow3(args);
       const handle = typeof request.handle === "string" && request.handle !== "" ? request.handle : void 0;
       if (handle === void 0) return badRequest3("peer_result needs a handle");
-      const record = dispatches.get(handle);
-      if (record === void 0) {
+      const record2 = dispatches.get(handle);
+      if (record2 === void 0) {
         return { ok: false, error: { code: "peer/not-found", message: `no dispatch handle ${JSON.stringify(handle)} on this host` } };
       }
-      const shaped = record.result === void 0 ? {} : narrow3(record.result);
+      const shaped = record2.result === void 0 ? {} : narrow3(record2.result);
       const answer = typeof shaped.answer === "string" ? shaped.answer : "";
       return {
         ok: true,
         handle,
-        alias: record.alias,
-        ...record.sessionId === void 0 ? {} : { sessionId: record.sessionId },
-        status: record.status,
-        createdAt: new Date(record.createdAt).toISOString(),
-        ...record.settledAt === void 0 ? {} : { settledAt: new Date(record.settledAt).toISOString() },
+        alias: record2.alias,
+        ...record2.sessionId === void 0 ? {} : { sessionId: record2.sessionId },
+        status: record2.status,
+        createdAt: new Date(record2.createdAt).toISOString(),
+        ...record2.settledAt === void 0 ? {} : { settledAt: new Date(record2.settledAt).toISOString() },
+        ...record2.settlement === void 0 ? {} : { settlement: record2.settlement },
         ...answer === "" ? {} : { answer },
         ...typeof shaped.terminalState === "string" ? { terminalState: shaped.terminalState } : {},
-        ...record.result === void 0 ? {} : { result: record.result },
-        ...record.error === void 0 ? {} : { error: record.error },
-        note: record.status === "running" ? "remote turn still running; the result is also delivered as a notification when it settles" : ""
+        ...record2.result === void 0 ? {} : { result: record2.result },
+        ...record2.error === void 0 ? {} : { error: record2.error },
+        note: record2.status === "running" ? "remote turn still running; the result is also delivered as a notification when it settles" : ""
       };
     }
   });
@@ -3366,11 +3815,11 @@ function registerTools(ctx, config, deps = {}) {
         required: ["ok"]
       },
       render: (_args, value) => {
-        const record = narrow3(value);
+        const record2 = narrow3(value);
         return [{
           type: "text",
-          text: record.ok === true ? `${record.cancelled === true ? "Stop requested on" : "No active turn reported on"} ${String(record.alias)} \u2014 ${String(record.note ?? "")}${record.stopIntent === void 0 ? "" : `
-${stopIntentText(record.stopIntent)}`}` : `peer_cancel failed: ${String(narrow3(record.error).message ?? "")}`
+          text: record2.ok === true ? `${record2.cancelled === true ? "Stop requested on" : "No active turn reported on"} ${String(record2.alias)} \u2014 ${String(record2.note ?? "")}${record2.stopIntent === void 0 ? "" : `
+${stopIntentText(record2.stopIntent)}`}` : `peer_cancel failed: ${String(narrow3(record2.error).message ?? "")}`
         }];
       }
     },
@@ -3408,16 +3857,16 @@ ${stopIntentText(record.stopIntent)}`}` : `peer_cancel failed: ${String(narrow3(
       }
     }
   });
-  for (const record of dispatches.values()) {
-    if (record.callerSessionId !== void 0 && record.caller === void 0) {
+  for (const record2 of dispatches.values()) {
+    if (record2.callerSessionId !== void 0 && record2.caller === void 0) {
       const agents = ctx.get?.("agents");
-      record.caller = agents?.get?.(record.callerSessionId);
+      record2.caller = agents?.get?.(record2.callerSessionId);
     }
-    if (record.status !== "running") {
-      if (!record.notified) deliverDispatchNotice(record, persistDispatches);
+    if (record2.status !== "running") {
+      if (!record2.notified) deliverDispatchNotice(record2, persistDispatches);
       continue;
     }
-    if (record.requestId === void 0) continue;
+    if (record2.requestId === void 0) continue;
     const controller = new AbortController();
     void (async () => {
       const baseOptions = {
@@ -3429,14 +3878,15 @@ ${stopIntentText(record.stopIntent)}`}` : `peer_cancel failed: ${String(narrow3(
         remoteApprovals,
         config,
         signal: controller.signal,
-        alias: record.alias,
+        alias: record2.alias,
         message: "",
-        ...record.sessionId === void 0 ? {} : { sessionId: record.sessionId },
-        resume: record.requestId,
-        requestId: record.requestId,
+        ...record2.sessionId === void 0 ? {} : { sessionId: record2.sessionId },
+        resume: record2.requestId,
+        requestId: record2.requestId,
         createRouting: {},
         allowCreate: false,
-        ...record.caller === void 0 ? {} : { agent: record.caller },
+        ...record2.caller === void 0 ? {} : { agent: record2.caller },
+        onEngagement: dispatchEngagement(record2, record2.caller),
         deps: effectiveDeps
       };
       const deadline = Date.now() + waitMs;
@@ -3450,16 +3900,30 @@ ${stopIntentText(record.stopIntent)}`}` : `peer_cancel failed: ${String(narrow3(
           });
           current = await runAsk(ctx, { ...baseOptions, resume: shaped.requestId });
         }
-        record.status = "settled";
-        record.settledAt = Date.now();
-        record.result = current;
+        const settlement = classifyPeerSettlement(current);
+        if (settlement.kind === "waiting-approval" && Date.now() >= deadline) {
+          const timedOut = { kind: "ask-timeout", summary: "the remote ask did not settle before the dispatch deadline" };
+          dispatchEngagement(record2, record2.caller)({ type: "settle", settlement: timedOut });
+          record2.settlement = timedOut.kind;
+          record2.status = "failed";
+          record2.settledAt = Date.now();
+          record2.result = current;
+          persistDispatches();
+          deliverDispatchNotice(record2, persistDispatches);
+          return;
+        }
+        record2.settlement = settlement.kind;
+        record2.status = settlement.kind === "completed" || settlement.kind === "cancelled" || settlement.kind === "interrupted" || settlement.kind === "budget" || settlement.kind === "max-tokens" || settlement.kind === "blocked" || settlement.kind === "failed" ? "settled" : "failed";
+        record2.settledAt = Date.now();
+        record2.result = current;
       } catch (error) {
-        record.status = "failed";
-        record.settledAt = Date.now();
-        record.error = failureFrom3(error, record.alias).error;
+        record2.status = "failed";
+        record2.settledAt = Date.now();
+        record2.error = failureFrom3(error, record2.alias).error;
+        record2.settlement = classifyPeerSettlement({ error: record2.error }).kind;
       }
       persistDispatches();
-      deliverDispatchNotice(record, persistDispatches);
+      deliverDispatchNotice(record2, persistDispatches);
     })().catch(() => {
     });
   }
@@ -3471,7 +3935,7 @@ function loadDispatches(path) {
   const out = /* @__PURE__ */ new Map();
   try {
     if (!existsSync2(path)) return out;
-    const raw = JSON.parse(readFileSync3(path, "utf8"));
+    const raw = JSON.parse(readFileSync4(path, "utf8"));
     if (raw.version !== 1 || !Array.isArray(raw.records)) return out;
     for (const value of raw.records) {
       if (value === null || typeof value !== "object") continue;
@@ -3490,6 +3954,7 @@ function loadDispatches(path) {
         ...typeof row.settledAt === "number" ? { settledAt: row.settledAt } : {},
         ...row.result === void 0 ? {} : { result: row.result },
         ...row.error !== void 0 && typeof row.error === "object" ? { error: row.error } : {},
+        ...typeof row.settlement === "string" ? { settlement: row.settlement } : {},
         notified: row.notified === true
       });
     }
@@ -3499,21 +3964,22 @@ function loadDispatches(path) {
 }
 function saveDispatches(path, records) {
   try {
-    mkdirSync2(dirname4(path), { recursive: true, mode: 448 });
+    mkdirSync3(dirname5(path), { recursive: true, mode: 448 });
     const rows = [];
-    for (const record of records.values()) {
+    for (const record2 of records.values()) {
       rows.push({
-        handle: record.handle,
-        ...record.callerSessionId === void 0 ? {} : { callerSessionId: record.callerSessionId },
-        alias: record.alias,
-        createdAt: record.createdAt,
-        ...record.sessionId === void 0 ? {} : { sessionId: record.sessionId },
-        ...record.requestId === void 0 ? {} : { requestId: record.requestId },
-        status: record.status,
-        ...record.settledAt === void 0 ? {} : { settledAt: record.settledAt },
-        ...record.result === void 0 ? {} : { result: record.result },
-        ...record.error === void 0 ? {} : { error: record.error },
-        notified: record.notified
+        handle: record2.handle,
+        ...record2.callerSessionId === void 0 ? {} : { callerSessionId: record2.callerSessionId },
+        alias: record2.alias,
+        createdAt: record2.createdAt,
+        ...record2.sessionId === void 0 ? {} : { sessionId: record2.sessionId },
+        ...record2.requestId === void 0 ? {} : { requestId: record2.requestId },
+        status: record2.status,
+        ...record2.settledAt === void 0 ? {} : { settledAt: record2.settledAt },
+        ...record2.result === void 0 ? {} : { result: record2.result },
+        ...record2.error === void 0 ? {} : { error: record2.error },
+        ...record2.settlement === void 0 ? {} : { settlement: record2.settlement },
+        notified: record2.notified
       });
     }
     let body = JSON.stringify({ version: 1, records: rows });
@@ -3523,7 +3989,7 @@ function saveDispatches(path, records) {
       }
       body = JSON.stringify({ version: 1, records: rows });
     }
-    writeFileSync(path, body, { mode: 384 });
+    writeFileSync2(path, body, { mode: 384 });
   } catch {
   }
 }
@@ -3554,6 +4020,15 @@ function lostInputReply(client, kind, alias, requestId, createRequestId, error) 
   })();
 }
 async function runAsk(ctx, options) {
+  const result = await runAskInner(ctx, options);
+  const settlement = classifyPeerSettlement(result);
+  if (settlement.kind !== "waiting-approval") {
+    const sessionId = typeof narrow3(result).sessionId === "string" ? narrow3(result).sessionId : void 0;
+    options.onEngagement?.({ type: "settle", settlement, ...sessionId === void 0 ? {} : { sessionId } });
+  }
+  return result;
+}
+async function runAskInner(ctx, options) {
   const { pairing, document } = resolveEntry(options.pairingsPath, options.alias);
   const client = makeClient3(pairing, options.config, document.device, options.deps);
   const participant = participantOf(options.config, document);
@@ -3596,7 +4071,7 @@ async function runAsk(ctx, options) {
       alias: pairing.alias,
       participant,
       requestId: createRequestId,
-      ...typeof defaults.cwd === "string" ? { cwd: defaults.cwd } : {},
+      ...options.createCwd !== void 0 ? { cwd: options.createCwd } : typeof defaults.cwd === "string" ? { cwd: defaults.cwd } : {},
       ...preset === void 0 ? {} : { agentPreset: preset },
       ...routing
     });
@@ -3624,6 +4099,9 @@ async function runAsk(ctx, options) {
     } catch (error) {
       return (createAttempted ? lostInputReply(client, "create", pairing.alias, requestId, createRequestId, error) : void 0) ?? { ...failureFrom3(error, pairing.endpoint), requestId, createRequestId };
     }
+  }
+  if (options.onEngagement !== void 0) {
+    options.onEngagement({ type: "open", sessionId: baseline.target.sessionId });
   }
   if (!createAttempted && Object.keys(options.createRouting).length > 0) {
     return badRequest3(resumed ? "peer_ask resume cannot change the model; call peer_switch_model first if the turn needs another route" : "peer_ask model options apply only when this call creates the session; this session already exists \u2014 use peer_switch_model to change its model");
@@ -3740,12 +4218,12 @@ async function runAsk(ctx, options) {
   const inFlight = /* @__PURE__ */ new Set();
   const withdrawMissing = (pending) => {
     const present = new Set(pending.map((ask) => ask.askId));
-    for (const record of asks.values()) {
-      if (present.has(record.askId) || record.withdrawn === true) continue;
-      if (record.decision !== void 0 || record.relay !== void 0) continue;
-      record.withdrawn = true;
-      record.note = "settled elsewhere first (another device answered) \u2014 local card dismissed";
-      record.card.abort(new Error("remote ask settled before the local answer"));
+    for (const record2 of asks.values()) {
+      if (present.has(record2.askId) || record2.withdrawn === true) continue;
+      if (record2.decision !== void 0 || record2.relay !== void 0) continue;
+      record2.withdrawn = true;
+      record2.note = "settled elsewhere first (another device answered) \u2014 local card dismissed";
+      record2.card.abort(new Error("remote ask settled before the local answer"));
     }
   };
   const surface = (pending) => {
@@ -3773,24 +4251,35 @@ async function runAsk(ctx, options) {
     while (inFlight.size >= MAX_SURFACE_TASKS) await Promise.race(inFlight);
     surface(pending);
   };
-  const absorb = (record) => {
-    if (recordPromptRequestId(record) === requestId) {
+  const absorb = (record2) => {
+    if (recordPromptRequestId(record2) === requestId) {
       if (!admissionSeen) {
         admissionSeen = true;
-        const turn2 = recordTurn(record) ?? observedTurn;
+        const turn2 = recordTurn(record2) ?? observedTurn;
         if (turn2 !== void 0) admittedTurn = turn2;
       }
     }
-    if (typeof record.seq === "number") {
-      if (seenSeqs.has(record.seq)) return;
-      seenSeqs.add(record.seq);
+    if (typeof record2.seq === "number") {
+      if (seenSeqs.has(record2.seq)) return;
+      seenSeqs.add(record2.seq);
     }
-    const turn = recordTurn(record);
-    if (record.type === "user/message" && admittedTurn !== void 0 && recordPromptRequestId(record) !== requestId) {
+    const turn = recordTurn(record2);
+    if (record2.type === "user/message" && admittedTurn !== void 0 && recordPromptRequestId(record2) !== requestId) {
       const promptTurn = turn ?? observedTurn;
-      if (promptTurn !== void 0 && promptTurn !== admittedTurn && recordSourceKind(record) === "user") abandoned = true;
+      if (promptTurn !== void 0 && promptTurn !== admittedTurn && recordSourceKind(record2) === "user") abandoned = true;
+      const actor = recordParticipant(record2);
+      if (recordSourceKind(record2) === "user" && actor?.kind !== "peer" && promptTurn !== void 0 && promptTurn >= admittedTurn) {
+        options.onEngagement?.({
+          type: "notice",
+          notice: {
+            kind: promptTurn === admittedTurn ? "steered" : "interrupted",
+            turn: promptTurn,
+            detail: `the target operator ${promptTurn === admittedTurn ? "steered" : "interrupted"} the followed turn`
+          }
+        });
+      }
     }
-    if (record.type === "turn/start" && turn !== void 0) {
+    if (record2.type === "turn/start" && turn !== void 0) {
       observedTurn = turn;
       if (admissionSeen && admittedTurn === void 0) admittedTurn = turn;
       return;
@@ -3799,18 +4288,18 @@ async function runAsk(ctx, options) {
     const floor = admittedTurn ?? baselineTurn + 1;
     const attributed = admittedTurn !== void 0 && turn !== void 0 && turn >= admittedTurn && (!abandoned || turn <= admittedTurn);
     if (!attributed) return;
-    if (record.type === "assistant/message" && turn !== void 0 && turn >= floor) {
-      const text = recordAssistantText(record);
-      if (text !== "") {
+    if (record2.type === "assistant/message" && turn !== void 0 && turn >= floor) {
+      const text2 = recordAssistantText(record2);
+      if (text2 !== "") {
         if (answerTurn === void 0 || turn > answerTurn) {
           answerTurn = turn;
           answerParts.length = 0;
         }
-        if (turn === answerTurn) answerParts.push(text);
+        if (turn === answerTurn) answerParts.push(text2);
       }
       return;
     }
-    const end = recordTerminal(record);
+    const end = recordTerminal(record2);
     if (end !== void 0 && end.turn >= floor) {
       if (answerTurn !== void 0 && answerTurn !== end.turn) {
         answerTurn = void 0;
@@ -3835,7 +4324,7 @@ async function runAsk(ctx, options) {
         descendantsExact = frame.state.descendantsExact;
         pendingNow = frame.state.pendingAsks;
         pendingAskCount = pendingNow.length;
-        for (const record of frame.records) absorb(record);
+        for (const record2 of frame.records) absorb(record2);
         await surfaceFrame(pendingNow);
       } else if (frame.type === "state") {
         cursor = frame.cursor;
@@ -4101,7 +4590,7 @@ async function surfacePending(ctx, client, noticesPath, pairing, participant, ta
   const sessionLabel = target.kind === "session" ? target.sessionId : pairing.remoteSessionId ?? pairing.alias;
   for (const ask of pending) {
     if (asks.has(ask.askId)) continue;
-    const record = {
+    const record2 = {
       askId: ask.askId,
       kind: ask.kind,
       ...ask.kind === "approval" && ask.toolName !== void 0 ? { toolName: ask.toolName } : {},
@@ -4110,23 +4599,23 @@ async function surfacePending(ctx, client, noticesPath, pairing, participant, ta
       summary: askSummary(ask),
       card: new AbortController()
     };
-    asks.set(ask.askId, record);
-    const askSignal = AbortSignal.any([signal, record.card.signal]);
+    asks.set(ask.askId, record2);
+    const askSignal = AbortSignal.any([signal, record2.card.signal]);
     if (!remoteApprovals) {
-      record.decision = "unsurfaced";
-      record.note = "remote ask is refused in worker mode: no end-to-end job/fence binding";
-      recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record.note);
+      record2.decision = "unsurfaced";
+      record2.note = "remote ask is refused in worker mode: no end-to-end job/fence binding";
+      recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record2.note);
       continue;
     }
     if (ask.kind === "question") {
-      await surfaceQuestion(ctx, client, noticesPath, pairing, participant, target, ask, record, askSignal, agent);
+      await surfaceQuestion(ctx, client, noticesPath, pairing, participant, target, ask, record2, askSignal, agent);
       continue;
     }
     const approval = ctx.get("approval");
     if (approval === void 0 || agent === void 0) {
-      record.decision = "unsurfaced";
-      record.note = "local approval service unavailable; ask recorded as a durable notice and answerable via peer_answer";
-      recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record.note);
+      record2.decision = "unsurfaced";
+      record2.note = "local approval service unavailable; ask recorded as a durable notice and answerable via peer_answer";
+      recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record2.note);
       continue;
     }
     let decision;
@@ -4137,43 +4626,43 @@ async function surfacePending(ctx, client, noticesPath, pairing, participant, ta
         reason: askLabel(pairing.alias, sessionLabel, ask, pairFingerprint(pairing)),
         signal: askSignal
       });
-      if (record.withdrawn === true) {
-        record.decision = "cancelled";
+      if (record2.withdrawn === true) {
+        record2.decision = "cancelled";
         continue;
       }
       decision = outcome === "allowed-always" || outcome === "allowed-always-broad" ? "allowed-once" : outcome;
-      record.surfaced = "approval";
+      record2.surfaced = "approval";
     } catch {
-      if (record.withdrawn === true) {
-        record.decision = "cancelled";
+      if (record2.withdrawn === true) {
+        record2.decision = "cancelled";
         continue;
       }
       decision = "unsurfaced";
     }
     const mapped = localDecisionToPeerAnswer(decision);
-    record.decision = decision;
+    record2.decision = decision;
     if (mapped.outcome === void 0) {
-      record.note = mapped.note;
+      record2.note = mapped.note;
       recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, mapped.note);
       continue;
     }
     try {
-      await relayAnswer(client, noticesPath, pairing, target, participant, ask.askId, { kind: "approval", outcome: mapped.outcome }, record, mapped.note);
+      await relayAnswer(client, noticesPath, pairing, target, participant, ask.askId, { kind: "approval", outcome: mapped.outcome }, record2, mapped.note);
     } catch (error) {
       const code = error instanceof PeerBridgeError ? error.code : "unknown";
-      record.relay = code === "peer/conflict" ? "conflict" : code === "peer/not-found" ? "not-found" : "failed";
-      record.note = answerRefusal(error) ?? (code === "peer/conflict" ? "another participant answered first (peer/conflict) \u2014 not retried" : `relay failed [${code}]${record.answerRequestId === void 0 ? "" : "; reuse the answer request ID with the same decision"}`);
+      record2.relay = code === "peer/conflict" ? "conflict" : code === "peer/not-found" ? "not-found" : "failed";
+      record2.note = answerRefusal(error) ?? (code === "peer/conflict" ? "another participant answered first (peer/conflict) \u2014 not retried" : `relay failed [${code}]${record2.answerRequestId === void 0 ? "" : "; reuse the answer request ID with the same decision"}`);
     }
   }
 }
-async function surfaceQuestion(ctx, client, noticesPath, pairing, participant, target, ask, record, signal, agent) {
+async function surfaceQuestion(ctx, client, noticesPath, pairing, participant, target, ask, record2, signal, agent) {
   const sessionLabel = target.kind === "session" ? target.sessionId : pairing.remoteSessionId ?? pairing.alias;
   const questions = ask.kind === "question" ? ask.questions ?? [] : [];
   const userQuestions = ctx.get("userQuestions");
   if (userQuestions === void 0 || questions.length === 0) {
-    record.decision = "unsurfaced";
-    record.note = "local user-questions service unavailable; question ask recorded with its options and answerable via peer_answer";
-    recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record.note);
+    record2.decision = "unsurfaced";
+    record2.note = "local user-questions service unavailable; question ask recorded with its options and answerable via peer_answer";
+    recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record2.note);
     return;
   }
   let answer;
@@ -4190,49 +4679,49 @@ async function surfaceQuestion(ctx, client, noticesPath, pairing, participant, t
       ...agent === void 0 ? {} : { agent },
       signal
     });
-    if (record.withdrawn === true) {
-      record.decision = "cancelled";
+    if (record2.withdrawn === true) {
+      record2.decision = "cancelled";
       return;
     }
-    record.surfaced = "question";
-    record.selected = answer.answers.flatMap((item) => item.selected);
+    record2.surfaced = "question";
+    record2.selected = answer.answers.flatMap((item) => item.selected);
   } catch (error) {
-    if (record.withdrawn === true) {
-      record.decision = "cancelled";
+    if (record2.withdrawn === true) {
+      record2.decision = "cancelled";
       return;
     }
-    record.decision = "unsurfaced";
-    record.note = `local question answerer declined (${errorText(error)}); question ask recorded with its options and answerable via peer_answer`;
-    recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record.note);
+    record2.decision = "unsurfaced";
+    record2.note = `local question answerer declined (${errorText(error)}); question ask recorded with its options and answerable via peer_answer`;
+    recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record2.note);
     return;
   }
   try {
-    await relayAnswer(client, noticesPath, pairing, target, participant, ask.askId, { kind: "question", answer }, record, "local question answered \u2192 relayed");
+    await relayAnswer(client, noticesPath, pairing, target, participant, ask.askId, { kind: "question", answer }, record2, "local question answered \u2192 relayed");
   } catch (error) {
     const code = error instanceof PeerBridgeError ? error.code : "unknown";
-    record.relay = code === "peer/conflict" ? "conflict" : code === "peer/not-found" ? "not-found" : "failed";
-    record.note = answerRefusal(error) ?? (code === "peer/conflict" ? "another participant answered first (peer/conflict) \u2014 not retried" : `relay failed [${code}]${record.answerRequestId === void 0 ? "" : "; reuse the answer request ID with the same decision"}`);
+    record2.relay = code === "peer/conflict" ? "conflict" : code === "peer/not-found" ? "not-found" : "failed";
+    record2.note = answerRefusal(error) ?? (code === "peer/conflict" ? "another participant answered first (peer/conflict) \u2014 not retried" : `relay failed [${code}]${record2.answerRequestId === void 0 ? "" : "; reuse the answer request ID with the same decision"}`);
   }
 }
-async function relayAnswer(client, noticesPath, pairing, target, participant, askId, answer, record, note) {
-  const requestId = recordAnswerId(dirname4(noticesPath), pairing, participant, askId);
-  record.answerRequestId = requestId;
+async function relayAnswer(client, noticesPath, pairing, target, participant, askId, answer, record2, note) {
+  const requestId = recordAnswerId(dirname5(noticesPath), pairing, participant, askId);
+  record2.answerRequestId = requestId;
   const result = await client.answer({ target, participant, askId, requestId, answer });
   if (result.accepted !== true || result.settled !== true) {
-    record.relay = "failed";
-    record.note = "The host did not confirm answer settlement.";
+    record2.relay = "failed";
+    record2.note = "The host did not confirm answer settlement.";
     return;
   }
-  record.relay = "settled";
-  record.note = result.replayed === true ? "the host replayed the recorded answer; no new decision was delivered" : note;
+  record2.relay = "settled";
+  record2.note = result.replayed === true ? "the host replayed the recorded answer; no new decision was delivered" : note;
 }
 function recordAnswerId(directory, pairing, participant, askId) {
   const fingerprint = createHash2("sha256").update(JSON.stringify([pairing.endpoint, pairing.alias, participant.device, participant.name, askId])).digest("hex");
   const requestId = `peer-bridge-answer-${fingerprint}`;
   const store = join3(directory, "answer-requests");
-  mkdirSync2(store, { recursive: true, mode: 448 });
+  mkdirSync3(store, { recursive: true, mode: 448 });
   try {
-    writeFileSync(join3(store, fingerprint), `${requestId}
+    writeFileSync2(join3(store, fingerprint), `${requestId}
 `, { flag: "wx", mode: 384 });
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
@@ -4358,6 +4847,21 @@ function switchRouteOf(request) {
     }
   };
 }
+function createLimitsOf(value) {
+  if (value === void 0 || value === null) return void 0;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    return { ok: false, message: "limits must be an object" };
+  }
+  const record2 = value;
+  for (const key of Object.keys(record2)) {
+    if (key === "maxTotalTokens") continue;
+    return { ok: false, message: `limits.${key} is a worker-job limit and is not enforceable through a peer ask/dispatch on this host` };
+  }
+  const ceiling = positiveIntegerOf("limits.maxTotalTokens", record2.maxTotalTokens);
+  if (ceiling !== void 0 && !ceiling.ok) return ceiling;
+  const maxTotalTokens = ceiling?.ok === true ? ceiling.value : void 0;
+  return maxTotalTokens === void 0 ? { ok: true, value: {} } : { ok: true, value: { maxTotalTokens } };
+}
 function askCreateRoutingOf(request) {
   const provider = nonEmptyTextOf("provider", request.provider);
   const model = nonEmptyTextOf("model", request.model);
@@ -4419,21 +4923,21 @@ function requireAlias2(value) {
   }
   return value;
 }
-function deliverDispatchNotice(record, onChanged) {
-  const agent = record.caller;
-  if (agent === void 0 || record.notified) return;
-  const shaped = record.result === void 0 ? {} : narrow3(record.result);
+function deliverDispatchNotice(record2, onChanged) {
+  const agent = record2.caller;
+  if (agent === void 0 || record2.notified) return;
+  const shaped = record2.result === void 0 ? {} : narrow3(record2.result);
   const answer = typeof shaped.answer === "string" ? shaped.answer : "";
-  const heading = `[peer_dispatch ${record.handle}] remote turn ${record.status} on ${record.alias}${record.sessionId === void 0 ? "" : ` session ${record.sessionId}`}`;
-  const detail = record.status === "failed" ? `error [${record.error?.code ?? "unknown"}]: ${record.error?.message ?? "unknown failure"}` : answer === "" ? "no assistant text was returned" : answer;
+  const heading = `[peer_dispatch ${record2.handle}] remote turn ${record2.status}${record2.settlement === void 0 ? "" : ` (${record2.settlement})`} on ${record2.alias}${record2.sessionId === void 0 ? "" : ` session ${record2.sessionId}`}`;
+  const detail = record2.status === "failed" ? `error [${record2.error?.code ?? record2.settlement ?? "unknown"}]: ${record2.error?.message ?? "the dispatch did not produce a completion"}` : answer === "" ? "no assistant text was returned" : answer;
   try {
     const message = createUserMessage({
       content: [{ type: "text", text: `${heading}
 ${detail}` }],
-      source: { kind: "user", participant: { kind: "peer", name: `peer-dispatch:${record.handle}` } }
+      source: { kind: "user", participant: { kind: "peer", name: `peer-dispatch:${record2.handle}` } }
     });
     agent.send(message, "next-turn", true);
-    record.notified = true;
+    record2.notified = true;
     onChanged?.();
   } catch {
   }
@@ -4560,29 +5064,29 @@ function askPayload(ask) {
   };
 }
 function askLines(asks) {
-  return [...asks.values()].map((record) => {
-    const parts = [record.summary];
-    if (record.decision !== void 0) parts.push(`decision=${record.decision}`);
-    if (record.selected !== void 0 && record.selected.length > 0) parts.push(`selected=${record.selected.join(",")}`);
-    if (record.relay !== void 0) parts.push(`relay=${record.relay}`);
-    if (record.answerRequestId !== void 0) parts.push(`answer requestId=${record.answerRequestId}`);
-    if (record.note !== void 0 && record.note !== "") parts.push(record.note);
+  return [...asks.values()].map((record2) => {
+    const parts = [record2.summary];
+    if (record2.decision !== void 0) parts.push(`decision=${record2.decision}`);
+    if (record2.selected !== void 0 && record2.selected.length > 0) parts.push(`selected=${record2.selected.join(",")}`);
+    if (record2.relay !== void 0) parts.push(`relay=${record2.relay}`);
+    if (record2.answerRequestId !== void 0) parts.push(`answer requestId=${record2.answerRequestId}`);
+    if (record2.note !== void 0 && record2.note !== "") parts.push(record2.note);
     return parts.join(" \u2014 ");
   });
 }
 function renderStatus(value) {
-  const record = narrow3(value);
-  if (record.ok !== true) {
-    const error = narrow3(record.error);
+  const record2 = narrow3(value);
+  if (record2.ok !== true) {
+    const error = narrow3(record2.error);
     return `peer_status failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}${error.endpoint === void 0 ? "" : ` (${String(error.endpoint)})`}`;
   }
-  const host = narrow3(record.host);
-  const pendingAsks = Array.isArray(record.pendingAsks) ? record.pendingAsks : [];
+  const host = narrow3(record2.host);
+  const pendingAsks = Array.isArray(record2.pendingAsks) ? record2.pendingAsks : [];
   return [
-    `peer ${String(record.alias)} \u2192 ${String(host.device ?? "")} @ ${String(record.endpoint)}${host.instanceId === void 0 ? "" : ` (instance ${String(host.instanceId)})`}`,
-    `session ${String(record.sessionId)} (${String(record.exposure)}) bound=${String(record.bound)}`,
-    `latch ${String(record.latch)} (${String(record.latchSource)}), descendants ${String(record.activeDescendants)}, model ${String(record.model)}`,
-    ...record.stopIntent === void 0 ? [] : [stopIntentText(record.stopIntent)],
+    `peer ${String(record2.alias)} \u2192 ${String(host.device ?? "")} @ ${String(record2.endpoint)}${host.instanceId === void 0 ? "" : ` (instance ${String(host.instanceId)})`}`,
+    `session ${String(record2.sessionId)} (${String(record2.exposure)}) bound=${String(record2.bound)}`,
+    `latch ${String(record2.latch)} (${String(record2.latchSource)}), descendants ${String(record2.activeDescendants)}, model ${String(record2.model)}`,
+    ...record2.stopIntent === void 0 ? [] : [stopIntentText(record2.stopIntent)],
     pendingAsks.length === 0 ? "no pending asks" : `pending: ${pendingAsks.join("; ")}`
   ].join("\n");
 }
@@ -4604,14 +5108,14 @@ function stopIntentText(value) {
   return `Stop ${stop.requestedAt === void 0 ? "not recorded" : "requested"}; inbox kept; turn ${String(stop.turnState)}, descendants ${String(stop.activeDescendants)} (exact=${String(stop.descendantsExact)})${tools}; quiescence ${stop.quiescence === "observed" ? "observed, not proof of teardown" : "unknown"}.`;
 }
 function renderSessions(value) {
-  const record = narrow3(value);
-  const sessions = Array.isArray(record.sessions) ? record.sessions : [];
-  if (record.ok !== true && sessions.length === 0) {
-    const error = narrow3(record.error);
+  const record2 = narrow3(value);
+  const sessions = Array.isArray(record2.sessions) ? record2.sessions : [];
+  if (record2.ok !== true && sessions.length === 0) {
+    const error = narrow3(record2.error);
     return `peer_sessions failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}`;
   }
-  if (sessions.length === 0) return `no sessions on ${String(record.device ?? "")}${record.access === void 0 ? "" : ` (access ${String(record.access)})`}`;
-  const header = record.access === void 0 ? `device ${String(record.device ?? "")} \xB7 ${String(sessions.length)} pairing(s)` : `device ${String(record.device ?? "")} \xB7 ${String(sessions.length)} session row(s) \xB7 access ${String(record.access)}`;
+  if (sessions.length === 0) return `no sessions on ${String(record2.device ?? "")}${record2.access === void 0 ? "" : ` (access ${String(record2.access)})`}`;
+  const header = record2.access === void 0 ? `device ${String(record2.device ?? "")} \xB7 ${String(sessions.length)} pairing(s)` : `device ${String(record2.device ?? "")} \xB7 ${String(sessions.length)} session row(s) \xB7 access ${String(record2.access)}`;
   return [
     header,
     ...sessions.map((session) => {
@@ -4653,14 +5157,14 @@ function listOrNone(value) {
   return items.length === 0 ? "none" : items.join(", ");
 }
 function renderModels(value) {
-  const record = narrow3(value);
-  if (record.ok !== true) {
-    const error = narrow3(record.error);
+  const record2 = narrow3(value);
+  if (record2.ok !== true) {
+    const error = narrow3(record2.error);
     return `peer_models failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}`;
   }
-  const chains = Array.isArray(record.chains) ? record.chains : [];
-  const models = Array.isArray(record.models) ? record.models : [];
-  const lines = [`peer ${String(record.alias)} \u2014 ${String(models.length)} route(s), ${String(chains.length)} chain(s)`];
+  const chains = Array.isArray(record2.chains) ? record2.chains : [];
+  const models = Array.isArray(record2.models) ? record2.models : [];
+  const lines = [`peer ${String(record2.alias)} \u2014 ${String(models.length)} route(s), ${String(chains.length)} chain(s)`];
   for (const chain of chains) {
     const members = Array.isArray(chain.members) ? chain.members : [];
     const rendered = members.map((member) => {
@@ -4671,7 +5175,7 @@ function renderModels(value) {
   }
   if (models.length === 0 && chains.length === 0) lines.push("no route is selectable on this peer");
   for (const model of models) lines.push(`\u2022 ${String(model.provider)}/${String(model.model)} \u2014 ${routeFacts(model)}`);
-  const selectable = narrow3(record.selectable);
+  const selectable = narrow3(record2.selectable);
   lines.push([
     `selectable: chains ${listOrNone(selectable.chains)}`,
     `models ${listOrNone(selectable.models)}`,
@@ -4680,42 +5184,42 @@ function renderModels(value) {
     selectable.requireNoTraining === true ? "no-training routes only" : "",
     selectable.requireTools === true ? "tool-calling routes only" : ""
   ].filter((part) => part !== "").join(", "));
-  if (typeof record.nextCursor === "string") {
-    lines.push(`more routes available \u2014 call again with cursor ${JSON.stringify(record.nextCursor)}`);
+  if (typeof record2.nextCursor === "string") {
+    lines.push(`more routes available \u2014 call again with cursor ${JSON.stringify(record2.nextCursor)}`);
   }
   return lines.join("\n");
 }
 function renderSwitch(value) {
-  const record = narrow3(value);
-  if (record.ok !== true) {
-    const error = narrow3(record.error);
+  const record2 = narrow3(value);
+  if (record2.ok !== true) {
+    const error = narrow3(record2.error);
     return `peer_switch_model failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}`;
   }
-  const selection = narrow3(record.selection);
+  const selection = narrow3(record2.selection);
   const details = [
     selection.chain === void 0 ? void 0 : `chain ${String(selection.chain)}`,
     selection.reasoningEffort === void 0 ? void 0 : `effort ${String(selection.reasoningEffort)}`
   ].filter((part) => part !== void 0);
-  const lines = [`switched ${String(record.alias)} to ${String(selection.provider)}/${String(selection.model)}${details.length === 0 ? "" : ` (${details.join(", ")})`}`];
-  const previous = record.previous === void 0 ? void 0 : narrow3(record.previous);
+  const lines = [`switched ${String(record2.alias)} to ${String(selection.provider)}/${String(selection.model)}${details.length === 0 ? "" : ` (${details.join(", ")})`}`];
+  const previous = record2.previous === void 0 ? void 0 : narrow3(record2.previous);
   if (previous !== void 0) {
     lines.push(`previous route ${String(previous.provider)}/${String(previous.model)}${previous.chain === void 0 ? "" : ` (chain ${String(previous.chain)})`}`);
   }
-  if (record.replayed === true) lines.push("this exact switch was already applied; the session is unchanged");
-  else if (typeof record.note === "string" && record.note !== "") lines.push(record.note);
+  if (record2.replayed === true) lines.push("this exact switch was already applied; the session is unchanged");
+  else if (typeof record2.note === "string" && record2.note !== "") lines.push(record2.note);
   return lines.join("\n");
 }
 function renderAsk(value) {
-  const record = narrow3(value);
-  if (record.disposition !== void 0 && (record.error !== void 0 || record.disposition === "cancelled_before_dispatch")) {
-    const outcome = record.terminalState === void 0 ? "" : ` (${String(record.terminalState)})`;
-    const create = record.createRequestId === void 0 ? "" : `; create requestId ${String(record.createRequestId)}`;
-    const error = narrow3(record.error);
+  const record2 = narrow3(value);
+  if (record2.disposition !== void 0 && (record2.error !== void 0 || record2.disposition === "cancelled_before_dispatch")) {
+    const outcome = record2.terminalState === void 0 ? "" : ` (${String(record2.terminalState)})`;
+    const create = record2.createRequestId === void 0 ? "" : `; create requestId ${String(record2.createRequestId)}`;
+    const error = narrow3(record2.error);
     const detail = typeof error.message === "string" ? ` ${error.message}` : "";
-    return `Remote input disposition: ${String(record.disposition)}${outcome} \u2014 requestId ${String(record.requestId)}${create}.${detail} No automatic resend.`;
+    return `Remote input disposition: ${String(record2.disposition)}${outcome} \u2014 requestId ${String(record2.requestId)}${create}.${detail} No automatic resend.`;
   }
-  if (record.error !== void 0 && record.ok !== true && record.pending !== true) {
-    const error = narrow3(record.error);
+  if (record2.error !== void 0 && record2.ok !== true && record2.pending !== true) {
+    const error = narrow3(record2.error);
     if (error.code === "peer/target-unreachable") {
       const message = String(error.message ?? "");
       return message.startsWith("REMOTE TARGET UNREACHABLE") ? message : `REMOTE TARGET UNREACHABLE: ${message}`;
@@ -4723,48 +5227,48 @@ function renderAsk(value) {
     return `peer_ask failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}`;
   }
   const lines = [];
-  if (record.status === "waiting_approval") {
-    const pendingAsks = Array.isArray(record.pendingAsks) ? record.pendingAsks : [];
-    lines.push(`REMOTE TURN WAITING FOR APPROVAL on ${String(record.alias)} (session ${String(record.sessionId)}).`);
-    lines.push(renderAsks({ ok: true, alias: record.alias, latch: record.latch, asks: pendingAsks }));
-    lines.push(`decide with peer_asks/peer_answer, then call peer_ask again with resume: ${JSON.stringify(String(record.requestId))} to follow the same turn to completion.`);
-    if (Array.isArray(record.asks) && record.asks.length > 0) lines.push(`asks: ${record.asks.join("; ")}`);
+  if (record2.status === "waiting_approval") {
+    const pendingAsks = Array.isArray(record2.pendingAsks) ? record2.pendingAsks : [];
+    lines.push(`REMOTE TURN WAITING FOR APPROVAL on ${String(record2.alias)} (session ${String(record2.sessionId)}).`);
+    lines.push(renderAsks({ ok: true, alias: record2.alias, latch: record2.latch, asks: pendingAsks }));
+    lines.push(`decide with peer_asks/peer_answer, then call peer_ask again with resume: ${JSON.stringify(String(record2.requestId))} to follow the same turn to completion.`);
+    if (Array.isArray(record2.asks) && record2.asks.length > 0) lines.push(`asks: ${record2.asks.join("; ")}`);
     return lines.join("\n");
   }
-  if (record.status === "host_unreachable") {
-    lines.push(`REMOTE TARGET WENT SILENT (unreachable) mid-turn on ${String(record.alias)} (session ${String(record.sessionId)}, latch ${String(record.latch ?? "unknown")}, cursor ${String(record.cursor ?? 0)}).`);
-    lines.push(`It may be asleep; the remote turn was NOT cancelled and may resume if the host wakes \u2014 call peer_ask again with resume: ${JSON.stringify(String(record.requestId))} to re-follow.`);
-    if (typeof record.answer === "string" && record.answer !== "") lines.push(record.answer);
-    if (Array.isArray(record.asks) && record.asks.length > 0) lines.push(`asks: ${record.asks.join("; ")}`);
+  if (record2.status === "host_unreachable") {
+    lines.push(`REMOTE TARGET WENT SILENT (unreachable) mid-turn on ${String(record2.alias)} (session ${String(record2.sessionId)}, latch ${String(record2.latch ?? "unknown")}, cursor ${String(record2.cursor ?? 0)}).`);
+    lines.push(`It may be asleep; the remote turn was NOT cancelled and may resume if the host wakes \u2014 call peer_ask again with resume: ${JSON.stringify(String(record2.requestId))} to re-follow.`);
+    if (typeof record2.answer === "string" && record2.answer !== "") lines.push(record2.answer);
+    if (Array.isArray(record2.asks) && record2.asks.length > 0) lines.push(`asks: ${record2.asks.join("; ")}`);
     return lines.join("\n");
   }
-  if (record.pending === true) {
-    lines.push(`REMOTE TURN STILL RUNNING on ${String(record.alias)} (${String(record.note ?? "")}).`);
-    if (Array.isArray(record.asks) && record.asks.length > 0) lines.push(`asks: ${record.asks.join("; ")}`);
+  if (record2.pending === true) {
+    lines.push(`REMOTE TURN STILL RUNNING on ${String(record2.alias)} (${String(record2.note ?? "")}).`);
+    if (Array.isArray(record2.asks) && record2.asks.length > 0) lines.push(`asks: ${record2.asks.join("; ")}`);
     return lines.join("\n");
   }
-  const remoteError = record.remoteError === void 0 ? void 0 : narrow3(record.remoteError);
-  if (record.terminal === "cancelled" || record.terminal === "aborted") {
-    lines.push(`REMOTE TURN ${String(record.terminal).toUpperCase()} on ${String(record.alias)} (session ${String(record.sessionId)}, turn ${String(record.turn)}).`);
+  const remoteError = record2.remoteError === void 0 ? void 0 : narrow3(record2.remoteError);
+  if (record2.terminal === "cancelled" || record2.terminal === "aborted") {
+    lines.push(`REMOTE TURN ${String(record2.terminal).toUpperCase()} on ${String(record2.alias)} (session ${String(record2.sessionId)}, turn ${String(record2.turn)}).`);
     if (remoteError !== void 0) lines.push(`remote error [${String(remoteError.code)}] ${String(remoteError.message)}`);
-  } else if (record.terminal !== "completed") {
-    lines.push(`REMOTE TURN FAILED on ${String(record.alias)}: ${String(record.terminal)}${remoteError === void 0 ? "" : ` [${String(remoteError.code)}] ${String(remoteError.message)}`}`);
+  } else if (record2.terminal !== "completed") {
+    lines.push(`REMOTE TURN FAILED on ${String(record2.alias)}: ${String(record2.terminal)}${remoteError === void 0 ? "" : ` [${String(remoteError.code)}] ${String(remoteError.message)}`}`);
   } else {
-    lines.push(`remote answer from ${String(record.alias)} (session ${String(record.sessionId)}):`);
+    lines.push(`remote answer from ${String(record2.alias)} (session ${String(record2.sessionId)}):`);
   }
-  if (typeof record.answer === "string" && record.answer !== "") lines.push(record.answer);
-  if (Array.isArray(record.asks) && record.asks.length > 0) lines.push(`asks: ${record.asks.join("; ")}`);
-  if (record.created === true) lines.push("(a new remote session was created for this alias)");
-  if (record.superseded === true) lines.push("(a different operator prompted the session after this turn ended; the result above is our own turn)");
+  if (typeof record2.answer === "string" && record2.answer !== "") lines.push(record2.answer);
+  if (Array.isArray(record2.asks) && record2.asks.length > 0) lines.push(`asks: ${record2.asks.join("; ")}`);
+  if (record2.created === true) lines.push("(a new remote session was created for this alias)");
+  if (record2.superseded === true) lines.push("(a different operator prompted the session after this turn ended; the result above is our own turn)");
   return lines.join("\n");
 }
 function renderAsks(value) {
-  const record = narrow3(value);
-  if (record.ok !== true) return `peer_asks failed: ${String(narrow3(record.error).message ?? "")}`;
-  const asks = Array.isArray(record.asks) ? record.asks : [];
-  if (asks.length === 0) return record.instanceId === void 0 ? `no pending asks on ${String(record.alias)} (latch ${String(record.latch)})` : `no retained asks on ${String(record.alias)}`;
+  const record2 = narrow3(value);
+  if (record2.ok !== true) return `peer_asks failed: ${String(narrow3(record2.error).message ?? "")}`;
+  const asks = Array.isArray(record2.asks) ? record2.asks : [];
+  if (asks.length === 0) return record2.instanceId === void 0 ? `no pending asks on ${String(record2.alias)} (latch ${String(record2.latch)})` : `no retained asks on ${String(record2.alias)}`;
   return [
-    `${String(asks.length)} ${record.instanceId === void 0 ? "pending" : "retained"} ask(s) on ${String(record.alias)}:`,
+    `${String(asks.length)} ${record2.instanceId === void 0 ? "pending" : "retained"} ask(s) on ${String(record2.alias)}:`,
     ...asks.map((ask) => {
       if (ask.state !== void 0 && ask.state !== "pending") return `\u2022 ${String(ask.askId)} ${String(ask.kind)}: ${String(ask.state)}${ask.settlementReason === "host-restarted" ? " (worker restarted)" : ""} \u2014 not answerable`;
       if (String(ask.kind) === "question") {
@@ -4782,12 +5286,12 @@ function renderAsks(value) {
   ].join("\n");
 }
 function renderAnswer(value) {
-  const record = narrow3(value);
-  const retry = typeof record.requestId === "string" ? ` (requestId ${record.requestId})` : "";
-  if (record.ok === true) return `${record.settled === true ? "Answer settled" : "Answer not confirmed"} for ${String(record.askId)} on ${String(record.alias)} \u2014 ${String(record.note ?? "")}${retry}`;
-  const error = narrow3(record.error);
-  const detail = typeof record.note === "string" && record.note !== "" ? record.note : String(error.message ?? "");
-  return `peer_answer failed [${String(error.code ?? "unknown")}] ${String(record.askId ?? "")}: ${detail}${retry}`;
+  const record2 = narrow3(value);
+  const retry = typeof record2.requestId === "string" ? ` (requestId ${record2.requestId})` : "";
+  if (record2.ok === true) return `${record2.settled === true ? "Answer settled" : "Answer not confirmed"} for ${String(record2.askId)} on ${String(record2.alias)} \u2014 ${String(record2.note ?? "")}${retry}`;
+  const error = narrow3(record2.error);
+  const detail = typeof record2.note === "string" && record2.note !== "" ? record2.note : String(error.message ?? "");
+  return `peer_answer failed [${String(error.code ?? "unknown")}] ${String(record2.askId ?? "")}: ${detail}${retry}`;
 }
 export {
   Config,

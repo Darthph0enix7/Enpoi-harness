@@ -29,6 +29,24 @@ trailing overlay bundle:
 The connection service stays mounted because the Session Controller needs its
 file-upload seam, but its Web startup injection and trust list are removed.
 
+## Caller parity (`peer_ask` / `peer_dispatch`)
+
+The bridge accepts the same per-job create fields a headless worker job takes
+and maps them onto the `peer.create` path above, so an agent driving a pair
+uses one vocabulary regardless of whether the target is a worker:
+
+| Worker field | Peer create field | Validation |
+|---|---|---|
+| `preset` | `agentPreset` | pairing `create.allowAgentPresets` still applies |
+| `provider` / `model` / `chain` | routing fields | pairing `routing` policy remains authoritative |
+| `reasoningEffort` | routing field | routed together with a route or chain |
+| `cwd` | `cwd` | pairing create limit |
+| `limits.maxTotalTokens` | `maxTotalTokens` | positive integer, host `token-ceiling` capability required |
+| `limits.maxSteps` / `maxToolCalls` / `maxWallMs` | — | worker job only; an ordinary host refuses them explicitly |
+
+See [peer-engagement.md](peer-engagement.md) for engagement windows, failure
+settlements, and policy-gated settings control.
+
 ## State and configuration
 
 - The worker runs with a distinct `DSH_HOME`. Sessions, peer receipts, job

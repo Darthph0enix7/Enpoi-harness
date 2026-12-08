@@ -58,7 +58,23 @@ import type { PeerEventRecord, PeerParticipant, PeerPendingAsk, PeerQuestionAnsw
 import type { PeerHandshakeValue, PeerInputReceiptKind, PeerPromptValue, PeerStopIntent } from './peer-client.js'
 import { PeerBridgeError, PeerClient } from './peer-client.js'
 import { registerPeerDebugTool } from './debug-tools.js'
-import { DEFAULT_SETTLE_QUIET_MS, isPeerSessionSettled, recordAssistantText, recordPromptRequestId, recordSourceKind, recordTerminal, recordTurn } from './follow.js'
+import { DEFAULT_SETTLE_QUIET_MS, isPeerSessionSettled, recordAssistantText, recordParticipant, recordPromptRequestId, recordSourceKind, recordTerminal, recordTurn } from './follow.js'
+import {
+  appendEngagementNotice,
+  classifyPeerSettlement,
+  closeEngagement,
+  engagementKey,
+  engagementOpen,
+  interimNoticeText,
+  loadEngagements,
+  openEngagement,
+  saveEngagements,
+  settlementNoticeText,
+  type EngagementIdentity,
+  type EngagementRecord,
+  type PeerEngagementNotice,
+  type PeerSettlement,
+} from './engagement.js'
 import { registerRemoteExecTools } from './remote-exec-tools.js'
 import type { DialablePairing, PairingDocument } from './pairings.js'
 import { callerPairings, defaultPairingsPath, describeCallerPairings, loadCallerPairing, readPairingDocument } from './pairings.js'
@@ -93,6 +109,8 @@ export interface Config {
   noticesPath?: Volatile<string>
   /** Durable dispatch handle/outbox file; defaults to `<pairing dir>/peer-bridge/dispatches.json`. */
   dispatchPath?: Volatile<string>
+  /** Durable engagement journal; defaults beside the dispatch outbox. */
+  engagementsPath?: Volatile<string>
   /** Caller identity reported on the handshake and stamped on prompts. */
   device?: Volatile<string>
   /** Participant name stamped on peer-originated records; defaults to the pairing document's device. */
@@ -114,6 +132,7 @@ export const Config = Schema.object({
   pairingsPath: live(Schema.string()),
   noticesPath: live(Schema.string()),
   dispatchPath: live(Schema.string()),
+  engagementsPath: live(Schema.string()),
   device: live(Schema.string()),
   participantName: live(Schema.string()),
   waitMs: live(Schema.number()),
@@ -129,6 +148,8 @@ export interface ResolvedConfig {
   noticesPath?: string
   /** Durable dispatch handle/outbox path; defaults beside the notices file. */
   dispatchPath?: string
+  /** Durable engagement journal path; defaults beside the dispatch outbox. */
+  engagementsPath?: string
   device?: string
   participantName?: string
   waitMs?: number
@@ -148,6 +169,8 @@ export interface BridgeDeps {
   readonly onWarning?: (hole: PeerRepairHole) => void
   /** Receives compatibility warnings without stopping ordinary peer calls. */
   readonly onCompatibilityWarning?: (message: string) => void
+  /** Delivers one engagement notice into the caller session; tests replace it. */
+  readonly deliverNotice?: (agent: Agent, text: string) => boolean
 }
 
 const DEFAULT_WAIT_MS = 300_000
@@ -213,6 +236,56 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
   const dispatchPath = config.dispatchPath ?? defaultDispatchPath(dirname(pairingsPath))
   const dispatches = loadDispatches(dispatchPath)
   const persistDispatches = (): void => { saveDispatches(dispatchPath, dispatches) }
+  const engagementsPath = config.engagementsPath ?? join(dirname(dispatchPath), 'engagements.json')
+  const engagements = loadEngagements(engagementsPath)
+  const persistEngagements = (): void => { saveEngagements(engagementsPath, engagements) }
+  /** Engagement lifecycle for one durable dispatch row (also used on resume). */
+  const dispatchEngagement = (record: DispatchRecord, agent: Agent | undefined) =>
+    (event: RunEngagementEvent): void => {
+      const key = engagementKey({
+        ...(record.callerSessionId === undefined ? {} : { callerSessionId: record.callerSessionId }),
+        alias: record.alias,
+        ...(record.sessionId === undefined ? {} : { sessionId: record.sessionId }),
+        requestId: record.requestId ?? record.handle,
+      })
+      let entry = engagements.get(key)
+      if (event.type === 'open') {
+        if (entry !== undefined && engagementOpen(entry) && entry.sessionId === event.sessionId) return
+        entry = openEngagement(engagements, {
+          ...(record.callerSessionId === undefined ? {} : { callerSessionId: record.callerSessionId }),
+          alias: record.alias,
+          sessionId: event.sessionId,
+          requestId: record.requestId ?? record.handle,
+          handle: record.handle,
+        }, 'dispatch')
+        persistEngagements()
+        return
+      }
+      if (event.type === 'notice') {
+        if (entry !== undefined && appendEngagementNotice(entry, event.notice)) {
+          deliver(agent, interimNoticeText(record.alias, record.sessionId, event.notice))
+          persistEngagements()
+        }
+        return
+      }
+      if (entry !== undefined && closeEngagement(entry, event.settlement)) {
+        record.settlement = event.settlement.kind
+        persistEngagements()
+      }
+    }
+  const deliver = (agent: Agent | undefined, text: string): boolean => {
+    if (agent === undefined) return false
+    if (effectiveDeps.deliverNotice !== undefined) return effectiveDeps.deliverNotice(agent, text)
+    try {
+      agent.send(createUserMessage({
+        content: [{ type: 'text', text }],
+        source: { kind: 'user', participant: { kind: 'peer', name: 'peer-engagement' } },
+      }), 'next-turn', true)
+      return true
+    } catch {
+      return false
+    }
+  }
   const rememberDispatch = (record: DispatchRecord): void => {
     dispatches.set(record.handle, record)
     if (dispatches.size > 50) {
@@ -790,6 +863,182 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
   })
 
   ctx.tools.register({
+    name: 'peer_settings_get',
+    description: [
+      'Read the deployment settings this pairing allows: the default model/chain, persona/seat routes,',
+      'provider enablement, and picker model visibility. Requires the host to advertise settings-control',
+      'and the pair to be user-owned at debug exposure (or explicitly opted in). Read-only.',
+    ].join(' '),
+    parameters: {
+      type: 'object',
+      properties: { alias: { type: 'string', description: 'Pairing alias of the target device.' } },
+      required: ['alias'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          alias: { type: 'string' },
+          settings: { type: 'object' },
+          error: failureSchema(),
+        },
+        required: ['ok'],
+      },
+      render: (_args, value) => {
+        const record = narrow(value)
+        if (record.ok !== true) return [{ type: 'text', text: `peer_settings_get failed [${String(narrow(record.error).code ?? 'unknown')}]: ${String(narrow(record.error).message ?? '')}` }]
+        const settings = narrow(record.settings)
+        const model = narrow(settings.defaultModel)
+        const providers = Array.isArray(settings.providers) ? settings.providers : []
+        const enabled = providers.filter(provider => narrow(provider).enabled === true).map(provider => String(narrow(provider).provider))
+        return [{ type: 'text', text: `settings on ${String(record.alias)}: default ${String(model.provider)}/${String(model.model)}${model.chain === undefined ? '' : ` chain ${String(model.chain)}`}; providers enabled: ${enabled.length === 0 ? 'none' : enabled.join(', ')}` }]
+      },
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow(args)
+      const alias = requireAlias(request.alias)
+      const { pairing, document } = resolveEntry(pairingsPath, alias)
+      const client = makeClient(pairing, config, document.device, effectiveDeps)
+      try {
+        const handshake = await client.handshake()
+        const gap = capabilityGap(handshake.capabilities, 'settings-control')
+        if (gap !== undefined) return gap
+        const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document) })
+        return { ok: true, alias, settings }
+      } catch (error) {
+        return failureFrom(error, pairing.endpoint)
+      }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'peer_settings_set',
+    description: [
+      'Change deployment settings on a paired device through the same settings.mutate path its Settings UI',
+      'uses, so the target UI updates live and connections sync sees a normal user edit. Closed change kinds:',
+      'default-model (provider/model[/chain|reasoningEffort]), persona-route (persona + provider/model, or clear),',
+      'provider-enabled (provider, enabled), model-visibility (provider, model, hidden). Requires settings-control.',
+    ].join(' '),
+    parameters: {
+      type: 'object',
+      properties: {
+        alias: { type: 'string', description: 'Pairing alias of the target device.' },
+        requestId: { type: 'string', description: 'Optional retry key for a lost reply.' },
+        changes: {
+          type: 'array',
+          description: 'One or more closed-set settings changes, applied in order.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              kind: { type: 'string', enum: ['default-model', 'persona-route', 'provider-enabled', 'model-visibility'] },
+              provider: { type: 'string' },
+              model: { type: 'string' },
+              chain: { type: 'string' },
+              reasoningEffort: { type: 'string' },
+              persona: { type: 'string' },
+              clear: { type: 'boolean' },
+              enabled: { type: 'boolean' },
+              hidden: { type: 'boolean' },
+            },
+            required: ['kind'],
+          },
+        },
+      },
+      required: ['alias', 'changes'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          alias: { type: 'string' },
+          settings: { type: 'object' },
+          error: failureSchema(),
+        },
+        required: ['ok'],
+      },
+      render: (_args, value) => {
+        const record = narrow(value)
+        return [{
+          type: 'text',
+          text: record.ok === true
+            ? `settings applied on ${String(record.alias)}`
+            : `peer_settings_set failed [${String(narrow(record.error).code ?? 'unknown')}]: ${String(narrow(record.error).message ?? '')}`,
+        }]
+      },
+    },
+    async execute(args) {
+      const request = narrow(args)
+      const alias = requireAlias(request.alias)
+      const changes = request.changes
+      if (!Array.isArray(changes) || changes.length === 0) return badRequest('peer_settings_set needs a non-empty changes array')
+      const requestId = nonEmptyTextOf('requestId', request.requestId)
+      if (requestId !== undefined && !requestId.ok) return badRequest(requestId.message)
+      const { pairing, document } = resolveEntry(pairingsPath, alias)
+      const client = makeClient(pairing, config, document.device, effectiveDeps)
+      try {
+        const handshake = await client.handshake()
+        const gap = capabilityGap(handshake.capabilities, 'settings-control')
+        if (gap !== undefined) return gap
+        const value = await client.settingsSet({
+          target: targetOf(pairing),
+          participant: participantOf(config, document),
+          ...(requestId?.ok === true ? { requestId: requestId.value } : {}),
+          changes: changes as never,
+        })
+        return { ok: true, alias, settings: value.view }
+      } catch (error) {
+        return failureFrom(error, pairing.endpoint)
+      }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'peer_providers',
+    description: 'List the providers a paired device reports (enablement and whether the route is currently usable). Compact view; requires settings-control.',
+    parameters: {
+      type: 'object',
+      properties: { alias: { type: 'string', description: 'Pairing alias of the target device.' } },
+      required: ['alias'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: { ok: { type: 'boolean' }, alias: { type: 'string' }, providers: { type: 'array', items: { type: 'object' } }, error: failureSchema() },
+        required: ['ok'],
+      },
+      render: (_args, value) => {
+        const record = narrow(value)
+        if (record.ok !== true) return [{ type: 'text', text: `peer_providers failed [${String(narrow(record.error).code ?? 'unknown')}]: ${String(narrow(record.error).message ?? '')}` }]
+        const providers = Array.isArray(record.providers) ? record.providers.map(provider => narrow(provider)) : []
+        return [{ type: 'text', text: providers.length === 0 ? `no providers reported on ${String(record.alias)}` : providers.map(provider => `• ${String(provider.provider)} ${provider.enabled === true ? 'enabled' : 'disabled'}${provider.usable === true ? '' : ' (unusable)'}`).join('\n') }]
+      },
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow(args)
+      const alias = requireAlias(request.alias)
+      const { pairing, document } = resolveEntry(pairingsPath, alias)
+      const client = makeClient(pairing, config, document.device, effectiveDeps)
+      try {
+        const handshake = await client.handshake()
+        const gap = capabilityGap(handshake.capabilities, 'settings-control')
+        if (gap !== undefined) return gap
+        const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document) })
+        return { ok: true, alias, providers: settings.providers }
+      } catch (error) {
+        return failureFrom(error, pairing.endpoint)
+      }
+    },
+  })
+
+  ctx.tools.register({
     name: 'peer_ask',
     description: [
       'Send a message to a paired peer session as an attributed peer turn, then follow the remote',
@@ -833,7 +1082,13 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         model: { type: 'string', description: 'When this call creates the session: model it starts on (with provider).' },
         chain: { type: 'string', description: 'When this call creates the session: chain id it starts on (its first ready member runs).' },
         reasoningEffort: { type: 'string', description: 'When this call creates the session: reasoning effort for the chosen route or chain.' },
+        cwd: { type: 'string', description: 'When this call creates the session: working directory (within the pairing create limit).' },
         maxTotalTokens: { type: 'number', description: 'When this call creates the session: token ceiling; the peer stops the session when it is reached.' },
+        limits: {
+          type: 'object',
+          description: 'Worker-parity limits; on an ordinary host only limits.maxTotalTokens (the token ceiling) is enforceable.',
+          properties: { maxTotalTokens: { type: 'number' } },
+        },
       },
       required: ['alias'],
     },
@@ -902,20 +1157,54 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       if (message.length > MAX_MESSAGE_CHARS) {
         return { ok: false, error: { code: 'gateway/bad-request', message: `peer_ask message exceeds ${String(MAX_MESSAGE_CHARS)} characters` } }
       }
-      const createRouting = askCreateRoutingOf(request)
+      const limits = createLimitsOf(request.limits)
+      if (limits !== undefined && !limits.ok) return badRequest(limits.message)
+      const createRouting = askCreateRoutingOf({
+        ...request,
+        maxTotalTokens: request.maxTotalTokens ?? (limits?.ok === true ? limits.value.maxTotalTokens : undefined),
+      })
       if (!createRouting.ok) return badRequest(createRouting.message)
+      const cwdArg = nonEmptyTextOf('cwd', request.cwd)
+      if (cwdArg !== undefined && !cwdArg.ok) return badRequest(cwdArg.message)
       const sessionIdArg = nonEmptyTextOf('sessionId', request.sessionId)
       if (sessionIdArg !== undefined && !sessionIdArg.ok) return badRequest(sessionIdArg.message)
       const presetArg = nonEmptyTextOf('preset', request.preset) ?? nonEmptyTextOf('agent', request.agent)
       if (presetArg !== undefined && !presetArg.ok) return badRequest(presetArg.message)
       const sessionId = sessionIdArg?.ok === true ? sessionIdArg.value : undefined
       const createPreset = presetArg?.ok === true ? presetArg.value : undefined
-      if (sessionId !== undefined && Object.keys(createRouting.value).length > 0) {
-        return badRequest('sessionId prompts an existing session; model/preset options apply only when creating a new one — use peer_switch_model to change its route')
+      if (sessionId !== undefined && (Object.keys(createRouting.value).length > 0 || cwdArg?.ok === true)) {
+        return badRequest('sessionId prompts an existing session; model/preset/cwd options apply only when creating a new one — use peer_switch_model to change its route')
       }
       const requestedWait = typeof request.waitMs === 'number' && Number.isFinite(request.waitMs) && request.waitMs > 0
         ? Math.trunc(request.waitMs)
         : waitMs
+      const engagementRequestId = requestId?.value ?? `peer-ask-${randomUUID()}`
+      let engagement: EngagementRecord | undefined
+      const onEngagement = (event: RunEngagementEvent): void => {
+        if (event.type === 'open') {
+          if (engagement !== undefined && engagementOpen(engagement) && engagement.sessionId === event.sessionId) return
+          engagement = openEngagement(engagements, {
+            ...(exec.agent?.session === undefined ? {} : { callerSessionId: exec.agent.session.id }),
+            alias,
+            sessionId: event.sessionId,
+            requestId: engagementRequestId,
+          }, 'ask')
+          persistEngagements()
+          return
+        }
+        if (event.type === 'notice') {
+          if (engagement !== undefined && appendEngagementNotice(engagement, event.notice)) {
+            deliver(exec.agent, interimNoticeText(alias, engagement.sessionId, event.notice))
+            persistEngagements()
+          }
+          return
+        }
+        if (engagement !== undefined && closeEngagement(engagement, event.settlement)) {
+          // The synchronous tool result is this ask's settlement; closing the
+          // window here is what stops later target activity from notifying us.
+          persistEngagements()
+        }
+      }
       return runAsk(ctx, {
         pairingsPath,
         noticesPath,
@@ -933,9 +1222,11 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         ...(exec.agent?.session === undefined ? {} : { toolCallKey: JSON.stringify([exec.agent.session.id, exec.callId]) }),
         ...(sessionId === undefined ? {} : { sessionId }),
         ...(createPreset === undefined ? {} : { createPreset }),
+        ...(cwdArg?.ok === true ? { createCwd: cwdArg.value } : {}),
         ...(exec.agent === undefined ? {} : { hopCount: outboundHopCountOf(exec.agent) }),
         createRouting: createRouting.value,
         allowCreate: true,
+        onEngagement,
         deps: effectiveDeps,
       })
     },
@@ -1200,6 +1491,12 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         model: { type: 'string', description: 'Model the new session starts on (with provider).' },
         chain: { type: 'string', description: 'Chain id the new session starts on.' },
         reasoningEffort: { type: 'string', description: 'Reasoning effort for the chosen route/chain.' },
+        maxTotalTokens: { type: 'number', description: 'Token ceiling for the new session; the peer stops it when reached.' },
+        limits: {
+          type: 'object',
+          description: 'Worker-parity limits; on an ordinary host only limits.maxTotalTokens is enforceable.',
+          properties: { maxTotalTokens: { type: 'number' } },
+        },
         waitMs: { type: 'number', description: 'Overall background wall-clock bound before the handle is reported failed.' },
       },
       required: [],
@@ -1239,7 +1536,12 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       const task = typeof request.task === 'string' ? request.task : ''
       if (task.trim() === '') return badRequest('peer_dispatch needs a non-empty task')
       if (task.length > MAX_MESSAGE_CHARS) return badRequest(`task exceeds ${String(MAX_MESSAGE_CHARS)} characters`)
-      const routing = askCreateRoutingOf({ ...request, maxTotalTokens: undefined })
+      const limits = createLimitsOf(request.limits)
+      if (limits !== undefined && !limits.ok) return badRequest(limits.message)
+      const routing = askCreateRoutingOf({
+        ...request,
+        maxTotalTokens: request.maxTotalTokens ?? (limits?.ok === true ? limits.value.maxTotalTokens : undefined),
+      })
       if (!routing.ok) return badRequest(routing.message)
       const presetArg = nonEmptyTextOf('preset', request.preset) ?? nonEmptyTextOf('agent', request.agent)
       if (presetArg !== undefined && !presetArg.ok) return badRequest(presetArg.message)
@@ -1279,7 +1581,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       const record: DispatchRecord = {
         handle,
         caller: exec.agent,
-        ...(exec.agent === undefined ? {} : { callerSessionId: exec.agent.session.id }),
+        ...(exec.agent?.session === undefined ? {} : { callerSessionId: exec.agent.session.id }),
         alias: pairing.alias,
         sessionId,
         requestId: dispatchRequestId,
@@ -1288,6 +1590,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         notified: false,
       }
       rememberDispatch(record)
+      const engagementHandler = dispatchEngagement(record, exec.agent)
       const overallMs = typeof request.waitMs === 'number' && Number.isFinite(request.waitMs) && request.waitMs > 0
         ? Math.trunc(request.waitMs)
         : waitMs
@@ -1309,6 +1612,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         createRouting: {},
         allowCreate: false,
         requestId: dispatchRequestId,
+        onEngagement: engagementHandler,
         deps: effectiveDeps,
       }
       void (async () => {
@@ -1323,13 +1627,32 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
             current = await runAsk(ctx, { ...baseOptions, message: '', resume: shaped.requestId })
           }
           result = current
-          record.status = 'settled'
+          const settlement = classifyPeerSettlement(current)
+          if (settlement.kind === 'waiting-approval' && Date.now() >= deadline) {
+            // The overall dispatch bound elapsed while an ask was still parked:
+            // that is an ask timeout, not an open window.
+            const timedOut: PeerSettlement = { kind: 'ask-timeout', summary: 'the remote ask did not settle before the dispatch deadline' }
+            engagementHandler({ type: 'settle', settlement: timedOut, sessionId })
+            record.settlement = timedOut.kind
+            record.status = 'failed'
+            record.settledAt = Date.now()
+            record.result = current
+            persistDispatches()
+            deliverDispatchNotice(record, persistDispatches)
+            return
+          }
+          record.settlement = settlement.kind
+          record.status = settlement.kind === 'completed' || settlement.kind === 'cancelled'
+            || settlement.kind === 'interrupted' || settlement.kind === 'budget'
+            || settlement.kind === 'max-tokens' || settlement.kind === 'blocked'
+            || settlement.kind === 'failed' ? 'settled' : 'failed'
           record.settledAt = Date.now()
           record.result = current
         } catch (error) {
           record.status = 'failed'
           record.settledAt = Date.now()
           record.error = failureFrom(error, pairing.endpoint).error
+          record.settlement = classifyPeerSettlement({ error: record.error }).kind
         }
         persistDispatches()
         deliverDispatchNotice(record, persistDispatches)
@@ -1368,6 +1691,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           status: { type: 'string' },
           createdAt: { type: 'string' },
           settledAt: { type: 'string' },
+          settlement: { type: 'string' },
           answer: { type: 'string' },
           terminalState: { type: 'string' },
           result: {},
@@ -1405,6 +1729,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         status: record.status,
         createdAt: new Date(record.createdAt).toISOString(),
         ...(record.settledAt === undefined ? {} : { settledAt: new Date(record.settledAt).toISOString() }),
+        ...(record.settlement === undefined ? {} : { settlement: record.settlement }),
         ...(answer === '' ? {} : { answer }),
         ...(typeof shaped.terminalState === 'string' ? { terminalState: shaped.terminalState } : {}),
         ...(record.result === undefined ? {} : { result: record.result }),
@@ -1519,6 +1844,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         createRouting: {},
         allowCreate: false,
         ...(record.caller === undefined ? {} : { agent: record.caller }),
+        onEngagement: dispatchEngagement(record, record.caller),
         deps: effectiveDeps,
       }
       const deadline = Date.now() + waitMs
@@ -1530,13 +1856,30 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           await new Promise<void>((resolve) => { setTimeout(resolve, 1_000) })
           current = await runAsk(ctx, { ...baseOptions, resume: shaped.requestId })
         }
-        record.status = 'settled'
+        const settlement = classifyPeerSettlement(current)
+        if (settlement.kind === 'waiting-approval' && Date.now() >= deadline) {
+          const timedOut: PeerSettlement = { kind: 'ask-timeout', summary: 'the remote ask did not settle before the dispatch deadline' }
+          dispatchEngagement(record, record.caller)({ type: 'settle', settlement: timedOut })
+          record.settlement = timedOut.kind
+          record.status = 'failed'
+          record.settledAt = Date.now()
+          record.result = current
+          persistDispatches()
+          deliverDispatchNotice(record, persistDispatches)
+          return
+        }
+        record.settlement = settlement.kind
+        record.status = settlement.kind === 'completed' || settlement.kind === 'cancelled'
+          || settlement.kind === 'interrupted' || settlement.kind === 'budget'
+          || settlement.kind === 'max-tokens' || settlement.kind === 'blocked'
+          || settlement.kind === 'failed' ? 'settled' : 'failed'
         record.settledAt = Date.now()
         record.result = current
       } catch (error) {
         record.status = 'failed'
         record.settledAt = Date.now()
         record.error = failureFrom(error, record.alias).error
+        record.settlement = classifyPeerSettlement({ error: record.error }).kind
       }
       persistDispatches()
       deliverDispatchNotice(record, persistDispatches)
@@ -1561,6 +1904,8 @@ interface DispatchRecord {
   settledAt?: number
   result?: unknown
   error?: { readonly code: string; readonly message: string; readonly endpoint?: string }
+  /** Closed settlement kind recorded by the engagement window. */
+  settlement?: string
   notified: boolean
 }
 
@@ -1576,6 +1921,7 @@ interface StoredDispatch {
   readonly settledAt?: number
   readonly result?: unknown
   readonly error?: { readonly code: string; readonly message: string; readonly endpoint?: string }
+  readonly settlement?: string
   readonly notified: boolean
 }
 
@@ -1608,6 +1954,7 @@ function loadDispatches(path: string): Map<string, DispatchRecord> {
         ...(typeof row.settledAt === 'number' ? { settledAt: row.settledAt } : {}),
         ...(row.result === undefined ? {} : { result: row.result }),
         ...(row.error !== undefined && typeof row.error === 'object' ? { error: row.error as StoredDispatch['error'] } : {}),
+        ...(typeof row.settlement === 'string' ? { settlement: row.settlement } : {}),
         notified: row.notified === true,
       })
     }
@@ -1634,6 +1981,7 @@ function saveDispatches(path: string, records: ReadonlyMap<string, DispatchRecor
         ...(record.settledAt === undefined ? {} : { settledAt: record.settledAt }),
         ...(record.result === undefined ? {} : { result: record.result }),
         ...(record.error === undefined ? {} : { error: record.error }),
+        ...(record.settlement === undefined ? {} : { settlement: record.settlement }),
         notified: record.notified,
       })
     }
@@ -1682,10 +2030,20 @@ interface AskRunOptions {
   readonly sessionId?: string
   /** Agent preset override for a created Session (caller-selected). */
   readonly createPreset?: string
+  /** Working directory for a created Session (caller-selected). */
+  readonly createCwd?: string
   /** Hop count to send; defaults to the caller's inbound peer hop + 1. */
   readonly hopCount?: number
+  /** Receives engagement lifecycle events for this followed turn. */
+  readonly onEngagement?: (event: RunEngagementEvent) => void
   readonly deps: BridgeDeps
 }
+
+/** Engagement lifecycle emitted by one followed run. */
+type RunEngagementEvent =
+  | { readonly type: 'open'; readonly sessionId: string }
+  | { readonly type: 'notice'; readonly notice: PeerEngagementNotice }
+  | { readonly type: 'settle'; readonly settlement: PeerSettlement; readonly sessionId?: string }
 
 function warnAskCapabilities(host: PeerHandshakeValue, deps: BridgeDeps, capabilities: readonly string[]): void {
   for (const capability of capabilities) {
@@ -1711,6 +2069,16 @@ function lostInputReply(client: PeerClient, kind: PeerInputReceiptKind, alias: s
 }
 
 async function runAsk(ctx: Context, options: AskRunOptions): Promise<unknown> {
+  const result = await runAskInner(ctx, options)
+  const settlement = classifyPeerSettlement(result)
+  if (settlement.kind !== 'waiting-approval') {
+    const sessionId = typeof narrow(result).sessionId === 'string' ? narrow(result).sessionId as string : undefined
+    options.onEngagement?.({ type: 'settle', settlement, ...(sessionId === undefined ? {} : { sessionId }) })
+  }
+  return result
+}
+
+async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknown> {
   const { pairing, document } = resolveEntry(options.pairingsPath, options.alias)
   const client = makeClient(pairing, options.config, document.device, options.deps)
   const participant = participantOf(options.config, document)
@@ -1758,7 +2126,7 @@ async function runAsk(ctx: Context, options: AskRunOptions): Promise<unknown> {
     const preset = options.createPreset ?? (typeof defaults.agentPreset === 'string' ? defaults.agentPreset : undefined)
     const value = await client.create({
       alias: pairing.alias, participant, requestId: createRequestId,
-      ...(typeof defaults.cwd === 'string' ? { cwd: defaults.cwd } : {}),
+      ...(options.createCwd !== undefined ? { cwd: options.createCwd } : typeof defaults.cwd === 'string' ? { cwd: defaults.cwd } : {}),
       ...(preset === undefined ? {} : { agentPreset: preset }),
       ...routing,
     })
@@ -1790,6 +2158,9 @@ async function runAsk(ctx: Context, options: AskRunOptions): Promise<unknown> {
       return (createAttempted ? lostInputReply(client, 'create', pairing.alias, requestId, createRequestId, error) : undefined)
         ?? { ...failureFrom(error, pairing.endpoint), requestId, createRequestId }
     }
+  }
+  if (options.onEngagement !== undefined) {
+    options.onEngagement({ type: 'open', sessionId: baseline.target.sessionId })
   }
   if (!createAttempted && Object.keys(options.createRouting).length > 0) {
     return badRequest(resumed
@@ -1983,6 +2354,20 @@ async function runAsk(ctx: Context, options: AskRunOptions): Promise<unknown> {
     if (record.type === 'user/message' && admittedTurn !== undefined && recordPromptRequestId(record) !== requestId) {
       const promptTurn = turn ?? observedTurn
       if (promptTurn !== undefined && promptTurn !== admittedTurn && recordSourceKind(record) === 'user') abandoned = true
+      // A local human's steer or interruption on the target is forwarded while
+      // the engagement is open; the caller's handler drops it after settlement.
+      const actor = recordParticipant(record)
+      if (recordSourceKind(record) === 'user' && actor?.kind !== 'peer'
+        && promptTurn !== undefined && promptTurn >= admittedTurn) {
+        options.onEngagement?.({
+          type: 'notice',
+          notice: {
+            kind: promptTurn === admittedTurn ? 'steered' : 'interrupted',
+            turn: promptTurn,
+            detail: `the target operator ${promptTurn === admittedTurn ? 'steered' : 'interrupted'} the followed turn`,
+          },
+        })
+      }
     }
     if (record.type === 'turn/start' && turn !== undefined) {
       observedTurn = turn
@@ -2688,6 +3073,29 @@ function switchRouteOf(request: Record<string, unknown>):
 }
 
 /**
+ * Validate the optional `limits` argument a worker job also accepts. On an
+ * ordinary host only the total-token ceiling is enforceable (the target has no
+ * job binding for step/tool/wall limits), so those are refused rather than
+ * silently ignored; the host applies the same positive-integer validation.
+ */
+function createLimitsOf(value: unknown):
+  Parsed<{ readonly maxTotalTokens?: number }> | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    return { ok: false, message: 'limits must be an object' }
+  }
+  const record = value as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    if (key === 'maxTotalTokens') continue
+    return { ok: false, message: `limits.${key} is a worker-job limit and is not enforceable through a peer ask/dispatch on this host` }
+  }
+  const ceiling = positiveIntegerOf('limits.maxTotalTokens', record.maxTotalTokens)
+  if (ceiling !== undefined && !ceiling.ok) return ceiling
+  const maxTotalTokens = ceiling?.ok === true ? ceiling.value : undefined
+  return maxTotalTokens === undefined ? { ok: true, value: {} } : { ok: true, value: { maxTotalTokens } }
+}
+
+/**
  * Validate the optional create-time routing arguments `peer_ask` forwards when
  * it creates a session.
  * @param request - the raw tool arguments.
@@ -2780,10 +3188,11 @@ function deliverDispatchNotice(record: DispatchRecord, onChanged?: () => void): 
   if (agent === undefined || record.notified) return
   const shaped = record.result === undefined ? {} : narrow(record.result)
   const answer = typeof shaped.answer === 'string' ? shaped.answer : ''
-  const heading = `[peer_dispatch ${record.handle}] remote turn ${record.status} on ${record.alias}`
+  const heading = `[peer_dispatch ${record.handle}] remote turn ${record.status}`
+    + `${record.settlement === undefined ? '' : ` (${record.settlement})`} on ${record.alias}`
     + `${record.sessionId === undefined ? '' : ` session ${record.sessionId}`}`
   const detail = record.status === 'failed'
-    ? `error [${record.error?.code ?? 'unknown'}]: ${record.error?.message ?? 'unknown failure'}`
+    ? `error [${record.error?.code ?? record.settlement ?? 'unknown'}]: ${record.error?.message ?? 'the dispatch did not produce a completion'}`
     : answer === '' ? 'no assistant text was returned' : answer
   try {
     const message = createUserMessage({

@@ -57,6 +57,8 @@ export interface TurnTerminal {
   readonly turn: number
   readonly reason: string
   readonly error?: TurnFailure
+  /** `budget` only when the target's ceiling watcher stopped the turn. */
+  readonly stop?: 'budget'
 }
 
 /**
@@ -127,10 +129,15 @@ export function recordTerminal(record: PeerEventRecord): TurnTerminal | undefine
   const reason = field(record.data, 'reason')
   const kind = field(reason, 'kind')
   const error = field(reason, 'error')
+  const cancel = field(reason, 'reason')
+  const budget = kind === 'aborted'
+    && field(cancel, 'kind') === 'hook'
+    && field(cancel, 'reason') === 'peer/budget'
   return {
     turn,
-    reason: typeof kind === 'string' ? kind : 'unknown',
+    reason: budget ? 'budget' : typeof kind === 'string' ? kind : 'unknown',
     ...(error === undefined ? {} : { error: error as TurnFailure }),
+    ...(budget ? { stop: 'budget' as const } : {}),
   }
 }
 
