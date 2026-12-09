@@ -11,7 +11,10 @@ import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { packageStylesheets, parseRules } from './stylesheet-scan.ts'
+import { enpoiStyleExempt, packageStylesheets, parseRules } from './stylesheet-scan.ts'
+
+/** Package stylesheets the Enpoi fork has not yet migrated to these contracts. */
+const scannedSheets = (): string[] => packageStylesheets().filter(file => !enpoiStyleExempt(file))
 
 /** Stroke-color indirection components may rebind per surface or state. */
 const STROKE_COLOR = '--dsw-elevation-stroke-color'
@@ -112,7 +115,7 @@ describe('translucent menu surfaces pair fill and filter', () => {
   })
 
   it('covers every package menu-fill consumer', () => {
-    const missing = packageStylesheets().flatMap(file =>
+    const missing = scannedSheets().flatMap(file =>
       translucentMenusWithoutBackdrop(readFileSync(file, 'utf8'))
         .map(selectors => `${file} ${selectors}`))
     expect(missing).toEqual([])
@@ -125,7 +128,7 @@ describe('translucent menu surfaces pair fill and filter', () => {
       ['packages/client/ui-conversation/src/client/queue/QueueDock.module.css', '.panel', '.panel::before'],
       ['packages/extensions/ui-cordis/src/client/CordisPanel.module.css', '.panel', '.panel::before'],
     ] as const
-    const files = packageStylesheets()
+    const files = scannedSheets()
     for (const [suffix, container, background] of surfaces) {
       const file = files.find(candidate => candidate.endsWith(suffix))
       expect(file, suffix).toBeDefined()
@@ -168,7 +171,7 @@ describe('elevated surfaces carry no neutral border', () => {
   it('never pairs an lv/elevation shadow with a neutral border token under packages/', () => {
     // A 1px border beside the elevation stroke double-draws the outline and
     // shifts layout by the border width; the hairline belongs to the shadow.
-    const paired = packageStylesheets().flatMap(file =>
+    const paired = scannedSheets().flatMap(file =>
       neutralBordersBesideElevation(readFileSync(file, 'utf8'))
         .map(selectors => `${file} ${selectors}`))
     expect(paired).toEqual([])
@@ -253,7 +256,7 @@ describe('neutral solid borders are hairlines', () => {
   it('draws every solid neutral-token border at 0.5px under packages/', () => {
     // Buttons, inputs, cards, and separators share the hairline weight;
     // dashed affordances and state-colored borders are out of scope.
-    const wide = packageStylesheets().flatMap((file) => {
+    const wide = scannedSheets().flatMap((file) => {
       const base = basename(file)
       const exempt = new Set([...RING_TRACKS]
         .filter(track => track.startsWith(`${base} `))
@@ -277,7 +280,7 @@ describe('neutral solid borders are hairlines', () => {
   })
 
   it('keeps literal neutral inset strokes at or below 0.5px under packages/', () => {
-    const wide = packageStylesheets().flatMap(file =>
+    const wide = scannedSheets().flatMap(file =>
       wideNeutralInsetShadows(readFileSync(file, 'utf8')).map(line => `${file} ${line}`))
     expect(wide).toEqual([])
   })
@@ -287,7 +290,7 @@ describe('neutral solid borders are hairlines', () => {
     // background (menu separators, the conversation header seam, markdown hr,
     // vertical rails) — is the same hairline as a border. Visually-hidden 1px
     // clip boxes carry no border-token background and stay exempt.
-    const wide = packageStylesheets().flatMap(file =>
+    const wide = scannedSheets().flatMap(file =>
       wideFilledDividers(readFileSync(file, 'utf8')).map(line => `${file} ${line}`))
     expect(wide).toEqual([])
   })

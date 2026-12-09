@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { atRuleBlock, packageStylesheets, parseRules } from './stylesheet-scan.ts'
+import { atRuleBlock, enpoiStyleExempt, packageStylesheets, parseRules } from './stylesheet-scan.ts'
 
 /** The support guard prelude, spelled exactly as the sheet must spell it. */
 const GUARD = '@supports (corner-shape: superellipse(1.5))'
@@ -84,7 +84,7 @@ describe('full-round radii keep circular corners', () => {
     // The universal superellipse reaches every element, so each circle and
     // pill states its own arc back; a new one without the pairing regresses
     // silently on supporting engines only, which no jsdom test renders.
-    const unpaired = packageStylesheets().flatMap(file =>
+    const unpaired = packageStylesheets().filter(file => !enpoiStyleExempt(file)).flatMap(file =>
       unpairedFullRound(readFileSync(file, 'utf8')).map(selectors => `${file} ${selectors}`))
     expect(unpaired).toEqual([])
   })

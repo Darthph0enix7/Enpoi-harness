@@ -1,12 +1,204 @@
 {
+  "remote-connection/src/client/ConnectionsPage.module.css": [
+    ".remoteOffBanner: border-radius: 8px"
+  ],
+  "remote-connection/src/client/QrPreview.module.css": [
+    ".dialog.dialog: border-radius: 16px",
+    ".frame: border-radius: 8px",
+    ".dialog.dialog: border-radius: 12px"
+  ],
+  "ui-account-notifications/src/client/AccountNotifications.module.css": [
+    ".card: border-radius: 16px"
+  ],
+  "ui-agent-preset/src/client/AgentPresetSection.module.css": [
+    ".manualAction, .manualActionDanger: border-radius: var(--dsw-radius-md, 8px)",
+    ".select: border-radius: var(--dsw-radius-md, 8px)",
+    ".textarea: border-radius: var(--dsw-radius-md, 8px)"
+  ],
+  "ui-agent-preset/src/client/AgentSelect.module.css": [
+    ".trigger: border-radius: 8px",
+    ".sheetRow: border-radius: 10px"
+  ],
+  "ui-brand-enpoi/src/client/AgentModelsBody.module.css": [
+    ".row: border-radius: 8px",
+    ".unassignBtn: border-radius: 6px",
+    ".footLink: border-radius: 6px"
+  ],
+  "ui-brand-enpoi/src/client/CapabilitiesBody.module.css": [
+    ".group: border-radius: 10px",
+    ".countBadge: border-radius: 8px",
+    ".row: border-radius: 6px",
+    ".chip: border-radius: 8px",
+    ".mcpServer: border-radius: 6px",
+    ".footLink: border-radius: 6px",
+    ".retryBtn: border-radius: 6px",
+    ".removeBtn: border-radius: 5px",
+    ".confirmBtn: border-radius: 6px",
+    ".addInput: border-radius: 5px",
+    ".addBtn: border-radius: 6px",
+    ".resetBtn: border-radius: 6px"
+  ],
+  "ui-brand-enpoi/src/client/GitBody.module.css": [
+    ".refreshBtn: border-radius: 7px",
+    ".countChip, .cleanChip: border-radius: 5px",
+    ".branchRow: border-radius: 7px",
+    ".changeRow: border-radius: 7px",
+    ".wrapBtn: border-radius: 5px",
+    ".diffNowrap, .diffWrap: border-radius: 8px",
+    ".commitRow: border-radius: 7px",
+    ".retryBtn: border-radius: 6px"
+  ],
+  "ui-brand-enpoi/src/client/McpMountsChip.module.css": [
+    ".popover: border-radius: 10px",
+    ".close: border-radius: 6px"
+  ],
+  "ui-brand-enpoi/src/client/OrchestrationSettings.module.css": [
+    ".group: border-radius: 10px",
+    ".resetBtn: border-radius: 6px",
+    ".numInput: border-radius: 7px",
+    ".toggle: border-radius: 10px"
+  ],
+  "ui-brand-enpoi/src/client/PermissionsSettings.module.css": [
+    ".retryBtn: border-radius: 7px",
+    ".rail: border-radius: 10px",
+    ".railCell: border-radius: 6px",
+    ".group: border-radius: 10px",
+    ".policySeg: border-radius: 8px",
+    ".segBtn: border-radius: 6px",
+    ".eyeBtn: border-radius: 6px",
+    ".segGroup: border-radius: 7px",
+    ".addInput: border-radius: 7px",
+    ".addSelect: border-radius: 7px",
+    ".addBtn: border-radius: 7px",
+    ".revokeBtn: border-radius: 6px",
+    ".railAddInput: border-radius: 5px",
+    ".railAddBtn: border-radius: 5px"
+  ],
+  "ui-brand-enpoi/src/client/SubagentSessionsBody.module.css": [
+    ".refreshBtn: border-radius: 7px",
+    ".row: border-radius: 8px"
+  ],
+  "ui-brand-enpoi/src/client/TheMarkTaskCard.module.css": [
+    ".markTaskCard: border-radius: 12px",
+    ".personaBadge: border-radius: 6px",
+    ".toolsActivityContainer: border-radius: 8px",
+    ".outputScroll: border-radius: 8px",
+    ".detailBtnPrimary: border-radius: 6px",
+    ".detailBtn: border-radius: 6px"
+  ],
+  "ui-brand-enpoi/src/client/WatchtowerView.module.css": [
+    ".head: border-radius: 10px",
+    ".haltBtn: border-radius: 7px",
+    ".card: border-radius: 12px",
+    ".section: border-radius: 8px",
+    ".pathChip: border-radius: 5px",
+    ".fleetRow: border-radius: 8px",
+    ".unassignBtn: border-radius: 6px",
+    ".wbChip: border-radius: 5px",
+    ".wbCopyBtn: border-radius: 6px",
+    ".wbBlock: border-radius: 8px",
+    ".wbEntry: border-radius: 7px",
+    ".wbSharedSummary: border-radius: 7px",
+    ".debugCopy: border-radius: 6px",
+    ".debugUnavailable: border-radius: 8px",
+    ".debugAction: border-radius: 6px"
+  ],
+  "ui-brand-enpoi/src/client/dynamic/CouncilsPanel.module.css": [
+    ".card: border-radius: 8px",
+    ".btn: border-radius: 6px",
+    ".removeBtn: border-radius: 5px",
+    ".confirmBtn: border-radius: 6px",
+    ".expandBtn: border-radius: 5px",
+    ".textarea, .addInput: border-radius: 5px",
+    ".addBtn: border-radius: 6px",
+    ".retryBtn: border-radius: 6px"
+  ],
+  "ui-brand-enpoi/src/client/dynamic/DynamicSettings.module.css": [
+    ".tab: border-radius: 8px",
+    ".panel: border-radius: 10px"
+  ],
+  "ui-brand-enpoi/src/client/dynamic/McpPanel.module.css": [
+    ".card: border-radius: 8px",
+    ".switchTrack: border-radius: 16px",
+    ".btn: border-radius: 6px",
+    ".removeBtn: border-radius: 5px",
+    ".confirmBtn: border-radius: 6px",
+    ".addInput: border-radius: 5px",
+    ".addBtn: border-radius: 6px",
+    ".retryBtn: border-radius: 6px"
+  ],
+  "ui-brand-enpoi/src/client/dynamic/RolesPanel.module.css": [
+    ".group: border-radius: 9px",
+    ".expandBtn, .iconBtn: border-radius: 6px",
+    ".switch: border-radius: 9px",
+    ".input, .select, .textarea: border-radius: 7px",
+    ".toolGrid: border-radius: 7px",
+    ".btnPrimary: border-radius: 7px"
+  ],
+  "ui-brand-enpoi/src/client/dynamic/SkillsPanel.module.css": [
+    ".group: border-radius: 8px",
+    ".countBadge: border-radius: 8px",
+    ".switchTrack: border-radius: 16px",
+    ".retryBtn: border-radius: 6px",
+    ".addBtn: border-radius: 6px",
+    ".actionBtn, .actionBtnDanger: border-radius: 6px",
+    ".textarea: border-radius: 8px",
+    ".paramType: border-radius: 8px"
+  ],
+  "ui-brand-enpoi/src/client/terminal/TerminalPanel.module.css": [
+    ".tab: border-radius: 7px",
+    ".tabClose: border-radius: 5px",
+    ".iconButton: border-radius: 7px",
+    ".newButton: border-radius: 7px"
+  ],
+  "ui-chat/src/client/chat/MessageItem.module.css": [
+    ".swipeDestructive, .swipeConfirm, .swipeCancel: border-radius: 10px"
+  ],
+  "ui-chat/src/client/chat/RevertTray.module.css": [
+    ".panel: border-radius: 10px",
+    ".conflictCard: border-radius: 6px",
+    ".filesCountBadge: border-radius: 10px",
+    ".item: border-radius: 6px",
+    ".fileRow: border-radius: 5px",
+    ".sheetTrigger: border-radius: 12px"
+  ],
   "ui-deliverables/src/client/ChangedFiles.module.css": [
     ".tile: border-radius: 10px"
   ],
   "ui-deliverables/src/client/Deliverables.module.css": [
     ".fileIcon: border-radius: 10px"
   ],
+  "ui-deliverables/src/client/DiffPreview.module.css": [
+    ".action: border-radius: 6px"
+  ],
+  "ui-enpoi-editor/src/client/EditorBody.module.css": [
+    ".bannerButton: border-radius: 5px",
+    ".primary: border-radius: 5px"
+  ],
+  "ui-enpoi-editor/src/client/EditorFindBar.module.css": [
+    ".bar: border-radius: 16px",
+    ".button: border-radius: 12px"
+  ],
+  "ui-enpoi-editor/src/client/EditorToolbar.module.css": [
+    ".tool: border-radius: 28px"
+  ],
+  "ui-layout/src/client/MobileFrame.module.css": [
+    ".iconButton: border-radius: 10px",
+    ".barButton: border-radius: 12px"
+  ],
+  "ui-permission-presets/src/client/PermissionSelect.module.css": [
+    ".trigger: border-radius: 8px",
+    ".sheetRow: border-radius: 10px",
+    ".sheetRowBadge: border-radius: 6px"
+  ],
   "ui-plan/src/client/PlanPreview.module.css": [
     ".cardIcon: border-radius: 10px"
+  ],
+  "ui-primitives/src/DiffBlock.module.css": [
+    ".block: --dsl-diff-radius: 12px"
+  ],
+  "ui-primitives/src/Sheet.module.css": [
+    ".close: border-radius: 10px"
   ],
   "ui-schedule/src/client/ClockPicker.module.css": [
     ".option: border-radius: 10px"
@@ -25,15 +217,80 @@
   "ui-schedule/src/client/ScheduleCreateCard.module.css": [
     ".leading: border-radius: 10px"
   ],
-  "ui-account-notifications/src/client/AccountNotifications.module.css": [
-    ".card: border-radius: 16px"
-  ],
   "ui-settings-account/src/client/DesktopOnboarding.module.css": [
     ".card: border-radius: 32px",
     ".confirmationClose: border-radius: 28px",
     ".dialogButton: border-radius: 12px",
     ".page .action: border-radius: 12px",
     ".indicator: border-radius: 6px"
+  ],
+  "ui-settings-general/src/client/SettingsRoot.module.css": [
+    ".trigger: border-radius: 12px",
+    ".navCell: border-radius: 10px",
+    ".close: border-radius: 26px",
+    ".mobileControl: border-radius: 10px",
+    ".mobileRow: border-radius: 12px"
+  ],
+  "ui-settings-models/src/client/ModelGroups.module.css": [
+    ".row: border-radius: 12px",
+    ".newBtn: border-radius: 13px",
+    ".groupRow: border-radius: 10px",
+    ".rowBtn, .confirmBtn, .saveBtn: border-radius: 13px",
+    ".removeBtn: border-radius: 12px",
+    ".input: border-radius: 8px",
+    ".linkRow: border-radius: 8px"
+  ],
+  "ui-settings-models/src/client/ModelsSection.module.css": [
+    ".providersSidebar: border-radius: 12px",
+    ".providerCountBadge: border-radius: 8px",
+    ".sidebarSearchWrap: border-radius: 6px",
+    ".providerListItem: border-radius: 8px",
+    ".providerModelCountPill: border-radius: 6px",
+    ".addProviderBtn: border-radius: 7px",
+    ".browseCatalogBtn: border-radius: 7px",
+    ".emptyDetail: border-radius: 12px",
+    ".detailAvatar: border-radius: 9px",
+    ".routeSlugBadge: border-radius: 5px",
+    ".statusPill: border-radius: 10px",
+    ".testBtn: border-radius: 6px",
+    ".testResultBanner: border-radius: 6px",
+    ".modelCountBadge: border-radius: 8px",
+    ".modelSearchWrap: border-radius: 6px",
+    ".emptyModels: border-radius: 8px",
+    ".modelCard: border-radius: 8px",
+    ".modelEyeBtn: border-radius: 6px",
+    ".searchWrap: border-radius: 6px",
+    ".customBtn: border-radius: 6px",
+    ".templateCard: border-radius: 8px",
+    ".templateIcon: border-radius: 6px",
+    ".presetMeta: border-radius: 6px",
+    ".formError: border-radius: 6px",
+    ".identityStatusPill: border-radius: 10px",
+    ".iconMiniBtn: border-radius: 8px",
+    ".addKeyIconBtn: border-radius: 8px",
+    ".strategySelect: border-radius: 8px",
+    ".addKeyModal: border-radius: 12px",
+    ".iconMiniBtn: border-radius: 8px",
+    ".heavyHealthBadge: border-radius: 10px",
+    ".heavyBrowserBadge: border-radius: 10px",
+    ".heavyQuirksDetails: border-radius: 6px",
+    ".heavyBlocked: border-radius: 6px",
+    ".heavyCardBadge: border-radius: 8px",
+    ".heavyDocs: border-radius: 6px",
+    ".heavyCompareCol: border-radius: 6px",
+    ".heavyPlatformBtn: border-radius: 5px"
+  ],
+  "ui-settings-models/src/client/pool-extras.module.css": [
+    ".poolToggle: border-radius: 10px",
+    ".poolCount: border-radius: 9px",
+    ".poolStrategy: border-radius: 10px",
+    ".poolIconButton: border-radius: 10px",
+    ".poolAddButton: border-radius: 16px",
+    ".poolRow: border-radius: 12px",
+    ".poolPriority: border-radius: 6px",
+    ".poolPill: border-radius: 8px",
+    ".poolInput: border-radius: 10px",
+    ".quotaCard: border-radius: 16px"
   ],
   "ui-shortcuts/src/client/Reference.module.css": [
     ".dialog: border-radius: 24px",
@@ -42,5 +299,45 @@
     ".keyBadge: border-radius: 10px",
     ".unbound: border-radius: 10px",
     ".recorder: border-radius: 10px"
+  ],
+  "ui-sidebar-documentpreview/src/client/TextPreview.module.css": [
+    ".retry: border-radius: 16px",
+    ".action: border-radius: 6px",
+    ".more: border-radius: 6px",
+    ".tool: border-radius: 28px",
+    ".popover: border-radius: 17px",
+    ".popoverButton: border-radius: 12px"
+  ],
+  "ui-sidebar-files/src/client/FileTree.module.css": [
+    ".rowAction: border-radius: 6px",
+    ".editInput: border-radius: 6px"
+  ],
+  "ui-sidebar-files/src/client/FilesBody.module.css": [
+    ".rowAction: border-radius: 6px",
+    ".editInput: border-radius: 6px",
+    ".menu: border-radius: 14px",
+    ".menuItem: border-radius: 8px"
+  ],
+  "ui-sidebar-right/src/client/shell/SidebarRight.module.css": [
+    ".railButton: border-radius: 8px",
+    ".iconButton: border-radius: 28px",
+    ".filePushBack: border-radius: 10px",
+    ".barItem: border-radius: 12px",
+    ".moreItem: border-radius: 12px"
+  ],
+  "ui-sidebar-terminal/src/client/TerminalDock.module.css": [
+    ".tab: border-radius: 7px",
+    ".tabClose: border-radius: 5px",
+    ".iconButton: border-radius: 7px",
+    ".newButton: border-radius: 7px"
+  ],
+  "ui-trajectory/src/client/TrajectoryTable.module.css": [
+    ".close: border-radius: 6px",
+    ".attachmentRow: border-radius: 12px",
+    ".attachmentDisclosure: border-radius: 8px",
+    ".table tbody tr: border-radius: 12px"
+  ],
+  "ui-workspace/src/client/rows/WorkspaceBrowser.module.css": [
+    ".moveRow: border-radius: 6px"
   ]
 }

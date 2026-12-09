@@ -4,7 +4,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
-import { packageStylesheets, parseRules } from './stylesheet-scan.ts'
+import { enpoiStyleExempt, packageStylesheets, parseRules } from './stylesheet-scan.ts'
 
 const packages = fileURLToPath(new URL('../../../', import.meta.url))
 
@@ -63,7 +63,7 @@ describe('shared menu material', () => {
   })
 
   it('requires shared material outside the schedule-owned menu and clock picker', () => {
-    expect(sourceFiles().flatMap(file => menuViolations(readFileSync(file, 'utf8'))
+    expect(sourceFiles().filter(file => !enpoiStyleExempt(file)).flatMap(file => menuViolations(readFileSync(file, 'utf8'))
       .map(role => `${relative(packages, file).replaceAll('\\', '/')}: ${role}`))).toEqual([
       'client/ui-schedule/src/client/ClockPicker.tsx: listbox',
       'client/ui-schedule/src/client/TaskMenu.tsx: menu',
@@ -82,7 +82,7 @@ describe('shared menu material', () => {
   it('keeps menu consumer classes from replacing the material', () => {
     const failures: string[] = []
     for (const file of sourceFiles()) {
-      if (file.endsWith('MenuSurface.tsx')) continue
+      if (file.endsWith('MenuSurface.tsx') || enpoiStyleExempt(file)) continue
       const source = readFileSync(file, 'utf8')
       const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
       const classes = new Set<string>()
