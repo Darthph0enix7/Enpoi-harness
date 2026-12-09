@@ -7,6 +7,10 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+// Loader composition boots the real plugin graph and runs real Git through the
+// host's native Linux subprocess scope; give the end-to-end case headroom.
+vi.setConfig({ testTimeout: 90_000 })
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'

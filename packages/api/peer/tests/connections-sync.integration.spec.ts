@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ReplayWindow, open as openSealed, requestAad } from '../src/connections/crypto.ts'
 import { PairStore } from '../src/connections/store.ts'
 import { ConnectionsSyncEngine, type SyncBundles } from '../src/connections/sync/engine.ts'
@@ -472,11 +472,14 @@ describe('compat negotiation over sealed HTTP', () => {
     a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { kilo: { apiKeyEnv: 'KILO_KEY' } } }
     await a.engine.syncNow()
     expect((b.settings.get('llm-pi-ai')?.providers as Record<string, unknown>).kilo).toEqual({ apiKeyEnv: 'KILO_KEY' })
-    const view = b.engine.status().pairs.find(pair => pair.deviceId === aid)
-    expect(view?.peerRelease).toBe('0.2.3-enpoi.2.9')
-    expect(view?.compat).toBe('degraded')
+    await vi.waitFor(() => {
+      const view = b.engine.status().pairs.find(pair => pair.deviceId === aid)
+      expect(view?.peerRelease).toBe('0.2.3-enpoi.2.9')
+      expect(view?.compat).toBe('degraded')
+    }, { timeout: 20_000 })
     // A newer peer is negotiable: both use v1, so skills keeps syncing rather
     // than pausing. The extra unknown category is simply ignored.
+    const view = b.engine.status().pairs.find(pair => pair.deviceId === aid)
     expect(view?.categoryPause?.skills).toBeUndefined()
     expect(a.pushes.every(push => push.category in SYNC_FORMAT_VERSIONS)).toBe(true)
   }, 30_000)

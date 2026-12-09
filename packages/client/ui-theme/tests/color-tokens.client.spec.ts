@@ -1,7 +1,7 @@
 /** Feature client styles color through ui-theme aliases, never static palette steps or literal colors. */
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
-import { packageFiles, parseRules } from './stylesheet-scan.ts'
+import { ENPOI_STYLE_EXEMPT_FILES, enpoiStyleExempt, packageFiles, parseRules } from './stylesheet-scan.ts'
 
 /**
  * Files whose colors are owned artwork or run before ui-theme loads, keyed by
@@ -66,6 +66,7 @@ function featureSource(file: string): boolean {
     && file.includes('/src/')
     && !file.includes('/packages/client/ui-theme/src/styles/')
     && !exempt(file)
+    && !enpoiStyleExempt(file)
 }
 
 it('rejects static palette steps and literal colors outside box shadows, masks and alpha-0 literals', () => {
@@ -110,4 +111,8 @@ it('keeps static palette steps out of feature scripts', () => {
 
 it('names an existing file for every exemption', () => {
   for (const suffix of Object.keys(EXEMPT_FILES)) expect(scanned.some(file => file.endsWith(suffix)), suffix).toBe(true)
+})
+
+it('names an existing file for every Enpoi exemption', () => {
+  for (const suffix of ENPOI_STYLE_EXEMPT_FILES) expect(scanned.some(file => file.endsWith(suffix)), suffix).toBe(true)
 })

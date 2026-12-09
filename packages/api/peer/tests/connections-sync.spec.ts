@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PairStore } from '../src/connections/store.ts'
 import { ConnectionsSyncEngine, type SyncBundles, type SyncCredentials, type SyncPathOp, type SyncSettings } from '../src/connections/sync/engine.ts'
 import type { SyncCategoryId } from '../src/connections/sync/types.ts'
@@ -1138,11 +1138,12 @@ describe('sync rework — normalization, first contact, convergence, direction, 
     a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { pushed: { displayName: 'Pushed' } } }
     await a.engine.setMode(bid, 'providers', 'send')
     await b.engine.setMode(aid, 'providers', 'receive')
-    await new Promise(resolve => setTimeout(resolve, 150))
-    expect((b.settings.value('llm-pi-ai')?.providers as Record<string, unknown>).pushed).toBeDefined()
-    const pairStatus = b.engine.status().pairs.find(pair => pair.deviceId === aid)!
-    expect(pairStatus.peerModes.providers).toBe('send')
-    expect(pairStatus.effective.providers).toBe('receive')
+    await vi.waitFor(() => {
+      expect((b.settings.value('llm-pi-ai')?.providers as Record<string, unknown>).pushed).toBeDefined()
+      const pairStatus = b.engine.status().pairs.find(pair => pair.deviceId === aid)!
+      expect(pairStatus.peerModes.providers).toBe('send')
+      expect(pairStatus.effective.providers).toBe('receive')
+    }, { timeout: 20_000 })
   })
 
   it('reports progress and cancels, and a slow settings write does not block setMode', async () => {

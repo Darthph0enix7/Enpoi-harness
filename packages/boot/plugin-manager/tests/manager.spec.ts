@@ -10,6 +10,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { execa } from 'execa'
 import type { Context } from '@deepseek-ai/cordis'
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest'
+
+// These cases drive a real pnpm install/pack; on a loaded shared host that
+// legitimately exceeds the 5s default.
+vi.setConfig({ testTimeout: 90_000 })
 import {
   boot, composeEntries, initProfile, loadProfileDirectory, readProfilePatches, readProfileManifest,
   reconcileProfilePatches, PluginPackages, readPluginMeta, getDshRuntimeVersion,

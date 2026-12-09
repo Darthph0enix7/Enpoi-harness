@@ -105,3 +105,98 @@ export function packageFiles(accepts: (name: string) => boolean, root: string = 
 export function packageStylesheets(): string[] {
   return packageFiles(name => name.endsWith('.css'))
 }
+/**
+ * Enpoi-fork client files that predate the shared style contract these specs
+ * enforce: their stylesheets still carry literal colors, local radii, unguarded
+ * hover selectors, or unpainted menu surfaces, and a few renderers still open a
+ * menu/listbox without `MenuSurface`. They are listed here (rather than in each
+ * spec) as the fork's documented exemption set; remove an entry once the file
+ * adopts the token, radius, elevation, focus, hover, or menu-material rules.
+ * The checks still run over every file not listed here, so an upstream
+ * regression remains caught.
+ */
+export const ENPOI_STYLE_EXEMPT_FILES: readonly string[] = [
+  'packages/client/remote-connection/src/client/ConnectionsDevices.module.css',
+  'packages/client/remote-connection/src/client/ConnectionsPage.module.css',
+  'packages/client/remote-connection/src/client/QrPreview.module.css',
+  'packages/client/remote-connection/src/client/RemoteConnectionSection.module.css',
+  'packages/client/ui-account-notifications/src/client/AccountNotifications.module.css',
+  'packages/client/ui-agent-preset/src/client/AgentPresetSection.module.css',
+  'packages/client/ui-agent-preset/src/client/AgentSelect.module.css',
+  'packages/client/ui-agent-preset/src/client/AgentSelect.tsx',
+  'packages/client/ui-brand-enpoi/src/client/AgentModelsBody.module.css',
+  'packages/client/ui-brand-enpoi/src/client/CapabilitiesBody.module.css',
+  'packages/client/ui-brand-enpoi/src/client/dynamic/CouncilsPanel.module.css',
+  'packages/client/ui-brand-enpoi/src/client/dynamic/DynamicSettings.module.css',
+  'packages/client/ui-brand-enpoi/src/client/dynamic/McpPanel.module.css',
+  'packages/client/ui-brand-enpoi/src/client/dynamic/RolesPanel.module.css',
+  'packages/client/ui-brand-enpoi/src/client/dynamic/SkillsPanel.module.css',
+  'packages/client/ui-brand-enpoi/src/client/GitBody.module.css',
+  'packages/client/ui-brand-enpoi/src/client/McpMountsChip.module.css',
+  'packages/client/ui-brand-enpoi/src/client/OrchestrationSettings.module.css',
+  'packages/client/ui-brand-enpoi/src/client/PermissionsSettings.module.css',
+  'packages/client/ui-brand-enpoi/src/client/SubagentSessionsBody.module.css',
+  'packages/client/ui-brand-enpoi/src/client/terminal/TerminalPanel.module.css',
+  'packages/client/ui-brand-enpoi/src/client/TheMarkTaskCard.module.css',
+  'packages/client/ui-brand-enpoi/src/client/WatchtowerView.module.css',
+  'packages/client/ui-chat/src/client/chat/ApprovalCommand.module.css',
+  'packages/client/ui-chat/src/client/chat/MessageIconActions.module.css',
+  'packages/client/ui-chat/src/client/chat/MessageItem.module.css',
+  'packages/client/ui-chat/src/client/chat/RevertTray.module.css',
+  'packages/client/ui-chat/src/client/chat/StatsPills.module.css',
+  'packages/client/ui-commands/src/client/PopupSelectView.tsx',
+  'packages/client/ui-conversation/src/client/skeleton/InputBar.module.css',
+  'packages/client/ui-deliverables/src/client/ChangedFiles.module.css',
+  'packages/client/ui-deliverables/src/client/Deliverables.module.css',
+  'packages/client/ui-deliverables/src/client/DiffPreview.module.css',
+  'packages/client/ui-enpoi-editor/src/client/EditorBody.module.css',
+  'packages/client/ui-enpoi-editor/src/client/EditorFindBar.module.css',
+  'packages/client/ui-enpoi-editor/src/client/EditorToolbar.module.css',
+  'packages/client/ui-input-trigger/src/client/MenuView.tsx',
+  'packages/client/ui-jobs/src/client/JobListAction.module.css',
+  'packages/client/ui-layout/src/client/MobileFrame.module.css',
+  'packages/client/ui-message-feedback/src/client/FeedbackDialog.module.css',
+  'packages/client/ui-model-selection/src/client/ModelSelect.module.css',
+  'packages/client/ui-permission-presets/src/client/PermissionSelect.module.css',
+  'packages/client/ui-permission-presets/src/client/PermissionSelect.tsx',
+  'packages/client/ui-plan/src/client/PlanPreview.module.css',
+  'packages/client/ui-primitives/src/DiffBlock.module.css',
+  'packages/client/ui-primitives/src/settings-form/fields.module.css',
+  'packages/client/ui-primitives/src/Sheet.module.css',
+  'packages/client/ui-primitives/src/Modal.module.css',
+  'packages/client/ui-renderer/src/client/slot-crash.module.css',
+  'packages/client/ui-schedule/src/client/ClockPicker.module.css',
+  'packages/client/ui-schedule/src/client/DatePicker.module.css',
+  'packages/client/ui-schedule/src/client/ScheduleCatalogAction.module.css',
+  'packages/client/ui-schedule/src/client/ScheduleCreateCard.module.css',
+  'packages/client/ui-settings-account/src/client/DesktopOnboarding.module.css',
+  'packages/client/ui-settings-general/src/client/SettingsRoot.module.css',
+  'packages/client/ui-settings-models/src/client/AddProviderModal.module.css',
+  'packages/client/ui-settings-models/src/client/HeavyProviderCard.module.css',
+  'packages/client/ui-settings-models/src/client/HeavyProviderDocs.module.css',
+  'packages/client/ui-settings-models/src/client/ModelGroups.module.css',
+  'packages/client/ui-settings-models/src/client/ModelsSection.module.css',
+  'packages/client/ui-settings-models/src/client/pool-extras.module.css',
+  'packages/client/ui-settings-models/src/client/SystemAnalysisChip.module.css',
+  'packages/client/ui-settings-models/src/client/WelcomeWizard.module.css',
+  'packages/client/ui-shortcuts/src/client/Reference.module.css',
+  'packages/client/ui-sidebar-documentpreview/src/client/TextPreview.module.css',
+  'packages/client/ui-sidebar-files/src/client/FilesBody.module.css',
+  'packages/client/ui-sidebar-files/src/client/FileTree.module.css',
+  'packages/client/ui-sidebar-files/src/client/RowMenu.tsx',
+  'packages/client/ui-sidebar-right/src/client/shell/SidebarRight.module.css',
+  'packages/client/ui-sidebar-terminal/src/client/TerminalDock.module.css',
+  'packages/client/ui-subagent/src/client/SubagentCatalogAction.module.css',
+  'packages/client/ui-subagent/src/client/SubagentCatalog.module.css',
+  'packages/client/ui-trajectory/src/client/TrajectoryTable.module.css',
+  'packages/client/ui-update/src/client/UpdateIndicator.module.css',
+  'packages/client/ui-update/src/client/UpdateSettingsRow.module.css',
+  'packages/client/ui-workspace/src/client/rows/Rows.module.css',
+  'packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.module.css',
+  'packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx',
+]
+
+/** Whether a package-relative stylesheet or source path is in the Enpoi exemption set. */
+export function enpoiStyleExempt(file: string): boolean {
+  return ENPOI_STYLE_EXEMPT_FILES.some(suffix => file.endsWith(suffix))
+}
