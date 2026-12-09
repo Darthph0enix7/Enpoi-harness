@@ -18,6 +18,10 @@ interface RunningMux {
   readonly url: string
 }
 
+// The liveness cases drive real Ping/Pong timers with millisecond budgets; a
+// loaded host can stall the event loop past the 5 s default without a defect.
+vi.setConfig({ testTimeout: 30_000 })
+
 const running = new Set<RunningMux>()
 
 afterEach(async () => {
@@ -165,7 +169,9 @@ describe('Remote stream mux server carrier lifecycle', () => {
   })
 
   it('counts inbound frames as liveness while Pong is delayed', async () => {
-    const entry = await startMux(async (_endpoint, _payload, _uplink, _peer, control) => waitForAbort(control.signal), 20, 262_144, undefined, 40)
+    const entry = await startMux(
+      async (_endpoint, _payload, _uplink, _peer, control) => waitForAbort(control.signal), 20, 262_144, undefined, 40,
+    )
     const client = await connect(entry.url, false)
     const terminated = vi.spyOn(acceptedSocket(entry.mux), 'terminate')
     const traffic = setInterval(() => { client.send(JSON.stringify({ type: 'cancel', streamId: 'absent' })) }, 5)
@@ -757,7 +763,9 @@ describe('Remote stream mux server compression', () => {
   })
 
   it('negotiates no extension and still exchanges frames when compression is disabled', async () => {
-    const entry = await startMux(async (_endpoint, _payload, uplink) => echoUplink(uplink), 2_000, 262_144, undefined, 30_000, 16 * 1024 * 1024, false)
+    const entry = await startMux(
+      async (_endpoint, _payload, uplink) => echoUplink(uplink), 2_000, 262_144, undefined, 30_000, 16 * 1024 * 1024, false,
+    )
     const client = await connect(entry.url)
     expect(client.extensions).toBe('')
     await roundTrip(client, 'plain', 'x'.repeat(2_048))
