@@ -158,7 +158,9 @@ createServer((req, res) => {
     const userMessages = messages.filter(m => m.role === 'user' && !textOf(m).includes('<system-reminder>'))
     const currentUser = userMessages.length === 0 ? '' : textOf(userMessages[userMessages.length - 1])
     const hasToolResult = messages.at(-1)?.role === 'tool'
-    const systemText = textOf(messages.find(m => m.role === 'system' || m.role === 'developer') ?? { content: '' })
+    // The assembled prompt may split into several system/developer messages;
+    // the appended instruction and persona can land in any of them.
+    const systemText = messages.filter(m => m.role === 'system' || m.role === 'developer').map(textOf).join('\\n')
     try {
       appendFileSync(process.argv[3], JSON.stringify({
         roles: messages.map(m => m.role), last: messages.at(-1)?.role, currentUser, model,
@@ -1144,7 +1146,9 @@ describe('W1 headless worker profile', () => {
     expect(stateValue.lastTurnEnd?.ran).toMatchObject({ provider: 'fixture', model: 'free-b', chain: 'free' })
 
     const logLines = readFileSync(join(root, 'llm.log'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
-    const optionCall = logLines.find(line => String(line.currentUser).includes('RUN_TOOL_GROUPS'))
+    // The title-generation request echoes the user text but carries no
+    // per-session append/persona; select the actual turn request exactly.
+    const optionCall = logLines.find(line => String(line.currentUser).trim() === 'RUN_TOOL_GROUPS')
     expect(optionCall).toMatchObject({ model: 'free-b', hasAppend: true, hasFixer: true })
 
     const counts = await readCounts({ llmPort })
