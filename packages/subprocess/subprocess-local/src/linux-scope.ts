@@ -3,7 +3,7 @@
 import { controlPipe } from './control-spawn.ts'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleepMs } from 'node:timers/promises'
 import type {
@@ -263,10 +263,23 @@ export class LinuxScopeNotStartedError extends Error {
   override readonly name = 'LinuxScopeNotStartedError'
 }
 
-class LinuxScopeStartup {
+/** Startup facts the scope owner needs, without tying ordinary direct launches to the Node bootstrap. */
+interface ScopeStartupState {
+  readonly terminationSignals: Set<NodeJS.Signals>
+  /** True while a bootstrap launch request is still unconsumed (runner launches only). */
+  payloadPending(): boolean
+  resolveOutcome(outcome: SubprocessOutcome): SubprocessOutcome
+  cleanup(): void
+}
+
+class LinuxScopeStartup implements ScopeStartupState {
   readonly terminationSignals = new Set<NodeJS.Signals>()
 
   constructor(readonly files: LinuxLaunchFiles, private readonly kind: 'subprocess' | 'terminal') {}
+
+  payloadPending(): boolean {
+    return existsSync(this.files.requestPath)
+  }
 
   resolveOutcome(outcome: SubprocessOutcome): SubprocessOutcome {
     const startup = readLinuxStartupError(this.files.startupErrorPath)
@@ -279,6 +292,31 @@ class LinuxScopeStartup {
     }
     return outcome
   }
+
+  cleanup(): void {
+    cleanupLinuxLaunchFiles(this.files)
+  }
+}
+
+/**
+ * Startup state for a direct scope launch: systemd-run execs the target itself,
+ * so there is no bootstrap payload and no launch request to consume. The scope
+ * owner's establishment and empty-range rules fall back to the live launcher
+ * and the manager-observed unit, which is exactly what they do before a
+ * runner consumes its request.
+ */
+class DirectScopeStartup implements ScopeStartupState {
+  readonly terminationSignals = new Set<NodeJS.Signals>()
+
+  payloadPending(): boolean {
+    return false
+  }
+
+  resolveOutcome(outcome: SubprocessOutcome): SubprocessOutcome {
+    return outcome
+  }
+
+  cleanup(): void {}
 }
 
 class SystemdScopeOwner implements BoundProcessOwner {
@@ -293,7 +331,7 @@ class SystemdScopeOwner implements BoundProcessOwner {
 
   constructor(
     private readonly unit: string,
-    private readonly startup: LinuxScopeStartup,
+    private readonly startup: ScopeStartupState,
     private readonly direct: DirectRange,
     private readonly systemctl: string,
     private readonly runSync: typeof spawnSync,
@@ -371,7 +409,7 @@ class SystemdScopeOwner implements BoundProcessOwner {
   }
 
   private observeRequestConsumption(): void {
-    if (this.establishment === 'pending' && !existsSync(this.startup.files.requestPath)) {
+    if (this.establishment === 'pending' && !this.startup.payloadPending()) {
       this.establishment = 'established'
     }
   }
@@ -379,7 +417,7 @@ class SystemdScopeOwner implements BoundProcessOwner {
   private absentUnit(): boolean {
     this.observeRequestConsumption()
     if (this.establishment === 'established') return false
-    if (!this.direct.running() && existsSync(this.startup.files.requestPath)) {
+    if (!this.direct.running() && this.startup.payloadPending()) {
       return false
     }
     if (this.killFailure !== undefined) throw this.killFailure
@@ -396,7 +434,7 @@ class SystemdScopeOwner implements BoundProcessOwner {
    */
   private emptyRange(tasksCurrent: number | undefined): boolean {
     return this.terminationRequested && tasksCurrent === 0
-      && (!this.direct.running() || !existsSync(this.startup.files.requestPath))
+      && (!this.direct.running() || !this.startup.payloadPending())
   }
 
   /** Release a leftover empty scope so the transient unit is collected and cannot accumulate. */
@@ -539,7 +577,7 @@ class SystemdScopeOwner implements BoundProcessOwner {
   }
 
   cleanup(): void {
-    cleanupLinuxLaunchFiles(this.startup.files)
+    this.startup.cleanup()
   }
 }
 
@@ -563,9 +601,104 @@ function scopeArgs(
   ]
 }
 
+/**
+ * Reproduce Node's `spawn` failure shape before forking systemd-run, because a
+ * direct scope launch cannot report the target's pre-exec failure (systemd-run
+ * maps a missing executable or cwd to exit 1). Returning the same
+ * ENOENT/EACCES error keeps callers' spawn-failure handling intact and avoids a
+ * pointless transient scope.
+ * @param spec - ordinary target request.
+ * @param targetEnv - complete target environment whose PATH is searched.
+ * @returns the Node-shaped failure, or undefined when the target looks executable.
+ */
+function directLaunchFailure(
+  spec: SubprocessSpawnSpec,
+  targetEnv: Record<string, string>,
+): NodeJS.ErrnoException | undefined {
+  const program = spec.argv[0]
+  if (program === undefined) return undefined
+  const failure = (code: 'ENOENT' | 'EACCES'): NodeJS.ErrnoException => Object.assign(
+    new Error(`spawn ${program} ${code}`),
+    {
+      code,
+      errno: code === 'ENOENT' ? -2 : -13,
+      syscall: `spawn ${program}`,
+      path: program,
+      spawnargs: [...spec.argv],
+    },
+  )
+  let cwdIsDirectory: boolean
+  try {
+    cwdIsDirectory = statSync(spec.cwd).isDirectory()
+  } catch {
+    cwdIsDirectory = false
+  }
+  if (!cwdIsDirectory) return failure('ENOENT')
+  const probe = (candidate: string): 'ok' | 'denied' | 'missing' => {
+    try {
+      const stats = statSync(candidate)
+      if (!stats.isFile()) return 'denied'
+      accessSync(candidate, fsConstants.X_OK)
+      return 'ok'
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      return code === 'EACCES' || code === 'EPERM' ? 'denied' : 'missing'
+    }
+  }
+  if (program.includes('/')) {
+    const candidate = program.startsWith('/') ? program : join(spec.cwd, program)
+    const result = probe(candidate)
+    if (result === 'ok') return undefined
+    return failure(result === 'denied' ? 'EACCES' : 'ENOENT')
+  }
+  const searchPath = targetEnv.PATH ?? '/usr/bin:/bin'
+  let denied = false
+  for (const directory of searchPath.split(':')) {
+    if (directory === '') continue
+    const root = directory.startsWith('/') ? directory : join(spec.cwd, directory)
+    const result = probe(join(root, program))
+    if (result === 'ok') return undefined
+    if (result === 'denied') denied = true
+  }
+  return failure(denied ? 'EACCES' : 'ENOENT')
+}
+
+/** A launch whose target never started: bind the common lifecycle to a rejected direct result. */
+function failedDirectLaunch(failure: NodeJS.ErrnoException): ManagedProcessLaunch {
+  return {
+    stdin: null,
+    stdout: null,
+    stderr: null,
+    direct: Promise.reject(failure),
+    owner: {
+      signal: () => {},
+      waitForExit: async () => {},
+      terminateForHostExit: () => {},
+    },
+  }
+}
+
+function directScopeArgs(  unitBase: string,
+  literalArgv: LiteralArgvOptions,
+  cwd: string,
+  argv: readonly string[],
+): string[] {
+  return [
+    '--user',
+    '--scope',
+    '--quiet',
+    '--collect',
+    ...literalArgv,
+    `--unit=${unitBase}`,
+    `--working-directory=${cwd}`,
+    '--',
+    ...argv,
+  ]
+}
+
 function directOutcome(
   child: ReturnType<typeof spawn>,
-  startup: LinuxScopeStartup,
+  startup: ScopeStartupState,
 ): Promise<SubprocessOutcome> {
   return new Promise((resolveOutcome, rejectOutcome) => {
     let settled = false
@@ -667,11 +800,16 @@ export function prepareLinuxTerminalScope(
 
 /**
  * Launch one ordinary target inside a transient user scope.
+ *
+ * systemd-run `--scope` execs the target from the client process itself, so it
+ * inherits the exact target environment, cwd, stdio (including the control fd),
+ * and signal group directly. This is the direct-spawn path: no per-command Node
+ * runner bootstrap, which is the dominant fixed cost of a short command.
  * @param spec - ordinary target request.
  * @param targetEnv - validated complete target environment.
  * @param literalArgv - options from the provider's positive scope probe.
- * @param internals - optional runner and systemd seams used by tests.
- * @returns streams, result, and scope owner; requested termination preserves the observed signal even before bootstrap consumption.
+ * @param internals - optional systemd seams used by tests.
+ * @returns streams, result, and scope owner.
  */
 export function launchLinuxScope(
   spec: SubprocessSpawnSpec,
@@ -679,7 +817,62 @@ export function launchLinuxScope(
   literalArgv: LiteralArgvOptions,
   internals: LinuxScopeInternals = {},
 ): ManagedProcessLaunch {
-  const invocation = internals.runnerInvocation ?? spawnRunnerInvocation()
+  // A test/legacy seam may force the Node bootstrap by naming its invocation;
+  // production passes none and takes the direct-spawn path below.
+  if (internals.runnerInvocation !== undefined) {
+    return launchLinuxScopeWithRunner(spec, targetEnv, literalArgv, internals, internals.runnerInvocation)
+  }
+  const preflight = directLaunchFailure(spec, targetEnv)
+  if (preflight !== undefined) return failedDirectLaunch(preflight)
+  const stdio = runnerStdio(spec, false)
+  const startup = new DirectScopeStartup()
+  const unitBase = unitStem('dsh-subprocess')
+  const child = (internals.spawn ?? spawn)(internals.systemdRun ?? 'systemd-run', directScopeArgs(
+    unitBase,
+    literalArgv,
+    spec.cwd,
+    spec.argv,
+  ), {
+    cwd: process.cwd(),
+    env: targetEnv,
+    stdio,
+    detached: true,
+  })
+  const direct = directOutcome(child, startup)
+  const owner = new SystemdScopeOwner(
+    `${unitBase}.scope`,
+    startup,
+    {
+      running: () => child.pid !== undefined && child.exitCode === null && child.signalCode === null,
+      signal: signal => signalChildGroup(child, signal),
+      settled: direct,
+    },
+    internals.systemctl ?? 'systemctl',
+    internals.spawnSync ?? spawnSync,
+    internals.systemctlQuery ?? querySystemctl,
+    internals.sleep ?? sleepWithAbort,
+  )
+  return {
+    stdin: child.stdin,
+    stdout: child.stdout,
+    stderr: child.stderr,
+    control: controlPipe(child, spec.stdio.control),
+    direct,
+    owner,
+  }
+}
+
+/**
+ * Bootstrap launch path, retained for the PTY provider and as a forceable seam:
+ * systemd-run starts a Node runner that restores target state and execs it.
+ */
+function launchLinuxScopeWithRunner(
+  spec: SubprocessSpawnSpec,
+  targetEnv: Record<string, string>,
+  literalArgv: LiteralArgvOptions,
+  internals: LinuxScopeInternals,
+  invocation: RunnerInvocation,
+): ManagedProcessLaunch {
   const stdio = runnerStdio(spec, false)
   const files = createLinuxLaunchFiles({
     cwd: spec.cwd, env: targetEnv,
