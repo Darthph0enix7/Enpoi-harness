@@ -11,6 +11,7 @@
 
 import type { API_REMOTE_FORWARDED_EVENTS } from './remote-events.ts'
 import type { ConnectionsEvent } from '@deepseek-ai/dsh-connections-contract/types'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
 /** Type projection of the allowlist; the consumer and the Host read this one. */
 export type ApiRemoteForwardedEvent = typeof API_REMOTE_FORWARDED_EVENTS[number]['event']
@@ -29,5 +30,18 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'connections/sync-progress'(event: ConnectionsEvent): void
+    /**
+     * A peer's agent settled an ask on one Session. The receiving browser uses
+     * it for the '<device> agent chose <choice>' toast; the waterfall itself
+     * still carries the authoritative outcome.
+     * @param payload - Session, ask, answering device, and the chosen label.
+     * @mode emit
+     */
+    'peer/answer'(payload: {
+      readonly sessionId: SessionId
+      readonly askId: string
+      readonly device: string
+      readonly choice: string
+    }): void
   }
 }

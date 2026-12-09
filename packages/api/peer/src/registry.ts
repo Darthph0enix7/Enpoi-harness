@@ -71,6 +71,15 @@ export class PeerAskRegistry {
   private readonly grants = new Map<string, { readonly jobId: string; readonly fence: number; readonly toolName: string }>()
   private readonly store: AskStore
   private readonly parkTimeoutMs: number
+  private readonly userPriorityMs: number
+  /** Peer decisions waiting out the user-priority window before the tool runs. */
+  private readonly peerDecisions = new Map<PeerAskId, {
+    readonly timer: NodeJS.Timeout
+    readonly answer: PeerAnswer
+    readonly requestId: PeerRequestId
+    readonly payloadHash: string
+    readonly participant?: PeerParticipant
+  }>()
   private disposed = false
   private readonly changeListeners = new Set<(sessionId: SessionId) => void>()
 
@@ -82,10 +91,11 @@ export class PeerAskRegistry {
   constructor(
     private readonly ctx: Context,
     private readonly pairings: PeerPairingsStore,
-    options: AskStoreOptions & { readonly parkTimeoutMs?: number },
+    options: AskStoreOptions & { readonly parkTimeoutMs?: number; readonly userPriorityMs?: number },
   ) {
     this.store = new AskStore(options)
     this.parkTimeoutMs = options.parkTimeoutMs ?? 0
+    this.userPriorityMs = options.userPriorityMs ?? 0
     try {
       this.store.open()
     } catch (error) {
@@ -227,6 +237,11 @@ export class PeerAskRegistry {
       if (candidate.answeredBy.payloadHash !== payloadHash) throw conflict(askId, 'request-id-reuse')
       return { accepted: true, settled: true, replayed: true, payloadHash, instanceId: candidate.instanceId }
     }
+    for (const [, awaiting] of this.peerDecisions) {
+      if (awaiting.requestId !== requestId) continue
+      if (awaiting.payloadHash !== payloadHash) throw conflict(askId, 'request-id-reuse')
+      return { accepted: true, settled: true, replayed: true, payloadHash, instanceId: this.store.options.instanceId }
+    }
     if (ask === undefined) {
       throw new RemoteError('peer/not-found', `no pending ask ${JSON.stringify(askId)}`, { askId, reason: 'ask-not-found' })
     }
@@ -239,7 +254,18 @@ export class PeerAskRegistry {
     }
     if (ask.instanceId !== this.store.options.instanceId) throw conflict(askId, 'stale-generation')
     if (ask.state === 'expired') throw conflict(askId, 'ask-expired')
-    if (ask.state !== 'pending') throw conflict(askId, 'ask-already-settled')
+    if (ask.state !== 'pending') {
+      if (ask.settlementReason === 'local-answer' && ask.localAnswer !== undefined) {
+        const by = this.pairings.device()
+        throw new RemoteError(
+          'peer/conflict',
+          `answered by user on ${by}: ${ask.localAnswer.choice}`,
+          { askId, reason: 'answered-by-user', device: by, choice: ask.localAnswer.choice },
+        )
+      }
+      throw conflict(askId, 'ask-already-settled')
+    }
+    if (this.peerDecisions.has(askId)) throw conflict(askId, 'ask-already-settled')
     // A pending card is valid only for the job generation it was minted for.
     // Check immediately before the pre-write so a fence bump/revoke/expiry
     // cannot let a late answer execute on the newer generation.
@@ -258,15 +284,69 @@ export class PeerAskRegistry {
     const pending = this.pending.get(askId)
     if (pending === undefined) throw conflict(askId, 'ask-expired')
     if (ask.kind !== normalized.kind) throw new RemoteError('gateway/bad-request', 'answer kind does not match the ask', {})
+    // A user answer inside the priority window still wins: hold the peer
+    // decision before the tool can run, then let the local waterfall override.
+    if (this.userPriorityMs > 0) {
+      const timer = setTimeout(() => {
+        this.applyPeerDecision(askId, normalized, requestId, payloadHash, participant)
+      }, this.userPriorityMs)
+      timer.unref()
+      this.peerDecisions.set(askId, {
+        timer,
+        answer: normalized,
+        requestId,
+        payloadHash,
+        ...(participant === undefined ? {} : { participant }),
+      })
+      return { accepted: true, settled: true, replayed: false, payloadHash, instanceId: ask.instanceId }
+    }
+    this.applyPeerDecision(askId, normalized, requestId, payloadHash, participant, true)
+    return { accepted: true, settled: true, replayed: false, payloadHash, instanceId: ask.instanceId }
+  }
+
+  /**
+   * Commit one peer decision once the user-priority window elapsed. A local
+   * answer that landed first removed the resolver, so this becomes a no-op.
+   */
+  private applyPeerDecision(
+    askId: PeerAskId,
+    answer: PeerAnswer,
+    requestId: PeerRequestId,
+    payloadHash: string,
+    participant: PeerParticipant | undefined,
+    surfaceFailure = false,
+  ): void {
+    const awaiting = this.peerDecisions.get(askId)
+    if (awaiting !== undefined) {
+      if (awaiting.requestId !== requestId) return
+      this.peerDecisions.delete(askId)
+    }
+    const ask = this.store.get(askId)
+    const pending = this.pending.get(askId)
+    if (ask === undefined || pending === undefined) return
     try {
       this.store.set({ ...ask, state: 'answered', settledAt: Date.now(), answeredBy: { requestId, payloadHash } })
     } catch (error) {
-      throw new RemoteError('peer/unavailable', 'unable to persist peer answer', { reason: 'ask-write-failed' }, { cause: error })
+      if (!surfaceFailure) this.store.available = false
+      this.ctx.logger.warn('peer-api: ask journal disabled after answer write failed: %s', String(error))
+      if (surfaceFailure) {
+        throw new RemoteError('peer/unavailable', 'unable to persist peer answer', { reason: 'ask-write-failed' }, { cause: error })
+      }
+      return
     }
     this.pending.delete(askId)
-    pending.accept(normalized)
+    pending.accept(answer)
     this.notify(ask.sessionId)
-    return { accepted: true, settled: true, replayed: false, payloadHash, instanceId: ask.instanceId }
+    try {
+      this.ctx.emit('peer/answer', {
+        sessionId: ask.sessionId,
+        askId,
+        device: participant?.device ?? participant?.name ?? ask.device,
+        choice: answerChoiceText(answer),
+      })
+    } catch (error) {
+      this.ctx.logger.warn('peer-api: peer answer notice failed: %s', String(error))
+    }
   }
 
   private raceApproval(
@@ -430,6 +510,11 @@ export class PeerAskRegistry {
       return local
     }
     const expire = (reason: 'park-timeout' | 'generation-ended' | 'local-cancelled'): boolean => {
+      const awaiting = this.peerDecisions.get(askId)
+      if (awaiting !== undefined) {
+        clearTimeout(awaiting.timer)
+        this.peerDecisions.delete(askId)
+      }
       if (!this.pending.delete(askId)) return false
       try {
         this.store.set({ ...ask, state: reason === 'local-cancelled' ? 'cancelled' : 'expired', settledAt: Date.now(), settlementReason: reason })
@@ -465,7 +550,15 @@ export class PeerAskRegistry {
       // Resolve through the same ownership check as peer settlement; Promise.race
       // with separately chained answers can otherwise acknowledge a losing peer.
       if (!this.disposed && !this.pending.has(askId) && signal?.aborted !== true) return
-      this.retire(ask, result.ok && result.value !== 'cancelled' && result.value !== 'unavailable')
+      if (!this.pending.has(askId)) return
+      const answered = result.ok && result.value !== 'cancelled' && result.value !== 'unavailable'
+      // A local answer that raced a held peer decision wins the priority window.
+      const awaiting = this.peerDecisions.get(askId)
+      if (awaiting !== undefined) {
+        clearTimeout(awaiting.timer)
+        this.peerDecisions.delete(askId)
+      }
+      this.retire(ask, answered, answered && result.ok ? localChoiceText(result.value, descriptor) : undefined)
       if (result.ok) settled.resolve(result.value)
       else settled.reject(result.error)
     })
@@ -619,11 +712,12 @@ export class PeerAskRegistry {
     return cancelled
   }
 
-  private retire(ask: StoredAsk, answered: boolean): boolean {
+  private retire(ask: StoredAsk, answered: boolean, choice?: string): boolean {
     if (!this.pending.delete(ask.askId)) return false
     try {
       this.store.set({ ...ask, state: answered ? 'answered' : 'cancelled', settledAt: Date.now(),
-        settlementReason: answered ? 'local-answer' : 'local-cancelled' })
+        settlementReason: answered ? 'local-answer' : 'local-cancelled',
+        ...(answered && choice !== undefined ? { localAnswer: { choice } } : {}) })
     } catch (error) {
       this.store.available = false
       this.ctx.logger.warn('peer-api: ask journal disabled after local settlement write failed: %s', String(error))
@@ -743,6 +837,23 @@ function childDescriptorOf(session: Session): { label?: string; depth?: number }
 
 function belongsTo(ask: StoredAsk, resolved: ResolvedPeerPairing): boolean {
   return ask.sessionId === resolved.sessionId && ask.alias === resolved.pairing.alias && ask.device === resolved.pairing.peer
+}
+
+function answerChoiceText(answer: PeerAnswer): string {
+  if (answer.kind === 'approval') return answer.outcome
+  return answer.answer.answers.flatMap((item) => {
+    const selected = [...item.selected]
+    if (item.custom !== undefined && item.custom !== '') selected.push(item.custom)
+    return selected.length === 0 ? [] : [selected.join(', ')]
+  }).join('; ') || 'no selection'
+}
+
+function localChoiceText(value: unknown, descriptor: AskDescriptor): string | undefined {
+  if (descriptor.kind === 'approval') {
+    return typeof value === 'string' ? value : undefined
+  }
+  if (typeof value !== 'object' || value === null || !('answers' in value)) return undefined
+  return answerChoiceText({ kind: 'question', answer: value as AskUserQuestionAnswer })
 }
 
 function conflict(askId: PeerAskId, reason: 'ask-already-settled' | 'ask-expired' | 'request-id-reuse' | 'stale-generation'): RemoteError<'peer/conflict'> {

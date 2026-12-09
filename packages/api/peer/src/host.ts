@@ -438,6 +438,11 @@ export interface Config {
   readonly askRecordMaxBytes?: number
   /** Milliseconds a worker ask may stay parked before it expires; must be a positive bounded value. */
   readonly askParkTimeoutMs?: number
+  /**
+   * Grace after a peer answer during which the target device's own user can
+   * still override it before the waiting tool runs. Defaults to 2000 ms.
+   */
+  readonly userPriorityMs?: number
   /** Maximum milliseconds one `peer.waitQuiescent` may poll. */
   readonly waitQuiescentMaxMs?: number
   /** Poll interval in milliseconds for `peer.waitQuiescent`. */
@@ -561,7 +566,13 @@ interface SessionFacts {
   readonly projections: Readonly<Record<string, unknown>> | undefined
 }
 
-const askDefaults = { askLimit: 256, askMaxBytes: 1_048_576, askRecordMaxBytes: 16_384, askParkTimeoutMs: 4 * 60 * 60 * 1000 }
+const askDefaults = {
+  askLimit: 256,
+  askMaxBytes: 1_048_576,
+  askRecordMaxBytes: 16_384,
+  askParkTimeoutMs: 4 * 60 * 60 * 1000,
+  userPriorityMs: 2_000,
+}
 const waitDefaults = { waitQuiescentMaxMs: 10_000, waitQuiescentPollMs: 100 }
 const maxTimerDelayMs = 2_147_483_647
 
@@ -578,6 +589,7 @@ export class PeerService extends TypertRemoteService {
     askMaxBytes: z.number().step(1).min(1).default(askDefaults.askMaxBytes),
     askRecordMaxBytes: z.number().step(1).min(1).default(askDefaults.askRecordMaxBytes),
     askParkTimeoutMs: z.number().step(1).min(1).max(maxTimerDelayMs).default(askDefaults.askParkTimeoutMs),
+    userPriorityMs: z.number().step(1).min(0).max(maxTimerDelayMs).default(askDefaults.userPriorityMs),
     waitQuiescentMaxMs: z.number().step(1).min(1).max(maxTimerDelayMs).default(waitDefaults.waitQuiescentMaxMs),
     waitQuiescentPollMs: z.number().step(1).min(1).max(maxTimerDelayMs).default(waitDefaults.waitQuiescentPollMs),
     followQueueMaxItems: z.number().step(1).min(1).default(followDefaults.followQueueMaxItems),
@@ -687,6 +699,7 @@ export class PeerService extends TypertRemoteService {
       askMaxBytes: config.askMaxBytes ?? askDefaults.askMaxBytes,
       askRecordMaxBytes: config.askRecordMaxBytes ?? askDefaults.askRecordMaxBytes,
       askParkTimeoutMs: config.askParkTimeoutMs ?? askDefaults.askParkTimeoutMs,
+      userPriorityMs: config.userPriorityMs ?? askDefaults.userPriorityMs,
       waitQuiescentMaxMs: config.waitQuiescentMaxMs ?? waitDefaults.waitQuiescentMaxMs,
       waitQuiescentPollMs: config.waitQuiescentPollMs ?? waitDefaults.waitQuiescentPollMs,
       followQueueMaxItems: config.followQueueMaxItems ?? followDefaults.followQueueMaxItems,
@@ -790,6 +803,7 @@ export class PeerService extends TypertRemoteService {
       path: this.resolved.asksPath, maxCount: this.resolved.askLimit, maxBytes: this.resolved.askMaxBytes,
       maxRecordBytes: this.resolved.askRecordMaxBytes, maxRequestIdLength: this.resolved.requestIdMaxLength, instanceId: this.instanceId,
       parkTimeoutMs: this.resolved.askParkTimeoutMs,
+      userPriorityMs: this.resolved.userPriorityMs,
     })
     this.registry.install()
     // Native remote execution (Mode A) is a separate host surface that rides

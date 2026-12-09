@@ -776,7 +776,13 @@ export class SessionCommandController {
               }
             }
             agent.steer(message)
-          } else agent.followup(message)
+          } else {
+            agent.followup(message)
+            // A human send outranks a peer prompt already waiting for the
+            // next turn. followup() woke the driver if needed; the synchronous
+            // reorder lands before the driver's microtask can claim the batch.
+            if (request.participant === undefined) promoteLocalPrompt(agent, message)
+          }
         }
         binding.commit()
       } catch (error) {
@@ -2430,4 +2436,22 @@ function resolvePromptFileReceipts(
     return attachment
   })
   return { content: resolved, receiptIds: [...receiptIds] }
+}
+
+/**
+ * Move a just-admitted local human prompt ahead of peer prompts already queued
+ * for the next turn. Only a queue where an EARLIER peer message exists is
+ * reordered, so ordinary local sends keep their append behavior.
+ */
+function promoteLocalPrompt(agent: Agent, message: UserMessage): void {
+  const pending = agent.inbox.nextTurn
+  const index = pending.findIndex(candidate => candidate.id === message.id)
+  if (index <= 0) return
+  const earlierPeer = pending.slice(0, index).some((candidate) => {
+    const source = candidate.source as { readonly participant?: { readonly kind?: string } }
+    return source.participant?.kind === 'peer'
+  })
+  if (!earlierPeer) return
+  agent.inbox.splice('next-turn', index, 1, [])
+  agent.inbox.prepend('next-turn', message)
 }

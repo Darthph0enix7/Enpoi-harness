@@ -46,7 +46,7 @@ export interface PeerSettlement {
 
 /** One interim notice delivered while an engagement is open. */
 export interface PeerEngagementNotice {
-  readonly kind: 'steered' | 'interrupted'
+  readonly kind: 'steered' | 'interrupted' | 'ask-answered'
   readonly turn?: number
   readonly detail?: string
 }

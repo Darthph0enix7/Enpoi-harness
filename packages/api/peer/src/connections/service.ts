@@ -37,6 +37,8 @@ import { PairStore, type PairView } from './store.ts'
 import { defaultConnectionsDir, defaultIdentityPath } from './identity.ts'
 import { prepareSealedRequest, isSealedRequest } from './transport.ts'
 import { DeviceTransport } from './device-transport.ts'
+import { PeerClient } from '../client.ts'
+import type { PeerSessionEntry } from '../types.ts'
 import { ConnectionsSyncEngine, type SyncBundles, type SyncCredentials, type SyncSettings } from './sync/engine.ts'
 import { assessCompat, localCompatDescriptor, normalizeCompatDescriptor } from './sync/formats.ts'
 import type {
@@ -549,6 +551,63 @@ export class ConnectionsService extends TypertRemoteService {
    * The sender's new list is stored before the pushes start, so a peer that is
    * unreachable simply keeps the previous list until the next change.
    */
+  /**
+   * Owner-only proxy for one paired device's own Session discovery. The browser
+   * cannot dial a peer directly; this route reads through the stored pair
+   * credentials and returns the same compact rows `peer.sessions` serves, so
+   * Connections can show a device's sessions without exposing secrets.
+   * @param request - paired device id and optional query/cursor/limit.
+   * @returns the peer's device name, access policy, and one page of sessions.
+   */
+  @Remote('peerSessions')
+  async peerSessions(request: {
+    readonly deviceId: string
+    readonly query?: string
+    readonly cursor?: string
+    readonly limit?: number
+  }): Promise<{
+    readonly device: string
+    readonly access: string
+    readonly sessions: readonly PeerSessionEntry[]
+    readonly nextCursor?: string
+  }> {
+    this.requireOwner()
+    if (typeof request?.deviceId !== 'string' || request.deviceId === '') {
+      throw new RemoteError('gateway/bad-request', 'peerSessions requires a deviceId', {})
+    }
+    const pair = this.store.listPairs().find(candidate => candidate.deviceId === request.deviceId)
+    if (pair === undefined) throw new RemoteError('gateway/bad-request', 'no such paired device', {})
+    const secret = this.store.secretFor(pair.deviceId)
+    const endpoint = pair.endpoints[0]?.url
+    if (secret === undefined || endpoint === undefined) {
+      throw new RemoteError('gateway/bad-request', 'this pairing has no transport credentials yet', {})
+    }
+    const identity = this.store.identity()
+    const client = new PeerClient({
+      endpoint,
+      endpoints: pair.endpoints.slice(1).map(entry => entry.url),
+      device: identity.name,
+      outboundToken: secret.outboundToken,
+      seal: { pairId: identity.deviceId, sealKey: secret.sealKey },
+    })
+    try {
+      const value = await client.sessions({
+        alias: secret.alias as never,
+        ...(request.query === undefined ? {} : { query: request.query }),
+        ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
+        ...(request.limit === undefined ? {} : { limit: request.limit }),
+      })
+      return value
+    } catch (error) {
+      throw new RemoteError(
+        'peer/target-unreachable',
+        error instanceof Error ? error.message : String(error),
+        { endpoint },
+        { cause: error },
+      )
+    }
+  }
+
   @Remote('advertise')
   async advertise(request: { endpoints: readonly ConnectionEndpoint[] }): Promise<{ updated: number }> {
     this.assertRemoteAllowed()
@@ -592,6 +651,13 @@ export class ConnectionsService extends TypertRemoteService {
   /** Peer gate: `sync.resolve` — one shared conflict decision. */
   serveSyncResolve(callerDeviceId: string, resolution: SyncResolution): Promise<SyncResolveValue> {
     return this.sync.serveResolve(callerDeviceId, resolution)
+  }
+
+  /** Refuse a method that reads or writes device credentials to non-owner peers. */
+  private requireOwner(): void {
+    if (this.ctx.invocation?.peer.principal.kind !== 'owner') {
+      throw new RemoteError('peer/forbidden', 'only the owner device may proxy peer sessions', { reason: 'owner-only' })
+    }
   }
 
   private async notifyEndpoints(view: PairView, _sealKey: string): Promise<boolean> {

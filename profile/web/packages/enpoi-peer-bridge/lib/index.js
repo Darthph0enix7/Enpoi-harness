@@ -215,6 +215,7 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
+  options;
   endpoint;
   endpoints;
   headers;
@@ -4493,6 +4494,13 @@ async function runAskInner(ctx, options) {
       if (record2.decision !== void 0 || record2.relay !== void 0) continue;
       record2.withdrawn = true;
       record2.note = "settled elsewhere first (another device answered) \u2014 local card dismissed";
+      options.onEngagement?.({
+        type: "notice",
+        notice: {
+          kind: "ask-answered",
+          detail: "the target operator answered the pending ask first"
+        }
+      });
       record2.card.abort(new Error("remote ask settled before the local answer"));
     }
   };

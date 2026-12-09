@@ -657,7 +657,8 @@ export class TypertGatewayService extends Service implements TypertGateway {
         // Session open: the pending set is authoritative and already filtered.
         for (const pending of this.pendingRemoteEvents.values()) {
           if (client.deliveries.has(pending.id)) continue
-          if (!this.mayDeliverAsk(client, pending.frame.agentId)) continue
+          if (!this.isGlobalAskEvent(pending.frame.event)
+            && !this.mayDeliverAsk(client, pending.frame.agentId)) continue
           if (this.remoteEventReplayMaxAgeMs > 0
             && Date.now() - pending.since > this.remoteEventReplayMaxAgeMs) {
             this.cancelRemoteEvent(pending, new Error('typert gateway: pending Remote event expired before a Client could answer it'))
@@ -740,7 +741,8 @@ export class TypertGatewayService extends Service implements TypertGateway {
       for (const pending of this.pendingRemoteEvents.values()) {
         // Self-healing replay: a crash-tail ask older than the sane window is
         // cancelled rather than re-offered to every connecting Client.
-        if (!this.mayDeliverAsk(client, pending.frame.agentId)) continue
+        if (!this.isGlobalAskEvent(pending.frame.event)
+          && !this.mayDeliverAsk(client, pending.frame.agentId)) continue
         if (this.remoteEventReplayMaxAgeMs > 0
           && Date.now() - pending.since > this.remoteEventReplayMaxAgeMs) {
           this.cancelRemoteEvent(
@@ -857,7 +859,9 @@ export class TypertGatewayService extends Service implements TypertGateway {
       if ([...signals].some(signal => signal.aborted)) abort()
       else {
         for (const client of this.remoteEventClients.values()) {
-          if (client.answers && this.mayDeliverAsk(client, source.context.agentId)) this.deliverRemoteEvent(pending, client)
+          if (client.answers
+            && (this.isGlobalAskEvent(source.event)
+              || this.mayDeliverAsk(client, source.context.agentId))) this.deliverRemoteEvent(pending, client)
         }
         this.broadcastAskBadge()
       }
@@ -876,6 +880,17 @@ export class TypertGatewayService extends Service implements TypertGateway {
     const subscriptions = client.subscriptions
     if (subscriptions === undefined) return true
     return subscriptions.all || subscriptions.sessions.has(agentId)
+  }
+
+  /**
+   * Approval and question waterfalls reach every owner Client, not only the
+   * one showing that Session: the ask card is global (`shell.overlay`) when
+   * the receiving window has another Session open or none at all. First
+   * answer still wins through the shared waterfall; per-session scoping here
+   * would make a window with a different Session silently miss the ask.
+   */
+  private isGlobalAskEvent(event: string): boolean {
+    return event === 'approval/request' || event === 'user-questions/request'
   }
 
   /** Number of pending ask-shaped waterfalls awaiting an answer. */

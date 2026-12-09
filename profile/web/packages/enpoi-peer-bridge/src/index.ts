@@ -2592,6 +2592,16 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
       if (record.decision !== undefined || record.relay !== undefined) continue
       record.withdrawn = true
       record.note = 'settled elsewhere first (another device answered) — local card dismissed'
+      // The target operator answering their own card is the common case. A
+      // later answer from us then conflicts with their choice; this notice is
+      // the interim engagement update the caller agent sees now.
+      options.onEngagement?.({
+        type: 'notice',
+        notice: {
+          kind: 'ask-answered',
+          detail: 'the target operator answered the pending ask first',
+        },
+      })
       record.card.abort(new Error('remote ask settled before the local answer'))
     }
   }

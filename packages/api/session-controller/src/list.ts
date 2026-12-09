@@ -60,9 +60,12 @@ interface ListOrderRow {
   readonly updatedAt: number
 }
 
+const SESSION_LIST_PEER_PARTICIPANT_LIMIT = 8
+
 const sessionListMetadataSchema: z.ZodType<SessionListMetadata> = z.object({
   blank: z.boolean(),
   lastPromptAt: z.number().nullable(),
+  peerParticipants: z.array(z.string()).max(SESSION_LIST_PEER_PARTICIPANT_LIMIT).optional(),
 })
 
 /**
@@ -79,9 +82,24 @@ export function applySessionListMetadata(
   const lastPromptAt = event.type === 'user/message' && event.data.source.kind === 'user'
     ? event.time
     : state.lastPromptAt
+  const peerParticipants = appendPeerParticipant(state.peerParticipants, event)
   return blank === state.blank && lastPromptAt === state.lastPromptAt
+    && peerParticipants === state.peerParticipants
     ? state
-    : { blank, lastPromptAt }
+    : { blank, lastPromptAt, ...(peerParticipants === undefined ? {} : { peerParticipants }) }
+}
+
+/** Record one peer device when an attributed prompt first names it. */
+function appendPeerParticipant(
+  current: readonly string[] | undefined,
+  event: SessionEvent,
+): readonly string[] | undefined {
+  if (event.type !== 'user/message' || event.data.source.kind !== 'user') return current
+  const participant = event.data.source.participant
+  if (participant?.kind !== 'peer') return current
+  const device = participant.device ?? participant.name
+  if (current?.includes(device) === true) return current
+  return [...current ?? [], device].slice(0, SESSION_LIST_PEER_PARTICIPANT_LIMIT)
 }
 
 const imageLimitsSchema = z.object({
@@ -192,6 +210,7 @@ export class ApiSessionList {
       formatStatus: 'current',
       running: this.ctx.agents.get(session.id)?.status === 'running',
       blank: metadata.blank,
+      ...(metadata.peerParticipants === undefined ? {} : { peerParticipants: metadata.peerParticipants }),
       ...listFields(session.header),
       ...(projections === undefined ? {} : { projections }),
     }
@@ -407,6 +426,7 @@ export class ApiSessionList {
       running: false,
       // A large, metadata-less, or inaccessible cache miss remains unknown and visible.
       blank: metadata?.blank ?? false,
+      ...(metadata?.peerParticipants === undefined ? {} : { peerParticipants: metadata.peerParticipants }),
       ...listFields(header),
       ...(projections === undefined ? {} : { projections }),
     }

@@ -213,7 +213,7 @@ export function copyAskQuestions(value: unknown, maxUnits: number): readonly Ask
   })
 }
 
-function readOrigin(value: unknown): { kind: 'child' | 'plan', sessionId: string, callId?: string, label?: string, depth?: number } {
+function readOrigin(value: unknown): { kind: 'child' | 'plan'; sessionId: string; callId?: string; label?: string; depth?: number } {
   const record = object(value)
   if (record.kind !== 'child' && record.kind !== 'plan') throw malformed()
   const sessionId = text(record.sessionId)
@@ -249,6 +249,12 @@ function readAsk(value: unknown): StoredAsk {
     || (state === 'answered' && (answered === undefined ? settlementReason !== 'local-answer' : settlementReason !== undefined))) {
     throw malformed()
   }
+  const localAnswer = r.localAnswer === undefined
+    ? undefined
+    : (() => {
+      const answer = object(r.localAnswer)
+      return { choice: text(answer.choice) }
+    })()
   const origin = r.origin === undefined ? undefined : readOrigin(r.origin)
   const fence = r.fence === undefined ? undefined : Number(r.fence)
   if (fence !== undefined && (!Number.isSafeInteger(fence) || fence <= 0)) throw malformed()
@@ -264,6 +270,7 @@ function readAsk(value: unknown): StoredAsk {
     ...(answered === undefined ? {} : { answeredBy: {
       requestId: brandString<PeerRequestId>(text(answered.requestId)), payloadHash: text(answered.payloadHash),
     } }),
+    ...(localAnswer === undefined ? {} : { localAnswer }),
     ...(r.jobId === undefined ? {} : { jobId: text(r.jobId) }),
     ...(fence === undefined ? {} : { fence }),
     ...(origin === undefined ? {} : { origin }),

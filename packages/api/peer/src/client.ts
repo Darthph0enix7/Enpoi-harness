@@ -41,6 +41,8 @@ import type {
   PeerPromptValue,
   PeerReadyRequest,
   PeerReadyValue,
+  PeerSessionsRequest,
+  PeerSessionsValue,
   PeerReceiptRequest,
   PeerReceiptValue,
   PeerAnswerRequest,
@@ -250,6 +252,15 @@ export class PeerClient {
   /** List the pairings the host exposes, optionally narrowed to one resolved target. */
   list(request: PeerListRequest = {}): Promise<PeerListValue> {
     return this.rpc('list', request)
+  }
+
+  /**
+   * List the Sessions one alias may discover on the target host.
+   * @param request - alias plus optional query, cursor, and page limit.
+   * @returns one policy-scoped page of Session rows.
+   */
+  sessions(request: PeerSessionsRequest): Promise<PeerSessionsValue> {
+    return this.rpc('sessions', request)
   }
 
   /**

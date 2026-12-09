@@ -32,7 +32,7 @@ function fakeAgent(id: string, parentSession?: string): Agent {
   return { id: id as SessionId, session } as unknown as Agent
 }
 
-function harness(sessionIds: readonly string[]): {
+function harness(sessionIds: readonly string[], userPriorityMs?: number): {
   ctx: Context
   registry: PeerAskRegistry
   store: PeerPairingsStore
@@ -75,6 +75,7 @@ function harness(sessionIds: readonly string[]): {
   const store = new PeerPairingsStore(pairingsPath, join(root, 'peer-state.json'))
   const registry = new PeerAskRegistry(ctx, store, {
     path: join(root, 'peer-asks.json'), instanceId: 'test', maxCount: 16, maxBytes: 8192, maxRecordBytes: 4096, maxRequestIdLength: 256,
+    ...(userPriorityMs === undefined ? {} : { userPriorityMs }),
   })
   registry.install()
   return { ctx, registry, store, agents }
@@ -215,5 +216,40 @@ describe('ask registry race', () => {
     expect(registry.pendingFor('root' as SessionId)).toHaveLength(1)
     registry.answer(resolved, askId, { kind: 'question', answer: { answers: [{ id: 'q1', selected: ['yes'] }] } }, 'question' as never)
     await expect(pending).resolves.toEqual({ answers: [{ id: 'q1', selected: ['yes'] }] })
+  })
+
+  it('lets a user answer inside the priority window override a peer decision', async () => {
+    const { ctx, registry, store, agents } = harness(['root'], 60)
+    const agent = fakeAgent('root')
+    agents.set(agent.id, agent)
+    const gate = Promise.withResolvers<ApprovalOutcome>()
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      approvalRequest(agent),
+      () => gate.promise,
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    const askId = registry.pendingFor('root' as SessionId)[0]!.askId
+    const resolved = store.exposed('root' as SessionId)!
+    registry.answer(resolved, askId, { kind: 'approval', outcome: 'allowed-once' }, 'peer' as never)
+    gate.resolve('rejected')
+    await expect(pending).resolves.toBe('rejected')
+    expect(registry.pendingFor('root' as SessionId)).toHaveLength(0)
+    expect(registry.list(resolved).find(ask => ask.askId === askId)).toMatchObject({
+      state: 'answered', settlementReason: 'local-answer', localAnswer: { choice: 'rejected' },
+    })
+    // A late peer answer reports exactly what the user chose.
+    try {
+      registry.answer(resolved, askId, { kind: 'approval', outcome: 'allowed-once' }, 'late' as never)
+      throw new Error('expected the late peer answer to conflict')
+    } catch (error) {
+      expect(error).toMatchObject({
+        code: 'peer/conflict',
+        details: { reason: 'answered-by-user', choice: 'rejected' },
+      })
+      expect((error as Error).message).toContain('answered by user on serverlocal: rejected')
+    }
   })
 })

@@ -364,6 +364,9 @@ async function setup(options: {
     bindingsPath,
     receiptsPath: options.receiptsPath ?? join(root, 'peer-receipts.json'),
     watchdogMs: options.watchdogMs ?? 60_000,
+    // Most host tests exercise immediate settlement; the priority window has
+    // its own focused coverage.
+    userPriorityMs: 0,
     ...(options.modelsLimit === undefined ? {} : { modelsLimit: options.modelsLimit }),
     ...(options.modelsLimitMax === undefined ? {} : { modelsLimitMax: options.modelsLimitMax }),
     ...(options.harnessVersion === undefined ? {} : { harnessVersion: options.harnessVersion }),

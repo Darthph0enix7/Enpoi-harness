@@ -249,6 +249,12 @@ export type PeerAskRecord = PeerPendingAsk & {
   readonly settledAt?: number
   readonly settlementReason?: 'host-restarted' | 'local-answer' | 'local-cancelled' | 'park-timeout' | 'generation-ended'
   readonly answeredBy?: { readonly requestId: PeerRequestId; readonly payloadHash: string }
+  /**
+   * Human-readable choice when the target device's own UI answered first.
+   * Present with `settlementReason: 'local-answer'` so a losing peer answer
+   * can report exactly what the operator chose instead.
+   */
+  readonly localAnswer?: { readonly choice: string }
 }
 
 /** `peer.asks` selects the alias's current session or one of its retained bindings. */
@@ -608,6 +614,22 @@ export interface PeerToolGroupSelection {
   readonly attach?: readonly string[]
   /** Attached groups to detach before the first turn. */
   readonly detach?: readonly string[]
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /**
+     * A peer answer committed on this host after the priority window; carries
+     * the display facts the browser toast needs.
+     * @mode emit
+     */
+    'peer/answer'(payload: {
+      readonly sessionId: SessionId
+      readonly askId: string
+      readonly device: string
+      readonly choice: string
+    }): void
+  }
 }
 
 /** `peer.create` request: bind a fresh or explicitly adopted session to a pairing alias. */
@@ -1855,7 +1877,14 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
      * An answer raced another participant's settled answer, a switch hit a busy
      * session, or a request id was reused with a different payload.
      */
-    'peer/conflict': { readonly askId?: string; readonly reason?: string; readonly latch?: string }
+    'peer/conflict': {
+      readonly askId?: string
+      readonly reason?: string
+      readonly latch?: string
+      /** Device whose user answered first, and their selected choice. */
+      readonly device?: string
+      readonly choice?: string
+    }
     /** A follow generation cannot prove durable contiguity; repair with `peer.page`. */
     'peer/gap': { readonly expectedSeq?: number; readonly observedSeq?: number; readonly gap?: PeerFollowGapFrame }
     /** The pairing's configured emergency hop ceiling refused the prompt. */

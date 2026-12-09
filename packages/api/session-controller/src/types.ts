@@ -270,6 +270,8 @@ export interface SessionSummary {
   /** Display title of {@link workspaceId}, when that Workspace is registered. */
   readonly workspaceTitle?: string
   readonly agentPreset?: string
+  /** Peer devices whose agents prompted this Session, for the sidebar badge. */
+  readonly peerParticipants?: readonly string[]
   readonly projections?: SessionProjectionHints
 }
 

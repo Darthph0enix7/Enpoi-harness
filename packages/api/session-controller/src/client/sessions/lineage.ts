@@ -35,6 +35,8 @@ export interface SessionListEntry {
   /** Format classification supplied by the Host list. */
   formatStatus?: SessionSummary['formatStatus']
   cwd?: string
+  /** Peer devices whose agents prompted this Session; drives the row badge. */
+  peerParticipants?: readonly string[]
   /**
    * The row's summary projection values, never the full projection set; see
    * `TitledSessionSummary.projectionValues`.

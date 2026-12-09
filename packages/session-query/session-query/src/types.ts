@@ -33,6 +33,12 @@ export interface SessionListMetadata {
   readonly blank: boolean
   /** Latest human-authored prompt time in the folded prefix. */
   readonly lastPromptAt: number | null
+  /**
+   * Distinct peer devices whose agents contributed an attributed prompt in
+   * the folded prefix, in first-seen order and bounded by the producer.
+   * Absent for a Session only a local human has driven.
+   */
+  readonly peerParticipants?: readonly string[] | undefined
 }
 
 /** Whether an event is current model context, replaced context, or raw-log-only. */
