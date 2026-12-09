@@ -2240,8 +2240,8 @@ ${lines.join("\n")}` }];
           cpus: { type: "number" },
           memoryBytes: { type: "number" },
           uptimeSeconds: { type: "number" },
-          pathTools: { type: "object", additionalProperties: { oneOf: [{ type: "string" }, { type: "boolean" }] } },
-          packageManagers: { type: "object", additionalProperties: { oneOf: [{ type: "string" }, { type: "boolean" }] } },
+          pathTools: { type: "object", additionalProperties: true },
+          packageManagers: { type: "object", additionalProperties: true },
           error: ERROR_SCHEMA
         },
         required: ["ok"]

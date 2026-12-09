@@ -183,6 +183,11 @@ createServer((req, res) => {
       ] } }
       else if (toolCount === 1) call = { name: 'read', args: { file_path: 'readme.txt' } }
     }
+    else if (currentUser.includes('<goal_round>')) {
+      // A round that ends without a tool call is treated as no progress and
+      // pauses the goal, so every unattended round must do concrete work.
+      if (toolCount === 0) call = { name: 'bash', args: { description: 'goal round progress', command: 'printf x >> goal-progress.txt' } }
+    }
     else if (currentUser.includes('RUN_GOAL')) {
       if (toolCount === 0 && !currentUser.includes('<goal_round>')) {
         call = { name: 'create_goal', args: { objective: 'W11 headless goal fixture', max_goal_rounds: 10 } }
