@@ -46,7 +46,7 @@ const GLOBAL_ACTIONS = [
   'session/control', 'session/list', 'session/modelCatalog', 'pluginEvents/follow',
   'productAnalytics/enabled', 'productAnalytics/report', 'productAnalytics/watchPolicy',
   'speech/cancelPreparation', 'speech/catalog', 'speech/follow', 'speech/prepare', 'speech/transcribe',
-  'workspace/follow',
+  'workspace/follow', 'workspace/list',
 ] as const
 /** Session reads the served page's startup and render paths need; see {@link GLOBAL_ACTIONS}. */
 const SESSION_READS = [
@@ -401,8 +401,8 @@ describe('share reader access policy', () => {
         'session/rename'].sort() },
       // A revoked fork stays readable, so the page states it as read-only rather than unknown.
       { resource: session('revoked-child'), actions: [...reads].sort() },
-      { resource: workspace('shared-ws'), actions: ['workspace/follow'] },
-      { resource: workspace('child-ws'), actions: ['workspace/follow'] },
+      { resource: workspace('shared-ws'), actions: ['workspace/follow', 'workspace/list'] },
+      { resource: workspace('child-ws'), actions: ['workspace/follow', 'workspace/list'] },
     ])
     // Another reader of the same share holds its own forks, not this reader's.
     expect(grants(shareViewerPrincipal('share', other)).map(grant => grant.resource)).toEqual([

@@ -343,6 +343,30 @@ jobs:
           grep -q 'dsh web: http://127.0.0.1:' "$SCRATCH/web.log"
           grep -q '"status":200' "$SCRATCH/web.log"
 
+          echo "smoke: a real browser boots the client past 'Loading plugins…'"
+          # HTTP 200 alone shipped two releases whose client never left the
+          # boot page; the gate now requires the app to mount in Chrome. The
+          # login token is single-use, so this is a second, --no-open server.
+          node "$ROOT/apps/cli/lib/bin.js" web --port 0 --no-open > "$SCRATCH/web-boot.log" 2>&1 &
+          boot_pid=$!
+          deadline=$((SECONDS + 180))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            if grep -q 'dsh web: http://127.0.0.1:' "$SCRATCH/web-boot.log"; then break; fi
+            sleep 1
+          done
+          boot_url="$(grep -o 'dsh web: http://127.0.0.1:[0-9]*/?token=[A-Za-z0-9_-]*' "$SCRATCH/web-boot.log" | head -1 | sed 's/^dsh web: //')"
+          boot_ok=1
+          if [ -n "$boot_url" ]; then
+            boot_ok=0
+            node "$GITHUB_WORKSPACE/scripts/smoke-web-boot.mjs" "$boot_url" 120000 || boot_ok=$?
+          fi
+          if kill -0 "$boot_pid" 2>/dev/null; then
+            kill -TERM "$boot_pid" 2>/dev/null || true
+          fi
+          wait "$boot_pid" 2>/dev/null || true
+          if [ "$boot_ok" -ne 0 ]; then cat "$SCRATCH/web-boot.log"; fi
+          test "$boot_ok" -eq 0
+
       - name: Pack artifact
         id: pack
         shell: bash

@@ -480,10 +480,21 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
         label: wt(label),
         icon: { key: shared ? 'workspace.export' : 'workspace.add' },
         run: () => {
-          const remote = (ctx as unknown as {
-            remote?: { peerShare?: { set?: (request: { sessionId: string; shared: boolean }) => Promise<unknown> } }
-          }).remote
-          void remote?.peerShare?.set?.({ sessionId, shared }).catch(() => {})
+          // Host HTTP seam, not a typed client namespace: mounting the peer
+          // Remote into the client assembly recursed at boot (2.4 and 2.24).
+          const base = typeof document === 'undefined' ? 'http://localhost/' : document.baseURI
+          void fetch(new URL('api/peerShare/set', base), {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              type: 'client-request',
+              rpcId: globalThis.crypto.randomUUID(),
+              method: 'peerShare/set',
+              payload: { args: { request: { sessionId, shared } } },
+            }),
+          }).catch(() => {})
         },
       }],
     }), `ui-workspace: ${id} menu`)
