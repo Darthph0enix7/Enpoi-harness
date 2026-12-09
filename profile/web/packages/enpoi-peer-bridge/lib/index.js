@@ -2704,6 +2704,274 @@ function registerTools(ctx, config, deps = {}) {
     }
   });
   ctx.tools.register({
+    name: "peer_find",
+    description: [
+      "Find the remote Session your human intends on a paired device. This is peer_sessions narrowed to a",
+      "decision: search the host's visible Sessions by `query` (title, cwd, workspace, preset, session id)",
+      "and optionally `running`, then attach with peer_ask sessionId or create a fresh one with peer_create.",
+      "Access follows the pair exposure: debug/user pairs see every Session, answer-only pairs only shared",
+      "ones. Read-only."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias OR device name to search. Omit to search every paired device." },
+        alias: { type: "string", description: "Alias form of `device` (compatibility)." },
+        query: { type: "string", description: "Case-insensitive filter over title, cwd, workspace, preset, and session id." },
+        running: { type: "boolean", description: "When true, return only Sessions that are running right now." },
+        limit: { type: "number", description: "Maximum rows per device (host page limit, at most 100)." }
+      },
+      required: []
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          device: { type: "string" },
+          access: { type: "string" },
+          sessions: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                alias: { type: "string" },
+                peer: { type: "string" },
+                endpoint: { type: "string" },
+                sessionId: { type: "string" },
+                remoteSessionId: { type: "string" },
+                exposure: { type: "string" },
+                title: { type: "string" },
+                agentPreset: { type: "string" },
+                model: { type: "string" },
+                cwd: { type: "string" },
+                workspace: { type: "string" },
+                running: { type: "boolean" },
+                bound: { type: "boolean" },
+                shared: { type: "boolean" },
+                latch: { type: "string" },
+                lastActivity: { type: "string" },
+                participants: { type: "array", items: { type: "string" } },
+                summary: { type: "string" },
+                error: failureSchema()
+              },
+              required: ["alias", "peer"]
+            }
+          },
+          error: failureSchema()
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => [{ type: "text", text: renderSessions(value) }]
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow3(args);
+      const filterRaw = typeof request.device === "string" && request.device !== "" ? request.device : typeof request.alias === "string" && request.alias !== "" ? request.alias : void 0;
+      const query = typeof request.query === "string" && request.query.trim() !== "" ? request.query.trim() : void 0;
+      const runningOnly = request.running === true;
+      const limit = typeof request.limit === "number" && Number.isSafeInteger(request.limit) && request.limit > 0 ? request.limit : void 0;
+      let document;
+      try {
+        document = readPairingDocument(pairingsPath);
+      } catch (error) {
+        return { ok: false, device: "", sessions: [], error: badRequest3(errorText(error)).error };
+      }
+      const callers = callerPairings(document);
+      let dialable;
+      if (filterRaw !== void 0) {
+        try {
+          dialable = [resolveEntry(pairingsPath, filterRaw).pairing];
+        } catch (error) {
+          return { ok: false, device: document.device, sessions: [], error: badRequest3(errorText(error)).error };
+        }
+      } else {
+        dialable = callers;
+      }
+      if (dialable.length === 0) {
+        return { ok: false, device: document.device, sessions: [], error: badRequest3("no caller-role pairings in the pairing document").error };
+      }
+      const sessions = [];
+      let access;
+      for (const pairing of dialable) {
+        const base = { alias: pairing.alias, peer: pairing.peer, endpoint: pairing.endpoint, exposure: pairing.exposure ?? "" };
+        try {
+          const client = makeClient3(pairing, config, document.device, effectiveDeps);
+          const handshake = await client.handshake();
+          if (!handshake.capabilities.includes("session-discovery")) {
+            const listed = await client.list({});
+            const entry = listed.pairings.find((candidate) => candidate.alias === pairing.alias);
+            if (!runningOnly) {
+              sessions.push({
+                ...base,
+                sessionId: entry?.sessionId ?? "",
+                remoteSessionId: pairing.remoteSessionId ?? entry?.sessionId ?? "",
+                exposure: entry?.exposure ?? base.exposure,
+                bound: entry?.bound ?? false,
+                running: false,
+                shared: false,
+                participants: [],
+                ...entry?.latch === void 0 ? {} : { latch: entry.latch },
+                summary: entry?.summary ?? "the host lists no pairing under this alias"
+              });
+            }
+            continue;
+          }
+          const page = await client.sessions({
+            alias: pairing.alias,
+            ...query === void 0 ? {} : { query },
+            ...limit === void 0 ? {} : { limit }
+          });
+          if (access === void 0) access = page.access;
+          for (const entry of page.sessions) {
+            if (runningOnly && !entry.running) continue;
+            sessions.push({
+              ...base,
+              sessionId: entry.sessionId,
+              remoteSessionId: pairing.remoteSessionId ?? (entry.bound ? entry.sessionId : ""),
+              ...entry.title === void 0 ? {} : { title: entry.title },
+              ...entry.agentPreset === void 0 ? {} : { agentPreset: entry.agentPreset },
+              ...entry.model === void 0 ? {} : { model: `${entry.model.provider}/${entry.model.model}${entry.model.chain === void 0 ? "" : ` (${entry.model.chain})`}` },
+              ...entry.cwd === void 0 ? {} : { cwd: entry.cwd },
+              ...entry.workspaceTitle === void 0 && entry.workspaceId === void 0 ? {} : { workspace: entry.workspaceTitle ?? entry.workspaceId },
+              running: entry.running,
+              bound: entry.bound,
+              shared: entry.shared,
+              ...entry.latch === void 0 ? {} : { latch: entry.latch },
+              lastActivity: new Date(entry.lastActivity).toISOString(),
+              participants: entry.participants.map((participant) => participant.name === void 0 ? participant.kind : `${participant.kind}:${participant.name}${participant.device === void 0 ? "" : `@${participant.device}`}`),
+              summary: `${entry.running ? "running" : entry.latch ?? "idle"}${entry.shared ? " \xB7 shared" : ""}${entry.bound ? " \xB7 bound" : ""}`
+            });
+          }
+        } catch (error) {
+          sessions.push({
+            ...base,
+            sessionId: "",
+            remoteSessionId: pairing.remoteSessionId ?? "",
+            running: false,
+            shared: false,
+            participants: [],
+            bound: false,
+            summary: "",
+            error: failureFrom3(error, pairing.endpoint).error
+          });
+        }
+      }
+      return { ok: true, device: document.device, ...access === void 0 ? {} : { access }, sessions };
+    }
+  });
+  ctx.tools.register({
+    name: "peer_create",
+    description: [
+      "Create (or adopt) a Session on a paired device as the user would, without prompting it yet. The",
+      "host assigns the Workspace from the cwd exactly like a user-created Session, titles it from the first",
+      "prompt, and lists it in the target's normal sidebar and TUI. Pass cwd/workspaceId, an agent preset,",
+      "and optionally a provider/model/chain route. Feed the returned sessionId to peer_ask."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias OR device name that exposes a create block." },
+        alias: { type: "string", description: "Alias form of `device` (compatibility)." },
+        requestId: { type: "string", description: "Idempotency key; a retry with the same payload replays the same Session." },
+        sessionId: { type: "string", description: "Adopt this existing Session instead of creating a new one (must already be bound to the alias)." },
+        workspaceId: { type: "string", description: "Existing Workspace to create the Session in." },
+        cwd: { type: "string", description: "Working directory; the host derives the Workspace from it." },
+        preset: { type: "string", description: "Agent preset to compose the Session with." },
+        provider: { type: "string", description: "Provider route to pin (with model)." },
+        model: { type: "string", description: "Model id to pin (with provider)." },
+        chain: { type: "string", description: "Model-group id the Session carries." },
+        reasoningEffort: { type: "string", description: "Reasoning effort for the pinned route." },
+        maxTotalTokens: { type: "number", description: "Token ceiling for the Session." }
+      },
+      required: []
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          alias: { type: "string" },
+          peer: { type: "string" },
+          endpoint: { type: "string" },
+          sessionId: { type: "string" },
+          created: { type: "boolean" },
+          replayed: { type: "boolean" },
+          requestId: { type: "string" },
+          note: { type: "string" },
+          error: failureSchema()
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const record2 = narrow3(value);
+        if (record2.ok !== true) {
+          const error = narrow3(record2.error);
+          return [{ type: "text", text: `peer_create failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}` }];
+        }
+        return [{
+          type: "text",
+          text: `peer_create: ${record2.created === true ? "created" : "adopted"} ${String(record2.sessionId)} on ${String(record2.alias)}${record2.replayed === true ? " (replayed)" : ""}${typeof record2.note === "string" && record2.note !== "" ? ` \u2014 ${record2.note}` : ""}`
+        }];
+      }
+    },
+    isConcurrencySafe: () => false,
+    async execute(args) {
+      const request = narrow3(args);
+      let alias;
+      try {
+        alias = requireAlias2(typeof request.device === "string" && request.device !== "" ? request.device : request.alias);
+      } catch (error) {
+        return failureFrom3(error, "");
+      }
+      const text2 = (key) => typeof request[key] === "string" && request[key] !== "" ? request[key] : void 0;
+      const requestId = text2("requestId") ?? `peer-bridge-create-${randomUUID()}`;
+      const sessionId = text2("sessionId");
+      const workspaceId = text2("workspaceId");
+      const cwd = text2("cwd");
+      const preset = text2("preset");
+      const provider = text2("provider");
+      const model = text2("model");
+      const chain = text2("chain");
+      const reasoningEffort = text2("reasoningEffort");
+      const maxTotalTokens = typeof request.maxTotalTokens === "number" && Number.isSafeInteger(request.maxTotalTokens) && request.maxTotalTokens > 0 ? request.maxTotalTokens : void 0;
+      const { pairing, document } = resolveEntry(pairingsPath, alias);
+      const client = makeClient3(pairing, config, document.device, effectiveDeps);
+      try {
+        const value = await client.create({
+          alias: pairing.alias,
+          participant: participantOf(config, document),
+          requestId,
+          ...sessionId === void 0 ? {} : { sessionId },
+          ...workspaceId === void 0 ? {} : { workspaceId },
+          ...cwd === void 0 ? {} : { cwd },
+          ...preset === void 0 ? {} : { agentPreset: preset },
+          ...provider === void 0 ? {} : { provider },
+          ...model === void 0 ? {} : { model },
+          ...chain === void 0 ? {} : { chain },
+          ...reasoningEffort === void 0 ? {} : { reasoningEffort },
+          ...maxTotalTokens === void 0 ? {} : { maxTotalTokens }
+        });
+        return {
+          ok: true,
+          alias,
+          peer: pairing.peer,
+          endpoint: pairing.endpoint,
+          sessionId: value.target.sessionId,
+          created: value.created,
+          replayed: value.replayed === true,
+          requestId,
+          note: "prompt it with peer_ask sessionId; its title, workspace, and live state follow user-session rules on the target"
+        };
+      } catch (error) {
+        return { ...failureFrom3(error, pairing.endpoint), alias, peer: pairing.peer, endpoint: pairing.endpoint, requestId };
+      }
+    }
+  });
+  ctx.tools.register({
     name: "peer_models",
     description: [
       "List the models and chains a paired peer lets you select for its sessions, with each route's",

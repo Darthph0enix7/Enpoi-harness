@@ -506,6 +506,8 @@ var init_catalog = __esm({
         members: [
           "peer_status",
           "peer_sessions",
+          "peer_find",
+          "peer_create",
           "peer_models",
           "peer_switch_model",
           "peer_ask",
@@ -20756,8 +20758,10 @@ function mount(ctx, config2, seams) {
     }
   });
   if (typeof ctx.tools.get === "function" && ctx.tools.get(TOOL_GROUPS_TOOL, scopeOf(ctx)) === void 0) {
-    process.stderr.write(`[enpoi-tool-groups] tool "${TOOL_GROUPS_TOOL}" did not register into this preset scope (two copies of @deepseek-ai/dsh-tools are loaded \u2014 run \`dsh repair\`); on-demand groups are unavailable
+    const message = `enpoi-tool-groups: tool "${TOOL_GROUPS_TOOL}" did not register into this preset scope (two copies of @deepseek-ai/dsh-tools are loaded \u2014 run \`dsh repair\`); on-demand groups are unavailable`;
+    process.stderr.write(`[${message}]
 `);
+    reportIncident(ctx, "tool-groups/mount-failed", message);
   }
   const resolved = catalog();
   const onDemand = resolved.groups.filter((group) => group.mode === "on-demand" && group.enabled).map((group) => group.id);

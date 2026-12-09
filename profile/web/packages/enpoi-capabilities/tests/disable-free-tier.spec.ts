@@ -132,7 +132,8 @@ describe('disable-free-tier boot guard', () => {
     }))
     const before = readFileSync(path, 'utf8')
     const result = run(path)
-    expect(result.status).toBe(1)
+    // A pre-start check must never block boot (5fe205edf2); it reports and continues.
+    expect(result.status).toBe(0)
     expect(result.stderr).toContain('enabled chain bad links gated free model foo-free')
     expect(readFileSync(path, 'utf8')).toBe(before)
   })
@@ -147,7 +148,8 @@ describe('disable-free-tier boot guard', () => {
       ].join('\n'),
     }))
     const result = run(path)
-    expect(result.status).toBe(1)
+    // A pre-start check must never block boot (5fe205edf2); it reports and continues.
+    expect(result.status).toBe(0)
     expect(result.stderr).toContain('enabled chain bad links gated free model foo-free')
   })
 
@@ -156,7 +158,8 @@ describe('disable-free-tier boot guard', () => {
       seat: '    provider: opencode\n    model: mimo-v2.5-free\n',
     }))
     const result = run(path)
-    expect(result.status).toBe(1)
+    // A pre-start check must never block boot (5fe205edf2); it reports and continues.
+    expect(result.status).toBe(0)
     expect(result.stderr).toContain('agent-default-model names gated free model mimo-v2.5-free')
   })
 
@@ -170,7 +173,8 @@ describe('disable-free-tier boot guard', () => {
       ].join('\n'),
     }))
     const result = run(path)
-    expect(result.status).toBe(1)
+    // A pre-start check must never block boot (5fe205edf2); it reports and continues.
+    expect(result.status).toBe(0)
     expect(result.stderr).toContain('a config still references unusable chain ghost')
   })
 
@@ -188,7 +192,8 @@ describe('disable-free-tier boot guard', () => {
       personas: '    personas:\n      compaction:\n        chain: free\n',
     }))
     const result = run(path)
-    expect(result.status).toBe(1)
+    // A pre-start check must never block boot (5fe205edf2); it reports and continues.
+    expect(result.status).toBe(0)
     expect(result.stderr).toContain('a config still references unusable chain free')
   })
 
@@ -256,7 +261,8 @@ describe('disable-free-tier boot guard', () => {
     expect(accepted.status, accepted.stderr).toBe(0)
     writeFileSync(path, readFileSync(path, 'utf8').replace('chain: free', 'chain: ghost'))
     const rejected = run(path)
-    expect(rejected.status).toBe(1)
+    // The guard reports the unusable reference but never fails the boot.
+    expect(rejected.status).toBe(0)
     expect(rejected.stderr).toContain('a config still references unusable chain ghost')
   })
 

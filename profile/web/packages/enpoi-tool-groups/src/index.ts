@@ -539,8 +539,10 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
   // Never throw: a throw here invalidated every agent preset, so no session
   // could be created at all. Report loudly and keep the preset usable.
   if (typeof ctx.tools.get === 'function' && ctx.tools.get(TOOL_GROUPS_TOOL, scopeOf(ctx)) === undefined) {
-    process.stderr.write(`[enpoi-tool-groups] tool "${TOOL_GROUPS_TOOL}" did not register into this preset scope `
-      + '(two copies of @deepseek-ai/dsh-tools are loaded — run `dsh repair`); on-demand groups are unavailable\n')
+    const message = `enpoi-tool-groups: tool "${TOOL_GROUPS_TOOL}" did not register into this preset scope `
+      + '(two copies of @deepseek-ai/dsh-tools are loaded — run `dsh repair`); on-demand groups are unavailable'
+    process.stderr.write(`[${message}]\n`)
+    reportIncident(ctx, 'tool-groups/mount-failed', message)
   }
 
   // Boot witness lines: the preset row is otherwise silent on success; the

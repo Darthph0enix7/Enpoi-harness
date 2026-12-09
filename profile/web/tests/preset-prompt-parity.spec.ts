@@ -79,19 +79,35 @@ describe('preset prompt parity (cache-neutral switch contract)', () => {
     const seats = ['orchestrator', 'sysadmin', 'creator'] as const
     const rows = Object.fromEntries(seats.map(seat => [seat, rowsOf(seat)])) as Record<typeof seats[number], PresetRow[]>
     const reference = rows.orchestrator
+    // The creator owns host automation tasks (`schedule_*`); that row is the
+    // one intentional per-seat tool row. Every other seat must match the
+    // reference byte-for-byte, which keeps the provider cache prefix intact.
+    const seatSpecific = new Set(['tool-schedule'])
+    const comparable = (list: PresetRow[]): Array<[string, string | undefined, unknown]> => list
+      .filter(row => !seatSpecific.has(row.id))
+      .map(row => [row.id, row.name, row.disabled])
     for (const seat of seats) {
-      expect(rows[seat].map(row => [row.id, row.name, row.disabled]), `${seat} row list`)
-        .toEqual(reference.map(row => [row.id, row.name, row.disabled]))
+      expect(comparable(rows[seat]), `${seat} row list`)
+        .toEqual(comparable(reference))
+      expect(rows[seat].some(row => row.id === 'tool-schedule'), `${seat} tool-schedule`)
+        .toBe(seat === 'creator')
 
-      const differing = reference
-        .filter((row, index) => JSON.stringify(row.config ?? null) !== JSON.stringify(rows[seat][index].config ?? null))
+      const referenceConfig = new Map(reference.map(row => [row.id, JSON.stringify(row.config ?? null)]))
+      const differing = rows[seat]
+        .filter(row => !seatSpecific.has(row.id))
+        .filter(row => referenceConfig.get(row.id) !== JSON.stringify(row.config ?? null))
         .map(row => row.id)
       // `persona` carries the per-preset doctrine (the tail); `enpoi-orchestration`
       // carries the seat id, which only resolves group pre-attach and menu
       // visibility — the shipped catalog pre-attaches the creator trio to the
       // creator seat alone.
       expect(differing, `${seat} differing configs`)
-        .toEqual(seat === 'orchestrator' ? [] : ['persona', 'enpoi-orchestration'])
+        .toEqual(seat === 'orchestrator'
+          ? []
+          : seat === 'creator'
+            // The creator additionally mounts `creator-skills/`.
+            ? ['persona', 'skill-filesystem', 'enpoi-orchestration']
+            : ['persona', 'enpoi-orchestration'])
     }
 
     // The canonical surface mounts the harness-authoring rows and the oracle row
@@ -105,14 +121,15 @@ describe('preset prompt parity (cache-neutral switch contract)', () => {
 
     // Recovery continuation is on in every cache-paired preset: ONE control row
     // registers send_message, list_agents and wait_agent from its root export
-    // (there is no `./list-agents` subpath), and Enpoi turns interrupt_agent off.
+    // (there is no `./list-agents` subpath). The operator seats keep
+    // interrupt_agent enabled; children are still denied it by SHARED_CHILD_DENY.
     for (const seat of seats) {
       const rows = allRowsOf(seat)
       const control = rows.find(item => item.id === 'tool-subagent-control')
       expect(control, `${seat} must declare tool-subagent-control`).toBeDefined()
       expect(control!.name, `${seat} control row`).toBe('@deepseek-ai/dsh-tool-subagent-control')
       expect(control!.disabled, `${seat} control row must be enabled`).not.toBe(true)
-      expect((control!.config as { interrupt?: unknown } | undefined)?.interrupt, `${seat} interrupt_agent`).toBe(false)
+      expect((control!.config as { interrupt?: unknown } | undefined)?.interrupt, `${seat} interrupt_agent`).toBe(true)
       expect(rows.find(item => item.id === 'tool-subagent-list-agents'), `${seat} must not declare a list-agents row`).toBeUndefined()
     }
 
@@ -124,13 +141,13 @@ describe('preset prompt parity (cache-neutral switch contract)', () => {
     const orchestratorAttach = preAttachFor(catalog, 'orchestrator')
     expect(orchestratorAttach).toEqual([])
     expect(orchestratorAttach).toEqual(preAttachFor(catalog, 'sysadmin'))
-    expect(preAttachFor(catalog, 'creator')).toEqual(['creator'])
+    expect(preAttachFor(catalog, 'creator')).toEqual(['creator', 'connections'])
     const menu = (seat: string): string => renderMenuText(catalog, new Set(preAttachFor(catalog, seat)), [], seat)
     expect(menu('orchestrator')).toBe(menu('sysadmin'))
     expect(menu('orchestrator')).toContain('peer')
     // Awareness for the seat-hidden family: notice for every seat, attach state only for the owner.
     expect(menu('orchestrator')).toContain('Creator-seat-only family')
-    expect(menu('creator')).toContain('(3 tools, attached)')
+    expect(menu('creator')).toContain('(2 tools, attached)')
   })
 
   it('mounts the profile skills dir on every fleet preset', () => {
@@ -143,11 +160,16 @@ describe('preset prompt parity (cache-neutral switch contract)', () => {
       expect(row, `${seat} must declare skill-filesystem`).toBeDefined()
       return (row!.config as { customSkillDirs?: unknown } | undefined)?.customSkillDirs
     }
-    const expected = customDirs('creator')
-    expect(expected).toBeDefined()
+    const creatorDirs = customDirs('creator') as unknown[]
+    expect(creatorDirs).toBeDefined()
+    // The creator additionally scans `creator-skills/` (the harness-authoring
+    // skills it owns); the shared tier/agent-preset roots must be identical on
+    // every fleet preset.
+    const sharedDirs = creatorDirs.filter(entry => !JSON.stringify(entry).includes('creator-skills'))
     for (const seat of ['orchestrator', 'sysadmin'] as const) {
-      expect(customDirs(seat), `${seat} must mount the profile skills dir`).toEqual(expected)
+      expect(customDirs(seat), `${seat} must mount the profile skills dir`).toEqual(sharedDirs)
     }
+    expect(creatorDirs.length).toBe(sharedDirs.length + 1)
   })
 
   it('keeps identity and doctrine in the tail; the prefix is the shared base', () => {

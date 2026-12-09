@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PeerRoutingPolicy } from '@deepseek-ai/dsh-api-peer/types'
-import { ModelChainsResolver, SHIPPED_FREE_CHAIN } from '../../enpoi-model-chains/src/index.ts'
+import { ModelChainsResolver, SHIPPED_FREE_CHAIN, SHIPPED_FREE_FALLBACK_LINKS } from '../../enpoi-model-chains/src/index.ts'
 import { expandSelector, type GroupSelector } from '../../enpoi-catalog-rules/src/index.ts'
 import { PeerRoutingEngine, type PeerRoutingSources } from '../../enpoi-peer-routing/src/index.ts'
 
@@ -116,12 +116,24 @@ describe('W1 free group over the native catalogue', () => {
     // Exhaust the only free member through the catalogue, not the group.
     catalog.length = 0
     resolver.invalidateResolvedGroups()
-    expect(resolver.resolvedGroups().free?.members ?? []).toEqual([])
+    // With no live selector match the shipped group falls back to its cold-start
+    // seed links. Those are candidates only: routing still has no live
+    // zero-price fact for them, so the engine refuses every hop below.
+    expect(resolver.resolvedGroups().free?.members.map(member => `${member.provider}/${member.model}`))
+      .toEqual(SHIPPED_FREE_FALLBACK_LINKS.map(link => `${link.provider}/${link.model}`))
 
     await expect(engine.evaluate(FREE_ONLY, { provider: '', model: '', chain: 'free' }))
-      .resolves.toEqual({ allowed: false, reason: 'unknown-route', denied: 'free' })
+      .resolves.toEqual({
+        allowed: false,
+        reason: 'unknown-route',
+        denied: `${SHIPPED_FREE_FALLBACK_LINKS[0]!.provider}/${SHIPPED_FREE_FALLBACK_LINKS[0]!.model}`,
+      })
     await expect(engine.evaluate(FREE_ONLY, { provider: 'fixture', model: 'free-a', chain: 'free' }))
-      .resolves.toEqual({ allowed: false, reason: 'unknown-route', denied: 'free' })
+      .resolves.toEqual({
+        allowed: false,
+        reason: 'unknown-route',
+        denied: `${SHIPPED_FREE_FALLBACK_LINKS[0]!.provider}/${SHIPPED_FREE_FALLBACK_LINKS[0]!.model}`,
+      })
 
     // A paid or unpriced route can never become the fallback.
     catalog.push(paid('fixture', 'paid'), { provider: 'fixture', id: 'unpriced', tools: true, contextWindow: 131_072 })
@@ -138,7 +150,11 @@ describe('W1 free group over the native catalogue', () => {
     // artifact is not trusted without live facts for every member.
     const stale = new PeerRoutingEngine({ ...sources, catalogue: () => [] }, { defaultLimit: 100, maxLimit: 500 })
     await expect(stale.evaluate(FREE_ONLY, { provider: '', model: '', chain: 'free' }))
-      .resolves.toEqual({ allowed: false, reason: 'unknown-route', denied: 'free' })
+      .resolves.toEqual({
+        allowed: false,
+        reason: 'unknown-route',
+        denied: `${SHIPPED_FREE_FALLBACK_LINKS[0]!.provider}/${SHIPPED_FREE_FALLBACK_LINKS[0]!.model}`,
+      })
     await expect(stale.evaluate(FREE_ONLY, { provider: 'fixture', model: 'paid' }))
       .resolves.toEqual({ allowed: false, reason: 'unknown-route', denied: 'fixture/paid' })
   })

@@ -232,7 +232,10 @@ describe('fresh-home boot composition', () => {
     for (const seat of ['orchestrator', 'sysadmin', 'broker', 'fixer', 'explorer', 'librarian', 'designer', 'oracle']) {
       expect(preAttachFor(catalog, seat), `seat ${seat} pre-attach`).toEqual([])
     }
-    expect(preAttachFor(catalog, 'creator'), 'creator pre-attach').toEqual(['creator'])
+    // The creator seat starts with both of its authoring groups attached: the
+    // creator family and the connections family (paired devices / selective
+    // sync), which the creator owns by default (see catalog.ts).
+    expect(preAttachFor(catalog, 'creator'), 'creator pre-attach').toEqual(['creator', 'connections'])
     // C5: the recall family is static and enabled on a fresh install, so exact
     // earlier messages stay reachable for every seat without an attach step.
     expect(catalog.byId.get('recall')).toMatchObject({
@@ -242,7 +245,7 @@ describe('fresh-home boot composition', () => {
     })
     // `debug` keeps the diagnostics surface; the recall tools no longer live there.
     expect(catalog.byId.get('debug')?.members).toEqual([
-      'diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace',
+      'diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace', 'peer_debug',
     ])
   })
 

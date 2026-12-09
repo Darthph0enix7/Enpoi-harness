@@ -20,8 +20,8 @@ types), `profile/web/packages/enpoi-tool-groups/src/catalog.ts` (the `connection
   The bearer never travels in clear. Loopback is unchanged.
 - **Cross-device approvals** are enabled for confirmed pairs; the approval card names the origin
   device. Worker mode stays fail-closed.
-- **`peer_*` tools** (`peer_status`, `peer_sessions`, `peer_models`, `peer_switch_model`,
-  `peer_ask`, `peer_asks`, `peer_answer`, `peer_cancel`) use the same pair entries. They are the
+- **`peer_*` tools** (`peer_status`, `peer_sessions`, `peer_find`, `peer_create`, `peer_models`,
+  `peer_switch_model`, `peer_ask`, `peer_asks`, `peer_answer`, `peer_cancel`) use the same pair entries. They are the
   documented way to dispatch a prompt or approval to another paired device; the `peer` tool group is
   on demand.
 

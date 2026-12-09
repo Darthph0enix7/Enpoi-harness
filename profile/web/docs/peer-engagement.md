@@ -128,3 +128,50 @@ Two caller/owner surfaces were added on top of the engagement lifecycle:
 
 Remaining: browsing a paired device's shared/visible Sessions and attaching a
 read-only follow view is not yet in the Connections UI (see doc 70 §12).
+
+## Co-worker model and ask arbitration (W41)
+
+A controlling agent on another paired device is a **live co-worker inside this
+harness**, not an external RPC client. Everything it creates or touches is a
+real Session in the user's list and behaves like a user session:
+
+- `peer_create` (and the create path inside `peer_ask`/`peer_dispatch`) calls
+  the same `sessionController.create` the Web/TUI new-session action calls, so
+  the Workspace is derived from the cwd with the user's own rules, the title is
+  generated from the first prompt, and `sessionStatus` / `workspace` follow
+  events fire on the target immediately. A peer-created Session therefore
+  appears in the normal sidebar/TUI list, not under "Other sessions", and the
+  session row carries a participant badge ("by <device> agent") from the
+  durable `user/message` participant tag.
+- `peer_find` searches the visible Sessions by title/cwd/workspace/preset and
+  `running`, so the agent can attach to the Session the user means; the access
+  rule is the pair exposure (debug/user pairs see all, answer-only pairs only
+  shared Sessions).
+- A followed turn streams to every open target Web/TUI exactly as a local run:
+  messages, tool calls, and the model badge are the normal Session frames.
+  Each participant message carries the attribution text
+  `from <device> agent`.
+
+### Asks are co-decided; the user wins
+
+Every approval or question raised in a peer-driven Session reaches both sides
+at once:
+
+1. the target's normal popup/card (the Session window and the W40 global ask
+   card, including a window that has another Session open), and
+2. the controlling agent as a forwarded ask it can settle with `peer_answer`.
+
+**First answer wins.** The losing side is never silently dropped:
+
+- The user answers first → the controlling agent's pending `peer_answer`
+  returns `peer/conflict` carrying `answered by user on <device>: <choice>`.
+- The agent answers first → the user's card closes and is replaced by a toast
+  `<device> agent chose <choice>`.
+- **User priority.** For a short, configurable window (default 2 s) after the
+  agent answered and before the tool ran, a user answer overrides the agent's
+  choice. After that the user can still interrupt or steer, and the agent is
+  notified under the W37 engagement rules.
+
+A concurrent user prompt and agent prompt are processed user-first: the user's
+message is admitted, the agent's is queued, and the agent is told the user is
+active.

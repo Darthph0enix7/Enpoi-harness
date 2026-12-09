@@ -638,6 +638,30 @@ describe('enpoi-peer-bridge tools', () => {
     expect(harness.tools.get('peer_sessions')!.output.render({}, result)[0]!.text).toContain('Human work')
   })
 
+  it('peer_find narrows the discovery listing to running Sessions', async () => {
+    const harness = createHarness({ capabilities: ['state-latch', 'session-discovery'] })
+    const idle = await harness.tools.get('peer_find')!.execute({ device: 'serverlocal', running: true }, harness.exec)
+    expect(idle).toMatchObject({ ok: true, access: 'all', sessions: [] })
+    const any = await harness.tools.get('peer_find')!.execute({ device: 'serverlocal', query: 'human' }, harness.exec)
+    expect(any.sessions as unknown[]).toHaveLength(1)
+    expect(harness.calls.filter(call => call.method === 'sessions').at(-1)!.args).toMatchObject({ alias: 'scratch', query: 'human' })
+    expect(harness.tools.get('peer_find')!.output.render({}, any)[0]!.text).toContain('Human work')
+  })
+
+  it('peer_create creates a remote Session with cwd, preset, and route without prompting', async () => {
+    const harness = createHarness({ capabilities: ['state-latch', 'session-create'] })
+    const result = await harness.tools.get('peer_create')!.execute({
+      device: 'serverlocal', cwd: '/work', preset: 'reviewer', provider: 'antigravity', model: 'gemini-3.8-flash-tiered',
+    }, harness.exec)
+    expect(result).toMatchObject({ ok: true, sessionId: 'sess-1', created: true })
+    const create = harness.calls.find(call => call.method === 'create')!
+    expect(create.args).toMatchObject({
+      alias: 'scratch', cwd: '/work', agentPreset: 'reviewer', provider: 'antigravity', model: 'gemini-3.8-flash-tiered',
+    })
+    expect(harness.calls.some(call => call.method === 'prompt')).toBe(false)
+    expect(harness.tools.get('peer_create')!.output.render({}, result)[0]!.text).toContain('created sess-1')
+  })
+
   it('peer_ask attaches a discovered session before prompting it', async () => {
     const harness = createHarness({ capabilities: ['state-latch', 'session-attach'] })
     await harness.tools.get('peer_ask')!.execute({ alias: 'scratch', sessionId: 'sess-9', message: 'continue' }, harness.exec)
@@ -674,7 +698,7 @@ describe('enpoi-peer-bridge tools', () => {
     expect([...harness.tools.keys()]).toEqual([
       'peer_debug',
       'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo',
-      'peer_status', 'peer_sessions', 'peer_models', 'peer_switch_model',
+      'peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_models', 'peer_switch_model',
       'peer_settings_get', 'peer_settings_set', 'peer_providers',
       'peer_ask', 'peer_asks', 'peer_answer', 'peer_dispatch', 'peer_result', 'peer_cancel',
     ])

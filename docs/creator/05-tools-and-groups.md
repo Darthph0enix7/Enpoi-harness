@@ -36,7 +36,7 @@ The shipped group catalog is data (`packages/enpoi-tool-groups/src/catalog.ts:86
 | `whiteboard` | static | whiteboard_forget, whiteboard_pin, whiteboard_read, whiteboard_unpin, whiteboard_write |
 | `memory` | static | memory_confirm, memory_rescind, memory_save, memory_search |
 | `recall` | static | session_event_read, session_event_search, session_search |
-| `peer` | on-demand | peer_status, peer_sessions, peer_models, peer_switch_model, peer_ask, peer_asks, peer_answer, peer_cancel |
+| `peer` | on-demand | peer_status, peer_sessions, peer_find, peer_create, peer_models, peer_switch_model, peer_ask, peer_asks, peer_answer, peer_cancel |
 | `debug` | on-demand | diagnostics_report, session_debug, session_event_trace, session_trace |
 | `creator` | on-demand | cordis_inspect, plugin_manager (pre-attached to the `creator` seat only) |
 | `automation` | static | schedule_create, schedule_edit, schedule_list, schedule_view (seat `creator` only) |
@@ -159,7 +159,7 @@ Upstream facts are in `packages/bundle/web-app/presets/{standard,ptc}.patch.yml`
 
 On the orchestrator seat the whole `peer_` family is allowed without an
 approval card (the seat table names the family). Caller-side tools include
-`peer_status`, `peer_sessions`, `peer_models`, `peer_switch_model`, `peer_ask`,
+`peer_status`, `peer_sessions`, `peer_find`, `peer_create`, `peer_models`, `peer_switch_model`, `peer_ask`,
 `peer_asks`, `peer_answer`, `peer_cancel`, `peer_debug`, `peer_dispatch`,
 `peer_exec`, `peer_fs_{read,write,list,grep,stat}`, `peer_providers`,
 `peer_result`, `peer_settings_{get,set}`, and `peer_sysinfo`. `peer_exec` /

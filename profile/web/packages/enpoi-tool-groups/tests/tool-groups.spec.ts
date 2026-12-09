@@ -7,7 +7,7 @@ import { applyToolGroupsProjection, toolGroupsProjection } from '../src/projecti
 import { apply, TOOL_GROUPS_TOOL } from '../src/index.js'
 
 const PEER = [
-  'peer_status', 'peer_sessions', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel',
+  'peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel',
   'peer_dispatch', 'peer_result',
   'peer_settings_get', 'peer_settings_set', 'peer_providers',
   'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo',
@@ -375,7 +375,7 @@ describe('tool-group catalog', () => {
     expect(text).toContain('attach')
     expect(text).toContain('- peer —')
     expect(text).toContain('cross-device peer sessions')
-    expect(text).toContain('(20 tools, attached)')
+    expect(text).toContain('(22 tools, attached)')
     expect(text).toContain('- debug —')
     expect(text).toContain('session log, event trace, and diagnostics inspection')
     expect(text).toContain('(5 tools, not attached)')
@@ -396,7 +396,7 @@ describe('tool-group catalog', () => {
 
   it('lists every on-demand family in the fresh menu: visible ones with state, hidden ones as a notice', () => {
     const text = renderMenuText(catalogWith(), new Set(), [], 'orchestrator')
-    expect(text).toContain('- peer — cross-device peer sessions, dispatch, and native execution: status, discovery, asks, files, commands (20 tools, not attached)')
+    expect(text).toContain('- peer — cross-device peer sessions, dispatch, and native execution: status, discovery, asks, files, commands (22 tools, not attached)')
     expect(text).toContain('- debug — session log, event trace, and diagnostics inspection (5 tools, not attached)')
     expect(text).toContain('- creator — Creator-seat-only family (2 tools)')
     // A disabled family is offered nowhere, notice included.
@@ -815,7 +815,7 @@ describe('tool_groups plugin', () => {
     expect(text).toContain('- debug —')
     // Aware of the hidden family, with no attach state for it.
     expect(text).toContain('- creator — Creator-seat-only family (2 tools)')
-    expect(text).toContain('(20 tools, not attached)')
+    expect(text).toContain('(22 tools, not attached)')
     expect(menu.text({ scope: undefined })).toBe('')
   })
 
@@ -879,11 +879,15 @@ describe('tool_groups plugin', () => {
     expect(incidents.some(incident => incident.kind === 'tool-groups/mount-failed')).toBe(true)
   })
 
-  it('records a mount-failed incident and rethrows when the meta-tool does not resolve', () => {
+  it('records a mount-failed incident and does not throw when the meta-tool does not resolve', () => {
+    // A throw here invalidated every agent preset and no Session could be
+    // created; the mount stays usable, reports loudly, and records the coded
+    // incident instead.
     const { error, incidents } = mount({ toolVisible: false })
-    expect(error).toBeInstanceOf(Error)
-    expect((error as Error).message).toContain('did not register')
-    expect(incidents.some(incident => incident.kind === 'tool-groups/mount-failed')).toBe(true)
+    expect(error).toBeUndefined()
+    const incident = incidents.find(item => item.kind === 'tool-groups/mount-failed')
+    expect(incident).toBeDefined()
+    expect(incident?.message).toContain('did not register')
   })
 
   it('records an inert incident and fails open when projection registration is rejected', () => {
