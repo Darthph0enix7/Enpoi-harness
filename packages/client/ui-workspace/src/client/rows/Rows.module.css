@@ -235,6 +235,22 @@
   margin-inline-end: -1px;
 }
 
+/* A peer-driven Session names its device compactly before the time. */
+.peerBadge {
+  flex: none;
+  max-width: 9em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  line-height: 16px;
+  padding: 0 4px;
+  border: 1px solid var(--dsw-alias-border-subtle, currentColor);
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.85;
+}
+
 /* Accumulated compaction count sits with the time in the row's trailing
    cells; numerals stay aligned so the badge never shifts the title cell. */
 .compactionBadge {

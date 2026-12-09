@@ -106,6 +106,8 @@ export interface SessionNode {
   updatedAt: number
   /** Workspace root the Session works in; absent when the Host reports none or an empty path. */
   cwd?: string
+  /** Peer devices whose agents prompted this Session; renders a compact badge. */
+  peerParticipants?: readonly string[]
 }
 
 /** Session order selected by the Workspace browser. */
@@ -518,6 +520,8 @@ function sessionNode(
     archived: archived.has(s.id),
     updatedAt: s.updatedAt,
     ...(root === undefined || root === '' ? {} : { cwd: root }),
+    ...(s.peerParticipants === undefined || s.peerParticipants.length === 0
+      ? {} : { peerParticipants: s.peerParticipants }),
     ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
   }
 }

@@ -253,6 +253,18 @@ export interface ConnectionsPairsState {
   joining: { hostName: string; fingerprint: string; at: number } | null
 }
 
+/** One compact row from a paired device's own session list. */
+export interface ConnectionsPeerSession {
+  readonly sessionId: string
+  readonly title?: string
+  readonly model?: { readonly provider: string; readonly model: string }
+  readonly running: boolean
+  readonly latch?: string
+  readonly workspaceTitle?: string
+  readonly cwd?: string
+  readonly lastActivity: number
+}
+
 /** Injection face shared with the panel and any p1-owned Connections page. */
 export interface ConnectionsPairsFace {
   /** Named `pairs` so it can join the device-card face without shadowing `useConnections`. */
@@ -272,6 +284,13 @@ export interface ConnectionsPairsFace {
   setPageVisible: (visible: boolean) => void
   /** Stop waiting for a sent join locally (the request still expires on the peer). */
   cancelJoin: () => void
+  /** Read one paired device's own sessions through the owner-only Host proxy. */
+  peerSessions: (deviceId: string, query?: string) => Promise<{
+    readonly device: string
+    readonly access: string
+    readonly sessions: readonly ConnectionsPeerSession[]
+    readonly nextCursor?: string
+  }>
 }
 
 const EMPTY: ConnectionsPairsState = {
@@ -309,6 +328,10 @@ export class ConnectionsPairsController {
       dismiss: () => { this.store.update((state) => { state.notice = null }) },
       setPageVisible: (visible) => { this.store.update((state) => { state.pageVisible = visible }) },
       cancelJoin: () => { this.store.update((state) => { state.joining = null }) },
+      peerSessions: (deviceId, query) => this.call('connections.pairs/peerSessions', {
+        deviceId,
+        ...(query === undefined || query === '' ? {} : { query }),
+      }),
     }
   }
 

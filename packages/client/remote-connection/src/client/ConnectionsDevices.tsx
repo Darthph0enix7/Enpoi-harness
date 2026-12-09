@@ -16,7 +16,7 @@ import type {
   ConnectionsSyncCategory, ConnectionsSyncConflict, ConnectionsSyncFlow, ConnectionsSyncMode,
   ConnectionsSyncPair, ConnectionsSyncPending,
 } from '@deepseek-ai/dsh-connections-contract'
-import type { ConnectionsPair, ConnectionsPairsFace, ConnectionsPairsState } from './connections-controller.ts'
+import type { ConnectionsPair, ConnectionsPairsFace, ConnectionsPairsState, ConnectionsPeerSession } from './connections-controller.ts'
 import type { ConnectionsSyncFace, ConnectionsSyncSetupStrategy, ConnectionsSyncState } from './sync-controller.ts'
 import type { ConnectionsLocaleKey } from './connections-locales.ts'
 import { ConnectionsCopyButton } from './ConnectionsCopyButton.tsx'
@@ -261,6 +261,18 @@ function DeviceRow(props: RowProps) {
 function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConflict[]; pending: readonly ConnectionsSyncPending[] }) {
   const { t, pair, syncPair, sync, now, conflicts, pending, disabled } = props
   const [skipSetup, setSkipSetup] = useState(false)
+  const [peerSessions, setPeerSessions] = useState<
+    | { readonly phase: 'idle' | 'loading' }
+    | { readonly phase: 'ready'; readonly device: string; readonly access: string; readonly sessions: readonly ConnectionsPeerSession[] }
+    | { readonly phase: 'failed' }
+  >({ phase: 'idle' })
+  const loadPeerSessions = (): void => {
+    setPeerSessions({ phase: 'loading' })
+    props.peerSessions(pair.deviceId).then(
+      (value) => { setPeerSessions({ phase: 'ready', device: value.device, access: value.access, sessions: value.sessions }) },
+      () => { setPeerSessions({ phase: 'failed' }) },
+    )
+  }
   if (syncPair === undefined) {
     return <div className={css.body}><p className={card.muted}>{sync.phase === 'error' ? t('syncFailed') : t('syncLoading')}</p></div>
   }
@@ -305,6 +317,29 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
             <Button variant="ghost" size="sm" disabled={busy} onClick={() => { props.syncNow(pair.deviceId) }}>{t('syncNow')}</Button>
           </>}
       </div>
+
+      <div className={css.syncLine} role="status" aria-live="polite">
+        <span className={css.syncText}>{t('peerSessions')}</span>
+        <Button variant="ghost" size="sm" disabled={disabled || peerSessions.phase === 'loading'}
+          onClick={peerSessions.phase === 'idle' ? loadPeerSessions : () => { setPeerSessions({ phase: 'idle' }) }}>
+          {peerSessions.phase === 'idle' ? t('peerSessions') : t('dismiss')}
+        </Button>
+      </div>
+      {peerSessions.phase === 'loading' && <p className={css.subtle} role="status">{t('peerSessionsLoading')}</p>}
+      {peerSessions.phase === 'failed' && <p className={css.error} role="alert">{t('peerSessionsFailed')}</p>}
+      {peerSessions.phase === 'ready' && <div className={css.peerSessions} aria-label={t('peerSessions')}>
+        {peerSessions.sessions.length === 0
+          ? <p className={css.subtle}>{t('peerSessionsEmpty')}</p>
+          : <ul className={css.peerSessionList}>
+            {peerSessions.sessions.map(session => <li key={session.sessionId} className={css.peerSessionRow}>
+              <StateDot state={session.running ? 'ongoing' : session.latch === 'waiting_approval' ? 'warning' : 'idle'} size={8} />
+              <span className={css.peerSessionTitle} title={session.sessionId}>{session.title ?? session.sessionId}</span>
+              {session.model !== undefined && <span className={css.peerSessionMeta}>{session.model.provider}/{session.model.model}</span>}
+              <span className={css.peerSessionMeta}>{session.running ? 'running' : (session.latch ?? 'idle')}</span>
+              <span className={css.peerSessionMeta}>{t('peerSessionReadOnly')}</span>
+            </li>)}
+          </ul>}
+      </div>}
 
       {(conflicts.length > 0 || pending.length > 0) && <Attention {...props} busy={disabled} />}
 

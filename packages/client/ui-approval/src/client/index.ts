@@ -47,11 +47,17 @@ async function answerApproval(
   globalAsks: GlobalAskStore,
 ): Promise<ClientApprovalOutcome> {
   const sessionId = ctx.sessions.scopeOf(owner)
-  if (sessionId === undefined) {
-    // No Session pane owns this ask (a remote-device exec/fs-write ask or a
-    // forwarded peer ask delivered to a window with no Session open). Show the
-    // frame-wide card; returning the outcome here still rides the same
-    // waterfall, so whichever window answers first settles it for all.
+  // Deliver the session card only in the window actually showing that
+  // Session. A window with another Session open (or none) gets the frame-wide
+  // card instead, so a peer ask is never invisible just because the operator
+  // was looking elsewhere. The waterfall is shared, so first answer wins.
+  const uiSession = ctx.get?.('uiSession')
+  const mainSessionId = uiSession?.adapter?.current?.getSnapshot?.().key ?? sessionId
+  if (sessionId === undefined || mainSessionId !== sessionId) {
+    // No Session pane owns this ask (a remote-device exec/fs-write ask, or a
+    // forwarded peer ask delivered to a window with another Session open).
+    // Show the frame-wide card; returning the outcome here still rides the
+    // same waterfall, so whichever window answers first settles it for all.
     const id = `global-${globalThis.crypto.randomUUID()}`
     const settled = Promise.withResolvers<ClientApprovalOutcome>()
     const title = request.reason ?? request.toolName

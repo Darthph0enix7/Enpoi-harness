@@ -723,6 +723,12 @@ export function SessionNodeItem({
           actions for existing content are available. */}
       {!row.blank && (
         <span className={css.rowResting}>
+          {row.peerParticipants !== undefined && row.peerParticipants.length > 0 && (
+            <span
+              className={css.peerBadge}
+              title={row.peerParticipants.join(', ')}
+            >{t('row.peerAgent', { device: row.peerParticipants[0] ?? '' })}{row.peerParticipants.length > 1 ? ` +${String(row.peerParticipants.length - 1)}` : ''}</span>
+          )}
           <span
             className={clsx(css.time, primaryStatus.trailingLabel === undefined && css.timestamp)}
             aria-hidden={primaryStatus.trailingLabel === undefined ? undefined : true}

@@ -5,6 +5,7 @@ export const NS = 'chat'
 
 /** Simplified Chinese dictionary and key-set source of truth. */
 export const zh = {
+  'message.peerAttribution': '来自 {device} 智能体',
   'message.stepProcess.thinking': '正在分析请求',
   'message.stepProcess.read': '正在读取文件',
   'message.stepProcess.readImage': '正在读取图片',
@@ -240,6 +241,7 @@ export type ChatKey = keyof typeof zh
 
 /** English dictionary, checked against the Chinese key set. */
 export const en = {
+  'message.peerAttribution': 'from {device} agent',
   'message.stepProcess.thinking': 'Analyzing the request',
   'message.stepProcess.read': 'Reading files',
   'message.stepProcess.readImage': 'Reading images',
@@ -474,6 +476,7 @@ export const en = {
 export const ja = {
   // Keys not yet translated fall back to English until the translation pass lands.
   ...en,
+  'message.peerAttribution': '{device} のエージェントから',
   'message.stepProcess.thinking': 'リクエストを分析中',
   'message.stepProcess.read': 'ファイルを読み取り中',
   'message.stepProcess.readImage': '画像を読み取り中',
@@ -692,6 +695,7 @@ export const ja = {
 export const es = {
   // Keys not yet translated fall back to English until the translation pass lands.
   ...en,
+  'message.peerAttribution': 'del agente de {device}',
   'message.stepProcess.thinking': 'Analizando la solicitud',
   'message.stepProcess.read': 'Leyendo archivos',
   'message.stepProcess.readImage': 'Leyendo imágenes',
@@ -910,6 +914,7 @@ export const es = {
 export const fr = {
   // Keys not yet translated fall back to English until the translation pass lands.
   ...en,
+  'message.peerAttribution': "de l'agent {device}",
   'message.stepProcess.thinking': 'Analyser la demande',
   'message.stepProcess.read': 'Lecture de fichiers',
   'message.stepProcess.readImage': 'Lire des images',
@@ -1128,6 +1133,7 @@ export const fr = {
 export const de = {
   // Keys not yet translated fall back to English until the translation pass lands.
   ...en,
+  'message.peerAttribution': 'vom Agent {device}',
   'message.stepProcess.thinking': 'Analyse der Anfrage',
   'message.stepProcess.read': 'Dateien lesen',
   'message.stepProcess.readImage': 'Bilder lesen',
@@ -1346,6 +1352,7 @@ export const de = {
 export const ru = {
   // Keys not yet translated fall back to English until the translation pass lands.
   ...en,
+  'message.peerAttribution': 'от агента {device}',
   'message.stepProcess.thinking': 'Анализ запроса',
   'message.stepProcess.read': 'Чтение файлов',
   'message.stepProcess.readImage': 'Чтение изображений',
@@ -1564,6 +1571,7 @@ export const ru = {
 export const pt = {
   // Keys not yet translated fall back to English until the translation pass lands.
   ...en,
+  'message.peerAttribution': 'do agente de {device}',
   'message.stepProcess.thinking': 'Analisando a solicitação',
   'message.stepProcess.read': 'Lendo arquivos',
   'message.stepProcess.readImage': 'Lendo imagens',

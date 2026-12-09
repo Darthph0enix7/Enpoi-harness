@@ -168,6 +168,11 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   const rowToast = createSnapshotStore<RowToastState | null>(null)
   let toastSeq = 0
   const notify = (toast: RowToast): void => { rowToast.set({ ...toast, seq: ++toastSeq }) }
+  // A paired agent answering an ask on this device is a live event for the
+  // person at the keyboard: show it even when the ask card closed under them.
+  ctx.remote.$on('peer/answer', (payload) => {
+    notify({ kind: 'peerChose', device: payload.device, choice: payload.choice })
+  })
   const uiWorkspace = new UiWorkspaceService(
     ctx, ctx.remote.directoryPicker, workspaces, sessions, viewInstance.actions, notify, config.recentViewLimit,
   )

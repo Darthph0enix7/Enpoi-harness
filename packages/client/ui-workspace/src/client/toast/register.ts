@@ -73,6 +73,16 @@ export function registerToasts(
       }),
     }, ToastEntry<PropsRuntime<'workspace.toast', 'shortcutForkFailed'>>)
     yield ctx.slots.register({
+      name: 'workspace.toast', key: 'peerChose', locale: 'workspace',
+      inject: (): ToastDisplayInjected<'peerChose'> => ({
+        display: (notice, t) => ({
+          text: t('toast.peerChose', { device: notice.device, choice: notice.choice }),
+          tone: 'plain',
+          holdMs: 5000,
+        }),
+      }),
+    }, ToastEntry<PropsRuntime<'workspace.toast', 'peerChose'>>)
+    yield ctx.slots.register({
       name: 'workspace.toast', key: 'createFailed', locale: 'workspace',
       inject: (): ToastDisplayInjected<'createFailed'> => ({
         display: (notice, t) => ({ text: t('toast.createFailed', { message: notice.message }), tone: 'warning', holdMs: 6000 }),
