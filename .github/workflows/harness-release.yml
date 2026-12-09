@@ -104,12 +104,13 @@ jobs:
             VERSION="${EXISTING#v}"
             echo "commit $GITHUB_SHA already has release $EXISTING; reusing its version"
           else
-            # Every existing release tag counts, drafts included: taking a
-            # number another draft already holds would make that tag collide.
-            COUNT="$(printf '%s\n' "$RELEASES" \
-              | awk -F '\t' -v prefix="$PREFIX" 'index($1, prefix) == 1 { n += 1 } END { print n + 0 }')"
-            VERSION="$BASE.$((COUNT + 1))"
-            echo "release version: $VERSION ($COUNT existing $PREFIX* releases)"
+            # Highest existing number + 1, drafts included. Never a count: a
+            # deleted draft would make the next build reuse a published number,
+            # and devices already on that number would never see the update.
+            HIGHEST="$(printf '%s\n' "$RELEASES" \
+              | awk -F '\t' -v prefix="$PREFIX" 'index($1, prefix) == 1 { n = substr($1, length(prefix) + 1) + 0; if (n > max) max = n } END { print max + 0 }')"
+            VERSION="$BASE.$((HIGHEST + 1))"
+            echo "release version: $VERSION (highest existing $PREFIX$HIGHEST)"
           fi
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
