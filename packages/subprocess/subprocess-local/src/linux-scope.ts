@@ -822,6 +822,17 @@ export function launchLinuxScope(
   if (internals.runnerInvocation !== undefined) {
     return launchLinuxScopeWithRunner(spec, targetEnv, literalArgv, internals, internals.runnerInvocation)
   }
+  // A direct scope execs from the systemd-run client, so that client needs a
+  // usable user-manager environment. A target that deliberately runs with an
+  // empty/limited environment (for example the PTC worker tombstones every
+  // inherited name) cannot also reach the bus; run the out-of-band bootstrap
+  // there so the systemd-run client keeps its own environment and the target
+  // still receives exactly the requested one.
+  if (targetEnv.XDG_RUNTIME_DIR === undefined || targetEnv.XDG_RUNTIME_DIR === '') {
+    return launchLinuxScopeWithRunner(
+      spec, targetEnv, literalArgv, internals, internals.runnerInvocation ?? spawnRunnerInvocation(),
+    )
+  }
   const preflight = directLaunchFailure(spec, targetEnv)
   if (preflight !== undefined) return failedDirectLaunch(preflight)
   const stdio = runnerStdio(spec, false)

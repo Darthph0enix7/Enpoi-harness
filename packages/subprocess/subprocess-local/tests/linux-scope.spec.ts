@@ -1167,7 +1167,7 @@ describe('Linux ordinary launch adapters', () => {
     const child = new FakeChild()
     childProcessMocks.spawn.mockReturnValue(child)
     const request = { ...spec(), argv: ['/bin/true', 'literal arg'], cwd: process.cwd() }
-    const result = launchLinuxScope(request, { TARGET: 'yes', PATH: '/usr/bin:/bin' }, ['--expand-environment=no'])
+    const result = launchLinuxScope(request, { TARGET: 'yes', PATH: '/usr/bin:/bin', XDG_RUNTIME_DIR: '/run/user/1' }, ['--expand-environment=no'])
     const call = childProcessMocks.spawn.mock.calls[0]
     const args = call?.[1] as string[] | undefined
     expect(call?.[0]).toBe('systemd-run')
@@ -1176,7 +1176,7 @@ describe('Linux ordinary launch adapters', () => {
     ])
     expect(args).toContain(`--working-directory=${process.cwd()}`)
     expect(args?.slice(args.indexOf('--') + 1)).toEqual(['/bin/true', 'literal arg'])
-    expect((call?.[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env).toEqual({ TARGET: 'yes', PATH: '/usr/bin:/bin' })
+    expect((call?.[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env).toEqual({ TARGET: 'yes', PATH: '/usr/bin:/bin', XDG_RUNTIME_DIR: '/run/user/1' })
     child.exit(0, null)
     await expect(result.direct).resolves.toEqual({ exitCode: 0, signal: null })
     result.owner.cleanup?.()
@@ -1185,7 +1185,7 @@ describe('Linux ordinary launch adapters', () => {
   it('reports a missing direct target as a Node-shaped spawn failure without forking', async () => {
     childProcessMocks.spawn.mockReturnValue(new FakeChild())
     const request = { ...spec(), argv: ['missing-direct-target', 'literal arg'], cwd: process.cwd() }
-    const result = launchLinuxScope(request, { PATH: '/usr/bin:/bin' }, ['--expand-environment=no'])
+    const result = launchLinuxScope(request, { PATH: '/usr/bin:/bin', XDG_RUNTIME_DIR: '/run/user/1' }, ['--expand-environment=no'])
     expect(childProcessMocks.spawn).not.toHaveBeenCalled()
     await expect(result.direct).rejects.toMatchObject({
       name: 'Error',
@@ -1194,6 +1194,15 @@ describe('Linux ordinary launch adapters', () => {
       syscall: 'spawn missing-direct-target',
       path: 'missing-direct-target',
     })
+  })
+
+  it('uses the bootstrap when the target environment omits XDG_RUNTIME_DIR', () => {
+    childProcessMocks.spawn.mockReturnValue(new FakeChild())
+    launchLinuxScope(spec(), { PATH: '/usr/bin:/bin' }, ['--expand-environment=no'])
+    const options = childProcessMocks.spawn.mock.calls[0]?.[2] as { env?: NodeJS.ProcessEnv } | undefined
+    const requestPath = options?.env?.[SUBPROCESS_RUNNER_ENV]
+    if (requestPath === undefined) throw new Error('fallback launch did not publish a request locator')
+    directories.push(linuxLaunchFilesFromLocator(requestPath).directory)
   })
 
   it('removes the private launch directory when spawn throws synchronously', () => {

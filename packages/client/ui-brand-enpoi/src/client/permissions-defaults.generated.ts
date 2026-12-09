@@ -20,7 +20,7 @@
 
 export const HOST_DEFAULTS_DIGEST = 'd6d357f94d276720f7d775a09edeb9215f585bbbd9f5384d1c69e2b6abe799ae'
 
-export const MIRROR_SOURCE_DIGEST = '07cf89d750be20332361e299272cbcadb9060932ed7c3902229f88807db3c77d'
+export const MIRROR_SOURCE_DIGEST = '2b7da2186728c1b1db906bbb4040e8d76a19627d63e3b8efbc64f4c89bae24c0'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -224,7 +224,7 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     label: 'Peer interconnect',
     purpose: 'cross-device peer sessions, dispatch, and native execution: status, discovery, asks, files, commands',
     mode: 'on-demand',
-    members: Object.freeze(['peer_status', 'peer_sessions', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_result', 'peer_settings_get', 'peer_settings_set', 'peer_providers', 'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo']),
+    members: Object.freeze(['peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_result', 'peer_settings_get', 'peer_settings_set', 'peer_providers', 'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
@@ -285,9 +285,11 @@ export const SHIPPED_SEAT_TOOL_POLICY: Readonly<Record<string, Readonly<Record<s
     'peer_ask': 'allow',
     'peer_asks': 'allow',
     'peer_cancel': 'allow',
+    'peer_create': 'allow',
     'peer_debug': 'allow',
     'peer_dispatch': 'allow',
     'peer_exec': 'allow',
+    'peer_find': 'allow',
     'peer_fs_grep': 'allow',
     'peer_fs_list': 'allow',
     'peer_fs_read': 'allow',

@@ -13,6 +13,15 @@ const it = createClientTest({ roster: webApp.closure([WORKSPACE, CONVERSATION]) 
 it('unloads hook consumers with the status table and renders them again after it reloads', async ({ start }) => {
   const errors = vi.spyOn(console, 'error')
   onTestFinished(() => { errors.mockRestore() })
+  // The frame's layout mirror posts to the enpoiUiState Remote endpoint on a
+  // debounce. jsdom's fetch cannot parse the relative URL, so without this
+  // stub a toggle may log a failed putLayout after the test's assertions.
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string }
+    const value = String(body.method).endsWith('.getLayout') ? { updatedAt: 0 } : { updatedAt: 1 }
+    return { ok: true, status: 200, json: async () => ({ result: { ok: true, value } }) } as Response
+  }))
+  onTestFinished(() => { vi.unstubAllGlobals() })
   const client = await start()
   const entry = (name: string) => [...client.ctx.loader.entries()].find(candidate => candidate.options.name === name)
   // Each consumer provides its own service only while its plugin is active.
