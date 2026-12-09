@@ -29,6 +29,9 @@ function mount(): { cleanups: Array<() => void> } {
       if (typeof cleanup === 'function') cleanups.push(cleanup)
       return () => { cleanup?.() }
     },
+    // The plugin subscribes to a refresh event; a harness ctx provides the seam.
+    on: () => () => {},
+    emit: () => {},
   }
   apply(ctx as never, {
     intervalMs: { get: () => 3_600_000 },

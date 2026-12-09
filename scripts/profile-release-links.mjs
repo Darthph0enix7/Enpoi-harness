@@ -90,6 +90,10 @@ for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
   const declared = [
     ...Object.keys({ ...pkg.dependencies, ...pkg.peerDependencies }),
     ...importedHarnessNames(join(packageDir, 'src')),
+    // Tests are part of the profile's dependency surface too: a spec that
+    // imports a harness test-support package must resolve it in a bare release
+    // checkout, not only in an installed profile.
+    ...importedHarnessNames(join(packageDir, 'tests')),
   ].filter(name => name.startsWith('@deepseek-ai/'))
   for (const name of declared) {
     const target = byName.get(name)
@@ -118,6 +122,18 @@ for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
         created += 1
       }
     }
+  }
+}
+// The profile-root `tests/` specs import harness packages directly.
+for (const name of importedHarnessNames(join(profile, 'tests'))) {
+  const target = byName.get(name)
+  if (target === undefined) continue
+  const link = join(profile, 'node_modules', name)
+  const wanted = relative(dirname(link), join(linkBase, relative(harness, target)))
+  if (lstatSync(link, { throwIfNoEntry: false }) === undefined) {
+    mkdirSync(dirname(link), { recursive: true })
+    symlinkSync(wanted, link, 'dir')
+    created += 1
   }
 }
 // Sweep: any @deepseek-ai link (declared or not — e.g. `cordis`, pnpm-created

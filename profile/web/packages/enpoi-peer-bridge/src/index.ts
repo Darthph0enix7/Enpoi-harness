@@ -431,7 +431,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     name: 'peer_sessions',
     description: [
       'List remote sessions on paired devices. Target any paired device by its alias OR its device name',
-      '(e.g. "serverlocal"); with no target it walks every caller-role pairing (N devices). On hosts that',
+      '(e.g. "my-desktop"); with no target it walks every caller-role pairing (N devices). On hosts that',
       'advertise session-discovery this returns the host\'s own sessions the pairing is allowed to see —',
       'human UI sessions included, with title, agent preset, model, cwd/workspace, running state, last',
       'activity, and observed participants — filtered by `query` and paginated with `cursor`/`limit`.',

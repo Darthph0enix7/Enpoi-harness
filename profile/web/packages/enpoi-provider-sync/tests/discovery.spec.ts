@@ -738,6 +738,10 @@ function syncHarness(
       if (typeof cleanup === 'function') cleanups.push(cleanup)
       return () => { cleanup?.() }
     },
+    // The plugin subscribes to `enpoi-provider-sync/refresh-requested`; a
+    // harness ctx must provide the event seam even when nothing emits.
+    on: () => () => {},
+    emit: () => {},
   }
   ;(options.applyFn ?? apply)(ctx as unknown as Context, {
     intervalMs: { get: () => 3_600_000 },

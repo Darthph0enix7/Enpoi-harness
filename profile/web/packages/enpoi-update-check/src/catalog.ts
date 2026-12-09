@@ -239,11 +239,14 @@ function readActiveTree(prefix: string, homeDir: string): { version: string; com
     }
     if (dir === '' || dir === '.' || dir === '/') continue
     const marker = readInstallMarker(join(base, 'harness', dir, '.dsh-install-complete'))
-    const version = marker !== null && marker.version !== null
+    // A marker whose version does not name this tree belongs to a different
+    // release (a half-applied update). Neither its version nor its commit is
+    // trustworthy, so the tree name wins and the commit is unknown — never the
+    // other release's commit.
+    const consistent = marker !== null && marker.version !== null
       && (dir === marker.version || dir.startsWith(`${marker.version}-`))
-      ? marker.version
-      : dir
-    return { version, commit: marker?.commit ?? '' }
+    const version = consistent ? (marker as { version: string }).version : dir
+    return { version, commit: consistent ? (marker?.commit ?? '') : '' }
   }
   return null
 }
@@ -281,6 +284,9 @@ export function readInstallIdentity(homeDir: string): InstallIdentity {
   return {
     channel,
     version,
-    commit: active?.commit !== undefined && active.commit !== '' ? active.commit : recordedCommit,
+    // The active tree is authoritative for its commit too. When it exists but
+    // its marker was inconsistent the commit is unknown (''); a recorded commit
+    // from install-state.json would name a different release and must not leak.
+    commit: active !== null ? active.commit : recordedCommit,
   }
 }

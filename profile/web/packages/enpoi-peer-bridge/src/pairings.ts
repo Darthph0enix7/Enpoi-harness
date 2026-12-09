@@ -224,7 +224,7 @@ export function resolveCallerPairing(document: PairingDocument, alias: string): 
   const exact = callers.find(pairing => pairing.alias === alias)
   if (exact !== undefined) return exact
   // Device-name targeting: an agent may name the paired device instead of the
-  // alias (`serverlocal` rather than `laptop-server`). A device name is
+  // alias (`my-desktop` rather than `laptop-server`). A device name is
   // accepted only when exactly one caller-role entry targets it, so an
   // ambiguous name fails loud instead of picking one of N devices.
   const needle = alias.toLowerCase()
