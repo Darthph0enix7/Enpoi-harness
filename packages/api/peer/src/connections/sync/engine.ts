@@ -2546,6 +2546,11 @@ export class ConnectionsSyncEngine {
       const blocked = this.blockReasonFor(category, value)
       if (blocked !== undefined) return this.refuse(document, state, deviceId, category, incoming, blocked)
       await this.applyValue(category, incoming.id, value, state)
+      // A first observation still bumps our counter so the *sender* learns we
+      // observed the value (the vector is the causal ack that makes a later
+      // both-edited change distinguishable from first contact). The receiver's
+      // entry never changes the origin's counter, and `sharedItemVector` keeps
+      // this one vector identical across every pair state on this device.
       const merged = nextVector(document, mergeVectors({}, incoming.vector))
       state.items[key] = {
         hash: incoming.hash,
@@ -2885,7 +2890,16 @@ export class ConnectionsSyncEngine {
         const hash = this.hashOf(category, value)
         const stored = state.items[key]
         if (stored === undefined) {
-          const vector = nextVector(document, {})
+          // A local item first observed through one pair must reuse the vector
+          // another pair state already assigned it instead of bumping a fresh,
+          // pair-local version. Without this the same item reaches a 3-device
+          // mesh as `{A:1}` over one pair and `{A:2}` over another, so the relay
+          // looks like a second edit and drifts. Bump only for a genuinely new
+          // item or a hash no pair state has recorded yet (a real local edit).
+          const shared = sharedItemVector(document, key, hash)
+          const vector = shared.sameHash
+            ? shared.vector
+            : nextVector(document, shared.known ? shared.vector : {})
           state.items[key] = {
             hash, vector, baseHash: hash, baseVector: vector, updatedAt: this.now(), editedAt: this.now(),
           }
@@ -3858,6 +3872,30 @@ function observationVector(document: SyncStateDocument, base: VersionVector): Ve
 function nextVector(document: SyncStateDocument, base: VersionVector): VersionVector {
   document.counter += 1
   return { ...base, [document.deviceId]: document.counter }
+}
+
+/**
+ * Merge every pair state's recorded vector for one item so an item observed by
+ * more than one pair shares a single version. `sameHash` is true when a pair
+ * state already holds this exact normalized content (a relayed/unchanged item);
+ * `known` is true when any pair state has ever recorded the item.
+ */
+function sharedItemVector(
+  document: SyncStateDocument,
+  key: string,
+  hash: string,
+): { vector: VersionVector; sameHash: boolean; known: boolean } {
+  let vector: VersionVector = {}
+  let sameHash = false
+  let known = false
+  for (const pair of Object.values(document.pairs)) {
+    const meta = pair.items[key]
+    if (meta === undefined) continue
+    known = true
+    vector = mergeVectors(vector, meta.vector)
+    if (meta.deleted !== true && meta.hash === hash) sameHash = true
+  }
+  return { vector, sameHash, known }
 }
 
 /**

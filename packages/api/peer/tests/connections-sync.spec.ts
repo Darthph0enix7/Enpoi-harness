@@ -193,6 +193,18 @@ function pairUp(a: Host, b: Host): void {
   b.engine = engineFor(b, async (_pair, method, args) => await dispatch(a, b.store.identity().deviceId, method, args))
 }
 
+/** Wire every host in a mesh to the host that owns the addressed pair's device id. */
+function pairUpMesh(hosts: readonly Host[]): void {
+  const byDevice = new Map(hosts.map(host => [host.store.identity().deviceId, host]))
+  for (const host of hosts) {
+    host.engine = engineFor(host, async (pair, method, args) => {
+      const target = byDevice.get((pair as { deviceId: string }).deviceId)
+      if (target === undefined) throw new Error('unknown mesh peer')
+      return await dispatch(target, host.store.identity().deviceId, method, args)
+    })
+  }
+}
+
 /** Pair with a mutable reachability switch, to simulate an offline peer. */
 function pairUpReach(a: Host, b: Host, reach: { aToB: boolean; bToA: boolean }): void {
   const aid = a.store.identity().deviceId
@@ -519,8 +531,75 @@ describe('selective sync engine', () => {
     expect(bState.pairs.find(pair => pair.deviceId === aid)?.conflicts).toBe(0)
   })
 
-  it('records a conflict for concurrent edits and resolves it', async () => {
+  it('relays a three-device mesh edit with its origin vector and no echo or conflict', async () => {
     const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    const c = hostAt(root, 'c', () => nowClock)
+    await pair(a, b)
+    await pair(a, c)
+    await pair(b, c)
+    pairUpMesh([a, b, c])
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    const cid = c.store.identity().deviceId
+    for (const [host, peers] of [[a, [bid, cid]], [b, [aid, cid]], [c, [aid, bid]]] as const) {
+      for (const peer of peers) await enable(host, peer, ['providers'])
+    }
+
+    // Each device authors one distinct provider (a distinct item id), so the
+    // three edits are independent and must never open a conflict.
+    a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { alpha: { displayName: 'Alpha' } } }
+    b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { beta: { displayName: 'Beta' } } }
+    c.settings.namespaces.get('llm-pi-ai')!.value = { providers: { gamma: { displayName: 'Gamma' } } }
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    await c.engine.syncNow()
+    // A second round lets A→B→C relay reach every pair regardless of order.
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+
+    const providersOf = (host: Host): Record<string, unknown> =>
+      (host.settings.value('llm-pi-ai')?.providers ?? {}) as Record<string, unknown>
+    const expected = ['alpha', 'beta', 'gamma']
+    for (const host of [a, b, c]) {
+      expect(Object.keys(providersOf(host)).sort()).toEqual(expected)
+      for (const peer of host.engine.status().pairs) expect(peer.conflicts).toBe(0)
+    }
+
+    // The relayed item keeps its origin version vector on every device; no hop
+    // re-versions it, so it is not re-advertised as a fresh edit.
+    const vectorsOf = (host: Host, item: string): Record<string, number>[] => {
+      const document = JSON.parse(readFileSync(join(host.store.connectionsDir, 'sync-state.json'), 'utf8')) as {
+        pairs: Record<string, { items: Record<string, { vector: Record<string, number> }> }>
+      }
+      const key = `providers:${item}`
+      return Object.values(document.pairs)
+        .map(pair => pair.items[key]?.vector)
+        .filter((vector): vector is Record<string, number> => vector !== undefined)
+    }
+    // The item keeps its origin device at version 1 on every device and every
+    // pair state: no relay hop mints a second edit for the same author.
+    const expectOriginOnce = (host: Host, item: string, origin: string): void => {
+      const vectors = vectorsOf(host, item)
+      expect(vectors.length).toBeGreaterThan(0)
+      for (const vector of vectors) expect(vector[origin]).toBe(1)
+    }
+    for (const host of [a, b, c]) {
+      expectOriginOnce(host, 'alpha', aid)
+      expectOriginOnce(host, 'beta', bid)
+      expectOriginOnce(host, 'gamma', cid)
+    }
+
+    // A converged mesh must be quiescent: another round sends nothing new.
+    const before = JSON.stringify([a.engine.listLog(), b.engine.listLog(), c.engine.listLog()])
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    await c.engine.syncNow()
+    expect(JSON.stringify([a.engine.listLog(), b.engine.listLog(), c.engine.listLog()])).toBe(before)
+  })
+
+  it('records a conflict for concurrent edits and resolves it', async () => {    const root = scratch()
     const a = hostAt(root, 'a', () => nowClock)
     const b = hostAt(root, 'b', () => nowClock)
     await pair(a, b)
