@@ -279,6 +279,7 @@ export const EVENT_SCOPE_PAGE: Record<string, string> = {
   'commands': 'commands.md',
   'connection': 'web-server.md',
   'connections': 'web-server.md',
+  'peer': 'web-server.md',
   'compaction': 'compaction.md',
   'cordis': 'extensions.md',
   'authorization': 'credentials.md',

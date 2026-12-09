@@ -639,6 +639,51 @@ One pair's sync run advanced. Web and the TUI consume this instead of relying on
 
 Source: [`packages/api/remotes/src/types.ts`](../../packages/api/remotes/src/types.ts)
 
+<a id="peer-events"></a>
+
+### `peer/*` events
+
+<a id="peeranswer--emit"></a>
+
+#### `peer/answer` — emit
+
+A peer answer committed on this host after the priority window; carries the display facts the browser toast needs.
+
+```ts cordis-catalog
+/**
+ * A peer answer committed on this host after the priority window; carries
+ * the display facts the browser toast needs.
+ * @param payload - Session, ask id, answering device, and chosen outcome.
+ * @mode emit
+ */
+'peer/answer'(payload: { readonly sessionId: SessionId readonly askId: string readonly device: string readonly choice: string }): void
+```
+
+Types: [SessionId](core.zh.md)
+
+Source: [`packages/api/peer/src/types.ts`](../../packages/api/peer/src/types.ts)
+
+<a id="peeranswer--emit"></a>
+
+#### `peer/answer` — emit
+
+A peer's agent settled an ask on one Session. The receiving browser uses it for the '<device> agent chose <choice>' toast; the waterfall itself still carries the authoritative outcome.
+
+```ts cordis-catalog
+/**
+ * A peer's agent settled an ask on one Session. The receiving browser uses
+ * it for the '<device> agent chose <choice>' toast; the waterfall itself
+ * still carries the authoritative outcome.
+ * @param payload - Session, ask, answering device, and the chosen label.
+ * @mode emit
+ */
+'peer/answer'(payload: { readonly sessionId: SessionId readonly askId: string readonly device: string readonly choice: string }): void
+```
+
+Types: [SessionId](core.zh.md)
+
+Source: [`packages/api/remotes/src/types.ts`](../../packages/api/remotes/src/types.ts)
+
 <a id="webserver-events"></a>
 
 ### `webserver/*` events

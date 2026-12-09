@@ -621,6 +621,7 @@ declare module '@deepseek-ai/cordis' {
     /**
      * A peer answer committed on this host after the priority window; carries
      * the display facts the browser toast needs.
+     * @param payload - Session, ask id, answering device, and chosen outcome.
      * @mode emit
      */
     'peer/answer'(payload: {

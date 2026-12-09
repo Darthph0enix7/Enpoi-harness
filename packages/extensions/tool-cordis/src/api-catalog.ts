@@ -6834,6 +6834,22 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'name', description: 'the configured `servers` key or registered name.' }, { name: 'status', description: 'the status now current for that server.' }],
   },
   {
+    name: 'peer/answer',
+    mode: 'emit',
+    signature: '\'peer/answer\'(payload: { readonly sessionId: SessionId readonly askId: string readonly device: string readonly choice: string }): void',
+    summary: 'A peer answer committed on this host after the priority window; carries the display facts the browser toast needs.',
+    description: 'A peer answer committed on this host after the priority window; carries the display facts the browser toast needs.',
+    parameters: [{ name: 'payload', description: 'Session, ask id, answering device, and chosen outcome.' }],
+  },
+  {
+    name: 'peer/answer',
+    mode: 'emit',
+    signature: '\'peer/answer\'(payload: { readonly sessionId: SessionId readonly askId: string readonly device: string readonly choice: string }): void',
+    summary: 'A peer\'s agent settled an ask on one Session.',
+    description: 'A peer\'s agent settled an ask on one Session. The receiving browser uses it for the \'<device> agent chose <choice>\' toast; the waterfall itself still carries the authoritative outcome.',
+    parameters: [{ name: 'payload', description: 'Session, ask, answering device, and the chosen label.' }],
+  },
+  {
     name: 'permission-presets/catalog-changed',
     mode: 'emit',
     signature: '\'permission-presets/catalog-changed\'(): void',
@@ -10167,11 +10183,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerAskRecord',
-    declaration: 'export type PeerAskRecord = PeerPendingAsk & {\n    readonly alias: PeerAlias;\n    readonly sessionId: SessionId;\n    readonly instanceId: string;\n    readonly createdAt: number;\n    readonly state: \'pending\' | \'answered\' | \'expired\' | \'cancelled\';\n    readonly settledAt?: number;\n    readonly settlementReason?: \'host-restarted\' | \'local-answer\' | \'local-cancelled\' | \'park-timeout\' | \'generation-ended\';\n    readonly answeredBy?: {\n        readonly requestId: PeerRequestId;\n        readonly payloadHash: string;\n    };\n};',
+    declaration: 'export type PeerAskRecord = PeerPendingAsk & {\n    readonly alias: PeerAlias;\n    readonly sessionId: SessionId;\n    readonly instanceId: string;\n    readonly createdAt: number;\n    readonly state: \'pending\' | \'answered\' | \'expired\' | \'cancelled\';\n    readonly settledAt?: number;\n    readonly settlementReason?: \'host-restarted\' | \'local-answer\' | \'local-cancelled\' | \'park-timeout\' | \'generation-ended\';\n    readonly answeredBy?: {\n        readonly requestId: PeerRequestId;\n        readonly payloadHash: string;\n    };\n    readonly localAnswer?: {\n        readonly choice: string;\n    };\n};',
   },
   {
     name: 'PeerAskRegistry',
-    declaration: 'export class PeerAskRegistry {\n    constructor(private readonly ctx: Context, private readonly pairings: PeerPairingsStore, options: AskStoreOptions & {\n        readonly parkTimeoutMs?: number;\n    });\n    install(): void;\n    onChange(listener: (sessionId: SessionId) => void): () => void;\n    pendingFor(sessionId: SessionId, resolved?: ResolvedPeerPairing): readonly PeerPendingAsk[];\n    isAvailable(): boolean;\n    list(resolved: ResolvedPeerPairing): readonly PeerAskRecord[];\n    answer(resolved: ResolvedPeerPairing, askId: PeerAskId, answer: PeerAnswer, requestId: PeerRequestId, participant?: PeerParticipant): PeerAnswerValue;\n    retireGenerations(sessionId: SessionId, jobId: string, currentFence: number | undefined): void;\n    cancelForSession(sessionId: SessionId): number;\n}',
+    declaration: 'export class PeerAskRegistry {\n    constructor(private readonly ctx: Context, private readonly pairings: PeerPairingsStore, options: AskStoreOptions & {\n        readonly parkTimeoutMs?: number;\n        readonly userPriorityMs?: number;\n    });\n    install(): void;\n    onChange(listener: (sessionId: SessionId) => void): () => void;\n    pendingFor(sessionId: SessionId, resolved?: ResolvedPeerPairing): readonly PeerPendingAsk[];\n    isAvailable(): boolean;\n    list(resolved: ResolvedPeerPairing): readonly PeerAskRecord[];\n    answer(resolved: ResolvedPeerPairing, askId: PeerAskId, answer: PeerAnswer, requestId: PeerRequestId, participant?: PeerParticipant): PeerAnswerValue;\n    retireGenerations(sessionId: SessionId, jobId: string, currentFence: number | undefined): void;\n    cancelForSession(sessionId: SessionId): number;\n}',
   },
   {
     name: 'PeerAsksRequest',
@@ -11975,7 +11991,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionListMetadata',
-    declaration: 'export interface SessionListMetadata {\n    readonly blank: boolean;\n    readonly lastPromptAt: number | null;\n}',
+    declaration: 'export interface SessionListMetadata {\n    readonly blank: boolean;\n    readonly lastPromptAt: number | null;\n    readonly peerParticipants?: readonly string[] | undefined;\n}',
   },
   {
     name: 'SessionListRequest',
@@ -12391,7 +12407,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionSummary',
-    declaration: 'export interface SessionSummary {\n    readonly agentAvailable: boolean;\n    readonly formatStatus?: \'current\' | \'migration-required\';\n    readonly sessionId: SessionId;\n    readonly updatedAt: number;\n    readonly running: boolean;\n    readonly blank: boolean;\n    readonly parentSessionId?: SessionId;\n    readonly origin?: \'subagent\';\n    readonly cwd?: string;\n    readonly workspaceId?: WorkspaceId;\n    readonly workspaceTitle?: string;\n    readonly agentPreset?: string;\n    readonly projections?: SessionProjectionHints;\n}',
+    declaration: 'export interface SessionSummary {\n    readonly agentAvailable: boolean;\n    readonly formatStatus?: \'current\' | \'migration-required\';\n    readonly sessionId: SessionId;\n    readonly updatedAt: number;\n    readonly running: boolean;\n    readonly blank: boolean;\n    readonly parentSessionId?: SessionId;\n    readonly origin?: \'subagent\';\n    readonly cwd?: string;\n    readonly workspaceId?: WorkspaceId;\n    readonly workspaceTitle?: string;\n    readonly agentPreset?: string;\n    readonly peerParticipants?: readonly string[];\n    readonly projections?: SessionProjectionHints;\n}',
   },
   {
     name: 'SessionSurface',
