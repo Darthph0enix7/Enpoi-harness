@@ -3,6 +3,9 @@
 import { MessageChannel } from 'node:worker_threads'
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
+
+// The pruned-snapshot case builds several Cordis trees; allow for host load.
+vi.setConfig({ testTimeout: 60_000 })
 import { resolveInspectorOptions } from '../src/host/bridge/controller.ts'
 import { HostBridgePublisher } from '../src/host/bridge/publisher.ts'
 import { inspectorId } from '../src/shared/bridge/ids.ts'

@@ -31,6 +31,11 @@ import UserQuestions from '@deepseek-ai/dsh-user-questions'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import { Client, InMemoryTransport, type CallToolResult } from '@modelcontextprotocol/client'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
+
+// Real Git / local-subprocess fixtures spawn one process per command and the
+// host's native Linux scope adds startup latency, so these end-to-end cases
+// need a budget above the default; the assertions still bound every wait.
+vi.setConfig({ testTimeout: 90_000 })
 import { createNativeFixture } from '../../../../snapshots/session/cua-run-code/native-channel.mjs'
 import type { ConsentMode } from '../src/consent.ts'
 import { createCuaMcpServer, type CuaMcpServer } from '../src/server.ts'

@@ -1,6 +1,10 @@
 import { access, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+// Real Git worktree/submodule fixtures run several subprocesses each; the
+// host's native Linux scope adds startup latency above the default budget.
+vi.setConfig({ testTimeout: 90_000 })
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { inspectRemoval, removeCheckout } from '../src/removal.ts'

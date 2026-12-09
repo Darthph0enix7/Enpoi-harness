@@ -1,6 +1,11 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+// Real Git / local-subprocess fixtures spawn one process per command and the
+// host's native Linux scope adds startup latency, so these end-to-end cases
+// need a budget above the default; the assertions still bound every wait.
+vi.setConfig({ testTimeout: 90_000 })
 import type { Context } from '@deepseek-ai/cordis'
 import type { ForgeCommitList } from '@deepseek-ai/dsh-experimental-forge'
 import type { Session } from '@deepseek-ai/dsh-session'

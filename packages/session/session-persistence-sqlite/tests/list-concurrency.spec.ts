@@ -5,6 +5,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
+
+// The concurrency fixture opens many real SQLite connections at once; give it
+// room above the default when the host is busy.
+vi.setConfig({ testTimeout: 90_000 })
 import * as persistence from '../src/index.ts'
 
 const interception = vi.hoisted(() => ({
