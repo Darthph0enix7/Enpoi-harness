@@ -2222,6 +2222,13 @@ describe('absolute synchronization — least decisions', () => {
     a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'base' } } }
     await a.engine.syncNow()
     await b.engine.syncNow()
+    // Both devices must hold the common base before the edits are concurrent;
+    // under load a socket round may not have landed yet, and a first-contact
+    // observation carries no previous value to undo.
+    await vi.waitFor(() => {
+      expect(providerName(a)).toBe('base')
+      expect(providerName(b)).toBe('base')
+    }, { timeout: 20_000 })
 
     a.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'A value' } } }
     b.settings.namespaces.get('llm-pi-ai')!.value = { providers: { shared: { displayName: 'B value' } } }
@@ -2235,6 +2242,10 @@ describe('absolute synchronization — least decisions', () => {
     const winnerName = aid > bid ? 'A value' : 'B value'
     const loser = aid > bid ? b : a
     const loserName = aid > bid ? 'B value' : 'A value'
+    await vi.waitFor(() => {
+      expect(providerName(a)).toBe(winnerName)
+      expect(providerName(b)).toBe(winnerName)
+    }, { timeout: 20_000 })
     expect(providerName(a)).toBe(winnerName)
     expect(providerName(b)).toBe(winnerName)
     expect(a.engine.listConflicts(bid)).toHaveLength(0)

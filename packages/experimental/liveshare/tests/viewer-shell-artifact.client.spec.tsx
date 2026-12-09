@@ -74,6 +74,9 @@ describe('Assembled liveshare viewer page', () => {
     expect(document.body.style.paddingTop).toBe('')
     // The sidebar keeps the brand identity out of the accessibility tree whenever the page cannot
     // start a Session, so the viewer's home link is read from the DOM rather than by role.
+    await waitFor(() => {
+      expect(document.querySelector('a[aria-label="Back to LiveShare home"]')).not.toBeNull()
+    }, { timeout: 15_000 })
     const brand = document.querySelector<HTMLAnchorElement>('a[aria-label="Back to LiveShare home"]')
     expect(brand).not.toBeNull()
     expect(brand?.getAttribute('href')).toBe('/')

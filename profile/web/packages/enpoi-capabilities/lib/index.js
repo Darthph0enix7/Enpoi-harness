@@ -1399,6 +1399,8 @@ var init_policy = __esm({
       orchestrator: Object.freeze({
         peer_status: "allow",
         peer_sessions: "allow",
+        peer_find: "allow",
+        peer_create: "allow",
         peer_models: "allow",
         peer_switch_model: "allow",
         peer_ask: "allow",

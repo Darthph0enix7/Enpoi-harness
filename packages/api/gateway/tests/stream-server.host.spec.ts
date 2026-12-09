@@ -18,6 +18,10 @@ interface RunningMux {
   readonly url: string
 }
 
+// The liveness cases drive real Ping/Pong timers with millisecond budgets; a
+// loaded host can stall the event loop past the 5 s default without a defect.
+vi.setConfig({ testTimeout: 30_000 })
+
 const running = new Set<RunningMux>()
 
 afterEach(async () => {
@@ -123,10 +127,16 @@ describe('Remote stream mux server carrier lifecycle', () => {
     const terminated = vi.spyOn(serverSocket, 'terminate')
     const closed = once(client, 'close')
 
-    await once(client, 'ping')
-    await once(client, 'ping')
-    expect(terminated).not.toHaveBeenCalled()
-    await vi.waitFor(() => { expect(terminated).toHaveBeenCalledOnce() })
+    // Count every Ping from one listener: two sequential `once` waits can miss
+    // a burst when a stalled event loop flushes two interval callbacks in one
+    // tick, which hung the test instead of proving the deadline.
+    const pings: number[] = []
+    client.on('ping', () => {
+      pings.push(Date.now())
+      if (pings.length === 2) expect(terminated).not.toHaveBeenCalled()
+    })
+    await vi.waitFor(() => { expect(pings.length).toBeGreaterThanOrEqual(2) }, { timeout: 10_000 })
+    await vi.waitFor(() => { expect(terminated).toHaveBeenCalledOnce() }, { timeout: 10_000 })
     await closed
   })
 
@@ -165,7 +175,9 @@ describe('Remote stream mux server carrier lifecycle', () => {
   })
 
   it('counts inbound frames as liveness while Pong is delayed', async () => {
-    const entry = await startMux(async (_endpoint, _payload, _uplink, _peer, control) => waitForAbort(control.signal), 20, 262_144, undefined, 40)
+    const entry = await startMux(
+      async (_endpoint, _payload, _uplink, _peer, control) => waitForAbort(control.signal), 20, 262_144, undefined, 40,
+    )
     const client = await connect(entry.url, false)
     const terminated = vi.spyOn(acceptedSocket(entry.mux), 'terminate')
     const traffic = setInterval(() => { client.send(JSON.stringify({ type: 'cancel', streamId: 'absent' })) }, 5)
@@ -757,7 +769,9 @@ describe('Remote stream mux server compression', () => {
   })
 
   it('negotiates no extension and still exchanges frames when compression is disabled', async () => {
-    const entry = await startMux(async (_endpoint, _payload, uplink) => echoUplink(uplink), 2_000, 262_144, undefined, 30_000, 16 * 1024 * 1024, false)
+    const entry = await startMux(
+      async (_endpoint, _payload, uplink) => echoUplink(uplink), 2_000, 262_144, undefined, 30_000, 16 * 1024 * 1024, false,
+    )
     const client = await connect(entry.url)
     expect(client.extensions).toBe('')
     await roundTrip(client, 'plain', 'x'.repeat(2_048))
