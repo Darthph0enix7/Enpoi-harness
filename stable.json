@@ -1,8 +1,30 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-09T17:04:51.162Z",
+  "generatedAt": "2026-12-09T22:30:50.804Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.30",
+      "commit": "463f7e9",
+      "releasedAt": "2026-12-09T22:05:20.000Z",
+      "notes": [
+        "chore: peer/answer event JSDoc, regenerate catalogs",
+        "test(profile): give the whole-profile suite a loaded-host timeout",
+        "test(profile): select the real turn request and cover the new peer tools in seat policy",
+        "test(liveshare): wait for the viewer brand row after mount",
+        "test(forge-session): give the real loader composition more headroom",
+        "test(gateway): count pings without losing a burst in the liveness case",
+        "test(gateway): size the stream liveness cases for a loaded host",
+        "test(peer,cua): wait for common base and size the large-image PTC timeout",
+        "feat(ui): peer session badge, attribution, global ask routing, connections sessions",
+        "feat(peer): live session attribution, user-priority asks, connections session proxy",
+        "fix(subprocess,client): bootstrap fallback for env-less targets; green permissions mirror and layout test",
+        "fix(peer-bridge): valid boolean additionalProperties in peer_sysinfo output schema",
+        "docs(profile): correct disable-free-tier exit contract",
+        "perf(subprocess-local): direct-spawn Linux scope targets without the Node bootstrap",
+        "feat(peer): peer_find/peer_create caller tools; green profile test set"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.29",
       "commit": "1de4576",
@@ -6951,14 +6973,6 @@
       "releasedAt": "2026-11-09T16:56:52.000Z",
       "notes": [
         "fix(model-selection): omit noisy declared-not-sent tags in picker dropdown"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.120",
-      "commit": "5d7fe7e",
-      "releasedAt": "2026-11-09T12:36:44.000Z",
-      "notes": [
-        "fix(harness): performance and robustness wave across gateway, compaction, llm, and ui"
       ]
     }
   ]
