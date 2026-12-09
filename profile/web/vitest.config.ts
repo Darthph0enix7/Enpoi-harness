@@ -45,5 +45,10 @@ export default defineConfig({
   test: {
     include: ['packages/*/tests/**/*.spec.ts', 'tests/**/*.spec.ts'],
     environment: 'node',
+    // The profile suite boots whole compositions and real host fixtures; on a
+    // loaded machine the 5s default trips clean tests. Individual long cases
+    // still set their own larger budgets.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
   },
 })
