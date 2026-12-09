@@ -1,8 +1,25 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-09T11:14:36.078Z",
+  "generatedAt": "2026-12-09T17:04:51.162Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.29",
+      "commit": "1de4576",
+      "releasedAt": "2026-12-09T16:32:35.000Z",
+      "notes": [
+        "docs(peer): global asks, share toggle, 3-device sync, status",
+        "fix(profile): update identity, peer bridge sealed-follow test, test harness links",
+        "feat(client): frame-wide pending-ask card and one state-aware share toggle",
+        "fix(peer-sync): reuse one item vector across pair states for 3+ device meshes",
+        "docs(test-health): record the fork's green-up pass",
+        "test(client-ui-forge): raise the controller real-Git budget to 90s",
+        "test: de-flake real-network and real-pack suites",
+        "test: give real-subprocess fixtures a host-aware timeout budget",
+        "test(ui-account-notifications): compose the Desktop client",
+        "test(ui-theme): document the fork's style-contract exemption set"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.28",
       "commit": "4d2e7d6",
@@ -6942,14 +6959,6 @@
       "releasedAt": "2026-11-09T12:36:44.000Z",
       "notes": [
         "fix(harness): performance and robustness wave across gateway, compaction, llm, and ui"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.119",
-      "commit": "0cd2853",
-      "releasedAt": "2026-11-08T17:03:05.000Z",
-      "notes": [
-        "feat(heavy-providers): track setup provenance and enforce safe conditional uninstallation"
       ]
     }
   ]
