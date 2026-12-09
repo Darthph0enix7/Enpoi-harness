@@ -130,7 +130,8 @@ describe('session rename through the assembled browser', () => {
     expect(view.getAllByRole('menuitem').map(item => item.textContent)).toEqual([
       '置顶会话', '重命名', '标为未读', '分叉会话', '复制 Session ID',
       // Enpoi dropped the dead `导出 Markdown` row (no Host export handler).
-      '与设备共享', '停止共享', '移动到文件夹…', '下载日志',
+      // One state-aware share toggle replaced the old share/stop pair.
+      '与设备共享', '移动到文件夹…', '下载日志',
       'Export action', 'Last action', '归档会话', '删除会话',
     ])
     expect(view.getAllByRole('separator')).toHaveLength(3)

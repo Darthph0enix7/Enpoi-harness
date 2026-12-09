@@ -10,6 +10,8 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { ApprovalCard } from './ApprovalCard.tsx'
 import { ApprovalPanel } from './ApprovalPanel.tsx'
+import { GlobalAskCard } from './GlobalAskCard.tsx'
+import { createGlobalAskStore, type GlobalAskStore } from './global-ask.ts'
 import { PendingApproval } from './contract/slots.ts'
 import { en, ja, es, fr, de, ru, pt, zh } from './locales.ts'
 
@@ -42,9 +44,31 @@ async function answerApproval(
   request: ClientApprovalRequest,
   next: ClientApprovalNext,
   registerPendingInteraction: PendingInteractionPublisher<PendingApproval>,
+  globalAsks: GlobalAskStore,
 ): Promise<ClientApprovalOutcome> {
   const sessionId = ctx.sessions.scopeOf(owner)
-  if (sessionId === undefined) return next()
+  if (sessionId === undefined) {
+    // No Session pane owns this ask (a remote-device exec/fs-write ask or a
+    // forwarded peer ask delivered to a window with no Session open). Show the
+    // frame-wide card; returning the outcome here still rides the same
+    // waterfall, so whichever window answers first settles it for all.
+    const id = `global-${globalThis.crypto.randomUUID()}`
+    const settled = Promise.withResolvers<ClientApprovalOutcome>()
+    const title = request.reason ?? request.toolName
+    const remove = globalAsks.add({
+      id,
+      toolName: request.toolName,
+      title,
+    }, (allowed) => { settled.resolve(allowed ? 'allowed-once' : 'rejected') })
+    const onAbort = (): void => { settled.resolve('unavailable') }
+    request.signal?.addEventListener('abort', onAbort, { once: true })
+    try {
+      return await settled.promise
+    } finally {
+      request.signal?.removeEventListener('abort', onAbort)
+      remove()
+    }
+  }
   const pending = new PendingApproval(sessionId, {
     toolName: request.toolName,
     ...(request.callId === undefined
@@ -93,6 +117,20 @@ export function apply(ctx: ClientContext): void {
   const registerPendingInteraction = ctx.uiSession.registerPendingInteraction<PendingApproval>(
     () => 0,
   )
+  const globalAsks = createGlobalAskStore()
+  // `shell.overlay` is declared by ui-layout's client augmentation; this plugin
+  // is not a consumer of ui-layout's slot types, so name the seat through the
+  // runtime string (the same additive overlay seat ui-workspace uses).
+  const overlayName = 'shell.overlay' as never
+  ctx.slots.inject(overlayName, function* () {
+    yield ctx.slots.register({
+      name: overlayName, id: 'approval.global-ask', locale: NS,
+      inject: () => ({
+        hooks: { asks: globalAsks },
+        decide: (id: string, allowed: boolean) => { globalAsks.decide(id, allowed) },
+      }),
+    } as never, GlobalAskCard as never)
+  })
   ctx.slots.registerFactory({
     name: 'conversation.approval.card', scope: 'session', locale: NS,
     children: { 'conversation.approval.detail': { kind: 'single', scope: 'session' } },
@@ -108,6 +146,6 @@ export function apply(ctx: ClientContext): void {
     }),
   }, ApprovalPanel))
   ctx.remote.$on('approval/request', function (request, next) {
-    return answerApproval(ctx, this, request, next, registerPendingInteraction)
+    return answerApproval(ctx, this, request, next, registerPendingInteraction, globalAsks)
   })
 }

@@ -468,39 +468,59 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
       }]
     },
   }), 'ui-workspace: addAsWorkspace menu')
-  // Peer session sharing: the same durable flag `peer.share` writes, exposed to
-  // the owner's Session row menu through the local `peerShare` Remote
-  // namespace (never the peer-authenticated `peer.share` path).
-  const shareMenu = (id: string, label: 'menu.shareWithDevices' | 'menu.stopSharing', shared: boolean, order: number): void => {
-    ctx.effect(() => ctx.contextMenus.register({
-      id, target: 'session', order,
-      observe: () => [ctx.locale],
-      resolve: ({ sessionId }) => viewerPage() ? [] : [{
-        id: shared ? 'stopSharing' : 'shareWithDevices',
-        label: wt(label),
+  // Peer session sharing: one toggle over the same durable flag `peer.share`
+  // writes, exposed to the owner's Session row menu through the local
+  // `peerShare` Remote namespace (never the peer-authenticated `peer.share`
+  // path). The menu reads the current shared set over the Host HTTP seam so it
+  // shows the real state instead of guessing from which entry was clicked.
+  const sharedSessions = createSnapshotStore<ReadonlySet<string>>(new Set<string>())
+  // Host HTTP seam, not a typed client namespace: mounting the peer Remote into
+  // the client assembly recursed at boot (2.4 and 2.24). One helper serves both
+  // the read and the write so the envelope stays identical.
+  const peerShareCall = (method: 'peerShare/list' | 'peerShare/set', args: Record<string, unknown>): Promise<unknown> => {
+    const base = typeof document === 'undefined' ? 'http://localhost/' : document.baseURI
+    return fetch(new URL(`api/${method}`, base), {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        rpcId: globalThis.crypto.randomUUID(),
+        method,
+        payload: { args },
+      }),
+    }).then(async (response) => {
+      if (!response.ok) return undefined
+      const body = await response.json() as { result?: { ok?: boolean; value?: unknown } }
+      return body.result?.ok === true ? body.result.value : undefined
+    }).catch(() => undefined)
+  }
+  const refreshSharedSessions = (): void => {
+    void peerShareCall('peerShare/list', {}).then((value) => {
+      const sessions = (value as { sessions?: unknown } | undefined)?.sessions
+      if (!Array.isArray(sessions)) return
+      sharedSessions.set(new Set(sessions.filter((id): id is string => typeof id === 'string')))
+    })
+  }
+  refreshSharedSessions()
+  ctx.effect(() => ctx.contextMenus.register({
+    id: 'session.shareToggle', target: 'session', order: 465,
+    observe: () => [ctx.locale, sharedSessions],
+    resolve: ({ sessionId }) => {
+      if (viewerPage()) return []
+      const shared = sharedSessions.getSnapshot().has(sessionId)
+      return [{
+        id: 'toggleShare',
+        label: wt(shared ? 'menu.stopSharing' : 'menu.shareWithDevices'),
         icon: { key: shared ? 'workspace.export' : 'workspace.add' },
         run: () => {
-          // Host HTTP seam, not a typed client namespace: mounting the peer
-          // Remote into the client assembly recursed at boot (2.4 and 2.24).
-          const base = typeof document === 'undefined' ? 'http://localhost/' : document.baseURI
-          void fetch(new URL('api/peerShare/set', base), {
-            method: 'POST',
-            credentials: 'same-origin',
-            cache: 'no-store',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              type: 'client-request',
-              rpcId: globalThis.crypto.randomUUID(),
-              method: 'peerShare/set',
-              payload: { args: { request: { sessionId, shared } } },
-            }),
-          }).catch(() => {})
+          void peerShareCall('peerShare/set', { request: { sessionId, shared: !shared } })
+            .then(() => { refreshSharedSessions() })
         },
-      }],
-    }), `ui-workspace: ${id} menu`)
-  }
-  shareMenu('session.shareWithDevices', 'menu.shareWithDevices', true, 465)
-  shareMenu('session.stopSharing', 'menu.stopSharing', false, 466)
+      }]
+    },
+  }), 'ui-workspace: share toggle menu')
   ctx.effect(() => ctx.contextMenus.register({
     id: 'session.download', target: 'session', order: 480,
     observe: () => [ctx.locale],

@@ -214,15 +214,22 @@ describe('PendingApproval', () => {
 })
 
 describe('approval Remote Event consumer', () => {
-  it('delegates an event that has no Agent scope', async () => {
+  it('shows a frame-wide card instead of delegating when no Agent scope owns the ask', async () => {
     const bench = await setupPlugin()
     const next = vi.fn(() => Promise.resolve<'unavailable'>('unavailable'))
-
-    await expect(bench.listener.call(bench.ctx, { toolName: 'bash' }, next))
-      .resolves.toBe('unavailable')
-    expect(next).toHaveBeenCalledOnce()
+    const controller = new AbortController()
+    const result = bench.listener.call(bench.ctx, {
+      toolName: 'peer.exec.run',
+      reason: 'Remote device laptop wants to run: git --version',
+      signal: controller.signal,
+    }, next)
+    // It parks on the global card instead of falling through to next().
+    await Promise.resolve()
+    expect(next).not.toHaveBeenCalled()
     expect(bench.pending.getSnapshot()).toEqual([])
-    expect(bench.register).toHaveBeenCalledOnce()
+    // A server-side cancellation withdraws it with `unavailable`.
+    controller.abort()
+    await expect(result).resolves.toBe('unavailable')
     expect(bench.shortcuts.mock.calls.map(([entry]) => entry.label())).toEqual(['allow', 'reject'])
   })
 
@@ -260,7 +267,8 @@ describe('approval Remote Event consumer', () => {
     await expect(result).resolves.toBe('allowed-once')
     expect(next).not.toHaveBeenCalled()
     expect(bench.pending.getSnapshot()).toEqual([])
-    expect(bench.register).toHaveBeenCalledOnce()
+    // The composer takeover plus the frame-wide global-ask card.
+    expect(bench.register).toHaveBeenCalledTimes(2)
     expect(bench.disposeSlot).not.toHaveBeenCalled()
     await scope.fiber.dispose()
   })
@@ -360,7 +368,8 @@ describe('approval Remote Event consumer', () => {
   it('removes stable registrations with the plugin lifetime', async () => {
     const bench = await setupPlugin()
     await bench.ctx.fiber.dispose()
-    expect(bench.disposeSlot).toHaveBeenCalledOnce()
+    // Both stable registrations (shell overlay + composer takeover) dispose.
+    expect(bench.disposeSlot).toHaveBeenCalledTimes(2)
     expect(bench.disposeLocale).toHaveBeenCalledOnce()
   })
 })
