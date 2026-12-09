@@ -127,10 +127,16 @@ describe('Remote stream mux server carrier lifecycle', () => {
     const terminated = vi.spyOn(serverSocket, 'terminate')
     const closed = once(client, 'close')
 
-    await once(client, 'ping')
-    await once(client, 'ping')
-    expect(terminated).not.toHaveBeenCalled()
-    await vi.waitFor(() => { expect(terminated).toHaveBeenCalledOnce() })
+    // Count every Ping from one listener: two sequential `once` waits can miss
+    // a burst when a stalled event loop flushes two interval callbacks in one
+    // tick, which hung the test instead of proving the deadline.
+    const pings: number[] = []
+    client.on('ping', () => {
+      pings.push(Date.now())
+      if (pings.length === 2) expect(terminated).not.toHaveBeenCalled()
+    })
+    await vi.waitFor(() => { expect(pings.length).toBeGreaterThanOrEqual(2) }, { timeout: 10_000 })
+    await vi.waitFor(() => { expect(terminated).toHaveBeenCalledOnce() }, { timeout: 10_000 })
     await closed
   })
 
