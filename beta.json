@@ -1,8 +1,16 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-09T22:30:50.849Z",
+  "generatedAt": "2026-12-09T23:12:36.201Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.31",
+      "commit": "cb93f82",
+      "releasedAt": "2026-12-09T22:10:58.000Z",
+      "notes": [
+        "chore(catalog): map peer/* events, peer/answer @param"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.30",
       "commit": "463f7e9",
@@ -6965,14 +6973,6 @@
         "chore(profile): rebuild enpoi-provider-sync bundle for the capacity fixes",
         "fix(provider-sync): persist real capacities, use endpoint input cap as window, never downgrade known facts",
         "feat(provider-sync): enrich model limits and capabilities from sibling host endpoints and owner-scoped registries"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.121",
-      "commit": "c96afd6",
-      "releasedAt": "2026-11-09T16:56:52.000Z",
-      "notes": [
-        "fix(model-selection): omit noisy declared-not-sent tags in picker dropdown"
       ]
     }
   ]
