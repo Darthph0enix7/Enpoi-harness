@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { runInNewContext } from 'node:vm'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+// npm/pnpm pack is a real child process; under full-suite load it can exceed
+// the default 5s budget. The spawn timeout follows this test budget.
+vi.setConfig({ testTimeout: 120_000 })
 
 const packageRoot = resolve(import.meta.dirname, '..')
 const bundlePath = join(packageRoot, 'lib/client.js')
@@ -34,8 +38,14 @@ function run(command: string, args: string[], cwd: string, timeout: number): str
 
 function runPnpm(args: string[], cwd: string, timeout: number): string {
   const entrypoint = process.env.npm_execpath
-  if (entrypoint === undefined || entrypoint === '') {
-    if (process.platform === 'win32') throw new Error('npm_execpath is required to run pnpm on Windows')
+  // `npx vitest` sets npm_execpath to npm's CLI, whose `pack --json` shape is an
+  // array rather than pnpm's object. Only reuse the entrypoint when it is
+  // actually pnpm; otherwise run the workspace's pnpm so this suite exercises
+  // the manager the package contract names.
+  if (entrypoint === undefined || entrypoint === '' || !/pnpm/iu.test(entrypoint)) {
+    if (process.platform === 'win32' && (entrypoint === undefined || entrypoint === '')) {
+      throw new Error('npm_execpath is required to run pnpm on Windows')
+    }
     return run('pnpm', args, cwd, timeout)
   }
   return /\.[cm]?js$/iu.test(entrypoint)
