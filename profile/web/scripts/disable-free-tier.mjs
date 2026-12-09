@@ -40,8 +40,9 @@
  * never to a paid route.
  *
  * Usage: node scripts/disable-free-tier.mjs [patch-path]
- * Exit 0 when the invariant holds (with or without a repair); exit 1 when it
- * cannot be established.
+ * Always exits 0 by design: this runs as a service pre-start step, so an
+ * unrestorable invariant is reported on stderr and the boot continues — never
+ * blocked. The route simply fails at call time.
  */
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
