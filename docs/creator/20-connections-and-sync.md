@@ -148,3 +148,16 @@ pair is committed. A pairing code alone never grants access.
 - A command-based MCP server only runs where its command exists; the placeholder is disabled so a
   missing binary cannot break boot.
 - Standing permission grants are powerful; leave the grants toggle off unless the operator asks.
+
+### Sharing a Session and 3+ device sync
+
+- The Session row menu has **one** share toggle (not two entries). It reads the
+  current state from `api/peerShare/list` and writes `api/peerShare/set`; a
+  `sessionAccess: shared` pairing discovers exactly the shared Sessions plus the
+  bound one.
+- With three or more equal devices, a change relayed `A→B→C` keeps its origin
+  version vector across pair states, so `C` treats it as already known and does
+  not echo it back as a new edit; zero-conflict convergence is covered by the
+  three-host loopback test.
+- Remaining: a Connections → device → **Sessions** browser with a read-only
+  attach/follow view is not yet shipped.

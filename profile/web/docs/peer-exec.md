@@ -144,3 +144,12 @@ giving the paired device's owner a shell: only pair devices you trust, keep
 - Windows code paths exist (shell selection, path checks) but are exercised on
   Linux/macOS first.
 - The audit is policy evidence, not tamper-proof storage.
+
+## Human approval of a remote ask
+
+An exec/fs-write ask raised on a device with no open Session is shown by the
+frame-wide pending-ask card (see `peer-engagement.md`, "W40"). It names the
+calling device and the command or path and offers Allow once / Deny; answering
+settles the same `approval/request` waterfall the local cards use, so the first
+answer wins across every open window. The `reason` string built by
+`installExecApprovalSeam` is what the card displays.

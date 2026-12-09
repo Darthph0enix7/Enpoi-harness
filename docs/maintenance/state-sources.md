@@ -83,3 +83,5 @@ diverge. When adding a surface, add its reader here.
   Both are correct for their own question; copy must not call both "online".
 - The chat chain badge reads the localStorage mirror, which is cache-only by
   design; it converges on the next model-groups publication.
+
+| **Session share toggle** | Session row menu (`ui-workspace` share toggle) | Host `api/peerShare/list` (owner `peerShare` namespace reading `PeerSessionShareStore`) | — reads and writes one store; writes re-read the list so the label reflects truth. |

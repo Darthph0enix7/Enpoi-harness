@@ -154,3 +154,16 @@ Upstream has no `enpoi-tool-groups`: a preset ships one fixed `config.plugins` l
 | Off switch | edit the composition | `enpoi-orchestration.toolGroups` (`enabled`, `members`, `mode`, `seats`, `preAttach`) |
 
 Upstream facts are in `packages/bundle/web-app/presets/{standard,ptc}.patch.yml`; the fork's catalog is the source of truth for the table above. A fork/upstream sync must keep the filter fail-open, the seat restriction on the creator family, and the `automation`/`schedule_*` wiring documented in 19.
+
+### Peer family (`peer_*`)
+
+On the orchestrator seat the whole `peer_` family is allowed without an
+approval card (the seat table names the family). Caller-side tools include
+`peer_status`, `peer_sessions`, `peer_models`, `peer_switch_model`, `peer_ask`,
+`peer_asks`, `peer_answer`, `peer_cancel`, `peer_debug`, `peer_dispatch`,
+`peer_exec`, `peer_fs_{read,write,list,grep,stat}`, `peer_providers`,
+`peer_result`, `peer_settings_{get,set}`, and `peer_sysinfo`. `peer_exec` /
+`peer_fs_write` are the native terminal/filesystem surface (Mode A); their asks
+surface as the frame-wide card above when no Session is open. `peer_debug
+what=child childId=…` follows a descendant subagent's own stream. Connection
+access is governed by the pairing (`sessionAccess`: `all` / `shared` / `none`).

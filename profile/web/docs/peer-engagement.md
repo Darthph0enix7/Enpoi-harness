@@ -107,3 +107,24 @@ The headless worker's per-job fields are accepted on a normal host by
 
 A host refuses a ceiling it cannot meter, and the bridge requires the
 `token-ceiling` capability when it sends one.
+
+## W40 — frame-wide asks and the share toggle
+
+Two caller/owner surfaces were added on top of the engagement lifecycle:
+
+- **Global pending-ask card.** An ask that arrives with no Session pane to
+  render it (a `peer.exec`/fs-write ask from another device, or a forwarded peer
+  ask) used to show only a pending-count badge. The client now renders one
+  compact card in the app shell (`ui-approval` → `GlobalAskCard`, slot
+  `shell.overlay`). It names the device and the command/path (the request
+  `reason`) and offers **Allow once** / **Deny**. Answering returns the normal
+  `approval/request` waterfall outcome, so the first window to answer settles
+  the shared ask for every other window (the gateway sends the cancel frame and
+  the other cards withdraw).
+- **One share toggle.** The Session row menu no longer shows the two entries
+  "Share with devices" / "Stop sharing"; it shows a single toggle whose label
+  reflects the current state read from the Host HTTP seam (`api/peerShare/list`)
+  and writes through `api/peerShare/set`. Both use the existing locale keys.
+
+Remaining: browsing a paired device's shared/visible Sessions and attaching a
+read-only follow view is not yet in the Connections UI (see doc 70 §12).

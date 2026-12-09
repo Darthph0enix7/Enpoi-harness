@@ -137,3 +137,13 @@ A root ask under approval `never` WITHOUT full access (unattended) is denied wit
 - A forwarded ask with no live root, with mode unknown, or unattended fails **closed** with a stderr line; the child sees a corrective tool error (`forwarding.ts:666-669`, `1002-1009`).
 - A grant write that loses a revision race retries, then logs a persistence failure to stderr; the in-memory decision already happened (`index.ts:966-980`).
 - Deleting/renaming an MCP server prunes its `mcp__<server>__*` policy rows in the same fenced write, so no inert rows survive (`packages/enpoi-capabilities/src/mcp-tools.ts:116-141`).
+
+### Frame-wide asks (peer and remote execution)
+
+An approval that belongs to no open Session — a `peer.exec` / fs-write ask
+raised by another paired device, or a peer ask forwarded into a window with no
+Session — is shown by one compact card in the app shell, not a Session pane.
+The card names the *device* and the *command or path* and offers **Allow once**
+/ **Deny**. Answering goes through the normal approval waterfall: the first
+window to answer settles it, and every other copy of the card withdraws. A
+pending-count badge alone is no longer the only signal.
