@@ -38,6 +38,10 @@ const WIDTH = 2048
 const HEIGHT = 1024
 const MODEL = 'large-image-vision-fixture'
 
+// A real Node PTC process plus image encoding exceeds the 5s default on a
+// loaded host; every wait in the body is bounded independently.
+vi.setConfig({ testTimeout: 90_000 })
+
 // The external native substitute is a POSIX executable; it never accesses the desktop.
 it.skipIf(process.platform === 'win32')('delivers a valid PNG larger than 4 MiB through disk storage and Node PTC into the next model image request', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-cua-large-image-'))
