@@ -1,8 +1,20 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-09T23:12:36.201Z",
+  "generatedAt": "2026-12-10T12:47:55.198Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.32",
+      "commit": "2ee9191",
+      "releasedAt": "2026-12-10T12:16:43.000Z",
+      "notes": [
+        "test+catalog: align peer/liveshare specs with W42a/W44 semantics, exempt globalQuestionAsks",
+        "fix(peer-bridge): dial with remoteAlias and fall back to the pair file device name",
+        "fix(peer): persist the peer-assigned alias and dial every connections path with it",
+        "fix(peer): display aliases, deferred global asks, session-access follow",
+        "feat(peer): global question card, connections follow, metadata fold order, TUI parity"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.31",
       "commit": "cb93f82",
@@ -6963,16 +6975,6 @@
       "releasedAt": "2026-11-12T18:04:05.000Z",
       "notes": [
         "fix(llm): preserve live streams and bound automatic retry spending"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.124",
-      "commit": "112dee9",
-      "releasedAt": "2026-11-11T23:03:44.000Z",
-      "notes": [
-        "chore(profile): rebuild enpoi-provider-sync bundle for the capacity fixes",
-        "fix(provider-sync): persist real capacities, use endpoint input cap as window, never downgrade known facts",
-        "feat(provider-sync): enrich model limits and capabilities from sibling host endpoints and owner-scoped registries"
       ]
     }
   ]
