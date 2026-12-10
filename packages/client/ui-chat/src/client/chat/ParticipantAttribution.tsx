@@ -8,12 +8,15 @@ function peerDevice(source: unknown): string | undefined {
   if (typeof source !== 'object' || source === null) return undefined
   const participant = (source as { readonly participant?: unknown }).participant
   if (typeof participant !== 'object' || participant === null) return undefined
-  const record = participant as { readonly kind?: unknown; readonly name?: unknown; readonly device?: unknown }
+  const record = participant as { readonly kind?: unknown; readonly name?: unknown; readonly device?: unknown; readonly label?: unknown }
   if (record.kind !== 'peer') return undefined
-  const device = typeof record.device === 'string' && record.device !== ''
-    ? record.device
-    : typeof record.name === 'string' && record.name !== '' ? record.name : undefined
-  return device
+  // The Host stamps the pair-store alias as `label`; older records only carry
+  // the caller's name or a raw device id, so fall back in that order and
+  // never render a full peer UUID.
+  if (typeof record.label === 'string' && record.label !== '') return record.label
+  if (typeof record.name === 'string' && record.name !== '') return record.name
+  if (typeof record.device === 'string' && record.device !== '') return record.device.slice(0, 8)
+  return undefined
 }
 
 /**

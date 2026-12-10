@@ -36,20 +36,32 @@ function peerParticipantsAfter(
   event: SessionEvent,
 ): readonly string[] | undefined {
   if (event.type !== 'user/message' || event.data.source.kind !== 'user') return current
-  const participant = event.data.source.participant
+  const participant = event.data.source.participant as {
+    readonly kind?: unknown
+    readonly name?: unknown
+    readonly device?: unknown
+    readonly label?: unknown
+  } | undefined
   if (participant?.kind !== 'peer') return current
-  const device = participant.device ?? participant.name
-  if (current?.includes(device) === true) return current
-  const next = [...current ?? [], device].slice(0, PEER_PARTICIPANT_LIMIT)
+  // The Host writes the pair-store alias it knows the caller by as `label`;
+  // older records fall back to the caller's own name, then a short id. A raw
+  // peer device UUID is never shown while a readable name exists.
+  const label = typeof participant.label === 'string' && participant.label !== '' ? participant.label : undefined
+  const name = typeof participant.name === 'string' && participant.name !== '' ? participant.name : undefined
+  const device = typeof participant.device === 'string' && participant.device !== '' ? participant.device : undefined
+  const display = label ?? name ?? (device === undefined ? undefined : device.slice(0, 8))
+  if (display === undefined) return current
+  if (current?.includes(display) === true) return current
+  const next = [...current ?? [], display].slice(0, PEER_PARTICIPANT_LIMIT)
   return next
 }
 
-/** Blankness and latest human-prompt time folded per Session; persisted at state version 1. */
+/** Blankness, latest human-prompt time, and peer display labels; state version 2. */
 export const sessionListMetadataDefinition = {
   key: 'sessionListMetadata',
   stateSchema: sessionListMetadataSchema,
   init: () => ({ blank: true, lastPromptAt: null }),
   apply: applySessionListMetadata,
   wire: { viewSchema: sessionListMetadataSchema, view: state => state },
-  stateVersion: 1,
+  stateVersion: 2,
 } satisfies ProjectionDefinition<'sessionListMetadata', SessionListMetadata>

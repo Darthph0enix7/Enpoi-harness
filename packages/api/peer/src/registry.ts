@@ -80,6 +80,8 @@ export class PeerAskRegistry {
     readonly payloadHash: string
     readonly participant?: PeerParticipant
   }>()
+  /** This device's advertised connections name, when the Host supplied one. */
+  private readonly localDeviceName: string | undefined
   private disposed = false
   private readonly changeListeners = new Set<(sessionId: SessionId) => void>()
 
@@ -91,11 +93,17 @@ export class PeerAskRegistry {
   constructor(
     private readonly ctx: Context,
     private readonly pairings: PeerPairingsStore,
-    options: AskStoreOptions & { readonly parkTimeoutMs?: number; readonly userPriorityMs?: number },
+    options: AskStoreOptions & {
+      readonly parkTimeoutMs?: number
+      readonly userPriorityMs?: number
+      /** This device's own connections identity name, for conflict text. */
+      readonly localDeviceName?: string
+    },
   ) {
     this.store = new AskStore(options)
     this.parkTimeoutMs = options.parkTimeoutMs ?? 0
     this.userPriorityMs = options.userPriorityMs ?? 0
+    this.localDeviceName = options.localDeviceName
     try {
       this.store.open()
     } catch (error) {
@@ -256,7 +264,9 @@ export class PeerAskRegistry {
     if (ask.state === 'expired') throw conflict(askId, 'ask-expired')
     if (ask.state !== 'pending') {
       if (ask.settlementReason === 'local-answer' && ask.localAnswer !== undefined) {
-        const by = this.pairings.device()
+        // Name the answering device the way its own connections identity
+        // advertises it, not by this machine's OS/Tailscale hostname.
+        const by = this.localDeviceName ?? this.pairings.device()
         throw new RemoteError(
           'peer/conflict',
           `answered by user on ${by}: ${ask.localAnswer.choice}`,
@@ -341,7 +351,9 @@ export class PeerAskRegistry {
       this.ctx.emit('peer/answer', {
         sessionId: ask.sessionId,
         askId,
-        device: participant?.device ?? participant?.name ?? ask.device,
+        // The local pair store's alias wins, then the caller's own name, then
+        // a short device id — never a raw peer UUID in a human toast.
+        device: ask.alias ?? participant?.name ?? shortDeviceId(participant?.device ?? ask.device),
         choice: answerChoiceText(answer),
       })
     } catch (error) {
@@ -899,4 +911,11 @@ function normalizeQuestionAnswer(askId: PeerAskId, value: unknown): AskUserQuest
     }
   })
   return { answers: items }
+}
+
+
+/** Short display form for a device id that has no alias or name. */
+function shortDeviceId(value: string | undefined): string {
+  if (value === undefined || value === '') return 'peer'
+  return value.length <= 12 ? value : value.slice(0, 8)
 }

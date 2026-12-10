@@ -479,7 +479,14 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
     const frame = asRecord(value)
     if (frame === undefined) return
     if (frame['type'] === 'ready') {
-      if (typeof frame['clientId'] === 'string') clientId = frame['clientId']
+      if (typeof frame['clientId'] === 'string') {
+        clientId = frame['clientId']
+        // Declare this TUI as an answer Client for every Session, including a
+        // launchpad with no Session open: the Host then replays asks the peer
+        // registry parked before this window connected, and every later
+        // frame-wide approval/question reaches it. First answer still wins.
+        void client.rpc('$events/subscribe', { clientId, all: true }).catch(() => undefined)
+      }
       return
     }
     if (frame['type'] === 'emit') {

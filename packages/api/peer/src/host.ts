@@ -128,6 +128,7 @@ import type { ConnectionsService } from './connections/service.ts'
 import type { SyncManifest, SyncPullRequest, SyncPullValue, SyncPushRequest, SyncPushValue, SyncResolution, SyncResolveValue } from './connections/sync/types.ts'
 import { BoundedFollow, FollowAdmission, followDefaults, untilAborted } from './follow.ts'
 import { sealFollowFrame } from './connections/transport.ts'
+import { readIdentity } from './connections/identity.ts'
 import {
   PEER_METHODS_DIGEST,
   PEER_SCHEMA_DIGEST,
@@ -674,6 +675,15 @@ export class PeerService extends TypertRemoteService {
     readonly ceilings: ReadonlyMap<SessionId, number>
   } | undefined
 
+  /** This device's own connections identity name, or undefined when absent. */
+  private connectionsDeviceName(): string | undefined {
+    try {
+      return readIdentity()?.name
+    } catch {
+      return undefined
+    }
+  }
+
   /**
    * @param ctx - host context with agents, session query, and Session Controller active.
    * @param config - peer deployment policy.
@@ -799,11 +809,13 @@ export class PeerService extends TypertRemoteService {
     // Fail loud at load when the operator's pairing document is malformed.
     this.pairings.load()
     this.followAdmission = new FollowAdmission(this.resolved)
+    const localDeviceName = this.connectionsDeviceName()
     this.registry = new PeerAskRegistry(ctx, this.pairings, {
       path: this.resolved.asksPath, maxCount: this.resolved.askLimit, maxBytes: this.resolved.askMaxBytes,
       maxRecordBytes: this.resolved.askRecordMaxBytes, maxRequestIdLength: this.resolved.requestIdMaxLength, instanceId: this.instanceId,
       parkTimeoutMs: this.resolved.askParkTimeoutMs,
       userPriorityMs: this.resolved.userPriorityMs,
+      ...(localDeviceName === undefined ? {} : { localDeviceName }),
     })
     this.registry.install()
     // Native remote execution (Mode A) is a separate host surface that rides
@@ -2922,7 +2934,14 @@ export class PeerService extends TypertRemoteService {
             error,
           )
         }
-        const attributedParticipant = { ...participant, hopCount: hopCount + 1 }
+        // Display label resolved through THIS device's pair store: the alias
+        // the operator sees for the calling device wins over the caller's own
+        // name and the raw device id. The durable identity fields stay intact.
+        const attributedParticipant = {
+          ...participant,
+          label: resolved.pairing.alias,
+          hopCount: hopCount + 1,
+        }
         const promptRequest: SessionPromptRequest = {
           requestId: peerPromptRpcId(resolved.pairing.alias, requestId),
           sessionId: resolved.sessionId,
@@ -4907,10 +4926,33 @@ export class PeerService extends TypertRemoteService {
         throw new RemoteError('gateway/bad-request', 'target.sessionId must be a non-empty string', {})
       }
       const sessionId = brandString<SessionId>(record.sessionId)
-      const resolved = this.pairings.resolve({ kind: 'session', sessionId })
-      const auth = this.authenticatePairing(resolved?.pairing)
-      if (resolved === undefined) throw unauthorizedError()
-      return { resolved, auth }
+      const bound = this.pairings.resolve({ kind: 'session', sessionId })
+      if (bound !== undefined) return { resolved: bound, auth: this.authenticatePairing(bound.pairing) }
+      // A read-only viewer may address any Session the pairing is allowed to
+      // discover (`peer.sessions`), not only the alias's currently bound one.
+      // Without this, Connections → device → Sessions lists Sessions that
+      // `peer.follow` then refuses as unpaired. `all` exposes every ordinary
+      // Session; `shared` exposes only the explicitly shared set; `none`
+      // refuses discovery entirely.
+      for (const pairing of loaded.pairings) {
+        let auth: AuthenticatedPeerContext
+        try {
+          auth = this.authenticatePairing(pairing)
+        } catch {
+          continue
+        }
+        const access: PeerSessionAccess = pairing.sessionAccess ?? 'all'
+        if (access === 'none') throw routingForbidden('session-access', 'this pairing does not allow session discovery or attach', sessionId)
+        if (access === 'shared' && !this.shareStore.has(sessionId)) {
+          throw routingForbidden('session-access', 'the Session is not shared with this pairing', sessionId)
+        }
+        return {
+          resolved: { pairing, sessionId, exposure: pairing.exposure, device: pairing.peer },
+          auth,
+        }
+      }
+      this.authenticateAll(loaded)
+      throw unauthorizedError()
     }
     this.authenticateAll(loaded)
     throw new RemoteError('gateway/bad-request', 'target.kind must be alias or session', {})

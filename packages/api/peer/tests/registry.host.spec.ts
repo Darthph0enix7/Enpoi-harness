@@ -32,7 +32,7 @@ function fakeAgent(id: string, parentSession?: string): Agent {
   return { id: id as SessionId, session } as unknown as Agent
 }
 
-function harness(sessionIds: readonly string[], userPriorityMs?: number): {
+function harness(sessionIds: readonly string[], userPriorityMs?: number, localDeviceName?: string): {
   ctx: Context
   registry: PeerAskRegistry
   store: PeerPairingsStore
@@ -76,6 +76,7 @@ function harness(sessionIds: readonly string[], userPriorityMs?: number): {
   const registry = new PeerAskRegistry(ctx, store, {
     path: join(root, 'peer-asks.json'), instanceId: 'test', maxCount: 16, maxBytes: 8192, maxRecordBytes: 4096, maxRequestIdLength: 256,
     ...(userPriorityMs === undefined ? {} : { userPriorityMs }),
+    ...(localDeviceName === undefined ? {} : { localDeviceName }),
   })
   registry.install()
   return { ctx, registry, store, agents }
@@ -250,6 +251,31 @@ describe('ask registry race', () => {
         details: { reason: 'answered-by-user', choice: 'rejected' },
       })
       expect((error as Error).message).toContain('answered by user on serverlocal: rejected')
+    }
+  })
+
+  it('names the answering device by its own advertised connections name', async () => {
+    const { ctx, registry, store, agents } = harness(['root'], undefined, 'mainpc')
+    const agent = fakeAgent('root')
+    agents.set(agent.id, agent)
+    const gate = Promise.withResolvers<ApprovalOutcome>()
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      approvalRequest(agent),
+      () => gate.promise,
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    const askId = registry.pendingFor('root' as SessionId)[0]!.askId
+    const resolved = store.exposed('root' as SessionId)!
+    gate.resolve('rejected')
+    await expect(pending).resolves.toBe('rejected')
+    try {
+      registry.answer(resolved, askId, { kind: 'approval', outcome: 'allowed-once' }, 'late' as never)
+      throw new Error('expected the late peer answer to conflict')
+    } catch (error) {
+      expect((error as Error).message).toContain('answered by user on mainpc: rejected')
     }
   })
 })

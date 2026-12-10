@@ -49,7 +49,27 @@ describe('Session-list metadata', () => {
     const latest = prompt(session)
     expect(read(session)).toEqual({ blank: false, lastPromptAt: latest.time })
     expect(ctx.sessionProjections.snapshot(session).values.sessionListMetadata).toEqual(read(session))
-    expect(ctx.sessionProjections.checkpoint(session).sessionListMetadata?.ver).toBe(1)
+    expect(ctx.sessionProjections.checkpoint(session).sessionListMetadata?.ver).toBe(2)
+  })
+
+  it('labels peer participants by pair alias, then name, then a short device id', async () => {
+    const ctx = await setup()
+    await ctx.plugin(TestSessionQueryEngine)
+    const read = (session: Session) => ctx.sessionQuery.getListMetadata(session)
+    const session = ctx.sessions.create()
+    const peer = (participant: Record<string, unknown>) => session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'Continue the task.' }],
+      source: { kind: 'user', participant } as never,
+    }), { surfaceOp: 'append' })
+
+    peer({ kind: 'peer', name: 'orchestrator', device: '087a8480-1253-4a3c-9a5e-0123456789ab', label: 'mainpc' })
+    peer({ kind: 'peer', name: 'orchestrator', device: '087a8480-1253-4a3c-9a5e-0123456789ab' })
+    peer({ kind: 'peer', name: 'other', device: 'abcdef12-0000-0000-0000-000000000000' })
+    peer({ kind: 'peer', device: 'fedcba98-0000-0000-0000-000000000000' })
+    peer({ kind: 'peer', name: 'no-device' })
+
+    expect(read(session).peerParticipants).toEqual(['mainpc', 'orchestrator', 'other', 'fedcba98', 'no-device'])
+    expect(ctx.sessionProjections.checkpoint(session).sessionListMetadata?.ver).toBe(2)
   })
 
   it('releases the projection registration when the query service is disposed', async () => {

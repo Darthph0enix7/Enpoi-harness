@@ -315,6 +315,7 @@ function pendingInvocation(
   signal?: AbortSignal,
   prompt = 'ship',
   identity: unknown = agentId('agent-1'),
+  event = 'fixture/approval',
 ): PendingInvocationProbe {
   const subject = { ctx: context }
   const settled = Promise.withResolvers<TypertRemoteEventOutcome>()
@@ -326,7 +327,7 @@ function pendingInvocation(
   })
   return {
     dispatch: {
-      event: 'fixture/approval',
+      event,
       request: { prompt, agent: subject, ...(signal === undefined ? {} : { signal }) },
       context: { value: context, subject, agentId: identity as string },
       resolve,
@@ -1751,6 +1752,39 @@ describe('Typert Remote streams', () => {
       request: { prompt: 'before-connect' },
     })
 
+    await sendEventResult(client, frame, { kind: 'result', value: 'allowed' })
+    await expect(pending.outcome).resolves.toEqual({ kind: 'result', value: 'allowed' })
+
+    client.socket.close()
+    await unregister()
+  })
+
+  it('defers a registry-parked global ask until a late Client declares its subscription', async () => {
+    const { ctx } = await setup(true)
+    const source = new RemoteEventSourceProbe()
+    const unregister = ctx.typertGateway.registerRemoteEvents(source.source, REMOTE_HOST)
+    const agent = ctx.extend()
+    const pending = pendingInvocation(agent, undefined, 'parked', agentId('agent-parked'), 'approval/request')
+
+    // Parked by the peer registry before any owner answer Client connected.
+    source.push(pending.dispatch)
+    await vi.waitFor(() => { expect(randomUuid).toHaveBeenCalledTimes(1) })
+
+    const client = await openEventClient(ctx, 'events-parked-late')
+    // Stream open alone must not spend the ask: the client UI has not mounted
+    // its listener yet, so an early delivery would delegate and settle it.
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(deliveredInvocation(client)).toBeUndefined()
+
+    await sendAskSubscription(client, { all: true })
+    await vi.waitFor(() => { expect(deliveredInvocation(client)).toBeDefined() })
+    const frame = deliveredInvocation(client)!
+    expect(frame).toMatchObject({
+      type: 'waterfall',
+      event: 'approval/request',
+      agentId: 'agent-parked',
+      request: { prompt: 'parked' },
+    })
     await sendEventResult(client, frame, { kind: 'result', value: 'allowed' })
     await expect(pending.outcome).resolves.toEqual({ kind: 'result', value: 'allowed' })
 

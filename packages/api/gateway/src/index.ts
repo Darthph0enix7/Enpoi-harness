@@ -739,10 +739,17 @@ export class TypertGatewayService extends Service implements TypertGateway {
     this.remoteEventClients.set(clientId, client)
     if (client.answers) {
       for (const pending of this.pendingRemoteEvents.values()) {
+        // A global ask is offered only after the Client declares its ask
+        // subscription (`$events/subscribe`). Delivering it on stream open
+        // races the client plugin mount: the early delivery reaches no
+        // listener, the Client delegates (`next`), and the parked registry
+        // ask is settled before the UI ever saw it. The subscription call is
+        // the Client's readiness signal; the replay below and the subscribe
+        // handler both run after its listeners exist.
+        if (this.isGlobalAskEvent(pending.frame.event)) continue
+        if (!this.mayDeliverAsk(client, pending.frame.agentId)) continue
         // Self-healing replay: a crash-tail ask older than the sane window is
         // cancelled rather than re-offered to every connecting Client.
-        if (!this.isGlobalAskEvent(pending.frame.event)
-          && !this.mayDeliverAsk(client, pending.frame.agentId)) continue
         if (this.remoteEventReplayMaxAgeMs > 0
           && Date.now() - pending.since > this.remoteEventReplayMaxAgeMs) {
           this.cancelRemoteEvent(

@@ -77,6 +77,18 @@ function setup(opts: SetupOptions = {}) {
     setMode: vi.fn(), setModes: vi.fn(), undo: vi.fn(), setKeys: vi.fn(), setGrants: vi.fn(),
     setAutoApply: vi.fn(), syncNow: vi.fn(), cancel: vi.fn(),
     pin: vi.fn(), unpin: vi.fn(), resolve: vi.fn(), applyDeletion: vi.fn(), keepDeletion: vi.fn(), setup: vi.fn(),
+    peerSessions: vi.fn(async () => ({
+      device: 'mainpc', access: 'all', sessions: [{
+        sessionId: 'session-remote', title: 'Remote task', running: true, lastActivity: Date.now(),
+      }],
+    })),
+    openPeerSession: vi.fn((_deviceId: string, _sessionId: string, onFrame: (frame: unknown) => void) => {
+      onFrame({
+        type: 'snapshot', cursor: 1,
+        records: [{ seq: 1, time: Date.now(), type: 'user/message', data: { content: [{ type: 'text', text: 'hello from peer' }] } }],
+      })
+      return vi.fn()
+    }),
   }
   const props = {
     ...actions, usePairs: bindSnapshotSelector(pairs), useSync: bindSnapshotSelector(sync),
@@ -203,6 +215,19 @@ describe('Devices card', () => {
     setup({ pairs: [device({ name: { boom: true } as unknown as string })] })
     expect(screen.getByText(en.cardCrashed)).toBeTruthy()
     expect(screen.getByRole('button', { name: en.retry })).toBeTruthy()
+  })
+
+  it('lists a paired device Sessions and opens the read-only viewer', async () => {
+    const { actions } = setup()
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    fireEvent.click(screen.getByRole('button', { name: en.peerSessions }))
+    await waitFor(() => { expect(screen.getByText('Remote task')).toBeTruthy() })
+    expect(actions.peerSessions).toHaveBeenCalledWith('mainpc')
+    fireEvent.click(screen.getByRole('button', { name: en.peerSessionOpen }))
+    await waitFor(() => { expect(document.querySelector('[data-peer-viewer]')?.textContent).toContain('hello from peer') })
+    expect(actions.openPeerSession).toHaveBeenCalledWith('mainpc', 'session-remote', expect.any(Function))
+    fireEvent.click(within(document.querySelector('[data-peer-viewer]') as HTMLElement).getByRole('button', { name: en.dismiss }))
+    await waitFor(() => { expect(document.querySelector('[data-peer-viewer]')).toBeNull() })
   })
 
   it('disables pairing while Remote connection is off', () => {
