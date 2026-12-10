@@ -77,7 +77,7 @@ import {
 } from './engagement.js'
 import { registerRemoteExecTools } from './remote-exec-tools.js'
 import type { DialablePairing, PairingDocument } from './pairings.js'
-import { callerPairings, defaultPairingsPath, describeCallerPairings, loadCallerPairing, readPairingDocument } from './pairings.js'
+import { callerPairings, defaultPairingsPath, describeCallerPairings, dialAlias, loadCallerPairing, readPairingDocument } from './pairings.js'
 
 /** Cordis plugin name. */
 export const name = 'enpoi-peer-bridge'
@@ -546,7 +546,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           const handshake = await client.handshake()
           if (handshake.capabilities.includes('session-discovery')) {
             const page = await client.sessions({
-              alias: pairing.alias,
+              alias: dialAlias(pairing),
               ...(query === undefined ? {} : { query }),
               ...(cursor === undefined ? {} : { cursor }),
               ...(limit === undefined ? {} : { limit }),
@@ -579,7 +579,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           } else {
             warnAskCapabilities(handshake, effectiveDeps, ['session-discovery'])
             const listed = await client.list({})
-            const entry = listed.pairings.find(candidate => candidate.alias === pairing.alias)
+            const entry = listed.pairings.find(candidate => candidate.alias === dialAlias(pairing))
             sessions.push({
               ...base,
               sessionId: entry?.sessionId ?? '',
@@ -724,7 +724,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           const handshake = await client.handshake()
           if (!handshake.capabilities.includes('session-discovery')) {
             const listed = await client.list({})
-            const entry = listed.pairings.find(candidate => candidate.alias === pairing.alias)
+            const entry = listed.pairings.find(candidate => candidate.alias === dialAlias(pairing))
             if (!runningOnly) {
               sessions.push({
                 ...base,
@@ -742,7 +742,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
             continue
           }
           const page = await client.sessions({
-            alias: pairing.alias,
+            alias: dialAlias(pairing),
             ...(query === undefined ? {} : { query }),
             ...(limit === undefined ? {} : { limit }),
           })
@@ -868,7 +868,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       const client = makeClient(pairing, config, document.device, effectiveDeps)
       try {
         const value = await client.create({
-          alias: pairing.alias,
+          alias: dialAlias(pairing),
           participant: participantOf(config, document),
           requestId,
           ...(sessionId === undefined ? {} : { sessionId }),
@@ -1842,7 +1842,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         const handshake = await client.handshake()
         warnAskCapabilities(handshake, effectiveDeps, ['session-create', 'session-attach', 'create-receipts'])
         const value = await client.create({
-          alias: pairing.alias,
+          alias: dialAlias(pairing),
           participant,
           requestId: createRequestId,
           ...(cwd === undefined ? {} : { cwd }),
@@ -2383,7 +2383,7 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
   if (options.sessionId !== undefined && !resumed) {
     warnAskCapabilities(handshake, options.deps, ['session-attach'])
     try {
-      await client.attach({ alias: pairing.alias, participant, sessionId: options.sessionId })
+      await client.attach({ alias: dialAlias(pairing), participant, sessionId: options.sessionId })
     } catch (error) {
       return failureFrom(error, pairing.endpoint)
     }
@@ -2402,7 +2402,7 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
     ])
     const preset = options.createPreset ?? (typeof defaults.agentPreset === 'string' ? defaults.agentPreset : undefined)
     const value = await client.create({
-      alias: pairing.alias, participant, requestId: createRequestId,
+      alias: dialAlias(pairing), participant, requestId: createRequestId,
       ...(options.createCwd !== undefined ? { cwd: options.createCwd } : typeof defaults.cwd === 'string' ? { cwd: defaults.cwd } : {}),
       ...(preset === undefined ? {} : { agentPreset: preset }),
       ...routing,
@@ -2422,17 +2422,17 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
     try {
       baseline = await createOrReplay()
     } catch (createError) {
-      return lostInputReply(client, 'create', pairing.alias, requestId, createRequestId, createError)
+      return lostInputReply(client, 'create', dialAlias(pairing), requestId, createRequestId, createError)
         ?? { ...failureFrom(createError, pairing.endpoint), requestId, createRequestId }
     }
   }
   if (!resumed && !createAttempted && requestedTarget.kind === 'alias' && handshake.capabilities.includes('input-disposition')
     && (options.requestId !== undefined || Object.keys(options.createRouting).length > 0)) {
     try {
-      const prior = await client.receipt({ alias: pairing.alias, requestId: createRequestId, kind: 'create' }, AbortSignal.timeout(HOST_PROBE_TIMEOUT_MS))
+      const prior = await client.receipt({ alias: dialAlias(pairing), requestId: createRequestId, kind: 'create' }, AbortSignal.timeout(HOST_PROBE_TIMEOUT_MS))
       if (prior.found) baseline = await createOrReplay()
     } catch (error) {
-      return (createAttempted ? lostInputReply(client, 'create', pairing.alias, requestId, createRequestId, error) : undefined)
+      return (createAttempted ? lostInputReply(client, 'create', dialAlias(pairing), requestId, createRequestId, error) : undefined)
         ?? { ...failureFrom(error, pairing.endpoint), requestId, createRequestId }
     }
   }
@@ -2451,7 +2451,7 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
       if (requestedTarget.kind === 'alias') {
         let sessionId = baseline.target.sessionId
         if (options.requestId !== undefined && handshake.capabilities.includes('input-disposition')) {
-          const prior = await client.receipt({ alias: pairing.alias, requestId, kind: 'prompt' }, AbortSignal.timeout(HOST_PROBE_TIMEOUT_MS))
+          const prior = await client.receipt({ alias: dialAlias(pairing), requestId, kind: 'prompt' }, AbortSignal.timeout(HOST_PROBE_TIMEOUT_MS))
           if (prior.found && prior.sessionId !== undefined && prior.sessionId !== sessionId) {
             requestedTarget = { kind: 'session', sessionId: prior.sessionId }
             baseline = await client.state(requestedTarget)
@@ -2472,7 +2472,7 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
         ...(hopCount === undefined ? {} : { hopCount }),
       })
     } catch (error) {
-      return lostInputReply(client, 'prompt', pairing.alias, requestId, createRequestId, error)
+      return lostInputReply(client, 'prompt', dialAlias(pairing), requestId, createRequestId, error)
         ?? { ...failureFrom(error, pairing.endpoint), requestId }
     }
   }
@@ -3231,9 +3231,10 @@ function resolveEntry(pairingsPath: string, alias: string): { readonly pairing: 
 
 function targetOf(pairing: DialablePairing): { readonly kind: 'alias'; readonly alias: string } | { readonly kind: 'session'; readonly sessionId: string } {
   return pairing.remoteSessionId === undefined
-    ? { kind: 'alias', alias: pairing.alias }
+    ? { kind: 'alias', alias: dialAlias(pairing) }
     : { kind: 'session', sessionId: pairing.remoteSessionId }
 }
+
 
 function participantOf(config: ResolvedConfig, document: PairingDocument): PeerParticipant {
   const device = config.device ?? document.device

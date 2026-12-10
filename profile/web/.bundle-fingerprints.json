@@ -118,8 +118,8 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-peer-bridge": {
-      "sourceInputs": "14ef5be7101c4eb13f9c1fa593eb86bd583bf954c40136e73c21a2f4af333b18",
-      "outputSha": "1bebe2fecd1e49968455db7d0108ff991d253c84d24624d116c2302603c97daa",
+      "sourceInputs": "63a2e473dadd70417981fd1c96a343ced596ed64de0be09b6542e126fde13878",
+      "outputSha": "4ce638a7df0a1fac295c374de9a7834e9e8a3cf5e1582e8e02b74c2c6a221a25",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-peer-carrier": {

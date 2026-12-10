@@ -17,7 +17,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { PeerBridgeError, PeerClient, type PeerFollowFrame } from './peer-client.js'
 import type { DialablePairing, PairingDocument } from './pairings.js'
-import { defaultPairingsPath, loadCallerPairing } from './pairings.js'
+import { defaultPairingsPath, dialAlias, loadCallerPairing } from './pairings.js'
 
 /** One failure value the tool returns instead of throwing into the model turn. */
 interface ToolFailure {
@@ -131,7 +131,7 @@ export function registerPeerDebugTool(ctx: Context, config: PeerDebugToolConfig,
         ? { kind: 'session' as const, sessionId }
         : pairing.remoteSessionId !== undefined
           ? { kind: 'session' as const, sessionId: pairing.remoteSessionId }
-          : { kind: 'alias' as const, alias }
+          : { kind: 'alias' as const, alias: dialAlias(pairing) }
       try {
         if (what === 'digest') {
           const value = await client.debugDigest({
@@ -157,7 +157,7 @@ export function registerPeerDebugTool(ctx: Context, config: PeerDebugToolConfig,
         }
         if (what === 'diagnostics') {
           const value = await client.debugDiagnostics({
-            alias,
+            alias: dialAlias(pairing),
             ...(typeof request.since === 'number' ? { since: request.since } : {}),
             ...(typeof request.limit === 'number' ? { limit: request.limit } : {}),
           })

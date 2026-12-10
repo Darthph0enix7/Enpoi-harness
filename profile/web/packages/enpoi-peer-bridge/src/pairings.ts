@@ -52,6 +52,19 @@ export interface CallerPairing {
   readonly pairId?: string
   /** This device's id, the sealed-request selector the peer knows. */
   readonly localPairId?: string
+  /**
+   * The alias the peer assigned to this device, i.e. the caller identity to
+   * present on every outbound `peer.*` call. Absent on legacy pairs; callers
+   * fall back to the pair file's own `device` name (this device's connections
+   * identity), which is what the peer stored at pairing time.
+   */
+  readonly remoteAlias?: string
+  /**
+   * The pair file's top-level `device` name (this device's connections
+   * identity), attached while merging the pair directory. Used as the
+   * fallback caller alias for a legacy entry.
+   */
+  readonly localDevice?: string
   /** Base64url AES key sealing plain-HTTP bodies for this pair. */
   readonly sealKey?: string
   /** Host-role exposure (unused by the caller, kept for shared documents). */
@@ -170,7 +183,9 @@ function mergePairDirectory(document: PairingDocument, baseDir: string): Pairing
     try {
       const raw = readFileSync(join(dir, file), 'utf8')
       const parsed = parsePairingDocument(raw, join(dir, file))
-      entries.push(...parsed.pairings)
+      // A symmetric pair file records the local identity name in its own
+      // `device` field; it is the fallback caller alias for a legacy entry.
+      entries.push(...parsed.pairings.map(entry => ({ ...entry, localDevice: parsed.device })))
     } catch {
       // A half-written pair file is skipped; the host loader reports it.
     }
@@ -248,6 +263,25 @@ export function loadCallerPairing(path: string, alias: string): { readonly docum
   return { document, pairing: resolveCallerPairing(document, alias) }
 }
 
+/**
+ * The caller identity the peer recognizes for this device.
+ *
+ * `pairing.alias` is this device's name for the peer and is only used to look
+ * the entry up locally. A symmetric pair stores a different alias on each side,
+ * so every outbound `peer.*` call must address the peer's own name for us:
+ * `remoteAlias` when the handshake persisted it, else the pair file's `device`
+ * name (this device's connections identity, what the peer sanitized at pairing
+ * time) as a legacy fallback, and only then the local alias for fleet entries.
+ * @param pairing - the resolved caller-role pairing.
+ * @returns the alias to send in the request.
+ */
+export function dialAlias(pairing: CallerPairing): string {
+  if (pairing.remoteAlias !== undefined && pairing.remoteAlias !== '') return pairing.remoteAlias
+  const local = pairing.localDevice
+  if (local !== undefined && ALIAS_PATTERN.test(local)) return local
+  return pairing.alias
+}
+
 // ── YAML subset ──────────────────────────────────────────────────────────────
 
 const ALIAS_PATTERN = /^[A-Za-z0-9._-]+$/
@@ -304,6 +338,10 @@ function parseEntry(entry: Record<string, unknown>, subject: string): CallerPair
   }
   const outboundToken = optionalString('outboundToken')
   const remoteSessionId = optionalString('remoteSessionId')
+  const remoteAlias = optionalString('remoteAlias')
+  if (remoteAlias !== undefined && !ALIAS_PATTERN.test(remoteAlias)) {
+    throw new PairingDocumentError(`${subject}: remoteAlias must match [A-Za-z0-9._-]+ (received ${JSON.stringify(remoteAlias)})`, 1)
+  }
   const sessionId = optionalString('sessionId')
   return {
     alias,
@@ -312,6 +350,7 @@ function parseEntry(entry: Record<string, unknown>, subject: string): CallerPair
     ...(endpoints === undefined ? {} : { endpoints }),
     ...(pairId === undefined ? {} : { pairId }),
     ...(localPairId === undefined ? {} : { localPairId }),
+    ...(remoteAlias === undefined ? {} : { remoteAlias }),
     ...(sealKey === undefined ? {} : { sealKey }),
     ...(exposure === undefined ? {} : { exposure }),
     ...(outboundToken === undefined ? {} : { outboundToken }),
