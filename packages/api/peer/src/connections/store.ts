@@ -109,6 +109,12 @@ export interface PairView {
   readonly deviceId: string
   readonly name: string
   readonly alias: string
+  /**
+   * The alias the peer assigned to this device: the caller identity every
+   * outbound `peer.*` call must present. `alias` is this device's name for the
+   * peer and is never valid for outbound auth on a symmetric pair.
+   */
+  readonly remoteAlias?: string
   readonly fingerprint: string
   readonly endpoints: readonly ConnectionEndpoint[]
   /** Epoch ms of the last verified (sealed/auth) contact with this exact peer. */
@@ -344,12 +350,18 @@ export class PairStore {
     const pollToken = randomBytes(24).toString('base64url')
     const proofNonce = randomBytes(24).toString('base64url')
     const proofData = joinProofData(invite.nonce, identity.deviceId, requestId, proofNonce)
+    // The alias this device will use for the inviter is the name the inviter
+    // must present when it calls back. Compute it now so the inviter can store
+    // it at accept time instead of waiting for the post-accept announce.
+    const taken = new Set(this.listPairs().map(pair => pair.alias))
+    const localAlias = uniqueAlias(invite.deviceName, taken, invite.deviceId)
     const body = {
       requestId,
       pollToken,
       inviteNonce: invite.nonce,
       deviceId: identity.deviceId,
       deviceName: identity.name,
+      alias: localAlias,
       fingerprint: fingerprint({ x25519: identity.keys.x25519Public, ed25519: identity.keys.ed25519Public }),
       publicKeys: { x25519: identity.keys.x25519Public, ed25519: identity.keys.ed25519Public },
       endpoints: advertised,
@@ -425,7 +437,7 @@ export class PairStore {
     }
     const value = parsed.value as {
       status?: unknown
-      accepted?: { deviceId?: unknown; deviceName?: unknown; endpoints?: unknown; nonce?: unknown }
+      accepted?: { deviceId?: unknown; deviceName?: unknown; endpoints?: unknown; nonce?: unknown; alias?: unknown }
     }
     const status = value.status
     if (status !== 'pending' && status !== 'accepted' && status !== 'denied' && status !== 'expired') {
@@ -454,6 +466,7 @@ export class PairStore {
       nonce: accepted.nonce,
       endpoints,
       fingerprint: invite.fingerprint,
+      ...(typeof accepted.alias === 'string' && accepted.alias !== '' ? { remoteAlias: accepted.alias } : {}),
     })
     this.inspectInviteTokenCache.delete(requestId)
     await this.forgetJoin(requestId)
@@ -506,6 +519,7 @@ export class PairStore {
         fingerprint: request.fingerprint,
         publicKeys: request.publicKeys,
         endpoints: request.endpoints,
+        ...(request.alias === undefined ? {} : { remoteAlias: request.alias }),
         pollToken: request.pollToken,
         createdAt: this.now(),
         expiresAt,
@@ -556,6 +570,7 @@ export class PairStore {
         nonce: pending.inviteNonce,
         endpoints: pending.endpoints.length > 0 ? pending.endpoints : ownEndpoints,
         fingerprint: pending.fingerprint,
+        ...(pending.remoteAlias === undefined ? {} : { remoteAlias: pending.remoteAlias }),
       }
     })
     // Phase 2: write the pair entry (a different file) outside the lock.
@@ -573,6 +588,9 @@ export class PairStore {
         deviceName: identity.name,
         endpoints: ownEndpoints,
         nonce: pending.inviteNonce,
+        // The alias this host assigned to the joiner: the joiner must present
+        // exactly this name when it calls back.
+        alias: planned.alias,
       }
       return { deviceId: source.deviceId, name: source.name, alias: planned.meta.name, meta: planned.meta }
     })
@@ -628,6 +646,82 @@ export class PairStore {
       return undefined
     }
     return { sealKey: entry.sealKey, outboundToken: entry.outboundToken, tokenHash: entry.tokenHash, alias: entry.alias }
+  }
+
+  /** The local alias this device assigned to a peer, i.e. what the peer must present when calling in. */
+  aliasFor(deviceId: string): string | undefined {
+    return this.readEntryFile(deviceId)?.alias
+  }
+
+  /**
+   * Candidate aliases to present as the caller when dialing one pair, most
+   * trusted first. A symmetric pair stores different aliases on each side, so
+   * the peer's own name for us (`remoteAlias`) is the only reliable identity;
+   * legacy entries without it fall back to this device's connections identity
+   * name, which is what the peer sanitized and stored at pairing time. A
+   * collision suffix can make the fallback wrong, which is why the first
+   * successful exchange (or a `peer/not-paired` refusal) persists the winner.
+   * @param deviceId - the paired peer.
+   * @returns one or more alias candidates; empty when the pair is unknown.
+   */
+  remoteAliasCandidates(deviceId: string): readonly string[] {
+    const entry = this.readEntryFile(deviceId)
+    if (entry === undefined) return []
+    const candidates: string[] = []
+    if (entry.remoteAlias !== undefined) candidates.push(entry.remoteAlias)
+    const identityName = this.identity().name
+    const fallback = sanitizeName(identityName)
+    if (fallback !== '' && !candidates.includes(fallback)) candidates.push(fallback)
+    // The raw identity name is already sanitized at creation, but a fleet-
+    // written identity could differ; only offer it when it is alias-safe.
+    if (identityName !== '' && /^[A-Za-z0-9._-]+$/u.test(identityName) && !candidates.includes(identityName)) {
+      candidates.push(identityName)
+    }
+    return candidates
+  }
+
+  /**
+   * Persist the alias the peer assigned to this device. Written to the pair
+   * entry (not the metadata document) so the caller bridge, which reads pair
+   * files directly, sees it without a Host restart. Idempotent.
+   * @param deviceId - the paired peer.
+   * @param alias - the alias to store; empty values are ignored.
+   */
+  async recordRemoteAlias(deviceId: string, alias: string | undefined): Promise<void> {
+    if (alias === undefined || alias === '') return
+    const entry = this.readEntryFile(deviceId)
+    if (entry === undefined || entry.remoteAlias === alias) return
+    const raw = this.readPairDocument(deviceId)
+    const pairing = raw.pairings[0]
+    if (pairing === undefined) return
+    raw.pairings = [{ ...pairing, remoteAlias: alias }]
+    await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+    this.options.emit?.({ type: 'pair-remote-alias', deviceId })
+  }
+
+  /**
+   * Backfill a legacy pair's `remoteAlias` before an outbound call. The sealed
+   * `/verify` exchange answers with the alias this device is known by on the
+   * peer, so no extra protocol is needed. Best effort: an offline peer leaves
+   * the fallback candidates in place.
+   * @param deviceId - the paired peer.
+   * @returns the learned alias, or undefined when it could not be read.
+   */
+  async ensureRemoteAlias(deviceId: string): Promise<string | undefined> {
+    const entry = this.readEntryFile(deviceId)
+    if (entry === undefined) return undefined
+    if (entry.remoteAlias !== undefined) return entry.remoteAlias
+    const view = this.listPairs().find(pair => pair.deviceId === deviceId)
+    const secret = this.secretFor(deviceId)
+    if (view === undefined || secret === undefined) return undefined
+    const identity = this.identity()
+    const result = await new DeviceTransport({ store: this, fetch: this.fetchImpl, now: this.now })
+      .probe(view, identity.deviceId, secret.sealKey)
+    if (result.ok && result.remoteAlias !== undefined) {
+      await this.recordRemoteAlias(deviceId, result.remoteAlias)
+      return result.remoteAlias
+    }
+    return undefined
   }
 
   /**
@@ -1074,6 +1168,10 @@ export class PairStore {
     const advertised = endpoints ?? await this.currentEndpoints()
     return await this.postSealed(view, '/api/connections/pair/update', identity.deviceId, secret.sealKey, {
       endpoints: advertised,
+      // Tell the peer the alias it must use for this device. A rename on this
+      // side changes the peer's `remoteAlias`; without this the peer keeps
+      // dialing the old name and every call fails `peer/not-paired`.
+      remoteAlias: view.alias,
     })
   }
 
@@ -1116,7 +1214,11 @@ export class PairStore {
   }
 
   /** Merge an endpoint update received from the peer. */
-  async updateEndpoints(deviceId: string, endpoints: readonly ConnectionEndpoint[]): Promise<void> {
+  async updateEndpoints(
+    deviceId: string,
+    endpoints: readonly ConnectionEndpoint[],
+    remoteAlias?: string,
+  ): Promise<void> {
     // The pair entry is a separate file from the invites document, so writing
     // it never needs the invites lock. Keep it out of the locked critical
     // section so a slow replace cannot fail a concurrent metadata write.
@@ -1127,6 +1229,10 @@ export class PairStore {
         ...pairing,
         endpoints: endpoints.map(endpoint => endpoint.url),
         endpoint: endpoints[0]?.url,
+        // The sender's alias for this device is the name it expects us to
+        // present; store it so the next outbound call addresses the sender by
+        // the name it actually recognizes.
+        ...(typeof remoteAlias === 'string' && remoteAlias !== '' ? { remoteAlias } : {}),
       }]
       await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
     }
@@ -1155,6 +1261,8 @@ export class PairStore {
     readonly nonce: string
     readonly endpoints: readonly ConnectionEndpoint[]
     readonly fingerprint: string
+    /** Alias the peer assigned to this device, from the accept response. */
+    readonly remoteAlias?: string
   }): Promise<PairView> {
     const planned = this.planPairEntry(input)
     // The pair entry file is independent of invites.json; write it outside the
@@ -1175,7 +1283,8 @@ export class PairStore {
     readonly nonce: string
     readonly endpoints: readonly ConnectionEndpoint[]
     readonly fingerprint: string
-  }): { path: string; doc: Record<string, unknown>; meta: PairMeta } {
+    readonly remoteAlias?: string
+  }): { path: string; doc: Record<string, unknown>; meta: PairMeta; alias: string } {
     const identity = this.identity()
     const secrets = derivePairSecrets(
       identity.keys,
@@ -1190,6 +1299,7 @@ export class PairStore {
     const endpoints = input.endpoints.map(endpoint => endpoint.url)
     const pairing = {
       alias,
+      ...(input.remoteAlias === undefined || input.remoteAlias === '' ? {} : { remoteAlias: input.remoteAlias }),
       peer: input.deviceId,
       // Owner directive: a device the operator paired themselves is fully
       // transparent to their own agents by default. The per-pair `exposure`
@@ -1207,6 +1317,7 @@ export class PairStore {
     }
     return {
       path: join(this.pairsDir, `${input.deviceId}.yaml`),
+      alias,
       doc: { version: 1, device: identity.name, pairings: [pairing] },
       meta: {
         deviceId: input.deviceId,
@@ -1359,6 +1470,9 @@ export class PairStore {
       deviceId,
       name: meta?.name ?? pairing.alias,
       alias: pairing.alias,
+      ...(typeof pairing.remoteAlias === 'string' && pairing.remoteAlias !== ''
+        ? { remoteAlias: pairing.remoteAlias }
+        : {}),
       fingerprint: meta?.fingerprint ?? '',
       endpoints: meta?.endpoints ?? endpoints,
       createdAt: meta?.createdAt ?? 0,
@@ -1387,6 +1501,7 @@ export class PairStore {
 
   private readEntryFile(deviceId: string): {
     alias: string
+    remoteAlias?: string
     endpoints?: readonly string[]
     sealKey?: string
     outboundToken?: string
@@ -1407,6 +1522,7 @@ export class PairStore {
     if (pairing === undefined || pairing.pairId !== deviceId) return undefined
     return {
       alias: pairing.alias,
+      ...(typeof pairing.remoteAlias === 'string' && pairing.remoteAlias !== '' ? { remoteAlias: pairing.remoteAlias } : {}),
       ...(pairing.endpoints === undefined ? {} : { endpoints: pairing.endpoints }),
       ...(pairing.sealKey === undefined ? {} : { sealKey: pairing.sealKey }),
       ...(pairing.outboundToken === undefined ? {} : { outboundToken: pairing.outboundToken }),
@@ -1570,6 +1686,7 @@ function parseJoinRequest(body: unknown): {
   publicKeys: PublicKeys
   endpoints: readonly ConnectionEndpoint[]
   proof: { nonce: string; signature: string }
+  alias?: string
 } {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new Error('pair request must be an object')
   const record = body as Record<string, unknown>
@@ -1600,6 +1717,7 @@ function parseJoinRequest(body: unknown): {
     publicKeys: { x25519: keyRecord.x25519, ed25519: keyRecord.ed25519 },
     endpoints: record.endpoints.filter(isEndpoint),
     proof: { nonce: proofRecord.nonce, signature: proofRecord.signature },
+    ...(typeof record.alias === 'string' && /^[A-Za-z0-9._-]+$/u.test(record.alias) ? { alias: record.alias } : {}),
   }
 }
 

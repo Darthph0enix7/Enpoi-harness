@@ -208,7 +208,7 @@ export class DeviceTransport {
     view: PairView,
     identityId: string,
     sealKey: string,
-  ): Promise<{ ok: boolean; error?: string; remoteOff?: boolean; transport?: UsedTransport }> {
+  ): Promise<{ ok: boolean; error?: string; remoteOff?: boolean; remoteAlias?: string; transport?: UsedTransport }> {
     const endpoints = this.ranked(view)
     if (endpoints.length === 0) return { ok: false, error: 'no usable endpoint' }
     const graceKeys = this.deps.store.sealKeysForOpening(view.deviceId)
@@ -248,13 +248,24 @@ export class DeviceTransport {
             error = `HTTP ${String(response.status)}`
             continue
           }
-          const parsed = await response.json().catch(() => undefined) as { ok?: unknown; deviceId?: unknown; compat?: unknown } | undefined
+          const parsed = await response.json().catch(() => undefined) as {
+            ok?: unknown
+            deviceId?: unknown
+            compat?: unknown
+            alias?: unknown
+          } | undefined
           if (parsed?.ok === true && parsed.deviceId === view.deviceId) {
             const compat = normalizeCompatDescriptor(parsed.compat)
             if (compat !== undefined) await this.deps.store.recordPeerCompat(view.deviceId, compat)
             const used = this.describe(endpoint)
             await this.record(view, used)
-            return { ok: true, transport: used }
+            return {
+              ok: true,
+              transport: used,
+              // The receiver's alias for this device: the caller identity an
+              // outbound `peer.*` call must present on a symmetric pair.
+              ...(typeof parsed.alias === 'string' && parsed.alias !== '' ? { remoteAlias: parsed.alias } : {}),
+            }
           }
           error = parsed?.ok === true ? 'peer id mismatch' : 'unexpected verify response'
         } catch (cause) {

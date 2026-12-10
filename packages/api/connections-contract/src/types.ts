@@ -110,6 +110,14 @@ export interface ConnectionsPairView {
   readonly deviceId: string
   readonly name: string
   readonly alias: string
+  /**
+   * The alias the peer assigned to this device: what every outbound `peer.*`
+   * call must address. Symmetric pairs do not share one alias across devices,
+   * so `alias` (this device's name for the peer) is never sent as the caller
+   * identity. Learned during the pairing handshake and kept current through
+   * `pair/update`; absent until the first exchange with a legacy pair.
+   */
+  readonly remoteAlias?: string
   readonly fingerprint: string
   readonly endpoints: readonly ConnectionEndpoint[]
   /**
@@ -164,12 +172,23 @@ export interface PendingJoin {
   readonly pollToken: string
   readonly createdAt: number
   readonly expiresAt: number
+  /**
+   * The joiner's alias for the inviter, sent with the join request. The
+   * inviter stores it as its pair entry's `remoteAlias`: the name it must use
+   * when calling the joiner back.
+   */
+  readonly remoteAlias?: string
   status: 'pending' | 'accepted' | 'denied' | 'expired'
   accepted?: {
     readonly deviceId: string
     readonly deviceName: string
     readonly endpoints: readonly ConnectionEndpoint[]
     readonly nonce: string
+    /**
+     * The inviter's alias for the joiner. The joiner stores it as its pair
+     * entry's `remoteAlias`: the name it must use when calling the inviter.
+     */
+    readonly alias?: string
   }
 }
 

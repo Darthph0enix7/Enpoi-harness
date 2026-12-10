@@ -323,6 +323,9 @@ export class ConnectionsService extends TypertRemoteService {
       .probe(pair, identity.deviceId, secret.sealKey)
     if (result.ok) {
       await this.store.recordVerifiedContact(deviceId)
+      // The verify reply names the alias this device is known by on the peer;
+      // backfilling it fixes legacy pairs without a manual re-pair.
+      if (result.remoteAlias !== undefined) await this.store.recordRemoteAlias(deviceId, result.remoteAlias).catch(() => undefined)
       // A probe answered through the grace set means a re-key half-applied;
       // re-send the stored decision so the peer also switches.
       void this.store.retryPendingRekey(deviceId).catch(() => {})
@@ -492,7 +495,12 @@ export class ConnectionsService extends TypertRemoteService {
   /** Rename one pair's local alias. */
   @Remote('rename')
   async rename(request: { deviceId: string; name: string }): Promise<{ pair: ConnectionsPairView }> {
-    return { pair: toView(await this.store.renamePair(request.deviceId, request.name)) }
+    const view = await this.store.renamePair(request.deviceId, request.name)
+    // The renamed alias is what the peer must present when calling back, so
+    // push it over the sealed control channel; a rename that never reaches a
+    // sleeping peer is repaired by the next probe/announce.
+    void this.store.announceEndpoints(view.deviceId).catch(() => false)
+    return { pair: toView(view) }
   }
 
   /**
@@ -576,23 +584,45 @@ export class ConnectionsService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', 'peerSessions requires a deviceId', {})
     }
     const connected = this.connectPeer(request.deviceId)
-    const { client, secret, endpoint } = connected
-    try {
-      const value = await client.sessions({
-        alias: secret.alias as never,
-        ...(request.query === undefined ? {} : { query: request.query }),
-        ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
-        ...(request.limit === undefined ? {} : { limit: request.limit }),
-      })
-      return value
-    } catch (error) {
-      throw new RemoteError(
-        'peer/target-unreachable',
-        error instanceof Error ? error.message : String(error),
-        { endpoint },
-        { cause: error },
-      )
+    const { client, endpoint } = connected
+    // A symmetric pair stores a different alias on each side: the peer knows
+    // this device by `remoteAlias`, never by our local alias for the peer.
+    // Legacy pairs have no remoteAlias yet, so learn it from the sealed verify
+    // exchange once, then retry candidates on a `peer/not-paired` refusal and
+    // persist whichever the peer accepts.
+    await this.store.ensureRemoteAlias(request.deviceId).catch(() => undefined)
+    const candidates = this.store.remoteAliasCandidates(request.deviceId)
+    let lastError: unknown
+    for (const alias of candidates) {
+      try {
+        const value = await client.sessions({
+          alias: alias as never,
+          ...(request.query === undefined ? {} : { query: request.query }),
+          ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
+          ...(request.limit === undefined ? {} : { limit: request.limit }),
+        })
+        await this.store.recordRemoteAlias(request.deviceId, alias).catch(() => undefined)
+        return value
+      } catch (error) {
+        const code = (error as { readonly code?: unknown } | null | undefined)?.code
+        if (code === 'peer/not-paired') {
+          lastError = error
+          continue
+        }
+        throw new RemoteError(
+          'peer/target-unreachable',
+          error instanceof Error ? error.message : String(error),
+          { endpoint },
+          { cause: error },
+        )
+      }
     }
+    throw new RemoteError(
+      'peer/target-unreachable',
+      lastError instanceof Error ? lastError.message : 'peer refused every known caller alias',
+      { endpoint },
+      lastError === undefined ? undefined : { cause: lastError },
+    )
   }
 
   /**
@@ -982,6 +1012,7 @@ export class ConnectionsService extends TypertRemoteService {
         }
         else if (record.op === 'rename' && typeof record.deviceId === 'string' && typeof record.name === 'string') {
           await this.store.renamePair(record.deviceId, record.name)
+          void this.store.announceEndpoints(record.deviceId).catch(() => false)
         } else if (record.op === 'rekey' && typeof record.deviceId === 'string') {
           await this.rekey({ deviceId: record.deviceId })
         } else if (record.op === 'sync-now') {
@@ -1113,7 +1144,14 @@ export class ConnectionsService extends TypertRemoteService {
     if (suffix === '/verify') {
       // Sealed proof of possession: only the paired peer can open this
       // envelope, so echoing our own device id proves which peer answered.
-      respond(res, 200, { ok: true, deviceId: this.store.identity().deviceId, compat: localCompatDescriptor() })
+      // `alias` is the name this host assigned to the caller — the caller
+      // stores it as its `remoteAlias` and presents it on every later call.
+      respond(res, 200, {
+        ok: true,
+        deviceId: this.store.identity().deviceId,
+        ...(this.store.aliasFor(pairId) === undefined ? {} : { alias: this.store.aliasFor(pairId) }),
+        compat: localCompatDescriptor(),
+      })
       return
     }
     if (suffix === '/sync-setup') {
@@ -1138,7 +1176,11 @@ export class ConnectionsService extends TypertRemoteService {
       if (removed) await this.syncEngine?.forgetPair(pairId)
     } else if (suffix === '/update' && Array.isArray(value.endpoints)) {
       const endpoints = value.endpoints.filter(isEndpoint)
-      await this.store.updateEndpoints(pairId, endpoints)
+      await this.store.updateEndpoints(
+        pairId,
+        endpoints,
+        typeof value.remoteAlias === 'string' ? value.remoteAlias : undefined,
+      )
     } else if (suffix === '/rekey') {
       if (typeof value.sealKey !== 'string' || typeof value.outboundToken !== 'string' || typeof value.inboundToken !== 'string') {
         respond(res, 400, { ok: false }); return

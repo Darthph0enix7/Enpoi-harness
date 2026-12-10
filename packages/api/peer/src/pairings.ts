@@ -757,6 +757,7 @@ const PAIRING_KEYS: ReadonlySet<string> = new Set([
   'endpoint',
   'endpoints',
   'pairId',
+  'remoteAlias',
   'localPairId',
   'exposureMigrated',
   'sealKey',
@@ -830,6 +831,10 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
     }
   }
   const pairId = optionalString(value, 'pairId', subject)
+  const remoteAlias = optionalString(value, 'remoteAlias', subject)
+  if (remoteAlias !== undefined && !ALIAS_PATTERN.test(remoteAlias)) {
+    throw new PeerConfigError(`${subject}: remoteAlias must match [A-Za-z0-9._-]+ (received ${JSON.stringify(remoteAlias)})`)
+  }
   const localPairId = optionalString(value, 'localPairId', subject)
   const exposureMigrated = optionalPositiveInteger(value, 'exposureMigrated', subject)
   const sealKey = optionalString(value, 'sealKey', subject)
@@ -928,6 +933,7 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
     ...(endpoint === undefined ? {} : { endpoint }),
     ...(endpoints === undefined ? {} : { endpoints }),
     ...(pairId === undefined ? {} : { pairId }),
+    ...(remoteAlias === undefined ? {} : { remoteAlias: brandString<PeerAlias>(remoteAlias) }),
     ...(localPairId === undefined ? {} : { localPairId }),
     ...(exposureMigrated === undefined ? {} : { exposureMigrated }),
     ...(sealKey === undefined ? {} : { sealKey }),

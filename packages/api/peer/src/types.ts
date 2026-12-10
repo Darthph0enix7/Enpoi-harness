@@ -1533,6 +1533,12 @@ export interface PeerPairing {
   readonly exposureMigrated?: number
   /** Stable peer device id from the symmetric pair store; absent on fleet rows. */
   readonly pairId?: string
+  /**
+   * The alias the peer assigned to this device, i.e. the name this host must
+   * present in outbound `peer.*` calls. Learned from the pairing exchange and
+   * refreshed through `pair/update`. Absent on legacy entries until backfilled.
+   */
+  readonly remoteAlias?: PeerAlias
   /** This device's id, used as the sealed-request pair selector on this side. */
   readonly localPairId?: string
   /** Base64url AES-256-GCM key sealing plain-HTTP peer bodies for this pair. */
