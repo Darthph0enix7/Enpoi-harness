@@ -1,8 +1,18 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-10T12:47:55.149Z",
+  "generatedAt": "2026-12-10T14:41:18.950Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.33",
+      "commit": "534216a",
+      "releasedAt": "2026-12-10T14:10:06.000Z",
+      "notes": [
+        "chore(catalog): regenerate after w46",
+        "feat(connections): per-device debug access switch and migration",
+        "feat(peer): split debug transparency from control exposure"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.32",
       "commit": "2ee9191",
@@ -6967,14 +6977,6 @@
       "releasedAt": "2026-11-13T19:07:46.000Z",
       "notes": [
         "fix(context): preserve public history and support durable checkpoint repairs"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.125",
-      "commit": "e1afeb6",
-      "releasedAt": "2026-11-12T18:04:05.000Z",
-      "notes": [
-        "fix(llm): preserve live streams and bound automatic retry spending"
       ]
     }
   ]
