@@ -694,6 +694,23 @@ pairings:
     expect(readFileSync(path, 'utf8')).toContain('exposureMigrated: 1')
   })
 
+  it('stamps legacy pairs with debug: false once and preserves a later debug opt-in', () => {
+    const home = process.env.DSH_HOME!
+    const path = writePair(home, 'debug')
+    const first = new PeerPairingsStore(join(home, 'pairings.yaml'), join(home, 'peer-state.json'))
+    const loaded = first.load()
+    expect(loaded.pairings[0]?.debug).toBe(false)
+    expect(loaded.pairings[0]?.debugMigrated).toBe(1)
+    expect(readFileSync(path, 'utf8')).toContain('debug: false')
+    expect(readFileSync(path, 'utf8')).toContain('debugMigrated: 1')
+
+    // The owner's later choice is a plain `debug: true`; the stamp stops the
+    // migration from reverting it on the next load.
+    writeFileSync(path, readFileSync(path, 'utf8').replace('debug: false', 'debug: true'))
+    const second = new PeerPairingsStore(join(home, 'pairings.yaml'), join(home, 'peer-state.json'))
+    expect(second.load().pairings[0]?.debug).toBe(true)
+  })
+
   it('respects a later deliberate answer-only choice once the marker is present', () => {
     const home = process.env.DSH_HOME!
     writePair(home, 'answer-only')

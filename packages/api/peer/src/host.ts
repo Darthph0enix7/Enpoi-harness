@@ -51,7 +51,7 @@ import {
   turnMetricsOf,
   type ResultPresentedFile,
 } from './result.ts'
-import { toPeerRecords } from './exposure.ts'
+import { toPeerRecords, transparencyExposure } from './exposure.ts'
 import {
   debugTargetOf,
   requireDebugExposure,
@@ -1124,6 +1124,7 @@ export class PeerService extends TypertRemoteService {
       alias: pairing.alias,
       peer: pairing.peer,
       exposure: pairing.exposure,
+      debug: pairing.debug === true,
       ...(pairing.remoteSessionId === undefined ? {} : { remoteSessionId: pairing.remoteSessionId }),
     }
     const resolved = this.pairings.resolve({ kind: 'alias', alias: pairing.alias })
@@ -1268,7 +1269,7 @@ export class PeerService extends TypertRemoteService {
       this.recordPeerAction(sessionId, { action: 'attach', actor: participant, at: Date.now() })
       const summary = this.summaryFromObservation(sessionId, facts)
       return {
-        target: { device: pairing.peer, sessionId, exposure: pairing.exposure, alias },
+        target: { device: pairing.peer, sessionId, exposure: pairing.exposure, debug: pairing.debug === true, alias },
         session: this.entryFromFacts(summary, facts, {
           access,
           shared: this.shareStore.has(sessionId),
@@ -1735,6 +1736,7 @@ export class PeerService extends TypertRemoteService {
         device: pairing.peer,
         sessionId,
         exposure: pairing.exposure,
+        debug: pairing.debug === true,
         alias: pairing.alias,
       },
       created,
@@ -1892,6 +1894,7 @@ export class PeerService extends TypertRemoteService {
             device: pairing.peer,
             sessionId: existing.sessionId,
             exposure: pairing.exposure,
+            debug: pairing.debug === true,
             alias: pairing.alias,
           },
           created: existing.created ?? true,
@@ -1971,6 +1974,7 @@ export class PeerService extends TypertRemoteService {
             device: pairing.peer,
             sessionId: existing.sessionId,
             exposure: pairing.exposure,
+            debug: pairing.debug === true,
             alias: pairing.alias,
           },
           created,
@@ -2150,6 +2154,7 @@ export class PeerService extends TypertRemoteService {
           device: pairing.peer,
           sessionId: targetSessionId,
           exposure: pairing.exposure,
+          debug: pairing.debug === true,
           alias: pairing.alias,
         },
         created,
@@ -4187,7 +4192,7 @@ export class PeerService extends TypertRemoteService {
           : { beforeSeq: request.beforeSeq }),
         ...(request.maxMessages === undefined ? {} : { maxMessages: request.maxMessages }),
       }, signal)
-      const records = page.records.flatMap(record => toPeerRecords(record.event, resolved.exposure))
+      const records = page.records.flatMap(record => toPeerRecords(record.event, transparencyExposure(resolved.exposure, resolved.debug)))
       return { records, hasMore: page.hasMore }
     })
   }
@@ -4206,8 +4211,17 @@ export class PeerService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', 'follow requires a request object', {})
     }
     const { resolved, auth } = this.authenticateTarget(request.target)
-    if (request.assistantStream === true && resolved.exposure !== 'debug') {
-      throw new RemoteError('peer/forbidden', 'assistant stream requires debug exposure', { reason: 'exposure' })
+    if (request.assistantStream === true) {
+      if (resolved.exposure !== 'debug') {
+        throw new RemoteError('peer/forbidden', 'assistant stream requires full-control exposure', { reason: 'exposure' })
+      }
+      if (resolved.debug !== true) {
+        throw new RemoteError(
+          'peer/forbidden',
+          `debug access is off on ${JSON.stringify(resolved.device)}; enable it under Connections → ${resolved.device} → Advanced`,
+          { reason: 'debug-disabled' },
+        )
+      }
     }
     const invocation = this.ctx.invocation
     const carrier = AbortSignal.any([signal, this.lifetime.signal])
@@ -4422,7 +4436,8 @@ export class PeerService extends TypertRemoteService {
             },
             cursor: brandNumber<SessionSeq>(current.cursor),
             state,
-            records: current.records.flatMap(record => toPeerRecords(record.event, resolved.exposure)),
+            records: current.records.flatMap(record =>
+              toPeerRecords(record.event, transparencyExposure(resolved.exposure, resolved.debug))),
             hasMore: current.hasMore,
           }
           continue
@@ -4442,7 +4457,7 @@ export class PeerService extends TypertRemoteService {
         fold.apply(entry.event)
         scanned = entry.event.seq
         const cursor = brandNumber<SessionSeq>(entry.event.seq)
-        for (const peerRecord of toPeerRecords(entry.event, resolved.exposure)) {
+        for (const peerRecord of toPeerRecords(entry.event, transparencyExposure(resolved.exposure, resolved.debug))) {
           yield { type: 'event', record: peerRecord, cursor }
         }
         const state = this.snapshotState(resolved, fold, this.hostLatchOf(resolved.sessionId), projections)
@@ -4840,6 +4855,7 @@ export class PeerService extends TypertRemoteService {
       alias: pairing.alias,
       peer: pairing.peer,
       exposure: pairing.exposure,
+      debug: pairing.debug === true,
       tokenRequired: pairing.tokenHash !== undefined,
       ...(resolved === undefined ? {} : { target: this.pairings.describe(resolved) }),
     }
@@ -4947,7 +4963,7 @@ export class PeerService extends TypertRemoteService {
           throw routingForbidden('session-access', 'the Session is not shared with this pairing', sessionId)
         }
         return {
-          resolved: { pairing, sessionId, exposure: pairing.exposure, device: pairing.peer },
+          resolved: { pairing, sessionId, exposure: pairing.exposure, debug: pairing.debug === true, device: pairing.peer },
           auth,
         }
       }

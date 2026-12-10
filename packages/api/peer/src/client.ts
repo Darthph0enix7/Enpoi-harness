@@ -81,7 +81,7 @@ export interface PeerBackoff {
 
 /** Caller configuration: one target host and its carrier details. */
 export interface PeerClientOptions {
-  /** Base URL of the target's HTTP surface, e.g. `https://serverlocal.pike-acrux.ts.net:8443`. */
+  /** Base URL of the target's HTTP surface, e.g. `https://host.tailnet.ts.net:8443`. */
   readonly endpoint: string
   /**
    * Additional failover endpoints, tried in the given order after `endpoint`.

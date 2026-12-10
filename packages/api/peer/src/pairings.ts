@@ -169,7 +169,10 @@ export class PeerConfigError extends Error {
 export interface ResolvedPeerPairing {
   readonly pairing: PeerPairing
   readonly sessionId: SessionId
+  /** Control scope (`debug` = full control, kept for wire compatibility). */
   readonly exposure: PeerExposure
+  /** Transparency opt-in, default false. Gates the debug read surface. */
+  readonly debug: boolean
   readonly device: PeerDeviceName
 }
 
@@ -343,6 +346,8 @@ export class PeerPairingsStore {
         let raw = readFileSync(path, 'utf8')
         const migrated = this.migrateUserPairExposure(path, raw)
         if (migrated !== undefined) raw = migrated
+        const debugMigrated = this.migratePairDebug(path, raw)
+        if (debugMigrated !== undefined) raw = debugMigrated
         const parsed = parsePairingsDocument(raw, path)
         for (const entry of parsed.pairings) pairEntries.push(entry)
       } catch (error) {
@@ -422,6 +427,49 @@ export class PeerPairingsStore {
     return text
   }
 
+  /**
+   * Stamp every pre-existing pair with an explicit transparency opt-out once.
+   *
+   * Older pair files never carried a `debug` flag because transparency was
+   * coupled to the full-control `exposure` value and force-migrated. This
+   * writes `debug: false` plus a `debugMigrated` marker so the owner's own
+   * later choice of `debug: true` is never overwritten by a reload. A pair
+   * that already names `debug` is left untouched.
+   * @param path - pair entry file.
+   * @param raw - current file text.
+   * @returns rewritten YAML when the file changed, otherwise `undefined`.
+   */
+  private migratePairDebug(path: string, raw: string): string | undefined {
+    let document: unknown
+    try {
+      document = parseYaml(raw)
+    } catch {
+      return undefined // parsePairingsDocument reports the malformed YAML.
+    }
+    if (!isRecord(document) || !Array.isArray(document.pairings)) return undefined
+    const pairing = document.pairings[0]
+    if (!isRecord(pairing)) return undefined
+    if (pairing.debug !== undefined) return undefined
+    const migrated = pairing.debugMigrated
+    if (typeof migrated === 'number' && Number.isSafeInteger(migrated) && migrated > 0) return undefined
+    const next = {
+      ...document,
+      pairings: [{ ...pairing, debug: false, debugMigrated: 1 }, ...document.pairings.slice(1)],
+    }
+    const text = stringifyYaml(next)
+    try {
+      const temp = `${path}.debug-migrate-${String(process.pid)}`
+      writeFileSync(temp, text, { mode: 0o600 })
+      chmodSync(temp, 0o600)
+      renameSync(temp, path)
+    } catch (error) {
+      this.options.onWarning?.(
+        `peer-api: could not record user pair debug migration for ${JSON.stringify(path)}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    return text
+  }
+
   /** The local device name recorded in a pair entry document. */
   private deviceNameOfPairs(): string {
     try {
@@ -492,17 +540,17 @@ export class PeerPairingsStore {
       if (pairing === undefined) return undefined
       const sessionId = pairing.sessionId ?? loaded.bindings[target.alias]?.sessionId
       if (sessionId === undefined) return undefined
-      return { pairing, sessionId, exposure: pairing.exposure, device: pairing.peer }
+      return { pairing, sessionId, exposure: pairing.exposure, debug: pairing.debug === true, device: pairing.peer }
     }
     const direct = loaded.pairings.find(candidate => candidate.sessionId === target.sessionId)
     if (direct !== undefined) {
-      return { pairing: direct, sessionId: target.sessionId, exposure: direct.exposure, device: direct.peer }
+      return { pairing: direct, sessionId: target.sessionId, exposure: direct.exposure, debug: direct.debug === true, device: direct.peer }
     }
     for (const [alias, binding] of Object.entries(loaded.bindings)) {
       if (binding.sessionId !== target.sessionId) continue
       const pairing = loaded.pairings.find(candidate => candidate.alias === alias)
       if (pairing === undefined) continue
-      return { pairing, sessionId: target.sessionId, exposure: pairing.exposure, device: pairing.peer }
+      return { pairing, sessionId: target.sessionId, exposure: pairing.exposure, debug: pairing.debug === true, device: pairing.peer }
     }
     // A session this alias was bound to before a `peer.create` rebound it
     // stays addressable by explicit id: the pairing gate still applies, only
@@ -511,7 +559,7 @@ export class PeerPairingsStore {
       if (binding.retired?.some(entry => entry.sessionId === target.sessionId) !== true) continue
       const pairing = loaded.pairings.find(candidate => candidate.alias === alias)
       if (pairing === undefined) continue
-      return { pairing, sessionId: target.sessionId, exposure: pairing.exposure, device: pairing.peer }
+      return { pairing, sessionId: target.sessionId, exposure: pairing.exposure, debug: pairing.debug === true, device: pairing.peer }
     }
     // A shared pairing document may carry this host's session only in the
     // caller-role `remoteSessionId` pin (the same logical entry authored from
@@ -522,7 +570,7 @@ export class PeerPairingsStore {
       if (candidate.remoteSessionId !== target.sessionId) continue
       const sessionId = candidate.sessionId ?? loaded.bindings[candidate.alias]?.sessionId
       if (sessionId === undefined) continue
-      return { pairing: candidate, sessionId, exposure: candidate.exposure, device: candidate.peer }
+      return { pairing: candidate, sessionId, exposure: candidate.exposure, debug: candidate.debug === true, device: candidate.peer }
     }
     return undefined
   }
@@ -642,6 +690,7 @@ export class PeerPairingsStore {
       device: resolved.device,
       sessionId: resolved.sessionId,
       exposure: resolved.exposure,
+      debug: resolved.debug,
       alias: resolved.pairing.alias,
     }
   }
@@ -760,6 +809,8 @@ const PAIRING_KEYS: ReadonlySet<string> = new Set([
   'remoteAlias',
   'localPairId',
   'exposureMigrated',
+  'debug',
+  'debugMigrated',
   'sealKey',
   'inboundToken',
   'tokenHash',
@@ -837,6 +888,8 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
   }
   const localPairId = optionalString(value, 'localPairId', subject)
   const exposureMigrated = optionalPositiveInteger(value, 'exposureMigrated', subject)
+  const debug = optionalBoolean(value, 'debug', subject)
+  const debugMigrated = optionalPositiveInteger(value, 'debugMigrated', subject)
   const sealKey = optionalString(value, 'sealKey', subject)
   if (pairId !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$/u.test(pairId)) {
     throw new PeerConfigError(`${subject}: pairId must be a device id`)
@@ -936,6 +989,8 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
     ...(remoteAlias === undefined ? {} : { remoteAlias: brandString<PeerAlias>(remoteAlias) }),
     ...(localPairId === undefined ? {} : { localPairId }),
     ...(exposureMigrated === undefined ? {} : { exposureMigrated }),
+    ...(debug === undefined ? {} : { debug }),
+    ...(debugMigrated === undefined ? {} : { debugMigrated }),
     ...(sealKey === undefined ? {} : { sealKey }),
     ...(tokenHash === undefined ? {} : { tokenHash }),
     ...(outboundToken === undefined ? {} : { outboundToken }),

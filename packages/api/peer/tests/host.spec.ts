@@ -299,6 +299,7 @@ async function setup(options: {
       `  - alias: ${exposure}`,
       '    peer: laptop',
       '    exposure: ' + exposure,
+      ...(exposure === 'debug' ? ['    debug: true'] : []),
       '    insecure: true',
       '    create:',
       `      cwd: ${cwd}`,
@@ -307,6 +308,7 @@ async function setup(options: {
       `  - alias: ${alias}`,
       '    peer: laptop',
       '    exposure: debug',
+      '    debug: true',
       '    insecure: true',
       '    create:',
       `      cwd: ${cwd}`,
@@ -4369,6 +4371,44 @@ describe('peer debug surface', () => {
     await expect(collectChildFrames(peer, target as never, 'not-a-child')).rejects.toMatchObject({
       code: 'peer/not-found', details: { reason: 'not-a-descendant' },
     })
+  })
+
+  it('keeps full control but refuses every transparency surface when debug access is off', async () => {
+    const { peer, root, sessionId } = await setup()
+    const pairingsPath = join(root, 'pairings.yaml')
+    writeFileSync(pairingsPath, [
+      readFileSync(pairingsPath, 'utf8').trimEnd(),
+      '  - alias: quiet',
+      '    peer: laptop',
+      '    exposure: debug',
+      '    insecure: true',
+      `    sessionId: ${sessionId}`,
+    ].join('\n') + '\n')
+    const quiet = { kind: 'alias', alias: 'quiet' } as never
+
+    // Control still works: the pair resolves and reports full-control exposure.
+    await expect(peer.state({ target: quiet })).resolves.toMatchObject({ target: { exposure: 'debug', debug: false } })
+
+    // Transparency is refused with the exact owner instruction.
+    await expect(peer.debugDigest({ target: quiet })).rejects.toMatchObject({
+      code: 'peer/forbidden', details: { reason: 'debug-disabled' },
+    })
+    await expect(peer.debugDigest({ target: quiet })).rejects.toThrow(
+      /debug access is off on "laptop"; enable it under Connections → laptop → Advanced/,
+    )
+    const { requireDebugExposure } = await import('../src/debug.ts')
+    expect(() => requireDebugExposure({
+      pairing: { alias: 'quiet' }, exposure: 'debug', debug: false, device: 'laptop',
+    } as never)).toThrow(/debug access is off/)
+    expect(() => peer.follow({ target: quiet, assistantStream: true }, NEVER_ABORTED)).toThrow(/debug access is off/)
+  })
+
+  it('folds control scope and the transparency flag into the durable-event exposure', async () => {
+    const { transparencyExposure } = await import('../src/exposure.ts')
+    expect(transparencyExposure('debug', true)).toBe('debug')
+    expect(transparencyExposure('debug', false)).toBe('answer-only')
+    expect(transparencyExposure('debug', undefined)).toBe('answer-only')
+    expect(transparencyExposure('answer-only', true)).toBe('answer-only')
   })
 })
 

@@ -53,9 +53,13 @@ export type PeerDeviceName = string
 export type PeerRequestId = Branded<'peer-request-id'>
 
 /**
- * What a pairing lets a peer observe. `answer-only` carries the durable
- * dialogue plus asks and terminals; `debug` adds tool/step/subagent internals
- * and, on request, assistant stream frames (doc 69 §9.1).
+ * The *control* scope a pairing grants its peer's agents. `answer-only` narrows
+ * the pair to dialogue plus asks and terminals; `debug` is the historical name
+ * for full control (settings, models, sessions, follow, asks, exec, sync) and
+ * is kept on the wire for compatibility with older peers. It no longer implies
+ * transparency: the separate per-pair `debug` flag gates the transparency read
+ * surfaces (digest, snapshot/raw bodies, diagnostics, child streams, assistant
+ * stream extras), defaulting off.
  */
 export type PeerExposure = 'answer-only' | 'debug'
 
@@ -104,7 +108,10 @@ export type PeerTarget =
 export interface PeerTargetResolved {
   readonly device: PeerDeviceName
   readonly sessionId: SessionId
+  /** The pairing's control scope; `debug` is the full-control value. */
   readonly exposure: PeerExposure
+  /** Whether the transparency surfaces (digest, snapshot, child streams) are enabled for this pair. */
+  readonly debug?: boolean
   readonly alias?: PeerAlias
 }
 
@@ -438,7 +445,10 @@ export type PeerCapability =
 export interface PeerPairingSummary {
   readonly alias: PeerAlias
   readonly peer: PeerDeviceName
+  /** Control scope; `debug` means full control. */
   readonly exposure: PeerExposure
+  /** Whether the transparency read surfaces are enabled for this pair. */
+  readonly debug?: boolean
   readonly tokenRequired: boolean
   readonly target?: PeerTargetResolved
 }
@@ -493,7 +503,10 @@ export interface PeerListRequest {
 export interface PeerListEntry {
   readonly alias: PeerAlias
   readonly peer: PeerDeviceName
+  /** Control scope; `debug` means full control. */
   readonly exposure: PeerExposure
+  /** Whether the transparency read surfaces are enabled for this pair. */
+  readonly debug?: boolean
   /** Whether the alias resolves to a Session right now (own pin or created binding). */
   readonly bound: boolean
   /** Session this host exposes for the pairing; the caller's `remoteSessionId`. */
@@ -1505,8 +1518,27 @@ export interface PeerWorkerPolicy {
 export interface PeerPairing {
   readonly alias: PeerAlias
   readonly peer: PeerDeviceName
-  /** What this host exposes for its own `sessionId`; required so no pairing is implicitly debug. */
+  /**
+   * The *control* scope this host grants the pair for its own `sessionId`:
+   * `debug` means full control (the value is kept for wire compatibility with
+   * older peers), `answer-only` narrows it. Required so no pairing is
+   * implicitly full-control. Transparency is a separate opt-in (`debug`).
+   */
   readonly exposure: PeerExposure
+  /**
+   * Transparency opt-in, default `false`. Gates the debug read surface
+   * (`peer.debugDigest`/`debugSnapshot`/`debugDiagnostics`/`debugFollowChild`),
+   * captured request bodies, assistant-stream extras, and debug-only durable
+   * events. Independent of `exposure` control: a full-control pair defaults to
+   * open control but opaque transcripts until the owner enables this.
+   */
+  readonly debug?: boolean
+  /**
+   * One-shot marker recording that the pair-file `debug: false` migration ran.
+   * A later operator choice of `debug: true` is preserved because the migration
+   * never runs again once stamped.
+   */
+  readonly debugMigrated?: number
   /** This host's session bound to the pairing; absent with `create` for a peer-created session. */
   readonly sessionId?: SessionId
   /** Present when a peer may create (or adopt) a session under this alias; its fields act as limits. */

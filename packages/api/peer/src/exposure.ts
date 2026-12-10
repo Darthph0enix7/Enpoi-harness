@@ -77,6 +77,20 @@ export function isExposedEvent(type: string, data: unknown, exposure: PeerExposu
   return typeof kind === 'string' && DIALOGUE_SOURCES.has(kind)
 }
 
+/**
+ * Fold the pairing's control scope and transparency opt-in into the exposure
+ * the durable-event filter understands. The `debug` flag is the transparency
+ * switch: a full-control pair with `debug: false` (the default) is filtered
+ * exactly like `answer-only`, so tool/step/subagent traffic stays opaque until
+ * the owner enables debug access on that device.
+ * @param exposure - pairing control scope (`debug` = full control).
+ * @param debug - per-pair transparency opt-in.
+ * @returns the exposure to apply when projecting durable events.
+ */
+export function transparencyExposure(exposure: PeerExposure, debug: boolean | undefined): PeerExposure {
+  return exposure === 'debug' && debug === true ? 'debug' : 'answer-only'
+}
+
 /** Whether a type is debug-only, for host tests and diagnostics. */
 export function isDebugOnlyType(type: string): boolean {
   return DEBUG_EXTRA_TYPES.has(type) || !ANSWER_ONLY_TYPES.has(type)

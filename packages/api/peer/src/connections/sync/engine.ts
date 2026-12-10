@@ -3756,7 +3756,7 @@ function fieldLabel(path: string): string {
 
 /**
  * One-line conflict summary for the device row, e.g.
- * `default model: kilo/a (here) vs opencode/b (mainpc)`.
+ * `default model: provider/a (here) vs provider/b (peer) `.
  * @param category - sync category.
  * @param itemId - item id.
  * @param mine - this device's value.

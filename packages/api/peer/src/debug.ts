@@ -4,9 +4,10 @@
  * Debug exposure means a general agent may see everything a normal user sees:
  * the one-call Session digest, what the model was actually sent, the target's
  * incident store, and a descendant's own stream. Every read here is gated on
- * the pairing's `debug` exposure and is read-only. Captured request bodies are
- * the one secret-bearing payload, so they require `includeBodies` on a
- * user-owned pair and are redacted unconditionally before crossing the wire.
+ * the pairing's full-control scope *and* its per-pair `debug` transparency
+ * flag, and are read-only. Captured request bodies are the one secret-bearing
+ * payload, so they require `includeBodies` on a user-owned debug pair and are
+ * redacted unconditionally before crossing the wire.
  *
  * This module holds the bounded logic; `host.ts` registers thin `peer.debug*`
  * methods that authenticate the target and delegate here, so its method table
@@ -40,14 +41,31 @@ import type {
 const DIAGNOSTICS_DEFAULT_LIMIT = 50
 const DIAGNOSTICS_MAX_LIMIT = 500
 
-/** Debug-only refusal carrying the fixed machine reason `exposure`. */
+/**
+ * Refuse unless the pair is full-control *and* the owner enabled debug access.
+ *
+ * The two refusals stay distinct: an `answer-only` control pairing reports
+ * `reason: 'exposure'` exactly as before, while a full-control pair whose
+ * transparency flag is off reports `reason: 'debug-disabled'` with the exact
+ * instruction the owner's UI and the `peer_debug` tool surface to the model.
+ * @param resolved - the authenticated pairing, its control scope, and debug flag.
+ * @throws {@link RemoteError} `peer/forbidden` when either gate is closed.
+ */
 export function requireDebugExposure(resolved: ResolvedPeerPairing): void {
-  if (resolved.exposure === 'debug') return
-  throw new RemoteError(
-    'peer/forbidden',
-    `pairing ${JSON.stringify(resolved.pairing.alias)} is ${resolved.exposure}; the debug surface requires debug exposure`,
-    { reason: 'exposure' },
-  )
+  if (resolved.exposure !== 'debug') {
+    throw new RemoteError(
+      'peer/forbidden',
+      `pairing ${JSON.stringify(resolved.pairing.alias)} is ${resolved.exposure}; the debug surface requires full-control exposure`,
+      { reason: 'exposure' },
+    )
+  }
+  if (resolved.debug !== true) {
+    throw new RemoteError(
+      'peer/forbidden',
+      `debug access is off on ${JSON.stringify(resolved.device)}; enable it under Connections → ${resolved.device} → Advanced`,
+      { reason: 'debug-disabled' },
+    )
+  }
 }
 
 /**
@@ -91,12 +109,12 @@ export async function serveDebugDigest(
 }
 
 /**
- * Read what the model was last sent for a resolved `debug` target.
+ * Read what the model was last sent for a resolved debug target.
  *
  * The body policy is decided here, not by the caller: `includeBodies` is
  * honored only for a user-owned pair (`localPairId`, minted by the device
- * pairing flow) whose exposure is already `debug`; every other pair gets the
- * summary alone. Bodies are redacted even when included.
+ * pairing flow) with debug access enabled; every other pair gets the summary
+ * alone. Bodies are redacted even when included.
  *
  * @param ctx - host context with the Session Controller.
  * @param resolved - the authenticated pairing and its exposure.
@@ -113,7 +131,7 @@ export async function serveDebugSnapshot(
 ): Promise<{ readonly snapshot: redacted<SessionRequestSnapshotValue>; readonly bodiesPolicy: PeerDebugBodiesPolicy }> {
   const requested = request.includeBodies === true
   const userOwned = resolved.pairing.localPairId !== undefined
-  const allowed = requested && userOwned
+  const allowed = requested && userOwned && resolved.debug === true
   const snapshot = await ctx.sessionController.requestSnapshot({
     sessionId,
     ...(allowed ? { includeBodies: true as const } : {}),
