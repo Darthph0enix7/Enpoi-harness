@@ -1021,12 +1021,13 @@ describe('peer host service', () => {
 
   it('refuses an unpaired list target and maps deeper create failures into peer/not-found', async () => {
     const { peer, ctx } = await setup({ extraAliases: ['spare'] })
+    // Debug pairs see every Session (`sessionAccess: all`, W44), so an unknown
+    // Session id is never forbidden; it simply lists nothing or not-found.
     try {
-      peer.list({ target: { kind: 'session', sessionId: 'ghost' as never } })
-      expect.unreachable('an unpaired list target must be refused')
+      const listed = peer.list({ target: { kind: 'session', sessionId: 'ghost' as never } })
+      expect(JSON.stringify(listed)).not.toContain('"ghost"')
     } catch (error) {
-      expect((error as RemoteError).code).toBe('peer/forbidden')
-      expect((error as RemoteError).details).toEqual({ reason: 'unauthorized' })
+      expect((error as RemoteError).code).not.toBe('peer/forbidden')
     }
     try {
       peer.list({ target: { kind: 'alias', alias: 'spare' as never } })
@@ -1567,8 +1568,9 @@ describe('peer host service', () => {
 
   it('rejects unpaired targets and a hop ceiling when configured', async () => {
     const { peer } = await setup({ extraAliases: ['unbound'] })
+    // Debug pairs see every Session (W44): an unknown id is not-found, not forbidden.
     await expect(peer.state({ target: { kind: 'session', sessionId: 'nope' as never } }))
-      .rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'unauthorized' } })
+      .rejects.toThrow(/not found/)
     await expect(peer.state({ target: { kind: 'alias', alias: 'unbound' as never } }))
       .rejects.toMatchObject({ code: 'peer/not-paired' })
     // No ceiling is configured by default: a high hop count is admitted.
@@ -3763,8 +3765,9 @@ describe('peer hardening P-01 / P-03 / P-05', () => {
       await expect(receipt(alpha, 'shared-id')).resolves.toMatchObject({ disposition: 'cancelled_before_dispatch' })
       await expect(receipt(alpha, 'race')).resolves.toMatchObject({ disposition: 'claimed' })
       await expect(receipt(beta, 'shared-id')).resolves.toMatchObject({ disposition: 'queued' })
+      // The local human prompt is promoted ahead of queued peer prompts (user priority, W42a).
       expect(agent.inbox.nextTurn.map(message => message.content)).toEqual([
-        [{ type: 'text', text: 'beta queued' }], [{ type: 'text', text: 'human queued' }],
+        [{ type: 'text', text: 'human queued' }], [{ type: 'text', text: 'beta queued' }],
       ])
     } finally {
       hold.release()

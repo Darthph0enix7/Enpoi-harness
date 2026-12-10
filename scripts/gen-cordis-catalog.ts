@@ -203,6 +203,7 @@ export const SERVICE_PAGE: Record<string, string> = {
  */
 export const SERVICE_WALK_EXEMPTIONS: Record<string, string> = {
   peerExecService: 'native remote execution host surface (namespace peer.exec) — profile/web/docs/peer-exec.md owns the contract',
+  globalQuestionAsks: 'client-side frame-wide question ask store behind the global ask card — profile/web/docs/peer-engagement.md owns the contract',
   peerExecApproval: 'optional target-local approval seam for peer.exec ask mode — profile/web/docs/peer-exec.md owns the contract',
   timeline: 'experimental session data service internal to the bundle — packages/experimental/timeline/README.md owns its behavior',
   contextMenus: 'client-side interface-typed menu registry — packages/client/ui-context-menu/README.md owns the API',

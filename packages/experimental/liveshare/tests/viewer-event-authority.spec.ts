@@ -159,6 +159,10 @@ describe('viewer forwarded interactions', () => {
       '$events', { args: {} }, (async function* () {})(), owner, lifetime.signal,
     ))[Symbol.asyncIterator]()
     const ready = (await frames.next()).value as { readonly type: string; readonly clientId: string }
+    // Global asks wait for the Client's ask subscription (W44), so a late Client's
+    // listener exists before the parked ask is offered.
+    expect(await gatewayRpc('$events/subscribe', { args: { clientId: ready.clientId, all: true } }, lifetime.signal, owner))
+      .toMatchObject({ ok: true })
     const approval = (await frames.next()).value as { readonly type: string; readonly eventId: string }
     expect(ready).toMatchObject({ type: 'ready' })
     expect(approval).toMatchObject({ type: 'waterfall', event: 'approval/request', agentId: 'private-owner-agent' })
