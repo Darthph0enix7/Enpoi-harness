@@ -2962,7 +2962,7 @@ export function Chat({
   /**
    * Clipboard path that works with NO OSC 52: write the text to a private file
    * under `~/.dsh-tui/copy/` and print the absolute path plus a ready-to-run
-   * `scp` line. Over SSH from a Mac, `scp serverlocal:<path> ~/Downloads/`
+   * `scp` line. Over SSH from a Mac, `scp <host>:<path> ~/Downloads/`
    * copies the text without relying on the terminal's clipboard at all. This
    * is deliberately a plain server-side file (not a Host-served Web page):
    * it needs no Host API, no token, and no network listener.

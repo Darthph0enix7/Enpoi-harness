@@ -215,7 +215,6 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
-  options;
   endpoint;
   endpoints;
   headers;
@@ -1023,9 +1022,12 @@ function parseEntry(entry, subject) {
     throw new PairingDocumentError(`${subject}: runawayCeiling must be a positive number`, 1);
   })();
   const exposure = optionalString("exposure");
-  if (exposure !== void 0 && exposure !== "answer-only" && exposure !== "debug") {
-    throw new PairingDocumentError(`${subject}: exposure must be answer-only or debug (received ${JSON.stringify(exposure)})`, 1);
+  if (exposure !== void 0 && exposure !== "answer-only" && exposure !== "debug" && exposure !== "full") {
+    throw new PairingDocumentError(`${subject}: exposure must be answer-only, debug, or full (received ${JSON.stringify(exposure)})`, 1);
   }
+  const debug = entry.debug === void 0 || entry.debug === null ? void 0 : typeof entry.debug === "boolean" ? entry.debug : (() => {
+    throw new PairingDocumentError(`${subject}: debug must be a boolean when present`, 1);
+  })();
   const outboundToken = optionalString("outboundToken");
   const remoteSessionId = optionalString("remoteSessionId");
   const remoteAlias = optionalString("remoteAlias");
@@ -1043,6 +1045,7 @@ function parseEntry(entry, subject) {
     ...remoteAlias === void 0 ? {} : { remoteAlias },
     ...sealKey === void 0 ? {} : { sealKey },
     ...exposure === void 0 ? {} : { exposure },
+    ...debug === void 0 ? {} : { debug },
     ...outboundToken === void 0 ? {} : { outboundToken },
     ...remoteSessionId === void 0 ? {} : { remoteSessionId },
     ...sessionId === void 0 ? {} : { sessionId },
@@ -1246,12 +1249,12 @@ var CHILD_EVENT_LIMIT = 40;
 var CHILD_DEADLINE_MS = 8e3;
 var PREVIEW_CHARS = 300;
 var DESCRIPTION = [
-  "Debug a paired device's session (doc 69 \xA79.1 debug exposure only). `what`:",
+  "Debug a paired device's session (doc 69 \xA79.1; requires Debug access on that device). `what`:",
   "'digest' returns the execution latch, model/chain, recent tool calls (with sizes), injection index,",
   "subagent tree, failures, usage, and compaction; 'snapshot' returns what the model was last sent",
   "(bodies only when includeBodies AND the pair is user-owned, redacted always); 'diagnostics' returns the",
   "target incident store (list + patterns); 'child' follows a descendant subagent's own stream and returns",
-  "a bounded prefix. A non-debug pair is refused with a structured peer/forbidden reason=exposure. Read-only."
+  "a bounded prefix. A pair without debug access is refused with a structured peer/forbidden reason, naming the switch. Read-only."
 ].join(" ");
 function registerPeerDebugTool(ctx, config, deps = {}) {
   const pairingsPath = config.pairingsPath ?? defaultPairingsPath();
@@ -1528,7 +1531,7 @@ function failureFrom(error, endpoint) {
         code: error.code,
         message: error.code === "peer/target-unreachable" ? `REMOTE TARGET UNREACHABLE: ${error.endpoint}` : error.message,
         endpoint: error.endpoint,
-        ...error.code === "peer/forbidden" && error.details.reason === "exposure" ? { hint: "the pairing exposure is answer-only; ask the owner to set exposure: debug" } : {}
+        ...error.code === "peer/forbidden" && error.details.reason === "exposure" ? { hint: "the pairing control scope is answer-only; ask the owner to set agent access to full" } : error.code === "peer/forbidden" && error.details.reason === "debug-disabled" ? { hint: "ask the owner to enable Debug access for this device under Connections \u2192 device \u2192 Advanced" } : {}
       }
     };
   }

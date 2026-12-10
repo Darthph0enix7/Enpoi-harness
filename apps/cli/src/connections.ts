@@ -52,7 +52,8 @@ Usage:
   dsh connections rename <deviceId> <name>
   dsh connections rekey <deviceId>       rotate the shared key
   dsh connections access <device> full|answer-only
-                                          what this device exposes to that device's agents
+                                          control scope this device exposes to that device's agents
+  dsh connections debug <device> on|off  transparency debug access (digest, snapshot, diagnostics, child streams)
   dsh connections sync status            flow matrix, progress, conflicts, pending
   dsh connections sync progress [deviceId]  live run phase for a pair (running Host)
   dsh connections sync now [deviceId]    pull then push (running Host)
@@ -448,6 +449,19 @@ export async function runConnections(argv: readonly string[]): Promise<number> {
         if (match === undefined) throw new Error(`no paired device matches ${JSON.stringify(device)}`)
         await local.setPairExposure(match.deviceId, access === 'full' ? 'debug' : 'answer-only')
         out.write(`Agent access for ${match.name} [${match.alias}] set to ${access}.\n`)
+        return 0
+      }
+      case 'debug': {
+        const [device, toggle] = rest
+        if (device === undefined || (toggle !== 'on' && toggle !== 'off')) {
+          throw new Error('debug needs <device> on|off')
+        }
+        const match = local.listPairs().find(pair =>
+          pair.deviceId === device || pair.alias === device || pair.name === device)
+        if (match === undefined) throw new Error(`no paired device matches ${JSON.stringify(device)}`)
+        const enabled = toggle === 'on'
+        await local.setPairDebug(match.deviceId, enabled)
+        out.write(`Debug access for ${match.name} [${match.alias}] ${enabled ? 'enabled' : 'disabled'}.\n`)
         return 0
       }
       case 'sync': {

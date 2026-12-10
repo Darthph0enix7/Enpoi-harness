@@ -220,8 +220,10 @@ export interface ConnectionsPair {
   readonly peerRelease?: string
   /** Compatibility verdict from the peer's descriptor. */
   readonly compat?: 'ok' | 'degraded' | 'incompatible'
-  /** What this pair exposes to the peer's agents. */
+  /** Control scope this pair exposes to the peer's agents. */
   readonly exposure?: 'debug' | 'answer-only'
+  /** Transparency debug access for this pair; default off. */
+  readonly debug?: boolean
 }
 
 /** One join request awaiting confirmation. */
@@ -294,8 +296,10 @@ export interface ConnectionsPairsFace {
   remove: (deviceId: string) => void
   rename: (deviceId: string, name: string) => void
   rekey: (deviceId: string) => void
-  /** Set this pair's agent access: `full` = debug, `answer-only` narrows it. */
+  /** Set this pair's agent access: `full` = full control, `answer-only` narrows it. */
   setAccess: (deviceId: string, access: 'full' | 'answer-only') => void
+  /** Enable or disable this pair's transparency debug access. */
+  setDebug: (deviceId: string, enabled: boolean) => void
   dismiss: () => void
   /** Tell the global pending toast whether the inline banner is on screen. */
   setPageVisible: (visible: boolean) => void
@@ -352,6 +356,7 @@ export class ConnectionsPairsController {
       rename: (deviceId, name) => { void this.renameNow(deviceId, name) },
       rekey: (deviceId) => { void this.rekeyNow(deviceId) },
       setAccess: (deviceId, access) => { void this.setAccessNow(deviceId, access) },
+      setDebug: (deviceId, enabled) => { void this.setDebugNow(deviceId, enabled) },
       dismiss: () => { this.store.update((state) => { state.notice = null }) },
       setPageVisible: (visible) => { this.store.update((state) => { state.pageVisible = visible }) },
       cancelJoin: () => { this.store.update((state) => { state.joining = null }) },
@@ -471,7 +476,17 @@ export class ConnectionsPairsController {
   private async setAccessNow(deviceId: string, access: 'full' | 'answer-only'): Promise<void> {
     try {
       await this.call('connections.pairs/access', { deviceId, access })
-      this.setNotice(access === 'full' ? 'Agent access set to full (debug).' : 'Agent access set to answer only.', 'success')
+      this.setNotice(access === 'full' ? 'Agent access set to full control.' : 'Agent access set to answer only.', 'success')
+      await this.load()
+    } catch (error) {
+      this.setNotice(error instanceof Error ? error.message : String(error), 'error')
+    }
+  }
+
+  private async setDebugNow(deviceId: string, enabled: boolean): Promise<void> {
+    try {
+      await this.call('connections.pairs/debugAccess', { deviceId, enabled })
+      this.setNotice(enabled ? 'Debug access enabled.' : 'Debug access disabled.', 'success')
       await this.load()
     } catch (error) {
       this.setNotice(error instanceof Error ? error.message : String(error), 'error')

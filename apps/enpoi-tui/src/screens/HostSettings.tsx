@@ -69,6 +69,7 @@ import {
   renamePairedDevice,
   rekeyPairedDevice,
   setPairedDeviceAccess,
+  setPairedDeviceDebug,
   recordField,
   setCapabilityOverride,
   setCapabilityToggle,
@@ -1149,7 +1150,7 @@ export function HostSettings({
       rows.push({
         id: `conn-pair:${pair.deviceId}`,
         label: pair.name,
-        detail: `${online ? CONNECTIONS_CATALOG.online : CONNECTIONS_CATALOG.offline} · ${transport} · access=${pair.exposure === 'answer-only' ? 'answer-only' : 'full'} · fp=${shortFingerprint(pair.fingerprint)} · ${pair.lastSeen === undefined ? 'never seen' : new Date(pair.lastSeen).toLocaleString()}${endpointStatus === '' ? '' : ` · ${endpointStatus}`}`,
+        detail: `${online ? CONNECTIONS_CATALOG.online : CONNECTIONS_CATALOG.offline} · ${transport} · access=${pair.exposure === 'answer-only' ? 'answer-only' : 'full'} · debug=${pair.debug === true ? 'on' : 'off'} · fp=${shortFingerprint(pair.fingerprint)} · ${pair.lastSeen === undefined ? 'never seen' : new Date(pair.lastSeen).toLocaleString()}${endpointStatus === '' ? '' : ` · ${endpointStatus}`}`,
         tone: online ? 'success' as const : 'subtle' as const,
         activate: () => {
           ask(`Remove ${pair.name}?`, () => {
@@ -1417,6 +1418,16 @@ export function HostSettings({
         const next = pair.exposure === 'answer-only' ? 'full' : 'answer-only'
         run('connections-access', async () => { await setPairedDeviceAccess(pair.deviceId, next) })
         setNotice({ text: `${pair.name}: agent access ${next}.`, tone: 'success' })
+      }
+      return
+    }
+    if (page === 'connections' && input === 'g' && selected !== undefined && selected.id.startsWith('conn-pair:')) {
+      const deviceId = selected.id.slice('conn-pair:'.length)
+      const pair = data?.pairings?.pairs.find(entry => entry.deviceId === deviceId)
+      if (pair !== undefined) {
+        const next = pair.debug !== true
+        run('connections-debug', async () => { await setPairedDeviceDebug(pair.deviceId, next) })
+        setNotice({ text: `${pair.name}: debug access ${next ? 'on' : 'off'}.`, tone: 'success' })
       }
       return
     }

@@ -134,8 +134,13 @@ export interface PairView {
   readonly generation?: string
   /** The peer's last compatibility descriptor (display/negotiation input). */
   readonly peerCompat?: SyncCompatDescriptor
-  /** What this pair exposes to the peer's agents (`debug` = full transparency). */
+  /**
+   * Control scope this pair exposes to the peer's agents (`debug` = full
+   * control; kept for wire compatibility).
+   */
   readonly exposure?: PeerExposure
+  /** Transparency opt-in for this pair's debug read surface; default false. */
+  readonly debug?: boolean
 }
 
 /** Per-pair metadata that is not part of the peer pairing schema. */
@@ -960,6 +965,36 @@ export class PairStore {
   }
 
   /**
+   * Enable or disable the transparency read surface for one pair.
+   *
+   * This is independent of `exposure` control: a full-control pair still runs
+   * settings, models, sessions, follow, asks, exec, and sync with this off; only
+   * `peer.debug*`, captured request bodies, and assistant-stream extras require
+   * it. The `debugMigrated` marker is preserved so the one-time opt-out never
+   * overwrites an owner's later choice.
+   * @param deviceId - device to change.
+   * @param enabled - whether debug access is on.
+   * @returns the updated view.
+   */
+  async setPairDebug(deviceId: string, enabled: boolean): Promise<PairView> {
+    const entry = this.readEntryFile(deviceId)
+    if (entry === undefined) throw new Error('device is not paired')
+    const raw = this.readPairDocument(deviceId)
+    const pairing = raw.pairings[0]
+    if (pairing === undefined) throw new Error('pair entry is empty')
+    const migrated = typeof pairing.debugMigrated === 'number' ? pairing.debugMigrated : 1
+    raw.pairings = [{ ...pairing, debug: enabled, debugMigrated: migrated }]
+    await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+    const view = await this.mutate((document) => {
+      const next = this.readPairFile(join(this.pairsDir, `${deviceId}.yaml`), document)
+      if (next === undefined) throw new Error('pair entry disappeared after debug change')
+      return next
+    })
+    this.options.emit?.({ type: 'pair-debug', deviceId })
+    return view
+  }
+
+  /**
    * Record one *verified* contact: a sealed or authenticated response from the
    * exact paired peer. This is the only path that advances `lastSeen`; local
    * activity, the Host's own heartbeat, and an unauthenticated same-host ping
@@ -1306,6 +1341,11 @@ export class PairStore {
       // knob can still narrow this to `answer-only`.
       exposure: 'debug' as const,
       exposureMigrated: 1,
+      // Control is full by default; transparency is a separate, explicit
+      // opt-in the owner enables per device. The marker makes the one-time
+      // migration idempotent and preserves a later owner choice.
+      debug: false,
+      debugMigrated: 1,
       endpoints,
       endpoint: endpoints[0],
       pairId: input.deviceId,
@@ -1488,6 +1528,7 @@ export class PairStore {
       ...(meta?.activeTransport === undefined ? {} : { activeTransport: meta.activeTransport }),
       ...(meta?.rekeyedAt === undefined ? {} : { rekeyedAt: meta.rekeyedAt }),
       exposure: pairing.exposure,
+      debug: pairing.debug === true,
     }
   }
 

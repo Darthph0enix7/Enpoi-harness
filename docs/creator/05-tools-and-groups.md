@@ -37,7 +37,7 @@ The shipped group catalog is data (`packages/enpoi-tool-groups/src/catalog.ts:86
 | `memory` | static | memory_confirm, memory_rescind, memory_save, memory_search |
 | `recall` | static | session_event_read, session_event_search, session_search |
 | `peer` | on-demand | peer_status, peer_sessions, peer_find, peer_create, peer_models, peer_switch_model, peer_ask, peer_asks, peer_answer, peer_cancel |
-| `debug` | on-demand | diagnostics_report, session_debug, session_event_trace, session_trace |
+| `debug` | on-demand | diagnostics_report, session_debug, session_event_trace, session_trace, peer_debug |
 | `creator` | on-demand | cordis_inspect, plugin_manager (pre-attached to the `creator` seat only) |
 | `automation` | static | schedule_create, schedule_edit, schedule_list, schedule_view (seat `creator` only) |
 
@@ -166,4 +166,8 @@ approval card (the seat table names the family). Caller-side tools include
 `peer_fs_write` are the native terminal/filesystem surface (Mode A); their asks
 surface as the frame-wide card above when no Session is open. `peer_debug
 what=child childId=…` follows a descendant subagent's own stream. Connection
-access is governed by the pairing (`sessionAccess`: `all` / `shared` / `none`).
+access is governed by the pairing (`sessionAccess`: `all` / `shared` / `none`),
+and the debug family requires the pair's separate **Debug access** flag (default
+off, toggled under Connections → device → Advanced or `dsh connections debug`);
+control scope and transparency are independent, so a full-control pair still
+needs debug access before these reads are served.

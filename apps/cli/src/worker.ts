@@ -14,7 +14,7 @@
 import { spawnSync } from 'node:child_process'
 import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
@@ -324,11 +324,12 @@ function ensurePairings(options: WorkerOptions): void {
   const token = readFileSync(join(options.home, 'hub.bearer'), 'utf8').trim()
   const document = {
     version: 1,
-    device: `serverlocal-${options.alias}`,
+    device: `${hostname()}-${options.alias}`,
     pairings: [{
       alias: safeToken(options.alias, '--alias'),
       peer: safeToken(options.peer, '--peer'),
       exposure: 'debug',
+      debug: false,
       inboundToken: token,
       create: { freshOnly: true, cwd: options.cwd },
       worker: {

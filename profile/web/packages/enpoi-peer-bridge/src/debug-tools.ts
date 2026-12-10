@@ -48,12 +48,12 @@ const CHILD_DEADLINE_MS = 8_000
 const PREVIEW_CHARS = 300
 
 const DESCRIPTION = [
-  'Debug a paired device\'s session (doc 69 §9.1 debug exposure only). `what`:',
+  'Debug a paired device\'s session (doc 69 §9.1; requires Debug access on that device). `what`:',
   '\'digest\' returns the execution latch, model/chain, recent tool calls (with sizes), injection index,',
   'subagent tree, failures, usage, and compaction; \'snapshot\' returns what the model was last sent',
   '(bodies only when includeBodies AND the pair is user-owned, redacted always); \'diagnostics\' returns the',
   'target incident store (list + patterns); \'child\' follows a descendant subagent\'s own stream and returns',
-  'a bounded prefix. A non-debug pair is refused with a structured peer/forbidden reason=exposure. Read-only.',
+  'a bounded prefix. A pair without debug access is refused with a structured peer/forbidden reason, naming the switch. Read-only.',
 ].join(' ')
 
 /**
@@ -362,8 +362,10 @@ function failureFrom(error: unknown, endpoint: string): ToolFailure {
         message: error.code === 'peer/target-unreachable' ? `REMOTE TARGET UNREACHABLE: ${error.endpoint}` : error.message,
         endpoint: error.endpoint,
         ...(error.code === 'peer/forbidden' && error.details.reason === 'exposure'
-          ? { hint: 'the pairing exposure is answer-only; ask the owner to set exposure: debug' }
-          : {}),
+          ? { hint: 'the pairing control scope is answer-only; ask the owner to set agent access to full' }
+          : error.code === 'peer/forbidden' && error.details.reason === 'debug-disabled'
+            ? { hint: 'ask the owner to enable Debug access for this device under Connections → device → Advanced' }
+            : {}),
       },
     }
   }

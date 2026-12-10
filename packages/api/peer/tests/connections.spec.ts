@@ -287,12 +287,28 @@ describe('symmetric pair store', () => {
     const path = join(root, 'a', 'connections', 'pairs', `${identityB.deviceId}.yaml`)
     expect(a.listPairs()[0]?.exposure).toBe('debug')
     expect(readFileSync(path, 'utf8')).toContain('exposureMigrated: 1')
+    // Full control is the default; transparency is a separate opt-out.
+    expect(a.listPairs()[0]?.debug).toBe(false)
+    expect(readFileSync(path, 'utf8')).toContain('debug: false')
+    expect(readFileSync(path, 'utf8')).toContain('debugMigrated: 1')
     const narrowed = await a.setPairExposure(identityB.deviceId, 'answer-only')
     expect(narrowed.exposure).toBe('answer-only')
     const merged = new PeerPairingsStore(join(root, 'a', 'pairings.yaml'), join(root, 'a', 'peer-state.json'), {
       pairsDir: join(root, 'a', 'connections', 'pairs'),
     })
     expect(merged.load().pairings[0]?.exposure).toBe('answer-only')
+    expect(merged.load().pairings[0]?.debug).toBe(false)
+
+    // The owner can enable transparency without changing control, and the
+    // stamped migration never overwrites that later choice.
+    const enabled = await a.setPairDebug(identityB.deviceId, true)
+    expect(enabled.debug).toBe(true)
+    expect(readFileSync(path, 'utf8')).toContain('debug: true')
+    const reopened = new PeerPairingsStore(join(root, 'a', 'pairings.yaml'), join(root, 'a', 'peer-state.json'), {
+      pairsDir: join(root, 'a', 'connections', 'pairs'),
+    })
+    expect(reopened.load().pairings[0]?.debug).toBe(true)
+    expect(reopened.load().pairings[0]?.exposure).toBe('answer-only')
   })
 })
 

@@ -67,8 +67,10 @@ export interface CallerPairing {
   readonly localDevice?: string
   /** Base64url AES key sealing plain-HTTP bodies for this pair. */
   readonly sealKey?: string
-  /** Host-role exposure (unused by the caller, kept for shared documents). */
+  /** Host-role control exposure (unused by the caller, kept for shared documents). */
   readonly exposure?: string
+  /** Host-role transparency flag (unused by the caller; the host enforces it). */
+  readonly debug?: boolean
   /** Plaintext bearer credential sent when dialing `endpoint`; never logged or echoed. */
   readonly outboundToken?: string
   /** Session on `peer` this bridge addresses; absent falls back to the alias. */
@@ -333,9 +335,14 @@ function parseEntry(entry: Record<string, unknown>, subject: string): CallerPair
       ? entry.runawayCeiling
       : (() => { throw new PairingDocumentError(`${subject}: runawayCeiling must be a positive number`, 1) })()
   const exposure = optionalString('exposure')
-  if (exposure !== undefined && exposure !== 'answer-only' && exposure !== 'debug') {
-    throw new PairingDocumentError(`${subject}: exposure must be answer-only or debug (received ${JSON.stringify(exposure)})`, 1)
+  if (exposure !== undefined && exposure !== 'answer-only' && exposure !== 'debug' && exposure !== 'full') {
+    throw new PairingDocumentError(`${subject}: exposure must be answer-only, debug, or full (received ${JSON.stringify(exposure)})`, 1)
   }
+  const debug = entry.debug === undefined || entry.debug === null
+    ? undefined
+    : typeof entry.debug === 'boolean'
+      ? entry.debug
+      : (() => { throw new PairingDocumentError(`${subject}: debug must be a boolean when present`, 1) })()
   const outboundToken = optionalString('outboundToken')
   const remoteSessionId = optionalString('remoteSessionId')
   const remoteAlias = optionalString('remoteAlias')
@@ -353,6 +360,7 @@ function parseEntry(entry: Record<string, unknown>, subject: string): CallerPair
     ...(remoteAlias === undefined ? {} : { remoteAlias }),
     ...(sealKey === undefined ? {} : { sealKey }),
     ...(exposure === undefined ? {} : { exposure }),
+    ...(debug === undefined ? {} : { debug }),
     ...(outboundToken === undefined ? {} : { outboundToken }),
     ...(remoteSessionId === undefined ? {} : { remoteSessionId }),
     ...(sessionId === undefined ? {} : { sessionId }),

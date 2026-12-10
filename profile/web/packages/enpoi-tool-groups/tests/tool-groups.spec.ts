@@ -673,6 +673,32 @@ describe('tool_groups plugin', () => {
     for (const name of CORE) expect(installer.live()).not.toContain(name)
   })
 
+  it('presents no peer_* tool in a fresh session until tool_groups attaches peer, and no peer_debug until debug', async () => {
+    const projections = fakeProjections()
+    const { ctx, installer, tool } = mount({ projections })
+    const agent = fakeAgent('s-ondemand', (type, data) => {
+      if (type === 'tool-groups/change') projections.set('s-ondemand', data.attached)
+    })
+    ctx.fire('agent/created', { agent, source: 'fresh' })
+    // Fresh session: every peer_* tool and peer_debug are omitted from the
+    // presented catalog because both families are on-demand with no preAttach.
+    const fresh = new Set(installer.live() ?? [])
+    for (const name of [...PEER, 'peer_debug']) expect(fresh.has(name)).toBe(true)
+
+    // Attaching `peer` presents that family from the next turn, but `peer_debug`
+    // stays hidden because it belongs to the still-detached debug family.
+    await tool.execute({ action: 'attach', group: 'peer' }, EXEC(agent))
+    ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn: 1 } })
+    const afterPeer = new Set(installer.live() ?? [])
+    for (const name of PEER) expect(afterPeer.has(name)).toBe(false)
+    expect(afterPeer.has('peer_debug')).toBe(true)
+
+    // Attaching `debug` is what finally presents peer_debug.
+    await tool.execute({ action: 'attach', group: 'debug' }, EXEC(agent))
+    ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn: 2 } })
+    expect(new Set(installer.live() ?? []).has('peer_debug')).toBe(false)
+  })
+
   it('attach adds exactly the group members and detach removes exactly them, at the turn boundary', async () => {
     const projections = fakeProjections()
     const { ctx, installer, tool, menu } = mount({ projections })

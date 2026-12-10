@@ -61,12 +61,37 @@ A target Host restart is safe: the session format synthesizes an
 `interrupted` closer on boot, the follow reconnects, and the caller sees an
 `interrupted` settlement rather than silence.
 
+## 2b. Control scope vs debug access
+
+The pairing exposes two independent knobs, so a paired device is useful
+without being transparent:
+
+- **`exposure`** is the *control* scope. `debug` is the historical full-control
+  value (kept on the wire for older peers); `answer-only` narrows it. Full
+  control lets the pair's agent use settings, models, sessions, follow, asks,
+  exec, and sync. Connections mints new user pairs with full control.
+- **`debug`** is a separate per-pair transparency flag, **default `false`**.
+  Only the debug read surfaces require it: `peer.debugDigest`,
+  `peer.debugSnapshot` (including raw request bodies), `peer.debugDiagnostics`,
+  `peer.debugFollowChild`, assistant-stream extras in `peer.follow`, and the
+  debug-only durable event types.
+
+A full-control pair with debug off still works for everything except those
+surfaces; it is filtered exactly like `answer-only` for durable-event
+transparency. Existing pairs were force-migrated before the split, so a
+one-time migration stamps `debug: false` (and `debugMigrated: 1`); a later
+owner choice of `debug: true` is preserved. Enable it per device in
+**Connections → <device> → Advanced → Debug access**, with
+`dsh connections debug <device> on|off`, or in the TUI's Connections editor.
+`peer_debug` refuses with `debug access is off on <device>; enable it under
+Connections → <device> → Advanced` (reason `debug-disabled`).
+
 ## 3. Settings control
 
 `peer_settings_get` / `peer_settings_set` are policy-gated per pair:
 
 - **default**: allowed only when the pair is user-owned (`localPairId`) at
-  `debug` exposure (the connections store's posture);
+  full-control `exposure: debug` (the connections store's posture);
 - `settings: allowed` opts any other pair in;
 - `settings: refused` always refuses (reason `settings-refused`).
 
@@ -145,8 +170,8 @@ real Session in the user's list and behaves like a user session:
   durable `user/message` participant tag.
 - `peer_find` searches the visible Sessions by title/cwd/workspace/preset and
   `running`, so the agent can attach to the Session the user means; the access
-  rule is the pair exposure (debug/user pairs see all, answer-only pairs only
-  shared Sessions).
+  rule is the pair control scope (full-control pairs see all, answer-only pairs
+  only shared Sessions).
 - A followed turn streams to every open target Web/TUI exactly as a local run:
   messages, tool calls, and the model badge are the normal Session frames.
   Each participant message carries the attribution text

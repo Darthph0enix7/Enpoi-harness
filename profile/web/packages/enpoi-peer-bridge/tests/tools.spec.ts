@@ -46,6 +46,8 @@ interface HostOptions {
   readonly ask?: PeerPendingAsk | null
   readonly withApproval?: boolean
   readonly networkFail?: boolean
+  /** Force the remote debug read to refuse with this structured error. */
+  readonly debugFail?: { readonly code: string; readonly message: string; readonly reason?: string }
   /** Halt the first follow at the gated ask, then replay the same turn to terminal on later follows. */
   readonly resumeFlow?: boolean
   /** Latch the ask state frame carries (default waiting_approval, which returns early). */
@@ -279,6 +281,15 @@ function createHarness(options: HostOptions = {}) {
       case 'cancel':
         if (options.cancelTransportFail === true) throw new Error('econnrefused')
         return ok({ accepted: true, cancelled: true })
+      case 'debugDigest':
+        if (options.debugFail !== undefined) {
+          return rpcResponse({
+            code: options.debugFail.code,
+            message: options.debugFail.message,
+            details: options.debugFail.reason === undefined ? {} : { reason: options.debugFail.reason },
+          }, false)
+        }
+        return ok({ target: { device: 'serverlocal', sessionId: 'sess-1', exposure: 'debug', debug: true, alias: 'scratch' }, digest: {} })
       default:
         return fail('peer/not-paired', `no ${method}`)
     }
@@ -706,6 +717,24 @@ describe('enpoi-peer-bridge tools', () => {
       expect(tool.description.length).toBeGreaterThan(40)
       expect(typeof tool.output.render).toBe('function')
     }
+  })
+
+  it('peer_debug surfaces the owner switch instruction when debug access is off', async () => {
+    const harness = createHarness({
+      debugFail: {
+        code: 'peer/forbidden',
+        message: 'debug access is off on "scratch"; enable it under Connections → scratch → Advanced',
+        reason: 'debug-disabled',
+      },
+    })
+    const result = await harness.tools.get('peer_debug')!.execute({ alias: 'scratch', what: 'digest' }, harness.exec) as {
+      ok: boolean
+      error: { code: string; message: string; hint?: string }
+    }
+    expect(result.ok).toBe(false)
+    expect(result.error.code).toBe('peer/forbidden')
+    expect(result.error.message).toBe('debug access is off on "scratch"; enable it under Connections → scratch → Advanced')
+    expect(result.error.hint).toContain('Connections → device → Advanced')
   })
 
   it('peer_status reports host identity, latch, model, and pending asks', async () => {

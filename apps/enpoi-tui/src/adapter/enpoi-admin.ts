@@ -178,8 +178,10 @@ export interface HostPairedDevice {
   /** Transport the Host's last outbound call actually used. */
   readonly activeTransport?: { readonly url: string; readonly kind: HostConnectionEndpoint['kind']; readonly at: number }
   readonly createdAt: number
-  /** What this pair exposes to the peer's agents. */
+  /** Control scope this pair exposes to the peer's agents. */
   readonly exposure?: 'debug' | 'answer-only'
+  /** Transparency debug access for this pair; default off. */
+  readonly debug?: boolean
 }
 
 /** One join request awaiting local confirmation. */
@@ -247,6 +249,11 @@ export async function rekeyPairedDevice(deviceId: string): Promise<void> {
 /** Set one pair's agent access (`full` exposes debug, `answer-only` narrows). */
 export async function setPairedDeviceAccess(deviceId: string, access: 'full' | 'answer-only'): Promise<void> {
   await hostRpc('connections.pairs/access', { deviceId, access })
+}
+
+/** Enable or disable one pair's transparency debug access. */
+export async function setPairedDeviceDebug(deviceId: string, enabled: boolean): Promise<void> {
+  await hostRpc('connections.pairs/debugAccess', { deviceId, enabled })
 }
 
 // ── connections/sync.* ───────────────────────────────────────────────────

@@ -500,6 +500,8 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
             </span>
             <span className={css.accessHint}>{t('agentAccessHint')}</span>
           </div>
+          <SwitchRow label={t('debugAccess')} hint={t('debugAccessHint')} checked={pair.debug === true} disabled={busy}
+            onChange={(value) => { props.setDebug(pair.deviceId, value) }} />
           <Activity t={t} deviceId={pair.deviceId} undo={props.undo}
             entries={(sync.log ?? []).filter(entry => entry.pairId === undefined || entry.pairId === pair.deviceId)} />
         </div>

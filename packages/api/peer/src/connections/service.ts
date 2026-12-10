@@ -504,15 +504,29 @@ export class ConnectionsService extends TypertRemoteService {
   }
 
   /**
-   * Set one pair's agent access: `debug` exposes the full transcript, asks,
-   * tools, and model routing; `answer-only` narrows it back to dialogue. This
-   * is the deliberate operator way to override the user-pair debug default.
+   * Set one pair's agent *control* access: `full` maps to the full-control
+   * `debug` exposure value (settings, models, sessions, follow, asks, exec,
+   * sync); `answer-only` narrows it back to dialogue. This does not touch the
+   * separate transparency flag, which is `debugAccess` below.
    */
   @Remote('access')
   async access(request: { deviceId: string; access: 'full' | 'answer-only' }): Promise<{ pair: ConnectionsPairView }> {
     const access = request.access === 'answer-only' ? 'answer-only' : request.access === 'full' ? 'debug' : undefined
     if (access === undefined) throw new RemoteError('gateway/bad-request', 'access must be full or answer-only', {})
     return { pair: toView(await this.store.setPairExposure(request.deviceId, access)) }
+  }
+
+  /**
+   * Enable or disable one pair's transparency debug surface, independent of
+   * control access. Off (the default) keeps `peer.debug*`, captured request
+   * bodies, and assistant-stream extras refused with a clear instruction.
+   */
+  @Remote('debugAccess')
+  async debugAccess(request: { deviceId: string; enabled: boolean }): Promise<{ pair: ConnectionsPairView }> {
+    if (typeof request.enabled !== 'boolean') {
+      throw new RemoteError('gateway/bad-request', 'debugAccess requires enabled: boolean', {})
+    }
+    return { pair: toView(await this.store.setPairDebug(request.deviceId, request.enabled)) }
   }
 
   /**
