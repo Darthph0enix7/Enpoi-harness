@@ -10435,7 +10435,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerListEntry',
-    declaration: 'export interface PeerListEntry {\n    readonly alias: PeerAlias;\n    readonly peer: PeerDeviceName;\n    readonly exposure: PeerExposure;\n    readonly bound: boolean;\n    readonly sessionId?: SessionId;\n    readonly remoteSessionId?: SessionId;\n    readonly latch?: PeerLatch;\n    readonly lastActivity?: number;\n    readonly summary: string;\n}',
+    declaration: 'export interface PeerListEntry {\n    readonly alias: PeerAlias;\n    readonly peer: PeerDeviceName;\n    readonly exposure: PeerExposure;\n    readonly debug?: boolean;\n    readonly bound: boolean;\n    readonly sessionId?: SessionId;\n    readonly remoteSessionId?: SessionId;\n    readonly latch?: PeerLatch;\n    readonly lastActivity?: number;\n    readonly summary: string;\n}',
   },
   {
     name: 'PeerListRequest',
@@ -10483,7 +10483,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerPairing',
-    declaration: 'export interface PeerPairing {\n    readonly alias: PeerAlias;\n    readonly peer: PeerDeviceName;\n    readonly exposure: PeerExposure;\n    readonly sessionId?: SessionId;\n    readonly create?: PeerCreateDefaults;\n    readonly worker?: PeerWorkerPolicy;\n    readonly exec?: PeerExecPolicy;\n    readonly remoteSessionId?: SessionId;\n    readonly endpoint?: string;\n    readonly endpoints?: readonly string[];\n    readonly exposureMigrated?: number;\n    readonly pairId?: string;\n    readonly remoteAlias?: PeerAlias;\n    readonly localPairId?: string;\n    readonly sealKey?: string;\n    readonly tokenHash?: string;\n    readonly outboundToken?: string;\n    readonly previousTokenHash?: string;\n    readonly previousSealKey?: string;\n    readonly previousOutboundToken?: string;\n    readonly previousExpiresAt?: number;\n    readonly insecure?: boolean;\n    readonly sessionAccess?: PeerSessionAccess;\n    readonly runawayCeiling?: number;\n    readonly allowModelChange?: boolean;\n    readonly routing?: PeerRoutingPolicy;\n    readonly settings?: PeerSettingsPolicy;\n}',
+    declaration: 'export interface PeerPairing {\n    readonly alias: PeerAlias;\n    readonly peer: PeerDeviceName;\n    readonly exposure: PeerExposure;\n    readonly debug?: boolean;\n    readonly debugMigrated?: number;\n    readonly sessionId?: SessionId;\n    readonly create?: PeerCreateDefaults;\n    readonly worker?: PeerWorkerPolicy;\n    readonly exec?: PeerExecPolicy;\n    readonly remoteSessionId?: SessionId;\n    readonly endpoint?: string;\n    readonly endpoints?: readonly string[];\n    readonly exposureMigrated?: number;\n    readonly pairId?: string;\n    readonly remoteAlias?: PeerAlias;\n    readonly localPairId?: string;\n    readonly sealKey?: string;\n    readonly tokenHash?: string;\n    readonly outboundToken?: string;\n    readonly previousTokenHash?: string;\n    readonly previousSealKey?: string;\n    readonly previousOutboundToken?: string;\n    readonly previousExpiresAt?: number;\n    readonly insecure?: boolean;\n    readonly sessionAccess?: PeerSessionAccess;\n    readonly runawayCeiling?: number;\n    readonly allowModelChange?: boolean;\n    readonly routing?: PeerRoutingPolicy;\n    readonly settings?: PeerSettingsPolicy;\n}',
   },
   {
     name: 'PeerPairingsStore',
@@ -10495,7 +10495,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerPairingSummary',
-    declaration: 'export interface PeerPairingSummary {\n    readonly alias: PeerAlias;\n    readonly peer: PeerDeviceName;\n    readonly exposure: PeerExposure;\n    readonly tokenRequired: boolean;\n    readonly target?: PeerTargetResolved;\n}',
+    declaration: 'export interface PeerPairingSummary {\n    readonly alias: PeerAlias;\n    readonly peer: PeerDeviceName;\n    readonly exposure: PeerExposure;\n    readonly debug?: boolean;\n    readonly tokenRequired: boolean;\n    readonly target?: PeerTargetResolved;\n}',
   },
   {
     name: 'PeerParticipant',
@@ -10763,7 +10763,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerTargetResolved',
-    declaration: 'export interface PeerTargetResolved {\n    readonly device: PeerDeviceName;\n    readonly sessionId: SessionId;\n    readonly exposure: PeerExposure;\n    readonly alias?: PeerAlias;\n}',
+    declaration: 'export interface PeerTargetResolved {\n    readonly device: PeerDeviceName;\n    readonly sessionId: SessionId;\n    readonly exposure: PeerExposure;\n    readonly debug?: boolean;\n    readonly alias?: PeerAlias;\n}',
   },
   {
     name: 'PeerTerminalOutcome',
@@ -11363,7 +11363,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ResolvedPeerPairing',
-    declaration: 'export interface ResolvedPeerPairing {\n    readonly pairing: PeerPairing;\n    readonly sessionId: SessionId;\n    readonly exposure: PeerExposure;\n    readonly device: PeerDeviceName;\n}',
+    declaration: 'export interface ResolvedPeerPairing {\n    readonly pairing: PeerPairing;\n    readonly sessionId: SessionId;\n    readonly exposure: PeerExposure;\n    readonly debug: boolean;\n    readonly device: PeerDeviceName;\n}',
   },
   {
     name: 'ResolvedRetryBackoff',
