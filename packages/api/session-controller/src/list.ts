@@ -5,7 +5,7 @@ import { scheduler } from 'node:timers/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type { ImageAttachmentLimits } from '@deepseek-ai/dsh-attachment'
-import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import { SessionQueryError, type SessionRecord, type SessionSearchCursor } from '@deepseek-ai/dsh-session-query'
@@ -60,48 +60,6 @@ interface ListOrderRow {
   readonly updatedAt: number
 }
 
-const SESSION_LIST_PEER_PARTICIPANT_LIMIT = 8
-
-const sessionListMetadataSchema: z.ZodType<SessionListMetadata> = z.object({
-  blank: z.boolean(),
-  lastPromptAt: z.number().nullable(),
-  peerParticipants: z.array(z.string()).max(SESSION_LIST_PEER_PARTICIPANT_LIMIT).optional(),
-})
-
-/**
- * Advance the Session-list metadata projection by one committed event.
- * @param state - metadata before the event.
- * @param event - next committed Session event.
- * @returns the original or advanced metadata value.
- */
-export function applySessionListMetadata(
-  state: SessionListMetadata,
-  event: SessionEvent,
-): SessionListMetadata {
-  const blank = state.blank && event.type !== 'turn/start'
-  const lastPromptAt = event.type === 'user/message' && event.data.source.kind === 'user'
-    ? event.time
-    : state.lastPromptAt
-  const peerParticipants = appendPeerParticipant(state.peerParticipants, event)
-  return blank === state.blank && lastPromptAt === state.lastPromptAt
-    && peerParticipants === state.peerParticipants
-    ? state
-    : { blank, lastPromptAt, ...(peerParticipants === undefined ? {} : { peerParticipants }) }
-}
-
-/** Record one peer device when an attributed prompt first names it. */
-function appendPeerParticipant(
-  current: readonly string[] | undefined,
-  event: SessionEvent,
-): readonly string[] | undefined {
-  if (event.type !== 'user/message' || event.data.source.kind !== 'user') return current
-  const participant = event.data.source.participant
-  if (participant?.kind !== 'peer') return current
-  const device = participant.device ?? participant.name
-  if (current?.includes(device) === true) return current
-  return [...current ?? [], device].slice(0, SESSION_LIST_PEER_PARTICIPANT_LIMIT)
-}
-
 const imageLimitsSchema = z.object({
   maxImageBytes: z.number().int().positive(),
   maxImagesPerMessage: z.number().int().positive(),
@@ -132,6 +90,8 @@ export function truncateUnicodeCodePoints(value: string, maximum: number): strin
 export class ApiSessionList {
   private cachedOrdered: { rows: ListOrderRow[]; expiresAt: number } | undefined
   private listInFlight: Promise<ListOrderRow[]> | undefined
+  /** Peer devices already announced per attached Session. */
+  private readonly peerParticipants = new WeakMap<Session, readonly string[]>()
 
   /**
    * @param ctx - Host context carrying Session, query, persistence, and projection services.
@@ -153,14 +113,21 @@ export class ApiSessionList {
         offEvent()
       }
     })
-    ctx.sessionProjections.register<'sessionListMetadata', SessionListMetadata>({
-      key: 'sessionListMetadata',
-      stateSchema: sessionListMetadataSchema,
-      init: () => ({ blank: true, lastPromptAt: null }),
-      apply: applySessionListMetadata,
-      wire: { viewSchema: sessionListMetadataSchema, view: state => state },
-      stateVersion: 1,
-    })
+    // Announce a newly seen peer participant from the registry's own change
+    // feed: the value handed to this listener is the post-fold view, so the
+    // refreshed summary can never be emitted before `sessionListMetadata`
+    // reflects the peer prompt (the raw `session/event` listener could run
+    // before the projection's own fold turn).
+    ctx.effect(() => ctx.sessionProjections.onEventChanged((session, changes) => {
+      const change = changes.find(entry => entry.key === 'sessionListMetadata')
+      if (change === undefined) return
+      const next = peerParticipantsOf(change.val)
+      const previous = this.peerParticipants.get(session)
+      if (previous !== undefined && sameParticipants(previous, next)) return
+      this.peerParticipants.set(session, next)
+      if (next.length === 0) return
+      ctx.emit('api-session/added', this.summaryFor(session))
+    }), 'api-session.list: peer participant announcements')
     ctx.inject(['attachments'], (attachmentCtx) => {
       ctx.sessionProjections.register<'imageLimits', null>({
         key: 'imageLimits',
@@ -602,6 +569,20 @@ function normalizeSearchQuery(query: string): string {
     throw new RemoteError('gateway/bad-request', 'session search query must not contain NUL', {})
   }
   return normalized
+}
+
+/** Read the peer-device list from one folded `sessionListMetadata` wire value. */
+function peerParticipantsOf(value: unknown): readonly string[] {
+  if (value === null || typeof value !== 'object') return []
+  const participants = (value as { readonly peerParticipants?: unknown }).peerParticipants
+  return Array.isArray(participants)
+    ? participants.filter((item): item is string => typeof item === 'string')
+    : []
+}
+
+/** Compare two peer-device lists element by element. */
+function sameParticipants(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((device, index) => device === right[index])
 }
 
 function updatedAt(header: SessionHeader, metadata: SessionListMetadata | undefined): number {

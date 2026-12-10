@@ -343,11 +343,9 @@ export class SessionController extends TypertRemoteService {
       if (event.type !== 'user/message' || event.data.source.kind !== 'user') return
       ctx.emit('api-session/activity', session.id, event.time)
       // A peer prompt changes the row's attribution badge, which lives in the
-      // list summary rather than the activity timestamp. Publish the refreshed
-      // summary so an open sidebar updates without waiting for a reconnect.
-      if (event.data.source.participant?.kind === 'peer') {
-        ctx.emit('api-session/added', this.listState.summaryFor(session))
-      }
+      // list summary rather than the activity timestamp. `ApiSessionList`
+      // announces it from the projection change feed *after* the fold, so the
+      // summary can never be built before `sessionListMetadata` names the peer.
     })
   }
 

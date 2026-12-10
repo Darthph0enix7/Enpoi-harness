@@ -37,6 +37,8 @@ export interface WireSessionSummary {
   readonly agentPreset?: string
   readonly workspaceId?: string
   readonly workspaceTitle?: string
+  /** Peer devices whose agents prompted this Session (list-row attribution). */
+  readonly peerParticipants?: readonly string[]
   readonly projections?: {
     readonly kind?: 'cached' | 'sequenced'
     readonly asOfSeq?: number

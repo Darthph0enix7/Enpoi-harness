@@ -68,6 +68,9 @@ function toSummary(row: host.WireSessionSummary): SessionSummary {
     agentPreset: typeof row.agentPreset === 'string' ? row.agentPreset : undefined,
     ...(typeof row.workspaceId === 'string' ? { workspaceId: row.workspaceId } : {}),
     ...(typeof row.workspaceTitle === 'string' ? { workspaceTitle: row.workspaceTitle } : {}),
+    ...(Array.isArray(row.peerParticipants) && row.peerParticipants.length > 0
+      ? { peerParticipants: row.peerParticipants.filter(device => typeof device === 'string' && device !== '') }
+      : {}),
     model: undefined,
     label: undefined,
     branch: undefined,

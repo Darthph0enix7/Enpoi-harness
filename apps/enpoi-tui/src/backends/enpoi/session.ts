@@ -122,6 +122,8 @@ interface PendingQuestion {
   readonly requestId: string
   readonly callId?: string
   readonly clientId?: string
+  /** Session that raised the ask; a foreign (global popup) ask differs from the bound one. */
+  readonly sessionId?: string
   readonly viaWaterfall: boolean
   readonly questions: readonly host.WireQuestionItem[]
   readonly view: QuestionRequestView
@@ -473,23 +475,6 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
     }
   }
 
-  /**
-   * Whether one forwarded waterfall belongs to this bound session. The gateway
-   * replays every pending ask on the Host to a newly attached owner client, so
-   * a strict filter is required: the bound root, or a descendant whose ask was
-   * forwarded to that root. Another root's asks never reach this session.
-   */
-  const isForBoundSession = (agentId: string | undefined, request: Record<string, unknown>): boolean => {
-    if (agentId === sessionId) return true
-    const origin = asRecord(request['origin'])
-    if (origin === undefined) return false
-    const root = asString(origin['rootSessionId'])
-    if (root !== undefined) return root === sessionId
-    const child = asString(origin['childSessionId'])
-    if (child !== undefined && (child === sessionId || descendantIds.has(child))) return true
-    return agentId !== undefined && descendantIds.has(agentId)
-  }
-
   const onEventFrame = (value: unknown): void => {
     const frame = asRecord(value)
     if (frame === undefined) return
@@ -517,6 +502,14 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
         }
       } else if (frame['event'] === 'permission-presets/catalog-changed') {
         emit([{ type: 'settings.changed', namespace: 'permission-presets' }], QUIET)
+      } else if (frame['event'] === 'peer/answer') {
+        // A controlling device's agent settled an ask before the human here.
+        // The Host reports the device and the chosen value; `notice` raises a
+        // transient toast (see the channel projection) and a transcript row.
+        const payload = asRecord(args[0])
+        const device = asString(payload?.['device']) ?? 'peer'
+        const choice = asString(payload?.['choice']) ?? ''
+        emit([{ type: 'notice', level: 'notice', text: `${device} agent chose ${choice}` }], QUIET)
       }
       return
     }
@@ -524,9 +517,16 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
       const eventId = frame['eventId']
       const request = asRecord(frame['request']) ?? {}
       const agentId = asString(frame['agentId'])
-      if (!isForBoundSession(agentId, request)) return
+      // The Host delivers approval/question waterfalls to every owner Client,
+      // not just the window showing that Session. Surface them all: the ask
+      // popup is frame-wide, and the answer rides the shared waterfall (the
+      // events `clientId`) so first answer wins and the other cards withdraw.
+      const origin = asRecord(request['origin'])
+      const askSessionId = agentId
+        ?? asString(origin?.['rootSessionId'])
+        ?? asString(origin?.['childSessionId'])
       if (frame['event'] === 'approval/request') handleApproval(eventId, request)
-      else if (frame['event'] === 'user-questions/request') handleQuestion(eventId, request)
+      else if (frame['event'] === 'user-questions/request') handleQuestion(eventId, request, askSessionId)
       return
     }
     if (frame['type'] === 'cancel' && typeof frame['eventId'] === 'string') {
@@ -553,7 +553,7 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
     emit([{ type: 'permission.request', request: view }], QUIET)
   }
 
-  const handleQuestion = (eventId: string, request: Record<string, unknown>): void => {
+  const handleQuestion = (eventId: string, request: Record<string, unknown>, askSessionId?: string): void => {
     if (clientId === undefined) return
     const wait = asRecord(request['wait'])
     const callId = asString(wait?.['callId']) ?? asString(request['sourceCallId'])
@@ -567,6 +567,7 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
       requestId: eventId,
       ...(callId === undefined ? {} : { callId }),
       clientId,
+      ...(askSessionId === undefined ? {} : { sessionId: askSessionId }),
       viaWaterfall: true,
       questions,
       view,
@@ -1112,7 +1113,9 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
       void client.answer(pending.clientId, requestId, value).catch(() => undefined)
     }
     if (pending.callId !== undefined) {
-      void host.answerQuestion(client, sessionId, pending.callId, value).catch(() => undefined)
+      // A global ask from another Session must reply through its own Session,
+      // not the one this terminal happens to have open.
+      void host.answerQuestion(client, pending.sessionId ?? sessionId, pending.callId, value).catch(() => undefined)
     }
     emit([{ type: 'question.settled', requestId }], QUIET)
     if (pendingQuestions.size === 0 && status === 'requires-action') setStatus('running')

@@ -12,6 +12,9 @@ export const zh = {
   allowAll: '全部允许 {label}',
   recommendation: '建议',
   recommendationHint: '仅供参考：模型建议 {suggestion}，不会自动执行。',
+  submit: '提交',
+  freeText: '其他答案…',
+  question: '问题',
 } satisfies Record<string, string>
 
 /** Approval dictionary key union. */
@@ -29,6 +32,9 @@ export const en = {
   allowAll: 'Allow all {label}',
   recommendation: 'Recommendation',
   recommendationHint: 'Advisory only: the model suggests {suggestion} — it is never applied automatically.',
+  submit: 'Submit',
+  freeText: 'Type an answer…',
+  question: 'Question',
 } satisfies Record<ApprovalKey, string>
 
 /** Japanese copy, checked against the English keys. */
@@ -43,6 +49,9 @@ export const ja = {
   'allowAll': '{label} をすべて許可',
   'recommendation': '推奨',
   'recommendationHint': '参考のみ: モデルは {suggestion} を推奨しています（自動適用はされません）。',
+  submit: '送信',
+  freeText: '回答を入力…',
+  question: '質問',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -57,6 +66,9 @@ export const es = {
   allowAll: 'Permitir todo {label}',
   recommendation: 'Recomendación',
   recommendationHint: 'Solo informativo: el modelo sugiere {suggestion}; nunca se aplica automáticamente.',
+  submit: 'Enviar',
+  freeText: 'Escribe una respuesta…',
+  question: 'Pregunta',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -71,6 +83,9 @@ export const fr = {
   allowAll: 'Tout autoriser {label}',
   recommendation: 'Recommandation',
   recommendationHint: "À titre indicatif uniquement : le modèle suggère {suggestion} — ce n'est jamais appliqué automatiquement.",
+  submit: 'Envoyer',
+  freeText: 'Saisir une réponse…',
+  question: 'Question',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -85,6 +100,9 @@ export const de = {
   allowAll: 'Alle {label} zulassen',
   recommendation: 'Empfehlung',
   recommendationHint: 'Nur als Hinweis: Das Modell schlägt {suggestion} vor — dies wird niemals automatisch angewendet.',
+  submit: 'Senden',
+  freeText: 'Antwort eingeben…',
+  question: 'Frage',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -99,6 +117,9 @@ export const ru = {
   allowAll: 'Разрешить все {label}',
   recommendation: 'Рекомендация',
   recommendationHint: 'Только для справки: модель предлагает {suggestion} — автоматически не применяется.',
+  submit: 'Отправить',
+  freeText: 'Введите ответ…',
+  question: 'Вопрос',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -113,4 +134,7 @@ export const pt = {
   allowAll: 'Permitir tudo {label}',
   recommendation: 'Recomendação',
   recommendationHint: 'Apenas consultivo: o modelo sugere {suggestion} — nunca é aplicado automaticamente.',
+  submit: 'Enviar',
+  freeText: 'Digite uma resposta…',
+  question: 'Pergunta',
 } satisfies Record<keyof typeof en, string>

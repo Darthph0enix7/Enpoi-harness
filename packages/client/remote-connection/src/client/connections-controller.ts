@@ -265,6 +265,23 @@ export interface ConnectionsPeerSession {
   readonly lastActivity: number
 }
 
+/** One durable record relayed by a peer follow stream. */
+export interface ConnectionsPeerRecord {
+  readonly seq: number
+  readonly time: number
+  readonly type: string
+  readonly data: unknown
+}
+
+/** One frame relayed by the owner-only peer follow route (NDJSON). */
+export type ConnectionsPeerFollowFrame =
+  | { readonly type: 'snapshot'; readonly cursor: number; readonly header?: { readonly id?: string; readonly cwd?: string }; readonly state?: unknown; readonly records?: readonly ConnectionsPeerRecord[] }
+  | { readonly type: 'event'; readonly record: ConnectionsPeerRecord; readonly cursor?: number }
+  | { readonly type: 'state'; readonly cursor?: number; readonly state?: unknown }
+  | { readonly type: 'gap'; readonly reason?: string }
+  | { readonly type: 'end'; readonly reason?: string }
+  | { readonly type: 'error'; readonly code?: string; readonly message: string }
+
 /** Injection face shared with the panel and any p1-owned Connections page. */
 export interface ConnectionsPairsFace {
   /** Named `pairs` so it can join the device-card face without shadowing `useConnections`. */
@@ -291,6 +308,16 @@ export interface ConnectionsPairsFace {
     readonly sessions: readonly ConnectionsPeerSession[]
     readonly nextCursor?: string
   }>
+  /**
+   * Follow one paired device's Session read-only through the owner-only Host
+   * route. Frames arrive until `stop()` aborts the request (or the peer ends
+   * the stream). Returns the stop function.
+   */
+  openPeerSession: (
+    deviceId: string,
+    sessionId: string,
+    onFrame: (frame: ConnectionsPeerFollowFrame) => void,
+  ) => () => void
 }
 
 const EMPTY: ConnectionsPairsState = {
@@ -332,7 +359,65 @@ export class ConnectionsPairsController {
         deviceId,
         ...(query === undefined || query === '' ? {} : { query }),
       }),
+      openPeerSession: (deviceId, sessionId, onFrame) => this.openPeerSession(deviceId, sessionId, onFrame),
     }
+  }
+
+  /**
+   * Stream one peer Session's follow frames over the owner-only HTTP seam.
+   * The response body is newline-delimited JSON; each complete line is handed
+   * to `onFrame` as it arrives.
+   * @param deviceId - paired device to read through.
+   * @param sessionId - that device's Session to follow.
+   * @param onFrame - receives every relayed frame.
+   * @returns stop function that aborts the request.
+   */
+  openPeerSession(
+    deviceId: string,
+    sessionId: string,
+    onFrame: (frame: ConnectionsPeerFollowFrame) => void,
+  ): () => void {
+    const controller = new AbortController()
+    const base = typeof document === 'undefined' ? 'http://localhost/' : document.baseURI
+    const url = new URL('api/connections.pairs/peerFollow', base)
+    void (async () => {
+      try {
+        const response = await this.fetchImpl(url, {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ deviceId, sessionId }),
+          signal: controller.signal,
+        })
+        if (!response.ok || response.body === null) {
+          onFrame({ type: 'error', message: `peer follow failed (HTTP ${String(response.status)})` })
+          return
+        }
+        const reader = response.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ''
+        for (;;) {
+          const { value, done } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          for (let newline = buffer.indexOf('\n'); newline >= 0; newline = buffer.indexOf('\n')) {
+            const line = buffer.slice(0, newline).trim()
+            buffer = buffer.slice(newline + 1)
+            if (line === '') continue
+            try {
+              onFrame(JSON.parse(line) as ConnectionsPeerFollowFrame)
+            } catch {
+              // A malformed line is dropped; the stream itself stays live.
+            }
+          }
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return
+        onFrame({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+      }
+    })()
+    return () => { controller.abort() }
   }
 
   private async inviteNow(): Promise<void> {

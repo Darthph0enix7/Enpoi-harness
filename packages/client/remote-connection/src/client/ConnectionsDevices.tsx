@@ -16,7 +16,7 @@ import type {
   ConnectionsSyncCategory, ConnectionsSyncConflict, ConnectionsSyncFlow, ConnectionsSyncMode,
   ConnectionsSyncPair, ConnectionsSyncPending,
 } from '@deepseek-ai/dsh-connections-contract'
-import type { ConnectionsPair, ConnectionsPairsFace, ConnectionsPairsState, ConnectionsPeerSession } from './connections-controller.ts'
+import type { ConnectionsPair, ConnectionsPairsFace, ConnectionsPairsState, ConnectionsPeerFollowFrame, ConnectionsPeerRecord, ConnectionsPeerSession } from './connections-controller.ts'
 import type { ConnectionsSyncFace, ConnectionsSyncSetupStrategy, ConnectionsSyncState } from './sync-controller.ts'
 import type { ConnectionsLocaleKey } from './connections-locales.ts'
 import { ConnectionsCopyButton } from './ConnectionsCopyButton.tsx'
@@ -257,10 +257,124 @@ function DeviceRow(props: RowProps) {
   </li>
 }
 
+/** Concatenate text blocks from one record payload (user/assistant content). */
+function peerText(value: unknown): string {
+  if (!Array.isArray(value)) return ''
+  return value
+    .map(block => (block !== null && typeof block === 'object' && (block as { type?: unknown }).type === 'text'
+      ? String((block as { text?: unknown }).text ?? '')
+      : ''))
+    .join('')
+    .trim()
+}
+
+/** One renderable line for a relayed durable record, or undefined to hide it. */
+function peerRecordLine(record: ConnectionsPeerRecord): { prefix: string; text: string; tone: string | undefined } | undefined {
+  const data = record.data !== null && typeof record.data === 'object' ? record.data as Record<string, unknown> : {}
+  if (record.type === 'user/message') {
+    const text = peerText(data['content'])
+    return text === '' ? undefined : { prefix: '›', text, tone: css.peerLineUser }
+  }
+  if (record.type === 'assistant/message') {
+    const message = data['message'] !== null && typeof data['message'] === 'object' ? data['message'] as Record<string, unknown> : {}
+    const text = peerText(message['content'] ?? data['content'])
+    return text === '' ? undefined : { prefix: '↳', text, tone: css.peerLineAssistant }
+  }
+  if (record.type === 'tool/call') {
+    const name = typeof data['name'] === 'string' ? data['name'] : 'tool'
+    return { prefix: '⚙', text: name, tone: css.peerLineTool }
+  }
+  if (record.type === 'turn/end') return { prefix: '—', text: 'turn ended', tone: css.peerLineTool }
+  return undefined
+}
+
+/**
+ * Read-only live view of one paired device's Session. It opens the owner-only
+ * Host follow route, renders the relayed transcript lines, and stops the
+ * request on unmount/close. No input surface exists: the peer owns the turn.
+ */
+function PeerSessionViewer({ open, deviceId, session, t, onClose }: {
+  open: ConnectionsPairsFace['openPeerSession']
+  deviceId: string
+  session: ConnectionsPeerSession
+  t: T
+  onClose: () => void
+}): ReactNode {
+  const [records, setRecords] = useState<readonly ConnectionsPeerRecord[]>([])
+  const [phase, setPhase] = useState<'connecting' | 'live' | 'ended' | 'error'>('connecting')
+  const [error, setError] = useState<string | undefined>(undefined)
+  const body = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    setRecords([])
+    setPhase('connecting')
+    setError(undefined)
+    const stop = open(deviceId, session.sessionId, (frame: ConnectionsPeerFollowFrame) => {
+      switch (frame.type) {
+        case 'snapshot':
+          setRecords(prev => mergePeerRecords(prev, frame.records ?? []))
+          setPhase('live')
+          break
+        case 'event':
+          setRecords(prev => mergePeerRecords(prev, [frame.record]))
+          break
+        case 'state':
+          break
+        case 'end':
+          setPhase('ended')
+          break
+        case 'error':
+          setError(frame.message)
+          setPhase('error')
+          break
+        default:
+          break
+      }
+    })
+    return stop
+  }, [open, deviceId, session.sessionId])
+  useEffect(() => {
+    const node = body.current
+    if (node !== null) node.scrollTop = node.scrollHeight
+  }, [records])
+  return <div className={css.peerViewer} data-peer-viewer="">
+    <div className={css.peerViewerHead}>
+      <StateDot state={phase === 'error' ? 'warning' : phase === 'ended' ? 'idle' : 'ongoing'} size={8} />
+      <span className={css.peerSessionTitle} title={session.sessionId}>{session.title ?? session.sessionId}</span>
+      <Tag tone="info">{t('peerSessionReadOnly')}</Tag>
+      <Button variant="ghost" size="sm" onClick={onClose} className={css.peerViewerClose}>{t('dismiss')}</Button>
+    </div>
+    <div ref={body} className={css.peerViewerBody} role="log" aria-live="polite">
+      {records.length === 0
+        ? <p className={css.subtle}>{t('peerSessionsLoading')}</p>
+        : records.map((record) => {
+          const line = peerRecordLine(record)
+          if (line === undefined) return null
+          return <div key={record.seq} className={line.tone === undefined ? css.peerLine : `${css.peerLine} ${line.tone}`}>
+            <span className={css.peerLinePrefix}>{line.prefix}</span>{line.text}
+          </div>
+        })}
+    </div>
+    {error !== undefined && <p className={css.error} role="alert">{error}</p>}
+    {phase === 'ended' && <p className={css.subtle}>{t('peerSessionsEmpty')}</p>}
+  </div>
+}
+
+/** Merge follow records by durable seq, bounded to the newest 500 rows. */
+function mergePeerRecords(
+  current: readonly ConnectionsPeerRecord[],
+  incoming: readonly ConnectionsPeerRecord[],
+): readonly ConnectionsPeerRecord[] {
+  if (incoming.length === 0) return current
+  const bySeq = new Map(current.map(record => [record.seq, record]))
+  for (const record of incoming) bySeq.set(record.seq, record)
+  return [...bySeq.values()].sort((left, right) => left.seq - right.seq).slice(-500)
+}
+
 /** Everything that belongs to one device. */
 function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConflict[]; pending: readonly ConnectionsSyncPending[] }) {
   const { t, pair, syncPair, sync, now, conflicts, pending, disabled } = props
   const [skipSetup, setSkipSetup] = useState(false)
+  const [viewerSessionId, setViewerSessionId] = useState<string | null>(null)
   const [peerSessions, setPeerSessions] = useState<
     | { readonly phase: 'idle' | 'loading' }
     | { readonly phase: 'ready'; readonly device: string; readonly access: string; readonly sessions: readonly ConnectionsPeerSession[] }
@@ -336,10 +450,23 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
               <span className={css.peerSessionTitle} title={session.sessionId}>{session.title ?? session.sessionId}</span>
               {session.model !== undefined && <span className={css.peerSessionMeta}>{session.model.provider}/{session.model.model}</span>}
               <span className={css.peerSessionMeta}>{session.running ? 'running' : (session.latch ?? 'idle')}</span>
-              <span className={css.peerSessionMeta}>{t('peerSessionReadOnly')}</span>
+              <Button variant="ghost" size="sm"
+                onClick={() => { setViewerSessionId(current => current === session.sessionId ? null : session.sessionId) }}>
+                {t('peerSessionOpen')}
+              </Button>
             </li>)}
           </ul>}
       </div>}
+      {peerSessions.phase === 'ready' && viewerSessionId !== null && (() => {
+        const selected = peerSessions.sessions.find(session => session.sessionId === viewerSessionId)
+        return selected === undefined ? null : <PeerSessionViewer
+          open={props.openPeerSession}
+          deviceId={pair.deviceId}
+          session={selected}
+          t={t}
+          onClose={() => { setViewerSessionId(null) }}
+        />
+      })()}
 
       {(conflicts.length > 0 || pending.length > 0) && <Attention {...props} busy={disabled} />}
 

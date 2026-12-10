@@ -56,3 +56,39 @@
   gap: 8px;
   margin-top: 2px;
 }
+
+.card[data-ask-kind='question'] {
+  max-height: min(60vh, 520px);
+  overflow-y: auto;
+}
+
+.source {
+  margin-left: auto;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.question {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.question + .question {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.questionText {
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.eyebrow {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 14px;
+  text-transform: none;
+}

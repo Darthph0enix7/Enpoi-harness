@@ -147,8 +147,14 @@ export function SessionListRow({
       : LIVE_STATUS_COLOR[liveStatus]
   const occupiedText = occupied ? ` ${t('supervisor-occupied-badge', { pid: occupiedPid })}` : ''
   const currentText = current === true ? ` ${t('supervisor-current')}` : ''
+  // A peer-driven Session says who prompted it: the Host list row carries the
+  // durable `user/message` participant devices, so the badge survives restarts
+  // and needs no extra request here.
+  const peerText = session.peerParticipants !== undefined && session.peerParticipants.length > 0
+    ? ` ${session.peerParticipants.map(device => t('session-peer-by', { device })).join(' · ')}`
+    : ''
   const titleBudget = body - 2 - (mark === undefined ? 0 : 2) - 2
-    - stringWidth(occupiedText) - stringWidth(currentText)
+    - stringWidth(occupiedText) - stringWidth(currentText) - stringWidth(peerText)
   const shownTitle = truncateWidth(titleText, Math.max(4, titleBudget))
   const titleTooltip = useTooltip(() => {
     const parts: string[] = []
@@ -225,6 +231,7 @@ export function SessionListRow({
             {shownTitle}
           </Text>
         </Box>
+        {peerText !== '' && <Text color="suggestion">{peerText}</Text>}
         {occupiedText !== '' && <Text color="error">{occupiedText}</Text>}
         {currentText !== '' && <Text color="success">{currentText}</Text>}
       </Box>

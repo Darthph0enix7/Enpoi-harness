@@ -11,7 +11,7 @@ import type { ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client
 import { ApprovalCard } from './ApprovalCard.tsx'
 import { ApprovalPanel } from './ApprovalPanel.tsx'
 import { GlobalAskCard } from './GlobalAskCard.tsx'
-import { createGlobalAskStore, type GlobalAskStore } from './global-ask.ts'
+import { createGlobalAskStore, type GlobalAskStore, type GlobalQuestionPanels } from './global-ask.ts'
 import { PendingApproval } from './contract/slots.ts'
 import { en, ja, es, fr, de, ru, pt, zh } from './locales.ts'
 
@@ -25,6 +25,10 @@ export type {
   PendingApproval,
 } from './contract/slots.ts'
 export type { ApprovalKey } from './locales.ts'
+export type {
+  GlobalAsk, GlobalApprovalAsk, GlobalQuestionAnswer, GlobalQuestionAsk, GlobalAskQuestion,
+  GlobalAskQuestionOption, GlobalQuestionPanels,
+} from './global-ask.ts'
 
 /** Required services: Agent scopes, Remote Events, Session UI, Slot registry, and copy. */
 export const inject = ['sessions', 'remote', 'uiSession', 'slots', 'locale']
@@ -62,6 +66,7 @@ async function answerApproval(
     const settled = Promise.withResolvers<ClientApprovalOutcome>()
     const title = request.reason ?? request.toolName
     const remove = globalAsks.add({
+      kind: 'approval',
       id,
       toolName: request.toolName,
       title,
@@ -124,6 +129,14 @@ export function apply(ctx: ClientContext): void {
     () => 0,
   )
   const globalAsks = createGlobalAskStore()
+  // `ui-user-questions` places a forwarded question here when the window is
+  // showing another Session (or none): the frame-wide card is the only seat
+  // both ask kinds share, and the shared waterfall still makes first answer win.
+  const disposeGlobalQuestions = ctx.reflect.provide('globalQuestionAsks', {
+    addQuestion: (ask, answer) => globalAsks.addQuestion(ask, answer),
+    answerQuestion: (id, answer) => globalAsks.answerQuestion(id, answer),
+  } satisfies GlobalQuestionPanels)
+  ctx.effect(() => disposeGlobalQuestions, 'ui-approval: global question asks')
   // `shell.overlay` is declared by ui-layout's client augmentation; this plugin
   // is not a consumer of ui-layout's slot types, so name the seat through the
   // runtime string (the same additive overlay seat ui-workspace uses).
@@ -134,6 +147,9 @@ export function apply(ctx: ClientContext): void {
       inject: () => ({
         hooks: { asks: globalAsks },
         decide: (id: string, allowed: boolean) => { globalAsks.decide(id, allowed) },
+        answerQuestion: (id: string, answer: Parameters<GlobalAskStore['answerQuestion']>[1]) => {
+          globalAsks.answerQuestion(id, answer)
+        },
       }),
     } as never, GlobalAskCard as never)
   })

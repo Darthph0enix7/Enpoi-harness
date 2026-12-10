@@ -575,21 +575,8 @@ export class ConnectionsService extends TypertRemoteService {
     if (typeof request?.deviceId !== 'string' || request.deviceId === '') {
       throw new RemoteError('gateway/bad-request', 'peerSessions requires a deviceId', {})
     }
-    const pair = this.store.listPairs().find(candidate => candidate.deviceId === request.deviceId)
-    if (pair === undefined) throw new RemoteError('gateway/bad-request', 'no such paired device', {})
-    const secret = this.store.secretFor(pair.deviceId)
-    const endpoint = pair.endpoints[0]?.url
-    if (secret === undefined || endpoint === undefined) {
-      throw new RemoteError('gateway/bad-request', 'this pairing has no transport credentials yet', {})
-    }
-    const identity = this.store.identity()
-    const client = new PeerClient({
-      endpoint,
-      endpoints: pair.endpoints.slice(1).map(entry => entry.url),
-      device: identity.name,
-      outboundToken: secret.outboundToken,
-      seal: { pairId: identity.deviceId, sealKey: secret.sealKey },
-    })
+    const connected = this.connectPeer(request.deviceId)
+    const { client, secret, endpoint } = connected
     try {
       const value = await client.sessions({
         alias: secret.alias as never,
@@ -606,6 +593,109 @@ export class ConnectionsService extends TypertRemoteService {
         { cause: error },
       )
     }
+  }
+
+  /**
+   * Dial one paired device through its stored credentials. Callers are owner
+   * Remote methods or the owner-only HTTP follow route; no secret leaves this
+   * process.
+   * @param deviceId - paired device id.
+   * @returns the connected client and the pair secret used to address it.
+   */
+  private connectPeer(deviceId: string): {
+    readonly client: PeerClient
+    readonly secret: NonNullable<ReturnType<PairStore['secretFor']>>
+    readonly endpoint: string
+  } {
+    const pair = this.store.listPairs().find(candidate => candidate.deviceId === deviceId)
+    if (pair === undefined) throw new RemoteError('gateway/bad-request', 'no such paired device', {})
+    const secret = this.store.secretFor(pair.deviceId)
+    const endpoint = pair.endpoints[0]?.url
+    if (secret === undefined || endpoint === undefined) {
+      throw new RemoteError('gateway/bad-request', 'this pairing has no transport credentials yet', {})
+    }
+    const identity = this.store.identity()
+    const client = new PeerClient({
+      endpoint,
+      endpoints: pair.endpoints.slice(1).map(entry => entry.url),
+      device: identity.name,
+      outboundToken: secret.outboundToken,
+      seal: { pairId: identity.deviceId, sealKey: secret.sealKey },
+    })
+    return { client, secret, endpoint }
+  }
+
+  /**
+   * Owner-only HTTP seam for one paired device's live Session follow. The
+   * browser cannot open the peer's own Remote mux, so this route dials the
+   * peer with the stored pair credentials and relays its `peer.follow` frames
+   * as newline-delimited JSON. It is registered as an exact `/api` route (the
+   * carrier admits only owner Peers), never as a client namespace mount.
+   * @param request - JSON body `{ deviceId, sessionId }`.
+   * @returns `application/x-ndjson` stream of PeerFollowFrame values, or a JSON error.
+   */
+  private async peerFollowRoute(request: Request): Promise<Response> {
+    let body: unknown
+    try {
+      body = await request.json()
+    } catch {
+      return routeJson(400, { error: 'request body must be JSON' })
+    }
+    const record = body !== null && typeof body === 'object' && !Array.isArray(body)
+      ? body as Record<string, unknown>
+      : {}
+    const deviceId = typeof record['deviceId'] === 'string' ? record['deviceId'] : ''
+    const sessionId = typeof record['sessionId'] === 'string' ? record['sessionId'] : ''
+    if (deviceId === '' || sessionId === '') {
+      return routeJson(400, { error: 'peerFollow requires deviceId and sessionId' })
+    }
+    let connected: ReturnType<ConnectionsService['connectPeer']>
+    try {
+      connected = this.connectPeer(deviceId)
+    } catch (error) {
+      return routeJson(404, { error: error instanceof Error ? error.message : String(error) })
+    }
+    const { client } = connected
+    const abort = new AbortController()
+    const onAbort = (): void => { abort.abort() }
+    request.signal.addEventListener('abort', onAbort, { once: true })
+    const frames = client.follow({ target: { kind: 'session', sessionId: sessionId as never } }, abort.signal)
+    const encoder = new TextEncoder()
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const next = await frames.next()
+          if (next.done) {
+            controller.close()
+            return
+          }
+          controller.enqueue(encoder.encode(`${JSON.stringify(next.value)}\n`))
+        } catch (error) {
+          if (abort.signal.aborted) {
+            controller.close()
+            return
+          }
+          const code = (error as { readonly code?: unknown }).code
+          const message = error instanceof Error ? error.message : String(error)
+          controller.enqueue(encoder.encode(`${JSON.stringify({
+            type: 'error',
+            ...(typeof code === 'string' ? { code } : {}),
+            message,
+          })}\n`))
+          controller.close()
+        }
+      },
+      cancel() {
+        abort.abort()
+      },
+    })
+    return new Response(stream, {
+      headers: {
+        'content-type': 'application/x-ndjson; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-accel-buffering': 'no',
+      },
+    })
   }
 
   @Remote('advertise')
@@ -745,6 +835,15 @@ export class ConnectionsService extends TypertRemoteService {
       readonly authentication: {
         register(provider: { authenticate(request: AdmissionRequest): SealedPeerScope | undefined }): () => Promise<void>
       }
+      /** Exact fetch routes below `/api`; the carrier admits only owner Peers. */
+      readonly fetch: {
+        register(route: {
+          readonly path: string
+          readonly methods: readonly ('GET' | 'HEAD' | 'POST')[]
+          readonly requestBody: 'buffered' | 'streaming'
+          readonly fetch: (request: Request) => Promise<Response>
+        }): () => Promise<void>
+      }
     }
     interface ConnectionScope extends WebServerHost {
       readonly connection: ConnectionAdmissionHost
@@ -770,6 +869,12 @@ export class ConnectionsService extends TypertRemoteService {
         connectionCtx.effect(() => authentication.register({
           authenticate: request => this.sealedPeerAdmission(request, sealedPeer),
         }), 'connections: sealed peer provider')
+        connectionCtx.effect(() => connection.fetch.register({
+          path: '/api/connections.pairs/peerFollow',
+          methods: ['POST'],
+          requestBody: 'buffered',
+          fetch: async request => await this.peerFollowRoute(request),
+        }), 'connections: peer follow route')
       })
     ;(ctx.inject as unknown as (deps: string[], fn: (scope: WebServerHost) => void) => void)
       .call(ctx, ['webServer'], (webCtx) => {
@@ -1350,4 +1455,9 @@ export function apply(ctx: Context, config?: ConnectionsConfig): void {
   const service = new ConnectionsService(ctx, config ?? {})
   service.mount(ctx)
   startSyncWhenReady(ctx, service)
+}
+
+/** One JSON refusal for an exact fetch route. */
+function routeJson(status: number, body: unknown): Response {
+  return Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
 }

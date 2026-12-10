@@ -167,6 +167,8 @@ export interface SessionSummary {
   readonly workspaceId?: string
   /** Display title of {@link workspaceId}. */
   readonly workspaceTitle?: string
+  /** Peer devices whose agents prompted this Session; rendered as a row badge. */
+  readonly peerParticipants?: readonly string[]
   /** How many sub-agent runs name this session as their parent. */
   readonly childCount: number
 }

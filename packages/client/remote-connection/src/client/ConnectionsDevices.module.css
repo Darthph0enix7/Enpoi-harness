@@ -666,3 +666,45 @@
 .peerSessionRow { display: flex; align-items: center; gap: 8px; min-height: 24px; padding: 0 4px; }
 .peerSessionTitle { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .peerSessionMeta { flex: none; font-size: 10px; opacity: 0.7; }
+
+.peerViewer {
+  margin: 8px 0;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-elevated, transparent);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.peerViewerHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.peerViewerClose { margin-left: auto; }
+
+.peerViewerBody {
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.peerLine {
+  font-size: 12px;
+  line-height: 17px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.peerLinePrefix { margin-right: 6px; color: var(--dsw-alias-label-tertiary); }
+.peerLineUser { color: var(--dsw-alias-label-primary); }
+.peerLineAssistant { color: var(--dsw-alias-label-primary); }
+.peerLineTool { color: var(--dsw-alias-label-tertiary); font-style: italic; }

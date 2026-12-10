@@ -1509,6 +1509,7 @@ const dict = {
   'session-when-days': { zh: '{{n}} 天前', en: '{{n}}d ago' },
   'session-when-date': { zh: '{{month}} 月 {{day}} 日', en: '{{month}}/{{day}}' },
   'session-children': { zh: '{{n}} 个子运行', en: '{{n}} runs' },
+  'session-peer-by': { zh: '来自 {{device}}', en: 'by {{device}}' },
   'session-kind-root': { zh: '对话', en: 'Conversation' },
   'session-kind-fork': { zh: '回溯分支', en: 'Rewound branch' },
   'session-kind-subagent': { zh: '子 agent 运行', en: 'Sub-agent run' },

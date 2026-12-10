@@ -204,6 +204,83 @@ class QuestionCards {
   }
 }
 
+/**
+ * The frame-wide card's provider face, mirrored structurally so this package
+ * does not depend on the approval plugin's package. `ui-approval` provides it
+ * under `globalQuestionAsks`; `ctx.get` is cast at the optional seam.
+ */
+interface GlobalQuestionAnswer {
+  readonly answers: readonly { readonly id: string; readonly selected: string[]; readonly custom?: string }[]
+}
+interface GlobalQuestionPanels {
+  addQuestion(ask: {
+    readonly kind: 'question'
+    readonly id: string
+    readonly title: string
+    readonly source?: string
+    readonly questions: readonly {
+      readonly id: string
+      readonly question: string
+      readonly header?: string
+      readonly detail?: string
+      readonly multiSelect?: boolean
+      readonly options?: readonly { readonly label: string; readonly description?: string }[]
+    }[]
+  }, answer: (answer: GlobalQuestionAnswer | undefined) => void): () => void
+  answerQuestion(id: string, answer: GlobalQuestionAnswer): void
+}
+
+/** A wire-shaped rejection the Host maps back onto its question error codes. */
+function abortQuestion(): Error {
+  const error = new Error('ask_user_question was aborted before the user answered') as Error & { code: string }
+  error.name = 'UserQuestionError'
+  error.code = 'ASK_ABORTED'
+  return error
+}
+
+/**
+ * Present a question raised outside this window's main Session on the
+ * frame-wide card. The card owns the compact options/free-text form; the
+ * returned answer rides the same shared waterfall, so another window or the
+ * peer agent answering first cancels this request and withdraws the card.
+ */
+function answerGlobalQuestion(
+  request: ClientQuestionRequest,
+  panels: GlobalQuestionPanels,
+): Promise<ClientQuestionAnswer> {
+  const settled = Promise.withResolvers<ClientQuestionAnswer>()
+  const id = `global-question-${globalThis.crypto.randomUUID()}`
+  const remove = panels.addQuestion({
+    kind: 'question',
+    id,
+    title: request.questions[0]?.question ?? 'Question',
+    questions: request.questions.map(question => ({
+      id: question.id,
+      question: question.question,
+      ...(question.header === undefined ? {} : { header: question.header }),
+      ...(question.detail === undefined ? {} : { detail: question.detail }),
+      ...(question.multiSelect === true ? { multiSelect: true } : {}),
+      ...(question.options === undefined
+        ? {}
+        : {
+          options: question.options.map(option => ({
+            label: option.label,
+            ...(option.description === undefined ? {} : { description: option.description }),
+          })),
+        }),
+    })),
+  }, (answer: GlobalQuestionAnswer | undefined) => {
+    if (answer === undefined) settled.reject(abortQuestion())
+    else settled.resolve(answer as unknown as ClientQuestionAnswer)
+  })
+  const onAbort = (): void => { settled.reject(abortQuestion()) }
+  request.signal?.addEventListener('abort', onAbort, { once: true })
+  return settled.promise.finally(() => {
+    request.signal?.removeEventListener('abort', onAbort)
+    remove()
+  })
+}
+
 /** Present one forwarded request through its card until the waterfall settles. */
 async function answerQuestion(
   ctx: ClientContext,
@@ -213,6 +290,16 @@ async function answerQuestion(
   cards: QuestionCards,
 ): Promise<ClientQuestionAnswer> {
   const sessionId = ctx.sessions.scopeOf(owner)
+  // A question raised in a Session this window is not showing (another open
+  // Session, or none) used to be invisible: its composer card had no seat.
+  // Route it to the frame-wide card when that card is composed; the shared
+  // waterfall keeps first-answer-wins and the Host cancels every other card.
+  const uiSession = ctx.get?.('uiSession')
+  const mainSessionId = uiSession?.adapter?.current?.getSnapshot?.().key ?? sessionId
+  const globalPanels = ctx.get?.('globalQuestionAsks') as GlobalQuestionPanels | undefined
+  if (globalPanels !== undefined && (sessionId === undefined || mainSessionId !== sessionId)) {
+    return answerGlobalQuestion(request, globalPanels)
+  }
   if (sessionId === undefined) return next()
   const callId = request.wait?.callId
   const card = cards.ensure(sessionId, request.questions, callId)
