@@ -165,6 +165,8 @@ STAGED=""
 HARNESS=""
 PROFILE_DIR=""
 DSH_HOME="${DSH_HOME:-}"
+# Resolved context-embeddings tier recorded in install-state.json (never a download).
+CONTEXT_EMBEDDINGS_JSON=""
 AUDIT_RESULT="skipped"
 BACKFILL="skipped"
 BUILD_COMMIT=""
@@ -5264,9 +5266,28 @@ write_peer_cli() {
   return 0
 }
 
+# Resolve the context-embeddings tier for install-state.json. Install/update
+# only RECORD the choice; the model download is deferred to the host so an
+# offline install still succeeds. The probe imports the built embedder package
+# from the target tree and is bounded by run_limited.
+resolve_context_embeddings() {
+  local tree script out
+  tree="${HARNESS:-$PREFIX/harness/current}"
+  script="$tree/scripts/context-embeddings-probe.mjs"
+  out=""
+  [ -f "$script" ] || return 0
+  [ -n "${NODE:-}" ] && [ -x "$NODE" ] || return 0
+  out="$(DSH_HOME="$DSH_HOME" run_limited 20 "$NODE" "$script" 2>/dev/null || true)"
+  case "$out" in
+    '{'*'}') CONTEXT_EMBEDDINGS_JSON="$out" ;;
+  esac
+  return 0
+}
+
 write_state() {
   local file="$PREFIX/harness/install-state.json" tmp now prior_tailnet="" prior_workers=""
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  [ -n "$CONTEXT_EMBEDDINGS_JSON" ] || resolve_context_embeddings
   tmp="$file.tmp.$$"
   # An install/update must not erase the tailnet exposure `dsh tailscale
   # serve` recorded: the field is owned by the CLI, not the installer, and
@@ -5322,6 +5343,9 @@ write_state() {
     fi
     if [ -n "$prior_workers" ]; then
       printf '  "workers": %s,\n' "$prior_workers"
+    fi
+    if [ -n "$CONTEXT_EMBEDDINGS_JSON" ]; then
+      printf '  "contextEmbeddings": %s,\n' "$CONTEXT_EMBEDDINGS_JSON"
     fi
     printf '  "updatedAt": "%s"\n' "$now"
     printf '}\n'
