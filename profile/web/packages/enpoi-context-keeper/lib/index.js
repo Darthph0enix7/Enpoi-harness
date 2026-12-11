@@ -1,4 +1,4 @@
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -575,11 +575,32 @@ function diag(line) {
 function keeperEnabled(ctx) {
   try {
     const doc = readOrchestrationDocument(ctx.get("settings"));
+    const context = doc?.parameters?.context;
+    if (context?.engine === "v2") return false;
     const tools = doc?.capabilities?.tools;
     return tools?.["keeper"] !== false;
   } catch {
     return true;
   }
+}
+function v2Brief(session) {
+  let keeperBlock;
+  const compartments = [];
+  for (let seq = 0; seq < session.seq; seq += 1) {
+    const event = session.eventAt(seq);
+    if (event?.type === "context/keeper-block") keeperBlock = event.data.version.body;
+    else if (event?.type === "context/compartment") {
+      const compartment = event.data.compartment;
+      compartments.push(`- ${compartment.title} (${compartment.tier}, seq ${compartment.seqFrom}\u2013${compartment.seqTo})`);
+    }
+  }
+  if (keeperBlock === void 0 && compartments.length === 0) return void 0;
+  return [
+    keeperBlock ?? "## Current state",
+    "",
+    "## Recent compartments",
+    ...compartments.slice(-2)
+  ].join("\n");
 }
 var DEFAULT_KEEPER_ROUTE = {
   provider: "kilo",
@@ -831,6 +852,7 @@ var BoundedSessionCache = class extends Map {
     this.onEvict = onEvict;
     this.cap = Number.isFinite(cap) ? Math.max(1, Math.floor(cap)) : KEEPER_CACHE_CAP;
   }
+  onEvict;
   cap;
   get(key) {
     const value2 = super.get(key);
@@ -876,6 +898,8 @@ var BriefService = class {
     this.ctx = ctx;
     this.config = config;
   }
+  ctx;
+  config;
   cache = new BoundedSessionCache();
   /** Per-session ownership epoch; forget advances it so stale passes cannot publish. */
   epochs = new BoundedSessionCache();
@@ -911,6 +935,8 @@ var BriefService = class {
    */
   async ensureFreshBrief(session, signal) {
     if (this.disposed) return { ok: false, prose: null, reason: "failed" };
+    const v2Prose = v2Brief(session);
+    if (v2Prose !== void 0) return { ok: true, prose: v2Prose, reason: "keeper-block" };
     if (!keeperEnabled(this.ctx)) {
       return { ok: false, prose: null, reason: "keeper-disabled" };
     }
@@ -1065,7 +1091,7 @@ var BriefService = class {
     return true;
   }
 };
-var BRIEF_SERVICE_ANCHOR = Symbol.for("enpoi.context-keeper.brief-service");
+var BRIEF_SERVICE_ANCHOR = /* @__PURE__ */ Symbol.for("enpoi.context-keeper.brief-service");
 var briefService = null;
 var PREFETCH_DEBOUNCE_MS = 2e3;
 function getBriefService() {
@@ -1396,6 +1422,8 @@ var CheckpointService = class {
     this.ctx = ctx;
     this.config = config;
   }
+  ctx;
+  config;
   cache = new BoundedSessionCache();
   /**
    * Rendered checkpoints whose surface commit was deferred because a tool batch
@@ -1985,7 +2013,7 @@ var CheckpointService = class {
     }
   }
 };
-var CHECKPOINT_SERVICE_ANCHOR = Symbol.for("enpoi.context-keeper.checkpoint-service");
+var CHECKPOINT_SERVICE_ANCHOR = /* @__PURE__ */ Symbol.for("enpoi.context-keeper.checkpoint-service");
 var checkpointService = null;
 function getCheckpointService() {
   const anchored = globalThis[CHECKPOINT_SERVICE_ANCHOR];

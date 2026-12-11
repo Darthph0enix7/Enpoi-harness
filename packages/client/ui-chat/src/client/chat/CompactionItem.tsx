@@ -68,12 +68,20 @@ export const CompactionItem = memo(function CompactionItem({
       if (!controller.signal.aborted) setOpening(false)
     }
   }
-  const summary = node.shadowedItemCount !== null && node.shadowedTokenCount !== null
-    ? t('message.compaction.completed', {
-      items: node.shadowedItemCount,
-      tokens: node.shadowedTokenCount,
+  const summary = node.fold !== undefined
+    ? t('message.fold.completed', {
+      from: node.fold.fromTurn,
+      to: node.fold.toTurn,
+      compartments: node.fold.compartments,
+      tier: node.fold.tier,
+      seconds: node.fold.seconds.toFixed(1),
     })
-    : fallbackSummary ?? t('message.compaction.landed')
+    : node.shadowedItemCount !== null && node.shadowedTokenCount !== null
+      ? t('message.compaction.completed', {
+        items: node.shadowedItemCount,
+        tokens: node.shadowedTokenCount,
+      })
+      : fallbackSummary ?? t('message.compaction.landed')
   const action = t('message.compaction.open')
   return (
     <div className={css.compactionRow}>
@@ -94,7 +102,7 @@ export const CompactionItem = memo(function CompactionItem({
               <IconChevronRightOutlineRegular />
             </span>
           </span>
-          <span className={css.compactionTitle}>{title ?? t('message.compaction')}</span>
+          <span className={css.compactionTitle}>{title ?? (node.fold === undefined ? t('message.compaction') : t('message.fold'))}</span>
           <span className={css.compactionSep} aria-hidden />
           <span className={css.compactionSummary}>{summary}</span>
           {available && <span className={a11yCss.visuallyHidden}>{action}</span>}

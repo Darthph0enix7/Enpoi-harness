@@ -8876,7 +8876,7 @@ Sources: [`packages/core/session/src/types.ts:233`](../packages/core/session/src
 
 SHA-256: `baf7bcb1fe4b81e4f974272ca266bb0ce3042ade4b15ce57a91eaa41b4969963`
 
-Sources: [`packages/compaction/compaction-basic/src/context-v2-fold.ts:79`](../packages/compaction/compaction-basic/src/context-v2-fold.ts)
+Sources: [`packages/compaction/compaction-basic/src/context-v2-fold.ts:81`](../packages/compaction/compaction-basic/src/context-v2-fold.ts)
 
 | Property | Presence | Type |
 |---|---|---|

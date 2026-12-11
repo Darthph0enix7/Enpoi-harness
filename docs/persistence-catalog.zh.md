@@ -8878,7 +8878,7 @@ SHA-256: `b6ef9c6210be8350cd465f485cf520031fffa6bf3809c61a1e713e834c5982d0`
 
 SHA-256: `baf7bcb1fe4b81e4f974272ca266bb0ce3042ade4b15ce57a91eaa41b4969963`
 
-来源：[`packages/compaction/compaction-basic/src/context-v2-fold.ts:79`](../packages/compaction/compaction-basic/src/context-v2-fold.ts)
+来源：[`packages/compaction/compaction-basic/src/context-v2-fold.ts:81`](../packages/compaction/compaction-basic/src/context-v2-fold.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|

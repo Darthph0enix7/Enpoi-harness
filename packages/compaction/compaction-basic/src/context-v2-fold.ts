@@ -35,6 +35,7 @@ import type {
   CompactionId,
 } from '@deepseek-ai/dsh-compaction'
 import { appendCompactionTelemetry } from './telemetry.ts'
+import { readContextSettings } from './context-v2.ts'
 import { assertNoActiveCompaction } from './region.ts'
 import {
   buildDeterministicCompartment,
@@ -59,6 +60,7 @@ import {
   type ContextFoldPreparedEventData,
   type ContextFoldTrigger,
   type ContextSettings,
+  type DeterministicAppendix,
   type DeterministicCompartment,
   type FoldChunk,
   type FoldNode,
@@ -84,6 +86,11 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
+/** Consecutive member failures that open a Keeper route circuit. */
+const KEEPER_CIRCUIT_FAILURES = 2
+/** How long an open Keeper circuit refuses the route before a probe. */
+const KEEPER_CIRCUIT_COOLDOWN_MS = 60_000
+
 /** Result of one background Keeper call for one chunk. */
 export type KeeperChunkResult =
   | {
@@ -104,6 +111,10 @@ export interface KeeperRunInput {
   readonly prompt: { system: string; user: string }
   readonly settings: ContextSettings
   readonly attempt: number
+  /** Deterministic identifier appendix for validator coverage (G1). */
+  readonly appendix: DeterministicAppendix
+  /** Chunk facts appendix lines, also embedded in the prompt. */
+  readonly factsAppendix: readonly string[]
 }
 
 /**
@@ -132,6 +143,24 @@ interface FoldRuntime {
   abort?: AbortController | undefined
   /** The payload persisted at prepare time (also carried by the event). */
   lastPayload?: ContextFoldPreparedEventData | undefined
+  /** Per-route Keeper circuits, keyed `provider/model`. */
+  circuits: Map<string, RouteCircuit>
+  /** Fold telemetry waiting for the first completed request after the cut. */
+  pendingTelemetry?: PendingTelemetry | undefined
+}
+
+/** Lazy after-request telemetry record for one applied fold. */
+interface PendingTelemetry {
+  compactionId: CompactionId
+  trigger: CompactionTelemetryTrigger
+  /** Seq of the end record; the after counters must come later. */
+  afterSeq: number
+}
+
+/** Consecutive failures and the open-until instant for one Keeper route. */
+interface RouteCircuit {
+  failures: number
+  openUntil: number
 }
 
 /** Options for {@link ContextV2Fold}. */
@@ -271,8 +300,22 @@ export class ContextV2Fold {
       if (event?.type === 'context/fold-prepared') prepared = event.data.prepared
     }
     if (prepared === undefined) return runtime.machine
+    this.repairOrphanCompaction(session)
     runtime.machine = restoreFoldState(prepared)
+    runtime.lastPayload = prepared
     runtime.preparedAt = prepared.preparedAt
+    runtime.budget = {
+      soft: prepared.soft,
+      hard: prepared.hard,
+      target: prepared.target,
+      tail: 0,
+      board: 0,
+      keeper: 0,
+      digestBatch: 0,
+      tailToolKeep: 0,
+      spillInline: 0,
+    }
+    runtime.settings = readContextSettings(this.ctx)
     runtime.deterministic = new Map()
     for (const chunk of prepared.chunks) {
       const deterministic = chunk.deterministic
@@ -318,6 +361,7 @@ export class ContextV2Fold {
   ): Promise<boolean> {
     const session = agent.session
     const runtime = this.runtime(session)
+    this.flushDeferredTelemetry(session)
     if (runtime.preparing !== undefined) return false
     if (runtime.machine.state === 'preparing' || runtime.machine.state === 'ready'
       || runtime.machine.state === 'deterministic-ready' || runtime.machine.state === 'applying') return false
@@ -432,7 +476,7 @@ export class ContextV2Fold {
       })
       return
     }
-    const runner = this.keeperRunner ?? ((input, runSignal) => this.runKeeperViaLlm(input, runSignal))
+    const runner = this.keeperRunner ?? ((input, runSignal) => this.runKeeperViaLlm(input, runSignal, runtime))
     let firstError: string | undefined
     for (const chunk of chunks) {
       if (signal.aborted) return
@@ -449,10 +493,18 @@ export class ContextV2Fold {
           .slice(-2)
           .map(other => other.title),
       })
-      let result = await runner({ chunk, prompt, settings, attempt: 0 }, signal)
+      const runInput: KeeperRunInput = {
+        chunk,
+        prompt,
+        settings,
+        attempt: 0,
+        appendix: compartment.body.appendix,
+        factsAppendix: factsAppendix.lines,
+      }
+      let result = await runner(runInput, signal)
       if (!result.ok) {
         firstError = result.reason
-        result = await runner({ chunk, prompt, settings, attempt: 1 }, signal)
+        result = await runner({ ...runInput, attempt: 1 }, signal)
       }
       if (result.ok) {
         runtime.keeper.set(chunk.index, {
@@ -483,12 +535,13 @@ export class ContextV2Fold {
   ): boolean {
     const session = 'session' in target ? target.session : target
     const runtime = this.runtime(session)
+    this.flushDeferredTelemetry(session)
     const budget = runtime.budget
     if (budget === undefined) return false
     const observation: ApplyObservation = {
       rootTurnEnded: !this.turnOpen(session),
-      runningSubagents: 0,
-      toolsInFlight: 0,
+      runningSubagents: this.runningSubagents(session),
+      toolsInFlight: this.toolsInFlight(session),
       workingSetTokens: this.ctx.tokenMeter.measure(session).totalTokens,
       hard: budget.hard,
       now: this.now(),
@@ -569,26 +622,33 @@ export class ContextV2Fold {
     const budget = runtime.budget
     if (payload === undefined || budget === undefined) return false
     assertNoActiveCompaction(session, 'context v2 fold')
+    let currentPayload = payload
     const current = session.surface.nodes.filter((seq) => {
       const event = session.eventAt(seq)
       return event !== undefined && payload.span.seqs.includes(seq)
     })
     const stale = checkSpanStale(payload, current)
     if (stale.stale) {
-      // Discard the held result; the next pre-step re-prepares it once and the
-      // caller's hard/overflow path can still use the deterministic floor.
-      runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
-      runtime.lastPayload = undefined
-      runtime.deterministic = new Map()
-      runtime.keeper = new Map()
-      return false
+      // Re-prepare once inline (deterministic, no LLM); if the rebuilt span is
+      // still stale or empty, discard and let the caller fall back.
+      const rebuilt = runtime.machine.attempts < 1
+        ? this.rebuildDeterministic(session, runtime, trigger)
+        : undefined
+      if (rebuilt === undefined) {
+        runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
+        runtime.lastPayload = undefined
+        runtime.deterministic = new Map()
+        runtime.keeper = new Map()
+        return false
+      }
+      currentPayload = rebuilt
     }
     const startedAt = this.now()
     const settings = runtime.settings
     if (settings === undefined) return false
     const compartments: DeterministicCompartment[] = []
     const keeperByIndex = runtime.keeper
-    for (const chunk of payload.chunks) {
+    for (const chunk of currentPayload.chunks) {
       const deterministic = runtime.deterministic.get(chunk.index)
       if (deterministic === undefined) continue
       const keeper = keeperByIndex.get(chunk.index)
@@ -599,13 +659,22 @@ export class ContextV2Fold {
       this.appendCompartmentRow(session, deterministic, body, keeper?.output ?? chunk.keeper, provider, model)
     }
     if (compartments.length === 0) return false
-    const text = compartments
-      .map((compartment, index) => {
-        const chunk = payload.chunks[index]
+    const keeperCount = compartments.reduce((count, _compartment, index) => {
+      const chunk = currentPayload.chunks[index]
+      return count + (chunk !== undefined && (runtime.keeper.has(chunk.index) || chunk.keeper !== undefined) ? 1 : 0)
+    }, 0)
+    const tierLabel = keeperCount === compartments.length ? 'Keeper' : keeperCount === 0 ? 'deterministic' : 'mixed'
+    const header = `Folded turns ${String(currentPayload.span.fromTurn)}–${String(currentPayload.span.toTurn)} `
+      + `into ${String(compartments.length)} compartment(s) (${tierLabel}, `
+      + `${((this.now() - startedAt) / 1000).toFixed(1)}s) · expand`
+    const text = [
+      header,
+      ...compartments.map((compartment, index) => {
+        const chunk = currentPayload.chunks[index]
         const keeper = chunk === undefined ? undefined : runtime.keeper.get(chunk.index)
         return compartmentText(compartment, keeper?.output ?? chunk?.keeper)
-      })
-      .join('\n\n')
+      }),
+    ].join('\n\n')
     const message: UserMessage = createMessage({
       role: 'user',
       content: [{ type: 'text', text }],
@@ -618,35 +687,40 @@ export class ContextV2Fold {
     const summarySeq = session.append('compaction/summary', {
       compactionId,
       summary: [{ type: 'text', text }],
-      shadowedRange: { start: payload.span.fromSeq as SessionSeq, end: payload.span.toSeq as SessionSeq },
-      shadowedSeqs: [...payload.span.seqs] as SessionSeq[],
-      shadowedTokenCount: payload.span.rawTokens,
+      shadowedRange: { start: currentPayload.span.fromSeq as SessionSeq, end: currentPayload.span.toSeq as SessionSeq },
+      shadowedSeqs: [...currentPayload.span.seqs] as SessionSeq[],
+      shadowedTokenCount: currentPayload.span.rawTokens,
       provider: [...runtime.keeper.values()][0]?.provider ?? '',
       model: [...runtime.keeper.values()][0]?.model ?? '',
     }).seq
     session.append('user/message', message, {
-      surfaceOp: { op: 'replace', startSeq: payload.span.fromSeq as SessionSeq, endSeq: payload.span.toSeq as SessionSeq },
-      sourceEventSeqs: [...new Set([...payload.span.seqs.map(Number), summarySeq as number])] as SessionSeq[],
+      surfaceOp: { op: 'replace', startSeq: currentPayload.span.fromSeq as SessionSeq, endSeq: currentPayload.span.toSeq as SessionSeq },
+      sourceEventSeqs: [...new Set([...currentPayload.span.seqs.map(Number), summarySeq as number])] as SessionSeq[],
     })
-    this.appendKeeperBlock(session, payload, runtime, settings)
+    this.appendKeeperBlock(session, currentPayload, runtime, settings)
     session.append('compaction/end', { compactionId, turn })
     const after = this.ctx.tokenMeter.measure(session).totalTokens
     try {
-      appendCompactionTelemetry(session, {
+      const telemetrySeq = session.append('compaction/telemetry', {
         compactionId,
         phase: 'end',
         trigger: telemetryTrigger(trigger),
-        totalTokensBefore: payload.span.rawTokens + after,
+        totalTokensBefore: currentPayload.span.rawTokens + after,
         totalTokensAfter: after,
         contextWindow: budget.hard,
         thresholdTokens: budget.soft,
         retainTokens: budget.target,
         durationMs: Math.max(0, this.now() - startedAt),
-      })
+      }, { ignorable: true }).seq
+      runtime.pendingTelemetry = {
+        compactionId,
+        trigger: telemetryTrigger(trigger),
+        afterSeq: telemetrySeq as number,
+      }
     } catch {
       // Telemetry is best-effort.
     }
-    runtime.foldedThrough = payload.span.toSeq
+    runtime.foldedThrough = currentPayload.span.toSeq
     runtime.machine = foldReducer(runtime.machine, { type: 'apply', now: this.now() })
     runtime.machine = foldReducer(runtime.machine, { type: 'applied' })
     runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
@@ -729,10 +803,166 @@ export class ContextV2Fold {
     return rows
   }
 
+  /** Running subagent descendants of this session tree (settlement-aware). */
+  private runningSubagents(session: Session): number {
+    const registry = this.ctx.agents
+    if (registry === undefined || typeof registry.list !== 'function') return 0
+    let count = 0
+    for (const agent of registry.list()) {
+      if (agent.status !== 'running') continue
+      if (String(agent.session.id) === String(session.id)) continue
+      if (this.isDescendant(agent.session, session.id)) count += 1
+    }
+    return count
+  }
+
+  /** Whether `child` descends from `rootId` through `header.parentSession`. */
+  private isDescendant(child: Session, rootId: string): boolean {
+    const seen = new Set<string>()
+    let parent = child.header.parentSession
+    while (parent !== undefined && !seen.has(String(parent))) {
+      if (String(parent) === String(rootId)) return true
+      seen.add(String(parent))
+      parent = this.ctx.agents?.get?.(parent)?.session.header.parentSession
+    }
+    return false
+  }
+
+  /** Tool calls in the log without a matching result (in flight). */
+  private toolsInFlight(session: Session): number {
+    const open = new Set<string>()
+    for (let seq = 0; seq < session.seq; seq += 1) {
+      const event = session.eventAt(seq as SessionSeq)
+      if (event?.type === 'tool/call') open.add(String(event.data.callId))
+      else if (event?.type === 'tool/result') open.delete(String(event.data.message.toolCallId))
+    }
+    return open.size
+  }
+
+  /**
+   * Close an orphaned `compaction/start` left by a crash mid-apply, so the next
+   * restore can retry a fold instead of being blocked by the durable lock.
+   */
+  private repairOrphanCompaction(session: Session): void {
+    let open: SessionEvent<'compaction/start'> | undefined
+    for (let seq = 0; seq < session.seq; seq += 1) {
+      const event = session.eventAt(seq as SessionSeq)
+      if (event?.type === 'compaction/start') open = event
+      else if (event?.type === 'compaction/end') open = undefined
+    }
+    if (open === undefined) return
+    session.append('compaction/end', {
+      compactionId: open.data.compactionId,
+      turn: open.data.turn,
+      error: 'orphaned fold apply repaired on restore',
+    })
+    this.ctx.logger?.warn(
+      `context v2 fold: repaired orphaned compaction ${String(open.data.compactionId)} after a restart`,
+    )
+  }
+
+  /**
+   * Rebuild deterministic compartments from the current surface after a stale
+   * span. Synchronous, so it can run inside the apply moment (spec: one
+   * re-prepare, then deterministic).
+   */
+  private rebuildDeterministic(
+    session: Session,
+    runtime: FoldRuntime,
+    trigger: ContextFoldTrigger,
+  ): ContextFoldPreparedEventData | undefined {
+    const settings = runtime.settings
+    const budget = runtime.budget
+    if (settings === undefined || budget === undefined) return undefined
+    const measurement = this.ctx.tokenMeter.measure(session)
+    const turns = collectFoldTurns(session, new Map(measurement.nodes.map(node => [node.seq, node.tokens])))
+    const fixedTokens = Math.max(0, measurement.totalTokens - turns.reduce(
+      (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0))
+    const plan = planFold(turns, {
+      target: budget.target,
+      tail: budget.tail,
+      soft: budget.soft,
+      hard: budget.hard,
+      detReportChars: settings.compartments.detReportChars,
+      pasteKeepChars: settings.compartments.pasteKeepChars,
+      overheadTokens: fixedTokens,
+    })
+    if (plan.span === undefined || plan.span.turns.length === 0) return undefined
+    const chunks = chunkSpan(plan.span, Math.max(1, Math.floor(budget.soft)))
+    runtime.deterministic = new Map()
+    runtime.keeper = new Map()
+    for (const chunk of chunks) {
+      runtime.deterministic.set(chunk.index, buildDeterministicCompartment(chunk.turns, {
+        detReportChars: settings.compartments.detReportChars,
+        pasteKeepChars: settings.compartments.pasteKeepChars,
+        factsTokens: settings.compartments.factsTokens,
+        id: `det-${String(chunk.fromSeq)}-${String(chunk.toSeq)}`,
+      }))
+    }
+    runtime.machine = { ...runtime.machine, attempts: runtime.machine.attempts + 1 }
+    this.storePrepared(
+      session,
+      runtime,
+      plan.span.seqs,
+      plan.span.fromTurn,
+      plan.span.toTurn,
+      plan.span.rawTokens,
+      plan.span.fromSeq,
+      plan.span.toSeq,
+      trigger,
+    )
+    const rebuilt = runtime.lastPayload
+    runtime.machine = {
+      state: 'deterministic-ready',
+      ...rebuilt === undefined ? {} : { prepared: rebuilt },
+      readyAt: this.now(),
+      attempts: runtime.machine.attempts,
+    }
+    return runtime.lastPayload
+  }
+
+  /**
+   * Append the lazy `after` half of the last fold's telemetry once the first
+   * request following the cut has reported provider cache counters. Idempotent:
+   * an existing `after` record for the same compaction id wins (the engine's
+   * own session listener may have written it).
+   */
+  flushDeferredTelemetry(session: Session): boolean {
+    const runtime = this.runtime(session)
+    const pending = runtime.pendingTelemetry
+    if (pending === undefined) return false
+    let usage: { cacheReadTokens?: number; cacheWriteTokens?: number } | undefined
+    for (let seq = pending.afterSeq; seq < session.seq; seq += 1) {
+      const event = session.eventAt(seq as SessionSeq)
+      if (event?.type === 'compaction/telemetry'
+        && event.data.compactionId === pending.compactionId
+        && event.data.phase === 'after') {
+        runtime.pendingTelemetry = undefined
+        return false
+      }
+      if (event?.type !== 'assistant/message' || event.data.usage === undefined) continue
+      const candidate = event.data.usage
+      if (candidate.cacheReadTokens !== undefined || candidate.cacheWriteTokens !== undefined) {
+        usage = candidate
+        break
+      }
+    }
+    if (usage === undefined) return false
+    appendCompactionTelemetry(session, {
+      compactionId: pending.compactionId,
+      phase: 'after',
+      trigger: pending.trigger,
+      ...usage.cacheReadTokens === undefined ? {} : { cacheReadAfter: usage.cacheReadTokens },
+      ...usage.cacheWriteTokens === undefined ? {} : { cacheWriteAfter: usage.cacheWriteTokens },
+    })
+    runtime.pendingTelemetry = undefined
+    return true
+  }
+
   private runtime(session: Session): FoldRuntime {
     let runtime = this.runs.get(session)
     if (runtime === undefined) {
-      runtime = { machine: initialFoldState(), deterministic: new Map(), keeper: new Map() }
+      runtime = { machine: initialFoldState(), deterministic: new Map(), keeper: new Map(), circuits: new Map() }
       this.runs.set(session, runtime)
     }
     return runtime
@@ -769,42 +999,125 @@ export class ContextV2Fold {
       return 0
     }
     if (chain?.links === undefined || chain.links.length === 0) return 0
-    let smallest = Number.POSITIVE_INFINITY
+    // Use the first member that discloses a window: it is the link the Keeper
+    // tries first. A smaller member reached on failover re-chunks the chunk.
     for (const link of chain.links) {
       try {
         const info = await this.ctx.llm.resolveModelInfo(link.provider, link.model, signal)
         const window = info.context?.contextWindow
-        if (typeof window === 'number' && window > 0) smallest = Math.min(smallest, window)
+        if (typeof window === 'number' && window > 0) return window
       } catch {
-        // A member without metadata does not bound the others.
+        // Try the next member's metadata.
       }
     }
-    return Number.isFinite(smallest) ? smallest : 0
+    return 0
   }
 
-  /** Default Keeper runner: live LLM through `context.keeper.chain`. */
-  private async runKeeperViaLlm(input: KeeperRunInput, signal: AbortSignal): Promise<KeeperChunkResult> {
-    const route = this.keeperRoute(input.settings)
-    if (route === undefined) return { ok: false, reason: 'no keeper route is resolvable' }
+  /**
+   * Default Keeper runner: try each `context.keeper.chain` member in order
+   * (per-route circuit), size each attempt to the member that actually answers,
+   * and re-split a chunk that no longer fits a smaller failover member.
+   */
+  private async runKeeperViaLlm(
+    input: KeeperRunInput,
+    signal: AbortSignal,
+    runtime?: FoldRuntime,
+  ): Promise<KeeperChunkResult> {
+    const links = this.keeperLinks(input.settings)
+    if (links.length === 0) return { ok: false, reason: 'no keeper route is resolvable' }
+    const reasons: string[] = []
+    for (const link of links) {
+      if (signal.aborted) return { ok: false, reason: 'aborted' }
+      const key = `${link.provider}/${link.model}`
+      const circuit = runtime?.circuits.get(key)
+      if (circuit !== undefined && circuit.openUntil > this.now()) {
+        reasons.push(`${key}: circuit open`)
+        continue
+      }
+      let window = 0
+      try {
+        const info = await this.ctx.llm.resolveModelInfo(link.provider, link.model, signal)
+        window = info.context?.contextWindow ?? 0
+      } catch {
+        window = 0
+      }
+      const budget = window > 0
+        ? keeperInputBudget(window, input.settings.keeper.inputBudgetRatio, 1_000)
+        : input.chunk.tokens + 1
+      const subchunks = input.chunk.tokens > budget
+        ? chunkSpan({
+          turns: input.chunk.turns,
+          fromTurn: input.chunk.turns[0]?.turn ?? 0,
+          toTurn: input.chunk.turns.at(-1)?.turn ?? 0,
+          fromSeq: input.chunk.fromSeq,
+          toSeq: input.chunk.toSeq,
+          seqs: input.chunk.seqs,
+          rawTokens: input.chunk.tokens,
+          projectedTokens: input.chunk.tokens,
+        }, budget)
+        : [input.chunk]
+      const outputs: KeeperOutput[] = []
+      let failed: string | undefined
+      for (const sub of subchunks) {
+        const prompt = buildKeeperPrompt({
+          chunk: sub,
+          factsAppendix: input.factsAppendix,
+        })
+        const attempt = await this.keeperAttempt(link, { ...input, chunk: sub, prompt }, signal)
+        if (!attempt.ok) {
+          failed = attempt.reason
+          break
+        }
+        outputs.push(attempt.output)
+      }
+      if (failed === undefined && outputs.length > 0) {
+        const circuit0 = runtime?.circuits.get(key)
+        if (circuit0 !== undefined) {
+          circuit0.failures = 0
+          circuit0.openUntil = 0
+        }
+        return {
+          ok: true,
+          output: outputs.length === 1 ? (outputs[0] as KeeperOutput) : mergeKeeperOutputs(outputs),
+          provider: link.provider,
+          model: link.model,
+        }
+      }
+      reasons.push(`${key}: ${failed ?? 'no output'}`)
+      if (runtime !== undefined) {
+        const state = runtime.circuits.get(key) ?? { failures: 0, openUntil: 0 }
+        state.failures += 1
+        if (state.failures >= KEEPER_CIRCUIT_FAILURES) state.openUntil = this.now() + KEEPER_CIRCUIT_COOLDOWN_MS
+        runtime.circuits.set(key, state)
+      }
+      // Invalid output is a model-quality failure, but the next member may
+      // still answer; rate limits/auth failures also continue the chain.
+    }
+    return { ok: false, reason: reasons.join('; ') || 'all keeper members failed' }
+  }
+
+  /** One member attempt: call the model and validate against the G1 appendix. */
+  private async keeperAttempt(
+    link: { provider: string; model: string },
+    input: KeeperRunInput,
+    signal: AbortSignal,
+  ): Promise<KeeperChunkResult> {
     const text = input.attempt === 0
       ? `${input.prompt.system}\n\n${input.prompt.user}`
       : `${input.prompt.system}\n\n${input.prompt.user}\n\nYour previous reply was rejected. Return one JSON object only.`
     const messages = [{ role: 'user' as const, content: [{ type: 'text' as const, text }] }]
     try {
-      const assembler = await collectText(this.ctx, {
-        provider: route.provider,
-        model: route.model,
-        chain: input.settings.keeper.chain,
+      const raw = await collectText(this.ctx, {
+        provider: link.provider,
+        model: link.model,
         messages,
         maxTokens: 4_000,
         purpose: 'compaction',
         signal,
       })
-      const validation = validateKeeperOutput(assembler, {
+      const validation = validateKeeperOutput(raw, {
         chunk: input.chunk,
-        appendix: {
-          files: [], commits: [], errorCodes: [], testCommands: [], lines: [],
-        },
+        appendix: input.appendix,
       })
       if (!validation.ok) {
         return {
@@ -813,19 +1126,23 @@ export class ContextV2Fold {
           errors: validation.errors,
         }
       }
-      return { ok: true, output: validation.value as KeeperOutput, provider: route.provider, model: route.model }
+      return { ok: true, output: validation.value as KeeperOutput, provider: link.provider, model: link.model }
     } catch (error: unknown) {
-      return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+      return { ok: false, reason: errorMessage(error) }
     }
   }
 
-  private keeperRoute(settings: ContextSettings): { provider: string; model: string } | undefined {
+  /** Resolve the configured keeper chain links. */
+  private keeperLinks(settings: ContextSettings): { provider: string; model: string }[] {
     const service = this.ctx.get('modelChains') as {
       resolve?: (id: string) => { links?: readonly { provider: string; model: string }[] } | undefined
     } | undefined
-    const link = service?.resolve?.(settings.keeper.chain)?.links?.[0]
-    return link === undefined ? undefined : { provider: link.provider, model: link.model }
+    const links = service?.resolve?.(settings.keeper.chain)?.links ?? []
+    return links
+      .filter(link => link.provider.length > 0 && link.model.length > 0)
+      .map(link => ({ provider: link.provider, model: link.model }))
   }
+
 
 
   /** Build and persist a payload from the current deterministic map (test/diagnostic seam). */
@@ -982,4 +1299,28 @@ function ledgerEntriesOf(
     })
   }
   return entries
+}
+
+/** Merge re-chunked Keeper outputs back into one compartment payload. */
+function mergeKeeperOutputs(outputs: readonly KeeperOutput[]): KeeperOutput {
+  const first = outputs[0]
+  const last = outputs.at(-1)
+  const merged: KeeperOutput = {
+    title: first?.title ?? 'Folded work',
+    period: { fromSeq: first?.period.fromSeq ?? 0, toSeq: last?.period.toSeq ?? 0 },
+    summary: outputs.flatMap(output => output.summary).slice(0, 15),
+    userDirectives: outputs.flatMap(output => output.userDirectives),
+    decisions: outputs.flatMap(output => output.decisions),
+    changes: outputs.flatMap(output => output.changes),
+    fixes: outputs.flatMap(output => output.fixes),
+    openItems: outputs.flatMap(output => output.openItems),
+    vision: outputs.flatMap(output => output.vision),
+    memoryCandidates: outputs.flatMap(output => output.memoryCandidates),
+  }
+  return merged
+}
+
+/** Stable message for an unknown thrown value. */
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }

@@ -976,7 +976,7 @@ export class BasicCompactionEngine extends CompactionEngine {
    * `MODEL_SWITCH_COMPACTION_FAILED`. A switch is refused only when the fixed
    * layers alone exceed the new window.
    */
-  private async compactV2ModelSwitch(
+  async compactV2ModelSwitch(
     agent: Agent,
     config: EpochHeader['config'],
     header: EpochHeader,

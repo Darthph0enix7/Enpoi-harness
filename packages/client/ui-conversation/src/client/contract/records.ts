@@ -228,6 +228,17 @@ export interface CompactionSummaryNode {
   shadowedItemCount: number | null
   /** Estimated token price of the replaced items, or null when the summary event is unavailable or malformed. */
   shadowedTokenCount: number | null
+  /** Fold details when this marker replaced a v2 nested-span fold. */
+  fold?: FoldSummary
+}
+
+/** Human-facing fold facts parsed from the fold summary header. */
+export interface FoldSummary {
+  fromTurn: number
+  toTurn: number
+  compartments: number
+  tier: 'Keeper' | 'deterministic' | 'mixed'
+  seconds: number
 }
 
 /**
