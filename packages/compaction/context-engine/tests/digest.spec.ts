@@ -77,6 +77,13 @@ describe('turnDigest', () => {
     expect(digest.messages).toHaveLength(1)
   })
 
+  it('emits the recorder facts line so identifiers survive the trace bound', () => {
+    const facts = 'commit b55fdfcd40 fix parser · file src/session.ts'
+    const digest = turnDigest(turn(1, [node(1, 'U', 'do it')]), { traceLine: '⟨turn 1⟩', factsLine: facts })
+    const texts = digest.messages.map(message => message.content.map(block => block.type === 'text' ? block.text : '').join(''))
+    expect(texts).toContain(facts)
+  })
+
   it('reports saved tokens after pricing the replacement', () => {
     const digest = turnDigest(turn(1, [node(1, 'T', 'x'.repeat(4_000), 1_000)]), { traceLine: '' })
     expect(digest.savedTokens).toBeGreaterThan(900)

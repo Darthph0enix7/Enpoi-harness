@@ -80,6 +80,12 @@ export interface TurnDigestOptions {
   resolvedErrorSeqs?: ReadonlySet<SessionSeq>
   /** Additional trace rendering options. */
   trace?: TraceLineOptions
+  /**
+   * Compact recorder-facts line (commits, files, tests, fixes) derived from the
+   * turn's raw events. It is emitted as a second trace entry so a digest never
+   * loses an identifier to the 600-char trace bound.
+   */
+  factsLine?: string
 }
 
 /** Budget input for {@link planDigest}. */
@@ -196,6 +202,9 @@ export function turnDigest(turn: DigestTurn, options: TurnDigestOptions = {}): T
   const trace = traceFor(turn, options)
   if (trace.length > 0) {
     entries.push({ kind: 'trace', message: userMessage(trace), sourceEventSeqs: [] })
+  }
+  if (options.factsLine !== undefined && options.factsLine.length > 0) {
+    entries.push({ kind: 'trace', message: userMessage(options.factsLine), sourceEventSeqs: [] })
   }
 
   for (const node of turn.nodes) {

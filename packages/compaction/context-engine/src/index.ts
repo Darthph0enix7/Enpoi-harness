@@ -118,3 +118,166 @@ export type {
   ContextSpillSettings,
   ContextStorageSettings,
 } from './settings.ts'
+
+export {
+  estimateCompartmentTokens,
+  buildAppendix,
+  buildDeterministicCompartment,
+  dateRangeOf,
+  extractIdentifiers,
+  planEscalation,
+  renderBody,
+  traceLines,
+} from './deterministic.ts'
+export type {
+  DeterministicAppendix,
+  DeterministicCompartment,
+  DeterministicCompartmentBody,
+  DeterministicOptions,
+  DeterministicReport,
+  EscalationCompartment,
+  EscalationInput,
+  EscalationL5Result,
+  EscalationPlan,
+  EscalationRecord,
+  EscalationStep,
+} from './deterministic.ts'
+
+export {
+  chunkSpan,
+  keeperInputBudget,
+  planFold,
+  tailStartIndex,
+  taskUnitCut,
+} from './fold-plan.ts'
+export type {
+  FoldBudget,
+  FoldPlan,
+  FoldPlanReason,
+} from './fold-plan.ts'
+
+export {
+  collectSeqs,
+  firstSeq,
+  lastSeq,
+  spanTokens,
+  turnTokens,
+} from './fold-types.ts'
+export type {
+  FoldChunk,
+  FoldNode,
+  FoldNodeKind,
+  FoldSpan,
+  FoldTurn,
+  TaskUnitCut,
+} from './fold-types.ts'
+
+export {
+  buildKeeperPrompt,
+} from './keeper-prompt.ts'
+export type {
+  KeeperLedgerInput,
+  KeeperPrompt,
+  KeeperPromptInput,
+} from './keeper-prompt.ts'
+
+export {
+  KEEPER_FIELD_LIMITS,
+  KEEPER_OUTPUT_KEYS,
+  KEEPER_OUTPUT_SCHEMA,
+  emptyKeeperOutput,
+} from './keeper-schema.ts'
+export type {
+  KeeperChange,
+  KeeperDecision,
+  KeeperDirective,
+  KeeperDirectiveStatus,
+  KeeperFix,
+  KeeperMemoryCandidate,
+  KeeperOpenItem,
+  KeeperOutput,
+} from './keeper-schema.ts'
+
+export {
+  chunkIdentifiers,
+  chunkUserTexts,
+  parseKeeperJson,
+  validateDirectiveQuotes,
+  validateKeeperOutput,
+  validateKeeperShape,
+} from './validate.ts'
+export type {
+  KeeperCoverage,
+  KeeperValidationCode,
+  KeeperValidationContext,
+  KeeperValidationError,
+  KeeperValidationResult,
+} from './validate.ts'
+
+export {
+  compartmentPrice,
+  buildTierMergeRequest,
+  mergeCompartments,
+  planTierMerge,
+} from './tier-merge.ts'
+export type {
+  MergeableCompartment,
+  MergedCompartment,
+  TierMergeInput,
+  TierMergeOptions,
+  TierMergePlan,
+  TierMergeRequest,
+  TierMergeRequestInput,
+} from './tier-merge.ts'
+
+export {
+  renderKeeperBlock,
+} from './keeper-block.ts'
+export type {
+  KeeperBlock,
+  KeeperBlockInput,
+  KeeperBlockLedgerRow,
+  KeeperNarrative,
+} from './keeper-block.ts'
+
+export {
+  checkSpanStale,
+  foldReducer,
+  initialFoldState,
+  restoreFoldState,
+  serializeFoldPrepared,
+  shouldApply,
+} from './fold-state.ts'
+export type {
+  ApplyDecision,
+  ApplyObservation,
+  ApplyReason,
+  FoldEvent,
+  FoldMachineState,
+  FoldPreparedPayload,
+  FoldState,
+  StaleCheck,
+} from './fold-state.ts'
+
+export type {
+  ContextFoldPreparedChunk,
+  ContextFoldPreparedEventData,
+  ContextFoldPreparedSpan,
+  ContextFoldPreparedTurn,
+  ContextFoldTrigger,
+} from './events.ts'
+
+export {
+  collectRecorderFacts,
+  mergeRecorderFacts,
+  parseCommitFacts,
+  renderRecorderFacts,
+} from './recorder-facts.ts'
+export type {
+  RecorderCommitFact,
+  RecorderFacts,
+  RecorderFactsAppendix,
+  RecorderFileFact,
+  RecorderFixFact,
+  RecorderTestFact,
+} from './recorder-facts.ts'

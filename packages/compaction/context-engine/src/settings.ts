@@ -68,6 +68,8 @@ export interface ContextCompartmentSettings {
   tierMaxDepth: number
   pasteKeepChars: number
   detReportChars: number
+  /** Separate budget for the deterministic facts appendix of one compartment. */
+  factsTokens: number
 }
 
 /** Board settings. */
@@ -182,6 +184,7 @@ export const contextSettingsSchema: z<ContextSettings> = z.object({
     tierMaxDepth: z.natural().default(2),
     pasteKeepChars: z.natural().default(2_000),
     detReportChars: z.natural().default(800),
+    factsTokens: z.natural().default(800),
   }).default({}),
   board: z.object({
     ratio: z.number().min(0).max(1).default(0.01),

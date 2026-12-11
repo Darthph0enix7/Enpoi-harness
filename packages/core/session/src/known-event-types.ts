@@ -47,6 +47,7 @@ export const KNOWN_SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
   'context/board',
   'context/compartment',
   'context/digest',
+  'context/fold-prepared',
   'context/keeper-block',
   'context/ledger',
   'council/finished',

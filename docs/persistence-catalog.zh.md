@@ -42,6 +42,7 @@
 | `event:context/board` | event | `4055c8fe15feee74270c6a8333710cac3b11c4dc07e29f4c5f0eee73b5170758` | [`{ type: "context/board" }`](#persistence-type-sha256-4055c8fe15feee74270c6a8333710cac3b11c4dc07e29f4c5f0eee73b5170758) |
 | `event:context/compartment` | event | `e805737321ed90c3251ad0f2d625345f88bc9c4f218dae3c72ce63d85deceef9` | [`{ type: "context/compartment" }`](#persistence-type-sha256-e805737321ed90c3251ad0f2d625345f88bc9c4f218dae3c72ce63d85deceef9) |
 | `event:context/digest` | event | `b26752f48d26a0074072220f073298591cac883766ea0ea1d7b1fc95df7af0fd` | [`{ type: "context/digest" }`](#persistence-type-sha256-b26752f48d26a0074072220f073298591cac883766ea0ea1d7b1fc95df7af0fd) |
+| `event:context/fold-prepared` | event | `6a05e950b19fdac1dd6ac1a8c9484128f4713338117fa3f29c95854f0c881e02` | [`{ type: "context/fold-prepared" }`](#persistence-type-sha256-6a05e950b19fdac1dd6ac1a8c9484128f4713338117fa3f29c95854f0c881e02) |
 | `event:context/keeper-block` | event | `5e3e3698744b8dc1a2fb631b507be822fd848f9915e9506dd93c85084b4a1f57` | [`{ type: "context/keeper-block" }`](#persistence-type-sha256-5e3e3698744b8dc1a2fb631b507be822fd848f9915e9506dd93c85084b4a1f57) |
 | `event:context/ledger` | event | `488dc7ffac23fac83098aed8ce88ea34ea35d042d5888ee86387ef63a1a704d7` | [`{ type: "context/ledger" }`](#persistence-type-sha256-488dc7ffac23fac83098aed8ce88ea34ea35d042d5888ee86387ef63a1a704d7) |
 | `event:deliverables/presented` | event | `13d3d180f977bf78081d487ffa0ecb75857349bcab29a5a3fb48189fca2a6176` | [`{ type: "deliverables/presented" }`](#persistence-type-sha256-13d3d180f977bf78081d487ffa0ecb75857349bcab29a5a3fb48189fca2a6176) |
@@ -582,6 +583,20 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 ```
 
 来源：[`packages/llm/token-meter/src/v2-projection.ts:45`](../packages/llm/token-meter/src/v2-projection.ts)
+
+<a id="contextfold-prepared--log-only"></a>
+
+#### `context/fold-prepared` — log-only
+
+```ts persistence-catalog
+/**
+ * One prepared (not yet applied) fold. Log-only and ignorable; a restarted
+ * host validates the span against the current surface before applying it.
+ */
+'context/fold-prepared': { readonly prepared: ContextFoldPreparedEventData }
+```
+
+来源：[`packages/compaction/context-engine/src/events.ts:79`](../packages/compaction/context-engine/src/events.ts)
 
 <a id="contextkeeper-block--log-only"></a>
 
@@ -2210,6 +2225,14 @@ SHA-256: `cdbbae231fbba79fc57cb587cf09c8502059ffe6f22d2628cdfa81fe418c218f`
 
 `"context/digest"`
 
+<a id="persistence-type-sha256-18c1e4a6e6a8d9a23efb6eb7ddd75461833c562f63ef22b66acd1fa9586de0bd"></a>
+
+### `"context/fold-prepared"`
+
+SHA-256: `18c1e4a6e6a8d9a23efb6eb7ddd75461833c562f63ef22b66acd1fa9586de0bd`
+
+`"context/fold-prepared"`
+
 <a id="persistence-type-sha256-a29183ac4faa0844ec178c55b723183ba3bde10e163d2bb2ba2eac1026ae5240"></a>
 
 ### `"context/keeper-block"`
@@ -2577,6 +2600,22 @@ SHA-256: `b815d7b91cdd9fc6ccc7dcba05cfc5ce1d55fab5fc0c0801803cd3630cedb602`
 SHA-256: `237c004c73b6b288246816e0d7fde16e09c63a47aa3b1227383d7afe58666163`
 
 `"goal/change"`
+
+<a id="persistence-type-sha256-d9e3da409dc02acb7bf2b837bbe75bc5e26618ac34b7e6543b0a63aef22bea62"></a>
+
+### `"hard"`
+
+SHA-256: `d9e3da409dc02acb7bf2b837bbe75bc5e26618ac34b7e6543b0a63aef22bea62`
+
+`"hard"`
+
+<a id="persistence-type-sha256-b8882960e280dc16fd565fea20ddea05524c6b6a6decd6485ee598c8168fe25a"></a>
+
+### `"holdTimeout"`
+
+SHA-256: `b8882960e280dc16fd565fea20ddea05524c6b6a6decd6485ee598c8168fe25a`
+
+`"holdTimeout"`
 
 <a id="persistence-type-sha256-dbdafceb9a900183cccc80596498d386f3bf7bddead2b8cfde68453aa4739edc"></a>
 
@@ -3447,6 +3486,14 @@ SHA-256: `1922cd79a70806c17758185a6ef0458bc1fb3900363906733421c16414da2509`
 SHA-256: `6f9e00383836275e46c0a9915767f9bb561be5fc30aae490174908a93e99a912`
 
 `"snapshot"`
+
+<a id="persistence-type-sha256-3a24f5e61cc175850d253b0248081f036649b99d829d0328e20694f620c91669"></a>
+
+### `"soft"`
+
+SHA-256: `3a24f5e61cc175850d253b0248081f036649b99d829d0328e20694f620c91669`
+
+`"soft"`
 
 <a id="persistence-type-sha256-c219efbdfd53b836786202ab4532913d555798f0a8615a4e9629736e3799fb70"></a>
 
@@ -4478,6 +4525,130 @@ SHA-256: `d5fe9c96afb9d3ebda8fc5f974a98841d9ce94c7202f1e061c8c146eadcdeb48`
 | `totalTokensAfter` | 必需 | `number` |
 | `totalTokensBefore` | 必需 | `number` |
 
+<a id="persistence-type-sha256-83f3970d8f3294e79da8e7119e665031031befb9d7cfcac16c2f7448a75d45ef"></a>
+
+<a id="persistence-type-contextfoldpreparedchunk"></a>
+
+<a id="persistence-type-packagescompactioncontext-enginesrceventstscontextfoldpreparedchunk"></a>
+
+### `ContextFoldPreparedChunk`
+
+SHA-256: `83f3970d8f3294e79da8e7119e665031031befb9d7cfcac16c2f7448a75d45ef`
+
+来源：[`packages/compaction/context-engine/src/events.ts:42`](../packages/compaction/context-engine/src/events.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `deterministic` | 可选 | [`{ id, title, tokens }`](#persistence-type-sha256-4ee7e97effbfd416b56c042b57b4bc8549b7f3bc8106ae28c6aed3521095f27d) |
+| `fromSeq` | 必需 | `number` |
+| `index` | 必需 | `number` |
+| `keeper` | 可选 | [`KeeperOutput`](#persistence-type-sha256-bedb76e1f80de78a4ea37966acbe21a30c2c0bd6fd5854cb4c0f8d7b40f89675) |
+| `seqs` | 必需 | [`number[]`](#persistence-type-sha256-5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78) |
+| `toSeq` | 必需 | `number` |
+| `tokens` | 必需 | `number` |
+
+<a id="persistence-type-sha256-59466ef69a37f423834a4f0fa2c3dff53e616757a5c6c60a78634bee9b5dc93d"></a>
+
+### `ContextFoldPreparedChunk[]`
+
+SHA-256: `59466ef69a37f423834a4f0fa2c3dff53e616757a5c6c60a78634bee9b5dc93d`
+
+[`ContextFoldPreparedChunk`](#persistence-type-sha256-83f3970d8f3294e79da8e7119e665031031befb9d7cfcac16c2f7448a75d45ef) 的数组。
+
+<a id="persistence-type-sha256-17bb78ec1607d9e96915da6f9eef5c19f2251a2579c4e2d5b1e6ff3383a0a97c"></a>
+
+<a id="persistence-type-contextfoldpreparedeventdata"></a>
+
+<a id="persistence-type-packagescompactioncontext-enginesrceventstscontextfoldpreparedeventdata"></a>
+
+### `ContextFoldPreparedEventData`
+
+SHA-256: `17bb78ec1607d9e96915da6f9eef5c19f2251a2579c4e2d5b1e6ff3383a0a97c`
+
+来源：[`packages/compaction/context-engine/src/events.ts:59`](../packages/compaction/context-engine/src/events.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `attempt` | 必需 | `number` |
+| `chunks` | 必需 | [`ContextFoldPreparedChunk[]`](#persistence-type-sha256-59466ef69a37f423834a4f0fa2c3dff53e616757a5c6c60a78634bee9b5dc93d) |
+| `deterministic` | 必需 | `boolean` |
+| `hard` | 必需 | `number` |
+| `preparedAt` | 必需 | `number` |
+| `soft` | 必需 | `number` |
+| `span` | 必需 | [`ContextFoldPreparedSpan`](#persistence-type-sha256-8845f6c24ce1c21d9f6c1817e3da92b44e087605600447a9ee525ba811ae8ab4) |
+| `target` | 必需 | `number` |
+| `trigger` | 必需 | [`ContextFoldTrigger`](#persistence-type-sha256-34d7c940aac800fb3fbb8be092196f92b5193f3b13d7b75d33ad0944d4226426) |
+| `window` | 必需 | `number` |
+
+<a id="persistence-type-sha256-8845f6c24ce1c21d9f6c1817e3da92b44e087605600447a9ee525ba811ae8ab4"></a>
+
+<a id="persistence-type-contextfoldpreparedspan"></a>
+
+<a id="persistence-type-packagescompactioncontext-enginesrceventstscontextfoldpreparedspan"></a>
+
+### `ContextFoldPreparedSpan`
+
+SHA-256: `8845f6c24ce1c21d9f6c1817e3da92b44e087605600447a9ee525ba811ae8ab4`
+
+来源：[`packages/compaction/context-engine/src/events.ts:31`](../packages/compaction/context-engine/src/events.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `fromSeq` | 必需 | `number` |
+| `fromTurn` | 必需 | `number` |
+| `rawTokens` | 必需 | `number` |
+| `seqs` | 必需 | [`number[]`](#persistence-type-sha256-5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78) |
+| `toSeq` | 必需 | `number` |
+| `toTurn` | 必需 | `number` |
+| `turns` | 必需 | [`ContextFoldPreparedTurn[]`](#persistence-type-sha256-d733d953cf113010fda5cf5cf06f06b1cb50954143f6a1058aade3ec6bc341c5) |
+
+<a id="persistence-type-sha256-6a1f4c83e65c47221650fafdf9bc8dc3bc62cbfb7ed3e9158f9ec9a7dded623c"></a>
+
+<a id="persistence-type-contextfoldpreparedturn"></a>
+
+<a id="persistence-type-packagescompactioncontext-enginesrceventstscontextfoldpreparedturn"></a>
+
+### `ContextFoldPreparedTurn`
+
+SHA-256: `6a1f4c83e65c47221650fafdf9bc8dc3bc62cbfb7ed3e9158f9ec9a7dded623c`
+
+来源：[`packages/compaction/context-engine/src/events.ts:24`](../packages/compaction/context-engine/src/events.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `seqs` | 必需 | [`number[]`](#persistence-type-sha256-5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78) |
+| `tokens` | 必需 | `number` |
+| `turn` | 必需 | `number` |
+
+<a id="persistence-type-sha256-d733d953cf113010fda5cf5cf06f06b1cb50954143f6a1058aade3ec6bc341c5"></a>
+
+### `ContextFoldPreparedTurn[]`
+
+SHA-256: `d733d953cf113010fda5cf5cf06f06b1cb50954143f6a1058aade3ec6bc341c5`
+
+[`ContextFoldPreparedTurn`](#persistence-type-sha256-6a1f4c83e65c47221650fafdf9bc8dc3bc62cbfb7ed3e9158f9ec9a7dded623c) 的数组。
+
+<a id="persistence-type-sha256-34d7c940aac800fb3fbb8be092196f92b5193f3b13d7b75d33ad0944d4226426"></a>
+
+<a id="persistence-type-contextfoldtrigger"></a>
+
+<a id="persistence-type-packagescompactioncontext-enginesrceventstscontextfoldtrigger"></a>
+
+### `ContextFoldTrigger`
+
+SHA-256: `34d7c940aac800fb3fbb8be092196f92b5193f3b13d7b75d33ad0944d4226426`
+
+来源：[`packages/compaction/context-engine/src/events.ts:15`](../packages/compaction/context-engine/src/events.ts)
+
+以下类型之一：
+
+- `"hard"`
+- `"holdTimeout"`
+- `"manual"`
+- `"modelSwitch"`
+- `"overflow"`
+- `"soft"`
+
 <a id="persistence-type-sha256-893abc7614fb9d6aee70be301268ec959a0781a7cea3e35c0cd0261963f3664a"></a>
 
 <a id="persistence-type-contextkeeperblockeventdata"></a>
@@ -5166,6 +5337,214 @@ SHA-256: `6d5762470a60b764dfee1798e8f56d9b220d2ab1b83bdef42e67c7d292088820`
 | `supersededBy` | 可选 | `string` |
 | `version` | 必需 | `number` |
 
+<a id="persistence-type-sha256-18a898a7c820065e2c56afac892687f7ad7111af329cd844622d5f32d1a081ea"></a>
+
+<a id="persistence-type-keeperchange"></a>
+
+<a id="persistence-type-packagescompactioncontext-enginesrckeeper-schematskeeperchange"></a>
+
+### `KeeperChange`
+
+SHA-256: `18a898a7c820065e2c56afac892687f7ad7111af329cd844622d5f32d1a081ea`
+
+来源：[`packages/compaction/context-engine/src/keeper-schema.ts:32`](../packages/compaction/context-engine/src/keeper-schema.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `commit` | 可选 | `string` |
+| `files` | 必需 | [`string[]`](#persistence-type-sha256-93c33d9687613293f8c95d46c4d922fe9ceae83b84c384beff5c3315abe005f2) |
+| `seqs` | 必需 | [`number[]`](#persistence-type-sha256-5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78) |
+| `tests` | 可选 | `string` |
+| `what` | 必需 | `string` |
+| `why` | 必需 | `string` |
+
+<a id="persistence-type-sha256-2983f13ffff92011c35033c995fec0893b0f10e7cc02a6d78282e1e2cb063db5"></a>
+
+### `KeeperChange[]`
+
+SHA-256: `2983f13ffff92011c35033c995fec0893b0f10e7cc02a6d78282e1e2cb063db5`
+
+[`KeeperChange`](#persistence-type-sha256-18a898a7c820065e2c56afac892687f7ad7111af329cd844622d5f32d1a081ea) 的数组。
+
+<a id="persistence-type-sha256-91a5efe236aefafd81ed3f143bcc44087dab6e735f7e153c8dd84362a60a6116"></a>
+
+<a id="persistence-type-keeperdecision"></a>
+
+<a id="persistence-type-packagescompactioncontext-enginesrckeeper-schematskeeperdecision"></a>
+
+### `KeeperDecision`
+
+SHA-256: `91a5efe236aefafd81ed3f143bcc44087dab6e735f7e153c8dd84362a60a6116`
+
+来源：[`packages/compaction/context-engine/src/keeper-schema.ts:23`](../packages/compaction/context-engine/src/keeper-schema.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `rejected` | 必需 | [`string[]`](#persistence-type-sha256-93c33d9687613293f8c95d46c4d922fe9ceae83b84c384beff5c3315abe005f2) |
+| `seqs` | 必需 | [`number[]`](#persistence-type-sha256-5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78) |
+| `supersedes` | 可选 | `string` |
+| `what` | 必需 | `string` |
+| `why` | 必需 | `string` |
+
+<a id="persistence-type-sha256-f5a396a88da31ad2dc5d714562cde3df70c4365a2e848bf47d8739ccbc04feeb"></a>
+
+### `KeeperDecision[]`
+
+SHA-256: `f5a396a88da31ad2dc5d714562cde3df70c4365a2e848bf47d8739ccbc04feeb`
+
+[`KeeperDecision`](#persistence-type-sha256-91a5efe236aefafd81ed3f143bcc44087dab6e735f7e153c8dd84362a60a6116) 的数组。
+
+<a id="persistence-type-sha256-74c38ce3ec498a83d0f0e0c1f3fdecb01361f7477bc9c12651f35701832c6604"></a>
+
+<a id="persistence-type-keeperdirective"></a>
+
+<a id="persistence-type-packagescompactioncontext-enginesrckeeper-schematskeeperdirective"></a>
+
+### `KeeperDirective`
+
+SHA-256: `74c38ce3ec498a83d0f0e0c1f3fdecb01361f7477bc9c12651f35701832c6604`
+
+来源：[`packages/compaction/context-engine/src/keeper-schema.ts:16`](../packages/compaction/context-engine/src/keeper-schema.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `quote` | 必需 | `string` |
+| `seq` | 必需 | `number` |
+| `status` | 必需 | [`KeeperDirectiveStatus`](#persistence-type-sha256-e38d56629c516227ec9aef7ec12fc5ac5b66d07adbb51a382a5b6c14d037bb21) |
+
+<a id="persistence-type-sha256-e38d56629c516227ec9aef7ec12fc5ac5b66d07adbb51a382a5b6c14d037bb21"></a>
+
+<a id="persistence-type-keeperdirectivestatus"></a>
+
+<a id="persistence-type-ledgerstatus"></a>
+
+<a id="persistence-type-packagescompactioncontext-enginesrckeeper-schematskeeperdirectivestatus"></a>
+
+<a id="persistence-type-packagescontextcontext-storesrctypestsledgerstatus"></a>
+
+### `KeeperDirectiveStatus`
+
+SHA-256: `e38d56629c516227ec9aef7ec12fc5ac5b66d07adbb51a382a5b6c14d037bb21`
+
+来源：[`packages/compaction/context-engine/src/keeper-schema.ts:13`](../packages/compaction/context-engine/src/keeper-schema.ts) · [`packages/context/context-store/src/types.ts:23`](../packages/context/context-store/src/types.ts)
+
+以下类型之一：
+
+- `"active"`
+- `"done"`
+- `"superseded"`
+
+<a id="persistence-type-sha256-33c25b554fa35754cf4c491e31aaf509a043a0be50157f537a23d47d43bac0a4"></a>
+
+### `KeeperDirective[]`
+
+SHA-256: `33c25b554fa35754cf4c491e31aaf509a043a0be50157f537a23d47d43bac0a4`
+
+[`KeeperDirective`](#persistence-type-sha256-74c38ce3ec498a83d0f0e0c1f3fdecb01361f7477bc9c12651f35701832c6604) 的数组。
+
+<a id="persistence-type-sha256-b1b858be92c7e63bd217e22f507d53b071569cb63a64e96b29a4bfcf65d1c9ef"></a>
+
+<a id="persistence-type-keeperfix"></a>
+
+<a id="persistence-type-packagescompactioncontext-enginesrckeeper-schematskeeperfix"></a>
+
+### `KeeperFix`
+
+SHA-256: `b1b858be92c7e63bd217e22f507d53b071569cb63a64e96b29a4bfcf65d1c9ef`
+
+来源：[`packages/compaction/context-engine/src/keeper-schema.ts:42`](../packages/compaction/context-engine/src/keeper-schema.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `cause` | 必需 | `string` |
+| `error` | 必需 | `string` |
+| `fix` | 必需 | `string` |
+| `seqs` | 必需 | [`number[]`](#persistence-type-sha256-5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78) |
+
+<a id="persistence-type-sha256-c22883714f95e950bf6c68bdb9d636508719d02e85253437320497cb0ad5532c"></a>
+
+### `KeeperFix[]`
+
+SHA-256: `c22883714f95e950bf6c68bdb9d636508719d02e85253437320497cb0ad5532c`
+
+[`KeeperFix`](#persistence-type-sha256-b1b858be92c7e63bd217e22f507d53b071569cb63a64e96b29a4bfcf65d1c9ef) 的数组。
+
+<a id="persistence-type-sha256-2266e44ee32ac921b518b86541995111b5a07fe2c0983550541752e34cb38ee5"></a>
+
+<a id="persistence-type-keepermemorycandidate"></a>
+
+<a id="persistence-type-packagescompactioncontext-enginesrckeeper-schematskeepermemorycandidate"></a>
+
+### `KeeperMemoryCandidate`
+
+SHA-256: `2266e44ee32ac921b518b86541995111b5a07fe2c0983550541752e34cb38ee5`
+
+来源：[`packages/compaction/context-engine/src/keeper-schema.ts:56`](../packages/compaction/context-engine/src/keeper-schema.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `category` | 必需 | `string` |
+| `fact` | 必需 | `string` |
+| `seqs` | 必需 | [`number[]`](#persistence-type-sha256-5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78) |
+
+<a id="persistence-type-sha256-aede04c2a234ed41d7a98859c099f01a61a06b07a7f375730f8436dfa35c3086"></a>
+
+### `KeeperMemoryCandidate[]`
+
+SHA-256: `aede04c2a234ed41d7a98859c099f01a61a06b07a7f375730f8436dfa35c3086`
+
+[`KeeperMemoryCandidate`](#persistence-type-sha256-2266e44ee32ac921b518b86541995111b5a07fe2c0983550541752e34cb38ee5) 的数组。
+
+<a id="persistence-type-sha256-f4af8ec02cbef23eaf2e1db6dc2a11347f501b8cbcf6364d802a5aea71c1fdd0"></a>
+
+<a id="persistence-type-keeperopenitem"></a>
+
+<a id="persistence-type-packagescompactioncontext-enginesrckeeper-schematskeeperopenitem"></a>
+
+### `KeeperOpenItem`
+
+SHA-256: `f4af8ec02cbef23eaf2e1db6dc2a11347f501b8cbcf6364d802a5aea71c1fdd0`
+
+来源：[`packages/compaction/context-engine/src/keeper-schema.ts:50`](../packages/compaction/context-engine/src/keeper-schema.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `seqs` | 必需 | [`number[]`](#persistence-type-sha256-5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78) |
+| `what` | 必需 | `string` |
+
+<a id="persistence-type-sha256-bdca77f28ddeece2283774f400a292d82a1d23ec19bf0f09e8edde2f8d38a57f"></a>
+
+### `KeeperOpenItem[]`
+
+SHA-256: `bdca77f28ddeece2283774f400a292d82a1d23ec19bf0f09e8edde2f8d38a57f`
+
+[`KeeperOpenItem`](#persistence-type-sha256-f4af8ec02cbef23eaf2e1db6dc2a11347f501b8cbcf6364d802a5aea71c1fdd0) 的数组。
+
+<a id="persistence-type-sha256-bedb76e1f80de78a4ea37966acbe21a30c2c0bd6fd5854cb4c0f8d7b40f89675"></a>
+
+<a id="persistence-type-keeperoutput"></a>
+
+<a id="persistence-type-packagescompactioncontext-enginesrckeeper-schematskeeperoutput"></a>
+
+### `KeeperOutput`
+
+SHA-256: `bedb76e1f80de78a4ea37966acbe21a30c2c0bd6fd5854cb4c0f8d7b40f89675`
+
+来源：[`packages/compaction/context-engine/src/keeper-schema.ts:63`](../packages/compaction/context-engine/src/keeper-schema.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `changes` | 必需 | [`KeeperChange[]`](#persistence-type-sha256-2983f13ffff92011c35033c995fec0893b0f10e7cc02a6d78282e1e2cb063db5) |
+| `decisions` | 必需 | [`KeeperDecision[]`](#persistence-type-sha256-f5a396a88da31ad2dc5d714562cde3df70c4365a2e848bf47d8739ccbc04feeb) |
+| `fixes` | 必需 | [`KeeperFix[]`](#persistence-type-sha256-c22883714f95e950bf6c68bdb9d636508719d02e85253437320497cb0ad5532c) |
+| `memoryCandidates` | 必需 | [`KeeperMemoryCandidate[]`](#persistence-type-sha256-aede04c2a234ed41d7a98859c099f01a61a06b07a7f375730f8436dfa35c3086) |
+| `openItems` | 必需 | [`KeeperOpenItem[]`](#persistence-type-sha256-bdca77f28ddeece2283774f400a292d82a1d23ec19bf0f09e8edde2f8d38a57f) |
+| `period` | 必需 | [`{ fromSeq, toSeq }`](#persistence-type-sha256-0a990549f4498e072836d31cee6eb0e22c7d27e075ac1c8a1a9bff18e55a9b1a) |
+| `summary` | 必需 | [`string[]`](#persistence-type-sha256-93c33d9687613293f8c95d46c4d922fe9ceae83b84c384beff5c3315abe005f2) |
+| `title` | 必需 | `string` |
+| `userDirectives` | 必需 | [`KeeperDirective[]`](#persistence-type-sha256-33c25b554fa35754cf4c491e31aaf509a043a0be50157f537a23d47d43bac0a4) |
+| `vision` | 必需 | [`string[]`](#persistence-type-sha256-93c33d9687613293f8c95d46c4d922fe9ceae83b84c384beff5c3315abe005f2) |
+
 <a id="persistence-type-sha256-b2c50aa42a4e3e52c711c7ffa3925b31b8f4ed71fbcfb78a750a5228cfbe6b59"></a>
 
 <a id="persistence-type-ledgerentry"></a>
@@ -5189,7 +5568,7 @@ SHA-256: `b2c50aa42a4e3e52c711c7ffa3925b31b8f4ed71fbcfb78a750a5228cfbe6b59`
 | `seqs` | 必需 | [`number[]`](#persistence-type-sha256-5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78) |
 | `sessionId` | 必需 | `string` |
 | `source` | 必需 | [`LedgerSource`](#persistence-type-sha256-02a8511045a7d6e6cd085c699e38dcc117fb3decadf6c96623188f4d24d10f49) |
-| `status` | 必需 | [`LedgerStatus`](#persistence-type-sha256-e38d56629c516227ec9aef7ec12fc5ac5b66d07adbb51a382a5b6c14d037bb21) |
+| `status` | 必需 | [`KeeperDirectiveStatus`](#persistence-type-sha256-e38d56629c516227ec9aef7ec12fc5ac5b66d07adbb51a382a5b6c14d037bb21) |
 | `subject` | 可选 | `string` |
 | `supersededBy` | 可选 | `string` |
 | `supersedes` | 必需 | [`string[]`](#persistence-type-sha256-93c33d9687613293f8c95d46c4d922fe9ceae83b84c384beff5c3315abe005f2) |
@@ -5234,24 +5613,6 @@ SHA-256: `02a8511045a7d6e6cd085c699e38dcc117fb3decadf6c96623188f4d24d10f49`
 - `"keeper"`
 - `"recorder"`
 - `"user"`
-
-<a id="persistence-type-sha256-e38d56629c516227ec9aef7ec12fc5ac5b66d07adbb51a382a5b6c14d037bb21"></a>
-
-<a id="persistence-type-ledgerstatus"></a>
-
-<a id="persistence-type-packagescontextcontext-storesrctypestsledgerstatus"></a>
-
-### `LedgerStatus`
-
-SHA-256: `e38d56629c516227ec9aef7ec12fc5ac5b66d07adbb51a382a5b6c14d037bb21`
-
-来源：[`packages/context/context-store/src/types.ts:23`](../packages/context/context-store/src/types.ts)
-
-以下类型之一：
-
-- `"active"`
-- `"done"`
-- `"superseded"`
 
 <a id="persistence-type-sha256-3fdf9582c3b5597df104d32d97dab6c6ee3a93794f3034ec6ada6272404ea27f"></a>
 
@@ -8197,6 +8558,19 @@ SHA-256: `8af8bfcf9bdddb48726f84a1ed209e6b2ed426ec66b2456ca72ba07375168ef3`
 | `failure` | 必需 | [`LlmFailure`](#persistence-type-sha256-27a176a76e378a702039d0483c49dcbcf10c0a2fb711cd5ae44f7f5151c032d5) |
 | `kind` | 必需 | `"error"` |
 
+<a id="persistence-type-sha256-0a990549f4498e072836d31cee6eb0e22c7d27e075ac1c8a1a9bff18e55a9b1a"></a>
+
+### `{ fromSeq, toSeq }`
+
+SHA-256: `0a990549f4498e072836d31cee6eb0e22c7d27e075ac1c8a1a9bff18e55a9b1a`
+
+来源：[`packages/compaction/context-engine/src/keeper-schema.ts:65`](../packages/compaction/context-engine/src/keeper-schema.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `fromSeq` | 必需 | `number` |
+| `toSeq` | 必需 | `number` |
+
 <a id="persistence-type-sha256-ad0c38a0adb82a94c925456df41586d9b5f9202fca18593eae2213d4445b4585"></a>
 
 ### `{ header, reason, startsSeries? }`
@@ -8251,6 +8625,20 @@ SHA-256: `157e79e022e01ed28ad0e5755dc8cec5a04ef7d5d36f8079c8229be3ad2a30ca`
 |---|---|---|
 | `id` | 必需 | `string` |
 | `outcome` | 必需 | [`ApprovalOutcome`](#persistence-type-sha256-ea5a3b4ba34341ea446ff7775695b859ab3b3f73b966da751b37819062afa658) |
+
+<a id="persistence-type-sha256-4ee7e97effbfd416b56c042b57b4bc8549b7f3bc8106ae28c6aed3521095f27d"></a>
+
+### `{ id, title, tokens }`
+
+SHA-256: `4ee7e97effbfd416b56c042b57b4bc8549b7f3bc8106ae28c6aed3521095f27d`
+
+来源：[`packages/compaction/context-engine/src/events.ts:51`](../packages/compaction/context-engine/src/events.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `id` | 必需 | `string` |
+| `title` | 必需 | `string` |
+| `tokens` | 必需 | `number` |
 
 <a id="persistence-type-sha256-0b52320a463f07ca06dba6e2018902a09d76e683a64878305aefda0d0abb70aa"></a>
 
@@ -9933,6 +10321,18 @@ SHA-256: `11f70b595aa76897fc4e25a352bfa718c659f44b799e5aa14e84e5a38fe72912`
 | `policy` | 必需 | [`ApprovalPolicy`](#persistence-type-sha256-05d2ae1e0c7f8770f83f9a09047afb39a335d8ac986df3193659aa1e581472cf) |
 | `source` | 可选 | `"delegation"` |
 
+<a id="persistence-type-sha256-09912b586ac632a9fa839086a2230a713e3897a283ee32693d02182e30cfa800"></a>
+
+### `{ prepared }`
+
+SHA-256: `09912b586ac632a9fa839086a2230a713e3897a283ee32693d02182e30cfa800`
+
+来源：[`packages/compaction/context-engine/src/events.ts:79`](../packages/compaction/context-engine/src/events.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `prepared` | 必需 | [`ContextFoldPreparedEventData`](#persistence-type-sha256-17bb78ec1607d9e96915da6f9eef5c19f2251a2579c4e2d5b1e6ff3383a0a97c) |
+
 <a id="persistence-type-sha256-8a9c990773f798eac10ca8878e6bcc531ee080bc589cac956730e462cc6a09ad"></a>
 
 ### `{ preset }`
@@ -10406,6 +10806,22 @@ SHA-256: `b26752f48d26a0074072220f073298591cac883766ea0ea1d7b1fc95df7af0fd`
 | `seq` | 必需 | `number` |
 | `time` | 必需 | `number` |
 | `type` | 必需 | `"context/digest"` |
+
+<a id="persistence-type-sha256-6a05e950b19fdac1dd6ac1a8c9484128f4713338117fa3f29c95854f0c881e02"></a>
+
+<a id="persistence-type-eventcontextfold-prepared"></a>
+
+### `{ type: "context/fold-prepared" }`
+
+SHA-256: `6a05e950b19fdac1dd6ac1a8c9484128f4713338117fa3f29c95854f0c881e02`
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `data` | 必需 | [`{ prepared }`](#persistence-type-sha256-09912b586ac632a9fa839086a2230a713e3897a283ee32693d02182e30cfa800) |
+| `ignorable` | 可选 | `true` |
+| `seq` | 必需 | `number` |
+| `time` | 必需 | `number` |
+| `type` | 必需 | `"context/fold-prepared"` |
 
 <a id="persistence-type-sha256-5e3e3698744b8dc1a2fb631b507be822fd848f9915e9506dd93c85084b4a1f57"></a>
 
