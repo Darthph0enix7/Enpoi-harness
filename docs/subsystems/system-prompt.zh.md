@@ -207,14 +207,9 @@ variable(name: string, provider: (context: AssembleContext) => string | undefine
 refreshContext(assembly: PromptAssembly, context: AssembleContext = {}): PromptAssembly
 
 /**
- * Assemble global and scoped providers, detach tool parameters, apply
- * canonical ordering, then run the presentation waterfall. Scoped variables
- * shadow globals; section IDs have one effective owner. The waterfall's text is authoritative except
- * that an effective complete section is restored afterwards as the sole
- * prompt section; tool declarations stay provider-owned. Section text and
- * lifecycle are fixed here; `systemUpdates()` compares them with committed state later.
- * @param context - the optional scope, step tool set, and plugin-defined assembly fields.
- * @returns the post-waterfall presentation and the system updates for the supplied Session.
+ * Assemble the current prompt for one step.
+ * @param context - assembly scope, session and this step's tools.
+ * @returns the assembled prompt and its section metadata.
  */
 async assemble(context: AssembleContext = {}): Promise<PromptAssembly>
 ```

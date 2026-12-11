@@ -373,6 +373,80 @@ type SessionQueryErrorCode =
 
 Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — the language sides differ only in locale-specific paired document paths. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.zh.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
 
+<a id="ctxembedder--embedderservice"></a>
+
+### `ctx.embedder` — `EmbedderService`
+
+Host embedding service, registered as `ctx.embedder`.
+
+```ts cordis-catalog
+/**
+ * Shipped catalog with the user's entries applied.
+ * @returns the active model catalog.
+ */
+catalog(): ModelManifest[]
+
+/**
+ * Root directory holding model version directories.
+ * @returns the absolute embeddings root.
+ */
+root(): string
+
+/**
+ * Probe hardware and resolve the tier without downloading or spawning.
+ * @returns the hardware facts, resolved decision and active catalog.
+ */
+async resolve(): Promise<EmbedderPreparation>
+
+/**
+ * Ensure the chosen model's files exist (downloading when allowed).
+ * @returns the prepared decision, with the download result when one ran.
+ */
+async prepare(): Promise<EmbedderPreparation>
+
+/**
+ * Optional embedding call: never throws, never waits past the request timeout.
+ * @param texts - chunk texts to embed.
+ * @param kind - query-side or document-side prompt template.
+ * @returns quantized vectors, or `undefined` when the embedder is unavailable.
+ */
+async embedOptional(texts: readonly string[], kind: EmbedKind = 'doc'): Promise<Int8Vector[] | undefined>
+
+/**
+ * Embedding call that surfaces failures to a caller that opted in.
+ * @param texts - chunk texts to embed.
+ * @param kind - query-side or document-side prompt template.
+ * @returns quantized vectors in input order.
+ */
+async embed(texts: readonly string[], kind: EmbedKind = 'doc'): Promise<Int8Vector[]>
+
+/** Warm the sidecar without an embedding request. */
+async warmup(): Promise<void>
+
+/**
+ * Mark background indexing so the CPU watchdog stays quiet.
+ * @param indexing - whether a bulk indexing pass is running.
+ */
+setIndexing(indexing: boolean): void
+
+/** Kill the child now; the next request reloads it. */
+unload(): void
+
+/**
+ * Status for Context Insights and diagnostics.
+ * @returns the current lifecycle state and model facts.
+ */
+status(): EmbedderStatus
+
+/** Drop the resolved choice and the child (settings changed). */
+reload(): void
+
+/** Release the child on service disposal. */
+dispose(): void
+```
+
+Source: [`packages/context/embedder/src/index.ts`](../../packages/context/embedder/src/index.ts)
+
 <a id="ctxsessionquery--sessionqueryengine-abstract-seam"></a>
 
 ### `ctx.sessionQuery` — `SessionQueryEngine` (abstract seam)
