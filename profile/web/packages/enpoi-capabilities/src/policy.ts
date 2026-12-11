@@ -250,6 +250,7 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   todo_write: 'allow',
   run_code: 'allow',
   memory_search: 'allow', memory_save: 'allow', memory_rescind: 'allow', memory_confirm: 'allow',
+  ctx_search: 'allow', ctx_expand: 'allow',
   oracle_review: 'allow', request_evidence: 'allow',
   roundtable: 'allow', chorus: 'allow', subagent: 'allow', task: 'allow',
   job_output: 'allow', job_list: 'allow', job_kill: 'ask',
