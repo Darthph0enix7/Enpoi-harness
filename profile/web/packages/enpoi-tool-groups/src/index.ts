@@ -170,6 +170,15 @@ interface AgentState {
   readonly agent: Agent
   /** Applied attached group ids, or `null` when the filter is failing open. */
   applied: readonly string[] | null
+  /**
+   * Group ids whose schemas are still PRESENTED this epoch. A detach is durable
+   * immediately (calls are refused) but its schemas leave the array only at the
+   * next compaction cut: removing them mid-epoch would rewrite the cached
+   * `tools[]` prefix.
+   */
+  presented: readonly string[]
+  /** Set by a compaction cut; the next ensure rebuilds `presented` compactly. */
+  rebuildPending: boolean
   /** The one live deny restriction, when installed. */
   restriction: (() => void) | undefined
 }
@@ -392,9 +401,19 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
     }
     if (effective === null) {
       state.applied = null
+      state.presented = []
+      state.rebuildPending = false
       return
     }
-    const deny = denyNames(groups, new Set(effective))
+    // Attach appends; detach keeps the schemas presented until the epoch cut.
+    // `rebuildPending` (set by `compaction/end`) is the one place the set
+    // shrinks, so a detached family cannot shrink `tools[]` mid-epoch.
+    const presented = state.rebuildPending
+      ? effective
+      : [...new Set([...state.presented, ...effective])]
+    state.rebuildPending = false
+    state.presented = presented
+    const deny = denyNames(groups, new Set(presented))
     if (deny.length === 0) {
       state.applied = effective
       return
@@ -422,7 +441,7 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
     if (typeof id !== 'string' || id.length === 0) return undefined
     let state = states.get(id)
     if (state === undefined) {
-      state = { agent, applied: null, restriction: undefined }
+      state = { agent, applied: null, presented: [], rebuildPending: false, restriction: undefined }
       states.set(id, state)
     }
     const groups = catalog()
@@ -757,6 +776,12 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
       if (durable.has(group.id) && !callable.has(group.id)) {
         return `tool "${exec.name}" belongs to tool group "${group.id}", which was attached this turn and is NOT callable yet. End your turn now — it becomes available from the next turn; do not retry it in this turn.`
       }
+      if (!durable.has(group.id) && state.presented.includes(group.id)) {
+        // Detached this epoch: the schema is still presented (append-only
+        // tools[]), so the call must be refused explicitly instead of reading
+        // as an unknown tool.
+        return `tool group "${group.id}" is detached; its tool "${exec.name}" is still listed until the next compaction but is not callable. Re-attach with tool_groups (action "attach", group "${group.id}").`
+      }
       if (!durable.has(group.id)) {
         return `tool "${exec.name}" belongs to tool group "${group.id}", which is not attached. Call tool_groups with action "attach" and group "${group.id}" first; its tools become callable from the next turn.`
       }
@@ -782,6 +807,19 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
   }, { prepend: true })
 
   ctx.on('session/event', (session: Session, event: SessionEvent) => {
+    // A compaction (or fold) cut is the epoch boundary the append-only tool
+    // order resets at: detached families finally leave `tools[]` here, and
+    // newly attached ones keep their appended position. Rebuild before the
+    // next assembly so the first post-cut request already carries the compact
+    // list.
+    if ((event.type as string) === 'compaction/end') {
+      const state = states.get(session.id)
+      if (state !== undefined) {
+        state.rebuildPending = true
+        safeEnsure(state.agent)
+      }
+      return
+    }
     if (event.type === 'turn/end') {
       const state = states.get(session.id)
       if (state !== undefined) safeEnsure(state.agent)

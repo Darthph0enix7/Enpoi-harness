@@ -20643,9 +20643,14 @@ function mount(ctx, config2, seams) {
     }
     if (effective === null) {
       state.applied = null;
+      state.presented = [];
+      state.rebuildPending = false;
       return;
     }
-    const deny = denyNames(groups, new Set(effective));
+    const presented = state.rebuildPending ? effective : [.../* @__PURE__ */ new Set([...state.presented, ...effective])];
+    state.rebuildPending = false;
+    state.presented = presented;
+    const deny = denyNames(groups, new Set(presented));
     if (deny.length === 0) {
       state.applied = effective;
       return;
@@ -20669,7 +20674,7 @@ function mount(ctx, config2, seams) {
     if (typeof id !== "string" || id.length === 0) return void 0;
     let state = states.get(id);
     if (state === void 0) {
-      state = { agent, applied: null, restriction: void 0 };
+      state = { agent, applied: null, presented: [], rebuildPending: false, restriction: void 0 };
       states.set(id, state);
     }
     const groups = catalog();
@@ -20931,6 +20936,9 @@ function mount(ctx, config2, seams) {
       if (durable.has(group.id) && !callable.has(group.id)) {
         return `tool "${exec.name}" belongs to tool group "${group.id}", which was attached this turn and is NOT callable yet. End your turn now \u2014 it becomes available from the next turn; do not retry it in this turn.`;
       }
+      if (!durable.has(group.id) && state.presented.includes(group.id)) {
+        return `tool group "${group.id}" is detached; its tool "${exec.name}" is still listed until the next compaction but is not callable. Re-attach with tool_groups (action "attach", group "${group.id}").`;
+      }
       if (!durable.has(group.id)) {
         return `tool "${exec.name}" belongs to tool group "${group.id}", which is not attached. Call tool_groups with action "attach" and group "${group.id}" first; its tools become callable from the next turn.`;
       }
@@ -20947,6 +20955,14 @@ function mount(ctx, config2, seams) {
     return decision === void 0 ? next() : Promise.resolve(decision);
   }, { prepend: true });
   ctx.on("session/event", (session, event) => {
+    if (event.type === "compaction/end") {
+      const state = states.get(session.id);
+      if (state !== void 0) {
+        state.rebuildPending = true;
+        safeEnsure(state.agent);
+      }
+      return;
+    }
     if (event.type === "turn/end") {
       const state = states.get(session.id);
       if (state !== void 0) safeEnsure(state.agent);

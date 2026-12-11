@@ -725,11 +725,15 @@ describe('tool_groups plugin', () => {
     ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn: 1 } })
     expect(installer.live()?.sort()).toEqual([...DEBUG, ...CREATOR, ...CONNECTIONS].sort())
 
-    // Detaching the attached peer group restores all three base denies.
+    // Detaching the attached peer group is durable at the boundary but the
+    // schemas stay presented (append-only `tools[]`) until the compaction cut.
     const detached = await tool.execute({ action: 'detach', group: 'peer' }, EXEC(agent))
     expect(detached.ok).toBe(true)
     expect(detached.attached).toEqual([])
     ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn: 2 } })
+    expect(installer.live()?.sort()).toEqual([...DEBUG, ...CREATOR, ...CONNECTIONS].sort())
+    // The compaction cut rebuilds the set compactly and restores the base deny.
+    ctx.fire('session/event', agent.session, { type: 'compaction/end', data: { compactionId: 'c1' } })
     expect(installer.live()?.sort()).toEqual(ON_DEMAND.slice().sort())
   })
 
@@ -765,10 +769,15 @@ describe('tool_groups plugin', () => {
     // Detach is likewise next-turn: the guard refuses immediately and the
     // attached group's members return to the deny set after the boundary.
     await tool.execute({ action: 'detach', group: 'peer' }, EXEC(agent))
-    expect((await run('peer_sessions')).reason).toContain('not attached')
     ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn: 2 } })
+    // Detached and still presented: the call is refused with the re-attach
+    // hint, and the schema only leaves at the compaction cut.
+    expect(installer.live()).not.toContain('peer_sessions')
+    const refused = await run('peer_sessions')
+    expect(refused.kind).toBe('deny')
+    expect(refused.reason).toContain('detached;')
+    ctx.fire('session/event', agent.session, { type: 'compaction/end', data: { compactionId: 'c1' } })
     expect(installer.live()).toContain('peer_sessions')
-    expect((await run('peer_sessions')).kind).toBe('deny')
   })
 
   it('removes the restriction entirely when every on-demand group is attached', async () => {
@@ -864,7 +873,10 @@ describe('tool_groups plugin', () => {
     const detached = await tool.execute({ action: 'detach', group: 'creator' }, EXEC(agent))
     expect(detached.ok).toBe(true)
     ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn: 1 } })
-    // Detached: the authoring trio returns to the deny set; peers/debug stay denied.
+    // Detached but still presented this epoch: the authoring trio stays out of
+    // the deny set until the compaction cut rebuilds it.
+    expect(installer.live()?.sort()).toEqual([...PEER, ...DEBUG].sort())
+    ctx.fire('session/event', agent.session, { type: 'compaction/end', data: { compactionId: 'c1' } })
     expect(installer.live()?.sort()).toEqual([...PEER, ...DEBUG, ...CREATOR].sort())
 
     const attached = await tool.execute({ action: 'attach', group: 'creator' }, EXEC(agent))
@@ -1001,6 +1013,9 @@ describe('tool_groups plugin', () => {
     const detached = await tool.execute({ action: 'detach', group: 'house' }, EXEC(agent))
     expect(detached.ok).toBe(true)
     ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn: 2 } })
+    // Still presented until the compaction cut, then it returns to the deny set.
+    expect(installer.live()).not.toContain('house_tool')
+    ctx.fire('session/event', agent.session, { type: 'compaction/end', data: { compactionId: 'c1' } })
     expect(installer.live()).toContain('house_tool')
   })
 
