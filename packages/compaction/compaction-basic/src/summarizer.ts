@@ -104,6 +104,22 @@ export const SUMMARIZER_PRIVATE_REASONING_CODE = 'SUMMARIZER_PRIVATE_REASONING'
 /** Exact provider/model pair that receives one summarization request. */
 export type SummaryRoute = Pick<GenerateOptions, 'provider' | 'model'>
 
+/**
+ * Requested route of one completed summary, keyed by the result object. Kept
+ * out of `SummaryResult`'s enumerable shape so existing result consumers and
+ * deep-equality contracts stay unchanged; only telemetry reads it.
+ */
+const requestedSummaryRoutes = new WeakMap<SummaryResult, SummaryRoute>()
+
+/**
+ * Requested summarizer route for one result, when the call named one.
+ * @param result - result returned by `summarizeWithLlm`.
+ * @returns the requested provider/model, or undefined for a mechanical stub.
+ */
+export function requestedSummaryRoute(result: SummaryResult): SummaryRoute | undefined {
+  return requestedSummaryRoutes.get(result)
+}
+
 /** Tags wrapping the structured summary inside the landed checkpoint node. */
 const SUMMARY_OPEN_TAG = '<compacted-summary>'
 const SUMMARY_CLOSE_TAG = '</compacted-summary>'
@@ -276,7 +292,11 @@ export type SummaryResult = {
   summary: ContentBlock[]
   provider: string
   model: string
-  /** Route the engine asked for, before a group or stream listener rerouted it. */
+  /**
+   * Optional requested route supplied by a custom summarizer. The built-in
+   * `summarizeWithLlm` records this out of band so the returned shape stays
+   * unchanged; telemetry accepts either form.
+   */
   requestedProvider?: string
   requestedModel?: string
   maxTokens?: number
@@ -913,14 +933,12 @@ export async function summarizeWithLlm(
   if (!summary.some(block => block.text.trim().length > 0)) {
     throw new Error('summarization produced no text summary content')
   }
-  return {
+  const result: SummaryResult = {
     summary,
     rawOutput: dispatched.rawOutput,
     llmStreamCall: true,
     provider: dispatched.provider,
     model: dispatched.model,
-    requestedProvider: target.provider,
-    requestedModel: target.model,
     maxTokens: config.maxTokens,
     ...dispatched.usage === undefined ? {} : { usage: dispatched.usage },
     ...(replay.windowClipped ? { windowClipped: true } : {}),
@@ -928,6 +946,8 @@ export async function summarizeWithLlm(
       ? { conservativeWindowClip: true }
       : {}),
   }
+  requestedSummaryRoutes.set(result, { provider: target.provider, model: target.model })
+  return result
 }
 
 /**

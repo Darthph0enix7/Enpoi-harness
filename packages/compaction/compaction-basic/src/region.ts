@@ -27,10 +27,11 @@ import {
   frameMechanicalOmission,
   frameSummary,
   MECHANICAL_SUMMARY_TEXT,
+  requestedSummaryRoute,
   SummarizationReplayError,
   summarizationFailureCause,
 } from './summarizer.ts'
-import type { SummarizationFailure, SummarizationInput, SummaryResult } from './summarizer.ts'
+import type { SummarizationFailure, SummarizationInput, SummaryResult, SummaryRoute } from './summarizer.ts'
 import { projectSummarizationReplay, SummarizationReplayProjectionError } from './replay.ts'
 import { appendCompactionTelemetry, lastRequestCacheBefore } from './telemetry.ts'
 interface RegionDependencies {
@@ -105,6 +106,8 @@ interface PreparedCompaction extends SurfaceSelection {
 
 type SummarizedCompaction = PreparedCompaction & SummaryResult & {
   readonly checkpointMessage: UserMessage
+  /** Route the engine requested, when the summarizer call named one. */
+  readonly requestedRoute?: SummaryRoute
   /** Bounded cause recorded when a summarization failure forced the mechanical stub. */
   readonly summarizationFailure?: SummarizationFailure
   /** Prior mechanical summary records merged into this notice, cited on its replacement. */
@@ -598,12 +601,12 @@ export async function compactSurfaceRegion(
     answeredRoute = {
       provider: summarized.provider,
       model: summarized.model,
-      ...summarized.requestedProvider === undefined
+      ...summarized.requestedRoute === undefined
         ? {}
-        : { requestedProvider: summarized.requestedProvider },
-      ...summarized.requestedModel === undefined
-        ? {}
-        : { requestedModel: summarized.requestedModel },
+        : {
+          requestedProvider: summarized.requestedRoute.provider,
+          requestedModel: summarized.requestedRoute.model,
+        },
     }
     if (options.owner === null) signal?.throwIfAborted()
     assertStable(dependencies, session, summarized)
@@ -627,7 +630,10 @@ export async function compactSurfaceRegion(
       }
     }
   }
-  emitTelemetry()
+  // Telemetry is a successful-compaction record. A failed attempt already has
+  // its error-bearing `compaction/end` as the last durable marker; appending a
+  // telemetry tail there would change that contract.
+  if (failure === undefined && result !== undefined) emitTelemetry()
 
   if (closed && options.flush !== undefined) {
     try {
@@ -946,10 +952,17 @@ function frameSummarizedCompaction(
       `summary is not smaller than the shadowed content (${framedSummaryTokenCount} estimated framed tokens >= ${prepared.shadowedRouteTokenCount})`,
     )
   }
+  const recordedRoute = requestedSummaryRoute(summaryResult)
+  const requestedRoute = recordedRoute ?? (
+    summaryResult.requestedProvider === undefined || summaryResult.requestedModel === undefined
+      ? undefined
+      : { provider: summaryResult.requestedProvider, model: summaryResult.requestedModel }
+  )
   return {
     ...prepared,
     ...summaryResult,
     checkpointMessage,
+    ...requestedRoute === undefined ? {} : { requestedRoute },
   }
 }
 

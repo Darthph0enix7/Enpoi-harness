@@ -237,7 +237,7 @@ function detachedService(): { ctx: Context; compact: GatedCompactionEngine; flus
 }
 
 function compactEvents(session: Session): SessionEvent[] {
-  return session.snapshotEvents().filter(event => event.type.startsWith('compaction/'))
+  return session.snapshotEvents().filter(event => event.type.startsWith('compaction/') && event.type !== 'compaction/telemetry')
 }
 
 describe('compactNow through the real loop', () => {
@@ -650,7 +650,7 @@ describe('compactNow transaction and failure classification', () => {
     expect(causeOf(error).message).toBe('boundary rejected')
     vi.restoreAllMocks()
     expect(flushes()).toBe(0)
-    expect(session.snapshotEvents().findLast(event => event.type.startsWith('compaction/'))?.type)
+    expect(session.snapshotEvents().findLast(event => event.type.startsWith('compaction/') && event.type !== 'compaction/telemetry')?.type)
       .toBe('compaction/summary')
     expect(compactEvents(session).filter(event => event.type === 'compaction/start')).toHaveLength(1)
 

@@ -490,52 +490,34 @@ export class BasicCompactionEngine extends CompactionEngine {
   }
 
   /**
-   * Resolve the optional telemetry decision inputs for one trigger. Capacity
-   * resolution is best-effort; the record keeps whatever fields it could read.
+   * Resolve the optional telemetry decision inputs for one trigger. This is
+   * deliberately synchronous: telemetry must never add an await before the
+   * compaction/start marker or change transaction ordering.
    * @param header - routed request envelope the policy is priced against.
    * @param trigger - telemetry trigger class.
    * @param totalTokensBefore - measured prompt tokens before the cut.
-   * @param signal - cancellation signal for capacity resolution.
    * @param knownSpec - already-resolved pressure spec, when the caller has it.
    * @returns the telemetry plan for the transaction.
    */
-  private async telemetryPlan(
+  private telemetryPlan(
     header: EpochHeader | undefined,
     trigger: CompactionTelemetryTrigger,
     totalTokensBefore: number | undefined,
-    signal: AbortSignal,
     knownSpec?: ResolvedCompactSpec,
-  ): Promise<{
+  ): {
     trigger: CompactionTelemetryTrigger
     totalTokensBefore?: number
     contextWindow?: number
     thresholdTokens?: number
     retainTokens?: number
     policySource?: string
-  }> {
+  } {
     const settings = readCompactionSettings(this.ctx)
     const config = applySettingsOverrides(this.config, settings)
-    let policySource: string | undefined
-    let spec = knownSpec
-    if (header !== undefined) {
-      const target = header.config
-      policySource = classifyPolicySource(config, settings, target)
-      if (spec === undefined) {
-        try {
-          const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
-          const promptBudget = declaredPromptBudget(info)
-          if (promptBudget !== undefined) {
-            spec = resolveCompactSpec(
-              resolveTargetPolicy(config, target),
-              promptBudget,
-              reservedCompletionTokens(header, info.defaultMaxTokens),
-            )
-          }
-        } catch {
-          // Keep the partial plan: the trigger and measured total still matter.
-        }
-      }
-    }
+    const policySource = header === undefined
+      ? undefined
+      : classifyPolicySource(config, settings, header.config)
+    const spec = knownSpec
     return {
       trigger,
       ...totalTokensBefore === undefined ? {} : { totalTokensBefore },
@@ -1021,11 +1003,10 @@ export class BasicCompactionEngine extends CompactionEngine {
           this.ctx.get('toolResultPruner')?.pruneSession(agent.session)
         }
         const measurement = meter.measure(agent.session)
-        const telemetry = await this.telemetryPlan(
+        const telemetry = this.telemetryPlan(
           header,
           'overflow',
           measurement.totalTokens,
-          signal,
         )
         const range = selectCompactableRange(
           agent.session,
@@ -1117,11 +1098,10 @@ export class BasicCompactionEngine extends CompactionEngine {
       this.pressureCooldowns.delete(agent.session)
       return null
     }
-    const telemetry = await this.telemetryPlan(
+    const telemetry = this.telemetryPlan(
       header,
       requireBelowThreshold ? 'modelSwitch' : 'pressure',
       totalTokensBefore,
-      signal,
       spec,
     )
 
@@ -1482,11 +1462,10 @@ export class BasicCompactionEngine extends CompactionEngine {
             this.pinLeading(agent.session),
           )
           if (range === null) return null
-          const telemetry = await this.telemetryPlan(
+          const telemetry = this.telemetryPlan(
             agent.session.requestHeader(),
             'manual',
             measurement.totalTokens,
-            operationSignal,
           )
           return await compactSurfaceRegion(
             this.regionDependencies(),
