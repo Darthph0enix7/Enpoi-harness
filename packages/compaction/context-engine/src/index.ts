@@ -86,6 +86,17 @@ export type {
 } from './digest.ts'
 
 export {
+  planTailStub,
+  stubLine,
+} from './stub.ts'
+export type {
+  TailStubBudget,
+  TailStubEntry,
+  TailStubOptions,
+  TailStubPlan,
+} from './stub.ts'
+
+export {
   BudgetOverrideSchema,
   contextSettingsSchema,
   defaultContextSettings,

@@ -167,7 +167,11 @@ export function resolveBudget(input: ResolveBudgetInput): ResolvedBudget {
   ))
   const spillInline = Math.max(0, resolveAuto(
     override.spillInline ?? 'auto',
-    clamp(Math.round(soft * 0.02), 800, 8_000),
+    // D3 §4 M1: a single result spills at min(12.5k, soft·0.06). The corpus
+    // result-size distribution (p95 ≈ 1.5k, p99 ≈ 3.6k tokens) puts this curve
+    // between p99 and p99.9 per window; the old 2% curve spilled ~3× as many
+    // results, each a separate surface replace.
+    Math.round(Math.min(12_500, soft * 0.06)),
   ))
 
   return {

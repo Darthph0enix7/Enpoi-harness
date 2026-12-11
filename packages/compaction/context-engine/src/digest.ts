@@ -30,6 +30,8 @@ export interface DigestNode {
   tokens: number
   /** Original event, for trace and error extraction. */
   event?: SessionEvent
+  /** Set once an L5 stub has replaced this node; planners skip it. */
+  stubbed?: boolean
 }
 
 /** One finished (or in-flight) turn on the surface. */
