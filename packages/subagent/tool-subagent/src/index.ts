@@ -397,6 +397,10 @@ export const SHARED_CHILD_DENY: readonly string[] = [
   'whiteboard_pin',
   'whiteboard_unpin',
   'whiteboard_forget',
+  // The free-form Board has the same rule as the legacy whiteboard: children
+  // may read the root board, but `board_write` is refused by the plugin for a
+  // delegated session and is removed from the advertised child catalog.
+  'board_write',
   // Harness authoring (creator seat) and reviewer-exec (reviewer seats): the
   // pre-execute guards refuse them for delegated children, so no child catalog
   // may carry them. Upstream merged the fork's two `cordis_inspect_*` tools
@@ -432,6 +436,7 @@ export const SHARED_CHILD_DENY: readonly string[] = [
  */
 export const SHARED_CHILD_KEEP: readonly string[] = [
   'whiteboard_read',
+  'board_read',
   'compressor_retrieve',
 ]
 

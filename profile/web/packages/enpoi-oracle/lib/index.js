@@ -3,7 +3,7 @@ import Schema from "@deepseek-ai/schemastery";
 import { createUserMessage, ReasoningEffortId } from "@deepseek-ai/dsh-llm";
 import { getBriefService } from "dsh-enpoi-context-keeper";
 import { configuredRoleToolDenies, readOrchestrationDocument, readSettingsDocument } from "dsh-enpoi-contracts";
-import { resolvedBoard } from "dsh-enpoi-whiteboard";
+import { resolvedBoard, resolvedTextBoard } from "dsh-enpoi-whiteboard";
 
 // src/ask-child.ts
 var ChildTurnTimeoutError = class extends Error {
@@ -409,6 +409,14 @@ function derivedWhiteboardLine(entry) {
 }
 function extractWhiteboardSummary(settings, facts = {}) {
   try {
+    const textBoard = resolvedTextBoard(settings, facts);
+    if (textBoard !== void 0) {
+      const budgetChars2 = whiteboardBudgetChars(settings) ?? 6e3;
+      const chars = Array.from(textBoard.text);
+      const bounded = chars.length <= budgetChars2 ? textBoard.text : `${chars.slice(0, Math.max(0, budgetChars2 - 1)).join("")}\u2026`;
+      return `${DERIVED_WHITEBOARD_HEADER}
+${bounded}`;
+    }
     const board = resolvedBoard(settings, facts);
     const entries = board.entries.filter((entry) => entry.text.trim() !== "");
     if (entries.length === 0) return null;

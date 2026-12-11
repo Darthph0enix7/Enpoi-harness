@@ -122,6 +122,18 @@ export declare function boardReadValue(ctx: Context, identity: RootIdentity, con
 /** Resolve one session id to its root tree and read the board (Remote-facing). */
 export declare function boardReadForSession(ctx: Context, sessionId: string): Promise<BoardReadValue>;
 /**
+ * Read the free-form text board for one session tree (own board, then direct
+ * parent). Used by the Oracle/Council derived view with the legacy entry store
+ * as the fallback. Fail-open: a missing/malformed document resolves undefined.
+ * @param settings - the `settings` service, if present.
+ * @param facts - the reader's session/parent facts.
+ * @returns the board text and version, or undefined when none is stored.
+ */
+export declare function resolvedTextBoard(settings: SettingsDocumentReader | undefined, facts?: BoardScopeFacts): {
+    text: string;
+    version: number;
+} | undefined;
+/**
  * Read the legacy per-scope board resolved for one reader. Kept as the public
  * compatibility read for the Oracle's derived view; the free-form board uses
  * {@link boardReadValue}. Fail-open: a missing/malformed document resolves

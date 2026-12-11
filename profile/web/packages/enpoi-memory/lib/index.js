@@ -855,6 +855,23 @@ function memorySaveAuthority(exec, authority) {
     provenance: JSON.stringify(provenance)
   };
 }
+function recallOf(ctx) {
+  const get = ctx.get;
+  if (typeof get !== "function") return void 0;
+  const service = get.call(ctx, "contextRecall");
+  return service !== void 0 && typeof service.search === "function" ? service : void 0;
+}
+function delegatedFacts(hits, limit) {
+  return hits.slice(0, limit).map((hit) => ({
+    id: hit.sourceId,
+    category: "memory",
+    origin: hit.actor ?? "recall",
+    savedAt: typeof hit.createdAt === "string" ? hit.createdAt.slice(0, 10) : "",
+    state: hit.status,
+    trust: hit.status === "active" ? "operator" : "tentative",
+    fact: hit.text
+  }));
+}
 function registerMemoryTools(ctx, db, pipeline, config = resolveMemoryConfig(void 0)) {
   ctx.tools.register({
     name: "memory_save",
@@ -908,6 +925,11 @@ function registerMemoryTools(ctx, db, pipeline, config = resolveMemoryConfig(voi
       const scope = { cwd: exec?.agent?.session?.header?.cwd, scopeCompaction: config.scopeCompactionFactsToWorkspace };
       const near = closestNearDuplicate(db, fact, scope, config.compactionFactsNearDuplicate, c.id);
       const note = near === void 0 ? `Saved as ${c.id} (${c.category})` : `Saved as ${c.id} (${c.category}); closest existing fact ${near.id} is a near-match (Jaccard ${near.similarity.toFixed(2)}) \u2014 confirm both should stay`;
+      const recall = recallOf(ctx);
+      if (recall?.recordMemoryFact !== void 0) {
+        void recall.recordMemoryFact({ id: c.id, text: fact, createdAt: new Date(c.created_at).toISOString() }, exec?.agent?.session?.id).catch(() => {
+        });
+      }
       return { saved: true, id: c.id, state: c.state, note };
     }
   });
@@ -972,6 +994,17 @@ function registerMemoryTools(ctx, db, pipeline, config = resolveMemoryConfig(voi
     async execute(args, exec) {
       const params = getMemoryParams(ctx);
       const limit = memorySearchLimit(args.limit, params.retrieverTopK);
+      const recall = recallOf(ctx);
+      if (recall?.search !== void 0) {
+        try {
+          const delegated = await recall.search(String(args.query ?? ""), exec?.agent?.session?.id, "memory");
+          if ((delegated.hits?.length ?? 0) > 0) {
+            const facts = delegatedFacts(delegated.hits ?? [], limit);
+            return { facts, note: `${facts.length} fact(s) (recall index)` };
+          }
+        } catch {
+        }
+      }
       const scope = { cwd: exec?.agent?.session.header.cwd, scopeCompaction: config.scopeCompactionFactsToWorkspace };
       const hits = searchMemory(db, String(args.query ?? ""), limit, scope);
       if (hits.length === 0) return { facts: [], note: "No matching memory." };

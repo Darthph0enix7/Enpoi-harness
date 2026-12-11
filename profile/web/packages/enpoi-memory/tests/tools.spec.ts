@@ -718,3 +718,47 @@ describe('enpoi-memory tools — near-duplicate save note', () => {
     expect(String(distinct.note)).not.toContain('near-match')
   })
 })
+
+describe('enpoi-memory tools — recall delegation', () => {
+  it('delegates memory_search to ctx_search source=memory when the recall service exists', async () => {
+    const tools: CapturedTool[] = []
+    const searches: Array<{ query: string; sessionId: string | undefined; source: string }> = []
+    const ctx = {
+      get: (name: string) => name === 'contextRecall'
+        ? {
+            search: async (query: string, sessionId: string | undefined, source: string) => {
+              searches.push({ query, sessionId, source })
+              return {
+                hits: [{
+                  sourceId: 'mem-1',
+                  text: 'Vectors are only a tie-break',
+                  createdAt: '2026-12-01T00:00:00.000Z',
+                  actor: 'user',
+                  status: 'active',
+                }],
+              }
+            },
+            recordMemoryFact: async () => {},
+          }
+        : undefined,
+      tools: { register: (definition: CapturedTool) => void tools.push(definition) },
+    }
+    registerMemoryTools(ctx as never, db, makePipeline(db))
+    const search = tools.find(tool => tool.name === 'memory_search')!
+    const result = await search.execute({ query: 'tie-break' }, execScope('root-1', '/work/a'))
+    expect(searches).toEqual([{ query: 'tie-break', sessionId: 'root-1', source: 'memory' }])
+    expect(result.facts).toEqual([expect.objectContaining({ id: 'mem-1', fact: 'Vectors are only a tie-break', category: 'memory' })])
+    expect(String(result.note)).toContain('recall index')
+  })
+
+  it('keeps its own memory DB search when recall is absent', async () => {
+    const pipeline = makePipeline(db)
+    await pipeline.intake(
+      [{ fact: 'local-only fact about the archive bucket', category: 'PROJECT' }],
+      { origin: 'orchestrator', trust: 'operator' },
+    )
+    const search = captureTools().find(tool => tool.name === 'memory_search')!
+    const result = await search.execute({ query: 'archive bucket' }, execScope('root-1', '/work/a'))
+    expect((result.facts as Array<{ fact: string }>).some(fact => fact.fact.includes('local-only fact'))).toBe(true)
+  })
+})

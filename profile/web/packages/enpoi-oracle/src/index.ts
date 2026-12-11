@@ -49,7 +49,7 @@ declare module '@deepseek-ai/dsh-llm' {
 }
 import { getBriefService } from 'dsh-enpoi-context-keeper'
 import { configuredRoleToolDenies, readOrchestrationDocument, readSettingsDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
-import { resolvedBoard } from 'dsh-enpoi-whiteboard'
+import { resolvedBoard, resolvedTextBoard } from 'dsh-enpoi-whiteboard'
 import {
   ChildTurnTimeoutError,
   ChildTurnUnavailableError,
@@ -362,6 +362,16 @@ export function extractWhiteboardSummary(
   facts: OracleWhiteboardFacts = {},
 ): string | null {
   try {
+    // Prefer the free-form text board; the legacy entry store is the fallback.
+    const textBoard = resolvedTextBoard(settings, facts)
+    if (textBoard !== undefined) {
+      const budgetChars = whiteboardBudgetChars(settings) ?? 6_000
+      const chars = Array.from(textBoard.text)
+      const bounded = chars.length <= budgetChars
+        ? textBoard.text
+        : `${chars.slice(0, Math.max(0, budgetChars - 1)).join('')}…`
+      return `${DERIVED_WHITEBOARD_HEADER}\n${bounded}`
+    }
     const board = resolvedBoard(settings, facts)
     const entries = board.entries.filter(entry => entry.text.trim() !== '')
     if (entries.length === 0) return null

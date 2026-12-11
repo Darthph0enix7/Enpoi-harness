@@ -11,7 +11,8 @@ import {
   writeBoardRecord,
 } from '../src/board-text'
 import { normalizeStore } from '../src/board'
-import { apply as applyBoard } from '../src/index'
+import { apply as applyBoard, boardReadValue, resolvedTextBoard } from '../src/index'
+import { resolveBudget, resolveContextSettings } from '@deepseek-ai/dsh-context-engine'
 
 const ORCH = 'enpoi-orchestration'
 
@@ -54,13 +55,16 @@ function childSession(append = vi.fn()) {
 }
 
 /** Fake ctx with settings, tools, sessions, and an optional systemPrompt seam. */
-function makeCtx(settings: object, sessions: Record<string, unknown> = {}, withPrompt = false) {
+function makeCtx(settings: object, sessions: Record<string, unknown> = {}, withPrompt = false, contextWindow?: number) {
   const definitions = new Map<string, Def>()
   let contribution: ((assembly: { agent?: unknown }) => string) | undefined
   const ctx = {
     get: (name: string) => {
       if (name === 'settings') return settings
       if (name === 'sessions') return { get: (id: string) => sessions[id] }
+      if (name === 'tokenMeter') {
+        return { contextPressure: () => (contextWindow === undefined ? undefined : { contextWindow }) }
+      }
       if (name === 'systemPrompt' && withPrompt) {
         return {
           context: (input: { text: string | ((assembly: { agent?: unknown }) => string) }) => {
@@ -280,5 +284,35 @@ describe('board tools', () => {
     expect(read.text).toContain('- [fact] legacy entry')
     const refused = await definitions.get('whiteboard_pin')!.execute({ id: 'x' }, exec)
     expect(refused).toMatchObject({ ok: false, reason: 'refused' })
+  })
+})
+
+describe('free-form board readers and budget', () => {
+  it('reads the text board first for the Oracle derived view', () => {
+    const settings = makeSettings({
+      board: {
+        version: 1,
+        boards: { root: { version: 3, text: '# Board\n\n## Plan\n- ship it', updatedAt: 1 } },
+      },
+    })
+    expect(resolvedTextBoard(settings, { sessionId: 'root' })).toEqual({ text: '# Board\n\n## Plan\n- ship it', version: 3 })
+    expect(resolvedTextBoard(settings, { sessionId: 'child', parentSessionId: 'root' })?.version).toBe(3)
+    expect(resolvedTextBoard(settings, { sessionId: 'other' })).toBeUndefined()
+  })
+
+  it('resolves the board budget through the context-engine resolver', () => {
+    const settings = makeSettings({})
+    const { ctx } = makeCtx(settings, { root: rootSession() }, false, 128_000)
+    const identity = {
+      rootId: 'root',
+      rootCwd: '/p',
+      currentId: 'root',
+      currentHeader: { cwd: '/p' },
+      isChild: false,
+      author: 'root:root',
+    }
+    const read = boardReadValue(ctx as never, identity, {})
+    const expected = resolveBudget({ window: 128_000, settings: resolveContextSettings(undefined) }).board
+    expect(read.budget).toBe(expected)
   })
 })

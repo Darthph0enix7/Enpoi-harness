@@ -18,14 +18,16 @@
  * tool-defaults completeness spec verifies it from the other side.
  */
 
-export const HOST_DEFAULTS_DIGEST = 'd6d357f94d276720f7d775a09edeb9215f585bbbd9f5384d1c69e2b6abe799ae'
+export const HOST_DEFAULTS_DIGEST = 'c9c81ac92f850ad15872ea4a306400433a1f2fdf61e76889a45b45fa84c9ed76'
 
-export const MIRROR_SOURCE_DIGEST = '2b7da2186728c1b1db906bbb4040e8d76a19627d63e3b8efbc64f4c89bae24c0'
+export const MIRROR_SOURCE_DIGEST = '18da93ccf93034586c59396d7698f093c947eee23428cb8f525be40c04d22948'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
   'ask_user_question': 'allow',
   'bash': 'ask',
+  'board_read': 'allow',
+  'board_write': 'allow',
   'chorus': 'allow',
   'compressor_retrieve': 'allow',
   'connections_accept': 'ask',
@@ -45,6 +47,8 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'council_list': 'allow',
   'council_register': 'ask',
   'create_goal': 'allow',
+  'ctx_expand': 'allow',
+  'ctx_search': 'allow',
   'custom_research-fetch': 'allow',
   'custom_research-verify': 'allow',
   'diagnostics_report': 'allow',
@@ -194,10 +198,10 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
   }),
   Object.freeze({
     id: 'whiteboard',
-    label: 'Whiteboard',
-    purpose: 'pin, read, and forget durable board notes',
+    label: 'Board',
+    purpose: 'read and edit the free-form Markdown board for this session tree',
     mode: 'static',
-    members: Object.freeze(['whiteboard_forget', 'whiteboard_pin', 'whiteboard_read', 'whiteboard_unpin', 'whiteboard_write']),
+    members: Object.freeze(['board_read', 'board_write']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
@@ -207,6 +211,15 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     purpose: 'save, search, confirm, and rescind durable project facts',
     mode: 'static',
     members: Object.freeze(['memory_confirm', 'memory_rescind', 'memory_save', 'memory_search']),
+    preAttach: Object.freeze([]),
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'context',
+    label: 'Context',
+    purpose: 'time-aware recall of decisions, changes, compartments and earlier messages',
+    mode: 'static',
+    members: Object.freeze(['ctx_search', 'ctx_expand']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
@@ -308,10 +321,10 @@ export const SHIPPED_SEAT_TOOL_POLICY: Readonly<Record<string, Readonly<Record<s
 })
 
 /** Tools every child keeps regardless of role surface (host keep list). */
-export const SHARED_CHILD_KEEP: readonly string[] = Object.freeze(['whiteboard_read', 'compressor_retrieve'])
+export const SHARED_CHILD_KEEP: readonly string[] = Object.freeze(['whiteboard_read', 'board_read', 'compressor_retrieve'])
 
 /** Tools denied to every child (host anti-leak floor). */
-export const SHARED_CHILD_DENY: readonly string[] = Object.freeze(['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'roundtable', 'chorus', 'oracle_review', 'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'plan_mode', 'goal', 'ralph', 'workflow', 'ask_user_question', 'send_message', 'interrupt_agent', 'list_agents', 'wait_agent', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget', 'plugin_manager', 'cordis_inspect', 'review_run', 'fast_report'])
+export const SHARED_CHILD_DENY: readonly string[] = Object.freeze(['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'roundtable', 'chorus', 'oracle_review', 'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'plan_mode', 'goal', 'ralph', 'workflow', 'ask_user_question', 'send_message', 'interrupt_agent', 'list_agents', 'wait_agent', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget', 'board_write', 'plugin_manager', 'cordis_inspect', 'review_run', 'fast_report'])
 
 /** Extra per-role child denials (host role table). */
 export const ROLE_CHILD_DENY: Readonly<Record<string, readonly string[]>> = Object.freeze({
@@ -319,4 +332,4 @@ export const ROLE_CHILD_DENY: Readonly<Record<string, readonly string[]>> = Obje
 })
 
 /** The main-agent advertised surface (shipped preset inventory). */
-export const OPERATOR_SURFACE: readonly string[] = Object.freeze(['ask_user_question', 'bash', 'chorus', 'compressor_retrieve', 'council_list', 'council_register', 'create_goal', 'custom_research-fetch', 'custom_research-verify', 'edit', 'fast_report', 'get_goal', 'glob', 'grep', 'interrupt_agent', 'job_kill', 'job_list', 'job_output', 'list_agents', 'mcp', 'memory_confirm', 'memory_rescind', 'memory_save', 'memory_search', 'oracle_review', 'present', 'ralph', 'read', 'read_image', 'request_evidence', 'roundtable', 'send_message', 'session_event_read', 'session_event_search', 'session_search', 'skill', 'subagent', 'todo_write', 'tool_groups', 'update_goal', 'wait_agent', 'web_fetch', 'whiteboard_forget', 'whiteboard_pin', 'whiteboard_read', 'whiteboard_unpin', 'whiteboard_write', 'workflow', 'write'])
+export const OPERATOR_SURFACE: readonly string[] = Object.freeze(['ask_user_question', 'bash', 'board_read', 'board_write', 'chorus', 'compressor_retrieve', 'council_list', 'council_register', 'create_goal', 'custom_research-fetch', 'custom_research-verify', 'edit', 'fast_report', 'get_goal', 'glob', 'grep', 'interrupt_agent', 'job_kill', 'job_list', 'job_output', 'list_agents', 'mcp', 'memory_confirm', 'memory_rescind', 'memory_save', 'memory_search', 'oracle_review', 'present', 'ralph', 'read', 'read_image', 'request_evidence', 'roundtable', 'send_message', 'session_event_read', 'session_event_search', 'session_search', 'skill', 'subagent', 'todo_write', 'tool_groups', 'update_goal', 'wait_agent', 'web_fetch', 'whiteboard_forget', 'whiteboard_pin', 'whiteboard_read', 'whiteboard_unpin', 'whiteboard_write', 'workflow', 'write'])

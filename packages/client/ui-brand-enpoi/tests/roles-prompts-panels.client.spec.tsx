@@ -180,7 +180,7 @@ describe('RolesPanel', () => {
         // The built-in fixer surface plus the read-only child-keep whiteboard
         // floor (SHARED_CHILD_KEEP in tool-subagent).
         available: [
-          'bash', 'compressor_retrieve', 'edit', 'glob', 'grep', 'memory_save', 'memory_search', 'read_image', 'skill',
+          'bash', 'board_read', 'compressor_retrieve', 'edit', 'glob', 'grep', 'memory_save', 'memory_search', 'read_image', 'skill',
           'todo_write', 'web_search',
           'whiteboard_read', 'write',
         ],

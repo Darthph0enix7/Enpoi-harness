@@ -48,6 +48,7 @@ var __decorateElement = (array, flags, name2, decorators, target, extra) => {
   }
   return k || __decoratorMetadata(array, target), desc && __defProp(target, name2, desc), p ? k ^ 4 ? extra : desc : target;
 };
+var __publicField = (obj, key, value2) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value2);
 var __accessCheck = (obj, member, msg) => member.has(obj) || __typeError("Cannot " + msg);
 var __privateIn = (member, obj) => Object(obj) !== obj ? __typeError('Cannot use the "in" operator on this value') : member.has(obj);
 var __privateGet = (obj, member, getter) => (__accessCheck(obj, member, "read from private field"), getter ? getter.call(obj) : member.get(obj));
@@ -62,27 +63,34 @@ __export(remote_exports, {
 });
 import { brandString } from "@deepseek-ai/dsh-brand";
 import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
-function mountWhiteboardRemote(ctx, read) {
+function mountWhiteboardRemote(ctx, read, write) {
   if (ctx.get("typert") === void 0) return;
-  ctx.plugin(WhiteboardRemoteService, read);
+  ctx.plugin(WhiteboardRemoteService, { read, write });
 }
-var _read_dec, _a, _init, WhiteboardRemoteService;
+var _write_dec, _read_dec, _a, _init, WhiteboardRemoteService;
 var init_remote = __esm({
   "src/remote.ts"() {
     "use strict";
-    WhiteboardRemoteService = class extends (_a = TypertRemoteService, _read_dec = [Remote("read")], _a) {
-      /**
-       * @param ctx - owning Host Context.
-       * @param read - the same reader the `board_read` tool uses.
-       */
-      constructor(ctx, reader) {
+    WhiteboardRemoteService = class extends (_a = TypertRemoteService, _read_dec = [Remote("read")], _write_dec = [Remote("write")], _a) {
+      constructor(ctx, options) {
         super(ctx, "whiteboardRemote", { namespace: "enpoiWhiteboard" });
-        this.reader = reader;
         __runInitializers(_init, 5, this);
+        /**
+         * @param ctx - owning Host Context.
+         * @param options - the same reader/writer the board tools use.
+         */
+        __publicField(this, "reader");
+        __publicField(this, "writer");
+        this.reader = options.read;
+        this.writer = options.write;
       }
       async read(request) {
         await this.assertSession(request.sessionId);
         return this.reader(request.sessionId);
+      }
+      async write(request) {
+        await this.assertSession(request.sessionId);
+        return this.writer(request);
       }
       async assertSession(sessionId) {
         const live2 = this.ctx.get("sessions")?.get(brandString(sessionId));
@@ -96,6 +104,7 @@ var init_remote = __esm({
     };
     _init = __decoratorStart(_a);
     __decorateElement(_init, 1, "read", _read_dec, WhiteboardRemoteService);
+    __decorateElement(_init, 1, "write", _write_dec, WhiteboardRemoteService);
     __decoratorMetadata(_init, WhiteboardRemoteService);
   }
 });
@@ -103,6 +112,7 @@ var init_remote = __esm({
 // src/index.ts
 import Schema from "@deepseek-ai/schemastery";
 import { readOrchestrationDocument } from "dsh-enpoi-contracts";
+import { resolveBudget, resolveContextSettings } from "@deepseek-ai/dsh-context-engine";
 
 // src/board.ts
 var EMPTY_WHITEBOARD = Object.freeze({
@@ -697,21 +707,25 @@ function currentBoard(document, identity) {
   const migration = migrateLegacyWhiteboard(legacy, rootFacts(identity));
   return { store, text: migration.text, version: 0, migrated: migration.text.length > 0, settings };
 }
-function softLimitFor(ctx, exec, settings) {
-  if (settings.softTokens !== void 0) return settings.softTokens;
+function contextWindowFor(ctx, exec) {
   const meter = ctx.get("tokenMeter");
   try {
     const pressure = meter?.contextPressure?.(exec?.agent?.session);
-    if (typeof pressure?.contextWindow === "number" && pressure.contextWindow > 0) {
-      return pressure.contextWindow * settings.softRatio;
-    }
+    if (typeof pressure?.contextWindow === "number" && pressure.contextWindow > 0) return pressure.contextWindow;
   } catch {
   }
   return void 0;
 }
 function budgetFor(ctx, exec, identity, config, document, settings) {
+  void identity;
   if (config.budgetTokens !== void 0) return config.budgetTokens;
-  return resolveBoardBudgetTokens(softLimitFor(ctx, exec, settings), settings);
+  if (settings.softTokens !== void 0) return resolveBoardBudgetTokens(settings.softTokens, settings);
+  const window = contextWindowFor(ctx, exec);
+  if (window !== void 0) {
+    const contextSettings = resolveContextSettings(document?.context);
+    return resolveBudget({ window, settings: contextSettings }).board;
+  }
+  return resolveBoardBudgetTokens(void 0, settings);
 }
 function boardReadValue(ctx, identity, config = {}) {
   const document = documentOf(ctx);
@@ -1109,12 +1123,47 @@ async function boardReadForSession(ctx, sessionId) {
   }
   return boardReadValue(ctx, identity);
 }
+function resolvedTextBoard(settings, facts = {}) {
+  try {
+    const store = normalizeBoardStore(readOrchestrationDocument(settings)?.[BOARD_KEY]);
+    for (const id of [facts.sessionId, facts.parentSessionId]) {
+      if (id === void 0) continue;
+      const record = readBoardRecord(store, id);
+      if (record !== void 0 && record.text.trim().length > 0) return { text: record.text, version: record.version };
+    }
+    return void 0;
+  } catch {
+    return void 0;
+  }
+}
 function resolvedBoard(settings, facts = {}) {
   try {
     return resolveBoard(normalizeStore(readOrchestrationDocument(settings)?.[LEGACY_KEY]), facts);
   } catch {
     return resolveBoard(normalizeStore(void 0), facts);
   }
+}
+async function boardWriteForSession(ctx, config, request) {
+  const header = await headerOf(ctx, request.sessionId);
+  if (header === void 0) {
+    return { ok: false, reason: "refused", message: "session unavailable \u2014 board not written" };
+  }
+  const identity = await rootIdentity(ctx, { agent: { session: { id: request.sessionId, header } } });
+  if ("error" in identity) return { ok: false, reason: "refused", message: identity.error };
+  const document = documentOf(ctx);
+  const settings = boardBudgetSettings(document);
+  if (identity.isChild && !settings.subagentsWrite) {
+    return {
+      ok: false,
+      reason: "refused",
+      message: "subagents read the board by default; the root session writes it (enable context.board.subagentsWrite to allow attributed child writes)"
+    };
+  }
+  const committed = await commitBoard(ctx, config, identity, void 0, {
+    text: request.text,
+    baseVersion: request.baseVersion
+  });
+  return committed.value;
 }
 function apply(ctx, config = {}) {
   const override = value(config.budgetTokens);
@@ -1126,7 +1175,11 @@ function apply(ctx, config = {}) {
   if (ctx.get("typert") !== void 0) {
     void Promise.resolve().then(() => (init_remote(), remote_exports)).then((remote) => {
       try {
-        remote.mountWhiteboardRemote(ctx, (sessionId) => boardReadForSession(ctx, sessionId));
+        remote.mountWhiteboardRemote(
+          ctx,
+          (sessionId) => boardReadForSession(ctx, sessionId),
+          (request) => boardWriteForSession(ctx, resolved, request)
+        );
       } catch (error) {
         ctx.logger?.warn?.(`enpoi-whiteboard: remote mount failed: ${String(error)}`);
       }
@@ -1143,5 +1196,6 @@ export {
   boardReadValue,
   inject,
   name,
-  resolvedBoard
+  resolvedBoard,
+  resolvedTextBoard
 };

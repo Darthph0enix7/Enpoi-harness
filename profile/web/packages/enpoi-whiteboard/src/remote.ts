@@ -11,7 +11,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId as BrandedSessionId } from '@deepseek-ai/dsh-session'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import type { BoardReadValue } from './index.js'
+import type { BoardConflictValue, BoardReadValue, BoardRefusalValue, BoardWriteValue } from './index.js'
 
 /** Read one Session's root-tree board. */
 export interface WhiteboardReadRequest {
@@ -21,14 +21,32 @@ export interface WhiteboardReadRequest {
 /** Build one board value for a session id. */
 export type WhiteboardReadResolver = (sessionId: string) => Promise<BoardReadValue>
 
+/** Write one board for a session id through the host board path. */
+export interface WhiteboardWriteRequest {
+  readonly sessionId: string
+  readonly text: string
+  readonly baseVersion: number
+}
+
+/** Result of a host board write (success, conflict, or refusal). */
+export type WhiteboardWriteResult = BoardWriteValue | BoardConflictValue | BoardRefusalValue
+
+/** Commit one board write for a session id. */
+export type WhiteboardWriteResolver = (request: WhiteboardWriteRequest) => Promise<WhiteboardWriteResult>
+
 /** Remote owner of `ctx.remote.enpoiWhiteboard`. */
 export class WhiteboardRemoteService extends TypertRemoteService {
   /**
    * @param ctx - owning Host Context.
-   * @param read - the same reader the `board_read` tool uses.
+   * @param options - the same reader/writer the board tools use.
    */
-  constructor(ctx: Context, private readonly reader: WhiteboardReadResolver) {
+  private readonly reader: WhiteboardReadResolver
+  private readonly writer: WhiteboardWriteResolver
+
+  constructor(ctx: Context, options: { read: WhiteboardReadResolver; write: WhiteboardWriteResolver }) {
     super(ctx, 'whiteboardRemote', { namespace: 'enpoiWhiteboard' })
+    this.reader = options.read
+    this.writer = options.write
   }
 
   /**
@@ -41,6 +59,19 @@ export class WhiteboardRemoteService extends TypertRemoteService {
   async read(request: WhiteboardReadRequest): Promise<BoardReadValue> {
     await this.assertSession(request.sessionId)
     return this.reader(request.sessionId)
+  }
+
+  /**
+   * Write the root tree's board through the same commit path as `board_write`:
+   * version CAS, token-budget enforcement and a `context/board` history event.
+   * @param request - session id, full text and the version the editor loaded.
+   * @returns the tool-shaped write result.
+   * @throws RemoteError `gateway/bad-request` when the session is unavailable.
+   */
+  @Remote('write')
+  async write(request: WhiteboardWriteRequest): Promise<WhiteboardWriteResult> {
+    await this.assertSession(request.sessionId)
+    return this.writer(request)
   }
 
   private async assertSession(sessionId: string): Promise<void> {
@@ -61,7 +92,7 @@ export class WhiteboardRemoteService extends TypertRemoteService {
  * @param ctx - owning Host Context.
  * @param read - board reader bound to this plugin instance.
  */
-export function mountWhiteboardRemote(ctx: Context, read: WhiteboardReadResolver): void {
+export function mountWhiteboardRemote(ctx: Context, read: WhiteboardReadResolver, write: WhiteboardWriteResolver): void {
   if (ctx.get('typert') === undefined) return
-  ctx.plugin(WhiteboardRemoteService, read)
+  ctx.plugin(WhiteboardRemoteService, { read, write })
 }

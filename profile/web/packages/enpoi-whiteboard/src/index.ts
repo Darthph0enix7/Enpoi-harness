@@ -29,6 +29,7 @@ import type { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import Schema from '@deepseek-ai/schemastery'
 import { readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
+import { resolveBudget, resolveContextSettings } from '@deepseek-ai/dsh-context-engine'
 import {
   normalizeStore,
   resolveBoard,
@@ -435,22 +436,18 @@ function currentBoard(document: Record<string, unknown> | undefined, identity: R
   return { store, text: migration.text, version: 0, migrated: migration.text.length > 0, settings }
 }
 
-/** The session soft limit in tokens (local resolver; TODO: use the context-engine resolver). */
-function softLimitFor(ctx: Context, exec: ToolExecLike | undefined, settings: BoardBudgetSettings): number | undefined {
-  // TODO(D4 Phase 2c): replace with packages/compaction/context-engine's budget
-  // resolver once it lands on this branch. Until then read `context.board.*`
-  // and derive the soft limit from the live token meter.
-  if (settings.softTokens !== undefined) return settings.softTokens
+/**
+ * The effective input window from the live token meter, when it can answer.
+ */
+function contextWindowFor(ctx: Context, exec: ToolExecLike | undefined): number | undefined {
   const meter = ctx.get('tokenMeter') as
     | { contextPressure?: (session: unknown) => { contextWindow?: number } | undefined }
     | undefined
   try {
     const pressure = meter?.contextPressure?.(exec?.agent?.session)
-    if (typeof pressure?.contextWindow === 'number' && pressure.contextWindow > 0) {
-      return pressure.contextWindow * settings.softRatio
-    }
+    if (typeof pressure?.contextWindow === 'number' && pressure.contextWindow > 0) return pressure.contextWindow
   } catch {
-    // A meter failure falls through to the conservative default.
+    // A meter failure falls through to the conservative fallback.
   }
   return undefined
 }
@@ -464,8 +461,18 @@ function budgetFor(
   document: Record<string, unknown> | undefined,
   settings: BoardBudgetSettings,
 ): number {
+  void identity
   if (config.budgetTokens !== undefined) return config.budgetTokens
-  return resolveBoardBudgetTokens(softLimitFor(ctx, exec, settings), settings)
+  // An explicit soft override stays authoritative for tests/operators.
+  if (settings.softTokens !== undefined) return resolveBoardBudgetTokens(settings.softTokens, settings)
+  const window = contextWindowFor(ctx, exec)
+  if (window !== undefined) {
+    // Same resolver the compaction engine uses, so the board block is a true
+    // slice of the session soft budget (D3 §3), not a local approximation.
+    const contextSettings = resolveContextSettings(document?.context)
+    return resolveBudget({ window, settings: contextSettings }).board
+  }
+  return resolveBoardBudgetTokens(undefined, settings)
 }
 
 /** Read the board for one root tree. */
@@ -947,6 +954,31 @@ export async function boardReadForSession(ctx: Context, sessionId: string): Prom
 }
 
 /**
+ * Read the free-form text board for one session tree (own board, then direct
+ * parent). Used by the Oracle/Council derived view with the legacy entry store
+ * as the fallback. Fail-open: a missing/malformed document resolves undefined.
+ * @param settings - the `settings` service, if present.
+ * @param facts - the reader's session/parent facts.
+ * @returns the board text and version, or undefined when none is stored.
+ */
+export function resolvedTextBoard(
+  settings: SettingsDocumentReader | undefined,
+  facts: BoardScopeFacts = {},
+): { text: string; version: number } | undefined {
+  try {
+    const store = normalizeBoardStore(readOrchestrationDocument(settings)?.[BOARD_KEY])
+    for (const id of [facts.sessionId, facts.parentSessionId]) {
+      if (id === undefined) continue
+      const record = readBoardRecord(store, id)
+      if (record !== undefined && record.text.trim().length > 0) return { text: record.text, version: record.version }
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Read the legacy per-scope board resolved for one reader. Kept as the public
  * compatibility read for the Oracle's derived view; the free-form board uses
  * {@link boardReadValue}. Fail-open: a missing/malformed document resolves
@@ -965,6 +997,34 @@ export function resolvedBoard(settings: SettingsDocumentReader | undefined, fact
 
 export type { BoardScopeFacts, ResolvedBoard }
 
+/** Commit one operator/remote board write through the host tool path. */
+async function boardWriteForSession(
+  ctx: Context,
+  config: ResolvedConfig,
+  request: { sessionId: string; text: string; baseVersion: number },
+): Promise<BoardWriteValue | BoardConflictValue | BoardRefusalValue> {
+  const header = await headerOf(ctx, request.sessionId)
+  if (header === undefined) {
+    return { ok: false, reason: 'refused', message: 'session unavailable — board not written' }
+  }
+  const identity = await rootIdentity(ctx, { agent: { session: { id: request.sessionId, header } } })
+  if ('error' in identity) return { ok: false, reason: 'refused', message: identity.error }
+  const document = documentOf(ctx)
+  const settings = boardBudgetSettings(document)
+  if (identity.isChild && !settings.subagentsWrite) {
+    return {
+      ok: false,
+      reason: 'refused',
+      message: 'subagents read the board by default; the root session writes it (enable context.board.subagentsWrite to allow attributed child writes)',
+    }
+  }
+  const committed = await commitBoard(ctx, config, identity, undefined, {
+    text: request.text,
+    baseVersion: request.baseVersion,
+  })
+  return committed.value
+}
+
 export function apply(ctx: Context, config: Config = {}): void {
   const override = value(config.budgetTokens)
   const resolved: ResolvedConfig = {
@@ -978,7 +1038,11 @@ export function apply(ctx: Context, config: Config = {}): void {
   if (ctx.get('typert') !== undefined) {
     void import('./remote.js').then((remote) => {
       try {
-        remote.mountWhiteboardRemote(ctx, (sessionId) => boardReadForSession(ctx, sessionId))
+        remote.mountWhiteboardRemote(
+          ctx,
+          (sessionId) => boardReadForSession(ctx, sessionId),
+          (request) => boardWriteForSession(ctx, resolved, request),
+        )
       } catch (error) {
         ctx.logger?.warn?.(`enpoi-whiteboard: remote mount failed: ${String(error)}`)
       }

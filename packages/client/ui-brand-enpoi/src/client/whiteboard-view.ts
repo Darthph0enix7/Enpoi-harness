@@ -423,15 +423,23 @@ export function parseBoardStore(raw: unknown): BoardStoreView {
  */
 export function resolveBoardText(
   store: BoardStoreView,
-  facts: { readonly sessionId?: string; readonly parentSessionId?: string },
+  facts: {
+    readonly sessionId?: string
+    readonly parentSessionId?: string
+    /** Full ancestor chain nearest-first (own, parent, …, root), like the host. */
+    readonly ancestorSessionIds?: readonly string[]
+  },
 ): { readonly rootSessionId: string; readonly board: BoardTextView } | undefined {
-  if (facts.sessionId !== undefined) {
-    const own = store.boards[facts.sessionId]
-    if (own !== undefined) return { rootSessionId: facts.sessionId, board: own }
+  const chain: string[] = []
+  const push = (id: string | undefined): void => {
+    if (id !== undefined && id.length > 0 && !chain.includes(id)) chain.push(id)
   }
-  if (facts.parentSessionId !== undefined) {
-    const parent = store.boards[facts.parentSessionId]
-    if (parent !== undefined) return { rootSessionId: facts.parentSessionId, board: parent }
+  for (const id of facts.ancestorSessionIds ?? []) push(id)
+  push(facts.sessionId)
+  push(facts.parentSessionId)
+  for (const id of chain) {
+    const board = store.boards[id]
+    if (board !== undefined) return { rootSessionId: id, board }
   }
   return undefined
 }
@@ -503,9 +511,10 @@ export async function fetchBoardSurface(): Promise<BoardSurface> {
 export type BoardSaveResult = 'ok' | 'conflict' | 'error'
 
 /**
- * Save the operator's Markdown edit with a client-side version check. The host
- * board tools remain the agent write path (with budget + session history); this
- * owner-facing path only edits the same text and refuses a stale version.
+ * Save the operator's Markdown edit through the Host remote write path, so the
+ * same `board_write` commit applies: version CAS, token-budget enforcement and
+ * a `context/board` history event. The board read may still come from settings;
+ * the write must not bypass the tool path.
  * @param rootSessionId - root tree whose board is edited.
  * @param text - the new whole text.
  * @param baseVersion - the version the editor loaded.
@@ -513,44 +522,25 @@ export type BoardSaveResult = 'ok' | 'conflict' | 'error'
  */
 export async function saveBoardText(rootSessionId: string, text: string, baseVersion: number): Promise<BoardSaveResult> {
   try {
-    const row = await describeOrchestrationFull()
-    if (row === undefined || row.value === undefined) return 'error'
-    const store = parseBoardStore(row.value.board)
-    const current = store.boards[rootSessionId]
-    if ((current?.version ?? 0) !== baseVersion) return 'conflict'
-    const next = {
-      version: store.version + 1,
-      boards: {
-        ...store.boards,
-        [rootSessionId]: {
-          version: baseVersion + 1,
-          text,
-          updatedAt: Date.now(),
-          author: 'operator',
-        },
-      },
-    }
     rpcSeq += 1
-    const res = await fetch('/api/settings.mutate', {
+    const res = await fetch('/api/enpoiWhiteboard.write', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         type: 'client-request',
-        method: 'settings.mutate',
+        method: 'enpoiWhiteboard.write',
         rpcId: `wt-board-save-${rpcSeq}`,
-        payload: {
-          args: {
-            ns: 'enpoi-orchestration',
-            ops: [{ op: 'set', path: ['board'], value: next }],
-            ...(row.revision === undefined ? {} : { expectedRevision: row.revision }),
-          },
-        },
+        payload: { args: { sessionId: rootSessionId, text, baseVersion } },
       }),
     })
     if (!res.ok) return 'error'
-    const json = await res.json() as { result?: { ok?: boolean; error?: { code?: string } } }
-    if (json.result?.ok === true) return 'ok'
-    return json.result?.error?.code === 'SETTINGS_CONFLICT' ? 'conflict' : 'error'
+    const json = await res.json() as {
+      result?: { ok?: boolean; value?: { ok?: boolean; reason?: string } }
+    }
+    if (json.result?.ok !== true) return 'error'
+    const value = json.result.value
+    if (value?.ok === true) return 'ok'
+    return value?.reason === 'conflict' ? 'conflict' : 'error'
   } catch {
     return 'error'
   }

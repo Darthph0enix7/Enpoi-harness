@@ -109,6 +109,45 @@ function memorySaveAuthority(
   }
 }
 
+/**
+ * The recall plugin's optional service face. When mounted, `memory_search`
+ * delegates to `ctx_search source=memory` (the same index `ctx_search` reads)
+ * and new saves are recorded there; without it the local memory DB is used.
+ */
+interface RecallDelegate {
+  search?: (query: string, callerSessionId: string | undefined, source: 'memory') => Promise<{
+    hits?: ReadonlyArray<{
+      sourceId: string
+      text: string
+      createdAt?: string
+      actor?: string
+      status: string
+    }>
+  }>
+  recordMemoryFact?: (fact: { id: string; text: string; createdAt: string }, sessionId: string | undefined) => Promise<void>
+}
+
+/** Resolve the recall service through the optional Context lookup. */
+function recallOf(ctx: Context): RecallDelegate | undefined {
+  const get = (ctx as { get?: (name: string) => unknown }).get
+  if (typeof get !== 'function') return undefined
+  const service = get.call(ctx, 'contextRecall') as RecallDelegate | undefined
+  return service !== undefined && typeof service.search === 'function' ? service : undefined
+}
+
+/** Convert recall hits into the existing memory_search result shape. */
+function delegatedFacts(hits: NonNullable<Awaited<ReturnType<NonNullable<RecallDelegate['search']>>>['hits']>, limit: number): MemoryFactRow[] {
+  return hits.slice(0, limit).map(hit => ({
+    id: hit.sourceId,
+    category: 'memory',
+    origin: hit.actor ?? 'recall',
+    savedAt: typeof hit.createdAt === 'string' ? hit.createdAt.slice(0, 10) : '',
+    state: hit.status,
+    trust: hit.status === 'active' ? 'operator' : 'tentative',
+    fact: hit.text,
+  }))
+}
+
 /** One `memory_search` fact row (C4). */
 interface MemoryFactRow {
   readonly id: string
@@ -186,6 +225,10 @@ export function registerMemoryTools(
       const note = near === undefined
         ? `Saved as ${c.id} (${c.category})`
         : `Saved as ${c.id} (${c.category}); closest existing fact ${near.id} is a near-match (Jaccard ${near.similarity.toFixed(2)}) — confirm both should stay`
+      const recall = recallOf(ctx)
+      if (recall?.recordMemoryFact !== undefined) {
+        void recall.recordMemoryFact({ id: c.id, text: fact, createdAt: new Date(c.created_at).toISOString() }, exec?.agent?.session?.id).catch(() => {})
+      }
       return { saved: true, id: c.id, state: c.state, note }
     },
   })
@@ -255,6 +298,18 @@ export function registerMemoryTools(
       // same clamp here.
       const params = getMemoryParams(ctx)
       const limit = memorySearchLimit(args.limit, params.retrieverTopK)
+      const recall = recallOf(ctx)
+      if (recall?.search !== undefined) {
+        try {
+          const delegated = await recall.search(String(args.query ?? ''), exec?.agent?.session?.id, 'memory')
+          if ((delegated.hits?.length ?? 0) > 0) {
+            const facts = delegatedFacts(delegated.hits ?? [], limit)
+            return { facts, note: `${facts.length} fact(s) (recall index)` }
+          }
+        } catch {
+          // Fall through to the local memory DB when the recall service is unhealthy.
+        }
+      }
       // L2: compaction-derived facts are workspace-scoped to the caller's cwd.
       const scope = { cwd: exec?.agent?.session.header.cwd, scopeCompaction: config.scopeCompactionFactsToWorkspace }
       const hits = searchMemory(db, String(args.query ?? ''), limit, scope)

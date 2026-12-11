@@ -44,6 +44,7 @@ const SHARED_DENY = [
   'whiteboard_pin',
   'whiteboard_unpin',
   'whiteboard_forget',
+  'board_write',
   'plugin_manager',
   'cordis_inspect',
   'review_run',
@@ -230,7 +231,7 @@ describe('dsh-tool-subagent per-child tool filter', () => {
     // The board is read-only for delegated children: the keep floor carries
     // `whiteboard_read`, and every mutation is on the shared deny floor so no
     // child catalog offers a tool the plugin refuses at execution.
-    expect(SHARED_CHILD_KEEP).toEqual(['whiteboard_read', 'compressor_retrieve'])
+    expect(SHARED_CHILD_KEEP).toEqual(['whiteboard_read', 'board_read', 'compressor_retrieve'])
     const requests = [
       await captureRequest('fixer', 'Fixer: patch the parser bug'),
       await captureRequest('librarian', 'Librarian: research the API documentation'),
@@ -243,7 +244,7 @@ describe('dsh-tool-subagent per-child tool filter', () => {
       for (const tool of SHARED_CHILD_KEEP) {
         expect(request.toolFilter?.deny ?? []).not.toContain(tool)
       }
-      for (const tool of ['whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget']) {
+      for (const tool of ['whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget', 'board_write']) {
         expect(request.toolFilter?.deny ?? []).toContain(tool)
       }
     }
@@ -345,7 +346,7 @@ describe('dsh-tool-subagent per-child tool filter', () => {
         extendBuiltins: { sharedKeep: { remove: ['whiteboard_read'] } },
       },
     })
-    expect(request.toolFilter?.allow).toEqual([...new Set(['read', ...auditedBuiltin('explorer').filter(name => name !== 'read'), 'compressor_retrieve'])])
+    expect(request.toolFilter?.allow).toEqual([...new Set(['read', ...auditedBuiltin('explorer').filter(name => name !== 'read'), 'board_read', 'compressor_retrieve'])])
   })
 
   it('audits extendBuiltins sharedKeep additions against the live registry', async () => {
@@ -385,7 +386,7 @@ describe('dsh-tool-subagent per-child tool filter', () => {
     }
     const unmounted = {
       isKnown: (name: string): boolean =>
-        name !== 'whiteboard_read' && name !== 'whiteboard_write' && name !== 'whiteboard_pin'
+        name !== 'whiteboard_read' && name !== 'board_read' && name !== 'whiteboard_write' && name !== 'whiteboard_pin'
         && name !== 'whiteboard_unpin' && name !== 'compressor_retrieve'
         && audit.isKnown(name),
       warn: audit.warn,

@@ -95,7 +95,7 @@ describe('registry role surfaces', () => {
 
   it('roleSurfaceFor resolves a registry-only role surface and unions the kept read-only tools', () => {
     expect(roleSurfaceFor('muse', mergeRoleRegistry({ muse: { tools: { available: ['read'] } } })))
-      .toEqual(['read', 'whiteboard_read', 'compressor_retrieve'])
+      .toEqual(['read', 'whiteboard_read', 'board_read', 'compressor_retrieve'])
     expect(roleSurfaceFor('muse')).toBeUndefined()
     expect(roleSurfaceFor(undefined)).toBeUndefined()
     // The child-keep list is a floor, not an override: the role still keeps
@@ -196,11 +196,11 @@ describe('buildPermissionToolRows', () => {
     expect(ids).not.toContain('mcp__*')
     // The whiteboard folds into ONE family row; its members are not separate rows.
     expect(rows.find(row => row.id === 'whiteboard_*')).toMatchObject({
-      name: 'Whiteboard',
+      name: 'Board',
       kind: 'family',
-      members: ['whiteboard_forget', 'whiteboard_pin', 'whiteboard_read', 'whiteboard_unpin', 'whiteboard_write'],
+      members: ['board_read', 'board_write'],
     })
-    expect(ids).not.toContain('whiteboard_write')
+    expect(ids).not.toContain('board_write')
   })
 
   it('appends a tool the curated list does not name (presence follows the registry)', () => {
@@ -384,15 +384,15 @@ describe("Adam's live fixture (2026-09-26)", () => {
       'g-unpin': { id: 'g-unpin', tool: 'whiteboard_unpin', createdAt: '2026-09-23T09:41:35.943Z' },
     },
   }
-  const liveTools = ['whiteboard_read', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget', 'mcp__plane__list_projects', 'bash']
+  const liveTools = ['board_read', 'board_write', 'whiteboard_read', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget', 'mcp__plane__list_projects', 'bash']
 
   it('folds the whiteboard into ONE permanent allowed row (grants stay listed)', () => {
     const rows = buildPermissionToolRows({ plane: { serverName: 'plane' } }, [], liveTools)
     const ids = rows.map(row => row.id)
-    expect(ids).not.toContain('whiteboard_write')
+    expect(ids).not.toContain('board_write')
     const family = rows.find(row => row.id === 'whiteboard_*')
     expect(family).toMatchObject({ kind: 'family' })
-    expect(family?.members).toHaveLength(5)
+    expect(family?.members).toHaveLength(2)
     const state = rowPolicyState(perms, undefined, family!)
     expect(state.effective).toBe('allow')
     expect(state.provenance).toBe('derived')

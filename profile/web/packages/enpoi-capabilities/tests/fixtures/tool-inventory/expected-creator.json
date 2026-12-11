@@ -6,6 +6,8 @@
   "tools": [
     "ask_user_question",
     "bash",
+    "board_read",
+    "board_write",
     "chorus",
     "compressor_retrieve",
     "cordis_inspect",

@@ -261,3 +261,19 @@ describe('Oracle derived whiteboard', () => {
     await second
   })
 })
+
+describe('Oracle derived whiteboard — text board first', () => {
+  it('reads the free-form board and keeps the legacy entry store as the fallback', () => {
+    const textBoard = {
+      board: { version: 1, boards: { 'session-1': { version: 4, text: '# Board\n\n## Plan\n- ship it', updatedAt: 1 } } },
+      whiteboard: docWith({ sessions: { 'session-1': [{ id: 'old', kind: 'fact', text: 'legacy only', pinned: false }] } }).whiteboard,
+    }
+    const summary = extractWhiteboardSummary(reader(textBoard), { sessionId: 'session-1' })
+    expect(summary).toContain('# Board')
+    expect(summary).toContain('- ship it')
+    expect(summary).not.toContain('legacy only')
+
+    const legacy = docWith({ sessions: { 'session-1': [{ id: 'old', kind: 'fact', text: 'legacy only', pinned: false }] } })
+    expect(extractWhiteboardSummary(reader(legacy), { sessionId: 'session-1' })).toContain('legacy only')
+  })
+})

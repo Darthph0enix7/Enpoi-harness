@@ -299,10 +299,20 @@ export function WatchtowerView({
 
   const projectId = session?.cwd ?? workspaces?.activeWorkspace?.path
   const boardSessionId = sessionId ?? session?.sessionId ?? session?.id
-  const summaryParentId = typeof useSessions === 'function' && boardSessionId !== undefined
-    ? useSessions(s => s?.byId?.[boardSessionId]?.parentId
-      ?? (s?.byId?.[boardSessionId] as { parentSessionId?: string } | undefined)?.parentSessionId)
-    : undefined
+  const sessionGraph = typeof useSessions === 'function' ? useSessions(s => s?.byId) : undefined
+  const ancestorSessionIds = useMemo(() => {
+    if (sessionGraph === undefined || boardSessionId === undefined) return undefined
+    const chain: string[] = [boardSessionId]
+    let node = sessionGraph[boardSessionId]
+    for (let depth = 0; depth < 32 && node !== undefined; depth += 1) {
+      const parent = node.parentId ?? node.parentSessionId
+      if (parent === undefined || parent.length === 0 || chain.includes(parent)) break
+      chain.push(parent)
+      node = sessionGraph[parent]
+    }
+    return chain
+  }, [sessionGraph, boardSessionId])
+  const summaryParentId = ancestorSessionIds?.[1]
   const sessionParentId = (session as { parentSessionId?: string; parentId?: string } | undefined)?.parentSessionId
     ?? (session as { parentSessionId?: string; parentId?: string } | undefined)?.parentId
   const parentSessionId = session?.subagent?.address?.parentSessionId ?? sessionParentId ?? summaryParentId
@@ -319,6 +329,7 @@ export function WatchtowerView({
     : resolveBoardText(whiteboard.boardStore, {
       ...(boardSessionId === undefined ? {} : { sessionId: boardSessionId }),
       ...(parentSessionId === undefined ? {} : { parentSessionId }),
+      ...(ancestorSessionIds === undefined ? {} : { ancestorSessionIds }),
     })
 
   const handleHalt = () => {
