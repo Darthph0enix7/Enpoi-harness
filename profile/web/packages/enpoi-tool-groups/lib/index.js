@@ -87,8 +87,8 @@ var init_locales = __esm({
       "group.workflow.purpose": "\u8FD0\u884C\u786E\u5B9A\u6027\u7684 workflow \u4E0E ralph \u7A0B\u5E8F",
       "group.reporting.label": "\u62A5\u544A",
       "group.reporting.purpose": "\u5FEB\u901F\u7684\u7ED3\u6784\u5316\u8FDB\u5EA6\u62A5\u544A",
-      "group.whiteboard.label": "\u767D\u677F",
-      "group.whiteboard.purpose": "\u56FA\u5B9A\u3001\u8BFB\u53D6\u5E76\u9057\u5FD8\u6301\u4E45\u767D\u677F\u7B14\u8BB0",
+      "group.whiteboard.label": "\u770B\u677F",
+      "group.whiteboard.purpose": "\u8BFB\u53D6\u5E76\u7F16\u8F91\u672C\u4F1A\u8BDD\u6811\u5171\u4EAB\u7684\u81EA\u7531\u683C\u5F0F Markdown \u770B\u677F",
       "group.memory.label": "\u8BB0\u5FC6",
       "group.memory.purpose": "\u4FDD\u5B58\u3001\u641C\u7D22\u3001\u786E\u8BA4\u5E76\u64A4\u56DE\u6301\u4E45\u9879\u76EE\u4E8B\u5B9E",
       "group.recall.label": "\u56DE\u6EAF",
@@ -117,8 +117,8 @@ var init_locales = __esm({
       "group.workflow.purpose": "run deterministic workflow and ralph programs",
       "group.reporting.label": "Reporting",
       "group.reporting.purpose": "fast structured progress reports",
-      "group.whiteboard.label": "Whiteboard",
-      "group.whiteboard.purpose": "pin, read, and forget durable board notes",
+      "group.whiteboard.label": "Board",
+      "group.whiteboard.purpose": "read and edit the free-form Markdown board for this session tree",
       "group.memory.label": "Memory",
       "group.memory.purpose": "save, search, confirm, and rescind durable project facts",
       "group.recall.label": "Recall",
@@ -460,12 +460,12 @@ var init_catalog = __esm({
       },
       {
         id: "whiteboard",
-        label: "Whiteboard",
-        purpose: "pin, read, and forget durable board notes",
+        label: "Board",
+        purpose: "read and edit the free-form Markdown board for this session tree",
         mode: "static",
         preAttach: [],
         enabled: true,
-        members: ["whiteboard_forget", "whiteboard_pin", "whiteboard_read", "whiteboard_unpin", "whiteboard_write"]
+        members: ["board_read", "board_write"]
       },
       {
         id: "memory",

@@ -152,12 +152,12 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
   },
   {
     id: 'whiteboard',
-    label: 'Whiteboard',
-    purpose: 'pin, read, and forget durable board notes',
+    label: 'Board',
+    purpose: 'read and edit the free-form Markdown board for this session tree',
     mode: 'static',
     preAttach: [],
     enabled: true,
-    members: ['whiteboard_forget', 'whiteboard_pin', 'whiteboard_read', 'whiteboard_unpin', 'whiteboard_write'],
+    members: ['board_read', 'board_write'],
   },
   {
     id: 'memory',

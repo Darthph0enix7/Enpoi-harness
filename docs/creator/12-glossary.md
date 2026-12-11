@@ -48,7 +48,7 @@ One line per term, harness-specific meaning first. `$DSH_HOME` is the user's har
 - **revert iteration (variant group)** — a user message committed over an earlier one; the group is the anchor plus its variants, navigated with ◀ x/y ▶ and switched by the `revert/branch` surface splice — a branch swap, never a run (08 §8).
 - **retention pin** — a durable seq a future log cleanup must never remove; `assertRemovalSafe` refuses a cleanup plan that touches one (01 §2).
 - **verifyLog / repairLog** — the host remotes that walk a log's invariants and rebuild derivable state without rewriting durable events (01 §2).
-- **whiteboard** — operator-authored durable facts pinned per session/project/ global scope (`enpoi-whiteboard`), readable by the agent.
+- **board** — one free-form Markdown text per root session tree (`enpoi-whiteboard`), read and edited like a file with version-checked writes; the legacy per-scope whiteboard entries migrate into it.
 - **memory** — durable project facts store (`enpoi-memory`, SQLite + FTS/backfill) with save/search/confirm/rescind tools.
 - **peer** — cross-device interconnect (`enpoi-peer-bridge`) exposing eight on-demand tools over another harness instance's `peer` namespace: status, sessions, models, switch-model, ask, asks, answer, cancel.
 - **peer pairing / alias** — one entry in `$DSH_HOME/pairings.yaml`: the alias names the remote member (same string on both devices, unique per host), `exposure` and `create` are its serving defaults, and `endpoint` is its peer URL.

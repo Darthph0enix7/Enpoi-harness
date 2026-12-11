@@ -370,3 +370,188 @@ export async function fetchWhiteboardStore(): Promise<WhiteboardStoreView | null
     return null
   }
 }
+
+// ── Free-form Markdown board (D3 §6) ────────────────────────────────────────
+
+/** One root tree's free-form board, as the card views it. */
+export interface BoardTextView {
+  /** Board version: 0 when not yet persisted. */
+  readonly version: number
+  /** The whole Markdown text. */
+  readonly text: string
+  readonly updatedAt: number
+  readonly author?: string
+}
+
+/** The `enpoi-orchestration.board` store shape. */
+export interface BoardStoreView {
+  readonly version: number
+  readonly boards: Readonly<Record<string, BoardTextView>>
+}
+
+/** Coerce the `enpoi-orchestration.board` value into the board store view. */
+export function parseBoardStore(raw: unknown): BoardStoreView {
+  const source = isRecord(raw) ? raw : {}
+  const boards: Record<string, BoardTextView> = {}
+  if (isRecord(source.boards)) {
+    for (const [key, value] of Object.entries(source.boards)) {
+      if (key.length === 0 || !isRecord(value) || typeof value.text !== 'string') continue
+      boards[key] = {
+        version: typeof value.version === 'number' && Number.isFinite(value.version) && value.version >= 0
+          ? Math.floor(value.version)
+          : 0,
+        text: value.text,
+        updatedAt: typeof value.updatedAt === 'number' && Number.isFinite(value.updatedAt) ? value.updatedAt : 0,
+        ...(typeof value.author === 'string' && value.author.length > 0 ? { author: value.author } : {}),
+      }
+    }
+  }
+  return {
+    version: typeof source.version === 'number' && Number.isFinite(source.version) && source.version >= 0
+      ? Math.floor(source.version)
+      : 0,
+    boards,
+  }
+}
+
+/**
+ * Resolve the board for one session tree: the session's own board when it is
+ * the root, else the direct parent's (children read through to the root).
+ * @param store - the parsed board store.
+ * @param facts - the card's session/parent ids.
+ * @returns the root id and board, or undefined when neither has one.
+ */
+export function resolveBoardText(
+  store: BoardStoreView,
+  facts: { readonly sessionId?: string; readonly parentSessionId?: string },
+): { readonly rootSessionId: string; readonly board: BoardTextView } | undefined {
+  if (facts.sessionId !== undefined) {
+    const own = store.boards[facts.sessionId]
+    if (own !== undefined) return { rootSessionId: facts.sessionId, board: own }
+  }
+  if (facts.parentSessionId !== undefined) {
+    const parent = store.boards[facts.parentSessionId]
+    if (parent !== undefined) return { rootSessionId: facts.parentSessionId, board: parent }
+  }
+  return undefined
+}
+
+/** Pick the orchestration namespace row with its settings revision. */
+async function describeOrchestrationFull(): Promise<
+  { value: Record<string, unknown> | undefined; revision?: number } | undefined
+> {
+  const shared = (globalThis as { __dshSettingsDescribe?: unknown }).__dshSettingsDescribe
+  let namespaces: readonly unknown[] | undefined
+  if (typeof shared === 'function') {
+    const answer = await (shared as () => Promise<{ namespaces?: readonly unknown[] } | undefined>)()
+    namespaces = answer?.namespaces
+  } else {
+    rpcSeq += 1
+    const res = await fetch('/api/settings.describe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        method: 'settings.describe',
+        rpcId: `wt-board-${rpcSeq}`,
+        payload: { args: {} },
+      }),
+    })
+    if (!res.ok) return undefined
+    const json = await res.json() as {
+      result?: { value?: { namespaces?: Array<{ ns?: string; value?: unknown; revision?: number }> } }
+    }
+    namespaces = json.result?.value?.namespaces
+  }
+  if (!Array.isArray(namespaces)) return undefined
+  const row = (namespaces as Array<{ ns?: string; value?: unknown; revision?: number }>)
+    .find(entry => entry.ns === 'enpoi-orchestration')
+  if (row === undefined) return undefined
+  return {
+    value: isRecord(row.value) ? row.value : undefined,
+    ...(typeof row.revision === 'number' ? { revision: row.revision } : {}),
+  }
+}
+
+/** The legacy whiteboard plus the new free-form board from one settings read. */
+export interface BoardSurface {
+  readonly whiteboard: WhiteboardStoreView | null
+  readonly board: BoardStoreView | null
+  readonly revision?: number
+}
+
+/**
+ * Read both the legacy whiteboard and the new board store in one settings
+ * round-trip. Never throws.
+ * @returns both stores, or `null`s when the namespace could not be read.
+ */
+export async function fetchBoardSurface(): Promise<BoardSurface> {
+  try {
+    const row = await describeOrchestrationFull()
+    if (row === undefined || row.value === undefined) return { whiteboard: null, board: null }
+    return {
+      whiteboard: parseWhiteboardStore(row.value.whiteboard),
+      board: parseBoardStore(row.value.board),
+      ...(row.revision === undefined ? {} : { revision: row.revision }),
+    }
+  } catch {
+    return { whiteboard: null, board: null }
+  }
+}
+
+/** Save result for the operator's textarea edit. */
+export type BoardSaveResult = 'ok' | 'conflict' | 'error'
+
+/**
+ * Save the operator's Markdown edit with a client-side version check. The host
+ * board tools remain the agent write path (with budget + session history); this
+ * owner-facing path only edits the same text and refuses a stale version.
+ * @param rootSessionId - root tree whose board is edited.
+ * @param text - the new whole text.
+ * @param baseVersion - the version the editor loaded.
+ * @returns ok, conflict, or error.
+ */
+export async function saveBoardText(rootSessionId: string, text: string, baseVersion: number): Promise<BoardSaveResult> {
+  try {
+    const row = await describeOrchestrationFull()
+    if (row === undefined || row.value === undefined) return 'error'
+    const store = parseBoardStore(row.value.board)
+    const current = store.boards[rootSessionId]
+    if ((current?.version ?? 0) !== baseVersion) return 'conflict'
+    const next = {
+      version: store.version + 1,
+      boards: {
+        ...store.boards,
+        [rootSessionId]: {
+          version: baseVersion + 1,
+          text,
+          updatedAt: Date.now(),
+          author: 'operator',
+        },
+      },
+    }
+    rpcSeq += 1
+    const res = await fetch('/api/settings.mutate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        method: 'settings.mutate',
+        rpcId: `wt-board-save-${rpcSeq}`,
+        payload: {
+          args: {
+            ns: 'enpoi-orchestration',
+            ops: [{ op: 'set', path: ['board'], value: next }],
+            ...(row.revision === undefined ? {} : { expectedRevision: row.revision }),
+          },
+        },
+      }),
+    })
+    if (!res.ok) return 'error'
+    const json = await res.json() as { result?: { ok?: boolean; error?: { code?: string } } }
+    if (json.result?.ok === true) return 'ok'
+    return json.result?.error?.code === 'SETTINGS_CONFLICT' ? 'conflict' : 'error'
+  } catch {
+    return 'error'
+  }
+}

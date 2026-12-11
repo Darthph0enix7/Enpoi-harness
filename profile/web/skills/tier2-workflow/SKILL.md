@@ -10,7 +10,7 @@ Tier 2 is a high-value, high-performance workflow designed for vision expansion,
 **Scope:** This workflow governs the current request only. A new request starts from the default behavior unless the operator invokes a tier again; invoking another tier for the same task replaces this workflow.
 
 ## Core Contract
-- **State Management:** Author the tier state on the whiteboard with `whiteboard_write` (kinds: path, rule, fact, task; stable ids so `replace` can update them) and pin the brief with `whiteboard_pin` or `pinned: true` — pinned context is injected for the session and visible to the fleet. Keep the `todo_write` list synced with the current phase.
+- **State Management:** Author the tier state on the Markdown board: read it with `board_read`, then write the whole text (or a unique literal edit) with `board_write({ text|old/new, baseVersion })` — the board is injected for the session tree and visible to the fleet. Keep the `todo_write` list synced with the current phase.
 - **MANDATORY Roundtable Ideation:** The user has provided a vision or basic idea. You MUST FIRST invoke the `roundtable` tool (`roundtable({ query: "...", maxRounds: 5 })`) to ideate, get creative feature suggestions, and refine the perfected version of the user's vision.
 - **Technical Translation:** Once the roundtable outputs its Council Report, translate its findings into a concrete technical implementation plan on the whiteboard.
 - **Mandatory Plan Review:** Consult the Oracle through `oracle_review` to review your technical translation of the roundtable's plan — provide a reading list (file paths, line numbers), never pasted code.

@@ -1509,6 +1509,8 @@ var init_policy = __esm({
       whiteboard_pin: "allow",
       whiteboard_unpin: "allow",
       whiteboard_forget: "allow",
+      board_read: "allow",
+      board_write: "allow",
       edit: "allow",
       write: "allow",
       bash: "ask",

@@ -12,13 +12,16 @@
  * pinning, and forgetting stay with the whiteboard tools and the operator;
  * this card only shows the truth.
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import { MicroIcon } from './MicroIcon.tsx'
 import type { BrandT } from './locales.ts'
 import {
   WHITEBOARD_BUDGET_TOKENS,
   renderWhiteboardBlock,
   whiteboardTokens,
+  type BoardSaveResult,
+  type BoardTextView,
   type ResolvedWhiteboardEntryView,
   type WhiteboardBoardSplit,
   type WhiteboardEntryKind,
@@ -31,6 +34,10 @@ export type WhiteboardPhase = 'loading' | 'ready' | 'error'
 export interface WhiteboardCardProps {
   /** The session/shared split for this session; null when the settings read did not answer. */
   board: WhiteboardBoardSplit | null
+  /** The free-form board text when the host has written one; undefined keeps the legacy card. */
+  boardText?: BoardTextView | null | undefined
+  /** Save the operator's text edit (version-checked). */
+  onSaveText?: ((text: string, baseVersion: number) => Promise<BoardSaveResult>) | undefined
   /** Whether the settings read is still in flight, settled, or failed. */
   phase: WhiteboardPhase
   /** Package copy translate. */
@@ -92,12 +99,94 @@ function SharedEntries({ label, entries, t }: { label: string; entries: readonly
   )
 }
 
+/** Minimal Markdown chrome for the board preview. */
+const MARKDOWN_LABELS = {
+  code: { copyLabel: 'copy', copiedLabel: 'copied' },
+  footnotes: 'footnotes',
+} as const
+
+/**
+ * The free-form Markdown board surface (D3 §6): a rendered view, a compact
+ * textarea editor, and the version. A conflict means another writer bumped the
+ * version; the operator re-opens the card and edits again.
+ */
+function BoardTextCard({ boardText, phase, onSaveText, t }: {
+  boardText: BoardTextView
+  phase: WhiteboardPhase
+  onSaveText?: ((text: string, baseVersion: number) => Promise<BoardSaveResult>) | undefined
+  t: BrandT
+}) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState(boardText.text)
+  const [status, setStatus] = useState<'idle' | BoardSaveResult>('idle')
+  useEffect(() => { if (!editing) setDraft(boardText.text) }, [boardText.text, editing])
+  const updated = boardText.updatedAt > 0 ? new Date(boardText.updatedAt).toLocaleTimeString() : undefined
+
+  const save = async (): Promise<void> => {
+    if (onSaveText === undefined) return
+    const result = await onSaveText(draft, boardText.version)
+    setStatus(result)
+    if (result === 'ok') setEditing(false)
+  }
+
+  return (
+    <section className={css.card}>
+      <div className={css.cardHead}>
+        <MicroIcon d="M3 4h10M3 8h10M3 12h6" />
+        <span>{t('wbTitle')}</span>
+      </div>
+      <div className={css.wbMetaRow}>
+        <span className={css.wbChip}>{t('wbVersion', { version: boardText.version })}</span>
+        {updated !== undefined && <span className={css.wbMeta}>{t('wbUpdated', { time: updated })}</span>}
+        {boardText.author !== undefined && <span className={css.wbMeta}>{boardText.author}</span>}
+      </div>
+      {editing ? (
+        <textarea
+          className={css.wbTextarea}
+          value={draft}
+          onChange={(event) => { setDraft(event.target.value); setStatus('idle') }}
+          rows={10}
+          spellCheck={false}
+        />
+      ) : boardText.text.trim().length > 0 ? (
+        <div className={css.wbMarkdown}>
+          <MarkdownText text={boardText.text} labels={MARKDOWN_LABELS} variant="compact" />
+        </div>
+      ) : (
+        <div className={css.empty}>
+          <span>{t('wbEmpty')}</span>
+          <span className={css.emptyHint}>{t('wbBoardEmptyHint')}</span>
+        </div>
+      )}
+      <div className={css.wbActions}>
+        {editing ? (
+          <>
+            <button type="button" className={css.wbCopyBtn} onClick={() => { void save() }}>{t('wbSave')}</button>
+            <button type="button" className={css.wbCopyBtn} onClick={() => { setEditing(false); setDraft(boardText.text); setStatus('idle') }}>{t('wbCancel')}</button>
+          </>
+        ) : (
+          <button type="button" className={css.wbCopyBtn} onClick={() => { setEditing(true); setStatus('idle') }} disabled={onSaveText === undefined}>
+            {t('wbEdit')}
+          </button>
+        )}
+        {status === 'ok' && <span className={css.wbMeta}>{t('wbSaved')}</span>}
+        {status === 'conflict' && <span className={css.wbMeta}>{t('wbConflict')}</span>}
+        {status === 'error' && <span className={css.wbMeta}>{t('wbUnavailable')}</span>}
+      </div>
+      {phase === 'loading' && <span className={css.wbMeta}>{t('wbLoading')}</span>}
+    </section>
+  )
+}
+
 /**
  * The Watchtower's Whiteboard card.
  * @param props - this session's board split and the read phase.
  * @returns the card, or its quiet empty state plus the shared disclosures.
  */
-export function WhiteboardCard({ board, phase, t }: WhiteboardCardProps) {
+export function WhiteboardCard({ board, boardText, onSaveText, phase, t }: WhiteboardCardProps) {
+  if (boardText !== undefined) {
+    return <BoardTextCard boardText={boardText ?? { version: 0, text: '', updatedAt: 0 }} phase={phase} onSaveText={onSaveText} t={t} />
+  }
   const [copied, setCopied] = useState(false)
   const sessionBlock = board !== null ? renderWhiteboardBlock(board.session) : ''
   const agentBlock = board !== null ? renderWhiteboardBlock(board.agent) : ''
