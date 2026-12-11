@@ -266,3 +266,18 @@ export type {
   ContextFoldPreparedTurn,
   ContextFoldTrigger,
 } from './events.ts'
+
+export {
+  collectRecorderFacts,
+  mergeRecorderFacts,
+  parseCommitFacts,
+  renderRecorderFacts,
+} from './recorder-facts.ts'
+export type {
+  RecorderCommitFact,
+  RecorderFacts,
+  RecorderFactsAppendix,
+  RecorderFileFact,
+  RecorderFixFact,
+  RecorderTestFact,
+} from './recorder-facts.ts'

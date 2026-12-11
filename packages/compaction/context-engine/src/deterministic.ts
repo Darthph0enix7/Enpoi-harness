@@ -19,6 +19,12 @@ import {
   type FoldNode,
   type FoldTurn,
 } from './fold-types.ts'
+import {
+  collectRecorderFacts,
+  mergeRecorderFacts,
+  renderRecorderFacts,
+  type RecorderFacts,
+} from './recorder-facts.ts'
 
 /** Default report bound from D3 §4 M4. */
 export const DEFAULT_DET_REPORT_CHARS = 800
@@ -41,6 +47,10 @@ export interface DeterministicOptions {
   detReportChars?: number
   titleMaxChars?: number
   maxSummaryBullets?: number
+  /** Separate budget for the deterministic facts appendix. */
+  factsTokens?: number
+  /** Pre-collected recorder facts; otherwise derived from the turns' events. */
+  facts?: RecorderFacts
 }
 
 /** One report kept by a deterministic compartment. */
@@ -63,6 +73,9 @@ export interface DeterministicCompartmentBody {
   traces: string[]
   errors: string[]
   reports: DeterministicReport[]
+  /** Recorder facts from the span's raw events (commits, files, tests, fixes). */
+  facts: string[]
+  factsOverflow?: string
   appendix: DeterministicAppendix
   sourceEventSeqs: SessionSeq[]
   tokens: number
@@ -229,7 +242,20 @@ export function buildDeterministicCompartment(
   const maxBullets = options.maxSummaryBullets ?? 15
   const traces = traceLines(turns)
   const errors = errorLines(turns)
-  const appendix = buildAppendix([...traces, ...errors])
+  const traceAppendix = buildAppendix([...traces, ...errors])
+  const facts = options.facts ?? mergeRecorderFacts(turns.map(turn =>
+    collectRecorderFacts(turn.events ?? [])))
+  const factsAppendix = renderRecorderFacts(facts, options.factsTokens ?? 800)
+  const factCommitIds = facts.commits
+    .map(commit => commit.sha.toLowerCase())
+    .filter(sha => sha.length > 0)
+  const appendix: DeterministicAppendix = {
+    files: [...new Set([...traceAppendix.files, ...facts.files.map(file => file.path)])].sort(),
+    commits: [...new Set([...traceAppendix.commits, ...factCommitIds])].sort(),
+    errorCodes: traceAppendix.errorCodes,
+    testCommands: [...new Set([...traceAppendix.testCommands, ...facts.tests.map(test => test.command)])].sort(),
+    lines: [...factsAppendix.lines, ...traceAppendix.lines],
+  }
   const directives: { seq: SessionSeq; quote: string }[] = []
   const reports: DeterministicReport[] = []
   for (const turn of turns) {
@@ -273,6 +299,8 @@ export function buildDeterministicCompartment(
     traces,
     errors,
     reports,
+    facts: factsAppendix.lines,
+    ...factsAppendix.overflow === undefined ? {} : { factsOverflow: factsAppendix.overflow },
     appendix,
     sourceEventSeqs: seqs,
     tokens: 0,
@@ -303,6 +331,7 @@ export function renderBody(body: DeterministicCompartmentBody): string {
   parts.push(...body.traces)
   parts.push(...body.errors)
   for (const report of body.reports) parts.push(`${report.kind} ${String(report.seq)}: ${report.text}`)
+  if (body.facts.length > 0) parts.push('facts:', ...body.facts)
   if (body.appendix.lines.length > 0) parts.push('appendix:', ...body.appendix.lines)
   return parts.join('\n')
 }
@@ -314,7 +343,7 @@ export function estimateCompartmentTokens(
 ): number {
   const reportChars = options.detReportChars ?? DEFAULT_DET_REPORT_CHARS
   const titleMax = options.titleMaxChars ?? 80
-  let tokens = Math.ceil(titleMax / 4) + 40
+  let tokens = Math.ceil(titleMax / 4) + 40 + Math.ceil((options.factsTokens ?? 800) * 0.6)
   for (const turn of turns) {
     if (turn.traceLine !== undefined) tokens += Math.ceil(turn.traceLine.length / 4)
     for (const node of turn.nodes) {

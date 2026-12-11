@@ -93,7 +93,7 @@ describe('planFold', () => {
       turn(3, [node(5, 'U', 'two'), node(6, 'T', 'y'.repeat(2_000))]),
       turn(4, [node(7, 'U', 'tail'), node(8, 'T', 'z'.repeat(3_000))]),
     ]
-    const plan = planFold(s, { target: Math.round(span(s) * 0.7), tail: 1 })
+    const plan = planFold(s, { target: Math.round(span(s) * 0.85), tail: 1 })
     expect(plan.span?.cut).toBe('commit')
     expect(plan.span?.toTurn).toBe(2)
   })

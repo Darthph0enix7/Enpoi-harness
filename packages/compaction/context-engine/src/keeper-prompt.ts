@@ -35,6 +35,8 @@ export interface KeeperPromptInput {
   touchedLedger?: readonly KeeperLedgerInput[]
   /** Optional language hint; defaults to "the language of the conversation". */
   language?: string
+  /** Deterministic recorder-facts appendix, always attached to the compartment. */
+  factsAppendix?: readonly string[]
 }
 
 /** Rendered prompt pair. */
@@ -107,6 +109,9 @@ export function buildKeeperPrompt(input: KeeperPromptInput): KeeperPrompt {
     continuity.push('LAST COMPARTMENT TITLES (newest last):', ...titles.map(title => `- ${title}`), '')
   }
   continuity.push('LEDGER ENTRIES TOUCHED BY THIS CHUNK (durable knowledge):', serializeLedger(input.touchedLedger ?? []), '')
+  if (input.factsAppendix !== undefined && input.factsAppendix.length > 0) {
+    continuity.push('FACTS APPENDIX (always attached; do not repeat every line):', ...input.factsAppendix, '')
+  }
 
   const user = [
     `CHUNK ${String(input.chunk.index)} · seq ${String(input.chunk.fromSeq)}..${String(input.chunk.toSeq)} · ~${String(input.chunk.tokens)} tokens`,

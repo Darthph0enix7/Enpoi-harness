@@ -39,6 +39,8 @@ export interface FoldBudget {
   detReportChars?: number
   /** Paste bound used by the projection. */
   pasteKeepChars?: number
+  /** Fixed layers (system, tools, board, Keeper block) priced into the target. */
+  overheadTokens?: number
 }
 
 /** Reason a fold plan produced (or skipped) a span. */
@@ -176,7 +178,8 @@ export function tailStartIndex(surface: readonly FoldTurn[], tail: number): numb
  * fold never breaks a task unit in half.
  */
 export function planFold(surface: readonly FoldTurn[], budget: FoldBudget): FoldPlan {
-  const totalTokens = spanTokens(surface)
+  const overhead = Math.max(0, Math.round(budget.overheadTokens ?? 0))
+  const totalTokens = spanTokens(surface) + overhead
   const l5Start = tailStartIndex(surface, budget.tail)
   const l4 = surface.slice(0, l5Start).filter(turn => turn.finished)
   const l4Tokens = spanTokens(l4)

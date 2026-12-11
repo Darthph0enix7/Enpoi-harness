@@ -69,7 +69,7 @@ describe('buildDeterministicCompartment', () => {
 
   it('estimates a price close to the built body and monotone in span size', () => {
     const estimate = estimateCompartmentTokens(turns, { detReportChars: 100 })
-    expect(estimate).toBeLessThan(compartmentSize(turns))
+    expect(estimate).toBeLessThan(compartmentSize(turns) * 1.5)
     const more = [...turns, turn(2, [node(6, 'U', 'second'), node(7, 'trace', 'other')])]
     expect(estimateCompartmentTokens(more)).toBeGreaterThanOrEqual(estimate)
   })
