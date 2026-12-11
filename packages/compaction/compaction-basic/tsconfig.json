@@ -4,7 +4,9 @@
     "rootDir": "src",
     "outDir": "lib/types"
   },
-  "include": ["src"],
+  "include": [
+    "src"
+  ],
   "references": [
     {
       "path": "../../util/brand"
@@ -47,6 +49,9 @@
     },
     {
       "path": "../../core/tools"
+    },
+    {
+      "path": "../context-engine"
     }
   ]
 }

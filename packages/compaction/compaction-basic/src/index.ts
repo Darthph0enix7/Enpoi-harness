@@ -43,6 +43,12 @@ import type { PinLeadingOptions, RecallFraming } from './region.ts'
 import { readCompactionSettings, resolveCompactionSeat } from './settings.ts'
 import { appendCompactionTelemetry, classifyPolicySource } from './telemetry.ts'
 import {
+  applyContextV2,
+  contextV2Enabled,
+  resolveV2Budget,
+} from './context-v2.ts'
+import type { ResolvedBudget } from '@deepseek-ai/dsh-context-engine'
+import {
   resolveSummarizationTarget,
   SUMMARIZER_NO_REGION_CONTENT_CODE,
   SUMMARIZER_PRIVATE_REASONING_CODE,
@@ -563,6 +569,12 @@ export class BasicCompactionEngine extends CompactionEngine {
     ): Promise<PreStepDecision> => {
       if (!signal.aborted) {
         try {
+          await this.runContextV2(agent, signal)
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : String(error)
+          ctx.logger.warn(`context v2 pass failed: ${message}; continuing the turn`)
+        }
+        try {
           const result = await this.compactIfNeeded(agent, 'pressure', signal)
           if (result !== null) logResult(result, 'step pressure')
         } catch (error: unknown) {
@@ -929,6 +941,56 @@ export class BasicCompactionEngine extends CompactionEngine {
   }
 
   /**
+   * Resolve the v2 budget for one routed request envelope. The live token
+   * meter already prices the route's window and reserved output; the pure
+   * resolver applies the `context.budget` curve and scoped overrides.
+   * @param info - resolved capacity of the answering route.
+   * @param header - routed request envelope carrying the output reservation.
+   * @returns the resolved budget, or `undefined` when the route discloses no capacity.
+   */
+  private v2Budget(
+    info: LlmResolvedModelInfo,
+    header: EpochHeader,
+  ): ResolvedBudget | undefined {
+    const promptBudget = declaredPromptBudget(info)
+    if (promptBudget === undefined) return undefined
+    const reserve = reservedCompletionTokens(header, info.defaultMaxTokens)
+    return resolveV2Budget(this.ctx, {
+      window: promptBudget + reserve,
+      outputReserve: reserve,
+      provider: header.config.provider,
+      model: header.config.model,
+    })
+  }
+
+  /**
+   * Run the live v2 digest/stub pass when the operator selected it. Everything
+   * after the route's window resolves is synchronous, so no request can
+   * interleave between the priced plan and its surface replacements.
+   * @param agent - agent whose surface is inspected.
+   * @param signal - live turn cancellation signal.
+   */
+  private async runContextV2(agent: Agent, signal: AbortSignal): Promise<void> {
+    if (!contextV2Enabled(this.ctx)) return
+    const header = agent.session.requestHeader()
+    if (header === undefined) return
+    const target = header.config
+    if (target.provider === '' || target.model === '') return
+    const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
+    signal.throwIfAborted()
+    const budget = this.v2Budget(info, header)
+    if (budget === undefined) return
+    const record = applyContextV2(this.ctx, agent.session, budget)
+    if (record !== undefined) {
+      this.ctx.logger.info(
+        `context v2: ${record.digestedTurns} digested turn(s), ${record.stubs} stub(s), `
+        + `${record.totalTokensBefore}→${record.totalTokensAfter} tokens `
+        + `(soft ${record.soft}, hard ${record.hard}, target ${record.target})`,
+      )
+    }
+  }
+
+  /**
    * Compact for replayed step-boundary pressure or one provider-confirmed context
    * overflow. Both triggers price the latest durable routed request envelope;
    * overflow bypasses the normal threshold and retained-tail policy so it can
@@ -953,8 +1015,11 @@ export class BasicCompactionEngine extends CompactionEngine {
         // one balanced reduction a safe range allows.
         const target = header.config
         const meter = this.ctx.tokenMeter
-        // Pruning is optional so compaction-basic remains independently composable.
-        this.ctx.get('toolResultPruner')?.pruneSession(agent.session)
+        // The v2 engine supersedes the tool-result pruner; pruning stays
+        // optional so compaction-basic remains independently composable.
+        if (!contextV2Enabled(this.ctx)) {
+          this.ctx.get('toolResultPruner')?.pruneSession(agent.session)
+        }
         const measurement = meter.measure(agent.session)
         const telemetry = await this.telemetryPlan(
           header,
@@ -1012,8 +1077,9 @@ export class BasicCompactionEngine extends CompactionEngine {
     const meter = this.ctx.tokenMeter
     let measurement = meter.measure(agent.session, header)
     const totalTokensBefore = measurement.totalTokens
-    // Pruning is optional so compaction-basic remains independently composable.
-    const prune = this.ctx.get('toolResultPruner')
+    // The v2 engine supersedes the tool-result pruner; pruning stays optional
+    // so compaction-basic remains independently composable.
+    const prune = contextV2Enabled(this.ctx) ? undefined : this.ctx.get('toolResultPruner')
 
     const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
     assertNoActiveCompaction(agent.session, 'automatic pressure compaction')
@@ -1026,11 +1092,24 @@ export class BasicCompactionEngine extends CompactionEngine {
         + 'configure contextWindow on that adapter model (a route default is not a disclosed capacity)',
       )
     }
-    const spec = resolveCompactSpec(
+    let spec = resolveCompactSpec(
       policy,
       promptBudget,
       reservedCompletionTokens(header, info.defaultMaxTokens),
     )
+    // Phase 1 bridge: the legacy fold mechanism fires at the v2 soft limit
+    // instead of the ratio-derived pressure threshold.
+    if (contextV2Enabled(this.ctx)) {
+      const v2 = this.v2Budget(info, header)
+      if (v2 !== undefined) {
+        const thresholdTokens = Math.max(1, v2.soft)
+        spec = {
+          ...spec,
+          thresholdTokens,
+          retainTokens: Math.max(0, Math.min(v2.target, thresholdTokens - 1)),
+        }
+      }
+    }
     if (spec.reservationBounded) this.warnReserveBounded(targetKey, spec)
     if (spec.thresholdClamped) this.warnThresholdClamped(targetKey, spec)
     if (measurement.totalTokens < spec.thresholdTokens) {
