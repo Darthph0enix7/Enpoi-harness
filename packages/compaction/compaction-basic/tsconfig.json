@@ -52,6 +52,9 @@
     },
     {
       "path": "../context-engine"
+    },
+    {
+      "path": "../../context/context-store"
     }
   ]
 }

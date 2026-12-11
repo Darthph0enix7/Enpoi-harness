@@ -45,8 +45,10 @@ import { appendCompactionTelemetry, classifyPolicySource } from './telemetry.ts'
 import {
   applyContextV2,
   contextV2Enabled,
+  readContextSettings,
   resolveV2Budget,
 } from './context-v2.ts'
+import { ContextV2Fold } from './context-v2-fold.ts'
 import type { ResolvedBudget } from '@deepseek-ai/dsh-context-engine'
 import {
   resolveSummarizationTarget,
@@ -431,10 +433,13 @@ export class BasicCompactionEngine extends CompactionEngine {
   private readonly nonReliefSelections = new WeakMap<Session, NonReliefSelectionState>()
   /** Post-compaction growth gate for a surface that stayed above its threshold. */
   private readonly pressureCooldowns = new WeakMap<Session, PressureCooldownState>()
+  /** Live v2 fold controller (Keeper/prepare/apply). */
+  readonly v2Fold: ContextV2Fold
 
   constructor(ctx: Context, config: BasicCompactionConfig = {}) {
     super(ctx)
     this.config = resolveConfig(config)
+    this.v2Fold = new ContextV2Fold(ctx)
     this.answeredRoute = this.ctx.sessionProjections.register(answeredRouteProjectionDefinition)
     this._registerTelemetry()
     if (this.config.auto) this._registerAutomaticCompaction()
@@ -584,10 +589,15 @@ export class BasicCompactionEngine extends CompactionEngine {
         || (previous.config.provider === config.provider && previous.config.model === config.model)) return config
       try {
         const header = { ...previous, config }
-        const result = await this.compactPressure(agent, header, signal, true)
-        if (result !== null) logResult(result, 'model switch')
+        if (contextV2Enabled(this.ctx)) {
+          await this.compactV2ModelSwitch(agent, config, header, signal)
+        } else {
+          const result = await this.compactPressure(agent, header, signal, true)
+          if (result !== null) logResult(result, 'model switch')
+        }
       } catch (error: unknown) {
         signal.throwIfAborted()
+        if (error instanceof LlmError && error.code === 'MODEL_SWITCH_WINDOW_EXCEEDED') throw error
         const message = error instanceof Error ? error.message : String(error)
         throw new LlmError(
           `Cannot switch to ${config.provider}/${config.model}: context compaction failed: ${message}. `
@@ -609,6 +619,21 @@ export class BasicCompactionEngine extends CompactionEngine {
         this.summarizerRoutes.delete(session)
         this.nonReliefSelections.delete(session)
         this.pressureCooldowns.delete(session)
+        if (event.data.reason === 'resume' && contextV2Enabled(this.ctx)) this.v2Fold.restore(session)
+        return
+      }
+      if (event.type === 'turn/end' && contextV2Enabled(this.ctx)) {
+        // Appending inside the publication boundary re-enters it, so the fold
+        // apply runs on the next microtask, after the turn is fully closed.
+        queueMicrotask(() => {
+          try {
+            this.v2Fold.maybeApply(session, { rootTurnEnded: true })
+          } catch (error: unknown) {
+            this.ctx.logger.warn(
+              `context v2 fold apply at turn end failed: ${error instanceof Error ? error.message : String(error)}`,
+            )
+          }
+        })
         return
       }
       if (event.type !== 'assistant/message') return
@@ -946,6 +971,46 @@ export class BasicCompactionEngine extends CompactionEngine {
   }
 
   /**
+   * V2 model switch (D3 §9): a smaller window applies ready/deterministic folds
+   * until the surface fits the new soft limit instead of failing with
+   * `MODEL_SWITCH_COMPACTION_FAILED`. A switch is refused only when the fixed
+   * layers alone exceed the new window.
+   */
+  async compactV2ModelSwitch(
+    agent: Agent,
+    config: EpochHeader['config'],
+    header: EpochHeader,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const info = await this.ctx.llm.resolveModelInfo(config.provider, config.model, signal)
+    signal.throwIfAborted()
+    const budget = this.v2Budget(info, header)
+    if (budget === undefined) return
+    const settings = readContextSettings(this.ctx)
+    const meter = this.ctx.tokenMeter
+    const before = meter.measure(agent.session).totalTokens
+    if (before <= budget.hard) return
+    this.v2Fold.maybeApply(agent, {
+      modelSwitch: true,
+      workingSetTokens: before,
+      hard: budget.hard,
+    })
+    let after = meter.measure(agent.session).totalTokens
+    if (after > budget.soft) {
+      this.v2Fold.applyDeterministic(agent, budget, settings, 'modelSwitch')
+      after = meter.measure(agent.session).totalTokens
+    }
+    if (after > budget.hard) {
+      throw new LlmError(
+        `Cannot switch to ${config.provider}/${config.model}: system + tools + Keeper block + board = `
+        + `${after} tokens exceeds the new soft limit ${budget.soft}; `
+        + 'detach tool groups or choose another model.',
+        'MODEL_SWITCH_WINDOW_EXCEEDED',
+      )
+    }
+  }
+
+  /**
    * Run the live v2 digest/stub pass when the operator selected it. Everything
    * after the route's window resolves is synchronous, so no request can
    * interleave between the priced plan and its surface replacements.
@@ -970,6 +1035,21 @@ export class BasicCompactionEngine extends CompactionEngine {
         + `(soft ${record.soft}, hard ${record.hard}, target ${record.target})`,
       )
     }
+    // Fold policy: apply a held fold at this between-step boundary when the
+    // hold timeout/hard limit/model switch allows it, then prepare the next
+    // one. The Keeper runs in the background; the turn never waits for it.
+    const settings = readContextSettings(this.ctx)
+    const measured = this.ctx.tokenMeter.measure(agent.session)
+    if (measured.totalTokens >= budget.hard) {
+      if (this.v2Fold.applyDeterministic(agent, budget, settings, 'hard')) {
+        this.ctx.logger.info('context v2 fold: deterministic compartments applied at the hard limit')
+      }
+      return
+    }
+    this.v2Fold.maybeApply(agent, { workingSetTokens: measured.totalTokens, hard: budget.hard })
+    if (measured.totalTokens >= budget.soft) {
+      await this.v2Fold.prepare(agent, budget, settings, { trigger: 'soft', signal })
+    }
   }
 
   /**
@@ -991,8 +1071,25 @@ export class BasicCompactionEngine extends CompactionEngine {
     if (header === undefined || routedTarget(agent.session) === undefined) return null
     switch (trigger) {
       case 'pressure':
+        // The v2 fold path runs in the pre-step hook; the legacy summariser
+        // bridge is removed under v2 (D4 Phase 3 retire).
+        if (contextV2Enabled(this.ctx)) return null
         return this.compactPressure(agent, header, signal, false)
       case 'context-overflow': {
+        // M6: never an LLM. Land deterministic compartments, then retry once.
+        if (contextV2Enabled(this.ctx)) {
+          const info = await this.ctx.llm.resolveModelInfo(
+            header.config.provider,
+            header.config.model,
+            signal,
+          )
+          signal.throwIfAborted()
+          const budget = this.v2Budget(info, header)
+          if (budget !== undefined) {
+            this.v2Fold.applyDeterministic(agent, budget, readContextSettings(this.ctx), 'overflow')
+          }
+          return null
+        }
         // Overflow always qualifies; land the model-free pass, then attempt the
         // one balanced reduction a safe range allows.
         const target = header.config

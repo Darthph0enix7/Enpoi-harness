@@ -349,6 +349,8 @@ export const zh = {
   'message.compaction': '上下文已压缩',
   'message.compaction.running': '正在压缩…',
   'message.compaction.completed': '已压缩 {items} 条历史记录（约 {tokens} tokens）',
+  'message.fold': '上下文已折叠',
+  'message.fold.completed': '已将第 {from}–{to} 轮折叠为 {compartments} 个隔间（{tier}，{seconds}s）· 展开',
   'message.compaction.expand': '点击查看压缩摘要',
   'message.compaction.unavailable': '压缩摘要不可用',
   'message.unknownSurface': '未知 surface 事件：{type}',
@@ -861,6 +863,8 @@ export const en = {
   'message.compaction': 'Context compacted',
   'message.compaction.running': 'Compacting context…',
   'message.compaction.completed': 'Compacted {items} history items (~{tokens} tokens)',
+  'message.fold': 'Context folded',
+  'message.fold.completed': 'Folded turns {from}–{to} into {compartments} compartment(s) ({tier}, {seconds}s) · expand',
   'message.compaction.expand': 'View compaction summary',
   'message.compaction.unavailable': 'Compaction summary unavailable',
   'message.unknownSurface': 'Unknown surface event: {type}',
@@ -1034,6 +1038,8 @@ export const en = {
 export const ja = {
   // Enpoi keys not yet translated fall back to English until a translation pass lands.
   ...en,
+  'message.fold': 'コンテキストを折り畳みました',
+  'message.fold.completed': 'ターン {from}–{to} を {compartments} 個の区画に折り畳みました（{tier}、{seconds}s）· 展開',
   'quote.remove': '引用を削除',
   'shortcut.newline': '改行',
   'shortcut.complementary': '補助のキュー / 実行中の指示変更を使用',
@@ -1442,6 +1448,8 @@ export const ja = {
 export const es = {
   // Enpoi keys not yet translated fall back to English until a translation pass lands.
   ...en,
+  'message.fold': 'Contexto plegado',
+  'message.fold.completed': 'Turnos {from}–{to} plegados en {compartments} compartimento(s) ({tier}, {seconds}s) · expandir',
   'quote.remove': 'Eliminar cotización',
   'shortcut.newline': 'Nueva linea',
   'shortcut.complementary': 'Usar la acción alternativa de poner en cola o redirigir',
@@ -1852,6 +1860,8 @@ export const es = {
 export const fr = {
   // Enpoi keys not yet translated fall back to English until a translation pass lands.
   ...en,
+  'message.fold': 'Contexte replié',
+  'message.fold.completed': 'Tours {from}–{to} repliés en {compartments} compartiment(s) ({tier}, {seconds}s) · développer',
   'quote.remove': 'Supprimer le devis',
   'shortcut.newline': 'Nouvelle ligne',
   'shortcut.complementary': 'Utiliser l’action alternative de mise en attente ou de guidage',
@@ -2262,6 +2272,8 @@ export const fr = {
 export const de = {
   // Enpoi keys not yet translated fall back to English until a translation pass lands.
   ...en,
+  'message.fold': 'Kontext gefaltet',
+  'message.fold.completed': 'Züge {from}–{to} zu {compartments} Segment(en) gefaltet ({tier}, {seconds}s) · erweitern',
   'quote.remove': 'Zitat entfernen',
   'shortcut.newline': 'Neue Zeile',
   'shortcut.complementary': 'Die alternative Aktion zum Vormerken oder Lenken verwenden',
@@ -2672,6 +2684,8 @@ export const de = {
 export const ru = {
   // Enpoi keys not yet translated fall back to English until a translation pass lands.
   ...en,
+  'message.fold': 'Контекст свёрнут',
+  'message.fold.completed': 'Ходы {from}–{to} свёрнуты в {compartments} сегмент(ов) ({tier}, {seconds}s) · развернуть',
   'quote.remove': 'Удалить цитату',
   'shortcut.newline': 'Новая линия',
   'shortcut.complementary': 'Использовать альтернативное действие: поставить в очередь или направить',
@@ -3082,6 +3096,8 @@ export const ru = {
 export const pt = {
   // Enpoi keys not yet translated fall back to English until a translation pass lands.
   ...en,
+  'message.fold': 'Contexto dobrado',
+  'message.fold.completed': 'Turnos {from}–{to} dobrados em {compartments} compartimento(s) ({tier}, {seconds}s) · expandir',
   'quote.remove': 'Remover cotação',
   'shortcut.newline': 'Nova linha',
   'shortcut.complementary': 'Usar a ação alternativa de enfileirar ou orientar',

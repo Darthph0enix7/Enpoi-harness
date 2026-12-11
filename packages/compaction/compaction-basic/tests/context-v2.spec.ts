@@ -203,7 +203,7 @@ describe('context v2 live wiring', () => {
     expect(breaks.length).toBeLessThanOrEqual(digests.length)
   })
 
-  it('folds finished turns into digests and does not re-digest after a restart-like replay', async () => {
+  it('folds finished turns into digests or compartments and does not re-churn after a restart-like replay', async () => {
     const script: StreamChunk[][] = []
     for (let turn = 0; turn < 5; turn += 1) {
       for (let call = 0; call < 3; call += 1) {
@@ -221,12 +221,16 @@ describe('context v2 live wiring', () => {
       await h.agent.whenIdle()
     }
 
+    // Once the working set crosses soft the fold policy owns finished turns:
+    // they become either a digest (below soft) or a compartment (at a fold).
     const digests = h.events.filter(event => event.type === 'context/digest')
     const digestedTurns = digests.reduce((sum, event) => sum + (event.type === 'context/digest' ? event.data.digestedTurns : 0), 0)
-    expect(digestedTurns).toBeGreaterThan(0)
-    expect(surfaceMessages(h.agent).some(message =>
-      message.role === 'user' && (message.source as { kind?: string }).kind === 'context-digest',
-    )).toBe(true)
+    const compartments = h.events.filter(event => event.type === 'context/compartment')
+    expect(digestedTurns + compartments.length).toBeGreaterThan(0)
+    expect(surfaceMessages(h.agent).some((message) => {
+      const kind = (message.source as { kind?: string }).kind
+      return message.role === 'user' && (kind === 'context-digest' || kind === 'context-compartment')
+    })).toBe(true)
 
     // Replaying the same surface (a restart re-reads the log) must not emit a
     // second digest for an already-folded turn.

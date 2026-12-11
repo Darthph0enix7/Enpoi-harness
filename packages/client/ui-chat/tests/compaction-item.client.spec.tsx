@@ -38,6 +38,27 @@ function button(view: ReturnType<typeof render>): HTMLButtonElement {
   return view.container.querySelector<HTMLButtonElement>('button[data-compaction-seq]')!
 }
 
+function foldMarker(seq: number): CompactionSummaryNode {
+  return {
+    ...marker(seq),
+    fold: { fromTurn: 3, toTurn: 9, compartments: 2, tier: 'Keeper', seconds: 1.2 },
+  }
+}
+
+describe('CompactionItem fold divider', () => {
+  it('renders the fold summary row and still opens the compartment text', async () => {
+    const opener = deferredOpener()
+    const view = render(<CompactionItem t={t} node={foldMarker(5)} openCompaction={opener.open} />)
+    const row = button(view).textContent ?? ''
+    expect(row).toContain('上下文已折叠')
+    expect(row).toContain('已将第 3–9 轮折叠为 2 个隔间（Keeper，1.2s）· 展开')
+    fireEvent.click(button(view))
+    expect(opener.open).toHaveBeenCalledExactlyOnceWith(4, expect.any(AbortSignal))
+    await act(async () => { opener.calls[0]!.settle.resolve(null) })
+    expect(view.queryByRole('alert')).toBeNull()
+  })
+})
+
 describe('CompactionItem open requests', () => {
   it('disables a marker until the summary event enters the loaded history', () => {
     const opener = deferredOpener()

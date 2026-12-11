@@ -112,6 +112,23 @@ function compactSummary(match: ConversationMatch | undefined, checkpoint: Conver
       ? data.shadowedTokenCount
       : null
   }
+  let fold: CompactionSummaryNode['fold']
+  if (match?.event.type === 'compaction/summary') {
+    const text = match.event.data.summary
+      .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+      .map(block => block.text)
+      .join('\n')
+    const m = /^Folded turns (\d+)[–-](\d+) into (\d+) compartment\(s\) \((Keeper|deterministic|mixed), ([\d.]+)s\)/u.exec(text)
+    if (m !== null) {
+      fold = {
+        fromTurn: Number(m[1]),
+        toTurn: Number(m[2]),
+        compartments: Number(m[3]),
+        tier: m[4] as 'Keeper' | 'deterministic' | 'mixed',
+        seconds: Number(m[5]),
+      }
+    }
+  }
   return {
     kind: 'compaction',
     seq: checkpoint.event.seq,
@@ -119,6 +136,7 @@ function compactSummary(match: ConversationMatch | undefined, checkpoint: Conver
     summaryEventSeq: match?.event.seq ?? null,
     shadowedItemCount,
     shadowedTokenCount,
+    ...fold === undefined ? {} : { fold },
   }
 }
 

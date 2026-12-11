@@ -138,11 +138,42 @@ function diag(line: string): void {
 function keeperEnabled(ctx: Context): boolean {
   try {
     const doc = readOrchestrationDocument(ctx.get('settings') as SettingsDocumentReader | undefined)
+    // Under the v2 engine the Keeper block replaces this plugin's own
+    // state-checkpoint injection, so the legacy checkpoint must stay quiet.
+    const context = (doc?.parameters as { context?: { engine?: string } } | undefined)?.context
+    if (context?.engine === 'v2') return false
     const tools = (doc?.capabilities as { tools?: Record<string, boolean> } | undefined)?.tools
     return tools?.['keeper'] !== false
   } catch {
     return true
   }
+}
+
+/**
+ * Under `context.engine: v2` the Living Brief is sourced from the durable
+ * Keeper block plus the newest compartments instead of a prose distillation
+ * call, so Oracle/Council keep a bounded, cheap view.
+ * @param session - session whose v2 fold artifacts are read.
+ * @returns markdown brief, or undefined when no fold artifact exists yet.
+ */
+function v2Brief(session: Session): string | undefined {
+  let keeperBlock: string | undefined
+  const compartments: string[] = []
+  for (let seq = 0; seq < session.seq; seq += 1) {
+    const event = session.eventAt(seq as never)
+    if (event?.type === 'context/keeper-block') keeperBlock = event.data.version.body
+    else if (event?.type === 'context/compartment') {
+      const compartment = event.data.compartment
+      compartments.push(`- ${compartment.title} (${compartment.tier}, seq ${compartment.seqFrom}–${compartment.seqTo})`)
+    }
+  }
+  if (keeperBlock === undefined && compartments.length === 0) return undefined
+  return [
+    keeperBlock ?? '## Current state',
+    '',
+    '## Recent compartments',
+    ...compartments.slice(-2),
+  ].join('\n')
 }
 
 /**
@@ -549,7 +580,7 @@ export interface BriefResult {
   ok: boolean
   prose: string | null
   model?: string
-  reason: 'cache-hit' | 'distilled' | 'failed' | 'negative-cached'
+  reason: 'cache-hit' | 'distilled' | 'failed' | 'negative-cached' | 'keeper-block'
 }
 
 /**
@@ -697,6 +728,8 @@ export class BriefService {
    */
   async ensureFreshBrief(session: Session, signal?: AbortSignal): Promise<BriefResult> {
     if (this.disposed) return { ok: false, prose: null, reason: 'failed' }
+    const v2Prose = v2Brief(session)
+    if (v2Prose !== undefined) return { ok: true, prose: v2Prose, reason: 'keeper-block' }
     // Capabilities Control Center: the keeper can be disabled globally
     // (enpoi-orchestration.capabilities.tools.keeper). When disabled, prose
     // distillation is skipped — consumers (oracle/council) degrade to the

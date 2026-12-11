@@ -28,7 +28,7 @@ baseline: false
 changes:
   - root: "event:agent/inbox/spliced"
     previous: "2026-11-30-owner-message-authority"
-    after: "891f70a5be365df2b69581d5e1a372af534973910c554890b7f1e436214c136a"
+    after: "e86b5918651c252eb08f3028c60e57f62165a71dd2357e13d1aa7862d2c0e1b8"
     decision: same-version
   - root: "event:compaction/telemetry"
     previous: null
@@ -60,7 +60,7 @@ changes:
     decision: same-version
   - root: "event:developer/message"
     previous: "2026-11-30-owner-message-authority"
-    after: "83755623588edf835cad98d60a4bf52aff3280de1a0e12e1d58f57e61bf231e2"
+    after: "6f03bfd6c8638b513a1122bb5a6b278ee5e64f375ecc7d454f960f97630e11b0"
     decision: same-version
   - root: "event:goal/change"
     previous: "2026-09-11-initial"
@@ -68,11 +68,11 @@ changes:
     decision: same-version
   - root: "event:session/title-llm-request"
     previous: "2026-11-30-owner-message-authority"
-    after: "fa0f2d71d8b815cea2492230879b017c843d03e7bedf3d172b06f70e36c13aec"
+    after: "e64d7dfddd7c2770c2fb40a62ac0ce355892263992aad7a79982f5cb2c90ad44"
     decision: same-version
   - root: "event:user/message"
     previous: "2026-11-30-owner-message-authority"
-    after: "f80ef7d5ea83286a35d507ee5fd8074305745d0927288af322aee5d4bfa7478c"
+    after: "3e93db72f5ebb4ff1b0ff879e29c9f1e6dd11cbbe0f122e335edc8e015017cae"
     decision: same-version
 ```
 

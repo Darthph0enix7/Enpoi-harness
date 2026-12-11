@@ -8610,6 +8610,9 @@ importers:
       '@deepseek-ai/dsh-context-engine':
         specifier: workspace:*
         version: link:../context-engine
+      '@deepseek-ai/dsh-context-store':
+        specifier: workspace:*
+        version: link:../../context/context-store
       '@deepseek-ai/dsh-util-values':
         specifier: workspace:*
         version: link:../../util/values
