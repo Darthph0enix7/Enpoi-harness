@@ -84,8 +84,11 @@ describe('tool update emission', () => {
       expect(developerContent(request)).toEqual([])
       expect(request.tools?.some(schema => schema.deferLoading === true)).toBeFalsy()
     }
+    // Tools[] is append-only within a compaction epoch: `fetch` is appended
+    // after the established `search` slot, and removing `search` does not move
+    // it back to the front.
     expect(adapter.requests.map(request => request.tools?.map(schema => schema.name))).toEqual([
-      ['search'], ['fetch', 'search'], ['fetch'], ['fetch'],
+      ['search'], ['search', 'fetch'], ['fetch'], ['fetch'],
     ])
   })
 

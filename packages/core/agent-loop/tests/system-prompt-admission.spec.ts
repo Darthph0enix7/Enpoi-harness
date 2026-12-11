@@ -209,10 +209,13 @@ describe('prepared-route prompt admission', () => {
       registerTool(h.ctx, 'search', 'updated search tool')
       await send(h.agent, 'use updated search')
       const request = h.capable.requests.at(-1)!
+      // A same-name definition change keeps its established epoch slot; the
+      // schema is rebuilt in place (new description) instead of re-sorting the
+      // array, so the cached tools prefix does not move.
       expect(request.tools?.map(({ name, description, deferLoading }) => ({ name, description, deferLoading })))
         .toEqual([
-          { name: 'fetch', description: 'fetch tool', deferLoading: undefined },
           { name: 'search', description: 'updated search tool', deferLoading: undefined },
+          { name: 'fetch', description: 'fetch tool', deferLoading: undefined },
         ])
       expect(request.toolHistory?.updates).toEqual([])
       expect(request.messages.filter(message => message.role === 'developer')).toEqual([])

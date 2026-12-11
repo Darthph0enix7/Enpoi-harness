@@ -28,15 +28,19 @@ import {
   findCacheBreaks, serializeRequest, toolNames, type SerializedRequest,
 } from './request-append-only.ts'
 
-function tool(name: string) {
+function toolNamed(name: string, description = `the ${name} tool`) {
   return defineContentToolFixture({
     name,
-    description: `the ${name} tool`,
+    description,
     parameters: {},
     async execute() {
       return [{ type: 'text', text: name }]
     },
   })
+}
+
+function tool(name: string) {
+  return toolNamed(name)
 }
 
 async function harness(adapter: MockAdapter, tools: readonly string[] = ['alpha', 'mike']) {
@@ -52,9 +56,10 @@ async function harness(adapter: MockAdapter, tools: readonly string[] = ['alpha'
   // `MockAdapter` is not exported as a provider id; the loop uses the config
   // below, and tests register the adapter directly.
   ctx.llm.registerAdapter(['mock'], adapter)
-  for (const name of tools) ctx.tools.register(tool(name))
+  const disposers = new Map<string, () => void>()
+  for (const name of tools) disposers.set(name, ctx.tools.register(tool(name)))
   const agent = await ctx.agentLoop.create(brandString<SessionId>('append-only'), { provider: 'mock', model: 'mock' })
-  return { ctx, agent }
+  return { ctx, agent, disposers }
 }
 
 function waitForIdle(ctx: Context, agent: Agent): Promise<void> {
@@ -135,6 +140,55 @@ describe('append-only request prefix within one compaction epoch', () => {
 
     const breaks = findCacheBreaks(requests(adapter))
     expect(breaks).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
+  it('keeps a same-name definition change in its established slot', async () => {
+    const adapter = new MockAdapter(adapterScript(2))
+    const { ctx, agent, disposers } = await harness(adapter)
+    await turn(ctx, agent, 'first')
+    const before = toolNames(requests(adapter)[0]!)
+    // Replace the definition under the SAME name (retire + re-register). The
+    // schema is rebuilt in place; its array position must not move.
+    disposers.get('alpha')!()
+    ctx.tools.register(toolNamed('alpha', 'the alpha tool, version two'))
+    await turn(ctx, agent, 'second')
+
+    const after = requests(adapter)
+    // The schema bytes necessarily change, so the prefix diverges at that
+    // element; the important part is that the array did not REORDER.
+    expect(findCacheBreaks(after)).toEqual([1])
+    expect(toolNames(after[1]!)).toEqual(before)
+    expect(after[1]!.tools[0]).toMatchObject({ name: 'alpha', description: 'the alpha tool, version two' })
+    await ctx.fiber.dispose()
+  })
+
+  it('rebuilds the base order only at a compaction cut', async () => {
+    const adapter = new MockAdapter(adapterScript(3))
+    const { ctx, agent } = await harness(adapter)
+    await turn(ctx, agent, 'first')
+    ctx.tools.register(tool('zulu'))
+    await turn(ctx, agent, 'second')
+    // Epoch order is [alpha, mike, zulu] (zulu appended).
+    expect(toolNames(requests(adapter)[1]!)).toEqual(['alpha', 'mike', 'zulu'])
+
+    const firstUserSeq = agent.session.surface.nodes.find((seq) => {
+      const event = agent.session.eventAt(seq)
+      return event?.type === 'user/message'
+    })!
+    agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'Summary of the earlier turns.' }],
+      source: { kind: 'user' },
+    }), {
+      surfaceOp: { op: 'replace', startSeq: firstUserSeq, endSeq: firstUserSeq },
+      sourceEventSeqs: [firstUserSeq],
+    })
+    ctx.tools.register(tool('bravo'))
+    await turn(ctx, agent, 'third')
+
+    // The cut rebuilds tools[] from the base (lexicographic) order, so the
+    // previously appended `zulu` and the new `bravo` both land canonically.
+    expect(toolNames(requests(adapter)[2]!)).toEqual(['alpha', 'bravo', 'mike', 'zulu'])
     await ctx.fiber.dispose()
   })
 
