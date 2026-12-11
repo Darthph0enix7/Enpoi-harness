@@ -34,7 +34,7 @@ function countText(breaks: SessionBenchResult['cache']['breaks']): string {
 /** Render the Markdown report. */
 export function renderMarkdown(report: CorpusBenchReport): string {
   const lines: string[] = []
-  lines.push('# Context bench — legacy + v2 (digest + L5 stub) replay')
+  lines.push('# Context bench — legacy + v2 (digest + L5 stub + Phase-3 folds) replay')
   lines.push('')
   lines.push(`Generated: ${report.generatedAt}`)
   lines.push('')
@@ -57,11 +57,28 @@ export function renderMarkdown(report: CorpusBenchReport): string {
     lines.push(`- v2 working set p50/p95/max: ${aggregate.digest.workingSet.p50} / ${aggregate.digest.workingSet.p95} / ${aggregate.digest.workingSet.max} tokens · `
       + `cache share **${percent(aggregate.digest.cacheShare)}**`)
   }
+  if (aggregate.fold !== undefined) {
+    const fold = aggregate.fold
+    lines.push(`- v2-fold window: ${fold.window} · soft ${fold.soft} · hard ${fold.hard} · `
+      + `requests ≤ soft **${percent(fold.withinSoft)}**, ≤ hard **${percent(fold.withinHard)}**`)
+    lines.push(`- v2-fold folds: **${fold.foldCount}** · compartments ${fold.deterministicCompartments} deterministic`
+      + `${fold.keeperCompartments > 0 ? ` / ${fold.keeperCompartments} keeper` : ''} · `
+      + `${fold.compartmentTokens} compartment tokens`)
+    lines.push(`- v2-fold working set p50/p95/max: ${fold.workingSet.p50} / ${fold.workingSet.p95} / ${fold.workingSet.max} tokens · `
+      + `cache share **${percent(fold.cacheShare)}**`)
+    if (fold.probeRecall !== undefined) {
+      const recall = fold.probeRecall
+      lines.push(`- deterministic recall floor (4c2ec141): **${recall.present}/${recall.total}** probes present · `
+        + `directives ${recall.byCategory.directive.present}/${recall.byCategory.directive.total} · `
+        + `commits ${recall.byCategory.commit.present}/${recall.byCategory.commit.total} · `
+        + `files ${recall.byCategory.file.present}/${recall.byCategory.file.total}`)
+    }
+  }
   lines.push('')
   lines.push('## Per session')
   lines.push('')
-  lines.push('| session | req | legacy cache | legacy WS p50/p95/max | v2 WS p50/p95/max | v2 ≤ soft | v2 cache | digests | stubs |')
-  lines.push('|---|---:|---:|---:|---:|---:|---:|---:|---:|')
+  lines.push('| session | req | legacy cache | legacy WS p50/p95/max | v2 WS p50/p95/max | v2 ≤ soft | v2 cache | digests | stubs | folds | fold WS p50/p95/max | fold ≤ soft/hard |')
+  lines.push('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
   for (const session of report.sessions) {
     const digest = session.digest
     lines.push(`| ${session.session} | ${session.requests} | ${percent(session.cache.share)} `
@@ -70,7 +87,10 @@ export function renderMarkdown(report: CorpusBenchReport): string {
       + `| ${digest === undefined ? '—' : percent(digest.withinSoft)} `
       + `| ${digest === undefined ? '—' : percent(digest.cache.share)} `
       + `| ${digest === undefined ? '—' : `${digest.digestCount}/${digest.digestedTurns}`} `
-      + `| ${digest === undefined ? '—' : `${digest.stubBatches}/${digest.stubbedResults}`} |`)
+      + `| ${digest === undefined ? '—' : `${digest.stubBatches}/${digest.stubbedResults}`} `
+      + `| ${session.fold === undefined ? '—' : String(session.fold.foldCount)} `
+      + `| ${session.fold === undefined ? '—' : `${session.fold.workingSet.p50} / ${session.fold.workingSet.p95} / ${session.fold.workingSet.max}`} `
+      + `| ${session.fold === undefined ? '—' : `${percent(session.fold.withinSoft)} / ${percent(session.fold.withinHard)}`} |`)
     if (session.error !== undefined) lines.push(`| ↳ error | | | | | | | | ${session.error.replaceAll('|', '/')} |`)
   }
   lines.push('')
@@ -80,6 +100,10 @@ export function renderMarkdown(report: CorpusBenchReport): string {
   lines.push('- Prices use the token-meter fixed heuristic (`estimateMessage` + `estimateToolsTokens`).')
   lines.push('- Simulated share is the longest common serialized prefix between consecutive requests, divided by the current request size.')
   lines.push('- A break is any pair where the previous request is not a strict prefix of the current one; causes are attributed from the events between them.')
+  lines.push('- `--engine v2-fold` adds Phase-3 deterministic folds on top of digests and L5 stubs: when the working set '
+    + 'crosses soft it prepares the oldest L4 span (`planFold`), holds it until a turn end / hold timeout / hard limit, then '
+    + 'chunks it for a 64k Keeper member and replaces it with deterministic compartments (facts appendix included). Old '
+    + 'compartments are tier-merged back under the L2 budget. A recorded Keeper fixture (`--keeper`) can stand in.')
   lines.push('- `--engine v2` (alias `v2-digest`) applies `planDigest`/`turnDigest` at finished-turn boundaries and '
     + '`planTailStub` on the visible L5 surface at every request, with the resolved v2 budget. A digest is an overlay: '
     + 'the underlying nodes stay in the fold so later recorded replacements still resolve. The legacy columns on the '

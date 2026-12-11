@@ -4,7 +4,7 @@
  * working-set curve plus a provider-neutral append-only cache simulation.
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import {
@@ -16,6 +16,8 @@ import {
 } from './corpus.ts'
 import { replayRequests } from './replay.ts'
 import { replayDigest } from './digest-replay.ts'
+import { replayFold, type FoldProbe } from './fold-replay.ts'
+import { buildDeterministicProbes } from './fold-probes.ts'
 import { simulateCache } from './cache.ts'
 import { workingSetStats, renderMarkdown } from './report.ts'
 import type { CacheBreakCause, CorpusBenchReport, SessionBenchResult } from './types.ts'
@@ -34,7 +36,7 @@ function usage(): never {
   process.stderr.write(
     'Usage: pnpm bench:context --corpus <dir> --report <out.md|out.json> '
     + '[--sessions <root>] [--build-corpus] [--limit N] '
-    + '[--engine legacy|v2|v2-digest] [--window N]\n',
+    + '[--engine legacy|v2|v2-digest|v2-fold] [--window N] [--keeper <fixture.json>]\n',
   )
   process.exit(2)
 }
@@ -61,6 +63,7 @@ function main(): void {
       phase: { type: 'string' },
       engine: { type: 'string', default: 'legacy' },
       window: { type: 'string' },
+      keeper: { type: 'string' },
     },
     allowPositionals: false,
   })
@@ -80,10 +83,11 @@ function main(): void {
   }
 
   const engine = values.engine ?? 'legacy'
-  if (engine !== 'legacy' && engine !== 'v2' && engine !== 'v2-digest') usage()
+  if (engine !== 'legacy' && engine !== 'v2' && engine !== 'v2-digest' && engine !== 'v2-fold') usage()
   const forcedWindow = values.window === undefined ? undefined : Number(values.window)
   if (forcedWindow !== undefined && (!Number.isInteger(forcedWindow) || forcedWindow <= 0)) usage()
 
+  const keeperFixtures = values.keeper === undefined ? undefined : loadKeeperFixtures(resolve(values.keeper))
   const manifest = loadCorpusManifest(corpusDir)
   const limit = values.limit === undefined ? manifest.entries.length : Number(values.limit)
   const sessions: SessionBenchResult[] = []
@@ -97,6 +101,9 @@ function main(): void {
       const digest = engine === 'v2' || engine === 'v2-digest'
         ? digestResult(path, forcedWindow)
         : undefined
+      const fold = engine === 'v2-fold'
+        ? foldResult(path, forcedWindow, entry.file, keeperFixtures)
+        : undefined
       sessions.push({
         session: entry.file,
         source: entry.source,
@@ -108,6 +115,7 @@ function main(): void {
         workingSetCurve: curve,
         compactionEvents: stats.compactionEvents,
         ...digest === undefined ? {} : { digest },
+        ...fold === undefined ? {} : { fold },
         cache,
       })
     } catch (error: unknown) {
@@ -165,6 +173,34 @@ function main(): void {
           return request === 0 ? 0 : shared / request
         })(),
       }
+  const foldSessions = sessions.filter(session => session.fold !== undefined)
+  const foldCurve = foldSessions.flatMap(session => session.fold!.workingSetCurve)
+  const foldRequestCount = foldSessions.reduce((total, session) => total + session.fold!.workingSetCurve.length, 0)
+  const foldWithinSoft = foldSessions.reduce(
+    (total, session) => total + Math.round(session.fold!.withinSoft * session.fold!.workingSetCurve.length), 0)
+  const foldWithinHard = foldSessions.reduce(
+    (total, session) => total + Math.round(session.fold!.withinHard * session.fold!.workingSetCurve.length), 0)
+  const probeSession = foldSessions.find(session => session.fold!.probeRecall !== undefined)
+  const foldAggregate = foldSessions.length === 0
+    ? undefined
+    : {
+        window: forcedWindow ?? foldSessions[0]!.fold!.window,
+        soft: foldSessions[0]!.fold!.soft,
+        hard: foldSessions[0]!.fold!.hard,
+        foldCount: foldSessions.reduce((total, session) => total + session.fold!.foldCount, 0),
+        deterministicCompartments: foldSessions.reduce((total, session) => total + session.fold!.deterministicCompartments, 0),
+        keeperCompartments: foldSessions.reduce((total, session) => total + session.fold!.keeperCompartments, 0),
+        compartmentTokens: foldSessions.reduce((total, session) => total + session.fold!.compartmentTokens, 0),
+        withinSoft: foldRequestCount === 0 ? 0 : foldWithinSoft / foldRequestCount,
+        withinHard: foldRequestCount === 0 ? 0 : foldWithinHard / foldRequestCount,
+        workingSet: workingSetStats(foldCurve),
+        cacheShare: (() => {
+          const shared = foldSessions.reduce((total, session) => total + session.fold!.cache.sharedTokens, 0)
+          const request = foldSessions.reduce((total, session) => total + session.fold!.cache.requestTokens, 0)
+          return request === 0 ? 0 : shared / request
+        })(),
+        ...(probeSession?.fold?.probeRecall === undefined ? {} : { probeRecall: probeSession.fold.probeRecall }),
+      }
   const report: CorpusBenchReport = {
     generatedAt: new Date().toISOString(),
     corpus: corpusDir,
@@ -180,6 +216,7 @@ function main(): void {
         breaks,
       },
       ...digestAggregate === undefined ? {} : { digest: digestAggregate },
+      ...foldAggregate === undefined ? {} : { fold: foldAggregate },
     },
   }
 
@@ -195,9 +232,15 @@ function main(): void {
       + `${String(digestAggregate.stubBatches)} stub batches / ${String(digestAggregate.stubbedResults)} results, `
       + `${(digestAggregate.withinSoft * 100).toFixed(1)}% <= soft, `
       + `${(digestAggregate.cacheShare * 100).toFixed(1)}% cache`
+  const foldNote = foldAggregate === undefined
+    ? ''
+    : `, v2-fold: ${String(foldAggregate.foldCount)} folds, `
+      + `${(foldAggregate.withinSoft * 100).toFixed(1)}% <= soft, `
+      + `${(foldAggregate.withinHard * 100).toFixed(1)}% <= hard, `
+      + `${(foldAggregate.cacheShare * 100).toFixed(1)}% cache`
   process.stderr.write(
     `context-bench: ${sessions.length} sessions, ${report.aggregate.requests} requests, `
-    + `${share}% simulated cache share${digestNote} -> ${markdown} + ${json}\n`,
+    + `${share}% simulated cache share${digestNote}${foldNote} -> ${markdown} + ${json}\n`,
   )
 }
 
@@ -221,6 +264,47 @@ function digestResult(path: string, window: number | undefined) {
     workingSet: workingSetStats(replay.curve),
     workingSetCurve: replay.curve,
     cache,
+    ...replay.route === undefined ? {} : { route: replay.route },
+  }
+}
+
+function loadKeeperFixtures(path: string): Map<string, string> {
+  const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+  const fixtures = new Map<string, string>()
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === 'string') fixtures.set(key, value)
+    else fixtures.set(key, JSON.stringify(value))
+  }
+  return fixtures
+}
+
+function foldResult(path: string, window: number | undefined, sessionKey: string, fixtures: Map<string, string> | undefined) {
+  const probes: FoldProbe[] = /4c2ec141/u.test(sessionKey) ? buildDeterministicProbes(path) : []
+  const replay = replayFold(streamSessionEvents(path), {
+    ...window === undefined ? {} : { window },
+    ...fixtures === undefined ? {} : { keeperFixtures: fixtures },
+    sessionKey,
+    ...probes.length === 0 ? {} : { probes },
+  })
+  const cache = simulateCache(replay.requests)
+  return {
+    window: replay.window,
+    soft: replay.soft,
+    hard: replay.hard,
+    withinSoft: replay.withinSoft,
+    withinHard: replay.withinHard,
+    foldCount: replay.foldCount,
+    deterministicCompartments: replay.deterministicCompartments,
+    keeperCompartments: replay.keeperCompartments,
+    compartmentTokens: replay.compartmentTokens,
+    digestCount: replay.digestCount,
+    digestedTurns: replay.digestedTurns,
+    stubBatches: replay.stubBatches,
+    stubbedResults: replay.stubbedResults,
+    workingSet: workingSetStats(replay.curve),
+    workingSetCurve: replay.curve,
+    cache,
+    ...replay.probeRecall === undefined ? {} : { probeRecall: replay.probeRecall },
     ...replay.route === undefined ? {} : { route: replay.route },
   }
 }

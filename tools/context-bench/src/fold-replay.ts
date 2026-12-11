@@ -19,6 +19,9 @@ import { estimateMessage, estimateToolsTokens } from '@deepseek-ai/dsh-token-met
 import {
   buildDeterministicCompartment,
   chunkSpan,
+  collectRecorderFacts,
+  mergeRecorderFacts,
+  renderRecorderFacts,
   classifyEvent,
   classifySessionEvents,
   defaultContextSettings,
@@ -35,6 +38,8 @@ import {
   type FoldNode,
   type FoldNodeKind,
   type FoldTurn,
+  type FoldChunk,
+  type FoldSpan,
   type KeeperOutput,
   type MergeableCompartment,
   type RetentionClass,
@@ -130,6 +135,31 @@ function messageKey(message: Message): string {
   return message.role === 'system'
     ? `system:${systemText(message)}`
     : `message:${message.role}:${JSON.stringify(message.content)}`
+}
+
+function factsLineFor(events: readonly SessionEvent[], budgetTokens: number): string {
+  const facts = collectRecorderFacts(events)
+  const appendix = renderRecorderFacts(facts, budgetTokens)
+  return appendix.lines.join(' · ')
+}
+
+function factsAppendixFor(turns: readonly FoldTurn[], budgetTokens: number) {
+  const facts = mergeRecorderFacts(turns.map(turn => collectRecorderFacts(turn.events ?? [])))
+  const rendered = renderRecorderFacts(facts, budgetTokens)
+  const trace = buildAppendix([
+    ...turns.flatMap(turn => turn.nodes.filter(node => node.kind === 'trace' || node.kind === 'E').map(node => node.text)),
+  ])
+  return {
+    facts,
+    appendix: {
+      files: [...new Set([...trace.files, ...facts.files.map(file => file.path)])].sort(),
+      commits: [...new Set([...trace.commits, ...facts.commits.map(commit => commit.sha.toLowerCase()).filter(sha => sha.length > 0)])].sort(),
+      errorCodes: trace.errorCodes,
+      testCommands: [...new Set([...trace.testCommands, ...facts.tests.map(test => test.command)])].sort(),
+      lines: [...rendered.lines, ...trace.lines],
+    },
+    factsLines: rendered.lines,
+  }
 }
 
 function textOf(message: Message): string {
@@ -250,7 +280,7 @@ function renderMergedCompartment(merged: { id: string; title: string; directives
   return lines.join('\n')
 }
 
-function renderKeeperOutput(output: KeeperOutput, id: string): string {
+function renderKeeperOutput(output: KeeperOutput, id: string, factsLines: readonly string[] = []): string {
   const lines: string[] = [output.title, ...output.summary.map(line => `- ${line}`)]
   for (const directive of output.userDirectives) lines.push(`U ${String(directive.seq)}: ${directive.quote}`)
   for (const change of output.changes) {
@@ -258,6 +288,7 @@ function renderKeeperOutput(output: KeeperOutput, id: string): string {
   }
   for (const fix of output.fixes) lines.push(`fix: ${fix.error} → ${fix.fix}`)
   for (const item of output.openItems) lines.push(`open: ${item.what}`)
+  if (factsLines.length > 0) lines.push('facts:', ...factsLines)
   return `[compartment ${id}]\n${lines.join('\n')}`
 }
 
@@ -287,6 +318,8 @@ export function replayFold(events: Iterable<SessionEvent>, options: FoldReplayOp
   let stubBatches = 0
   let stubTokens = 0
   let foldCount = 0
+  let pendingFold: { span: FoldSpan; chunks: FoldChunk[]; preparedAt: number; trigger: 'soft' | 'hard' } | undefined
+  let currentTime = 0
   let deterministicCompartments = 0
   let keeperCompartments = 0
   let requestIndex = 0
@@ -328,8 +361,10 @@ export function replayFold(events: Iterable<SessionEvent>, options: FoldReplayOp
     }
   }
 
+  const isTurnFolded = (turn: number): boolean => foldedByTurn.has(turn)
+
   const planningTurns = (): DigestTurnLike[] => turnOrder
-    .filter(turn => !digested.has(turn) && !foldedByTurn.has(turn))
+    .filter(turn => !digested.has(turn) && !isTurnFolded(turn))
     .map(turn => ({
       turn,
       nodes: turnNodes.get(turn) ?? [],
@@ -341,7 +376,11 @@ export function replayFold(events: Iterable<SessionEvent>, options: FoldReplayOp
     const existing = digested.get(turn.turn)
     if (existing !== undefined) return existing
     if (!turn.finished) return undefined
-    const digest = turnDigest(turn as never, { traceMaxChars: 600, trace: { maxChars: 600 } })
+    const digest = turnDigest(turn as never, {
+      traceMaxChars: 600,
+      trace: { maxChars: 600 },
+      factsLine: factsLineFor(turn.events ?? [], settings.compartments.factsTokens),
+    })
     if (digest.messages.length === 0) return undefined
     const anchor = turn.nodes[0]?.seq ?? SessionSeq(turn.turn)
     const messageParts: RequestPart[] = []
@@ -380,7 +419,7 @@ export function replayFold(events: Iterable<SessionEvent>, options: FoldReplayOp
   const foldSurface = (): FoldTurn[] => {
     const surface: FoldTurn[] = []
     for (const turnNumber of turnOrder) {
-      if (foldedByTurn.has(turnNumber)) continue
+      if (isTurnFolded(turnNumber)) continue
       const finishedTurn = finished.has(turnNumber)
       const digestTurn: DigestTurnLike = {
         turn: turnNumber,
@@ -410,24 +449,41 @@ export function replayFold(events: Iterable<SessionEvent>, options: FoldReplayOp
   const keeperFixture = (chunkIndex: number): string | undefined =>
     options.keeperFixtures?.get(`${options.sessionKey ?? ''}:${String(chunkIndex)}`)
 
-  const applyFold = (): boolean => {
+  const prepareFold = (now: number, trigger: 'soft' | 'hard'): boolean => {
+    if (pendingFold !== undefined) return false
     const budget = budgetFor()
-    const surface = foldSurface()
-    const plan = planFold(surface, {
+    const parts = collectParts()
+    const messageTokens = parts.messages.reduce((total, part) => total + part.tokens, 0)
+    const overheadTokens = Math.max(0, parts.total - messageTokens)
+    const plan = planFold(foldSurface(), {
       target: budget.target,
       tail: budget.tail,
       soft: budget.soft,
       hard: budget.hard,
+      overheadTokens,
     })
     if (plan.span === undefined) return false
-    const span = plan.span
-    const chunks = chunkSpan(span, keeperInputBudget(keeperWindow, settings.keeper.inputBudgetRatio, 2_000))
+    const chunks = chunkSpan(plan.span, keeperInputBudget(keeperWindow, settings.keeper.inputBudgetRatio, 2_000))
+    pendingFold = { span: plan.span, chunks, preparedAt: now, trigger }
+    return true
+  }
+
+  const applyFold = (): boolean => {
+    const prepared = pendingFold
+    if (prepared === undefined) return false
+    pendingFold = undefined
+    const budget = budgetFor()
+    const totalNow = collectParts().total
+    // M2 always runs first; if digests already brought us below soft, skip.
+    if (totalNow <= budget.soft) return false
+    const span = prepared.span
+    if (span.turns.some(turn => isTurnFolded(turn.turn))) return false
+    const chunks = prepared.chunks
     const overlayTurns = new Set<number>()
     const shadowed = new Set<SessionSeq>()
     for (const turn of span.turns) {
       overlayTurns.add(turn.turn)
       for (const node of turn.nodes) shadowed.add(node.seq)
-      // Hide the whole original turn, not just the digest.
       for (const node of turnNodes.get(turn.turn) ?? []) shadowed.add(node.seq)
       const digestOverlay = digested.get(turn.turn)
       if (digestOverlay !== undefined) {
@@ -440,9 +496,7 @@ export function replayFold(events: Iterable<SessionEvent>, options: FoldReplayOp
     const files = new Set<string>()
     const commits = new Set<string>()
     for (const chunk of chunks) {
-      const appendix = buildAppendix([
-        ...chunk.turns.flatMap(turn => turn.nodes.filter(node => node.kind === 'trace' || node.kind === 'E').map(node => node.text)),
-      ])
+      const { appendix, factsLines } = factsAppendixFor(chunk.turns, settings.compartments.factsTokens)
       const fixture = keeperFixture(chunk.index)
       let text: string
       let keeper = false
@@ -452,13 +506,19 @@ export function replayFold(events: Iterable<SessionEvent>, options: FoldReplayOp
           appendix,
         })
         if (validated.ok && validated.value !== undefined) {
-          text = renderKeeperOutput(validated.value, `k${String(foldCount)}-${String(chunk.index)}`)
+          text = renderKeeperOutput(validated.value, `k${String(foldCount)}-${String(chunk.index)}`, factsLines)
           keeper = true
         } else {
-          text = renderBody(buildDeterministicCompartment(chunk.turns, { epoch: foldCount + 1 }).body)
+          text = renderBody(buildDeterministicCompartment(chunk.turns, {
+            epoch: foldCount + 1,
+            factsTokens: settings.compartments.factsTokens,
+          }).body)
         }
       } else {
-        text = renderBody(buildDeterministicCompartment(chunk.turns, { epoch: foldCount + 1 }).body)
+        text = renderBody(buildDeterministicCompartment(chunk.turns, {
+          epoch: foldCount + 1,
+          factsTokens: settings.compartments.factsTokens,
+        }).body)
       }
       if (keeper) keeperCompartments += 1
       else deterministicCompartments += 1
@@ -473,6 +533,8 @@ export function replayFold(events: Iterable<SessionEvent>, options: FoldReplayOp
       for (const directive of body.directives) directives.push(directive)
       for (const file of body.files) files.add(file)
       for (const commit of body.commits) commits.add(commit)
+      for (const file of appendix.files) files.add(file)
+      for (const commit of appendix.commits) commits.add(commit)
     }
     const id = `fold-${String(foldCount)}`
     const tokens = parts.reduce((total, part) => total + part.tokens, 0)
@@ -490,7 +552,7 @@ export function replayFold(events: Iterable<SessionEvent>, options: FoldReplayOp
         title: texts[0]?.split('\n', 1)[0] ?? id,
         seqFrom: Number(span.fromSeq),
         seqTo: Number(span.toSeq),
-        createdAt: new Date(0).toISOString(),
+        createdAt: new Date(currentTime).toISOString(),
         tokens,
         directives,
         files: [...files],
@@ -564,13 +626,18 @@ export function replayFold(events: Iterable<SessionEvent>, options: FoldReplayOp
     }
     const system: RequestPart[] = []
     const messages: RequestPart[] = []
+    // L2 compartments are the oldest knowledge; emit them in fold order at the
+    // head of the conversation so their position never shifts as turns append.
+    const foldParts = [...foldOverlays.values()]
+      .sort((a, b) => a.mergeable.seqFrom - b.mergeable.seqFrom)
+      .flatMap(overlay => overlay.parts)
+    messages.push(...foldParts)
     const emittedDigest = new Set<number>()
-    const emittedFold = new Set<string>()
     const order = [...digested.keys()].sort((a, b) => a - b)
     let next = 0
     const emitDigest = (turn: number): void => {
       if (emittedDigest.has(turn)) return
-      if (foldedByTurn.has(turn)) {
+      if (isTurnFolded(turn)) {
         emittedDigest.add(turn)
         return
       }
@@ -585,14 +652,7 @@ export function replayFold(events: Iterable<SessionEvent>, options: FoldReplayOp
         emitDigest(order[next]!)
         next += 1
       }
-      const fold = foldedByTurn.get(node.turn)
-      if (fold !== undefined) {
-        if (!emittedFold.has(fold.id)) {
-          messages.push(...fold.parts)
-          emittedFold.add(fold.id)
-        }
-        continue
-      }
+      if (foldedByTurn.has(node.turn)) continue
       const overlay = digested.get(node.turn)
       if (overlay !== undefined) {
         emitDigest(node.turn)
@@ -606,27 +666,11 @@ export function replayFold(events: Iterable<SessionEvent>, options: FoldReplayOp
       emitDigest(order[next]!)
       next += 1
     }
-    // Emit a fold whose turns have no surviving visible node (rare).
-    for (const fold of new Set(foldedByTurn.values())) {
-      if (!emittedFold.has(fold.id)) {
-        messages.push(...fold.parts)
-        emittedFold.add(fold.id)
-      }
-    }
     const tools = toolPart(header)
     const total = system.reduce((sum, part) => sum + part.tokens, 0)
       + (tools?.tokens ?? 0)
       + messages.reduce((sum, part) => sum + part.tokens, 0)
     return { system, messages, total }
-  }
-
-  const maybeFold = (): void => {
-    const budget = budgetFor()
-    for (let guard = 0; guard < 12; guard += 1) {
-      const { total } = collectParts()
-      if (total <= budget.soft) return
-      if (!applyFold()) return
-    }
   }
 
   const requestAt = (seq: SessionSeq): ReplayRequest => {
@@ -648,6 +692,7 @@ export function replayFold(events: Iterable<SessionEvent>, options: FoldReplayOp
   }
 
   for (const event of events) {
+    currentTime = event.time
     if (event.type === 'request/context') {
       const contextWindow = (event.data as { contextWindow?: number }).contextWindow
       if (typeof contextWindow === 'number' && contextWindow > 0) window = contextWindow
@@ -665,6 +710,8 @@ export function replayFold(events: Iterable<SessionEvent>, options: FoldReplayOp
       currentTurn = event.data.turn
       ensureTurn(currentTurn)
       turnEvents.get(currentTurn)!.push(event)
+      // Step boundary at the start of a turn: apply a held fold.
+      if (pendingFold !== undefined) applyFold()
       continue
     }
     if (event.type === 'turn/end') {
@@ -672,16 +719,33 @@ export function replayFold(events: Iterable<SessionEvent>, options: FoldReplayOp
       turnEvents.get(currentTurn)!.push(event)
       finished.add(currentTurn)
       classifyTurn(currentTurn)
+      // M2 always runs as the first step of a fold.
       applyDigests()
+      // Root turn ended with no tool in flight: the apply moment.
+      if (pendingFold !== undefined) applyFold()
       continue
     }
     if (event.type === 'assistant/message') {
-      maybeFold()
+      const budget = budgetFor()
+      const before = collectParts().total
+      const held = pendingFold === undefined ? 0 : currentTime - pendingFold.preparedAt
+      if (before >= budget.hard) {
+        // Working set >= hard: deterministic apply now, at this step boundary.
+        if (pendingFold === undefined) prepareFold(currentTime, 'hard')
+        applyFold()
+      } else if (pendingFold !== undefined && held >= settings.keeper.holdTimeoutSec * 1_000) {
+        // holdTimeout: apply at the next step boundary even mid-turn.
+        applyFold()
+      }
       const request = requestAt(event.seq)
       requests.push(request)
       lastRequest = request
       requestIndex += 1
       pending = []
+      // Prepare when soft is crossed; hold until an apply moment.
+      if (pendingFold === undefined && request.tokens > budget.soft) {
+        prepareFold(currentTime, request.tokens >= budget.hard ? 'hard' : 'soft')
+      }
     }
     if (event.type === 'revert/branch') {
       const branch = branchRange(nodes, event, shadowedNodes)

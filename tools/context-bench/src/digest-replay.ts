@@ -19,6 +19,8 @@ import { estimateMessage, estimateToolsTokens } from '@deepseek-ai/dsh-token-met
 import {
   classifyEvent,
   classifySessionEvents,
+  collectRecorderFacts,
+  renderRecorderFacts,
   planDigest,
   planTailStub,
   resolveBudget,
@@ -253,7 +255,11 @@ export function replayDigest(events: Iterable<SessionEvent>, options: DigestRepl
     let applied = false
     for (const turn of plan.selected) {
       if (digested.has(turn.turn) || !turn.finished) continue
-      const digest = turnDigest(turn, { traceMaxChars: 600, trace: { maxChars: 600 } })
+      const factsLine = renderRecorderFacts(
+        collectRecorderFacts(turn.events ?? []),
+        settings.compartments.factsTokens,
+      ).lines.join(' · ')
+      const digest = turnDigest(turn, { traceMaxChars: 600, trace: { maxChars: 600 }, factsLine })
       if (digest.messages.length === 0) continue
       const anchor = turn.nodes[0]?.seq ?? SessionSeq(turn.turn)
       const messageParts = digest.messages

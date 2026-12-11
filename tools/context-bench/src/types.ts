@@ -111,6 +111,44 @@ export interface DigestBenchResult {
   route?: { provider: string; model: string }
 }
 
+export interface FoldProbeResult {
+  total: number
+  present: number
+  byCategory: Record<'directive' | 'commit' | 'file', { total: number; present: number }>
+}
+
+export interface FoldBenchResult {
+  /** Window used for the resolved budget. */
+  window: number
+  soft: number
+  hard: number
+  /** Share of requests at or below soft / hard. */
+  withinSoft: number
+  withinHard: number
+  /** Fold applications. */
+  foldCount: number
+  deterministicCompartments: number
+  keeperCompartments: number
+  compartmentTokens: number
+  digestCount: number
+  digestedTurns: number
+  stubBatches: number
+  stubbedResults: number
+  workingSet: WorkingSetStats
+  workingSetCurve: number[]
+  cache: {
+    sharedTokens: number
+    requestTokens: number
+    share: number
+    pairedRequests: number
+    breaks: Record<CacheBreakCause, number>
+    breakDetails: CacheBreak[]
+  }
+  /** Deterministic recall floor for the auto-generated probes. */
+  probeRecall?: FoldProbeResult
+  route?: { provider: string; model: string }
+}
+
 export interface SessionBenchResult {
   session: string
   source: string
@@ -122,6 +160,7 @@ export interface SessionBenchResult {
   workingSetCurve: number[]
   compactionEvents: number
   digest?: DigestBenchResult
+  fold?: FoldBenchResult
   cache: {
     /** Sum of simulated common-prefix tokens over the whole session. */
     sharedTokens: number
@@ -160,6 +199,20 @@ export interface CorpusBenchReport {
       withinSoft: number
       workingSet: WorkingSetStats
       cacheShare: number
+    }
+    fold?: {
+      window: number
+      soft: number
+      hard: number
+      foldCount: number
+      deterministicCompartments: number
+      keeperCompartments: number
+      compartmentTokens: number
+      withinSoft: number
+      withinHard: number
+      workingSet: WorkingSetStats
+      cacheShare: number
+      probeRecall?: FoldProbeResult
     }
   }
 }
