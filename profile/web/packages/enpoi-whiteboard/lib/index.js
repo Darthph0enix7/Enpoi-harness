@@ -73,31 +73,25 @@ var init_remote = __esm({
     WhiteboardRemoteService = class extends (_a = TypertRemoteService, _read_dec = [Remote("read")], _a) {
       /**
        * @param ctx - owning Host Context.
-       * @param read - the same read renderer the `whiteboard_read` tool uses, bound to the configured budget.
+       * @param read - the same reader the `board_read` tool uses.
        */
-      constructor(ctx, render) {
+      constructor(ctx, reader) {
         super(ctx, "whiteboardRemote", { namespace: "enpoiWhiteboard" });
-        this.render = render;
+        this.reader = reader;
         __runInitializers(_init, 5, this);
       }
       async read(request) {
-        const header = await this.headerOf(request.sessionId);
-        const facts = {
-          sessionId: request.sessionId,
-          ...header.parentSession === void 0 ? {} : { parentSessionId: header.parentSession },
-          ...header.cwd === void 0 ? {} : { projectId: header.cwd }
-        };
-        return this.render(facts, header.cwd ?? process.cwd());
+        await this.assertSession(request.sessionId);
+        return this.reader(request.sessionId);
       }
-      async headerOf(sessionId) {
+      async assertSession(sessionId) {
         const live2 = this.ctx.get("sessions")?.get(brandString(sessionId));
-        if (live2 !== void 0) return live2.header;
+        if (live2 !== void 0) return;
         const persistence = this.ctx.get("sessionPersistence");
         const stored = await persistence?.stat?.(sessionId);
         if (stored === void 0) {
           throw new RemoteError("gateway/bad-request", `session "${sessionId}" is not available`, {});
         }
-        return stored.header;
       }
     };
     _init = __decoratorStart(_a);
@@ -109,17 +103,8 @@ var init_remote = __esm({
 // src/index.ts
 import Schema from "@deepseek-ai/schemastery";
 import { readOrchestrationDocument } from "dsh-enpoi-contracts";
-import { existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
 
 // src/board.ts
-var WHITEBOARD_CONTEXT_ORDER = 140;
-var WHITEBOARD_CONTEXT_NAME = "whiteboard";
-var WHITEBOARD_HEADER = "### Pinned context";
-var DEFAULT_BUDGET_TOKENS = 1500;
-var DEFAULT_MAX_SESSION_BOARDS = 200;
-var CHARS_PER_TOKEN = 4;
 var EMPTY_WHITEBOARD = Object.freeze({
   version: 0,
   scope: "global",
@@ -245,14 +230,6 @@ function normalizeDoc(raw) {
 function emptyBucket() {
   return /* @__PURE__ */ Object.create(null);
 }
-function copyBucket(bucket) {
-  const copy = emptyBucket();
-  for (const key of Object.keys(bucket)) {
-    const board = bucket[key];
-    if (board !== void 0) copy[key] = board;
-  }
-  return copy;
-}
 function ownBoard(bucket, id) {
   return Object.hasOwn(bucket, id) ? bucket[id] : void 0;
 }
@@ -291,40 +268,6 @@ function normalizeStore(raw) {
   }
   return legacyStore(normalizeDoc(raw));
 }
-function migrateLegacyStore(raw, attributeToSessionId) {
-  if (!isRecord(raw)) return { store: normalizeStore(raw), migrated: false, entries: 0 };
-  if (isRecord(raw.docs)) {
-    return { store: normalizeStore(raw), migrated: false, entries: 0 };
-  }
-  const doc = normalizeDoc(raw);
-  let attributedTo = doc.scope === "global" && doc.meta?.writtenBySessionId !== void 0 ? doc.meta.writtenBySessionId : void 0;
-  if (attributedTo === void 0 && doc.scope === "global" && typeof attributeToSessionId === "string" && attributeToSessionId.length > 0) {
-    doc.meta = { ...doc.meta, writtenBySessionId: attributeToSessionId };
-    attributedTo = attributeToSessionId;
-  }
-  return {
-    store: legacyStore(doc),
-    migrated: true,
-    entries: doc.entries.length,
-    ...attributedTo === void 0 ? {} : { attributedTo }
-  };
-}
-function readBoard(store, target) {
-  if (target.scope === "global") return store.docs.global;
-  if (target.scope === "project") return ownBoard(store.docs.projects, target.projectId);
-  return ownBoard(store.docs.sessions, target.sessionId);
-}
-function writeBoard(store, target, board) {
-  const docs = {
-    ...store.docs,
-    projects: copyBucket(store.docs.projects),
-    sessions: copyBucket(store.docs.sessions)
-  };
-  if (target.scope === "global") docs.global = board;
-  else if (target.scope === "project") docs.projects[target.projectId] = board;
-  else docs.sessions[target.sessionId] = board;
-  return { ...store, docs };
-}
 function resolveBoard(store, facts) {
   const layers = [
     { scope: "global", board: store.docs.global }
@@ -346,202 +289,163 @@ function resolveBoard(store, facts) {
   }
   return { version: store.version, scope, entries: [...merged.values()], updatedAt };
 }
-function findEntryTarget(store, facts, id) {
-  const has = (board) => board !== void 0 && board.entries.some((entry) => entry.id === id);
-  if (facts.sessionId !== void 0 && has(ownBoard(store.docs.sessions, facts.sessionId))) {
-    return { scope: "session", sessionId: facts.sessionId };
+
+// src/board-text.ts
+var BOARD_CONTEXT_ORDER = 140;
+var BOARD_CONTEXT_NAME = "board";
+var BOARD_HEADER = "### Board";
+var DEFAULT_BOARD_RATIO = 0.01;
+var DEFAULT_BOARD_MIN_TOKENS = 600;
+var DEFAULT_BOARD_MAX_TOKENS = 3e3;
+var DEFAULT_SOFT_RATIO = 0.6;
+var FALLBACK_SOFT_LIMIT = 1e5;
+var CHARS_PER_TOKEN = 4;
+function emptyBoardStore() {
+  return { version: 0, boards: /* @__PURE__ */ Object.create(null) };
+}
+function isRecord2(value2) {
+  return typeof value2 === "object" && value2 !== null && !Array.isArray(value2);
+}
+function finiteVersion2(value2) {
+  return typeof value2 === "number" && Number.isFinite(value2) && value2 >= 0 ? Math.floor(value2) : 0;
+}
+function normalizeBoardRecord(raw) {
+  if (!isRecord2(raw)) return void 0;
+  if (typeof raw.text !== "string") return void 0;
+  const record = {
+    version: finiteVersion2(raw.version),
+    text: raw.text,
+    updatedAt: typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0
+  };
+  if (typeof raw.author === "string" && raw.author.length > 0) record.author = raw.author;
+  return record;
+}
+function normalizeBoardStore(raw) {
+  const store = emptyBoardStore();
+  if (!isRecord2(raw)) return store;
+  store.version = finiteVersion2(raw.version);
+  if (!isRecord2(raw.boards)) return store;
+  for (const key of Object.keys(raw.boards)) {
+    if (key.length === 0) continue;
+    const record = normalizeBoardRecord(raw.boards[key]);
+    if (record !== void 0) store.boards[key] = record;
   }
-  if (facts.parentSessionId !== void 0 && facts.parentSessionId !== facts.sessionId && has(ownBoard(store.docs.sessions, facts.parentSessionId))) {
-    return { scope: "session", sessionId: facts.parentSessionId };
+  return store;
+}
+function readBoardRecord(store, rootSessionId) {
+  return Object.hasOwn(store.boards, rootSessionId) ? store.boards[rootSessionId] : void 0;
+}
+function writeBoardRecord(store, rootSessionId, text, author, now) {
+  const current = readBoardRecord(store, rootSessionId);
+  const record = {
+    version: (current?.version ?? 0) + 1,
+    text,
+    updatedAt: now,
+    ...author === void 0 ? {} : { author }
+  };
+  return {
+    version: store.version + 1,
+    boards: { ...store.boards, [rootSessionId]: record }
+  };
+}
+function boardChars(text) {
+  return Array.from(text).length;
+}
+function estimateTokens(text) {
+  return Math.ceil(boardChars(text) / CHARS_PER_TOKEN);
+}
+function boardBudgetSettings(document) {
+  const context = isRecord2(document?.context) ? document.context : void 0;
+  const board = isRecord2(context?.board) ? context.board : void 0;
+  const budget = isRecord2(context?.budget) ? context.budget : void 0;
+  const number = (value2, fallback, floor) => typeof value2 === "number" && Number.isFinite(value2) && value2 >= floor ? value2 : fallback;
+  const softTokens = number(board?.softTokens, Number.NaN, 1);
+  return {
+    ratio: number(board?.ratio, DEFAULT_BOARD_RATIO, 0),
+    min: number(board?.min, DEFAULT_BOARD_MIN_TOKENS, 0),
+    max: number(board?.max, DEFAULT_BOARD_MAX_TOKENS, 0),
+    softRatio: number(budget?.softRatio, DEFAULT_SOFT_RATIO, 0),
+    ...Number.isFinite(softTokens) ? { softTokens } : {},
+    subagentsWrite: board?.subagentsWrite === true
+  };
+}
+function resolveBoardBudgetTokens(softLimit, settings) {
+  const soft = typeof softLimit === "number" && Number.isFinite(softLimit) && softLimit > 0 ? softLimit : FALLBACK_SOFT_LIMIT * settings.softRatio;
+  const scaled = Math.floor(soft * settings.ratio);
+  const floor = Math.max(0, Math.floor(Math.min(settings.min, settings.max)));
+  const ceiling = Math.max(floor, Math.floor(Math.max(settings.min, settings.max)));
+  return Math.min(ceiling, Math.max(floor, scaled));
+}
+function renderBoardInjection(text, version) {
+  if (text.trim().length === 0) return "";
+  return `${BOARD_HEADER} (v${version})
+${text}`;
+}
+function applyBoardEdit(text, oldText, newText) {
+  if (oldText.length === 0) return { ok: false, reason: "empty-old", message: "old must be a non-empty string" };
+  const matches = text.split(oldText).length - 1;
+  if (matches === 0) return { ok: false, reason: "not-found", message: "old text was not found in the board" };
+  if (matches > 1) return { ok: false, reason: "not-unique", message: `old text matches ${matches} times; make it unique` };
+  const at = text.indexOf(oldText);
+  return { ok: true, text: `${text.slice(0, at)}${newText}${text.slice(at + oldText.length)}` };
+}
+function legacyLayers(store, facts) {
+  const layers = [{ scope: "global", entries: store.docs.global?.entries ?? [] }];
+  if (facts.projectId !== void 0) {
+    layers.push({ scope: "project", entries: store.docs.projects[facts.projectId]?.entries ?? [] });
   }
-  if (facts.projectId !== void 0 && has(ownBoard(store.docs.projects, facts.projectId))) {
-    return { scope: "project", projectId: facts.projectId };
+  if (facts.parentSessionId !== void 0 && facts.parentSessionId !== facts.sessionId) {
+    layers.push({ scope: "session", entries: store.docs.sessions[facts.parentSessionId]?.entries ?? [] });
   }
-  if (has(store.docs.global)) return { scope: "global" };
-  return void 0;
-}
-function renderWhiteboard(doc) {
-  if (doc.entries.length === 0) return "";
-  const lines = doc.entries.slice().sort((left, right) => {
-    if (left.pinned !== right.pinned) return left.pinned ? -1 : 1;
-    return 0;
-  }).map((entry) => {
-    const marker = entry.pinned ? "\u{1F4CC} " : "";
-    const stale = entry.stale === true ? " (stale)" : "";
-    return `- ${marker}[${entry.kind}] ${entry.text}${stale}`;
-  });
-  return `${WHITEBOARD_HEADER}
-${lines.join("\n")}`;
-}
-function boardChars(rendered) {
-  return Array.from(rendered).length;
-}
-function estimateTokens(rendered) {
-  return Math.ceil(boardChars(rendered) / CHARS_PER_TOKEN);
-}
-function budgetChars(budgetTokens) {
-  return Math.max(0, Math.floor(budgetTokens)) * CHARS_PER_TOKEN;
-}
-function checkBudget(doc, budgetTokens) {
-  const chars = boardChars(renderWhiteboard(doc));
-  const tokens = Math.ceil(chars / CHARS_PER_TOKEN);
-  const limit = budgetChars(budgetTokens);
-  return { ok: chars <= limit, tokens, budget: budgetTokens, chars, limit };
-}
-function lintPaths(doc, resolvePath, exists, now, syntax = hostPathSyntax()) {
-  const stale = [];
-  const unknown = [];
-  const entries = doc.entries.map((entry) => {
-    if (entry.kind !== "path") return entry;
-    const check = classifyPathText(entry.text);
-    if (check.kind === "unknown" || !checkableOnHost(check, syntax)) {
-      const next2 = { ...entry };
-      delete next2.stale;
-      delete next2.lastValidatedAt;
-      unknown.push(entry.id);
-      return next2;
-    }
-    let resolved;
-    try {
-      resolved = resolvePath(entry, check.path);
-    } catch {
-      const next2 = { ...entry };
-      delete next2.stale;
-      delete next2.lastValidatedAt;
-      unknown.push(entry.id);
-      return next2;
-    }
-    if (resolved.length === 0) {
-      const next2 = { ...entry };
-      delete next2.stale;
-      delete next2.lastValidatedAt;
-      unknown.push(entry.id);
-      return next2;
-    }
-    const present = exists(resolved);
-    const next = { ...entry, lastValidatedAt: now };
-    if (present) delete next.stale;
-    else {
-      next.stale = true;
-      stale.push(entry.id);
-    }
-    return next;
-  });
-  return { doc: { ...doc, entries }, stale, unknown };
-}
-var ONE_PATH_REFUSAL = "path entries require exactly one filesystem path (no prose, lists, multiline text, URLs, or unquoted globs); quote a path containing spaces or glob metacharacters and use one entry per path";
-function validatePathText(text) {
-  return classifyPathText(text).kind === "path" ? void 0 : ONE_PATH_REFUSAL;
-}
-function applyWrites(board, requests, mode, now) {
-  const entries = board.entries.map((entry) => ({ ...entry }));
-  const changedIds = [];
-  for (const request of requests) {
-    if (!isWhiteboardEntryKind(request.kind)) return { ok: false, message: `unknown entry kind "${String(request.kind)}"` };
-    const text = typeof request.text === "string" ? request.text.trim() : "";
-    if (text.length === 0) return { ok: false, message: "entry text must be a non-empty string" };
-    if (mode === "replace") {
-      const id2 = request.replaceId ?? request.id;
-      if (typeof id2 !== "string" || id2.length === 0) return { ok: false, message: 'mode "replace" requires each entry to carry the id it replaces' };
-      const index = entries.findIndex((entry) => entry.id === id2);
-      if (index === -1) return { ok: false, message: `no entry with id "${id2}" to replace` };
-      const previous = entries[index];
-      const pinned = request.pinned ?? previous.pinned;
-      if (previous.kind === request.kind && previous.text === text && previous.pinned === pinned) continue;
-      if (request.kind === "path" && (previous.kind !== "path" || previous.text !== text)) {
-        const invalid = validatePathText(text);
-        if (invalid !== void 0) return { ok: false, message: invalid };
-      }
-      const next = {
-        id: id2,
-        kind: request.kind,
-        text,
-        pinned,
-        pinnedAt: request.pinned === true && previous.pinned !== true ? now : previous.pinnedAt,
-        version: previous.version + 1
-      };
-      entries[index] = next;
-      changedIds.push(id2);
-      continue;
-    }
-    const id = typeof request.id === "string" && request.id.length > 0 ? request.id : `wb-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const duplicate = entries.find((entry) => entry.id === id);
-    if (duplicate !== void 0) {
-      if (duplicate.kind === request.kind && duplicate.text === text && (request.pinned === void 0 || request.pinned === duplicate.pinned)) continue;
-      return { ok: false, message: `entry id "${id}" already exists \u2014 use mode "replace" to overwrite it` };
-    }
-    if (request.kind === "path") {
-      const invalid = validatePathText(text);
-      if (invalid !== void 0) return { ok: false, message: invalid };
-    }
-    entries.push({
-      id,
-      kind: request.kind,
-      text,
-      pinned: request.pinned === true,
-      pinnedAt: request.pinned === true ? now : 0,
-      version: 1
-    });
-    changedIds.push(id);
+  if (facts.sessionId !== void 0) {
+    layers.push({ scope: "session", entries: store.docs.sessions[facts.sessionId]?.entries ?? [] });
   }
-  return { ok: true, board: { ...board, entries }, changedIds };
+  return layers.filter((layer) => layer.entries.length > 0);
 }
-function applyStoreWrites(store, target, requests, mode, now) {
-  const current = readBoard(store, target) ?? EMPTY_BOARD;
-  const applied = applyWrites(current, requests, mode, now);
-  if (!applied.ok) return applied;
-  if (applied.changedIds.length === 0) return { ok: true, store, changedIds: [] };
-  const board = { ...applied.board, version: current.version + 1, updatedAt: now };
-  return { ok: true, store: writeBoard(store, target, board), changedIds: applied.changedIds };
+function legacyLine(scope, entry) {
+  const pin = entry.pinned ? "\u{1F4CC} " : "";
+  return `- ${pin}[${scope}:${entry.kind}] ${entry.text}`;
 }
-function setPinned(board, id, pinned, now) {
-  const index = board.entries.findIndex((entry) => entry.id === id);
-  if (index === -1) return { ok: false, message: `no entry with id "${id}"` };
-  const previous = board.entries[index];
-  if (previous.pinned === pinned) return { ok: true, board, changed: false };
-  const entries = board.entries.map((entry, at) => at === index ? { ...entry, pinned, pinnedAt: pinned ? now : entry.pinnedAt } : { ...entry });
-  return { ok: true, board: { ...board, entries }, changed: true };
-}
-function setStorePinned(store, target, id, pinned, now) {
-  const current = readBoard(store, target);
-  if (current === void 0) return { ok: false, message: `no entry with id "${id}"` };
-  const pinnedResult = setPinned(current, id, pinned, now);
-  if (!pinnedResult.ok) return pinnedResult;
-  if (!pinnedResult.changed) return { ok: true, store, changed: false };
-  const board = { ...pinnedResult.board, version: current.version + 1, updatedAt: now };
-  return { ok: true, store: writeBoard(store, target, board), changed: true };
-}
-function removeEntry(board, id, now) {
-  const index = board.entries.findIndex((entry) => entry.id === id);
-  if (index === -1) return { ok: false, message: `no entry with id "${id}"` };
-  const removed = { ...board.entries[index] };
-  const entries = board.entries.filter((_, at) => at !== index).map((entry) => ({ ...entry }));
-  return { ok: true, board: { ...board, entries, updatedAt: now }, removed };
-}
-function removeStoreEntry(store, target, id, now) {
-  const current = readBoard(store, target);
-  if (current === void 0) return { ok: false, message: `no entry with id "${id}"` };
-  const removal = removeEntry(current, id, now);
-  if (!removal.ok) return removal;
-  const board = { ...removal.board, version: current.version + 1, updatedAt: now };
-  return { ok: true, store: writeBoard(store, target, board), removed: removal.removed };
-}
-function sweepSessionBoards(store, limit) {
-  const ids = Object.keys(store.docs.sessions);
-  if (!Number.isFinite(limit) || ids.length <= Math.max(0, Math.floor(limit))) return { store, dropped: [] };
-  const ordered = [...ids].sort((left, right) => {
-    const leftAt = ownBoard(store.docs.sessions, left)?.updatedAt ?? 0;
-    const rightAt = ownBoard(store.docs.sessions, right)?.updatedAt ?? 0;
-    if (leftAt !== rightAt) return leftAt - rightAt;
-    return left < right ? -1 : 1;
-  });
-  const dropped = ordered.slice(0, ids.length - Math.max(0, Math.floor(limit)));
-  const sessions = copyBucket(store.docs.sessions);
-  for (const id of dropped) delete sessions[id];
-  return { store: { ...store, docs: { ...store.docs, sessions } }, dropped };
-}
-function versionLine(doc) {
-  return `${WHITEBOARD_HEADER} v${doc.version} (${doc.scope}${doc.updatedAt > 0 ? ` \xB7 updated ${new Date(doc.updatedAt).toISOString()}` : ""})`;
+function migrateLegacyWhiteboard(store, facts) {
+  const layers = legacyLayers(store, facts);
+  const projectEntries = [];
+  const sessionEntries = [];
+  for (const layer of layers) {
+    const target = layer.scope === "session" ? sessionEntries : projectEntries;
+    for (const entry of layer.entries) target.push({ scope: layer.scope, entry });
+  }
+  const parts = ["# Board"];
+  if (projectEntries.length > 0) {
+    parts.push("<!-- migration: project/global entries below are flagged for later ledger import -->");
+    parts.push("## Project notes");
+    parts.push("");
+    parts.push(...projectEntries.map(({ scope, entry }) => legacyLine(scope, entry)));
+  }
+  if (sessionEntries.length > 0) {
+    if (projectEntries.length > 0) parts.push("");
+    parts.push("## Session notes");
+    parts.push("");
+    parts.push(...sessionEntries.map(({ scope, entry }) => legacyLine(scope, entry)));
+  }
+  const text = parts.length === 1 ? "" : `${parts.join("\n")}
+`;
+  const all = [...projectEntries, ...sessionEntries];
+  let losses = 0;
+  for (const { entry } of all) {
+    if (!text.includes(entry.text)) losses += 1;
+  }
+  return {
+    text,
+    chars: boardChars(text),
+    tokens: estimateTokens(text),
+    counts: {
+      entries: all.length,
+      rendered: all.length - losses,
+      losses,
+      projectNotes: projectEntries.length,
+      sessionNotes: sessionEntries.length
+    }
+  };
 }
 
 // src/session-authority.ts
@@ -609,34 +513,11 @@ function value(field) {
   return field.get();
 }
 var Config = Schema.object({
-  budgetTokens: live(Schema.number().default(DEFAULT_BUDGET_TOKENS)),
-  maxSessionBoards: live(Schema.number().default(DEFAULT_MAX_SESSION_BOARDS))
+  budgetTokens: live(Schema.number())
 });
-function isJsonObject(value2) {
-  return value2 !== null && typeof value2 === "object" && !Array.isArray(value2);
-}
-function isWhiteboardReadValue(value2) {
-  return isJsonObject(value2) && value2.ok === true && Array.isArray(value2.entries) && Array.isArray(value2.stale) && Array.isArray(value2.unknown);
-}
-function isWhiteboardReceiptValue(value2) {
-  return isJsonObject(value2) && value2.ok === true && typeof value2.op === "string" && Array.isArray(value2.changedIds);
-}
-function isWhiteboardRefusalValue(value2) {
-  return isJsonObject(value2) && value2.ok === false && value2.reason === "refused" && typeof value2.message === "string";
-}
-function mutationRenderValue(value2) {
-  if (isWhiteboardRefusalValue(value2) || isWhiteboardReceiptValue(value2)) return value2;
-  throw new Error("whiteboard mutation rendered a value outside its output schema");
-}
-function readRenderValue(value2) {
-  if (isWhiteboardReadValue(value2)) return value2;
-  throw new Error("whiteboard_read rendered a value outside its output schema");
-}
-function forgetRenderValue(value2) {
-  if (isWhiteboardRefusalValue(value2) || isWhiteboardReceiptValue(value2)) return value2;
-  throw new Error("whiteboard_forget rendered a value outside its output schema");
-}
 var ORCH_NS = "enpoi-orchestration";
+var BOARD_KEY = "board";
+var LEGACY_KEY = "whiteboard";
 function settingsOf(ctx) {
   try {
     return ctx.get("settings");
@@ -644,26 +525,8 @@ function settingsOf(ctx) {
     return void 0;
   }
 }
-var legacyReadLogged = false;
 function isObjectRecord(value2) {
   return typeof value2 === "object" && value2 !== null && !Array.isArray(value2);
-}
-function storeFromDocument(document) {
-  const migration = migrateLegacyStore(document?.whiteboard);
-  if (migration.migrated && !legacyReadLogged) {
-    legacyReadLogged = true;
-    const destination = migration.attributedTo === void 0 ? "global" : `session ${migration.attributedTo}`;
-    process.stderr.write(`[enpoi-whiteboard] legacy board read (${migration.entries} entries) \u2014 migrated in memory into ${destination}
-`);
-  }
-  return migration.store;
-}
-function storeFromSettings(settings) {
-  try {
-    return storeFromDocument(readOrchestrationDocument(settings));
-  } catch {
-    return normalizeStore(void 0);
-  }
 }
 function errorText(error) {
   try {
@@ -672,10 +535,103 @@ function errorText(error) {
     return "unknown error";
   }
 }
-function strictReadFailure(error) {
-  return { ok: false, message: `board read failed \u2014 board not written (${errorText(error)})` };
+function boundText(text, max) {
+  const chars = Array.from(text);
+  return chars.length <= max ? text : `${chars.slice(0, max - 1).join("")}\u2026`;
 }
-function strictStoreFromSettings(settings) {
+function escapeControls(text) {
+  return text.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, (char) => {
+    if (char === "\n") return "\\n";
+    if (char === "\r") return "\\r";
+    if (char === "	") return "\\t";
+    const code = char.codePointAt(0) ?? 0;
+    return `\\u${code.toString(16).padStart(4, "0")}`;
+  });
+}
+function safeMessage(message) {
+  return boundText(escapeControls(String(message)), 600);
+}
+function rootFacts(identity) {
+  return { sessionId: identity.rootId, projectId: identity.rootCwd };
+}
+async function headerOf(ctx, id) {
+  const sessions = ctx.get("sessions");
+  const live2 = sessions?.get?.(id);
+  if (live2?.header !== void 0) return live2.header;
+  const persistence = ctx.get("sessionPersistence");
+  try {
+    return (await persistence?.stat?.(id))?.header;
+  } catch {
+    return void 0;
+  }
+}
+async function rootIdentity(ctx, exec) {
+  const current = exec?.agent?.session;
+  const header = current?.header;
+  const currentId = typeof current?.id === "string" ? current.id : typeof header?.id === "string" ? header.id : "";
+  if (currentId.length === 0 || header === void 0) {
+    return { error: "board authoring requires a trusted session header" };
+  }
+  let rootId = currentId;
+  let rootHeader = header;
+  let parent = typeof header.parentSession === "string" && header.parentSession.length > 0 ? header.parentSession : void 0;
+  const seen = /* @__PURE__ */ new Set([currentId]);
+  for (let depth = 0; depth < 32 && parent !== void 0 && !seen.has(parent); depth += 1) {
+    seen.add(parent);
+    const next = await headerOf(ctx, parent);
+    if (next === void 0) {
+      rootId = parent;
+      rootHeader = void 0;
+      break;
+    }
+    rootId = typeof next.id === "string" && next.id.length > 0 ? next.id : parent;
+    rootHeader = next;
+    parent = typeof next.parentSession === "string" && next.parentSession.length > 0 ? next.parentSession : void 0;
+    if (parent === void 0) break;
+  }
+  const authority = classifySessionAuthority(header);
+  const isChild = authority.kind !== "root";
+  return {
+    rootId,
+    rootCwd: rootHeader?.cwd ?? header.cwd ?? "",
+    currentId,
+    currentHeader: header,
+    isChild,
+    author: isChild ? `subagent:${currentId}` : `root:${currentId}`
+  };
+}
+function rootIdentitySync(ctx, agent) {
+  const current = agent?.session;
+  const header = current?.header;
+  const currentId = typeof current?.id === "string" ? current.id : typeof header?.id === "string" ? header.id : "";
+  if (currentId.length === 0 || header === void 0) return void 0;
+  const sessions = ctx.get("sessions");
+  let rootId = currentId;
+  let rootHeader = header;
+  let parent = typeof header.parentSession === "string" && header.parentSession.length > 0 ? header.parentSession : void 0;
+  const seen = /* @__PURE__ */ new Set([currentId]);
+  for (let depth = 0; depth < 32 && parent !== void 0 && !seen.has(parent); depth += 1) {
+    seen.add(parent);
+    const next = sessions?.get?.(parent)?.header;
+    if (next === void 0) {
+      rootId = parent;
+      rootHeader = void 0;
+      break;
+    }
+    rootId = typeof next.id === "string" && next.id.length > 0 ? next.id : parent;
+    rootHeader = next;
+    parent = typeof next.parentSession === "string" && next.parentSession.length > 0 ? next.parentSession : void 0;
+  }
+  return {
+    rootId,
+    rootCwd: rootHeader?.cwd ?? header.cwd ?? "",
+    currentId,
+    currentHeader: header,
+    isChild: classifySessionAuthority(header).kind !== "root",
+    author: `root:${currentId}`
+  };
+}
+function strictDocument(settings) {
   if (settings === void 0) return { ok: false, message: "settings service unavailable \u2014 board not written" };
   let sawSurface = false;
   let revision;
@@ -688,294 +644,246 @@ function strictStoreFromSettings(settings) {
       descriptor = entries.find((entry) => entry.ns === ORCH_NS);
       if (descriptor !== void 0) revision = descriptor.revision;
     } catch (error) {
-      return strictReadFailure(error);
+      return { ok: false, message: `board read failed \u2014 board not written (${errorText(error)})` };
     }
   }
   if (descriptor?.value !== void 0) {
-    if (!isObjectRecord(descriptor.value)) return { ok: false, message: "whiteboard document is malformed \u2014 board not written" };
+    if (!isObjectRecord(descriptor.value)) return { ok: false, message: "orchestration document is malformed \u2014 board not written" };
     document = descriptor.value;
   } else {
     if (typeof settings.get === "function") {
       sawSurface = true;
-      let value2;
       try {
-        value2 = settings.get(ORCH_NS);
+        const value2 = settings.get(ORCH_NS);
+        if (value2 !== void 0) {
+          if (!isObjectRecord(value2)) return { ok: false, message: "orchestration document is malformed \u2014 board not written" };
+          document = value2;
+        }
       } catch (error) {
-        return strictReadFailure(error);
-      }
-      if (value2 !== void 0) {
-        if (!isObjectRecord(value2)) return { ok: false, message: "whiteboard document is malformed \u2014 board not written" };
-        document = value2;
+        return { ok: false, message: `board read failed \u2014 board not written (${errorText(error)})` };
       }
     }
     if (document === void 0 && typeof settings.describeNamespace === "function") {
       sawSurface = true;
-      let narrow;
       try {
-        narrow = settings.describeNamespace(ORCH_NS);
+        const narrow = settings.describeNamespace(ORCH_NS);
+        if (narrow?.value !== void 0) {
+          if (!isObjectRecord(narrow.value)) return { ok: false, message: "orchestration document is malformed \u2014 board not written" };
+          document = narrow.value;
+        }
       } catch (error) {
-        return strictReadFailure(error);
-      }
-      if (narrow?.value !== void 0) {
-        if (!isObjectRecord(narrow.value)) return { ok: false, message: "whiteboard document is malformed \u2014 board not written" };
-        document = narrow.value;
+        return { ok: false, message: `board read failed \u2014 board not written (${errorText(error)})` };
       }
     }
   }
   if (!sawSurface) return { ok: false, message: "settings service unavailable \u2014 board not written" };
+  return { ok: true, document, revision };
+}
+function documentOf(ctx) {
   try {
-    const raw = document?.whiteboard;
-    if (raw !== void 0 && raw !== null && !isObjectRecord(raw)) {
-      return { ok: false, message: "whiteboard document is malformed \u2014 board not written" };
-    }
-    return { ok: true, store: storeFromDocument(document), revision };
-  } catch (error) {
-    return strictReadFailure(error);
+    return readOrchestrationDocument(settingsOf(ctx));
+  } catch {
+    return void 0;
   }
 }
-function readWhiteboardStore(ctx) {
-  return storeFromSettings(settingsOf(ctx));
+function currentBoard(document, identity) {
+  const settings = boardBudgetSettings(document);
+  const store = normalizeBoardStore(document?.[BOARD_KEY]);
+  const record = readBoardRecord(store, identity.rootId);
+  if (record !== void 0) {
+    return { store, text: record.text, version: record.version, migrated: false, settings };
+  }
+  const legacy = normalizeStore(document?.[LEGACY_KEY]);
+  const migration = migrateLegacyWhiteboard(legacy, rootFacts(identity));
+  return { store, text: migration.text, version: 0, migrated: migration.text.length > 0, settings };
 }
-function resolvedBoard(settings, facts = {}) {
-  return resolveBoard(storeFromSettings(settings), facts);
+function softLimitFor(ctx, exec, settings) {
+  if (settings.softTokens !== void 0) return settings.softTokens;
+  const meter = ctx.get("tokenMeter");
+  try {
+    const pressure = meter?.contextPressure?.(exec?.agent?.session);
+    if (typeof pressure?.contextWindow === "number" && pressure.contextWindow > 0) {
+      return pressure.contextWindow * settings.softRatio;
+    }
+  } catch {
+  }
+  return void 0;
 }
-function readWhiteboard(ctx, facts = {}) {
-  return resolvedBoard(settingsOf(ctx), facts);
+function budgetFor(ctx, exec, identity, config, document, settings) {
+  if (config.budgetTokens !== void 0) return config.budgetTokens;
+  return resolveBoardBudgetTokens(softLimitFor(ctx, exec, settings), settings);
 }
-function whiteboardReadValue(ctx, facts, cwd, budgetTokens) {
-  const stored = readWhiteboard(ctx, facts);
-  return boardView(stored, linted(stored, void 0, cwd), budgetTokens);
+function boardReadValue(ctx, identity, config = {}) {
+  const document = documentOf(ctx);
+  const current = currentBoard(document, identity);
+  const budget = budgetFor(ctx, void 0, identity, config, document, current.settings);
+  const tokens = estimateTokens(current.text);
+  return {
+    ok: true,
+    text: current.text,
+    version: current.version,
+    tokens,
+    budget,
+    overBudget: tokens > budget,
+    migrated: current.migrated
+  };
 }
-function toolCwd(exec) {
-  const cwd = exec?.agent?.session?.header?.cwd;
-  return typeof cwd === "string" && cwd.length > 0 ? cwd : process.cwd();
+function eventSession(ctx, exec, rootId) {
+  const current = exec?.agent?.session;
+  if (typeof current?.id === "string" && current.id === rootId) return current;
+  const sessions = ctx.get("sessions");
+  return sessions?.get?.(rootId) ?? current;
 }
-function agentFacts(agent) {
-  const facts = {};
-  const session = agent?.session;
-  const id = session?.id;
-  if (typeof id === "string" && id.length > 0) facts.sessionId = id;
-  const parent = session?.header?.parentSession;
-  if (typeof parent === "string" && parent.length > 0) facts.parentSessionId = parent;
-  const cwd = session?.header?.cwd;
-  if (typeof cwd === "string" && cwd.length > 0) facts.projectId = cwd;
-  return facts;
+function appendBoardVersion(ctx, exec, rootId, event) {
+  const session = eventSession(ctx, exec, rootId);
+  if (session?.append === void 0) {
+    process.stderr.write("[enpoi-whiteboard] no live session for board history event\n");
+    return;
+  }
+  try {
+    session.append("context/board", { version: event }, { ignorable: true });
+  } catch (error) {
+    process.stderr.write(`[enpoi-whiteboard] board history append failed: ${errorText(error)}
+`);
+  }
 }
-function sessionFacts(exec) {
-  return agentFacts(exec?.agent);
-}
-var CHILD_AUTHORING_REFUSAL = "the whiteboard is authored by the main session; children read it";
-var MISSING_HEADER_AUTHORING_REFUSAL = "whiteboard authoring requires a trusted root session header";
-function authoringDenial(exec) {
-  const authority = classifySessionAuthority(exec?.agent?.session?.header);
-  if (authority.kind === "root") return void 0;
-  if (authority.kind === "missing") return refusal(MISSING_HEADER_AUTHORING_REFUSAL);
-  return refusal(CHILD_AUTHORING_REFUSAL);
-}
-function resolveEntryPath(pathText, cwd) {
-  if (pathText === "~") return homedir();
-  if (pathText.startsWith("~/") || pathText.startsWith("~\\")) return resolve(homedir(), pathText.slice(2));
-  return isAbsolute(pathText) ? pathText : resolve(cwd, pathText);
-}
-function linted(doc, exec, cwd = toolCwd(exec)) {
-  return lintPaths(doc, (_entry, pathText) => resolveEntryPath(pathText, cwd), existsSync, Date.now());
-}
-function refusal(message, extra = {}) {
-  return { ok: false, reason: "refused", message: safeMessage(message), ...extra };
-}
-async function commitStore(ctx, config, checkFacts, build) {
+async function commitBoard(ctx, config, identity, exec, args) {
+  const requested = typeof args.baseVersion === "number" && Number.isFinite(args.baseVersion) ? Math.floor(args.baseVersion) : void 0;
+  if (requested === void 0 || requested < 0) {
+    return { ok: false, value: { ok: false, reason: "refused", message: "baseVersion is required (use board_read first)" } };
+  }
   const settings = settingsOf(ctx);
-  if (settings?.mutate === void 0) return { ok: false, message: "settings service unavailable \u2014 board not written" };
+  if (settings?.mutate === void 0) {
+    return { ok: false, value: { ok: false, reason: "refused", message: "settings service unavailable \u2014 board not written" } };
+  }
   let lastError;
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const now = Date.now();
-    const strict = strictStoreFromSettings(settings);
-    if (!strict.ok) return { ok: false, message: strict.message };
-    const current = strict.store;
-    const built = build(current, now);
-    if (!built.ok) return { ok: false, message: built.message };
-    if (built.changed === false) return { ok: true, store: current, changed: false, changedIds: [] };
-    const next = { ...built.store, version: current.version + 1 };
-    const check = checkBudget(resolveBoard(next, checkFacts), config.budgetTokens);
-    if (!check.ok) {
+    const strict = strictDocument(settings);
+    if (!strict.ok) return { ok: false, value: { ok: false, reason: "refused", message: strict.message } };
+    const document = strict.document;
+    const current = currentBoard(document, identity);
+    const budget = budgetFor(ctx, exec, identity, config, document, current.settings);
+    const currentTokens = estimateTokens(current.text);
+    if (requested !== current.version) {
       return {
         ok: false,
-        message: `Over budget: the resolved board renders ${check.tokens} tokens (budget ${check.budget}). Nothing was written.`,
-        tokens: check.tokens,
-        budget: check.budget
+        value: {
+          ok: false,
+          reason: "conflict",
+          message: `version conflict: baseVersion ${requested} but the board is at version ${current.version}; board_read and retry`,
+          version: current.version,
+          tokens: currentTokens,
+          budget
+        }
       };
     }
+    const applied = applyWriteArgs(args, current.text);
+    if (!applied.ok) return { ok: false, value: { ok: false, reason: "refused", message: applied.message } };
+    if (applied.text === current.text) {
+      return {
+        ok: true,
+        value: { ok: true, op: "unchanged", version: current.version, tokens: currentTokens, budget, changed: false }
+      };
+    }
+    const tokens = estimateTokens(applied.text);
+    if (tokens > budget) {
+      return {
+        ok: false,
+        value: {
+          ok: false,
+          reason: "refused",
+          message: `over budget: the write is ${tokens} tokens (budget ${budget}); current board is ${currentTokens} tokens at version ${current.version}. Shorten the text and retry.`,
+          version: current.version,
+          tokens,
+          budget
+        }
+      };
+    }
+    const now = Date.now();
+    const nextStore = writeBoardRecord(current.store, identity.rootId, applied.text, identity.author, now);
     try {
-      await settings.mutate(ORCH_NS, [{ op: "set", path: ["whiteboard"], value: next }], strict.revision);
-      return { ok: true, store: next, changed: true, changedIds: built.changedIds ?? [] };
+      await settings.mutate(ORCH_NS, [{ op: "set", path: [BOARD_KEY], value: nextStore }], strict.revision);
     } catch (error) {
       lastError = error;
       if (error?.code === "SETTINGS_CONFLICT" && attempt < 2) continue;
-      return { ok: false, message: `board write failed: ${errorText(error)}` };
+      return { ok: false, value: { ok: false, reason: "refused", message: `board write failed: ${errorText(error)}` } };
     }
+    const record = readBoardRecord(nextStore, identity.rootId);
+    if (record !== void 0) {
+      appendBoardVersion(ctx, exec, identity.rootId, {
+        id: `${identity.rootId}:${record.version}`,
+        projectId: identity.rootCwd,
+        sessionId: identity.rootId,
+        version: record.version,
+        text: record.text,
+        author: identity.author,
+        createdAt: new Date(now).toISOString()
+      });
+    }
+    return {
+      ok: true,
+      value: { ok: true, op: applied.op, version: record?.version ?? current.version + 1, tokens, budget, changed: true }
+    };
   }
-  return { ok: false, message: `board write failed after retries: ${errorText(lastError)}` };
+  return {
+    ok: false,
+    value: { ok: false, reason: "refused", message: `board write failed after retries: ${errorText(lastError)}` }
+  };
+}
+function applyWriteArgs(args, currentText) {
+  const hasText = Object.hasOwn(args, "text");
+  const hasEdit = Object.hasOwn(args, "old") || Object.hasOwn(args, "new");
+  if (hasText && hasEdit) return { ok: false, message: "pass either text (full replace) or old/new (literal edit), not both" };
+  if (hasText) {
+    if (typeof args.text !== "string") return { ok: false, message: "text must be a string" };
+    return { ok: true, text: args.text, op: "replace" };
+  }
+  if (typeof args.old !== "string" || typeof args.new !== "string") {
+    return { ok: false, message: "a literal edit requires string old and new; a full replace requires text" };
+  }
+  const edited = applyBoardEdit(currentText, args.old, args.new);
+  if (!edited.ok) return { ok: false, message: edited.message };
+  return { ok: true, text: edited.text, op: "edit" };
+}
+function renderRead(value2) {
+  const footer = `\u2014 board v${value2.version} \xB7 ${value2.tokens}/${value2.budget} tokens${value2.overBudget ? " \xB7 OVER BUDGET" : ""}${value2.migrated ? " \xB7 migrated from legacy entries" : ""}`;
+  if (value2.text.trim().length === 0) return `Board is empty (v${value2.version}, 0/${value2.budget} tokens). Use board_write to start it.`;
+  return `${value2.text}${value2.text.endsWith("\n") ? "" : "\n"}
+${footer}`;
+}
+function renderWrite(value2) {
+  if (value2.ok === false) {
+    const current = typeof value2.version === "number" ? ` current v${value2.version}` : "";
+    return `${value2.reason === "conflict" ? "Board conflict" : "Board write refused"}: ${safeMessage(value2.message)}${current}`;
+  }
+  if (!value2.changed) return `Board unchanged (v${value2.version} \xB7 ${value2.tokens}/${value2.budget} tokens).`;
+  return `Board ${value2.op === "edit" ? "edited" : "written"} (v${value2.version} \xB7 ${value2.tokens}/${value2.budget} tokens).`;
 }
 var BOARD_RESULT_PROPERTIES = {
   ok: { type: "boolean" },
   reason: { type: "string" },
   message: { type: "string" },
+  text: { type: "string" },
+  op: { type: "string" },
   version: { type: "number" },
-  scope: { type: "string" },
-  checkedScope: { type: "string" },
-  checkedFacts: { type: "object", additionalProperties: true },
   tokens: { type: "number" },
   budget: { type: "number" },
-  callerTokens: { type: "number" },
-  callerScope: { type: "string" },
-  op: { type: "string" },
-  changedIds: { type: "array", items: { type: "string" } },
-  changedTotal: { type: "number" },
-  entries: { type: "array", items: { type: "object", additionalProperties: true } },
-  stale: { type: "array", items: { type: "string" } },
-  staleTotal: { type: "number" },
-  unknown: { type: "array", items: { type: "string" } },
-  unknownTotal: { type: "number" },
-  rendered: { type: "string" },
-  versionLine: { type: "string" },
-  note: { type: "string" }
+  overBudget: { type: "boolean" },
+  migrated: { type: "boolean" },
+  changed: { type: "boolean" }
 };
-var MAX_RECEIPT_IDS = 8;
-var MAX_RECEIPT_CODEPOINTS = 600;
-function takeChars(text, max) {
-  const chars = Array.from(text);
-  return chars.length <= max ? text : chars.slice(0, max).join("");
+function isObject(value2) {
+  return typeof value2 === "object" && value2 !== null && !Array.isArray(value2);
 }
-function boundText(text, max) {
-  return Array.from(text).length <= max ? text : `${takeChars(text, max - 1)}\u2026`;
-}
-function escapeControls(text) {
-  return text.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, (char) => {
-    if (char === "\n") return "\\n";
-    if (char === "\r") return "\\r";
-    if (char === "	") return "\\t";
-    const code = char.codePointAt(0) ?? 0;
-    return `\\u${code.toString(16).padStart(4, "0")}`;
-  });
-}
-function safeText(value2, max = MAX_RECEIPT_CODEPOINTS) {
-  return boundText(escapeControls(String(value2)), max);
-}
-function safeMessage(message) {
-  return safeText(message, MAX_RECEIPT_CODEPOINTS);
-}
-function boundedReceipt(text) {
-  return boundText(text, MAX_RECEIPT_CODEPOINTS);
-}
-function boundedIds(ids, first = []) {
-  const available = new Set(ids);
-  const seen = /* @__PURE__ */ new Set();
-  const out = [];
-  for (const id of [...first, ...ids]) {
-    if (!available.has(id) || seen.has(id)) continue;
-    seen.add(id);
-    out.push(id);
-    if (out.length >= MAX_RECEIPT_IDS) break;
+function readRenderValue(value2) {
+  if (isObject(value2) && value2.ok === true && typeof value2.text === "string" && typeof value2.version === "number") {
+    return value2;
   }
-  return out;
+  throw new Error("board_read rendered a value outside its output schema");
 }
-function boardView(stored, diagnostic, budgetTokens) {
-  const rendered = renderWhiteboard(stored);
-  const entries = diagnostic.doc.entries.map((entry) => ({
-    id: entry.id,
-    kind: entry.kind,
-    text: entry.text,
-    pinned: entry.pinned,
-    version: entry.version,
-    scope: entry.scope,
-    ...entry.stale === true ? { stale: true } : {}
-  }));
-  return {
-    ok: true,
-    version: stored.version,
-    scope: stored.scope,
-    tokens: estimateTokens(rendered),
-    budget: budgetTokens,
-    entries,
-    stale: diagnostic.stale,
-    staleTotal: diagnostic.stale.length,
-    unknown: diagnostic.unknown,
-    unknownTotal: diagnostic.unknown.length,
-    rendered,
-    versionLine: versionLine(stored)
-  };
-}
-function receiptView(views, budgetTokens, op, changedIds, note) {
-  const { checked, checkedFacts, checkedDiagnostics, caller } = views;
-  return {
-    ok: true,
-    op,
-    changedIds: boundedIds(changedIds),
-    changedTotal: changedIds.length,
-    version: checked.version,
-    scope: caller.scope,
-    checkedScope: checked.scope,
-    checkedFacts,
-    tokens: estimateTokens(renderWhiteboard(checked)),
-    budget: budgetTokens,
-    callerTokens: estimateTokens(renderWhiteboard(caller)),
-    callerScope: caller.scope,
-    stale: boundedIds(checkedDiagnostics.stale, changedIds),
-    staleTotal: checkedDiagnostics.stale.length,
-    unknown: boundedIds(checkedDiagnostics.unknown, changedIds),
-    unknownTotal: checkedDiagnostics.unknown.length,
-    ...note === void 0 ? {} : { note: safeText(note, 240) }
-  };
-}
-function pathNote(staleTotal, unknownTotal) {
-  const parts = [];
-  if (staleTotal > 0) parts.push(`${staleTotal} stale path entr${staleTotal === 1 ? "y" : "ies"} (missing on disk; repoint or forget \u2014 never auto-deleted)`);
-  if (unknownTotal > 0) parts.push(`${unknownTotal} path entr${unknownTotal === 1 ? "y" : "ies"} unverified (not one checkable path on this host; not stale)`);
-  return parts.length === 0 ? void 0 : parts.join(" \xB7 ");
-}
-function writeTargetFor(exec, args) {
-  const own = sessionFacts(exec);
-  const ownCwd = toolCwd(exec);
-  const scope = isWhiteboardScope(args.scope) ? args.scope : "session";
-  if (scope === "global") return { target: { scope: "global" }, checkFacts: own, checkCwd: ownCwd };
-  if (scope === "project") {
-    const explicit2 = typeof args.projectId === "string" && args.projectId.length > 0 ? args.projectId : void 0;
-    const projectId = explicit2 ?? ownCwd;
-    const foreign = explicit2 !== void 0 && explicit2 !== ownCwd;
-    return foreign ? { target: { scope: "project", projectId }, checkFacts: { projectId }, checkCwd: projectId } : { target: { scope: "project", projectId }, checkFacts: own, checkCwd: ownCwd };
-  }
-  const explicit = typeof args.sessionId === "string" && args.sessionId.length > 0 ? args.sessionId : void 0;
-  const sessionId = explicit ?? own.sessionId;
-  if (sessionId === void 0) return { error: 'scope "session" requires a session id and this execution has none' };
-  return {
-    target: { scope: "session", sessionId },
-    checkFacts: sessionId === own.sessionId ? own : { sessionId },
-    checkCwd: ownCwd
-  };
-}
-function targetKey(target) {
-  if (target.scope === "global") return "global";
-  if (target.scope === "project") return `project:${target.projectId}`;
-  return `session:${target.sessionId}`;
-}
-function planWriteTargets(store, fallback, facts, requests, mode, explicitScope) {
-  if (mode !== "replace" || explicitScope) return { ok: true, groups: [{ target: fallback, requests: [...requests] }] };
-  const groups = [];
-  const byKey = /* @__PURE__ */ new Map();
-  for (const request of requests) {
-    const id = request.replaceId ?? request.id;
-    if (typeof id !== "string" || id.length === 0) {
-      return { ok: false, message: 'mode "replace" requires each entry to carry the id it replaces' };
-    }
-    const target = findEntryTarget(store, facts, id) ?? fallback;
-    const key = targetKey(target);
-    const at = byKey.get(key);
-    if (at === void 0) {
-      byKey.set(key, groups.length);
-      groups.push({ target, requests: [request] });
-    } else groups[at].requests.push(request);
-  }
-  return { ok: true, groups };
+function writeRenderValue(value2) {
+  if (isObject(value2) && typeof value2.ok === "boolean") return value2;
+  throw new Error("board_write rendered a value outside its output schema");
 }
 function registerTools(ctx, config) {
   const tools = ctx.tools;
@@ -984,385 +892,188 @@ function registerTools(ctx, config) {
     return;
   }
   tools.register({
-    name: "whiteboard_read",
+    name: "board_read",
     description: [
-      "Read the pinned context board resolved for this session: global entries, then this project's, then this session's (a direct child also inherits its parent session's), later scopes overriding earlier ones by entry id.",
-      "Every entry reports the scope that authored it. This is the full view. `rendered` and `tokens` are the exact stored resolved injection; `entries`, `stale`, and `unknown` are live filesystem diagnostics and never change `rendered` or `tokens`. Mutations return only a short receipt."
+      "Read this root session tree's Markdown board: one free-form text shared by the root session and its subagents, plus its current version.",
+      "The board has no entry schema; it is a plan, checklist, or notes that the fleet must not have to repeat. Every write must carry the version returned here as baseVersion. Children read the root's board."
     ].join(" "),
     parameters: { type: "object", properties: {}, required: [] },
     output: {
       schema: {
         type: "object",
         additionalProperties: false,
-        properties: {
-          ...BOARD_RESULT_PROPERTIES,
-          entries: {
-            type: "array",
-            items: {
-              type: "object",
-              additionalProperties: false,
-              properties: {
-                id: { type: "string" },
-                kind: { type: "string" },
-                text: { type: "string" },
-                pinned: { type: "boolean" },
-                version: { type: "number" },
-                scope: { type: "string" },
-                stale: { type: "boolean" }
-              },
-              required: ["id", "kind", "text", "pinned", "version", "scope"]
-            }
-          },
-          stale: { type: "array", items: { type: "string" } },
-          unknown: { type: "array", items: { type: "string" } },
-          rendered: { type: "string" },
-          versionLine: { type: "string" }
-        },
-        required: ["ok", "version", "scope", "tokens", "budget", "entries", "stale", "staleTotal", "unknown", "unknownTotal", "rendered", "versionLine"]
+        properties: { ...BOARD_RESULT_PROPERTIES },
+        required: ["ok", "text", "version", "tokens", "budget", "overBudget", "migrated"]
       },
-      render: (_args, value2) => [{ type: "text", text: renderWhiteboardResult(readRenderValue(value2)) }]
+      render: (_args, value2) => [{ type: "text", text: renderRead(readRenderValue(value2)) }]
     },
     isConcurrencySafe: () => true,
     async execute(_args, exec) {
-      const stored = readWhiteboard(ctx, sessionFacts(exec));
-      return boardView(stored, linted(stored, exec), config.budgetTokens);
+      const identity = await rootIdentity(ctx, exec);
+      if ("error" in identity) {
+        return { ok: true, text: "", version: 0, tokens: 0, budget: 0, overBudget: false, migrated: false, message: identity.error };
+      }
+      return boardReadValue(ctx, identity, config);
     }
   });
   tools.register({
-    name: "whiteboard_write",
+    name: "board_write",
     description: [
-      "Author the pinned context board for one scope. scope defaults to session (your own session); project stores under your session cwd (or projectId) and applies to that project; global applies to every session.",
-      "Append entries, or replace entries by id. A replace under the default session scope replaces the entry in the scope that authored it, so a project/global entry is replaced there. Repeating an identical id+content is a deterministic no-op: no entry version, board version, or injected-context change.",
-      "Kinds: path, rule, fact, task. A path entry must contain exactly one filesystem path (absolute, cwd-relative, ~/\u2026, or a quoted path containing spaces; include a separator or file extension for bare names). Quoting makes glob metacharacters literal. Prose, path lists, multiline text, URLs, and unquoted globs are refused \u2014 use rule/fact/task for those. Missing paths are flagged stale, never deleted.",
-      "Returns a short receipt (changed ids, checked stored-view tokens against the budget, checked scope/facts, caller-read tokens, board version, bounded stale/unverified ids), not the full board; use whiteboard_read for the full resolved view. The HARD budget is checked on the view the target can assemble: your full resolved view for global, default-project, and session writes; an explicit foreign project checks that project's view; an explicit foreign session checks that session. Other readers are not enumerated and no cwd catalog is persisted.",
-      "Keep only core context the orchestrator must not have to repeat: current docs, invariants, task state."
+      "Write the root session tree's Markdown board. Full replace: pass { text, baseVersion }. Literal edit: pass { old, new, baseVersion }; old must occur exactly once (same semantics as the file edit tool).",
+      "A baseVersion that is not the current version returns a conflict with the current version \u2014 re-read and retry. A write over the board budget is refused with the current size, so shorten the text. Identical content is a no-op."
     ].join(" "),
     parameters: {
       type: "object",
       properties: {
-        mode: { type: "string", enum: ["append", "replace"], description: "append (default) adds entries; replace overwrites the entry named by replaceId" },
-        scope: { type: "string", enum: ["session", "project", "global"], description: "Where entries land (default: session \u2014 the calling session)" },
-        sessionId: { type: "string", description: "Session id when scope=session (default: the calling session)" },
-        projectId: { type: "string", description: "Project cwd when scope=project (default: the calling session cwd)" },
+        text: { type: "string", description: "Full replacement text" },
+        old: { type: "string", description: "Literal text to replace (unique match required)" },
+        new: { type: "string", description: "Replacement for old (may be empty to delete)" },
+        baseVersion: { type: "number", description: "Version returned by board_read; required for every write" }
+      },
+      required: ["baseVersion"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: { ...BOARD_RESULT_PROPERTIES },
+        required: ["ok"]
+      },
+      render: (_args, value2) => [{ type: "text", text: renderWrite(writeRenderValue(value2)) }]
+    },
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const identity = await rootIdentity(ctx, exec);
+      if ("error" in identity) return { ok: false, reason: "refused", message: identity.error };
+      const document = documentOf(ctx);
+      const settings = boardBudgetSettings(document);
+      if (identity.isChild && !settings.subagentsWrite) {
+        return {
+          ok: false,
+          reason: "refused",
+          message: "subagents read the board by default; the root session writes it (enable context.board.subagentsWrite to allow attributed child writes)"
+        };
+      }
+      const committed = await commitBoard(ctx, config, identity, exec, args);
+      return committed.value;
+    }
+  });
+  tools.register({
+    name: "whiteboard_read",
+    description: "Deprecated alias for board_read (keep the board as a Markdown text).",
+    parameters: { type: "object", properties: {}, required: [] },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: { ...BOARD_RESULT_PROPERTIES },
+        required: ["ok", "text", "version", "tokens", "budget", "overBudget", "migrated"]
+      },
+      render: (_args, value2) => [{ type: "text", text: renderRead(readRenderValue(value2)) }]
+    },
+    isConcurrencySafe: () => true,
+    async execute(_args, exec) {
+      const identity = await rootIdentity(ctx, exec);
+      if ("error" in identity) {
+        return { ok: true, text: "", version: 0, tokens: 0, budget: 0, overBudget: false, migrated: false, message: identity.error };
+      }
+      return boardReadValue(ctx, identity, config);
+    }
+  });
+  tools.register({
+    name: "whiteboard_write",
+    description: "Deprecated alias: writes board text. Pass { text, baseVersion } or { old, new, baseVersion }; legacy { entries } append as Markdown bullets.",
+    parameters: {
+      type: "object",
+      properties: {
+        text: { type: "string" },
+        old: { type: "string" },
+        new: { type: "string" },
+        baseVersion: { type: "number" },
         entries: {
           type: "array",
-          description: "Entries to write",
           items: {
-            type: "object",
-            additionalProperties: false,
-            properties: {
-              id: { type: "string", description: "Stable id; required for append-with-known-id, and the old id for replace" },
-              kind: { type: "string", enum: ["path", "rule", "fact", "task"] },
-              text: { type: "string", description: "One compact line" },
-              pinned: { type: "boolean", description: "Pinned entries sort first and are never compacted" }
-            },
-            required: ["kind", "text"]
-          }
-        }
-      },
-      required: ["entries"]
-    },
-    output: {
-      schema: {
-        type: "object",
-        additionalProperties: false,
-        properties: { ...BOARD_RESULT_PROPERTIES },
-        required: ["ok"]
-      },
-      render: (_args, value2) => [{ type: "text", text: renderWriteResult(mutationRenderValue(value2)) }]
-    },
-    isConcurrencySafe: () => false,
-    async execute(args, exec) {
-      const denied = authoringDenial(exec);
-      if (denied !== void 0) return denied;
-      const mode = args.mode === "replace" ? "replace" : "append";
-      const rawEntries = args.entries;
-      if (!Array.isArray(rawEntries) || rawEntries.length === 0) return refusal("entries must be a non-empty array");
-      const requests = [];
-      for (const raw of rawEntries) {
-        if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-          return refusal("entries[] must contain objects");
-        }
-        const row = raw;
-        const kind = row.kind;
-        if (kind !== "path" && kind !== "rule" && kind !== "fact" && kind !== "task") {
-          return refusal(`entries[].kind must be one of path|rule|fact|task (got ${JSON.stringify(kind)})`);
-        }
-        requests.push({
-          kind,
-          text: typeof row.text === "string" ? row.text : "",
-          ...typeof row.id === "string" ? { id: row.id } : {},
-          ...mode === "replace" && typeof row.id === "string" ? { replaceId: row.id } : {},
-          ...row.pinned === true ? { pinned: true } : {}
-        });
-      }
-      const target = writeTargetFor(exec, args);
-      if ("error" in target) return refusal(target.error);
-      const explicitScope = isWhiteboardScope(args.scope);
-      const facts = sessionFacts(exec);
-      const committed = await commitStore(ctx, config, target.checkFacts, (store, now) => {
-        const plan = planWriteTargets(store, target.target, facts, requests, mode, explicitScope);
-        if (!plan.ok) return plan;
-        let next = store;
-        const changedIds = [];
-        for (const group of plan.groups) {
-          const applied = applyStoreWrites(next, group.target, group.requests, mode, now);
-          if (!applied.ok) return applied;
-          if (applied.changedIds.length === 0) continue;
-          for (const id of applied.changedIds) if (!changedIds.includes(id)) changedIds.push(id);
-          const board = readBoard(applied.store, group.target);
-          const lintCwd = group.target.scope === "project" ? group.target.projectId : void 0;
-          next = board === void 0 ? applied.store : writeBoard(applied.store, group.target, linted(board, exec, lintCwd).doc);
-        }
-        return { ok: true, store: next, changed: changedIds.length > 0, changedIds };
-      });
-      if (!committed.ok) return refusal(committed.message, committed.tokens === void 0 ? {} : { tokens: committed.tokens, budget: committed.budget });
-      const caller = resolveBoard(committed.store, facts);
-      const checked = resolveBoard(committed.store, target.checkFacts);
-      const checkedView = linted(checked, exec, target.checkCwd);
-      const note = committed.changed ? pathNote(checkedView.stale.length, checkedView.unknown.length) : void 0;
-      return receiptView(
-        { checked, checkedFacts: target.checkFacts, checkedDiagnostics: checkedView, caller },
-        config.budgetTokens,
-        committed.changed ? mode : "unchanged",
-        committed.changedIds,
-        note
-      );
-    }
-  });
-  tools.register({
-    name: "whiteboard_pin",
-    description: "Pin a whiteboard entry in the scope that authored it (pinned entries sort first and are never compacted). Pinning never rewrites the entry text.",
-    parameters: {
-      type: "object",
-      properties: { id: { type: "string", description: "Entry id from whiteboard_read" } },
-      required: ["id"]
-    },
-    output: {
-      schema: {
-        type: "object",
-        additionalProperties: false,
-        properties: { ...BOARD_RESULT_PROPERTIES },
-        required: ["ok"]
-      },
-      render: (_args, value2) => [{ type: "text", text: renderWriteResult(mutationRenderValue(value2)) }]
-    },
-    isConcurrencySafe: () => false,
-    async execute(args, exec) {
-      const denied = authoringDenial(exec);
-      if (denied !== void 0) return denied;
-      const id = typeof args.id === "string" ? args.id : "";
-      if (id.length === 0) return refusal("id is required");
-      const facts = sessionFacts(exec);
-      const committed = await commitStore(ctx, config, facts, (store, now) => {
-        const target = findEntryTarget(store, facts, id);
-        if (target === void 0) return { ok: false, message: `no entry with id "${id}" in this session's resolved board` };
-        const pinned = setStorePinned(store, target, id, true, now);
-        return pinned.ok ? { ok: true, store: pinned.store, changed: pinned.changed, changedIds: pinned.changed ? [id] : [] } : pinned;
-      });
-      if (!committed.ok) return refusal(committed.message, committed.tokens === void 0 ? {} : { tokens: committed.tokens, budget: committed.budget });
-      const caller = resolveBoard(committed.store, facts);
-      const view = linted(caller, exec);
-      return receiptView(
-        { checked: caller, checkedFacts: facts, checkedDiagnostics: view, caller },
-        config.budgetTokens,
-        "pin",
-        committed.changedIds,
-        committed.changed ? void 0 : `already pinned ${id}`
-      );
-    }
-  });
-  tools.register({
-    name: "whiteboard_unpin",
-    description: "Unpin a whiteboard entry in the scope that authored it. Unpinning never deletes the entry; the operator prunes explicitly.",
-    parameters: {
-      type: "object",
-      properties: { id: { type: "string", description: "Entry id from whiteboard_read" } },
-      required: ["id"]
-    },
-    output: {
-      schema: {
-        type: "object",
-        additionalProperties: false,
-        properties: { ...BOARD_RESULT_PROPERTIES },
-        required: ["ok"]
-      },
-      render: (_args, value2) => [{ type: "text", text: renderWriteResult(mutationRenderValue(value2)) }]
-    },
-    isConcurrencySafe: () => false,
-    async execute(args, exec) {
-      const denied = authoringDenial(exec);
-      if (denied !== void 0) return denied;
-      const id = typeof args.id === "string" ? args.id : "";
-      if (id.length === 0) return refusal("id is required");
-      const facts = sessionFacts(exec);
-      const committed = await commitStore(ctx, config, facts, (store, now) => {
-        const target = findEntryTarget(store, facts, id);
-        if (target === void 0) return { ok: false, message: `no entry with id "${id}" in this session's resolved board` };
-        const pinned = setStorePinned(store, target, id, false, now);
-        return pinned.ok ? { ok: true, store: pinned.store, changed: pinned.changed, changedIds: pinned.changed ? [id] : [] } : pinned;
-      });
-      if (!committed.ok) return refusal(committed.message, committed.tokens === void 0 ? {} : { tokens: committed.tokens, budget: committed.budget });
-      const caller = resolveBoard(committed.store, facts);
-      const view = linted(caller, exec);
-      return receiptView(
-        { checked: caller, checkedFacts: facts, checkedDiagnostics: view, caller },
-        config.budgetTokens,
-        "unpin",
-        committed.changedIds,
-        committed.changed ? void 0 : `already unpinned ${id}`
-      );
-    }
-  });
-  tools.register({
-    name: "whiteboard_forget",
-    description: "Delete one whiteboard entry in the scope that authored it (own session, then parent session, then project, then global). The removed entry \u2014 including its text \u2014 is returned, so nothing is ever dropped silently.",
-    parameters: {
-      type: "object",
-      properties: { id: { type: "string", description: "Entry id from whiteboard_read" } },
-      required: ["id"]
-    },
-    output: {
-      schema: {
-        type: "object",
-        additionalProperties: false,
-        properties: {
-          ...BOARD_RESULT_PROPERTIES,
-          removed: {
             type: "object",
             additionalProperties: false,
             properties: {
               id: { type: "string" },
               kind: { type: "string" },
               text: { type: "string" },
-              pinned: { type: "boolean" },
-              version: { type: "number" },
-              scope: { type: "string" }
+              pinned: { type: "boolean" }
             },
-            required: ["id", "kind", "text", "pinned", "version", "scope"]
+            required: ["text"]
           }
         },
+        mode: { type: "string" },
+        scope: { type: "string" },
+        sessionId: { type: "string" },
+        projectId: { type: "string" }
+      },
+      required: []
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: { ...BOARD_RESULT_PROPERTIES },
         required: ["ok"]
       },
-      render: (_args, value2) => [{ type: "text", text: renderForgetResult(forgetRenderValue(value2)) }]
+      render: (_args, value2) => [{ type: "text", text: renderWrite(writeRenderValue(value2)) }]
     },
     isConcurrencySafe: () => false,
     async execute(args, exec) {
-      const denied = authoringDenial(exec);
-      if (denied !== void 0) return denied;
-      const id = typeof args.id === "string" ? args.id : "";
-      if (id.length === 0) return refusal("id is required");
-      const facts = sessionFacts(exec);
-      let removed;
-      const committed = await commitStore(ctx, config, facts, (store, now) => {
-        const target = findEntryTarget(store, facts, id);
-        if (target === void 0) return { ok: false, message: `no entry with id "${id}" in this session's resolved board` };
-        const result = removeStoreEntry(store, target, id, now);
-        if (!result.ok) return result;
-        removed = {
-          id: result.removed.id,
-          kind: result.removed.kind,
-          text: result.removed.text,
-          pinned: result.removed.pinned,
-          version: result.removed.version,
-          scope: target.scope
-        };
-        return { ok: true, store: result.store, changed: true, changedIds: [id] };
-      });
-      if (!committed.ok) return refusal(committed.message, committed.tokens === void 0 ? {} : { tokens: committed.tokens, budget: committed.budget });
-      const caller = resolveBoard(committed.store, facts);
-      const view = linted(caller, exec);
-      const base = receiptView(
-        { checked: caller, checkedFacts: facts, checkedDiagnostics: view, caller },
-        config.budgetTokens,
-        "forget",
-        committed.changedIds,
-        `forgot ${id}`
-      );
-      return removed === void 0 ? base : { ...base, removed };
+      const identity = await rootIdentity(ctx, exec);
+      if ("error" in identity) return { ok: false, reason: "refused", message: identity.error };
+      const document = documentOf(ctx);
+      const settings = boardBudgetSettings(document);
+      if (identity.isChild && !settings.subagentsWrite) {
+        return { ok: false, reason: "refused", message: "subagents read the board by default (context.board.subagentsWrite)" };
+      }
+      const current = currentBoard(document, identity);
+      const legacyArgs = Array.isArray(args.entries) ? legacyEntriesToWrite(args.entries, current.text) : void 0;
+      const baseVersion = typeof args.baseVersion === "number" ? args.baseVersion : current.version;
+      const committed = await commitBoard(ctx, config, identity, exec, legacyArgs === void 0 ? { ...args, baseVersion } : { ...legacyArgs, baseVersion });
+      return committed.value;
     }
   });
-}
-function shortId(id) {
-  return safeText(id, 32);
-}
-function renderIdList(value2, total) {
-  const ids = Array.isArray(value2) ? value2.filter((id) => typeof id === "string") : [];
-  const shown = ids.map(shortId).join(", ");
-  return total > ids.length ? `${shown}${shown.length > 0 ? " " : ""}(+${total - ids.length} more)` : shown;
-}
-function renderWhiteboardResult(value2) {
-  const entries = value2.entries;
-  const unknown = value2.unknown;
-  const warning = unknown.length > 0 ? `
-Unverified path entries (not stale): ${unknown.map((id) => escapeControls(String(id))).join(", ")}` : "";
-  const scope = safeText(value2.scope, 24);
-  if (entries.length === 0) return `Whiteboard v${String(value2.version)} resolves to no entries for this session (0/${String(value2.budget)} tokens).${warning}`;
-  const lines = entries.map((entry) => `\u2022 ${entry.pinned === true ? "\u{1F4CC} " : ""}[${safeText(entry.kind, 16)}] ${String(entry.text)}${entry.stale === true ? " (stale)" : ""} \u2014 ${escapeControls(String(entry.id))} v${String(entry.version)} \xB7 ${safeText(entry.scope, 24)}`);
-  return `${[...lines, `\u2014 v${String(value2.version)} \xB7 ${scope} \xB7 ${String(value2.tokens)}/${String(value2.budget)} tokens`].join("\n")}${warning}`;
-}
-function renderReceipt(value2) {
-  if (value2.ok !== true) return safeMessage(String(value2.message ?? "Whiteboard mutation refused."));
-  const op = safeText(typeof value2.op === "string" ? value2.op : "write", 24);
-  const changedTotal = typeof value2.changedTotal === "number" ? value2.changedTotal : 0;
-  const staleTotal = typeof value2.staleTotal === "number" ? value2.staleTotal : 0;
-  const unknownTotal = typeof value2.unknownTotal === "number" ? value2.unknownTotal : 0;
-  const tokens = typeof value2.tokens === "number" ? value2.tokens : 0;
-  const callerTokens = typeof value2.callerTokens === "number" ? value2.callerTokens : tokens;
-  const callerScope = safeText(value2.scope, 32);
-  const checkedScope = safeText(typeof value2.checkedScope === "string" ? value2.checkedScope : value2.scope, 32);
-  const head = checkedScope === callerScope && callerTokens === tokens ? `Whiteboard v${String(value2.version)} \xB7 ${callerScope} \xB7 ${String(tokens)}/${String(value2.budget)} tokens` : `Whiteboard v${String(value2.version)} \xB7 read ${callerScope} ${String(callerTokens)} tok \xB7 checked ${checkedScope} ${String(tokens)}/${String(value2.budget)} tok`;
-  const action = op === "unchanged" ? "unchanged (identical content; no version or injection change)" : `${op}: ${changedTotal === 0 ? "none" : renderIdList(value2.changedIds, changedTotal)}`;
-  const flags = [];
-  if (staleTotal > 0) flags.push(`stale ${staleTotal}: ${renderIdList(value2.stale, staleTotal)}`);
-  if (unknownTotal > 0) flags.push(`unverified path ${unknownTotal}: ${renderIdList(value2.unknown, unknownTotal)}`);
-  const lines = [head, [action, ...flags].filter((part) => part.length > 0).join(" \xB7 ")];
-  const note = typeof value2.note === "string" && value2.note.length > 0 ? safeText(value2.note, 240) : void 0;
-  if (note !== void 0) lines.push(note);
-  return boundedReceipt(lines.join("\n"));
-}
-function renderWriteResult(value2) {
-  return renderReceipt(value2);
-}
-function renderForgetResult(value2) {
-  if (value2.ok !== true) return safeMessage(String(value2.message ?? "Whiteboard forget refused."));
-  const removed = value2.removed;
-  const display = removed === void 0 ? "" : safeText(removed.text, 240);
-  const head = removed === void 0 ? "Whiteboard entry forgotten." : `Forgot [${safeText(removed.kind, 16)}] ${display} \u2014 ${shortId(removed.id)} (${safeText(removed.scope, 24)}).`;
-  return boundedReceipt(`${head}
-${renderReceipt({ ...value2, op: "forget", note: void 0 })}`);
-}
-var SESSION_SWEEP_DELAY_MS = 2e3;
-async function sweepSessionBoardsNow(ctx, config) {
-  const pending = sweepSessionBoards(readWhiteboardStore(ctx), config.maxSessionBoards);
-  if (pending.dropped.length === 0) return;
-  let dropped = [];
-  const committed = await commitStore(ctx, config, {}, (current) => {
-    const next = sweepSessionBoards(current, config.maxSessionBoards);
-    dropped = next.dropped;
-    return { ok: true, store: next.store };
-  });
-  if (!committed.ok) {
-    process.stderr.write(`[enpoi-whiteboard] session-board GC skipped: ${committed.message}
-`);
-    return;
-  }
-  if (dropped.length > 0) {
-    process.stderr.write(`[enpoi-whiteboard] session-board GC dropped ${dropped.length} board(s) over the ${config.maxSessionBoards} limit: ${dropped.join(", ")}
-`);
-  }
-}
-function scheduleSessionSweep(ctx, config) {
-  const timer = setTimeout(() => {
-    void sweepSessionBoardsNow(ctx, config).catch((error) => {
-      process.stderr.write(`[enpoi-whiteboard] session-board GC failed: ${String(error)}
-`);
+  for (const name2 of ["whiteboard_pin", "whiteboard_unpin", "whiteboard_forget"]) {
+    tools.register({
+      name: name2,
+      description: `${name2} is deprecated: the board is one Markdown text; edit it with board_write({ old, new, baseVersion }).`,
+      parameters: {
+        type: "object",
+        properties: { id: { type: "string" } },
+        required: ["id"]
+      },
+      output: {
+        schema: { type: "object", additionalProperties: false, properties: { ...BOARD_RESULT_PROPERTIES }, required: ["ok"] },
+        render: (_args, value2) => [{ type: "text", text: renderWrite(writeRenderValue(value2)) }]
+      },
+      isConcurrencySafe: () => false,
+      async execute() {
+        return {
+          ok: false,
+          reason: "refused",
+          message: "deprecated tool: the board is one free-form Markdown text \u2014 use board_read and board_write({ old, new, baseVersion })"
+        };
+      }
     });
-  }, SESSION_SWEEP_DELAY_MS);
-  timer.unref();
-  ctx.effect(() => () => {
-    clearTimeout(timer);
-  }, "enpoi-whiteboard: session-board GC");
+  }
+}
+function legacyEntriesToWrite(entries, currentText) {
+  const lines = [];
+  for (const raw of entries) {
+    if (!isObject(raw)) continue;
+    const text = typeof raw.text === "string" ? raw.text.trim() : "";
+    if (text.length === 0) continue;
+    const kind = typeof raw.kind === "string" && raw.kind.length > 0 ? raw.kind : "note";
+    const pin = raw.pinned === true ? "\u{1F4CC} " : "";
+    lines.push(`- ${pin}[${kind}] ${text}`);
+  }
+  if (lines.length === 0) return void 0;
+  const separator = currentText.length === 0 || currentText.endsWith("\n") ? "" : "\n";
+  return { text: `${currentText}${separator}${lines.join("\n")}
+` };
 }
 function installInjection(ctx) {
   const systemPrompt = ctx.get("systemPrompt");
@@ -1371,12 +1082,15 @@ function installInjection(ctx) {
     return;
   }
   const dispose = systemPrompt.context({
-    name: WHITEBOARD_CONTEXT_NAME,
-    order: WHITEBOARD_CONTEXT_ORDER,
+    name: BOARD_CONTEXT_NAME,
+    order: BOARD_CONTEXT_ORDER,
     text: (assembly) => {
       try {
-        const resolved = resolveBoard(readWhiteboardStore(ctx), agentFacts(assembly?.agent));
-        return renderWhiteboard(resolved);
+        const identity = rootIdentitySync(ctx, assembly?.agent);
+        if (identity === void 0) return "";
+        const document = documentOf(ctx);
+        const current = currentBoard(document, identity);
+        return renderBoardInjection(current.text, current.version);
       } catch {
         return "";
       }
@@ -1384,20 +1098,35 @@ function installInjection(ctx) {
   });
   ctx.effect(() => dispose, "enpoi-whiteboard: runtime-context injection");
 }
+async function boardReadForSession(ctx, sessionId) {
+  const header = await headerOf(ctx, sessionId);
+  if (header === void 0) {
+    return { ok: true, text: "", version: 0, tokens: 0, budget: 0, overBudget: false, migrated: false };
+  }
+  const identity = await rootIdentity(ctx, { agent: { session: { id: sessionId, header } } });
+  if ("error" in identity) {
+    return { ok: true, text: "", version: 0, tokens: 0, budget: 0, overBudget: false, migrated: false };
+  }
+  return boardReadValue(ctx, identity);
+}
+function resolvedBoard(settings, facts = {}) {
+  try {
+    return resolveBoard(normalizeStore(readOrchestrationDocument(settings)?.[LEGACY_KEY]), facts);
+  } catch {
+    return resolveBoard(normalizeStore(void 0), facts);
+  }
+}
 function apply(ctx, config = {}) {
-  const budgetTokens = value(config.budgetTokens);
-  const maxSessionBoards = value(config.maxSessionBoards);
+  const override = value(config.budgetTokens);
   const resolved = {
-    budgetTokens: typeof budgetTokens === "number" && Number.isFinite(budgetTokens) && budgetTokens > 0 ? Math.floor(budgetTokens) : DEFAULT_BUDGET_TOKENS,
-    maxSessionBoards: typeof maxSessionBoards === "number" && Number.isFinite(maxSessionBoards) && maxSessionBoards >= 1 ? Math.floor(maxSessionBoards) : DEFAULT_MAX_SESSION_BOARDS
+    ...typeof override === "number" && Number.isFinite(override) && override > 0 ? { budgetTokens: Math.floor(override) } : {}
   };
   registerTools(ctx, resolved);
   installInjection(ctx);
-  scheduleSessionSweep(ctx, resolved);
   if (ctx.get("typert") !== void 0) {
     void Promise.resolve().then(() => (init_remote(), remote_exports)).then((remote) => {
       try {
-        remote.mountWhiteboardRemote(ctx, (facts, cwd) => whiteboardReadValue(ctx, facts, cwd, resolved.budgetTokens));
+        remote.mountWhiteboardRemote(ctx, (sessionId) => boardReadForSession(ctx, sessionId));
       } catch (error) {
         ctx.logger?.warn?.(`enpoi-whiteboard: remote mount failed: ${String(error)}`);
       }
@@ -1405,16 +1134,14 @@ function apply(ctx, config = {}) {
       ctx.logger?.warn?.(`enpoi-whiteboard: remote module failed to load: ${String(error)}`);
     });
   }
-  process.stderr.write(`[enpoi-whiteboard] mounted (budget ${resolved.budgetTokens} tokens, ${resolved.maxSessionBoards} session boards max; per-scope board resolved lazily per assembly; runtime-context seam)
-`);
+  process.stderr.write("[enpoi-whiteboard] mounted (free-form Markdown board per root session tree; runtime-context seam)\n");
 }
 export {
   Config,
   apply,
+  boardReadForSession,
+  boardReadValue,
   inject,
   name,
-  readWhiteboard,
-  readWhiteboardStore,
-  resolvedBoard,
-  whiteboardReadValue
+  resolvedBoard
 };

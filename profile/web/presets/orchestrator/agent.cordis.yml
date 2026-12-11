@@ -85,9 +85,10 @@
       - Context & Continuity: you own the whiteboard — the pinned context every
         child inherits. Before dispatching several children or any long-running
         task, author what the fleet must not have to repeat (current task
-        state, key decisions, invariants, file paths) with whiteboard_write /
-        whiteboard_pin, and update or unpin as work lands; a tight board
-        replaces repeated context in every Task Card. Children read the board
+        state, key decisions, invariants, file paths) by reading it with
+        board_read and writing the whole text (or a unique literal edit) with
+        board_write, and revising it as work lands; a tight board replaces
+        repeated context in every Task Card. Children read the board
         but never author it (lineage gate enforced). The background context
         keeper maintains session checkpoints on its own — trust it, do not
         duplicate its work. On-demand tool groups (debug, peer, creator) attach

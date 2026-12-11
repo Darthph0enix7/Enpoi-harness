@@ -10,7 +10,7 @@ Tier 3 is the highest level of execution for massive, complex, and highly ambigu
 **Scope:** This workflow governs the current request only. A new request starts from the default behavior unless the operator invokes a tier again; invoking another tier for the same task replaces this workflow.
 
 ## Core Contract
-- **State Management:** Author the tier state on the whiteboard with `whiteboard_write` (kinds: path, rule, fact, task; stable ids so `replace` can update them) and pin the brief with `whiteboard_pin` or `pinned: true` — pinned context is injected for the session and visible to the fleet. Keep the `todo_write` list synced with the current phase.
+- **State Management:** Author the tier state on the Markdown board: read it with `board_read`, then write the whole text (or a unique literal edit) with `board_write({ text|old/new, baseVersion })` — the board is injected for the session tree and visible to the fleet. Keep the `todo_write` list synced with the current phase.
 - **Continuous Supervision:** Work with the Oracle through `oracle_review` for continuous, strict supervision. Ask for reviews not just at the beginning and end, but during major implementation milestones; the Oracle remembers prior consultations within the request, so later calls send concise deltas.
 - **MANDATORY Ambiguity Resolution:** If, during implementation, the task has multiple perspectives, unexpected roadblocks, or it is not clearly decidable what the best course of action is, you MUST invoke the `roundtable` tool (`roundtable({ query: "..." })`) to decide the path forward.
 
