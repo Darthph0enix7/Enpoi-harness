@@ -1,0 +1,23 @@
+{
+  "name": "@enpoi/embed-bench",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone embedding-model benchmark for the Enpoi context system (T4). Dev-only; never a runtime dependency of the product.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "download": "node src/download-models.mjs",
+    "bench:server": "node src/run-bench.mjs --profile server",
+    "bench:quality": "node src/run-bench.mjs --profile server --threads 2",
+    "make:bundle": "bash make-bundle.sh"
+  },
+  "devDependencies": {
+    "@huggingface/transformers": "3.7.5",
+    "onnxruntime-node": "1.23.2"
+  },
+  "overrides": {
+    "onnxruntime-node": "1.23.2"
+  }
+}

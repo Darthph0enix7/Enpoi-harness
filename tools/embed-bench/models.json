@@ -1,0 +1,142 @@
+{
+  "cacheDir": "enpoi-embed-bench",
+  "models": [
+    {
+      "slug": "granite-97m-r2",
+      "label": "Granite Embedding 97M Multilingual R2 (int8 avx2)",
+      "modelId": "ibm-granite/granite-embedding-97m-multilingual-r2",
+      "revision": "d0638e6c9b1f30388df3fd3187951b547c422883",
+      "artifact": "onnx/model_quint8_avx2.onnx",
+      "quant": "quint8-avx2",
+      "artifactBytes": 98247878,
+      "dimsNative": 384,
+      "mrl": [],
+      "maxTokens": 512,
+      "pooling": "cls",
+      "normalize": true,
+      "prompts": {
+        "query": "",
+        "document": ""
+      },
+      "arm64Safe": false,
+      "files": [
+        "config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "special_tokens_map.json",
+        "onnx/model_quint8_avx2.onnx"
+      ]
+    },
+    {
+      "slug": "granite-97m-r2",
+      "variant": "fp32",
+      "label": "Granite Embedding 97M Multilingual R2 (fp32 reference)",
+      "modelId": "ibm-granite/granite-embedding-97m-multilingual-r2",
+      "revision": "d0638e6c9b1f30388df3fd3187951b547c422883",
+      "artifact": "onnx/model.onnx",
+      "quant": "fp32",
+      "artifactBytes": 390004608,
+      "dimsNative": 384,
+      "mrl": [],
+      "maxTokens": 512,
+      "pooling": "cls",
+      "normalize": true,
+      "prompts": {
+        "query": "",
+        "document": ""
+      },
+      "arm64Safe": true,
+      "files": [
+        "onnx/model.onnx"
+      ]
+    },
+    {
+      "slug": "embeddinggemma-2-text",
+      "label": "EmbeddingGemma 2 text tower (q4)",
+      "modelId": "onnx-community/embeddinggemma-2-ONNX",
+      "revision": "daa72c51243991dfcaf9f9137d2c573d8f7790c0",
+      "artifact": "onnx/model_q4.onnx",
+      "quant": "q4",
+      "artifactBytes": 490742,
+      "dimsNative": 768,
+      "mrl": [
+        256
+      ],
+      "maxTokens": 512,
+      "pooling": "mean",
+      "normalize": true,
+      "prompts": {
+        "query": "task: search result | query: ",
+        "document": "title: none | text: "
+      },
+      "arm64Safe": true,
+      "files": [
+        "config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "onnx/model_q4.onnx",
+        "onnx/model_q4.onnx_data"
+      ],
+      "dataBytes": 174028800
+    },
+    {
+      "slug": "embeddinggemma-300m",
+      "label": "EmbeddingGemma-300m (q4)",
+      "modelId": "onnx-community/embeddinggemma-300m-ONNX",
+      "revision": "5090578d9565bb06545b4552f76e6bc2c93e4a66",
+      "artifact": "onnx/model_q4.onnx",
+      "quant": "q4",
+      "artifactBytes": 519322,
+      "dimsNative": 768,
+      "mrl": [
+        256
+      ],
+      "maxTokens": 512,
+      "pooling": "mean",
+      "normalize": true,
+      "prompts": {
+        "query": "task: search result | query: ",
+        "document": "title: none | text: "
+      },
+      "arm64Safe": true,
+      "files": [
+        "config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "tokenizer.model",
+        "special_tokens_map.json",
+        "added_tokens.json",
+        "onnx/model_q4.onnx",
+        "onnx/model_q4.onnx_data"
+      ],
+      "dataBytes": 196725760
+    },
+    {
+      "slug": "minilm-l6-v2",
+      "label": "all-MiniLM-L6-v2 (int8 reference)",
+      "modelId": "Xenova/all-MiniLM-L6-v2",
+      "revision": "751bff37182d3f1213fa05d7196b954e230abad9",
+      "artifact": "onnx/model_quantized.onnx",
+      "quant": "int8",
+      "artifactBytes": 22972370,
+      "dimsNative": 384,
+      "mrl": [],
+      "maxTokens": 256,
+      "pooling": "mean",
+      "normalize": true,
+      "prompts": {
+        "query": "",
+        "document": ""
+      },
+      "arm64Safe": true,
+      "files": [
+        "config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "vocab.txt",
+        "special_tokens_map.json",
+        "onnx/model_quantized.onnx"
+      ]
+    }
+  ]
+}
