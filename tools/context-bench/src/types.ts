@@ -77,6 +77,40 @@ export interface CacheBreak {
   cause: CacheBreakCause
 }
 
+export interface DigestBenchResult {
+  /** Window used for the resolved budget. */
+  window: number
+  /** Resolved soft limit for the window. */
+  soft: number
+  /** Resolved hard limit for the window. */
+  hard: number
+  /** Digest batches applied. */
+  digestCount: number
+  /** Turns folded into a digest. */
+  digestedTurns: number
+  /** L5 stub batches applied. */
+  stubBatches: number
+  /** Distinct tool results replaced by an L5 stub. */
+  stubbedResults: number
+  /** Raw tokens replaced by L5 stubs. */
+  stubTokens: number
+  /** Requests whose working set is at or below the soft limit. */
+  withinSoft: number
+  /** Working-set summary for the v2 replay. */
+  workingSet: WorkingSetStats
+  workingSetCurve: number[]
+  /** Simulated cache share for the v2 replay. */
+  cache: {
+    sharedTokens: number
+    requestTokens: number
+    share: number
+    pairedRequests: number
+    breaks: Record<CacheBreakCause, number>
+    breakDetails: CacheBreak[]
+  }
+  route?: { provider: string; model: string }
+}
+
 export interface SessionBenchResult {
   session: string
   source: string
@@ -87,6 +121,7 @@ export interface SessionBenchResult {
   workingSet: WorkingSetStats
   workingSetCurve: number[]
   compactionEvents: number
+  digest?: DigestBenchResult
   cache: {
     /** Sum of simulated common-prefix tokens over the whole session. */
     sharedTokens: number
@@ -114,6 +149,17 @@ export interface CorpusBenchReport {
       requestTokens: number
       share: number
       breaks: Record<CacheBreakCause, number>
+    }
+    digest?: {
+      window: number
+      soft: number
+      digestCount: number
+      digestedTurns: number
+      stubBatches: number
+      stubbedResults: number
+      withinSoft: number
+      workingSet: WorkingSetStats
+      cacheShare: number
     }
   }
 }

@@ -15,6 +15,7 @@ import {
   streamSessionEvents,
 } from './corpus.ts'
 import { replayRequests } from './replay.ts'
+import { replayDigest } from './digest-replay.ts'
 import { simulateCache } from './cache.ts'
 import { workingSetStats, renderMarkdown } from './report.ts'
 import type { CacheBreakCause, CorpusBenchReport, SessionBenchResult } from './types.ts'
@@ -32,7 +33,8 @@ function emptyBreaks(): Record<CacheBreakCause, number> {
 function usage(): never {
   process.stderr.write(
     'Usage: pnpm bench:context --corpus <dir> --report <out.md|out.json> '
-    + '[--sessions <root>] [--build-corpus] [--limit N]\n',
+    + '[--sessions <root>] [--build-corpus] [--limit N] '
+    + '[--engine legacy|v2|v2-digest] [--window N]\n',
   )
   process.exit(2)
 }
@@ -57,6 +59,8 @@ function main(): void {
       'build-corpus': { type: 'boolean', default: false },
       limit: { type: 'string' },
       phase: { type: 'string' },
+      engine: { type: 'string', default: 'legacy' },
+      window: { type: 'string' },
     },
     allowPositionals: false,
   })
@@ -75,6 +79,11 @@ function main(): void {
     process.stderr.write(`context-bench: wrote ${manifest.entries.length} sessions to ${corpusDir}\n`)
   }
 
+  const engine = values.engine ?? 'legacy'
+  if (engine !== 'legacy' && engine !== 'v2' && engine !== 'v2-digest') usage()
+  const forcedWindow = values.window === undefined ? undefined : Number(values.window)
+  if (forcedWindow !== undefined && (!Number.isInteger(forcedWindow) || forcedWindow <= 0)) usage()
+
   const manifest = loadCorpusManifest(corpusDir)
   const limit = values.limit === undefined ? manifest.entries.length : Number(values.limit)
   const sessions: SessionBenchResult[] = []
@@ -85,6 +94,9 @@ function main(): void {
       const requests = replayRequests(streamSessionEvents(path))
       const cache = simulateCache(requests)
       const curve = requests.map(request => request.tokens)
+      const digest = engine === 'v2' || engine === 'v2-digest'
+        ? digestResult(path, forcedWindow)
+        : undefined
       sessions.push({
         session: entry.file,
         source: entry.source,
@@ -95,6 +107,7 @@ function main(): void {
         workingSet: workingSetStats(curve),
         workingSetCurve: curve,
         compactionEvents: stats.compactionEvents,
+        ...digest === undefined ? {} : { digest },
         cache,
       })
     } catch (error: unknown) {
@@ -128,6 +141,30 @@ function main(): void {
   for (const session of sessions) {
     for (const cause of Object.keys(breaks) as CacheBreakCause[]) breaks[cause] += session.cache.breaks[cause]
   }
+  const digestSessions = sessions.filter(session => session.digest !== undefined)
+  const digestCurve = digestSessions.flatMap(session => session.digest!.workingSetCurve)
+  const digestRequestCount = digestSessions.reduce((total, session) => total + session.digest!.workingSetCurve.length, 0)
+  const digestWithinSoft = digestSessions.reduce(
+    (total, session) => total + Math.round(session.digest!.withinSoft * session.digest!.workingSetCurve.length),
+    0,
+  )
+  const digestAggregate = digestSessions.length === 0
+    ? undefined
+    : {
+        window: forcedWindow ?? digestSessions[0]!.digest!.window,
+        soft: digestSessions[0]!.digest!.soft,
+        digestCount: digestSessions.reduce((total, session) => total + session.digest!.digestCount, 0),
+        digestedTurns: digestSessions.reduce((total, session) => total + session.digest!.digestedTurns, 0),
+        stubBatches: digestSessions.reduce((total, session) => total + session.digest!.stubBatches, 0),
+        stubbedResults: digestSessions.reduce((total, session) => total + session.digest!.stubbedResults, 0),
+        withinSoft: digestRequestCount === 0 ? 0 : digestWithinSoft / digestRequestCount,
+        workingSet: workingSetStats(digestCurve),
+        cacheShare: (() => {
+          const shared = digestSessions.reduce((total, session) => total + session.digest!.cache.sharedTokens, 0)
+          const request = digestSessions.reduce((total, session) => total + session.digest!.cache.requestTokens, 0)
+          return request === 0 ? 0 : shared / request
+        })(),
+      }
   const report: CorpusBenchReport = {
     generatedAt: new Date().toISOString(),
     corpus: corpusDir,
@@ -142,6 +179,7 @@ function main(): void {
         share: requestTokens === 0 ? 0 : sharedTokens / requestTokens,
         breaks,
       },
+      ...digestAggregate === undefined ? {} : { digest: digestAggregate },
     },
   }
 
@@ -150,10 +188,41 @@ function main(): void {
   writeFileSync(markdown, renderMarkdown(report))
   writeFileSync(json, `${JSON.stringify(report, null, 2)}\n`)
   const share = (report.aggregate.cache.share * 100).toFixed(1)
+  const digestNote = digestAggregate === undefined
+    ? ''
+    : `, v2: ${String(digestAggregate.digestCount)} digest batches / `
+      + `${String(digestAggregate.digestedTurns)} turns, `
+      + `${String(digestAggregate.stubBatches)} stub batches / ${String(digestAggregate.stubbedResults)} results, `
+      + `${(digestAggregate.withinSoft * 100).toFixed(1)}% <= soft, `
+      + `${(digestAggregate.cacheShare * 100).toFixed(1)}% cache`
   process.stderr.write(
     `context-bench: ${sessions.length} sessions, ${report.aggregate.requests} requests, `
-    + `${share}% simulated cache share -> ${markdown} + ${json}\n`,
+    + `${share}% simulated cache share${digestNote} -> ${markdown} + ${json}\n`,
   )
+}
+
+/** Run the v2 digest replay for one session artifact. */
+function digestResult(path: string, window: number | undefined) {
+  const replay = replayDigest(streamSessionEvents(path), window === undefined ? {} : { window })
+  const cache = simulateCache(replay.requests)
+  const withinSoft = replay.curve.length === 0
+    ? 0
+    : replay.curve.filter(tokens => tokens <= replay.soft).length / replay.curve.length
+  return {
+    window: replay.window,
+    soft: replay.soft,
+    hard: replay.hard,
+    digestCount: replay.digestCount,
+    digestedTurns: replay.digestedTurns,
+    stubBatches: replay.stubBatches,
+    stubbedResults: replay.stubbedResults,
+    stubTokens: replay.stubTokens,
+    withinSoft,
+    workingSet: workingSetStats(replay.curve),
+    workingSetCurve: replay.curve,
+    cache,
+    ...replay.route === undefined ? {} : { route: replay.route },
+  }
 }
 
 main()
