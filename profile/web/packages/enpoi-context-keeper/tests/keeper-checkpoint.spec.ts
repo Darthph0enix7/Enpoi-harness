@@ -1030,7 +1030,7 @@ describe('enpoi-context-keeper triggers (apply listener)', () => {
     expect(checkpointCalls(session)[0]![1].via).toBe('llm')
   })
 
-  it('fires on the 24 h floor without pressure, below the structural floor, and bumps the version', async () => {
+  it('does NOT refresh the surface between compaction cuts, even past the 24 h floor', async () => {
     const { ctx, handlers } = makeCtx()
     applyKeeper(ctx as never, baseConfig)
     const handler = handlers.get('session/event')!
@@ -1041,13 +1041,25 @@ describe('enpoi-context-keeper triggers (apply listener)', () => {
     await service.ensureCheckpoint(session as never)
     expect(checkpointCalls(session)).toHaveLength(1)
 
+    // A checkpoint already exists: no surface refresh between compaction cuts,
+    // however old it is (the cache-prefix rule wins over brief freshness).
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 3_600_000)
     try {
       handler(session, { type: 'turn/end', seq: session.seq, data: { reason: { kind: 'stop' }, turn: 1 } })
-      await vi.waitFor(() => expect(checkpointCalls(session)).toHaveLength(2))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(checkpointCalls(session)).toHaveLength(1)
     } finally {
       vi.restoreAllMocks()
     }
+
+    // The compaction cut is the refresh boundary; it shadows the old node.
+    const start = session.append('compaction/start', { compactionId: 'cut', turn: 1 })
+    handler(session, start)
+    const summary = session.append('compaction/summary', { compactionId: 'cut', turn: 1, provider: 'p', model: 'm', summary: [], shadowedRange: { start: 0, end: 0 }, shadowedSeqs: [], shadowedTokenCount: 0 })
+    handler(session, summary)
+    const end = session.append('compaction/end', { compactionId: 'cut', turn: 1 })
+    handler(session, end)
+    await vi.waitFor(() => expect(checkpointCalls(session)).toHaveLength(2))
     expect(checkpointCalls(session).map((call) => call[1].version)).toEqual([1, 2])
   })
 
@@ -1115,8 +1127,8 @@ describe('enpoi-context-keeper triggers (apply listener)', () => {
   })
 })
 
-describe('enpoi-context-keeper surface replace (real Session)', () => {
-  it('appends once, then replaces the prior checkpoint node in place on refresh', async () => {
+describe('enpoi-context-keeper append-only checkpoint surface (real Session)', () => {
+  it('appends the first checkpoint and APPENDS a between-compaction refresh', async () => {
     const { Session } = await import('@deepseek-ai/dsh-session')
     const { createUserMessage } = await import('@deepseek-ai/dsh-llm')
 
@@ -1144,27 +1156,53 @@ describe('enpoi-context-keeper surface replace (real Session)', () => {
     expect(firstEvent.surfaceOp).toBe('append')
     expect(firstEvent.data.content[0]!.text).toContain('### State checkpoint')
 
+    // A between-compaction refresh appends at the tail: the prefix stays
+    // byte-identical and the older copy remains visible until the cut.
     const second = await service.ensureCheckpoint(session as never, { force: true })
     expect(second.ok).toBe(true)
     const secondSeq = session.surface.nodes.at(-1)!
     expect(secondSeq).not.toBe(firstSeq)
-    // The prior node left the surface; the new one cites it as its replacement.
-    expect(session.surface.nodes).not.toContain(firstSeq)
-    const secondEvent = session.eventAt(secondSeq) as { surfaceOp?: unknown; sourceEventSeqs?: unknown }
-    expect(secondEvent.surfaceOp).toEqual({ op: 'replace', startSeq: firstSeq, endSeq: firstSeq })
-    expect(secondEvent.sourceEventSeqs).toEqual([firstSeq])
+    const secondEvent = session.eventAt(secondSeq) as { surfaceOp?: unknown }
+    expect(secondEvent.surfaceOp).toBe('append')
+    expect(session.surface.nodes).toContain(firstSeq)
 
     // Append-only: both durable events and both messages remain in the log.
     const types = session.snapshotEvents().map((event) => event.type)
     expect(types.filter((type) => type === 'state/checkpoint')).toHaveLength(2)
     expect(types.filter((type) => type === 'user/message')).toHaveLength(3)
+    expect(latestCheckpoint(session as never)!.version).toBe(2)
+  })
 
-    // Exactly one live checkpoint node on the surface.
+  it('shadows the prior node only on a compaction-cut refresh', async () => {
+    const { Session } = await import('@deepseek-ai/dsh-session')
+    const { createUserMessage } = await import('@deepseek-ai/dsh-llm')
+
+    const session = Session.create('heart-cut-session' as never)
+    session.append('turn/start', { turn: 1 })
+    session.append(
+      'user/message',
+      createUserMessage({ content: [{ type: 'text', text: 'do the heart work' }], source: { kind: 'user', participant: { kind: 'human', name: 'operator' } } }),
+      { surfaceOp: 'append' },
+    )
+    session.append('turn/end', { turn: 1, reason: { kind: 'stop' } })
+    const { ctx } = makeCtx()
+    const service = createCheckpointService(ctx as never, baseConfig)
+
+    await service.ensureCheckpoint(session as never)
+    const firstSeq = session.surface.nodes.at(-1)!
+    const second = await service.ensureCheckpoint(session as never, { force: true, shadowPrevious: true })
+    expect(second.ok).toBe(true)
+    const secondSeq = session.surface.nodes.at(-1)!
+    expect(session.surface.nodes).not.toContain(firstSeq)
+    const secondEvent = session.eventAt(secondSeq) as { surfaceOp?: unknown; sourceEventSeqs?: unknown }
+    expect(secondEvent.surfaceOp).toEqual({ op: 'replace', startSeq: firstSeq, endSeq: firstSeq })
+    expect(secondEvent.sourceEventSeqs).toEqual([firstSeq])
+
+    // Exactly one live checkpoint node on the surface after the cut.
     const live = session.surface.nodes.filter((seq) => {
       const data = session.eventAt(seq)?.data as { source?: { kind?: string } } | undefined
       return data?.source?.kind === 'enpoi-keeper'
     })
     expect(live).toEqual([secondSeq])
-    expect(latestCheckpoint(session as never)!.version).toBe(2)
   })
 })

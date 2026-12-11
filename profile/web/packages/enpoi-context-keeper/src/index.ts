@@ -1432,14 +1432,19 @@ export function openToolBatch(session: Session): boolean {
 }
 
 /**
- * Commit the checkpoint to the surface: one plugin-sourced user message whose
- * `surfaceOp` replaces the previous checkpoint node in place (append-only log,
- * never an in-place mutation). The replaced node leaves the priced surface, so
- * exactly one state checkpoint is live regardless of refresh count.
+ * Commit the checkpoint to the surface: append one plugin-sourced user message.
+ *
+ * Between compaction cuts the new node is APPENDED at the tail: the older
+ * checkpoint stays in the priced surface, so request N+1 is a byte-identical
+ * extension of request N (the stale copy costs a few tokens until the cut, far
+ * less than the cached prefix it replaces). Only a refresh that lands on a
+ * compaction cut shadows the prior node — that cut already breaks the cache,
+ * and it leaves exactly one live checkpoint node.
  * @param session - the session receiving the checkpoint message.
  * @param text - the rendered checkpoint block.
+ * @param shadowPrevious - true only for a compaction-cut refresh.
  */
-function commitCheckpointMessage(session: Session, text: string): void {
+function commitCheckpointMessage(session: Session, text: string, shadowPrevious = false): void {
   const append = session.append as unknown as (type: string, message: unknown, intent: unknown) => unknown
   const message = createUserMessage({
     content: [{ type: 'text', text }],
@@ -1453,7 +1458,7 @@ function commitCheckpointMessage(session: Session, text: string): void {
     },
   })
   const previous = latestCheckpointMessageSeq(session)
-  if (previous !== null) {
+  if (shadowPrevious && previous !== null) {
     try {
       append.call(session, 'user/message', message, {
         surfaceOp: { op: 'replace', startSeq: previous, endSeq: previous },
@@ -1493,6 +1498,12 @@ interface PendingCheckpointCommit {
   text: string
   /** Active keeper surface seq when the refresh started (null = none). */
   surfaceSeq: number | null
+  /**
+   * Whether this refresh landed on a compaction cut. Only a cut may shadow the
+   * older checkpoint node; a between-compaction refresh appends at the tail so
+   * the request prefix stays byte-identical.
+   */
+  shadowPrevious: boolean
 }
 
 /**
@@ -1685,7 +1696,7 @@ export class CheckpointService {
     if (latestCheckpointMessageSeq(session) !== null) return
     const rendered = renderCheckpointBlock(data, maxChars)
     if (openToolBatch(session) || this.compactionOpen(session)) {
-      this.pending.set(session.id, { data, text: rendered, surfaceSeq: null })
+      this.pending.set(session.id, { data, text: rendered, surfaceSeq: null, shadowPrevious: false })
       this.schedulePendingFlush(session)
       return
     }
@@ -1693,7 +1704,7 @@ export class CheckpointService {
     try {
       commitCheckpointMessage(session, rendered)
     } catch (error) {
-      this.pending.set(session.id, { data, text: rendered, surfaceSeq: null })
+      this.pending.set(session.id, { data, text: rendered, surfaceSeq: null, shadowPrevious: false })
       this.schedulePendingFlush(session)
       diag(`recoverSurfaceCheckpoint: session=${session.id} — commit failed, kept pending (${String(error)})`)
     }
@@ -1857,7 +1868,7 @@ export class CheckpointService {
     // re-entrant flush must observe an empty pending set.
     this.pending.delete(session.id)
     try {
-      commitCheckpointMessage(session, pending.text)
+      commitCheckpointMessage(session, pending.text, pending.shadowPrevious)
     } catch (error) {
       // Re-entered append (event publication still open) or a transient write
       // failure: keep the newest text for the next wake.
@@ -1902,10 +1913,12 @@ export class CheckpointService {
    * throws for provider failures — the deterministic template always yields a
    * valid checkpoint.
    * @param session - the session to checkpoint.
-   * @param opts - `force` for a segment-cut refresh.
+   * @param opts - `force` for a segment-cut refresh; `shadowPrevious` for the
+   *   one refresh that lands on the compaction cut (only that may replace the
+   *   older node — every other refresh appends to keep the request prefix).
    * @returns whether the checkpoint is present and how it was produced.
    */
-  async ensureCheckpoint(session: Session, opts: { force?: boolean } = {}): Promise<CheckpointResult> {
+  async ensureCheckpoint(session: Session, opts: { force?: boolean; shadowPrevious?: boolean } = {}): Promise<CheckpointResult> {
     if (this.disposed || this.retired.get(session.id) === true) return { ok: false, text: null, reason: 'refreshed' }
     if (!keeperEnabled(this.ctx)) return { ok: false, text: null, reason: 'keeper-disabled' }
     // Never lose a deferred refresh: a session that produced no further event
@@ -2020,7 +2033,7 @@ export class CheckpointService {
       entry = current ?? entry
     }
     const snapshotSeq = session.seq
-    const promise = this.refresh(session, snapshotSeq, cfg, structuralTotal(session))
+    const promise = this.refresh(session, snapshotSeq, cfg, structuralTotal(session), opts.shadowPrevious === true)
     this.cache.set(key, {
       ...(entry ?? {
         version: 0, basedOnSeq: 0, basedOnStructuralCount: 0, text: '', model: '', via: 'template', createdAt: 0,
@@ -2042,6 +2055,7 @@ export class CheckpointService {
     snapshotSeq: number,
     cfg: Config,
     structural: number,
+    shadowPrevious: boolean,
   ): Promise<CheckpointResult> {
     const ownership: RefreshOwnership = { sessionId: session.id, stale: false }
     this.refreshOwnership.add(ownership)
@@ -2153,13 +2167,13 @@ export class CheckpointService {
           // invalidates the paid summary. Keep the newest rendered block and
           // let the event hook commit it once BOTH holds close (or the next
           // ensureCheckpoint, if no event ever comes).
-          this.pending.set(session.id, { data, text: rendered, surfaceSeq: priorAtStart?.seq ?? null })
+          this.pending.set(session.id, { data, text: rendered, surfaceSeq: priorAtStart?.seq ?? null, shadowPrevious })
           const hold = compactionHeld ? 'open compaction' : 'open tool batch'
           diag(`ensureCheckpoint: session=${session.id} — checkpoint v${version} deferred (${hold})`)
         } else {
           // A directly committable checkpoint supersedes any older deferred one.
           this.pending.delete(session.id)
-          commitCheckpointMessage(session, rendered)
+          commitCheckpointMessage(session, rendered, shadowPrevious)
         }
       } catch (error) {
         diag(`ensureCheckpoint: session=${session.id} — commit failed (${String(error)})`)
@@ -2182,24 +2196,6 @@ export class CheckpointService {
     } finally {
       this.refreshOwnership.delete(ownership)
     }
-  }
-}
-
-/**
- * Whether token pressure is above half the context window. Unknown facts
- * (no meter, no logged window) answer `true`: the staleness floor exists to
- * keep the layer current, so uncertainty must not withhold it.
- */
-function pressureAboveHalf(ctx: Context, session: Session): boolean {
-  try {
-    const window = (session as { requestContext?: () => { contextWindow?: number } | undefined }).requestContext?.()?.contextWindow
-    if (typeof window !== 'number' || !Number.isFinite(window) || window <= 0) return true
-    const meter = ctx.get('tokenMeter') as { measure?: (target: Session) => { totalTokens?: number } } | undefined
-    const used = meter?.measure?.(session)?.totalTokens
-    if (typeof used !== 'number' || !Number.isFinite(used)) return true
-    return used >= window * 0.5
-  } catch {
-    return true
   }
 }
 
@@ -2394,7 +2390,7 @@ export function apply(ctx: Context, config: Config): void {
       if (typeof data.compactionId === 'string' && data.compactionId.length > 0
         && ownedCheckpoint.consumeCompactionEnd(session, data.compactionId, data.error !== undefined)
         && keeperEnabled(ctx)) {
-        void ownedCheckpoint.ensureCheckpoint(session, { force: true }).catch(() => {
+        void ownedCheckpoint.ensureCheckpoint(session, { force: true, shadowPrevious: true }).catch(() => {
           // the ladder never blocks a turn; the next trigger retries
         })
       }
@@ -2462,17 +2458,17 @@ export function apply(ctx: Context, config: Config): void {
 }
 
 /**
- * The staleness-floor trigger: refresh in the background (single-flight inside
- * the service, so repeated turn/ends cannot stack passes).
+ * The staleness-floor trigger: create the FIRST checkpoint once enough
+ * structural activity exists, and never refresh the surface again until a
+ * compaction cut.
  *
- * Doc-67 amendment (fix 3): the structural floor fires ON ITS OWN —
- * >= N structural events or >= T hours since the last checkpoint, whichever
- * first. Token pressure is no longer a gate (live windows are 1 048 576 tokens,
- * so a half-window reading was unreachable and checkpoints never fired); it
- * stays an extra trigger only, and it can never bypass the service's
- * anti-thrash window (or create a first checkpoint before the structural
- * floor). At most one checkpoint per firing: `ensureCheckpoint` appends one
- * `state/checkpoint` event and replaces the previous surface node in place.
+ * Between compaction cuts a refresh would either replace the checkpoint node
+ * (breaking the cached request prefix from that node onward) or append a
+ * second copy (bloating the prompt for the rest of the epoch). The checkpoint's
+ * model-facing value between cuts is bounded — the durable `state/checkpoint`
+ * log still updates for recall consumers — so the cheapest correct policy is:
+ * surface refresh only at a compaction cut (trigger 1), where the cache breaks
+ * anyway. The compacted cut then carries a fresh brief into the new epoch.
  */
 function maybeScheduleStaleCheckpoint(
   ctx: Context,
@@ -2483,16 +2479,10 @@ function maybeScheduleStaleCheckpoint(
   try {
     const cfg = resolveKeeperParams(ctx, config)
     const last = latestCheckpoint(session)
+    // A checkpoint already exists: its surface node waits for the next cut.
+    if (last !== null) return
     const structural = structuralTotal(session)
-    const floorMet = last === null
-      ? structural >= (cfg.checkpointStaleEvents ?? 12)
-      : structural - last.basedOnStructuralCount >= (cfg.checkpointStaleEvents ?? 12)
-        || Date.now() - last.createdAt >= (cfg.checkpointStaleHours ?? 24) * 3_600_000
-    if (!floorMet) {
-      // Extra trigger only: pressure can request a refresh but never before a
-      // first checkpoint exists, and the service's freshness window still wins.
-      if (last === null || !pressureAboveHalf(ctx, session)) return
-    }
+    if (structural < (cfg.checkpointStaleEvents ?? 12)) return
     void service.ensureCheckpoint(session).catch(() => {
       // non-blocking by contract; the next turn/end or segment cut retries
     })
