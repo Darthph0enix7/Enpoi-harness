@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import tsconfigPaths from 'vite-tsconfig-paths'
 import { defineConfig } from 'vitest/config'
 
 /**
@@ -34,9 +35,14 @@ function standardDecoratorPlugin() {
 }
 
 export default defineConfig({
-  plugins: [standardDecoratorPlugin()],
+  // Resolve workspace sources through the shared paths map so profile tests run
+  // from source without a second hoisted @deepseek-ai install.
+  plugins: [tsconfigPaths({ projects: ['../../tsconfig.base.json'] }), standardDecoratorPlugin()],
   resolve: {
     alias: {
+      '@deepseek-ai/schemastery': fileURLToPath(new URL('../../vendor/schemastery/src/index.ts', import.meta.url)),
+      '@deepseek-ai/cordis': fileURLToPath(new URL('../../vendor/cordis/src/index.ts', import.meta.url)),
+      '@deepseek-ai/dsh-compaction-basic/durable-facts': fileURLToPath(new URL('../../packages/compaction/compaction-basic/src/durable-facts.ts', import.meta.url)),
       // Run the producer's actual source in profile tests; the package ships
       // only a built JS entry and workspace symlinks are not guaranteed.
       'dsh-enpoi-whiteboard': fileURLToPath(new URL('./packages/enpoi-whiteboard/src/index.ts', import.meta.url)),
