@@ -83,4 +83,6 @@ export const KNOWN_CAPABILITIES: readonly CapabilityDescriptor[] = [
   { id: 'bash', name: 'Bash Terminal', kind: 'tool', category: 'core-tools', description: 'Terminal command execution in persistent session', defaultEnabled: true },
   { id: 'memory_save', name: 'Memory Save', kind: 'tool', category: 'core-tools', description: 'Store durable facts into CBDC memory.db', defaultEnabled: true },
   { id: 'memory_search', name: 'Memory Search', kind: 'tool', category: 'core-tools', description: 'Semantic recall across SQLite memory.db', defaultEnabled: true },
+  { id: 'ctx_search', name: 'Context Search', kind: 'tool', category: 'core-tools', description: 'Time-aware hybrid recall over the project context store', defaultEnabled: true },
+  { id: 'ctx_expand', name: 'Context Expand', kind: 'tool', category: 'core-tools', description: 'Exact original events behind a compartment, ledger entry, or seq range', defaultEnabled: true },
 ] as const

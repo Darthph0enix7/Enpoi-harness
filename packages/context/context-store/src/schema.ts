@@ -10,7 +10,7 @@ import { dirname, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 
 /** Current derived-schema version. */
-export const CONTEXT_STORE_SCHEMA_VERSION = 2
+export const CONTEXT_STORE_SCHEMA_VERSION = 3
 
 /** SQLite application id guarding unrelated databases from derived resets. */
 export const CONTEXT_STORE_APPLICATION_ID = 0x44534354
@@ -162,10 +162,33 @@ const SEARCH_AND_INDEX = `
   CREATE INDEX IF NOT EXISTS embedding_vectors_source ON embedding_vectors (project_id, source, source_id);
 `
 
+const RECALL_CHUNKS = `
+  CREATE TABLE IF NOT EXISTS recall_chunks (
+    id          TEXT PRIMARY KEY,
+    project_id  TEXT NOT NULL,
+    session_id  TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    source_id   TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL,
+    actor       TEXT,
+    status      TEXT NOT NULL DEFAULT 'active',
+    turn        INTEGER,
+    seq_from    INTEGER,
+    seq_to      INTEGER,
+    pointer     TEXT,
+    data        TEXT
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS recall_chunks_source ON recall_chunks (project_id, source, source_id);
+  CREATE INDEX IF NOT EXISTS recall_chunks_session ON recall_chunks (session_id);
+  CREATE INDEX IF NOT EXISTS recall_chunks_created ON recall_chunks (project_id, created_at);
+`
+
 /** Ordered migrations; each runs once per database and sets `user_version`. */
 export const CONTEXT_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 1, sql: BASE_TABLES },
   { version: 2, sql: SEARCH_AND_INDEX },
+  { version: 3, sql: RECALL_CHUNKS },
 ]
 
 /** Raised when the file is not a usable context-store database. */

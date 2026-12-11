@@ -353,7 +353,7 @@ export class EmbedderService extends Service {
 
 export default EmbedderService
 
-export { SHIPPED_MODELS, mergeCatalog, selectArtifact } from './catalog.ts'
+export { SHIPPED_MODELS, mergeCatalog, modelDirectoryName, selectArtifact } from './catalog.ts'
 export type { ArtifactVariant, ModelFile, ModelManifest, Pooling } from './catalog.ts'
 export { DownloadError, downloadModel, gcModels, modelDirectory, sha256File, verifyModelFile } from './download.ts'
 export type { DownloadOptions, DownloadResult } from './download.ts'

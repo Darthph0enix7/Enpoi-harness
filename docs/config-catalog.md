@@ -1164,6 +1164,55 @@ export interface ToolResultPruneConfig {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-compaction-tool-result-pruner -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-context-recall -->
+<a id="deepseek-aidsh-context-recall"></a>
+
+## `@deepseek-ai/dsh-context-recall`
+
+- `inject`: `tools`
+- `source`: [`packages/context/recall/src/index.ts:50`](../packages/context/recall/src/index.ts)
+
+```ts config-catalog
+/** Recall settings (`context.recall.*`). */
+export interface Config {
+  /** Master switch; default on (works FTS-only when the embedder is unavailable). */
+  enabled?: boolean
+  /** Allow bulk indexing while a model turn streams. */
+  indexDuringTurns?: boolean
+  /** Heuristic chunk token ceiling. */
+  chunkTokens?: number
+  /** Embedder batch size. */
+  batchSize?: number
+  /** ANN seam threshold (exact scan above this needs an ANN index). */
+  annThreshold?: number
+  /** FTS candidates fused per tokenizer; the bench finding is 20. */
+  ftsTopN?: number
+  /** Vector candidate weight in RRF. */
+  vectorWeight?: number
+  /** Recency half-life in days. */
+  recencyHalfLifeDays?: number
+  /** Active/current boost. */
+  currentBoost?: number
+  /** Superseded penalty. */
+  supersededBoost?: number
+  /** Same-session boost. */
+  sameSessionBoost?: number
+  /** Number of automatic hints on a user message; 0 disables them. */
+  hintCount?: number
+  /** Hint token budget. */
+  hintTokens?: number
+  /** Minimum fused score for a hint. */
+  hintThreshold?: number
+  /** Deterministic pre-edit hint. */
+  preEditHints?: boolean
+  /** Configured scope label rendered in the header. */
+  scope?: 'session' | 'project'
+  /** Register the `memory_search` alias when the name is free. */
+  memoryAlias?: boolean
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-context-recall -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-cordis-host-runner -->
 <a id="deepseek-aidsh-cordis-host-runner"></a>
 
@@ -6887,6 +6936,7 @@ Imported as libraries by other packages; a `cordis.yml` cannot load them.
 | `@deepseek-ai/dsh-client-web` | — | [`packages/client/web/src/index.ts`](../packages/client/web/src/index.ts) |
 | `@deepseek-ai/dsh-cmdline` | — | [`packages/boot/cmdline/src/index.ts`](../packages/boot/cmdline/src/index.ts) |
 | `@deepseek-ai/dsh-connections-contract` | — | [`packages/api/connections-contract/src/index.ts`](../packages/api/connections-contract/src/index.ts) |
+| `@deepseek-ai/dsh-context-engine` | — | [`packages/compaction/context-engine/src/index.ts`](../packages/compaction/context-engine/src/index.ts) |
 | `@deepseek-ai/dsh-context-store` | — | [`packages/context/context-store/src/index.ts`](../packages/context/context-store/src/index.ts) |
 | `@deepseek-ai/dsh-cua-bundle` | — | [`packages/experimental/cua-bundle/src/index.ts`](../packages/experimental/cua-bundle/src/index.ts) |
 | `@deepseek-ai/dsh-deque` | — | [`packages/util/deque/src/index.ts`](../packages/util/deque/src/index.ts) |

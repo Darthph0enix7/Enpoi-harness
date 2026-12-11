@@ -169,6 +169,17 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     members: ['memory_confirm', 'memory_rescind', 'memory_save', 'memory_search'],
   },
   {
+    // With the context store mounted, recall is the time-aware hybrid search:
+    // keyword + semantic over the project's own derived index (D3 §7).
+    id: 'context',
+    label: 'Context',
+    purpose: 'time-aware recall of decisions, changes, compartments and earlier messages',
+    mode: 'static',
+    preAttach: [],
+    enabled: true,
+    members: ['ctx_search', 'ctx_expand'],
+  },
+  {
     // Recall stays static and enabled for EVERY seat: the harness promoted
     // session_event_search/read and session_search into an always-available
     // family, so a truncated context is never a dead end. The compaction
