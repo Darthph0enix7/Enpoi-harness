@@ -7,7 +7,7 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { CompactionEngine, ManualCompactionError } from '@deepseek-ai/dsh-compaction'
-import type { CompactionResult, CompactionTrigger } from '@deepseek-ai/dsh-compaction'
+import type { CompactionResult, CompactionTelemetryTrigger, CompactionTrigger } from '@deepseek-ai/dsh-compaction'
 import type { EpochHeader, Session, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
@@ -41,6 +41,7 @@ import {
 } from './region.ts'
 import type { PinLeadingOptions, RecallFraming } from './region.ts'
 import { readCompactionSettings, resolveCompactionSeat } from './settings.ts'
+import { appendCompactionTelemetry, classifyPolicySource } from './telemetry.ts'
 import {
   resolveSummarizationTarget,
   SUMMARIZER_NO_REGION_CONTENT_CODE,
@@ -412,6 +413,8 @@ export class BasicCompactionEngine extends CompactionEngine {
   private readonly overflowAgents = new WeakMap<Session, Agent>()
   /** Registered at construction; `summarize()` awaits it, so no read precedes readiness. */
   private readonly answeredRoute: Promise<ProjectionHandle<AnsweredRoute>>
+  /** Compaction ids whose first post-cut request has not reported cache counters yet. */
+  private readonly pendingTelemetryAfter = new WeakMap<Session, { compactionId: CompactionResult['compactionId']; trigger: CompactionTelemetryTrigger }>()
   /** Consecutive summariser failures per session route, and whether its circuit is open. */
   private readonly summarizerRoutes = new WeakMap<Session, Map<string, SummarizerRouteState>>()
   /**
@@ -427,12 +430,116 @@ export class BasicCompactionEngine extends CompactionEngine {
     super(ctx)
     this.config = resolveConfig(config)
     this.answeredRoute = this.ctx.sessionProjections.register(answeredRouteProjectionDefinition)
+    this._registerTelemetry()
     if (this.config.auto) this._registerAutomaticCompaction()
   }
 
   /** Fail plugin activation when the answered-route projection cannot register. */
   protected async [Service.init](): Promise<void> {
     await this.answeredRoute
+  }
+
+  /**
+   * Fill the lazy cache-after half of compaction telemetry. The end record is
+   * written with the transaction; the first completed request after it carries
+   * the provider counters the next telemetry record reports under the same id.
+   * Both halves are ignorable and best-effort.
+   */
+  private _registerTelemetry(): void {
+    this.ctx.on('session/event', (session, event) => {
+      if (event.type === 'compaction/telemetry') {
+        if (event.data.phase === 'end') {
+          this.pendingTelemetryAfter.set(session, {
+            compactionId: event.data.compactionId,
+            trigger: event.data.trigger,
+          })
+        }
+        return
+      }
+      if (event.type !== 'assistant/message' || event.data.usage === undefined) return
+      const pending = this.pendingTelemetryAfter.get(session)
+      if (pending === undefined) return
+      const { cacheReadTokens, cacheWriteTokens } = event.data.usage
+      if (cacheReadTokens === undefined && cacheWriteTokens === undefined) {
+        this.pendingTelemetryAfter.delete(session)
+        return
+      }
+      this.pendingTelemetryAfter.delete(session)
+      // Appending re-enters the session publication boundary if done inline, so
+      // the informational tail record is deferred to the next microtask.
+      queueMicrotask(() => {
+        try {
+          appendCompactionTelemetry(session, {
+            compactionId: pending.compactionId,
+            phase: 'after',
+            trigger: pending.trigger,
+            ...cacheReadTokens === undefined ? {} : { cacheReadAfter: cacheReadTokens },
+            ...cacheWriteTokens === undefined ? {} : { cacheWriteAfter: cacheWriteTokens },
+          })
+        } catch {
+          // The session may have detached before the microtask ran.
+        }
+      })
+    })
+  }
+
+  /**
+   * Resolve the optional telemetry decision inputs for one trigger. Capacity
+   * resolution is best-effort; the record keeps whatever fields it could read.
+   * @param header - routed request envelope the policy is priced against.
+   * @param trigger - telemetry trigger class.
+   * @param totalTokensBefore - measured prompt tokens before the cut.
+   * @param signal - cancellation signal for capacity resolution.
+   * @param knownSpec - already-resolved pressure spec, when the caller has it.
+   * @returns the telemetry plan for the transaction.
+   */
+  private async telemetryPlan(
+    header: EpochHeader | undefined,
+    trigger: CompactionTelemetryTrigger,
+    totalTokensBefore: number | undefined,
+    signal: AbortSignal,
+    knownSpec?: ResolvedCompactSpec,
+  ): Promise<{
+    trigger: CompactionTelemetryTrigger
+    totalTokensBefore?: number
+    contextWindow?: number
+    thresholdTokens?: number
+    retainTokens?: number
+    policySource?: string
+  }> {
+    const settings = readCompactionSettings(this.ctx)
+    const config = applySettingsOverrides(this.config, settings)
+    let policySource: string | undefined
+    let spec = knownSpec
+    if (header !== undefined) {
+      const target = header.config
+      policySource = classifyPolicySource(config, settings, target)
+      if (spec === undefined) {
+        try {
+          const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
+          const promptBudget = declaredPromptBudget(info)
+          if (promptBudget !== undefined) {
+            spec = resolveCompactSpec(
+              resolveTargetPolicy(config, target),
+              promptBudget,
+              reservedCompletionTokens(header, info.defaultMaxTokens),
+            )
+          }
+        } catch {
+          // Keep the partial plan: the trigger and measured total still matter.
+        }
+      }
+    }
+    return {
+      trigger,
+      ...totalTokensBefore === undefined ? {} : { totalTokensBefore },
+      ...spec === undefined ? {} : {
+        contextWindow: spec.contextWindow,
+        thresholdTokens: spec.thresholdTokens,
+        retainTokens: spec.retainTokens,
+      },
+      ...policySource === undefined ? {} : { policySource },
+    }
   }
 
   /**
@@ -849,6 +956,12 @@ export class BasicCompactionEngine extends CompactionEngine {
         // Pruning is optional so compaction-basic remains independently composable.
         this.ctx.get('toolResultPruner')?.pruneSession(agent.session)
         const measurement = meter.measure(agent.session)
+        const telemetry = await this.telemetryPlan(
+          header,
+          'overflow',
+          measurement.totalTokens,
+          signal,
+        )
         const range = selectCompactableRange(
           agent.session,
           measurement,
@@ -866,7 +979,7 @@ export class BasicCompactionEngine extends CompactionEngine {
           )
           return null
         }
-        return this.compactRegion(range.start, range.end, agent, signal)
+        return this.compactRegion(range.start, range.end, agent, signal, { telemetry })
       }
       /* v8 ignore next -- closed-union exhaustiveness guard */
       default:
@@ -898,6 +1011,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     const policy = resolveTargetPolicy(this.effectiveConfig(), target)
     const meter = this.ctx.tokenMeter
     let measurement = meter.measure(agent.session, header)
+    const totalTokensBefore = measurement.totalTokens
     // Pruning is optional so compaction-basic remains independently composable.
     const prune = this.ctx.get('toolResultPruner')
 
@@ -924,6 +1038,13 @@ export class BasicCompactionEngine extends CompactionEngine {
       this.pressureCooldowns.delete(agent.session)
       return null
     }
+    const telemetry = await this.telemetryPlan(
+      header,
+      requireBelowThreshold ? 'modelSwitch' : 'pressure',
+      totalTokensBefore,
+      signal,
+      spec,
+    )
 
     // Once pressure qualifies, land the model-free pass before choosing a
     // summary range, then remeasure through the singleton replay fold.
@@ -1062,6 +1183,7 @@ export class BasicCompactionEngine extends CompactionEngine {
       try {
         result = await this.compactRegion(range.start, range.end, agent, signal, {
           allowMechanicalFallback: !requireBelowThreshold,
+          telemetry,
         })
       } catch (error: unknown) {
         // A frame that cannot shrink its already-tiny span is a selection
@@ -1229,7 +1351,10 @@ export class BasicCompactionEngine extends CompactionEngine {
     end: SessionSeq,
     agent: Agent,
     signal?: AbortSignal,
-    options: { allowMechanicalFallback?: boolean } = {},
+    options: {
+      allowMechanicalFallback?: boolean
+      telemetry?: Parameters<typeof compactSurfaceRegion>[5]['telemetry']
+    } = {},
   ): Promise<CompactionResult> {
     return compactSurfaceRegion(
       this.regionDependencies(),
@@ -1241,6 +1366,7 @@ export class BasicCompactionEngine extends CompactionEngine {
         owner: 'current-turn',
         stability: 'whole-surface',
         allowMechanicalFallback: options.allowMechanicalFallback ?? true,
+        ...options.telemetry === undefined ? {} : { telemetry: options.telemetry },
       },
       signal,
     )
@@ -1269,13 +1395,20 @@ export class BasicCompactionEngine extends CompactionEngine {
         const operationSignal = AbortSignal.any([agentSignal, signal])
         try {
           operationSignal.throwIfAborted()
+          const measurement = this.ctx.tokenMeter.measure(agent.session)
           const range = selectCompactableRange(
             agent.session,
-            this.ctx.tokenMeter.measure(agent.session),
+            measurement,
             0,
             this.pinLeading(agent.session),
           )
           if (range === null) return null
+          const telemetry = await this.telemetryPlan(
+            agent.session.requestHeader(),
+            'manual',
+            measurement.totalTokens,
+            operationSignal,
+          )
           return await compactSurfaceRegion(
             this.regionDependencies(),
             agent.session,
@@ -1287,6 +1420,7 @@ export class BasicCompactionEngine extends CompactionEngine {
               stability: 'selected-span',
               allowMechanicalFallback: false,
               ...sourceCommandId === undefined ? {} : { sourceCommandId },
+              telemetry,
               flush: async () => {
                 await this.ctx.sessions.flush(agent.session)
               },

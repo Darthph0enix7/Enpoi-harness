@@ -276,6 +276,9 @@ export type SummaryResult = {
   summary: ContentBlock[]
   provider: string
   model: string
+  /** Route the engine asked for, before a group or stream listener rerouted it. */
+  requestedProvider?: string
+  requestedModel?: string
   maxTokens?: number
   /** Provider-reported usage for this summarization request. */
   usage?: TokenUsage
@@ -916,6 +919,8 @@ export async function summarizeWithLlm(
     llmStreamCall: true,
     provider: dispatched.provider,
     model: dispatched.model,
+    requestedProvider: target.provider,
+    requestedModel: target.model,
     maxTokens: config.maxTokens,
     ...dispatched.usage === undefined ? {} : { usage: dispatched.usage },
     ...(replay.windowClipped ? { windowClipped: true } : {}),

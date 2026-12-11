@@ -14,6 +14,54 @@ import type { CompactionId } from './brand.ts'
 
 export type { CompactionId }
 
+/** Why one compaction transaction ran. */
+export type CompactionTelemetryTrigger = 'pressure' | 'overflow' | 'modelSwitch' | 'manual'
+
+/**
+ * Bounded, independently readable compaction telemetry. This event is log-only
+ * and always written with the `ignorable` envelope marker, so a reader that
+ * does not know it resumes the session unchanged. `phase: 'end'` carries the
+ * decision inputs and measured result; `phase: 'after'` is appended lazily by
+ * the first completed request after the compaction and reports its provider
+ * cache counters under the same `compactionId`.
+ */
+export interface CompactionTelemetryData {
+  /** Stable identity shared with the compaction lifecycle events. */
+  compactionId: CompactionId
+  /** `end` is written with the transaction; `after` when the next request settles. */
+  phase: 'end' | 'after'
+  /** Trigger class that selected this transaction. */
+  trigger: CompactionTelemetryTrigger
+  /** Measured total prompt tokens before the cut, when known. */
+  totalTokensBefore?: number
+  /** Measured total prompt tokens after the committed cut, when known. */
+  totalTokensAfter?: number
+  /** Routed conversation window the pressure policy was resolved against. */
+  contextWindow?: number
+  /** Resolved pressure threshold for the routed conversation window. */
+  thresholdTokens?: number
+  /** Resolved retained-tail budget for the routed conversation window. */
+  retainTokens?: number
+  /** Which layer supplied the effective policy: `default`, `settings`, or `modelPolicy`. */
+  policySource?: string
+  /** Summarizer route the engine requested, before provider failover. */
+  requestedProvider?: string
+  requestedModel?: string
+  /** Summarizer route that actually answered. Empty for a model-free stub. */
+  answeredProvider?: string
+  answeredModel?: string
+  /** Wall-clock duration of the `compaction/start`…`compaction/end` bracket. */
+  durationMs?: number
+  /** Provider cache-read tokens of the last completed request before the cut. */
+  cacheReadBefore?: number
+  /** Provider cache-write tokens of the last completed request before the cut. */
+  cacheWriteBefore?: number
+  /** Provider cache-read tokens of the first completed request after the cut. */
+  cacheReadAfter?: number
+  /** Provider cache-write tokens of the first completed request after the cut. */
+  cacheWriteAfter?: number
+}
+
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
     /**
@@ -88,6 +136,11 @@ declare module '@deepseek-ai/dsh-session/types' {
      * matches `compaction/start`; `error` records an unsuccessful attempt.
      */
     'compaction/end': { compactionId: CompactionId; sourceCommandId?: CommandId; turn: number | null; error?: string }
+    /**
+     * Additive compaction telemetry, log-only and ignorable. Old readers skip
+     * it; new projections that do not name it ignore it by default.
+     */
+    'compaction/telemetry': CompactionTelemetryData
     /**
      * Shadow price of one model-free prune replacement — log-only, no
      * surfaceOp. The shared shadow-price protocol: a surface `replace` event

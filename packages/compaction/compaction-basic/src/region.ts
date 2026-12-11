@@ -16,6 +16,7 @@ import {
   toolPairingBalancedBefore,
 } from '@deepseek-ai/dsh-compaction'
 import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
+import type { CompactionTelemetryTrigger } from '@deepseek-ai/dsh-compaction'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
 import { createUserMessage, errorChain, isRequestSizeFailure } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
@@ -31,6 +32,7 @@ import {
 } from './summarizer.ts'
 import type { SummarizationFailure, SummarizationInput, SummaryResult } from './summarizer.ts'
 import { projectSummarizationReplay, SummarizationReplayProjectionError } from './replay.ts'
+import { appendCompactionTelemetry, lastRequestCacheBefore } from './telemetry.ts'
 interface RegionDependencies {
   readonly meter: TokenMeter
   summarize(input: SummarizationInput, agent: Agent, signal?: AbortSignal): Promise<SummaryResult>
@@ -124,6 +126,18 @@ interface CompactionTransactionOptions {
   readonly flush?: () => Promise<void>
   /** Manual command that initiated this transaction, when present. */
   readonly sourceCommandId?: CommandId
+  /**
+   * Optional additive telemetry plan resolved at the trigger site. The
+   * transaction fills the measured after-picture and the summarizer routes.
+   */
+  readonly telemetry?: {
+    readonly trigger: CompactionTelemetryTrigger
+    readonly totalTokensBefore?: number
+    readonly contextWindow?: number
+    readonly thresholdTokens?: number
+    readonly retainTokens?: number
+    readonly policySource?: string
+  }
 }
 
 interface CompactionEntryState {
@@ -522,6 +536,52 @@ export async function compactSurfaceRegion(
   let closed = false
   let closing = false
   let stage: TransactionFailure['stage'] = 'summary'
+  let endTime: number | undefined
+  let answeredRoute: { provider: string; model: string; requestedProvider?: string; requestedModel?: string } | undefined
+  const cacheBefore = lastRequestCacheBefore(session, startEvent.seq)
+
+  // The telemetry record is additive and fully best-effort: a failure to write
+  // it must never change the compaction outcome.
+  const emitTelemetry = (): void => {
+    const plan = options.telemetry
+    if (plan === undefined) return
+    let totalTokensAfter: number | undefined
+    try {
+      totalTokensAfter = dependencies.meter.measure(session).totalTokens
+    } catch {
+      totalTokensAfter = undefined
+    }
+    try {
+      appendCompactionTelemetry(session, {
+        compactionId,
+        phase: 'end',
+        trigger: plan.trigger,
+        ...plan.totalTokensBefore === undefined ? {} : { totalTokensBefore: plan.totalTokensBefore },
+        ...totalTokensAfter === undefined ? {} : { totalTokensAfter },
+        ...plan.contextWindow === undefined ? {} : { contextWindow: plan.contextWindow },
+        ...plan.thresholdTokens === undefined ? {} : { thresholdTokens: plan.thresholdTokens },
+        ...plan.retainTokens === undefined ? {} : { retainTokens: plan.retainTokens },
+        ...plan.policySource === undefined ? {} : { policySource: plan.policySource },
+        ...answeredRoute?.requestedProvider === undefined
+          ? {}
+          : { requestedProvider: answeredRoute.requestedProvider },
+        ...answeredRoute?.requestedModel === undefined
+          ? {}
+          : { requestedModel: answeredRoute.requestedModel },
+        ...answeredRoute === undefined ? {} : { answeredProvider: answeredRoute.provider },
+        ...answeredRoute === undefined ? {} : { answeredModel: answeredRoute.model },
+        durationMs: Math.max(0, (endTime ?? Date.now()) - startEvent.time),
+        ...cacheBefore?.cacheReadTokens === undefined
+          ? {}
+          : { cacheReadBefore: cacheBefore.cacheReadTokens },
+        ...cacheBefore?.cacheWriteTokens === undefined
+          ? {}
+          : { cacheWriteBefore: cacheBefore.cacheWriteTokens },
+      })
+    } catch {
+      // Diagnostics are never allowed to fail a committed compaction.
+    }
+  }
 
   try {
     const prepared = prepareCompaction(dependencies, session, selection)
@@ -535,12 +595,23 @@ export async function compactSurfaceRegion(
       options.allowMechanicalFallback,
       signal,
     )
+    answeredRoute = {
+      provider: summarized.provider,
+      model: summarized.model,
+      ...summarized.requestedProvider === undefined
+        ? {}
+        : { requestedProvider: summarized.requestedProvider },
+      ...summarized.requestedModel === undefined
+        ? {}
+        : { requestedModel: summarized.requestedModel },
+    }
     if (options.owner === null) signal?.throwIfAborted()
     assertStable(dependencies, session, summarized)
     stage = 'commit'
     const pending = commitCompactionBody(session, startEvent, summarized)
     closing = true
     const endEvent = session.append('compaction/end', lifecycle)
+    endTime = endEvent.time
     closed = true
     result = completeCompaction(pending, endEvent)
   } catch (error: unknown) {
@@ -548,13 +619,15 @@ export async function compactSurfaceRegion(
     if (!closing) {
       closing = true
       try {
-        session.append('compaction/end', { ...lifecycle, error: errorChain(error) })
+        const endEvent = session.append('compaction/end', { ...lifecycle, error: errorChain(error) })
+        endTime = endEvent.time
         closed = true
       } catch (closeError: unknown) {
         failure = { error: closeError, stage: 'commit' }
       }
     }
   }
+  emitTelemetry()
 
   if (closed && options.flush !== undefined) {
     try {
