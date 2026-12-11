@@ -1362,7 +1362,7 @@ function openToolBatch(session) {
   openBatchCursors.set(session, { seq: session.seq, open });
   return open.size > 0;
 }
-function commitCheckpointMessage(session, text) {
+function commitCheckpointMessage(session, text, shadowPrevious = false) {
   const append = session.append;
   const message = createUserMessage({
     content: [{ type: "text", text }],
@@ -1376,7 +1376,7 @@ function commitCheckpointMessage(session, text) {
     }
   });
   const previous = latestCheckpointMessageSeq(session);
-  if (previous !== null) {
+  if (shadowPrevious && previous !== null) {
     try {
       append.call(session, "user/message", message, {
         surfaceOp: { op: "replace", startSeq: previous, endSeq: previous },
@@ -1532,7 +1532,7 @@ var CheckpointService = class {
     if (latestCheckpointMessageSeq(session) !== null) return;
     const rendered = renderCheckpointBlock(data, maxChars);
     if (openToolBatch(session) || this.compactionOpen(session)) {
-      this.pending.set(session.id, { data, text: rendered, surfaceSeq: null });
+      this.pending.set(session.id, { data, text: rendered, surfaceSeq: null, shadowPrevious: false });
       this.schedulePendingFlush(session);
       return;
     }
@@ -1540,7 +1540,7 @@ var CheckpointService = class {
     try {
       commitCheckpointMessage(session, rendered);
     } catch (error) {
-      this.pending.set(session.id, { data, text: rendered, surfaceSeq: null });
+      this.pending.set(session.id, { data, text: rendered, surfaceSeq: null, shadowPrevious: false });
       this.schedulePendingFlush(session);
       diag(`recoverSurfaceCheckpoint: session=${session.id} \u2014 commit failed, kept pending (${String(error)})`);
     }
@@ -1687,7 +1687,7 @@ var CheckpointService = class {
     }
     this.pending.delete(session.id);
     try {
-      commitCheckpointMessage(session, pending.text);
+      commitCheckpointMessage(session, pending.text, pending.shadowPrevious);
     } catch (error) {
       this.pending.set(session.id, pending);
       diag(`flushPendingCheckpoint: session=${session.id} \u2014 commit failed, kept pending (${String(error)})`);
@@ -1728,7 +1728,9 @@ var CheckpointService = class {
    * throws for provider failures — the deterministic template always yields a
    * valid checkpoint.
    * @param session - the session to checkpoint.
-   * @param opts - `force` for a segment-cut refresh.
+   * @param opts - `force` for a segment-cut refresh; `shadowPrevious` for the
+   *   one refresh that lands on the compaction cut (only that may replace the
+   *   older node — every other refresh appends to keep the request prefix).
    * @returns whether the checkpoint is present and how it was produced.
    */
   async ensureCheckpoint(session, opts = {}) {
@@ -1827,7 +1829,7 @@ var CheckpointService = class {
       entry = current ?? entry;
     }
     const snapshotSeq = session.seq;
-    const promise = this.refresh(session, snapshotSeq, cfg, structuralTotal(session));
+    const promise = this.refresh(session, snapshotSeq, cfg, structuralTotal(session), opts.shadowPrevious === true);
     this.cache.set(key, {
       ...entry ?? {
         version: 0,
@@ -1849,7 +1851,7 @@ var CheckpointService = class {
     }
   }
   /** One refresh: model chain, then the deterministic template fallback. */
-  async refresh(session, snapshotSeq, cfg, structural) {
+  async refresh(session, snapshotSeq, cfg, structural, shadowPrevious) {
     const ownership = { sessionId: session.id, stale: false };
     this.refreshOwnership.add(ownership);
     try {
@@ -1953,12 +1955,12 @@ var CheckpointService = class {
         const batchOpen = openToolBatch(session);
         const compactionHeld = this.compactionOpen(session);
         if (batchOpen || compactionHeld) {
-          this.pending.set(session.id, { data, text: rendered, surfaceSeq: priorAtStart?.seq ?? null });
+          this.pending.set(session.id, { data, text: rendered, surfaceSeq: priorAtStart?.seq ?? null, shadowPrevious });
           const hold = compactionHeld ? "open compaction" : "open tool batch";
           diag(`ensureCheckpoint: session=${session.id} \u2014 checkpoint v${version} deferred (${hold})`);
         } else {
           this.pending.delete(session.id);
-          commitCheckpointMessage(session, rendered);
+          commitCheckpointMessage(session, rendered, shadowPrevious);
         }
       } catch (error) {
         diag(`ensureCheckpoint: session=${session.id} \u2014 commit failed (${String(error)})`);
@@ -1983,18 +1985,6 @@ var CheckpointService = class {
     }
   }
 };
-function pressureAboveHalf(ctx, session) {
-  try {
-    const window = session.requestContext?.()?.contextWindow;
-    if (typeof window !== "number" || !Number.isFinite(window) || window <= 0) return true;
-    const meter = ctx.get("tokenMeter");
-    const used = meter?.measure?.(session)?.totalTokens;
-    if (typeof used !== "number" || !Number.isFinite(used)) return true;
-    return used >= window * 0.5;
-  } catch {
-    return true;
-  }
-}
 var CHECKPOINT_SERVICE_ANCHOR = Symbol.for("enpoi.context-keeper.checkpoint-service");
 var checkpointService = null;
 function getCheckpointService() {
@@ -2117,7 +2107,7 @@ function apply(ctx, config) {
         ownedCheckpoint.noteCompactionEnd(session, data.compactionId, event.seq);
       }
       if (typeof data.compactionId === "string" && data.compactionId.length > 0 && ownedCheckpoint.consumeCompactionEnd(session, data.compactionId, data.error !== void 0) && keeperEnabled(ctx)) {
-        void ownedCheckpoint.ensureCheckpoint(session, { force: true }).catch(() => {
+        void ownedCheckpoint.ensureCheckpoint(session, { force: true, shadowPrevious: true }).catch(() => {
         });
       }
     }
@@ -2178,11 +2168,9 @@ function maybeScheduleStaleCheckpoint(ctx, config, session, service) {
   try {
     const cfg = resolveKeeperParams(ctx, config);
     const last = latestCheckpoint(session);
+    if (last !== null) return;
     const structural = structuralTotal(session);
-    const floorMet = last === null ? structural >= (cfg.checkpointStaleEvents ?? 12) : structural - last.basedOnStructuralCount >= (cfg.checkpointStaleEvents ?? 12) || Date.now() - last.createdAt >= (cfg.checkpointStaleHours ?? 24) * 36e5;
-    if (!floorMet) {
-      if (last === null || !pressureAboveHalf(ctx, session)) return;
-    }
+    if (structural < (cfg.checkpointStaleEvents ?? 12)) return;
     void service.ensureCheckpoint(session).catch(() => {
     });
   } catch {

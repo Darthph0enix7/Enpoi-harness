@@ -156,15 +156,23 @@ describe('real composition: scope filter + plugin', () => {
       const settledSessions = await execute('c-settled-sessions', 'peer_sessions')
       expect(settledSessions.isError).toBe(false)
 
-      // Detach is applied at the next boundary: the discovery listing leaves
-      // the schema and the executor refuses with the attach hint again.
+      // Detach is durable at the next boundary but MUST NOT shrink `tools[]`
+      // mid-epoch: the schema stays presented (append-only cache prefix) while
+      // the executor refuses the call with an explicit re-attach hint.
       await definition!.execute({ action: 'detach', group: 'peer' }, { agent } as never)
       ctx.emit('session/event', agent.session as never, { type: 'turn/end', data: { turn: 2 }, seq: agent.session.seq } as never)
       const detached = ctx.tools.schemas(agent).map(tool => tool.name)
-      expect(detached).not.toContain('peer_sessions')
+      expect(PEER.every(name => detached.includes(name))).toBe(true)
       const refused = await execute('c-refused-sessions', 'peer_sessions')
       expect(refused.isError).toBe(true)
-      expect(JSON.stringify(refused.content)).toContain('not attached')
+      expect(JSON.stringify(refused.content)).toContain('detached;')
+
+      // The compaction cut is the epoch boundary: there the presented set is
+      // rebuilt compactly and the detached family leaves the schema list.
+      ctx.emit('session/event', agent.session as never, { type: 'compaction/end', data: { compactionId: 'c1' }, seq: agent.session.seq } as never)
+      const compacted = ctx.tools.schemas(agent).map(tool => tool.name)
+      expect(PEER.every(name => !compacted.includes(name))).toBe(true)
+      expect(DEBUG.every(name => !compacted.includes(name))).toBe(true)
     } finally {
       await ctx.fiber.dispose()
     }
