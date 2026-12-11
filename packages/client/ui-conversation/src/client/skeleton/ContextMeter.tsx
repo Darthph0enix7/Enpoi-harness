@@ -87,6 +87,7 @@ export function ContextMeter({ useProjection, t }: ContextMeterProps) {
   const pressure = useProjection('contextPressure')
   const breakdown = useProjection('contextBreakdown')
   const compactions = useProjection('contextCompactions')
+  const v2 = useProjection('contextV2')
   const [open, setOpen] = useState(false)
   const [notice, setNotice] = useState<CompactionNotice | null>(null)
   const observedCompactions = useRef<ContextCompactionsProjection | undefined>(undefined)
@@ -225,6 +226,20 @@ export function ContextMeter({ useProjection, t }: ContextMeterProps) {
                 </div>
               ))}
             </dl>
+          )}
+          {v2 !== undefined && v2.soft !== undefined && v2.hard !== undefined && v2.target !== undefined && (
+            <div className={css.compacted}>
+              {t('context.v2.limits', {
+                soft: formatTokens(v2.soft, t),
+                hard: formatTokens(v2.hard, t),
+                target: formatTokens(v2.target, t),
+              })}
+            </div>
+          )}
+          {v2 !== undefined && (v2.digests > 0 || v2.stubs > 0) && (
+            <div className={css.compacted}>
+              {t('context.v2.counts', { digests: v2.digests, stubs: v2.stubs })}
+            </div>
           )}
           {compactions !== undefined && compactions.count > 0 && lastCompaction !== undefined && (
             <div className={css.compacted}>
