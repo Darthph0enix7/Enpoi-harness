@@ -24,8 +24,11 @@ import {
   type DebugSnapshot,
 } from './debug-view.ts'
 import {
-  fetchWhiteboardStore,
+  fetchBoardSurface,
+  resolveBoardText,
+  saveBoardText,
   splitWhiteboard,
+  type BoardStoreView,
   type WhiteboardBoardSplit,
   type WhiteboardScopeFacts,
   type WhiteboardStoreView,
@@ -129,6 +132,7 @@ export function parseBriefSections(text: string): BriefSections {
 interface WhiteboardRead {
   phase: WhiteboardPhase
   store: WhiteboardStoreView | null
+  boardStore: BoardStoreView | null
 }
 
 /** Whiteboard re-read cadence while the Watchtower is mounted. */
@@ -272,12 +276,18 @@ export function WatchtowerView({
   // pattern) and splits the plugin's per-session resolution into this session's
   // own board (primary surface) and the shared project/global rest (collapsed
   // disclosure). The agent's injected view is the union of the two.
-  const [whiteboard, setWhiteboard] = useState<WhiteboardRead>({ phase: 'loading', store: null })
+  const [whiteboard, setWhiteboard] = useState<WhiteboardRead>({ phase: 'loading', store: null, boardStore: null })
   useEffect(() => {
     let cancelled = false
     const read = async (): Promise<void> => {
-      const store = await fetchWhiteboardStore()
-      if (!cancelled) setWhiteboard({ phase: store === null ? 'error' : 'ready', store })
+      const surface = await fetchBoardSurface()
+      if (!cancelled) {
+        setWhiteboard({
+          phase: surface.whiteboard === null ? 'error' : 'ready',
+          store: surface.whiteboard,
+          boardStore: surface.board,
+        })
+      }
     }
     void read()
     const timer = window.setInterval(() => { void read() }, WHITEBOARD_REFRESH_MS)
@@ -304,6 +314,12 @@ export function WatchtowerView({
   const resolvedBoard: WhiteboardBoardSplit | null = whiteboard.store === null
     ? null
     : splitWhiteboard(whiteboard.store, boardFacts)
+  const resolvedText = whiteboard.boardStore === null
+    ? undefined
+    : resolveBoardText(whiteboard.boardStore, {
+      ...(boardSessionId === undefined ? {} : { sessionId: boardSessionId }),
+      ...(parentSessionId === undefined ? {} : { parentSessionId }),
+    })
 
   const handleHalt = () => {
     const target = sessionId ?? session?.sessionId ?? session?.id
@@ -416,7 +432,15 @@ export function WatchtowerView({
           )}
         </section>
         {/* Whiteboard — this session's own board; shared entries behind a disclosure */}
-        <WhiteboardCard board={resolvedBoard} phase={whiteboard.phase} t={t} />
+        <WhiteboardCard
+          board={resolvedBoard}
+          boardText={resolvedText?.board}
+          phase={whiteboard.phase}
+          t={t}
+          onSaveText={resolvedText === undefined
+            ? undefined
+            : (text, baseVersion) => saveBoardText(resolvedText.rootSessionId, text, baseVersion)}
+        />
         {/* Live Debug — latch, asks, tools, injections, subagents, request/incidents */}
         <DebugCard
           state={debug}

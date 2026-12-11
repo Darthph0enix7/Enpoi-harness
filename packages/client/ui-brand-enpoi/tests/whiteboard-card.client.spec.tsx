@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { render, screen, cleanup, waitFor } from '@testing-library/react'
+import { render, screen, cleanup, waitFor, fireEvent } from '@testing-library/react'
 import { WatchtowerView } from '../src/client/WatchtowerView.tsx'
 import { WhiteboardCard } from '../src/client/WhiteboardCard.tsx'
 import { brandT } from './brand-i18n.client.ts'
@@ -296,5 +296,24 @@ describe('Watchtower Whiteboard card', () => {
     expect(globalDetails?.textContent).toContain('GLOBAL-FACT')
     expect(screen.queryByText('ELSEWHERE')).toBeNull()
     expect(primaryBlock()).toBeNull()
+  })
+
+  it('renders the free-form Markdown board with its version and reports a save conflict', async () => {
+    const save = vi.fn(async () => 'conflict' as const)
+    render(
+      <WhiteboardCard
+        t={brandT}
+        board={null}
+        boardText={{ version: 4, text: '# Plan\n- one', updatedAt: 1 }}
+        phase="ready"
+        onSaveText={save}
+      />,
+    )
+    expect(screen.getByText('v4')).toBeTruthy()
+    expect(screen.getByText('Plan')).toBeTruthy()
+    fireEvent.click(screen.getByText('edit'))
+    fireEvent.click(screen.getByText('save'))
+    await waitFor(() => { expect(save).toHaveBeenCalledWith('# Plan\n- one', 4) })
+    await waitFor(() => { expect(screen.getByText(/version conflict/)).toBeTruthy() })
   })
 })
