@@ -51,6 +51,7 @@ const embedOpts = (type, extra = {}) => ({
   dim: extra.dim ?? nativeDim,
   batch: extra.batch ?? batch,
   prefix: model.prompts?.[type] ?? '',
+  pooling: model.pooling || 'mean',
 });
 
 // Warmup

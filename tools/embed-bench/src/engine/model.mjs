@@ -79,7 +79,7 @@ function l2norm(vec, dim) {
  * Returns array of Float32Array (copies, normalized).
  */
 export async function embed({ tokenizer, session }, texts, opts) {
-  const { prefix = '', maxLength = 512, padding = true, dim, batch = 8 } = opts;
+  const { prefix = '', maxLength = 512, padding = true, dim, batch = 8, pooling = 'mean' } = opts;
   const native = opts.nativeDim;
   const outDim = dim || native;
   const vectors = [];
@@ -116,6 +116,13 @@ export async function embed({ tokenizer, session }, texts, opts) {
     let pooled;
     if (tensor.dims.length === 2) {
       pooled = Float32Array.from(tensor.data);
+    } else if (pooling === 'cls') {
+      // CLS pooling: first token of each sequence (Granite R2 sentence-transformers config).
+      const [, t, d] = tensor.dims;
+      pooled = new Float32Array(tensor.dims[0] * d);
+      for (let i = 0; i < tensor.dims[0]; i++) {
+        for (let k = 0; k < d; k++) pooled[i * d + k] = tensor.data[i * t * d + k];
+      }
     } else {
       const mask = maskData ? Array.from(maskData, (v) => Number(v)) : null;
       pooled = meanPool(tensor.data, tensor.dims, mask);

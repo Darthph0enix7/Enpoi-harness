@@ -12,7 +12,7 @@
       "dimsNative": 384,
       "mrl": [],
       "maxTokens": 512,
-      "pooling": "mean",
+      "pooling": "cls",
       "normalize": true,
       "prompts": {
         "query": "",
@@ -39,7 +39,7 @@
       "dimsNative": 384,
       "mrl": [],
       "maxTokens": 512,
-      "pooling": "mean",
+      "pooling": "cls",
       "normalize": true,
       "prompts": {
         "query": "",
