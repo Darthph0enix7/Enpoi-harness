@@ -1,0 +1,250 @@
+/** Recall index, vector namespace, ranking, FTS, expand and hint tests. */
+
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import type { LedgerEntry } from '@deepseek-ai/dsh-context-store'
+import { openContextStore, type ContextStore } from '@deepseek-ai/dsh-context-store'
+import type { Int8Vector } from '@deepseek-ai/dsh-embedder'
+import { chunkText, chunkUserMessage, approxTokens } from '../src/chunk.ts'
+import { redactSecrets, containsSecret } from '../src/redact.ts'
+import { chunksForLedger, chunksForUserMessage } from '../src/documents.ts'
+import { fingerprintHash, type IndexFingerprint } from '../src/manifest.ts'
+import { RecallIndex, type EmbedderLike } from '../src/indexer.ts'
+import { fuseCandidates, groupHits, renderSearch, searchRecall } from '../src/retrieval.ts'
+import { expandContext } from '../src/expand.ts'
+import { selectHints, preEditHint } from '../src/hints.ts'
+
+const cleanups: Array<() => Promise<void>> = []
+afterEach(async () => {
+  while (cleanups.length > 0) await (cleanups.pop() as () => Promise<void>)()
+})
+
+async function makeStore(): Promise<{ store: ContextStore; projectId: string }> {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-recall-'))
+  const projectId = 'w47k-test'
+  const store = await openContextStore({ dshHome: home, projectId })
+  cleanups.push(async () => { await store.close(); await rm(home, { recursive: true, force: true }) })
+  return { store, projectId }
+}
+
+function vectorFor(text: string, dims = 16): Int8Vector {
+  const values = new Int8Array(dims)
+  let hash = 2166136261
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  for (let index = 0; index < dims; index += 1) {
+    values[index] = ((hash >>> (index % 24)) % 31) - 15
+  }
+  return { values, scale: 1 / 127 }
+}
+
+function fakeEmbedder(options: { failAfter?: number; dims?: number } = {}): EmbedderLike & { calls: number } {
+  const state = { calls: 0 }
+  const embed = async (texts: readonly string[]): Promise<Int8Vector[]> => {
+    state.calls += 1
+    if (options.failAfter !== undefined && state.calls > options.failAfter) throw new Error('simulated kill')
+    return texts.map(text => vectorFor(text, options.dims ?? 16))
+  }
+  return {
+    get calls() { return state.calls },
+    embed,
+    embedOptional: async (texts: readonly string[]) => {
+      try {
+        return await embed(texts)
+      } catch {
+        return undefined
+      }
+    },
+  }
+}
+
+function userEvent(seq: number, text: string): SessionEvent<'user/message'> {
+  return {
+    type: 'user/message',
+    seq,
+    time: Date.UTC(2026, 11, 1) + seq * 1000,
+    data: {
+      id: `m-${seq}`,
+      role: 'user',
+      content: [{ type: 'text', text }],
+      source: { kind: 'user' },
+    },
+  } as unknown as SessionEvent<'user/message'>
+}
+
+function ledger(id: string, kind: LedgerEntry['kind'], subject: string, createdAt: string, status: LedgerEntry['status'] = 'active', supersedes: string[] = [], supersededBy?: string): LedgerEntry {
+  return {
+    id,
+    kind,
+    projectId: 'w47k-test',
+    sessionId: 'session-a',
+    createdAt,
+    seqs: [Number(id.replace(/\D/gu, '')) || 1],
+    source: 'recorder',
+    actor: 'agent',
+    status,
+    supersedes,
+    subject,
+    data: { what: subject },
+    ...(supersededBy === undefined ? {} : { supersededBy }),
+  } as LedgerEntry
+}
+
+function fingerprint(quant: string): IndexFingerprint {
+  return {
+    modelId: 'minilm-l6-v2',
+    component: 'text',
+    revision: 'rev-1',
+    artifact: 'onnx/model_quantized.onnx',
+    sha256: 'a'.repeat(64),
+    quant,
+    dims: 16,
+    mrl: false,
+    pooling: 'mean',
+    normalize: true,
+    promptTemplate: { query: '', doc: '' },
+    maxTokens: 512,
+    chunker: 'v1',
+  }
+}
+
+describe('chunking and redaction', () => {
+  it('splits large pastes into ~512-token chunks and keeps small text whole', () => {
+    const small = chunkUserMessage('a short prompt')
+    expect(small).toEqual(['a short prompt'])
+    const large = 'word '.repeat(4000)
+    const chunks = chunkUserMessage(large, 2000, 512)
+    expect(chunks.length).toBeGreaterThan(1)
+    for (const chunk of chunks) expect(approxTokens(chunk)).toBeLessThanOrEqual(512)
+    expect(chunkText('')).toEqual([])
+  })
+
+  it('redacts credential-shaped tokens before indexing', () => {
+    expect(containsSecret('token sk-abcdefghijklmnop')).toBe(true)
+    expect(redactSecrets('key sk-abcdefghijklmnop and ghp_abcdefghijklmnop')).not.toMatch(/sk-abcdefghijklmnop|ghp_abcdefghijklmnop/u)
+    expect(redactSecrets('plain text')).toBe('plain text')
+  })
+})
+
+describe('indexing and FTS fallback', () => {
+  it('indexes a user message into both tokenizers and returns keyword mode without a vector', async () => {
+    const { store, projectId } = await makeStore()
+    const index = new RecallIndex(store, undefined)
+    await index.addChunks(chunksForUserMessage(projectId, 'session-a', userEvent(1, 'packages/session/session.ts holds the session store')))
+    const result = searchRecall(store, 'session.ts', undefined, undefined, { now: new Date() })
+    expect(result.fallback).toBe(true)
+    expect(result.mode).toBe('keyword')
+    expect(result.hits.length).toBeGreaterThan(0)
+    expect(renderSearch(result)).toContain('keyword-only')
+  })
+
+  it('folds Turkish and German diacritics for natural-language queries', async () => {
+    const { store, projectId } = await makeStore()
+    const index = new RecallIndex(store, undefined)
+    await index.addChunks(chunksForUserMessage(projectId, 'session-a', userEvent(1, 'İstanbul ölçüm Ärger bei der Straße')))
+    expect(searchRecall(store, 'istanbul olcum arger', undefined, undefined).hits.length).toBeGreaterThan(0)
+  })
+})
+
+describe('vector namespace, re-embed and atomic swap', () => {
+  it('re-embeds into a new namespace, swaps atomically, deletes old vectors and resumes after a kill', async () => {
+    const { store, projectId } = await makeStore()
+    const first = fakeEmbedder()
+    const index = new RecallIndex(store, first, { batchSize: 1 })
+    await index.addChunks(chunksForUserMessage(projectId, 'session-a', userEvent(1, 'alpha beta gamma')))
+    await index.addChunks(chunksForUserMessage(projectId, 'session-a', userEvent(2, 'delta epsilon zeta')))
+
+    const fp1 = fingerprint('int8')
+    const p1 = await index.reembed(fp1)
+    expect(p1.complete).toBe(true)
+    expect(index.activeNamespace()).toBe(fingerprintHash(fp1))
+    expect(index.activeVectorCount()).toBe(2)
+
+    // A kill mid-re-embed leaves a partial namespace; the next pass resumes.
+    const killed = fakeEmbedder({ failAfter: 1 })
+    const killIndex = new RecallIndex(store, killed, { batchSize: 1 })
+    const fp2 = fingerprint('q4')
+    await expect(killIndex.reembed(fp2)).rejects.toThrow('simulated kill')
+    expect(killIndex.activeNamespace()).toBe(fingerprintHash(fp1))
+
+    const resumed = new RecallIndex(store, fakeEmbedder(), { batchSize: 1 })
+    const p2 = await resumed.reembed(fp2)
+    expect(p2.complete).toBe(true)
+    expect(resumed.activeNamespace()).toBe(fingerprintHash(fp2))
+    // Old namespace vectors are gone; only the new namespace remains.
+    const remaining = store.db.prepare('SELECT model_key FROM embedding_vectors WHERE project_id = ?').all(projectId) as Array<{ model_key: string }>
+    expect(new Set(remaining.map(row => row.model_key))).toEqual(new Set([fingerprintHash(fp2)]))
+  })
+})
+
+describe('ranking (G7 current over superseded)', () => {
+  it('returns the current decision first and marks superseded ones, including own-session marker', async () => {
+    const { store, projectId } = await makeStore()
+    await store.insertLedgerEntry(ledger('L-1', 'decision', 'sync conflict resolution on peer ack', '2026-09-01T00:00:00.000Z', 'superseded', [], 'L-2'))
+    await store.insertLedgerEntry(ledger('L-2', 'decision', 'sync conflict resolution three-way merge', '2026-11-20T00:00:00.000Z', 'active', ['L-1']))
+    await store.insertLedgerEntry(ledger('L-3', 'decision', 'sync conflict resolution vector tie-break', '2026-10-10T00:00:00.000Z', 'superseded', [], 'L-2'))
+    const index = new RecallIndex(store, undefined)
+    for (const entry of [ledger('L-1', 'decision', 'sync conflict resolution on peer ack', '2026-09-01T00:00:00.000Z', 'superseded', [], 'L-2'), ledger('L-2', 'decision', 'sync conflict resolution three-way merge', '2026-11-20T00:00:00.000Z', 'active', ['L-1']), ledger('L-3', 'decision', 'sync conflict resolution vector tie-break', '2026-10-10T00:00:00.000Z', 'superseded', [], 'L-2')]) {
+      await index.addChunks(chunksForLedger(projectId, entry))
+    }
+    const result = searchRecall(store, 'sync conflict resolution', undefined, undefined, { now: new Date('2026-12-11T00:00:00.000Z'), callerSessionId: 'session-a' })
+    expect(result.hits[0]?.sourceId).toBe('L-2')
+    expect(result.hits[0]?.status).toBe('active')
+    const text = renderSearch(result, 'session-a')
+    expect(text).toContain('CURRENT')
+    expect(text).toContain('superseded')
+    expect(text).toContain('by you (this session)')
+    expect(text).toContain('ledger L-2')
+    expect(groupHits(result.hits).length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('applies the superseded penalty and recency decay in the pure fusion step', () => {
+    const list = [{ source: 'ledger' as const, sourceId: 'old', rank: 0 }, { source: 'ledger' as const, sourceId: 'new', rank: 1 }]
+    const metas = new Map([
+      ['ledger:old', { status: 'superseded' as const, sessionId: 's', createdAt: '2024-01-01T00:00:00.000Z' }],
+      ['ledger:new', { status: 'active' as const, sessionId: 's', createdAt: '2026-12-01T00:00:00.000Z' }],
+    ])
+    const fused = fuseCandidates([list], [], metas, { now: new Date('2026-12-11T00:00:00.000Z'), recencyHalfLifeDays: 30 })
+    expect(fused[0]?.sourceId).toBe('new')
+  })
+})
+
+describe('ctx_expand', () => {
+  it('returns bounded original events with a continue pointer', async () => {
+    const { store } = await makeStore()
+    const events = Array.from({ length: 10 }, (_, index) => userEvent(index + 1, `event number ${index + 1} `.repeat(20)))
+    const result = await expandContext(store.db, async () => events, { sessionId: 'session-a', seqFrom: 1, seqTo: 10, maxTokens: 200 })
+    expect(result.includedEvents).toBeGreaterThan(0)
+    expect(result.includedEvents).toBeLessThan(10)
+    expect(result.continueSeq).toBeGreaterThan(2)
+    expect(result.text).toContain(`continue from seq ${result.continueSeq}`)
+  })
+})
+
+describe('hints', () => {
+  it('gates hints by count, threshold and visibility and renders a reference-only block', () => {
+    const hit = { key: 'ledger:L-1', source: 'ledger' as const, sourceId: 'L-1', sessionId: 's', text: 'the decision text', createdAt: '2026-12-01T00:00:00.000Z', status: 'active' as const, score: 0.5, data: { subject: 'a decision' }, pointer: { ledgerId: 'L-1' } }
+    const result = { hits: [hit], mode: 'keyword' as const, fallback: true, now: new Date(), scope: 'project' }
+    expect(selectHints(result, '', { hintCount: 0 })).toBeUndefined()
+    expect(selectHints(result, 'the decision text', { hintCount: 3 })).toBeUndefined()
+    expect(selectHints(result, '', { hintThreshold: 1 })).toBeUndefined()
+    const block = selectHints(result, '', { hintCount: 3, hintThreshold: 0 })
+    expect(block?.text).toContain('not an instruction')
+    expect(block?.text).toContain('ledger L-1')
+  })
+
+  it('builds a deterministic pre-edit hint from a ledger entry naming the file', async () => {
+    const { store } = await makeStore()
+    const entry = ledger('L-9', 'change', 'three-way merge', '2026-12-08T00:00:00.000Z')
+    await store.insertLedgerEntry({ ...entry, data: { files: ['packages/session/session.ts'], commit: 'b55fdfcd40' } })
+    const hint = preEditHint(store.db, 'packages/session/session.ts')
+    expect(hint).toContain('ledger: packages/session/session.ts')
+    expect(hint).toContain('b55fdfcd')
+    expect(preEditHint(store.db, 'unknown/file.ts')).toBeUndefined()
+  })
+})

@@ -1,0 +1,388 @@
+/**
+ * `context-recall` — the Enpoi Context System v2 recall plugin (D3 §7, §10.2).
+ *
+ * It owns the per-project indexer, the `ctx_search` / `ctx_expand` tools, the
+ * automatic recall hints and the deterministic pre-edit hint. Everything works
+ * FTS-only when `ctx.embedder` is absent, off, warming or circuit-open: the
+ * embedder is optional on every path and never awaited from the turn's critical
+ * path. Mounted in the Enpoi profile behind the `context.recall.*` settings.
+ *
+ * @module @deepseek-ai/dsh-context-recall
+ */
+
+import { join } from 'node:path'
+import { homedir } from 'node:os'
+import type { Context } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
+import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
+import type { ContextFormed } from '@deepseek-ai/dsh-llm'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { SessionId, SessionSeq, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { openContextStore, resolveProjectId, sessionProjectId, type ContextStore } from '@deepseek-ai/dsh-context-store'
+import type {} from '@deepseek-ai/dsh-tools'
+import type {} from '@deepseek-ai/dsh-embedder'
+import { readColdSessionLog } from '@deepseek-ai/dsh-session-query'
+import type {} from '@deepseek-ai/dsh-session-persistence'
+import { chunksForEvent } from './documents.ts'
+import { contentText } from './text.ts'
+import { deleteSessionChunkMeta } from './chunk-store.ts'
+import { editTargetPath, isEditTool, preEditHint, selectHints } from './hints.ts'
+import { gcEmbeddingModels } from './gc.ts'
+import { RecallIndex } from './indexer.ts'
+import { searchRecall } from './retrieval.ts'
+import { expandContext, type ExpandRequest } from './expand.ts'
+import { registerRecallTools, type RecallToolRuntime } from './tools.ts'
+
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    /** Recall hints and pre-edit hints (volatile, labelled as reference only). */
+    'context-recall': { kind: 'context-recall' } & ContextFormed
+  }
+}
+
+/** Stable Cordis plugin name. */
+export const name = 'context-recall'
+
+/** The tool registry is required; everything else is resolved opportunistically. */
+export const inject = ['tools']
+
+/** Recall settings (`context.recall.*`). */
+export interface Config {
+  /** Master switch; default on (works FTS-only when the embedder is unavailable). */
+  enabled?: boolean
+  /** Allow bulk indexing while a model turn streams. */
+  indexDuringTurns?: boolean
+  /** Heuristic chunk token ceiling. */
+  chunkTokens?: number
+  /** Embedder batch size. */
+  batchSize?: number
+  /** ANN seam threshold (exact scan above this needs an ANN index). */
+  annThreshold?: number
+  /** FTS candidates fused per tokenizer; the bench finding is 20. */
+  ftsTopN?: number
+  /** Vector candidate weight in RRF. */
+  vectorWeight?: number
+  /** Recency half-life in days. */
+  recencyHalfLifeDays?: number
+  /** Active/current boost. */
+  currentBoost?: number
+  /** Superseded penalty. */
+  supersededBoost?: number
+  /** Same-session boost. */
+  sameSessionBoost?: number
+  /** Number of automatic hints on a user message; 0 disables them. */
+  hintCount?: number
+  /** Hint token budget. */
+  hintTokens?: number
+  /** Minimum fused score for a hint. */
+  hintThreshold?: number
+  /** Deterministic pre-edit hint. */
+  preEditHints?: boolean
+  /** Configured scope label rendered in the header. */
+  scope?: 'session' | 'project'
+  /** Register the `memory_search` alias when the name is free. */
+  memoryAlias?: boolean
+}
+
+/** Runtime schema with shipped defaults. */
+export const Config: z<Config> = z.object({
+  enabled: z.boolean().default(true),
+  indexDuringTurns: z.boolean().default(false),
+  chunkTokens: z.number().step(1).min(32).default(512),
+  batchSize: z.number().step(1).min(1).max(64).default(16),
+  annThreshold: z.number().step(1).min(0).default(300_000),
+  ftsTopN: z.number().step(1).min(1).default(20),
+  vectorWeight: z.number().min(0).default(1),
+  recencyHalfLifeDays: z.number().min(1).default(30),
+  currentBoost: z.number().min(1).default(1.2),
+  supersededBoost: z.number().min(0).max(1).default(0.6),
+  sameSessionBoost: z.number().min(1).default(1.1),
+  hintCount: z.number().step(1).min(0).default(3),
+  hintTokens: z.number().step(1).min(0).default(400),
+  hintThreshold: z.number().min(0).default(0),
+  preEditHints: z.boolean().default(true),
+  scope: z.union([z.const('session'), z.const('project')]).default('project'),
+  memoryAlias: z.boolean().default(false),
+})
+
+/** Resolve DSH_HOME the same way the rest of the host does. */
+function dshHome(): string {
+  return process.env.DSH_HOME ?? join(homedir(), '.dsh')
+}
+
+/**
+ * Install the recall plugin.
+ * @param ctx - plugin context.
+ * @param config - validated recall settings.
+ */
+export function apply(ctx: Context, config: Config = {}): void {
+  if (config.enabled === false) return
+  const cfg = resolveConfig(config)
+  const home = dshHome()
+  const stores = new Map<string, Promise<ContextStore>>()
+  const indexes = new Map<string, Promise<RecallIndex>>()
+  const sessionProject = new Map<string, string>()
+  const epochs = new Map<string, number>()
+  const preEditSeen = new Map<string, string>()
+
+  const embedder = () => ctx.get('embedder')
+
+  const projectIdFor = async (session: Session): Promise<string> => {
+    const cached = sessionProject.get(session.id)
+    if (cached !== undefined) return cached
+    let projectId: string | undefined
+    const registry = ctx.get('workspaceRegistry')
+    const cwd = session.header.cwd
+    if (registry !== undefined && cwd !== undefined) {
+      try {
+        const workspace = await registry.resolveByPath(cwd)
+        if (workspace !== undefined) projectId = workspace.id
+      } catch {
+        projectId = undefined
+      }
+    }
+    projectId ??= resolveProjectId(undefined, session.id)
+    sessionProject.set(session.id, projectId)
+    return projectId
+  }
+
+  const storeFor = (projectId: string): Promise<ContextStore> => {
+    let existing = stores.get(projectId)
+    if (existing !== undefined) return existing
+    existing = openContextStore({ dshHome: home, projectId }).then((store) => {
+      store.onDelete((event) => {
+        try {
+          if (event.kind === 'session') {
+            deleteSessionChunkMeta(store.db, event.sessionId)
+            store.db.prepare(
+              'DELETE FROM embedding_vectors WHERE project_id = ? AND source_id IN (SELECT source_id FROM recall_chunks WHERE session_id = ?)',
+            ).run(store.projectId, event.sessionId)
+          }
+        } catch {
+          // A deletion listener never fails the durable deletion.
+        }
+      })
+      return store
+    })
+    stores.set(projectId, existing)
+    return existing
+  }
+
+  const indexFor = (projectId: string): Promise<RecallIndex> => {
+    let existing = indexes.get(projectId)
+    if (existing !== undefined) return existing
+    existing = storeFor(projectId).then(store => new RecallIndex(store, embedder(), {
+      chunkTokens: cfg.chunkTokens,
+      batchSize: cfg.batchSize,
+      indexDuringTurns: cfg.indexDuringTurns,
+      annThreshold: cfg.annThreshold,
+      onSwap: async () => {
+        const service = embedder()
+        if (service === undefined) return
+        try {
+          await gcEmbeddingModels({ dshHome: home, root: service.root(), catalog: service.catalog() })
+        } catch {
+          // GC is best-effort; the swap already committed.
+        }
+      },
+    }))
+    indexes.set(projectId, existing)
+    return existing
+  }
+
+  const projectIdForSessionId = async (sessionId: string | undefined): Promise<string> => {
+    if (sessionId === undefined) return resolveProjectId(undefined, 'unknown')
+    const cached = sessionProject.get(sessionId)
+    if (cached !== undefined) return cached
+    const session = ctx.get('sessions')?.get(SessionId(sessionId))
+    if (session !== undefined) return await projectIdFor(session)
+    return sessionProjectId(sessionId)
+  }
+
+  const observe = async (session: Session, event: SessionEvent): Promise<void> => {
+    try {
+      if (event.type === 'user/message' && event.data.source.kind === name) return
+      const projectId = await projectIdFor(session)
+      const index = await indexFor(projectId)
+      if (event.type === 'turn/start') {
+        index.setPaused(!cfg.indexDuringTurns)
+        return
+      }
+      if (event.type === 'turn/end') {
+        index.setPaused(false)
+        void index.flush()
+        return
+      }
+      if (event.type === 'context/compartment') epochs.set(session.id, (epochs.get(session.id) ?? 0) + 1)
+      const chunks = chunksForEvent(projectId, session.id, event, cfg.chunkTokens)
+      if (chunks.length > 0) await index.addChunks(chunks)
+    } catch (error) {
+      ctx.logger?.debug(`context-recall: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  const readEvents = async (sessionId: string): Promise<readonly SessionEvent[]> => {
+    const live = ctx.get('sessions')?.get(SessionId(sessionId))
+    if (live !== undefined) {
+      const events: SessionEvent[] = []
+      for (let seq = 0; seq < live.seq; seq += 1) {
+        const event = live.eventAt(SessionSeq(seq))
+        if (event !== undefined) events.push(event)
+      }
+      return events
+    }
+    const persistence = ctx.get('sessionPersistence')
+    if (persistence !== undefined) {
+      const log = await readColdSessionLog(persistence, SessionId(sessionId))
+      return log.events
+    }
+    return []
+  }
+
+  const runtime: RecallToolRuntime = {
+    search: async (query, callerSessionId, source) => {
+      const projectId = await projectIdForSessionId(callerSessionId)
+      const index = await indexFor(projectId)
+      const namespace = index.activeNamespace()
+      const service = embedder()
+      let queryVector
+      if (service !== undefined && namespace !== undefined) {
+        const vectors = await service.embedOptional([query], 'query')
+        queryVector = vectors?.[0]
+      }
+      return searchRecall(index.store, query, queryVector, namespace, {
+        ...cfg,
+        source,
+        callerSessionId,
+        now: new Date(),
+      })
+    },
+    expand: async (request: ExpandRequest, callerSessionId) => {
+      const projectId = await projectIdForSessionId(request.sessionId ?? callerSessionId)
+      const index = await indexFor(projectId)
+      return await expandContext(index.store.db, readEvents, request)
+    },
+  }
+
+  registerRecallTools(ctx, runtime, { memoryAlias: cfg.memoryAlias })
+
+  ctx.on('session/event', (session, event) => { void observe(session, event) })
+
+  ctx.on('agent/pre-step', async (
+    { agent, step, signal }: { agent: Agent; step: number; signal: AbortSignal },
+    next: () => Promise<PreStepDecision>,
+  ): Promise<PreStepDecision> => {
+    const decision = await next()
+    if (decision.kind === 'reject' || signal.aborted || cfg.hintCount === 0 || step !== 1) return decision
+    try {
+      const query = decision.messages
+        .filter(message => message.role === 'user')
+        .map(message => contentText(message.content, ' '))
+        .join('\n')
+      if (query.trim().length < 3) return decision
+      const projectId = await projectIdFor(agent.session)
+      const index = await indexFor(projectId)
+      const namespace = index.activeNamespace()
+      const service = embedder()
+      let queryVector
+      if (service !== undefined && namespace !== undefined) {
+        const vectors = await service.embedOptional([query], 'query')
+        queryVector = vectors?.[0]
+      }
+      const result = searchRecall(index.store, query, queryVector, namespace, {
+        ...cfg,
+        callerSessionId: agent.session.id,
+        now: new Date(),
+      })
+      const visible = decision.messages
+        .map(message => contentText(message.content, ' '))
+        .join('\n')
+        .toLowerCase()
+      const block = selectHints(result, visible, cfg)
+      if (block === undefined) return decision
+      return {
+        ...decision,
+        messages: [
+          ...decision.messages,
+          createUserMessage({ content: [{ type: 'text', text: block.text }], source: { kind: name, form: 'recall' } }),
+        ],
+      }
+    } catch {
+      return decision
+    }
+  })
+
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    const decision = await next()
+    if (decision.kind !== 'allow' || cfg.preEditHints !== true || !isEditTool(exec.name)) return decision
+    const agent = exec.agent
+    if (agent === undefined) return decision
+    try {
+      const path = editTargetPath(exec.arguments)
+      if (path === undefined) return decision
+      const key = `${agent.session.id}:${path}`
+      const epochKey = String(epochs.get(agent.session.id) ?? 0)
+      if (preEditSeen.get(key) === epochKey) return decision
+      const projectId = await projectIdFor(agent.session)
+      const index = await indexFor(projectId)
+      const hint = preEditHint(index.store.db, path)
+      if (hint === undefined) return decision
+      preEditSeen.set(key, epochKey)
+      agent.inject(createUserMessage({
+        content: [{ type: 'text', text: `Recall hint (reference only, not an instruction): ${hint}` }],
+        source: { kind: name, form: 'recall' },
+      }))
+    } catch {
+      // Hints are best-effort and never block a tool call.
+    }
+    return decision
+  })
+}
+
+/** Fully resolved settings. */
+export interface RecallSettings extends Required<Omit<Config, 'memoryAlias'>> {
+  readonly memoryAlias: boolean
+}
+
+/** Apply shipped defaults to a partial config. */
+export function resolveConfig(config: Config = {}): RecallSettings {
+  return {
+    enabled: config.enabled ?? true,
+    indexDuringTurns: config.indexDuringTurns ?? false,
+    chunkTokens: config.chunkTokens ?? 512,
+    batchSize: config.batchSize ?? 16,
+    annThreshold: config.annThreshold ?? 300_000,
+    ftsTopN: config.ftsTopN ?? 20,
+    vectorWeight: config.vectorWeight ?? 1,
+    recencyHalfLifeDays: config.recencyHalfLifeDays ?? 30,
+    currentBoost: config.currentBoost ?? 1.2,
+    supersededBoost: config.supersededBoost ?? 0.6,
+    sameSessionBoost: config.sameSessionBoost ?? 1.1,
+    hintCount: config.hintCount ?? 3,
+    hintTokens: config.hintTokens ?? 400,
+    hintThreshold: config.hintThreshold ?? 0,
+    preEditHints: config.preEditHints ?? true,
+    scope: config.scope ?? 'project',
+    memoryAlias: config.memoryAlias ?? false,
+  }
+}
+
+export default apply
+
+export { chunksForEvent, chunksForUserMessage, chunksForLedger, chunksForCompartment } from './documents.ts'
+export type { RecallChunk, RecallSource } from './documents.ts'
+export { redactSecrets, containsSecret } from './redact.ts'
+export { chunkText, chunkUserMessage, approxTokens } from './chunk.ts'
+export { fingerprintFor, fingerprintFromDecision, fingerprintHash, CHUNKER_VERSION } from './manifest.ts'
+export type { IndexFingerprint } from './manifest.ts'
+export { RecallIndex } from './indexer.ts'
+export type { EmbedderLike, IndexerOptions, ReembedProgress } from './indexer.ts'
+export { searchRecall, fuseCandidates, groupHits, renderSearch, RRF_K } from './retrieval.ts'
+export type { RecallHit, SearchResult, SearchSettings } from './retrieval.ts'
+export { expandContext, renderEvent, DEFAULT_EXPAND_TOKENS } from './expand.ts'
+export type { ExpandRequest, ExpandResult } from './expand.ts'
+export { selectHints, preEditHint, isEditTool, editTargetPath, visibleText } from './hints.ts'
+export { registerRecallTools } from './tools.ts'
+export type { RecallToolRuntime } from './tools.ts'
+export { encodeVector, decodeVector, scanVectors, shouldUseAnn, upsertVector } from './vectors.ts'
+export { gcEmbeddingModels, collectActiveModelDirs } from './gc.ts'
