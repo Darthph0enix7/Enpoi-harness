@@ -54,7 +54,7 @@ export interface Config {
   mirror?: string | null
   /** Batch size sent to the sidecar (the spec caps it at 16). */
   batchSize?: number
-  /** ONNX CPU memory arena; measured in the T4 bench. */
+  /** ONNX CPU memory arena; disabled by default (W47 bulk throughput). */
   arena?: boolean
   /** Download a missing model on first use (install never downloads). */
   download?: boolean
@@ -124,7 +124,7 @@ export class EmbedderService extends Service {
     indexDuringTurns: z.boolean().default(false),
     mirror: z.union([z.string(), z.const(null)]).default(null),
     batchSize: z.number().step(1).min(1).max(16).default(16),
-    arena: z.boolean().default(true),
+    arena: z.boolean().default(false),
     download: z.boolean().default(true),
     models: z.dict(z.any()).default({}),
     tierPolicy: z.any(),
@@ -132,6 +132,7 @@ export class EmbedderService extends Service {
   })
 
   private readonly settings: EmbedderSettings
+  private readonly modelReferenceProviders: Array<() => Promise<ReadonlySet<string>>> = []
   private supervisor: SidecarSupervisor | undefined
   private preparationPromise: Promise<EmbedderPreparation> | undefined
   private prepared: EmbedderPreparation | undefined
@@ -152,7 +153,7 @@ export class EmbedderService extends Service {
       indexDuringTurns: config.indexDuringTurns ?? false,
       mirror: config.mirror ?? null,
       batchSize: Math.min(16, Math.max(1, Math.floor(config.batchSize ?? 16))),
-      arena: config.arena ?? true,
+      arena: config.arena ?? false,
       download: config.download ?? true,
       models: config.models ?? {},
       tierPolicy: config.tierPolicy,
@@ -167,6 +168,20 @@ export class EmbedderService extends Service {
    */
   catalog(): ModelManifest[] {
     return mergeCatalog(SHIPPED_MODELS, this.settings.models)
+  }
+
+  /**
+   * Add an external keep-set provider (for example the union of project index
+   * manifests) consulted before a GC pass deletes a model directory.
+   * @param provider - async set of model directory names that must survive.
+   * @returns a disposer.
+   */
+  addModelReference(provider: () => Promise<ReadonlySet<string>>): () => void {
+    this.modelReferenceProviders.push(provider)
+    return () => {
+      const index = this.modelReferenceProviders.indexOf(provider)
+      if (index >= 0) this.modelReferenceProviders.splice(index, 1)
+    }
   }
 
   /**
@@ -222,6 +237,13 @@ export class EmbedderService extends Service {
         mirror: this.settings.mirror,
       })
       const keep = new Set(prepared.catalog.flatMap(model => model.artifacts.map(artifact => modelDirectoryName(model, artifact))))
+      for (const provider of this.modelReferenceProviders) {
+        try {
+          for (const dir of await provider()) keep.add(dir)
+        } catch {
+          // A failing provider must not make GC more aggressive; keep catalog entries.
+        }
+      }
       await gcModels(this.root(), keep)
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error)

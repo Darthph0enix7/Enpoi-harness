@@ -12,7 +12,7 @@ export function resolveArtifact(model, cacheRoot) {
   return { dir, artifact };
 }
 
-export async function loadModel(model, { cacheRoot, threads }) {
+export async function loadModel(model, { cacheRoot, threads, arena = true }) {
   const { dir, artifact } = resolveArtifact(model, cacheRoot);
   env.allowRemoteModels = false;
   env.allowLocalModels = true;
@@ -24,6 +24,8 @@ export async function loadModel(model, { cacheRoot, threads }) {
     interOpNumThreads: 1,
     graphOptimizationLevel: 'all',
     logSeverityLevel: 3,
+    enableCpuMemArena: arena,
+    enableMemPattern: arena,
   });
   const coldLoadMs = performance.now() - t0;
   return { tokenizer, session, coldLoadMs, dir, artifact };
