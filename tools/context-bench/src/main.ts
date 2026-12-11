@@ -34,7 +34,7 @@ function usage(): never {
   process.stderr.write(
     'Usage: pnpm bench:context --corpus <dir> --report <out.md|out.json> '
     + '[--sessions <root>] [--build-corpus] [--limit N] '
-    + '[--engine legacy|v2-digest] [--window N]\n',
+    + '[--engine legacy|v2|v2-digest] [--window N]\n',
   )
   process.exit(2)
 }
@@ -80,7 +80,7 @@ function main(): void {
   }
 
   const engine = values.engine ?? 'legacy'
-  if (engine !== 'legacy' && engine !== 'v2-digest') usage()
+  if (engine !== 'legacy' && engine !== 'v2' && engine !== 'v2-digest') usage()
   const forcedWindow = values.window === undefined ? undefined : Number(values.window)
   if (forcedWindow !== undefined && (!Number.isInteger(forcedWindow) || forcedWindow <= 0)) usage()
 
@@ -94,7 +94,7 @@ function main(): void {
       const requests = replayRequests(streamSessionEvents(path))
       const cache = simulateCache(requests)
       const curve = requests.map(request => request.tokens)
-      const digest = engine === 'v2-digest'
+      const digest = engine === 'v2' || engine === 'v2-digest'
         ? digestResult(path, forcedWindow)
         : undefined
       sessions.push({
@@ -143,12 +143,21 @@ function main(): void {
   }
   const digestSessions = sessions.filter(session => session.digest !== undefined)
   const digestCurve = digestSessions.flatMap(session => session.digest!.workingSetCurve)
+  const digestRequestCount = digestSessions.reduce((total, session) => total + session.digest!.workingSetCurve.length, 0)
+  const digestWithinSoft = digestSessions.reduce(
+    (total, session) => total + Math.round(session.digest!.withinSoft * session.digest!.workingSetCurve.length),
+    0,
+  )
   const digestAggregate = digestSessions.length === 0
     ? undefined
     : {
         window: forcedWindow ?? digestSessions[0]!.digest!.window,
+        soft: digestSessions[0]!.digest!.soft,
         digestCount: digestSessions.reduce((total, session) => total + session.digest!.digestCount, 0),
         digestedTurns: digestSessions.reduce((total, session) => total + session.digest!.digestedTurns, 0),
+        stubBatches: digestSessions.reduce((total, session) => total + session.digest!.stubBatches, 0),
+        stubbedResults: digestSessions.reduce((total, session) => total + session.digest!.stubbedResults, 0),
+        withinSoft: digestRequestCount === 0 ? 0 : digestWithinSoft / digestRequestCount,
         workingSet: workingSetStats(digestCurve),
         cacheShare: (() => {
           const shared = digestSessions.reduce((total, session) => total + session.digest!.cache.sharedTokens, 0)
@@ -181,8 +190,10 @@ function main(): void {
   const share = (report.aggregate.cache.share * 100).toFixed(1)
   const digestNote = digestAggregate === undefined
     ? ''
-    : `, v2 digest: ${String(digestAggregate.digestCount)} batches / `
+    : `, v2: ${String(digestAggregate.digestCount)} digest batches / `
       + `${String(digestAggregate.digestedTurns)} turns, `
+      + `${String(digestAggregate.stubBatches)} stub batches / ${String(digestAggregate.stubbedResults)} results, `
+      + `${(digestAggregate.withinSoft * 100).toFixed(1)}% <= soft, `
       + `${(digestAggregate.cacheShare * 100).toFixed(1)}% cache`
   process.stderr.write(
     `context-bench: ${sessions.length} sessions, ${report.aggregate.requests} requests, `
@@ -194,10 +205,19 @@ function main(): void {
 function digestResult(path: string, window: number | undefined) {
   const replay = replayDigest(streamSessionEvents(path), window === undefined ? {} : { window })
   const cache = simulateCache(replay.requests)
+  const withinSoft = replay.curve.length === 0
+    ? 0
+    : replay.curve.filter(tokens => tokens <= replay.soft).length / replay.curve.length
   return {
     window: replay.window,
+    soft: replay.soft,
+    hard: replay.hard,
     digestCount: replay.digestCount,
     digestedTurns: replay.digestedTurns,
+    stubBatches: replay.stubBatches,
+    stubbedResults: replay.stubbedResults,
+    stubTokens: replay.stubTokens,
+    withinSoft,
     workingSet: workingSetStats(replay.curve),
     workingSetCurve: replay.curve,
     cache,

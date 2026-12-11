@@ -80,14 +80,26 @@ export interface CacheBreak {
 export interface DigestBenchResult {
   /** Window used for the resolved budget. */
   window: number
+  /** Resolved soft limit for the window. */
+  soft: number
+  /** Resolved hard limit for the window. */
+  hard: number
   /** Digest batches applied. */
   digestCount: number
   /** Turns folded into a digest. */
   digestedTurns: number
-  /** Working-set summary for the digest replay. */
+  /** L5 stub batches applied. */
+  stubBatches: number
+  /** Distinct tool results replaced by an L5 stub. */
+  stubbedResults: number
+  /** Raw tokens replaced by L5 stubs. */
+  stubTokens: number
+  /** Requests whose working set is at or below the soft limit. */
+  withinSoft: number
+  /** Working-set summary for the v2 replay. */
   workingSet: WorkingSetStats
   workingSetCurve: number[]
-  /** Simulated cache share for the digest replay. */
+  /** Simulated cache share for the v2 replay. */
   cache: {
     sharedTokens: number
     requestTokens: number
@@ -140,8 +152,12 @@ export interface CorpusBenchReport {
     }
     digest?: {
       window: number
+      soft: number
       digestCount: number
       digestedTurns: number
+      stubBatches: number
+      stubbedResults: number
+      withinSoft: number
       workingSet: WorkingSetStats
       cacheShare: number
     }

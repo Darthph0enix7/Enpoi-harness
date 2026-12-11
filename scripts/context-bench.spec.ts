@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import {
   buildCorpus,
   loadCorpusManifest,
@@ -18,6 +18,8 @@ import {
   simulateCache,
 } from '../tools/context-bench/src/cache.ts'
 import type { ReplayRequest } from '../tools/context-bench/src/types.ts'
+import { replayRequests } from '../tools/context-bench/src/replay.ts'
+import { replayDigest } from '../tools/context-bench/src/digest-replay.ts'
 import { SessionId } from '@deepseek-ai/dsh-session'
 
 function sessionFile(id: string, events: object[]): string {
@@ -134,5 +136,105 @@ describe('context bench cache simulator', () => {
     const current = request(1, ['system', 'tools-b', 'm1'])
     const facts = attributionFacts(previous, current, [{ type: 'tool/result' }])
     expect(attributeBreak(facts)).toBe('tool schema change')
+  })
+})
+
+describe('context bench v2 replay', () => {
+  function evt(type: string, seq: number, data: unknown, surfaceOp?: unknown): object {
+    return {
+      type,
+      seq,
+      time: seq,
+      ...surfaceOp === undefined ? {} : { surfaceOp },
+      data,
+    }
+  }
+
+  function checkpoint(seq: number, start: number, end: number, text: string): object {
+    return evt('user/message', seq, createUserMessage({
+      content: [{ type: 'text', text }],
+      source: { kind: 'enpoi-keeper' },
+    }), { op: 'replace', startSeq: start, endSeq: end })
+  }
+
+  /**
+   * A finished turn that is later compacted (Keeper checkpoint) and digested,
+   * then a second checkpoint rewrites the K node. The old simulator spliced the
+   * whole turn — including the live K node — and the next replace crashed.
+   */
+  it('keeps a live keeper node so a later checkpoint replace resolves after a digest', () => {
+    const big = 'x'.repeat(4_000)
+    const events: object[] = [
+      evt('turn/start', 1, { turn: 1 }),
+      evt('user/message', 2, createUserMessage({ content: [{ type: 'text', text: 'start' }], source: { kind: 'user' } }), 'append'),
+    ]
+    let seq = 3
+    for (let index = 0; index < 12; index += 1) {
+      events.push(evt('tool/result', seq, {
+        turn: 1,
+        step: 1,
+        message: createToolResultMessage({
+          callId: ToolCallId(`call-${String(index)}`),
+          content: [{ type: 'text', text: `${String(index)}:${big}` }],
+          isError: false,
+        }),
+      }, 'append'))
+      seq += 1
+    }
+    events.push(checkpoint(seq, 2, 2, 'first checkpoint'))
+    const keeperSeq = seq
+    seq += 1
+    events.push(evt('turn/end', seq, { turn: 1, reason: { kind: 'completed' } }))
+    seq += 1
+    events.push(evt('turn/start', seq, { turn: 2 }))
+    seq += 1
+    events.push(evt('user/message', seq, createUserMessage({ content: [{ type: 'text', text: 'next' }], source: { kind: 'user' } }), 'append'))
+    seq += 1
+    events.push(evt('assistant/message', seq, {
+      turn: 2,
+      step: 1,
+      message: createAssistantMessage({ content: [{ type: 'text', text: 'ok' }], source: { provider: 'p', model: 'm' } }),
+    }, 'append'))
+    seq += 1
+    events.push(evt('turn/end', seq, { turn: 2, reason: { kind: 'completed' } }))
+    seq += 1
+    events.push(evt('turn/start', seq, { turn: 3 }))
+    seq += 1
+    events.push(checkpoint(seq, keeperSeq, keeperSeq, 'second checkpoint'))
+    seq += 1
+    events.push(evt('assistant/message', seq, {
+      turn: 3,
+      step: 1,
+      message: createAssistantMessage({ content: [{ type: 'text', text: 'after' }], source: { provider: 'p', model: 'm' } }),
+    }, 'append'))
+    seq += 1
+    events.push(evt('turn/end', seq, { turn: 3, reason: { kind: 'completed' } }))
+
+    const replay = replayDigest(events as never, { window: 32_768 })
+    expect(replay.requests).toHaveLength(2)
+    expect(replay.digestedTurns).toBeGreaterThan(0)
+    const last = replay.requests.at(-1)!
+    const rendered = last.parts.map(part => part.key).join('\n')
+    expect(rendered).toContain('second checkpoint')
+    expect(rendered).not.toContain('first checkpoint')
+  })
+
+  it('legacy replay applies revert/branch restoration', () => {
+    const a = createUserMessage({ content: [{ type: 'text', text: 'a' }], source: { kind: 'user' } })
+    const b = createUserMessage({ content: [{ type: 'text', text: 'b' }], source: { kind: 'user' } })
+    const events: object[] = [
+      evt('user/message', 1, a, 'append'),
+      evt('user/message', 2, b, { op: 'replace', startSeq: 1, endSeq: 1 }),
+      evt('revert/branch', 3, { startSeq: 2, endSeq: 2, shadowedSeqs: [2], restoredSeqs: [1] }),
+      evt('assistant/message', 4, {
+        turn: 1,
+        step: 1,
+        message: createAssistantMessage({ content: [{ type: 'text', text: 'ok' }], source: { provider: 'p', model: 'm' } }),
+      }, 'append'),
+    ]
+    const requests = replayRequests(events as never)
+    const keys = requests[0]!.parts.map(part => part.key).join('\n')
+    expect(keys).toContain(JSON.stringify(a.content))
+    expect(keys).not.toContain(JSON.stringify(b.content))
   })
 })

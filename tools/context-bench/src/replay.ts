@@ -75,7 +75,11 @@ function nodePart(seq: number, message: Message | null): ActiveNode {
 }
 
 /** Apply one surface replacement positionally; return the replacement insert index. */
-function replaceRange(nodes: ActiveNode[], event: SessionEvent): number | undefined {
+function replaceRange(
+  nodes: ActiveNode[],
+  event: SessionEvent,
+  shadowed: Map<number, ActiveNode>,
+): number | undefined {
   const op = event.surfaceOp
   if (op === undefined || op === 'append') return undefined
   const start = nodes.findIndex(node => node.seq === op.startSeq)
@@ -83,8 +87,42 @@ function replaceRange(nodes: ActiveNode[], event: SessionEvent): number | undefi
   if (start === -1 || end === -1 || start > end) {
     throw new Error(`surface replace targets a missing range at seq ${event.seq}`)
   }
-  nodes.splice(start, end - start + 1)
+  const removed = nodes.splice(start, end - start + 1)
+  for (const node of removed) shadowed.set(node.seq, node)
   return start
+}
+
+/**
+ * Apply a `revert/branch` switch: shadow the named current span and re-activate
+ * the previously shadowed events it lists. A streaming fold keeps removed nodes
+ * in `shadowed`, which is what a branch restores by identity.
+ */
+function branchRange(
+  nodes: ActiveNode[],
+  event: SessionEvent,
+  shadowed: Map<number, ActiveNode>,
+): void {
+  const data = event.data as {
+    startSeq?: number
+    endSeq?: number
+    restoredSeqs?: number[]
+  }
+  const start = nodes.findIndex(node => node.seq === data.startSeq)
+  const end = nodes.findIndex(node => node.seq === data.endSeq)
+  if (start === -1 || end === -1 || start > end) {
+    throw new Error(`revert/branch targets a missing range at seq ${event.seq}`)
+  }
+  const removed = nodes.splice(start, end - start + 1)
+  for (const node of removed) shadowed.set(node.seq, node)
+  const restored: ActiveNode[] = []
+  for (const seq of data.restoredSeqs ?? []) {
+    const node = shadowed.get(seq)
+    if (node === undefined) {
+      throw new Error(`revert/branch restores seq ${seq} which is not a known shadowed node`)
+    }
+    restored.push(node)
+  }
+  nodes.splice(start, 0, ...restored)
 }
 
 /** One compact event descriptor for between-request attribution. */
@@ -99,6 +137,7 @@ function summaryOf(event: SessionEvent): EventSummary {
 /** Replay every completed request from a streaming session event source. */
 export function replayRequests(events: Iterable<SessionEvent>): ReplayRequest[] {
   const nodes: ActiveNode[] = []
+  const shadowed = new Map<number, ActiveNode>()
   const requests: ReplayRequest[] = []
   let header: HeaderState | undefined
   let pending: EventSummary[] = []
@@ -140,8 +179,14 @@ export function replayRequests(events: Iterable<SessionEvent>): ReplayRequest[] 
       pending = []
     }
 
+    if (event.type === 'revert/branch') {
+      branchRange(nodes, event, shadowed)
+      pending.push(summaryOf(event))
+      continue
+    }
+
     if (isSurfaceEvent(event)) {
-      const insertAt = replaceRange(nodes, event)
+      const insertAt = replaceRange(nodes, event, shadowed)
       const message = deriveEventMessage(event)
       const node = nodePart(event.seq, message)
       if (insertAt === undefined) nodes.push(node)
