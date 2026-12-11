@@ -98,7 +98,7 @@ const report = {
     generatedAt: new Date().toISOString(),
     profile,
     node: process.version,
-    arch,
+    arch: arch(),
     cpu: cpus()[0]?.model,
     cores: cpus().length,
     totalMemMB: Math.round(totalmem() / 1024 / 1024),
