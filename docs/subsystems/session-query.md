@@ -387,6 +387,14 @@ Host embedding service, registered as `ctx.embedder`.
 catalog(): ModelManifest[]
 
 /**
+ * Add an external keep-set provider (for example the union of project index
+ * manifests) consulted before a GC pass deletes a model directory.
+ * @param provider - async set of model directory names that must survive.
+ * @returns a disposer.
+ */
+addModelReference(provider: () => Promise<ReadonlySet<string>>): () => void
+
+/**
  * Root directory holding model version directories.
  * @returns the absolute embeddings root.
  */

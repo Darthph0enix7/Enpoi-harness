@@ -34,7 +34,8 @@ The shipped group catalog is data (`packages/enpoi-tool-groups/src/catalog.ts:86
 | `workflow` | static | ralph, workflow |
 | `reporting` | static | fast_report |
 | `whiteboard` (Board) | static | board_read, board_write |
-| `memory` | static | memory_confirm, memory_rescind, memory_save, memory_search |
+| `context` (Context) | static | ctx_search, ctx_expand |
+| `memory` | static | memory_confirm, memory_rescind, memory_save, memory_search (delegates to `ctx_search source=memory` when the recall plugin is mounted) |
 | `recall` | static | session_event_read, session_event_search, session_search |
 | `peer` | on-demand | peer_status, peer_sessions, peer_find, peer_create, peer_models, peer_switch_model, peer_ask, peer_asks, peer_answer, peer_cancel |
 | `debug` | on-demand | diagnostics_report, session_debug, session_event_trace, session_trace, peer_debug |

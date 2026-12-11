@@ -1170,7 +1170,7 @@ export interface ToolResultPruneConfig {
 ## `@deepseek-ai/dsh-context-recall`
 
 - `inject`: `tools`
-- `source`: [`packages/context/recall/src/index.ts:50`](../packages/context/recall/src/index.ts)
+- `source`: [`packages/context/recall/src/index.ts:51`](../packages/context/recall/src/index.ts)
 
 ```ts config-catalog
 /** Recall settings (`context.recall.*`). */
@@ -1185,9 +1185,9 @@ export interface Config {
   batchSize?: number
   /** ANN seam threshold (exact scan above this needs an ANN index). */
   annThreshold?: number
-  /** FTS candidates fused per tokenizer; the bench finding is 20. */
+  /** FTS candidates fused per tokenizer; the RRF sweep selected 50. */
   ftsTopN?: number
-  /** Vector candidate weight in RRF. */
+  /** Vector candidate weight in RRF; the sweep selected 2. */
   vectorWeight?: number
   /** Recency half-life in days. */
   recencyHalfLifeDays?: number
@@ -1207,6 +1207,8 @@ export interface Config {
   preEditHints?: boolean
   /** Configured scope label rendered in the header. */
   scope?: 'session' | 'project'
+  /** Cosine similarity at or above which two hits share a topic; defaults 0.8. */
+  topicThreshold?: number
   /** Register the `memory_search` alias when the name is free. */
   memoryAlias?: boolean
 }
@@ -1462,7 +1464,7 @@ export interface Config {
   mirror?: string | null
   /** Batch size sent to the sidecar (the spec caps it at 16). */
   batchSize?: number
-  /** ONNX CPU memory arena; measured in the T4 bench. */
+  /** ONNX CPU memory arena; disabled by default (W47 bulk throughput). */
   arena?: boolean
   /** Download a missing model on first use (install never downloads). */
   download?: boolean

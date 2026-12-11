@@ -203,6 +203,7 @@ export const SERVICE_PAGE: Record<string, string> = {
  * to a model as `cordis_runtime_inspect what:"client"`).
  */
 export const SERVICE_WALK_EXEMPTIONS: Record<string, string> = {
+  contextRecall: 'optional delegation seam from enpoi-memory to the recall index; packages/context/recall/src/index.ts owns the contract',
   peerExecService: 'native remote execution host surface (namespace peer.exec) — profile/web/docs/peer-exec.md owns the contract',
   globalQuestionAsks: 'client-side frame-wide question ask store behind the global ask card — profile/web/docs/peer-engagement.md owns the contract',
   peerExecApproval: 'optional target-local approval seam for peer.exec ask mode — profile/web/docs/peer-exec.md owns the contract',

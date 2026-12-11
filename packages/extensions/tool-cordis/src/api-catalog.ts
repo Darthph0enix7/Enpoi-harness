@@ -1506,6 +1506,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the active model catalog.',
       },
       {
+        signature: 'addModelReference(provider: () => Promise<ReadonlySet<string>>): () => void',
+        description: 'Add an external keep-set provider (for example the union of project index manifests) consulted before a GC pass deletes a model directory.',
+        parameters: [{ name: 'provider', description: 'async set of model directory names that must survive.' }],
+        returns: 'a disposer.',
+      },
+      {
         signature: 'root(): string',
         description: 'Root directory holding model version directories.',
         parameters: [],
