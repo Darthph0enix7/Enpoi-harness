@@ -1,0 +1,233 @@
+/**
+ * The `context.*` settings namespace and its shipped defaults (D3 §13).
+ *
+ * The schema is declared with the repository's schemastery library, so a plugin
+ * entry can expose it exactly like every other loader namespace. The pure
+ * helpers in this package read resolved values; they never perform I/O.
+ *
+ * @module @deepseek-ai/dsh-context-engine/settings
+ */
+
+import z from '@deepseek-ai/schemastery'
+
+/** Engine selector; legacy stays the fallback until v2 is released. */
+export type ContextEngineMode = 'legacy' | 'v2'
+
+/** `auto` asks the resolver to scale a value from the soft budget. */
+export type AutoNumber = number | 'auto'
+
+/** Embedding model, dimension, thread, or RSS selection. */
+export type AutoString = string
+
+/** Budget override fields. Any field replaces the curve output for its scope. */
+export interface ContextBudgetOverride {
+  soft?: number
+  hard?: number
+  target?: number
+  tail?: number
+  board?: number
+  keeper?: number
+  digestBatch?: number
+  tailToolKeep?: AutoNumber
+  spillInline?: AutoNumber
+}
+
+/** Budget settings. */
+export interface ContextBudgetSettings {
+  rMax: number
+  rMin: number
+  w0: number
+  w1: number
+  hardFactor: number
+  safetyMarginRatio: number
+  postFoldRatio: number
+  tailRatio: number
+  tailToolKeep: AutoNumber
+  digestBatchRatio: number
+  overrides: Record<string, ContextBudgetOverride>
+}
+
+/** Keeper settings. */
+export interface ContextKeeperSettings {
+  enabled: boolean
+  chain: string
+  holdTimeoutSec: number
+  requestTimeoutSec: number
+  retries: number
+  inputBudgetRatio: number
+  upgradeDeterministic: boolean
+  blockRatio: number
+  blockMin: number
+  blockMax: number
+}
+
+/** Compartment settings. */
+export interface ContextCompartmentSettings {
+  budgetRatio: number
+  tierMinAgeEpochs: number
+  tierMaxDepth: number
+  pasteKeepChars: number
+  detReportChars: number
+}
+
+/** Board settings. */
+export interface ContextBoardSettings {
+  ratio: number
+  min: number
+  max: number
+  subagentsWrite: boolean
+}
+
+/** Recall settings. */
+export interface ContextRecallSettings {
+  hints: boolean
+  hintCount: number
+  hintTokens: number
+  preEditHints: boolean
+  recencyHalfLifeDays: number
+  supersedeSim: number
+  expandMaxRatio: number
+  annThreshold: number
+}
+
+/** Embedding settings. */
+export interface ContextEmbeddingSettings {
+  model: AutoString
+  dims: AutoNumber
+  threads: AutoNumber
+  idleUnloadSec: number
+  requestTimeoutMs: number
+  maxRssMB: AutoNumber
+  indexDuringTurns: boolean
+  mirror: string | null
+}
+
+/** Media settings. */
+export interface ContextMediaSettings {
+  index: 'captions' | 'none'
+  maxMB: number
+}
+
+/** Storage settings. */
+export interface ContextStorageSettings {
+  maxProjectMB: number
+}
+
+/** Spill settings. */
+export interface ContextSpillSettings {
+  inlineTokens: AutoNumber
+  expireUnreferencedDays: number
+}
+
+/** Complete `context.*` settings document. */
+export interface ContextSettings {
+  enabled: boolean
+  engine: ContextEngineMode
+  budget: ContextBudgetSettings
+  keeper: ContextKeeperSettings
+  compartments: ContextCompartmentSettings
+  board: ContextBoardSettings
+  recall: ContextRecallSettings
+  embeddings: ContextEmbeddingSettings
+  media: ContextMediaSettings
+  storage: ContextStorageSettings
+  spill: ContextSpillSettings
+}
+
+/** One budget override schema. */
+export const BudgetOverrideSchema = z.object({
+  soft: z.natural(),
+  hard: z.natural(),
+  target: z.natural(),
+  tail: z.natural(),
+  board: z.natural(),
+  keeper: z.natural(),
+  digestBatch: z.natural(),
+  tailToolKeep: z.union([z.const('auto'), z.natural()]),
+  spillInline: z.union([z.const('auto'), z.natural()]),
+})
+
+/** Schemastery validation for {@link ContextSettings}. */
+export const contextSettingsSchema: z<ContextSettings> = z.object({
+  enabled: z.boolean().default(true),
+  engine: z.union([z.const('legacy'), z.const('v2')]).default('legacy'),
+  budget: z.object({
+    rMax: z.number().min(0).max(1).default(0.65),
+    rMin: z.number().min(0).max(1).default(0.20),
+    w0: z.natural().min(1).default(65_536),
+    w1: z.natural().min(1).default(1_048_576),
+    hardFactor: z.number().min(1).default(1.4),
+    safetyMarginRatio: z.number().min(0).max(1).default(0.02),
+    postFoldRatio: z.number().min(0).max(1).default(0.5),
+    tailRatio: z.number().min(0).max(1).default(0.2),
+    tailToolKeep: z.union([z.const('auto'), z.natural()]).default('auto'),
+    digestBatchRatio: z.number().min(0).max(1).default(0.15),
+    overrides: z.dict(BudgetOverrideSchema).default({}),
+  }).default({}),
+  keeper: z.object({
+    enabled: z.boolean().default(true),
+    chain: z.string().default('free'),
+    holdTimeoutSec: z.natural().default(600),
+    requestTimeoutSec: z.natural().default(180),
+    retries: z.natural().default(1),
+    inputBudgetRatio: z.number().min(0).max(1).default(0.5),
+    upgradeDeterministic: z.boolean().default(true),
+    blockRatio: z.number().min(0).max(1).default(0.03),
+    blockMin: z.natural().default(1_500),
+    blockMax: z.natural().default(8_000),
+  }).default({}),
+  compartments: z.object({
+    budgetRatio: z.number().min(0).max(1).default(0.15),
+    tierMinAgeEpochs: z.natural().default(3),
+    tierMaxDepth: z.natural().default(2),
+    pasteKeepChars: z.natural().default(2_000),
+    detReportChars: z.natural().default(800),
+  }).default({}),
+  board: z.object({
+    ratio: z.number().min(0).max(1).default(0.01),
+    min: z.natural().default(600),
+    max: z.natural().default(3_000),
+    subagentsWrite: z.boolean().default(false),
+  }).default({}),
+  recall: z.object({
+    hints: z.boolean().default(true),
+    hintCount: z.natural().default(3),
+    hintTokens: z.natural().default(400),
+    preEditHints: z.boolean().default(true),
+    recencyHalfLifeDays: z.natural().default(30),
+    supersedeSim: z.number().min(0).max(1).default(0.86),
+    expandMaxRatio: z.number().min(0).max(1).default(0.05),
+    annThreshold: z.natural().default(300_000),
+  }).default({}),
+  embeddings: z.object({
+    model: z.union([z.const('auto'), z.string()]).default('auto'),
+    dims: z.union([z.const('auto'), z.natural()]).default('auto'),
+    threads: z.union([z.const('auto'), z.natural()]).default('auto'),
+    idleUnloadSec: z.natural().default(300),
+    requestTimeoutMs: z.natural().default(15_000),
+    maxRssMB: z.union([z.const('auto'), z.natural()]).default('auto'),
+    indexDuringTurns: z.boolean().default(false),
+    mirror: z.union([z.string(), z.const(null)]).default(null),
+  }).default({}),
+  media: z.object({
+    index: z.union([z.const('captions'), z.const('none')]).default('captions'),
+    maxMB: z.natural().default(200),
+  }).default({}),
+  storage: z.object({
+    maxProjectMB: z.natural().default(512),
+  }).default({}),
+  spill: z.object({
+    inlineTokens: z.union([z.const('auto'), z.natural()]).default('auto'),
+    expireUnreferencedDays: z.natural().default(30),
+  }).default({}),
+})
+
+/** Validate and resolve a complete settings document with shipped defaults. */
+export function resolveContextSettings(value: unknown = {}): ContextSettings {
+  return contextSettingsSchema(value as ContextSettings | null | undefined)
+}
+
+/** Shipped defaults as a detached plain value. */
+export function defaultContextSettings(): ContextSettings {
+  return resolveContextSettings({})
+}

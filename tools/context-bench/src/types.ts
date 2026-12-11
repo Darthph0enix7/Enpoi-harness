@@ -77,6 +77,28 @@ export interface CacheBreak {
   cause: CacheBreakCause
 }
 
+export interface DigestBenchResult {
+  /** Window used for the resolved budget. */
+  window: number
+  /** Digest batches applied. */
+  digestCount: number
+  /** Turns folded into a digest. */
+  digestedTurns: number
+  /** Working-set summary for the digest replay. */
+  workingSet: WorkingSetStats
+  workingSetCurve: number[]
+  /** Simulated cache share for the digest replay. */
+  cache: {
+    sharedTokens: number
+    requestTokens: number
+    share: number
+    pairedRequests: number
+    breaks: Record<CacheBreakCause, number>
+    breakDetails: CacheBreak[]
+  }
+  route?: { provider: string; model: string }
+}
+
 export interface SessionBenchResult {
   session: string
   source: string
@@ -87,6 +109,7 @@ export interface SessionBenchResult {
   workingSet: WorkingSetStats
   workingSetCurve: number[]
   compactionEvents: number
+  digest?: DigestBenchResult
   cache: {
     /** Sum of simulated common-prefix tokens over the whole session. */
     sharedTokens: number
@@ -114,6 +137,13 @@ export interface CorpusBenchReport {
       requestTokens: number
       share: number
       breaks: Record<CacheBreakCause, number>
+    }
+    digest?: {
+      window: number
+      digestCount: number
+      digestedTurns: number
+      workingSet: WorkingSetStats
+      cacheShare: number
     }
   }
 }
