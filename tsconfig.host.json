@@ -298,6 +298,7 @@
     "packages/experimental/inspector/scripts/**/*.ts",
     "packages/llm/llm-pi-ai/scripts/**/*.ts",
     "scripts/**/*.ts",
+    "tools/**/*.ts",
     "scripts/tool-inventory/keyless-inventory-runner.mts",
     "scripts/tool-inventory/worker-capture.mts",
     "profile/web/packages/enpoi-cascade/src/**/*.ts",
