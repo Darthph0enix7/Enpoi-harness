@@ -14,6 +14,7 @@ import type { RecallChunk } from './documents.ts'
 import type { IndexFingerprint } from './manifest.ts'
 import { fingerprintHash } from './manifest.ts'
 import { countVectors, deleteInactiveVectors, embeddedChunkIds, upsertVector } from './vectors.ts'
+import { dequeueChunk, enqueueChunk, loadQueue } from './queue-store.ts'
 
 /** Minimal embedder surface the indexer depends on. */
 export interface EmbedderLike {
@@ -82,6 +83,18 @@ export class RecallIndex {
     this.annThreshold = options.annThreshold ?? 300_000
     this.now = options.now ?? (() => new Date())
     this.onSwap = options.onSwap
+    // A crash can leave queued chunks on disk; resume them before any new
+    // work so the next boot drains the same queue the live path would have.
+    this.restoreQueue()
+    void this.flushIfReady()
+  }
+
+  /** Rehydrate durable pending chunks for this project (crash resume). */
+  private restoreQueue(): void {
+    const seen = new Set(this.queue.map(chunk => chunk.id))
+    for (const chunk of loadQueue(this.db, this.store.projectId)) {
+      if (!seen.has(chunk.id)) this.queue.push(chunk)
+    }
   }
 
   private get db() {
@@ -151,7 +164,10 @@ export class RecallIndex {
         // Ledger/compartment/keeper/board FTS rows are written by the store from
         // their context events; the chunk metadata above adds the recall fields.
       }
-      if (chunk.embed) this.queue.push(chunk)
+      if (chunk.embed) {
+        enqueueChunk(this.db, chunk, this.now())
+        this.queue.push(chunk)
+      }
     }
     void this.flushIfReady()
   }
@@ -160,7 +176,7 @@ export class RecallIndex {
   async flush(): Promise<number> {
     const namespace = this.activeNamespace()
     if (this.embedder === undefined || namespace === undefined) {
-      this.queue.length = 0
+      // Keep the durable queue: the next boot with an embedder resumes it.
       return 0
     }
     if (this.paused && !this.indexDuringTurns) return 0
@@ -171,8 +187,10 @@ export class RecallIndex {
         const batch = this.queue.splice(0, this.batchSize)
         const vectors = await this.embedder.embedOptional(batch.map(chunk => chunk.text), 'doc')
         if (vectors === undefined || vectors.length !== batch.length) {
-          // FTS-only until the embedder recovers; do not drop the chunks from FTS.
-          continue
+          // FTS-only until the embedder recovers; keep the durable rows and
+          // put the batch back so a later flush retries it.
+          this.queue.unshift(...batch)
+          break
         }
         for (let index = 0; index < batch.length; index += 1) {
           const chunk = batch[index] as RecallChunk
@@ -188,6 +206,7 @@ export class RecallIndex {
             vector,
             createdAt: this.now().toISOString(),
           })
+          dequeueChunk(this.db, chunk.id)
           written += 1
         }
       }

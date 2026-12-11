@@ -1,19 +1,18 @@
 /**
  * Hybrid retrieval and the time-aware result format (D3 §7.2–7.3). FTS runs on
  * both tokenizers, vectors use the exact int8 cosine scan, and the two lists
- * fuse with RRF. The T4 bench found that a full FTS top-100 list displaces
- * relevant vector hits, so the FTS list is truncated to the top 20 before
- * fusion (the shipped default); a deployment can raise `ftsTopN` or the vector
- * weight through settings.
+ * fuse with RRF. The W47 RRF sweep over the private corpus (Granite int8,
+ * 600 docs / 80 queries) selected `ftsTopN=50` with `vectorWeight=2` as the
+ * shipped default (best recall@5); both values are settings.
  *
  * @module @deepseek-ai/dsh-context-recall/retrieval
  */
 
 import type { DatabaseSync } from 'node:sqlite'
-import type { Int8Vector } from '@deepseek-ai/dsh-embedder'
+import { quantizedCosine, type Int8Vector } from '@deepseek-ai/dsh-embedder'
 import type { ContextStore, SearchHit } from '@deepseek-ai/dsh-context-store'
 import type { RecallSource } from './documents.ts'
-import { scanVectors } from './vectors.ts'
+import { decodeVector, scanVectors } from './vectors.ts'
 
 /** RRF constant from D3 §7.2. */
 export const RRF_K = 60
@@ -36,15 +35,17 @@ export interface RecallHit {
   readonly score: number
   /** Vector similarity when the hit came from the vector list. */
   readonly similarity?: number | undefined
+  /** Reconciled git state for a recorded commit (change hits only). */
+  readonly gitState?: 'reachable' | 'reverted' | 'unknown' | undefined
 }
 
 /** Ranking and rendering options. */
 export interface SearchSettings {
   /** Maximum hits after fusion; defaults to 10. */
   readonly limit?: number
-  /** FTS list size fused per tokenizer; defaults to 20 (the bench finding). */
+  /** FTS list size fused per tokenizer; defaults to 50 (the RRF sweep). */
   readonly ftsTopN?: number
-  /** Vector list weight in RRF; defaults to 1. */
+  /** Vector list weight in RRF; defaults to 2 (the RRF sweep). */
   readonly vectorWeight?: number
   /** Recency half-life in days; defaults to 30. */
   readonly recencyHalfLifeDays?: number
@@ -62,6 +63,18 @@ export interface SearchSettings {
   readonly now?: Date
   /** Configured scope label rendered in the header. */
   readonly scope?: string
+  /** Cosine similarity at or above which two remaining hits share a topic. */
+  readonly topicThreshold?: number
+}
+
+/** Options for topic grouping (embedding cosine when vectors are available). */
+export interface GroupOptions {
+  /** Cosine threshold for vector groups; defaults to 0.8. */
+  readonly threshold?: number
+  /** Per-hit embeddings keyed by `${source}:${sourceId}`. */
+  readonly vectors?: ReadonlyMap<string, Int8Vector> | undefined
+  /** Jaccard threshold used when a pair has no vectors; defaults to 0.35. */
+  readonly jaccardThreshold?: number
 }
 
 /** Retrieval outcome. */
@@ -72,6 +85,10 @@ export interface SearchResult {
   readonly fallback: boolean
   readonly now: Date
   readonly scope: string
+  /** Hit embeddings for cosine topic grouping, when the namespace has them. */
+  readonly vectors?: ReadonlyMap<string, Int8Vector> | undefined
+  /** Cosine topic threshold carried from settings. */
+  readonly topicThreshold?: number
 }
 
 interface MetaRow {
@@ -222,6 +239,32 @@ export function fuseCandidates(
 }
 
 /**
+ * Load the representative embedding for each fused hit from the active
+ * namespace. Hits without a vector simply fall back to Jaccard grouping.
+ */
+function loadHitVectors(
+  db: DatabaseSync,
+  projectId: string,
+  namespace: string,
+  hits: readonly RecallHit[],
+): Map<string, Int8Vector> {
+  const vectors = new Map<string, Int8Vector>()
+  const statement = db.prepare(
+    'SELECT vector FROM embedding_vectors WHERE project_id = ? AND model_key = ? AND source = ? AND source_id = ? ORDER BY id ASC LIMIT 1',
+  )
+  for (const hit of hits) {
+    try {
+      const row = statement.get(projectId, namespace, hit.source, hit.sourceId) as { vector: Uint8Array } | undefined
+      if (row === undefined) continue
+      vectors.set(hit.key, decodeVector(row.vector))
+    } catch {
+      // A malformed vector never breaks search.
+    }
+  }
+  return vectors
+}
+
+/**
  * Run a hybrid search over one project store.
  * @param store - open project store.
  * @param query - raw user query.
@@ -292,32 +335,60 @@ export function searchRecall(
       data: meta?.data,
     }
   })
-  return { hits, mode: fallback ? 'keyword' : 'semantic+keyword', fallback, now, scope: settings.scope ?? 'session+project' }
+  const vectors = namespace === undefined ? undefined : loadHitVectors(db, store.projectId, namespace, hits)
+  return {
+    hits,
+    mode: fallback ? 'keyword' : 'semantic+keyword',
+    fallback,
+    now,
+    scope: settings.scope ?? 'session+project',
+    ...(vectors !== undefined && vectors.size > 0 ? { vectors } : {}),
+    ...(settings.topicThreshold === undefined ? {} : { topicThreshold: settings.topicThreshold }),
+  }
 }
 
-/** Group hits into topics by text similarity (near-duplicate clusters). */
-export function groupHits(hits: readonly RecallHit[], threshold = 0.35): Array<{ topic: string; hits: RecallHit[] }> {
-  const groups: Array<{ tokens: Set<string>; hits: RecallHit[] }> = []
+/** Group hits into topics: embedding cosine when vectors exist, Jaccard fallback. */
+export function groupHits(
+  hits: readonly RecallHit[],
+  thresholdOrOptions: number | GroupOptions = 0.35,
+): Array<{ topic: string; hits: RecallHit[] }> {
+  const options: GroupOptions = typeof thresholdOrOptions === 'number'
+    ? { threshold: thresholdOrOptions }
+    : thresholdOrOptions
+  const cosineThreshold = options.threshold ?? 0.8
+  const jaccardThreshold = options.jaccardThreshold ?? 0.35
+  const vectors = options.vectors
+  const groups: Array<{ tokens: Set<string>; vector?: Int8Vector | undefined; hits: RecallHit[] }> = []
   const tokensOf = (hit: RecallHit): Set<string> => {
     const source = `${hit.data?.subject ?? ''} ${hit.text}`.toLowerCase()
     return new Set(source.split(/[^\p{L}\p{N}_./-]+/u).filter(token => token.length > 2))
   }
+  const similarity = (group: typeof groups[number], tokens: Set<string>, hit: RecallHit): number => {
+    const groupVector = group.vector
+    const hitVector = vectors?.get(hit.key)
+    if (groupVector !== undefined && hitVector !== undefined) return quantizedCosine(hitVector, groupVector)
+    let shared = 0
+    for (const token of tokens) if (group.tokens.has(token)) shared += 1
+    const union = new Set([...tokens, ...group.tokens]).size
+    return union > 0 ? shared / union : 0
+  }
   for (const hit of hits) {
     const tokens = tokensOf(hit)
+    const vector = vectors?.get(hit.key)
     let target: typeof groups[number] | undefined
     for (const group of groups) {
-      let shared = 0
-      for (const token of tokens) if (group.tokens.has(token)) shared += 1
-      const union = new Set([...tokens, ...group.tokens]).size
-      if (union > 0 && shared / union >= threshold) {
+      const score = similarity(group, tokens, hit)
+      const needed = group.vector !== undefined && vector !== undefined ? cosineThreshold : jaccardThreshold
+      if (score >= needed) {
         target = group
         break
       }
     }
     if (target === undefined) {
-      groups.push({ tokens, hits: [hit] })
+      groups.push({ tokens, ...(vector === undefined ? {} : { vector }), hits: [hit] })
     } else {
       for (const token of tokens) target.tokens.add(token)
+      if (target.vector === undefined && vector !== undefined) target.vector = vector
       target.hits.push(hit)
     }
   }
@@ -370,7 +441,16 @@ function renderPointer(hit: RecallHit): string {
   if (typeof hit.pointer?.compartmentId === 'string') parts.push(`compartment ${hit.pointer.compartmentId}`)
   if (hit.seqFrom !== undefined && hit.seqTo !== undefined) parts.push(`seq ${hit.seqFrom}–${hit.seqTo}`)
   else if (hit.seqFrom !== undefined) parts.push(`seq ${hit.seqFrom}`)
-  if (typeof hit.data?.commit === 'string') parts.push(`commit ${hit.data.commit.slice(0, 12)}`)
+  if (typeof hit.data?.commit === 'string') {
+    const state = hit.gitState === 'reachable'
+      ? ' (in HEAD ✓)'
+      : hit.gitState === 'reverted'
+        ? ' (reverted)'
+        : hit.gitState === 'unknown'
+          ? ' (unknown)'
+          : ''
+    parts.push(`commit ${hit.data.commit.slice(0, 12)}${state}`)
+  }
   const supersededBy = hit.data?.supersededBy
   if (hit.status === 'superseded' && typeof supersededBy === 'string') parts.push(`→ replaced by ${supersededBy}`)
   return parts.length > 0 ? `[${parts.join(' · ')}]` : ''
@@ -390,7 +470,10 @@ export function renderSearch(result: SearchResult, callerSessionId?: string): st
     : ''
   if (result.hits.length === 0) return `${header}${modeNote}\n(no matching context)`
   const lines = [header]
-  for (const group of groupHits(result.hits)) {
+  for (const group of groupHits(result.hits, {
+    ...(result.vectors === undefined ? {} : { vectors: result.vectors }),
+    ...(result.topicThreshold === undefined ? {} : { threshold: result.topicThreshold }),
+  })) {
     lines.push(`── topic: ${JSON.stringify(group.topic)} ──────────────────────────────`)
     const ordered = [...group.hits].sort((left, right) => {
       if (left.status !== right.status) return left.status === 'superseded' ? 1 : -1

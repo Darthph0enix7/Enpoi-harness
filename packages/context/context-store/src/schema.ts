@@ -10,7 +10,7 @@ import { dirname, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 
 /** Current derived-schema version. */
-export const CONTEXT_STORE_SCHEMA_VERSION = 3
+export const CONTEXT_STORE_SCHEMA_VERSION = 4
 
 /** SQLite application id guarding unrelated databases from derived resets. */
 export const CONTEXT_STORE_APPLICATION_ID = 0x44534354
@@ -184,11 +184,27 @@ const RECALL_CHUNKS = `
   CREATE INDEX IF NOT EXISTS recall_chunks_created ON recall_chunks (project_id, created_at);
 `
 
+const EMBED_QUEUE = `
+  CREATE TABLE IF NOT EXISTS embed_queue (
+    chunk_id    TEXT PRIMARY KEY,
+    project_id  TEXT NOT NULL,
+    session_id  TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    source_id   TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL DEFAULT 0,
+    text        TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    enqueued_at TEXT NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS embed_queue_project ON embed_queue (project_id, enqueued_at);
+`
+
 /** Ordered migrations; each runs once per database and sets `user_version`. */
 export const CONTEXT_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 1, sql: BASE_TABLES },
   { version: 2, sql: SEARCH_AND_INDEX },
   { version: 3, sql: RECALL_CHUNKS },
+  { version: 4, sql: EMBED_QUEUE },
 ]
 
 /** Raised when the file is not a usable context-store database. */

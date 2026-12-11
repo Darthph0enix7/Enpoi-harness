@@ -12,7 +12,7 @@
 
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import type { Context } from '@deepseek-ai/cordis'
+import { Service, type Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
@@ -23,15 +23,16 @@ import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-embedder'
 import { readColdSessionLog } from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-session-persistence'
-import { chunksForEvent } from './documents.ts'
+import { chunksForEvent, chunksForMemoryFact, type RecallSource } from './documents.ts'
 import { contentText } from './text.ts'
 import { deleteSessionChunkMeta } from './chunk-store.ts'
 import { editTargetPath, isEditTool, preEditHint, selectHints } from './hints.ts'
-import { gcEmbeddingModels } from './gc.ts'
+import { collectActiveModelDirs, gcEmbeddingModels } from './gc.ts'
 import { RecallIndex } from './indexer.ts'
 import { searchRecall } from './retrieval.ts'
 import { expandContext, type ExpandRequest } from './expand.ts'
 import { registerRecallTools, type RecallToolRuntime } from './tools.ts'
+import { GitStateCache } from './git-state.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -58,9 +59,9 @@ export interface Config {
   batchSize?: number
   /** ANN seam threshold (exact scan above this needs an ANN index). */
   annThreshold?: number
-  /** FTS candidates fused per tokenizer; the bench finding is 20. */
+  /** FTS candidates fused per tokenizer; the RRF sweep selected 50. */
   ftsTopN?: number
-  /** Vector candidate weight in RRF. */
+  /** Vector candidate weight in RRF; the sweep selected 2. */
   vectorWeight?: number
   /** Recency half-life in days. */
   recencyHalfLifeDays?: number
@@ -80,6 +81,8 @@ export interface Config {
   preEditHints?: boolean
   /** Configured scope label rendered in the header. */
   scope?: 'session' | 'project'
+  /** Cosine similarity at or above which two hits share a topic; defaults 0.8. */
+  topicThreshold?: number
   /** Register the `memory_search` alias when the name is free. */
   memoryAlias?: boolean
 }
@@ -91,8 +94,8 @@ export const Config: z<Config> = z.object({
   chunkTokens: z.number().step(1).min(32).default(512),
   batchSize: z.number().step(1).min(1).max(64).default(16),
   annThreshold: z.number().step(1).min(0).default(300_000),
-  ftsTopN: z.number().step(1).min(1).default(20),
-  vectorWeight: z.number().min(0).default(1),
+  ftsTopN: z.number().step(1).min(1).default(50),
+  vectorWeight: z.number().min(0).default(2),
   recencyHalfLifeDays: z.number().min(1).default(30),
   currentBoost: z.number().min(1).default(1.2),
   supersededBoost: z.number().min(0).max(1).default(0.6),
@@ -102,8 +105,45 @@ export const Config: z<Config> = z.object({
   hintThreshold: z.number().min(0).default(0),
   preEditHints: z.boolean().default(true),
   scope: z.union([z.const('session'), z.const('project')]).default('project'),
+  topicThreshold: z.number().min(0).max(1).default(0.8),
   memoryAlias: z.boolean().default(false),
 })
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** Read-only recall service other plugins (enpoi-memory) can delegate to. */
+    contextRecall: ContextRecallService | undefined
+  }
+}
+
+/** The service face enpoi-memory uses to delegate `memory_search`. */
+export class ContextRecallService extends Service {
+  /**
+   * @param ctx - plugin context.
+   * @param runtime - the same search runtime the tools call.
+   * @param indexMemoryFact - persist one memory fact into the recall index.
+   */
+  constructor(
+    ctx: Context,
+    private readonly runtime: RecallToolRuntime,
+    private readonly indexMemoryFact: (
+      fact: { id: string; text: string; createdAt: string },
+      sessionId: string | undefined,
+    ) => Promise<void>,
+  ) {
+    super(ctx, 'contextRecall')
+  }
+
+  /** Search recall, optionally scoped to one source family. */
+  async search(query: string, callerSessionId: string | undefined, source?: RecallSource) {
+    return await this.runtime.search(query, callerSessionId, source)
+  }
+
+  /** Index one durable memory fact into the caller's project index. */
+  async recordMemoryFact(fact: { id: string; text: string; createdAt: string }, sessionId: string | undefined): Promise<void> {
+    await this.indexMemoryFact(fact, sessionId)
+  }
+}
 
 /** Resolve DSH_HOME the same way the rest of the host does. */
 function dshHome(): string {
@@ -122,10 +162,20 @@ export function apply(ctx: Context, config: Config = {}): void {
   const stores = new Map<string, Promise<ContextStore>>()
   const indexes = new Map<string, Promise<RecallIndex>>()
   const sessionProject = new Map<string, string>()
+  const projectRoots = new Map<string, string>()
+  const git = new GitStateCache()
   const epochs = new Map<string, number>()
   const preEditSeen = new Map<string, string>()
 
   const embedder = () => ctx.get('embedder')
+  let modelReferenceRegistered = false
+  const registerModelReference = (): void => {
+    if (modelReferenceRegistered) return
+    const service = embedder()
+    if (service === undefined) return
+    modelReferenceRegistered = true
+    ctx.effect(() => service.addModelReference(() => collectActiveModelDirs(home, service.catalog())))
+  }
 
   const projectIdFor = async (session: Session): Promise<string> => {
     const cached = sessionProject.get(session.id)
@@ -136,10 +186,17 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (registry !== undefined && cwd !== undefined) {
       try {
         const workspace = await registry.resolveByPath(cwd)
-        if (workspace !== undefined) projectId = workspace.id
+        if (workspace !== undefined) {
+          projectId = workspace.id
+          projectRoots.set(workspace.id, workspace.path)
+        }
       } catch {
         projectId = undefined
       }
+    }
+    if (cwd !== undefined && !projectRoots.has(projectId ?? '')) {
+      // No registered workspace: the session cwd is still the git boundary.
+      projectRoots.set(projectId ?? resolveProjectId(undefined, session.id), cwd)
     }
     projectId ??= resolveProjectId(undefined, session.id)
     sessionProject.set(session.id, projectId)
@@ -169,6 +226,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   }
 
   const indexFor = (projectId: string): Promise<RecallIndex> => {
+    registerModelReference()
     let existing = indexes.get(projectId)
     if (existing !== undefined) return existing
     existing = storeFor(projectId).then(store => new RecallIndex(store, embedder(), {
@@ -239,6 +297,41 @@ export function apply(ctx: Context, config: Config = {}): void {
     return []
   }
 
+  /** Attach reconciled git state to change hits when the project root is known. */
+  const withGitState = async (result: ReturnType<typeof searchRecall>, projectId: string): Promise<ReturnType<typeof searchRecall>> => {
+    const root = projectRoots.get(projectId)
+    if (root === undefined) return result
+    const commits: string[] = []
+    for (const hit of result.hits) {
+      if (hit.source !== 'ledger' || hit.data?.kind !== 'change') continue
+      const commit = hit.data.commit
+      if (typeof commit === 'string' && commit.length > 0) commits.push(commit)
+    }
+    if (commits.length === 0) return result
+    const states = await git.states(root, commits)
+    if (states.size === 0) return result
+    return {
+      ...result,
+      hits: result.hits.map((hit) => {
+        const commit = hit.data?.commit
+        if (hit.source !== 'ledger' || typeof commit !== 'string') return hit
+        const state = states.get(commit)
+        return state === undefined ? hit : { ...hit, gitState: state }
+      }),
+    }
+  }
+
+  /** Index one durable memory fact so `ctx_search source=memory` can find it (enpoi-memory calls this). */
+  const indexMemoryFact = async (
+    fact: { id: string; text: string; createdAt: string },
+    sessionId: string | undefined,
+  ): Promise<void> => {
+    const projectId = await projectIdForSessionId(sessionId)
+    const index = await indexFor(projectId)
+    const chunks = chunksForMemoryFact(projectId, sessionId ?? 'memory', fact.id, fact.text, fact.createdAt, cfg.chunkTokens)
+    if (chunks.length > 0) await index.addChunks(chunks)
+  }
+
   const runtime: RecallToolRuntime = {
     search: async (query, callerSessionId, source) => {
       const projectId = await projectIdForSessionId(callerSessionId)
@@ -250,12 +343,13 @@ export function apply(ctx: Context, config: Config = {}): void {
         const vectors = await service.embedOptional([query], 'query')
         queryVector = vectors?.[0]
       }
-      return searchRecall(index.store, query, queryVector, namespace, {
+      const result = searchRecall(index.store, query, queryVector, namespace, {
         ...cfg,
         source,
         callerSessionId,
         now: new Date(),
       })
+      return await withGitState(result, projectId)
     },
     expand: async (request: ExpandRequest, callerSessionId) => {
       const projectId = await projectIdForSessionId(request.sessionId ?? callerSessionId)
@@ -263,6 +357,8 @@ export function apply(ctx: Context, config: Config = {}): void {
       return await expandContext(index.store.db, readEvents, request)
     },
   }
+
+  new ContextRecallService(ctx, runtime, indexMemoryFact)
 
   registerRecallTools(ctx, runtime, { memoryAlias: cfg.memoryAlias })
 
@@ -352,8 +448,8 @@ export function resolveConfig(config: Config = {}): RecallSettings {
     chunkTokens: config.chunkTokens ?? 512,
     batchSize: config.batchSize ?? 16,
     annThreshold: config.annThreshold ?? 300_000,
-    ftsTopN: config.ftsTopN ?? 20,
-    vectorWeight: config.vectorWeight ?? 1,
+    ftsTopN: config.ftsTopN ?? 50,
+    vectorWeight: config.vectorWeight ?? 2,
     recencyHalfLifeDays: config.recencyHalfLifeDays ?? 30,
     currentBoost: config.currentBoost ?? 1.2,
     supersededBoost: config.supersededBoost ?? 0.6,
@@ -363,6 +459,7 @@ export function resolveConfig(config: Config = {}): RecallSettings {
     hintThreshold: config.hintThreshold ?? 0,
     preEditHints: config.preEditHints ?? true,
     scope: config.scope ?? 'project',
+    topicThreshold: config.topicThreshold ?? 0.8,
     memoryAlias: config.memoryAlias ?? false,
   }
 }
@@ -386,3 +483,5 @@ export { registerRecallTools } from './tools.ts'
 export type { RecallToolRuntime } from './tools.ts'
 export { encodeVector, decodeVector, scanVectors, shouldUseAnn, upsertVector } from './vectors.ts'
 export { gcEmbeddingModels, collectActiveModelDirs } from './gc.ts'
+export { GitStateCache, gitStateLabel } from './git-state.ts'
+export { enqueueChunk, dequeueChunk, loadQueue, queueSize } from './queue-store.ts'

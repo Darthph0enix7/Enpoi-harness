@@ -16,6 +16,9 @@ import { RecallIndex, type EmbedderLike } from '../src/indexer.ts'
 import { fuseCandidates, groupHits, renderSearch, searchRecall } from '../src/retrieval.ts'
 import { expandContext } from '../src/expand.ts'
 import { selectHints, preEditHint } from '../src/hints.ts'
+import { GitStateCache } from '../src/git-state.ts'
+import { queueSize } from '../src/queue-store.ts'
+import { collectActiveModelDirs } from '../src/gc.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -246,5 +249,90 @@ describe('hints', () => {
     expect(hint).toContain('ledger: packages/session/session.ts')
     expect(hint).toContain('b55fdfcd')
     expect(preEditHint(store.db, 'unknown/file.ts')).toBeUndefined()
+  })
+})
+
+
+describe('git state on change hits (D3 §7.3)', () => {
+  it('reconciles through the cache per repository HEAD and reruns only on a new HEAD', async () => {
+    let head = 'head-1'
+    const calls: string[][] = []
+    const cache = new GitStateCache({
+      head: async () => head,
+      reconcile: async (_repo, shas) => {
+        calls.push([...shas])
+        return shas.map(sha => ({ sha, state: sha === 'dead' ? 'unknown' as const : 'reachable' as const }))
+      },
+    })
+    const first = await cache.states('/repo', ['aaa', 'dead'])
+    expect(first.get('aaa')).toBe('reachable')
+    expect(first.get('dead')).toBe('unknown')
+    await cache.states('/repo', ['aaa'])
+    expect(calls).toEqual([['aaa', 'dead']])
+    head = 'head-2'
+    await cache.states('/repo', ['aaa'])
+    expect(calls).toHaveLength(2)
+  })
+
+  it('renders in HEAD / reverted / unknown on a change pointer', () => {
+    const base = { key: 'ledger:L-1', source: 'ledger' as const, sourceId: 'L-1', sessionId: 's', text: 'merge', createdAt: '2026-12-08T00:00:00.000Z', status: 'active' as const, score: 1, data: { kind: 'change', commit: 'b55fdfcd40abc' }, pointer: { ledgerId: 'L-1' } }
+    const states = ['reachable', 'reverted', 'unknown'] as const
+    for (const state of states) {
+      const text = renderSearch({ hits: [{ ...base, gitState: state }], mode: 'keyword', fallback: true, now: new Date('2026-12-11T00:00:00.000Z'), scope: 'project' })
+      expect(text).toContain(state === 'reachable' ? '(in HEAD ✓)' : `(${state})`)
+    }
+  })
+})
+
+describe('topic grouping (cosine with Jaccard fallback)', () => {
+  it('uses embedding cosine when vectors exist and falls back to Jaccard otherwise', () => {
+    const a = { key: 'ledger:A', source: 'ledger' as const, sourceId: 'A', sessionId: 's', text: 'alpha beta', createdAt: '2026-12-01T00:00:00.000Z', status: 'active' as const, score: 1 }
+    const b = { key: 'ledger:B', source: 'ledger' as const, sourceId: 'B', sessionId: 's', text: 'completely different words', createdAt: '2026-12-02T00:00:00.000Z', status: 'active' as const, score: 0.9 }
+    // Without vectors the text is unrelated -> two groups.
+    expect(groupHits([a, b])).toHaveLength(2)
+    // With identical unit vectors the same hits are one cosine topic.
+    const unit = { values: new Int8Array([127, 0, 0, 0]), scale: 1 / 127 }
+    const vectors = new Map([['ledger:A', unit], ['ledger:B', unit]])
+    const grouped = groupHits([a, b], { vectors, threshold: 0.9 })
+    expect(grouped).toHaveLength(1)
+    expect(grouped[0]?.hits.map(hit => hit.sourceId)).toEqual(['A', 'B'])
+  })
+})
+
+describe('durable ingest queue', () => {
+  it('persists queued chunks and resumes them at boot', async () => {
+    const { store, projectId } = await makeStore()
+    const index = new RecallIndex(store, fakeEmbedder(), { batchSize: 8 })
+    const fp = fingerprint('int8')
+    const hash = fingerprintHash(fp)
+    const namespace = index.registerFingerprint(fp)
+    await index.swap(namespace)
+    await index.addChunks(chunksForUserMessage(projectId, 'session-a', userEvent(1, 'crash before flush')))
+    // batchSize 8 > 1 chunk, so it stays queued and durable.
+    expect(queueSize(store.db, projectId)).toBe(1)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    // A new indexer (fresh process) restores the same row; an explicit flush drains it.
+    const resumed = new RecallIndex(store, fakeEmbedder(), { batchSize: 8 })
+    await resumed.flush()
+    expect(queueSize(store.db, projectId)).toBe(0)
+    expect(resumed.activeVectorCount()).toBeGreaterThanOrEqual(1)
+    expect(hash).toBe(namespace)
+  })
+})
+
+describe('model GC references', () => {
+  it('keeps a model directory named only by a project manifest (outside the catalog)', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-recall-gc-'))
+    cleanups.push(async () => { await rm(home, { recursive: true, force: true }) })
+    const store = await openContextStore({ dshHome: home, projectId: 'proj-gc' })
+    try {
+      store.db.prepare(
+        "INSERT INTO index_manifest (id, project_id, kind, model_id, model_revision, dimensions, quantization, status, created_at, updated_at, data) VALUES ('x','proj-gc','embedding','custom/model','rev-9',8,'q4','building','now','now',?)",
+      ).run(JSON.stringify({ modelId: 'custom/model', revision: 'rev-9', quant: 'q4' }))
+      const keep = await collectActiveModelDirs(home, [])
+      expect(keep.has('custom__model@rev-9-q4')).toBe(true)
+    } finally {
+      await store.close()
+    }
   })
 })

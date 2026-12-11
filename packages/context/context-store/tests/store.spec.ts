@@ -64,7 +64,7 @@ describe('context store schema', () => {
       expect(tables(store)).toEqual(expect.arrayContaining([
         'ledger_entries', 'compartments', 'keeper_block_versions', 'board_versions',
         'digest_map', 'fold_log', 'index_manifest', 'embedding_vectors',
-        'fts_unicode', 'fts_trigram',
+        'fts_unicode', 'fts_trigram', 'recall_chunks', 'embed_queue',
       ]))
     } finally {
       await store.close()
