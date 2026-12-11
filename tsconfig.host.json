@@ -527,6 +527,7 @@
     { "path": "./packages/context/session-reference" },
     { "path": "./packages/context/harness-dev-context" },
     { "path": "./packages/context/context-store" },
+    { "path": "./packages/context/embedder" },
     { "path": "./packages/interaction/user-questions" },
     { "path": "./packages/interaction/user-approval" },
     { "path": "./packages/interaction/permission-presets" },
