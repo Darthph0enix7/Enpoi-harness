@@ -166,7 +166,7 @@ export class RecallIndex {
       }
       if (chunk.embed) {
         enqueueChunk(this.db, chunk, this.now())
-        this.queue.push(chunk)
+        if (!this.queue.some(queued => queued.id === chunk.id)) this.queue.push(chunk)
       }
     }
     void this.flushIfReady()
@@ -174,6 +174,7 @@ export class RecallIndex {
 
   /** Drain the pending embedding queue in batches when an embedder + namespace exist. */
   async flush(): Promise<number> {
+    if (this.indexing) return 0
     const namespace = this.activeNamespace()
     if (this.embedder === undefined || namespace === undefined) {
       // Keep the durable queue: the next boot with an embedder resumes it.
