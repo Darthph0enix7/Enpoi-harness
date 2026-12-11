@@ -49,7 +49,7 @@ export interface CompactionSettingsHandle {
 
 /** Structural view of the orchestration document keys this package consumes. */
 export interface OrchestrationDocument {
-  parameters?: { compaction?: unknown }
+  parameters?: { compaction?: unknown; context?: unknown }
   personas?: Record<string, unknown>
 }
 

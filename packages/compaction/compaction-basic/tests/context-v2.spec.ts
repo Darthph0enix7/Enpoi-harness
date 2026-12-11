@@ -1,0 +1,277 @@
+/**
+ * Live v2 wiring: L5 stubs, M2 digests, restart idempotency, and the legacy
+ * switch. These tests drive the real agent loop, the real token meter, and a
+ * scripted adapter through `BasicCompactionEngine`'s automatic pre-step hook.
+ */
+import { describe, expect, it } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
+import { applyContextV2, resolveV2Budget } from '@deepseek-ai/dsh-compaction-basic/src/context-v2.ts'
+import type { SummaryResult } from '@deepseek-ai/dsh-compaction-basic/src/summarizer.ts'
+import {
+  createUserMessage,
+  LlmAdapter,
+} from '@deepseek-ai/dsh-llm'
+import type {
+  GenerateOptions,
+  LlmResolvedModelInfo,
+  Message,
+  StreamChunk,
+  ToolCallId,
+} from '@deepseek-ai/dsh-llm'
+import TokenMeter from '@deepseek-ai/dsh-token-meter'
+import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { SessionEvent, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import {
+  findCacheBreaks,
+  serializeRequest,
+  type SerializedRequest,
+} from '../../../core/agent-loop/tests/request-append-only.ts'
+
+const MODEL = 'mock'
+
+/** Long enough that a handful of results exceed a small digest batch. */
+const RESULT_TEXT = 'result line '.repeat(100)
+
+function textChunks(text: string): StreamChunk[] {
+  return [
+    { type: 'block-start', index: 0, blockType: 'text' },
+    { type: 'block-end', index: 0, block: { type: 'text', text } },
+    { type: 'usage', usage: { inputTokens: 10, outputTokens: text.length } },
+    { type: 'finish', reason: { kind: 'stop' } },
+  ]
+}
+
+function callChunks(id: string, name: string, args: object): StreamChunk[] {
+  const callId = brandString<ToolCallId>(id)
+  const argumentsJson = JSON.stringify(args)
+  return [
+    { type: 'block-start', index: 0, blockType: 'tool-call' },
+    { type: 'tool-call-delta', index: 0, id: callId, name, argumentsDelta: argumentsJson },
+    {
+      type: 'block-end',
+      index: 0,
+      block: { type: 'tool-call', id: callId, name, arguments: argumentsJson },
+    },
+    { type: 'usage', usage: { inputTokens: 10, outputTokens: 5 } },
+    { type: 'finish', reason: { kind: 'tool-calls' } },
+  ]
+}
+
+/** Scripted adapter that records every request and reports a real window. */
+class ScriptedAdapter extends LlmAdapter {
+  readonly requests: GenerateOptions[] = []
+
+  constructor(private readonly script: StreamChunk[][]) {
+    super()
+  }
+
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return Promise.resolve({
+      provider,
+      id: model,
+      name: model,
+      context: { contextWindow: 200_000, source: 'configured', maxInputTokensSource: 'configured' },
+      defaultMaxTokens: 2_000,
+    })
+  }
+
+  async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.requests.push(options)
+    const next = this.script.shift()
+    if (next === undefined) throw new Error('ScriptedAdapter: script exhausted')
+    for (const chunk of next) {
+      if (options.signal?.aborted === true) throw new Error('aborted')
+      yield chunk
+    }
+  }
+}
+
+/** Compaction engine whose summarizer never touches the scripted adapter. */
+class FixedSummaryEngine extends BasicCompactionEngine {
+  override async summarize(): Promise<SummaryResult> {
+    return {
+      summary: [{ type: 'text', text: 'checkpoint' }],
+      provider: 'summary-provider',
+      model: 'summary-model',
+    }
+  }
+}
+
+/** Fixed v2 context settings for one harness. */
+function contextSettings(engine: 'legacy' | 'v2', soft: number): string {
+  return JSON.stringify({
+    engine,
+    budget: {
+      overrides: {
+        [`${MODEL}/${MODEL}`]: { soft, tail: Math.round(soft * 0.2) },
+      },
+    },
+  })
+}
+
+interface Harness {
+  ctx: Context
+  agent: Agent
+  adapter: ScriptedAdapter
+  events: SessionEvent[]
+}
+
+async function harness(
+  script: StreamChunk[][],
+  engine: 'legacy' | 'v2',
+  soft: number,
+): Promise<Harness> {
+  const ctx = new Context()
+  await mountAgentLoopTestDependencies(ctx)
+  ctx.reflect.provide('settings', {
+    describe: () => [{
+      ns: 'enpoi-orchestration',
+      value: { parameters: { context: JSON.parse(contextSettings(engine, soft)) } },
+    }],
+  })
+  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(TokenMeter)
+  ctx.tools.register(defineContentToolFixture({
+    name: 'dig',
+    description: 'return a large deterministic result',
+    parameters: {},
+    async execute() {
+      return [{ type: 'text', text: RESULT_TEXT }]
+    },
+  }))
+  const adapter = new ScriptedAdapter(script)
+  ctx.llm.registerAdapter([MODEL], adapter)
+  await ctx.plugin(FixedSummaryEngine, { auto: true })
+  const events: SessionEvent[] = []
+  ctx.on('session/event', (_session, event) => { events.push(event) })
+  const agent = await ctx.agentLoop.create(brandString<SessionId>('context-v2'), {
+    provider: MODEL,
+    model: MODEL,
+  })
+  return { ctx, agent, adapter, events }
+}
+
+function serialized(adapter: ScriptedAdapter): SerializedRequest[] {
+  return adapter.requests.map(request => serializeRequest(request))
+}
+
+function surfaceMessages(agent: Agent): Message[] {
+  const nodes = agent.session.surface.nodes
+  const messages: Message[] = []
+  for (const seq of nodes) {
+    const event = agent.session.eventAt(seq)
+    if (event === undefined) continue
+    if (event.type === 'user/message') messages.push(event.data)
+    else if (event.type === 'assistant/message') messages.push(event.data.message)
+    else if (event.type === 'tool/result') messages.push(event.data.message)
+    else if (event.type === 'system/message' || event.type === 'developer/message') messages.push(event.data.message)
+  }
+  return messages
+}
+
+describe('context v2 live wiring', () => {
+  it('stubs old tool results in batches across one long turn and keeps the cache append-only between batches', async () => {
+    const calls = 60
+    const script: StreamChunk[][] = []
+    for (let index = 0; index < calls; index += 1) {
+      script.push(callChunks(`call-${String(index)}`, 'dig', { index }))
+    }
+    script.push(textChunks('done'))
+    const h = await harness(script, 'v2', 8_000)
+
+    h.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'run every tool' }],
+      source: { kind: 'user' },
+    }))
+    await h.agent.whenIdle()
+
+    const digests = h.events.filter(event => event.type === 'context/digest')
+    const stubbed = digests.reduce((sum, event) => sum + (event.type === 'context/digest' ? event.data.stubs : 0), 0)
+    expect(stubbed).toBeGreaterThan(0)
+    // The first user prompt is never a stub candidate and stays verbatim.
+    expect(surfaceMessages(h.agent).some(message =>
+      message.role === 'user' && message.content.some(block => block.type === 'text' && block.text === 'run every tool'),
+    )).toBe(true)
+    const requests = serialized(h.adapter)
+    const breaks = findCacheBreaks(requests)
+    // One rewrite per stub batch; every other request is an append extension.
+    expect(breaks.length).toBeLessThanOrEqual(digests.length)
+  })
+
+  it('folds finished turns into digests and does not re-digest after a restart-like replay', async () => {
+    const script: StreamChunk[][] = []
+    for (let turn = 0; turn < 5; turn += 1) {
+      for (let call = 0; call < 3; call += 1) {
+        script.push(callChunks(`t${String(turn)}-c${String(call)}`, 'dig', { turn, call }))
+      }
+      script.push(textChunks(`answer ${String(turn)}`))
+    }
+    const h = await harness(script, 'v2', 1_500)
+
+    for (let turn = 0; turn < 5; turn += 1) {
+      h.agent.followup(createUserMessage({
+        content: [{ type: 'text', text: `prompt ${String(turn)}` }],
+        source: { kind: 'user' },
+      }))
+      await h.agent.whenIdle()
+    }
+
+    const digests = h.events.filter(event => event.type === 'context/digest')
+    const digestedTurns = digests.reduce((sum, event) => sum + (event.type === 'context/digest' ? event.data.digestedTurns : 0), 0)
+    expect(digestedTurns).toBeGreaterThan(0)
+    expect(surfaceMessages(h.agent).some(message =>
+      message.role === 'user' && (message.source as { kind?: string }).kind === 'context-digest',
+    )).toBe(true)
+
+    // Replaying the same surface (a restart re-reads the log) must not emit a
+    // second digest for an already-folded turn.
+    const header = h.agent.session.requestHeader()
+    expect(header).toBeDefined()
+    if (header === undefined) return
+    const info = await h.ctx.llm.resolveModelInfo(header.config.provider, header.config.model, new AbortController().signal)
+    const budget = resolveV2Budget(h.ctx, {
+      window: 200_000,
+      outputReserve: info.defaultMaxTokens ?? 0,
+      provider: header.config.provider,
+      model: header.config.model,
+    })
+    const again = applyContextV2(h.ctx, h.agent.session, budget)
+    expect(again).toBeUndefined()
+  })
+
+  it('leaves the legacy path byte-identical when context.engine is off', async () => {
+    const calls = 12
+    const script: StreamChunk[][] = []
+    for (let index = 0; index < calls; index += 1) {
+      script.push(callChunks(`legacy-${String(index)}`, 'dig', { index }))
+    }
+    script.push(textChunks('done'))
+    const h = await harness(script, 'legacy', 4_000)
+
+    h.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'legacy run' }],
+      source: { kind: 'user' },
+    }))
+    await h.agent.whenIdle()
+
+    expect(h.events.some(event => event.type === 'context/digest')).toBe(false)
+    const toolResults = h.agent.session.surface.nodes.filter((seq: SessionSeq) => {
+      const event = h.agent.session.eventAt(seq)
+      return event?.type === 'tool/result'
+    })
+    // No stubs: every result keeps its full price and text.
+    expect(toolResults.length).toBe(calls)
+    const stubbed = h.agent.session.surface.nodes.some((seq: SessionSeq) => {
+      const event = h.agent.session.eventAt(seq)
+      if (event?.type !== 'tool/result' || event.surfaceOp === 'append') return false
+      return event.data.message.content.some(block => block.type === 'text' && block.text.startsWith('[tool '))
+    })
+    expect(stubbed).toBe(false)
+    expect(h.agent.session.surface.nodes.length).toBeGreaterThan(0)
+  })
+})

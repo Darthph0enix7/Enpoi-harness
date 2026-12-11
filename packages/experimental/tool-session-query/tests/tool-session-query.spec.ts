@@ -623,6 +623,64 @@ describe('workspace authority and lineage redaction', () => {
     expect(text(read)).toContain('child evidence')
   })
 
+  it('reads the full original event after a v2 stub replaced its surface content', async () => {
+    const mounted = await mount()
+    const session = createSession(mounted.ctx, 'stubbed-original', '/work')
+    const full = 'full original tool output '.repeat(50)
+    const callId = brandString<ToolCallId>('stubbed-call')
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
+    session.append('tool/call', {
+      turn: 1,
+      step: 1,
+      callId,
+      name: 'bash',
+      arguments: '{}',
+    })
+    const original = session.append(
+      'tool/result',
+      {
+        turn: 1,
+        step: 1,
+        message: createMessage({
+          role: 'tool',
+          source: { kind: 'tool', callId },
+          toolCallId: callId,
+          content: [{ type: 'text', text: full }],
+        }),
+      },
+      { surfaceOp: 'append' },
+    )
+    // A live L5 stub keeps the original message identity and changes only
+    // content; the event log still holds the raw result.
+    session.append(
+      'tool/result',
+      {
+        turn: 1,
+        step: 1,
+        // A tool/result replacement may change only content, so it keeps the
+        // original message identity.
+        message: {
+          ...original.data.message,
+          content: [{ type: 'text', text: '[tool bash · 50 lines/250 tok · ok · → expand seq 3]' }],
+        },
+      },
+      {
+        surfaceOp: { op: 'replace', startSeq: original.seq, endSeq: original.seq },
+        sourceEventSeqs: [original.seq],
+      },
+    )
+
+    const read = await mounted.call('session_event_read', {
+      session_id: 'stubbed-original',
+      seq: original.seq,
+    })
+
+    expect(read.isError).toBe(false)
+    expect(text(read)).toContain(full)
+    expect(text(read)).not.toContain('→ expand seq')
+  })
+
   it('allows only self for a null-cwd caller and denies cross-session search', async () => {
     const mounted = await mount({}, null)
     const own = await mounted.call('session_trace', {})
