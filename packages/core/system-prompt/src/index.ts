@@ -337,6 +337,39 @@ function compareToolNames(a: ToolSchema, b: ToolSchema): number {
   return compareNames(a.name, b.name)
 }
 
+/**
+ * Carry an epoch's established tool order forward and APPEND genuinely new
+ * schemas at the end. Providers cache the request prefix (system + tools +
+ * messages), so inserting a newly attached tool in the middle of `tools[]`
+ * would invalidate everything after it even though no history changed. Names
+ * that disappear from `current` are dropped here; a caller that must not drop
+ * mid-epoch keeps them in `current` itself. A new compaction epoch discards
+ * `previous`, which is the one allowed rebuild point.
+ * @param current - this step's schemas after base ordering.
+ * @param previous - tool names in the order the session last presented them.
+ * @returns the schemas with the established prefix preserved and new ones appended.
+ */
+function appendOnlyToolOrder(
+  current: readonly ToolSchema[],
+  previous: readonly string[] | undefined,
+): ToolSchema[] {
+  if (previous === undefined) return [...current]
+  const remaining = new Map(current.map(tool => [tool.name, tool]))
+  const ordered: ToolSchema[] = []
+  for (const name of previous) {
+    const tool = remaining.get(name)
+    if (tool === undefined) continue
+    remaining.delete(name)
+    ordered.push(tool)
+  }
+  // `current` is already deterministically ordered, so first appearances of
+  // new names append in that same order.
+  for (const tool of current) {
+    if (remaining.delete(tool.name)) ordered.push(tool)
+  }
+  return ordered
+}
+
 /** Plugin config: the deployment-authored fragment of the system prompt (see {@link Config.personaPrefix} for its contract). */
 export interface Config {
   /** Include the fixed DeepSeek Harness identity before the deployment persona (default true). */
@@ -528,6 +561,8 @@ export class SystemPrompt extends Service {
   private readonly retirementOrder = { next: 0 }
   /** Visible owners captured per Session, including disposed definitions awaiting admission. */
   private readonly sessionSources = new WeakMap<Session, Map<string, SectionRegistration[]>>()
+  /** Per-session append-only tool order for the current compaction epoch. */
+  private readonly toolOrderEpochs = new WeakMap<Session, { generation: number; order: readonly string[] }>()
   /** Initialized before dependent plugins activate. */
   private admission!: ProjectionHandle<SectionAdmissions>
 
@@ -713,6 +748,28 @@ export class SystemPrompt extends Service {
    * @param context - the optional scope, step tool set, and plugin-defined assembly fields.
    * @returns the post-waterfall presentation and the system updates for the supplied Session.
    */
+  /**
+   * Keep a session's `tools[]` append-only within one compaction epoch.
+   *
+   * The provider caches the request prefix, so a group attached mid-epoch must
+   * add its schemas at the END of the array. `surface.contentGeneration` moves
+   * on a replacement cut (compaction/fold/revert), which is the only point the
+   * order is rebuilt compactly from the configured/lexicographic base.
+   * @param session - the receiving session; omission keeps the registry-only order.
+   * @param tools - this step's base-ordered schemas.
+   * @returns the tools in epoch order.
+   */
+  private stabilizeToolOrder(session: Session | undefined, tools: ToolSchema[]): ToolSchema[] {
+    if (session === undefined) return tools
+    const generation = session.surface.contentGeneration
+    const previous = this.toolOrderEpochs.get(session)
+    const ordered = previous === undefined || previous.generation !== generation
+      ? tools
+      : appendOnlyToolOrder(tools, previous.order)
+    this.toolOrderEpochs.set(session, { generation, order: ordered.map(tool => tool.name) })
+    return ordered
+  }
+
   async assemble(context: AssembleContext = {}): Promise<PromptAssembly> {
     const scope = context.scope
 
@@ -814,7 +871,7 @@ export class SystemPrompt extends Service {
       if (section.complete === true) completeSection = { ...assembled }
       sections.push(assembled)
     }
-    const tools = orderTools(collected, this.toolOrder, knownNames)
+    const tools = this.stabilizeToolOrder(session, orderTools(collected, this.toolOrder, knownNames))
     const contexts = [...contextByName.values()]
       .filter(entry => !runtimeContextSuppressed || entry.required === true)
       .sort((a, b) => a.order - b.order)
