@@ -31,6 +31,7 @@ import type {
   TokenMeterConfig,
 } from './types.ts'
 import { contextBreakdownProjectionDefinition } from './breakdown-projection.ts'
+import { contextV2ProjectionDefinition } from './v2-projection.ts'
 import { contextCompactionsProjectionDefinition } from './compaction-projection.ts'
 import { contextPressureProjectionDefinition, tokenUsageProjectionDefinition } from './usage-projection.ts'
 import type { ContextPressureState } from './usage-projection.ts'
@@ -48,6 +49,7 @@ export type * from './types.ts'
 export type * from './usage-projection.ts'
 export type * from './breakdown-projection.ts'
 export type * from './compaction-projection.ts'
+export type { ContextDigestEventData, ContextV2Projection } from './v2-projection.ts'
 
 /** Rebuildable positional prices, excluded from projection checkpoints. */
 interface ReplayState {
@@ -114,6 +116,7 @@ export class TokenMeter extends Service {
     this.contextPressureProjectionHandle = await ctx.sessionProjections.register(contextPressureProjectionDefinition)
     await ctx.sessionProjections.register(contextCompactionsProjectionDefinition)
     await ctx.sessionProjections.register(contextBreakdownProjectionDefinition)
+    await ctx.sessionProjections.register(contextV2ProjectionDefinition)
 
     // Readers catch up independently, while eager observation bounds ordinary
     // read latency without creating state for sessions no consumer has read.
