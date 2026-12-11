@@ -9184,6 +9184,12 @@ importers:
         specifier: workspace:*
         version: link:../../session/working-directory
 
+  packages/context/context-store:
+    devDependencies:
+      '@deepseek-ai/dsh-session':
+        specifier: workspace:*
+        version: link:../../core/session
+
   packages/context/file-reference:
     devDependencies:
       '@deepseek-ai/cordis':
