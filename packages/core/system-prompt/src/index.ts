@@ -770,6 +770,11 @@ export class SystemPrompt extends Service {
     return ordered
   }
 
+  /**
+   * Assemble the current prompt for one step.
+   * @param context - assembly scope, session and this step's tools.
+   * @returns the assembled prompt and its section metadata.
+   */
   async assemble(context: AssembleContext = {}): Promise<PromptAssembly> {
     const scope = context.scope
 

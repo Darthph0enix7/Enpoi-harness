@@ -1379,6 +1379,158 @@ export interface Config {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-dingtalk -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-embedder -->
+<a id="deepseek-aidsh-embedder"></a>
+
+## `@deepseek-ai/dsh-embedder`
+
+- `source`: [`packages/context/embedder/src/index.ts:32`](../packages/context/embedder/src/index.ts)
+
+```ts config-catalog
+/** Embedding settings (`context.embeddings.*`). */
+export interface Config {
+  /** Master switch; false is the same as tier `off`. */
+  enabled?: boolean
+  /** `auto`, `off`, a tier name, or a catalog model id. */
+  model?: string
+  /** Output dimensions; `auto` uses the tier/model value (MRL truncation). */
+  dims?: number | 'auto'
+  /** ONNX intra-op threads; `auto` = 2 on >= 8 logical CPUs else 1. */
+  threads?: number | 'auto'
+  /** Tier override; `auto` resolves from hardware. */
+  tier?: 'auto' | EmbeddingTier
+  /** Kill the sidecar after this many idle seconds (0 keeps it warm). */
+  idleUnloadSec?: number
+  /** Per-batch request timeout in milliseconds. */
+  requestTimeoutMs?: number
+  /** RSS ceiling in MB; `auto` = 2x the model's measured peak plus `rssGraceMB`. */
+  maxRssMB?: number | 'auto'
+  /** Headroom above the ceiling that absorbs a full-length batch's transient spike. */
+  rssGraceMB?: number
+  /** Allow bulk indexing while a model turn streams. */
+  indexDuringTurns?: boolean
+  /** HF-compatible mirror base URL. */
+  mirror?: string | null
+  /** Batch size sent to the sidecar (the spec caps it at 16). */
+  batchSize?: number
+  /** ONNX CPU memory arena; measured in the T4 bench. */
+  arena?: boolean
+  /** Download a missing model on first use (install never downloads). */
+  download?: boolean
+  /** User model entries/overrides merged over the shipped catalog; null removes an entry. */
+  models?: Record<string, Partial<ModelManifest> | null>
+  /** Partial tier-policy override. */
+  tierPolicy?: Partial<TierPolicy> & {
+    /** Per-tier model bindings to override. */
+    tiers?: Partial<TierPolicy['tiers']>
+  }
+  /** Absolute embeddings root; defaults to `$DSH_HOME/context/models/embeddings`. */
+  modelRoot?: string
+}
+
+/** Resolved tiers. `quality` is always an explicit opt-in. */
+export type EmbeddingTier = 'off' | 'light' | 'standard' | 'quality'
+
+/** One embedding model the runtime can download and run. */
+export interface ModelManifest {
+  /** Stable catalog id; settings pin this value. */
+  id: string
+  /** Display label. */
+  label: string
+  /** Hugging Face repository id. */
+  repo: string
+  /** Pinned HF commit revision. */
+  revision: string
+  /** Config and tokenizer files; paths are relative to the model directory. */
+  tokenizer: ModelFile[]
+  /** Architecture-specific ONNX artifacts. */
+  artifacts: ArtifactVariant[]
+  /** Pooling rule. */
+  pooling: Pooling
+  /** L2-normalize pooled vectors. */
+  normalize: boolean
+  /** Native output dimensions. */
+  dims: number
+  /** Matryoshka dims that can be truncated + renormalized. */
+  mrl: number[]
+  /** Query/document prompt prefixes. */
+  prompts: {
+    /** Prefix prepended to query-side text. */
+    query: string
+    /** Prefix prepended to document-side text. */
+    doc: string
+  }
+  /** Maximum tokenizer length. */
+  maxTokens: number
+  /** Measured peak RSS in MB on the reference server (T4 bench). */
+  expectedRssMB: number
+  /** License label for diagnostics. */
+  license?: string
+}
+
+/** Editable policy table. Shipped values follow the measured T4 bench, not the old estimates. */
+export interface TierPolicy {
+  /** Below this total RAM, embeddings are off. */
+  minRamMB: number
+  /** Below this free disk, embeddings are off. */
+  minDiskMB: number
+  /** At or below this RAM the light tier applies. */
+  lightMaxRamMB: number
+  /** At or below this many physical cores the light tier applies. */
+  lightMaxCores: number
+  /** Model ids bound to each tier. */
+  tiers: {
+    /** Smallest viable tier (also used for x64 without AVX2). */
+    light: {
+      /** Catalog id the tier runs. */
+      modelId: string
+      /** Optional output dimensions for this tier. */
+      dims?: number
+    }
+    /** Default tier on a capable CPU. */
+    standard: {
+      /** Catalog id the tier runs. */
+      modelId: string
+      /** Optional output dimensions for this tier. */
+      dims?: number
+    }
+    /** Explicit opt-in tier; never selected by `auto`. */
+    quality: {
+      /** Catalog id the tier runs. */
+      modelId: string
+      /** Optional output dimensions for this tier. */
+      dims?: number
+    }
+  }
+}
+
+/** Tokenizer-side artifact shared by every architecture. */
+export interface ModelFile {
+  /** Path inside the model directory (same path as the HF repo). */
+  path: string
+  /** Lower-case hex SHA-256 of the complete file. */
+  sha256: string
+  /** Exact byte length. */
+  bytes: number
+}
+
+/** One ONNX artifact and the CPU contract it requires. */
+export interface ArtifactVariant {
+  /** `x64-avx2` needs AVX2+FMA; `x64` is the safe x64 fallback; `arm64` is Apple/ARM; `any` runs everywhere ONNX Runtime ships. */
+  arch: 'x64-avx2' | 'x64' | 'arm64' | 'any'
+  /** Quantization label recorded in the index manifest. */
+  quant: string
+  /** Quantized graph plus any external-data file. */
+  files: ModelFile[]
+  /** Human-readable note shown by diagnostics. */
+  note?: string
+}
+
+/** Pooling rule read from the model's sentence-transformers config. */
+export type Pooling = 'cls' | 'mean'
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-embedder -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-experimental-api-speech-to-text -->
 <a id="deepseek-aidsh-experimental-api-speech-to-text"></a>
 
@@ -5028,7 +5180,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-system-prompt`
 
 - `inject`: `sessionProjections`
-- `source`: [`packages/core/system-prompt/src/index.ts:341`](../packages/core/system-prompt/src/index.ts)
+- `source`: [`packages/core/system-prompt/src/index.ts:374`](../packages/core/system-prompt/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config: the deployment-authored fragment of the system prompt (see {@link Config.personaPrefix} for its contract). */
@@ -6735,6 +6887,7 @@ Imported as libraries by other packages; a `cordis.yml` cannot load them.
 | `@deepseek-ai/dsh-client-web` | — | [`packages/client/web/src/index.ts`](../packages/client/web/src/index.ts) |
 | `@deepseek-ai/dsh-cmdline` | — | [`packages/boot/cmdline/src/index.ts`](../packages/boot/cmdline/src/index.ts) |
 | `@deepseek-ai/dsh-connections-contract` | — | [`packages/api/connections-contract/src/index.ts`](../packages/api/connections-contract/src/index.ts) |
+| `@deepseek-ai/dsh-context-store` | — | [`packages/context/context-store/src/index.ts`](../packages/context/context-store/src/index.ts) |
 | `@deepseek-ai/dsh-cua-bundle` | — | [`packages/experimental/cua-bundle/src/index.ts`](../packages/experimental/cua-bundle/src/index.ts) |
 | `@deepseek-ai/dsh-deque` | — | [`packages/util/deque/src/index.ts`](../packages/util/deque/src/index.ts) |
 | `@deepseek-ai/dsh-error` | — | [`packages/util/error/src/index.ts`](../packages/util/error/src/index.ts) |

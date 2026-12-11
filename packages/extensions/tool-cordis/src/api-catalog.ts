@@ -1495,6 +1495,80 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'embedder',
+    summary: 'Host embedding service, registered as `ctx.embedder`.',
+    description: 'Host embedding service, registered as `ctx.embedder`.',
+    methods: [
+      {
+        signature: 'catalog(): ModelManifest[]',
+        description: 'Shipped catalog with the user\'s entries applied.',
+        parameters: [],
+        returns: 'the active model catalog.',
+      },
+      {
+        signature: 'root(): string',
+        description: 'Root directory holding model version directories.',
+        parameters: [],
+        returns: 'the absolute embeddings root.',
+      },
+      {
+        signature: 'async resolve(): Promise<EmbedderPreparation>',
+        description: 'Probe hardware and resolve the tier without downloading or spawning.',
+        parameters: [],
+        returns: 'the hardware facts, resolved decision and active catalog.',
+      },
+      {
+        signature: 'async prepare(): Promise<EmbedderPreparation>',
+        description: 'Ensure the chosen model\'s files exist (downloading when allowed).',
+        parameters: [],
+        returns: 'the prepared decision, with the download result when one ran.',
+      },
+      {
+        signature: 'async embedOptional(texts: readonly string[], kind: EmbedKind = \'doc\'): Promise<Int8Vector[] | undefined>',
+        description: 'Optional embedding call: never throws, never waits past the request timeout.',
+        parameters: [{ name: 'texts', description: 'chunk texts to embed.' }, { name: 'kind', description: 'query-side or document-side prompt template.' }],
+        returns: 'quantized vectors, or `undefined` when the embedder is unavailable.',
+      },
+      {
+        signature: 'async embed(texts: readonly string[], kind: EmbedKind = \'doc\'): Promise<Int8Vector[]>',
+        description: 'Embedding call that surfaces failures to a caller that opted in.',
+        parameters: [{ name: 'texts', description: 'chunk texts to embed.' }, { name: 'kind', description: 'query-side or document-side prompt template.' }],
+        returns: 'quantized vectors in input order.',
+      },
+      {
+        signature: 'async warmup(): Promise<void>',
+        description: 'Warm the sidecar without an embedding request.',
+        parameters: [],
+      },
+      {
+        signature: 'setIndexing(indexing: boolean): void',
+        description: 'Mark background indexing so the CPU watchdog stays quiet.',
+        parameters: [{ name: 'indexing', description: 'whether a bulk indexing pass is running.' }],
+      },
+      {
+        signature: 'unload(): void',
+        description: 'Kill the child now; the next request reloads it.',
+        parameters: [],
+      },
+      {
+        signature: 'status(): EmbedderStatus',
+        description: 'Status for Context Insights and diagnostics.',
+        parameters: [],
+        returns: 'the current lifecycle state and model facts.',
+      },
+      {
+        signature: 'reload(): void',
+        description: 'Drop the resolved choice and the child (settings changed).',
+        parameters: [],
+      },
+      {
+        signature: 'dispose(): void',
+        description: 'Release the child on service disposal.',
+        parameters: [],
+      },
+    ],
+  },
+  {
     key: 'feedbackCollect',
     summary: 'Collect one payload\'s sections from a live session and the host context.',
     description: 'Collect one payload\'s sections from a live session and the host context.',
@@ -5390,9 +5464,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'async assemble(context: AssembleContext = {}): Promise<PromptAssembly>',
-        description: 'Assemble global and scoped providers, detach tool parameters, apply canonical ordering, then run the presentation waterfall. Scoped variables shadow globals; section IDs have one effective owner. The waterfall\'s text is authoritative except that an effective complete section is restored afterwards as the sole prompt section; tool declarations stay provider-owned. Section text and lifecycle are fixed here; `systemUpdates()` compares them with committed state later.',
-        parameters: [{ name: 'context', description: 'the optional scope, step tool set, and plugin-defined assembly fields.' }],
-        returns: 'the post-waterfall presentation and the system updates for the supplied Session.',
+        description: 'Assemble the current prompt for one step.',
+        parameters: [{ name: 'context', description: 'assembly scope, session and this step\'s tools.' }],
+        returns: 'the assembled prompt and its section metadata.',
       },
     ],
   },
@@ -7518,6 +7592,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ArchiveSessionOptions {\n    readonly stopActivity?: boolean;\n}',
   },
   {
+    name: 'ArtifactVariant',
+    declaration: 'export interface ArtifactVariant {\n    arch: \'x64-avx2\' | \'x64\' | \'arm64\' | \'any\';\n    quant: string;\n    files: ModelFile[];\n    note?: string;\n}',
+  },
+  {
     name: 'AskOptions',
     declaration: 'export interface AskOptions {\n    options?: readonly string[];\n    header?: string;\n    multiSelect?: true;\n}',
   },
@@ -8546,6 +8624,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface DomainTableSpec<K extends string = string, V = unknown> {\n    readonly valueSchema: ZodType<V>;\n    readonly __key?: K;\n}',
   },
   {
+    name: 'DownloadResult',
+    declaration: 'export interface DownloadResult {\n    dir: string;\n    files: string[];\n    downloaded: number;\n    skipped: number;\n}',
+  },
+  {
     name: 'DshEnvironment',
     declaration: 'export type DshEnvironment = Readonly<Record<DshEnvironmentKey, string>>;',
   },
@@ -8572,6 +8654,26 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'EditGoalRequest',
     declaration: 'export interface EditGoalRequest {\n    readonly objective?: string;\n    readonly maxGoalRounds?: number;\n}',
+  },
+  {
+    name: 'EmbedderPreparation',
+    declaration: 'export interface EmbedderPreparation {\n    hardware: HardwareInfo;\n    decision: TierDecision;\n    catalog: ModelManifest[];\n    downloaded?: DownloadResult;\n}',
+  },
+  {
+    name: 'EmbedderState',
+    declaration: 'export type EmbedderState = \'off\' | \'loading\' | \'ready\' | \'indexing\' | \'circuit-open\';',
+  },
+  {
+    name: 'EmbedderStatus',
+    declaration: 'export interface EmbedderStatus {\n    state: EmbedderState;\n    modelId?: string | undefined;\n    tier?: string | undefined;\n    reason?: string | undefined;\n    rssMB?: number | undefined;\n    pid?: number | undefined;\n    circuitUntil?: number | undefined;\n    crashCount: number;\n    lastError?: string | undefined;\n}',
+  },
+  {
+    name: 'EmbeddingTier',
+    declaration: 'export type EmbeddingTier = \'off\' | \'light\' | \'standard\' | \'quality\';',
+  },
+  {
+    name: 'EmbedKind',
+    declaration: 'export type EmbedKind = \'query\' | \'doc\';',
   },
   {
     name: 'EncodedFileAttachment',
@@ -9170,6 +9272,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface GrantRecord {\n    readonly kind: \'grant\';\n    readonly payload: unknown;\n}',
   },
   {
+    name: 'HardwareInfo',
+    declaration: 'export interface HardwareInfo {\n    os: string;\n    arch: string;\n    cpu: string;\n    cores: number;\n    threads: number;\n    simd: string[];\n    ramTotalMB: number;\n    ramAvailMB: number;\n    diskFreeMB: number;\n    gpu: string;\n    detectedAt: string;\n}',
+  },
+  {
     name: 'HarnessError',
     declaration: 'export class HarnessError extends Error {\n    readonly code: string;\n    constructor(message: string, code: string, options?: ErrorOptions);\n}',
   },
@@ -9272,6 +9378,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'InstallSpecKind',
     declaration: 'export type InstallSpecKind = \'registry\' | \'path\' | \'git\' | \'tarball\';',
+  },
+  {
+    name: 'Int8Vector',
+    declaration: 'export interface Int8Vector {\n    values: Int8Array;\n    scale: number;\n}',
   },
   {
     name: 'InvocationDescriptor',
@@ -9412,10 +9522,6 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'JsonSchemaType',
     declaration: 'export type JsonSchemaType = \'object\' | \'array\' | \'string\' | \'number\' | \'integer\' | \'boolean\' | \'null\';',
-  },
-  {
-    name: 'JsonValue',
-    declaration: 'export type JsonValue = null | boolean | number | string | JsonValue[] | {\n    [key: string]: JsonValue;\n};',
   },
   {
     name: 'KnownSubagentCatalogFields',
@@ -9916,6 +10022,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ModelCatalogModel',
     declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly contextWindow?: number;\n    readonly contextWindowSource?: ModelCatalogCapacitySource;\n    readonly maxInputTokens?: number;\n    readonly maxInputTokensSource?: ModelCatalogCapacitySource;\n    readonly maxTokens?: number;\n    readonly maxTokensSource?: ModelCatalogCapacitySource;\n    readonly defaultMaxTokens?: number;\n    readonly inputModalities?: readonly ModelModality[];\n    readonly advertisedInputModalities?: readonly ModelModality[];\n    readonly tools?: boolean;\n    readonly unverified?: boolean;\n    readonly unsupportedReasoningEfforts?: readonly string[];\n    readonly reasoning?: ModelReasoning;\n    readonly badge?: LlmModelBadge;\n}',
+  },
+  {
+    name: 'ModelFile',
+    declaration: 'export interface ModelFile {\n    path: string;\n    sha256: string;\n    bytes: number;\n}',
+  },
+  {
+    name: 'ModelManifest',
+    declaration: 'export interface ModelManifest {\n    id: string;\n    label: string;\n    repo: string;\n    revision: string;\n    tokenizer: ModelFile[];\n    artifacts: ArtifactVariant[];\n    pooling: Pooling;\n    normalize: boolean;\n    dims: number;\n    mrl: number[];\n    prompts: {\n        query: string;\n        doc: string;\n    };\n    maxTokens: number;\n    expectedRssMB: number;\n    license?: string;\n}',
   },
   {
     name: 'ModelMessageSource',
@@ -10938,6 +11052,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type PluginVersionList = {\n    readonly status: \'listed\';\n    readonly installed: string;\n    readonly registry: Registry;\n    readonly attempts: readonly RegistryAttempt[];\n    readonly versions: readonly PluginVersion[];\n    readonly omitted: number;\n} | {\n    readonly status: \'refused\';\n    readonly problem: \'not-updatable\' | \'not-found\' | \'network\' | \'unknown\';\n    readonly reason: string;\n    readonly attempts: readonly RegistryAttempt[];\n};',
   },
   {
+    name: 'Pooling',
+    declaration: 'export type Pooling = \'cls\' | \'mean\';',
+  },
+  {
     name: 'PostToolDecision',
     declaration: 'export type PostToolDecision = {\n    kind: \'accept\';\n    content?: ContentBlock[];\n    value?: never;\n    additionalContexts?: UserMessage[];\n} | {\n    kind: \'accept\';\n    value: JsonValue;\n    content?: never;\n    additionalContexts?: UserMessage[];\n} | {\n    kind: \'block\';\n    feedback: ContentBlock[];\n    info?: ToolErrorInfo;\n    additionalContexts?: UserMessage[];\n};',
   },
@@ -11096,14 +11214,6 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ProviderRequestId',
     declaration: 'export type ProviderRequestId = Branded<\'ProviderRequestId\'>;',
-  },
-  {
-    name: 'PrunedEntry',
-    declaration: 'export interface PrunedEntry {\n    readonly originalSeq: SessionSeq;\n    readonly replacementSeq: SessionSeq;\n    readonly callId: ToolCallId;\n    readonly charsBefore: number;\n    readonly charsAfter: number;\n}',
-  },
-  {
-    name: 'PruneResult',
-    declaration: 'export interface PruneResult {\n    readonly pruned: readonly PrunedEntry[];\n    readonly charsRemoved: number;\n}',
   },
   {
     name: 'PtcBindingErrorClass',
@@ -13328,6 +13438,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'TextProps',
     declaration: 'export interface TextProps {\n    readonly color?: string | undefined;\n    readonly bold?: boolean | undefined;\n    readonly dimColor?: boolean | undefined;\n    readonly italic?: boolean | undefined;\n    readonly underline?: boolean | undefined;\n    readonly children?: UiNode | undefined;\n}',
+  },
+  {
+    name: 'TierDecision',
+    declaration: 'export interface TierDecision {\n    tier: EmbeddingTier;\n    modelId?: string;\n    dims?: number;\n    artifact?: ArtifactVariant;\n    reason: string;\n    expectedRssMB?: number;\n}',
   },
   {
     name: 'TimedUserQuestionResult',

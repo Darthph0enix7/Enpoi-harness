@@ -133,6 +133,7 @@ export const SERVICE_PAGE: Record<string, string> = {
   sessionPersistence: 'persistence.md',
   deepseekChatImport: 'persistence.md',
   sessionQuery: 'session-query.md',
+  embedder: 'session-query.md',
   sessionFileReferences: 'session-reference.md',
   sessionReferenceResolver: 'session-reference.md',
   sessionProjectionCache: 'session-projection.md',
@@ -1141,6 +1142,11 @@ export const FOUNDATION_TYPE_NAMES: ReadonlySet<string> = new Set([
 
 /** Project types deliberately documented outside the subsystems catalog. */
 export const TYPE_LINK_EXEMPTIONS: Readonly<Record<string, string>> = {
+  ModelManifest: 'the shipped model catalog entry is owned by packages/context/embedder/README.md',
+  EmbedderPreparation: 'tier resolution + download result is owned by packages/context/embedder/README.md',
+  EmbedKind: 'query/document prompt selection is owned by packages/context/embedder/README.md',
+  Int8Vector: 'quantized vector storage contract is owned by packages/context/embedder/README.md',
+  EmbedderStatus: 'the lifecycle status surface is owned by packages/context/embedder/README.md',
   FeedbackPayloadSections: 'feedback payload sections are owned by packages/feedback/feedback-collect/README.md',
   FeedbackShareFlags: 'feedback share flags are owned by packages/feedback/feedback-collect/README.md',
   FeedbackEndpointPayload: 'the endpoint payload is owned by packages/feedback/feedback-submit/README.md',
