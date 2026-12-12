@@ -30,6 +30,10 @@ changes:
     previous: "2026-11-30-owner-message-authority"
     after: "e86b5918651c252eb08f3028c60e57f62165a71dd2357e13d1aa7862d2c0e1b8"
     decision: same-version
+  - root: "event:compaction/start"
+    previous: "2026-09-11-initial"
+    after: "fcdc4fe367d1b8787b32707cf8bfdbb93c42830a47bbad079589b7cc2dab4375"
+    decision: same-version
   - root: "event:compaction/telemetry"
     previous: null
     after: "59e92261c99c39e61b8b57a6cc13adae7243623728b6e8b9d041e63ea8414868"
