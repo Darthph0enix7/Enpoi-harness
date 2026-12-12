@@ -59,7 +59,9 @@
 .rowHead {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+  row-gap: 4px;
   padding: 5px 10px;
   min-height: 36px;
 }
@@ -68,6 +70,9 @@
   font-size: 12px;
   color: var(--dsw-alias-label-primary, #e2e8f0);
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rowId {
@@ -454,8 +459,10 @@
     grid-template-columns: 1fr;
   }
 
-  /* The switch captions collapse first: aria-label and title keep the meaning. */
+  /* Captions stay visible (the owner needs the labels); the row wraps instead
+     of clipping them, and the caption shrinks a little to make room. */
   .switchLabel {
-    display: none;
+    display: inline;
+    font-size: 9px;
   }
 }

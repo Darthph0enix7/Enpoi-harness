@@ -123,6 +123,7 @@ function CurveNumber({
   step,
   suffix,
   onCommit,
+  onSettled,
 }: {
   label: string
   value: number
@@ -131,6 +132,8 @@ function CurveNumber({
   step: number
   suffix: string
   onCommit: (value: number) => void
+  /** Called after a committed value, so a debounced write can flush on blur. */
+  onSettled?: (() => void) | undefined
 }) {
   const [draft, setDraft] = useState<string | null>(null)
   const commit = (): void => {
@@ -139,6 +142,7 @@ function CurveNumber({
     setDraft(null)
     if (!Number.isFinite(raw)) return
     onCommit(clamp(raw, min, max))
+    onSettled?.()
   }
   return (
     <label className={css.field}>
@@ -177,6 +181,7 @@ export function BudgetCurve({
   hardFactor,
   t,
   onChange,
+  onCommit,
   onReset,
 }: {
   budget: CurveBudget
@@ -184,6 +189,8 @@ export function BudgetCurve({
   hardFactor: number
   t: CurveT
   onChange: (edit: CurveEdit) => void
+  /** Flush the debounced write when a drag ends or a field blurs. */
+  onCommit?: (() => void) | undefined
   onReset: () => void
 }) {
   const svgRef = useRef<SVGSVGElement | null>(null)
@@ -208,7 +215,9 @@ export function BudgetCurve({
     if (drag === 'max') onChange({ rMax: share })
     else onChange({ rMin: share })
   }
-  const end = (): void => { setDrag(null) }
+  const end = (): void => {
+    if (drag !== null) { setDrag(null); onCommit?.() }
+  }
 
   const soft = curveSoft(budget, 1_048_576)
   return (
@@ -282,6 +291,7 @@ export function BudgetCurve({
           step={1}
           suffix="%"
           onCommit={value => onChange({ rMax: value / 100 })}
+          onSettled={onCommit}
         />
         <CurveNumber
           label={t('curveAt1M')}
@@ -291,6 +301,7 @@ export function BudgetCurve({
           step={1}
           suffix="%"
           onCommit={value => onChange({ rMin: value / 100 })}
+          onSettled={onCommit}
         />
         <CurveNumber
           label={t('curveShape')}
@@ -300,6 +311,7 @@ export function BudgetCurve({
           step={0.05}
           suffix="exp"
           onCommit={value => onChange({ exponent: value })}
+          onSettled={onCommit}
         />
       </div>
       <div className={css.readout}>{t('curveReadout', { soft: tokensLabel(soft), pct: pct(budget.rMin) })}</div>

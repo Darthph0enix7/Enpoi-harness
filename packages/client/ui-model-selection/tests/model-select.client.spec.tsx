@@ -460,12 +460,12 @@ describe('ModelSelect reasoning effort', () => {
       : '模型操作失败：session/model-unavailable: session already contains images')
     // The selection failure does not render the in-menu load strip (no Retry).
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
-    fireEvent.keyDown(trigger, { key: 'Tab' })
-    expect(screen.queryByRole('searchbox')).toBeNull()
-    expect(document.activeElement).toBe(screen.getByRole('menuitemradio', { name: 'DeepSeek-V4-Flash' }))
+    // The picker closes optimistically at select time; the failure is a toast.
+    expect(screen.queryByRole('menuitemradio')).toBeNull()
+    expect(trigger.getAttribute('aria-busy')).toBe('false')
   })
 
-  it('spins on the trigger and the chosen model row until the selection settles, across pane changes', async () => {
+  it('closes at once on select and never shows a loading spinner', async () => {
     const groups = [{
       id: 'deepseek-official',
       name: 'DeepSeek',
@@ -476,15 +476,9 @@ describe('ModelSelect reasoning effort', () => {
     }]
     const directory = createSnapshotStore<ModelDirectoryState>(state({ groups }))
     let settle!: () => void
-    const select = vi.fn((selection: ModelSelection) => {
-      directory.set(state({ groups, status: 'selecting', pending: selection }))
-      return new Promise<{ ok: true; value: undefined }>((resolve) => {
-        settle = () => {
-          directory.set(state({ groups, current: selection }))
-          resolve({ ok: true, value: undefined })
-        }
-      })
-    })
+    const select = vi.fn(() => new Promise<{ ok: true; value: undefined }>((resolve) => {
+      settle = () => { resolve({ ok: true, value: undefined }) }
+    }))
     render(<ModelSelect renderSlot={renderLabel} locked={false} available directory={directory} load={vi.fn()}
       resolveText={resolveText} select={select} t={t} />)
     const spinners = () => document.querySelectorAll('[data-state="ongoing"]')
@@ -492,39 +486,26 @@ describe('ModelSelect reasoning effort', () => {
     const trigger = screen.getByRole('button', { name: /选择模型|当前/ })
     fireEvent.click(trigger)
     fireEvent.click(screen.getByRole('menuitemradio', { name: /DeepSeek-V4-Pro/ }))
-    const proRows = screen.getAllByRole('menuitemradio', { name: /DeepSeek-V4-Pro/ })
-    // Recents (fork) repeats the pending route, so every row that carries it spins.
-    expect(spinners()).toHaveLength(proRows.length + 1)
-    expect(proRows.every(row => row.querySelector('[data-state="ongoing"]') !== null)).toBe(true)
-    expect(trigger.querySelector('[data-state="ongoing"]')).not.toBeNull()
-    expect(trigger.getAttribute('aria-busy')).toBe('true')
-
-    // Leaving the pane unmounts the row; the trigger keeps the feedback.
-    fireEvent.keyDown(trigger, { key: 'Escape' })
+    // The menu closes on the same click the selection is submitted.
     expect(screen.queryByRole('menuitemradio')).toBeNull()
-    expect(spinners()).toHaveLength(1)
-    expect(trigger.querySelector('[data-state="ongoing"]')).not.toBeNull()
+    expect(spinners()).toHaveLength(0)
+    expect(trigger.getAttribute('aria-busy')).toBe('false')
 
     await act(async () => { settle() })
     expect(spinners()).toHaveLength(0)
-    expect(trigger.getAttribute('aria-busy')).toBe('false')
   })
 
-  it('spins on the chosen effort row only', () => {
+  it('closes at once on an effort select without an ongoing spinner', () => {
     const directory = createSnapshotStore<ModelDirectoryState>(state())
-    const select = vi.fn((selection: ModelSelection) => {
-      directory.set(state({ status: 'selecting', pending: selection }))
-      return new Promise<undefined>(() => {})
-    })
+    const select = vi.fn(() => new Promise<undefined>(() => {}))
     render(<ModelSelect renderSlot={renderLabel} locked={false} available directory={directory} load={vi.fn()}
       resolveText={resolveText} select={select} t={t} />)
 
     fireEvent.click(screen.getByRole('button', { name: /选择模型|当前/ }))
     fireEvent.click(document.querySelector('[data-effort-trigger]')!)
     fireEvent.click(screen.getByRole('menuitemradio', { name: /Max/ }))
-    expect(screen.getAllByRole('menuitemradio')
-      .filter(row => row.querySelector('[data-state="ongoing"]') !== null)
-      .map(row => row.textContent)).toEqual(['Max'])
+    expect(screen.queryByRole('menuitemradio')).toBeNull()
+    expect(document.querySelectorAll('[data-state="ongoing"]')).toHaveLength(0)
   })
 
   it('anchors the body portal with CSS and closes only on truly-outside mousedown', () => {

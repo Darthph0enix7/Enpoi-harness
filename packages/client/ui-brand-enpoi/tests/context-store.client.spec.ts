@@ -193,3 +193,76 @@ describe('context-store briefing knobs', () => {
     ])
   })
 })
+
+describe('context-store optimistic/echo discipline', () => {
+  it('coalesces sequential curve drags into one fenced mutate', async () => {
+    const { store, fetchMock } = await load()
+    // Three pointer ticks in a row must not send three mutates.
+    store.setBudgetCurve({ rMin: 0.1 })
+    store.setBudgetCurve({ rMin: 0.15 })
+    store.setBudgetCurve({ rMin: 0.25 })
+    expect(store.getContextSettings().budget.rMin).toBeCloseTo(0.25)
+    expect(mutateBodies(fetchMock)).toHaveLength(0)
+    await store.flushContextWrites()
+    const bodies = mutateBodies(fetchMock)
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]!.payload.args.ops).toEqual([
+      { op: 'set', path: ['parameters', 'context', 'budget', 'rMin'], value: 0.25 },
+    ])
+    expect(store.getContextWriteState().saving).toBe(false)
+    expect(store.getContextWriteState().savedAt).toBeGreaterThan(0)
+  })
+
+  it('drops a describe that began before a newer local edit instead of reverting', async () => {
+    let releaseDescribe: (() => void) | undefined
+    let firstDescribe = true
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as MutateBody
+      if (body.method === 'settings.describe') {
+        if (firstDescribe) {
+          firstDescribe = false
+          await new Promise<void>((resolve) => { releaseDescribe = resolve })
+        }
+        return describeResponse(3)
+      }
+      if (body.method === 'settings.mutate') return jsonResponse({ result: { ok: true } })
+      throw new Error(`unexpected method ${body.method}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const store = await import('../src/client/context-store.ts')
+
+    // A refresh reads revision 3 (rMin 0.2) but is still in flight…
+    const refresh = store.refreshContextSettings()
+    await Promise.resolve()
+    // …when the operator drags the curve to 0.4.
+    store.setBudgetCurve({ rMin: 0.4 })
+    releaseDescribe?.()
+    await refresh
+    // The stale answer must not overwrite the newer local edit.
+    expect(store.getContextSettings().budget.rMin).toBeCloseTo(0.4)
+
+    await store.flushContextWrites()
+    expect(mutateBodies(fetchMock).some(body => body.payload.args.ops
+      .some(op => op.path.join('.') === 'parameters.context.budget.rMin' && op.value === 0.4))).toBe(true)
+  })
+
+  it('rolls back to the last server view when the write is refused', async () => {
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as MutateBody
+      if (body.method === 'settings.describe') return describeResponse(3)
+      if (body.method === 'settings.mutate') {
+        return jsonResponse({ result: { ok: false, error: { code: 'gateway/bad-request' } } })
+      }
+      throw new Error(`unexpected method ${body.method}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const store = await import('../src/client/context-store.ts')
+    await store.refreshContextSettings()
+    const before = store.getContextSettings().budget.rMin
+    store.setSoftLimitTokens(524_288)
+    expect(store.getContextSettings().budget.rMin).toBeCloseTo(0.5)
+    await store.flushContextWrites()
+    expect(store.getContextSettings().budget.rMin).toBeCloseTo(before)
+    expect(store.getContextWriteState().failed).toBe(true)
+  })
+})

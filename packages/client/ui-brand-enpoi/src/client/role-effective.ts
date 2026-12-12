@@ -13,6 +13,13 @@
  * today's display (settings key plus client code-default label/group).
  */
 
+import { getOrchestrationConfigFingerprint } from './role-registry.ts'
+
+/** Fingerprint of the settings slices this registry derives from (roles et al). */
+let lastFingerprint: string | undefined
+/** Whether one successful read has landed, so a push can be deduped. */
+let fetchedOnce = false
+
 /** One host-resolved role row; structural subset of the host's `ResolvedRole`. */
 export interface EffectiveRole {
   id: string
@@ -107,8 +114,15 @@ async function fetchEffectiveRoles(): Promise<EffectiveRoleMap | undefined> {
   return map
 }
 
-/** Re-read the effective registry; a failed read keeps the last snapshot. */
+/**
+ * Re-read the effective registry; a failed read keeps the last snapshot. A
+ * settings push that did not move the role slice re-uses the last answer
+ * instead of issuing another `enpoiRoles.list` (the fan-out runs on every
+ * `enpoi-orchestration` write).
+ */
 export async function refreshEffectiveRoles(): Promise<void> {
+  const fingerprint = getOrchestrationConfigFingerprint()
+  if (fetchedOnce && fingerprint !== '' && fingerprint === lastFingerprint) return
   try {
     const map = await fetchEffectiveRoles()
     if (map === undefined) {
@@ -118,6 +132,8 @@ export async function refreshEffectiveRoles(): Promise<void> {
     }
     current = map
     failed = false
+    fetchedOnce = true
+    lastFingerprint = fingerprint
     notify()
   } catch {
     // Offline or malformed answer: the panel keeps the settings-layer display.

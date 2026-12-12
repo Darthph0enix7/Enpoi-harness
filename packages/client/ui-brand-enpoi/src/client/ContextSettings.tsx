@@ -10,7 +10,7 @@
  * controls stay visible but say so; v2-only ones do the same when the legacy
  * engine is selected.
  */
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { ModelSelect, ensureModelGroups, getModelGroupsSnapshot, subscribeModelGroups, type ModelDirectoryState, type ModelSelectOverride } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
@@ -21,7 +21,9 @@ import type { ContextSettingsKey } from './context-locales.ts'
 import {
   fetchBackfillStatus,
   fetchEmbedderStatus,
+  flushContextWrites,
   getContextSettings,
+  getContextWriteState,
   refreshContextSettings,
   resetBudgetCurve,
   resetContextGroup,
@@ -38,10 +40,12 @@ import {
   setRecallParam,
   setSummarizerRoute,
   subscribeContextSettings,
+  subscribeContextWriteState,
   BRIEFING_ROLE_IDS,
   type ContextEmbeddingTier,
   type ContextModelRoute,
   type ContextParamGroup,
+  type ContextWriteState,
   type BackfillStatusView,
   type EmbedderStatusView,
 } from './context-store.ts'
@@ -293,9 +297,11 @@ export function ContextSettings({
   loadPolicyModels,
 }: ContextSettingsProps) {
   const settings = useSyncExternalStore(subscribeContextSettings, getContextSettings)
+  const write = useSyncExternalStore(subscribeContextWriteState, getContextWriteState) as ContextWriteState
   const [advanced, setAdvanced] = useState(false)
   const [status, setStatus] = useState<EmbedderStatusView | undefined>(undefined)
   const [backfill, setBackfill] = useState<BackfillStatusView | undefined>(undefined)
+  const containerRef = useRef<HTMLDivElement>(null)
   const enabled = settings.engine === 'v2'
   const policy = useCompactionPolicy(snapshot => snapshot)
   const catalog = useCatalog(snapshot => snapshot)
@@ -311,15 +317,33 @@ export function ContextSettings({
 
   useEffect(() => {
     let live = true
+    // The settings shell keeps every section mounted (hidden) for instant
+    // switching, so poll only while this section is actually painted and the
+    // tab is visible — a background panel must not spend RPCs.
+    let visible = false
     const read = (): void => {
+      if (!live || !visible) return
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       void fetchEmbedderStatus().then((next) => { if (live) setStatus(next) })
       void fetchBackfillStatus().then((next) => { if (live) setBackfill(next) })
     }
-    read()
-    const timer = setInterval(read, 5_000)
+    const element = containerRef.current
+    const observer = typeof IntersectionObserver !== 'undefined' && element !== null
+      ? new IntersectionObserver((entries) => {
+        visible = entries.some(entry => entry.isIntersecting)
+        if (visible) read()
+      })
+      : undefined
+    if (observer !== undefined && element !== null) observer.observe(element)
+    else visible = true
+    const onVisibility = (): void => { read() }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+    const timer = setInterval(read, 10_000)
     return () => {
       live = false
       clearInterval(timer)
+      observer?.disconnect()
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [])
 
@@ -395,7 +419,7 @@ export function ContextSettings({
   }, [catalog, policy.contextWindow, keeperCurrent, t])
 
   return (
-    <div className={css.container}>
+    <div className={css.container} ref={containerRef}>
       <section className={css.group}>
         <div className={css.rows}>
           <div className={css.row}>
@@ -415,6 +439,16 @@ export function ContextSettings({
           </div>
 
         </div>
+        {(write.saving || write.savedAt > 0 || write.failed) && (
+          <div
+            className={`${css.saveState} ${write.failed ? css.saveStateFailed : write.saving ? css.saveStateSaving : css.saveStateSaved}`}
+            data-save-state={write.failed ? 'failed' : write.saving ? 'saving' : 'saved'}
+            role="status"
+            aria-live="polite"
+          >
+            {write.failed ? t('saveFailed') : write.saving ? t('saveSaving') : t('saveSaved')}
+          </div>
+        )}
         {enabled && (
           <BudgetCurve
             budget={{ ...settings.budget, exponent: settings.budget.exponent }}
@@ -422,6 +456,7 @@ export function ContextSettings({
             hardFactor={1.4}
             t={t}
             onChange={(edit) => { setBudgetCurve(edit) }}
+            onCommit={() => { void flushContextWrites() }}
             onReset={() => { resetBudgetCurve() }}
           />
         )}

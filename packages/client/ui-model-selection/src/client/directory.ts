@@ -51,6 +51,13 @@ export class ModelDirectory {
   /** Latest selection operation wins; an older response never overwrites a newer one. */
   private generation = 0
   private disposed = false
+  /**
+   * A just-chosen selection held over the durable projection until it catches
+   * up. Without this, the post-select `syncInputs` reads the still-old
+   * projection and momentarily reverts the label to the previous model.
+   */
+  private projectionHold: ModelSelection | null = null
+  private holdTimer: ReturnType<typeof setTimeout> | undefined
   private readonly unsubscribeCatalog: () => void
   private readonly unsubscribeSelection: () => void
 
@@ -110,11 +117,15 @@ export class ModelDirectory {
     const optimistic: ModelSelection = chainId === undefined
       ? selection
       : { ...selection, chain: chainId }
+    // Apply the selection instantly with no transient "selecting" state: the
+    // trigger and both entries show the new model at once, and the round trip
+    // settles in the background (a rejection still rolls back with an error).
+    this.holdProjection(optimistic)
     this.store.update((s) => {
       s.current = optimistic
       s.routable = true
-      s.status = 'selecting'
-      s.pending = selection
+      s.status = 'ready'
+      s.pending = null
       s.error = null
     })
     try {
@@ -123,6 +134,8 @@ export class ModelDirectory {
         return result.ok ? { ok: true, value: undefined } : result
       }
       if (!result.ok) {
+        this.projectionHold = null
+        if (this.holdTimer !== undefined) { clearTimeout(this.holdTimer); this.holdTimer = undefined }
         this.store.update((s) => {
           s.current = prevCurrent
           s.status = 'error'
@@ -134,6 +147,7 @@ export class ModelDirectory {
       const accepted: ModelSelection = chainAccepted && chainId !== undefined
         ? { ...result.value.selected, chain: chainId }
         : result.value.selected
+      this.holdProjection(accepted)
       this.store.update((s) => {
         s.current = accepted
         s.routable = true
@@ -143,6 +157,8 @@ export class ModelDirectory {
       })
     } catch (err: unknown) {
       if (!this.disposed && generation === this.generation) {
+        this.projectionHold = null
+        if (this.holdTimer !== undefined) { clearTimeout(this.holdTimer); this.holdTimer = undefined }
         this.store.update((s) => {
           s.current = prevCurrent
           s.status = 'error'
@@ -198,6 +214,7 @@ export class ModelDirectory {
   resetConnected(): void {
     if (this.disposed) return
     ++this.generation
+    this.clearHold()
     this.store.update((state) => {
       if (state.status === 'selecting') state.status = 'idle'
       state.pending = null
@@ -209,6 +226,7 @@ export class ModelDirectory {
   /** Scope teardown: late settlements lose write access to the store. */
   dispose(): void {
     this.disposed = true
+    this.clearHold()
     this.unsubscribeSelection()
     this.unsubscribeCatalog()
   }
@@ -219,16 +237,45 @@ export class ModelDirectory {
     }
   }
 
+  /**
+   * Hold a just-applied selection over the durable projection until it catches
+   * up. A bounded fallback releases the hold even if the projection never names
+   * this exact selection (e.g. another client changed it), so cross-device
+   * sync still wins.
+   */
+  private holdProjection(selection: ModelSelection): void {
+    this.projectionHold = selection
+    if (this.holdTimer !== undefined) clearTimeout(this.holdTimer)
+    this.holdTimer = setTimeout(() => {
+      this.holdTimer = undefined
+      this.projectionHold = null
+      this.syncInputs()
+    }, 3_000)
+  }
+
+  private clearHold(): void {
+    this.projectionHold = null
+    if (this.holdTimer !== undefined) {
+      clearTimeout(this.holdTimer)
+      this.holdTimer = undefined
+    }
+  }
+
   private syncInputs(): void {
     if (this.disposed) return
     const catalog = this.catalog.store.getSnapshot()
     const projected = modelSelectionProjection(this.projected.getSnapshot())
-    const intended = projected?.next ?? catalog.value?.default
+    // Release the hold once the durable projection agrees with it.
+    if (this.projectionHold !== null && sameSelection(projected?.next, this.projectionHold)) {
+      this.clearHold()
+    }
+    const held = this.projectionHold
+    const intended = held ?? projected?.next ?? catalog.value?.default
     const reasoning = intended === undefined ? undefined : this.catalog.reasoningFor(intended)
     const effort = intended?.reasoningEffort ?? reasoning?.defaultEffort
     const retainedEffort = effort === undefined ? undefined
       : reasoning?.efforts.find(level => level.id === effort)?.name ?? effort
-    if (catalog.status !== 'ready' || catalog.value === null || projected === undefined) {
+    if (catalog.status !== 'ready' || catalog.value === null) {
       this.commit({
         current: catalog.value === null ? null : this.store.getSnapshot().current,
         ...retainedEffort === undefined ? {} : { retainedEffort },
@@ -241,7 +288,7 @@ export class ModelDirectory {
       })
       return
     }
-    const selection = projected.next ?? catalog.value.default
+    const selection = held ?? projected?.next ?? catalog.value.default
     const routable = catalog.value.groups.some(group => group.id === selection.provider
       && group.models.some(model => model.id === selection.model))
     this.commit({
@@ -272,4 +319,13 @@ export class ModelDirectory {
 
 function modelSelectionProjection(value: unknown): ModelSelectionProjection | undefined {
   return value === undefined ? undefined : value as ModelSelectionProjection
+}
+
+/** Whether two selections name the same provider/model/effort/group. */
+function sameSelection(left: ModelSelection | null | undefined, right: ModelSelection): boolean {
+  if (left === null || left === undefined) return false
+  return left.provider === right.provider
+    && left.model === right.model
+    && left.reasoningEffort === right.reasoningEffort
+    && chainOf(left) === chainOf(right)
 }
