@@ -459,7 +459,7 @@ describe('context v2 engine paths', () => {
   it('folds a 200k session to a 4k member budget and refuses an impossible 100-token window', async () => {
     const h = await harness(turnScript(5), {
       [`${MODEL}/${MODEL}`]: { soft: 1_500, tail: 300 },
-      [`${MODEL}/small`]: { soft: 1_000, hard: 1_400, target: 500, tail: 100 },
+      [`${MODEL}/small`]: { soft: 1_000, hard: 4_000, target: 500, tail: 100 },
       [`${MODEL}/tiny`]: { soft: 40, hard: 50, target: 20, tail: 0 },
     })
     await drive(h, 5)
@@ -473,6 +473,25 @@ describe('context v2 engine paths', () => {
     const tiny = { ...header!, config: { ...header!.config, model: 'tiny' } }
     await expect(engine.compactV2ModelSwitch(h.agent, tiny.config, tiny, new AbortController().signal))
       .rejects.toThrow(/system \+ tools \+ Keeper block \+ board/u)
+  })
+
+  it('switches synchronously with the Keeper and emits a progress bracket', async () => {
+    const h = await harness(turnScript(6), {
+      [`${MODEL}/${MODEL}`]: { soft: 1_500, tail: 300 },
+      [`${MODEL}/small`]: { soft: 3_000, hard: 8_000, target: 1_500, tail: 100 },
+    }, 200_000, parsedKeeperReply)
+    await drive(h, 6)
+    provideChains(h, [{ provider: MODEL, model: 'small' }])
+    const engine = await engineOf(h)
+    const header = h.agent.session.requestHeader()
+    expect(header).toBeDefined()
+    const switched = { ...header!, config: { ...header!.config, model: 'small' } }
+    await engine.compactV2ModelSwitch(h.agent, switched.config, switched, new AbortController().signal)
+    const compartments = h.events.filter(event => event.type === 'context/compartment')
+    expect(compartments.some(event => event.type === 'context/compartment'
+      && event.data.compartment.tier === 'keeper')).toBe(true)
+    expect(h.events.some(event => event.type === 'compaction/start')
+      && h.events.some(event => event.type === 'compaction/end')).toBe(true)
   })
 
   it('handles the provider overflow path with deterministic compartments and no LLM', async () => {

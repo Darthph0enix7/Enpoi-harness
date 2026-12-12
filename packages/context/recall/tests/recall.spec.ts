@@ -258,6 +258,33 @@ describe('ctx_expand', () => {
     expect(result.continueSeq).toBeGreaterThan(2)
     expect(result.text).toContain(`continue from seq ${result.continueSeq}`)
   })
+  it('resolves a live ledger event when the store row is not materialized', async () => {
+    const { store } = await makeStore()
+    const ledgerEvent = {
+      seq: 10,
+      type: 'context/ledger',
+      time: 0,
+      data: { entry: { id: 'L-live', seqs: [5], kind: 'decision', subject: 'heron', actor: 'keeper', status: 'active', createdAt: '2026-12-12T00:00:00.000Z', supersedes: [] } },
+    } as unknown as SessionEvent
+    const events = [userEvent(5, 'the original decision text'), ledgerEvent]
+    const result = await expandContext(store.db, async () => events, {
+      sessionId: 'session-a', ledgerId: 'L-live', maxTokens: 400,
+    })
+    expect(result.includedEvents).toBeGreaterThan(0)
+    expect(result.text).toContain('the original decision text')
+  })
+
+  it('matches a commit SHA prefix through the trigram index', async () => {
+    const { store, projectId } = await makeStore()
+    const index = new RecallIndex(store, undefined)
+    await index.addChunks(chunksForLedger(projectId, {
+      id: 'L-sha', projectId, sessionId: 'session-a', kind: 'change', subject: 'record heron decision',
+      data: { commit: '247ed749996e123f0f19c522ca9f543d0cf82dca' }, actor: 'keeper', status: 'active',
+      createdAt: '2026-12-12T00:00:00.000Z', supersedes: [], supersededBy: undefined, seqs: [1],
+    } as never))
+    const result = searchRecall(store, '247ed749', undefined, undefined, { now: new Date('2026-12-12T01:00:00.000Z') })
+    expect(result.hits.some(hit => hit.source === 'ledger' && hit.sourceId === 'L-sha')).toBe(true)
+  })
 })
 
 describe('hints', () => {

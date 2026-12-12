@@ -4,10 +4,11 @@
  * @module @deepseek-ai/dsh-compaction-basic
  */
 
+import { randomUUID } from 'node:crypto'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { CompactionEngine, ManualCompactionError } from '@deepseek-ai/dsh-compaction'
-import type { CompactionResult, CompactionTelemetryTrigger, CompactionTrigger } from '@deepseek-ai/dsh-compaction'
+import type { CompactionId, CompactionResult, CompactionTelemetryTrigger, CompactionTrigger } from '@deepseek-ai/dsh-compaction'
 import type { EpochHeader, Session, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
@@ -19,6 +20,7 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import type { LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
 // Type-only: makes the optional sibling services available to `ctx.get()`.
@@ -1002,17 +1004,73 @@ export class BasicCompactionEngine extends CompactionEngine {
     const settings = readContextSettings(this.ctx)
     const meter = this.ctx.tokenMeter
     const before = meter.measure(agent.session).totalTokens
-    if (before <= budget.hard) return
+    // The switch target is the new soft limit: compact when the history is
+    // above it even though the old route still fits under hard.
+    if (before <= budget.soft) return
     this.v2Fold.maybeApply(agent, {
       modelSwitch: true,
       workingSetTokens: before,
       hard: budget.hard,
     })
     let after = meter.measure(agent.session).totalTokens
-    if (after > budget.soft) {
-      this.v2Fold.applyDeterministic(agent, budget, settings, 'modelSwitch')
-      after = meter.measure(agent.session).totalTokens
+    if (after <= budget.soft) return
+    // The switch is a synchronous user-waiting compaction: run the Keeper and
+    // land a real compartment (loop until the new soft limit fits), with the
+    // configured overall deadline. The deterministic floor is the fallback.
+    const progressId = brandString<CompactionId>(randomUUID())
+    const turn = null
+    agent.session.append('compaction/start', { compactionId: progressId, turn }, { ignorable: true })
+    const move = new AbortController()
+    const onAbort = (): void => { move.abort(signal.reason) }
+    if (signal.aborted) move.abort(signal.reason)
+    else signal.addEventListener('abort', onAbort, { once: true })
+    const timeoutMs = Math.max(0, settings.modelSwitch.keeperTimeoutMs)
+    const timer = timeoutMs > 0
+      ? setTimeout(() => { move.abort(new Error('model switch Keeper deadline exceeded')) }, timeoutMs)
+      : undefined
+    let progressOpen = true
+    const closeProgress = (error?: string): void => {
+      if (!progressOpen) return
+      progressOpen = false
+      agent.session.append('compaction/end', {
+        compactionId: progressId,
+        turn,
+        ...(error === undefined ? {} : { error }),
+      }, { ignorable: true })
     }
+    try {
+      const rounds = 8
+      for (let round = 0; round < rounds && after > budget.soft; round += 1) {
+        if (move.signal.aborted) break
+        const prepared = await this.v2Fold.prepare(agent, budget, settings, {
+          trigger: 'modelSwitch',
+          force: true,
+          signal: move.signal,
+          awaitKeeper: true,
+        })
+        // The fold transaction owns the next compaction bracket; the transient
+        // progress card must close before its apply-time active-compaction check.
+        closeProgress()
+        if (!prepared) break
+        this.v2Fold.maybeApply(agent, {
+          modelSwitch: true,
+          workingSetTokens: after,
+          hard: budget.hard,
+        })
+        const next = meter.measure(agent.session).totalTokens
+        if (next >= after) break
+        after = next
+      }
+      if (after > budget.soft) {
+        this.v2Fold.applyDeterministic(agent, budget, settings, 'modelSwitch')
+        after = meter.measure(agent.session).totalTokens
+      }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+      closeProgress(move.signal.aborted ? 'model switch compaction cancelled' : undefined)
+    }
+    signal.throwIfAborted()
     if (after > budget.hard) {
       throw new LlmError(
         `Cannot switch to ${config.provider}/${config.model}: system + tools + Keeper block + board = `

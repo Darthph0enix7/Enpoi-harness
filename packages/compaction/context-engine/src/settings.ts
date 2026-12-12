@@ -69,6 +69,18 @@ export interface ContextKeeperSettings {
   blockMax: number
 }
 
+/** Model-switch compaction settings. */
+export interface ContextModelSwitchSettings {
+  /** Overall Keeper budget for a synchronous switch fold; 0 disables the wait. */
+  keeperTimeoutMs: number
+}
+
+/** Subagent context settings. */
+export interface ContextSubagentSettings {
+  /** Child folds use the deterministic floor by default (no Keeper spend). */
+  keeper: 'deterministic' | 'keeper'
+}
+
 /** Compartment settings. */
 export interface ContextCompartmentSettings {
   budgetRatio: number
@@ -135,6 +147,8 @@ export interface ContextSettings {
   engine: ContextEngineMode
   budget: ContextBudgetSettings
   keeper: ContextKeeperSettings
+  modelSwitch: ContextModelSwitchSettings
+  subagents: ContextSubagentSettings
   compartments: ContextCompartmentSettings
   board: ContextBoardSettings
   recall: ContextRecallSettings
@@ -188,6 +202,12 @@ export const contextSettingsSchema: z<ContextSettings> = z.object({
     blockRatio: z.number().min(0).max(1).default(0.03),
     blockMin: z.natural().default(1_500),
     blockMax: z.natural().default(8_000),
+  }).default({}),
+  modelSwitch: z.object({
+    keeperTimeoutMs: z.natural().default(120_000),
+  }).default({}),
+  subagents: z.object({
+    keeper: z.union([z.const('deterministic'), z.const('keeper')]).default('deterministic'),
   }).default({}),
   compartments: z.object({
     budgetRatio: z.number().min(0).max(1).default(0.15),

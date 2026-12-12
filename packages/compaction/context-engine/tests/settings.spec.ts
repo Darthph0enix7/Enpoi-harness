@@ -24,6 +24,8 @@ describe('context settings namespace', () => {
       overrides: {},
     })
     expect(settings.keeper).toMatchObject({ enabled: true, chain: 'free', holdTimeoutSec: 600, blockRatio: 0.03 })
+    expect(settings.modelSwitch).toMatchObject({ keeperTimeoutMs: 120_000 })
+    expect(settings.subagents).toMatchObject({ keeper: 'deterministic' })
     expect(settings.compartments).toMatchObject({ pasteKeepChars: 2_000, detReportChars: 800 })
     expect(settings.board).toMatchObject({ ratio: 0.01, min: 600, max: 3_000, subagentsWrite: false })
     expect(settings.recall).toMatchObject({ hintCount: 3, recencyHalfLifeDays: 30, supersedeSim: 0.86 })
