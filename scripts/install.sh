@@ -3543,7 +3543,7 @@ seed_profile_home() { # stage
 # merge below never introduces them into a live document, even when a
 # compromised shipped template carries them.
 PROFILE_PATCH_OPERATOR_ROWS="agent-default-model llm-pi-ai ui-settings-general ui-settings-models ui-theme"
-PROFILE_PATCH_OPERATOR_SECTIONS="capabilities mcpServers mcpStatus personas roles councils chains catalogRules uiPreferences permissions whiteboard toolGroups"
+PROFILE_PATCH_OPERATOR_SECTIONS="capabilities mcpServers mcpStatus personas roles councils chains catalogRules uiPreferences permissions whiteboard board toolGroups"
 
 # Upgrade shipped defaults that the operator never edited, before the additive
 # merge runs. A row/section counts as untouched only when its current bytes

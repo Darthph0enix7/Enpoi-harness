@@ -155,8 +155,15 @@ createServer((req, res) => {
     }
     const messages = Array.isArray(body.messages) ? body.messages : []
     const textOf = m => typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map(p => p.text ?? '').join('') : ''
-    const userMessages = messages.filter(m => m.role === 'user' && !textOf(m).includes('<system-reminder>'))
+    // Injected recall hints are reference context, not the operator prompt.
+    const userMessages = messages.filter(m => m.role === 'user'
+      && !textOf(m).includes('<system-reminder>')
+      && !textOf(m).trimStart().startsWith('Recall hint (reference only'))
     const currentUser = userMessages.length === 0 ? '' : textOf(userMessages[userMessages.length - 1])
+    // A forwarded child card is bound to the root turn that replays it, so the
+    // wake turn must stay open long enough for the operator answer RPC; an
+    // instant mock response would cancel the card before it can be answered.
+    if (currentUser.includes('wake for the')) await new Promise(resolve => setTimeout(resolve, 4_000))
     const hasToolResult = messages.at(-1)?.role === 'tool'
     // The assembled prompt may split into several system/developer messages;
     // the appended instruction and persona can land in any of them.

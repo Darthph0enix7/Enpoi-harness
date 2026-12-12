@@ -1536,10 +1536,13 @@
 # creates) the per-project context store lazily; `context.recall.enabled: false`
 # or `hintCount: 0` disables it without touching the store. The embedder never
 # downloads at boot; its first query loads the model in the background.
-- id: context.embeddings
-  name: '@deepseek-ai/dsh-embedder'
-
-- id: context.recall
-  name: '@deepseek-ai/dsh-context-recall'
-  config:
-    enabled: true
+# Context v2 mounts are INSERTED rows, not top-level overrides: a top-level
+# row names an existing bundle entry, so an unknown id is warned and skipped.
+# The loader reads the insert list as new entries (D3 §7).
+- insert:
+    - id: context.embeddings
+      name: '@deepseek-ai/dsh-embedder'
+    - id: context.recall
+      name: '@deepseek-ai/dsh-context-recall'
+      config:
+        enabled: true

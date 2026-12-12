@@ -46,7 +46,7 @@ const STATE_ROWS = [
 /** Operator-owned sections of the `enpoi-orchestration` document. */
 const STATE_SECTIONS = [
   'capabilities', 'mcpServers', 'mcpStatus', 'personas', 'roles', 'councils',
-  'chains', 'catalogRules', 'uiPreferences', 'permissions', 'whiteboard', 'toolGroups',
+  'chains', 'catalogRules', 'uiPreferences', 'permissions', 'whiteboard', 'board', 'toolGroups',
 ]
 
 /**

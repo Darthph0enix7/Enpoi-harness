@@ -464,7 +464,6 @@ export function resolveConfig(config: Config = {}): RecallSettings {
   }
 }
 
-export default apply
 
 export { chunksForEvent, chunksForUserMessage, chunksForLedger, chunksForCompartment } from './documents.ts'
 export type { RecallChunk, RecallSource } from './documents.ts'

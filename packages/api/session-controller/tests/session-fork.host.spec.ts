@@ -290,7 +290,10 @@ describe('sessions.fork', () => {
       await source.whenIdle()
       expect(await compact.compactNow(source, new AbortController().signal)).not.toBeNull()
       const compacted = source.session.snapshotEvents()
-      expect(compacted.at(-1)).toMatchObject({ type: 'compaction/end', data: { turn: null } })
+      // The compaction transaction ends with its durable checkpoint marker; the
+      // additive `compaction/telemetry` tail may follow it and is ignorable.
+      const lastMarker = compacted.findLast(event => event.type !== 'compaction/telemetry')
+      expect(lastMarker).toMatchObject({ type: 'compaction/end', data: { turn: null } })
       source.inbox.append('next-turn', message('queued after compaction'))
 
       const response = await (await createSessionTestRemote(ctx, {

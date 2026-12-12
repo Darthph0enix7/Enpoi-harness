@@ -1190,7 +1190,9 @@ export function apply(ctx: Context, config: Config): void {
         },
         role: {
           type: 'string',
-          required: true,
+          // Schema-optional on purpose: an omission must reach the tool's live
+          // roster refusal (ROLE_REQUIRED) instead of a generic missing-property
+          // schema error. The description still marks it REQUIRED to the model.
           description: 'REQUIRED specialist role id from the live role registry: it decides the child persona, '
             + 'tool surface, and model route. Shipped ids: librarian, fixer, explorer, designer; '
             + 'custom ids come from enpoi-orchestration.roles. The tool never infers it from the task '

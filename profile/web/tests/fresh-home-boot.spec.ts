@@ -155,6 +155,16 @@ describe('fresh-home boot composition', () => {
     expect(setup?.name).toBe('@deepseek-ai/dsh-web-setup')
   })
 
+  it('mounts the Context v2 recall and embedder rows as inserts, not skipped overrides', () => {
+    const inserted = entries.flatMap(entry => entry.insert ?? [])
+    expect(inserted.find(row => row.id === 'context.recall')?.name).toBe('@deepseek-ai/dsh-context-recall')
+    expect(inserted.find(row => row.id === 'context.embeddings')?.name).toBe('@deepseek-ai/dsh-embedder')
+    // A top-level row can only override an existing bundle entry; a new id there
+    // is warned and skipped, which left the recall tools unmounted in live runs.
+    expect(entries.some(entry => entry.id === 'context.recall')).toBe(false)
+    expect(entries.some(entry => entry.id === 'context.embeddings')).toBe(false)
+  })
+
   it('runs the real first-run seed to the keyless Kilo route', () => {
     expect(seedOutcome).toBe('seeded')
     const providers = (seeded['llm-pi-ai'] as { providers?: Record<string, { keyless?: boolean }> } | undefined)?.providers

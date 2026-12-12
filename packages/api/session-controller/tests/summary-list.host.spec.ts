@@ -2,7 +2,7 @@
  * Session-list summary payloads: a `session.list` row carries every registered
  * wire projection except the units that declare `summary: false`
  * (`turnOutline`, `sessionStats`, `todos`, `imageLimits`, `contextPressure`,
- * `contextBreakdown`), while an opened Session's
+ * `contextBreakdown`, `contextV2`), while an opened Session's
  * `session/follow` opening snapshot keeps serving them.
  */
 
@@ -25,7 +25,7 @@ import {
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { createSessionTestRemote } from './test-remote.ts'
 
-const SUMMARY_EXCLUDED_KEYS = ['turnOutline', 'sessionStats', 'todos', 'imageLimits', 'contextPressure', 'contextBreakdown'] as const
+const SUMMARY_EXCLUDED_KEYS = ['turnOutline', 'sessionStats', 'todos', 'imageLimits', 'contextPressure', 'contextBreakdown', 'contextV2'] as const
 
 const ownedContexts = new Set<Context>()
 afterEach(async () => {

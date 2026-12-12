@@ -79,6 +79,21 @@ function importedHarnessNames(srcDir) {
   return names
 }
 
+/**
+ * Harness packages a loader patch row mounts by name (for example the context
+ * recall/embedder rows). They are not peers of any profile plugin and no
+ * profile source imports them, but the loader still resolves them from the
+ * profile's node_modules, so a bare release checkout must project them too.
+ */
+const loaderHarnessNames = new Set()
+for (const file of ['cordis.yml', 'cordis.patch.yml', 'cordis.source.patch.yml']) {
+  let text
+  try { text = readFileSync(join(profile, file), 'utf8') } catch { continue }
+  for (const match of text.matchAll(/^\s*(?:-\s*)?name:\s*['"]?(@deepseek-ai\/[^'"\s#]+)['"]?/gm)) {
+    loaderHarnessNames.add(match[1])
+  }
+}
+
 /** The profile plugin manifests that may be declaration producers. */
 const packagesDir = join(profile, 'packages')
 let created = 0
@@ -126,6 +141,20 @@ for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
 }
 // The profile-root `tests/` specs import harness packages directly.
 for (const name of importedHarnessNames(join(profile, 'tests'))) {
+  const target = byName.get(name)
+  if (target === undefined) continue
+  const link = join(profile, 'node_modules', name)
+  const wanted = relative(dirname(link), join(linkBase, relative(harness, target)))
+  if (lstatSync(link, { throwIfNoEntry: false }) === undefined) {
+    mkdirSync(dirname(link), { recursive: true })
+    symlinkSync(wanted, link, 'dir')
+    created += 1
+  }
+}
+// Loader-mounted harness packages (context recall/embedder and similar) are
+// resolved by name from the profile, even though no profile manifest depends
+// on them. Project them from the harness tree so a bare release boot finds them.
+for (const name of loaderHarnessNames) {
   const target = byName.get(name)
   if (target === undefined) continue
   const link = join(profile, 'node_modules', name)

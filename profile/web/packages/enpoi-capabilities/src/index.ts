@@ -168,6 +168,8 @@ export interface OrchestrationConfig {
   permissions: Volatile<PermissionPolicyConfig>
   /** Pinned whiteboard store (doc 66 §3c / doc 67 §B). */
   whiteboard: Volatile<Record<string, unknown>>
+  /** Free-form Markdown board per root session tree (W47 board v2). */
+  board: Volatile<Record<string, unknown>>
   /** Tool-group overrides (doc 80): per-group `enabled`/`members`/`mode`/`seats`,
    * operator-defined custom groups, and per-seat `preAttach`. */
   toolGroups: Volatile<Record<string, unknown>>
@@ -218,6 +220,10 @@ export const OrchestrationSettingsSchema = Schema.object({
   // runtime-context snapshot. Declared so the namespace contract admits the
   // key rather than relying on unknown-key survival.
   whiteboard: live(Schema.dict(Schema.any()).default({})),
+  // The free-form Markdown board (board v2) is written by enpoi-whiteboard and
+  // is operator state like the legacy pinned whiteboard. Declared volatile so
+  // the board tools may commit it through the settings revision fence.
+  board: live(Schema.dict(Schema.any()).default({})),
   // Tool-group overrides (doc 80): `groups.<id>.{enabled,members,mode,seats}`
   // — an id outside the shipped set defines a custom group — and
   // `seats.<seat>.preAttach`. Declared so the namespace contract admits the
