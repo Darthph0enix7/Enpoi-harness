@@ -358,7 +358,21 @@ export async function startAcpRun(request: SubagentStartRequest, spec: AcpRunSpe
   }
   /* v8 ignore start -- 'pipe' dispositions expose both streams by the seam contract; defensive. */
   if (child.stdin === undefined || child.stdout === undefined) {
-    throw new Error('subagent-acp: subprocess implementation dropped a piped protocol stream')
+    // A provider may return a handle whose target never started (for example an
+    // out-of-band launcher that pre-flights the executable). The spawn seam
+    // published the handle even though no protocol transport exists, so this is
+    // an initialize-stage transport failure — not a raw implementation error.
+    const dropped = new Error('subagent-acp: subprocess implementation dropped a piped protocol stream')
+    reportFailure(spec, dropped)
+    const failure = new AcpRunFailure({ stage: 'initialize', category: 'transport' }, dropped)
+    try {
+      await disposeAcpChild(child, spec.disposeEofGraceMs)
+    } catch (cleanupError: unknown) {
+      reportFailure(spec, cleanupError)
+      const cleanupFailure = new AcpRunFailure({ stage: 'teardown', category: 'unknown' }, cleanupError)
+      throw new AggregateError([failure, cleanupFailure], `${failure.message}; ${cleanupFailure.message}`)
+    }
+    throw failure
   }
   /* v8 ignore stop */
   let processOutcome: SubprocessOutcome | undefined
