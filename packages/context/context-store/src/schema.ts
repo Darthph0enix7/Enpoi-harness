@@ -23,11 +23,28 @@ export interface RebuildSignal {
   readonly reason: string
 }
 
+/**
+ * Signal that the on-disk database was written by a newer harness than this
+ * build. The file is left untouched; the build continues on an empty
+ * in-memory schema so a downgrade can never crash the host or corrupt newer
+ * data (D3 §8, D4 migration rule).
+ */
+export interface IncompatibleSignal {
+  readonly projectId: string
+  readonly databasePath: string
+  /** Schema version written by the newer harness. */
+  readonly foundVersion: number
+  /** Schema version this build understands. */
+  readonly buildVersion: number
+}
+
 /** Opened database plus corruption outcome. */
 export interface OpenContextDatabaseResult {
   readonly db: DatabaseSync
   /** Set when the previous file was renamed aside and a fresh database created. */
   readonly rebuild?: RebuildSignal
+  /** Set when the file is newer than this build; the returned db is in-memory. */
+  readonly incompatible?: IncompatibleSignal
 }
 
 /** One applied migration. */
@@ -236,6 +253,12 @@ async function ensureFile(path: string): Promise<void> {
   }
 }
 
+/** Read `PRAGMA user_version` without writing to the connection. */
+function readSchemaVersion(db: DatabaseSync): number {
+  const { user_version: version } = db.prepare('PRAGMA user_version').get() as { user_version: number }
+  return version
+}
+
 /** Configure connection-local pragmas and ensure exactly-once migrations. */
 function configure(db: DatabaseSync): void {
   db.exec('PRAGMA journal_mode = WAL')
@@ -312,6 +335,34 @@ export async function openContextDatabase(path: string, projectId: string): Prom
   let db: DatabaseSync | undefined
   try {
     db = new DatabaseSync(actual, { timeout: 5000 })
+    // A file written by a newer harness must never crash this build. Detect it
+    // before any write-bearing pragma and continue on a throwaway in-memory
+    // schema, leaving the newer file untouched for the newer harness.
+    const found = readSchemaVersion(db)
+    if (found > CONTEXT_STORE_SCHEMA_VERSION) {
+      try {
+        db.close()
+      } catch {
+        // The read-only inspection handle is already unusable.
+      }
+      const memory = new DatabaseSync(':memory:')
+      try {
+        assertIntegrity(memory)
+        configure(memory)
+      } catch (inner) {
+        memory.close()
+        throw inner
+      }
+      return {
+        db: memory,
+        incompatible: {
+          projectId,
+          databasePath: actual,
+          foundVersion: found,
+          buildVersion: CONTEXT_STORE_SCHEMA_VERSION,
+        },
+      }
+    }
     assertIntegrity(db)
     configure(db)
     return { db }

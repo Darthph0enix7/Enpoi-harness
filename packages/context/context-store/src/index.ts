@@ -43,6 +43,7 @@ export {
   contextDatabasePath,
   contextDatabaseSize,
   openContextDatabase,
+  type IncompatibleSignal,
   type OpenContextDatabaseResult,
   type RebuildSignal,
 } from './schema.ts'

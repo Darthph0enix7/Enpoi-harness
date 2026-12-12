@@ -87,6 +87,49 @@ describe('context store schema', () => {
     }
   })
 
+  it('opens a newer-schema database on an in-memory schema without touching it', async () => {
+    const home = await tempHome()
+    const projectId = 'project-downgrade'
+    const path = contextDatabasePath(home, projectId)
+    const created = await openContextStore({ dshHome: home, projectId })
+    await created.insertLedgerEntry(entry('newer-era', { projectId }))
+    await created.close()
+    const { DatabaseSync } = await import('node:sqlite')
+    const raw = new DatabaseSync(path)
+    raw.exec(`PRAGMA user_version = ${CONTEXT_STORE_SCHEMA_VERSION + 1}`)
+    raw.close()
+    const signals: number[] = []
+    const store = await openContextStore({
+      dshHome: home,
+      projectId,
+      onIncompatible: (signal) => {
+        signals.push(signal.foundVersion)
+        expect(signal.buildVersion).toBe(CONTEXT_STORE_SCHEMA_VERSION)
+        expect(signal.databasePath).toBe(path)
+      },
+    })
+    try {
+      expect(signals).toEqual([CONTEXT_STORE_SCHEMA_VERSION + 1])
+      expect(store.incompatible?.foundVersion).toBe(CONTEXT_STORE_SCHEMA_VERSION + 1)
+      // The write path keeps working on the throwaway in-memory schema.
+      await store.insertLedgerEntry(entry('downgrade-era', { projectId }))
+      expect(store.count('ledger_entries')).toBe(1)
+      // The newer file is untouched and was not renamed aside.
+      const verify = new DatabaseSync(path)
+      try {
+        expect((verify.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
+          .toBe(CONTEXT_STORE_SCHEMA_VERSION + 1)
+        expect((verify.prepare('SELECT COUNT(*) AS n FROM ledger_entries').get() as { n: number }).n).toBe(1)
+      } finally {
+        verify.close()
+      }
+      const files = await readdir(join(home, 'context', 'projects', projectId))
+      expect(files.some(file => file.includes('.corrupt-'))).toBe(false)
+    } finally {
+      await store.close()
+    }
+  })
+
   it('renames a corrupt database aside and opens a fresh one', async () => {
     const home = await tempHome()
     const projectId = 'project-corrupt'
