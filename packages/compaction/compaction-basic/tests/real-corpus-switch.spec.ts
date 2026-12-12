@@ -235,7 +235,6 @@ describe.skipIf(!existsSync(CORPUS))('real-corpus legacy→v2 switch', () => {
         + `humans=${String(humans.length)}/${String(allHumans.length)} verbatim=${String(verbatim)} pasteHead=${String(pasteHead)} applied=${String(Boolean(applied))} `
         + `compartments=${String(session.snapshotEvents().filter(e => e.type === 'context/compartment').length)}`)
     }
-    // eslint-disable-next-line no-console -- evidence line for the lane report
     console.log(`real-corpus switch:\n${report.join('\n')}`)
     expect(report.length).toBeGreaterThanOrEqual(2)
   }, 300_000)
