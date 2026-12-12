@@ -10,7 +10,7 @@ import { openContextStore, type ContextStore } from '@deepseek-ai/dsh-context-st
 import type { Int8Vector } from '@deepseek-ai/dsh-embedder'
 import { chunkText, chunkUserMessage, approxTokens } from '../src/chunk.ts'
 import { redactSecrets, containsSecret } from '../src/redact.ts'
-import { chunksForCompartment, chunksForKeeper, chunksForLedger, chunksForUserMessage } from '../src/documents.ts'
+import { chunkForTrace, chunksForCompartment, chunksForKeeper, chunksForLedger, chunksForUserMessage } from '../src/documents.ts'
 import { fingerprintHash, type IndexFingerprint } from '../src/manifest.ts'
 import { RecallIndex, type EmbedderLike } from '../src/indexer.ts'
 import { fuseCandidates, groupHits, renderSearch, searchRecall } from '../src/retrieval.ts'
@@ -375,6 +375,39 @@ describe('durable ingest queue', () => {
     expect(queueSize(store.db, projectId)).toBe(0)
     expect(resumed.activeVectorCount()).toBeGreaterThanOrEqual(1)
     expect(hash).toBe(namespace)
+  })
+})
+
+describe('own tool-trace exclusion', () => {
+  function callEvent(seq: number, name: string, text: string): SessionEvent<'tool/call'> {
+    return {
+      type: 'tool/call',
+      seq,
+      time: Date.UTC(2026, 11, 1) + seq * 1000,
+      data: { callId: `c-${seq}`, name, arguments: JSON.stringify({ query: text }), turn: 1 },
+    } as unknown as SessionEvent<'tool/call'>
+  }
+
+  it('drops the caller session trace rows but keeps its user messages and other sessions', async () => {
+    const { store, projectId } = await makeStore()
+    const index = new RecallIndex(store, undefined)
+    await index.addChunks(chunksForUserMessage(projectId, 'child-session', userEvent(1, 'heron cache layout decision')))
+    await index.addChunks(chunkForTrace(projectId, 'child-session', callEvent(2, 'ctx_search', 'heron cache layout')))
+    await index.addChunks(chunkForTrace(projectId, 'other-session', callEvent(3, 'ctx_search', 'heron cache layout')))
+    const filtered = searchRecall(store, 'heron', undefined, undefined, {
+      now: new Date('2026-12-12T01:00:00.000Z'),
+      callerSessionId: 'child-session',
+    })
+    expect(filtered.hits.some(hit => hit.source === 'user-message' && hit.sessionId === 'child-session')).toBe(true)
+    expect(filtered.hits.some(hit => hit.source === 'trace' && hit.sessionId === 'child-session')).toBe(false)
+    expect(filtered.hits.some(hit => hit.source === 'trace' && hit.sessionId === 'other-session')).toBe(true)
+
+    const included = searchRecall(store, 'heron', undefined, undefined, {
+      now: new Date('2026-12-12T01:00:00.000Z'),
+      callerSessionId: 'child-session',
+      includeOwnTraces: true,
+    })
+    expect(included.hits.some(hit => hit.source === 'trace' && hit.sessionId === 'child-session')).toBe(true)
   })
 })
 

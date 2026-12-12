@@ -161,6 +161,8 @@ export class EmbedderService extends Service {
   private preparationPromise: Promise<EmbedderPreparation> | undefined
   private prepared: EmbedderPreparation | undefined
   private lastError: string | undefined
+  /** True while a model download/verify pass runs before the sidecar spawns. */
+  private preparing = false
 
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'embedder')
@@ -289,6 +291,7 @@ export class EmbedderService extends Service {
     const manifest = catalogIndex(prepared.catalog).get(prepared.decision.modelId)
     if (manifest === undefined) return prepared
     if (!this.settings.download) return prepared
+    this.preparing = true
     try {
       prepared.downloaded = await downloadModel({
         root: this.root(),
@@ -307,6 +310,8 @@ export class EmbedderService extends Service {
       await gcModels(this.root(), keep)
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error)
+    } finally {
+      this.preparing = false
     }
     return prepared
   }
@@ -425,7 +430,8 @@ export class EmbedderService extends Service {
   status(): EmbedderStatus {
     if (this.supervisor !== undefined) return this.supervisor.status()
     const decision = this.prepared?.decision
-    const state: EmbedderState = 'off'
+    // A first-use download/verify is real progress; report it instead of `off`.
+    const state: EmbedderState = this.preparing ? 'loading' : 'off'
     return {
       state,
       modelId: decision?.modelId,

@@ -59,6 +59,12 @@ export interface SearchSettings {
   readonly source?: RecallSource | undefined
   /** Calling session, used for the "by you (this session)" marker and boost. */
   readonly callerSessionId?: string | undefined
+  /**
+   * Include the caller's own tool-trace rows. Default false: a child's report
+   * should not cite its own `ctx_search` tool chatter; user messages, reports,
+   * decisions and ledger entries from the same session stay visible.
+   */
+  readonly includeOwnTraces?: boolean
   /** Clock; injectable for tests. */
   readonly now?: Date
   /** Configured scope label rendered in the header. */
@@ -265,6 +271,20 @@ function loadHitVectors(
 }
 
 /**
+ * Whether one candidate is a tool-trace row owned by the calling session. The
+ * default query path drops these so a subagent report cites decisions and user
+ * turns rather than echoing its own `ctx_search` chatter.
+ */
+function isOwnTrace(
+  hit: { source: RecallSource; sourceId: string },
+  metas: ReadonlyMap<string, { sessionId: string }>,
+  callerSessionId: string | undefined,
+): boolean {
+  if (callerSessionId === undefined || hit.source !== 'trace') return false
+  return metas.get(`${hit.source}:${hit.sourceId}`)?.sessionId === callerSessionId
+}
+
+/**
  * Run a hybrid search over one project store.
  * @param store - open project store.
  * @param query - raw user query.
@@ -317,7 +337,11 @@ export function searchRecall(
     metas.set(key, { status: meta.status, sessionId: meta.sessionId, createdAt: meta.createdAt })
   }
 
-  const fused = fuseCandidates(ftsLists, vectorList, metas, { ...settings, now })
+  const keepOwn = settings.includeOwnTraces === true
+  const fused = fuseCandidates(
+    keepOwn ? ftsLists : ftsLists.map(list => list.filter(hit => !isOwnTrace(hit, metas, settings.callerSessionId))),
+    keepOwn ? vectorList : vectorList.filter(hit => !isOwnTrace(hit, metas, settings.callerSessionId)),
+    metas, { ...settings, now })
   const hits: RecallHit[] = fused.map((hit) => {
     const meta = metaCache.get(hit.key)
     const text = textFor(db, hit.source, hit.sourceId)

@@ -29,6 +29,7 @@ import { deleteSessionChunkMeta } from './chunk-store.ts'
 import { editTargetPath, isEditTool, preEditHint, selectHints } from './hints.ts'
 import { collectActiveModelDirs, gcEmbeddingModels } from './gc.ts'
 import { RecallIndex } from './indexer.ts'
+import { fingerprintFromDecision, fingerprintHash } from './manifest.ts'
 import { searchRecall } from './retrieval.ts'
 import { expandContext, type ExpandRequest } from './expand.ts'
 import { registerRecallTools, type RecallToolRuntime } from './tools.ts'
@@ -72,6 +73,8 @@ export interface Config {
   supersededBoost?: number
   /** Same-session boost. */
   sameSessionBoost?: number
+  /** Include the caller's own tool-trace rows in results; default false (report noise). */
+  includeOwnTraces?: boolean
   /** Number of automatic hints on a user message; 0 disables them. */
   hintCount?: number
   /** Hint token budget. */
@@ -107,6 +110,7 @@ export const Config: z<Config> = z.object({
   currentBoost: z.number().min(1).default(1.2),
   supersededBoost: z.number().min(0).max(1).default(0.6),
   sameSessionBoost: z.number().min(1).default(1.1),
+  includeOwnTraces: z.boolean().default(false),
   hintCount: z.number().step(1).min(0).default(3),
   hintTokens: z.number().step(1).min(0).default(400),
   hintThreshold: z.number().min(0).default(0),
@@ -279,10 +283,42 @@ export function apply(ctx: Context, config: Config = {}): void {
       })
       // Fire-and-forget: never blocks session open.
       maybeBackfill(projectId, index)
+      void ensureVectorNamespace(projectId, index)
       return index
     })
     indexes.set(projectId, existing)
     return existing
+  }
+
+  /**
+   * Resolve the embedder tier and make sure this project has an active vector
+   * namespace for the resolved model. The initial pass embeds the project's
+   * indexed chunks in the background (a large history resumes by chunk id);
+   * search keeps answering from FTS until the namespace is active. Without this
+   * step the live path never registered a fingerprint, so the embedder was
+   * never called and stayed `off`.
+   */
+  const vectorInit = new Map<string, Promise<void>>()
+  const ensureVectorNamespace = (projectId: string, index: RecallIndex): Promise<void> => {
+    let running = vectorInit.get(projectId)
+    if (running !== undefined) return running
+    running = (async (): Promise<void> => {
+      const service = embedder()
+      if (service === undefined) return
+      const prepared = await service.resolve()
+      const fingerprint = fingerprintFromDecision(prepared.decision, prepared.catalog)
+      if (fingerprint === undefined) return
+      if (index.activeNamespace() === fingerprintHash(fingerprint)) return
+      await index.reembed(fingerprint)
+    })().catch((error: unknown) => {
+      // The embedder stays optional: a failed download or load leaves search on
+      // FTS and the embedder status carries the reason.
+      ctx.logger?.debug(`context-recall: vector namespace init failed: ${error instanceof Error ? error.message : String(error)}`)
+    }).finally(() => {
+      vectorInit.delete(projectId)
+    })
+    vectorInit.set(projectId, running)
+    return running
   }
 
   const projectIdForSessionId = async (sessionId: string | undefined): Promise<string> => {
@@ -433,6 +469,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     search: async (query, callerSessionId, source) => {
       const projectId = await projectIdForSessionId(callerSessionId)
       const index = await indexFor(projectId)
+      // A search is the first live signal that this project needs vectors; kick
+      // the background build so a second query can look up the new namespace.
+      void ensureVectorNamespace(projectId, index)
       const namespace = index.activeNamespace()
       const service = embedder()
       let queryVector
@@ -459,7 +498,28 @@ export function apply(ctx: Context, config: Config = {}): void {
     },
   }
 
+  /** Aggregate background progress for the settings status line (no session). */
+  const aggregateBackfill = (): BackfillStatus => {
+    let best: BackfillStatus | undefined
+    for (const runner of backfills.values()) {
+      const status = runner.status()
+      if (status.running) return status
+      if (status.eventsTotal > 0 && status.sessionsDone < status.sessionsTotal) best ??= status
+    }
+    return best ?? {
+      running: false,
+      paused: false,
+      projectId: '',
+      sessionsTotal: 0,
+      sessionsDone: 0,
+      eventsDone: 0,
+      eventsTotal: 0,
+      message: 'backfill idle',
+    }
+  }
+
   new ContextRecallService(ctx, runtime, indexMemoryFact, async (sessionId) => {
+    if (sessionId === undefined) return aggregateBackfill()
     const projectId = await projectIdForSessionId(sessionId)
     const runner = backfills.get(projectId)
     if (runner !== undefined) return runner.status()
@@ -560,6 +620,7 @@ export function resolveConfig(config: Config = {}): RecallSettings {
     currentBoost: config.currentBoost ?? 1.2,
     supersededBoost: config.supersededBoost ?? 0.6,
     sameSessionBoost: config.sameSessionBoost ?? 1.1,
+    includeOwnTraces: config.includeOwnTraces ?? false,
     hintCount: config.hintCount ?? 3,
     hintTokens: config.hintTokens ?? 400,
     hintThreshold: config.hintThreshold ?? 0,
