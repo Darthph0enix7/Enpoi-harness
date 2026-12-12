@@ -20,21 +20,23 @@ import {
 } from './enpoi-admin.js'
 import { EnpoiClient, resolveAttach } from '../agent/enpoi-client.js'
 
-/** One numeric/boolean parameter row. */
+/** One numeric/boolean/enum parameter row. */
 export interface OrchestrationParamRow {
   readonly group: string
   readonly key: string
   readonly label: string
   readonly hint: string
-  readonly kind: 'number' | 'boolean'
+  readonly kind: 'number' | 'boolean' | 'select'
   readonly min?: number
   readonly max?: number
   readonly step?: number
   readonly format?: (value: number) => string
+  /** `select` choices; the stored value is the option value. */
+  readonly options?: readonly { readonly value: string; readonly label: string }[]
 }
 
 /** The shipped defaults, mirroring the Web `PARAM_DEFAULTS`. */
-export const ORCHESTRATION_DEFAULTS: Readonly<Record<string, Readonly<Record<string, number | boolean>>>> = {
+export const ORCHESTRATION_DEFAULTS: Readonly<Record<string, Readonly<Record<string, number | boolean | string>>>> = {
   council: {
     maxDebateTokens: 180_000,
     defaultMaxRounds: 5,
@@ -66,6 +68,9 @@ export const ORCHESTRATION_DEFAULTS: Readonly<Record<string, Readonly<Record<str
   },
   memory: { retrieverTopK: 10, retrieverCharBudget: 1200 },
   oracle: { timeoutMs: 120_000 },
+  // Context System v2 engine switch (the rest of `parameters.context` keeps
+  // its engine defaults; the Web Settings → Context section edits it fully).
+  context: { engine: 'legacy' },
 }
 
 const seconds = (value: number): string => `${Math.round(value / 1000)}s`
@@ -109,28 +114,31 @@ export const ORCHESTRATION_GROUPS: Readonly<Record<string, readonly Orchestratio
   oracle: [
     { group: 'oracle', key: 'timeoutMs', label: 'Consultation timeout', hint: 'Oracle review deadline', kind: 'number', min: 30_000, max: 300_000, step: 10_000, format: seconds },
   ],
+  context: [
+    { group: 'context', key: 'engine', label: 'Context engine', hint: 'Legacy keeps today’s compaction; v2 enables the new context system', kind: 'select', options: [{ value: 'legacy', label: 'Legacy' }, { value: 'v2', label: 'New (v2)' }] },
+  ],
 }
 
 /** Effective parameters: Host values over the shipped defaults. */
-export type OrchestrationValues = Readonly<Record<string, Readonly<Record<string, number | boolean>>>>
+export type OrchestrationValues = Readonly<Record<string, Readonly<Record<string, number | boolean | string>>>>
 
 /** Read the effective orchestration parameters. */
 export async function readOrchestrationValues(): Promise<OrchestrationValues> {
   const view = await describeNamespace(ORCH_NAMESPACE)
   const stored = recordField(orchestrationValue(view), 'parameters')
-  const out: Record<string, Record<string, number | boolean>> = {}
+  const out: Record<string, Record<string, number | boolean | string>> = {}
   for (const [group, defaults] of Object.entries(ORCHESTRATION_DEFAULTS)) {
     const values = recordField(stored, group)
     out[group] = { ...defaults }
     for (const [key, value] of Object.entries(values)) {
-      if (typeof value === 'number' || typeof value === 'boolean') out[group]![key] = value
+      if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'string') out[group]![key] = value
     }
   }
   return out
 }
 
 /** Write one parameter leaf (hot-swapped by the Host resolvers). */
-export async function setOrchestrationValue(group: string, key: string, value: number | boolean): Promise<void> {
+export async function setOrchestrationValue(group: string, key: string, value: number | boolean | string): Promise<void> {
   await mutateFenced(ORCH_NAMESPACE, () => [{ op: 'set', path: ['parameters', group, key], value }])
 }
 
@@ -138,6 +146,12 @@ export async function setOrchestrationValue(group: string, key: string, value: n
 export async function resetOrchestrationGroup(group: string): Promise<void> {
   const defaults = ORCHESTRATION_DEFAULTS[group]
   if (defaults === undefined) throw new Error(`unknown orchestration group ${group}`)
+  // `parameters.context` also carries keeper/budget/board values the TUI does
+  // not edit; resetting the whole group would wipe them. Reset just the engine.
+  if (group === 'context') {
+    await mutateFenced(ORCH_NAMESPACE, () => [{ op: 'set', path: ['parameters', 'context', 'engine'], value: 'legacy' }])
+    return
+  }
   await mutateFenced(ORCH_NAMESPACE, () => [{ op: 'set', path: ['parameters', group], value: { ...defaults } }])
 }
 

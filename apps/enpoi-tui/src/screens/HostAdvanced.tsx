@@ -830,10 +830,23 @@ export function HostAdvanced({
         out.push({
           id: `oparam:${group}:${row.key}`,
           label: row.label,
-          detail: `${row.key} · ${typeof value === 'boolean' ? (value ? 'on' : 'off') : row.format === undefined ? String(value ?? '—') : row.format(Number(value ?? 0))} · ${row.hint}`,
+          detail: `${row.key} · ${typeof value === 'boolean' ? (value ? 'on' : 'off') : row.kind === 'select' ? String(value ?? '—') : row.format === undefined ? String(value ?? '—') : row.format(Number(value ?? 0))} · ${row.hint}`,
           activate: () => {
             if (row.kind === 'boolean') {
               run(`${group}.${row.key}`, () => setOrchestrationValue(group, row.key, !(value === true)))
+              return
+            }
+            if (row.kind === 'select') {
+              setChoice({
+                title: `${group}.${row.key}`,
+                hint: row.hint,
+                options: (row.options ?? []).map(option => ({
+                  label: option.label,
+                  detail: option.value === value ? 'current' : undefined,
+                  value: option.value,
+                })),
+                onPick: (next) => { run(`${group}.${row.key}`, () => setOrchestrationValue(group, row.key, next)) },
+              })
               return
             }
             setEditor({
