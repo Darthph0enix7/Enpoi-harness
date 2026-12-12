@@ -36,7 +36,7 @@ changes:
     decision: same-version
   - root: "event:compaction/telemetry"
     previous: null
-    after: "59e92261c99c39e61b8b57a6cc13adae7243623728b6e8b9d041e63ea8414868"
+    after: "04b3270607ba2bdad899b65962d2fa588a17ae8c0239f3c17350ca5a1139a324"
     decision: same-version
   - root: "event:context/board"
     previous: null

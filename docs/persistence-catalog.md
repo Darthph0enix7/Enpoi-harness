@@ -36,7 +36,7 @@ The [format references](persistence-changes/historical-formats/README.md) cover 
 | `event:compaction/prune` | event | `7f7fd5a6b0064f597534b29ff62ef26e786dffccf5e14f654a7d4fcea2c35f04` | [`{ type: "compaction/prune" }`](#persistence-type-sha256-7f7fd5a6b0064f597534b29ff62ef26e786dffccf5e14f654a7d4fcea2c35f04) |
 | `event:compaction/start` | event | `fcdc4fe367d1b8787b32707cf8bfdbb93c42830a47bbad079589b7cc2dab4375` | [`{ type: "compaction/start" }`](#persistence-type-sha256-fcdc4fe367d1b8787b32707cf8bfdbb93c42830a47bbad079589b7cc2dab4375) |
 | `event:compaction/summary` | event | `d36e0831e56d3195346b63301f46dca6cde03d79164152c14101a8a05fe4a468` | [`{ type: "compaction/summary" }`](#persistence-type-sha256-d36e0831e56d3195346b63301f46dca6cde03d79164152c14101a8a05fe4a468) |
-| `event:compaction/telemetry` | event | `59e92261c99c39e61b8b57a6cc13adae7243623728b6e8b9d041e63ea8414868` | [`{ type: "compaction/telemetry" }`](#persistence-type-sha256-59e92261c99c39e61b8b57a6cc13adae7243623728b6e8b9d041e63ea8414868) |
+| `event:compaction/telemetry` | event | `04b3270607ba2bdad899b65962d2fa588a17ae8c0239f3c17350ca5a1139a324` | [`{ type: "compaction/telemetry" }`](#persistence-type-sha256-04b3270607ba2bdad899b65962d2fa588a17ae8c0239f3c17350ca5a1139a324) |
 | `event:context/board` | event | `4055c8fe15feee74270c6a8333710cac3b11c4dc07e29f4c5f0eee73b5170758` | [`{ type: "context/board" }`](#persistence-type-sha256-4055c8fe15feee74270c6a8333710cac3b11c4dc07e29f4c5f0eee73b5170758) |
 | `event:context/compartment` | event | `e805737321ed90c3251ad0f2d625345f88bc9c4f218dae3c72ce63d85deceef9` | [`{ type: "context/compartment" }`](#persistence-type-sha256-e805737321ed90c3251ad0f2d625345f88bc9c4f218dae3c72ce63d85deceef9) |
 | `event:context/digest` | event | `eb8f98f5189c67abb7e4379013aac0232bd83184a23c973a0600d782301e6d7a` | [`{ type: "context/digest" }`](#persistence-type-sha256-eb8f98f5189c67abb7e4379013aac0232bd83184a23c973a0600d782301e6d7a) |
@@ -4352,7 +4352,7 @@ Sources: [`packages/compaction/compaction/src/checkpoint.ts:21`](../packages/com
 | `kind` | required | `"compact-checkpoint"` |
 | `sourceCommandId` | optional | `string` |
 
-<a id="persistence-type-sha256-7d7279111fffee712e39201f8df190532aa13133a48d25f651839920cd11e7e8"></a>
+<a id="persistence-type-sha256-8e8021a7e0bfed5a62a51908d3677b2d9f7b286cc64aaa5fdc255facb89b2559"></a>
 
 <a id="persistence-type-compactiontelemetrydata"></a>
 
@@ -4360,7 +4360,7 @@ Sources: [`packages/compaction/compaction/src/checkpoint.ts:21`](../packages/com
 
 ### `CompactionTelemetryData`
 
-SHA-256: `7d7279111fffee712e39201f8df190532aa13133a48d25f651839920cd11e7e8`
+SHA-256: `8e8021a7e0bfed5a62a51908d3677b2d9f7b286cc64aaa5fdc255facb89b2559`
 
 Sources: [`packages/compaction/compaction/src/types.ts:28`](../packages/compaction/compaction/src/types.ts)
 
@@ -4383,9 +4383,9 @@ Sources: [`packages/compaction/compaction/src/types.ts:28`](../packages/compacti
 | `thresholdTokens` | optional | `number` |
 | `totalTokensAfter` | optional | `number` |
 | `totalTokensBefore` | optional | `number` |
-| `trigger` | required | [`CompactionTelemetryTrigger`](#persistence-type-sha256-e941f6517100d25ac78afadd5ca979d640cef37ce9deeb49276e865eb135daf4) |
+| `trigger` | required | [`CompactionTelemetryTrigger`](#persistence-type-sha256-eb435ace5d11f54596a95fa965f2b3180aa1658e6c4cbe760d620990630490e4) |
 
-<a id="persistence-type-sha256-e941f6517100d25ac78afadd5ca979d640cef37ce9deeb49276e865eb135daf4"></a>
+<a id="persistence-type-sha256-eb435ace5d11f54596a95fa965f2b3180aa1658e6c4cbe760d620990630490e4"></a>
 
 <a id="persistence-type-compactiontelemetrytrigger"></a>
 
@@ -4393,16 +4393,18 @@ Sources: [`packages/compaction/compaction/src/types.ts:28`](../packages/compacti
 
 ### `CompactionTelemetryTrigger`
 
-SHA-256: `e941f6517100d25ac78afadd5ca979d640cef37ce9deeb49276e865eb135daf4`
+SHA-256: `eb435ace5d11f54596a95fa965f2b3180aa1658e6c4cbe760d620990630490e4`
 
 Sources: [`packages/compaction/compaction/src/types.ts:18`](../packages/compaction/compaction/src/types.ts)
 
 One of:
 
+- `"hard"`
 - `"manual"`
 - `"modelSwitch"`
 - `"overflow"`
 - `"pressure"`
+- `"soft"`
 
 <a id="persistence-type-sha256-7efd9b0b6ea3343f9d9c99006b6d11c9a44ce4139ecbb466c1aca1ac7c011d17"></a>
 
@@ -10777,17 +10779,17 @@ SHA-256: `d36e0831e56d3195346b63301f46dca6cde03d79164152c14101a8a05fe4a468`
 | `time` | required | `number` |
 | `type` | required | `"compaction/summary"` |
 
-<a id="persistence-type-sha256-59e92261c99c39e61b8b57a6cc13adae7243623728b6e8b9d041e63ea8414868"></a>
+<a id="persistence-type-sha256-04b3270607ba2bdad899b65962d2fa588a17ae8c0239f3c17350ca5a1139a324"></a>
 
 <a id="persistence-type-eventcompactiontelemetry"></a>
 
 ### `{ type: "compaction/telemetry" }`
 
-SHA-256: `59e92261c99c39e61b8b57a6cc13adae7243623728b6e8b9d041e63ea8414868`
+SHA-256: `04b3270607ba2bdad899b65962d2fa588a17ae8c0239f3c17350ca5a1139a324`
 
 | Property | Presence | Type |
 |---|---|---|
-| `data` | required | [`CompactionTelemetryData`](#persistence-type-sha256-7d7279111fffee712e39201f8df190532aa13133a48d25f651839920cd11e7e8) |
+| `data` | required | [`CompactionTelemetryData`](#persistence-type-sha256-8e8021a7e0bfed5a62a51908d3677b2d9f7b286cc64aaa5fdc255facb89b2559) |
 | `ignorable` | optional | `true` |
 | `seq` | required | `number` |
 | `time` | required | `number` |
