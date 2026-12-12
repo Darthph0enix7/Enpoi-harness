@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -488,6 +488,8 @@ var IncidentBus = class {
     this.flushMs = Math.max(10, Math.trunc(options.flushMs ?? 250));
     this.queueLimit = Math.max(16, Math.trunc(options.queueLimit ?? 2e3));
   }
+  store;
+  options;
   pending = [];
   timer;
   flushing = false;
@@ -1140,8 +1142,8 @@ function systemHealthFrom(store, bus, options = {}) {
 
 // src/remote.ts
 var DIAGNOSTICS_NAMESPACE = "diagnostics";
-var _embedderStatus_dec, _systemHealth_dec, _mute_dec, _patterns_dec, _list_dec, _report_dec, _a, _init;
-var DiagnosticsService = class extends (_a = TypertRemoteService, _report_dec = [Remote], _list_dec = [Remote("list")], _patterns_dec = [Remote("patterns")], _mute_dec = [Remote], _systemHealth_dec = [Remote("systemHealth")], _embedderStatus_dec = [Remote("embedderStatus")], _a) {
+var _backfillStatus_dec, _embedderStatus_dec, _systemHealth_dec, _mute_dec, _patterns_dec, _list_dec, _report_dec, _a, _init;
+var DiagnosticsService = class extends (_a = TypertRemoteService, _report_dec = [Remote], _list_dec = [Remote("list")], _patterns_dec = [Remote("patterns")], _mute_dec = [Remote], _systemHealth_dec = [Remote("systemHealth")], _embedderStatus_dec = [Remote("embedderStatus")], _backfillStatus_dec = [Remote("backfillStatus")], _a) {
   /**
    * @param ctx - owning context (service registration is automatic).
    * @param options - store, bus, and optional test seams.
@@ -1188,6 +1190,15 @@ var DiagnosticsService = class extends (_a = TypertRemoteService, _report_dec = 
     }
     return { available: true, status: embedder.status(), ...decision === void 0 ? {} : { decision } };
   }
+  async backfillStatus() {
+    const recall = this.ctx.get("contextRecall");
+    if (recall === void 0 || typeof recall.backfillStatus !== "function") return { available: false };
+    try {
+      return { available: true, status: await recall.backfillStatus() };
+    } catch {
+      return { available: false };
+    }
+  }
 };
 _init = __decoratorStart(_a);
 __decorateElement(_init, 1, "report", _report_dec, DiagnosticsService);
@@ -1196,6 +1207,7 @@ __decorateElement(_init, 1, "patterns", _patterns_dec, DiagnosticsService);
 __decorateElement(_init, 1, "mute", _mute_dec, DiagnosticsService);
 __decorateElement(_init, 1, "systemHealth", _systemHealth_dec, DiagnosticsService);
 __decorateElement(_init, 1, "embedderStatus", _embedderStatus_dec, DiagnosticsService);
+__decorateElement(_init, 1, "backfillStatus", _backfillStatus_dec, DiagnosticsService);
 __decoratorMetadata(_init, DiagnosticsService);
 /** Nothing is injected into the service fiber; the plugin passes its deps. */
 __publicField(DiagnosticsService, "inject", []);

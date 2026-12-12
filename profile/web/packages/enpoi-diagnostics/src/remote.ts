@@ -59,6 +59,20 @@ export interface EmbedderStatusValue {
   readonly decision?: EmbedderTierDecision
 }
 
+/** `diagnostics.backfillStatus` answer (project-history indexing progress). */
+export interface BackfillStatusValue {
+  readonly available: boolean
+  readonly status?: {
+    readonly running: boolean
+    readonly paused: boolean
+    readonly sessionsTotal: number
+    readonly sessionsDone: number
+    readonly eventsDone: number
+    readonly eventsTotal: number
+    readonly message: string
+  }
+}
+
 /** Structural face of the optional `ctx.embedder` service. */
 interface EmbedderStatusSource {
   status: () => EmbedderLifecycleStatus
@@ -183,5 +197,28 @@ export class DiagnosticsService extends TypertRemoteService {
       }
     }
     return { available: true, status: embedder.status(), ...(decision === undefined ? {} : { decision }) }
+  }
+
+  /**
+   * Project-history backfill progress for the Settings status line.
+   *
+   * The recall service is optional; a profile without it answers
+   * `available: false`. With no session argument the service reports the
+   * actively running project (or the most recent incomplete one), which is what
+   * a sessionless settings page needs.
+   *
+   * @returns the recall backfill progress, when the recall service is mounted.
+   */
+  @Remote('backfillStatus')
+  async backfillStatus(): Promise<BackfillStatusValue> {
+    const recall = this.ctx.get('contextRecall') as {
+      backfillStatus?: () => Promise<NonNullable<BackfillStatusValue['status']>>
+    } | undefined
+    if (recall === undefined || typeof recall.backfillStatus !== 'function') return { available: false }
+    try {
+      return { available: true, status: await recall.backfillStatus() }
+    } catch {
+      return { available: false }
+    }
   }
 }

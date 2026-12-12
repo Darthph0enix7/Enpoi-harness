@@ -20,6 +20,7 @@ import {
   SOFT_ANCHOR_WINDOW,
   SOFT_LIMIT_MAX,
   SOFT_LIMIT_MIN,
+  fetchBackfillStatus,
   fetchEmbedderStatus,
   getContextSettings,
   refreshContextSettings,
@@ -37,6 +38,7 @@ import {
   type ContextEmbeddingTier,
   type ContextModelRoute,
   type ContextParamGroup,
+  type BackfillStatusView,
   type EmbedderStatusView,
 } from './context-store.ts'
 import css from './ContextSettings.module.css'
@@ -276,6 +278,7 @@ export function ContextSettings({
   const settings = useSyncExternalStore(subscribeContextSettings, getContextSettings)
   const [advanced, setAdvanced] = useState(false)
   const [status, setStatus] = useState<EmbedderStatusView | undefined>(undefined)
+  const [backfill, setBackfill] = useState<BackfillStatusView | undefined>(undefined)
   const [softDraft, setSoftDraft] = useState<string | null>(null)
   const enabled = settings.engine === 'v2'
   const policy = useCompactionPolicy(snapshot => snapshot)
@@ -293,6 +296,7 @@ export function ContextSettings({
     let live = true
     const read = (): void => {
       void fetchEmbedderStatus().then((next) => { if (live) setStatus(next) })
+      void fetchBackfillStatus().then((next) => { if (live) setBackfill(next) })
     }
     read()
     const timer = setInterval(read, 5_000)
@@ -513,6 +517,9 @@ export function ContextSettings({
             </span>
           )}
           {status === undefined && <span className={css.statusReason}>{t('statusUnavailable')}</span>}
+          {backfill?.available === true && backfill.status !== undefined && backfill.status.eventsTotal > 0 && (
+            <span className={css.statusReason} data-testid="backfill-status">{backfill.status.message}</span>
+          )}
         </div>
       </section>
 

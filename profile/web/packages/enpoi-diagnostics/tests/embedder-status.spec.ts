@@ -38,3 +38,45 @@ describe('diagnostics.embedderStatus', () => {
     }
   })
 })
+
+describe('diagnostics.backfillStatus', () => {
+  it('reports unavailable when the recall service is absent', async () => {
+    const ctx = new Context()
+    try {
+      expect(await service(ctx).backfillStatus()).toEqual({ available: false })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('forwards the recall backfill progress', async () => {
+    const ctx = new Context()
+    ctx.provide('contextRecall', {
+      backfillStatus: async () => ({
+        running: true,
+        paused: false,
+        sessionsTotal: 4,
+        sessionsDone: 1,
+        eventsDone: 1234,
+        eventsTotal: 5000,
+        message: 'indexing 1,234/5,000',
+      }),
+    } as never)
+    try {
+      expect(await service(ctx).backfillStatus()).toEqual({
+        available: true,
+        status: {
+          running: true,
+          paused: false,
+          sessionsTotal: 4,
+          sessionsDone: 1,
+          eventsDone: 1234,
+          eventsTotal: 5000,
+          message: 'indexing 1,234/5,000',
+        },
+      })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})

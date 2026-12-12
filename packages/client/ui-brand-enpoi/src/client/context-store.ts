@@ -468,3 +468,38 @@ export async function fetchEmbedderStatus(): Promise<EmbedderStatusView | undefi
     return undefined
   }
 }
+
+/** One backfill progress answer from the diagnostics Remote. */
+export interface BackfillStatusView {
+  available: boolean
+  status?: {
+    running: boolean
+    paused: boolean
+    sessionsTotal: number
+    sessionsDone: number
+    eventsDone: number
+    eventsTotal: number
+    message: string
+  }
+}
+
+/** Read project-history backfill progress (never throws). */
+export async function fetchBackfillStatus(): Promise<BackfillStatusView | undefined> {
+  try {
+    const res = await fetch('/api/diagnostics.backfillStatus', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        method: 'diagnostics.backfillStatus',
+        rpcId: 'context-backfill-status',
+        payload: { args: {} },
+      }),
+    })
+    if (!res.ok) return undefined
+    const json = await res.json() as { result?: { ok?: boolean; value?: BackfillStatusView } }
+    return json?.result?.ok === true ? json.result.value : undefined
+  } catch {
+    return undefined
+  }
+}
