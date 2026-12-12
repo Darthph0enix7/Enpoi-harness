@@ -30,6 +30,19 @@ import { GitBody } from './GitBody.tsx'
 import { FleetRoutingIcon, GitIcon, SubagentSessionsIcon } from './sidebar-icons.tsx'
 import { TheMarkTaskCardAdapter } from './TheMarkTaskCardAdapter.tsx'
 import { OrchestrationSettings, type OrchestrationSettingsInjected } from './OrchestrationSettings.tsx'
+import { ContextSettings } from './ContextSettings.tsx'
+import { refreshContextSettings } from './context-store.ts'
+import {
+  de as contextDe,
+  en as contextEn,
+  es as contextEs,
+  fr as contextFr,
+  ja as contextJa,
+  pt as contextPt,
+  ru as contextRu,
+  zh as contextZh,
+  type ContextSettingsKey,
+} from './context-locales.ts'
 import {
   getCompactionPolicy,
   refreshCompactionPolicy,
@@ -96,6 +109,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     'settings.dynamicSkills': DynamicSkillsKey
     /** Session header MCP mounts chip copy. */
     mcpMounts: McpMountsKey
+    /** Context System settings section copy (eight languages). */
+    'settings.context': ContextSettingsKey
   }
 }
 
@@ -200,6 +215,7 @@ export function apply(ctx: Context): void {
     const unregister = [
       registerSettingsRefresh('persona', refreshPersonaAssignments),
       registerSettingsRefresh('params', refreshOrchestrationParams),
+      registerSettingsRefresh('context', refreshContextSettings),
       registerSettingsRefresh('permissions', refreshPermissionsView),
       registerSettingsRefresh('roles', refreshRoleRegistry),
       registerSettingsRefresh('capabilities', refreshCapabilities),
@@ -211,7 +227,7 @@ export function apply(ctx: Context): void {
     const disposeReset = ctx.on('connection/reset', () => { handleSettingsReconnect() })
     const disposeVisibility = installSettingsVisibilityListener()
     const disposeUpdates = ctx.remote.$on('settings/document-updated', (ns) => {
-      if (ns === 'enpoi-orchestration') requestSettingsRefresh()
+      if (ns === 'enpoi-orchestration' || ns === 'context.embeddings' || ns === 'context.recall') requestSettingsRefresh()
     })
     return () => {
       for (const dispose of unregister) dispose()
@@ -228,7 +244,18 @@ export function apply(ctx: Context): void {
   // The package's operator-surface dictionaries; the registration-time labels
   // below and every `locale:` entry seat share one bound translate.
   ctx.effect(() => ctx.locale.register(NS, { zh: brandEnpoiZh, en: brandEnpoiEn }), 'enpoi: brand operator dictionaries')
+  ctx.effect(() => ctx.locale.register('settings.context', {
+    zh: contextZh,
+    en: contextEn,
+    ja: contextJa,
+    es: contextEs,
+    fr: contextFr,
+    de: contextDe,
+    ru: contextRu,
+    pt: contextPt,
+  }), 'enpoi: context settings dictionaries')
   const t: TranslateNS<typeof NS> = ctx.locale.bind(NS)
+  const contextT = ctx.locale.bind('settings.context')
 
   // 1b. Brand marks in sidebar & conversation hero
   ctx.slots.inject('sidebar.brand.mark', () =>
@@ -297,6 +324,19 @@ export function apply(ctx: Context): void {
       },
     }),
   }, OrchestrationSettings))
+
+  // 2c-bis. Context System settings section: the v2 engine switch and the few
+  // Advanced values an operator tunes (budget readout, Keeper group, embedding
+  // tier + status, search hints, subagent board writes). Every control writes
+  // the same fenced settings leaves the host resolves per model step.
+  ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section',
+    id: 'context',
+    order: 18,
+    label: () => contextT('nav'),
+    locale: 'settings.context',
+    inject: () => ({ modelT: ctx.locale.bind('model') }),
+  }, ContextSettings))
 
   // 2d. Dynamic entities settings section (doc 59): roles, councils, MCPs,
   // skills/tools, and the prompts behind them. The Skills & tools panel owns

@@ -45,11 +45,11 @@ const SURFACE_CHILD_NAMES = Object.keys(SURFACE_CHILD_SPECS) as Array<keyof type
 /**
  * Section ids the web-app roster registers, in nav order: this package,
  * ui-settings-models, ui-plugin-manager, ui-agent-preset, the fork's
- * ui-brand-enpoi sections (orchestration, permissions, dynamic), and
+ * ui-brand-enpoi sections (context, orchestration, permissions, dynamic), and
  * remote-connection (registered as `connections`).
  */
 const PRODUCT_SECTIONS: readonly string[] = [
-  'general', 'models', 'plugins', 'agent-presets', 'orchestration', 'permissions', 'dynamic', 'connections',
+  'general', 'models', 'plugins', 'context', 'agent-presets', 'orchestration', 'permissions', 'dynamic', 'connections',
 ]
 /** Onboarding steps the web-app roster registers, in coordinator order; all come from ui-settings-models. */
 const PRODUCT_ONBOARDING: readonly { id: string; order: number }[] = [

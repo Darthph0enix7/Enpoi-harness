@@ -34,6 +34,37 @@ import type { IncidentStore } from './store.js'
 /** Cordis service key and Typert wire namespace. */
 export const DIAGNOSTICS_NAMESPACE = 'diagnostics'
 
+/** One resolved embedding tier from the embedder's hardware probe. */
+export interface EmbedderTierDecision {
+  readonly tier: string
+  readonly modelId?: string
+  readonly reason: string
+}
+
+/** Lifecycle snapshot the embedder service publishes. */
+export interface EmbedderLifecycleStatus {
+  readonly state: 'off' | 'loading' | 'ready' | 'indexing' | 'circuit-open'
+  readonly modelId?: string
+  readonly tier?: string
+  readonly reason?: string
+  readonly rssMB?: number
+  readonly crashCount: number
+  readonly lastError?: string
+}
+
+/** `diagnostics.embedderStatus` answer. */
+export interface EmbedderStatusValue {
+  readonly available: boolean
+  readonly status?: EmbedderLifecycleStatus
+  readonly decision?: EmbedderTierDecision
+}
+
+/** Structural face of the optional `ctx.embedder` service. */
+interface EmbedderStatusSource {
+  status: () => EmbedderLifecycleStatus
+  resolve?: () => Promise<{ decision: EmbedderTierDecision }>
+}
+
 /** Service construction dependencies (passed as the plugin config object). */
 export interface DiagnosticsServiceOptions {
   readonly store: IncidentStore
@@ -127,5 +158,30 @@ export class DiagnosticsService extends TypertRemoteService {
       ...(this.degradeWindowMs === 0 ? {} : { degradeWindowMs: this.degradeWindowMs }),
       now: this.now,
     })
+  }
+
+  /**
+   * Context embedder lifecycle for the Settings status line.
+   *
+   * The embedder service is optional: a profile that does not mount it answers
+   * `available: false` instead of failing the read. The tier decision comes from
+   * the service's cached hardware probe, so the Settings page can explain an
+   * `auto` selection without probing again.
+   *
+   * @returns the live state plus the resolved tier/hardware decision when mounted.
+   */
+  @Remote('embedderStatus')
+  async embedderStatus(): Promise<EmbedderStatusValue> {
+    const embedder = this.ctx.get('embedder') as EmbedderStatusSource | undefined
+    if (embedder === undefined || typeof embedder.status !== 'function') return { available: false }
+    let decision: EmbedderTierDecision | undefined
+    if (typeof embedder.resolve === 'function') {
+      try {
+        decision = (await embedder.resolve()).decision
+      } catch {
+        // A failed hardware probe omits the decision; the lifecycle status still answers.
+      }
+    }
+    return { available: true, status: embedder.status(), ...(decision === undefined ? {} : { decision }) }
   }
 }

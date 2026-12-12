@@ -1140,8 +1140,8 @@ function systemHealthFrom(store, bus, options = {}) {
 
 // src/remote.ts
 var DIAGNOSTICS_NAMESPACE = "diagnostics";
-var _systemHealth_dec, _mute_dec, _patterns_dec, _list_dec, _report_dec, _a, _init;
-var DiagnosticsService = class extends (_a = TypertRemoteService, _report_dec = [Remote], _list_dec = [Remote("list")], _patterns_dec = [Remote("patterns")], _mute_dec = [Remote], _systemHealth_dec = [Remote("systemHealth")], _a) {
+var _embedderStatus_dec, _systemHealth_dec, _mute_dec, _patterns_dec, _list_dec, _report_dec, _a, _init;
+var DiagnosticsService = class extends (_a = TypertRemoteService, _report_dec = [Remote], _list_dec = [Remote("list")], _patterns_dec = [Remote("patterns")], _mute_dec = [Remote], _systemHealth_dec = [Remote("systemHealth")], _embedderStatus_dec = [Remote("embedderStatus")], _a) {
   /**
    * @param ctx - owning context (service registration is automatic).
    * @param options - store, bus, and optional test seams.
@@ -1176,6 +1176,18 @@ var DiagnosticsService = class extends (_a = TypertRemoteService, _report_dec = 
       now: this.now
     });
   }
+  async embedderStatus() {
+    const embedder = this.ctx.get("embedder");
+    if (embedder === void 0 || typeof embedder.status !== "function") return { available: false };
+    let decision;
+    if (typeof embedder.resolve === "function") {
+      try {
+        decision = (await embedder.resolve()).decision;
+      } catch {
+      }
+    }
+    return { available: true, status: embedder.status(), ...decision === void 0 ? {} : { decision } };
+  }
 };
 _init = __decoratorStart(_a);
 __decorateElement(_init, 1, "report", _report_dec, DiagnosticsService);
@@ -1183,6 +1195,7 @@ __decorateElement(_init, 1, "list", _list_dec, DiagnosticsService);
 __decorateElement(_init, 1, "patterns", _patterns_dec, DiagnosticsService);
 __decorateElement(_init, 1, "mute", _mute_dec, DiagnosticsService);
 __decorateElement(_init, 1, "systemHealth", _systemHealth_dec, DiagnosticsService);
+__decorateElement(_init, 1, "embedderStatus", _embedderStatus_dec, DiagnosticsService);
 __decoratorMetadata(_init, DiagnosticsService);
 /** Nothing is injected into the service fiber; the plugin passes its deps. */
 __publicField(DiagnosticsService, "inject", []);

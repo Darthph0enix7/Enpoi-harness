@@ -41,7 +41,8 @@ const VISIBILITY_THROTTLE_MS = 2_000
 export const SETTINGS_MOUNT_STALE_MS = 2_000
 
 let readSeq = 0
-let inFlight: Promise<EnpoiNamespaceView | undefined> | undefined
+let inFlight: Promise<readonly EnpoiNamespaceView[] | undefined> | undefined
+let inFlightEnpoi: Promise<EnpoiNamespaceView | undefined> | undefined
 let lastSuccessAt = 0
 let debounceTimer: ReturnType<typeof setTimeout> | undefined
 let lastVisibleAt = 0
@@ -49,18 +50,18 @@ const appliers = new Map<string, SettingsRefreshApplier>()
 let presence: EnpoiNamespacePresence = 'unknown'
 
 /** Adopt one namespaces answer: present, missing from this profile, or unusable. */
-function adoptNamespaces(namespaces: unknown): EnpoiNamespaceView | undefined {
+function adoptNamespaces(namespaces: unknown): readonly EnpoiNamespaceView[] | undefined {
   if (!Array.isArray(namespaces)) {
     presence = 'unreachable'
     return undefined
   }
-  const view = (namespaces as EnpoiNamespaceView[]).find(n => n.ns === 'enpoi-orchestration')
-  presence = view === undefined ? 'missing' : 'present'
-  return view
+  const rows = namespaces as EnpoiNamespaceView[]
+  presence = rows.some(row => row.ns === 'enpoi-orchestration') ? 'present' : 'missing'
+  return rows
 }
 
-/** Read the namespace through the live gateway, preferring the wire root's shared coalesced describe. */
-async function describeEnpoiNamespace(): Promise<EnpoiNamespaceView | undefined> {
+/** Read every namespace through the live gateway, preferring the wire root's shared coalesced describe. */
+async function describeAllNamespaces(): Promise<readonly EnpoiNamespaceView[] | undefined> {
   readSeq += 1
   try {
     const shared = (globalThis as { __dshSettingsDescribe?: unknown }).__dshSettingsDescribe
@@ -101,23 +102,51 @@ export function getEnpoiNamespacePresence(): EnpoiNamespacePresence {
 }
 
 /**
- * Read the namespace, sharing one in-flight request with every concurrent
- * caller. A failed or malformed answer resolves `undefined`; the stores keep
- * their last snapshot.
- * @returns the enpoi-orchestration namespace view, or undefined.
+ * Read every described namespace, sharing one in-flight request with every
+ * concurrent caller. A failed or malformed answer resolves `undefined`; the
+ * stores keep their last snapshot.
+ * @returns every namespace view, or undefined when the gateway could not answer.
  */
-export function readEnpoiNamespace(): Promise<EnpoiNamespaceView | undefined> {
+export function readSettingsNamespaces(): Promise<readonly EnpoiNamespaceView[] | undefined> {
   if (inFlight === undefined) {
-    inFlight = describeEnpoiNamespace()
-      .then((view) => {
-        if (view !== undefined) lastSuccessAt = Date.now()
-        return view
+    inFlight = describeAllNamespaces()
+      .then((views) => {
+        if (views !== undefined) lastSuccessAt = Date.now()
+        return views
       })
       .finally(() => {
         inFlight = undefined
       })
   }
   return inFlight
+}
+
+/**
+ * Read one namespace from the shared coalesced describe.
+ * @param ns - namespace id (the loader entry id).
+ * @returns the namespace view, or undefined when it is not served.
+ */
+export async function readSettingsNamespace(ns: string): Promise<EnpoiNamespaceView | undefined> {
+  const views = await readSettingsNamespaces()
+  return views?.find(view => view.ns === ns)
+}
+
+/**
+ * Read the enpoi-orchestration namespace, sharing one in-flight request with
+ * every concurrent caller. The returned promise keeps that shared identity so
+ * a coalesced caller can assert one wire read. A failed or malformed answer
+ * resolves `undefined`; the stores keep their last snapshot.
+ * @returns the enpoi-orchestration namespace view, or undefined.
+ */
+export function readEnpoiNamespace(): Promise<EnpoiNamespaceView | undefined> {
+  if (inFlightEnpoi === undefined) {
+    inFlightEnpoi = readSettingsNamespaces()
+      .then(views => views?.find(view => view.ns === 'enpoi-orchestration'))
+      .finally(() => {
+        inFlightEnpoi = undefined
+      })
+  }
+  return inFlightEnpoi
 }
 
 /**
