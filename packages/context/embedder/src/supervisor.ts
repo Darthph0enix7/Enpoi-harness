@@ -13,6 +13,12 @@ import { readFile } from 'node:fs/promises'
 import { constants as osConstants, setPriority } from 'node:os'
 import type { Int8Vector } from './quantize.ts'
 import type { EmbedKind, SidecarModel, SidecarReply, SidecarRequest } from './protocol.ts'
+import {
+  decideUnload,
+  readHostPressure,
+  type HostPressure,
+  type PressurePolicy,
+} from './pressure.ts'
 
 /** Observable lifecycle state (also shown in Context Insights). */
 export type EmbedderState = 'off' | 'loading' | 'ready' | 'indexing' | 'circuit-open'
@@ -82,6 +88,14 @@ export interface SupervisorOptions {
   logger?: (line: string) => void
   /** Clock override for tests. */
   now?: () => number
+  /** Expected model peak RSS, used by the RAM-pressure unload gate. */
+  expectedRssMB?: number
+  /** RAM/load policy; defaults to the shipped pressure policy. */
+  pressurePolicy?: PressurePolicy
+  /** Host-pressure probe; defaults to the real OS reader. */
+  readPressure?: () => Promise<HostPressure | undefined>
+  /** Consecutive low-RAM watchdog ticks required before an early unload (default 3). */
+  pressureUnloadTicks?: number
 }
 
 interface Pending {
@@ -160,6 +174,7 @@ export class SidecarSupervisor {
   private sampling = false
   private cpuSample: { ticks: number; at: number } | undefined
   private highCpuSince: number | undefined
+  private pressureLowTicks = 0
   private indexing = false
   private disposed = false
 
@@ -254,8 +269,30 @@ export class SidecarSupervisor {
           this.cpuSample = { ticks, at }
         }
       }
-      if (this.state === 'ready' && this.inflight === 0 && this.options.idleUnloadSec > 0 && this.now() - this.lastUsed > this.options.idleUnloadSec * 1000) {
-        this.unload()
+      if (this.state === 'ready' && this.inflight === 0) {
+        if (this.options.idleUnloadSec > 0 && this.now() - this.lastUsed > this.options.idleUnloadSec * 1000) {
+          this.unload()
+          return
+        }
+        if (this.options.expectedRssMB !== undefined) {
+          const pressure = await (this.options.readPressure ?? readHostPressure)()
+          if (pressure !== undefined) {
+            const decision = decideUnload(pressure, this.options.expectedRssMB, this.options.pressurePolicy)
+            if (!decision.allow) {
+              // Hysteresis: a single noisy sample must not unload a warm model.
+              this.pressureLowTicks += 1
+              if (this.pressureLowTicks >= Math.max(1, this.options.pressureUnloadTicks ?? 3)) {
+                this.options.logger?.(`embedder unload: ${decision.reason}`)
+                this.lastError = decision.reason
+                this.pressureLowTicks = 0
+                this.unload()
+                return
+              }
+            } else {
+              this.pressureLowTicks = 0
+            }
+          }
+        }
       }
     } finally {
       this.sampling = false
@@ -286,6 +323,7 @@ export class SidecarSupervisor {
     this.stopWatchdog()
     this.cpuSample = undefined
     this.highCpuSince = undefined
+    this.pressureLowTicks = 0
     this.rssMB = undefined
     this.rejectPending(new SidecarExitedError(`embedder sidecar exited (code ${String(code)}, signal ${String(signal)})`))
     if (expected) {

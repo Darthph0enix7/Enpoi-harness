@@ -74,6 +74,14 @@ describe('buildDeterministicCompartment', () => {
     expect(estimateCompartmentTokens(more)).toBeGreaterThanOrEqual(estimate)
   })
 
+  it('prices the deterministic U floor at the paste head, not the whole paste', () => {
+    const short = turn(1, [node(2, 'U', 'small instruction')])
+    const long = turn(1, [node(2, 'U', 'x'.repeat(4_000))])
+    const delta = estimateCompartmentTokens([long], { pasteKeepChars: 2_000 })
+      - estimateCompartmentTokens([short], { pasteKeepChars: 2_000 })
+    expect(delta).toBeGreaterThan(400)
+  })
+
   function compartmentSize(input: FoldTurn[]): number {
     return buildDeterministicCompartment(input).tokens
   }

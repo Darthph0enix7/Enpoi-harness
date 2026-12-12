@@ -26,6 +26,14 @@ import { embeddingsRoot, probeHardware, type HardwareInfo } from './hardware.ts'
 import type { Int8Vector } from './quantize.ts'
 import { resolveThreads, resolveTier, type EmbeddingTier, type TierDecision, type TierPolicy } from './tier.ts'
 import { SidecarSupervisor, type EmbedderState, type EmbedderStatus } from './supervisor.ts'
+import {
+  DEFAULT_PRESSURE_POLICY,
+  decideBulkIndex,
+  decideLoad,
+  readHostPressure,
+  type HostPressure,
+  type PressurePolicy,
+} from './pressure.ts'
 import type { EmbedKind, SidecarModel } from './protocol.ts'
 
 /** Embedding settings (`context.embeddings.*`). */
@@ -50,6 +58,14 @@ export interface Config {
   rssGraceMB?: number
   /** Allow bulk indexing while a model turn streams. */
   indexDuringTurns?: boolean
+  /** Available RAM must exceed `expectedRssMB * this` before a cold load. */
+  ramLoadMultiplier?: number
+  /** Defer bulk indexing when `load1 / cores` exceeds this ratio. */
+  maxLoadRatio?: number
+  /** Defer bulk indexing while the device runs on battery. */
+  deferBulkOnBattery?: boolean
+  /** Consecutive low-RAM watchdog ticks before an early unload (default 3). */
+  pressureUnloadTicks?: number
   /** HF-compatible mirror base URL. */
   mirror?: string | null
   /** Batch size sent to the sidecar (the spec caps it at 16). */
@@ -81,6 +97,10 @@ export interface EmbedderSettings {
   maxRssMB: number | 'auto'
   rssGraceMB: number
   indexDuringTurns: boolean
+  ramLoadMultiplier: number
+  maxLoadRatio: number
+  deferBulkOnBattery: boolean
+  pressureUnloadTicks: number
   mirror: string | null
   batchSize: number
   arena: boolean
@@ -122,6 +142,10 @@ export class EmbedderService extends Service {
     maxRssMB: z.union([z.number().step(1).min(1), z.const('auto')]).default('auto'),
     rssGraceMB: z.number().min(0).default(512),
     indexDuringTurns: z.boolean().default(false),
+    ramLoadMultiplier: z.number().min(1).default(2),
+    maxLoadRatio: z.number().min(0).max(10).default(0.8),
+    deferBulkOnBattery: z.boolean().default(true),
+    pressureUnloadTicks: z.number().step(1).min(1).default(3),
     mirror: z.union([z.string(), z.const(null)]).default(null),
     batchSize: z.number().step(1).min(1).max(16).default(16),
     arena: z.boolean().default(false),
@@ -151,6 +175,10 @@ export class EmbedderService extends Service {
       maxRssMB: config.maxRssMB ?? 'auto',
       rssGraceMB: config.rssGraceMB ?? 512,
       indexDuringTurns: config.indexDuringTurns ?? false,
+      ramLoadMultiplier: config.ramLoadMultiplier ?? 2,
+      maxLoadRatio: config.maxLoadRatio ?? 0.8,
+      deferBulkOnBattery: config.deferBulkOnBattery ?? true,
+      pressureUnloadTicks: config.pressureUnloadTicks ?? 3,
       mirror: config.mirror ?? null,
       batchSize: Math.min(16, Math.max(1, Math.floor(config.batchSize ?? 16))),
       arena: config.arena ?? false,
@@ -168,6 +196,38 @@ export class EmbedderService extends Service {
    */
   catalog(): ModelManifest[] {
     return mergeCatalog(SHIPPED_MODELS, this.settings.models)
+  }
+
+  /** Effective resource-pressure policy from the resolved settings. */
+  private pressurePolicy(): PressurePolicy {
+    return {
+      ...DEFAULT_PRESSURE_POLICY,
+      ramMultiplier: this.settings.ramLoadMultiplier,
+      ramMarginMB: this.settings.rssGraceMB,
+      maxLoadRatio: this.settings.maxLoadRatio,
+      deferOnBattery: this.settings.deferBulkOnBattery,
+    }
+  }
+
+  /**
+   * Read host pressure and decide whether a cold load is affordable.
+   * @param expectedRssMB - the chosen model's expected peak RSS.
+   * @returns the decision; a failed probe fails open.
+   */
+  async loadAllowed(expectedRssMB: number): Promise<{ allow: boolean; reason?: string }> {
+    const pressure = await readHostPressure()
+    return decideLoad(pressure, expectedRssMB, this.pressurePolicy())
+  }
+
+  /**
+   * Whether a bulk indexing pass may start now (host idle-ish, not on battery,
+   * no streaming turn).
+   * @param streaming - whether a model turn is streaming right now.
+   * @returns the decision plus the host facts that produced it.
+   */
+  async bulkIndexAllowed(streaming: boolean): Promise<{ allow: boolean; reason?: string; pressure: HostPressure }> {
+    const pressure = await readHostPressure()
+    return { ...decideBulkIndex(pressure, streaming, this.pressurePolicy()), pressure }
   }
 
   /**
@@ -287,6 +347,10 @@ export class EmbedderService extends Service {
       requestTimeoutMs: this.settings.requestTimeoutMs,
       maxRssMB,
       rssGraceMB: this.settings.rssGraceMB,
+      expectedRssMB: manifest.expectedRssMB,
+      pressureUnloadTicks: this.settings.pressureUnloadTicks,
+      pressurePolicy: this.pressurePolicy(),
+      readPressure: readHostPressure,
       logger: (line) => { this.ctx.logger.debug(line) },
     })
     return this.supervisor
@@ -317,6 +381,11 @@ export class EmbedderService extends Service {
     if (texts.length === 0) return []
     const prepared = await this.prepare()
     if (prepared.decision.tier === 'off') throw new Error(prepared.decision.reason)
+    if (this.supervisor?.isReady() !== true) {
+      const manifest = catalogIndex(prepared.catalog).get(prepared.decision.modelId ?? '')
+      const decision = await this.loadAllowed(manifest?.expectedRssMB ?? 512)
+      if (!decision.allow) throw new Error(`embedder deferred: ${decision.reason}`)
+    }
     const supervisor = this.ensureSupervisor(prepared)
     return await supervisor.embed(texts, kind)
   }
@@ -325,6 +394,14 @@ export class EmbedderService extends Service {
   async warmup(): Promise<void> {
     const prepared = await this.prepare()
     if (prepared.decision.tier === 'off') return
+    if (this.supervisor?.isReady() !== true) {
+      const manifest = catalogIndex(prepared.catalog).get(prepared.decision.modelId ?? '')
+      const decision = await this.loadAllowed(manifest?.expectedRssMB ?? 512)
+      if (!decision.allow) {
+        this.lastError = `warmup deferred: ${decision.reason}`
+        return
+      }
+    }
     await this.ensureSupervisor(prepared).ensureStarted()
   }
 
@@ -375,12 +452,13 @@ export class EmbedderService extends Service {
 
 export default EmbedderService
 
-export { SHIPPED_MODELS, mergeCatalog, modelDirectoryName, selectArtifact } from './catalog.ts'
+export { SHIPPED_MODELS, catalogIndex, mergeCatalog, modelDirectoryName, selectArtifact } from './catalog.ts'
 export type { ArtifactVariant, ModelFile, ModelManifest, Pooling } from './catalog.ts'
 export { DownloadError, downloadModel, gcModels, modelDirectory, sha256File, verifyModelFile } from './download.ts'
 export type { DownloadOptions, DownloadResult } from './download.ts'
 export {
   PREBUILT_ORT_PLATFORMS,
+  embeddingsRoot,
   hasPrebuiltOrt,
   parseCpuinfo,
   parseDf,

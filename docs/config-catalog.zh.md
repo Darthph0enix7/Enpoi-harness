@@ -1172,7 +1172,7 @@ export interface ToolResultPruneConfig {
 ## `@deepseek-ai/dsh-context-recall`
 
 - `inject`: `tools`
-- `source`: [`packages/context/recall/src/index.ts:51`](../packages/context/recall/src/index.ts)
+- `source`: [`packages/context/recall/src/index.ts:52`](../packages/context/recall/src/index.ts)
 
 ```ts config-catalog
 /** Recall settings (`context.recall.*`). */
@@ -1213,6 +1213,12 @@ export interface Config {
   topicThreshold?: number
   /** Register the `memory_search` alias when the name is free. */
   memoryAlias?: boolean
+  /** Index existing project history in the background on first v2 activation. */
+  backfill?: boolean
+  /** Events indexed per backfill batch. */
+  backfillBatchEvents?: number
+  /** Yield/backoff milliseconds between backfill batches. */
+  backfillPauseMs?: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-context-recall -->
@@ -1437,7 +1443,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-embedder`
 
-- `source`: [`packages/context/embedder/src/index.ts:32`](../packages/context/embedder/src/index.ts)
+- `source`: [`packages/context/embedder/src/index.ts:40`](../packages/context/embedder/src/index.ts)
 
 ```ts config-catalog
 /** Embedding settings (`context.embeddings.*`). */
@@ -1462,6 +1468,14 @@ export interface Config {
   rssGraceMB?: number
   /** Allow bulk indexing while a model turn streams. */
   indexDuringTurns?: boolean
+  /** Available RAM must exceed `expectedRssMB * this` before a cold load. */
+  ramLoadMultiplier?: number
+  /** Defer bulk indexing when `load1 / cores` exceeds this ratio. */
+  maxLoadRatio?: number
+  /** Defer bulk indexing while the device runs on battery. */
+  deferBulkOnBattery?: boolean
+  /** Consecutive low-RAM watchdog ticks before an early unload (default 3). */
+  pressureUnloadTicks?: number
   /** HF-compatible mirror base URL. */
   mirror?: string | null
   /** Batch size sent to the sidecar (the spec caps it at 16). */

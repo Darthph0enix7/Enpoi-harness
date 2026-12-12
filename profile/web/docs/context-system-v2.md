@@ -46,3 +46,34 @@ writes.
   `idleUnloadSec`, `maxRssMB: auto`, `download`, `modelRoot`.
 - `context.budget.*`, `context.board.*`, `context.keeper.*`,
   `context.compartments.*`: resolved by `@deepseek-ai/dsh-context-engine`.
+
+## Embedding models on air-gapped hosts
+
+The release never bundles an embedding model. First semantic search downloads
+the host's tier model in the background; FTS-only search works meanwhile, and
+the model can be fetched ahead of time on a connected machine.
+
+```
+# 1. See the host's chosen tier, model and what is installed.
+dsh context models status
+
+# 2. Download now (resumable, checksum-verified). Honours a mirror.
+dsh context models fetch --mirror https://hf-mirror.example
+
+# 3. After copying $DSH_HOME/context/models/embeddings to the offline host:
+dsh context models status
+
+# 4. Reclaim disk: remove model directories no project index references.
+dsh context models remove --dry-run
+dsh context models remove
+```
+
+- The mirror can also be set with `DSH_CONTEXT_MIRROR` or the
+  `context.embeddings.mirror` setting; pinned revisions and SHA-256 checksums
+  still reject a tampered mirror copy.
+- `fetch` verifies an existing complete model and downloads nothing (update is
+  idempotent), so it is safe to run at every boot or in a provisioning script.
+- `remove` keeps every model referenced by a project's `index_manifest` plus
+  the host's currently resolved tier model; everything else is deleted.
+- Set `context.embeddings.download = false` to make a missing model a hard
+  no-op (FTS-only) on a locked-down host.

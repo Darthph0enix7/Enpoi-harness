@@ -91,6 +91,9 @@
     },
     {
       "path": "../../packages/api/peer"
+    },
+    {
+      "path": "../../packages/context/embedder"
     }
   ]
 }

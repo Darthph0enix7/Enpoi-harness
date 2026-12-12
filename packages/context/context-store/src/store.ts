@@ -29,6 +29,7 @@ import {
   contextDatabasePath,
   contextDatabaseSize,
   openContextDatabase,
+  type IncompatibleSignal,
   type RebuildSignal,
 } from './schema.ts'
 import type {
@@ -65,6 +66,8 @@ export interface OpenContextStoreOptions {
   readonly maxProjectBytes?: number
   /** Called when corruption forced a fresh database; a rebuild should follow. */
   readonly onRebuild?: (signal: RebuildSignal) => void
+  /** Called when the on-disk file is newer than this build (downgrade). */
+  readonly onIncompatible?: (signal: IncompatibleSignal) => void
   /** Clock used for rows that do not carry their own instant; defaults to `new Date()`. */
   readonly now?: () => Date
 }
@@ -259,6 +262,8 @@ export class ContextStore {
     options: OpenContextStoreOptions,
     /** Set when corruption replaced the previous database. */
     readonly rebuild: RebuildSignal | undefined,
+    /** Set when the file is newer than this build; the handle is in-memory. */
+    readonly incompatible: IncompatibleSignal | undefined,
   ) {
     this.maxProjectBytes = options.maxProjectBytes ?? CONTEXT_STORE_DEFAULT_MAX_PROJECT_BYTES
     this.now = options.now ?? (() => new Date())
@@ -272,9 +277,10 @@ export class ContextStore {
   static async open(options: OpenContextStoreOptions): Promise<ContextStore> {
     assertValidProjectId(options.projectId)
     const path = contextDatabasePath(options.dshHome, options.projectId)
-    const { db, rebuild } = await openContextDatabase(path, options.projectId)
+    const { db, rebuild, incompatible } = await openContextDatabase(path, options.projectId)
     if (rebuild !== undefined) options.onRebuild?.(rebuild)
-    return new ContextStore(db, options.dshHome, options.projectId, path, options, rebuild)
+    if (incompatible !== undefined) options.onIncompatible?.(incompatible)
+    return new ContextStore(db, options.dshHome, options.projectId, path, options, rebuild, incompatible)
   }
 
   /** Directory that owns this project's database and media. */
@@ -301,6 +307,13 @@ export class ContextStore {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    if (this.incompatible !== undefined) {
+      // The downgrade handle is in-memory; a WAL checkpoint is meaningless and
+      // the newer on-disk file is never touched.
+      this.db.close()
+      MUTEXES.delete(resolve(this.databasePath))
+      return
+    }
     try {
       this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
     } catch {

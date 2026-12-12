@@ -14,6 +14,7 @@ import { createReadStream } from 'node:fs'
 import { mkdir, open, readdir, rename, rm, stat, truncate } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { modelDirectoryName, modelFiles, type ArtifactVariant, type ModelFile, type ModelManifest } from './catalog.ts'
+import { acquireLock, LockBusyError } from './lock.ts'
 
 /** Download failure classes the service turns into diagnostics. */
 export class DownloadError extends Error {
@@ -199,26 +200,45 @@ export async function downloadModel(options: DownloadOptions): Promise<DownloadR
   const sleep = options.sleep ?? defaultSleep
   const retries = options.retries ?? DEFAULT_RETRIES
   const files = modelFiles(options.manifest, options.variant)
-  let downloaded = 0
-  let skipped = 0
-  for (const spec of files) {
-    let attempt = 0
-    for (;;) {
-      try {
-        const outcome = await attemptFile(options, spec, fetchImpl)
-        if (outcome === 'downloaded') downloaded += 1
-        else skipped += 1
-        break
-      } catch (error) {
-        if (error instanceof DownloadError && error.code === 'DOWNLOAD_HASH' && attempt >= retries) throw error
-        if (error instanceof DownloadError && error.code === 'DOWNLOAD_OFFLINE' && attempt >= retries) throw error
-        if (attempt >= retries) throw error
-        attempt += 1
-        await sleep((options.backoffMs ?? DEFAULT_BACKOFF_MS) * 2 ** (attempt - 1))
+  await mkdir(options.root, { recursive: true, mode: 0o700 })
+  let lock
+  try {
+    lock = await acquireLock(join(options.root, '.download.lock'))
+  } catch (error) {
+    if (error instanceof LockBusyError) {
+      throw new DownloadError('DOWNLOAD_BUSY', `another process is downloading this model: ${error.message}`)
+    }
+    throw error
+  }
+  try {
+    let downloaded = 0
+    let skipped = 0
+    for (const spec of files) {
+      let attempt = 0
+      for (;;) {
+        try {
+          const outcome = await attemptFile(options, spec, fetchImpl)
+          if (outcome === 'downloaded') downloaded += 1
+          else skipped += 1
+          break
+        } catch (error) {
+          if (error instanceof DownloadError && error.code === 'DOWNLOAD_HASH' && attempt >= retries) throw error
+          if (error instanceof DownloadError && error.code === 'DOWNLOAD_OFFLINE' && attempt >= retries) throw error
+          if (attempt >= retries) throw error
+          attempt += 1
+          await sleep((options.backoffMs ?? DEFAULT_BACKOFF_MS) * 2 ** (attempt - 1))
+        }
       }
     }
+    return {
+      dir: modelDirectory(options.root, options.manifest, options.variant),
+      files: files.map(file => file.path),
+      downloaded,
+      skipped,
+    }
+  } finally {
+    await lock.release()
   }
-  return { dir: modelDirectory(options.root, options.manifest, options.variant), files: files.map(file => file.path), downloaded, skipped }
 }
 
 /** Remove model directories not named in `referenced`; returns the removed directory names. */

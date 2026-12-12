@@ -290,7 +290,19 @@ function compartmentText(compartment: DeterministicCompartment, keeper: KeeperOu
     keeper.title,
     ...keeper.summary,
   ]
-  for (const directive of keeper.userDirectives) lines.push(`U ${String(directive.seq)}: ${directive.quote}`)
+  const quarantined = new Set<number>()
+  for (const directive of keeper.userDirectives) {
+    lines.push(`U ${String(directive.seq)}: ${directive.quote}`)
+    quarantined.add(Number(directive.seq))
+  }
+  // The deterministic body is the never-lost floor: a Keeper that omits an
+  // operator message (for example after its own chain fell back to a smaller
+  // model) must not shadow it out of the surface. Keep every directive the
+  // Keeper did not already render, verbatim (paste rule already applied).
+  for (const directive of compartment.body.directives) {
+    if (quarantined.has(Number(directive.seq))) continue
+    lines.push(`U ${String(directive.seq)}: ${directive.quote}`)
+  }
   for (const change of keeper.changes) {
     lines.push(`change: ${change.what}${change.commit === undefined ? '' : ` (${change.commit})`}`)
   }
@@ -379,8 +391,8 @@ function trimAtHardBarriers(session: Session, span: FoldSpan): FoldSpan | undefi
   if (range.length === 0) return undefined
   let startIndex = 0
   for (let index = 0; index < range.length; index += 1) {
-    const seq = range[index]!
-    if (inSpan.has(seq)) continue
+    const seq = range[index]
+    if (seq === undefined || inSpan.has(seq)) continue
     const event = session.eventAt(seq as SessionSeq)
     if (event?.type === 'user/message' || event?.type === 'developer/message') continue
     startIndex = index + 1
@@ -399,11 +411,14 @@ function trimAtHardBarriers(session: Session, span: FoldSpan): FoldSpan | undefi
   const rawTokens = turns.reduce(
     (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0,
   )
+  const firstTurn = turns[0]
+  const lastTurnNode = lastTurn
+  if (firstTurn === undefined || lastTurnNode === undefined) return undefined
   return {
     ...span,
     turns,
-    fromTurn: turns[0]!.turn,
-    toTurn: lastTurn!.turn,
+    fromTurn: firstTurn.turn,
+    toTurn: lastTurnNode.turn,
     fromSeq: first,
     toSeq: last,
     seqs,
@@ -805,52 +820,10 @@ export class ContextV2Fold {
     const payload = runtime.lastPayload
     const budget = runtime.budget
     if (payload === undefined || budget === undefined) return false
-    // A surface replacement covers one seq range, so a live node whose seq
-    // falls inside the span (an older compartment, a replayed runtime-context
-    // block) is shadowed too even when it sits earlier in surface order. Shadow
-    // it in lineage and re-append a copy after the compartment so the live block
-    // never disappears from the surface.
-    const spanSeqs = payload.span.seqs.map(seq => Number(seq))
-    const spanSet = new Set(spanSeqs)
-    const rangeStart = Number(payload.span.fromSeq)
-    const rangeEnd = Number(payload.span.toSeq)
-    const surface = session.surface.nodes
-    let lastRangeIndex = -1
-    for (let index = 0; index < surface.length; index += 1) {
-      const value = Number(surface[index])
-      if (value >= rangeStart && value <= rangeEnd) lastRangeIndex = index
-    }
-    // Live nodes already present later in the surface need no re-append.
-    const presentLater = new Set<string>()
-    for (const seq of surface.slice(lastRangeIndex + 1)) {
-      const event = session.eventAt(seq)
-      if (event !== undefined) presentLater.add(surfaceNodeKey(event))
-    }
-    const interleaved: SessionEvent[] = []
-    const reAppend: SessionEvent[] = []
-    for (const seq of surface) {
-      const value = Number(seq)
-      if (value < rangeStart || value > rangeEnd || spanSet.has(value)) continue
-      const event = session.eventAt(seq)
-      if (event === undefined) continue
-      if (event.type !== 'user/message' && event.type !== 'developer/message' && event.type !== 'system/message') {
-        // No safe re-emit path for this surface type: leave the surface alone
-        // and let the next pre-step re-plan instead of shadowing it.
-        runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
-        runtime.lastPayload = undefined
-        runtime.deterministic = new Map()
-        runtime.keeper = new Map()
-        return false
-      }
-      interleaved.push(event)
-      const key = surfaceNodeKey(event)
-      if (presentLater.has(key)) continue
-      presentLater.add(key)
-      reAppend.push(event)
-    }
-    const shadowedSeqs = [...spanSeqs, ...interleaved.map(event => Number(event.seq))]
-      .sort((left, right) => left - right)
-    assertNoActiveCompaction(session, 'context v2 fold')
+    // Validate the prepared span against the live surface before deriving the
+    // replacement range: a stale span that is rebuilt inline supplies a new
+    // range, and the shadow lineage/re-appends must be computed from the
+    // payload that is actually applied.
     let currentPayload = payload
     const current = session.surface.nodes.filter((seq) => {
       const event = session.eventAt(seq)
@@ -872,6 +845,60 @@ export class ContextV2Fold {
       }
       currentPayload = rebuilt
     }
+    // A surface replacement covers one seq range, so a live node whose seq
+    // falls inside the span (an older compartment, a replayed runtime-context
+    // block, a legacy checkpoint) is shadowed too even when it sits earlier in
+    // surface order. Shadow it in lineage and re-append a copy after the
+    // compartment so the live block never disappears from the surface.
+    const spanSeqs = currentPayload.span.seqs.map(seq => Number(seq))
+    const spanSet = new Set(spanSeqs)
+    const rangeStart = Number(currentPayload.span.fromSeq)
+    const rangeEnd = Number(currentPayload.span.toSeq)
+    const surface = session.surface.nodes
+    // The surface is not seq-ordered: a re-appended live node keeps its old
+    // seq but sits at its new position. The replacement shadows the *index*
+    // range between the two boundary seqs, so the interleaved set must be that
+    // positional slice, not a numeric seq filter.
+    const startIdx = surface.findIndex(seq => Number(seq) === rangeStart)
+    const endIdx = surface.findIndex(seq => Number(seq) === rangeEnd)
+    if (startIdx < 0 || endIdx < 0 || startIdx > endIdx) {
+      runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
+      runtime.lastPayload = undefined
+      runtime.deterministic = new Map()
+      runtime.keeper = new Map()
+      return false
+    }
+    // Live nodes already present later in the surface need no re-append.
+    const presentLater = new Set<string>()
+    for (const seq of surface.slice(endIdx + 1)) {
+      const event = session.eventAt(seq)
+      if (event !== undefined) presentLater.add(surfaceNodeKey(event))
+    }
+    const interleaved: SessionEvent[] = []
+    const reAppend: SessionEvent[] = []
+    for (const seq of surface.slice(startIdx, endIdx + 1)) {
+      const value = Number(seq)
+      if (spanSet.has(value)) continue
+      const event = session.eventAt(seq)
+      if (event === undefined) continue
+      if (event.type !== 'user/message' && event.type !== 'developer/message' && event.type !== 'system/message') {
+        // No safe re-emit path for this surface type: leave the surface alone
+        // and let the next pre-step re-plan instead of shadowing it.
+        runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
+        runtime.lastPayload = undefined
+        runtime.deterministic = new Map()
+        runtime.keeper = new Map()
+        return false
+      }
+      interleaved.push(event)
+      const key = surfaceNodeKey(event)
+      if (presentLater.has(key)) continue
+      presentLater.add(key)
+      reAppend.push(event)
+    }
+    const shadowedSeqs = [...spanSeqs, ...interleaved.map(event => Number(event.seq))]
+      .sort((left, right) => left - right)
+    assertNoActiveCompaction(session, 'context v2 fold')
     const startedAt = this.now()
     const settings = runtime.settings
     if (settings === undefined) return false
@@ -929,9 +956,17 @@ export class ContextV2Fold {
       sourceEventSeqs: [...shadowedSeqs, summarySeq as number] as SessionSeq[],
     })
     for (const event of reAppend) {
-      if (event.type === 'user/message') session.append('user/message', event.data, { surfaceOp: 'append' })
-      else if (event.type === 'developer/message') session.append('developer/message', event.data, { surfaceOp: 'append' })
-      else if (event.type === 'system/message') session.append('system/message', event.data, { surfaceOp: 'append' })
+      // Preserve the re-appended node's durable lineage. A legacy checkpoint
+      // carries `sourceEventSeqs` naming the span it shadows; dropping it on
+      // re-append would make those original seqs unreachable from the surface.
+      const lineage = (event as { sourceEventSeqs?: SessionSeq[] }).sourceEventSeqs
+      const options = {
+        surfaceOp: 'append' as const,
+        ...(lineage === undefined ? {} : { sourceEventSeqs: [...lineage] }),
+      }
+      if (event.type === 'user/message') session.append('user/message', event.data, options)
+      else if (event.type === 'developer/message') session.append('developer/message', event.data, options)
+      else if (event.type === 'system/message') session.append('system/message', event.data, options)
     }
     this.applyTierMerge(session, currentPayload, runtime, settings)
     this.appendKeeperBlock(session, currentPayload, runtime, settings)
@@ -1019,7 +1054,8 @@ export class ContextV2Fold {
     }
     let lastRangeIndex = -1
     for (let index = 0; index < surface.length; index += 1) {
-      if (surface[index] !== undefined && surface[index]! >= start && surface[index]! <= end) lastRangeIndex = index
+      const value = surface[index]
+      if (value !== undefined && Number(value) >= start && Number(value) <= end) lastRangeIndex = index
     }
     const presentLater = new Set<string>()
     for (const seq of surface.slice(lastRangeIndex + 1)) {
@@ -1044,9 +1080,17 @@ export class ContextV2Fold {
       sourceEventSeqs: range.map(seq => seq as SessionSeq),
     })
     for (const event of reAppend) {
-      if (event.type === 'user/message') session.append('user/message', event.data, { surfaceOp: 'append' })
-      else if (event.type === 'developer/message') session.append('developer/message', event.data, { surfaceOp: 'append' })
-      else if (event.type === 'system/message') session.append('system/message', event.data, { surfaceOp: 'append' })
+      // Preserve the re-appended node's durable lineage. A legacy checkpoint
+      // carries `sourceEventSeqs` naming the span it shadows; dropping it on
+      // re-append would make those original seqs unreachable from the surface.
+      const lineage = (event as { sourceEventSeqs?: SessionSeq[] }).sourceEventSeqs
+      const options = {
+        surfaceOp: 'append' as const,
+        ...(lineage === undefined ? {} : { sourceEventSeqs: [...lineage] }),
+      }
+      if (event.type === 'user/message') session.append('user/message', event.data, options)
+      else if (event.type === 'developer/message') session.append('developer/message', event.data, options)
+      else if (event.type === 'system/message') session.append('system/message', event.data, options)
     }
     const record: CompartmentRecord = {
       id: merge.id,

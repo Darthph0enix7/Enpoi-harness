@@ -200,6 +200,88 @@ describe('SidecarSupervisor', () => {
     expect(supervisor.status().state).toBe('off')
   })
 
+  it('unloads early when the host is under RAM pressure', async () => {
+    const child = new FakeChild()
+    const logs: string[] = []
+    const supervisor = new SidecarSupervisor(options({
+      spawn: () => child,
+      now: () => 0,
+      readRss: () => 10,
+      idleUnloadSec: 0,
+      expectedRssMB: 820,
+      pressureUnloadTicks: 1,
+      readPressure: async () => ({ availableMB: 600 }),
+      logger: line => logs.push(line),
+    }))
+    await supervisor.ensureStarted()
+    await supervisor.checkNow()
+    expect(child.killed).toBe(true)
+    expect(supervisor.status().state).toBe('off')
+    expect(logs.join('\n')).toContain('RAM pressure')
+  })
+
+  it('requires consecutive low-RAM ticks before an early unload', async () => {
+    const child = new FakeChild()
+    const supervisor = new SidecarSupervisor(options({
+      spawn: () => child,
+      now: () => 0,
+      readRss: () => 10,
+      idleUnloadSec: 0,
+      expectedRssMB: 820,
+      pressureUnloadTicks: 3,
+      readPressure: async () => ({ availableMB: 600 }),
+    }))
+    await supervisor.ensureStarted()
+    await supervisor.checkNow()
+    await supervisor.checkNow()
+    expect(child.killed).toBe(false)
+    expect(supervisor.status().state).toBe('ready')
+    await supervisor.checkNow()
+    expect(child.killed).toBe(true)
+    expect(supervisor.status().state).toBe('off')
+  })
+
+  it('resets the low-RAM counter when a later sample recovers', async () => {
+    const child = new FakeChild()
+    let available = 600
+    const supervisor = new SidecarSupervisor(options({
+      spawn: () => child,
+      now: () => 0,
+      readRss: () => 10,
+      idleUnloadSec: 0,
+      expectedRssMB: 820,
+      pressureUnloadTicks: 3,
+      readPressure: async () => ({ availableMB: available }),
+    }))
+    await supervisor.ensureStarted()
+    await supervisor.checkNow()
+    await supervisor.checkNow()
+    available = 8000
+    await supervisor.checkNow()
+    available = 600
+    await supervisor.checkNow()
+    await supervisor.checkNow()
+    expect(child.killed).toBe(false)
+    await supervisor.checkNow()
+    expect(child.killed).toBe(true)
+  })
+
+  it('keeps the sidecar warm when RAM is sufficient', async () => {
+    const child = new FakeChild()
+    const supervisor = new SidecarSupervisor(options({
+      spawn: () => child,
+      now: () => 0,
+      readRss: () => 10,
+      idleUnloadSec: 0,
+      expectedRssMB: 820,
+      readPressure: async () => ({ availableMB: 8000 }),
+    }))
+    await supervisor.ensureStarted()
+    await supervisor.checkNow()
+    expect(child.killed).toBe(false)
+    expect(supervisor.status().state).toBe('ready')
+  })
+
   it('captures a sidecar error reply', async () => {
     const child = new FakeChild()
     child.send = (message, callback) => {

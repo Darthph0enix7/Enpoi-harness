@@ -10,7 +10,7 @@ import { dirname, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 
 /** Current derived-schema version. */
-export const CONTEXT_STORE_SCHEMA_VERSION = 4
+export const CONTEXT_STORE_SCHEMA_VERSION = 5
 
 /** SQLite application id guarding unrelated databases from derived resets. */
 export const CONTEXT_STORE_APPLICATION_ID = 0x44534354
@@ -23,11 +23,28 @@ export interface RebuildSignal {
   readonly reason: string
 }
 
+/**
+ * Signal that the on-disk database was written by a newer harness than this
+ * build. The file is left untouched; the build continues on an empty
+ * in-memory schema so a downgrade can never crash the host or corrupt newer
+ * data (D3 §8, D4 migration rule).
+ */
+export interface IncompatibleSignal {
+  readonly projectId: string
+  readonly databasePath: string
+  /** Schema version written by the newer harness. */
+  readonly foundVersion: number
+  /** Schema version this build understands. */
+  readonly buildVersion: number
+}
+
 /** Opened database plus corruption outcome. */
 export interface OpenContextDatabaseResult {
   readonly db: DatabaseSync
   /** Set when the previous file was renamed aside and a fresh database created. */
   readonly rebuild?: RebuildSignal
+  /** Set when the file is newer than this build; the returned db is in-memory. */
+  readonly incompatible?: IncompatibleSignal
 }
 
 /** One applied migration. */
@@ -199,12 +216,26 @@ const EMBED_QUEUE = `
   CREATE INDEX IF NOT EXISTS embed_queue_project ON embed_queue (project_id, enqueued_at);
 `
 
+const BACKFILL_STATE = `
+  CREATE TABLE IF NOT EXISTS backfill_state (
+    project_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    cursor     INTEGER NOT NULL DEFAULT 0,
+    total      INTEGER NOT NULL DEFAULT 0,
+    done       INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, session_id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS backfill_state_project ON backfill_state (project_id, done);
+`
+
 /** Ordered migrations; each runs once per database and sets `user_version`. */
 export const CONTEXT_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 1, sql: BASE_TABLES },
   { version: 2, sql: SEARCH_AND_INDEX },
   { version: 3, sql: RECALL_CHUNKS },
   { version: 4, sql: EMBED_QUEUE },
+  { version: 5, sql: BACKFILL_STATE },
 ]
 
 /** Raised when the file is not a usable context-store database. */
@@ -234,6 +265,12 @@ async function ensureFile(path: string): Promise<void> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
   }
+}
+
+/** Read `PRAGMA user_version` without writing to the connection. */
+function readSchemaVersion(db: DatabaseSync): number {
+  const { user_version: version } = db.prepare('PRAGMA user_version').get() as { user_version: number }
+  return version
 }
 
 /** Configure connection-local pragmas and ensure exactly-once migrations. */
@@ -312,6 +349,34 @@ export async function openContextDatabase(path: string, projectId: string): Prom
   let db: DatabaseSync | undefined
   try {
     db = new DatabaseSync(actual, { timeout: 5000 })
+    // A file written by a newer harness must never crash this build. Detect it
+    // before any write-bearing pragma and continue on a throwaway in-memory
+    // schema, leaving the newer file untouched for the newer harness.
+    const found = readSchemaVersion(db)
+    if (found > CONTEXT_STORE_SCHEMA_VERSION) {
+      try {
+        db.close()
+      } catch {
+        // The read-only inspection handle is already unusable.
+      }
+      const memory = new DatabaseSync(':memory:')
+      try {
+        assertIntegrity(memory)
+        configure(memory)
+      } catch (inner) {
+        memory.close()
+        throw inner
+      }
+      return {
+        db: memory,
+        incompatible: {
+          projectId,
+          databasePath: actual,
+          foundVersion: found,
+          buildVersion: CONTEXT_STORE_SCHEMA_VERSION,
+        },
+      }
+    }
     assertIntegrity(db)
     configure(db)
     return { db }

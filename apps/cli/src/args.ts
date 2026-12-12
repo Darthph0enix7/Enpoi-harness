@@ -99,6 +99,13 @@ interface ConnectionsInvocation {
   args: string[]
 }
 
+/** Context embedding-model management (fork): status, fetch, remove. */
+interface ContextInvocation {
+  mode: 'context'
+  /** Raw `dsh context` arguments, verbatim; parsed by the command itself. */
+  args: string[]
+}
+
 /** The resolved `dsh` invocation. Help, version, and errors exit inside {@link parseDshArgs}. */
 export type DshInvocation =
   | ProfileInvocation
@@ -111,6 +118,7 @@ export type DshInvocation =
   | TailscaleInvocation
   | RemoteInvocation
   | ConnectionsInvocation
+  | ContextInvocation
 
 /** Launcher flags for profile boot and configuration dumps. */
 interface BootOptions {
@@ -167,6 +175,7 @@ Open the terminal UI when run with no command. Commands:
                         serve [--port N], stop, restart, repair, url
   connections <command> pair devices: status, invite, join <code>, pending,
                         accept <id>, deny <id>, list, remove <device>, rename <device> <name>, rekey <device>
+  context models <cmd>  inspect/fetch/remove local embedding models: status, fetch, remove
   plugin --profile <name> <pnpm args...>
                         manage a profile's plugin dependencies
   -V, --version         print the version
@@ -331,6 +340,9 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
 
   // Fork: symmetric device pairing; never boots a profile.
   if (first === 'connections') return { mode: 'connections', args: argv.slice(1) }
+
+  // Fork: embedding-model management never boots a profile.
+  if (first === 'context') return { mode: 'context', args: argv.slice(1) }
 
   try {
     const expanded = first !== undefined && !first.startsWith('-') && first !== 'plugin'
