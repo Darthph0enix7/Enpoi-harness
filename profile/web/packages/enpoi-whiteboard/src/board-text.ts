@@ -126,10 +126,13 @@ export function writeBoardRecord(
   text: string,
   author: string | undefined,
   now: number,
+  baseVersion?: number,
 ): BoardStore {
   const current = readBoardRecord(store, rootSessionId)
   const record: BoardRecord = {
-    version: (current?.version ?? 0) + 1,
+    // `baseVersion` carries a migrated pre-project root board's version, so a
+    // read-then-write across the migration neither resets nor skips a version.
+    version: (baseVersion ?? current?.version ?? 0) + 1,
     text,
     updatedAt: now,
     ...(author === undefined ? {} : { author }),
@@ -258,8 +261,16 @@ export interface LegacyMigrationResult {
 /** The legacy boards that contribute to one root tree, in resolution order. */
 function legacyLayers(store: WhiteboardStore, facts: BoardScopeFacts): LegacyLayer[] {
   const layers: LegacyLayer[] = [{ scope: 'global', entries: store.docs.global?.entries ?? [] }]
-  if (facts.projectId !== undefined) {
-    layers.push({ scope: 'project', entries: store.docs.projects[facts.projectId]?.entries ?? [] })
+  // The legacy store keyed project boards by cwd; the new project board uses
+  // the workspace (context-store) id. Read both so a one-time migration is
+  // lossless whichever key the old write used.
+  const projectKeys = [facts.projectId, facts.projectPath]
+    .filter((key): key is string => typeof key === 'string' && key.length > 0)
+  const seenProject = new Set<string>()
+  for (const key of projectKeys) {
+    if (seenProject.has(key)) continue
+    seenProject.add(key)
+    layers.push({ scope: 'project', entries: store.docs.projects[key]?.entries ?? [] })
   }
   if (facts.parentSessionId !== undefined && facts.parentSessionId !== facts.sessionId) {
     layers.push({ scope: 'session', entries: store.docs.sessions[facts.parentSessionId]?.entries ?? [] })
@@ -295,6 +306,10 @@ export function migrateLegacyWhiteboard(store: WhiteboardStore, facts: BoardScop
     const target = layer.scope === 'session' ? sessionEntries : projectEntries
     for (const entry of layer.entries) target.push({ scope: layer.scope, entry })
   }
+  // Pinned facts lead every group, so an operator's durable briefing survives
+  // a truncating read first. Sorting is stable for equal pin states.
+  projectEntries.sort((a, b) => Number(b.entry.pinned) - Number(a.entry.pinned))
+  sessionEntries.sort((a, b) => Number(b.entry.pinned) - Number(a.entry.pinned))
   const parts: string[] = ['# Board']
   if (projectEntries.length > 0) {
     parts.push('<!-- migration: project/global entries below are flagged for later ledger import -->')

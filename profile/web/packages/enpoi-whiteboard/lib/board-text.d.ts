@@ -74,7 +74,7 @@ export declare function normalizeBoardStore(raw: unknown): BoardStore;
 /** The stored board for one root session, if it has been written. */
 export declare function readBoardRecord(store: BoardStore, rootSessionId: string): BoardRecord | undefined;
 /** Copy-on-write placement of one root tree's board. */
-export declare function writeBoardRecord(store: BoardStore, rootSessionId: string, text: string, author: string | undefined, now: number): BoardStore;
+export declare function writeBoardRecord(store: BoardStore, rootSessionId: string, text: string, author: string | undefined, now: number, baseVersion?: number): BoardStore;
 /** Character count counted in code points (multibyte-safe). */
 export declare function boardChars(text: string): number;
 /** Conservative token estimate (4 chars/token, ceiling-rounded). */

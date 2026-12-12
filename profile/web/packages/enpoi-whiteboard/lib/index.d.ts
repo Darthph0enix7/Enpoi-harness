@@ -112,6 +112,10 @@ export interface BoardMigrationReport {
 interface RootIdentity {
     rootId: string;
     rootCwd: string;
+    /** Context-store project id (workspace id, else `session-<rootId>`). */
+    projectId: string;
+    /** Workspace path, if the project is a registered workspace. */
+    projectPath: string | undefined;
     currentId: string;
     currentHeader: HeaderLike;
     isChild: boolean;

@@ -235,8 +235,10 @@ export interface BoardScopeFacts {
     sessionId?: string;
     /** The assembling session's durable parent session id (direct-child inheritance). */
     parentSessionId?: string;
-    /** The assembling session's project identity (session cwd). */
+    /** The assembling session's project identity (workspace id, else session-<id>). */
     projectId?: string;
+    /** The legacy entry store keys project boards by path (the session cwd). */
+    projectPath?: string;
 }
 /**
  * Resolve the store for one assembly. Global entries come first, then the

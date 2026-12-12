@@ -48,8 +48,8 @@
       "typesSha": "7b4556af2a209cec5deb88207753806bd06cdfc65dfe86cbc2b2be9e6bd76341"
     },
     "enpoi-council": {
-      "sourceInputs": "0fb4117a800e135eab7dfe3e98cdc9dd1e24715d07b62a5f8c3b2ab507f8dc3c",
-      "outputSha": "d8f5bca7b98d9919bd6c8b895f04776aa08da3aa4bf145f14d4d0e33f93a0699",
+      "sourceInputs": "e1940b86bc1730495fcd5ef3f7cbfaa115934ab9b2fbd2829cf2f0a2307d9675",
+      "outputSha": "3aec9734047ae8f7210cb63cb01378dfb5ede43d94d8f77c799c03f46a83df61",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-custom-tools": {
@@ -113,8 +113,8 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-oracle": {
-      "sourceInputs": "f479bc464a0510a6ab09bc0617b7d83f54d096d04e3cf3281d9ce7851696ec1a",
-      "outputSha": "015002fb3ade736a635273a365ded7e4e0c6691de0b15d39287bb72389e05b5f",
+      "sourceInputs": "f5ac978b083311cee451e3cb0ac5e9c43a37a561e309f2845f339be7a7ce0af3",
+      "outputSha": "2d116c7198dd6b02a2e87975462ed34b3b293f5ad1fe77695444e9b655f0d2df",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-peer-bridge": {
@@ -183,10 +183,10 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-whiteboard": {
-      "sourceInputs": "dc6e284b21617ef4c78a80f32b7fe7d1cfce2ca94b130f553f1fbc328fa119cd",
-      "outputSha": "5114c7d422e6a3ab7afaf6f33ede15ca15bff430367eaedc9807280d121f5563",
+      "sourceInputs": "df413e641ccde173bb8c11a0216ea0b39fdef9edbe7df5cb6c1f5ef70dc5c737",
+      "outputSha": "8b99b2ee076f704bd0131ed1d8cba9808c5a0d45582b8ddb54abb81f2d046a41",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "typesSha": "32b172884c625bb66cb9ee2242fa0bcb52dc4d9085db0bf6f5fecd0e7c15c26c"
+      "typesSha": "146f5579899ec8f25f490e4531109ef04563765deea3f7ea0683a5553a4cafa9"
     },
     "enpoi-worker-app": {
       "sourceInputs": "d383bfaf692b59fbf1db99e8d18ae0a2445367daa763a427f6166814e3cd671e",
