@@ -245,6 +245,57 @@ describe('context v2 fold apply moments', () => {
     expect(controller.maybeApply(h.agent, { rootTurnEnded: true, workingSetTokens: 1, hard: 1_000_000 })).toBe(true)
   })
 
+  it('holds the turn-end moment for a slow Keeper, then applies its compartment', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const slow: KeeperRunner = async (input): Promise<KeeperChunkResult> => {
+      await new Promise(resolve => setTimeout(resolve, 25))
+      return {
+        ok: true,
+        output: {
+          title: 'Keeper fold',
+          period: { fromSeq: input.chunk.fromSeq, toSeq: input.chunk.toSeq },
+          summary: ['Finished work.'],
+          userDirectives: [],
+          decisions: [],
+          changes: [],
+          fixes: [],
+          openItems: [],
+          vision: [],
+          memoryCandidates: [],
+        },
+        provider: MODEL,
+        model: MODEL,
+      }
+    }
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner: slow })
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budgetOf(h), settings, { force: true })).toBe(true)
+    // The turn has ended but the Keeper is still upgrading the deterministic floor.
+    expect(controller.maybeApply(h.agent, { rootTurnEnded: true, workingSetTokens: 1, hard: 1_000_000 })).toBe(false)
+    await controller.whenPrepared(h.agent.session)
+    expect(controller.maybeApply(h.agent, { rootTurnEnded: true, workingSetTokens: 1, hard: 1_000_000 })).toBe(true)
+    expect(h.events.some(event => event.type === 'context/compartment'
+      && event.data.compartment.tier === 'keeper')).toBe(true)
+  })
+
+  it('lands the deterministic floor when the Keeper never settles', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const never: KeeperRunner = (_input, signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    })
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner: never })
+    const base = readContextSettings(h.ctx)
+    const settings = { ...base, keeper: { ...base.keeper, holdTimeoutSec: 1, requestTimeoutSec: 1 } }
+    expect(await controller.prepare(h.agent, budgetOf(h), settings, { force: true })).toBe(true)
+    expect(controller.maybeApply(h.agent, { rootTurnEnded: true, workingSetTokens: 1, hard: 1_000_000 })).toBe(false)
+    // The hold timer lands the deterministic floor without waiting for a turn.
+    await new Promise(resolve => setTimeout(resolve, 1_200))
+    expect(h.events.some(event => event.type === 'context/compartment'
+      && event.data.compartment.tier === 'deterministic')).toBe(true)
+  })
+
   it('applies at the hold timeout even while a subagent is still running', async () => {
     const h = await harness(turnScript(4))
     await drive(h, 4)

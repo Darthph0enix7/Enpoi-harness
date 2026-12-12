@@ -10,7 +10,7 @@ import { openContextStore, type ContextStore } from '@deepseek-ai/dsh-context-st
 import type { Int8Vector } from '@deepseek-ai/dsh-embedder'
 import { chunkText, chunkUserMessage, approxTokens } from '../src/chunk.ts'
 import { redactSecrets, containsSecret } from '../src/redact.ts'
-import { chunksForLedger, chunksForUserMessage } from '../src/documents.ts'
+import { chunksForCompartment, chunksForKeeper, chunksForLedger, chunksForUserMessage } from '../src/documents.ts'
 import { fingerprintHash, type IndexFingerprint } from '../src/manifest.ts'
 import { RecallIndex, type EmbedderLike } from '../src/indexer.ts'
 import { fuseCandidates, groupHits, renderSearch, searchRecall } from '../src/retrieval.ts'
@@ -144,6 +144,37 @@ describe('indexing and FTS fallback', () => {
     expect(result.mode).toBe('keyword')
     expect(result.hits.length).toBeGreaterThan(0)
     expect(renderSearch(result)).toContain('keyword-only')
+  })
+
+  it('indexes compartments and keeper blocks into FTS without an embedder', async () => {
+    const { store, projectId } = await makeStore()
+    const index = new RecallIndex(store, undefined)
+    await index.addChunks(chunksForCompartment(projectId, {
+      id: 'keeper-10-24',
+      projectId,
+      sessionId: 'session-a',
+      seqFrom: 10 as never,
+      seqTo: 24 as never,
+      createdAt: '2026-12-12T00:00:00.000Z',
+      epoch: 1,
+      tier: 'keeper',
+      deterministic: false,
+      title: 'Alpha notes',
+      body: 'Decision: use the heron cache layout. Rollout flag FEATURE_HERON.',
+    }))
+    await index.addChunks(chunksForKeeper(projectId, {
+      id: 'keeper-block-1',
+      projectId,
+      sessionId: 'session-a',
+      version: 1,
+      createdAt: '2026-12-12T00:00:01.000Z',
+      body: '## Recent decisions\n- heron cache layout',
+      source: 'keeper',
+    }))
+    const result = searchRecall(store, 'heron', undefined, undefined, { now: new Date('2026-12-12T01:00:00.000Z') })
+    expect(result.mode).toBe('keyword')
+    expect(result.hits.some(hit => hit.source === 'compartment')).toBe(true)
+    expect(result.hits.some(hit => hit.source === 'keeper')).toBe(true)
   })
 
   it('folds Turkish and German diacritics for natural-language queries', async () => {

@@ -627,7 +627,20 @@ export class BasicCompactionEngine extends CompactionEngine {
         // apply runs on the next microtask, after the turn is fully closed.
         queueMicrotask(() => {
           try {
-            this.v2Fold.maybeApply(session, { rootTurnEnded: true })
+            if (this.v2Fold.maybeApply(session, { rootTurnEnded: true })) return
+            // A held fold waits for the background Keeper to upgrade the
+            // deterministic floor; apply as soon as it settles (or failed).
+            void this.v2Fold.whenPrepared(session).then(() => {
+              queueMicrotask(() => {
+                try {
+                  this.v2Fold.maybeApply(session, { rootTurnEnded: true })
+                } catch (error: unknown) {
+                  this.ctx.logger.warn(
+                    `context v2 fold apply after keeper settle failed: ${error instanceof Error ? error.message : String(error)}`,
+                  )
+                }
+              })
+            })
           } catch (error: unknown) {
             this.ctx.logger.warn(
               `context v2 fold apply at turn end failed: ${error instanceof Error ? error.message : String(error)}`,

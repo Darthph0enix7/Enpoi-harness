@@ -60,6 +60,8 @@ export interface ContextKeeperSettings {
   holdTimeoutSec: number
   requestTimeoutSec: number
   retries: number
+  /** Chunks at or below this size skip the "output smaller than chunk" rule. */
+  outputFloorTokens: number
   inputBudgetRatio: number
   upgradeDeterministic: boolean
   blockRatio: number
@@ -179,6 +181,8 @@ export const contextSettingsSchema: z<ContextSettings> = z.object({
     holdTimeoutSec: z.natural().default(600),
     requestTimeoutSec: z.natural().default(180),
     retries: z.natural().default(1),
+    /** Chunks at or below this size skip the "output smaller than chunk" rule. */
+    outputFloorTokens: z.natural().default(512),
     inputBudgetRatio: z.number().min(0).max(1).default(0.5),
     upgradeDeterministic: z.boolean().default(true),
     blockRatio: z.number().min(0).max(1).default(0.03),

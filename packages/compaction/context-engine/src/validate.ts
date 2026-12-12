@@ -47,6 +47,12 @@ export interface KeeperValidationContext {
   appendix: DeterministicAppendix
   /** Override the user-message lookup; defaults to the chunk's U nodes. */
   userTexts?: ReadonlyMap<number, string>
+  /**
+   * Chunks at or below this size are exempt from the "smaller than the chunk"
+   * rule: a valid JSON envelope is larger than a few-token span, and rejecting
+   * it would make the Keeper unusable on tiny folds.
+   */
+  outputFloorTokens?: number
   /** Override the chunk price; defaults to `chunk.tokens`. */
   chunkTokens?: number
 }
@@ -80,11 +86,48 @@ function stripFences(raw: string): string {
   return fenced?.[1]?.trim() ?? trimmed
 }
 
+/** Extract the first balanced JSON object from a prose-wrapped reply. */
+function firstJsonObject(text: string): string | undefined {
+  const start = text.indexOf('{')
+  if (start < 0) return undefined
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === '"') inString = false
+      continue
+    }
+    if (char === '"') { inString = true; continue }
+    if (char === '{') depth += 1
+    else if (char === '}') {
+      depth -= 1
+      if (depth === 0) return text.slice(start, index + 1)
+    }
+  }
+  return undefined
+}
+
 /** Parse an untrusted model reply into JSON, reporting a typed error. */
 export function parseKeeperJson(raw: string): { ok: true; value: unknown } | { ok: false; error: KeeperValidationError } {
+  const stripped = stripFences(raw)
   try {
-    return { ok: true, value: JSON.parse(stripFences(raw)) as unknown }
+    return { ok: true, value: JSON.parse(stripped) as unknown }
   } catch (error: unknown) {
+    // Some routers prepend prose. A single balanced object is the intended
+    // reply; extracting it keeps a valid answer usable without accepting a
+    // malformed payload.
+    const candidate = firstJsonObject(stripped)
+    if (candidate !== undefined) {
+      try {
+        return { ok: true, value: JSON.parse(candidate) as unknown }
+      } catch {
+        // Fall through to the original error.
+      }
+    }
     return {
       ok: false,
       error: err('json-parse', '$', `response is not valid JSON: ${error instanceof Error ? error.message : String(error)}`),
@@ -467,7 +510,8 @@ export function validateKeeperOutput(
   if (missing.length > 0) {
     errors.push(err('identifier-coverage', '$.changes', `missing identifiers: ${missing.join(', ')}`))
   }
-  if (chunkTokens > 0 && outputTokens >= chunkTokens) {
+  const outputFloor = Math.max(0, Math.round(context.outputFloorTokens ?? 0))
+  if (chunkTokens > outputFloor && outputTokens >= chunkTokens) {
     errors.push(err('oversize', '$', `output is ${String(outputTokens)} tokens, not smaller than the ${String(chunkTokens)}-token chunk`))
   }
   return {

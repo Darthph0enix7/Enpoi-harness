@@ -106,6 +106,17 @@ describe('shouldApply', () => {
     expect(shouldApply(state, observation({ rootTurnEnded: true, toolsInFlight: 1 })).apply).toBe(false)
   })
 
+  it('holds the turn boundary while the Keeper is still upgrading the floor', () => {
+    let state = foldReducer(initialFoldState(), { type: 'beginPrepare', trigger: 'soft' })
+    state = foldReducer(state, { type: 'prepared', payload: payload(), now: 1_000 })
+    expect(shouldApply(state, observation({ rootTurnEnded: true, keeperPending: true })).apply).toBe(false)
+    // The floor still lands when the hold expires or the hard limit is crossed.
+    expect(shouldApply(state, observation({ now: 1_000 + 600_000, keeperPending: true })).reason).toBe('holdTimeout')
+    expect(shouldApply(state, observation({ workingSetTokens: 240_000, keeperPending: true })).reason).toBe('hard')
+    // Once the Keeper settles (passed or failed), the same turn end applies.
+    expect(shouldApply(state, observation({ rootTurnEnded: true, keeperPending: false })).reason).toBe('apply-moment')
+  })
+
   it('applies on hold timeout, hard limit, model switch or cold cache', () => {
     let state = foldReducer(initialFoldState(), { type: 'beginPrepare', trigger: 'soft' })
     state = foldReducer(state, { type: 'prepared', payload: payload(), now: 1_000 })

@@ -146,6 +146,24 @@ describe('validateKeeperOutput', () => {
     expect(result.errors.some(error => error.code === 'oversize')).toBe(true)
   })
 
+  it('extracts the JSON object from a prose-wrapped reply', () => {
+    const { chunk, appendix } = fixture()
+    const raw = `Here is the keeper result you asked for:\n${JSON.stringify(validOutput())}\nThat is all.`
+    const result = validateKeeperOutput(raw, { chunk, appendix })
+    expect(result.errors.some(error => error.code === 'json-parse')).toBe(false)
+    expect(result.ok).toBe(true)
+  })
+
+  it('exempts a tiny chunk from the oversize rule with an output floor', () => {
+    const { chunk, appendix } = fixture()
+    const rejected = validateKeeperOutput(JSON.stringify(validOutput()), { chunk, appendix, chunkTokens: 20 })
+    expect(rejected.errors.some(error => error.code === 'oversize')).toBe(true)
+    const accepted = validateKeeperOutput(JSON.stringify(validOutput()), {
+      chunk, appendix, chunkTokens: 20, outputFloorTokens: 512,
+    })
+    expect(accepted.errors.some(error => error.code === 'oversize')).toBe(false)
+  })
+
   it('enforces field limits', () => {
     const { chunk, appendix } = fixture()
     const tooMany = Array.from({ length: 16 }, (_, index) => `bullet ${String(index)}`)

@@ -53,7 +53,7 @@ interface ManifestRow {
 }
 
 /** Source families whose FTS documents are owned by the recall index. */
-const RECALL_FTS_SOURCES = new Set(['user-message', 'report', 'trace', 'memory'])
+const RECALL_FTS_SOURCES = new Set(['user-message', 'report', 'trace', 'memory', 'ledger', 'compartment', 'keeper', 'board'])
 
 /** The per-project recall index over one open context store. */
 export class RecallIndex {
