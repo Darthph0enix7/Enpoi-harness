@@ -102,6 +102,25 @@ describe('enpoi-model-chains ModelChainsResolver', () => {
     expect(Object.isFrozen(first)).toBe(true)
   })
 
+  it('resolves a plain provider/model seat value as a one-link route chain', () => {
+    const { resolver } = makeResolver({
+      stable: { links: [{ provider: 'p', model: 'm' }] },
+      'a/b': { links: [{ provider: 'group-provider', model: 'group-model' }] },
+    })
+    const route = resolver.resolve('openrouter/anthropic/claude')
+    expect(route).toBeDefined()
+    expect(route!.id).toBe('openrouter/anthropic/claude')
+    expect(route!.links).toEqual([{ provider: 'openrouter', model: 'anthropic/claude' }])
+    expect(Object.isFrozen(route!.links[0])).toBe(true)
+    // A declared group id containing the same shape always wins.
+    expect(resolver.resolve('a/b')!.links).toEqual([{ provider: 'group-provider', model: 'group-model' }])
+    expect(resolver.resolve('no-slash')).toBeUndefined()
+    const { resolver: disabled } = makeResolver({ 'off/route': { disabled: true, links: [{ provider: 'p', model: 'm' }] } })
+    expect(disabled.resolve('off/route')).toBeUndefined()
+    expect(resolver.resolve('/model-only')).toBeUndefined()
+    expect(resolver.resolve('provider/')).toBeUndefined()
+  })
+
   it('answers undefined for a dangling id without throwing', () => {
     const { resolver } = makeResolver({ stable: { links: [{ provider: 'p', model: 'm' }] } })
     expect(resolver.resolve('does-not-exist')).toBeUndefined()

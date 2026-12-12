@@ -991,7 +991,8 @@ export class ModelChainsResolver implements ModelChainsService {
     const key = typeof id === 'string' ? id.trim() : ''
     if (key === '') return undefined
     const chain = this.chainOf(key)
-    if (chain === undefined) return undefined
+    if (chain === undefined) return this.routeChain(key)
+    if (chain.selectors === undefined) return chain
     if (chain.selectors === undefined) return chain
     const expanded = this.expandChain(chain, true)
     this.reportWarnings(key, expanded.warnings)
@@ -1003,6 +1004,31 @@ export class ModelChainsResolver implements ModelChainsService {
     const frozenLinks = Object.freeze(expanded.links.map(link => Object.freeze(link)))
     this.lastResolved.set(key, frozenLinks)
     return Object.freeze({ ...chain, links: frozenLinks })
+  }
+
+
+  /**
+   * Treat a plain `provider/model` string as a one-link route chain.
+   *
+   * The Keeper and the summariser seats accept either a declared group id or a
+   * plain pair. Group ids always win (a declared id is resolved first), so this
+   * fallback only fires for a string no group claims. Splitting on the FIRST
+   * slash keeps model ids that themselves contain slashes (for example
+   * `openrouter/anthropic/claude`) intact.
+   * @param key - trimmed seat value.
+   * @returns a frozen single-link chain, or undefined when it is not a pair.
+   */
+  private routeChain(key: string): ModelChain | undefined {
+    // A declared row (including a disabled or malformed one) owns its id: it
+    // must never silently turn into a route pair.
+    if (Object.hasOwn(this.raw, key) || Object.hasOwn(this.builtin, key)) return undefined
+    const slash = key.indexOf('/')
+    if (slash <= 0 || slash === key.length - 1) return undefined
+    const provider = key.slice(0, slash).trim()
+    const model = key.slice(slash + 1).trim()
+    if (provider === '' || model === '') return undefined
+    const link = Object.freeze({ provider, model })
+    return Object.freeze({ id: key, label: key, links: Object.freeze([link]) })
   }
 
   /**

@@ -497,7 +497,8 @@ var ModelChainsResolver = class {
     const key = typeof id === "string" ? id.trim() : "";
     if (key === "") return void 0;
     const chain = this.chainOf(key);
-    if (chain === void 0) return void 0;
+    if (chain === void 0) return this.routeChain(key);
+    if (chain.selectors === void 0) return chain;
     if (chain.selectors === void 0) return chain;
     const expanded = this.expandChain(chain, true);
     this.reportWarnings(key, expanded.warnings);
@@ -510,6 +511,27 @@ var ModelChainsResolver = class {
     const frozenLinks = Object.freeze(expanded.links.map((link) => Object.freeze(link)));
     this.lastResolved.set(key, frozenLinks);
     return Object.freeze({ ...chain, links: frozenLinks });
+  }
+  /**
+   * Treat a plain `provider/model` string as a one-link route chain.
+   *
+   * The Keeper and the summariser seats accept either a declared group id or a
+   * plain pair. Group ids always win (a declared id is resolved first), so this
+   * fallback only fires for a string no group claims. Splitting on the FIRST
+   * slash keeps model ids that themselves contain slashes (for example
+   * `openrouter/anthropic/claude`) intact.
+   * @param key - trimmed seat value.
+   * @returns a frozen single-link chain, or undefined when it is not a pair.
+   */
+  routeChain(key) {
+    if (Object.hasOwn(this.raw, key) || Object.hasOwn(this.builtin, key)) return void 0;
+    const slash = key.indexOf("/");
+    if (slash <= 0 || slash === key.length - 1) return void 0;
+    const provider = key.slice(0, slash).trim();
+    const model = key.slice(slash + 1).trim();
+    if (provider === "" || model === "") return void 0;
+    const link = Object.freeze({ provider, model });
+    return Object.freeze({ id: key, label: key, links: Object.freeze([link]) });
   }
   /**
    * Resolve one chain, waiting in bounded steps for the catalogue while a
