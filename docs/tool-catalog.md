@@ -2297,8 +2297,7 @@ Delegate a self-contained task to a subagent (a separate agent that works in its
   },
   "required": [
     "description",
-    "prompt",
-    "role"
+    "prompt"
   ]
 }
 ```

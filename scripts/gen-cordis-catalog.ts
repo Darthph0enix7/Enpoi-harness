@@ -1369,6 +1369,7 @@ export const TYPE_LINK_EXEMPTIONS: Readonly<Record<string, string>> = {
   PeerShareValue: 'Peer/connections wire type documented in docs/peer-api-contract (doc 70) and profile/web/docs/peer-*.md',
   SyncResolution: 'Peer/connections wire type documented in packages/api/peer/src/connections/sync/types.ts',
   SyncResolveValue: 'Peer/connections wire type documented in packages/api/peer/src/connections/sync/types.ts',
+  HostPressure: 'Embedder host-pressure snapshot is documented in profile/web/docs/context-system-v2.md',
   PeerSettingsGetRequest: 'Peer settings read request is documented in profile/web/docs/peer-engagement.md',
   PeerSettingsView: 'Peer settings view is documented in profile/web/docs/peer-engagement.md',
   PeerSettingsSetRequest: 'Peer settings write request is documented in profile/web/docs/peer-engagement.md',

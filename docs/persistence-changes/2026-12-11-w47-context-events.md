@@ -44,7 +44,7 @@ changes:
     decision: same-version
   - root: "event:context/digest"
     previous: null
-    after: "b26752f48d26a0074072220f073298591cac883766ea0ea1d7b1fc95df7af0fd"
+    after: "eb8f98f5189c67abb7e4379013aac0232bd83184a23c973a0600d782301e6d7a"
     decision: same-version
   - root: "event:context/fold-prepared"
     previous: null

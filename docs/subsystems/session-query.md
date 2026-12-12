@@ -387,6 +387,21 @@ Host embedding service, registered as `ctx.embedder`.
 catalog(): ModelManifest[]
 
 /**
+ * Read host pressure and decide whether a cold load is affordable.
+ * @param expectedRssMB - the chosen model's expected peak RSS.
+ * @returns the decision; a failed probe fails open.
+ */
+async loadAllowed(expectedRssMB: number): Promise<{ allow: boolean; reason?: string }>
+
+/**
+ * Whether a bulk indexing pass may start now (host idle-ish, not on battery,
+ * no streaming turn).
+ * @param streaming - whether a model turn is streaming right now.
+ * @returns the decision plus the host facts that produced it.
+ */
+async bulkIndexAllowed(streaming: boolean): Promise<{ allow: boolean; reason?: string; pressure: HostPressure }>
+
+/**
  * Add an external keep-set provider (for example the union of project index
  * manifests) consulted before a GC pass deletes a model directory.
  * @param provider - async set of model directory names that must survive.

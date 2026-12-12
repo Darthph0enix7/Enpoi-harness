@@ -1506,6 +1506,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the active model catalog.',
       },
       {
+        signature: 'async loadAllowed(expectedRssMB: number): Promise<{ allow: boolean; reason?: string }>',
+        description: 'Read host pressure and decide whether a cold load is affordable.',
+        parameters: [{ name: 'expectedRssMB', description: 'the chosen model\'s expected peak RSS.' }],
+        returns: 'the decision; a failed probe fails open.',
+      },
+      {
+        signature: 'async bulkIndexAllowed(streaming: boolean): Promise<{ allow: boolean; reason?: string; pressure: HostPressure }>',
+        description: 'Whether a bulk indexing pass may start now (host idle-ish, not on battery, no streaming turn).',
+        parameters: [{ name: 'streaming', description: 'whether a model turn is streaming right now.' }],
+        returns: 'the decision plus the host facts that produced it.',
+      },
+      {
         signature: 'addModelReference(provider: () => Promise<ReadonlySet<string>>): () => void',
         description: 'Add an external keep-set provider (for example the union of project index manifests) consulted before a GC pass deletes a model directory.',
         parameters: [{ name: 'provider', description: 'async set of model directory names that must survive.' }],
@@ -9316,6 +9328,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'HostConnectionRpc',
     declaration: 'export interface HostConnectionRpc {\n    handle(channel: string, handler: ConnectionRpcHandler): () => Promise<void>;\n    intercept(channel: \'/api\', matches: ConnectionRpcEndpointMatcher, handler: ConnectionRpcHandler): () => Promise<void>;\n}',
+  },
+  {
+    name: 'HostPressure',
+    declaration: 'export interface HostPressure {\n    availableMB?: number | undefined;\n    load1?: number | undefined;\n    cores?: number | undefined;\n    onBattery?: boolean | undefined;\n    lowPower?: boolean | undefined;\n}',
   },
   {
     name: 'ImageAttachmentLimits',
