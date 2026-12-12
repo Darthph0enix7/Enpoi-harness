@@ -200,6 +200,41 @@ describe('SidecarSupervisor', () => {
     expect(supervisor.status().state).toBe('off')
   })
 
+  it('unloads early when the host is under RAM pressure', async () => {
+    const child = new FakeChild()
+    const logs: string[] = []
+    const supervisor = new SidecarSupervisor(options({
+      spawn: () => child,
+      now: () => 0,
+      readRss: () => 10,
+      idleUnloadSec: 0,
+      expectedRssMB: 820,
+      readPressure: async () => ({ availableMB: 600 }),
+      logger: line => logs.push(line),
+    }))
+    await supervisor.ensureStarted()
+    await supervisor.checkNow()
+    expect(child.killed).toBe(true)
+    expect(supervisor.status().state).toBe('off')
+    expect(logs.join('\n')).toContain('RAM pressure')
+  })
+
+  it('keeps the sidecar warm when RAM is sufficient', async () => {
+    const child = new FakeChild()
+    const supervisor = new SidecarSupervisor(options({
+      spawn: () => child,
+      now: () => 0,
+      readRss: () => 10,
+      idleUnloadSec: 0,
+      expectedRssMB: 820,
+      readPressure: async () => ({ availableMB: 8000 }),
+    }))
+    await supervisor.ensureStarted()
+    await supervisor.checkNow()
+    expect(child.killed).toBe(false)
+    expect(supervisor.status().state).toBe('ready')
+  })
+
   it('captures a sidecar error reply', async () => {
     const child = new FakeChild()
     child.send = (message, callback) => {

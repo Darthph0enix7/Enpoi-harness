@@ -1437,7 +1437,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-embedder`
 
-- `source`: [`packages/context/embedder/src/index.ts:32`](../packages/context/embedder/src/index.ts)
+- `source`: [`packages/context/embedder/src/index.ts:40`](../packages/context/embedder/src/index.ts)
 
 ```ts config-catalog
 /** Embedding settings (`context.embeddings.*`). */
@@ -1462,6 +1462,12 @@ export interface Config {
   rssGraceMB?: number
   /** Allow bulk indexing while a model turn streams. */
   indexDuringTurns?: boolean
+  /** Available RAM must exceed `expectedRssMB * this` before a cold load. */
+  ramLoadMultiplier?: number
+  /** Defer bulk indexing when `load1 / cores` exceeds this ratio. */
+  maxLoadRatio?: number
+  /** Defer bulk indexing while the device runs on battery. */
+  deferBulkOnBattery?: boolean
   /** HF-compatible mirror base URL. */
   mirror?: string | null
   /** Batch size sent to the sidecar (the spec caps it at 16). */
