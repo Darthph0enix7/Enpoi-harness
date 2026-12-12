@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -488,6 +488,8 @@ var IncidentBus = class {
     this.flushMs = Math.max(10, Math.trunc(options.flushMs ?? 250));
     this.queueLimit = Math.max(16, Math.trunc(options.queueLimit ?? 2e3));
   }
+  store;
+  options;
   pending = [];
   timer;
   flushing = false;
@@ -1151,7 +1153,15 @@ function number(value) {
 function deriveContextRuns(events) {
   const byId = /* @__PURE__ */ new Map();
   const ordered = [...events].sort((left, right) => left.seq - right.seq);
+  let activeId;
   for (const event of ordered) {
+    if (event.type === "context/compartment") {
+      if (activeId !== void 0) {
+        const active = byId.get(activeId);
+        if (active !== void 0) active.compartments = (active.compartments ?? 0) + 1;
+      }
+      continue;
+    }
     if (event.type === "compaction/start" || event.type === "compaction/summary" || event.type === "compaction/end" || event.type === "compaction/telemetry") {
       if (!isRecord(event.data)) continue;
       const id = text(event.data.compactionId);
@@ -1164,6 +1174,7 @@ function deriveContextRuns(events) {
       if (event.type === "compaction/start") {
         run.startSeq ??= event.seq;
         run.startTime ??= event.time;
+        activeId = id;
       } else if (event.type === "compaction/summary") {
         run.summarySeq = event.seq;
         run.summaryTime = event.time;
@@ -1173,6 +1184,7 @@ function deriveContextRuns(events) {
         run.endSeq = event.seq;
         run.endTime = event.time;
         run.errored = text(event.data.error) !== void 0;
+        if (activeId === id) activeId = void 0;
       } else if (event.data.phase !== "after" || run.trigger === void 0) {
         run.trigger = text(event.data.trigger) ?? run.trigger;
         run.durationMs = number(event.data.durationMs) ?? run.durationMs;
@@ -1187,13 +1199,6 @@ function deriveContextRuns(events) {
     if (seq === void 0) continue;
     const time = run.summaryTime ?? run.endTime ?? run.startTime;
     if (time === void 0) continue;
-    const from = run.startSeq ?? seq;
-    const to = run.endSeq ?? run.summarySeq ?? seq;
-    let compartments = 0;
-    for (const event of ordered) {
-      if (event.type !== "context/compartment") continue;
-      if (event.seq > from && event.seq <= to) compartments += 1;
-    }
     runs.push({
       compactionId: run.id,
       seq,
@@ -1205,7 +1210,7 @@ function deriveContextRuns(events) {
       ...run.tokensBefore === void 0 ? {} : { tokensBefore: run.tokensBefore },
       ...run.tokensAfter === void 0 ? {} : { tokensAfter: run.tokensAfter },
       ok: run.errored !== true,
-      compartments
+      compartments: run.compartments ?? 0
     });
   }
   return runs.sort((left, right) => right.time - left.time);
@@ -1214,7 +1219,7 @@ function deriveContextRuns(events) {
 // src/remote.ts
 var DIAGNOSTICS_NAMESPACE = "diagnostics";
 var _backfillStatus_dec, _embedderStatus_dec, _contextRuns_dec, _systemHealth_dec, _mute_dec, _patterns_dec, _list_dec, _report_dec, _a, _init;
-var DiagnosticsService = class extends (_a = TypertRemoteService, _report_dec = [Remote], _list_dec = [Remote("list")], _patterns_dec = [Remote("patterns")], _mute_dec = [Remote], _systemHealth_dec = [Remote("systemHealth")], _contextRuns_dec = [Remote("contextRuns")], _embedderStatus_dec = [Remote("embedderStatus")], _backfillStatus_dec = [Remote("backfillStatus")], _a) {
+var _DiagnosticsService = class _DiagnosticsService extends (_a = TypertRemoteService, _report_dec = [Remote], _list_dec = [Remote("list")], _patterns_dec = [Remote("patterns")], _mute_dec = [Remote], _systemHealth_dec = [Remote("systemHealth")], _contextRuns_dec = [Remote("contextRuns")], _embedderStatus_dec = [Remote("embedderStatus")], _backfillStatus_dec = [Remote("backfillStatus")], _a) {
   /**
    * @param ctx - owning context (service registration is automatic).
    * @param options - store, bus, and optional test seams.
@@ -1226,6 +1231,10 @@ var DiagnosticsService = class extends (_a = TypertRemoteService, _report_dec = 
     __publicField(this, "bus");
     __publicField(this, "degradeWindowMs");
     __publicField(this, "now");
+    /** Recent context-run folds, keyed by session; a panel poll does not clone the log each time. */
+    __publicField(this, "runsCache", /* @__PURE__ */ new Map());
+    /** One in-flight fold per session: concurrent panel/chip reads share it. */
+    __publicField(this, "runsInflight", /* @__PURE__ */ new Map());
     this.store = options.store;
     this.bus = options.bus;
     this.degradeWindowMs = options.degradeWindowMs ?? 0;
@@ -1251,12 +1260,39 @@ var DiagnosticsService = class extends (_a = TypertRemoteService, _report_dec = 
   }
   async contextRuns(request) {
     const query = this.ctx.get("sessionQuery");
-    if (query?.readSession === void 0) return { available: false, runs: [] };
+    const read = query?.readSession;
+    if (read === void 0) return { available: false, runs: [] };
+    const cached = this.runsCache.get(request.sessionId);
+    if (cached !== void 0 && Date.now() - cached.at < _DiagnosticsService.RUNS_TTL_MS) {
+      return cached.value;
+    }
+    const inflight = this.runsInflight.get(request.sessionId);
+    if (inflight !== void 0) return inflight;
+    const fold = (async () => {
+      try {
+        const snapshot = await read(request.sessionId);
+        const value = { available: true, runs: deriveContextRuns(snapshot.events) };
+        this.rememberRuns(request.sessionId, value);
+        return value;
+      } catch {
+        return { available: false, runs: [] };
+      }
+    })();
+    this.runsInflight.set(request.sessionId, fold);
     try {
-      const snapshot = await query.readSession(request.sessionId);
-      return { available: true, runs: deriveContextRuns(snapshot.events) };
-    } catch {
-      return { available: false, runs: [] };
+      return await fold;
+    } finally {
+      this.runsInflight.delete(request.sessionId);
+    }
+  }
+  /** Store one fold under a small LRU-ish cap. */
+  rememberRuns(sessionId, value) {
+    this.runsCache.delete(sessionId);
+    this.runsCache.set(sessionId, { at: Date.now(), value });
+    while (this.runsCache.size > _DiagnosticsService.RUNS_CACHE_MAX) {
+      const oldest = this.runsCache.keys().next().value;
+      if (oldest === void 0) break;
+      this.runsCache.delete(oldest);
     }
   }
   async embedderStatus() {
@@ -1282,17 +1318,22 @@ var DiagnosticsService = class extends (_a = TypertRemoteService, _report_dec = 
   }
 };
 _init = __decoratorStart(_a);
-__decorateElement(_init, 1, "report", _report_dec, DiagnosticsService);
-__decorateElement(_init, 1, "list", _list_dec, DiagnosticsService);
-__decorateElement(_init, 1, "patterns", _patterns_dec, DiagnosticsService);
-__decorateElement(_init, 1, "mute", _mute_dec, DiagnosticsService);
-__decorateElement(_init, 1, "systemHealth", _systemHealth_dec, DiagnosticsService);
-__decorateElement(_init, 1, "contextRuns", _contextRuns_dec, DiagnosticsService);
-__decorateElement(_init, 1, "embedderStatus", _embedderStatus_dec, DiagnosticsService);
-__decorateElement(_init, 1, "backfillStatus", _backfillStatus_dec, DiagnosticsService);
-__decoratorMetadata(_init, DiagnosticsService);
+__decorateElement(_init, 1, "report", _report_dec, _DiagnosticsService);
+__decorateElement(_init, 1, "list", _list_dec, _DiagnosticsService);
+__decorateElement(_init, 1, "patterns", _patterns_dec, _DiagnosticsService);
+__decorateElement(_init, 1, "mute", _mute_dec, _DiagnosticsService);
+__decorateElement(_init, 1, "systemHealth", _systemHealth_dec, _DiagnosticsService);
+__decorateElement(_init, 1, "contextRuns", _contextRuns_dec, _DiagnosticsService);
+__decorateElement(_init, 1, "embedderStatus", _embedderStatus_dec, _DiagnosticsService);
+__decorateElement(_init, 1, "backfillStatus", _backfillStatus_dec, _DiagnosticsService);
+__decoratorMetadata(_init, _DiagnosticsService);
 /** Nothing is injected into the service fiber; the plugin passes its deps. */
-__publicField(DiagnosticsService, "inject", []);
+__publicField(_DiagnosticsService, "inject", []);
+/** Context-run cache lifetime; the client polls at 60 s, so this absorbs duplicate reads. */
+__publicField(_DiagnosticsService, "RUNS_TTL_MS", 1e4);
+/** Bound the cache so a host browsing many sessions does not retain them all. */
+__publicField(_DiagnosticsService, "RUNS_CACHE_MAX", 16);
+var DiagnosticsService = _DiagnosticsService;
 
 // src/system-analysis.ts
 import { Remote as Remote2, RemoteError as RemoteError2, TypertRemoteService as TypertRemoteService2 } from "@deepseek-ai/dsh-typert-protocol";

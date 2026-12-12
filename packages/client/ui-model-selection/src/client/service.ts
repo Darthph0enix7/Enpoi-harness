@@ -51,6 +51,9 @@ export class ModelDirectoryResolver extends Service {
   static inject = ['sessions', 'remote', 'remote.session']
 
   private readonly live: LiveState = { directories: new WeakMapWithValues() }
+  /** Coalesces a burst of catalog-affecting pushes (e.g. one settings write)
+   * into one catalog reload instead of one per event. */
+  private catalogRefreshTimer: ReturnType<typeof setTimeout> | undefined
   /** The shared Host-generation catalog; global surfaces (e.g. Fleet Routing)
    * read it directly when no session directory exists. */
   readonly catalog: ModelCatalogDirectory
@@ -80,10 +83,31 @@ export class ModelDirectoryResolver extends Service {
     ctx.remote.$on('llm/adapters-updated', () => { this.catalog.refresh() })
     ctx.remote.$on('llm/models-updated', () => { this.catalog.refresh() })
     ctx.remote.$on('settings/document-updated', (ns) => {
-      if (affectsModelCatalog(ns)) this.catalog.refresh()
+      // An `enpoi-orchestration` write emits several events in one tick and is
+      // the storm source (every Context/Roles edit); coalesce just that one.
+      // A provider-config change still reloads immediately.
+      if (ns === 'enpoi-orchestration') this.scheduleCatalogRefresh()
+      else if (affectsModelCatalog(ns)) this.catalog.refresh()
     })
     ctx.remote.$on('credentials/record-updated', () => { this.catalog.refresh() })
     ctx.remote.$on('credentials/reference-updated', () => { this.catalog.refresh() })
+  }
+
+  /**
+   * Fold a burst of catalog-moving pushes into one reload. A settings write can
+   * emit several document-updated events in the same tick; reloading the whole
+   * catalog per event made every open picker flash its loading state.
+   */
+  private scheduleCatalogRefresh(): void {
+    if (this.catalogRefreshTimer !== undefined) clearTimeout(this.catalogRefreshTimer)
+    this.catalogRefreshTimer = setTimeout(() => {
+      this.catalogRefreshTimer = undefined
+      try {
+        this.catalog.refresh()
+      } catch {
+        // The context was disposed between the push and the debounce.
+      }
+    }, 250)
   }
 
   /**

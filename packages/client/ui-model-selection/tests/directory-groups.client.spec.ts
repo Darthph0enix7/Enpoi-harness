@@ -129,7 +129,9 @@ describe('ModelDirectory group selections', () => {
     // round trip precedes the badge update.
     const pending = directory.select(ANTI)
     expect(directory.store.getSnapshot().current).toEqual(ANTI)
-    expect(directory.store.getSnapshot().status).toBe('selecting')
+    // Applied optimistically with no transient selecting/spinner state.
+    expect(directory.store.getSnapshot().status).toBe('ready')
+    expect(directory.store.getSnapshot().pending).toBeNull()
 
     // Only a failure walks it back; the error is surfaced to the caller.
     reject(new Error('offline'))

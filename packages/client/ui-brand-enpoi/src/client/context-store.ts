@@ -198,14 +198,58 @@ type PersistKey =
   | ContextParamGroup
 
 let current: ContextSettingsView = structuredClone(CONTEXT_DEFAULTS)
+/**
+ * Last server-derived view (before optimistic overlays). Rollback and a
+ * coalesced write settle replay from here, not from a transient optimistic
+ * snapshot, so one failed leaf never reverts a newer successful one.
+ */
+let serverView: ContextSettingsView = structuredClone(CONTEXT_DEFAULTS)
 const listeners = new Set<() => void>()
 /** Paths with an optimistic write in flight; a refresh keeps their local value. */
 const pending = new Set<string>()
+/**
+ * Monotonic local-edit counter. A describe that started before a later local
+ * edit is stale (it may answer a revision older than the optimistic value), so
+ * it is dropped instead of reverting the UI. The next read re-applies truth.
+ */
+let localEditSeq = 0
+
+/** Coalesce window for continuous controls (curve drag, number scrub). */
+const WRITE_DEBOUNCE_MS = 400
+
+/** One pending coalesced write: its namespace plus the ops merged by path. */
+interface ScheduledWrite {
+  readonly key: PersistKey
+  readonly ns: string
+  readonly ops: Map<string, PathOp>
+}
+const scheduled = new Map<PersistKey, ScheduledWrite>()
+let flushTimer: ReturnType<typeof setTimeout> | undefined
+
+/** Subtle save state the panel renders beside the controls. */
+export interface ContextWriteState {
+  /** A local edit is queued or in flight. */
+  saving: boolean
+  /** Epoch ms of the last successful settle; 0 before any write. */
+  savedAt: number
+  /** The last settle failed and its optimistic value was rolled back. */
+  failed: boolean
+}
+let writeState: ContextWriteState = { saving: false, savedAt: 0, failed: false }
+const writeListeners = new Set<() => void>()
 
 function notify(): void {
   for (const listener of listeners) {
     listener()
   }
+}
+
+/** Publish the save indicator only when it actually changes. */
+function setWriteState(patch: Partial<ContextWriteState>): void {
+  const next = { ...writeState, ...patch }
+  if (next.saving === writeState.saving && next.savedAt === writeState.savedAt && next.failed === writeState.failed) return
+  writeState = next
+  for (const listener of writeListeners) listener()
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -331,12 +375,24 @@ function applyPending(next: ContextSettingsView): ContextSettingsView {
   return merged
 }
 
-/** Re-read every namespace and publish the merged view. */
+/**
+ * Re-read every namespace and publish the merged view.
+ *
+ * A read that was in flight while a newer local edit landed answers a document
+ * older than that edit, so it is dropped: applying it would revert the operator
+ * mid-drag. The coalesced write's own settle re-reads the latest revision and
+ * reconciles it (see {@link flushContextWrites}); pending keys keep their
+ * optimistic value through `applyPending`.
+ */
 export async function refreshContextSettings(): Promise<void> {
+  const startedAt = localEditSeq
   try {
     const views = await readSettingsNamespaces()
     if (views === undefined) return
-    current = applyPending(mergeViews(views))
+    // A newer local edit superseded this answer; its own settle will publish.
+    if (localEditSeq !== startedAt) return
+    serverView = mergeViews(views)
+    current = applyPending(serverView)
     notify()
   } catch {
     // Offline or malformed answer: the last snapshot stays until the next push.
@@ -366,12 +422,16 @@ interface PathOp {
   value: unknown
 }
 
+/** Monotonic write rpcIds: the gateway echoes the id and duplicate ids race. */
+let writeSeq = 0
+
 /** Post one revision-fenced settings write. */
 async function postMutation(
   ns: string,
   ops: readonly PathOp[],
   expectedRevision: number | undefined,
 ): Promise<MutationOutcome> {
+  writeSeq += 1
   const args: Record<string, unknown> = {
     ns,
     ops: ops.map(op => ({ op: 'set', path: op.path, value: op.value })),
@@ -384,7 +444,7 @@ async function postMutation(
       body: JSON.stringify({
         type: 'client-request',
         method: 'settings.mutate',
-        rpcId: `context-write-${ns}-${ops.map(op => op.path.join('.')).join('+')}`,
+        rpcId: `context-write-${String(writeSeq)}`,
         payload: { args },
       }),
     })
@@ -397,7 +457,7 @@ async function postMutation(
   }
 }
 
-/** Fenced write with conflict retry. */
+/** Fenced write with conflict retry. No post-read here: the flush reconciles once. */
 async function writeOps(ns: string, ops: readonly PathOp[]): Promise<boolean> {
   for (let attempt = 0; attempt <= MAX_WRITE_RETRIES; attempt += 1) {
     const views = await readSettingsNamespaces()
@@ -405,35 +465,115 @@ async function writeOps(ns: string, ops: readonly PathOp[]): Promise<boolean> {
     const view = views.find(row => row.ns === ns)
     if (view === undefined) return false
     const outcome = await postMutation(ns, ops, view.revision)
-    if (outcome.ok) {
-      await refreshContextSettings()
-      return true
-    }
+    if (outcome.ok) return true
     if (!outcome.conflict) return false
   }
   return false
 }
 
-/** Apply one optimistic value, write it, and roll back when the Host refuses. */
+/** Stable map key for one leaf path. */
+function pathKey(path: readonly string[]): string {
+  return path.join('\u0000')
+}
+
+/**
+ * Apply one optimistic value immediately, then queue (or merge into) the
+ * pending coalesced write for its key. A discrete control flushes on the next
+ * microtask; a continuous one resets the debounce so a drag sends one mutate.
+ * The optimistic value stays authoritative until that write settles.
+ * @param key - persist group whose optimistic value survives a refresh.
+ * @param next - the full optimistic view.
+ * @param ns - target settings namespace.
+ * @param ops - leaf ops to write.
+ * @param debounce - coalesce continuous edits instead of writing every tick.
+ */
 function persist(
   key: PersistKey,
   next: ContextSettingsView,
   ns: string,
   ops: readonly PathOp[],
+  debounce = false,
 ): void {
-  const previous = current
+  localEditSeq += 1
   current = next
   notify()
   pending.add(key)
-  void (async () => {
-    const ok = await writeOps(ns, ops)
-    if (!ok) {
-      current = previous
-      notify()
+  setWriteState({ saving: true, failed: false })
+  const existing = scheduled.get(key)
+  if (existing !== undefined) {
+    for (const op of ops) existing.ops.set(pathKey(op.path), op)
+  } else {
+    scheduled.set(key, { key, ns, ops: new Map(ops.map(op => [pathKey(op.path), op])) })
+  }
+  if (debounce) {
+    if (flushTimer !== undefined) clearTimeout(flushTimer)
+    flushTimer = setTimeout(() => {
+      flushTimer = undefined
+      void flushContextWrites()
+    }, WRITE_DEBOUNCE_MS)
+  } else {
+    if (flushTimer !== undefined) {
+      clearTimeout(flushTimer)
+      flushTimer = undefined
     }
-    pending.delete(key)
+    void Promise.resolve().then(() => flushContextWrites())
+  }
+}
+
+/**
+ * Send every queued coalesced write, then reconcile with one fresh read. A
+ * newer local edit landing during the round trip keeps its optimistic value and
+ * its own flush reconciles; a rejected write rolls back to the last server view.
+ * @returns whether every queued write was accepted.
+ */
+export async function flushContextWrites(): Promise<boolean> {
+  if (flushTimer !== undefined) {
+    clearTimeout(flushTimer)
+    flushTimer = undefined
+  }
+  if (scheduled.size === 0) return true
+  const batch = [...scheduled.values()]
+  scheduled.clear()
+  const seq = localEditSeq
+  const results = await Promise.all(batch.map(entry => writeOps(entry.ns, [...entry.ops.values()])))
+  const failed = results.some(ok => !ok)
+  if (localEditSeq === seq) {
+    // No newer edit: adopt server truth (a failed leaf is absent from it, so
+    // this is the rollback; a clamped successful value is adopted too).
     await refreshContextSettings()
-  })()
+    // A newer edit may have landed during the reconcile read; keep its value.
+    if (localEditSeq === seq) {
+      for (const entry of batch) pending.delete(entry.key)
+      current = applyPending(serverView)
+      notify()
+    } else {
+      for (const entry of batch) {
+        if (!scheduled.has(entry.key)) pending.delete(entry.key)
+      }
+    }
+  } else {
+    // A newer edit owns the display now; only settle keys it did not re-queue.
+    for (const entry of batch) {
+      if (!scheduled.has(entry.key)) pending.delete(entry.key)
+    }
+  }
+  setWriteState({
+    saving: scheduled.size > 0,
+    ...(failed ? {} : { savedAt: Date.now() }),
+    failed,
+  })
+  return !failed
+}
+
+/** Whether a local edit is queued or in flight (subtle panel indicator). */
+export function getContextWriteState(): ContextWriteState {
+  return writeState
+}
+
+/** Subscribe to the save indicator. */
+export function subscribeContextWriteState(listener: () => void): () => void {
+  writeListeners.add(listener)
+  return () => writeListeners.delete(listener)
 }
 
 /** Toggle the v2 context engine. */
@@ -475,7 +615,9 @@ export function setBudgetCurve(curve: { rMax?: number; rMin?: number; exponent?:
   if (curve.rMin !== undefined) ops.push({ path: ['parameters', 'context', 'budget', 'rMin'], value: next.rMin })
   if (curve.exponent !== undefined) ops.push({ path: ['parameters', 'context', 'budget', 'exponent'], value: next.exponent })
   if (ops.length === 0) return
-  persist('budget', { ...current, budget: { ...current.budget, ...next } }, ORCHESTRATION_NS, ops)
+  // A drag fires on every pointer tick; coalesce them into one mutate 400 ms
+  // after the last change (or immediately on release via flushContextWrites).
+  persist('budget', { ...current, budget: { ...current.budget, ...next } }, ORCHESTRATION_NS, ops, true)
 }
 
 /** Restore the shipped curve: rMax/rMin endpoints, exponent and 1M anchor. */

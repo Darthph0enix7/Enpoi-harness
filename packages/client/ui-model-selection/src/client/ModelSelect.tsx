@@ -285,12 +285,14 @@ export function ModelSelect({
     if (pane === 'model' && next.chain === undefined) recordRecentModel(next.provider, next.model)
     lastAction.current = 'select'
     setSelectionFocus(true)
-    if (standalone) close(true)
-    else opener.current?.focus()
-    void (override?.select ?? select)(next).then((result) => {
-      if (result === true || (result !== undefined && result !== false && result.ok)) {
-        close(true)
-      } else if (result !== undefined && result !== false) {
+    // The seat applies the selection optimistically, so close at once instead
+    // of holding a spinner until the Host round trip settles. A rejection still
+    // rolls the seat back and reports a toast below.
+    const request = (override?.select ?? select)(next)
+    close(true)
+    void request.then((result) => {
+      if (result === true || (result !== undefined && result !== false && result.ok)) return
+      if (result !== undefined && result !== false) {
         reportFailure(result.error.code === 'session/writer-held' ? t('error.sessionInUse')
           : t('error.action', { message: `${result.error.code}: ${result.error.message}` }))
       } else if (result === false && directory.getSnapshot().error !== null) {

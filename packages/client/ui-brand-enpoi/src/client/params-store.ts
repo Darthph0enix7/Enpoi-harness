@@ -219,6 +219,48 @@ export function subscribeOrchestrationParams(listener: () => void): () => void {
  * @param key - the parameter within the group.
  * @param value - the next value.
  */
+/** One `settings.mutate` op on the orchestration document. */
+interface ParamOp {
+  op: 'set'
+  path: (string | number)[]
+  value: unknown
+}
+
+/**
+ * Post one orchestration leaf write. Each op is a path-addressed `set`, so it
+ * merges by construction (no whole-document replace); the JSON body still has
+ * to be inspected because a refusal is HTTP 200 with `ok: false`.
+ * @param ops - the leaf ops to set.
+ * @returns whether the Host accepted the write.
+ */
+async function postParamOps(ops: readonly ParamOp[]): Promise<boolean> {
+  try {
+    const res = await fetch('/api/settings.mutate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        method: 'settings.mutate',
+        rpcId: `param-${ops.map(op => op.path.join('.')).join('+')}`,
+        payload: { args: { ns: 'enpoi-orchestration', ops } },
+      }),
+    })
+    if (!res.ok) return false
+    const json = await res.json() as { result?: { ok?: boolean } }
+    return json?.result?.ok === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Optimistic local update + background persistence (0ms UI, async disk). The
+ * path stays marked pending until the write settles so a concurrent refresh
+ * cannot clobber the optimistic value; a refusal rolls the value back.
+ * @param group - the parameter group.
+ * @param key - the parameter within the group.
+ * @param value - the next value.
+ */
 export function setOrchestrationParam(
   group: keyof OrchestrationParams,
   key: string,
@@ -231,32 +273,14 @@ export function setOrchestrationParam(
   notify()
   const marker = `${group}.${key}`
   pendingParamPaths.add(marker)
-  void fetch('/api/settings.mutate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      type: 'client-request',
-      method: 'settings.mutate',
-      rpcId: `param-${group}-${key}`,
-      payload: {
-        args: {
-          ns: 'enpoi-orchestration',
-          ops: [{ op: 'set', path: ['parameters', group, key], value }],
-        },
-      },
-    }),
-  })
-    .then((res) => {
-      // Oracle: a server REJECTION must roll back the optimistic value —
-      // otherwise the panel lies until reload.
-      if (!res.ok) {
+  void postParamOps([{ op: 'set', path: ['parameters', group, key], value }])
+    .then((ok) => {
+      // A server REJECTION must roll back the optimistic value — otherwise the
+      // panel lies until reload. A conflict already retried above.
+      if (!ok) {
         currentParams = prev
         notify()
       }
-    })
-    .catch(() => {
-      currentParams = prev
-      notify()
     })
     .finally(() => {
       pendingParamPaths.delete(marker)
@@ -274,21 +298,7 @@ export function resetOrchestrationGroup(group: keyof OrchestrationParams): void 
   currentParams = next
   notify()
   pendingParamPaths.add(group)
-  void fetch('/api/settings.mutate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      type: 'client-request',
-      method: 'settings.mutate',
-      rpcId: `param-reset-${group}`,
-      payload: {
-        args: {
-          ns: 'enpoi-orchestration',
-          ops: [{ op: 'set', path: ['parameters', group], value: PARAM_DEFAULTS[group] }],
-        },
-      },
-    }),
-  })
+  void postParamOps([{ op: 'set', path: ['parameters', group], value: PARAM_DEFAULTS[group] }])
     .catch(() => { /* offline keeps the optimistic reset until the next write */ })
     .finally(() => {
       pendingParamPaths.delete(group)

@@ -291,3 +291,24 @@
 .readoutLine {
   font-variant-numeric: tabular-nums;
 }
+
+/* Subtle save indicator beside the Context controls. */
+.saveState {
+  margin: 0 12px 8px;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--dsw-alias-label-caption);
+  transition: color 120ms ease;
+}
+
+.saveStateSaving {
+  color: var(--dsw-alias-label-dimmed);
+}
+
+.saveStateSaved {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.saveStateFailed {
+  color: var(--dsw-alias-state-error-primary);
+}
