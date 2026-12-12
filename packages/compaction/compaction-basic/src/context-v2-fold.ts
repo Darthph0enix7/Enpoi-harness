@@ -64,6 +64,7 @@ import {
   type DeterministicCompartment,
   type FoldChunk,
   type FoldNode,
+  type FoldSpan,
   type FoldTurn,
   type FoldMachineState,
   type KeeperOutput,
@@ -249,6 +250,58 @@ export function collectFoldTurns(
   return turns
 }
 
+/**
+ * Trim a planned span to the contiguous suffix of surface nodes it covers.
+ *
+ * A turn can interleave live Keeper/board/runtime-context nodes between its
+ * foldable L4 nodes; a surface replace covers one contiguous seq range, so
+ * folding across such a node would shadow it and fail the surface-integrity
+ * check (or drop the live block). The fold therefore keeps the suffix after the
+ * last interleaved live node and lets the earlier prompt/context stay on the
+ * surface verbatim. The compartment body is built from the trimmed turns.
+ * @param session - session supplying the current surface order.
+ * @param span - planned fold span.
+ * @returns the contiguous foldable suffix, or undefined when nothing remains.
+ */
+function trimContiguousSpan(session: Session, span: FoldSpan): FoldSpan | undefined {
+  const from = Number(span.fromSeq)
+  const to = Number(span.toSeq)
+  const inSpan = new Set(span.seqs.map(seq => Number(seq)))
+  const range = session.surface.nodes.map(seq => Number(seq)).filter(seq => seq >= from && seq <= to)
+  if (range.length === 0) return undefined
+  let startIndex = 0
+  for (let index = 0; index < range.length; index += 1) {
+    // Any surface node in the range that is not folded is a live K/X barrier.
+    if (!inSpan.has(range[index]!)) startIndex = index + 1
+  }
+  const kept = new Set(range.slice(startIndex))
+  if (kept.size === 0) return undefined
+  const turns = span.turns
+    .map(turn => ({ ...turn, nodes: turn.nodes.filter(node => kept.has(Number(node.seq))) }))
+    .filter(turn => turn.nodes.length > 0)
+  if (turns.length === 0) return undefined
+  const seqs = span.seqs.filter(seq => kept.has(Number(seq)))
+  const first = turns[0]?.nodes[0]?.seq
+  const lastTurn = turns[turns.length - 1]
+  const last = lastTurn?.nodes[lastTurn.nodes.length - 1]?.seq
+  if (first === undefined || last === undefined) return undefined
+  const rawTokens = turns.reduce(
+    (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0,
+  )
+  return {
+    ...span,
+    turns,
+    fromTurn: turns[0]!.turn,
+    toTurn: lastTurn!.turn,
+    fromSeq: first,
+    toSeq: last,
+    seqs,
+    rawTokens,
+    // The caller's target estimate is an upper bound; the trimmed body is smaller.
+    projectedTokens: Math.min(span.projectedTokens, rawTokens),
+  }
+}
+
 function messageText(message: Message | undefined): string {
   if (message === undefined) return ''
   return message.content
@@ -379,7 +432,8 @@ export class ContextV2Fold {
       pasteKeepChars: settings.compartments.pasteKeepChars,
       overheadTokens: fixedTokens,
     })
-    if (plan.span === undefined || plan.span.turns.length === 0) return false
+    const span = plan.span === undefined ? undefined : trimContiguousSpan(session, plan.span)
+    if (span === undefined || span.turns.length === 0) return false
 
     runtime.machine = foldReducer(runtime.machine, {
       type: 'beginPrepare',
@@ -403,7 +457,7 @@ export class ContextV2Fold {
       settings.keeper.inputBudgetRatio,
       1_000,
     )
-    const chunks = chunkSpan(plan.span, keeperBudget)
+    const chunks = chunkSpan(span, keeperBudget)
     const deterministic = new Map<number, DeterministicCompartment>()
     const preparedChunks: ContextFoldPreparedChunk[] = []
     for (const chunk of chunks) {
@@ -431,17 +485,17 @@ export class ContextV2Fold {
       hard: budget.hard,
       target: budget.target,
       span: {
-        fromTurn: plan.span.fromTurn,
-        toTurn: plan.span.toTurn,
-        fromSeq: plan.span.fromSeq as SessionSeq,
-        toSeq: plan.span.toSeq as SessionSeq,
-        seqs: [...plan.span.seqs] as SessionSeq[],
-        turns: plan.span.turns.map(turn => ({
+        fromTurn: span.fromTurn,
+        toTurn: span.toTurn,
+        fromSeq: span.fromSeq as SessionSeq,
+        toSeq: span.toSeq as SessionSeq,
+        seqs: [...span.seqs] as SessionSeq[],
+        turns: span.turns.map(turn => ({
           turn: turn.turn,
           seqs: turn.nodes.map(node => node.seq),
           tokens: turn.nodes.reduce((sum, node) => sum + node.tokens, 0),
         })),
-        rawTokens: plan.span.rawTokens,
+        rawTokens: span.rawTokens,
       },
       chunks: preparedChunks,
       deterministic: true,
@@ -582,8 +636,9 @@ export class ContextV2Fold {
         pasteKeepChars: settings.compartments.pasteKeepChars,
         overheadTokens: fixedTokens,
       })
-      if (plan.span === undefined) return false
-      const chunks = chunkSpan(plan.span, Math.max(1, Math.floor(budget.soft)))
+      const span = plan.span === undefined ? undefined : trimContiguousSpan(session, plan.span)
+      if (span === undefined) return false
+      const chunks = chunkSpan(span, Math.max(1, Math.floor(budget.soft)))
       runtime.deterministic = new Map()
       runtime.keeper = new Map()
       for (const chunk of chunks) {
@@ -597,12 +652,12 @@ export class ContextV2Fold {
       this.storePrepared(
         session,
         runtime,
-        plan.span.seqs,
-        plan.span.fromTurn,
-        plan.span.toTurn,
-        plan.span.rawTokens,
-        plan.span.fromSeq,
-        plan.span.toSeq,
+        span.seqs,
+        span.fromTurn,
+        span.toTurn,
+        span.rawTokens,
+        span.fromSeq,
+        span.toSeq,
         trigger,
       )
     }
@@ -621,6 +676,34 @@ export class ContextV2Fold {
     const payload = runtime.lastPayload
     const budget = runtime.budget
     if (payload === undefined || budget === undefined) return false
+    // A surface replacement covers one seq range, so a live node whose seq
+    // falls inside the span (an older compartment, a replayed runtime-context
+    // block) is shadowed too even when it sits earlier in surface order. Shadow
+    // it in lineage and re-append a copy after the compartment so the live block
+    // never disappears from the surface.
+    const spanSeqs = payload.span.seqs.map(seq => Number(seq))
+    const spanSet = new Set(spanSeqs)
+    const rangeStart = Number(payload.span.fromSeq)
+    const rangeEnd = Number(payload.span.toSeq)
+    const interleaved: SessionEvent[] = []
+    for (const seq of session.surface.nodes) {
+      const value = Number(seq)
+      if (value < rangeStart || value > rangeEnd || spanSet.has(value)) continue
+      const event = session.eventAt(seq)
+      if (event === undefined) continue
+      if (event.type !== 'user/message' && event.type !== 'developer/message') {
+        // No safe re-emit path for this surface type: leave the surface alone
+        // and let the next pre-step re-plan instead of shadowing it.
+        runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
+        runtime.lastPayload = undefined
+        runtime.deterministic = new Map()
+        runtime.keeper = new Map()
+        return false
+      }
+      interleaved.push(event)
+    }
+    const shadowedSeqs = [...spanSeqs, ...interleaved.map(event => Number(event.seq))]
+      .sort((left, right) => left - right)
     assertNoActiveCompaction(session, 'context v2 fold')
     let currentPayload = payload
     const current = session.surface.nodes.filter((seq) => {
@@ -678,7 +761,7 @@ export class ContextV2Fold {
     const message: UserMessage = createMessage({
       role: 'user',
       content: [{ type: 'text', text }],
-      source: { kind: 'context-compartment', of: payload.span.seqs },
+      source: { kind: 'context-compartment', of: shadowedSeqs as SessionSeq[] },
     })
     const openTurn = this.openTurn(session)
     const compactionId = brandString<CompactionId>(randomUUID())
@@ -688,15 +771,19 @@ export class ContextV2Fold {
       compactionId,
       summary: [{ type: 'text', text }],
       shadowedRange: { start: currentPayload.span.fromSeq as SessionSeq, end: currentPayload.span.toSeq as SessionSeq },
-      shadowedSeqs: [...currentPayload.span.seqs] as SessionSeq[],
+      shadowedSeqs: shadowedSeqs as SessionSeq[],
       shadowedTokenCount: currentPayload.span.rawTokens,
       provider: [...runtime.keeper.values()][0]?.provider ?? '',
       model: [...runtime.keeper.values()][0]?.model ?? '',
     }).seq
     session.append('user/message', message, {
       surfaceOp: { op: 'replace', startSeq: currentPayload.span.fromSeq as SessionSeq, endSeq: currentPayload.span.toSeq as SessionSeq },
-      sourceEventSeqs: [...new Set([...currentPayload.span.seqs.map(Number), summarySeq as number])] as SessionSeq[],
+      sourceEventSeqs: [...shadowedSeqs, summarySeq as number] as SessionSeq[],
     })
+    for (const event of interleaved) {
+      if (event.type === 'user/message') session.append('user/message', event.data, { surfaceOp: 'append' })
+      else if (event.type === 'developer/message') session.append('developer/message', event.data, { surfaceOp: 'append' })
+    }
     this.appendKeeperBlock(session, currentPayload, runtime, settings)
     session.append('compaction/end', { compactionId, turn })
     const after = this.ctx.tokenMeter.measure(session).totalTokens
@@ -887,8 +974,9 @@ export class ContextV2Fold {
       pasteKeepChars: settings.compartments.pasteKeepChars,
       overheadTokens: fixedTokens,
     })
-    if (plan.span === undefined || plan.span.turns.length === 0) return undefined
-    const chunks = chunkSpan(plan.span, Math.max(1, Math.floor(budget.soft)))
+    const span = plan.span === undefined ? undefined : trimContiguousSpan(session, plan.span)
+    if (span === undefined || span.turns.length === 0) return undefined
+    const chunks = chunkSpan(span, Math.max(1, Math.floor(budget.soft)))
     runtime.deterministic = new Map()
     runtime.keeper = new Map()
     for (const chunk of chunks) {
@@ -903,12 +991,12 @@ export class ContextV2Fold {
     this.storePrepared(
       session,
       runtime,
-      plan.span.seqs,
-      plan.span.fromTurn,
-      plan.span.toTurn,
-      plan.span.rawTokens,
-      plan.span.fromSeq,
-      plan.span.toSeq,
+      span.seqs,
+      span.fromTurn,
+      span.toTurn,
+      span.rawTokens,
+      span.fromSeq,
+      span.toSeq,
       trigger,
     )
     const rebuilt = runtime.lastPayload

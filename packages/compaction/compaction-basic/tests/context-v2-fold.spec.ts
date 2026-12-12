@@ -99,7 +99,7 @@ interface Harness {
   events: SessionEvent[]
 }
 
-async function harness(script: StreamChunk[][], soft = 1_500): Promise<Harness> {
+async function harness(script: StreamChunk[][], soft = 1_500, injectRuntimeContext = false): Promise<Harness> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
   ctx.reflect.provide('settings', {
@@ -113,8 +113,17 @@ async function harness(script: StreamChunk[][], soft = 1_500): Promise<Harness> 
   ctx.tools.register(defineContentToolFixture({
     name: 'dig',
     description: 'return a large deterministic result',
-    parameters: {},
-    async execute() {
+    parameters: { turn: { type: 'number' }, call: { type: 'number' } },
+    async execute(args, exec) {
+      // Inject one live runtime-context node between the turn's foldable L4
+      // nodes, the way the profile's per-step runtime-context snapshot does.
+      const input = args as { turn?: number; call?: number }
+      if (injectRuntimeContext && input.turn === 0 && input.call === 1) {
+        exec.agent?.session.append('user/message', createUserMessage({
+          content: [{ type: 'text', text: '<system-reminder>live runtime context</system-reminder>' }],
+          source: { kind: 'runtime-context' },
+        }), { surfaceOp: 'append' })
+      }
       return [{ type: 'text', text: RESULT_TEXT }]
     },
   }))
@@ -245,6 +254,44 @@ describe('context v2 fold controller', () => {
     expect(compartments.length).toBeGreaterThan(0)
     expect(compartments.every(event => event.type !== 'context/compartment'
       || (event.data.compartment.tier === 'deterministic' && event.data.compartment.deterministic))).toBe(true)
+  })
+
+  it('folds only the contiguous suffix when a live runtime-context node interleaves a turn', async () => {
+    const h = await harness(turnScript(3), 1_500, true)
+    await drive(h, 3)
+    expect(h.events.some(event => event.type === 'user/message'
+      && event.data.source.kind === 'runtime-context')).toBe(true)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true })).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+
+    // The transaction closed: no orphaned compaction/start without its end.
+    const starts = h.events.filter(event => event.type === 'compaction/start')
+    const ends = h.events.filter(event => event.type === 'compaction/end')
+    expect(starts.length).toBeGreaterThan(0)
+    expect(ends).toHaveLength(starts.length)
+    // The live runtime-context node survived on the surface.
+    const surface = h.agent.session.surface.nodes
+      .map(seq => h.agent.session.eventAt(seq))
+    expect(surface.some(event => event?.type === 'user/message'
+      && event.data.source.kind === 'runtime-context')).toBe(true)
+    // The fold compartment is on the surface and the span it replaced contains
+    // no live X node.
+    const summary = h.events.find(event => event.type === 'compaction/summary')
+    expect(summary?.type).toBe('compaction/summary')
+    const shadowed = summary?.type === 'compaction/summary' ? summary.data.shadowedSeqs : []
+    expect(shadowed.length).toBeGreaterThan(0)
+    for (const seq of shadowed) {
+      const event = h.agent.session.eventAt(seq)
+      expect(event?.type === 'user/message' && event.data.source.kind === 'runtime-context').toBe(false)
+    }
   })
 
   it('applies deterministic compartments immediately at the hard limit', async () => {
