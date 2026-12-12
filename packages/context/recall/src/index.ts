@@ -79,6 +79,8 @@ export interface Config {
   hintCount?: number
   /** Hint token budget. */
   hintTokens?: number
+  /** Quoted snippet length (characters) in rendered results. */
+  snippetChars?: number
   /** Minimum fused score for a hint. */
   hintThreshold?: number
   /** Deterministic pre-edit hint. */
@@ -111,8 +113,9 @@ export const Config: z<Config> = z.object({
   supersededBoost: z.number().min(0).max(1).default(0.6),
   sameSessionBoost: z.number().min(1).default(1.1),
   includeOwnTraces: z.boolean().default(false),
-  hintCount: z.number().step(1).min(0).default(3),
-  hintTokens: z.number().step(1).min(0).default(400),
+  hintCount: z.number().step(1).min(0).default(4),
+  hintTokens: z.number().step(1).min(0).default(800),
+  snippetChars: z.number().step(1).min(80).max(2_000).default(320),
   hintThreshold: z.number().min(0).default(0),
   preEditHints: z.boolean().default(true),
   scope: z.union([z.const('session'), z.const('project')]).default('project'),
@@ -526,7 +529,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     return backfillStatus(await storeFor(projectId), projectId)
   })
 
-  registerRecallTools(ctx, runtime, { memoryAlias: cfg.memoryAlias })
+  registerRecallTools(ctx, runtime, { memoryAlias: cfg.memoryAlias, snippetChars: cfg.snippetChars })
 
   ctx.on('session/event', (session, event) => { void observe(session, event) })
 
@@ -621,8 +624,9 @@ export function resolveConfig(config: Config = {}): RecallSettings {
     supersededBoost: config.supersededBoost ?? 0.6,
     sameSessionBoost: config.sameSessionBoost ?? 1.1,
     includeOwnTraces: config.includeOwnTraces ?? false,
-    hintCount: config.hintCount ?? 3,
-    hintTokens: config.hintTokens ?? 400,
+    hintCount: config.hintCount ?? 4,
+    hintTokens: config.hintTokens ?? 800,
+    snippetChars: config.snippetChars ?? 320,
     hintThreshold: config.hintThreshold ?? 0,
     preEditHints: config.preEditHints ?? true,
     scope: config.scope ?? 'project',

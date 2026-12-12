@@ -486,7 +486,11 @@ function renderPointer(hit: RecallHit): string {
  * @param callerSessionId - the calling session for the own-work marker.
  * @returns formatted text block.
  */
-export function renderSearch(result: SearchResult, callerSessionId?: string): string {
+export function renderSearch(
+  result: SearchResult,
+  callerSessionId?: string,
+  options?: { readonly snippetChars?: number },
+): string {
   const now = result.now
   const header = `ctx_search · now ${absoluteDate(now.toISOString())} ${pad(now.getHours())}:${pad(now.getMinutes())} (${weekday(now)}) · scope: ${result.scope} · ${result.hits.length} hit${result.hits.length === 1 ? '' : 's'} (${result.mode})`
   const modeNote = result.fallback
@@ -511,7 +515,8 @@ export function renderSearch(result: SearchResult, callerSessionId?: string): st
       const sessionLabel = hit.sessionId === '' ? 'session unknown' : `session ${hit.sessionId.slice(0, 8)}`
       const turnLabel = hit.turn === undefined ? '' : ` turn ${hit.turn}`
       lines.push(` ${marker} ${status.padEnd(9)} ${hit.source}  ${absoluteDate(hit.createdAt)} (${formatAge(now, hit.createdAt)}) · ${sessionLabel}${turnLabel} · ${actor}`)
-      const quote = hit.text.split('\n').map(part => part.trim()).find(part => part.length > 0)?.slice(0, 180) ?? ''
+      const snippetChars = Math.max(80, options?.snippetChars ?? 320)
+      const quote = hit.text.split('\n').map(part => part.trim()).find(part => part.length > 0)?.slice(0, snippetChars) ?? ''
       if (quote.length > 0) lines.push(`   ${JSON.stringify(quote)}`)
       const pointer = renderPointer(hit)
       if (pointer.length > 0) lines.push(`   ${pointer}`)

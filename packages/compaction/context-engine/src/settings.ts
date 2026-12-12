@@ -38,6 +38,15 @@ export interface ContextBudgetSettings {
   rMin: number
   w0: number
   w1: number
+  /**
+   * Exponent shaping the soft-limit curve between `w0` and `w1`.
+   *
+   * `1` keeps the D3 linear-in-log2 interpolation; values above 1 hold the
+   * share higher across small/medium windows and drop closer to `rMin` only at
+   * the far end, below 1 the inverse. It is a pure shape knob: the endpoints
+   * `rMax`/`rMin` still pin the curve at `w0`/`w1`.
+   */
+  exponent: number
   hardFactor: number
   safetyMarginRatio: number
   postFoldRatio: number
@@ -105,6 +114,7 @@ export interface ContextRecallSettings {
   hints: boolean
   hintCount: number
   hintTokens: number
+  snippetChars: number
   preEditHints: boolean
   recencyHalfLifeDays: number
   supersedeSim: number
@@ -180,6 +190,7 @@ export const contextSettingsSchema: z<ContextSettings> = z.object({
     rMin: z.number().min(0).max(1).default(0.20),
     w0: z.natural().min(1).default(65_536),
     w1: z.natural().min(1).default(1_048_576),
+    exponent: z.number().min(0.1).max(4).default(1),
     hardFactor: z.number().min(1).default(1.4),
     safetyMarginRatio: z.number().min(0).max(1).default(0.02),
     postFoldRatio: z.number().min(0).max(1).default(0.5),
@@ -196,12 +207,12 @@ export const contextSettingsSchema: z<ContextSettings> = z.object({
     requestTimeoutSec: z.natural().default(180),
     retries: z.natural().default(1),
     /** Chunks at or below this size skip the "output smaller than chunk" rule. */
-    outputFloorTokens: z.natural().default(512),
+    outputFloorTokens: z.natural().default(768),
     inputBudgetRatio: z.number().min(0).max(1).default(0.5),
     upgradeDeterministic: z.boolean().default(true),
-    blockRatio: z.number().min(0).max(1).default(0.03),
-    blockMin: z.natural().default(1_500),
-    blockMax: z.natural().default(8_000),
+    blockRatio: z.number().min(0).max(1).default(0.04),
+    blockMin: z.natural().default(2_000),
+    blockMax: z.natural().default(16_000),
   }).default({}),
   modelSwitch: z.object({
     keeperTimeoutMs: z.natural().default(120_000),
@@ -210,12 +221,12 @@ export const contextSettingsSchema: z<ContextSettings> = z.object({
     keeper: z.union([z.const('deterministic'), z.const('keeper')]).default('deterministic'),
   }).default({}),
   compartments: z.object({
-    budgetRatio: z.number().min(0).max(1).default(0.15),
+    budgetRatio: z.number().min(0).max(1).default(0.18),
     tierMinAgeEpochs: z.natural().default(3),
     tierMaxDepth: z.natural().default(2),
     pasteKeepChars: z.natural().default(2_000),
-    detReportChars: z.natural().default(800),
-    factsTokens: z.natural().default(800),
+    detReportChars: z.natural().default(2_000),
+    factsTokens: z.natural().default(4_000),
   }).default({}),
   board: z.object({
     ratio: z.number().min(0).max(1).default(0.01),
@@ -225,8 +236,9 @@ export const contextSettingsSchema: z<ContextSettings> = z.object({
   }).default({}),
   recall: z.object({
     hints: z.boolean().default(true),
-    hintCount: z.natural().default(3),
-    hintTokens: z.natural().default(400),
+    hintCount: z.natural().default(4),
+    hintTokens: z.natural().default(800),
+    snippetChars: z.natural().default(320),
     preEditHints: z.boolean().default(true),
     recencyHalfLifeDays: z.natural().default(30),
     supersedeSim: z.number().min(0).max(1).default(0.86),

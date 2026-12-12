@@ -43,6 +43,18 @@ describe('budget curve table', () => {
   })
 
 
+  it('keeps the shipped endpoints when the shape exponent moves', () => {
+    const shaped: ContextSettings = {
+      ...settings,
+      budget: { ...settings.budget, exponent: 2 },
+    }
+    // Endpoints stay pinned; the interior share moves above the linear curve.
+    expect(budgetRatio(settings.budget.w0, shaped)).toBeCloseTo(settings.budget.rMax, 6)
+    expect(budgetRatio(settings.budget.w1, shaped)).toBeCloseTo(settings.budget.rMin, 6)
+    const mid = Math.sqrt(settings.budget.w0 * settings.budget.w1)
+    expect(budgetRatio(mid, shaped)).toBeGreaterThan(budgetRatio(mid, settings))
+  })
+
   it('honours an edited 1M soft-limit anchor through rMin', () => {
     const edited: ContextSettings = {
       ...settings,

@@ -21,14 +21,15 @@ describe('context settings namespace', () => {
       tailRatio: 0.2,
       tailToolKeep: 'auto',
       digestBatchRatio: 0.15,
+      exponent: 1,
       overrides: {},
     })
-    expect(settings.keeper).toMatchObject({ enabled: true, chain: 'free', holdTimeoutSec: 600, blockRatio: 0.03 })
+    expect(settings.keeper).toMatchObject({ enabled: true, chain: 'free', holdTimeoutSec: 600, blockRatio: 0.04, blockMin: 2_000, blockMax: 16_000, outputFloorTokens: 768 })
     expect(settings.modelSwitch).toMatchObject({ keeperTimeoutMs: 120_000 })
     expect(settings.subagents).toMatchObject({ keeper: 'deterministic' })
-    expect(settings.compartments).toMatchObject({ pasteKeepChars: 2_000, detReportChars: 800 })
+    expect(settings.compartments).toMatchObject({ pasteKeepChars: 2_000, detReportChars: 2_000, factsTokens: 4_000, budgetRatio: 0.18 })
     expect(settings.board).toMatchObject({ ratio: 0.01, min: 600, max: 3_000, subagentsWrite: false })
-    expect(settings.recall).toMatchObject({ hintCount: 3, recencyHalfLifeDays: 30, supersedeSim: 0.86 })
+    expect(settings.recall).toMatchObject({ hintCount: 4, hintTokens: 800, snippetChars: 320, recencyHalfLifeDays: 30, supersedeSim: 0.86 })
     expect(settings.embeddings).toMatchObject({ model: 'auto', idleUnloadSec: 300, indexDuringTurns: false })
     expect(settings.media).toMatchObject({ index: 'captions', maxMB: 200 })
     expect(settings.storage.maxProjectMB).toBe(512)

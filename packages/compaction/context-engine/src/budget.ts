@@ -142,8 +142,10 @@ export function budgetRatio(window: number, settings: BudgetSettings): number {
   const budget = budgetBlock(settings)
   const w = finiteNonNegative(window)
   if (w === 0 || budget.w1 <= budget.w0) return budget.rMax
-  const progress = Math.log2(w / budget.w0) / Math.log2(budget.w1 / budget.w0)
-  return budget.rMax - (budget.rMax - budget.rMin) * clamp(progress, 0, 1)
+  const progress = clamp(Math.log2(w / budget.w0) / Math.log2(budget.w1 / budget.w0), 0, 1)
+  const exponent = typeof budget.exponent === 'number' && budget.exponent > 0 ? budget.exponent : 1
+  const shaped = exponent === 1 ? progress : Math.pow(progress, exponent)
+  return budget.rMax - (budget.rMax - budget.rMin) * shaped
 }
 
 /** Resolve the winning override object from every supplied scope. */
@@ -201,12 +203,12 @@ export function resolveBudget(input: ResolveBudgetInput): ResolvedBudget {
   const tail = Math.max(0, Math.round(override.tail ?? soft * budget.tailRatio))
   const boardMin = blockRatio(settings, 'board', 'min', 600)
   const boardMax = blockRatio(settings, 'board', 'max', 3_000)
-  const keeperMin = blockRatio(settings, 'keeper', 'blockMin', 1_500)
-  const keeperMax = blockRatio(settings, 'keeper', 'blockMax', 8_000)
+  const keeperMin = blockRatio(settings, 'keeper', 'blockMin', 2_000)
+  const keeperMax = blockRatio(settings, 'keeper', 'blockMax', 16_000)
   const boardValue = Math.round(override.board
     ?? clamp(soft * blockRatio(settings, 'board', 'ratio', 0.01), boardMin, boardMax))
   const keeperValue = Math.round(override.keeper
-    ?? clamp(soft * blockRatio(settings, 'keeper', 'blockRatio', 0.03), keeperMin, keeperMax))
+    ?? clamp(soft * blockRatio(settings, 'keeper', 'blockRatio', 0.04), keeperMin, keeperMax))
   const digestBatch = Math.max(0, Math.round(
     override.digestBatch ?? soft * budget.digestBatchRatio,
   ))

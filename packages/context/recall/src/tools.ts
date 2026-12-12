@@ -25,6 +25,8 @@ export interface RecallToolRuntime {
 export interface RegisterToolOptions {
   /** Register the `memory_search` alias when that name is free. */
   readonly memoryAlias?: boolean
+  /** Quoted snippet length (characters) in rendered results. */
+  readonly snippetChars?: number
 }
 
 const SOURCES: readonly RecallSource[] = ['ledger', 'compartment', 'board', 'keeper', 'user-message', 'report', 'trace', 'memory']
@@ -57,7 +59,8 @@ export function registerRecallTools(ctx: Context, runtime: RecallToolRuntime, op
       const limited: SearchResult = input.limit === undefined
         ? result
         : { ...result, hits: result.hits.slice(0, Math.max(1, Math.min(30, input.limit))) }
-      return renderSearch(limited, exec.agent?.session?.id)
+      const renderOptions = options.snippetChars === undefined ? undefined : { snippetChars: options.snippetChars }
+      return renderSearch(limited, exec.agent?.session?.id, renderOptions)
     },
     presentCall: args => ({ card: 'generic', title: 'Recall context', kind: 'read', rawInput: args }),
   }))
@@ -103,7 +106,12 @@ export function registerRecallTools(ctx: Context, runtime: RecallToolRuntime, op
         const input = args as { query: string; limit?: number }
         const result = await runtime.search(input.query, exec.agent?.session?.id, 'memory')
         const { renderSearch } = await import('./retrieval.ts')
-        return renderSearch({ ...result, hits: result.hits.slice(0, input.limit ?? 5) }, exec.agent?.session?.id)
+        const renderOptions = options.snippetChars === undefined ? undefined : { snippetChars: options.snippetChars }
+        return renderSearch(
+          { ...result, hits: result.hits.slice(0, input.limit ?? 5) },
+          exec.agent?.session?.id,
+          renderOptions,
+        )
       },
       presentCall: args => ({ card: 'generic', title: 'Search memory', kind: 'read', rawInput: args }),
     }))
