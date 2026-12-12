@@ -1,8 +1,28 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-12T15:57:50.151Z",
+  "generatedAt": "2026-12-12T22:07:17.219Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.40",
+      "commit": "21af218",
+      "releasedAt": "2026-12-12T21:22:11.000Z",
+      "notes": [
+        "fix(profile): restore enpoi-worker-app bundle truncated by a test run",
+        "fix(subagent): clear limit snapshot via delete under exactOptionalPropertyTypes",
+        "fix(ui,subagent): theme tokens for context surfaces; single orchestration read per delegation",
+        "chore(catalog): regenerate persistence/cordis/client catalogs after w54",
+        "feat(context): close w52/w53 leftovers for lane w54",
+        "feat(board): project-scoped briefing injected at root and delivered to subagents",
+        "feat(subagent): spawn-time project briefing seam for local children",
+        "fix(chat): keep the compaction transaction facts when the after telemetry lands",
+        "feat(context-keeper): raise the checkpoint output budget for richer briefs",
+        "feat(chat): durable context card at every compaction position",
+        "fix(settings): one canonical Keeper seat for the sidebar and Context settings",
+        "feat(settings): soft-limit curve editor and exposed size limits",
+        "feat(context): shapeable budget curve and roomier facts/recall defaults"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.37",
       "commit": "6a831d2",
@@ -7024,16 +7044,6 @@
       "releasedAt": "2026-11-18T09:20:55.000Z",
       "notes": [
         "docs(creator): document orchestration behavior and peer model control for the Creator"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.130",
-      "commit": "efb29f2",
-      "releasedAt": "2026-11-18T01:28:10.000Z",
-      "notes": [
-        "chore(harness): regenerate catalogs, translations, profile bundles and tool inventory for the orchestration and peer release",
-        "feat(peer): policy-gated model discovery, selection, attribution and token ceilings",
-        "fix(orchestration): goal rounds wait for children, Stop revokes continuation, bounded settlements, scalable discovery"
       ]
     }
   ]
