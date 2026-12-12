@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
-import { budgetRatio, resolveBudget } from '../src/budget.ts'
+import { budgetRatio, raiseBudgetForFixedLayers, resolveBudget } from '../src/budget.ts'
 import { defaultContextSettings, type ContextSettings } from '../src/settings.ts'
 
 const settings = defaultContextSettings()
@@ -40,6 +40,28 @@ describe('budget curve table', () => {
   it('reaches rMin at and above the curve end', () => {
     expect(budgetRatio(1_048_576, settings)).toBeCloseTo(0.2, 5)
     expect(budgetRatio(4_000_000, settings)).toBeCloseTo(0.2, 5)
+  })
+})
+
+describe('fixed-layer floor', () => {
+  it('raises soft/hard/target above fixed layers so a fold has working room', () => {
+    const budget = resolve(32_000)
+    const fixed = 30_000
+    const effective = raiseBudgetForFixedLayers(budget, fixed, 8_192)
+    expect(effective.raised).toBe(true)
+    expect(effective.fixedTokens).toBe(30_000)
+    expect(effective.effectiveSoft).toBe(30_000 + 8_192)
+    expect(effective.budget.soft).toBe(30_000 + 8_192)
+    expect(effective.budget.hard).toBeGreaterThan(effective.budget.soft)
+    expect(effective.budget.target).toBeGreaterThan(fixed)
+    expect(effective.budget.target).toBeLessThan(effective.budget.soft)
+  })
+
+  it('leaves a budget alone when the fixed layers already leave working room', () => {
+    const budget = resolve(131_072)
+    const effective = raiseBudgetForFixedLayers(budget, 4_000, 8_192)
+    expect(effective.raised).toBe(false)
+    expect(effective.budget).toEqual(budget)
   })
 })
 

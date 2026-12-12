@@ -9,12 +9,14 @@
 
 export {
   budgetRatio,
+  raiseBudgetForFixedLayers,
   resolveBudget,
   winningOverride,
 } from './budget.ts'
 export type {
   BudgetOverrideScope,
   BudgetSettings,
+  FixedLayerBudget,
   ResolvedBudget,
   ResolveBudgetInput,
 } from './budget.ts'

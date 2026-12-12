@@ -1027,7 +1027,13 @@ export class BasicCompactionEngine extends CompactionEngine {
     signal.throwIfAborted()
     const budget = this.v2Budget(info, header)
     if (budget === undefined) return
-    const record = applyContextV2(this.ctx, agent.session, budget)
+    const settings = readContextSettings(this.ctx)
+    // Fixed layers (system, tools, L3, board) cannot be folded. Raise the
+    // effective limits above them once so folds never chase an unreachable
+    // target; the note lands on the same digest record as the pass.
+    const effective = this.v2Fold.resolveBudget(agent.session, budget, settings)
+    const note = this.v2Fold.noteBudget(agent.session, effective)
+    const record = applyContextV2(this.ctx, agent.session, effective.budget, Date.now(), note)
     if (record !== undefined) {
       this.ctx.logger.info(
         `context v2: ${record.digestedTurns} digested turn(s), ${record.stubs} stub(s), `
@@ -1038,17 +1044,16 @@ export class BasicCompactionEngine extends CompactionEngine {
     // Fold policy: apply a held fold at this between-step boundary when the
     // hold timeout/hard limit/model switch allows it, then prepare the next
     // one. The Keeper runs in the background; the turn never waits for it.
-    const settings = readContextSettings(this.ctx)
     const measured = this.ctx.tokenMeter.measure(agent.session)
-    if (measured.totalTokens >= budget.hard) {
-      if (this.v2Fold.applyDeterministic(agent, budget, settings, 'hard')) {
+    if (measured.totalTokens >= effective.budget.hard) {
+      if (this.v2Fold.applyDeterministic(agent, effective.budget, settings, 'hard')) {
         this.ctx.logger.info('context v2 fold: deterministic compartments applied at the hard limit')
       }
       return
     }
-    this.v2Fold.maybeApply(agent, { workingSetTokens: measured.totalTokens, hard: budget.hard })
-    if (measured.totalTokens >= budget.soft) {
-      await this.v2Fold.prepare(agent, budget, settings, { trigger: 'soft', signal })
+    this.v2Fold.maybeApply(agent, { workingSetTokens: measured.totalTokens, hard: effective.budget.hard })
+    if (measured.totalTokens >= effective.budget.soft) {
+      await this.v2Fold.prepare(agent, effective.budget, settings, { trigger: 'soft', signal })
     }
   }
 

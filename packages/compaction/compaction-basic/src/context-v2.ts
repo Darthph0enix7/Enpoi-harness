@@ -347,11 +347,18 @@ function applyStubs(session: Session, replacements: readonly StubReplacement[]):
  *
  * @returns the recorded pass, or `undefined` when nothing qualified.
  */
+export interface BudgetNote {
+  fixedTokens: number
+  configuredSoft: number
+  effectiveSoft: number
+}
+
 export function applyContextV2(
   ctx: Context,
   session: Session,
   budget: ResolvedBudget,
   now = Date.now(),
+  note?: BudgetNote,
 ): ContextDigestEventData | undefined {
   const meter = ctx.tokenMeter
   assertNoActiveCompaction(session, 'context v2 digest')
@@ -369,7 +376,7 @@ export function applyContextV2(
     : first
   stubs = planStubReplacements(second.turns, second.events, budget)
   if (stubs.length > 0) applyStubs(session, stubs)
-  if (digest.replacements.length === 0 && stubs.length === 0) return undefined
+  if (digest.replacements.length === 0 && stubs.length === 0 && note === undefined) return undefined
   const after = stubs.length > 0 || digest.replacements.length > 0 ? meter.measure(session) : before
   const record: ContextDigestEventData = {
     digests: digest.replacements.length > 0 ? 1 : 0,
@@ -382,6 +389,11 @@ export function applyContextV2(
     hard: budget.hard,
     target: budget.target,
     durationMs: Math.max(0, Date.now() - now),
+    ...note === undefined ? {} : {
+      fixedTokens: note.fixedTokens,
+      configuredSoft: note.configuredSoft,
+      effectiveSoft: note.effectiveSoft,
+    },
   }
   session.append('context/digest', record, { ignorable: true })
   return record

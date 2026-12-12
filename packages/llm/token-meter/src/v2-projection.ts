@@ -34,6 +34,12 @@ export interface ContextDigestEventData {
   readonly target: number
   /** Wall-clock duration of the pass. */
   readonly durationMs: number
+  /** Measured fixed layers, when the pass raised the soft limit for them. */
+  readonly fixedTokens?: number
+  /** Configured soft limit before the fixed-layer floor. */
+  readonly configuredSoft?: number
+  /** Effective soft limit after the fixed-layer floor. */
+  readonly effectiveSoft?: number
 }
 
 declare module '@deepseek-ai/dsh-session/types' {

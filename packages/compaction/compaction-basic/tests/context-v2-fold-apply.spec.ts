@@ -108,7 +108,7 @@ class ScriptedAdapter extends LlmAdapter {
 function settingsDocument(overrides: Record<string, object>): string {
   return JSON.stringify({
     engine: 'v2',
-    budget: { overrides },
+    budget: { minWorkingTokens: 0, overrides },
   })
 }
 

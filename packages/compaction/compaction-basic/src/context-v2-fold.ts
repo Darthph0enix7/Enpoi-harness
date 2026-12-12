@@ -48,7 +48,9 @@ import {
   initialFoldState,
   keeperInputBudget,
   mergeRecorderFacts,
+  raiseBudgetForFixedLayers,
   planFold,
+  planTierMerge,
   renderBody,
   renderKeeperBlock,
   renderRecorderFacts,
@@ -69,6 +71,8 @@ import {
   type FoldMachineState,
   type KeeperOutput,
   type KeeperValidationError,
+  type MergeableCompartment,
+  type MergedCompartment,
   type ResolvedBudget,
   type RetentionClass,
 } from '@deepseek-ai/dsh-context-engine'
@@ -148,6 +152,8 @@ interface FoldRuntime {
   circuits: Map<string, RouteCircuit>
   /** Fold telemetry waiting for the first completed request after the cut. */
   pendingTelemetry?: PendingTelemetry | undefined
+  /** Monotonic fold epoch used for tier-merge age/depth. */
+  epoch?: number | undefined
 }
 
 /** Lazy after-request telemetry record for one applied fold. */
@@ -250,56 +256,23 @@ export function collectFoldTurns(
   return turns
 }
 
+
 /**
- * Trim a planned span to the contiguous suffix of surface nodes it covers.
- *
- * A turn can interleave live Keeper/board/runtime-context nodes between its
- * foldable L4 nodes; a surface replace covers one contiguous seq range, so
- * folding across such a node would shadow it and fail the surface-integrity
- * check (or drop the live block). The fold therefore keeps the suffix after the
- * last interleaved live node and lets the earlier prompt/context stay on the
- * surface verbatim. The compartment body is built from the trimmed turns.
- * @param session - session supplying the current surface order.
- * @param span - planned fold span.
- * @returns the contiguous foldable suffix, or undefined when nothing remains.
+ * Stable content identity of one surface node, ignoring its message id/seq, so
+ * a re-appended live node can be recognized when the same content is already
+ * present later in the surface.
  */
-function trimContiguousSpan(session: Session, span: FoldSpan): FoldSpan | undefined {
-  const from = Number(span.fromSeq)
-  const to = Number(span.toSeq)
-  const inSpan = new Set(span.seqs.map(seq => Number(seq)))
-  const range = session.surface.nodes.map(seq => Number(seq)).filter(seq => seq >= from && seq <= to)
-  if (range.length === 0) return undefined
-  let startIndex = 0
-  for (let index = 0; index < range.length; index += 1) {
-    // Any surface node in the range that is not folded is a live K/X barrier.
-    if (!inSpan.has(range[index]!)) startIndex = index + 1
+function surfaceNodeKey(event: SessionEvent): string {
+  const text = (content: readonly { type: string; text?: string }[] | undefined): string =>
+    (content ?? []).map(block => block.type === 'text' ? (block.text ?? '') : '').join('')
+  if (event.type === 'user/message') {
+    const source = event.data.source as { kind?: string; of?: readonly number[] }
+    return `user:${source.kind ?? ''}:${(source.of ?? []).join(',')}:${text(event.data.content)}`
   }
-  const kept = new Set(range.slice(startIndex))
-  if (kept.size === 0) return undefined
-  const turns = span.turns
-    .map(turn => ({ ...turn, nodes: turn.nodes.filter(node => kept.has(Number(node.seq))) }))
-    .filter(turn => turn.nodes.length > 0)
-  if (turns.length === 0) return undefined
-  const seqs = span.seqs.filter(seq => kept.has(Number(seq)))
-  const first = turns[0]?.nodes[0]?.seq
-  const lastTurn = turns[turns.length - 1]
-  const last = lastTurn?.nodes[lastTurn.nodes.length - 1]?.seq
-  if (first === undefined || last === undefined) return undefined
-  const rawTokens = turns.reduce(
-    (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0,
-  )
-  return {
-    ...span,
-    turns,
-    fromTurn: turns[0]!.turn,
-    toTurn: lastTurn!.turn,
-    fromSeq: first,
-    toSeq: last,
-    seqs,
-    rawTokens,
-    // The caller's target estimate is an upper bound; the trimmed body is smaller.
-    projectedTokens: Math.min(span.projectedTokens, rawTokens),
+  if (event.type === 'developer/message' || event.type === 'system/message') {
+    return `${event.type}:${text(event.data.message.content)}`
   }
+  return `${event.type}:${String(event.seq)}`
 }
 
 function messageText(message: Message | undefined): string {
@@ -328,14 +301,167 @@ function compartmentText(compartment: DeterministicCompartment, keeper: KeeperOu
 }
 
 /** Runtime state per session. */
+/** One live context-compartment surface message, parsed for tier matching. */
+interface SurfaceCompartment extends MergeableCompartment {
+  seq: SessionSeq
+  of: number[]
+}
+
+/** Read the live L2 compartment block from the surface, oldest first. */
+function surfaceCompartments(session: Session): SurfaceCompartment[] {
+  const result: SurfaceCompartment[] = []
+  let compartmentIndex = 0
+  session.surface.nodes.forEach((seq) => {
+    const event = session.eventAt(seq)
+    if (event?.type !== 'user/message') return
+    const source = event.data.source as { kind?: string; of?: readonly number[] }
+    if (source.kind !== 'context-compartment') return
+    const text = event.data.content.map(block => block.type === 'text' ? block.text : '').join('')
+    const of = [...(source.of ?? [])].map(Number).sort((left, right) => left - right)
+    const id = `surf-${String(of[0] ?? Number(seq))}-${String(of[of.length - 1] ?? Number(seq))}`
+    const directives: { seq: number; quote: string }[] = []
+    for (const match of text.matchAll(/^U (\d+): (.*)$/gmu)) {
+      directives.push({ seq: Number(match[1]), quote: match[2] ?? '' })
+    }
+    const commits = (/^Commits?: (.*)$/mu.exec(text)?.[1] ?? '').split(', ').filter(Boolean)
+    const files = (/^Files?: (.*)$/mu.exec(text)?.[1] ?? '').split(', ').filter(Boolean)
+    const depth = Number(/^tier-depth: (\d+)$/mu.exec(text)?.[1] ?? 0)
+    const tier = (/^tier: (.+)$/mu.exec(text)?.[1] ?? 'deterministic').trim()
+    const body = text.split('\n\n').slice(1).join('\n\n') || text
+    const title = (body.split('\n')[0] ?? 'compartment').trim()
+    result.push({
+      id,
+      seq,
+      of,
+      epoch: ++compartmentIndex,
+      depth,
+      tier,
+      title,
+      seqFrom: of[0] ?? Number(seq),
+      seqTo: of[of.length - 1] ?? Number(seq),
+      createdAt: '',
+      tokens: Math.max(1, Math.ceil(text.length / 4)),
+      directives,
+      files,
+      commits,
+      originalIds: [id],
+      deterministic: true,
+    })
+  })
+  return result
+}
+
+/** Render one tier-merged compartment as a surface message. */
+function renderMergedCompartment(merged: MergedCompartment): string {
+  const lines = [
+    `tier: ${merged.tier}`,
+    `tier-depth: ${String(merged.depth)}`,
+    merged.title,
+    ...merged.directives.map(directive => `U ${String(directive.seq)}: ${directive.quote}`),
+    ...merged.commits.length === 0 ? [] : [`Commits: ${merged.commits.join(', ')}`],
+    ...merged.files.length === 0 ? [] : [`Files: ${merged.files.join(', ')}`],
+    `Merged compartments: ${merged.originalIds.join(', ')}`,
+  ]
+  return lines.join('\n')
+}
+
+/**
+ * Trim a planned span at surface nodes that cannot be safely re-appended
+ * (system messages). User/developer live nodes stay inside the span and are
+ * shadowed in lineage then re-appended by `applyNow`, so the compartment keeps
+ * every folded U verbatim.
+ */
+function trimAtHardBarriers(session: Session, span: FoldSpan): FoldSpan | undefined {
+  const from = Number(span.fromSeq)
+  const to = Number(span.toSeq)
+  const inSpan = new Set(span.seqs.map(seq => Number(seq)))
+  const range = session.surface.nodes.map(seq => Number(seq)).filter(seq => seq >= from && seq <= to)
+  if (range.length === 0) return undefined
+  let startIndex = 0
+  for (let index = 0; index < range.length; index += 1) {
+    const seq = range[index]!
+    if (inSpan.has(seq)) continue
+    const event = session.eventAt(seq as SessionSeq)
+    if (event?.type === 'user/message' || event?.type === 'developer/message') continue
+    startIndex = index + 1
+  }
+  const kept = new Set(range.slice(startIndex))
+  if (kept.size === 0) return undefined
+  const turns = span.turns
+    .map(turn => ({ ...turn, nodes: turn.nodes.filter(node => kept.has(Number(node.seq))) }))
+    .filter(turn => turn.nodes.length > 0)
+  if (turns.length === 0) return undefined
+  const seqs = span.seqs.filter(seq => kept.has(Number(seq)))
+  const first = turns[0]?.nodes[0]?.seq
+  const lastTurn = turns[turns.length - 1]
+  const last = lastTurn?.nodes[lastTurn.nodes.length - 1]?.seq
+  if (first === undefined || last === undefined) return undefined
+  const rawTokens = turns.reduce(
+    (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0,
+  )
+  return {
+    ...span,
+    turns,
+    fromTurn: turns[0]!.turn,
+    toTurn: lastTurn!.turn,
+    fromSeq: first,
+    toSeq: last,
+    seqs,
+    rawTokens,
+    projectedTokens: Math.min(span.projectedTokens, rawTokens),
+  }
+}
+
 export class ContextV2Fold {
   private readonly runs = new WeakMap<Session, FoldRuntime>()
   private readonly keeperRunner: KeeperRunner | undefined
   private readonly now: () => number
+  private readonly budgetNoted = new Set<string>()
 
   constructor(private readonly ctx: Context, options: ContextV2FoldOptions = {}) {
     this.keeperRunner = options.keeperRunner
     this.now = options.now ?? (() => Date.now())
+  }
+
+  /**
+   * Resolve the effective budget for one session, raising soft/hard/target
+   * above the measured fixed layers so a fold always has working room.
+   * @param session - session whose surface supplies the fixed-layer price.
+   * @param budget - configured budget.
+   * @param settings - live context settings.
+   * @returns the effective budget and whether it was raised.
+   */
+  resolveBudget(session: Session, budget: ResolvedBudget, settings: ContextSettings) {
+    const measurement = this.ctx.tokenMeter.measure(session)
+    const turns = collectFoldTurns(session, new Map(measurement.nodes.map(node => [node.seq, node.tokens])))
+    const fixedTokens = Math.max(0, measurement.totalTokens - turns.reduce(
+      (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0))
+    return raiseBudgetForFixedLayers(budget, fixedTokens, settings.budget.minWorkingTokens)
+  }
+
+  /**
+   * Emit the one-time fixed-layer diagnostic for a session.
+   * @param session - session whose budget was raised.
+   * @param effective - result of {@link resolveBudget}.
+   * @returns the note payload for the digest record, or undefined when already noted.
+   */
+  noteBudget(
+    session: Session,
+    effective: ReturnType<typeof raiseBudgetForFixedLayers>,
+  ): { fixedTokens: number; configuredSoft: number; effectiveSoft: number } | undefined {
+    if (!effective.raised) return undefined
+    const id = String(session.id)
+    if (this.budgetNoted.has(id)) return undefined
+    this.budgetNoted.add(id)
+    const line = `soft raised to ${String(effective.effectiveSoft)} because fixed layers are `
+      + `${String(effective.fixedTokens)} (configured soft ${String(effective.configuredSoft)})`
+    try { this.ctx.logger.info(`context v2: ${line}`) } catch { /* logger is optional */ }
+    process.stderr.write(`[context v2] ${line}\n`)
+    return {
+      fixedTokens: effective.fixedTokens,
+      configuredSoft: effective.configuredSoft,
+      effectiveSoft: effective.effectiveSoft,
+    }
   }
 
   /** Forget all state for a session (reset / detach). */
@@ -423,23 +549,24 @@ export class ContextV2Fold {
     const turns = collectFoldTurns(session, new Map(measurement.nodes.map(node => [node.seq, node.tokens])))
     const fixedTokens = Math.max(0, measurement.totalTokens - turns.reduce(
       (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0))
+    const effective = raiseBudgetForFixedLayers(budget, fixedTokens, settings.budget.minWorkingTokens)
     const plan = planFold(turns, {
-      target: budget.target,
-      tail: budget.tail,
-      soft: budget.soft,
-      hard: budget.hard,
+      target: effective.budget.target,
+      tail: effective.budget.tail,
+      soft: effective.budget.soft,
+      hard: effective.budget.hard,
       detReportChars: settings.compartments.detReportChars,
       pasteKeepChars: settings.compartments.pasteKeepChars,
       overheadTokens: fixedTokens,
     })
-    const span = plan.span === undefined ? undefined : trimContiguousSpan(session, plan.span)
+    const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
     if (span === undefined || span.turns.length === 0) return false
 
     runtime.machine = foldReducer(runtime.machine, {
       type: 'beginPrepare',
       trigger: options.trigger ?? 'soft',
     })
-    runtime.budget = budget
+    runtime.budget = effective.budget
     runtime.settings = settings
     runtime.deterministic = new Map()
     runtime.keeper = new Map()
@@ -453,7 +580,7 @@ export class ContextV2Fold {
 
     const memberWindow = await this.keeperWindow(settings, options.signal)
     const keeperBudget = keeperInputBudget(
-      memberWindow > 0 ? memberWindow : Math.max(1, Math.floor(budget.soft)),
+      memberWindow > 0 ? memberWindow : Math.max(1, Math.floor(effective.budget.soft)),
       settings.keeper.inputBudgetRatio,
       1_000,
     )
@@ -480,10 +607,10 @@ export class ContextV2Fold {
     runtime.deterministic = deterministic
     const payload: ContextFoldPreparedEventData = {
       trigger: options.trigger ?? 'soft',
-      window: budget.hard,
-      soft: budget.soft,
-      hard: budget.hard,
-      target: budget.target,
+      window: effective.budget.hard,
+      soft: effective.budget.soft,
+      hard: effective.budget.hard,
+      target: effective.budget.target,
       span: {
         fromTurn: span.fromTurn,
         toTurn: span.toTurn,
@@ -627,18 +754,20 @@ export class ContextV2Fold {
       const turns = collectFoldTurns(session, new Map(measurement.nodes.map(node => [node.seq, node.tokens])))
       const fixedTokens = Math.max(0, measurement.totalTokens - turns.reduce(
         (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0))
+      const effective = raiseBudgetForFixedLayers(budget, fixedTokens, settings.budget.minWorkingTokens)
       const plan = planFold(turns, {
-        target: Math.min(budget.target, Math.max(1, budget.soft)),
-        tail: budget.tail,
-        soft: budget.soft,
-        hard: budget.hard,
+        target: Math.min(effective.budget.target, Math.max(1, effective.budget.soft)),
+        tail: effective.budget.tail,
+        soft: effective.budget.soft,
+        hard: effective.budget.hard,
         detReportChars: settings.compartments.detReportChars,
         pasteKeepChars: settings.compartments.pasteKeepChars,
         overheadTokens: fixedTokens,
       })
-      const span = plan.span === undefined ? undefined : trimContiguousSpan(session, plan.span)
+      const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
       if (span === undefined) return false
       const chunks = chunkSpan(span, Math.max(1, Math.floor(budget.soft)))
+      runtime.budget = effective.budget
       runtime.deterministic = new Map()
       runtime.keeper = new Map()
       for (const chunk of chunks) {
@@ -685,13 +814,26 @@ export class ContextV2Fold {
     const spanSet = new Set(spanSeqs)
     const rangeStart = Number(payload.span.fromSeq)
     const rangeEnd = Number(payload.span.toSeq)
+    const surface = session.surface.nodes
+    let lastRangeIndex = -1
+    for (let index = 0; index < surface.length; index += 1) {
+      const value = Number(surface[index])
+      if (value >= rangeStart && value <= rangeEnd) lastRangeIndex = index
+    }
+    // Live nodes already present later in the surface need no re-append.
+    const presentLater = new Set<string>()
+    for (const seq of surface.slice(lastRangeIndex + 1)) {
+      const event = session.eventAt(seq)
+      if (event !== undefined) presentLater.add(surfaceNodeKey(event))
+    }
     const interleaved: SessionEvent[] = []
-    for (const seq of session.surface.nodes) {
+    const reAppend: SessionEvent[] = []
+    for (const seq of surface) {
       const value = Number(seq)
       if (value < rangeStart || value > rangeEnd || spanSet.has(value)) continue
       const event = session.eventAt(seq)
       if (event === undefined) continue
-      if (event.type !== 'user/message' && event.type !== 'developer/message') {
+      if (event.type !== 'user/message' && event.type !== 'developer/message' && event.type !== 'system/message') {
         // No safe re-emit path for this surface type: leave the surface alone
         // and let the next pre-step re-plan instead of shadowing it.
         runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
@@ -701,6 +843,10 @@ export class ContextV2Fold {
         return false
       }
       interleaved.push(event)
+      const key = surfaceNodeKey(event)
+      if (presentLater.has(key)) continue
+      presentLater.add(key)
+      reAppend.push(event)
     }
     const shadowedSeqs = [...spanSeqs, ...interleaved.map(event => Number(event.seq))]
       .sort((left, right) => left - right)
@@ -731,6 +877,8 @@ export class ContextV2Fold {
     if (settings === undefined) return false
     const compartments: DeterministicCompartment[] = []
     const keeperByIndex = runtime.keeper
+    const epoch = (runtime.epoch ?? 0) + 1
+    runtime.epoch = epoch
     for (const chunk of currentPayload.chunks) {
       const deterministic = runtime.deterministic.get(chunk.index)
       if (deterministic === undefined) continue
@@ -739,7 +887,7 @@ export class ContextV2Fold {
       const body = compartmentText(deterministic, keeper?.output ?? chunk.keeper)
       const provider = keeper?.provider
       const model = keeper?.model
-      this.appendCompartmentRow(session, deterministic, body, keeper?.output ?? chunk.keeper, provider, model)
+      this.appendCompartmentRow(session, deterministic, body, keeper?.output ?? chunk.keeper, provider, model, epoch)
     }
     if (compartments.length === 0) return false
     const keeperCount = compartments.reduce((count, _compartment, index) => {
@@ -780,10 +928,12 @@ export class ContextV2Fold {
       surfaceOp: { op: 'replace', startSeq: currentPayload.span.fromSeq as SessionSeq, endSeq: currentPayload.span.toSeq as SessionSeq },
       sourceEventSeqs: [...shadowedSeqs, summarySeq as number] as SessionSeq[],
     })
-    for (const event of interleaved) {
+    for (const event of reAppend) {
       if (event.type === 'user/message') session.append('user/message', event.data, { surfaceOp: 'append' })
       else if (event.type === 'developer/message') session.append('developer/message', event.data, { surfaceOp: 'append' })
+      else if (event.type === 'system/message') session.append('system/message', event.data, { surfaceOp: 'append' })
     }
+    this.applyTierMerge(session, currentPayload, runtime, settings)
     this.appendKeeperBlock(session, currentPayload, runtime, settings)
     session.append('compaction/end', { compactionId, turn })
     const after = this.ctx.tokenMeter.measure(session).totalTokens
@@ -822,6 +972,98 @@ export class ContextV2Fold {
     return true
   }
 
+  /**
+   * M5 live tier merge: when the L2 compartment block exceeds its budget,
+   * merge the oldest adjacent eligible pair with the deterministic planner and
+   * replace the two surface messages in the same fold transaction. One pair per
+   * fold keeps the surface transaction small; the next fold merges further.
+   */
+  private applyTierMerge(
+    session: Session,
+    payload: ContextFoldPreparedEventData,
+    runtime: FoldRuntime,
+    settings: ContextSettings,
+  ): void {
+    const budget = Math.max(1, Math.round(payload.soft * settings.compartments.budgetRatio))
+    const compartments = surfaceCompartments(session)
+    if (compartments.length < 2) return
+    const total = compartments.reduce((sum, compartment) => sum + compartment.tokens, 0)
+    if (total <= budget) return
+    const plan = planTierMerge({
+      compartments,
+      compartmentBudget: budget,
+      tierMinAgeEpochs: settings.compartments.tierMinAgeEpochs,
+      tierMaxDepth: settings.compartments.tierMaxDepth,
+      pasteKeepChars: settings.compartments.pasteKeepChars,
+      currentEpoch: compartments.length,
+    })
+    const merge = plan.merges[0]
+    if (merge === undefined) return
+    const first = compartments.find(compartment => compartment.id === merge.mergedFrom[0])
+    const second = compartments.find(compartment => compartment.id === merge.mergedFrom[1])
+    if (first === undefined || second === undefined) return
+    const surface = session.surface.nodes.map(seq => Number(seq))
+    const start = Math.min(Number(first.seq), Number(second.seq))
+    const end = Math.max(Number(first.seq), Number(second.seq))
+    const range = surface.filter(seq => seq >= start && seq <= end)
+    const target = new Set([Number(first.seq), Number(second.seq)])
+    const interleaved: SessionEvent[] = []
+    for (const seq of range) {
+      if (target.has(seq)) continue
+      const event = session.eventAt(seq as SessionSeq)
+      if (event === undefined) continue
+      if (event.type === 'user/message'
+        && (event.data.source as { kind?: string }).kind === 'context-compartment') return
+      if (event.type !== 'user/message' && event.type !== 'developer/message' && event.type !== 'system/message') return
+      interleaved.push(event)
+    }
+    let lastRangeIndex = -1
+    for (let index = 0; index < surface.length; index += 1) {
+      if (surface[index] !== undefined && surface[index]! >= start && surface[index]! <= end) lastRangeIndex = index
+    }
+    const presentLater = new Set<string>()
+    for (const seq of surface.slice(lastRangeIndex + 1)) {
+      const event = session.eventAt(seq as SessionSeq)
+      if (event !== undefined) presentLater.add(surfaceNodeKey(event))
+    }
+    const reAppend: SessionEvent[] = []
+    for (const event of interleaved) {
+      const key = surfaceNodeKey(event)
+      if (presentLater.has(key)) continue
+      presentLater.add(key)
+      reAppend.push(event)
+    }
+    const text = renderMergedCompartment(merge)
+    const message = createMessage({
+      role: 'user',
+      content: [{ type: 'text', text }],
+      source: { kind: 'context-compartment', of: [...first.of, ...second.of].sort((a, b) => a - b) },
+    })
+    session.append('user/message', message, {
+      surfaceOp: { op: 'replace', startSeq: start as SessionSeq, endSeq: end as SessionSeq },
+      sourceEventSeqs: range.map(seq => seq as SessionSeq),
+    })
+    for (const event of reAppend) {
+      if (event.type === 'user/message') session.append('user/message', event.data, { surfaceOp: 'append' })
+      else if (event.type === 'developer/message') session.append('developer/message', event.data, { surfaceOp: 'append' })
+      else if (event.type === 'system/message') session.append('system/message', event.data, { surfaceOp: 'append' })
+    }
+    const record: CompartmentRecord = {
+      id: merge.id,
+      projectId: `session-${String(session.id)}`,
+      sessionId: String(session.id),
+      seqFrom: merge.seqFrom as SessionSeq,
+      seqTo: merge.seqTo as SessionSeq,
+      createdAt: new Date(this.now()).toISOString(),
+      epoch: runtime.epoch ?? 1,
+      tier: merge.titleOnly ? 'tier-stub' : 'tier-merged',
+      deterministic: true,
+      title: merge.title,
+      body: text,
+    }
+    session.append('context/compartment', { compartment: record }, { ignorable: true })
+  }
+
   private appendCompartmentRow(
     session: Session,
     compartment: DeterministicCompartment,
@@ -829,6 +1071,7 @@ export class ContextV2Fold {
     keeper: KeeperOutput | undefined,
     provider: string | undefined,
     model: string | undefined,
+    epoch: number,
   ): void {
     const record: CompartmentRecord = {
       id: `${keeper === undefined ? 'det' : 'keeper'}-${String(compartment.seqFrom)}-${String(compartment.seqTo)}`,
@@ -837,7 +1080,7 @@ export class ContextV2Fold {
       seqFrom: compartment.seqFrom,
       seqTo: compartment.seqTo,
       createdAt: new Date(this.now()).toISOString(),
-      epoch: 1,
+      epoch,
       tier: keeper === undefined ? 'deterministic' : 'keeper',
       deterministic: keeper === undefined,
       title: keeper?.title ?? compartment.title,
@@ -965,18 +1208,19 @@ export class ContextV2Fold {
     const turns = collectFoldTurns(session, new Map(measurement.nodes.map(node => [node.seq, node.tokens])))
     const fixedTokens = Math.max(0, measurement.totalTokens - turns.reduce(
       (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0))
+    const effective = raiseBudgetForFixedLayers(budget, fixedTokens, settings.budget.minWorkingTokens)
     const plan = planFold(turns, {
-      target: budget.target,
-      tail: budget.tail,
-      soft: budget.soft,
-      hard: budget.hard,
+      target: effective.budget.target,
+      tail: effective.budget.tail,
+      soft: effective.budget.soft,
+      hard: effective.budget.hard,
       detReportChars: settings.compartments.detReportChars,
       pasteKeepChars: settings.compartments.pasteKeepChars,
       overheadTokens: fixedTokens,
     })
-    const span = plan.span === undefined ? undefined : trimContiguousSpan(session, plan.span)
+    const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
     if (span === undefined || span.turns.length === 0) return undefined
-    const chunks = chunkSpan(span, Math.max(1, Math.floor(budget.soft)))
+    const chunks = chunkSpan(span, Math.max(1, Math.floor(effective.budget.soft)))
     runtime.deterministic = new Map()
     runtime.keeper = new Map()
     for (const chunk of chunks) {
@@ -987,6 +1231,7 @@ export class ContextV2Fold {
         id: `det-${String(chunk.fromSeq)}-${String(chunk.toSeq)}`,
       }))
     }
+    runtime.budget = effective.budget
     runtime.machine = { ...runtime.machine, attempts: runtime.machine.attempts + 1 }
     this.storePrepared(
       session,

@@ -39,7 +39,7 @@ The [format references](persistence-changes/historical-formats/README.md) cover 
 | `event:compaction/telemetry` | event | `59e92261c99c39e61b8b57a6cc13adae7243623728b6e8b9d041e63ea8414868` | [`{ type: "compaction/telemetry" }`](#persistence-type-sha256-59e92261c99c39e61b8b57a6cc13adae7243623728b6e8b9d041e63ea8414868) |
 | `event:context/board` | event | `4055c8fe15feee74270c6a8333710cac3b11c4dc07e29f4c5f0eee73b5170758` | [`{ type: "context/board" }`](#persistence-type-sha256-4055c8fe15feee74270c6a8333710cac3b11c4dc07e29f4c5f0eee73b5170758) |
 | `event:context/compartment` | event | `e805737321ed90c3251ad0f2d625345f88bc9c4f218dae3c72ce63d85deceef9` | [`{ type: "context/compartment" }`](#persistence-type-sha256-e805737321ed90c3251ad0f2d625345f88bc9c4f218dae3c72ce63d85deceef9) |
-| `event:context/digest` | event | `b26752f48d26a0074072220f073298591cac883766ea0ea1d7b1fc95df7af0fd` | [`{ type: "context/digest" }`](#persistence-type-sha256-b26752f48d26a0074072220f073298591cac883766ea0ea1d7b1fc95df7af0fd) |
+| `event:context/digest` | event | `eb8f98f5189c67abb7e4379013aac0232bd83184a23c973a0600d782301e6d7a` | [`{ type: "context/digest" }`](#persistence-type-sha256-eb8f98f5189c67abb7e4379013aac0232bd83184a23c973a0600d782301e6d7a) |
 | `event:context/fold-prepared` | event | `6a05e950b19fdac1dd6ac1a8c9484128f4713338117fa3f29c95854f0c881e02` | [`{ type: "context/fold-prepared" }`](#persistence-type-sha256-6a05e950b19fdac1dd6ac1a8c9484128f4713338117fa3f29c95854f0c881e02) |
 | `event:context/keeper-block` | event | `5e3e3698744b8dc1a2fb631b507be822fd848f9915e9506dd93c85084b4a1f57` | [`{ type: "context/keeper-block" }`](#persistence-type-sha256-5e3e3698744b8dc1a2fb631b507be822fd848f9915e9506dd93c85084b4a1f57) |
 | `event:context/ledger` | event | `488dc7ffac23fac83098aed8ce88ea34ea35d042d5888ee86387ef63a1a704d7` | [`{ type: "context/ledger" }`](#persistence-type-sha256-488dc7ffac23fac83098aed8ce88ea34ea35d042d5888ee86387ef63a1a704d7) |
@@ -580,7 +580,7 @@ Source: [`packages/context/context-store/src/events.ts:53`](../packages/context/
 'context/digest': ContextDigestEventData
 ```
 
-Source: [`packages/llm/token-meter/src/v2-projection.ts:45`](../packages/llm/token-meter/src/v2-projection.ts)
+Source: [`packages/llm/token-meter/src/v2-projection.ts:51`](../packages/llm/token-meter/src/v2-projection.ts)
 
 <a id="contextfold-prepared--log-only"></a>
 
@@ -4506,7 +4506,7 @@ Sources: [`packages/context/context-store/src/events.ts:24`](../packages/context
 |---|---|---|
 | `compartment` | required | [`CompartmentRecord`](#persistence-type-sha256-7efd9b0b6ea3343f9d9c99006b6d11c9a44ce4139ecbb466c1aca1ac7c011d17) |
 
-<a id="persistence-type-sha256-d5fe9c96afb9d3ebda8fc5f974a98841d9ce94c7202f1e061c8c146eadcdeb48"></a>
+<a id="persistence-type-sha256-2abf4f5584569ecdb594e6011742995ecce625769f2a75154a60696ba67a2c2c"></a>
 
 <a id="persistence-type-contextdigesteventdata"></a>
 
@@ -4514,15 +4514,18 @@ Sources: [`packages/context/context-store/src/events.ts:24`](../packages/context
 
 ### `ContextDigestEventData`
 
-SHA-256: `d5fe9c96afb9d3ebda8fc5f974a98841d9ce94c7202f1e061c8c146eadcdeb48`
+SHA-256: `2abf4f5584569ecdb594e6011742995ecce625769f2a75154a60696ba67a2c2c`
 
 Sources: [`packages/llm/token-meter/src/v2-projection.ts:16`](../packages/llm/token-meter/src/v2-projection.ts)
 
 | Property | Presence | Type |
 |---|---|---|
+| `configuredSoft` | optional | `number` |
 | `digestedTurns` | required | `number` |
 | `digests` | required | `number` |
 | `durationMs` | required | `number` |
+| `effectiveSoft` | optional | `number` |
+| `fixedTokens` | optional | `number` |
 | `hard` | required | `number` |
 | `soft` | required | `number` |
 | `stubBatches` | required | `number` |
@@ -8876,7 +8879,7 @@ Sources: [`packages/core/session/src/types.ts:233`](../packages/core/session/src
 
 SHA-256: `baf7bcb1fe4b81e4f974272ca266bb0ce3042ade4b15ce57a91eaa41b4969963`
 
-Sources: [`packages/compaction/compaction-basic/src/context-v2-fold.ts:81`](../packages/compaction/compaction-basic/src/context-v2-fold.ts)
+Sources: [`packages/compaction/compaction-basic/src/context-v2-fold.ts:86`](../packages/compaction/compaction-basic/src/context-v2-fold.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -10811,17 +10814,17 @@ SHA-256: `e805737321ed90c3251ad0f2d625345f88bc9c4f218dae3c72ce63d85deceef9`
 | `time` | required | `number` |
 | `type` | required | `"context/compartment"` |
 
-<a id="persistence-type-sha256-b26752f48d26a0074072220f073298591cac883766ea0ea1d7b1fc95df7af0fd"></a>
+<a id="persistence-type-sha256-eb8f98f5189c67abb7e4379013aac0232bd83184a23c973a0600d782301e6d7a"></a>
 
 <a id="persistence-type-eventcontextdigest"></a>
 
 ### `{ type: "context/digest" }`
 
-SHA-256: `b26752f48d26a0074072220f073298591cac883766ea0ea1d7b1fc95df7af0fd`
+SHA-256: `eb8f98f5189c67abb7e4379013aac0232bd83184a23c973a0600d782301e6d7a`
 
 | Property | Presence | Type |
 |---|---|---|
-| `data` | required | [`ContextDigestEventData`](#persistence-type-sha256-d5fe9c96afb9d3ebda8fc5f974a98841d9ce94c7202f1e061c8c146eadcdeb48) |
+| `data` | required | [`ContextDigestEventData`](#persistence-type-sha256-2abf4f5584569ecdb594e6011742995ecce625769f2a75154a60696ba67a2c2c) |
 | `ignorable` | optional | `true` |
 | `seq` | required | `number` |
 | `time` | required | `number` |

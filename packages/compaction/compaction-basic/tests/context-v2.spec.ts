@@ -103,12 +103,17 @@ class FixedSummaryEngine extends BasicCompactionEngine {
 }
 
 /** Fixed v2 context settings for one harness. */
-function contextSettings(engine: 'legacy' | 'v2', soft: number): string {
+function contextSettings(engine: 'legacy' | 'v2', soft: number, hard?: number): string {
   return JSON.stringify({
     engine,
     budget: {
+      minWorkingTokens: 0,
       overrides: {
-        [`${MODEL}/${MODEL}`]: { soft, tail: Math.round(soft * 0.2) },
+        [`${MODEL}/${MODEL}`]: {
+          soft,
+          tail: Math.round(soft * 0.2),
+          ...hard === undefined ? {} : { hard },
+        },
       },
     },
   })
@@ -125,13 +130,14 @@ async function harness(
   script: StreamChunk[][],
   engine: 'legacy' | 'v2',
   soft: number,
+  hard?: number,
 ): Promise<Harness> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
   ctx.reflect.provide('settings', {
     describe: () => [{
       ns: 'enpoi-orchestration',
-      value: { parameters: { context: JSON.parse(contextSettings(engine, soft)) } },
+      value: { parameters: { context: JSON.parse(contextSettings(engine, soft, hard)) } },
     }],
   })
   await ctx.plugin(AgentLoop, { agents: [] })
@@ -246,6 +252,37 @@ describe('context v2 live wiring', () => {
     })
     const again = applyContextV2(h.ctx, h.agent.session, budget)
     expect(again).toBeUndefined()
+  })
+
+  it('digests finished turns before the hard-pressure fold in the same pre-step', async () => {
+    const script: StreamChunk[][] = []
+    for (let turn = 0; turn < 4; turn += 1) {
+      for (let call = 0; call < 4; call += 1) {
+        script.push(callChunks(`t${String(turn)}-c${String(call)}`, 'dig', { turn, call }))
+      }
+      script.push(textChunks(`answer ${String(turn)}`))
+    }
+    const h = await harness(script, 'v2', 1_500, 4_000)
+    for (let turn = 0; turn < 4; turn += 1) {
+      h.agent.followup(createUserMessage({
+        content: [{ type: 'text', text: `prompt ${String(turn)}` }],
+        source: { kind: 'user' },
+      }))
+      await h.agent.whenIdle()
+    }
+    const digest = h.events.find(event => event.type === 'context/digest'
+      && event.data.digestedTurns > 0)
+    expect(digest?.seq).toBeDefined()
+    if (digest === undefined) return
+    // The digest is applied before the hard-pressure fold decision: no fold
+    // may start before the digest record in this pre-step.
+    const foldsBeforeDigest = h.events.filter(event => event.type === 'compaction/start'
+      && event.seq < digest.seq)
+    expect(foldsBeforeDigest).toHaveLength(0)
+    const foldsAfterDigest = h.events.filter(event => event.type === 'compaction/start'
+      && event.seq > digest.seq)
+    // If the digest did not relieve pressure, the hard fold follows it.
+    for (const fold of foldsAfterDigest) expect(fold.seq).toBeGreaterThan(digest.seq)
   })
 
   it('leaves the legacy path byte-identical when context.engine is off', async () => {

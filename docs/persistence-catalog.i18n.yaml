@@ -9,8 +9,8 @@
   en: 1387c4505dde2faf
   zh: 48570fa1c13d6910
 /session-persistence-event-catalog/persistence-type-fingerprints:
-  en: fd1d76f7219eb172
-  zh: a96e5a88867e63d1
+  en: 3cc86d657504bc76
+  zh: 1b4af4d3018e8050
 /session-persistence-event-catalog/event-envelope:
   en: cc50d9805a991d70
   zh: 2c67cb7073f1bad0
@@ -93,8 +93,8 @@
   en: 27492525f58210f7
   zh: cd26be2c25f99662
 /session-persistence-event-catalog/events/context/context-digest-log-only:
-  en: 1ad8e7921ed2d47c
-  zh: f1eb2847796b4778
+  en: a4c7cfe8e016aadc
+  zh: fda244fc3e2dfece
 /session-persistence-event-catalog/events/context/context-fold-prepared-log-only:
   en: 72f05a367a1a9c52
   zh: 5841d504965be44d
@@ -1305,11 +1305,11 @@
   en: 55d503accc96db1e
   zh: 67d6f436cb16a2de
 /session-persistence-event-catalog/resolved-persistence-types/contextcompartmenteventdata:
-  en: 7c2af845c2ae3303
-  zh: 4ddce84a8a415145
+  en: f6276bb7b5a5138a
+  zh: 3e7173dbb4b24672
 /session-persistence-event-catalog/resolved-persistence-types/contextdigesteventdata:
-  en: 98cdb2e6cc132dc0
-  zh: 036d7bf14efa27d1
+  en: 3e0ee2b09c3cc57b
+  zh: 7746d4f0b6fb7d0c
 /session-persistence-event-catalog/resolved-persistence-types/contextfoldpreparedchunk:
   en: e668855b2b4a6ed1
   zh: ccdce5e838f51cd9
@@ -2082,8 +2082,8 @@
   en: 41120d28d36cb80d
   zh: 3410daadc8989752
 /session-persistence-event-catalog/resolved-persistence-types/kind-context-compartment:
-  en: 07a3dadf671a2df1
-  zh: a94653c0daa02255
+  en: 51843404ed73df79
+  zh: e21fc8b8cea633ba
 /session-persistence-event-catalog/resolved-persistence-types/kind-context-digest:
   en: 5a4d823e16681e43
   zh: 8643f6cedce0230f
@@ -2553,11 +2553,11 @@
   en: cd0999f9e2109f3b
   zh: 2a9bc98d3c9c5a1d
 /session-persistence-event-catalog/resolved-persistence-types/type-context-compartment:
-  en: 701cadd9f18cb9c4
-  zh: 2976b9dbef5fcde9
+  en: 69740bb4c8357485
+  zh: 22ef2084027a214c
 /session-persistence-event-catalog/resolved-persistence-types/type-context-digest:
-  en: 521f02f99815b849
-  zh: 7ee8719eccf5b747
+  en: 9e4695f2e74d3405
+  zh: 082949e023561126
 /session-persistence-event-catalog/resolved-persistence-types/type-context-fold-prepared:
   en: cf207081a6a6f7fb
   zh: c066e16c5717dc56

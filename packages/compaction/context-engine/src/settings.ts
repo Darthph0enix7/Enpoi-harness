@@ -44,6 +44,12 @@ export interface ContextBudgetSettings {
   tailRatio: number
   tailToolKeep: AutoNumber
   digestBatchRatio: number
+  /**
+   * Minimum working room above the measured fixed layers (system, tools, L3,
+   * board). When the configured soft limit is below `fixed + minWorkingTokens`
+   * the live budget raises soft/hard/target so a fold has a reachable target.
+   */
+  minWorkingTokens: number
   overrides: Record<string, ContextBudgetOverride>
 }
 
@@ -164,6 +170,7 @@ export const contextSettingsSchema: z<ContextSettings> = z.object({
     tailRatio: z.number().min(0).max(1).default(0.2),
     tailToolKeep: z.union([z.const('auto'), z.natural()]).default('auto'),
     digestBatchRatio: z.number().min(0).max(1).default(0.15),
+    minWorkingTokens: z.natural().default(8_192),
     overrides: z.dict(BudgetOverrideSchema).default({}),
   }).default({}),
   keeper: z.object({

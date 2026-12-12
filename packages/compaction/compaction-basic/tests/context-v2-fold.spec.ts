@@ -86,10 +86,11 @@ class ScriptedAdapter extends LlmAdapter {
   }
 }
 
-function contextSettings(soft: number): string {
+function contextSettings(soft: number, minWorkingTokens = 0, compartments?: Record<string, unknown>): string {
   return JSON.stringify({
     engine: 'v2',
-    budget: { overrides: { [`${MODEL}/${MODEL}`]: { soft, tail: Math.round(soft * 0.2) } } },
+    budget: { minWorkingTokens, overrides: { [`${MODEL}/${MODEL}`]: { soft, tail: Math.round(soft * 0.2) } } },
+    ...compartments === undefined ? {} : { compartments },
   })
 }
 
@@ -99,13 +100,13 @@ interface Harness {
   events: SessionEvent[]
 }
 
-async function harness(script: StreamChunk[][], soft = 1_500, injectRuntimeContext = false): Promise<Harness> {
+async function harness(script: StreamChunk[][], soft = 1_500, injectRuntimeContext = false, duplicateRuntimeContext = false, minWorkingTokens = 0, compartments?: Record<string, unknown>): Promise<Harness> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
   ctx.reflect.provide('settings', {
     describe: () => [{
       ns: 'enpoi-orchestration',
-      value: { parameters: { context: JSON.parse(contextSettings(soft)) } },
+      value: { parameters: { context: JSON.parse(contextSettings(soft, minWorkingTokens, compartments)) } },
     }],
   })
   await ctx.plugin(AgentLoop, { agents: [] })
@@ -118,7 +119,11 @@ async function harness(script: StreamChunk[][], soft = 1_500, injectRuntimeConte
       // Inject one live runtime-context node between the turn's foldable L4
       // nodes, the way the profile's per-step runtime-context snapshot does.
       const input = args as { turn?: number; call?: number }
-      if (injectRuntimeContext && input.turn === 0 && input.call === 1) {
+      const inject = injectRuntimeContext && (
+        (input.turn === 0 && input.call === 1)
+        || (duplicateRuntimeContext && input.turn === 4 && input.call === 0)
+      )
+      if (inject) {
         exec.agent?.session.append('user/message', createUserMessage({
           content: [{ type: 'text', text: '<system-reminder>live runtime context</system-reminder>' }],
           source: { kind: 'runtime-context' },
@@ -256,7 +261,7 @@ describe('context v2 fold controller', () => {
       || (event.data.compartment.tier === 'deterministic' && event.data.compartment.deterministic))).toBe(true)
   })
 
-  it('folds only the contiguous suffix when a live runtime-context node interleaves a turn', async () => {
+  it('keeps the user prompt verbatim when a live runtime-context node interleaves a turn', async () => {
     const h = await harness(turnScript(3), 1_500, true)
     await drive(h, 3)
     expect(h.events.some(event => event.type === 'user/message'
@@ -271,27 +276,85 @@ describe('context v2 fold controller', () => {
       workingSetTokens: budget.hard + 1,
       hard: budget.hard,
     })).toBe(true)
-
-    // The transaction closed: no orphaned compaction/start without its end.
     const starts = h.events.filter(event => event.type === 'compaction/start')
     const ends = h.events.filter(event => event.type === 'compaction/end')
     expect(starts.length).toBeGreaterThan(0)
     expect(ends).toHaveLength(starts.length)
-    // The live runtime-context node survived on the surface.
+    const compartment = h.events.find(event => event.type === 'context/compartment')
+    expect(compartment?.type).toBe('context/compartment')
+    const body = compartment?.type === 'context/compartment' ? compartment.data.compartment.body : ''
+    expect(body).toContain('prompt 0')
+    const injected = h.agent.session.surface.nodes
+      .map(seq => h.agent.session.eventAt(seq))
+      .filter(event => event?.type === 'user/message'
+        && event.data.source.kind === 'runtime-context'
+        && JSON.stringify(event.data).includes('live runtime context'))
+    expect(injected).toHaveLength(1)
+  })
+
+  it('does not duplicate a live node that is already present later in the surface', async () => {
+    const h = await harness(turnScript(5), 1_500, true, true)
+    await drive(h, 5)
+    const count = (): number => h.agent.session.surface.nodes
+      .map(seq => h.agent.session.eventAt(seq))
+      .filter(event => event?.type === 'user/message'
+        && event.data.source.kind === 'runtime-context'
+        && JSON.stringify(event.data).includes('live runtime context'))
+      .length
+    expect(count()).toBe(2)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true })).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    expect(count()).toBe(1)
+  })
+
+  it('does not fold when the fixed-layer floor leaves no reachable target', async () => {
+    // configured soft is far below the fixed-layer floor; the effective target
+    // sits above the small surface, so the controller must not fold it away.
+    const h = await harness(turnScript(2), 100, false, false, 8_192)
+    await drive(h, 2)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true })).toBe(false)
+    expect(controller.applyDeterministic(h.agent, budget, settings, 'hard')).toBe(false)
+    expect(h.events.some(event => event.type === 'context/fold-prepared')).toBe(false)
+  })
+
+  it('tier-merges the oldest compartments inside a fold transaction when L2 is over budget', async () => {
+    const h = await harness(turnScript(2), 1_500, false, false, 0, {
+      budgetRatio: 0.00001,
+      tierMinAgeEpochs: 0,
+      tierMaxDepth: 2,
+    })
+    await drive(h, 2)
+    for (const [of, body] of [[[1, 2], 'x'.repeat(4_000)], [[3, 4], 'y'.repeat(4_000)]] as const) {
+      h.agent.session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: `tier: deterministic\n${body}` }],
+        source: { kind: 'context-compartment', of: [...of] },
+      }), { surfaceOp: 'append' })
+    }
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const settings = readContextSettings(h.ctx)
+    ;(controller as unknown as {
+      applyTierMerge: (session: unknown, payload: { soft: number }, runtime: object, settings: unknown) => void
+    }).applyTierMerge(h.agent.session, { soft: 1_500 }, {}, settings)
+    const merged = h.events.filter(event => event.type === 'context/compartment'
+      && (event.data.compartment.tier === 'tier-merged' || event.data.compartment.tier === 'tier-stub'))
+    expect(merged.length).toBeGreaterThan(0)
     const surface = h.agent.session.surface.nodes
       .map(seq => h.agent.session.eventAt(seq))
-    expect(surface.some(event => event?.type === 'user/message'
-      && event.data.source.kind === 'runtime-context')).toBe(true)
-    // The fold compartment is on the surface and the span it replaced contains
-    // no live X node.
-    const summary = h.events.find(event => event.type === 'compaction/summary')
-    expect(summary?.type).toBe('compaction/summary')
-    const shadowed = summary?.type === 'compaction/summary' ? summary.data.shadowedSeqs : []
-    expect(shadowed.length).toBeGreaterThan(0)
-    for (const seq of shadowed) {
-      const event = h.agent.session.eventAt(seq)
-      expect(event?.type === 'user/message' && event.data.source.kind === 'runtime-context').toBe(false)
-    }
+      .filter(event => event?.type === 'user/message'
+        && event.data.source.kind === 'context-compartment'
+        && JSON.stringify(event.data.source).includes('4'))
+    expect(surface.length).toBeGreaterThan(0)
   })
 
   it('applies deterministic compartments immediately at the hard limit', async () => {

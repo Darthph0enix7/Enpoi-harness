@@ -38,6 +38,55 @@ export interface ResolvedBudget {
   spillInline: number
 }
 
+/** Budget after accounting for fixed layers that cannot be folded. */
+export interface FixedLayerBudget {
+  /** Effective limits to hand to the fold/digest planners. */
+  budget: ResolvedBudget
+  /** Whether soft/hard/target were raised above the configured values. */
+  raised: boolean
+  /** Configured soft limit before the fixed-layer floor. */
+  configuredSoft: number
+  /** Effective soft limit (`max(soft, fixed + minWorking)`). */
+  effectiveSoft: number
+  /** Measured fixed layers (system + tools + L3 + board). */
+  fixedTokens: number
+}
+
+/**
+ * Raise a budget so its fold target is reachable above the fixed layers.
+ *
+ * A fold can only reclaim message tokens; fixed layers (system prompt, tool
+ * schemas, Keeper block, board) survive every fold. When they exceed the
+ * configured soft limit, a fold would chase a target it can never reach and
+ * fold the whole conversation. The effective soft is
+ * `max(soft, fixed + minWorkingTokens)`, hard preserves the configured
+ * soft→hard gap, and target sits half the working room above fixed.
+ * @param budget - configured budget.
+ * @param fixedTokens - measured fixed-layer price.
+ * @param minWorkingTokens - minimum working room above the fixed layers.
+ * @returns the effective budget and whether it was raised.
+ */
+export function raiseBudgetForFixedLayers(
+  budget: ResolvedBudget,
+  fixedTokens: number,
+  minWorkingTokens: number,
+): FixedLayerBudget {
+  const fixed = Math.max(0, Math.round(fixedTokens))
+  const working = Math.max(1, Math.round(minWorkingTokens))
+  const floor = fixed + working
+  const soft = Math.max(budget.soft, floor)
+  const hard = Math.max(budget.hard, soft + Math.max(0, budget.hard - budget.soft))
+  const target = Math.max(budget.target, fixed + Math.max(1, Math.round(working / 2)))
+  const raised = soft !== budget.soft || hard !== budget.hard || target !== budget.target
+  return {
+    budget: { ...budget, soft, hard, target },
+    raised,
+    configuredSoft: budget.soft,
+    effectiveSoft: soft,
+    fixedTokens: fixed,
+  }
+}
+
 /** One override scope. Later entries win only inside their own precedence. */
 export interface BudgetOverrideScope {
   /** Session-scoped values (highest precedence). */
