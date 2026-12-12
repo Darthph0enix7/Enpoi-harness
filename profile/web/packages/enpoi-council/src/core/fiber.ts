@@ -445,6 +445,7 @@ export async function startSeatFiber(
     delivery: 'caller',
     prompt: [{ type: 'text', text: opts.initialPrompt }],
     parent,
+    role: opts.seatId,
     persona: opts.persona,
     toolFilter: denyTools.length > 0 ? { deny: denyTools } : undefined,
     ...(personaModel !== undefined ? {

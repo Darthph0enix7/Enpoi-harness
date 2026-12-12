@@ -24,6 +24,7 @@
  * @module dsh-enpoi-whiteboard
  */
 
+import { realpathSync } from 'node:fs'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import type { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
@@ -53,6 +54,12 @@ import {
   type BoardStore,
 } from './board-text'
 import { classifySessionAuthority, type SessionAuthorityHeader } from './session-authority'
+import {
+  assembleProjectBriefing,
+  briefingRoleEnabled,
+  resolveBriefingTokens,
+  type BriefingSettings,
+} from './briefing'
 
 /** Cordis plugin name (kept so presets and capability rows stay valid). */
 export const name = 'enpoi-whiteboard'
@@ -112,6 +119,12 @@ interface SessionLike {
   id?: unknown
   header?: HeaderLike
   append?: (type: string, data: unknown, opts?: { ignorable?: true }) => unknown
+  /** Live log length (runtime-context and briefing readers). */
+  seq?: number
+  /** Live event access by sequence (runtime-context and briefing readers). */
+  // `any` keeps the service structurally assignable from the session's branded
+  // sequence type; this plugin only reads, never owns, the log handle.
+  eventAt?: (seq: any) => { type?: string; data?: unknown } | undefined
 }
 
 /** Structural live sessions registry. */
@@ -136,7 +149,12 @@ interface SystemPromptLike {
   context?: (contribution: {
     name: string
     order: number
-    text: string | ((assembly: { agent?: ToolExecLike['agent'] }) => string)
+    text: string | ((assembly: { session?: SessionLike }) => string)
+  }) => () => void
+  section?: (section: {
+    name: string
+    order: number
+    text: string | ((assembly: { session?: SessionLike }) => string)
   }) => () => void
 }
 
@@ -253,6 +271,10 @@ export interface BoardMigrationReport {
 interface RootIdentity {
   rootId: string
   rootCwd: string
+  /** Context-store project id (workspace id, else `session-<rootId>`). */
+  projectId: string
+  /** Workspace path, if the project is a registered workspace. */
+  projectPath: string | undefined
   currentId: string
   currentHeader: HeaderLike
   isChild: boolean
@@ -261,7 +283,49 @@ interface RootIdentity {
 
 /** The resolved facts for a root tree. */
 function rootFacts(identity: RootIdentity): BoardScopeFacts {
-  return { sessionId: identity.rootId, projectId: identity.rootCwd }
+  return {
+    sessionId: identity.rootId,
+    projectId: identity.projectId,
+    ...identity.projectPath === undefined ? {} : { projectPath: identity.projectPath },
+  }
+}
+
+/** The workspace registry slice the board uses to resolve its project id. */
+interface WorkspaceRegistryLike {
+  list?: () => ReadonlyArray<{ id?: unknown; path?: unknown }>
+}
+
+/**
+ * Resolve the context-store project identity for one session cwd. The context
+ * store keys a project by its workspace-registry id and falls back to
+ * `session-<id>` for an unregistered directory; the board follows the same
+ * rule so a new orchestrator session in the same project inherits the board.
+ * Synchronous on purpose: the runtime-context and child-briefing seams cannot
+ * await. `resolveByPath` is realpath-normalized, so we canonicalize the cwd and
+ * compare it with the registry's canonical paths.
+ * @param ctx - context carrying an optional workspace registry.
+ * @param cwd - session working directory.
+ * @param fallbackSessionId - session id used for the pseudo-project fallback.
+ * @returns the project id and workspace path when known.
+ */
+function projectIdentity(ctx: Context, cwd: string | undefined, fallbackSessionId: string): { projectId: string; projectPath: string | undefined } {
+  const path = typeof cwd === 'string' && cwd.length > 0 ? cwd : undefined
+  if (path !== undefined) {
+    let canonical: string | undefined
+    try {
+      canonical = realpathSync(path)
+    } catch {
+      canonical = undefined
+    }
+    const registry = ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
+    for (const workspace of registry?.list?.() ?? []) {
+      if (typeof workspace.id !== 'string' || typeof workspace.path !== 'string') continue
+      if (workspace.path === path || workspace.path === canonical) {
+        return { projectId: workspace.id, projectPath: workspace.path }
+      }
+    }
+  }
+  return { projectId: `session-${fallbackSessionId}`, projectPath: path }
 }
 
 /** Resolve a session header by id through the live registry, then persistence. */
@@ -304,9 +368,13 @@ async function rootIdentity(ctx: Context, exec: ToolExecLike | undefined): Promi
   }
   const authority = classifySessionAuthority(header)
   const isChild = authority.kind !== 'root'
+  const rootCwd = rootHeader?.cwd ?? header.cwd ?? ''
+  const project = projectIdentity(ctx, rootCwd, rootId)
   return {
     rootId,
-    rootCwd: rootHeader?.cwd ?? header.cwd ?? '',
+    rootCwd,
+    projectId: project.projectId,
+    projectPath: project.projectPath,
     currentId,
     currentHeader: header,
     isChild,
@@ -315,8 +383,8 @@ async function rootIdentity(ctx: Context, exec: ToolExecLike | undefined): Promi
 }
 
 /** Synchronous root walk for the runtime-context contribution (live parents only). */
-function rootIdentitySync(ctx: Context, agent: ToolExecLike['agent']): RootIdentity | undefined {
-  const current = agent?.session
+function rootIdentitySync(ctx: Context, session: SessionLike | undefined): RootIdentity | undefined {
+  const current = session
   const header = current?.header
   const currentId = typeof current?.id === 'string' ? current.id : typeof header?.id === 'string' ? header.id : ''
   if (currentId.length === 0 || header === undefined) return undefined
@@ -337,13 +405,18 @@ function rootIdentitySync(ctx: Context, agent: ToolExecLike['agent']): RootIdent
     rootHeader = next
     parent = typeof next.parentSession === 'string' && next.parentSession.length > 0 ? next.parentSession : undefined
   }
+  const isChild = classifySessionAuthority(header).kind !== 'root'
+  const rootCwd = rootHeader?.cwd ?? header.cwd ?? ''
+  const project = projectIdentity(ctx, rootCwd, rootId)
   return {
     rootId,
-    rootCwd: rootHeader?.cwd ?? header.cwd ?? '',
+    rootCwd,
+    projectId: project.projectId,
+    projectPath: project.projectPath,
     currentId,
     currentHeader: header,
-    isChild: classifySessionAuthority(header).kind !== 'root',
-    author: `root:${currentId}`,
+    isChild,
+    author: isChild ? `subagent:${currentId}` : `root:${currentId}`,
   }
 }
 
@@ -427,9 +500,16 @@ interface CurrentBoard {
 function currentBoard(document: Record<string, unknown> | undefined, identity: RootIdentity): CurrentBoard {
   const settings = boardBudgetSettings(document)
   const store = normalizeBoardStore(document?.[BOARD_KEY])
-  const record = readBoardRecord(store, identity.rootId)
+  const record = readBoardRecord(store, identity.projectId)
   if (record !== undefined) {
     return { store, text: record.text, version: record.version, migrated: false, settings }
+  }
+  // Migrate a pre-project store keyed by root session id on first read. The
+  // write path then persists it under the project id, so a NEW orchestrator
+  // session in the same project inherits the same board.
+  const rootRecord = identity.rootId === identity.projectId ? undefined : readBoardRecord(store, identity.rootId)
+  if (rootRecord !== undefined) {
+    return { store, text: rootRecord.text, version: rootRecord.version, migrated: true, settings }
   }
   const legacy = normalizeStore(document?.[LEGACY_KEY])
   const migration = migrateLegacyWhiteboard(legacy, rootFacts(identity))
@@ -439,17 +519,21 @@ function currentBoard(document: Record<string, unknown> | undefined, identity: R
 /**
  * The effective input window from the live token meter, when it can answer.
  */
-function contextWindowFor(ctx: Context, exec: ToolExecLike | undefined): number | undefined {
+function contextWindowForSession(ctx: Context, session: unknown): number | undefined {
   const meter = ctx.get('tokenMeter') as
     | { contextPressure?: (session: unknown) => { contextWindow?: number } | undefined }
     | undefined
   try {
-    const pressure = meter?.contextPressure?.(exec?.agent?.session)
+    const pressure = meter?.contextPressure?.(session)
     if (typeof pressure?.contextWindow === 'number' && pressure.contextWindow > 0) return pressure.contextWindow
   } catch {
     // A meter failure falls through to the conservative fallback.
   }
   return undefined
+}
+
+function contextWindowFor(ctx: Context, exec: ToolExecLike | undefined): number | undefined {
+  return contextWindowForSession(ctx, exec?.agent?.session)
 }
 
 /** Resolve the effective budget for one call. */
@@ -600,7 +684,8 @@ async function commitBoard(
       }
     }
     const now = Date.now()
-    const nextStore = writeBoardRecord(current.store, identity.rootId, applied.text, identity.author, now)
+    const nextStore = writeBoardRecord(current.store, identity.projectId, applied.text, identity.author, now, current.version)
+    if (identity.rootId !== identity.projectId) delete nextStore.boards[identity.rootId]
     try {
       await settings.mutate(ORCH_NS, [{ op: 'set', path: [BOARD_KEY], value: nextStore }], strict.revision)
     } catch (error) {
@@ -608,11 +693,11 @@ async function commitBoard(
       if ((error as { code?: string })?.code === 'SETTINGS_CONFLICT' && attempt < 2) continue
       return { ok: false, value: { ok: false, reason: 'refused', message: `board write failed: ${errorText(error)}` } }
     }
-    const record = readBoardRecord(nextStore, identity.rootId)
+    const record = readBoardRecord(nextStore, identity.projectId)
     if (record !== undefined) {
       appendBoardVersion(ctx, exec, identity.rootId, {
-        id: `${identity.rootId}:${record.version}`,
-        projectId: identity.rootCwd,
+        id: `${identity.projectId}:${record.version}`,
+        projectId: identity.projectId,
         sessionId: identity.rootId,
         version: record.version,
         text: record.text,
@@ -911,10 +996,92 @@ function legacyEntriesToWrite(entries: readonly unknown[], currentText: string):
   return { text: `${currentText}${separator}${lines.join('\n')}\n` }
 }
 
+/** The newest Keeper block (v2) or legacy checkpoint text for one live root. */
+function latestKeeperText(session: SessionLike | undefined): string | undefined {
+  if (session?.eventAt === undefined || typeof session.seq !== 'number') return undefined
+  let keeperBlock: string | undefined
+  let checkpoint: string | undefined
+  try {
+    for (let seq = 0; seq < session.seq; seq += 1) {
+      const event = session.eventAt(seq)
+      if (event === undefined) continue
+      const data = event.data as { version?: { body?: unknown }; text?: unknown } | undefined
+      if (event.type === 'context/keeper-block') {
+        if (typeof data?.version?.body === 'string' && data.version.body.trim().length > 0) keeperBlock = data.version.body
+      } else if (event.type === 'state/checkpoint') {
+        if (typeof data?.text === 'string' && data.text.trim().length > 0) checkpoint = data.text
+      }
+    }
+  } catch {
+    return undefined
+  }
+  return keeperBlock ?? checkpoint
+}
+
+/** Effective `context.subagents.*` briefing knobs. */
+function briefingSettings(document: Record<string, unknown> | undefined): BriefingSettings {
+  const context = isObjectRecord(document?.context) ? document.context : undefined
+  const subagents = isObjectRecord(context?.subagents) ? context.subagents : {}
+  const tokens = subagents.briefingTokens
+  const roles = Array.isArray(subagents.briefingRoles)
+    ? subagents.briefingRoles.filter((role): role is string => typeof role === 'string' && role.length > 0)
+    : undefined
+  return {
+    enabled: subagents.briefing !== false,
+    ...typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0 ? { tokens: Math.floor(tokens) } : {},
+    ...roles === undefined ? {} : { roles },
+    defaultForRoles: subagents.briefingDefaultForRoles !== false,
+  }
+}
+
+/** The deterministic project-briefing block a child receives at spawn. */
+function renderProjectBriefing(ctx: Context, request: { session?: SessionLike; role?: string }): string {
+  try {
+    const session = request.session
+    const identity = rootIdentitySync(ctx, session)
+    if (session === undefined || identity === undefined) return ''
+    const document = documentOf(ctx)
+    const settings = briefingSettings(document)
+    if (!briefingRoleEnabled(settings, request.role)) return ''
+    const current = currentBoard(document, identity)
+    const rootSession = (ctx.get('sessions') as SessionsLike | undefined)?.get?.(identity.rootId)
+    const keeper = latestKeeperText(rootSession)
+    const window = contextWindowForSession(ctx, session)
+    return assembleProjectBriefing(
+      { board: current.text, keeper },
+      resolveBriefingTokens(window, settings.tokens),
+    )
+  } catch {
+    return ''
+  }
+}
+
+/** Structural slice of the subagent service the briefing provider attaches to. */
+interface BriefingProviderHost {
+  setBriefingProvider?: (
+    provider: (request: { session?: SessionLike; role?: string }) => string,
+  ) => () => void
+}
+
+/**
+ * Attach the project-briefing provider to the subagent runtime. The provider is
+ * consulted from the child's own scoped system prompt, so it does not depend on
+ * runtime-context suppression and applies to every local spawn path (tool,
+ * Oracle, Council).
+ */
+function installBriefing(ctx: Context): void {
+  const host = ctx.get('subagents') as BriefingProviderHost | undefined
+  if (host?.setBriefingProvider === undefined) return
+  const dispose = host.setBriefingProvider((request) => renderProjectBriefing(ctx, request))
+  ctx.effect(() => dispose, 'enpoi-whiteboard: project briefing provider')
+}
+
 /**
  * Install the runtime-context contribution. The contribution renders the root
- * board text; the runtime-context layer is append-only (W47b) and emits a new
- * snapshot only when this text/version changes, at a step boundary.
+ * project's board text; the runtime-context layer is append-only (W47b) and
+ * emits a new snapshot only when this text/version changes, at a step boundary.
+ * Children receive the spawn briefing instead, so the root block is not
+ * duplicated in every child request.
  */
 function installInjection(ctx: Context): void {
   const systemPrompt = ctx.get('systemPrompt') as SystemPromptLike | undefined
@@ -927,8 +1094,8 @@ function installInjection(ctx: Context): void {
     order: BOARD_CONTEXT_ORDER,
     text: (assembly) => {
       try {
-        const identity = rootIdentitySync(ctx, assembly?.agent)
-        if (identity === undefined) return ''
+        const identity = rootIdentitySync(ctx, assembly?.session)
+        if (identity === undefined || identity.isChild) return ''
         const document = documentOf(ctx)
         const current = currentBoard(document, identity)
         return renderBoardInjection(current.text, current.version)
@@ -1034,6 +1201,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   }
   registerTools(ctx, resolved)
   installInjection(ctx)
+  installBriefing(ctx)
   // Host-plane Remote mirror of the read tool for outside owner clients.
   if (ctx.get('typert') !== undefined) {
     void import('./remote.js').then((remote) => {
@@ -1050,5 +1218,5 @@ export function apply(ctx: Context, config: Config = {}): void {
       ctx.logger?.warn?.(`enpoi-whiteboard: remote module failed to load: ${String(error)}`)
     })
   }
-  process.stderr.write('[enpoi-whiteboard] mounted (free-form Markdown board per root session tree; runtime-context seam)\n')
+  process.stderr.write('[enpoi-whiteboard] mounted (project briefing board + spawn briefing for local children)\n')
 }

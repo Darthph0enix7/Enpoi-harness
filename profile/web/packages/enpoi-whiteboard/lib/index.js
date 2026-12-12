@@ -110,6 +110,7 @@ var init_remote = __esm({
 });
 
 // src/index.ts
+import { realpathSync } from "node:fs";
 import Schema from "@deepseek-ai/schemastery";
 import { readOrchestrationDocument } from "dsh-enpoi-contracts";
 import { resolveBudget, resolveContextSettings } from "@deepseek-ai/dsh-context-engine";
@@ -345,10 +346,12 @@ function normalizeBoardStore(raw) {
 function readBoardRecord(store, rootSessionId) {
   return Object.hasOwn(store.boards, rootSessionId) ? store.boards[rootSessionId] : void 0;
 }
-function writeBoardRecord(store, rootSessionId, text, author, now) {
+function writeBoardRecord(store, rootSessionId, text, author, now, baseVersion) {
   const current = readBoardRecord(store, rootSessionId);
   const record = {
-    version: (current?.version ?? 0) + 1,
+    // `baseVersion` carries a migrated pre-project root board's version, so a
+    // read-then-write across the migration neither resets nor skips a version.
+    version: (baseVersion ?? current?.version ?? 0) + 1,
     text,
     updatedAt: now,
     ...author === void 0 ? {} : { author }
@@ -401,8 +404,12 @@ function applyBoardEdit(text, oldText, newText) {
 }
 function legacyLayers(store, facts) {
   const layers = [{ scope: "global", entries: store.docs.global?.entries ?? [] }];
-  if (facts.projectId !== void 0) {
-    layers.push({ scope: "project", entries: store.docs.projects[facts.projectId]?.entries ?? [] });
+  const projectKeys = [facts.projectId, facts.projectPath].filter((key) => typeof key === "string" && key.length > 0);
+  const seenProject = /* @__PURE__ */ new Set();
+  for (const key of projectKeys) {
+    if (seenProject.has(key)) continue;
+    seenProject.add(key);
+    layers.push({ scope: "project", entries: store.docs.projects[key]?.entries ?? [] });
   }
   if (facts.parentSessionId !== void 0 && facts.parentSessionId !== facts.sessionId) {
     layers.push({ scope: "session", entries: store.docs.sessions[facts.parentSessionId]?.entries ?? [] });
@@ -424,6 +431,8 @@ function migrateLegacyWhiteboard(store, facts) {
     const target = layer.scope === "session" ? sessionEntries : projectEntries;
     for (const entry of layer.entries) target.push({ scope: layer.scope, entry });
   }
+  projectEntries.sort((a, b) => Number(b.entry.pinned) - Number(a.entry.pinned));
+  sessionEntries.sort((a, b) => Number(b.entry.pinned) - Number(a.entry.pinned));
   const parts = ["# Board"];
   if (projectEntries.length > 0) {
     parts.push("<!-- migration: project/global entries below are flagged for later ledger import -->");
@@ -511,6 +520,70 @@ function classifySessionAuthority(header) {
   return { kind: "root" };
 }
 
+// src/briefing.ts
+var BRIEFING_HEADER = "## Project briefing";
+var DEFAULT_BRIEFING_MAX_TOKENS = 6e3;
+var DEFAULT_BRIEFING_WINDOW_RATIO = 0.05;
+var DEFAULT_BRIEFING_MIN_TOKENS = 600;
+var CHARS_PER_TOKEN2 = 4;
+function estimateBriefingTokens(text) {
+  return text.length === 0 ? 0 : Math.ceil(text.length / CHARS_PER_TOKEN2);
+}
+function resolveBriefingTokens(window, override) {
+  if (typeof override === "number" && Number.isFinite(override) && override > 0) {
+    return Math.floor(override);
+  }
+  if (typeof window === "number" && Number.isFinite(window) && window > 0) {
+    return Math.max(DEFAULT_BRIEFING_MIN_TOKENS, Math.min(DEFAULT_BRIEFING_MAX_TOKENS, Math.floor(window * DEFAULT_BRIEFING_WINDOW_RATIO)));
+  }
+  return DEFAULT_BRIEFING_MAX_TOKENS;
+}
+function briefingRoleEnabled(settings, role) {
+  if (!settings.enabled) return false;
+  if (settings.roles === void 0) return true;
+  if (role === void 0) return settings.defaultForRoles;
+  return settings.roles.includes(role);
+}
+function truncateBriefing(text, maxTokens) {
+  if (estimateBriefingTokens(text) <= maxTokens) return { text, truncated: false };
+  const lines = text.split("\n");
+  const isHeading = (line) => /^#{1,6}\s/.test(line);
+  const kept = [];
+  let used = 0;
+  const reserve = estimateBriefingTokens("\n_(briefing truncated \u2014 full board: board_read, more history: ctx_search)_");
+  for (const line of lines) {
+    const cost = estimateBriefingTokens(line) + 1;
+    if (isHeading(line) || used + cost + reserve <= maxTokens) {
+      kept.push(line);
+      used += cost;
+    }
+  }
+  for (const heading of lines.filter(isHeading)) {
+    if (!kept.includes(heading)) {
+      kept.push(heading);
+      used += estimateBriefingTokens(heading) + 1;
+    }
+  }
+  const marker = "\n_(briefing truncated \u2014 full board: board_read, more history: ctx_search)_";
+  const out = `${kept.join("\n").trimEnd()}${marker}`;
+  return { text: out, truncated: true };
+}
+function assembleProjectBriefing(parts, maxTokens) {
+  const board = parts.board?.trim() ?? "";
+  const keeper = parts.keeper?.trim() ?? "";
+  if (board.length === 0 && keeper.length === 0) return "";
+  const sections = [BRIEFING_HEADER];
+  if (board.length > 0) {
+    sections.push("", board);
+  }
+  if (keeper.length > 0) {
+    sections.push("", "## Current state", "", keeper);
+  }
+  sections.push("", "Search more with ctx_search; read the full board with board_read.");
+  const assembled = sections.join("\n");
+  return truncateBriefing(assembled, maxTokens).text;
+}
+
 // src/index.ts
 var name = "enpoi-whiteboard";
 var inject = ["tools"];
@@ -562,7 +635,30 @@ function safeMessage(message) {
   return boundText(escapeControls(String(message)), 600);
 }
 function rootFacts(identity) {
-  return { sessionId: identity.rootId, projectId: identity.rootCwd };
+  return {
+    sessionId: identity.rootId,
+    projectId: identity.projectId,
+    ...identity.projectPath === void 0 ? {} : { projectPath: identity.projectPath }
+  };
+}
+function projectIdentity(ctx, cwd, fallbackSessionId) {
+  const path = typeof cwd === "string" && cwd.length > 0 ? cwd : void 0;
+  if (path !== void 0) {
+    let canonical;
+    try {
+      canonical = realpathSync(path);
+    } catch {
+      canonical = void 0;
+    }
+    const registry = ctx.get("workspaceRegistry");
+    for (const workspace of registry?.list?.() ?? []) {
+      if (typeof workspace.id !== "string" || typeof workspace.path !== "string") continue;
+      if (workspace.path === path || workspace.path === canonical) {
+        return { projectId: workspace.id, projectPath: workspace.path };
+      }
+    }
+  }
+  return { projectId: `session-${fallbackSessionId}`, projectPath: path };
 }
 async function headerOf(ctx, id) {
   const sessions = ctx.get("sessions");
@@ -601,17 +697,21 @@ async function rootIdentity(ctx, exec) {
   }
   const authority = classifySessionAuthority(header);
   const isChild = authority.kind !== "root";
+  const rootCwd = rootHeader?.cwd ?? header.cwd ?? "";
+  const project = projectIdentity(ctx, rootCwd, rootId);
   return {
     rootId,
-    rootCwd: rootHeader?.cwd ?? header.cwd ?? "",
+    rootCwd,
+    projectId: project.projectId,
+    projectPath: project.projectPath,
     currentId,
     currentHeader: header,
     isChild,
     author: isChild ? `subagent:${currentId}` : `root:${currentId}`
   };
 }
-function rootIdentitySync(ctx, agent) {
-  const current = agent?.session;
+function rootIdentitySync(ctx, session) {
+  const current = session;
   const header = current?.header;
   const currentId = typeof current?.id === "string" ? current.id : typeof header?.id === "string" ? header.id : "";
   if (currentId.length === 0 || header === void 0) return void 0;
@@ -632,13 +732,18 @@ function rootIdentitySync(ctx, agent) {
     rootHeader = next;
     parent = typeof next.parentSession === "string" && next.parentSession.length > 0 ? next.parentSession : void 0;
   }
+  const isChild = classifySessionAuthority(header).kind !== "root";
+  const rootCwd = rootHeader?.cwd ?? header.cwd ?? "";
+  const project = projectIdentity(ctx, rootCwd, rootId);
   return {
     rootId,
-    rootCwd: rootHeader?.cwd ?? header.cwd ?? "",
+    rootCwd,
+    projectId: project.projectId,
+    projectPath: project.projectPath,
     currentId,
     currentHeader: header,
-    isChild: classifySessionAuthority(header).kind !== "root",
-    author: `root:${currentId}`
+    isChild,
+    author: isChild ? `subagent:${currentId}` : `root:${currentId}`
   };
 }
 function strictDocument(settings) {
@@ -699,22 +804,29 @@ function documentOf(ctx) {
 function currentBoard(document, identity) {
   const settings = boardBudgetSettings(document);
   const store = normalizeBoardStore(document?.[BOARD_KEY]);
-  const record = readBoardRecord(store, identity.rootId);
+  const record = readBoardRecord(store, identity.projectId);
   if (record !== void 0) {
     return { store, text: record.text, version: record.version, migrated: false, settings };
+  }
+  const rootRecord = identity.rootId === identity.projectId ? void 0 : readBoardRecord(store, identity.rootId);
+  if (rootRecord !== void 0) {
+    return { store, text: rootRecord.text, version: rootRecord.version, migrated: true, settings };
   }
   const legacy = normalizeStore(document?.[LEGACY_KEY]);
   const migration = migrateLegacyWhiteboard(legacy, rootFacts(identity));
   return { store, text: migration.text, version: 0, migrated: migration.text.length > 0, settings };
 }
-function contextWindowFor(ctx, exec) {
+function contextWindowForSession(ctx, session) {
   const meter = ctx.get("tokenMeter");
   try {
-    const pressure = meter?.contextPressure?.(exec?.agent?.session);
+    const pressure = meter?.contextPressure?.(session);
     if (typeof pressure?.contextWindow === "number" && pressure.contextWindow > 0) return pressure.contextWindow;
   } catch {
   }
   return void 0;
+}
+function contextWindowFor(ctx, exec) {
+  return contextWindowForSession(ctx, exec?.agent?.session);
 }
 function budgetFor(ctx, exec, identity, config, document, settings) {
   void identity;
@@ -814,7 +926,8 @@ async function commitBoard(ctx, config, identity, exec, args) {
       };
     }
     const now = Date.now();
-    const nextStore = writeBoardRecord(current.store, identity.rootId, applied.text, identity.author, now);
+    const nextStore = writeBoardRecord(current.store, identity.projectId, applied.text, identity.author, now, current.version);
+    if (identity.rootId !== identity.projectId) delete nextStore.boards[identity.rootId];
     try {
       await settings.mutate(ORCH_NS, [{ op: "set", path: [BOARD_KEY], value: nextStore }], strict.revision);
     } catch (error) {
@@ -822,11 +935,11 @@ async function commitBoard(ctx, config, identity, exec, args) {
       if (error?.code === "SETTINGS_CONFLICT" && attempt < 2) continue;
       return { ok: false, value: { ok: false, reason: "refused", message: `board write failed: ${errorText(error)}` } };
     }
-    const record = readBoardRecord(nextStore, identity.rootId);
+    const record = readBoardRecord(nextStore, identity.projectId);
     if (record !== void 0) {
       appendBoardVersion(ctx, exec, identity.rootId, {
-        id: `${identity.rootId}:${record.version}`,
-        projectId: identity.rootCwd,
+        id: `${identity.projectId}:${record.version}`,
+        projectId: identity.projectId,
         sessionId: identity.rootId,
         version: record.version,
         text: record.text,
@@ -1089,6 +1202,64 @@ function legacyEntriesToWrite(entries, currentText) {
   return { text: `${currentText}${separator}${lines.join("\n")}
 ` };
 }
+function latestKeeperText(session) {
+  if (session?.eventAt === void 0 || typeof session.seq !== "number") return void 0;
+  let keeperBlock;
+  let checkpoint;
+  try {
+    for (let seq = 0; seq < session.seq; seq += 1) {
+      const event = session.eventAt(seq);
+      if (event === void 0) continue;
+      const data = event.data;
+      if (event.type === "context/keeper-block") {
+        if (typeof data?.version?.body === "string" && data.version.body.trim().length > 0) keeperBlock = data.version.body;
+      } else if (event.type === "state/checkpoint") {
+        if (typeof data?.text === "string" && data.text.trim().length > 0) checkpoint = data.text;
+      }
+    }
+  } catch {
+    return void 0;
+  }
+  return keeperBlock ?? checkpoint;
+}
+function briefingSettings(document) {
+  const context = isObjectRecord(document?.context) ? document.context : void 0;
+  const subagents = isObjectRecord(context?.subagents) ? context.subagents : {};
+  const tokens = subagents.briefingTokens;
+  const roles = Array.isArray(subagents.briefingRoles) ? subagents.briefingRoles.filter((role) => typeof role === "string" && role.length > 0) : void 0;
+  return {
+    enabled: subagents.briefing !== false,
+    ...typeof tokens === "number" && Number.isFinite(tokens) && tokens > 0 ? { tokens: Math.floor(tokens) } : {},
+    ...roles === void 0 ? {} : { roles },
+    defaultForRoles: subagents.briefingDefaultForRoles !== false
+  };
+}
+function renderProjectBriefing(ctx, request) {
+  try {
+    const session = request.session;
+    const identity = rootIdentitySync(ctx, session);
+    if (session === void 0 || identity === void 0) return "";
+    const document = documentOf(ctx);
+    const settings = briefingSettings(document);
+    if (!briefingRoleEnabled(settings, request.role)) return "";
+    const current = currentBoard(document, identity);
+    const rootSession = ctx.get("sessions")?.get?.(identity.rootId);
+    const keeper = latestKeeperText(rootSession);
+    const window = contextWindowForSession(ctx, session);
+    return assembleProjectBriefing(
+      { board: current.text, keeper },
+      resolveBriefingTokens(window, settings.tokens)
+    );
+  } catch {
+    return "";
+  }
+}
+function installBriefing(ctx) {
+  const host = ctx.get("subagents");
+  if (host?.setBriefingProvider === void 0) return;
+  const dispose = host.setBriefingProvider((request) => renderProjectBriefing(ctx, request));
+  ctx.effect(() => dispose, "enpoi-whiteboard: project briefing provider");
+}
 function installInjection(ctx) {
   const systemPrompt = ctx.get("systemPrompt");
   if (systemPrompt?.context === void 0) {
@@ -1100,8 +1271,8 @@ function installInjection(ctx) {
     order: BOARD_CONTEXT_ORDER,
     text: (assembly) => {
       try {
-        const identity = rootIdentitySync(ctx, assembly?.agent);
-        if (identity === void 0) return "";
+        const identity = rootIdentitySync(ctx, assembly?.session);
+        if (identity === void 0 || identity.isChild) return "";
         const document = documentOf(ctx);
         const current = currentBoard(document, identity);
         return renderBoardInjection(current.text, current.version);
@@ -1172,6 +1343,7 @@ function apply(ctx, config = {}) {
   };
   registerTools(ctx, resolved);
   installInjection(ctx);
+  installBriefing(ctx);
   if (ctx.get("typert") !== void 0) {
     void Promise.resolve().then(() => (init_remote(), remote_exports)).then((remote) => {
       try {
@@ -1187,7 +1359,7 @@ function apply(ctx, config = {}) {
       ctx.logger?.warn?.(`enpoi-whiteboard: remote module failed to load: ${String(error)}`);
     });
   }
-  process.stderr.write("[enpoi-whiteboard] mounted (free-form Markdown board per root session tree; runtime-context seam)\n");
+  process.stderr.write("[enpoi-whiteboard] mounted (project briefing board + spawn briefing for local children)\n");
 }
 export {
   Config,

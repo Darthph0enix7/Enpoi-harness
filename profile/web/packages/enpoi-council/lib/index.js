@@ -319,6 +319,7 @@ async function startSeatFiber(ctx, parent, opts, signal) {
     delivery: "caller",
     prompt: [{ type: "text", text: opts.initialPrompt }],
     parent,
+    role: opts.seatId,
     persona: opts.persona,
     toolFilter: denyTools.length > 0 ? { deny: denyTools } : void 0,
     ...personaModel !== void 0 ? {

@@ -179,6 +179,13 @@ export interface ChildComposition {
   readonly persona?: string | undefined
   /** Historical descriptor tool restriction reapplied only during cold resume. */
   readonly toolFilter?: ToolRestriction | undefined
+  /** Trusted spawn role for role-scoped host policy (project briefing). */
+  readonly role?: string | undefined
+}
+
+/** Structural slice of the subagent service the child briefing seam uses. */
+interface ChildBriefingHost {
+  briefingFor?: (request: { session: unknown; role?: string }) => string
 }
 
 /**
@@ -258,6 +265,27 @@ function applyChildOverrides(childCtx: Context, composition: ChildComposition): 
     text: SUBAGENT_DELEGATION_CONTEXT
       + (hasWhiteboardTool(childCtx) ? ` ${SUBAGENT_WHITEBOARD_GUIDANCE}` : ''),
   })
+  // The project board is the durable briefing an orchestrator would otherwise
+  // have to repeat in every spawn. It is a normal system section (not runtime
+  // context), so `includeRuntimeContext: false` cannot drop it, and the
+  // provider fails open to an empty string when no board exists.
+  const briefingFor = (childCtx.get('subagents') as ChildBriefingHost | undefined)?.briefingFor
+  if (briefingFor !== undefined) {
+    const role = composition.role
+    childCtx.systemPrompt.section({
+      name: 'project:briefing',
+      order: 10,
+      text: (assembly) => {
+        try {
+          return assembly?.session === undefined
+            ? ''
+            : briefingFor({ session: assembly.session, ...role === undefined ? {} : { role } })
+        } catch {
+          return ''
+        }
+      },
+    })
+  }
   if (composition.persona !== undefined) {
     childCtx.systemPrompt.section({
       name: PERSONA_PREFIX_SECTION,

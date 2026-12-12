@@ -55,13 +55,15 @@ function childSession(append = vi.fn()) {
 }
 
 /** Fake ctx with settings, tools, sessions, and an optional systemPrompt seam. */
-function makeCtx(settings: object, sessions: Record<string, unknown> = {}, withPrompt = false, contextWindow?: number) {
+function makeCtx(settings: object, sessions: Record<string, unknown> = {}, withPrompt = false, contextWindow?: number, workspaceRegistry?: unknown, subagents?: unknown) {
   const definitions = new Map<string, Def>()
   let contribution: ((assembly: { agent?: unknown }) => string) | undefined
   const ctx = {
     get: (name: string) => {
       if (name === 'settings') return settings
       if (name === 'sessions') return { get: (id: string) => sessions[id] }
+      if (name === 'workspaceRegistry') return workspaceRegistry
+      if (name === 'subagents') return subagents
       if (name === 'tokenMeter') {
         return { contextPressure: () => (contextWindow === undefined ? undefined : { contextWindow }) }
       }
@@ -147,6 +149,36 @@ describe('board tools', () => {
 
     const read = await definitions.get('board_read')!.execute({}, exec)
     expect(read).toMatchObject({ ok: true, text: '# Plan\n- one', version: 1 })
+  })
+
+  it('shares one board per project so a new root session inherits it', async () => {
+    const settings = makeSettings()
+    const first = rootSession()
+    const second = { id: 'sess-root-2', header: { cwd: '/p' }, append: vi.fn() }
+    const registry = { list: () => [{ id: 'proj-1', path: '/p' }] }
+    const { ctx, definitions } = makeCtx(settings, { 'sess-root': first, 'sess-root-2': second }, false, undefined, registry)
+    applyBoard(ctx as never, {})
+    const write = await definitions.get('board_write')!.execute({ text: '# Project', baseVersion: 0 }, { agent: { session: first } })
+    expect(write).toMatchObject({ ok: true, version: 1 })
+    const read = await definitions.get('board_read')!.execute({}, { agent: { session: second } })
+    expect(read).toMatchObject({ ok: true, text: '# Project', version: 1 })
+    expect((settings.document.board as { boards: Record<string, unknown> }).boards['proj-1']).toBeDefined()
+    expect((settings.document.board as { boards: Record<string, unknown> }).boards['sess-root']).toBeUndefined()
+  })
+
+  it('migrates a pre-project root-keyed board to the project on first write', async () => {
+    const settings = makeSettings({ board: { version: 1, boards: { 'sess-root': { version: 4, text: '# Old', updatedAt: 1 } } } })
+    const root = rootSession()
+    const registry = { list: () => [{ id: 'proj-1', path: '/p' }] }
+    const { ctx, definitions } = makeCtx(settings, { 'sess-root': root }, false, undefined, registry)
+    applyBoard(ctx as never, {})
+    const read = await definitions.get('board_read')!.execute({}, { agent: { session: root } })
+    expect(read).toMatchObject({ ok: true, text: '# Old', version: 4 })
+    const write = await definitions.get('board_write')!.execute({ text: '# New', baseVersion: 4 }, { agent: { session: root } })
+    expect(write).toMatchObject({ ok: true, version: 5 })
+    const boards = (settings.document.board as { boards: Record<string, { text: string }> }).boards
+    expect(boards['proj-1']?.text).toBe('# New')
+    expect(boards['sess-root']).toBeUndefined()
   })
 
   it('edits with unique-match semantics and errors on 0 or >1 matches', async () => {
@@ -261,13 +293,44 @@ describe('board tools', () => {
     applyBoard(ctx as never)
     const text = contribution()
     expect(text).toBeDefined()
-    const agent = { session: root }
-    expect(text!({ agent })).toBe('')
+    const assembly = { session: root }
+    expect(text!(assembly)).toBe('')
     await definitions.get('board_write')!.execute({ text: '# Plan', baseVersion: 0 }, { agent: { session: root } })
-    expect(text!({ agent })).toBe('### Board (v1)\n# Plan')
+    expect(text!(assembly)).toBe('### Board (v1)\n# Plan')
     const identical = await definitions.get('board_write')!.execute({ text: '# Plan', baseVersion: 1 }, { agent: { session: root } })
     expect(identical).toMatchObject({ ok: true, changed: false, op: 'unchanged', version: 1 })
-    expect(text!({ agent })).toBe('### Board (v1)\n# Plan')
+    expect(text!(assembly)).toBe('### Board (v1)\n# Plan')
+  })
+
+  it('registers a project briefing provider with board + keeper + pointers', async () => {
+    let provider: ((request: { session?: unknown; role?: string }) => string) | undefined
+    const subagents = { setBriefingProvider: (fn: typeof provider) => { provider = fn; return () => { provider = undefined } } }
+    const settings = makeSettings({
+      board: { version: 1, boards: { 'proj-1': { version: 2, text: '# Briefing\nVision: one hub', updatedAt: 1 } } },
+    })
+    const root = {
+      id: 'sess-root',
+      header: { cwd: '/p' },
+      append: vi.fn(),
+      seq: 2,
+      eventAt: (seq: number) => seq === 0 ? { type: 'state/checkpoint', data: { text: 'Goal: ship' } } : undefined,
+    }
+    const registry = { list: () => [{ id: 'proj-1', path: '/p' }] }
+    const { ctx } = makeCtx(settings, { 'sess-root': root }, false, 64_000, registry, subagents)
+    applyBoard(ctx as never, {})
+    expect(provider).toBeDefined()
+    const text = provider!({ session: root, role: 'explorer' })
+    expect(text).toContain('## Project briefing')
+    expect(text).toContain('Vision: one hub')
+    expect(text).toContain('Goal: ship')
+    expect(text).toContain('ctx_search')
+    // role gate
+    settings.document = { ...settings.document, context: { subagents: { briefingRoles: ['fixer'] } } }
+    expect(provider!({ session: root, role: 'explorer' })).toBe('')
+    expect(provider!({ session: root, role: 'fixer' })).toContain('Vision: one hub')
+    // off switch
+    settings.document = { ...settings.document, context: { subagents: { briefing: false } } }
+    expect(provider!({ session: root, role: 'fixer' })).toBe('')
   })
 
   it('keeps the deprecated aliases working over the text', async () => {
@@ -306,6 +369,8 @@ describe('free-form board readers and budget', () => {
     const identity = {
       rootId: 'root',
       rootCwd: '/p',
+      projectId: 'session-root',
+      projectPath: '/p',
       currentId: 'root',
       currentHeader: { cwd: '/p' },
       isChild: false,

@@ -186,6 +186,12 @@ export interface SubagentStartRequest {
   readonly agentPreset?: string
   /** Optional short display label persisted with a session-backed child. */
   readonly label?: string
+  /**
+   * Optional trusted role id (fixer, explorer, oracle, …) for spawn-time
+   * policy that is role-scoped, such as the project briefing. Display labels
+   * are human prose and never substitute for it.
+   */
+  readonly role?: string
   /** Initial task; local continuable children record it as a message from the parent agent. */
   readonly prompt: ContentBlock[]
   /**
@@ -405,3 +411,18 @@ export interface SubagentProvider {
    */
   prepareContinuable?(request: ContinuableCreateRequest): Promise<ContinuableCreateSpec>
 }
+
+/** One child's spawn-time briefing request (profile-owned content, core-owned seam). */
+export interface SubagentBriefingRequest {
+  /** The child session whose first request will receive the briefing. */
+  readonly session: unknown
+  /** Trusted spawn role id, when the caller named one. */
+  readonly role?: string
+}
+
+/**
+ * Render a deterministic briefing block for one child. Returning an empty
+ * string contributes nothing. The provider must be synchronous: it runs inside
+ * the child's system-prompt assembly.
+ */
+export type SubagentBriefingProvider = (request: SubagentBriefingRequest) => string

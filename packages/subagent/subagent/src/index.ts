@@ -56,6 +56,8 @@ import type {
   SubagentCapacity,
   SubagentActivation,
   SubagentActivationSpec,
+  SubagentBriefingProvider,
+  SubagentBriefingRequest,
   SubagentInterruptAuthority,
   SubagentMemberNames,
   SubagentProvider,
@@ -286,6 +288,7 @@ export class SubagentRuntime extends TypertRemoteService {
   static inject = ['workingDirectory', 'sessionProjections']
   private providers = new Map<string, SubagentProvider>()
   private manager: SubagentManager | undefined
+  private briefingProvider: SubagentBriefingProvider | undefined
   /**
    * The contained lifecycle-edge publisher. Built here because scoped dispatch
    * keys its carrier by this exact service instance, whose own context filter
@@ -296,6 +299,33 @@ export class SubagentRuntime extends TypertRemoteService {
   constructor(ctx: Context, private config: Config) {
     super(ctx, 'subagents')
     this.emitLifecycle = createLifecycleEmitter(this.ctx, parent => scopeTarget(this, parent))
+  }
+
+  /**
+   * Register the deterministic child-briefing renderer. The profile board
+   * plugin owns the content; the subagent service owns the seam so every local
+   * spawn path (tool, Oracle, Council) is covered. Last registration wins.
+   * @param provider - synchronous renderer for one child.
+   * @returns a disposer that clears only this registration.
+   */
+  setBriefingProvider(provider: SubagentBriefingProvider): () => void {
+    this.briefingProvider = provider
+    return () => {
+      if (this.briefingProvider === provider) this.briefingProvider = undefined
+    }
+  }
+
+  /**
+   * Render the child briefing through the registered provider (fail-open).
+   * @param request - child session and trusted role.
+   * @returns the briefing text, or an empty string when no provider is set.
+   */
+  briefingFor(request: SubagentBriefingRequest): string {
+    try {
+      return this.briefingProvider?.(request) ?? ''
+    } catch {
+      return ''
+    }
   }
 
   protected async [Service.init](): Promise<void> {

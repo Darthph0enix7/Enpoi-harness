@@ -535,6 +535,22 @@ Named provider registry with managed activations, durable discovery, and local c
 
 ```ts cordis-catalog
 /**
+ * Register the deterministic child-briefing renderer. The profile board
+ * plugin owns the content; the subagent service owns the seam so every local
+ * spawn path (tool, Oracle, Council) is covered. Last registration wins.
+ * @param provider - synchronous renderer for one child.
+ * @returns a disposer that clears only this registration.
+ */
+setBriefingProvider(provider: SubagentBriefingProvider): () => void
+
+/**
+ * Render the child briefing through the registered provider (fail-open).
+ * @param request - child session and trusted role.
+ * @returns the briefing text, or an empty string when no provider is set.
+ */
+briefingFor(request: SubagentBriefingRequest): string
+
+/**
  * Resolve a delegation tool's depth policy against the current user setting.
  * @param configured - Explicit tool limit, or provider-managed for external delegation.
  * @returns The numeric limit, or undefined when the provider owns depth enforcement.

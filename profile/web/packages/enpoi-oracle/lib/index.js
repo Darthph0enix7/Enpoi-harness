@@ -1051,6 +1051,7 @@ QUESTION: ${question}
 
 Produce the FACT SHEET now.` }],
           parent: requester,
+          role: retrievedBy,
           persona: EVIDENCE_RESEARCH_PERSONA,
           toolFilter: {
             deny: [.../* @__PURE__ */ new Set([
@@ -1223,6 +1224,7 @@ async function consult(parent, args, signal, deadline, bounds, children, ctx, no
       delivery: "caller",
       prompt: content,
       parent,
+      role: "oracle",
       persona: ORACLE_PERSONA,
       toolFilter: {
         deny: [.../* @__PURE__ */ new Set([

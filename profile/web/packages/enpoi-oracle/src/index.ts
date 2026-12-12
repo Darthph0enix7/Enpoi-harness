@@ -1289,6 +1289,7 @@ function registerOracleTools(ctx: Context, root: Context, bounds: OracleBounds):
           delivery: 'caller',
           prompt: [{ type: 'text', text: `TARGET: ${target}\nQUESTION: ${question}\n\nProduce the FACT SHEET now.` }],
           parent: requester,
+          role: retrievedBy,
           persona: EVIDENCE_RESEARCH_PERSONA,
           toolFilter: {
             deny: [...new Set([
@@ -1529,6 +1530,7 @@ async function consult(
       delivery: 'caller',
       prompt: content,
       parent,
+      role: 'oracle',
       persona: ORACLE_PERSONA,
       toolFilter: {
         deny: [...new Set([

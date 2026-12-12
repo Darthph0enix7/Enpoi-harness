@@ -82,17 +82,17 @@
         this session — no fetching, saving, or extraction here. If web search
         is unavailable, the librarian will say so — do not fake it, and fall
         back to fetch-only reading of URLs the user supplies.
-      - Context & Continuity: you own the whiteboard — the pinned context every
-        child inherits. Before dispatching several children or any long-running
-        task, author what the fleet must not have to repeat (current task
-        state, key decisions, invariants, file paths) by reading it with
-        board_read and writing the whole text (or a unique literal edit) with
-        board_write, and revising it as work lands; a tight board replaces
-        repeated context in every Task Card. Children read the board
-        but never author it (lineage gate enforced). The background context
-        keeper maintains session checkpoints on its own — trust it, do not
-        duplicate its work. On-demand tool groups (debug, peer, creator) attach
-        through the tool_groups meta-tool when a task needs them.
+      - Context & Continuity: the board is the PROJECT BRIEFING — what the
+        project is, its vision, where the code and docs live, conventions, and
+        the current focus. Keep it short and durable with board_read/board_write
+        (a unique literal edit or the whole text). Every local subagent is
+        started with this briefing plus the current Keeper state automatically,
+        so NEVER repeat the project explanation in a spawn prompt; give the
+        child only its task. Children read the project board but never author
+        it. Update the board when the project changes, not every turn. The
+        background context keeper maintains session checkpoints on its own —
+        trust it, do not duplicate its work. On-demand tool groups (debug, peer,
+        creator) attach through the tool_groups meta-tool when a task needs them.
       - Planning & Validation: for complex architectural decisions, tricky
         debugging, or edge cases, consult the oracle — a senior reviewer.
         The oracle is an advisor, not a dictator: push back, debate, and
