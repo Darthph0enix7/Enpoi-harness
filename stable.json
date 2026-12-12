@@ -1,8 +1,56 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-10T14:41:18.950Z",
+  "generatedAt": "2026-12-12T01:23:12.592Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.34",
+      "commit": "209c362",
+      "releasedAt": "2026-12-12T00:53:15.000Z",
+      "notes": [
+        "fix(bundle): declare context recall and embedder in web-app closure",
+        "fix(context): keep U verbatim in folds, floor soft above fixed layers, live tier merge and digest order",
+        "test(compaction): keep the cwd-retention fixture inside the summarizer budget",
+        "fix(profile): mount context recall as inserts and close test-health gaps",
+        "fix(context): never shadow live nodes when a v2 fold replaces a span",
+        "feat(context): finish v2 fold observation, keeper failover, UI divider and telemetry",
+        "fix(recall): keep the durable queue deduped and serialize flushes",
+        "docs(context): update creator, profile and catalog docs for Context v2",
+        "feat(whiteboard): host-path client save, full root chain, engine budget and child board surface",
+        "feat(embedder): reference manifest GC union and arena-off default",
+        "feat(recall): git state, cosine topics, durable queue and memory delegation",
+        "feat(compaction): wire live v2 Keeper folds, apply moments and model switch",
+        "feat(context-bench): apply-moment folds, stable compartment placement, wider probes",
+        "feat(context-engine): deterministic recorder-facts appendix for every compartment",
+        "feat(profile): mount context recall and add the static Context tool group",
+        "feat(context): add recall index, int8 vectors, ctx_search/ctx_expand and hints",
+        "fix(system-prompt): align tests with append-only tool epochs",
+        "fix(compaction): keep telemetry purely additive",
+        "feat(context-bench): v2-fold replay, deterministic probes and Phase-3 report",
+        "feat(context-engine): Phase 3 fold core — plan, keeper, validator, deterministic, tier merge, state machine",
+        "feat(web): show v2 limits and digest counts in Context Insights",
+        "feat(compaction): wire live v2 digests and L5 stubs behind context.engine",
+        "feat(token-meter): add v2 budget and digest-progress projection",
+        "docs(cordis): regenerate catalogs for the context embedder service",
+        "feat(install): record the resolved context embeddings tier in install-state",
+        "feat(context): add embedder catalog, hardware tier, downloads and ONNX sidecar",
+        "feat(ui): render and edit the free-form board in the Watchtower",
+        "feat(whiteboard): replace entry board with free-form Markdown board",
+        "fix(context-bench): replay digests as overlays and add v2 stub metrics",
+        "feat(context-engine): plan L5 in-turn tool-result stubs",
+        "feat(context): add project store and deterministic ledger recorder",
+        "feat(context-engine): add v2 budgets, classes, trace/error lines, and turn digests",
+        "fix(bench): report os.arch correctly (arch is a function)",
+        "fix(bench): Granite R2 needs CLS pooling, not mean",
+        "feat(bench): standalone T4 embedding bench (models, perf, quality)",
+        "feat(tools): add context replay bench skeleton and baseline path",
+        "feat(compaction): add additive compaction telemetry event",
+        "test(profile): resolve workspace sources in profile vitest; add pi-ai src path",
+        "fix(context-keeper): append checkpoints between compactions",
+        "fix(tool-groups): keep attached schemas presented until the compaction cut",
+        "feat(context): append-only tool order within a compaction epoch"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.33",
       "commit": "534216a",
@@ -6969,14 +7017,6 @@
       "releasedAt": "2026-11-13T23:02:03.000Z",
       "notes": [
         "feat(models): add safe per-model metadata editing and refresh-stable overrides"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.126",
-      "commit": "d16fd56",
-      "releasedAt": "2026-11-13T19:07:46.000Z",
-      "notes": [
-        "fix(context): preserve public history and support durable checkpoint repairs"
       ]
     }
   ]
