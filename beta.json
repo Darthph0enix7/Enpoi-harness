@@ -1,8 +1,26 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-12T01:23:12.642Z",
+  "generatedAt": "2026-12-12T10:46:03.382Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.35",
+      "commit": "163578c",
+      "releasedAt": "2026-12-12T10:01:51.000Z",
+      "notes": [
+        "chore(catalog): regenerate tool/cordis/persistence catalogs after w48",
+        "test(compaction): drop an unused lint directive",
+        "feat(cli): add dsh context models status|fetch|remove",
+        "feat(context): resumable project backfill and safer v2 switching",
+        "feat(context-store): add backfill cursor schema and skip checkpoint on downgrade",
+        "test(compaction): prove the v2 engine switch applies on the next step",
+        "feat(tui): expose the context engine switch in Host settings",
+        "feat(context): add Settings → Context section for the v2 engine",
+        "feat(embedder): gate model loads on host pressure and lock downloads",
+        "fix(compaction): shadow v2 folds positionally and never drop operator messages",
+        "fix(context-store): open newer-schema dbs in memory instead of crashing"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.34",
       "commit": "209c362",
@@ -7009,14 +7027,6 @@
       "notes": [
         "chore(harness): regenerate catalogs, translations, profile bundles and fingerprints",
         "feat(harness): adaptive shell, bounded recovery, delegated policy truth, stable settings surface, keyless inventory"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.127",
-      "commit": "b6c25d7",
-      "releasedAt": "2026-11-13T23:02:03.000Z",
-      "notes": [
-        "feat(models): add safe per-model metadata editing and refresh-stable overrides"
       ]
     }
   ]
