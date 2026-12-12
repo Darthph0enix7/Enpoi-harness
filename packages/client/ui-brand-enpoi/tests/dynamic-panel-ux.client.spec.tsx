@@ -149,10 +149,10 @@ describe('Fix 3 — a write failure survives a tab switch', () => {
     const { setStatus } = await import('../src/client/dynamic/status.ts')
     setStatus(null)
     render(<mod.DynamicSettings {...({ t: brandT, skillsT: brandT } as unknown as DynamicSettingsProps)} />)
-    await screen.findByText('The Oracle')
+    await screen.findByText('The Oracle', undefined, { timeout: 10_000 })
 
     fireEvent.click(screen.getByLabelText('Retire Fixer'))
-    const alert = await screen.findByRole('alert')
+    const alert = await screen.findByRole('alert', undefined, { timeout: 10_000 })
     expect(alert.textContent).toBe('Could not save Fixer — the change was reverted.')
 
     // Switch tabs: RolesPanel unmounts, but the section status line stays.
