@@ -15,6 +15,7 @@ import {
 } from '@deepseek-ai/dsh-compaction-basic/src/context-v2-fold.ts'
 import { readContextSettings, resolveV2Budget } from '@deepseek-ai/dsh-compaction-basic/src/context-v2.ts'
 import {
+  createDeveloperMessage,
   createUserMessage,
   LlmAdapter,
 } from '@deepseek-ai/dsh-llm'
@@ -27,7 +28,9 @@ import type {
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
+import { assertReleasedV5Relationships } from '@deepseek-ai/dsh-session-format-v4-to-v5'
 import type { KeeperOutput } from '@deepseek-ai/dsh-context-engine'
 
 const MODEL = 'mock'
@@ -107,6 +110,7 @@ async function harness(
   duplicateRuntimeContext = false,
   minWorkingTokens = 0,
   compartments?: Record<string, unknown>,
+  injectDeveloper = false,
 ): Promise<Harness> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
@@ -135,6 +139,23 @@ async function harness(
           content: [{ type: 'text', text: '<system-reminder>live runtime context</system-reminder>' }],
           source: { kind: 'runtime-context' },
         }), { surfaceOp: 'append' })
+      }
+      // Inject one step-owned developer node inside the current step the way a
+      // provider tool-registry update does. A fold that later re-appends it at a
+      // turn boundary makes the log unloadable (W55).
+      if (injectDeveloper && input.turn === 0 && input.call === 1) {
+        const session = exec.agent?.session
+        const lastStep = session?.snapshotEvents().filter(event => event.type === 'step/start').at(-1)
+        if (session !== undefined && lastStep?.type === 'step/start') {
+          session.append('developer/message', {
+            turn: lastStep.data.turn,
+            step: lastStep.data.step,
+            message: createDeveloperMessage({
+              source: { kind: 'tool-registry' },
+              content: [],
+            }),
+          }, { surfaceOp: 'append' })
+        }
       }
       return [{ type: 'text', text: RESULT_TEXT }]
     },
@@ -180,6 +201,15 @@ function budgetOf(h: Harness) {
     provider: header.config.provider,
     model: header.config.model,
   })
+}
+
+/** Run the exact V5 relationships gate the JSONL loader applies on reopen. */
+function assertSnapshotRelationships(session: Session): void {
+  assertReleasedV5Relationships({
+    header: session.header,
+    inheritedEventCount: 0,
+    events: session.snapshotEvents(),
+  } as never, KNOWN_SESSION_EVENT_TYPES)
 }
 
 interface KeeperChunkLike {
@@ -299,6 +329,71 @@ describe('context v2 fold controller', () => {
     expect(injected).toHaveLength(1)
   })
 
+  it('emits shadowedSeqs as the live positional span when a replacement leaves the surface out of seq order (W55)', async () => {
+    const h = await harness(turnScript(4), 1_500, true)
+    await drive(h, 4)
+    const session = h.agent.session
+    // A single-node replacement takes a fresh, larger seq but stays at the old
+    // node's surface position. Every later surface node now has a smaller seq,
+    // so the surface is positionally — not numerically — ordered, exactly like
+    // the production prune/checkpoint rewrite that corrupted the live log.
+    const target = session.surface.nodes
+      .map(seq => Number(seq))
+      .find((seq) => {
+        const event = session.eventAt(seq as SessionSeq)
+        return event?.type === 'user/message' && event.data.source.kind === 'runtime-context'
+      })
+    expect(target).toBeDefined()
+    const replaced = session.eventAt(target as SessionSeq)
+    if (replaced?.type !== 'user/message') throw new Error('target is not a user message')
+    session.append('user/message', replaced.data, {
+      surfaceOp: { op: 'replace', startSeq: target as SessionSeq, endSeq: target as SessionSeq },
+      sourceEventSeqs: [target as SessionSeq],
+    })
+    const nodes = session.surface.nodes.map(seq => Number(seq))
+    expect(nodes.some((seq, index) => index > 0 && seq < (nodes[index - 1] ?? 0))).toBe(true)
+
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true })).toBe(true)
+    await controller.whenPrepared(session)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+
+    // Every summary names exactly the positional slice the loader recomputes,
+    // so the whole snapshot passes the same V5 relationships gate storage uses.
+    expect(h.events.some(event => event.type === 'compaction/summary')).toBe(true)
+    expect(() => assertSnapshotRelationships(session)).not.toThrow()
+  })
+
+  it('does not re-append a step-owned developer message outside its step (W55)', async () => {
+    const h = await harness(turnScript(4), 1_500, false, false, 0, undefined, true)
+    await drive(h, 4)
+    const session = h.agent.session
+    const developer = session.snapshotEvents().filter(event => event.type === 'developer/message')
+    expect(developer.length).toBeGreaterThan(0)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true })).toBe(true)
+    await controller.whenPrepared(session)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    // The fold shadowed the developer node but must not replay it at the closed
+    // turn boundary; the whole snapshot still passes the loader's V5 gate.
+    expect(() => assertSnapshotRelationships(session)).not.toThrow()
+    const reAppendedDeveloper = h.events.filter((event, index) => event.type === 'developer/message'
+      && index > h.events.findIndex(candidate => candidate.type === 'compaction/start'))
+    expect(reAppendedDeveloper).toHaveLength(0)
+  })
+
   it('does not duplicate a live node that is already present later in the surface', async () => {
     const h = await harness(turnScript(5), 1_500, true, true)
     await drive(h, 5)
@@ -362,6 +457,44 @@ describe('context v2 fold controller', () => {
         && event.data.source.kind === 'context-compartment'
         && JSON.stringify(event.data.source).includes('4'))
     expect(surface.length).toBeGreaterThan(0)
+  })
+
+  it('tier-merges across a positional descent without dropping the interleaved surface node (W55)', async () => {
+    const h = await harness(turnScript(2), 1_500, false, false, 0, {
+      budgetRatio: 0.00001,
+      tierMinAgeEpochs: 0,
+      tierMaxDepth: 2,
+    })
+    await drive(h, 2)
+    const session = h.agent.session
+    const appendCompartment = (of: readonly number[], body: string) => session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: `tier: deterministic\n\n${body}` }],
+      source: { kind: 'context-compartment', of: [...of] },
+    }), { surfaceOp: 'append' })
+    appendCompartment([1, 2], 'x'.repeat(4_000))
+    const middle = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'live interleaved note' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    appendCompartment([3, 4], 'y'.repeat(4_000))
+    // Replace the middle node only after the later compartment exists: the fresh
+    // seq is numerically largest while the node stays positionally between the
+    // two compartments, so a numeric sourceEventSeqs range would omit it.
+    const middleEvent = session.eventAt(middle.seq)
+    if (middleEvent?.type !== 'user/message') throw new Error('middle is not a user message')
+    session.append('user/message', middleEvent.data, {
+      surfaceOp: { op: 'replace', startSeq: middle.seq, endSeq: middle.seq },
+      sourceEventSeqs: [middle.seq],
+    })
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const settings = readContextSettings(h.ctx)
+    ;(controller as unknown as {
+      applyTierMerge: (session: unknown, payload: { soft: number }, runtime: object, settings: unknown) => void
+    }).applyTierMerge(session, { soft: 1_500 }, {}, settings)
+    const merged = h.events.filter(event => event.type === 'context/compartment'
+      && (event.data.compartment.tier === 'tier-merged' || event.data.compartment.tier === 'tier-stub'))
+    expect(merged.length).toBeGreaterThan(0)
+    expect(() => assertSnapshotRelationships(session)).not.toThrow()
   })
 
   it('applies deterministic compartments immediately at the hard limit', async () => {

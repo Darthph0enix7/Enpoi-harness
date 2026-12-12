@@ -287,6 +287,25 @@ function surfaceNodeKey(event: SessionEvent): string {
   return `${event.type}:${String(event.seq)}`
 }
 
+/**
+ * Mirror the loader's V4 span rule: the shadowed seqs must equal the positional
+ * surface slice between the boundary seqs. Guarded pre-commit so a fold can
+ * never append a `compaction/summary` the relationships validator would refuse.
+ */
+function foldSpanMatchesSurface(
+  surface: readonly SessionSeq[],
+  rangeStart: number,
+  rangeEnd: number,
+  shadowedSeqs: readonly number[],
+): boolean {
+  const startIdx = surface.findIndex(seq => Number(seq) === rangeStart)
+  const endIdx = surface.findIndex(seq => Number(seq) === rangeEnd)
+  if (startIdx < 0 || endIdx < startIdx) return false
+  const slice = surface.slice(startIdx, endIdx + 1)
+  return slice.length === shadowedSeqs.length
+    && slice.every((seq, index) => Number(seq) === shadowedSeqs[index])
+}
+
 function messageText(message: Message | undefined): string {
   if (message === undefined) return ''
   return message.content
@@ -921,7 +940,6 @@ export class ContextV2Fold {
       const event = session.eventAt(seq)
       if (event !== undefined) presentLater.add(surfaceNodeKey(event))
     }
-    const interleaved: SessionEvent[] = []
     const reAppend: SessionEvent[] = []
     for (const seq of surface.slice(startIdx, endIdx + 1)) {
       const value = Number(seq)
@@ -937,14 +955,32 @@ export class ContextV2Fold {
         runtime.keeper = new Map()
         return false
       }
-      interleaved.push(event)
+      // `developer/message` and `system/message` are step-owned: the V4
+      // relationships gate requires their turn/step to match the *open* step,
+      // which a re-append at a fold boundary can never satisfy. Re-appending
+      // one makes the whole log unloadable (W55). Only a free-standing
+      // `user/message` may be re-emitted; the compartment still shadows the
+      // developer/system content in lineage.
+      if (event.type !== 'user/message') continue
       const key = surfaceNodeKey(event)
       if (presentLater.has(key)) continue
       presentLater.add(key)
       reAppend.push(event)
     }
-    const shadowedSeqs = [...spanSeqs, ...interleaved.map(event => Number(event.seq))]
-      .sort((left, right) => left - right)
+    // The validated V4 span is the live *positional* surface slice between the
+    // two boundary seqs, not a numeric seq range: pruner/checkpoint replacements
+    // and re-appended interleaved nodes can leave the surface out of seq order.
+    // Emitting a numerically sorted set makes the loader recompute a different
+    // order and reject the whole log (W55). Derive the payload from the slice
+    // the relationships validator recomputes, then self-check before appending.
+    const shadowedSeqs = surface.slice(startIdx, endIdx + 1).map(seq => Number(seq))
+    if (!foldSpanMatchesSurface(surface, rangeStart, rangeEnd, shadowedSeqs)) {
+      runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
+      runtime.lastPayload = undefined
+      runtime.deterministic = new Map()
+      runtime.keeper = new Map()
+      return false
+    }
     assertNoActiveCompaction(session, 'context v2 fold')
     const startedAt = this.now()
     const settings = runtime.settings
@@ -1095,9 +1131,20 @@ export class ContextV2Fold {
     const second = compartments.find(compartment => compartment.id === merge.mergedFrom[1])
     if (first === undefined || second === undefined) return
     const surface = session.surface.nodes.map(seq => Number(seq))
-    const start = Math.min(Number(first.seq), Number(second.seq))
-    const end = Math.max(Number(first.seq), Number(second.seq))
-    const range = surface.filter(seq => seq >= start && seq <= end)
+    const firstIndex = surface.indexOf(Number(first.seq))
+    const secondIndex = surface.indexOf(Number(second.seq))
+    if (firstIndex < 0 || secondIndex < 0) return
+    const lo = Math.min(firstIndex, secondIndex)
+    const hi = Math.max(firstIndex, secondIndex)
+    const start = surface[lo]
+    const end = surface[hi]
+    if (start === undefined || end === undefined) return
+    // The replacement range must be the positional surface slice the loader
+    // recomputes. Numeric filtering is wrong once a pruner/checkpoint
+    // replacement or a re-appended node puts the surface out of seq order: it
+    // can drop a positionally-interleaved node from `sourceEventSeqs`, which the
+    // V4 relationships validator rejects (W55).
+    const range = surface.slice(lo, hi + 1)
     const target = new Set([Number(first.seq), Number(second.seq)])
     const interleaved: SessionEvent[] = []
     for (const seq of range) {
@@ -1109,18 +1156,16 @@ export class ContextV2Fold {
       if (event.type !== 'user/message' && event.type !== 'developer/message' && event.type !== 'system/message') return
       interleaved.push(event)
     }
-    let lastRangeIndex = -1
-    for (let index = 0; index < surface.length; index += 1) {
-      const value = surface[index]
-      if (value !== undefined && Number(value) >= start && Number(value) <= end) lastRangeIndex = index
-    }
     const presentLater = new Set<string>()
-    for (const seq of surface.slice(lastRangeIndex + 1)) {
+    for (const seq of surface.slice(hi + 1)) {
       const event = session.eventAt(seq as SessionSeq)
       if (event !== undefined) presentLater.add(surfaceNodeKey(event))
     }
     const reAppend: SessionEvent[] = []
     for (const event of interleaved) {
+      // Step-owned types cannot be re-emitted outside their owning turn/step;
+      // the merge compartment already shadows them in lineage (W55).
+      if (event.type !== 'user/message') continue
       const key = surfaceNodeKey(event)
       if (presentLater.has(key)) continue
       presentLater.add(key)
@@ -1137,6 +1182,7 @@ export class ContextV2Fold {
       sourceEventSeqs: range.map(seq => seq as SessionSeq),
     })
     for (const event of reAppend) {
+      if (event.type !== 'user/message') continue
       // Preserve the re-appended node's durable lineage. A legacy checkpoint
       // carries `sourceEventSeqs` naming the span it shadows; dropping it on
       // re-append would make those original seqs unreachable from the surface.
@@ -1145,9 +1191,7 @@ export class ContextV2Fold {
         surfaceOp: 'append' as const,
         ...(lineage === undefined ? {} : { sourceEventSeqs: [...lineage] }),
       }
-      if (event.type === 'user/message') session.append('user/message', event.data, options)
-      else if (event.type === 'developer/message') session.append('developer/message', event.data, options)
-      else if (event.type === 'system/message') session.append('system/message', event.data, options)
+      session.append('user/message', event.data, options)
     }
     const record: CompartmentRecord = {
       id: merge.id,
