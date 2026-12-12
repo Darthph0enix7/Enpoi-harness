@@ -1,8 +1,20 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-12T10:46:03.382Z",
+  "generatedAt": "2026-12-12T14:32:23.340Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.36",
+      "commit": "c1b12b8",
+      "releasedAt": "2026-12-12T13:57:55.000Z",
+      "notes": [
+        "test(ui): child keep floor includes ctx_search/ctx_expand",
+        "feat(context): synchronous Keeper model switch, child recall, framed history",
+        "feat(model-chains): resolve a plain provider/model seat value",
+        "feat(settings): move context tuning into Settings → Context",
+        "fix(context): use the real Keeper at turn end and index durable rows"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.35",
       "commit": "163578c",
@@ -7018,15 +7030,6 @@
       "notes": [
         "chore(harness): record translations and recapture tool inventory for phone wave",
         "feat(ui): phone shell, tappable subagent lineage, hit targets, bounded session reads"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.128",
-      "commit": "737f91a",
-      "releasedAt": "2026-11-15T01:55:33.000Z",
-      "notes": [
-        "chore(harness): regenerate catalogs, translations, profile bundles and fingerprints",
-        "feat(harness): adaptive shell, bounded recovery, delegated policy truth, stable settings surface, keyless inventory"
       ]
     }
   ]
