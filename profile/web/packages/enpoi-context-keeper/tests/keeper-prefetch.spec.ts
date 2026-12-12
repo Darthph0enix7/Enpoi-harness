@@ -85,6 +85,7 @@ function makeCtx(streamOverride?: () => AsyncGenerator<unknown>) {
       handlers.set(name, handler)
       return () => handlers.delete(name)
     }),
+    inject: () => undefined,
   }
   return { ctx, handlers, streamCalls: () => calls }
 }

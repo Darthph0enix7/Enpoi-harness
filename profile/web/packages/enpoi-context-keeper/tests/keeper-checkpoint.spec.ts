@@ -128,6 +128,7 @@ function makeCtx(overrides: { stream?: () => AsyncGenerator<unknown>; keeperDisa
       return () => handlers.delete(name)
     }),
     effect: (factory: () => unknown) => factory(),
+    inject: () => undefined,
     setInterval: vi.fn(() => ({})),
     setTimeout: vi.fn(() => ({})),
   }

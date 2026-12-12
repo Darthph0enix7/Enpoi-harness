@@ -313,7 +313,21 @@ function nonNegativeInt(value: unknown): number | undefined {
 export function readSubagentLimitSettings(settings: SubagentSettingsHandle | undefined): SubagentLimitSettings {
   try {
     if (settings?.describe === undefined) return {}
-    const document = settings.describe().find(entry => entry.ns === ORCHESTRATION_ENTRY_ID)?.value
+    return subagentLimitSettingsFromDocument(settings.describe().find(entry => entry.ns === ORCHESTRATION_ENTRY_ID)?.value)
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * Project the operator's subagent limits from an already-read `enpoi-orchestration`
+ * document, so a delegation that read it once shares that snapshot with the
+ * role registry instead of describing the settings service again per limit.
+ * @param document - the raw settings document, or `undefined` when unavailable.
+ * @returns the settings overrides, if any.
+ */
+export function subagentLimitSettingsFromDocument(document: unknown): SubagentLimitSettings {
+  try {
     if (!isRecord(document)) return {}
     const parameters = document['parameters']
     const subagents = isRecord(parameters) ? parameters['subagents'] : undefined
@@ -342,6 +356,43 @@ export function readSubagentLimitSettings(settings: SubagentSettingsHandle | und
   } catch {
     return {}
   }
+}
+
+const LIMIT_SNAPSHOT: unique symbol = Symbol('dsh.subagent.limitSnapshot')
+
+/**
+ * A settings snapshot seeded by a delegation that already read the
+ * `enpoi-orchestration` document. While present the runtime's limit getters
+ * reuse it instead of describing the settings service again; a later
+ * activation that did not seed a snapshot clears it and reads live.
+ */
+interface LimitSnapshot {
+  readonly limits: SubagentLimitSettings
+  /** Whether the next activation belongs to the delegation that seeded it. */
+  pendingActivation: boolean
+}
+
+/** Read the limit snapshot attached to a runtime (or its Cordis proxy). */
+function limitSnapshotOf(owner: object): LimitSnapshot | undefined {
+  return (owner as { [LIMIT_SNAPSHOT]?: LimitSnapshot })[LIMIT_SNAPSHOT]
+}
+
+/** Attach or clear the limit snapshot on a runtime (or its Cordis proxy). */
+function setLimitSnapshot(owner: object, snapshot: LimitSnapshot | undefined): void {
+  const record = owner as { [LIMIT_SNAPSHOT]?: LimitSnapshot }
+  record[LIMIT_SNAPSHOT] = snapshot
+}
+
+/**
+ * Share an already-read `enpoi-orchestration` document with a runtime's limit
+ * getters for the delegation about to start, so the tool's single read also
+ * serves max depth, concurrency, stall, and settlement limits. Passing
+ * `undefined` seeds the empty overrides instead of re-reading settings.
+ * @param runtime - the subagent runtime about to admit the delegation.
+ * @param document - the document the delegation read, or undefined when absent.
+ */
+export function seedSubagentLimitSnapshot(runtime: SubagentRuntime, document: unknown): void {
+  setLimitSnapshot(runtime, { limits: subagentLimitSettingsFromDocument(document), pendingActivation: true })
 }
 
 /** Named provider registry with managed activations, durable discovery, and local child messaging. */
@@ -436,6 +487,8 @@ export class SubagentRuntime extends TypertRemoteService {
 
   /** The operator's settings overrides for limits not exposed as Config fields. */
   private limitSettings(): SubagentLimitSettings {
+    const snapshot = limitSnapshotOf(this)
+    if (snapshot !== undefined) return snapshot.limits
     return readSubagentLimitSettings(this.ctx.get('settings') as SubagentSettingsHandle | undefined)
   }
 
@@ -515,6 +568,14 @@ export class SubagentRuntime extends TypertRemoteService {
    * @throws PROVIDER_CHANGED if the selected provider is removed or replaced before dispatch.
    */
   async startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation> {
+    // A tool delegation seeds the snapshot from its single document read; keep
+    // it for this activation. Any other caller clears the stale snapshot so it
+    // reads the live settings, because it did not share a read of its own.
+    const snapshot = limitSnapshotOf(this)
+    if (snapshot !== undefined) {
+      if (snapshot.pendingActivation) snapshot.pendingActivation = false
+      else setLimitSnapshot(this, undefined)
+    }
     const provider = this.expectProvider(spec.provider)
     if (spec.childId !== undefined && provider.prepareContinuable === undefined) {
       throw new SubagentError('reserved child ids require a local backend', 'UNSUPPORTED_CAPABILITY')

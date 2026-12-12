@@ -5,9 +5,9 @@
   flex-direction: column;
   gap: 6px;
   padding: 10px 12px;
-  border: 1px solid var(--dsh-border, #2a2f3a);
-  border-radius: 10px;
-  background: var(--dsh-surface-sunken, rgba(255, 255, 255, 0.02));
+  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
 }
 
 .curveHead {
@@ -31,8 +31,10 @@
   padding: 0 4px;
 }
 
-.curveReset:hover {
-  opacity: 1;
+@media (hover: hover) {
+  .curveReset:hover {
+    opacity: 1;
+  }
 }
 
 .curveHint {
@@ -58,37 +60,37 @@
 
 .softLine {
   fill: none;
-  stroke: var(--dsh-accent, #6ea8fe);
+  stroke: var(--dsw-alias-state-business-primary);
   stroke-width: 2;
 }
 
 .hardLine {
   fill: none;
-  stroke: var(--dsh-accent, #6ea8fe);
+  stroke: var(--dsw-alias-state-business-primary);
   stroke-width: 1.2;
   stroke-dasharray: 3 3;
   opacity: 0.5;
 }
 
 .markerLine {
-  stroke: #f0b35b;
+  stroke: var(--dsw-alias-state-warn-primary);
   stroke-width: 1;
   opacity: 0.5;
 }
 
 .markerDot {
-  fill: #f0b35b;
+  fill: var(--dsw-alias-state-warn-primary);
 }
 
 .handle {
-  fill: var(--dsh-accent, #6ea8fe);
-  stroke: var(--dsh-background, #0d1117);
+  fill: var(--dsw-alias-state-business-primary);
+  stroke: var(--dsw-alias-bg-base);
   stroke-width: 1.5;
   cursor: ns-resize;
 }
 
 .handleActive {
-  fill: #fff;
+  fill: var(--dsw-alias-label-on-color);
 }
 
 .markerLegend {
@@ -139,9 +141,9 @@
 .fieldInput {
   width: 56px;
   padding: 3px 5px;
-  border: 1px solid var(--dsh-border, #2a2f3a);
-  border-radius: 6px;
-  background: var(--dsh-background, #0d1117);
+  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-base);
   color: inherit;
   font: inherit;
   font-variant-numeric: tabular-nums;

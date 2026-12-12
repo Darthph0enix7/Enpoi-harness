@@ -578,7 +578,7 @@
   max-height: 320px;
   overflow: auto;
   border: 1px solid var(--dsw-alias-border-subtle, rgba(255, 255, 255, 0.08));
-  border-radius: var(--dsw-radius-sm, 6px);
+  border-radius: var(--dsw-radius-sm);
   background: var(--dsw-alias-bg-sunken, rgba(255, 255, 255, 0.02));
   color: var(--dsw-alias-label-secondary);
   font-size: var(--dsh-content-font-size-secondary, 12px);

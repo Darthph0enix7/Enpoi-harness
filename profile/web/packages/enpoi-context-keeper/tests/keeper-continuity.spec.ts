@@ -104,6 +104,7 @@ function mockCtx(stream: () => AsyncGenerator<unknown>) {
     logger: { info: vi.fn(), warn: vi.fn() },
     on: vi.fn(),
     effect: (factory: () => unknown) => factory(),
+    inject: () => undefined,
   }
   return ctx
 }
@@ -332,6 +333,7 @@ describe('enpoi-context-keeper claims extraction input', () => {
         return () => handlers.delete(name)
       }),
       effect: (factory: () => unknown) => factory(),
+      inject: () => undefined,
     }
     applyKeeper(ctx as never, {
       ...baseConfig,

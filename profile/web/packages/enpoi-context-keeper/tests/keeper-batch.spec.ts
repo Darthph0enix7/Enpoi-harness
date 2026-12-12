@@ -158,6 +158,7 @@ function makeCtx(briefs: string[] = []) {
       return () => handlers.delete(name)
     }),
     effect: (factory: () => unknown) => factory(),
+    inject: () => undefined,
     setInterval: vi.fn(() => ({})),
     setTimeout: vi.fn(() => ({})),
   }

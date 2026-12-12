@@ -75,6 +75,7 @@ function makeCtx(overrides: {
     logger: { info: vi.fn(), warn: vi.fn() },
     on: vi.fn(),
     provide: vi.fn(),
+    inject: () => undefined,
   }
 }
 

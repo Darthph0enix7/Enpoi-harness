@@ -18,6 +18,7 @@ import {
   assertSubagentMaxDepth,
   delegationDepthOf,
   parentAgentOptionsForDelegation,
+  seedSubagentLimitSnapshot,
   SubagentError,
   withChildBudgetGuidance,
 } from '@deepseek-ai/dsh-subagent'
@@ -1124,7 +1125,10 @@ export function apply(ctx: Context, config: Config): void {
 
   const assertSubagentProviderConfiguration = (subagentProvider: SubagentProvider): void => {
     presets.assertProvider(subagentProvider)
-    if (ctx.subagents.resolveMaxDepth(config.maxDepth) !== undefined && !subagentProvider.capabilities.depthLimit) {
+    // The static configuration states whether the runtime enforces a numeric
+    // depth budget; live settings only pick the number, so this check needs no
+    // settings read (which would otherwise run on every tool mount).
+    if (config.maxDepth !== 'provider-managed' && !subagentProvider.capabilities.depthLimit) {
       throw new Error(
         `tool-subagent: provider "${subagentProvider.name}" cannot enforce maxDepth (no depthLimit capability) — `
         + 'set maxDepth: \'provider-managed\' to leave the recursion budget to the provider',
@@ -1259,6 +1263,9 @@ export function apply(ctx: Context, config: Config): void {
 
         const settingsHandle = ctx.get('settings') as OrchestrationSettingsHandle | undefined
         const document = readOrchestrationDocument(settingsHandle, (message) => { ctx.logger.warn(message) })
+        // Share this single read with the runtime's limit getters for the
+        // delegation about to start, so they never describe the document again.
+        seedSubagentLimitSnapshot(ctx.subagents, document)
         const registry = listRoleRegistry(settingsHandle, { document })
         const role = typeof (args as { role?: unknown }).role === 'string'
           ? (args as { role: string }).role
