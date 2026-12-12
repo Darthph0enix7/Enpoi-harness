@@ -572,7 +572,12 @@ export class SubagentManager {
             descriptor,
           },
           agentOptions,
-          composition: { agentPreset: spec.agentPreset, persona: spec.persona, toolFilter: spec.toolFilter },
+          composition: {
+            agentPreset: spec.agentPreset,
+            persona: spec.persona,
+            toolFilter: spec.toolFilter,
+            ...spec.role === undefined ? {} : { role: spec.role },
+          },
           quiet: spec.quiet ?? false,
           ...spec.reportMode === undefined ? {} : { reportMode: spec.reportMode },
           signal,

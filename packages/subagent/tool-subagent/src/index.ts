@@ -1359,6 +1359,7 @@ export function apply(ctx: Context, config: Config): void {
             ? withChildBudgetGuidance([{ type: 'text', text: args.prompt }])
             : [{ type: 'text', text: args.prompt }]) as ContentBlock[],
           parent,
+          role,
           ...agentPreset === undefined ? {} : { agentPreset },
           ...requestedChildAgentOptions !== undefined ? { agentOptions: requestedChildAgentOptions } : {},
           ...maxDepth !== undefined ? { maxDepth } : {},

@@ -1178,6 +1178,8 @@ export const TYPE_LINK_EXEMPTIONS: Readonly<Record<string, string>> = {
   RemoteAccessDecision: 'Gateway decisions are owned by packages/api/remote-access/README.md',
   RemoteAccessFrame: 'access snapshot frames are owned by packages/api/remote-access/README.md',
   RemoteAccessBaseline: 'access snapshot frames are owned by packages/api/remote-access/README.md',
+  SubagentBriefingRequest: 'spawn-time briefing input is owned by packages/subagent/subagent/src/types.ts',
+  SubagentBriefingProvider: 'spawn-time briefing renderer is owned by packages/subagent/subagent/src/types.ts',
   ConnectionsSyncStatus: 'sync surface types are owned by packages/api/connections-contract/src/types.ts',
   ConnectionsSyncCategory: 'sync surface types are owned by packages/api/connections-contract/src/types.ts',
   ConnectionsSyncMode: 'sync surface types are owned by packages/api/connections-contract/src/types.ts',
