@@ -29,6 +29,18 @@ import {
 import { GitBody } from './GitBody.tsx'
 import { FleetRoutingIcon, GitIcon, SubagentSessionsIcon } from './sidebar-icons.tsx'
 import { TheMarkTaskCardAdapter } from './TheMarkTaskCardAdapter.tsx'
+import { ContextRunsChip } from './ContextRunsChip.tsx'
+import {
+  de as contextRunsDe,
+  en as contextRunsEn,
+  es as contextRunsEs,
+  fr as contextRunsFr,
+  ja as contextRunsJa,
+  pt as contextRunsPt,
+  ru as contextRunsRu,
+  zh as contextRunsZh,
+  type ContextRunsKey,
+} from './context-runs-locales.ts'
 import { OrchestrationSettings } from './OrchestrationSettings.tsx'
 import { ContextSettings } from './ContextSettings.tsx'
 import { getContextSettings, refreshContextSettings, setKeeperChain, subscribeContextSettings, type ContextSettingsView } from './context-store.ts'
@@ -111,6 +123,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     mcpMounts: McpMountsKey
     /** Context System settings section copy (eight languages). */
     'settings.context': ContextSettingsKey
+    /** Context runs list copy (eight languages). */
+    contextRuns: ContextRunsKey
   }
 }
 
@@ -363,6 +377,25 @@ export function apply(ctx: Context): void {
     order: -9,
     locale: 'mcpMounts',
   }, McpMountsChip))
+
+  // 2g. Session header: the context-runs dropdown (compaction/fold transcript).
+  ctx.effect(() => ctx.locale.register('contextRuns', {
+    en: contextRunsEn,
+    zh: contextRunsZh,
+    ja: contextRunsJa,
+    es: contextRunsEs,
+    fr: contextRunsFr,
+    de: contextRunsDe,
+    ru: contextRunsRu,
+    pt: contextRunsPt,
+  }), 'enpoi: context runs dictionaries')
+  const contextRunsT = ctx.locale.bind('contextRuns')
+  ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+    name: 'conversation.session.header.actions',
+    id: 'context-runs',
+    order: -8,
+    inject: () => ({ t: contextRunsT }),
+  }, ContextRunsChip))
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'dynamic',
@@ -553,6 +586,7 @@ export function apply(ctx: Context): void {
           // workspace navigation accepts either).
           openChild: (address) => { uiWorkspace?.openSession(address) },
           refreshSessions: async () => { await sessions?.refresh() },
+          runsT: contextRunsT,
         }
       },
     }, SubagentSessionsBody)

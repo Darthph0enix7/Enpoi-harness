@@ -552,7 +552,7 @@ export const ContextMessageNodeView = memo(function ContextMessageNodeView({ nod
 
 /** Automatic compaction keyed Chat renderer. */
 export const CompactionNodeView = memo(function CompactionNodeView({
-  node, openCompaction, useCompactionPreview, t,
+  node, openCompaction, readCompactionBody, useCompactionPreview, t,
 }: ChatNodeViewProps<'compaction'> & InjectFace<CompactionRowInjected>) {
   const available = useCompactionPreview(value => value)
   const data = node.data
@@ -563,7 +563,7 @@ export const CompactionNodeView = memo(function CompactionNodeView({
     return <CommandStatusRow title={title} state={error === undefined ? 'ok' : 'error'} summary={error ?? t('command.done')}
       body={error?.includes('\n') ? error : null} t={t} />
   }
-  return <CompactionItem node={data} openCompaction={available ? openCompaction : undefined} t={t} />
+  return <CompactionItem node={data} openCompaction={available ? openCompaction : undefined} readBody={readCompactionBody} t={t} />
 })
 
 /** Divider between a forked Session's inherited history and its own messages. */

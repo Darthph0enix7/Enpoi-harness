@@ -106,7 +106,7 @@ function buildNode(context: ConversationNodeContext<CompactionState>): Compactio
     shadowedTokenCount,
     ...(fold === undefined ? {} : { fold }),
     details,
-    ...(text.length === 0 ? {} : { summaryText: text }),
+    ...(text.length === 0 ? {} : { bodyAvailable: true }),
   }
 }
 

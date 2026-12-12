@@ -49,7 +49,7 @@ declare module '@deepseek-ai/dsh-llm' {
 }
 import { getBriefService } from 'dsh-enpoi-context-keeper'
 import { configuredRoleToolDenies, readOrchestrationDocument, readSettingsDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
-import { resolvedBoard, resolvedTextBoard } from 'dsh-enpoi-whiteboard'
+import { projectIdentityFor, resolvedBoard, resolvedTextBoard, type WorkspaceRegistryLike } from 'dsh-enpoi-whiteboard'
 import {
   ChildTurnTimeoutError,
   ChildTurnUnavailableError,
@@ -1468,12 +1468,21 @@ async function consult(
 
   const doc = readOrchestrationDocument(ctx.get('settings') as SettingsDocumentReader | undefined)
   const parentHeader = parent.session.header
+  // The text board is keyed by the context-store project id (workspace id, else
+  // `session-<root>`); resolve it so a registered project's board is found. The
+  // legacy entry store keeps the cwd path through `projectPath`.
+  const project = projectIdentityFor(
+    ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined,
+    parentHeader.cwd,
+    parent.session.id,
+  )
   const whiteboard = extractWhiteboardSummary(
     ctx.get('settings') as SettingsDocumentReader | undefined,
     {
       sessionId: parent.session.id,
       ...parentHeader.parentSession === undefined ? {} : { parentSessionId: parentHeader.parentSession },
-      ...parentHeader.cwd === undefined ? {} : { projectId: parentHeader.cwd },
+      ...parentHeader.cwd === undefined ? {} : { projectPath: parentHeader.cwd },
+      projectId: project.projectId,
     },
   )
   const whiteboardHash = hashText(whiteboard)

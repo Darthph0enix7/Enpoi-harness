@@ -5285,7 +5285,7 @@ describe('ChatView', () => {
 
     expect(view.queryByText('正在压缩…')).toBeNull()
     expect(view.queryByText('上下文已压缩')).toBeNull()
-    expect(view.getByText('已压缩 16 条历史记录（约 11309 tokens）')).toBeTruthy()
+    expect(view.getByText(/已压缩 16 条历史记录（约 11309 tokens）/)).toBeTruthy()
     const row = view.getByRole('button', { name: /compact.*在侧栏查看压缩摘要/ })
     expect(row.getAttribute('aria-expanded')).toBeNull()
     expect(row.getAttribute('data-compaction-seq')).toBe('8')

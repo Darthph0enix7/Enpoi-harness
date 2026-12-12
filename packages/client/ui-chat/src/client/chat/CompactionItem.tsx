@@ -16,10 +16,13 @@ import css from './MessageItem.module.css'
 export interface CompactionRowInjected {
   hooks: { compactionPreview: ObservableSnapshot<boolean> }
   openCompaction: (seq: number, signal: AbortSignal) => Promise<string | null>
+  /** Lazily read the readable compartment + Keeper block for one summary event. */
+  readCompactionBody?: (seq: number, signal: AbortSignal) => Promise<string | undefined>
 }
 
 interface CompactionItemProps {
   openCompaction: CompactionRowInjected['openCompaction'] | undefined
+  readBody?: CompactionRowInjected['readCompactionBody']
   node: CompactionSummaryNode
   /** Optional command title for a manual compaction folded into this marker. */
   title?: string
@@ -65,6 +68,7 @@ function tokens(value: number): string {
 export const CompactionItem = memo(function CompactionItem({
   node,
   openCompaction,
+  readBody,
   title,
   fallbackSummary,
   t,
@@ -75,12 +79,18 @@ export const CompactionItem = memo(function CompactionItem({
   const [opening, setOpening] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
+  const [body, setBody] = useState<string | null>(null)
+  const [bodyLoading, setBodyLoading] = useState(false)
+  const [bodyFailure, setBodyFailure] = useState<string | null>(null)
   useEffect(() => {
     pending.current = null
     setOpening(false)
     setFailure(null)
+    setBody(null)
+    setBodyLoading(false)
+    setBodyFailure(null)
     return () => { pending.current?.abort() }
-  }, [node.seq, summarySeq, openCompaction])
+  }, [node.seq, summarySeq, openCompaction, readBody])
   const open = async (): Promise<void> => {
     if (!available || pending.current !== null) return
     const controller = new AbortController()
@@ -160,17 +170,36 @@ export const CompactionItem = memo(function CompactionItem({
           )}
         </div>
       )}
-      {node.summaryText !== undefined && node.summaryText.length > 0 && (
+      {node.bodyAvailable === true && (
         <>
           <button
             type="button"
             className={css.compactionExpand}
             aria-expanded={expanded}
-            onClick={() => { setExpanded(value => !value) }}
+            onClick={() => {
+              const next = !expanded
+              setExpanded(next)
+              // Lazy load: fetch the compartment body only when first opened.
+              if (next && body === null && !bodyLoading && readBody !== undefined) {
+                if (summarySeq === null) return
+                setBodyLoading(true)
+                setBodyFailure(null)
+                void readBody(summarySeq, new AbortController().signal).then((text) => {
+                  setBodyLoading(false)
+                  if (text === undefined) setBodyFailure(t('message.compaction.notFound'))
+                  else setBody(text)
+                }).catch(() => {
+                  setBodyLoading(false)
+                  setBodyFailure(t('message.compaction.readFailed'))
+                })
+              }
+            }}
           >
             {expanded ? t('message.card.collapse') : t('message.card.expand')}
           </button>
-          {expanded && <pre className={css.compactionBody} data-testid="context-card-body">{node.summaryText}</pre>}
+          {expanded && body !== null && <pre className={css.compactionBody} data-testid="context-card-body">{body}</pre>}
+          {expanded && bodyLoading && <p>{t('message.compaction.loading')}</p>}
+          {expanded && bodyFailure !== null && <p role="alert">{bodyFailure}</p>}
         </>
       )}
       {failure !== null && <p role="alert">{failure}</p>}

@@ -30,6 +30,7 @@ import {
 } from './api.js'
 import type { IncidentBus } from './capture.js'
 import type { IncidentStore } from './store.js'
+import { deriveContextRuns, type ContextRunEvent, type ContextRunView } from './context-runs.js'
 
 /** Cordis service key and Typert wire namespace. */
 export const DIAGNOSTICS_NAMESPACE = 'diagnostics'
@@ -77,6 +78,22 @@ export interface BackfillStatusValue {
 interface EmbedderStatusSource {
   status: () => EmbedderLifecycleStatus
   resolve?: () => Promise<{ decision: EmbedderTierDecision }>
+}
+
+/** `diagnostics.contextRuns` request: one session to fold. */
+export interface ContextRunsRequest {
+  readonly sessionId: string
+}
+
+/** `diagnostics.contextRuns` answer. */
+export interface ContextRunsValue {
+  readonly available: boolean
+  readonly runs: readonly ContextRunView[]
+}
+
+/** Structural face of the optional `ctx.sessionQuery` service. */
+interface SessionLogSource {
+  readSession?: (sessionId: string) => Promise<{ events: readonly ContextRunEvent[] }>
 }
 
 /** Service construction dependencies (passed as the plugin config object). */
@@ -172,6 +189,27 @@ export class DiagnosticsService extends TypertRemoteService {
       ...(this.degradeWindowMs === 0 ? {} : { degradeWindowMs: this.degradeWindowMs }),
       now: this.now,
     })
+  }
+
+  /**
+   * Per-session context/compaction runs for the right-sidebar panel and the
+   * session-header dropdown. Reads the complete log through the session-query
+   * service (live-preferred), so a persisted session works without making it
+   * live. Fail-open: an unavailable service or an unreadable log answers
+   * `available: false` with an empty list.
+   * @param request - session whose runs are read.
+   * @returns the newest-first run list.
+   */
+  @Remote('contextRuns')
+  async contextRuns(request: ContextRunsRequest): Promise<ContextRunsValue> {
+    const query = this.ctx.get('sessionQuery') as SessionLogSource | undefined
+    if (query?.readSession === undefined) return { available: false, runs: [] }
+    try {
+      const snapshot = await query.readSession(request.sessionId)
+      return { available: true, runs: deriveContextRuns(snapshot.events) }
+    } catch {
+      return { available: false, runs: [] }
+    }
   }
 
   /**

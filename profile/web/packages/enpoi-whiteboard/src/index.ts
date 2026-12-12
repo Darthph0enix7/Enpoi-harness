@@ -291,8 +291,41 @@ function rootFacts(identity: RootIdentity): BoardScopeFacts {
 }
 
 /** The workspace registry slice the board uses to resolve its project id. */
-interface WorkspaceRegistryLike {
+export interface WorkspaceRegistryLike {
   list?: () => ReadonlyArray<{ id?: unknown; path?: unknown }>
+}
+
+/**
+ * Resolve the context-store project identity for one session cwd from a
+ * registry slice. Pure so the Oracle/Council derived view can reuse it without
+ * a board Context: the context store keys a project by its workspace-registry
+ * id and falls back to `session-<id>` for an unregistered directory.
+ * @param registry - the workspace registry (or a `list()`-bearing slice).
+ * @param cwd - session working directory.
+ * @param fallbackSessionId - session id used for the pseudo-project fallback.
+ * @returns the project id and matched workspace path when known.
+ */
+export function projectIdentityFor(
+  registry: WorkspaceRegistryLike | undefined,
+  cwd: string | undefined,
+  fallbackSessionId: string,
+): { projectId: string; projectPath: string | undefined } {
+  const path = typeof cwd === 'string' && cwd.length > 0 ? cwd : undefined
+  if (path !== undefined) {
+    let canonical: string | undefined
+    try {
+      canonical = realpathSync(path)
+    } catch {
+      canonical = undefined
+    }
+    for (const workspace of registry?.list?.() ?? []) {
+      if (typeof workspace.id !== 'string' || typeof workspace.path !== 'string') continue
+      if (workspace.path === path || workspace.path === canonical) {
+        return { projectId: workspace.id, projectPath: workspace.path }
+      }
+    }
+  }
+  return { projectId: `session-${fallbackSessionId}`, projectPath: path }
 }
 
 /**
@@ -309,23 +342,7 @@ interface WorkspaceRegistryLike {
  * @returns the project id and workspace path when known.
  */
 function projectIdentity(ctx: Context, cwd: string | undefined, fallbackSessionId: string): { projectId: string; projectPath: string | undefined } {
-  const path = typeof cwd === 'string' && cwd.length > 0 ? cwd : undefined
-  if (path !== undefined) {
-    let canonical: string | undefined
-    try {
-      canonical = realpathSync(path)
-    } catch {
-      canonical = undefined
-    }
-    const registry = ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
-    for (const workspace of registry?.list?.() ?? []) {
-      if (typeof workspace.id !== 'string' || typeof workspace.path !== 'string') continue
-      if (workspace.path === path || workspace.path === canonical) {
-        return { projectId: workspace.id, projectPath: workspace.path }
-      }
-    }
-  }
-  return { projectId: `session-${fallbackSessionId}`, projectPath: path }
+  return projectIdentityFor(ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined, cwd, fallbackSessionId)
 }
 
 /** Resolve a session header by id through the live registry, then persistence. */
@@ -1121,11 +1138,15 @@ export async function boardReadForSession(ctx: Context, sessionId: string): Prom
 }
 
 /**
- * Read the free-form text board for one session tree (own board, then direct
- * parent). Used by the Oracle/Council derived view with the legacy entry store
- * as the fallback. Fail-open: a missing/malformed document resolves undefined.
+ * Read the free-form text board for one session tree. Boards written since W53
+ * are keyed by the context-store **project** identity (workspace-registry id,
+ * else `session-<rootId>`); pre-W53 boards are keyed by a root session id. Try
+ * the project key first, then `session-<session|parent>`, then the legacy plain
+ * session keys — the same project-first fallback the Watchtower uses. Used by
+ * the Oracle/Council derived view with the legacy entry store as the fallback.
+ * Fail-open: a missing/malformed document resolves undefined.
  * @param settings - the `settings` service, if present.
- * @param facts - the reader's session/parent facts.
+ * @param facts - the reader's session/parent/project facts.
  * @returns the board text and version, or undefined when none is stored.
  */
 export function resolvedTextBoard(
@@ -1134,8 +1155,18 @@ export function resolvedTextBoard(
 ): { text: string; version: number } | undefined {
   try {
     const store = normalizeBoardStore(readOrchestrationDocument(settings)?.[BOARD_KEY])
-    for (const id of [facts.sessionId, facts.parentSessionId]) {
-      if (id === undefined) continue
+    const candidates: Array<string | undefined> = [
+      facts.projectId,
+      facts.sessionId === undefined ? undefined : `session-${facts.sessionId}`,
+      facts.parentSessionId === undefined ? undefined : `session-${facts.parentSessionId}`,
+      facts.sessionId,
+      facts.parentSessionId,
+      facts.projectPath,
+    ]
+    const seen = new Set<string>()
+    for (const id of candidates) {
+      if (id === undefined || id.length === 0 || seen.has(id)) continue
+      seen.add(id)
       const record = readBoardRecord(store, id)
       if (record !== undefined && record.text.trim().length > 0) return { text: record.text, version: record.version }
     }

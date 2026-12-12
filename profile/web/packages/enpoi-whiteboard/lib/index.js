@@ -283,7 +283,8 @@ function resolveBoard(store, facts) {
   const layers = [
     { scope: "global", board: store.docs.global }
   ];
-  if (facts.projectId !== void 0) layers.push({ scope: "project", board: ownBoard(store.docs.projects, facts.projectId) });
+  const projectKey = facts.projectPath ?? facts.projectId;
+  if (projectKey !== void 0) layers.push({ scope: "project", board: ownBoard(store.docs.projects, projectKey) });
   if (facts.parentSessionId !== void 0 && facts.parentSessionId !== facts.sessionId) {
     layers.push({ scope: "session", board: ownBoard(store.docs.sessions, facts.parentSessionId) });
   }
@@ -641,7 +642,7 @@ function rootFacts(identity) {
     ...identity.projectPath === void 0 ? {} : { projectPath: identity.projectPath }
   };
 }
-function projectIdentity(ctx, cwd, fallbackSessionId) {
+function projectIdentityFor(registry, cwd, fallbackSessionId) {
   const path = typeof cwd === "string" && cwd.length > 0 ? cwd : void 0;
   if (path !== void 0) {
     let canonical;
@@ -650,7 +651,6 @@ function projectIdentity(ctx, cwd, fallbackSessionId) {
     } catch {
       canonical = void 0;
     }
-    const registry = ctx.get("workspaceRegistry");
     for (const workspace of registry?.list?.() ?? []) {
       if (typeof workspace.id !== "string" || typeof workspace.path !== "string") continue;
       if (workspace.path === path || workspace.path === canonical) {
@@ -659,6 +659,9 @@ function projectIdentity(ctx, cwd, fallbackSessionId) {
     }
   }
   return { projectId: `session-${fallbackSessionId}`, projectPath: path };
+}
+function projectIdentity(ctx, cwd, fallbackSessionId) {
+  return projectIdentityFor(ctx.get("workspaceRegistry"), cwd, fallbackSessionId);
 }
 async function headerOf(ctx, id) {
   const sessions = ctx.get("sessions");
@@ -1297,8 +1300,18 @@ async function boardReadForSession(ctx, sessionId) {
 function resolvedTextBoard(settings, facts = {}) {
   try {
     const store = normalizeBoardStore(readOrchestrationDocument(settings)?.[BOARD_KEY]);
-    for (const id of [facts.sessionId, facts.parentSessionId]) {
-      if (id === void 0) continue;
+    const candidates = [
+      facts.projectId,
+      facts.sessionId === void 0 ? void 0 : `session-${facts.sessionId}`,
+      facts.parentSessionId === void 0 ? void 0 : `session-${facts.parentSessionId}`,
+      facts.sessionId,
+      facts.parentSessionId,
+      facts.projectPath
+    ];
+    const seen = /* @__PURE__ */ new Set();
+    for (const id of candidates) {
+      if (id === void 0 || id.length === 0 || seen.has(id)) continue;
+      seen.add(id);
       const record = readBoardRecord(store, id);
       if (record !== void 0 && record.text.trim().length > 0) return { text: record.text, version: record.version };
     }
@@ -1368,6 +1381,7 @@ export {
   boardReadValue,
   inject,
   name,
+  projectIdentityFor,
   resolvedBoard,
   resolvedTextBoard
 };

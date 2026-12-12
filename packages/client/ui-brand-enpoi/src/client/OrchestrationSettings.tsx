@@ -65,6 +65,18 @@ const ORACLE_ROWS: ParamRow[] = [
   { key: 'timeoutMs', labelKey: 'orchLabelConsultationTimeout', hintKey: 'orchHintConsultationTimeout', min: 30_000, max: 300_000, step: 10_000, format: v => `${Math.round(v / 1000)}s` },
 ]
 
+const SUBAGENT_ROWS: ParamRow[] = [
+  { key: 'maxDepth', labelKey: 'orchLabelSubagentDepth', hintKey: 'orchHintSubagentDepth', min: 0, max: 8 },
+  { key: 'maxActive', labelKey: 'orchLabelSubagentActive', hintKey: 'orchHintSubagentActive', min: 1, max: 64 },
+  { key: 'stallTimeoutSec', labelKey: 'orchLabelSubagentStall', hintKey: 'orchHintSubagentStall', min: 0, max: 86_400, step: 60, format: v => v === 0 ? 'off' : `${Math.round(v / 60)}m` },
+  { key: 'settlementReportMaxChars', labelKey: 'orchLabelSubagentReport', hintKey: 'orchHintSubagentReport', min: 256, max: 1_000_000, step: 500 },
+  { key: 'settlementReportMaxImages', labelKey: 'orchLabelSubagentImages', hintKey: 'orchHintSubagentImages', min: 1, max: 32 },
+  { key: 'settlementReportHardMaxChars', labelKey: 'orchLabelSubagentHard', hintKey: 'orchHintSubagentHard', min: 256, max: 1_000_000, step: 5_000 },
+  { key: 'settlementReportOutlineMaxChars', labelKey: 'orchLabelSubagentOutline', hintKey: 'orchHintSubagentOutline', min: 0, max: 100_000, step: 100 },
+  { key: 'settlementSpillMaxLineChars', labelKey: 'orchLabelSubagentSpillLine', hintKey: 'orchHintSubagentSpillLine', min: 1, max: 100_000, step: 100 },
+  { key: 'settlementSpillTimeoutMs', labelKey: 'orchLabelSubagentSpillTimeout', hintKey: 'orchHintSubagentSpillTimeout', min: 1, max: 600_000, step: 500 },
+]
+
 function Group({
   id,
   title,
@@ -182,6 +194,8 @@ export function OrchestrationSettings({
         onReset={() => resetOrchestrationGroup('council')} />
       <Group id="oracle" title={t('orchGroupOracle')} icon={ICONS.oracle} rows={ORACLE_ROWS} params={params} t={t}
         onReset={() => resetOrchestrationGroup('oracle')} />
+      <Group id="subagents" title={t('orchGroupSubagents')} icon={ICONS.council} rows={SUBAGENT_ROWS} params={params} t={t}
+        note={t('orchSubagentsNote')} onReset={() => resetOrchestrationGroup('subagents')} />
     </div>
   )
 }

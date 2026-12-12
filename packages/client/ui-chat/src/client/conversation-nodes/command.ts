@@ -113,11 +113,13 @@ function compactSummary(match: ConversationMatch | undefined, checkpoint: Conver
       : null
   }
   let fold: CompactionSummaryNode['fold']
+  let bodyAvailable = false
   if (match?.event.type === 'compaction/summary') {
     const text = match.event.data.summary
       .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
       .map(block => block.text)
       .join('\n')
+    bodyAvailable = text.length > 0
     const m = /^Folded turns (\d+)[–-](\d+) into (\d+) compartment\(s\) \((Keeper|deterministic|mixed), ([\d.]+)s\)/u.exec(text)
     if (m !== null) {
       fold = {
@@ -137,6 +139,7 @@ function compactSummary(match: ConversationMatch | undefined, checkpoint: Conver
     shadowedItemCount,
     shadowedTokenCount,
     ...fold === undefined ? {} : { fold },
+    ...bodyAvailable ? { bodyAvailable: true } : {},
   }
 }
 

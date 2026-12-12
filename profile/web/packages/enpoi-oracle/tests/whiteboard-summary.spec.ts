@@ -276,4 +276,26 @@ describe('Oracle derived whiteboard — text board first', () => {
     const legacy = docWith({ sessions: { 'session-1': [{ id: 'old', kind: 'fact', text: 'legacy only', pinned: false }] } })
     expect(extractWhiteboardSummary(reader(legacy), { sessionId: 'session-1' })).toContain('legacy only')
   })
+
+  it('reads the project-keyed board with the legacy session key as the fallback', () => {
+    const textBoard = {
+      board: {
+        version: 2,
+        boards: {
+          'ws-42': { version: 6, text: '# Project board\n- shared', updatedAt: 6 },
+          'session-1': { version: 1, text: '# legacy session board', updatedAt: 1 },
+        },
+      },
+      whiteboard: { version: 0, docs: { projects: {}, sessions: {} } },
+    }
+    const project = extractWhiteboardSummary(reader(textBoard), { sessionId: 'session-1', projectId: 'ws-42' })
+    expect(project).toContain('# Project board')
+    expect(project).not.toContain('legacy session board')
+    // Absent a project id the `session-<root>` fallback still wins.
+    const fallback = extractWhiteboardSummary(reader({
+      board: { version: 2, boards: { 'session-session-1': { version: 3, text: '# fallback board', updatedAt: 3 } } },
+      whiteboard: { version: 0, docs: { projects: {}, sessions: {} } },
+    }), { sessionId: 'session-1' })
+    expect(fallback).toContain('# fallback board')
+  })
 })

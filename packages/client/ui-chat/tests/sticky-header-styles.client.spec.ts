@@ -36,6 +36,6 @@ describe('pinned collapsible headers', () => {
       'height: calc(24px + var(--dsh-content-font-delta, 0px))',
     ]))
     expect(declarationsFrom(css, '.compactionButton')).not.toContain('position: sticky')
-    expect(css).not.toMatch(/compactionBody|--dsh-compaction-header-height/)
+    expect(css).not.toMatch(/--dsh-compaction-header-height/)
   })
 })

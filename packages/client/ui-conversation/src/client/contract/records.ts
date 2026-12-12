@@ -232,8 +232,8 @@ export interface CompactionSummaryNode {
   fold?: FoldSummary
   /** Durable decision facts derived from the compaction telemetry record. */
   details?: CompactionDetails
-  /** The readable compartment + Keeper block text, when the summary is in-window. */
-  summaryText?: string
+  /** Whether a readable compartment + Keeper block exists to fetch on expand. */
+  bodyAvailable?: boolean
 }
 
 /** Human-facing fold facts parsed from the fold summary header. */

@@ -26,6 +26,9 @@ import {
   resetBudgetCurve,
   resetContextGroup,
   setBoardSubagentsWrite,
+  setBriefingEnabled,
+  setBriefingRole,
+  setBriefingTokens,
   setBudgetCurve,
   setContextEngine,
   setContextParam,
@@ -35,6 +38,7 @@ import {
   setRecallParam,
   setSummarizerRoute,
   subscribeContextSettings,
+  BRIEFING_ROLE_IDS,
   type ContextEmbeddingTier,
   type ContextModelRoute,
   type ContextParamGroup,
@@ -573,6 +577,74 @@ export function ContextSettings({
             >
               <span className={css.toggleKnob} />
             </button>
+          </div>
+          <div className={css.row}>
+            <div className={css.rowLabel}>
+              <span className={css.rowName}>{t('briefingEnabled')}</span>
+              <span className={css.rowHint}>{t('briefingEnabledHint')}</span>
+            </div>
+            <button
+              type="button"
+              className={`${css.toggle} ${settings.briefing.enabled ? css.toggleOn : ''}`}
+              onClick={() => { setBriefingEnabled(!settings.briefing.enabled) }}
+              aria-pressed={settings.briefing.enabled}
+              aria-label={t('briefingEnabled')}
+            >
+              <span className={css.toggleKnob} />
+            </button>
+          </div>
+          <div className={css.row}>
+            <div className={css.rowLabel}>
+              <span className={css.rowName}>{t('briefingTokensLabel')}</span>
+              <span className={css.rowHint}>{t('briefingTokensHint')}</span>
+            </div>
+            <div className={css.valueText}>
+              <button
+                type="button"
+                className={`${css.toggle} ${settings.briefing.tokens === 0 ? css.toggleOn : ''}`}
+                onClick={() => { setBriefingTokens(settings.briefing.tokens === 0 ? 6000 : 0) }}
+                aria-pressed={settings.briefing.tokens === 0}
+                aria-label={t('briefingAuto')}
+              >
+                <span className={css.toggleKnob} />
+              </button>
+              <span>{t('briefingAuto')}</span>
+              {settings.briefing.tokens > 0 && (
+                <NumberField
+                  label={t('briefingTokensLabel')}
+                  value={settings.briefing.tokens}
+                  min={200}
+                  max={32_000}
+                  step={200}
+                  unit="tok"
+                  onCommit={(display) => { setBriefingTokens(display) }}
+                />
+              )}
+            </div>
+          </div>
+          <div className={css.row}>
+            <div className={css.rowLabel}>
+              <span className={css.rowName}>{t('briefingRolesLabel')}</span>
+              <span className={css.rowHint}>{t('briefingRolesHint')}</span>
+            </div>
+            <div className={css.valueText}>
+              {BRIEFING_ROLE_IDS.map((role) => {
+                const on = settings.briefing.roles === null || settings.briefing.roles.includes(role)
+                return (
+                  <button
+                    key={role}
+                    type="button"
+                    className={`${css.toggle} ${on ? css.toggleOn : ''}`}
+                    onClick={() => { setBriefingRole(role, !on) }}
+                    aria-pressed={on}
+                    aria-label={role}
+                    title={role}
+                  >
+                    <span className={css.toggleKnob} />
+                  </button>
+                )
+              })}
+            </div>
           </div>
         </div>
       </section>

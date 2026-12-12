@@ -7,16 +7,18 @@ import { GenericCommandCard } from './GenericCommandCard.tsx'
 
 interface CompactionCommandCardProps extends CommandRowOwnerProps {
   openCompaction: CompactionRowInjected['openCompaction'] | undefined
+  readBody?: CompactionRowInjected['readCompactionBody']
   t: ChatViewSlotProps['t']
 }
 
 /** Render one manual compaction lifecycle without duplicating its checkpoint marker. */
-export function CompactionCommandCard({ node, compaction, openCompaction, t }: CompactionCommandCardProps) {
+export function CompactionCommandCard({ node, compaction, openCompaction, readBody, t }: CompactionCommandCardProps) {
   if (compaction !== undefined) {
     return (
       <CompactionItem
         node={compaction}
         openCompaction={openCompaction}
+        readBody={readBody}
         title={t('message.compaction.commandTitle')}
         fallbackSummary={node.outcome?.text ?? null}
         t={t}

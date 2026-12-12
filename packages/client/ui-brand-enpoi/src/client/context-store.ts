@@ -76,6 +76,21 @@ export interface KeeperBudgetSettings {
   outputFloorTokens: number
 }
 
+/** Subagent project-briefing knobs (`context.subagents.*`). */
+export interface BriefingSettings {
+  /** Deliver the briefing to children at spawn (default true). */
+  enabled: boolean
+  /** Explicit token ceiling; 0 means auto (scale from the child window). */
+  tokens: number
+  /** Roles that receive it, or null for every role. */
+  roles: readonly string[] | null
+  /** Whether a spawn without a role receives it when `roles` is set. */
+  defaultForRoles: boolean
+}
+
+/** Roles the compact Briefing editor toggles (the shipped subagent roles). */
+export const BRIEFING_ROLE_IDS: readonly string[] = ['explorer', 'fixer', 'librarian', 'designer', 'oracle']
+
 /** Recall hint/snippet parameters (`context.recall`). */
 export interface RecallParams {
   hintCount: number
@@ -98,6 +113,7 @@ export interface ContextSettingsView {
   keeperBudget: KeeperBudgetSettings
   summarizer: ContextModelRoute | null
   boardSubagentsWrite: boolean
+  briefing: BriefingSettings
   embeddingsTier: ContextEmbeddingTier
   hintsEnabled: boolean
   recallParams: RecallParams
@@ -125,6 +141,7 @@ export const CONTEXT_DEFAULTS: ContextSettingsView = {
   },
   summarizer: null,
   boardSubagentsWrite: false,
+  briefing: { enabled: true, tokens: 0, roles: null, defaultForRoles: true },
   embeddingsTier: 'auto',
   hintsEnabled: true,
   recallParams: { hintCount: 4, hintTokens: 800, snippetChars: 320 },
@@ -174,6 +191,7 @@ type PersistKey =
   | 'keeperChain'
   | 'summarizer'
   | 'boardSubagentsWrite'
+  | 'briefing'
   | 'embeddingsTier'
   | 'hintsEnabled'
   | 'recallParams'
@@ -240,6 +258,11 @@ function orchestrationView(view: EnpoiNamespaceView | undefined): Partial<Contex
   const budget = record(context?.budget)
   const keeper = record(context?.keeper)
   const board = record(context?.board)
+  const subagents = record(context?.subagents)
+  const roleList = Array.isArray(subagents?.briefingRoles)
+    ? subagents.briefingRoles.filter((role): role is string => typeof role === 'string' && role.length > 0)
+    : undefined
+  const briefingTokens = subagents?.briefingTokens
   return {
     engine: context?.engine === 'v2' ? 'v2' : 'legacy',
     budget: {
@@ -254,6 +277,14 @@ function orchestrationView(view: EnpoiNamespaceView | undefined): Partial<Contex
     keeperBudget: groupOf(keeper as Record<string, unknown> | undefined, CONTEXT_DEFAULTS.keeperBudget),
     summarizer: summarizerOf(document),
     boardSubagentsWrite: board?.subagentsWrite === true,
+    briefing: {
+      enabled: subagents?.briefing !== false,
+      tokens: typeof briefingTokens === 'number' && Number.isFinite(briefingTokens) && briefingTokens > 0
+        ? Math.floor(briefingTokens)
+        : 0,
+      roles: roleList ?? null,
+      defaultForRoles: subagents?.briefingDefaultForRoles !== false,
+    },
     keeperRuntime: groupOf(record(document?.parameters)?.keeper as Record<string, unknown> | undefined, CONTEXT_DEFAULTS.keeperRuntime),
     compaction: groupOf(record(document?.parameters)?.compaction as Record<string, unknown> | undefined, CONTEXT_DEFAULTS.compaction),
     memory: groupOf(record(document?.parameters)?.memory as Record<string, unknown> | undefined, CONTEXT_DEFAULTS.memory),
@@ -288,6 +319,7 @@ function applyPending(next: ContextSettingsView): ContextSettingsView {
   if (pending.has('keeperChain')) merged.keeperChain = current.keeperChain
   if (pending.has('summarizer')) merged.summarizer = current.summarizer
   if (pending.has('boardSubagentsWrite')) merged.boardSubagentsWrite = current.boardSubagentsWrite
+  if (pending.has('briefing')) merged.briefing = current.briefing
   if (pending.has('embeddingsTier')) merged.embeddingsTier = current.embeddingsTier
   if (pending.has('hintsEnabled')) merged.hintsEnabled = current.hintsEnabled
   if (pending.has('recallParams')) merged.recallParams = current.recallParams
@@ -486,6 +518,47 @@ export function setSummarizerRoute(route: ContextModelRoute): void {
 export function setBoardSubagentsWrite(value: boolean): void {
   persist('boardSubagentsWrite', { ...current, boardSubagentsWrite: value }, ORCHESTRATION_NS, [
     { path: ['parameters', 'context', 'board', 'subagentsWrite'], value },
+  ])
+}
+
+/** Deliver or suppress the spawn briefing for every child. */
+export function setBriefingEnabled(value: boolean): void {
+  persist('briefing', { ...current, briefing: { ...current.briefing, enabled: value } }, ORCHESTRATION_NS, [
+    { path: ['parameters', 'context', 'subagents', 'briefing'], value },
+  ])
+}
+
+/** Set the briefing token ceiling; `0` means auto (scale from the child window). */
+export function setBriefingTokens(tokens: number): void {
+  const value = Number.isFinite(tokens) && tokens > 0 ? Math.floor(tokens) : 0
+  persist('briefing', { ...current, briefing: { ...current.briefing, tokens: value } }, ORCHESTRATION_NS, [
+    { path: ['parameters', 'context', 'subagents', 'briefingTokens'], value: value === 0 ? null : value },
+  ])
+}
+
+/**
+ * Toggle one role in the briefing role set. `null` means every role receives
+ * the briefing; toggling resolves to an explicit list, and turning every
+ * shipped role back on restores the implicit all-roles value (`null`).
+ * @param role - role id to include or exclude.
+ * @param enabled - whether the role receives the briefing.
+ */
+export function setBriefingRole(role: string, enabled: boolean): void {
+  const all = current.briefing.roles === null
+  const selected = new Set(all ? BRIEFING_ROLE_IDS : current.briefing.roles)
+  if (enabled) selected.add(role)
+  else selected.delete(role)
+  const allOn = BRIEFING_ROLE_IDS.every(id => selected.has(id)) && selected.size === BRIEFING_ROLE_IDS.length
+  const roles = allOn ? null : [...selected]
+  persist('briefing', { ...current, briefing: { ...current.briefing, roles } }, ORCHESTRATION_NS, [
+    { path: ['parameters', 'context', 'subagents', 'briefingRoles'], value: roles },
+  ])
+}
+
+/** Whether a spawn without a role id receives the briefing when roles are set. */
+export function setBriefingDefaultForRoles(value: boolean): void {
+  persist('briefing', { ...current, briefing: { ...current.briefing, defaultForRoles: value } }, ORCHESTRATION_NS, [
+    { path: ['parameters', 'context', 'subagents', 'briefingDefaultForRoles'], value },
   ])
 }
 

@@ -32,6 +32,39 @@ describe('client board root chain', () => {
     const rootOnly = resolveBoardText(store, { sessionId: 'leaf', ancestorSessionIds: ['leaf', 'root'] })
     expect(rootOnly?.rootSessionId).toBe('root')
   })
+
+  it('prefers the project-keyed board over every session key', () => {
+    const project = parseBoardStore({
+      version: 9,
+      boards: {
+        'ws-42': { version: 5, text: '# project board', updatedAt: 5 },
+        'session-root': { version: 4, text: '# fallback board', updatedAt: 4 },
+        root: { version: 3, text: '# legacy root', updatedAt: 3 },
+      },
+    })
+    const byWorkspace = resolveBoardText(project, {
+      sessionId: 'leaf',
+      ancestorSessionIds: ['leaf', 'root'],
+      projectId: 'ws-42',
+    })
+    expect(byWorkspace?.rootSessionId).toBe('ws-42')
+    // Without a workspace id the unregistered-project fallback wins over the
+    // pre-project root key.
+    const byFallback = resolveBoardText(project, {
+      sessionId: 'leaf',
+      ancestorSessionIds: ['leaf', 'root'],
+    })
+    expect(byFallback?.rootSessionId).toBe('session-root')
+  })
+
+  it('still resolves a pre-W53 board keyed by the root session id', () => {
+    const legacy = parseBoardStore({
+      version: 1,
+      boards: { root: { version: 2, text: '# legacy', updatedAt: 2 } },
+    })
+    const resolved = resolveBoardText(legacy, { sessionId: 'leaf', ancestorSessionIds: ['leaf', 'root'] })
+    expect(resolved?.rootSessionId).toBe('root')
+  })
 })
 
 describe('client board save path', () => {

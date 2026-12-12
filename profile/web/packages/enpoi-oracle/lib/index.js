@@ -3,7 +3,7 @@ import Schema from "@deepseek-ai/schemastery";
 import { createUserMessage, ReasoningEffortId } from "@deepseek-ai/dsh-llm";
 import { getBriefService } from "dsh-enpoi-context-keeper";
 import { configuredRoleToolDenies, readOrchestrationDocument, readSettingsDocument } from "dsh-enpoi-contracts";
-import { resolvedBoard, resolvedTextBoard } from "dsh-enpoi-whiteboard";
+import { projectIdentityFor, resolvedBoard, resolvedTextBoard } from "dsh-enpoi-whiteboard";
 
 // src/ask-child.ts
 var ChildTurnTimeoutError = class extends Error {
@@ -1174,12 +1174,18 @@ async function consult(parent, args, signal, deadline, bounds, children, ctx, no
   }
   const doc = readOrchestrationDocument(ctx.get("settings"));
   const parentHeader = parent.session.header;
+  const project = projectIdentityFor(
+    ctx.get("workspaceRegistry"),
+    parentHeader.cwd,
+    parent.session.id
+  );
   const whiteboard = extractWhiteboardSummary(
     ctx.get("settings"),
     {
       sessionId: parent.session.id,
       ...parentHeader.parentSession === void 0 ? {} : { parentSessionId: parentHeader.parentSession },
-      ...parentHeader.cwd === void 0 ? {} : { projectId: parentHeader.cwd }
+      ...parentHeader.cwd === void 0 ? {} : { projectPath: parentHeader.cwd },
+      projectId: project.projectId
     }
   );
   const whiteboardHash = hashText(whiteboard);

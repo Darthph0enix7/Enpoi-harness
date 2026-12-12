@@ -1,4 +1,4 @@
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -763,6 +763,37 @@ function checkpointMaxCharsFor(cfg) {
   const value2 = cfg.checkpointMaxChars;
   return typeof value2 === "number" && Number.isInteger(value2) && value2 >= 256 && value2 <= 12e3 ? value2 : 2400;
 }
+function keeperOrphanMigration(document) {
+  const personas = document?.personas;
+  const persona = personas?.["keeper"];
+  if (persona === null || typeof persona !== "object") return [];
+  const parameters = document?.parameters;
+  const context = parameters?.["context"];
+  const keeper = context?.["keeper"];
+  const currentChain = typeof keeper?.["chain"] === "string" ? keeper.chain.trim() : "";
+  const chain = typeof persona.chain === "string" ? persona.chain.trim() : "";
+  const provider = typeof persona.provider === "string" ? persona.provider.trim() : "";
+  const model = typeof persona.model === "string" ? persona.model.trim() : "";
+  const migrated = chain.length > 0 ? chain : provider.length > 0 && model.length > 0 ? `${provider}/${model}` : "";
+  const ops = [];
+  if (currentChain.length === 0 && migrated.length > 0) {
+    ops.push({ op: "set", path: ["parameters", "context", "keeper", "chain"], value: migrated });
+  }
+  ops.push({ op: "set", path: ["personas", "keeper"], value: null });
+  return ops;
+}
+async function migrateKeeperOrphan(ctx) {
+  const settings = ctx.get("settings");
+  if (settings?.mutate === void 0) return;
+  try {
+    const ops = keeperOrphanMigration(readOrchestrationDocument(settings));
+    if (ops.length === 0) return;
+    await settings.mutate("enpoi-orchestration", ops);
+    diag(`keeper-orphan: migrated personas.keeper \u2192 parameters.context.keeper.chain (${String(ops.length)} op(s))`);
+  } catch (error) {
+    diag(`keeper-orphan: migration skipped (${String(error)})`);
+  }
+}
 function resolveKeeperRoute(ctx, config) {
   config = plainConfig(config);
   const fallback = config.fallbackProvider !== void 0 && config.fallbackModel !== void 0 ? { fallbackProvider: config.fallbackProvider, fallbackModel: config.fallbackModel } : {};
@@ -852,7 +883,6 @@ var BoundedSessionCache = class extends Map {
     this.onEvict = onEvict;
     this.cap = Number.isFinite(cap) ? Math.max(1, Math.floor(cap)) : KEEPER_CACHE_CAP;
   }
-  onEvict;
   cap;
   get(key) {
     const value2 = super.get(key);
@@ -898,8 +928,6 @@ var BriefService = class {
     this.ctx = ctx;
     this.config = config;
   }
-  ctx;
-  config;
   cache = new BoundedSessionCache();
   /** Per-session ownership epoch; forget advances it so stale passes cannot publish. */
   epochs = new BoundedSessionCache();
@@ -1091,7 +1119,7 @@ var BriefService = class {
     return true;
   }
 };
-var BRIEF_SERVICE_ANCHOR = /* @__PURE__ */ Symbol.for("enpoi.context-keeper.brief-service");
+var BRIEF_SERVICE_ANCHOR = Symbol.for("enpoi.context-keeper.brief-service");
 var briefService = null;
 var PREFETCH_DEBOUNCE_MS = 2e3;
 function getBriefService() {
@@ -1422,8 +1450,6 @@ var CheckpointService = class {
     this.ctx = ctx;
     this.config = config;
   }
-  ctx;
-  config;
   cache = new BoundedSessionCache();
   /**
    * Rendered checkpoints whose surface commit was deferred because a tool batch
@@ -2013,7 +2039,7 @@ var CheckpointService = class {
     }
   }
 };
-var CHECKPOINT_SERVICE_ANCHOR = /* @__PURE__ */ Symbol.for("enpoi.context-keeper.checkpoint-service");
+var CHECKPOINT_SERVICE_ANCHOR = Symbol.for("enpoi.context-keeper.checkpoint-service");
 var checkpointService = null;
 function getCheckpointService() {
   const anchored = globalThis[CHECKPOINT_SERVICE_ANCHOR];
@@ -2035,6 +2061,9 @@ function apply(ctx, config) {
   checkpointService = ownedCheckpoint;
   globalThis[CHECKPOINT_SERVICE_ANCHOR] = ownedCheckpoint;
   diag(`apply: mounted (demand-driven; prose on oracle/council use, state checkpoint on segment cuts + staleness floor, surface replace in place, claims batched ${config.claimsBatchSize ?? 8}/${config.claimsBatchMinutes ?? 5}min)`);
+  ctx.inject(["settings"], (scope) => {
+    void migrateKeeperOrphan(scope);
+  });
   const prefetchTimers = /* @__PURE__ */ new Map();
   const prefetchRunning = /* @__PURE__ */ new Set();
   const runPrefetch = (session) => {
@@ -2795,11 +2824,13 @@ export {
   inject,
   keeperAttempts,
   keeperBriefShapeRejection,
+  keeperOrphanMigration,
   keeperProseRejection,
   keeperRouteQuarantineRemaining,
   keeperRouteRequestLevelFailure,
   latestCheckpoint,
   latestCheckpointMessageSeq,
+  migrateKeeperOrphan,
   name,
   openToolBatch,
   renderCheckpointBlock,

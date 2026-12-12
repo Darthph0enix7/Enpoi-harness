@@ -269,7 +269,10 @@ function applyChildOverrides(childCtx: Context, composition: ChildComposition): 
   // have to repeat in every spawn. It is a normal system section (not runtime
   // context), so `includeRuntimeContext: false` cannot drop it, and the
   // provider fails open to an empty string when no board exists.
-  const briefingFor = (childCtx.get('subagents') as ChildBriefingHost | undefined)?.briefingFor
+  // Bind the host method: it reads `this.briefingProvider`, so an unbound
+  // reference would throw (and fail open to an empty briefing) when called.
+  const briefingHost = childCtx.get('subagents') as ChildBriefingHost | undefined
+  const briefingFor = briefingHost?.briefingFor?.bind(briefingHost)
   if (briefingFor !== undefined) {
     const role = composition.role
     childCtx.systemPrompt.section({

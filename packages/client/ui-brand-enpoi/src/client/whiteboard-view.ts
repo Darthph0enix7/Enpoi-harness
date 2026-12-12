@@ -415,11 +415,15 @@ export function parseBoardStore(raw: unknown): BoardStoreView {
 }
 
 /**
- * Resolve the board for one session tree: the session's own board when it is
- * the root, else the direct parent's (children read through to the root).
+ * Resolve the board for one session tree. Boards written since W53 are keyed
+ * by the context-store **project** identity (a workspace-registry id, else
+ * `session-<rootId>`); pre-W53 and pre-project boards are keyed by a session
+ * id. Try the project key first, then the `session-<root>` fallback, then the
+ * legacy session keys, then a legacy project path. This is the browser mirror
+ * of the host's `currentBoard()` resolution (project → migrated root → legacy).
  * @param store - the parsed board store.
- * @param facts - the card's session/parent ids.
- * @returns the root id and board, or undefined when neither has one.
+ * @param facts - the card's session/parent/project facts.
+ * @returns the resolved key and board, or undefined when none matches.
  */
 export function resolveBoardText(
   store: BoardStoreView,
@@ -428,15 +432,30 @@ export function resolveBoardText(
     readonly parentSessionId?: string
     /** Full ancestor chain nearest-first (own, parent, …, root), like the host. */
     readonly ancestorSessionIds?: readonly string[]
+    /** The context-store project identity (workspace-registry id). */
+    readonly projectId?: string
+    /** The session cwd, the legacy project-board key. */
+    readonly projectPath?: string
   },
 ): { readonly rootSessionId: string; readonly board: BoardTextView } | undefined {
   const chain: string[] = []
   const push = (id: string | undefined): void => {
     if (id !== undefined && id.length > 0 && !chain.includes(id)) chain.push(id)
   }
-  for (const id of facts.ancestorSessionIds ?? []) push(id)
+  const ancestors = facts.ancestorSessionIds ?? []
+  const root = ancestors.length === 0 ? undefined : ancestors[ancestors.length - 1]
+  // 1. The project identity written by the current host (workspace id).
+  push(facts.projectId)
+  // 2. The unregistered-project fallback (`session-<root>`).
+  if (root !== undefined) push(`session-${root}`)
+  if (facts.parentSessionId !== undefined) push(`session-${facts.parentSessionId}`)
+  if (facts.sessionId !== undefined) push(`session-${facts.sessionId}`)
+  // 3. Legacy plain session keys (root/ancestors/own/parent).
+  for (const id of ancestors) push(id)
   push(facts.sessionId)
   push(facts.parentSessionId)
+  // 4. Legacy project-path key.
+  push(facts.projectPath)
   for (const id of chain) {
     const board = store.boards[id]
     if (board !== undefined) return { rootSessionId: id, board }

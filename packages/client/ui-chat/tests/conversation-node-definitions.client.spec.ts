@@ -2831,6 +2831,7 @@ describe('built-in conversation node Definitions', () => {
     const manual = node(snapshot(compactions), 'manual-compaction')
     expect((manual?.data as ManualCompactionChatData).compaction).toEqual({
       kind: 'compaction', seq: 13, time: 1_700_000_000_000 + 13, summaryEventSeq: 12, shadowedItemCount: 2, shadowedTokenCount: 100,
+      bodyAvailable: true,
     })
     // Automatic compaction renders its own context card at the summary while
     // the manual command card remains command-owned.
@@ -2844,7 +2845,7 @@ describe('built-in conversation node Definitions', () => {
         trigger: 'soft', keeper: false,
         tokensBefore: 145_000, tokensAfter: 39_000, durationMs: 10_800,
       },
-      summaryText: 'automatic summary',
+      bodyAvailable: true,
     })
   })
 
@@ -2991,7 +2992,7 @@ describe('built-in conversation node Definitions', () => {
     value.flush()
 
     expect(node(snapshot(value), 'compaction')?.data).toMatchObject({
-      kind: 'compaction', seq: 10, shadowedItemCount: 3, shadowedTokenCount: 42, summaryText: 'older \nsummary',
+      kind: 'compaction', seq: 10, shadowedItemCount: 3, shadowedTokenCount: 42, bodyAvailable: true,
     })
   })
 

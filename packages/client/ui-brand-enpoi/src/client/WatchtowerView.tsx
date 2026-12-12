@@ -51,6 +51,8 @@ interface SessionLike {
 
 interface WorkspaceLike {
   readonly activeWorkspace?: { readonly path?: string } | null
+  /** Registry rows, used to map a cwd to its project id (the board key). */
+  readonly items?: readonly { readonly workspaceId?: string; readonly path?: string }[]
 }
 
 /** Structural subset of the living-brief projection the view renders. */
@@ -297,7 +299,12 @@ export function WatchtowerView({
     }
   }, [])
 
-  const projectId = session?.cwd ?? workspaces?.activeWorkspace?.path
+  const projectPath = session?.cwd ?? workspaces?.activeWorkspace?.path
+  // The board store is keyed by the context-store project id (workspace id, else
+  // `session-<root>`); the legacy entry store is keyed by cwd, so both travel.
+  const workspaceId = projectPath === undefined
+    ? undefined
+    : workspaces?.items?.find(item => item.path === projectPath)?.workspaceId
   const boardSessionId = sessionId ?? session?.sessionId ?? session?.id
   const sessionGraph = typeof useSessions === 'function' ? useSessions(s => s?.byId) : undefined
   const ancestorSessionIds = useMemo(() => {
@@ -319,7 +326,7 @@ export function WatchtowerView({
   const boardFacts: WhiteboardScopeFacts = {
     ...(boardSessionId === undefined ? {} : { sessionId: boardSessionId }),
     ...(parentSessionId === undefined ? {} : { parentSessionId }),
-    ...(projectId === undefined ? {} : { projectId }),
+    ...(projectPath === undefined ? {} : { projectId: projectPath }),
   }
   const resolvedBoard: WhiteboardBoardSplit | null = whiteboard.store === null
     ? null
@@ -330,6 +337,8 @@ export function WatchtowerView({
       ...(boardSessionId === undefined ? {} : { sessionId: boardSessionId }),
       ...(parentSessionId === undefined ? {} : { parentSessionId }),
       ...(ancestorSessionIds === undefined ? {} : { ancestorSessionIds }),
+      ...(workspaceId === undefined ? {} : { projectId: workspaceId }),
+      ...(projectPath === undefined ? {} : { projectPath }),
     })
 
   const handleHalt = () => {

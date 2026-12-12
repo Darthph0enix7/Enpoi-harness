@@ -151,7 +151,7 @@ describe('AgentModelsBody — dynamic fleet', () => {
     expect(screen.getByText('Stray Seat')).toBeTruthy()
   })
 
-  it('keeps every cleared seat row and labels the unassigned state', () => {
+  it('keeps every cleared seat row and labels the unassigned state', async () => {
     // Explicit nulls are the cleared (inherit) state — the row must stay.
     mount(mergeRoleRegistry(undefined), { oracle: null, fixer: null, keeper: null }, directoryFace())
 
@@ -163,8 +163,9 @@ describe('AgentModelsBody — dynamic fleet', () => {
     // Cleared registry rows + the always-rendered compaction row show the
     // explicit inherit placeholder (5 registry seats + compaction).
     expect(screen.getAllByRole('button', { name: 'Inherit' }).length).toBe(6)
-    // The keeper reads the canonical Keeper chain (its real setting), not personas.
-    expect(screen.getByRole('button', { name: 'free' })).toBeTruthy()
+    // The keeper shows a neutral placeholder until the group registry resolves,
+    // then the canonical Keeper chain (its real setting), not personas.
+    expect(await screen.findByRole('button', { name: 'free' })).toBeTruthy()
   })
 
   it('keeps the summarizer route rationale in an accessible disclosure', () => {
@@ -174,10 +175,10 @@ describe('AgentModelsBody — dynamic fleet', () => {
     expect(screen.getByText(/context summarizer/)).toBeTruthy()
   })
 
-  it('labels the keeper built-in default exactly', () => {
+  it('labels the keeper built-in default exactly', async () => {
     mount(mergeRoleRegistry(undefined), { keeper: null }, directoryFace())
 
-    expect(screen.getByRole('button', { name: 'free' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'free' })).toBeTruthy()
     // Every other unassigned seat keeps the inherit label.
     expect(screen.getAllByRole('button', { name: 'Inherit' }).length).toBe(6)
   })

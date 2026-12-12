@@ -31,6 +31,7 @@ function describeResponse(revision = 3): Response {
                   budget: { rMax: 0.65, rMin: 0.2, w0: 65_536, w1: 1_048_576 },
                   keeper: { chain: 'openai/gpt-5.2' },
                   board: { subagentsWrite: false },
+                  subagents: { briefing: false, briefingTokens: 3_000, briefingRoles: ['explorer'] },
                 },
                 keeper: { leaseMs: 45_000 },
                 compaction: { thresholdRatio: 0.6 },
@@ -158,5 +159,37 @@ describe('context-store writes', () => {
     expect(view.keeperChain).toBe('openai/gpt-5.2')
     expect(view.summarizer).toEqual({ provider: 'local', model: 'qwen3-32b', chain: 'free' })
     expect(view.budget.exponent).toBe(1)
+  })
+})
+
+describe('context-store briefing knobs', () => {
+  it('reads the briefing settings from context.subagents', async () => {
+    const { store } = await load()
+    expect(store.getContextSettings().briefing).toEqual({
+      enabled: false,
+      tokens: 3_000,
+      roles: ['explorer'],
+      defaultForRoles: true,
+    })
+  })
+
+  it('writes the enable flag, token ceiling (0 = auto) and role set', async () => {
+    const { store, fetchMock } = await load()
+    store.setBriefingEnabled(true)
+    await settleFor(() => mutateBodies(fetchMock).length >= 1)
+    expect(mutateBodies(fetchMock)[0]!.payload.args.ops).toEqual([
+      { op: 'set', path: ['parameters', 'context', 'subagents', 'briefing'], value: true },
+    ])
+    store.setBriefingTokens(0)
+    await settleFor(() => mutateBodies(fetchMock).length >= 2)
+    expect(mutateBodies(fetchMock)[1]!.payload.args.ops).toEqual([
+      { op: 'set', path: ['parameters', 'context', 'subagents', 'briefingTokens'], value: null },
+    ])
+    // Turning on the only remaining shipped role restores the implicit all set.
+    store.setBriefingRole('fixer', true)
+    await settleFor(() => mutateBodies(fetchMock).length >= 3)
+    expect(mutateBodies(fetchMock)[2]!.payload.args.ops).toEqual([
+      { op: 'set', path: ['parameters', 'context', 'subagents', 'briefingRoles'], value: ['explorer', 'fixer'] },
+    ])
   })
 })

@@ -26,7 +26,7 @@ export const CommandNodeView = memo(function CommandNodeView({ node, renderSlot,
 
 /** One integrated `/compact` command and compaction transaction renderer. */
 export const ManualCompactionNodeView = memo(function ManualCompactionNodeView({
-  node, openCompaction, useCompactionPreview, t,
+  node, openCompaction, readCompactionBody, useCompactionPreview, t,
 }: ChatNodeViewProps<'manual-compaction'> & InjectFace<CompactionRowInjected>) {
   const available = useCompactionPreview(value => value)
   const data = node.data
@@ -36,6 +36,7 @@ export const ManualCompactionNodeView = memo(function ManualCompactionNodeView({
         node={data.command}
         {...data.compaction === null ? {} : { compaction: data.compaction }}
         openCompaction={available ? openCompaction : undefined}
+        readBody={readCompactionBody}
         t={t}
       />
     </div>

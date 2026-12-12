@@ -113,6 +113,9 @@ export function AgentModelsBody({
   const councils = useCouncilRegistry(snapshot => snapshot)
   const context = useContextSettings(snapshot => snapshot)
   const groups = useSyncExternalStore(subscribeModelGroups, getModelGroupsSnapshot)
+  // A bare group id only resolves to a route once the registry has loaded; until
+  // then show a neutral placeholder instead of the raw chain id (e.g. "free").
+  const [groupsReady, setGroupsReady] = useState(false)
 
   // Seats come from the role registry plus the live council registry: each
   // council renders its own seats under its own label, arbiters share their
@@ -144,7 +147,7 @@ export function AgentModelsBody({
   useEffect(() => {
     ensureSettingsFresh(SETTINGS_MOUNT_STALE_MS)
     ensureCouncils()
-    void ensureModelGroups()
+    void ensureModelGroups().then(() => { setGroupsReady(true) }).catch(() => { setGroupsReady(true) })
   }, [ensureCouncils])
 
   // The Keeper and summariser seats read the same canonical settings Settings →
@@ -162,6 +165,10 @@ export function AgentModelsBody({
     }
     return null
   }, [context.keeperChain, groups])
+  const keeperPending = context.keeperChain.length > 0
+    && !context.keeperChain.includes('/')
+    && keeperCurrent === null
+    && !groupsReady
 
   return (
     <div className={css.container}>
@@ -187,7 +194,11 @@ export function AgentModelsBody({
                 const isExplicitlyAssigned = state === 'assigned' && assigned !== null
                 const stateLabel = isExplicitlyAssigned
                   ? `${assigned.provider}/${assigned.model}`
-                  : keeper ? context.keeperChain || (seat.defaultLabel ?? t('agentInherit')) : seat.defaultLabel ?? t('agentInherit')
+                  : keeper
+                    ? keeperPending
+                      ? t('agentResolving')
+                      : context.keeperChain || (seat.defaultLabel ?? t('agentInherit'))
+                    : seat.defaultLabel ?? t('agentInherit')
                 const stateHint = isExplicitlyAssigned
                   ? t('agentAssigned', { name: stateLabel })
                   : seat.defaultHint !== undefined
@@ -195,7 +206,11 @@ export function AgentModelsBody({
                     : stateLabel
                 const override: ModelSelectOverride = {
                   current: isExplicitlyAssigned ? assigned : null,
-                  placeholder: keeper ? (context.keeperChain || seat.defaultLabel) ?? t('agentInherit') : seat.defaultLabel ?? t('agentInherit'),
+                  placeholder: keeper
+                    ? keeperPending
+                      ? t('agentResolving')
+                      : (context.keeperChain || seat.defaultLabel) ?? t('agentInherit')
+                    : seat.defaultLabel ?? t('agentInherit'),
                   select: (selection) => {
                     if (keeper) assignKeeper(selection.chain ?? `${selection.provider}/${selection.model}`)
                     else assignPersona(seat.id, selection)

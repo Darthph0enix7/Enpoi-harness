@@ -46,6 +46,11 @@ export default defineConfig({
       // Run the producer's actual source in profile tests; the package ships
       // only a built JS entry and workspace symlinks are not guaranteed.
       'dsh-enpoi-whiteboard': fileURLToPath(new URL('./packages/enpoi-whiteboard/src/index.ts', import.meta.url)),
+      // The Oracle suite pulls these through their source so the bare harness
+      // imports resolve through the shared tsconfig paths map (a built lib/
+      // entry would be externalized and fail on an uninstalled core package).
+      'dsh-enpoi-context-keeper': fileURLToPath(new URL('./packages/enpoi-context-keeper/src/index.ts', import.meta.url)),
+      'dsh-enpoi-contracts': fileURLToPath(new URL('./packages/enpoi-contracts/src/index.ts', import.meta.url)),
     },
   },
   test: {

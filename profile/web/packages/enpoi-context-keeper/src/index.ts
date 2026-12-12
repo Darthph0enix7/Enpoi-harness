@@ -473,6 +473,67 @@ function checkpointMaxCharsFor(cfg: Config): number {
  * chain. Partial entries (missing provider or model) are ignored. The Config
  * primary defaults to the keyless kilo seed a fresh install routes.
  */
+/** One path edit accepted by `settings.mutate`. */
+export interface KeeperMigrateOp {
+  readonly op: 'set'
+  readonly path: readonly string[]
+  readonly value: unknown
+}
+
+/**
+ * Plan the one-time retirement of the pre-W52 `personas.keeper` orphan from an
+ * older install. The v2 engine reads only `parameters.context.keeper.chain`;
+ * this copies the persona's chain (or provider/model pair) into that leaf when
+ * it is unset, then clears the orphan. When the canonical chain is already set
+ * the orphan is simply removed. A persona without a usable route is left alone.
+ * @param document - the live `enpoi-orchestration` document, if readable.
+ * @returns the fenced path ops to apply (empty when there is no orphan).
+ */
+export function keeperOrphanMigration(document: Record<string, unknown> | undefined): KeeperMigrateOp[] {
+  const personas = document?.personas as Record<string, unknown> | undefined
+  const persona = personas?.['keeper'] as
+    | { provider?: unknown; model?: unknown; chain?: unknown }
+    | null
+    | undefined
+  if (persona === null || typeof persona !== 'object') return []
+  const parameters = document?.parameters as Record<string, unknown> | undefined
+  const context = parameters?.['context'] as Record<string, unknown> | undefined
+  const keeper = context?.['keeper'] as Record<string, unknown> | undefined
+  const currentChain = typeof keeper?.['chain'] === 'string' ? keeper.chain.trim() : ''
+  const chain = typeof persona.chain === 'string' ? persona.chain.trim() : ''
+  const provider = typeof persona.provider === 'string' ? persona.provider.trim() : ''
+  const model = typeof persona.model === 'string' ? persona.model.trim() : ''
+  const migrated = chain.length > 0 ? chain : provider.length > 0 && model.length > 0 ? `${provider}/${model}` : ''
+  const ops: KeeperMigrateOp[] = []
+  if (currentChain.length === 0 && migrated.length > 0) {
+    ops.push({ op: 'set', path: ['parameters', 'context', 'keeper', 'chain'], value: migrated })
+  }
+  ops.push({ op: 'set', path: ['personas', 'keeper'], value: null })
+  return ops
+}
+
+/**
+ * Apply {@link keeperOrphanMigration} once against the live settings service.
+ * Fail-open: a missing service, a read fault, or a refused write leaves the
+ * orphan in place for the next boot rather than failing the plugin.
+ * @param ctx - owning Host Context.
+ */
+export async function migrateKeeperOrphan(ctx: Context): Promise<void> {
+  interface MutableSettings extends SettingsDocumentReader {
+    mutate?: (ns: string, ops: readonly KeeperMigrateOp[], expectedRevision?: number) => Promise<unknown>
+  }
+  const settings = ctx.get('settings') as MutableSettings | undefined
+  if (settings?.mutate === undefined) return
+  try {
+    const ops = keeperOrphanMigration(readOrchestrationDocument(settings))
+    if (ops.length === 0) return
+    await settings.mutate('enpoi-orchestration', ops)
+    diag(`keeper-orphan: migrated personas.keeper → parameters.context.keeper.chain (${String(ops.length)} op(s))`)
+  } catch (error) {
+    diag(`keeper-orphan: migration skipped (${String(error)})`)
+  }
+}
+
 export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute {
   config = plainConfig(config)
   const fallback = config.fallbackProvider !== undefined && config.fallbackModel !== undefined
@@ -2277,6 +2338,9 @@ export function apply(ctx: Context, config: Config): void {
   checkpointService = ownedCheckpoint
   ;(globalThis as unknown as Record<symbol, unknown>)[CHECKPOINT_SERVICE_ANCHOR] = ownedCheckpoint
   diag(`apply: mounted (demand-driven; prose on oracle/council use, state checkpoint on segment cuts + staleness floor, surface replace in place, claims batched ${config.claimsBatchSize ?? 8}/${config.claimsBatchMinutes ?? 5}min)`)
+  // Retire the pre-W52 `personas.keeper` orphan into the canonical leaf once.
+  // Run when the Settings service is available, not merely at apply time.
+  ctx.inject(['settings'], (scope) => { void migrateKeeperOrphan(scope) })
 
   // ── Background brief prefetch (fix 2) ─────────────────────────────────────
   // A turn/end that leaves the projection structurally stale schedules one

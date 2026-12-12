@@ -51,6 +51,17 @@ export interface OrchestrationParams {
   oracle: {
     timeoutMs: number
   }
+  subagents: {
+    maxDepth: number
+    maxActive: number
+    stallTimeoutSec: number
+    settlementReportMaxChars: number
+    settlementReportMaxImages: number
+    settlementReportHardMaxChars: number
+    settlementReportOutlineMaxChars: number
+    settlementSpillMaxLineChars: number
+    settlementSpillTimeoutMs: number
+  }
 }
 
 export const PARAM_DEFAULTS: OrchestrationParams = {
@@ -93,6 +104,19 @@ export const PARAM_DEFAULTS: OrchestrationParams = {
   },
   oracle: {
     timeoutMs: 120_000,
+  },
+  // Mirrors the subagent package Config/code defaults; the runtime prefers an
+  // explicit `parameters.subagents` leaf over its loader Config.
+  subagents: {
+    maxDepth: 1,
+    maxActive: 8,
+    stallTimeoutSec: 900,
+    settlementReportMaxChars: 12_000,
+    settlementReportMaxImages: 4,
+    settlementReportHardMaxChars: 200_000,
+    settlementReportOutlineMaxChars: 1_500,
+    settlementSpillMaxLineChars: 1_800,
+    settlementSpillTimeoutMs: 5_000,
   },
 }
 
@@ -168,6 +192,7 @@ function mergeParams(base: OrchestrationParams, partial: Partial<OrchestrationPa
     compaction: { ...base.compaction, ...(partial.compaction ?? {}) },
     memory: { ...base.memory, ...(partial.memory ?? {}) },
     oracle: { ...base.oracle, ...(partial.oracle ?? {}) },
+    subagents: { ...base.subagents, ...(partial.subagents ?? {}) },
   }
 }
 

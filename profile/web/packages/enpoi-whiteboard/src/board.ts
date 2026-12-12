@@ -527,7 +527,11 @@ export function resolveBoard(store: WhiteboardStore, facts: BoardScopeFacts): Re
   const layers: Array<{ scope: WhiteboardScope; board: WhiteboardBoard | undefined }> = [
     { scope: 'global', board: store.docs.global },
   ]
-  if (facts.projectId !== undefined) layers.push({ scope: 'project', board: ownBoard(store.docs.projects, facts.projectId) })
+  // The legacy entry store keys its project board by the session cwd, while
+  // new callers carry the context-store project id. Prefer the path key when
+  // present, then the id (which is the path for classic callers).
+  const projectKey = facts.projectPath ?? facts.projectId
+  if (projectKey !== undefined) layers.push({ scope: 'project', board: ownBoard(store.docs.projects, projectKey) })
   if (facts.parentSessionId !== undefined && facts.parentSessionId !== facts.sessionId) {
     layers.push({ scope: 'session', board: ownBoard(store.docs.sessions, facts.parentSessionId) })
   }

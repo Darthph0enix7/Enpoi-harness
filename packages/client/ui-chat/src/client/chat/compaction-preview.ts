@@ -25,27 +25,41 @@ export function compactionRows(ctx: Context): (sessionId: SessionId) => Compacti
       compactionPreview.set(false)
     }
   }))
+  type SummaryRead = { ok: true; text?: string } | { ok: false; cancelled: boolean }
+  const readSummary = async (sessionId: SessionId, summarySeq: number, signal: AbortSignal): Promise<SummaryRead> => {
+    if (lifetime === undefined) return { ok: false, cancelled: true }
+    const child = ctx.sessions.subagentAddress(sessionId)
+    const address: SessionAddress = child === undefined ? { kind: 'session', sessionId } : { kind: 'subagent', ...child }
+    const active = AbortSignal.any([signal, lifetime.signal])
+    if (active.aborted) return { ok: false, cancelled: true }
+    try {
+      const result = await ctx.remote.session.events({ address, throughSeq: summarySeq, maxMessages: 1 }, active)
+      if (active.aborted) return { ok: false, cancelled: true }
+      if (!result.ok) return { ok: false, cancelled: false }
+      const event = result.value.records.find(entry => entry.event.seq === summarySeq)?.event
+      if (event === undefined) return { ok: true }
+      const text = summaryText(event)
+      return text === undefined ? { ok: true } : { ok: true, text }
+    } catch {
+      return { ok: false, cancelled: active.aborted }
+    }
+  }
   return sessionId => ({
     hooks: { compactionPreview },
+    // Lazy body: the view node carries only the header facts, so the reader
+    // pulls the compartment + Keeper block when the operator expands the card.
+    async readCompactionBody(summarySeq, signal) {
+      const read = await readSummary(sessionId, summarySeq, signal)
+      return read.ok ? read.text : undefined
+    },
     async openCompaction(summarySeq, signal) {
       if (lifetime === undefined) return null
       const child = ctx.sessions.subagentAddress(sessionId)
       const address: SessionAddress = child === undefined ? { kind: 'session', sessionId } : { kind: 'subagent', ...child }
-      const active = AbortSignal.any([signal, lifetime.signal])
-      const cancelled = (): boolean => active.aborted
-      if (cancelled()) return null
-      let result
-      try {
-        result = await ctx.remote.session.events({ address, throughSeq: summarySeq, maxMessages: 1 }, active)
-      } catch (_error) {
-        // A cancelled row has no read failure to display.
-        return cancelled() ? null : t('message.compaction.readFailed')
-      }
-      if (cancelled()) return null
-      if (!result.ok) return t('message.compaction.readFailed')
-      const event = result.value.records.find(entry => entry.event.seq === summarySeq)?.event
-      const text = event && summaryText(event)
-      if (text === undefined) return t('message.compaction.notFound')
+      const read = await readSummary(sessionId, summarySeq, signal)
+      if (!read.ok) return read.cancelled ? null : t('message.compaction.readFailed')
+      if (read.text === undefined) return t('message.compaction.notFound')
+      const text = read.text
       const identity = address.kind === 'session' ? [address.sessionId] : [address.parentSessionId, address.childSessionId, address.mode]
       ctx.sidebarRight.openContent('compaction-summary', { summaryMarkdown: text }, {
         key: JSON.stringify([...identity, summarySeq]),

@@ -265,6 +265,85 @@ export interface Config {
   stallTimeoutMs: Volatile<number>
 }
 
+/** Profile entry id that owns the operator-editable subagent limits. */
+const ORCHESTRATION_ENTRY_ID = 'enpoi-orchestration'
+
+/** Structural slice of the Settings service the runtime reads limits from. */
+export interface SubagentSettingsHandle {
+  describe?: () => ReadonlyArray<{ ns?: string; value?: unknown }>
+}
+
+/** Effective `enpoi-orchestration.parameters.subagents` overrides. */
+export interface SubagentLimitSettings {
+  /** Default delegation depth (`maxDepth`). */
+  maxDepth?: number
+  /** Concurrent child cap (`maxActive`). */
+  maxActive?: number
+  /** Stall watchdog in milliseconds, derived from `stallTimeoutSec`. */
+  stallTimeoutMs?: number
+  settlementReportMaxChars?: number
+  settlementReportMaxImages?: number
+  settlementReportHardMaxChars?: number
+  settlementReportOutlineMaxChars?: number
+  settlementSpillMaxLineChars?: number
+  settlementSpillTimeoutMs?: number
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function positiveInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined
+}
+
+function nonNegativeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined
+}
+
+/**
+ * Read the operator's subagent limits from the live settings document. Every
+ * value is optional; an unset/invalid leaf falls through to the loader Config
+ * (which itself carries the code default), so the precedence is settings >
+ * loader config > code default. Fail-open: a missing service or malformed
+ * document yields no overrides.
+ * @param settings - the Settings service handle (`ctx.get('settings')`).
+ * @returns the settings overrides, if any.
+ */
+export function readSubagentLimitSettings(settings: SubagentSettingsHandle | undefined): SubagentLimitSettings {
+  try {
+    if (settings?.describe === undefined) return {}
+    const document = settings.describe().find(entry => entry.ns === ORCHESTRATION_ENTRY_ID)?.value
+    if (!isRecord(document)) return {}
+    const parameters = document['parameters']
+    const subagents = isRecord(parameters) ? parameters['subagents'] : undefined
+    if (!isRecord(subagents)) return {}
+    const out: SubagentLimitSettings = {}
+    const maxDepth = nonNegativeInt(subagents['maxDepth'])
+    if (maxDepth !== undefined) out.maxDepth = maxDepth
+    const maxActive = positiveInt(subagents['maxActive'])
+    if (maxActive !== undefined) out.maxActive = maxActive
+    const stallSec = subagents['stallTimeoutSec']
+    if (typeof stallSec === 'number' && Number.isFinite(stallSec) && stallSec >= 0) {
+      out.stallTimeoutMs = Math.floor(stallSec * 1_000)
+    }
+    for (const [key, read] of [
+      ['settlementReportMaxChars', positiveInt],
+      ['settlementReportMaxImages', positiveInt],
+      ['settlementReportHardMaxChars', positiveInt],
+      ['settlementReportOutlineMaxChars', nonNegativeInt],
+      ['settlementSpillMaxLineChars', positiveInt],
+      ['settlementSpillTimeoutMs', positiveInt],
+    ] as const) {
+      const value = read(subagents[key])
+      if (value !== undefined) out[key] = value
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
 /** Named provider registry with managed activations, durable discovery, and local child messaging. */
 export class SubagentRuntime extends TypertRemoteService {
   static Config = z.object({
@@ -340,13 +419,13 @@ export class SubagentRuntime extends TypertRemoteService {
         catalogOf: session => subagentCatalogProjectionDefinition.wire.view(catalogProjection.stateOf(session)),
         emitLifecycle: this.emitLifecycle,
       }, () => this.maxActiveSubagents, () => ({
-        maxChars: this.config.settlementReportMaxChars.get(),
-        maxImages: this.config.settlementReportMaxImages.get(),
-        hardMaxChars: this.config.settlementReportHardMaxChars.get(),
-        outlineMaxChars: this.config.settlementReportOutlineMaxChars.get(),
-        spillMaxLineChars: this.config.settlementSpillMaxLineChars.get(),
-        spillTimeoutMs: this.config.settlementSpillTimeoutMs.get(),
-      }), () => this.config.stallTimeoutMs.get())
+        maxChars: this.settlementReportMaxChars,
+        maxImages: this.settlementReportMaxImages,
+        hardMaxChars: this.settlementReportHardMaxChars,
+        outlineMaxChars: this.settlementReportOutlineMaxChars,
+        spillMaxLineChars: this.settlementSpillMaxLineChars,
+        spillTimeoutMs: this.settlementSpillTimeoutMs,
+      }), () => this.stallTimeoutMs)
       this.manager = manager
       childCtx.effect(() => () => {
         /* v8 ignore else -- one injected binding owns the slot until its fiber disposes. */
@@ -355,9 +434,49 @@ export class SubagentRuntime extends TypertRemoteService {
     })
   }
 
+  /** The operator's settings overrides for limits not exposed as Config fields. */
+  private limitSettings(): SubagentLimitSettings {
+    return readSubagentLimitSettings(this.ctx.get('settings') as SubagentSettingsHandle | undefined)
+  }
+
   /** Current concurrency limit shared by all descendants in each subagent tree. */
   get maxActiveSubagents(): number {
-    return this.config.maxActiveSubagents.get()
+    return this.limitSettings().maxActive ?? this.config.maxActiveSubagents.get()
+  }
+
+  /** Durable-inactivity watchdog in milliseconds (settings override, else Config). */
+  get stallTimeoutMs(): number {
+    return this.limitSettings().stallTimeoutMs ?? this.config.stallTimeoutMs.get()
+  }
+
+  /** Settlement report character cap (settings override, else Config). */
+  get settlementReportMaxChars(): number {
+    return this.limitSettings().settlementReportMaxChars ?? this.config.settlementReportMaxChars.get()
+  }
+
+  /** Settlement report image cap (settings override, else Config). */
+  get settlementReportMaxImages(): number {
+    return this.limitSettings().settlementReportMaxImages ?? this.config.settlementReportMaxImages.get()
+  }
+
+  /** Settlement hard character cap (settings override, else Config). */
+  get settlementReportHardMaxChars(): number {
+    return this.limitSettings().settlementReportHardMaxChars ?? this.config.settlementReportHardMaxChars.get()
+  }
+
+  /** Settlement outline cap (settings override, else Config). */
+  get settlementReportOutlineMaxChars(): number {
+    return this.limitSettings().settlementReportOutlineMaxChars ?? this.config.settlementReportOutlineMaxChars.get()
+  }
+
+  /** Spill line cap (settings override, else Config). */
+  get settlementSpillMaxLineChars(): number {
+    return this.limitSettings().settlementSpillMaxLineChars ?? this.config.settlementSpillMaxLineChars.get()
+  }
+
+  /** Spill save timeout in milliseconds (settings override, else Config). */
+  get settlementSpillTimeoutMs(): number {
+    return this.limitSettings().settlementSpillTimeoutMs ?? this.config.settlementSpillTimeoutMs.get()
   }
 
   /**
@@ -367,8 +486,10 @@ export class SubagentRuntime extends TypertRemoteService {
    */
   resolveMaxDepth(configured?: number | 'provider-managed'): number | undefined {
     if (configured === 'provider-managed') return undefined
+    // An explicit per-call limit stays the most specific choice; otherwise the
+    // operator setting overrides the loader Config, which carries the default.
     if (configured !== undefined) return configured
-    const depth = this.config.maxDepth.get()
+    const depth = this.limitSettings().maxDepth ?? this.config.maxDepth.get()
     assertSubagentMaxDepth(depth)
     return depth
   }

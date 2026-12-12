@@ -60,7 +60,7 @@ describe('CompactionItem fold divider', () => {
 })
 
 describe('CompactionItem context card', () => {
-  it('shows the durable trigger, token movement, route and an expandable body', () => {
+  it('shows the durable trigger, token movement, route and an expandable body', async () => {
     const opener = deferredOpener()
     const node: CompactionSummaryNode = {
       ...foldMarker(7),
@@ -74,9 +74,10 @@ describe('CompactionItem context card', () => {
         provider: 'free',
         model: 'auto',
       },
-      summaryText: 'Folded turns 3–9 into 2 compartment(s) (Keeper, 10.8s) · expand\n\n## Vision\nShip the context system',
+      bodyAvailable: true,
     }
-    const view = render(<CompactionItem t={t} node={node} openCompaction={opener.open} />)
+    const readBody = vi.fn(async () => 'Folded turns 3–9 into 2 compartment(s) (Keeper, 10.8s) · expand\n\n## Vision\nShip the context system')
+    const view = render(<CompactionItem t={t} node={node} openCompaction={opener.open} readBody={readBody} />)
     const details = view.getByTestId('context-card-details').textContent ?? ''
     expect(details).toContain('触发：软上限')
     expect(details).toContain('145k → 39k tokens')
@@ -85,7 +86,8 @@ describe('CompactionItem context card', () => {
     expect(details).toContain('10.8s')
     // The body stays collapsed until asked for, then exposes the compartment.
     expect(view.queryByTestId('context-card-body')).toBeNull()
-    fireEvent.click(view.getByRole('button', { name: '查看隔间与 Keeper 块' }))
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: '查看隔间与 Keeper 块' })) })
+    expect(readBody).toHaveBeenCalledWith(6, expect.any(AbortSignal))
     expect(view.getByTestId('context-card-body').textContent).toContain('Ship the context system')
   })
 })

@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -61,13 +61,13 @@ var DURATION_RE = /\b\d+(?:\.\d+)?\s?(?:milliseconds?|msec|minutes?|mins|min|sec
 var PATH_RE = /(?:[A-Za-z]:)?(?:[\\/](?:[\w.@+~-]+|\.{2})){2,}[\\/]?/g;
 var NUMBER_RE = /\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g;
 function normalizeMessage(input) {
-  let text = String(input ?? "");
+  let text2 = String(input ?? "");
   try {
-    text = text.normalize("NFKC");
+    text2 = text2.normalize("NFKC");
   } catch {
   }
-  text = text.replace(UUID_RE, "<uuid>").replace(HEX_ID_RE, "<hex>").replace(ISO_TS_RE, "<ts>").replace(DURATION_RE, "<dur>").replace(PATH_RE, "<path>").replace(NUMBER_RE, "<n>").replace(/\s+/g, " ").trim();
-  return text.slice(0, MAX_NORMALIZED_CHARS);
+  text2 = text2.replace(UUID_RE, "<uuid>").replace(HEX_ID_RE, "<hex>").replace(ISO_TS_RE, "<ts>").replace(DURATION_RE, "<dur>").replace(PATH_RE, "<path>").replace(NUMBER_RE, "<n>").replace(/\s+/g, " ").trim();
+  return text2.slice(0, MAX_NORMALIZED_CHARS);
 }
 function fingerprintMessage(subject, message) {
   const normalized = normalizeMessage(message);
@@ -136,8 +136,8 @@ CREATE TABLE IF NOT EXISTS patterns (
 CREATE INDEX IF NOT EXISTS patterns_last_seen ON patterns(last_seen);
 `;
 function truncate(value, max) {
-  const text = typeof value === "string" ? value : safeText(value);
-  return text.length > max ? text.slice(0, max) : text;
+  const text2 = typeof value === "string" ? value : safeText(value);
+  return text2.length > max ? text2.slice(0, max) : text2;
 }
 function safeText(value) {
   if (value === null) return "null";
@@ -488,8 +488,6 @@ var IncidentBus = class {
     this.flushMs = Math.max(10, Math.trunc(options.flushMs ?? 250));
     this.queueLimit = Math.max(16, Math.trunc(options.queueLimit ?? 2e3));
   }
-  store;
-  options;
   pending = [];
   timer;
   flushing = false;
@@ -588,14 +586,14 @@ function logIncident(message) {
   const name2 = typeof message.name === "string" && message.name !== "" ? message.name : "root";
   if (name2.startsWith("enpoi-diagnostics")) return void 0;
   const severity = message.type === "error" || message.type === "warn" || message.type === "info" || message.type === "debug" ? message.type : "error";
-  const text = formatLogArgs(message.args);
-  if (text === "") return void 0;
+  const text2 = formatLogArgs(message.args);
+  if (text2 === "") return void 0;
   return {
     at: message.ts,
     severity,
     source: `log:${name2}`,
     kind: "log",
-    ...fingerprintIncident(`log:${name2}`, text, { logger: name2, level: message.level, sn: message.sn })
+    ...fingerprintIncident(`log:${name2}`, text2, { logger: name2, level: message.level, sn: message.sn })
   };
 }
 function formatLogArgs(args) {
@@ -694,14 +692,14 @@ function attachSessionEvents(ctx, bus) {
         case "llm/retry": {
           const failure = data.failure;
           const code = typeof failure?.code === "string" ? failure.code : "LLM_RETRY";
-          const text = typeof failure?.message === "string" && failure.message !== "" ? failure.message : `provider retry (${code})`;
+          const text2 = typeof failure?.message === "string" && failure.message !== "" ? failure.message : `provider retry (${code})`;
           bus.push({
             ...sessionAttribution(sessions, id),
             severity: "warn",
             source: "session",
             kind: "provider-error",
             provider: typeof data.provider === "string" ? data.provider : void 0,
-            ...fingerprintIncident("provider-error", text, {
+            ...fingerprintIncident("provider-error", text2, {
               errorCode: code,
               retry: data.retry ?? null,
               maxRetries: data.maxRetries ?? null,
@@ -718,27 +716,27 @@ function attachSessionEvents(ctx, bus) {
           const reason = data.reason;
           if (reason?.kind !== "error") return;
           const code = typeof reason.error?.code === "string" ? reason.error.code : "UNKNOWN";
-          const text = typeof reason.error?.message === "string" && reason.error.message !== "" ? reason.error.message : `turn failed (${code})`;
+          const text2 = typeof reason.error?.message === "string" && reason.error.message !== "" ? reason.error.message : `turn failed (${code})`;
           bus.push({
             ...sessionAttribution(sessions, id),
             severity: "error",
             source: "session",
             kind: "turn-error",
             provider: typeof data.provider === "string" ? data.provider : void 0,
-            ...fingerprintIncident("turn-error", text, { errorCode: code, turn: data.turn ?? null })
+            ...fingerprintIncident("turn-error", text2, { errorCode: code, turn: data.turn ?? null })
           });
           return;
         }
         case "compaction/end": {
           const error = data.error;
           if (error === void 0 || error === null) return;
-          const text = typeof error === "string" ? error : errorText(error);
+          const text2 = typeof error === "string" ? error : errorText(error);
           bus.push({
             ...sessionAttribution(sessions, id),
             severity: "error",
             source: "session",
             kind: "compaction-error",
-            ...fingerprintIncident("compaction-error", text, { compactionId: data.compactionId ?? null })
+            ...fingerprintIncident("compaction-error", text2, { compactionId: data.compactionId ?? null })
           });
           return;
         }
@@ -767,14 +765,14 @@ function attachPluginLifecycle(ctx, bus) {
       seen.add(fiber);
       const name2 = typeof fiber.name === "string" && fiber.name !== "" ? fiber.name : "unknown";
       const reason = fiberFailureText(fiber._error);
-      const text = `plugin fiber failed: ${name2}: ${reason}`;
-      process.stderr.write(`[enpoi-diagnostics] ${text}
+      const text2 = `plugin fiber failed: ${name2}: ${reason}`;
+      process.stderr.write(`[enpoi-diagnostics] ${text2}
 `);
       bus.push({
         severity: "error",
         source: "plugin",
         kind: "plugin-failed",
-        ...fingerprintIncident("plugin-failed", text, { plugin: name2, fiber: name2, error: reason })
+        ...fingerprintIncident("plugin-failed", text2, { plugin: name2, fiber: name2, error: reason })
       });
     } catch {
       bus.noteSelfFailure();
@@ -796,10 +794,10 @@ function sessionAttribution(sessions, id) {
     ...context?.model === void 0 ? {} : { model: context.model }
   };
 }
-function fingerprintIncident(subject, text, context = {}) {
-  const fingerprinted = fingerprintMessage(subject, text);
+function fingerprintIncident(subject, text2, context = {}) {
+  const fingerprinted = fingerprintMessage(subject, text2);
   return {
-    message: text.slice(0, 500),
+    message: text2.slice(0, 500),
     fingerprint: fingerprinted.fingerprint,
     // The stable code is derived from the fingerprint (doc 68 §L2), so equal
     // patterns always present the same code; the producer's own code travels
@@ -1140,10 +1138,83 @@ function systemHealthFrom(store, bus, options = {}) {
   };
 }
 
+// src/context-runs.ts
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function text(value) {
+  return typeof value === "string" && value.length > 0 ? value : void 0;
+}
+function number(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : void 0;
+}
+function deriveContextRuns(events) {
+  const byId = /* @__PURE__ */ new Map();
+  const ordered = [...events].sort((left, right) => left.seq - right.seq);
+  for (const event of ordered) {
+    if (event.type === "compaction/start" || event.type === "compaction/summary" || event.type === "compaction/end" || event.type === "compaction/telemetry") {
+      if (!isRecord(event.data)) continue;
+      const id = text(event.data.compactionId);
+      if (id === void 0) continue;
+      let run = byId.get(id);
+      if (run === void 0) {
+        run = { id };
+        byId.set(id, run);
+      }
+      if (event.type === "compaction/start") {
+        run.startSeq ??= event.seq;
+        run.startTime ??= event.time;
+      } else if (event.type === "compaction/summary") {
+        run.summarySeq = event.seq;
+        run.summaryTime = event.time;
+        run.provider = text(event.data.provider);
+        run.model = text(event.data.model);
+      } else if (event.type === "compaction/end") {
+        run.endSeq = event.seq;
+        run.endTime = event.time;
+        run.errored = text(event.data.error) !== void 0;
+      } else if (event.data.phase !== "after" || run.trigger === void 0) {
+        run.trigger = text(event.data.trigger) ?? run.trigger;
+        run.durationMs = number(event.data.durationMs) ?? run.durationMs;
+        run.tokensBefore = number(event.data.totalTokensBefore) ?? run.tokensBefore;
+        run.tokensAfter = number(event.data.totalTokensAfter) ?? run.tokensAfter;
+      }
+    }
+  }
+  const runs = [];
+  for (const run of byId.values()) {
+    const seq = run.summarySeq ?? run.endSeq ?? run.startSeq;
+    if (seq === void 0) continue;
+    const time = run.summaryTime ?? run.endTime ?? run.startTime;
+    if (time === void 0) continue;
+    const from = run.startSeq ?? seq;
+    const to = run.endSeq ?? run.summarySeq ?? seq;
+    let compartments = 0;
+    for (const event of ordered) {
+      if (event.type !== "context/compartment") continue;
+      if (event.seq > from && event.seq <= to) compartments += 1;
+    }
+    runs.push({
+      compactionId: run.id,
+      seq,
+      time,
+      trigger: run.trigger ?? "pressure",
+      ...run.provider === void 0 ? {} : { provider: run.provider },
+      ...run.model === void 0 ? {} : { model: run.model },
+      ...run.durationMs === void 0 ? {} : { durationMs: run.durationMs },
+      ...run.tokensBefore === void 0 ? {} : { tokensBefore: run.tokensBefore },
+      ...run.tokensAfter === void 0 ? {} : { tokensAfter: run.tokensAfter },
+      ok: run.errored !== true,
+      compartments
+    });
+  }
+  return runs.sort((left, right) => right.time - left.time);
+}
+
 // src/remote.ts
 var DIAGNOSTICS_NAMESPACE = "diagnostics";
-var _backfillStatus_dec, _embedderStatus_dec, _systemHealth_dec, _mute_dec, _patterns_dec, _list_dec, _report_dec, _a, _init;
-var DiagnosticsService = class extends (_a = TypertRemoteService, _report_dec = [Remote], _list_dec = [Remote("list")], _patterns_dec = [Remote("patterns")], _mute_dec = [Remote], _systemHealth_dec = [Remote("systemHealth")], _embedderStatus_dec = [Remote("embedderStatus")], _backfillStatus_dec = [Remote("backfillStatus")], _a) {
+var _backfillStatus_dec, _embedderStatus_dec, _contextRuns_dec, _systemHealth_dec, _mute_dec, _patterns_dec, _list_dec, _report_dec, _a, _init;
+var DiagnosticsService = class extends (_a = TypertRemoteService, _report_dec = [Remote], _list_dec = [Remote("list")], _patterns_dec = [Remote("patterns")], _mute_dec = [Remote], _systemHealth_dec = [Remote("systemHealth")], _contextRuns_dec = [Remote("contextRuns")], _embedderStatus_dec = [Remote("embedderStatus")], _backfillStatus_dec = [Remote("backfillStatus")], _a) {
   /**
    * @param ctx - owning context (service registration is automatic).
    * @param options - store, bus, and optional test seams.
@@ -1178,6 +1249,16 @@ var DiagnosticsService = class extends (_a = TypertRemoteService, _report_dec = 
       now: this.now
     });
   }
+  async contextRuns(request) {
+    const query = this.ctx.get("sessionQuery");
+    if (query?.readSession === void 0) return { available: false, runs: [] };
+    try {
+      const snapshot = await query.readSession(request.sessionId);
+      return { available: true, runs: deriveContextRuns(snapshot.events) };
+    } catch {
+      return { available: false, runs: [] };
+    }
+  }
   async embedderStatus() {
     const embedder = this.ctx.get("embedder");
     if (embedder === void 0 || typeof embedder.status !== "function") return { available: false };
@@ -1206,6 +1287,7 @@ __decorateElement(_init, 1, "list", _list_dec, DiagnosticsService);
 __decorateElement(_init, 1, "patterns", _patterns_dec, DiagnosticsService);
 __decorateElement(_init, 1, "mute", _mute_dec, DiagnosticsService);
 __decorateElement(_init, 1, "systemHealth", _systemHealth_dec, DiagnosticsService);
+__decorateElement(_init, 1, "contextRuns", _contextRuns_dec, DiagnosticsService);
 __decorateElement(_init, 1, "embedderStatus", _embedderStatus_dec, DiagnosticsService);
 __decorateElement(_init, 1, "backfillStatus", _backfillStatus_dec, DiagnosticsService);
 __decoratorMetadata(_init, DiagnosticsService);
