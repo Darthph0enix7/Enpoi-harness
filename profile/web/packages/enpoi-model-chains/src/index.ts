@@ -746,6 +746,21 @@ export class ModelChainsResolver implements ModelChainsService {
   }
 
   /**
+   * Refresh once when the constructor read an empty document.
+   *
+   * The plugin can be mounted before the Loader has materialized the settings
+   * document, so the constructor may legitimately see `{}`. The first real
+   * resolve then re-reads once; without this a chain would keep answering the
+   * shipped built-in until some unrelated settings event fired.
+   * @returns true when a fresh read produced a non-empty document.
+   */
+  private refreshIfEmpty(): boolean {
+    if (Object.keys(this.raw).length > 0) return false
+    this.refresh()
+    return Object.keys(this.raw).length > 0
+  }
+
+  /**
    * Drop the memoized projection without re-baselining selectors. A catalogue
    * change moves what the selectors match but is not an operator adoption
    * decision, so `adopt: false` baselines must survive it.
@@ -988,6 +1003,7 @@ export class ModelChainsResolver implements ModelChainsService {
    * @returns the frozen chain, or undefined (unknown/disabled/malformed).
    */
   resolve(id: string): ModelChain | undefined {
+    this.refreshIfEmpty()
     const key = typeof id === 'string' ? id.trim() : ''
     if (key === '') return undefined
     const chain = this.chainOf(key)

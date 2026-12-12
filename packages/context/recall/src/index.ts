@@ -451,7 +451,11 @@ export function apply(ctx: Context, config: Config = {}): void {
     expand: async (request: ExpandRequest, callerSessionId) => {
       const projectId = await projectIdForSessionId(request.sessionId ?? callerSessionId)
       const index = await indexFor(projectId)
-      return await expandContext(index.store.db, readEvents, request)
+      const target = request.sessionId ?? callerSessionId
+      return await expandContext(index.store.db, readEvents, {
+        ...request,
+        ...(target === undefined ? {} : { sessionId: target }),
+      })
     },
   }
 

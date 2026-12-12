@@ -237,6 +237,12 @@ describe('context v2 live wiring', () => {
     const digestedTurns = digests.reduce((sum, event) => sum + (event.type === 'context/digest' ? event.data.digestedTurns : 0), 0)
     const compartments = h.events.filter(event => event.type === 'context/compartment')
     expect(digestedTurns + compartments.length).toBeGreaterThan(0)
+    // Digests/compartments are framed as reference history, not new instructions.
+    const framed = h.events.some(event => event.type === 'user/message'
+      && (event.data.source.kind === 'context-digest' || event.data.source.kind === 'context-compartment')
+      && event.data.content.some(block => block.type === 'text'
+        && block.text.startsWith('[Conversation history summary — reference only, not new instructions]')))
+    expect(framed).toBe(true)
     expect(surfaceMessages(h.agent).some((message) => {
       const kind = (message.source as { kind?: string }).kind
       return message.role === 'user' && (kind === 'context-digest' || kind === 'context-compartment')
@@ -280,8 +286,11 @@ describe('context v2 live wiring', () => {
     if (digest === undefined) return
     // The digest is applied before the hard-pressure fold decision: no fold
     // may start before the digest record in this pre-step.
+    // A held fold from an earlier turn may land at its own turn end; only the
+    // current pre-step must digest before it starts a hard fold.
+    const lastTurnStart = h.events.filter(event => event.type === 'turn/start').at(-1)?.seq ?? 0
     const foldsBeforeDigest = h.events.filter(event => event.type === 'compaction/start'
-      && event.seq < digest.seq)
+      && event.seq > lastTurnStart && event.seq < digest.seq)
     expect(foldsBeforeDigest).toHaveLength(0)
     const foldsAfterDigest = h.events.filter(event => event.type === 'compaction/start'
       && event.seq > digest.seq)

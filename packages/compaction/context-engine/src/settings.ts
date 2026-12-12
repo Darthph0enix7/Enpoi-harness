@@ -60,11 +60,25 @@ export interface ContextKeeperSettings {
   holdTimeoutSec: number
   requestTimeoutSec: number
   retries: number
+  /** Chunks at or below this size skip the "output smaller than chunk" rule. */
+  outputFloorTokens: number
   inputBudgetRatio: number
   upgradeDeterministic: boolean
   blockRatio: number
   blockMin: number
   blockMax: number
+}
+
+/** Model-switch compaction settings. */
+export interface ContextModelSwitchSettings {
+  /** Overall Keeper budget for a synchronous switch fold; 0 disables the wait. */
+  keeperTimeoutMs: number
+}
+
+/** Subagent context settings. */
+export interface ContextSubagentSettings {
+  /** Child folds use the deterministic floor by default (no Keeper spend). */
+  keeper: 'deterministic' | 'keeper'
 }
 
 /** Compartment settings. */
@@ -133,6 +147,8 @@ export interface ContextSettings {
   engine: ContextEngineMode
   budget: ContextBudgetSettings
   keeper: ContextKeeperSettings
+  modelSwitch: ContextModelSwitchSettings
+  subagents: ContextSubagentSettings
   compartments: ContextCompartmentSettings
   board: ContextBoardSettings
   recall: ContextRecallSettings
@@ -179,11 +195,19 @@ export const contextSettingsSchema: z<ContextSettings> = z.object({
     holdTimeoutSec: z.natural().default(600),
     requestTimeoutSec: z.natural().default(180),
     retries: z.natural().default(1),
+    /** Chunks at or below this size skip the "output smaller than chunk" rule. */
+    outputFloorTokens: z.natural().default(512),
     inputBudgetRatio: z.number().min(0).max(1).default(0.5),
     upgradeDeterministic: z.boolean().default(true),
     blockRatio: z.number().min(0).max(1).default(0.03),
     blockMin: z.natural().default(1_500),
     blockMax: z.natural().default(8_000),
+  }).default({}),
+  modelSwitch: z.object({
+    keeperTimeoutMs: z.natural().default(120_000),
+  }).default({}),
+  subagents: z.object({
+    keeper: z.union([z.const('deterministic'), z.const('keeper')]).default('deterministic'),
   }).default({}),
   compartments: z.object({
     budgetRatio: z.number().min(0).max(1).default(0.15),

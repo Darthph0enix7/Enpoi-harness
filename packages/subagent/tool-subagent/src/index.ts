@@ -438,6 +438,10 @@ export const SHARED_CHILD_KEEP: readonly string[] = [
   'whiteboard_read',
   'board_read',
   'compressor_retrieve',
+  // Read-only context recall: a child searches and expands the parent project's
+  // history (the same project store, because it inherits the parent cwd).
+  'ctx_search',
+  'ctx_expand',
 ]
 
 /**

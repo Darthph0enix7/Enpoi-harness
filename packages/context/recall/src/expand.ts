@@ -62,6 +62,14 @@ function ledgerRange(db: DatabaseSync, id: string): { sessionId: string; from: n
   return { sessionId: row.session_id, from: Math.min(...seqs), to: Math.max(...seqs) }
 }
 
+/** Session that owns one indexed durable document (live rows may not be materialized). */
+function documentSession(db: DatabaseSync, source: string, sourceId: string): string | undefined {
+  const row = db.prepare(
+    'SELECT session_id FROM fts_unicode WHERE source = ? AND source_id = ? LIMIT 1',
+  ).get(source, sourceId) as { session_id: string } | undefined
+  return row?.session_id
+}
+
 /** Render one event's exact, model-visible text. */
 export function renderEvent(event: SessionEvent): string {
   switch (event.type) {
@@ -109,8 +117,35 @@ export async function expandContext(
       to ??= range.to
     }
   }
+  if (sessionId === undefined && request.compartment !== undefined) {
+    sessionId = documentSession(db, 'compartment', request.compartment)
+  }
+  if (sessionId === undefined && request.ledgerId !== undefined) {
+    sessionId = documentSession(db, 'ledger', request.ledgerId)
+  }
   if (sessionId === undefined) return { text: 'ctx_expand: no expansion target found (give compartment, ledgerId, or sessionId + seqFrom/seqTo)', totalEvents: 0, includedEvents: 0 }
   const events = await readEvents(sessionId)
+  // Live durable rows are session events first; the store tables are a rebuild
+  // projection. Resolve a compartment/ledger range from the log when the row
+  // is not materialized yet (or is a pseudo-project row).
+  if (request.compartment !== undefined && from === undefined) {
+    for (const event of events) {
+      if (event.type !== 'context/compartment' || event.data.compartment.id !== request.compartment) continue
+      from = event.data.compartment.seqFrom
+      to = event.data.compartment.seqTo
+      break
+    }
+  }
+  if (request.ledgerId !== undefined && from === undefined) {
+    for (const event of events) {
+      if (event.type !== 'context/ledger' || event.data.entry.id !== request.ledgerId) continue
+      const seqs = event.data.entry.seqs
+      if (seqs.length === 0) continue
+      from = Math.min(...seqs)
+      to = Math.max(...seqs)
+      break
+    }
+  }
   const selected = events.filter((event) => {
     if (from !== undefined && event.seq < from) return false
     if (to !== undefined && event.seq > to) return false

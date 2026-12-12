@@ -20,7 +20,7 @@
 
 export const HOST_DEFAULTS_DIGEST = 'c9c81ac92f850ad15872ea4a306400433a1f2fdf61e76889a45b45fa84c9ed76'
 
-export const MIRROR_SOURCE_DIGEST = '18da93ccf93034586c59396d7698f093c947eee23428cb8f525be40c04d22948'
+export const MIRROR_SOURCE_DIGEST = 'c11fc1cb9d3099af6345d8ee3a504898b04e048fd2cd20a694680673823c0349'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -321,7 +321,7 @@ export const SHIPPED_SEAT_TOOL_POLICY: Readonly<Record<string, Readonly<Record<s
 })
 
 /** Tools every child keeps regardless of role surface (host keep list). */
-export const SHARED_CHILD_KEEP: readonly string[] = Object.freeze(['whiteboard_read', 'board_read', 'compressor_retrieve'])
+export const SHARED_CHILD_KEEP: readonly string[] = Object.freeze(['whiteboard_read', 'board_read', 'compressor_retrieve', 'ctx_search', 'ctx_expand'])
 
 /** Tools denied to every child (host anti-leak floor). */
 export const SHARED_CHILD_DENY: readonly string[] = Object.freeze(['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'roundtable', 'chorus', 'oracle_review', 'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'plan_mode', 'goal', 'ralph', 'workflow', 'ask_user_question', 'send_message', 'interrupt_agent', 'list_agents', 'wait_agent', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget', 'board_write', 'plugin_manager', 'cordis_inspect', 'review_run', 'fast_report'])

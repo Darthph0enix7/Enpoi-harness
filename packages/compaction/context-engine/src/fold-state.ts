@@ -118,6 +118,12 @@ export interface ApplyObservation {
   now: number
   /** `context.keeper.holdTimeoutSec`. */
   holdTimeoutSec: number
+  /**
+   * A background Keeper is still running for the prepared fold. The
+   * deterministic floor is applyable, but the Keeper upgrade may still land, so
+   * an ordinary turn-end apply moment holds until it settles.
+   */
+  keeperPending?: boolean
   /** A model switch to a smaller window needs the fold now. */
   modelSwitch?: boolean
   /** A cold-cache transition makes this the cheapest moment to break. */
@@ -152,7 +158,9 @@ export function shouldApply(state: FoldMachineState, observation: ApplyObservati
     return { apply: false, reason: 'not-ready' }
   }
   if (observation.rootTurnEnded && observation.runningSubagents === 0 && observation.toolsInFlight === 0) {
-    return { apply: true, reason: 'apply-moment' }
+    // Hold the ordinary turn-end moment while the Keeper is still upgrading the
+    // deterministic floor; the hold timeout/hard paths below still land it.
+    if (observation.keeperPending !== true) return { apply: true, reason: 'apply-moment' }
   }
   const readyAt = state.readyAt ?? observation.now
   if (observation.now - readyAt >= Math.max(0, observation.holdTimeoutSec) * 1_000) {

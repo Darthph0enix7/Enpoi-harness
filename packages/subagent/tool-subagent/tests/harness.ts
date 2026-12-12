@@ -54,11 +54,12 @@ type SetupConfig = toolConfig & {
 export const TEST_REGISTERED_TOOLS = [
   'bash', 'read', 'grep', 'edit', 'write',
   'whiteboard_read', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'board_read', 'board_write', 'compressor_retrieve',
+  'ctx_search', 'ctx_expand',
 ] as const
 
 /** The keep-list stubs within {@link TEST_REGISTERED_TOOLS}. */
 export const TEST_KEEP_TOOLS = [
-  'whiteboard_read', 'board_read', 'compressor_retrieve',
+  'whiteboard_read', 'board_read', 'compressor_retrieve', 'ctx_search', 'ctx_expand',
 ] as const
 
 function registerStubTools(ctx: Context, withoutKeepTools: boolean, extraTools: readonly string[]): void {

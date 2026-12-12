@@ -108,8 +108,8 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-model-chains": {
-      "sourceInputs": "29bba3c1c0ae143bf70626771035dd023f12873d2becf174b26deed70603d977",
-      "outputSha": "5280d38fb9801cd0a6643b67ff825a6523aaa697e74cc56d67da39e8baaeb58d",
+      "sourceInputs": "03e8c262f06fce21f65e3778db20295f6cda7ec70dd631b1deb24eddfbcafd05",
+      "outputSha": "76189aac51b43bdab1d76ccf100a32aa5b14e3be9c310d309cf9d9c84e9910e6",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-oracle": {
