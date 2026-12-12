@@ -116,6 +116,14 @@ export class DiagnosticsService extends TypertRemoteService {
   private readonly bus: IncidentBus
   private readonly degradeWindowMs: number
   private readonly now: () => number
+  /** Recent context-run folds, keyed by session; a panel poll does not clone the log each time. */
+  private readonly runsCache = new Map<string, { at: number; value: ContextRunsValue }>()
+  /** One in-flight fold per session: concurrent panel/chip reads share it. */
+  private readonly runsInflight = new Map<string, Promise<ContextRunsValue>>()
+  /** Context-run cache lifetime; the client polls at 60 s, so this absorbs duplicate reads. */
+  private static readonly RUNS_TTL_MS = 10_000
+  /** Bound the cache so a host browsing many sessions does not retain them all. */
+  private static readonly RUNS_CACHE_MAX = 16
 
   /**
    * @param ctx - owning context (service registration is automatic).
@@ -203,12 +211,40 @@ export class DiagnosticsService extends TypertRemoteService {
   @Remote('contextRuns')
   async contextRuns(request: ContextRunsRequest): Promise<ContextRunsValue> {
     const query = this.ctx.get('sessionQuery') as SessionLogSource | undefined
-    if (query?.readSession === undefined) return { available: false, runs: [] }
+    const read = query?.readSession
+    if (read === undefined) return { available: false, runs: [] }
+    const cached = this.runsCache.get(request.sessionId)
+    if (cached !== undefined && Date.now() - cached.at < DiagnosticsService.RUNS_TTL_MS) {
+      return cached.value
+    }
+    const inflight = this.runsInflight.get(request.sessionId)
+    if (inflight !== undefined) return inflight
+    const fold = (async (): Promise<ContextRunsValue> => {
+      try {
+        const snapshot = await read(request.sessionId)
+        const value: ContextRunsValue = { available: true, runs: deriveContextRuns(snapshot.events) }
+        this.rememberRuns(request.sessionId, value)
+        return value
+      } catch {
+        return { available: false, runs: [] }
+      }
+    })()
+    this.runsInflight.set(request.sessionId, fold)
     try {
-      const snapshot = await query.readSession(request.sessionId)
-      return { available: true, runs: deriveContextRuns(snapshot.events) }
-    } catch {
-      return { available: false, runs: [] }
+      return await fold
+    } finally {
+      this.runsInflight.delete(request.sessionId)
+    }
+  }
+
+  /** Store one fold under a small LRU-ish cap. */
+  private rememberRuns(sessionId: string, value: ContextRunsValue): void {
+    this.runsCache.delete(sessionId)
+    this.runsCache.set(sessionId, { at: Date.now(), value })
+    while (this.runsCache.size > DiagnosticsService.RUNS_CACHE_MAX) {
+      const oldest = this.runsCache.keys().next().value
+      if (oldest === undefined) break
+      this.runsCache.delete(oldest)
     }
   }
 

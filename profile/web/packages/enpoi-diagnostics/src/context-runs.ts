@@ -72,6 +72,8 @@ interface OpenRun {
   endSeq?: number
   endTime?: number
   errored?: boolean
+  /** Compartments counted while this transaction was open. */
+  compartments?: number
 }
 
 /**
@@ -83,8 +85,19 @@ interface OpenRun {
  */
 export function deriveContextRuns(events: readonly ContextRunEvent[]): ContextRunView[] {
   const byId = new Map<string, OpenRun>()
+  // Single pass: sort once, then count each compartment into the transaction
+  // that is open at its seq. The previous version re-scanned every event for
+  // every run (O(runs × events)) — catastrophic on a large session log.
   const ordered = [...events].sort((left, right) => left.seq - right.seq)
+  let activeId: string | undefined
   for (const event of ordered) {
+    if (event.type === 'context/compartment') {
+      if (activeId !== undefined) {
+        const active = byId.get(activeId)
+        if (active !== undefined) active.compartments = (active.compartments ?? 0) + 1
+      }
+      continue
+    }
     if (event.type === 'compaction/start' || event.type === 'compaction/summary'
       || event.type === 'compaction/end' || event.type === 'compaction/telemetry') {
       if (!isRecord(event.data)) continue
@@ -98,6 +111,7 @@ export function deriveContextRuns(events: readonly ContextRunEvent[]): ContextRu
       if (event.type === 'compaction/start') {
         run.startSeq ??= event.seq
         run.startTime ??= event.time
+        activeId = id
       } else if (event.type === 'compaction/summary') {
         run.summarySeq = event.seq
         run.summaryTime = event.time
@@ -107,6 +121,7 @@ export function deriveContextRuns(events: readonly ContextRunEvent[]): ContextRu
         run.endSeq = event.seq
         run.endTime = event.time
         run.errored = text(event.data.error) !== undefined
+        if (activeId === id) activeId = undefined
       } else if (event.data.phase !== 'after' || run.trigger === undefined) {
         // Keep the transaction-time record; the lazy `after` phase carries only
         // cache counters and must not overwrite the trigger/tokens/duration.
@@ -123,13 +138,6 @@ export function deriveContextRuns(events: readonly ContextRunEvent[]): ContextRu
     if (seq === undefined) continue
     const time = run.summaryTime ?? run.endTime ?? run.startTime
     if (time === undefined) continue
-    const from = run.startSeq ?? seq
-    const to = run.endSeq ?? run.summarySeq ?? seq
-    let compartments = 0
-    for (const event of ordered) {
-      if (event.type !== 'context/compartment') continue
-      if (event.seq > from && event.seq <= to) compartments += 1
-    }
     runs.push({
       compactionId: run.id,
       seq,
@@ -141,7 +149,7 @@ export function deriveContextRuns(events: readonly ContextRunEvent[]): ContextRu
       ...(run.tokensBefore === undefined ? {} : { tokensBefore: run.tokensBefore }),
       ...(run.tokensAfter === undefined ? {} : { tokensAfter: run.tokensAfter }),
       ok: run.errored !== true,
-      compartments,
+      compartments: run.compartments ?? 0,
     })
   }
   return runs.sort((left, right) => right.time - left.time)
