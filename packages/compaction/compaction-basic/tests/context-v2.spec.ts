@@ -124,6 +124,8 @@ interface Harness {
   agent: Agent
   adapter: ScriptedAdapter
   events: SessionEvent[]
+  /** Live settings document the host resolvers read; mutate it to prove hot swap. */
+  settings: { parameters: { context: { engine: 'legacy' | 'v2' } & Record<string, unknown> } }
 }
 
 async function harness(
@@ -134,11 +136,13 @@ async function harness(
 ): Promise<Harness> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
+  const settings = {
+    parameters: {
+      context: JSON.parse(contextSettings(engine, soft, hard)) as { engine: 'legacy' | 'v2' } & Record<string, unknown>,
+    },
+  }
   ctx.reflect.provide('settings', {
-    describe: () => [{
-      ns: 'enpoi-orchestration',
-      value: { parameters: { context: JSON.parse(contextSettings(engine, soft, hard)) } },
-    }],
+    describe: () => [{ ns: 'enpoi-orchestration', value: settings }],
   })
   await ctx.plugin(AgentLoop, { agents: [] })
   await ctx.plugin(TokenMeter)
@@ -159,7 +163,7 @@ async function harness(
     provider: MODEL,
     model: MODEL,
   })
-  return { ctx, agent, adapter, events }
+  return { ctx, agent, adapter, events, settings }
 }
 
 function serialized(adapter: ScriptedAdapter): SerializedRequest[] {
@@ -283,6 +287,37 @@ describe('context v2 live wiring', () => {
       && event.seq > digest.seq)
     // If the digest did not relieve pressure, the hard fold follows it.
     for (const fold of foldsAfterDigest) expect(fold.seq).toBeGreaterThan(digest.seq)
+  })
+
+  it('switches to v2 at runtime on the next model step without a restart', async () => {
+    const firstScript: StreamChunk[][] = [
+      callChunks('call-a', 'dig', { index: 0 }),
+      callChunks('call-b', 'dig', { index: 1 }),
+      textChunks('first turn done'),
+    ]
+    const secondScript: StreamChunk[][] = []
+    for (let index = 0; index < 60; index += 1) {
+      secondScript.push(callChunks(`live-${String(index)}`, 'dig', { index }))
+    }
+    secondScript.push(textChunks('second turn done'))
+    const h = await harness([...firstScript, ...secondScript], 'legacy', 8_000)
+
+    h.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'first turn on legacy' }],
+      source: { kind: 'user' },
+    }))
+    await h.agent.whenIdle()
+    expect(h.events.some(event => event.type === 'context/digest')).toBe(false)
+
+    // The operator flips the Settings → Context switch; no restart, no reload.
+    h.settings.parameters.context.engine = 'v2'
+
+    h.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'second turn after the live switch' }],
+      source: { kind: 'user' },
+    }))
+    await h.agent.whenIdle()
+    expect(h.events.some(event => event.type === 'context/digest')).toBe(true)
   })
 
   it('leaves the legacy path byte-identical when context.engine is off', async () => {
