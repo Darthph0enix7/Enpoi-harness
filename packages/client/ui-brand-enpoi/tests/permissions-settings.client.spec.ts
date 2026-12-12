@@ -95,7 +95,7 @@ describe('registry role surfaces', () => {
 
   it('roleSurfaceFor resolves a registry-only role surface and unions the kept read-only tools', () => {
     expect(roleSurfaceFor('muse', mergeRoleRegistry({ muse: { tools: { available: ['read'] } } })))
-      .toEqual(['read', 'whiteboard_read', 'board_read', 'compressor_retrieve'])
+      .toEqual(['read', 'whiteboard_read', 'board_read', 'compressor_retrieve', 'ctx_search', 'ctx_expand'])
     expect(roleSurfaceFor('muse')).toBeUndefined()
     expect(roleSurfaceFor(undefined)).toBeUndefined()
     // The child-keep list is a floor, not an override: the role still keeps
