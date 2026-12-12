@@ -956,9 +956,17 @@ export class ContextV2Fold {
       sourceEventSeqs: [...shadowedSeqs, summarySeq as number] as SessionSeq[],
     })
     for (const event of reAppend) {
-      if (event.type === 'user/message') session.append('user/message', event.data, { surfaceOp: 'append' })
-      else if (event.type === 'developer/message') session.append('developer/message', event.data, { surfaceOp: 'append' })
-      else if (event.type === 'system/message') session.append('system/message', event.data, { surfaceOp: 'append' })
+      // Preserve the re-appended node's durable lineage. A legacy checkpoint
+      // carries `sourceEventSeqs` naming the span it shadows; dropping it on
+      // re-append would make those original seqs unreachable from the surface.
+      const lineage = (event as { sourceEventSeqs?: SessionSeq[] }).sourceEventSeqs
+      const options = {
+        surfaceOp: 'append' as const,
+        ...(lineage === undefined ? {} : { sourceEventSeqs: [...lineage] }),
+      }
+      if (event.type === 'user/message') session.append('user/message', event.data, options)
+      else if (event.type === 'developer/message') session.append('developer/message', event.data, options)
+      else if (event.type === 'system/message') session.append('system/message', event.data, options)
     }
     this.applyTierMerge(session, currentPayload, runtime, settings)
     this.appendKeeperBlock(session, currentPayload, runtime, settings)
@@ -1072,9 +1080,17 @@ export class ContextV2Fold {
       sourceEventSeqs: range.map(seq => seq as SessionSeq),
     })
     for (const event of reAppend) {
-      if (event.type === 'user/message') session.append('user/message', event.data, { surfaceOp: 'append' })
-      else if (event.type === 'developer/message') session.append('developer/message', event.data, { surfaceOp: 'append' })
-      else if (event.type === 'system/message') session.append('system/message', event.data, { surfaceOp: 'append' })
+      // Preserve the re-appended node's durable lineage. A legacy checkpoint
+      // carries `sourceEventSeqs` naming the span it shadows; dropping it on
+      // re-append would make those original seqs unreachable from the surface.
+      const lineage = (event as { sourceEventSeqs?: SessionSeq[] }).sourceEventSeqs
+      const options = {
+        surfaceOp: 'append' as const,
+        ...(lineage === undefined ? {} : { sourceEventSeqs: [...lineage] }),
+      }
+      if (event.type === 'user/message') session.append('user/message', event.data, options)
+      else if (event.type === 'developer/message') session.append('developer/message', event.data, options)
+      else if (event.type === 'system/message') session.append('system/message', event.data, options)
     }
     const record: CompartmentRecord = {
       id: merge.id,

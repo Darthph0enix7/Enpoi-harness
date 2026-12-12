@@ -33,6 +33,7 @@ import { searchRecall } from './retrieval.ts'
 import { expandContext, type ExpandRequest } from './expand.ts'
 import { registerRecallTools, type RecallToolRuntime } from './tools.ts'
 import { GitStateCache } from './git-state.ts'
+import { backfillStatus, ProjectBackfill, type BackfillStatus } from './backfill.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -85,6 +86,12 @@ export interface Config {
   topicThreshold?: number
   /** Register the `memory_search` alias when the name is free. */
   memoryAlias?: boolean
+  /** Index existing project history in the background on first v2 activation. */
+  backfill?: boolean
+  /** Events indexed per backfill batch. */
+  backfillBatchEvents?: number
+  /** Yield/backoff milliseconds between backfill batches. */
+  backfillPauseMs?: number
 }
 
 /** Runtime schema with shipped defaults. */
@@ -107,6 +114,9 @@ export const Config: z<Config> = z.object({
   scope: z.union([z.const('session'), z.const('project')]).default('project'),
   topicThreshold: z.number().min(0).max(1).default(0.8),
   memoryAlias: z.boolean().default(false),
+  backfill: z.boolean().default(true),
+  backfillBatchEvents: z.number().step(1).min(1).default(250),
+  backfillPauseMs: z.number().min(0).default(0),
 })
 
 declare module '@deepseek-ai/cordis' {
@@ -130,8 +140,15 @@ export class ContextRecallService extends Service {
       fact: { id: string; text: string; createdAt: string },
       sessionId: string | undefined,
     ) => Promise<void>,
+    /** Progress of the project-history backfill, for the Settings status line. */
+    private readonly readBackfill: (sessionId: string | undefined) => Promise<BackfillStatus>,
   ) {
     super(ctx, 'contextRecall')
+  }
+
+  /** Backfill progress for the caller's project (`indexing 1,234/5,000`). */
+  async backfillStatus(sessionId?: string): Promise<BackfillStatus> {
+    return await this.readBackfill(sessionId)
   }
 
   /** Search recall, optionally scoped to one source family. */
@@ -166,6 +183,21 @@ export function apply(ctx: Context, config: Config = {}): void {
   const git = new GitStateCache()
   const epochs = new Map<string, number>()
   const preEditSeen = new Map<string, string>()
+  const backfills = new Map<string, ProjectBackfill>()
+
+  /** Whether `context.engine` is v2 (the trigger for first-activation backfill). */
+  function engineIsV2(): boolean {
+    try {
+      const settings = ctx.get('settings') as {
+        describe?: () => ReadonlyArray<{ ns: string; value?: unknown }>
+      } | undefined
+      const entry = settings?.describe?.().find(item => item.ns === 'enpoi-orchestration')
+      const doc = entry?.value as { parameters?: { context?: { engine?: string } } } | undefined
+      return doc?.parameters?.context?.engine === 'v2'
+    } catch {
+      return false
+    }
+  }
 
   const embedder = () => ctx.get('embedder')
   let modelReferenceRegistered = false
@@ -229,21 +261,26 @@ export function apply(ctx: Context, config: Config = {}): void {
     registerModelReference()
     let existing = indexes.get(projectId)
     if (existing !== undefined) return existing
-    existing = storeFor(projectId).then(store => new RecallIndex(store, embedder(), {
-      chunkTokens: cfg.chunkTokens,
-      batchSize: cfg.batchSize,
-      indexDuringTurns: cfg.indexDuringTurns,
-      annThreshold: cfg.annThreshold,
-      onSwap: async () => {
-        const service = embedder()
-        if (service === undefined) return
-        try {
-          await gcEmbeddingModels({ dshHome: home, root: service.root(), catalog: service.catalog() })
-        } catch {
-          // GC is best-effort; the swap already committed.
-        }
-      },
-    }))
+    existing = storeFor(projectId).then((store) => {
+      const index = new RecallIndex(store, embedder(), {
+        chunkTokens: cfg.chunkTokens,
+        batchSize: cfg.batchSize,
+        indexDuringTurns: cfg.indexDuringTurns,
+        annThreshold: cfg.annThreshold,
+        onSwap: async () => {
+          const service = embedder()
+          if (service === undefined) return
+          try {
+            await gcEmbeddingModels({ dshHome: home, root: service.root(), catalog: service.catalog() })
+          } catch {
+            // GC is best-effort; the swap already committed.
+          }
+        },
+      })
+      // Fire-and-forget: never blocks session open.
+      maybeBackfill(projectId, index)
+      return index
+    })
     indexes.set(projectId, existing)
     return existing
   }
@@ -264,10 +301,12 @@ export function apply(ctx: Context, config: Config = {}): void {
       const index = await indexFor(projectId)
       if (event.type === 'turn/start') {
         index.setPaused(!cfg.indexDuringTurns)
+        for (const runner of backfills.values()) runner.setPaused(true)
         return
       }
       if (event.type === 'turn/end') {
         index.setPaused(false)
+        for (const runner of backfills.values()) runner.setPaused(false)
         void index.flush()
         return
       }
@@ -295,6 +334,64 @@ export function apply(ctx: Context, config: Config = {}): void {
       return log.events
     }
     return []
+  }
+
+  /**
+   * Start the first-activation backfill for one project. Fire-and-forget: the
+   * caller (index creation on the first observed event) never awaits it, so a
+   * large history can never block opening a session.
+   */
+  function maybeBackfill(projectId: string, index: RecallIndex): void {
+    if (cfg.backfill !== true || backfills.has(projectId) || !engineIsV2()) return
+    const runner = new ProjectBackfill({
+      store: index.store,
+      index,
+      projectId,
+      listSessions: async () => {
+        const query = ctx.get('sessionQuery')
+        if (query === undefined) return []
+        try {
+          return (await query.listSessions()).map(record => ({
+            id: String(record.header.id),
+            cwd: record.header.cwd,
+          }))
+        } catch {
+          return []
+        }
+      },
+      readEvents: sessionId => readEvents(sessionId),
+      belongs: async (session) => {
+        if (session.cwd !== undefined) {
+          const registry = ctx.get('workspaceRegistry')
+          if (registry !== undefined) {
+            try {
+              const workspace = await registry.resolveByPath(session.cwd)
+              if (workspace !== undefined) return workspace.id === projectId
+            } catch {
+              // Fall through to the session pseudo-project.
+            }
+          }
+        }
+        return sessionProjectId(session.id) === projectId
+      },
+      chunkTokens: cfg.chunkTokens,
+      batchEvents: cfg.backfillBatchEvents,
+      pauseMs: cfg.backfillPauseMs,
+      vectorsAllowed: async () => {
+        const service = embedder()
+        if (service === undefined) return false
+        try {
+          return (await service.bulkIndexAllowed(false)).allow
+        } catch {
+          return false
+        }
+      },
+      memoryDbPath: () => process.env.DSH_MEMORY_DB ?? join(home, 'memory.db'),
+    })
+    backfills.set(projectId, runner)
+    void runner.start().catch(() => {
+      // A backfill failure leaves the cursor; a later activation resumes it.
+    })
   }
 
   /** Attach reconciled git state to change hits when the project root is known. */
@@ -358,7 +455,12 @@ export function apply(ctx: Context, config: Config = {}): void {
     },
   }
 
-  new ContextRecallService(ctx, runtime, indexMemoryFact)
+  new ContextRecallService(ctx, runtime, indexMemoryFact, async (sessionId) => {
+    const projectId = await projectIdForSessionId(sessionId)
+    const runner = backfills.get(projectId)
+    if (runner !== undefined) return runner.status()
+    return backfillStatus(await storeFor(projectId), projectId)
+  })
 
   registerRecallTools(ctx, runtime, { memoryAlias: cfg.memoryAlias })
 
@@ -461,6 +563,9 @@ export function resolveConfig(config: Config = {}): RecallSettings {
     scope: config.scope ?? 'project',
     topicThreshold: config.topicThreshold ?? 0.8,
     memoryAlias: config.memoryAlias ?? false,
+    backfill: config.backfill ?? true,
+    backfillBatchEvents: config.backfillBatchEvents ?? 250,
+    backfillPauseMs: config.backfillPauseMs ?? 0,
   }
 }
 
@@ -484,3 +589,5 @@ export { encodeVector, decodeVector, scanVectors, shouldUseAnn, upsertVector } f
 export { gcEmbeddingModels, collectActiveModelDirs } from './gc.ts'
 export { GitStateCache, gitStateLabel } from './git-state.ts'
 export { enqueueChunk, dequeueChunk, loadQueue, queueSize } from './queue-store.ts'
+export { ProjectBackfill, backfillStatus } from './backfill.ts'
+export type { BackfillOptions, BackfillSession, BackfillStatus } from './backfill.ts'

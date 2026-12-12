@@ -94,6 +94,8 @@ export interface SupervisorOptions {
   pressurePolicy?: PressurePolicy
   /** Host-pressure probe; defaults to the real OS reader. */
   readPressure?: () => Promise<HostPressure | undefined>
+  /** Consecutive low-RAM watchdog ticks required before an early unload (default 3). */
+  pressureUnloadTicks?: number
 }
 
 interface Pending {
@@ -172,6 +174,7 @@ export class SidecarSupervisor {
   private sampling = false
   private cpuSample: { ticks: number; at: number } | undefined
   private highCpuSince: number | undefined
+  private pressureLowTicks = 0
   private indexing = false
   private disposed = false
 
@@ -276,10 +279,17 @@ export class SidecarSupervisor {
           if (pressure !== undefined) {
             const decision = decideUnload(pressure, this.options.expectedRssMB, this.options.pressurePolicy)
             if (!decision.allow) {
-              this.options.logger?.(`embedder unload: ${decision.reason}`)
-              this.lastError = decision.reason
-              this.unload()
-              return
+              // Hysteresis: a single noisy sample must not unload a warm model.
+              this.pressureLowTicks += 1
+              if (this.pressureLowTicks >= Math.max(1, this.options.pressureUnloadTicks ?? 3)) {
+                this.options.logger?.(`embedder unload: ${decision.reason}`)
+                this.lastError = decision.reason
+                this.pressureLowTicks = 0
+                this.unload()
+                return
+              }
+            } else {
+              this.pressureLowTicks = 0
             }
           }
         }
@@ -313,6 +323,7 @@ export class SidecarSupervisor {
     this.stopWatchdog()
     this.cpuSample = undefined
     this.highCpuSince = undefined
+    this.pressureLowTicks = 0
     this.rssMB = undefined
     this.rejectPending(new SidecarExitedError(`embedder sidecar exited (code ${String(code)}, signal ${String(signal)})`))
     if (expected) {

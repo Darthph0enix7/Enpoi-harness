@@ -64,6 +64,8 @@ export interface Config {
   maxLoadRatio?: number
   /** Defer bulk indexing while the device runs on battery. */
   deferBulkOnBattery?: boolean
+  /** Consecutive low-RAM watchdog ticks before an early unload (default 3). */
+  pressureUnloadTicks?: number
   /** HF-compatible mirror base URL. */
   mirror?: string | null
   /** Batch size sent to the sidecar (the spec caps it at 16). */
@@ -98,6 +100,7 @@ export interface EmbedderSettings {
   ramLoadMultiplier: number
   maxLoadRatio: number
   deferBulkOnBattery: boolean
+  pressureUnloadTicks: number
   mirror: string | null
   batchSize: number
   arena: boolean
@@ -142,6 +145,7 @@ export class EmbedderService extends Service {
     ramLoadMultiplier: z.number().min(1).default(2),
     maxLoadRatio: z.number().min(0).max(10).default(0.8),
     deferBulkOnBattery: z.boolean().default(true),
+    pressureUnloadTicks: z.number().step(1).min(1).default(3),
     mirror: z.union([z.string(), z.const(null)]).default(null),
     batchSize: z.number().step(1).min(1).max(16).default(16),
     arena: z.boolean().default(false),
@@ -174,6 +178,7 @@ export class EmbedderService extends Service {
       ramLoadMultiplier: config.ramLoadMultiplier ?? 2,
       maxLoadRatio: config.maxLoadRatio ?? 0.8,
       deferBulkOnBattery: config.deferBulkOnBattery ?? true,
+      pressureUnloadTicks: config.pressureUnloadTicks ?? 3,
       mirror: config.mirror ?? null,
       batchSize: Math.min(16, Math.max(1, Math.floor(config.batchSize ?? 16))),
       arena: config.arena ?? false,
@@ -343,6 +348,7 @@ export class EmbedderService extends Service {
       maxRssMB,
       rssGraceMB: this.settings.rssGraceMB,
       expectedRssMB: manifest.expectedRssMB,
+      pressureUnloadTicks: this.settings.pressureUnloadTicks,
       pressurePolicy: this.pressurePolicy(),
       readPressure: readHostPressure,
       logger: (line) => { this.ctx.logger.debug(line) },
@@ -446,12 +452,13 @@ export class EmbedderService extends Service {
 
 export default EmbedderService
 
-export { SHIPPED_MODELS, mergeCatalog, modelDirectoryName, selectArtifact } from './catalog.ts'
+export { SHIPPED_MODELS, catalogIndex, mergeCatalog, modelDirectoryName, selectArtifact } from './catalog.ts'
 export type { ArtifactVariant, ModelFile, ModelManifest, Pooling } from './catalog.ts'
 export { DownloadError, downloadModel, gcModels, modelDirectory, sha256File, verifyModelFile } from './download.ts'
 export type { DownloadOptions, DownloadResult } from './download.ts'
 export {
   PREBUILT_ORT_PLATFORMS,
+  embeddingsRoot,
   hasPrebuiltOrt,
   parseCpuinfo,
   parseDf,
