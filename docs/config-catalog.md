@@ -1203,6 +1203,8 @@ export interface Config {
   hintCount?: number
   /** Hint token budget. */
   hintTokens?: number
+  /** Quoted snippet length (characters) in rendered results. */
+  snippetChars?: number
   /** Minimum fused score for a hint. */
   hintThreshold?: number
   /** Deterministic pre-edit hint. */

@@ -103,6 +103,7 @@ async function mount(engine: 'legacy' | 'v2' = 'legacy') {
       modelT={modelT}
       directory={null}
       useCompactionPolicy={(((selector: (value: typeof READOUT) => unknown) => selector(READOUT)) as never)}
+      useCatalog={(((selector: (value: unknown) => unknown) => selector(undefined)) as never)}
       loadPolicyModels={() => {}}
     />,
   )
@@ -126,21 +127,30 @@ describe('ContextSettings', () => {
     expect(body.payload.args.ops).toEqual([
       { op: 'set', path: ['parameters', 'context', 'engine'], value: 'v2' },
     ])
-    // The editable soft limit appears with the engine.
-    expect(await screen.findByLabelText('Soft limit at a 1M window')).toBeTruthy()
+    // The curve editor appears with the engine.
+    expect(await screen.findByText('Soft-limit curve')).toBeTruthy()
+    expect(screen.getByLabelText('% at 64k')).toBeTruthy()
   }, 20_000)
 
-  it('writes an edited 1M soft limit through the budget curve anchor (rMin)', async () => {
+  it('writes the curve endpoints and shape through the budget leaves', async () => {
     const fetchMock = await mount('v2')
-    const input = await screen.findByLabelText('Soft limit at a 1M window') as HTMLInputElement
-    expect(input.value).toBe('209715')
-    fireEvent.change(input, { target: { value: '262144' } })
-    fireEvent.blur(input)
+    const atOneMeg = await screen.findByLabelText('% at 1M') as HTMLInputElement
+    expect(atOneMeg.value).toBe('20')
+    fireEvent.change(atOneMeg, { target: { value: '25' } })
+    fireEvent.blur(atOneMeg)
     await waitFor(() => { expect(mutateBodies(fetchMock)).toHaveLength(1) })
-    const body = mutateBodies(fetchMock)[0]!
-    expect(body.payload.args.ns).toBe('enpoi-orchestration')
-    expect(body.payload.args.ops).toEqual([
+    const rMin = mutateBodies(fetchMock)[0]!
+    expect(rMin.payload.args.ns).toBe('enpoi-orchestration')
+    expect(rMin.payload.args.ops).toEqual([
       { op: 'set', path: ['parameters', 'context', 'budget', 'rMin'], value: 0.25 },
+    ])
+
+    const shape = screen.getByLabelText('Shape') as HTMLInputElement
+    fireEvent.change(shape, { target: { value: '2' } })
+    fireEvent.blur(shape)
+    await waitFor(() => { expect(mutateBodies(fetchMock)).toHaveLength(2) })
+    expect(mutateBodies(fetchMock)[1]!.payload.args.ops).toEqual([
+      { op: 'set', path: ['parameters', 'context', 'budget', 'exponent'], value: 2 },
     ])
   }, 20_000)
 
@@ -198,6 +208,9 @@ describe('ContextSettings', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Advanced/ }))
     expect(await screen.findByText('Context Keeper runtime')).toBeTruthy()
     expect(screen.getByText('Legacy engine')).toBeTruthy()
+    expect(screen.getByText('Keeper block & output')).toBeTruthy()
+    expect(screen.getByText('Compartments & facts')).toBeTruthy()
+    expect(screen.getByText('Recall & snippets')).toBeTruthy()
     const lease = screen.getByLabelText('Lease') as HTMLInputElement
     expect(lease.value).toBe('45')
   }, 20_000)

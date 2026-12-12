@@ -13,26 +13,26 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { ModelSelect, ensureModelGroups, getModelGroupsSnapshot, subscribeModelGroups, type ModelDirectoryState, type ModelSelectOverride } from '@deepseek-ai/dsh-client-ui-model-selection/client'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { HostObservable, InjectFace, PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { CompactionPolicyReadout } from './compaction-policy.ts'
+import { compactionModels, type CompactionPolicyReadout, type CompactionModelInfo } from './compaction-policy.ts'
+import { BudgetCurve, type CurveMarker } from './BudgetCurve.tsx'
 import type { ContextSettingsKey } from './context-locales.ts'
 import {
-  SOFT_ANCHOR_WINDOW,
-  SOFT_LIMIT_MAX,
-  SOFT_LIMIT_MIN,
   fetchBackfillStatus,
   fetchEmbedderStatus,
   getContextSettings,
   refreshContextSettings,
+  resetBudgetCurve,
   resetContextGroup,
-  resetSoftLimit,
   setBoardSubagentsWrite,
+  setBudgetCurve,
   setContextEngine,
   setContextParam,
   setEmbeddingsTier,
   setHintsEnabled,
   setKeeperChain,
-  setSoftLimitTokens,
+  setRecallParam,
   setSummarizerRoute,
   subscribeContextSettings,
   type ContextEmbeddingTier,
@@ -54,7 +54,11 @@ export interface ContextSettingsInjected {
     load: () => void
   } | null
   /** Effective legacy compaction policy, for the summariser readout. */
-  hooks: { compactionPolicy: HostObservable<CompactionPolicyReadout> }
+  hooks: {
+    compactionPolicy: HostObservable<CompactionPolicyReadout>
+    /** Global model catalog, used to place the in-use window markers. */
+    catalog: HostObservable<ModelCatalog | undefined>
+  }
   /** Ensure the model catalog backing the readout is loaded. */
   loadPolicyModels: () => void
 }
@@ -75,14 +79,6 @@ const GROUP_ONLY = {
   getSnapshot: () => GROUP_ONLY_STATE,
   subscribe: () => () => {},
 } as unknown as SnapshotStore<ModelDirectoryState>
-
-/** The soft-limit share at one window, using the live budget curve settings. */
-function softAt(settings: ReturnType<typeof getContextSettings>, window: number): number {
-  const { rMax, rMin, w0, w1 } = settings.budget
-  if (w1 <= w0) return Math.round(window * rMax)
-  const progress = Math.min(1, Math.max(0, Math.log2(window / w0) / Math.log2(w1 / w0)))
-  return Math.round(window * (rMax - (rMax - rMin) * progress))
-}
 
 /** Split a `provider/model` route on the first slash (model ids may contain more). */
 function parsePair(value: string): { provider: string; model: string } | undefined {
@@ -223,12 +219,28 @@ function AdvancedGroup({
 const KEEPER_RUNTIME_FIELDS: readonly FieldSpec[] = [
   { key: 'leaseMs', labelKey: 'krLease', min: 15, max: 120, step: 5, factor: 0.001, unit: 's' },
   { key: 'maxInputEvents', labelKey: 'krInputEvents', min: 20, max: 200 },
-  { key: 'maxOutputTokens', labelKey: 'krOutputTokens', min: 512, max: 4_096, step: 128, unit: 'tok' },
+  { key: 'maxOutputTokens', labelKey: 'krOutputTokens', min: 512, max: 8_192, step: 128, unit: 'tok' },
   { key: 'structuralDistanceK', labelKey: 'krFreshness', min: 4, max: 200 },
   { key: 'minRefreshMs', labelKey: 'krMinRefresh', min: 5, max: 300, step: 5, factor: 0.001, unit: 's' },
   { key: 'negativeCacheMs', labelKey: 'krFailureCache', min: 5, max: 600, step: 5, factor: 0.001, unit: 's' },
   { key: 'claimsBatchSize', labelKey: 'krClaimsBatch', min: 1, max: 50 },
   { key: 'claimsBatchMinutes', labelKey: 'krClaimsTimer', min: 1, max: 60, unit: 'min' },
+] as const
+
+/** v2 compartment / facts appendix budgets. */
+const COMPARTMENT_FIELDS: readonly FieldSpec[] = [
+  { key: 'budgetRatio', labelKey: 'cmpBudget', min: 1, max: 50, step: 1, factor: 100, unit: '%' },
+  { key: 'pasteKeepChars', labelKey: 'cmpPaste', min: 0, max: 20_000, step: 100, unit: 'ch' },
+  { key: 'detReportChars', labelKey: 'cmpReport', min: 200, max: 20_000, step: 100, unit: 'ch' },
+  { key: 'factsTokens', labelKey: 'cmpFacts', min: 200, max: 20_000, step: 100, unit: 'tok' },
+] as const
+
+/** v2 Keeper block/output budgets (derived from the soft limit). */
+const KEEPER_BUDGET_FIELDS: readonly FieldSpec[] = [
+  { key: 'blockRatio', labelKey: 'kbRatio', min: 1, max: 20, step: 1, factor: 100, unit: '%' },
+  { key: 'blockMin', labelKey: 'kbMin', min: 0, max: 20_000, step: 100, unit: 'tok' },
+  { key: 'blockMax', labelKey: 'kbMax', min: 0, max: 40_000, step: 500, unit: 'tok' },
+  { key: 'outputFloorTokens', labelKey: 'kbOutputFloor', min: 0, max: 4_000, step: 50, unit: 'tok' },
 ] as const
 
 /** Legacy summariser + tool-result pruner policy (moved from Orchestration). */
@@ -273,15 +285,16 @@ export function ContextSettings({
   modelT,
   directory,
   useCompactionPolicy,
+  useCatalog,
   loadPolicyModels,
 }: ContextSettingsProps) {
   const settings = useSyncExternalStore(subscribeContextSettings, getContextSettings)
   const [advanced, setAdvanced] = useState(false)
   const [status, setStatus] = useState<EmbedderStatusView | undefined>(undefined)
   const [backfill, setBackfill] = useState<BackfillStatusView | undefined>(undefined)
-  const [softDraft, setSoftDraft] = useState<string | null>(null)
   const enabled = settings.engine === 'v2'
   const policy = useCompactionPolicy(snapshot => snapshot)
+  const catalog = useCatalog(snapshot => snapshot)
 
   // Re-render a seat label when the shared group registry loads or changes.
   const groups = useSyncExternalStore(subscribeModelGroups, getModelGroupsSnapshot)
@@ -309,8 +322,6 @@ export function ContextSettings({
   const pickerDirectory = directory?.directory ?? GROUP_ONLY
   const pickerAvailable = directory?.available ?? true
   const pickerLoad = directory?.load ?? (() => {})
-  const soft = useMemo(() => softAt(settings, SOFT_ANCHOR_WINDOW), [settings.budget])
-  const softShown = softDraft ?? String(soft)
 
   const keeperGroup = groups.find(group => group.id === settings.keeperChain)
   const keeperHead = keeperGroup?.members[0]
@@ -354,13 +365,30 @@ export function ContextSettings({
   }
   const copy = statusCopy(status?.status, t)
 
-  const commitSoft = (): void => {
-    if (softDraft === null) return
-    const raw = Number(softDraft)
-    setSoftDraft(null)
-    if (!Number.isFinite(raw)) return
-    setSoftLimitTokens(Math.min(SOFT_LIMIT_MAX, Math.max(SOFT_LIMIT_MIN, raw)))
-  }
+  // Curve markers: the routed conversation window and the Keeper route's
+  // window, when the catalog discloses them.
+  const markers = useMemo<CurveMarker[]>(() => {
+    const models = compactionModels(catalog)
+    const windowOf = (info: CompactionModelInfo | undefined): number | undefined => {
+      if (info === undefined) return undefined
+      const disclosed = info.contextWindowSource === 'default' ? undefined : info.contextWindow
+      const input = info.maxInputTokensSource === 'default' ? undefined : info.maxInputTokens
+      const value = disclosed === undefined
+        ? input
+        : input === undefined ? disclosed : Math.min(disclosed, input)
+      return value !== undefined && value > 0 ? value : undefined
+    }
+    const next: CurveMarker[] = []
+    if (policy.contextWindow !== undefined && policy.contextWindow > 0) {
+      next.push({ label: t('curveMarkerSession'), window: policy.contextWindow })
+    }
+    if (keeperCurrent !== null) {
+      const info = models.get(`${keeperCurrent.provider}/${keeperCurrent.model}`)
+      const window = windowOf(info)
+      if (window !== undefined) next.push({ label: t('curveMarkerKeeper'), window })
+    }
+    return next
+  }, [catalog, policy.contextWindow, keeperCurrent, t])
 
   return (
     <div className={css.container}>
@@ -382,39 +410,17 @@ export function ContextSettings({
             </button>
           </div>
 
-          {enabled && (
-            <div className={css.row}>
-              <div className={css.rowLabel}>
-                <span className={css.rowName}>{t('softLimitLabel')}</span>
-                <span className={css.rowHint}>{t('softLimitHint')}</span>
-              </div>
-              <div className={css.numWrap}>
-                <input
-                  type="number"
-                  className={css.numInput}
-                  aria-label={t('softLimitLabel')}
-                  value={softShown}
-                  min={SOFT_LIMIT_MIN}
-                  max={SOFT_LIMIT_MAX}
-                  step={1_024}
-                  onChange={(event) => { setSoftDraft(event.target.value) }}
-                  onBlur={commitSoft}
-                  onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }}
-                />
-                <span className={css.numFmt}>{t('softLimitUnit')}</span>
-                <button
-                  type="button"
-                  className={css.resetBtn}
-                  onClick={() => { setSoftDraft(null); resetSoftLimit() }}
-                  title={t('softLimitReset')}
-                  aria-label={t('softLimitReset')}
-                >
-                  ↺
-                </button>
-              </div>
-            </div>
-          )}
         </div>
+        {enabled && (
+          <BudgetCurve
+            budget={{ ...settings.budget, exponent: settings.budget.exponent }}
+            markers={markers}
+            hardFactor={1.4}
+            t={t}
+            onChange={(edit) => { setBudgetCurve(edit) }}
+            onReset={() => { resetBudgetCurve() }}
+          />
+        )}
       </section>
 
       <section className={css.group}>
@@ -591,6 +597,55 @@ export function ContextSettings({
             values={settings.keeperRuntime as unknown as Record<string, number>}
             t={t}
           />
+          <AdvancedGroup
+            group="keeperBudget"
+            title={t('keeperBudgetSection')}
+            note={t('keeperBudgetNote')}
+            fields={KEEPER_BUDGET_FIELDS}
+            values={settings.keeperBudget as unknown as Record<string, number>}
+            t={t}
+          />
+          <AdvancedGroup
+            group="compartments"
+            title={t('compartmentsSection')}
+            note={t('compartmentsNote')}
+            fields={COMPARTMENT_FIELDS}
+            values={settings.compartments as unknown as Record<string, number>}
+            t={t}
+          />
+          <section className={css.group}>
+            <div className={css.groupHead}>
+              <span className={css.groupTitle}>{t('recallSection')}</span>
+            </div>
+            <div className={css.groupNote}>{t('recallNote')}</div>
+            <div className={css.rows}>
+              <NumberField
+                label={t('recallHints')}
+                value={settings.recallParams.hintCount}
+                min={0}
+                max={12}
+                onCommit={(value) => { setRecallParam('hintCount', value) }}
+              />
+              <NumberField
+                label={t('recallHintTokens')}
+                value={settings.recallParams.hintTokens}
+                min={64}
+                max={4_000}
+                step={50}
+                unit="tok"
+                onCommit={(value) => { setRecallParam('hintTokens', value) }}
+              />
+              <NumberField
+                label={t('recallSnippet')}
+                value={settings.recallParams.snippetChars}
+                min={80}
+                max={2_000}
+                step={20}
+                unit="ch"
+                onCommit={(value) => { setRecallParam('snippetChars', value) }}
+              />
+            </div>
+          </section>
           <AdvancedGroup
             group="compaction"
             title={t('legacySection')}

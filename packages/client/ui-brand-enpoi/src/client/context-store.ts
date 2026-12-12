@@ -60,6 +60,29 @@ export interface MemorySettings {
   retrieverCharBudget: number
 }
 
+/** v2 compartment/facts budgets (`parameters.context.compartments`). */
+export interface CompartmentSettings {
+  budgetRatio: number
+  pasteKeepChars: number
+  detReportChars: number
+  factsTokens: number
+}
+
+/** v2 Keeper block and output budgets (`parameters.context.keeper`). */
+export interface KeeperBudgetSettings {
+  blockRatio: number
+  blockMin: number
+  blockMax: number
+  outputFloorTokens: number
+}
+
+/** Recall hint/snippet parameters (`context.recall`). */
+export interface RecallParams {
+  hintCount: number
+  hintTokens: number
+  snippetChars: number
+}
+
 /** The values this section edits; shipped defaults mirror the engine schema. */
 export interface ContextSettingsView {
   engine: 'legacy' | 'v2'
@@ -68,12 +91,16 @@ export interface ContextSettingsView {
     rMin: number
     w0: number
     w1: number
+    exponent: number
   }
   keeperChain: string
+  compartments: CompartmentSettings
+  keeperBudget: KeeperBudgetSettings
   summarizer: ContextModelRoute | null
   boardSubagentsWrite: boolean
   embeddingsTier: ContextEmbeddingTier
   hintsEnabled: boolean
+  recallParams: RecallParams
   keeperRuntime: KeeperRuntimeSettings
   compaction: LegacyCompactionSettings
   memory: MemorySettings
@@ -82,16 +109,29 @@ export interface ContextSettingsView {
 /** Shipped defaults (packages/compaction/context-engine/src/settings.ts + doc 38). */
 export const CONTEXT_DEFAULTS: ContextSettingsView = {
   engine: 'legacy',
-  budget: { rMax: 0.65, rMin: 0.20, w0: 65_536, w1: 1_048_576 },
+  budget: { rMax: 0.65, rMin: 0.20, w0: 65_536, w1: 1_048_576, exponent: 1 },
   keeperChain: 'free',
+  compartments: {
+    budgetRatio: 0.18,
+    pasteKeepChars: 2_000,
+    detReportChars: 2_000,
+    factsTokens: 4_000,
+  },
+  keeperBudget: {
+    blockRatio: 0.04,
+    blockMin: 2_000,
+    blockMax: 16_000,
+    outputFloorTokens: 768,
+  },
   summarizer: null,
   boardSubagentsWrite: false,
   embeddingsTier: 'auto',
   hintsEnabled: true,
+  recallParams: { hintCount: 4, hintTokens: 800, snippetChars: 320 },
   keeperRuntime: {
     leaseMs: 45_000,
     maxInputEvents: 80,
-    maxOutputTokens: 2_048,
+    maxOutputTokens: 3_072,
     structuralDistanceK: 24,
     minRefreshMs: 60_000,
     negativeCacheMs: 120_000,
@@ -116,13 +156,15 @@ const RECALL_NS = 'context.recall'
 const MAX_WRITE_RETRIES = 3
 
 /** The nested orchestration groups this section edits. */
-export type ContextParamGroup = 'keeperRuntime' | 'compaction' | 'memory'
+export type ContextParamGroup = 'keeperRuntime' | 'compaction' | 'memory' | 'compartments' | 'keeperBudget'
 
 /** Settings leaf path for each nested group. */
 const GROUP_PATHS: Record<ContextParamGroup, readonly string[]> = {
   keeperRuntime: ['parameters', 'keeper'],
   compaction: ['parameters', 'compaction'],
   memory: ['parameters', 'memory'],
+  compartments: ['parameters', 'context', 'compartments'],
+  keeperBudget: ['parameters', 'context', 'keeper'],
 }
 
 /** Persist keys: a whole nested group or one scalar leaf. */
@@ -134,6 +176,7 @@ type PersistKey =
   | 'boardSubagentsWrite'
   | 'embeddingsTier'
   | 'hintsEnabled'
+  | 'recallParams'
   | ContextParamGroup
 
 let current: ContextSettingsView = structuredClone(CONTEXT_DEFAULTS)
@@ -204,8 +247,11 @@ function orchestrationView(view: EnpoiNamespaceView | undefined): Partial<Contex
       rMin: numberOr(budget?.rMin, CONTEXT_DEFAULTS.budget.rMin),
       w0: numberOr(budget?.w0, CONTEXT_DEFAULTS.budget.w0),
       w1: numberOr(budget?.w1, CONTEXT_DEFAULTS.budget.w1),
+      exponent: numberOr(budget?.exponent, CONTEXT_DEFAULTS.budget.exponent),
     },
     keeperChain: nameOf(keeper?.chain, CONTEXT_DEFAULTS.keeperChain),
+    compartments: groupOf(record(context?.compartments) as Record<string, unknown> | undefined, CONTEXT_DEFAULTS.compartments),
+    keeperBudget: groupOf(keeper as Record<string, unknown> | undefined, CONTEXT_DEFAULTS.keeperBudget),
     summarizer: summarizerOf(document),
     boardSubagentsWrite: board?.subagentsWrite === true,
     keeperRuntime: groupOf(record(document?.parameters)?.keeper as Record<string, unknown> | undefined, CONTEXT_DEFAULTS.keeperRuntime),
@@ -226,6 +272,11 @@ function mergeViews(views: readonly EnpoiNamespaceView[] | undefined): ContextSe
     embeddingsTier: embeddings?.enabled === false ? 'off' : tierOf(embeddings?.tier),
     // `hintCount: 0` is the shipped "off" switch; `enabled` is the master switch.
     hintsEnabled: recall?.enabled !== false && hintCount > 0,
+    recallParams: {
+      hintCount,
+      hintTokens: numberOr(recall?.hintTokens, CONTEXT_DEFAULTS.recallParams.hintTokens),
+      snippetChars: numberOr(recall?.snippetChars, CONTEXT_DEFAULTS.recallParams.snippetChars),
+    },
   }
 }
 
@@ -239,9 +290,12 @@ function applyPending(next: ContextSettingsView): ContextSettingsView {
   if (pending.has('boardSubagentsWrite')) merged.boardSubagentsWrite = current.boardSubagentsWrite
   if (pending.has('embeddingsTier')) merged.embeddingsTier = current.embeddingsTier
   if (pending.has('hintsEnabled')) merged.hintsEnabled = current.hintsEnabled
+  if (pending.has('recallParams')) merged.recallParams = current.recallParams
   if (pending.has('keeperRuntime')) merged.keeperRuntime = current.keeperRuntime
   if (pending.has('compaction')) merged.compaction = current.compaction
   if (pending.has('memory')) merged.memory = current.memory
+  if (pending.has('compartments')) merged.compartments = current.compartments
+  if (pending.has('keeperBudget')) merged.keeperBudget = current.keeperBudget
   return merged
 }
 
@@ -376,6 +430,42 @@ export function resetSoftLimit(): void {
   ])
 }
 
+/** Write the full budget curve: endpoint shares and the shape exponent. */
+export function setBudgetCurve(curve: { rMax?: number; rMin?: number; exponent?: number }): void {
+  const bound = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value))
+  const next = {
+    rMax: curve.rMax === undefined ? current.budget.rMax : bound(curve.rMax, 0, 1),
+    rMin: curve.rMin === undefined ? current.budget.rMin : bound(curve.rMin, 0, 1),
+    exponent: curve.exponent === undefined ? current.budget.exponent : bound(curve.exponent, 0.1, 4),
+  }
+  const ops: PathOp[] = []
+  if (curve.rMax !== undefined) ops.push({ path: ['parameters', 'context', 'budget', 'rMax'], value: next.rMax })
+  if (curve.rMin !== undefined) ops.push({ path: ['parameters', 'context', 'budget', 'rMin'], value: next.rMin })
+  if (curve.exponent !== undefined) ops.push({ path: ['parameters', 'context', 'budget', 'exponent'], value: next.exponent })
+  if (ops.length === 0) return
+  persist('budget', { ...current, budget: { ...current.budget, ...next } }, ORCHESTRATION_NS, ops)
+}
+
+/** Restore the shipped curve: rMax/rMin endpoints, exponent and 1M anchor. */
+export function resetBudgetCurve(): void {
+  const budget = { ...CONTEXT_DEFAULTS.budget }
+  persist('budget', { ...current, budget }, ORCHESTRATION_NS, [
+    { path: ['parameters', 'context', 'budget', 'rMax'], value: budget.rMax },
+    { path: ['parameters', 'context', 'budget', 'rMin'], value: budget.rMin },
+    { path: ['parameters', 'context', 'budget', 'w0'], value: budget.w0 },
+    { path: ['parameters', 'context', 'budget', 'w1'], value: budget.w1 },
+    { path: ['parameters', 'context', 'budget', 'exponent'], value: budget.exponent },
+  ])
+}
+
+/** Write one recall parameter (`context.recall`) with the hint master switch. */
+export function setRecallParam(key: 'hintCount' | 'hintTokens' | 'snippetChars', value: number): void {
+  const next = { ...current, recallParams: { ...current.recallParams, [key]: value } }
+  persist('recallParams', next, RECALL_NS, [
+    { path: [key], value: Math.max(0, Math.round(value)) },
+  ])
+}
+
 /** Select the Keeper route: a group id or a plain `provider/model` pair. */
 export function setKeeperChain(chain: string): void {
   persist('keeperChain', { ...current, keeperChain: chain }, ORCHESTRATION_NS, [
@@ -428,9 +518,11 @@ export function resetContextGroup(group: ContextParamGroup): void {
   const defaults = structuredClone(CONTEXT_DEFAULTS[group]) as unknown as Record<string, number>
   const next = structuredClone(current)
   ;(next as unknown as Record<ContextParamGroup, Record<string, number>>)[group] = defaults
-  persist(group, next, ORCHESTRATION_NS, [
-    { path: [...GROUP_PATHS[group]], value: defaults },
-  ])
+  // Write each default leaf instead of replacing the whole group: the live
+  // group carries fields this section does not edit (e.g. the Keeper chain,
+  // compartment tier depth), and a group replace would silently drop them.
+  persist(group, next, ORCHESTRATION_NS,
+    Object.entries(defaults).map(([key, value]) => ({ path: [...GROUP_PATHS[group], key], value })))
 }
 
 /** One embedder status answer from the diagnostics Remote. */

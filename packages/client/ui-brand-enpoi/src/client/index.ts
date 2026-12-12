@@ -31,7 +31,7 @@ import { FleetRoutingIcon, GitIcon, SubagentSessionsIcon } from './sidebar-icons
 import { TheMarkTaskCardAdapter } from './TheMarkTaskCardAdapter.tsx'
 import { OrchestrationSettings } from './OrchestrationSettings.tsx'
 import { ContextSettings } from './ContextSettings.tsx'
-import { refreshContextSettings } from './context-store.ts'
+import { getContextSettings, refreshContextSettings, setKeeperChain, subscribeContextSettings, type ContextSettingsView } from './context-store.ts'
 import {
   de as contextDe,
   en as contextEn,
@@ -335,6 +335,10 @@ export function apply(ctx: Context): void {
             getSnapshot: getCompactionPolicy,
             subscribe: subscribeCompactionPolicy,
           },
+          catalog: {
+            getSnapshot: () => ctx.get('modelDirectories')?.catalog.store.getSnapshot().value ?? undefined,
+            subscribe: (listener: () => void) => ctx.get('modelDirectories')?.catalog.store.subscribe(listener) ?? (() => {}),
+          },
         },
         loadPolicyModels: () => {
           ctx.get('modelDirectories')?.catalog.load().catch(() => { /* surfaced on the catalog store */ })
@@ -513,7 +517,12 @@ export function apply(ctx: Context): void {
             getSnapshot: getCouncilRegistry,
             subscribe: subscribeCouncilRegistry,
           } satisfies HostObservable<readonly FleetCouncil[]>,
+          contextSettings: {
+            getSnapshot: getContextSettings,
+            subscribe: subscribeContextSettings,
+          } satisfies HostObservable<ContextSettingsView>,
         },
+        assignKeeper: (chain) => { setKeeperChain(chain) },
         resolveDirectory: sessionId => resolveAgentModelsDirectory(ctx, fallbackDirectory, sessionId),
         ensureCouncils: () => { ensureCouncilsFresh(SETTINGS_MOUNT_STALE_MS) },
         assignPersona: (personaId, selection) => { void setPersonaAssignment(personaId, selection) },

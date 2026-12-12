@@ -29,13 +29,14 @@ function describeResponse(revision = 3): Response {
                 context: {
                   engine: 'v2',
                   budget: { rMax: 0.65, rMin: 0.2, w0: 65_536, w1: 1_048_576 },
-                  keeper: { chain: 'free' },
+                  keeper: { chain: 'openai/gpt-5.2' },
                   board: { subagentsWrite: false },
                 },
                 keeper: { leaseMs: 45_000 },
                 compaction: { thresholdRatio: 0.6 },
                 memory: { retrieverTopK: 10, retrieverCharBudget: 1_200 },
               },
+              personas: { compaction: { provider: 'local', model: 'qwen3-32b', chain: 'free' } },
             },
           },
           { ns: 'context.embeddings', revision: 5, value: { tier: 'auto', enabled: true } },
@@ -136,7 +137,8 @@ describe('context-store writes', () => {
     store.resetContextGroup('memory')
     await settleFor(() => mutateBodies(fetchMock).length >= 2)
     expect(mutateBodies(fetchMock)[1]!.payload.args.ops).toEqual([
-      { op: 'set', path: ['parameters', 'memory'], value: { retrieverTopK: 10, retrieverCharBudget: 1_200 } },
+      { op: 'set', path: ['parameters', 'memory', 'retrieverTopK'], value: 10 },
+      { op: 'set', path: ['parameters', 'memory', 'retrieverCharBudget'], value: 1_200 },
     ])
   })
 
@@ -148,5 +150,13 @@ describe('context-store writes', () => {
     expect(bodies).toHaveLength(2)
     expect(bodies[0]!.payload.args.expectedRevision).toBe(3)
     expect(bodies[1]!.payload.args.expectedRevision).toBe(4)
+  })
+
+  it('reads the canonical Keeper chain and summariser seat from one document', async () => {
+    const { store } = await load()
+    const view = store.getContextSettings()
+    expect(view.keeperChain).toBe('openai/gpt-5.2')
+    expect(view.summarizer).toEqual({ provider: 'local', model: 'qwen3-32b', chain: 'free' })
+    expect(view.budget.exponent).toBe(1)
   })
 })
