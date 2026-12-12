@@ -2821,6 +2821,11 @@ describe('built-in conversation node Definitions', () => {
         source: { kind: 'compact-checkpoint', compactionId: 'automatic-1' },
       }, { surfaceOp: { op: 'replace', startSeq: 3, endSeq: 4 } }),
       at(23, 'compaction/end', { compactionId: 'automatic-1', turn: null }),
+      at(24, 'compaction/telemetry', {
+        compactionId: 'automatic-1', phase: 'end', trigger: 'soft',
+        totalTokensBefore: 145_000, totalTokensAfter: 39_000, durationMs: 10_800,
+      }),
+      at(25, 'compaction/telemetry', { compactionId: 'automatic-1', phase: 'after', trigger: 'soft' }),
     ])
 
     const manual = node(snapshot(compactions), 'manual-compaction')
@@ -2835,7 +2840,10 @@ describe('built-in conversation node Definitions', () => {
       summaryEventSeq: 21,
       shadowedItemCount: 2,
       shadowedTokenCount: 200,
-      details: { trigger: 'pressure', keeper: false },
+      details: {
+        trigger: 'soft', keeper: false,
+        tokensBefore: 145_000, tokensAfter: 39_000, durationMs: 10_800,
+      },
       summaryText: 'automatic summary',
     })
   })

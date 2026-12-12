@@ -132,7 +132,11 @@ export const compactionDefinition: ConversationNodeDefinition<CompactionState> =
   update: (context, match) => {
     if (match.event.type === 'compaction/summary') return { ...context.state, summary: match }
     if (match.event.type === 'compaction/end') return { ...context.state, end: match }
-    if (match.event.type === 'compaction/telemetry') return { ...context.state, telemetry: match }
+    // Keep the transaction-time record: the lazy `after` phase carries cache
+    // counters only and would otherwise erase the trigger/token/duration facts.
+    if (match.event.type === 'compaction/telemetry') {
+      return match.event.data.phase === 'end' ? { ...context.state, telemetry: match } : context.state
+    }
     return context.state
   },
   buildViewNode: (context) => {
