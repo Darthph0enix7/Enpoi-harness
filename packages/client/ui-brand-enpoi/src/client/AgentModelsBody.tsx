@@ -22,14 +22,15 @@
  * carries the persona assignment hook plus the assignment callbacks, and the
  * footer links to the Capabilities tab through the tab's own `openTab` action.
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type { ModelSelection } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { DisclosureRow } from '@deepseek-ai/dsh-client-ui-primitives'
-import { ModelSelect, type ModelSelectOverride, type ModelDirectoryState } from '@deepseek-ai/dsh-client-ui-model-selection/client'
+import { ModelSelect, ensureModelGroups, getModelGroupsSnapshot, subscribeModelGroups, type ModelSelectOverride, type ModelDirectoryState } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { PersonaMap } from './persona-store.ts'
 import { buildFleetCategories, fleetSeatState, KEEPER_DEFAULT_ROUTE, type FleetCouncil, type RoleRegistryMap } from './role-registry.ts'
+import type { ContextModelRoute, ContextSettingsView } from './context-store.ts'
 import { ensureSettingsFresh, SETTINGS_MOUNT_STALE_MS } from './settings-refresh.ts'
 import { CAPABILITIES_KIND } from './kinds.ts'
 import css from './AgentModelsBody.module.css'
@@ -61,6 +62,8 @@ export interface AgentModelsInjected {
     personaAssignments: HostObservable<PersonaMap>
     roleRegistry: HostObservable<RoleRegistryMap>
     councilRegistry: HostObservable<readonly FleetCouncil[]>
+    /** Canonical Context System settings (Keeper chain and summariser seat). */
+    contextSettings: HostObservable<ContextSettingsView>
   }
   /**
    * Resolve the model directory for the tab's session (catalog fallback when
@@ -73,6 +76,11 @@ export interface AgentModelsInjected {
   ensureCouncils: () => void
   /** Assign an explicit model to a persona globally. */
   assignPersona: (personaId: string, selection: ModelSelection) => void
+  /**
+   * Set the canonical Keeper route (`parameters.context.keeper.chain`), the
+   * same leaf Settings → Context writes. A group id or `provider/model` pair.
+   */
+  assignKeeper: (chain: string) => void
   /** Clear an explicit assignment, reverting the persona to its fallback route. */
   clearPersona: (personaId: string) => void
   /** Translator bound to the shared model namespace, for the embedded picker's chrome. */
@@ -90,9 +98,11 @@ export function AgentModelsBody({
   usePersonaAssignments,
   useRoleRegistry,
   useCouncilRegistry,
+  useContextSettings,
   resolveDirectory,
   ensureCouncils,
   assignPersona,
+  assignKeeper,
   clearPersona,
   modelT,
   t,
@@ -101,6 +111,8 @@ export function AgentModelsBody({
   const assignments = usePersonaAssignments(snapshot => snapshot)
   const registry = useRoleRegistry(snapshot => snapshot)
   const councils = useCouncilRegistry(snapshot => snapshot)
+  const context = useContextSettings(snapshot => snapshot)
+  const groups = useSyncExternalStore(subscribeModelGroups, getModelGroupsSnapshot)
 
   // Seats come from the role registry plus the live council registry: each
   // council renders its own seats under its own label, arbiters share their
@@ -132,7 +144,24 @@ export function AgentModelsBody({
   useEffect(() => {
     ensureSettingsFresh(SETTINGS_MOUNT_STALE_MS)
     ensureCouncils()
+    void ensureModelGroups()
   }, [ensureCouncils])
+
+  // The Keeper and summariser seats read the same canonical settings Settings →
+  // Context writes, resolved through the shared model-group registry when the
+  // stored value is a group id.
+  const keeperCurrent = useMemo<ContextModelRoute | null>(() => {
+    const chain = context.keeperChain
+    const group = groups.find(candidate => candidate.id === chain)
+    if (group !== undefined && group.members[0] !== undefined) {
+      return { provider: group.members[0].provider, model: group.members[0].model, chain }
+    }
+    const slash = chain.indexOf('/')
+    if (slash > 0 && slash < chain.length - 1) {
+      return { provider: chain.slice(0, slash), model: chain.slice(slash + 1) }
+    }
+    return null
+  }, [context.keeperChain, groups])
 
   return (
     <div className={css.container}>
@@ -147,12 +176,18 @@ export function AgentModelsBody({
             <div className={css.groupTitle}>{category.title}</div>
             <div className={css.rows}>
               {category.seats.map((seat) => {
-                const assigned = assignments[seat.id] ?? null
-                const state = fleetSeatState(assigned, seat)
+                // The Keeper has no parent turn and its canonical store is the
+                // Context settings leaf, never personas.keeper: read and write
+                // that one source so Settings → Context stays in sync.
+                const keeper = seat.id === 'keeper'
+                const assigned = keeper ? keeperCurrent : assignments[seat.id] ?? null
+                const state = keeper
+                  ? (assigned !== null ? 'assigned' : 'builtin-default')
+                  : fleetSeatState(assigned, seat)
                 const isExplicitlyAssigned = state === 'assigned' && assigned !== null
                 const stateLabel = isExplicitlyAssigned
                   ? `${assigned.provider}/${assigned.model}`
-                  : seat.defaultLabel ?? t('agentInherit')
+                  : keeper ? context.keeperChain || (seat.defaultLabel ?? t('agentInherit')) : seat.defaultLabel ?? t('agentInherit')
                 const stateHint = isExplicitlyAssigned
                   ? t('agentAssigned', { name: stateLabel })
                   : seat.defaultHint !== undefined
@@ -160,9 +195,10 @@ export function AgentModelsBody({
                     : stateLabel
                 const override: ModelSelectOverride = {
                   current: isExplicitlyAssigned ? assigned : null,
-                  placeholder: seat.defaultLabel ?? t('agentInherit'),
+                  placeholder: keeper ? (context.keeperChain || seat.defaultLabel) ?? t('agentInherit') : seat.defaultLabel ?? t('agentInherit'),
                   select: (selection) => {
-                    assignPersona(seat.id, selection)
+                    if (keeper) assignKeeper(selection.chain ?? `${selection.provider}/${selection.model}`)
+                    else assignPersona(seat.id, selection)
                     return Promise.resolve(true)
                   },
                 }
@@ -171,7 +207,7 @@ export function AgentModelsBody({
                     <span className={css.icon}><MicroIcon d={seat.icon} size={11} /></span>
                     <span className={css.name}>{seat.name}</span>
                     <div className={css.controls}>
-                      {isExplicitlyAssigned && (
+                      {isExplicitlyAssigned && !keeper && (
                         <button
                           type="button"
                           className={css.unassignBtn}

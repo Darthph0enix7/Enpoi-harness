@@ -277,7 +277,7 @@ export function coerceRoleRegistry(raw: unknown): RoleRegistryMap {
  * they must render before any persona assignment exists so the operator can
  * assign them. Unassigned, each keeps its default route (today's behaviour).
  */
-export const DESIGNATED_SEATS: ReadonlySet<string> = new Set(['compaction'])
+export const DESIGNATED_SEATS: ReadonlySet<string> = new Set(['compaction', 'keeper'])
 
 /**
  * Build the Fleet Routing groups: registry roles with `seat !== false` in

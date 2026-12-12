@@ -40,6 +40,7 @@ function mount(
   face: ReturnType<typeof directoryFace> | null = null,
   t: (key: string, params?: Record<string, unknown>) => string = key => key,
   councils: readonly FleetCouncil[] = [],
+  keeperChain = 'free',
 ): void {
   const props = {
     sessionId: 'session-1',
@@ -47,9 +48,11 @@ function mount(
     usePersonaAssignments: (selector: (value: PersonaMap) => unknown) => selector(personas),
     useRoleRegistry: (selector: (value: RoleRegistryMap) => unknown) => selector(registry),
     useCouncilRegistry: (selector: (value: readonly FleetCouncil[]) => unknown) => selector(councils),
+    useContextSettings: (selector: (value: unknown) => unknown) => selector({ keeperChain, summarizer: null }),
     resolveDirectory: () => face,
     ensureCouncils: vi.fn(),
     assignPersona: vi.fn(),
+    assignKeeper: vi.fn(),
     clearPersona: vi.fn(),
     t: brandT,
     modelT: t,
@@ -70,8 +73,9 @@ describe('AgentModelsBody — dynamic fleet', () => {
     expect(screen.getByText('The Oracle')).toBeTruthy()
     expect(screen.getByText('Designer')).toBeTruthy()
     expect(screen.queryByText('COUNCIL')).toBeNull()
-    // 5 registry seats + the always-rendered designated compaction seat.
-    expect(screen.getByText('6 seats')).toBeTruthy()
+    // 5 registry seats + the always-rendered designated keeper and compaction seats.
+    expect(screen.getByText('7 seats')).toBeTruthy()
+    expect(screen.getByText('Context Keeper')).toBeTruthy()
   })
 
   it('grows with a user-defined registry role, hides seat:false, and keeps persona-only rows', () => {
@@ -126,8 +130,8 @@ describe('AgentModelsBody — dynamic fleet', () => {
     // Arbiters serve both councils but render once each, in the shared group.
     expect(screen.getAllByText('Referee')).toHaveLength(1)
     expect(screen.getAllByText('Chair')).toHaveLength(1)
-    // 5 registry seats + 6 council seats + 2 arbiters + the designated compaction seat.
-    expect(screen.getByText('14 seats')).toBeTruthy()
+    // 5 registry seats + 6 council seats + 2 arbiters + the designated keeper/compaction seats.
+    expect(screen.getByText('15 seats')).toBeTruthy()
   })
 
   it('renders a seat two councils list once and skips a council with zero seats', () => {
@@ -159,8 +163,8 @@ describe('AgentModelsBody — dynamic fleet', () => {
     // Cleared registry rows + the always-rendered compaction row show the
     // explicit inherit placeholder (5 registry seats + compaction).
     expect(screen.getAllByRole('button', { name: 'Inherit' }).length).toBe(6)
-    // The keeper names its built-in route instead of claiming inherit.
-    expect(screen.getByRole('button', { name: 'built-in default: kilo/baidu/ernie-5.5-flash-preview:free' })).toBeTruthy()
+    // The keeper reads the canonical Keeper chain (its real setting), not personas.
+    expect(screen.getByRole('button', { name: 'free' })).toBeTruthy()
   })
 
   it('keeps the summarizer route rationale in an accessible disclosure', () => {
@@ -173,7 +177,7 @@ describe('AgentModelsBody — dynamic fleet', () => {
   it('labels the keeper built-in default exactly', () => {
     mount(mergeRoleRegistry(undefined), { keeper: null }, directoryFace())
 
-    expect(screen.getByRole('button', { name: 'built-in default: kilo/baidu/ernie-5.5-flash-preview:free' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'free' })).toBeTruthy()
     // Every other unassigned seat keeps the inherit label.
     expect(screen.getAllByRole('button', { name: 'Inherit' }).length).toBe(6)
   })
@@ -232,5 +236,12 @@ describe('AgentModelsBody — dynamic fleet', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it('reads the canonical Keeper chain instead of a personas.keeper duplicate', () => {
+    mount(mergeRoleRegistry(undefined), {}, directoryFace(), undefined, [], 'openai/gpt-5.2')
+
+    // The keeper row shows the Context settings value; no inherit fallback.
+    expect(screen.getByRole('button', { name: 'openai/gpt-5.2' })).toBeTruthy()
   })
 })

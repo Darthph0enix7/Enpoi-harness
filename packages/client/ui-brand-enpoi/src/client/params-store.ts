@@ -67,7 +67,7 @@ export const PARAM_DEFAULTS: OrchestrationParams = {
   keeper: {
     leaseMs: 45_000,
     maxInputEvents: 80,
-    maxOutputTokens: 2048,
+    maxOutputTokens: 3072,
     structuralDistanceK: 24,
     minRefreshMs: 60_000,
     negativeCacheMs: 120_000,
