@@ -1,8 +1,21 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-12T14:32:23.340Z",
+  "generatedAt": "2026-12-12T15:57:50.151Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.37",
+      "commit": "6a831d2",
+      "releasedAt": "2026-12-12T15:26:40.000Z",
+      "notes": [
+        "test(ui): bounded waits for dynamic panel status under load",
+        "chore(persistence): ack compaction/start.modelSwitch",
+        "feat(settings): show embedder and backfill progress in Settings → Context",
+        "feat(context): label the model-switch compaction row for its target model",
+        "feat(context): warm embeddings from the live search path and report backfill progress",
+        "fix(subagent-acp): classify a returned-handle dropped stream as an initialize transport failure"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.36",
       "commit": "c1b12b8",
@@ -7021,15 +7034,6 @@
         "chore(harness): regenerate catalogs, translations, profile bundles and tool inventory for the orchestration and peer release",
         "feat(peer): policy-gated model discovery, selection, attribution and token ceilings",
         "fix(orchestration): goal rounds wait for children, Stop revokes continuation, bounded settlements, scalable discovery"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.129",
-      "commit": "4aacaed",
-      "releasedAt": "2026-11-15T11:55:58.000Z",
-      "notes": [
-        "chore(harness): record translations and recapture tool inventory for phone wave",
-        "feat(ui): phone shell, tappable subagent lineage, hit targets, bounded session reads"
       ]
     }
   ]
