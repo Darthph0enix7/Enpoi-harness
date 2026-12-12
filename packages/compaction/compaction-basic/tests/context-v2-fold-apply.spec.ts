@@ -31,7 +31,8 @@ import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionEvent, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
-import type { CompactionId } from '@deepseek-ai/dsh-compaction'
+import { compactCheckpointSource, type CompactionId } from '@deepseek-ai/dsh-compaction'
+import { Session } from '@deepseek-ai/dsh-session'
 import type { ResolvedBudget } from '@deepseek-ai/dsh-context-engine'
 import {
   findCacheBreaks,
@@ -40,6 +41,10 @@ import {
 
 const MODEL = 'mock'
 const RESULT_TEXT = 'result line '.repeat(100)
+const LEGACY_SUMMARY = 'LEGACY CHECKPOINT: earlier turns folded by the old summariser.'
+const KEEPER_CHECKPOINT = 'KEEPER CHECKPOINT: current continuity from the legacy keeper.'
+const BOARD_ENTRY = 'WHITEBOARD: legacy entry that must survive migration.'
+const PRUNER_STUB = '[tool result pruned: 512 chars elided]'
 
 function textChunks(text: string): StreamChunk[] {
   return [
@@ -460,6 +465,122 @@ describe('context v2 engine paths', () => {
     await drive(h, 1)
     const breaks = findCacheBreaks(h.adapter.requests.map(request => serializeRequest(request)))
     expect(breaks.length).toBe(applied)
+  })
+
+
+  interface SurfaceView {
+    eventAt: (seq: SessionSeq) => SessionEvent | undefined
+    surface: { nodes: readonly SessionSeq[] }
+  }
+
+  describe('legacy artifacts through the v2 switch', () => {
+    function surfaceText(session: SurfaceView): string {
+      const parts: string[] = []
+      for (const seq of session.surface.nodes) {
+        const event = session.eventAt(seq)
+        if (event === undefined) continue
+        if (event.type === 'user/message') {
+          parts.push(event.data.content.map(block => block.type === 'text' ? block.text : '').join(''))
+        } else if (event.type === 'system/message') {
+          parts.push(event.data.message.content.map(block => block.type === 'text' ? block.text : '').join(''))
+        } else if (event.type === 'tool/result') {
+          parts.push(event.data.message.content.map(block => block.type === 'text' ? block.text : '').join(''))
+        } else if (event.type === 'assistant/message') {
+          parts.push(event.data.message.content.map(block => block.type === 'text' ? block.text : '').join(''))
+        }
+      }
+      return parts.join('\n')
+    }
+
+    it('preserves legacy summaries, keeper checkpoints, pruner shadows and the board', async () => {
+      const h = await harness(turnScript(5))
+      await drive(h, 5)
+      const session = h.agent.session
+      const seqOf = (type: SessionEvent['type'], index: number): SessionSeq => {
+        const all = session.snapshotEvents().filter(event => event.type === type)
+        const found = all.at(index)
+        if (found === undefined) throw new Error(`missing ${type}[${index}]`)
+        return found.seq
+      }
+      // 1) A legacy compaction checkpoint replaces an assistant narration + tool
+      //    result (never an operator message) from the first turn.
+      const legacyStart = seqOf('assistant/message', 0)
+      const legacyEnd = seqOf('tool/result', 0)
+      const legacyId = brandString<CompactionId>('legacy-checkpoint')
+      session.append('compaction/start', { compactionId: legacyId, turn: null })
+      const legacySummary = session.append('compaction/summary', {
+        compactionId: legacyId,
+        summary: [{ type: 'text', text: LEGACY_SUMMARY }],
+        shadowedRange: { start: legacyStart, end: legacyEnd },
+        shadowedSeqs: [legacyStart, legacyEnd],
+        shadowedTokenCount: 10,
+        provider: 'legacy',
+        model: 'legacy',
+      }).seq
+      session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: LEGACY_SUMMARY }],
+        source: compactCheckpointSource(legacyId),
+      }), {
+        surfaceOp: { op: 'replace', startSeq: legacyStart, endSeq: legacyEnd },
+        sourceEventSeqs: [legacyStart, legacyEnd, legacySummary],
+      })
+      session.append('compaction/end', { compactionId: legacyId, turn: null })
+      // 2) Legacy keeper checkpoint and whiteboard entries stay live K nodes.
+      session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: KEEPER_CHECKPOINT }],
+        source: { kind: 'enpoi-keeper' },
+      }), { surfaceOp: 'append' })
+      session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: BOARD_ENTRY }],
+        source: { kind: 'enpoi-board' } as never,
+      }), { surfaceOp: 'append' })
+      // 3) A legacy tool-result-pruner shadow on a newest tail result.
+      const prunerTarget = seqOf('tool/result', -1)
+      const targetEvent = session.eventAt(prunerTarget)
+      if (targetEvent?.type !== 'tool/result') throw new Error('target is not a tool result')
+      session.append('tool/result', {
+        ...targetEvent.data,
+        message: {
+          ...targetEvent.data.message,
+          content: [{ type: 'text', text: PRUNER_STUB }],
+        },
+      }, {
+        surfaceOp: { op: 'replace', startSeq: prunerTarget, endSeq: prunerTarget },
+        sourceEventSeqs: [prunerTarget],
+      })
+      const humanTexts = session.snapshotEvents()
+        .filter((event): event is Extract<SessionEvent, { type: 'user/message' }> =>
+          event.type === 'user/message' && event.data.source.kind === 'user')
+        .map(event => event.data.content.map(block => block.type === 'text' ? block.text : '').join(''))
+
+      // Turn v2 on mid-session: one forced pre-step with a lowered soft limit.
+      const controller = new ContextV2Fold(h.ctx, { keeperRunner: keeper })
+      const settings = readContextSettings(h.ctx)
+      expect(await controller.prepare(h.agent, budgetOf(h), settings, { force: true })).toBe(true)
+      await controller.whenPrepared(session)
+      expect(controller.maybeApply(h.agent, { rootTurnEnded: true, workingSetTokens: 1, hard: 1_000_000 })).toBe(true)
+      expect(h.events.some(event => event.type === 'context/compartment')).toBe(true)
+
+      const text = surfaceText(session)
+      // Nothing the operator said is lost.
+      for (const human of humanTexts) expect(text).toContain(human)
+      // Legacy summaries and K nodes survive the switch verbatim.
+      expect(text).toContain(LEGACY_SUMMARY)
+      expect(text).toContain(KEEPER_CHECKPOINT)
+      expect(text).toContain(BOARD_ENTRY)
+      // The pruner shadow is still a valid surface result.
+      expect(text).toContain(PRUNER_STUB)
+      // No duplicate surface seqs and every surface seq resolves to one event.
+      const nodes = session.surface.nodes.map(seq => Number(seq))
+      expect(new Set(nodes).size).toBe(nodes.length)
+
+      // The session reopens: the legacy reader reads the v2 surface as ordinary
+      // user/assistant/tool messages.
+      const reopened = Session.create(brandString<SessionId>('reopened-after-v2'), session.snapshotEvents())
+      const reopenedText = surfaceText(reopened)
+      for (const human of humanTexts) expect(reopenedText).toContain(human)
+      expect(reopenedText).toContain(LEGACY_SUMMARY)
+    })
   })
 
   it('never calls the legacy summariser under v2 and keeps the legacy path when off', async () => {
