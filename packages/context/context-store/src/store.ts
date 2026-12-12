@@ -307,6 +307,13 @@ export class ContextStore {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    if (this.incompatible !== undefined) {
+      // The downgrade handle is in-memory; a WAL checkpoint is meaningless and
+      // the newer on-disk file is never touched.
+      this.db.close()
+      MUTEXES.delete(resolve(this.databasePath))
+      return
+    }
     try {
       this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
     } catch {
