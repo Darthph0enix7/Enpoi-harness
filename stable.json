@@ -1,8 +1,20 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-12T22:07:17.163Z",
+  "generatedAt": "2026-12-12T23:50:53.566Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.42",
+      "commit": "b04dbfe",
+      "releasedAt": "2026-12-12T23:16:09.000Z",
+      "notes": [
+        "chore(catalog): regenerate config catalog after w56",
+        "perf(ui): optimistic debounced context writes, instant model picker, quieter settings",
+        "perf(diagnostics): cache context-run folds and count compartments in one pass",
+        "feat(scripts): lossless repair tool for v2 fold span corruption",
+        "fix(context): emit positional fold spans and never re-append step-owned nodes"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.40",
       "commit": "21af218",
@@ -7036,14 +7048,6 @@
         "fix(chat): restore durable attachments with reverted and synchronized drafts",
         "fix(llm): disable request archives by default and bound diagnostic storage",
         "fix(models): keep picker groups collapsible and distinguish duplicate routes"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.131",
-      "commit": "72d7f94",
-      "releasedAt": "2026-11-18T09:20:55.000Z",
-      "notes": [
-        "docs(creator): document orchestration behavior and peer model control for the Creator"
       ]
     }
   ]
