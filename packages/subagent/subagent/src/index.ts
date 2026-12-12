@@ -380,7 +380,8 @@ function limitSnapshotOf(owner: object): LimitSnapshot | undefined {
 /** Attach or clear the limit snapshot on a runtime (or its Cordis proxy). */
 function setLimitSnapshot(owner: object, snapshot: LimitSnapshot | undefined): void {
   const record = owner as { [LIMIT_SNAPSHOT]?: LimitSnapshot }
-  record[LIMIT_SNAPSHOT] = snapshot
+  if (snapshot === undefined) delete record[LIMIT_SNAPSHOT]
+  else record[LIMIT_SNAPSHOT] = snapshot
 }
 
 /**
