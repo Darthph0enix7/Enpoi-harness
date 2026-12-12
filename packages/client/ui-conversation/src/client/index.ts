@@ -53,7 +53,7 @@ export type {
 } from './contract/snapshot.ts'
 export type {
   AssistantBlock, AssistantMessageNode, AssistantProvenanceView, AssistantProviderMetadataView, AssistantRequestConfig,
-  AssistantTiming, CommandNode, CompactionSummaryNode, ContextMessageNode, ConversationNode,
+  AssistantTiming, CommandNode, CompactionDetails, CompactionSummaryNode, ContextMessageNode, ConversationNode, FoldSummary,
   MaxTokensContinuationNode, ModelRetryNode, PartialAssistant, PreparingToolCall, RunningToolCall, StartedToolCall,
   SteeringMessageNode, TodoItem, ToolCallBlock, ToolArgs, ToolResultNode, TurnErrorNode, TurnMaxTokensNode,
   UnknownSurfaceNode, UserMessageNode,

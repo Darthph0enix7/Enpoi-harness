@@ -230,6 +230,10 @@ export interface CompactionSummaryNode {
   shadowedTokenCount: number | null
   /** Fold details when this marker replaced a v2 nested-span fold. */
   fold?: FoldSummary
+  /** Durable decision facts derived from the compaction telemetry record. */
+  details?: CompactionDetails
+  /** The readable compartment + Keeper block text, when the summary is in-window. */
+  summaryText?: string
 }
 
 /** Human-facing fold facts parsed from the fold summary header. */
@@ -239,6 +243,31 @@ export interface FoldSummary {
   compartments: number
   tier: 'Keeper' | 'deterministic' | 'mixed'
   seconds: number
+}
+
+/** Why a compaction ran and what it measured. */
+export interface CompactionDetails {
+  /** Trigger class that selected the transaction. */
+  trigger: 'pressure' | 'soft' | 'hard' | 'overflow' | 'modelSwitch' | 'manual'
+  /** Measured prompt tokens before the cut (−1 when unknown). */
+  tokensBefore?: number
+  /** Measured prompt tokens after the cut. */
+  tokensAfter?: number
+  /** Wall-clock duration of the transaction. */
+  durationMs?: number
+  /** Route that actually answered; empty for a deterministic fold. */
+  provider?: string
+  model?: string
+  /** Whether at least one chunk was produced by the Keeper model. */
+  keeper: boolean
+  /** Target route of a synchronous model-switch fold. */
+  modelSwitch?: { provider: string; model: string }
+  /** Resolved pressure threshold that fired. */
+  thresholdTokens?: number
+  /** Routed conversation window the threshold was resolved against. */
+  contextWindow?: number
+  /** Post-fold working-set target. */
+  targetTokens?: number
 }
 
 /**

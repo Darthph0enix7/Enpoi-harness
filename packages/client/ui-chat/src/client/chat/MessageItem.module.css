@@ -542,3 +542,47 @@
   outline: 1px dashed var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.35));
   outline-offset: 2px;
 }
+
+/* Compaction context card: durable decision facts + inline detail. */
+.compactionDetailLine {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  padding: 0 0 2px calc(22px + var(--dsh-content-font-delta, 0px));
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-content-font-size-secondary, 12px);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.compactionExpand {
+  margin-left: calc(22px + var(--dsh-content-font-delta, 0px));
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--dsh-content-font-size-secondary, 12px);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.compactionExpand:hover {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.compactionBody {
+  margin: 4px 0 2px calc(22px + var(--dsh-content-font-delta, 0px));
+  padding: 8px 10px;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--dsw-alias-border-subtle, rgba(255, 255, 255, 0.08));
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: var(--dsw-alias-bg-sunken, rgba(255, 255, 255, 0.02));
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsh-content-font-size-secondary, 12px);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

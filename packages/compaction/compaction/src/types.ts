@@ -15,7 +15,7 @@ import type { CompactionId } from './brand.ts'
 export type { CompactionId }
 
 /** Why one compaction transaction ran. */
-export type CompactionTelemetryTrigger = 'pressure' | 'overflow' | 'modelSwitch' | 'manual'
+export type CompactionTelemetryTrigger = 'pressure' | 'soft' | 'hard' | 'overflow' | 'modelSwitch' | 'manual'
 
 /**
  * Bounded, independently readable compaction telemetry. This event is log-only

@@ -2827,9 +2827,17 @@ describe('built-in conversation node Definitions', () => {
     expect((manual?.data as ManualCompactionChatData).compaction).toEqual({
       kind: 'compaction', seq: 13, time: 1_700_000_000_000 + 13, summaryEventSeq: 12, shadowedItemCount: 2, shadowedTokenCount: 100,
     })
-    // Automatic compaction owns no Chat row: the manual command card remains,
-    // the automatic transaction adds nothing to the transcript.
-    expect(node(snapshot(compactions), 'compaction')).toBeUndefined()
+    // Automatic compaction renders its own context card at the summary while
+    // the manual command card remains command-owned.
+    expect(node(snapshot(compactions), 'compaction')?.data).toMatchObject({
+      kind: 'compaction',
+      seq: 21,
+      summaryEventSeq: 21,
+      shadowedItemCount: 2,
+      shadowedTokenCount: 200,
+      details: { trigger: 'pressure', keeper: false },
+      summaryText: 'automatic summary',
+    })
   })
 
   it('renders keeper replacements beside their superseded rows and adds no compaction row', () => {
@@ -2850,13 +2858,15 @@ describe('built-in conversation node Definitions', () => {
     ])
     const current = snapshot(value)
     // The superseded checkpoint and its replacement both stay visible, as
-    // light context rows; automatic compaction adds no card and no shadow.
+    // light context rows; the automatic compaction card sits at the summary.
     const contexts = [...current.nodes.values()]
       .filter(candidate => candidate.kind === 'context')
       .sort((left, right) => left.anchorSeq - right.anchorSeq)
     expect(contexts.map(candidate => candidate.anchorSeq)).toEqual([2, 5])
     expect(current.nodes.values().filter(candidate => candidate.kind === 'user')).toHaveLength(1)
-    expect(node(current, 'compaction')).toBeUndefined()
+    expect(node(current, 'compaction')?.data).toMatchObject({
+      kind: 'compaction', seq: 4, shadowedItemCount: 2, shadowedTokenCount: 10,
+    })
   })
 
   it('keeps automatic compaction out of Chat from start through the committed summary', () => {
@@ -2870,14 +2880,14 @@ describe('built-in conversation node Definitions', () => {
       shadowedSeqs: [0], shadowedTokenCount: 42,
     }))
     value.flush()
-    expect(node(snapshot(value), 'compaction')).toBeUndefined()
+    expect(node(snapshot(value), 'compaction')).toMatchObject({ anchorSeq: 3, data: { kind: 'compaction' } })
     value.append(at(4, 'user/message', {
       ...textMessage('automatic-checkpoint', 'retained context'),
       source: { kind: 'compact-checkpoint', compactionId: 'automatic-live' },
     }, { surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 } }))
     value.append(at(5, 'compaction/end', { compactionId: 'automatic-live', turn: 1 }))
     value.flush()
-    expect(node(snapshot(value), 'compaction')).toBeUndefined()
+    expect(node(snapshot(value), 'compaction')).toMatchObject({ anchorSeq: 3, data: { kind: 'compaction' } })
   })
 
   it.each([undefined, 'Summarizer failed', 'Cancelled'])('keeps automatic compaction without a checkpoint out of Chat: %s', (error) => {
@@ -2948,7 +2958,7 @@ describe('built-in conversation node Definitions', () => {
     expect(node(snapshot(value), 'inherited-history')).toBeUndefined()
   })
 
-  it('never materializes an automatic compaction marker even when a page supplies its summary', () => {
+  it('materializes an automatic compaction card when a page supplies its summary', () => {
     const value = assembler([
       at(13, 'user/message', {
         ...textMessage('checkpoint', 'checkpoint'),
@@ -2972,7 +2982,9 @@ describe('built-in conversation node Definitions', () => {
     ], false)
     value.flush()
 
-    expect(node(snapshot(value), 'compaction')).toBeUndefined()
+    expect(node(snapshot(value), 'compaction')?.data).toMatchObject({
+      kind: 'compaction', seq: 10, shadowedItemCount: 3, shadowedTokenCount: 42, summaryText: 'older \nsummary',
+    })
   })
 
   it('never renders a historical compaction even when its start is outside the loaded window', () => {

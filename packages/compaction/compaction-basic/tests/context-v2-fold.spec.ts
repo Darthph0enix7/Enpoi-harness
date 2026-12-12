@@ -100,7 +100,14 @@ interface Harness {
   events: SessionEvent[]
 }
 
-async function harness(script: StreamChunk[][], soft = 1_500, injectRuntimeContext = false, duplicateRuntimeContext = false, minWorkingTokens = 0, compartments?: Record<string, unknown>): Promise<Harness> {
+async function harness(
+  script: StreamChunk[][],
+  soft = 1_500,
+  injectRuntimeContext = false,
+  duplicateRuntimeContext = false,
+  minWorkingTokens = 0,
+  compartments?: Record<string, unknown>,
+): Promise<Harness> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
   ctx.reflect.provide('settings', {
@@ -367,6 +374,6 @@ describe('context v2 fold controller', () => {
     const compartments = h.events.filter(event => event.type === 'context/compartment')
     expect(compartments.length).toBeGreaterThan(0)
     const telemetry = h.events.filter(event => event.type === 'compaction/telemetry')
-    expect(telemetry.some(event => event.type === 'compaction/telemetry' && event.data.trigger === 'pressure')).toBe(true)
+    expect(telemetry.some(event => event.type === 'compaction/telemetry' && event.data.trigger === 'hard')).toBe(true)
   })
 })

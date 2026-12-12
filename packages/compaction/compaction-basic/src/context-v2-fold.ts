@@ -30,7 +30,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session'
 import { deriveEventMessage } from '@deepseek-ai/dsh-session/surface'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { CompactionTelemetryTrigger } from '@deepseek-ai/dsh-compaction'
+import type { CompactionTelemetryData, CompactionTelemetryTrigger } from '@deepseek-ai/dsh-compaction'
 import type {
   CompactionId,
 } from '@deepseek-ai/dsh-compaction'
@@ -1032,6 +1032,7 @@ export class ContextV2Fold {
         thresholdTokens: budget.soft,
         retainTokens: budget.target,
         durationMs: Math.max(0, this.now() - startedAt),
+        ...routeTelemetryFacts(runtime.keeper.values()),
       }, { ignorable: true }).seq
       runtime.pendingTelemetry = {
         compactionId,
@@ -1660,13 +1661,32 @@ export class ContextV2Fold {
 }
 
 /** Map a fold trigger onto the compaction-telemetry vocabulary. */
+/** Route facts for telemetry: the first Keeper chunk with a usable route. */
+function routeTelemetryFacts(
+  keeper: Iterable<{ readonly provider?: string; readonly model?: string }>,
+): Partial<Pick<CompactionTelemetryData, 'requestedProvider' | 'requestedModel' | 'answeredProvider' | 'answeredModel'>> {
+  for (const candidate of keeper) {
+    const provider = candidate.provider
+    const model = candidate.model
+    if (provider !== undefined && provider !== '' && model !== undefined && model !== '') {
+      return {
+        requestedProvider: provider,
+        requestedModel: model,
+        answeredProvider: provider,
+        answeredModel: model,
+      }
+    }
+  }
+  return {}
+}
+
 function telemetryTrigger(trigger: ContextFoldTrigger): CompactionTelemetryTrigger {
   switch (trigger) {
     case 'modelSwitch': return 'modelSwitch'
     case 'overflow': return 'overflow'
     case 'manual': return 'manual'
-    case 'soft':
-    case 'hard':
+    case 'soft': return 'soft'
+    case 'hard': return 'hard'
     case 'holdTimeout': return 'pressure'
   }
 }

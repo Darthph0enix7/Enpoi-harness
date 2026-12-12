@@ -8,7 +8,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
-import type { CompactionSummaryNode } from '../contract/snapshot.ts'
+import type { CompactionDetails, CompactionSummaryNode } from '../contract/snapshot.ts'
 import a11yCss from './accessibility.module.css'
 import css from './MessageItem.module.css'
 
@@ -29,10 +29,38 @@ interface CompactionItemProps {
   t: ChatViewSlotProps['t']
 }
 
+type CardT = ChatViewSlotProps['t']
+
+/** Trigger copy key per trigger class. */
+function triggerLabel(trigger: CompactionDetails['trigger'], t: CardT): string {
+  switch (trigger) {
+    case 'soft':
+    case 'pressure': return t('message.card.triggerSoft')
+    case 'hard': return t('message.card.triggerHard')
+    case 'overflow': return t('message.card.triggerOverflow')
+    case 'modelSwitch': return t('message.card.triggerModelSwitch')
+    case 'manual': return t('message.card.triggerManual')
+  }
+}
+
+/** `HH:MM` clock for the card's timestamp. */
+function clock(time: number): string {
+  const date = new Date(time)
+  return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`
+}
+
+/** Compact token count (`12.4k`, `1.1M`). */
+function tokens(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
+  if (value >= 1_000) return `${(value / 1_000).toFixed(value >= 100_000 ? 0 : 1).replace(/\.0$/u, '')}k`
+  return String(value)
+}
+
 /**
- * Renders the model-history compaction marker.
- * @param props - the marker node off the snapshot cache and the Sidebar opener.
- * @returns the marker row; disabled while no Sidebar tab type opens checkpoints.
+ * Renders the model-history compaction marker: the durable trigger, the token
+ * movement, the folded span and route, and an inline expansion carrying the
+ * readable compartment + Keeper block. Purely derived from the transaction
+ * events; opening the sidebar remains available for the full preview.
  */
 export const CompactionItem = memo(function CompactionItem({
   node,
@@ -45,6 +73,7 @@ export const CompactionItem = memo(function CompactionItem({
   const available = openCompaction !== undefined && summarySeq !== null
   const pending = useRef<AbortController | null>(null)
   const [opening, setOpening] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   useEffect(() => {
     pending.current = null
@@ -83,6 +112,17 @@ export const CompactionItem = memo(function CompactionItem({
       })
       : fallbackSummary ?? t('message.compaction.landed')
   const action = t('message.compaction.open')
+  const details = node.details
+  const keeper = details === undefined
+    ? node.fold === undefined ? undefined : node.fold.tier
+    : details.keeper ? 'Keeper' : 'deterministic'
+  const route = details?.model === undefined ? undefined : `${details.provider ?? ''}/${details.model}`
+  const tokenLine = details?.tokensBefore !== undefined && details.tokensAfter !== undefined
+    ? t('message.card.tokens', { before: tokens(details.tokensBefore), after: tokens(details.tokensAfter) })
+    : undefined
+  const duration = details?.durationMs !== undefined
+    ? `${(details.durationMs / 1000).toFixed(1)}s`
+    : node.fold === undefined ? undefined : `${node.fold.seconds.toFixed(1)}s`
   return (
     <div className={css.compactionRow}>
       <Tooltip label={action} side="top" portal delayMs={200} disabled={!available}>
@@ -104,10 +144,35 @@ export const CompactionItem = memo(function CompactionItem({
           </span>
           <span className={css.compactionTitle}>{title ?? (node.fold === undefined ? t('message.compaction') : t('message.fold'))}</span>
           <span className={css.compactionSep} aria-hidden />
-          <span className={css.compactionSummary}>{summary}</span>
+          <span className={css.compactionSummary}>{clock(node.time)} · {summary}</span>
           {available && <span className={a11yCss.visuallyHidden}>{action}</span>}
         </button>
       </Tooltip>
+      {details !== undefined && (
+        <div className={css.compactionDetailLine} data-testid="context-card-details">
+          <span>{t('message.card.trigger', { trigger: triggerLabel(details.trigger, t) })}</span>
+          {tokenLine !== undefined && <span>{tokenLine}</span>}
+          {keeper !== undefined && <span>{keeper}</span>}
+          {route !== undefined && <span>{t('message.card.model', { model: route })}</span>}
+          {duration !== undefined && <span>{duration}</span>}
+          {details.modelSwitch !== undefined && (
+            <span>{t('message.card.modelSwitch', { model: `${details.modelSwitch.provider}/${details.modelSwitch.model}` })}</span>
+          )}
+        </div>
+      )}
+      {node.summaryText !== undefined && node.summaryText.length > 0 && (
+        <>
+          <button
+            type="button"
+            className={css.compactionExpand}
+            aria-expanded={expanded}
+            onClick={() => { setExpanded(value => !value) }}
+          >
+            {expanded ? t('message.card.collapse') : t('message.card.expand')}
+          </button>
+          {expanded && <pre className={css.compactionBody} data-testid="context-card-body">{node.summaryText}</pre>}
+        </>
+      )}
       {failure !== null && <p role="alert">{failure}</p>}
     </div>
   )
