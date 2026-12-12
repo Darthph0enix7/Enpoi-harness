@@ -1,0 +1,152 @@
+// @vitest-environment jsdom
+/**
+ * Context settings write paths: every edit is one revision-fenced
+ * `settings.mutate` leaf (or group) on the namespace the host reads, with
+ * conflict retry. The Keeper accepts a group id or a plain provider/model.
+ */
+import { describe, it, expect, afterEach, vi } from 'vitest'
+
+interface MutateBody {
+  method: string
+  payload: { args: { ns: string; expectedRevision?: number; ops: Array<{ op: string; path: string[]; value?: unknown }> } }
+}
+
+function jsonResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+}
+
+function describeResponse(revision = 3): Response {
+  return jsonResponse({
+    result: {
+      ok: true,
+      value: {
+        namespaces: [
+          {
+            ns: 'enpoi-orchestration',
+            revision,
+            value: {
+              parameters: {
+                context: {
+                  engine: 'v2',
+                  budget: { rMax: 0.65, rMin: 0.2, w0: 65_536, w1: 1_048_576 },
+                  keeper: { chain: 'free' },
+                  board: { subagentsWrite: false },
+                },
+                keeper: { leaseMs: 45_000 },
+                compaction: { thresholdRatio: 0.6 },
+                memory: { retrieverTopK: 10, retrieverCharBudget: 1_200 },
+              },
+            },
+          },
+          { ns: 'context.embeddings', revision: 5, value: { tier: 'auto', enabled: true } },
+          { ns: 'context.recall', revision: 9, value: { hintCount: 3, enabled: true } },
+        ],
+      },
+    },
+  })
+}
+
+function mutateBodies(fetchMock: ReturnType<typeof vi.fn>): MutateBody[] {
+  return fetchMock.mock.calls
+    .map(call => JSON.parse(String((call as [string, RequestInit])[1].body)) as MutateBody)
+    .filter(body => body.method === 'settings.mutate')
+}
+
+async function load(options: { conflictOnce?: boolean } = {}) {
+  let revision = 3
+  let conflicts = options.conflictOnce === true ? 1 : 0
+  const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body)) as MutateBody
+    if (body.method === 'settings.describe') return describeResponse(revision)
+    if (body.method === 'settings.mutate') {
+      if (conflicts > 0) {
+        conflicts -= 1
+        revision += 1
+        return jsonResponse({ result: { ok: false, error: { code: 'settings/conflict' } } })
+      }
+      return jsonResponse({ result: { ok: true } })
+    }
+    throw new Error(`unexpected method ${body.method}`)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const store = await import('../src/client/context-store.ts')
+  await store.refreshContextSettings()
+  return { store, fetchMock }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.resetModules()
+})
+
+async function settleFor(predicate: () => boolean): Promise<void> {
+  for (let i = 0; i < 100; i += 1) {
+    if (predicate()) return
+    await new Promise((resolve) => { setTimeout(resolve, 1) })
+  }
+  throw new Error('timed out waiting for the fenced write')
+}
+
+describe('context-store writes', () => {
+  it('writes a plain provider/model Keeper route as the chain value (fenced)', async () => {
+    const { store, fetchMock } = await load()
+    store.setKeeperChain('openai/gpt-5.2')
+    await settleFor(() => mutateBodies(fetchMock).length >= 1)
+    const body = mutateBodies(fetchMock)[0]!
+    expect(body.payload.args.ns).toBe('enpoi-orchestration')
+    expect(body.payload.args.expectedRevision).toBe(3)
+    expect(body.payload.args.ops).toEqual([
+      { op: 'set', path: ['parameters', 'context', 'keeper', 'chain'], value: 'openai/gpt-5.2' },
+    ])
+  })
+
+  it('writes the summariser seat to personas.compaction with its optional group', async () => {
+    const { store, fetchMock } = await load()
+    store.setSummarizerRoute({ provider: 'local', model: 'qwen3-32b', chain: 'free' })
+    await settleFor(() => mutateBodies(fetchMock).length >= 1)
+    const body = mutateBodies(fetchMock)[0]!
+    expect(body.payload.args.ops).toEqual([
+      { op: 'set', path: ['personas', 'compaction'], value: { provider: 'local', model: 'qwen3-32b', chain: 'free' } },
+    ])
+  })
+
+  it('writes the 1M soft limit as the curve anchor ratio and resets it', async () => {
+    const { store, fetchMock } = await load()
+    store.setSoftLimitTokens(262_144)
+    await settleFor(() => mutateBodies(fetchMock).length >= 1)
+    const body = mutateBodies(fetchMock)[0]!
+    expect(body.payload.args.ops).toEqual([
+      { op: 'set', path: ['parameters', 'context', 'budget', 'rMin'], value: 0.25 },
+    ])
+    store.resetSoftLimit()
+    await settleFor(() => mutateBodies(fetchMock).length >= 2)
+    const reset = mutateBodies(fetchMock)[1]!
+    expect(reset.payload.args.ops).toEqual([
+      { op: 'set', path: ['parameters', 'context', 'budget', 'rMin'], value: 0.2 },
+    ])
+  })
+
+  it('writes nested orchestration groups as one fenced field or group reset', async () => {
+    const { store, fetchMock } = await load()
+    store.setContextParam('keeperRuntime', 'leaseMs', 60_000)
+    await settleFor(() => mutateBodies(fetchMock).length >= 1)
+    expect(mutateBodies(fetchMock)[0]!.payload.args.ops).toEqual([
+      { op: 'set', path: ['parameters', 'keeper', 'leaseMs'], value: 60_000 },
+    ])
+    store.resetContextGroup('memory')
+    await settleFor(() => mutateBodies(fetchMock).length >= 2)
+    expect(mutateBodies(fetchMock)[1]!.payload.args.ops).toEqual([
+      { op: 'set', path: ['parameters', 'memory'], value: { retrieverTopK: 10, retrieverCharBudget: 1_200 } },
+    ])
+  })
+
+  it('re-reads and retries a conflicted write with the fresh revision', async () => {
+    const { store, fetchMock } = await load({ conflictOnce: true })
+    store.setKeeperChain('free')
+    await settleFor(() => mutateBodies(fetchMock).length >= 2)
+    const bodies = mutateBodies(fetchMock)
+    expect(bodies).toHaveLength(2)
+    expect(bodies[0]!.payload.args.expectedRevision).toBe(3)
+    expect(bodies[1]!.payload.args.expectedRevision).toBe(4)
+  })
+})

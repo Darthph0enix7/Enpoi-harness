@@ -41,6 +41,18 @@ describe('budget curve table', () => {
     expect(budgetRatio(1_048_576, settings)).toBeCloseTo(0.2, 5)
     expect(budgetRatio(4_000_000, settings)).toBeCloseTo(0.2, 5)
   })
+
+
+  it('honours an edited 1M soft-limit anchor through rMin', () => {
+    const edited: ContextSettings = {
+      ...settings,
+      budget: { ...settings.budget, rMin: 0.25 },
+    }
+    expect(budgetRatio(1_048_576, edited)).toBeCloseTo(0.25, 6)
+    expect(resolveBudget({ window: 1_048_576, outputReserve: 0, settings: edited }).soft).toBe(262_144)
+    // Derived limits follow the edited anchor.
+    expect(resolveBudget({ window: 1_048_576, outputReserve: 0, settings: edited }).target).toBe(131_072)
+  })
 })
 
 describe('fixed-layer floor', () => {

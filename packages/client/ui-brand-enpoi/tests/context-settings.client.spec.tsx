@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 /**
- * Settings → Context: the engine switch is one fenced write, Advanced reveals
- * the few tunables, and each control writes the namespace the host actually
- * reads (orchestration parameters.context, the context.embeddings entry, and
- * the context.recall entry). The embedder status line renders the auto tier
- * decision from the diagnostics Remote.
+ * Settings → Context: the engine switch, the editable 1M soft limit, the full
+ * Keeper/summariser pickers, embeddings, memory and board each write one fenced
+ * leaf to the namespace the host actually reads (orchestration parameters.context,
+ * the context.embeddings entry, and the context.recall entry). The moved
+ * orchestration groups live under Advanced.
  */
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
@@ -44,6 +44,9 @@ function describeResponse(engine: 'legacy' | 'v2'): Response {
                   keeper: { chain: 'free' },
                   board: { subagentsWrite: false },
                 },
+                keeper: { leaseMs: 45_000 },
+                compaction: { thresholdRatio: 0.6 },
+                memory: { retrieverTopK: 10, retrieverCharBudget: 1_200 },
               },
             },
           },
@@ -65,6 +68,8 @@ interface MutateRequest {
   method: string
   payload?: { args?: { ops?: Array<{ path: string[]; value?: unknown }> } }
 }
+
+const READOUT = { route: 'session model a/b', thresholdTokens: 120_000, retainTokens: 20_000, contextWindow: 1_000_000 }
 
 async function mount(engine: 'legacy' | 'v2' = 'legacy') {
   let liveEngine = engine
@@ -92,7 +97,15 @@ async function mount(engine: 'legacy' | 'v2' = 'legacy') {
   })
   vi.stubGlobal('fetch', fetchMock)
   const mod = await import('../src/client/ContextSettings.tsx')
-  render(<mod.ContextSettings t={contextT} modelT={modelT} />)
+  render(
+    <mod.ContextSettings
+      t={contextT}
+      modelT={modelT}
+      directory={null}
+      useCompactionPolicy={(((selector: (value: typeof READOUT) => unknown) => selector(READOUT)) as never)}
+      loadPolicyModels={() => {}}
+    />,
+  )
   return fetchMock
 }
 
@@ -113,21 +126,35 @@ describe('ContextSettings', () => {
     expect(body.payload.args.ops).toEqual([
       { op: 'set', path: ['parameters', 'context', 'engine'], value: 'v2' },
     ])
-    expect(await screen.findByRole('button', { name: /Advanced/ })).toBeTruthy()
+    // The editable soft limit appears with the engine.
+    expect(await screen.findByLabelText('Soft limit at a 1M window')).toBeTruthy()
   }, 20_000)
 
-  it('reveals Advanced with the 1M soft readout, the auto tier decision and the live status', async () => {
+  it('writes an edited 1M soft limit through the budget curve anchor (rMin)', async () => {
+    const fetchMock = await mount('v2')
+    const input = await screen.findByLabelText('Soft limit at a 1M window') as HTMLInputElement
+    expect(input.value).toBe('209715')
+    fireEvent.change(input, { target: { value: '262144' } })
+    fireEvent.blur(input)
+    await waitFor(() => { expect(mutateBodies(fetchMock)).toHaveLength(1) })
+    const body = mutateBodies(fetchMock)[0]!
+    expect(body.payload.args.ns).toBe('enpoi-orchestration')
+    expect(body.payload.args.ops).toEqual([
+      { op: 'set', path: ['parameters', 'context', 'budget', 'rMin'], value: 0.25 },
+    ])
+  }, 20_000)
+
+  it('shows the Keeper and summariser pickers and the auto tier decision', async () => {
     await mount('v2')
-    fireEvent.click(await screen.findByRole('button', { name: /Advanced/ }))
-    expect(await screen.findByText('210k')).toBeTruthy()
+    expect(await screen.findByText('Keeper model')).toBeTruthy()
+    expect(screen.getByText('Summarizer model')).toBeTruthy()
     expect(await screen.findByText(/Auto picks standard/)).toBeTruthy()
-    expect(await screen.findByText(/granite-97m-r2 · 96 MB/)).toBeTruthy()
+    expect(screen.getByText(/granite-97m-r2 · 96 MB/)).toBeTruthy()
     expect(screen.getByText('Ready')).toBeTruthy()
   }, 20_000)
 
   it('writes the embedding tier and enable flag to the context.embeddings entry', async () => {
     const fetchMock = await mount('v2')
-    fireEvent.click(await screen.findByRole('button', { name: /Advanced/ }))
     fireEvent.change(await screen.findByLabelText('Embeddings'), { target: { value: 'off' } })
     await waitFor(() => { expect(mutateBodies(fetchMock)).toHaveLength(1) })
     const body = mutateBodies(fetchMock)[0]!
@@ -139,9 +166,8 @@ describe('ContextSettings', () => {
     ])
   }, 20_000)
 
-  it('writes search hints and subagent board writes to their host namespaces', async () => {
+  it('writes search hints, subagent board writes and memory retrieval to their host paths', async () => {
     const fetchMock = await mount('v2')
-    fireEvent.click(await screen.findByRole('button', { name: /Advanced/ }))
     fireEvent.click(await screen.findByLabelText('Search hints'))
     await waitFor(() => { expect(mutateBodies(fetchMock)).toHaveLength(1) })
     const hints = mutateBodies(fetchMock)[0]!
@@ -152,9 +178,27 @@ describe('ContextSettings', () => {
     fireEvent.click(screen.getByLabelText('Subagent board writes'))
     await waitFor(() => { expect(mutateBodies(fetchMock)).toHaveLength(2) })
     const board = mutateBodies(fetchMock)[1]!
-    expect(board.payload.args.ns).toBe('enpoi-orchestration')
     expect(board.payload.args.ops).toEqual([
       { op: 'set', path: ['parameters', 'context', 'board', 'subagentsWrite'], value: true },
     ])
+
+    const topK = screen.getByLabelText('Facts per search') as HTMLInputElement
+    fireEvent.change(topK, { target: { value: '12' } })
+    fireEvent.blur(topK)
+    await waitFor(() => { expect(mutateBodies(fetchMock)).toHaveLength(3) })
+    const memory = mutateBodies(fetchMock)[2]!
+    expect(memory.payload.args.ns).toBe('enpoi-orchestration')
+    expect(memory.payload.args.ops).toEqual([
+      { op: 'set', path: ['parameters', 'memory', 'retrieverTopK'], value: 12 },
+    ])
+  }, 20_000)
+
+  it('keeps the moved orchestration groups in the collapsed Advanced card', async () => {
+    await mount('v2')
+    fireEvent.click(await screen.findByRole('button', { name: /Advanced/ }))
+    expect(await screen.findByText('Context Keeper runtime')).toBeTruthy()
+    expect(screen.getByText('Legacy engine')).toBeTruthy()
+    const lease = screen.getByLabelText('Lease') as HTMLInputElement
+    expect(lease.value).toBe('45')
   }, 20_000)
 })

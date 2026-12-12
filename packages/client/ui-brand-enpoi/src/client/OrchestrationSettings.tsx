@@ -3,8 +3,8 @@
  * parameter as a Settings-page control. Glass theme, minimalistic monochrome
  * icons, 0ms optimistic updates, hot-swapped by the backend resolvers.
  */
-import { useEffect, useSyncExternalStore, useState } from 'react'
-import type { HostObservable, InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import { useSyncExternalStore, useState } from 'react'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   getOrchestrationParams,
   subscribeOrchestrationParams,
@@ -12,22 +12,12 @@ import {
   resetOrchestrationGroup,
   type OrchestrationParams,
 } from './params-store.ts'
-import type { CompactionPolicyReadout } from './compaction-policy.ts'
 import type { BrandEnpoiKey, BrandT } from './locales.ts'
 import css from './OrchestrationSettings.module.css'
-
-/** Injected business face of the Orchestration settings section. */
-export interface OrchestrationSettingsInjected {
-  /** Effective compaction policy for the selected summariser route. */
-  hooks: { compactionPolicy: HostObservable<CompactionPolicyReadout> }
-  /** Ensure the model catalog backing the readout is loaded. */
-  loadPolicyModels: () => void
-}
 
 export type OrchestrationSettingsProps =
   & { close: () => void }
   & PropsLocale<'brandEnpoi'>
-  & InjectFace<OrchestrationSettingsInjected>
 
 /** Minimalistic monochrome stroke icons (currentColor, 1.2-1.3 stroke). */
 function Icon({ d, size = 13 }: { d: string; size?: number }) {
@@ -69,32 +59,6 @@ const COUNCIL_ROWS: ParamRow[] = [
   { key: 'debaterRetryCount', labelKey: 'orchLabelRetries', hintKey: 'orchHintRetries', min: 0, max: 3 },
   { key: 'consensusThreshold', labelKey: 'orchLabelConsensus', hintKey: 'orchHintConsensus', min: 0.5, max: 1, step: 0.05, format: v => v.toFixed(2) },
   { key: 'plateauDeltaThreshold', labelKey: 'orchLabelPlateauDelta', hintKey: 'orchHintPlateauDelta', min: 0.01, max: 0.2, step: 0.01, format: v => v.toFixed(2) },
-]
-
-const KEEPER_ROWS: ParamRow[] = [
-  { key: 'leaseMs', labelKey: 'orchLabelLease', hintKey: 'orchHintLease', min: 15_000, max: 120_000, step: 5_000, format: v => `${Math.round(v / 1000)}s` },
-  { key: 'maxInputEvents', labelKey: 'orchLabelInputEvents', hintKey: 'orchHintInputEvents', min: 20, max: 200 },
-  { key: 'maxOutputTokens', labelKey: 'orchLabelOutputTokens', hintKey: 'orchHintOutputTokens', min: 512, max: 4096, step: 128 },
-  { key: 'structuralDistanceK', labelKey: 'orchLabelFreshnessK', hintKey: 'orchHintFreshnessK', min: 4, max: 200 },
-  { key: 'minRefreshMs', labelKey: 'orchLabelMinRefresh', hintKey: 'orchHintMinRefresh', min: 5_000, max: 300_000, step: 5_000, format: v => `${Math.round(v / 1000)}s` },
-  { key: 'negativeCacheMs', labelKey: 'orchLabelFailureCache', hintKey: 'orchHintFailureCache', min: 5_000, max: 600_000, step: 5_000, format: v => `${Math.round(v / 1000)}s` },
-  { key: 'claimsBatchSize', labelKey: 'orchLabelClaimsBatch', hintKey: 'orchHintClaimsBatch', min: 1, max: 50 },
-  { key: 'claimsBatchMinutes', labelKey: 'orchLabelClaimsTimer', hintKey: 'orchHintClaimsTimer', min: 1, max: 60 },
-]
-
-const COMPACTION_ROWS: ParamRow[] = [
-  { key: 'thresholdRatio', labelKey: 'orchLabelFireAt', hintKey: 'orchHintFireAt', min: 0.05, max: 1, step: 0.01, format: v => `${Math.round(v * 100)}%` },
-  { key: 'retainRatio', labelKey: 'orchLabelKeepTail', hintKey: 'orchHintKeepTail', min: 0.01, max: 0.99, step: 0.01, format: v => `${Math.round(v * 100)}%` },
-  { key: 'headroomTokens', labelKey: 'orchLabelHeadroom', hintKey: 'orchHintHeadroom', min: 1024, max: 500_000, step: 1024, format: v => `${v.toLocaleString()} tok` },
-  { key: 'retainTokens', labelKey: 'orchLabelTailFloor', hintKey: 'orchHintTailFloor', min: 0, max: 500_000, step: 512, format: v => v === 0 ? 'off' : `${v.toLocaleString()} tok` },
-  { key: 'pruneThresholdChars', labelKey: 'orchLabelPruneAbove', hintKey: 'orchHintPruneAbove', min: 100, max: 200_000, step: 256, format: v => `${v.toLocaleString()} ch` },
-  { key: 'pruneHeadChars', labelKey: 'orchLabelPruneHead', hintKey: 'orchHintPruneHead', min: 0, max: 100_000, step: 128, format: v => `${v.toLocaleString()} ch` },
-  { key: 'pruneTailChars', labelKey: 'orchLabelPruneTail', hintKey: 'orchHintPruneTail', min: 0, max: 100_000, step: 128, format: v => `${v.toLocaleString()} ch` },
-]
-
-const MEMORY_ROWS: ParamRow[] = [
-  { key: 'retrieverTopK', labelKey: 'orchLabelRetrieverTopK', hintKey: 'orchHintRetrieverTopK', min: 1, max: 20 },
-  { key: 'retrieverCharBudget', labelKey: 'orchLabelCharBudget', hintKey: 'orchHintCharBudget', min: 200, max: 4000, step: 100 },
 ]
 
 const ORACLE_ROWS: ParamRow[] = [
@@ -168,35 +132,6 @@ function Group({
   )
 }
 
-/** Effective-policy readout: exactly when compaction fires for the selected route. */
-function CompactionReadout({ readout, t }: { readout: CompactionPolicyReadout; t: BrandT }) {
-  const thresholdTokens = readout.thresholdTokens
-  const retainTokens = readout.retainTokens
-  const numbers = thresholdTokens !== undefined && retainTokens !== undefined
-  return (
-    <div className={css.readout}>
-      <div className={css.readoutRoute}>
-        <span className={css.readoutLabel}>{t('orchEffectivePolicy')}</span>
-        <span className={css.readoutValue}>{readout.route}</span>
-      </div>
-      {numbers ? (
-        <div className={css.readoutLine}>
-          {t('orchFiresAt', { tokens: thresholdTokens.toLocaleString() })}
-          {' · '}{t('orchKeeps', { tokens: retainTokens.toLocaleString() })}
-          {readout.contextWindow !== undefined && (
-            <span className={css.readoutDim}>{t('orchWindow', { tokens: readout.contextWindow.toLocaleString() })}</span>
-          )}
-        </div>
-      ) : (
-        <div className={css.readoutLine}>{readout.problem ?? t('orchWindowUnknown')}</div>
-      )}
-      {numbers && readout.problem !== undefined && (
-        <div className={css.readoutProblem}>{readout.problem}</div>
-      )}
-    </div>
-  )
-}
-
 /** Number row with local draft — persists on blur/Enter (no per-keystroke writes). */
 function NumberRow({ id, row, value }: { id: keyof OrchestrationParams; row: ParamRow; value: number }) {
   const [draft, setDraft] = useState<string | null>(null)
@@ -234,13 +169,9 @@ function NumberRow({ id, row, value }: { id: keyof OrchestrationParams; row: Par
 
 /** The Orchestration settings section — registered as `settings.section` id 'orchestration'. */
 export function OrchestrationSettings({
-  useCompactionPolicy,
-  loadPolicyModels,
   t,
 }: OrchestrationSettingsProps): React.ReactNode {
   const params = useSyncExternalStore(subscribeOrchestrationParams, getOrchestrationParams)
-  const policy = useCompactionPolicy(snapshot => snapshot)
-  useEffect(() => { loadPolicyModels() }, [loadPolicyModels])
   return (
     <div className={css.container}>
       <div className={css.intro}>
@@ -249,21 +180,6 @@ export function OrchestrationSettings({
       </div>
       <Group id="council" title={t('orchGroupCouncil')} icon={ICONS.council} rows={COUNCIL_ROWS} params={params} t={t}
         onReset={() => resetOrchestrationGroup('council')} />
-      <Group id="keeper" title={t('orchGroupKeeper')} icon={ICONS.keeper} rows={KEEPER_ROWS} params={params} t={t}
-        onReset={() => resetOrchestrationGroup('keeper')} />
-      <Group
-        id="compaction"
-        title={t('orchGroupCompaction')}
-        icon={ICONS.compaction}
-        rows={COMPACTION_ROWS}
-        params={params}
-        t={t}
-        onReset={() => resetOrchestrationGroup('compaction')}
-        note={t('orchNoteCompaction')}
-        footer={<CompactionReadout readout={policy} t={t} />}
-      />
-      <Group id="memory" title={t('orchGroupMemory')} icon={ICONS.memory} rows={MEMORY_ROWS} params={params} t={t}
-        onReset={() => resetOrchestrationGroup('memory')} />
       <Group id="oracle" title={t('orchGroupOracle')} icon={ICONS.oracle} rows={ORACLE_ROWS} params={params} t={t}
         onReset={() => resetOrchestrationGroup('oracle')} />
     </div>

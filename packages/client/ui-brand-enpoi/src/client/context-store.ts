@@ -1,20 +1,64 @@
 /**
- * Reactive cache for the Context System settings the owner edits in the new
- * Settings → Context section.
+ * Reactive cache for every Context System setting the owner edits in
+ * Settings → Context.
  *
- * The engine, budget, Keeper and board values live in the shared
- * `enpoi-orchestration` document under `parameters.context` (the same path
- * Compaction reads per model step). The embedder tier is the loader entry's own
+ * The engine, budget, Keeper route, summariser seat, board and the background
+ * orchestration groups live in the shared `enpoi-orchestration` document
+ * (`parameters.*` and `personas.compaction` — the same paths compaction reads
+ * per model step). The embedder tier is the loader entry's own
  * `context.embeddings` namespace, and the automatic recall hints are the
  * `context.recall` entry namespace. Every write is one revision-fenced
- * `settings.mutate` leaf, re-read on conflict, so a concurrent edit in the TUI
- * or another browser is merged instead of clobbered. Reads share the package's
- * coalesced describe.
+ * `settings.mutate` leaf (or group), re-read on conflict, so a concurrent edit
+ * in the TUI or another browser is merged instead of clobbered. Reads share the
+ * package's coalesced describe.
  */
 import { readSettingsNamespaces, type EnpoiNamespaceView } from './settings-refresh.ts'
 
 /** Embedding tier values the embedder service accepts. */
 export type ContextEmbeddingTier = 'auto' | 'off' | 'light' | 'standard' | 'quality'
+
+/** Window whose soft limit anchors the editable curve point. */
+export const SOFT_ANCHOR_WINDOW = 1_048_576
+
+/** Bounds of the editable soft limit (1% … 100% of the anchor window). */
+export const SOFT_LIMIT_MIN = 16_384
+export const SOFT_LIMIT_MAX = SOFT_ANCHOR_WINDOW
+
+/** One model route saved for a seat: a group id, a plain pair, or both. */
+export interface ContextModelRoute {
+  provider: string
+  model: string
+  chain?: string
+}
+
+/** Runtime knobs of the background Context Keeper (Oracle/Council briefs). */
+export interface KeeperRuntimeSettings {
+  leaseMs: number
+  maxInputEvents: number
+  maxOutputTokens: number
+  structuralDistanceK: number
+  minRefreshMs: number
+  negativeCacheMs: number
+  claimsBatchSize: number
+  claimsBatchMinutes: number
+}
+
+/** Legacy compaction engine policy (thresholds and tool-result pruning). */
+export interface LegacyCompactionSettings {
+  thresholdRatio: number
+  retainRatio: number
+  headroomTokens: number
+  retainTokens: number
+  pruneThresholdChars: number
+  pruneHeadChars: number
+  pruneTailChars: number
+}
+
+/** enpoi-memory retrieval parameters. */
+export interface MemorySettings {
+  retrieverTopK: number
+  retrieverCharBudget: number
+}
 
 /** The values this section edits; shipped defaults mirror the engine schema. */
 export interface ContextSettingsView {
@@ -26,25 +70,71 @@ export interface ContextSettingsView {
     w1: number
   }
   keeperChain: string
+  summarizer: ContextModelRoute | null
   boardSubagentsWrite: boolean
   embeddingsTier: ContextEmbeddingTier
   hintsEnabled: boolean
+  keeperRuntime: KeeperRuntimeSettings
+  compaction: LegacyCompactionSettings
+  memory: MemorySettings
 }
 
-/** Shipped defaults (packages/compaction/context-engine/src/settings.ts). */
+/** Shipped defaults (packages/compaction/context-engine/src/settings.ts + doc 38). */
 export const CONTEXT_DEFAULTS: ContextSettingsView = {
   engine: 'legacy',
   budget: { rMax: 0.65, rMin: 0.20, w0: 65_536, w1: 1_048_576 },
   keeperChain: 'free',
+  summarizer: null,
   boardSubagentsWrite: false,
   embeddingsTier: 'auto',
   hintsEnabled: true,
+  keeperRuntime: {
+    leaseMs: 45_000,
+    maxInputEvents: 80,
+    maxOutputTokens: 2_048,
+    structuralDistanceK: 24,
+    minRefreshMs: 60_000,
+    negativeCacheMs: 120_000,
+    claimsBatchSize: 8,
+    claimsBatchMinutes: 5,
+  },
+  compaction: {
+    thresholdRatio: 0.6,
+    retainRatio: 0.16,
+    headroomTokens: 65_536,
+    retainTokens: 0,
+    pruneThresholdChars: 8_192,
+    pruneHeadChars: 4_096,
+    pruneTailChars: 1_024,
+  },
+  memory: { retrieverTopK: 10, retrieverCharBudget: 1_200 },
 }
 
 const ORCHESTRATION_NS = 'enpoi-orchestration'
 const EMBEDDINGS_NS = 'context.embeddings'
 const RECALL_NS = 'context.recall'
 const MAX_WRITE_RETRIES = 3
+
+/** The nested orchestration groups this section edits. */
+export type ContextParamGroup = 'keeperRuntime' | 'compaction' | 'memory'
+
+/** Settings leaf path for each nested group. */
+const GROUP_PATHS: Record<ContextParamGroup, readonly string[]> = {
+  keeperRuntime: ['parameters', 'keeper'],
+  compaction: ['parameters', 'compaction'],
+  memory: ['parameters', 'memory'],
+}
+
+/** Persist keys: a whole nested group or one scalar leaf. */
+type PersistKey =
+  | 'engine'
+  | 'budget'
+  | 'keeperChain'
+  | 'summarizer'
+  | 'boardSubagentsWrite'
+  | 'embeddingsTier'
+  | 'hintsEnabled'
+  | ContextParamGroup
 
 let current: ContextSettingsView = structuredClone(CONTEXT_DEFAULTS)
 const listeners = new Set<() => void>()
@@ -77,9 +167,32 @@ function nameOf(value: unknown, fallback: string): string {
   return typeof value === 'string' && value !== '' ? value : fallback
 }
 
-/** Read the orchestration `parameters.context` block. */
+/** Read one nested group, filling every missing field with its default. */
+function groupOf<T extends object>(raw: Record<string, unknown> | undefined, defaults: T): T {
+  const next = { ...defaults }
+  if (raw === undefined) return next
+  const target = next as unknown as Record<string, number>
+  const base = defaults as unknown as Record<string, number>
+  for (const key of Object.keys(base)) {
+    target[key] = numberOr(raw[key], base[key] ?? 0)
+  }
+  return next
+}
+
+/** Read the `personas.compaction` seat as a plain route. */
+function summarizerOf(document: Record<string, unknown> | undefined): ContextModelRoute | null {
+  const seat = record(record(document?.personas)?.compaction)
+  const provider = seat?.provider
+  const model = seat?.model
+  const chain = seat?.chain
+  if (typeof provider !== 'string' || provider === '' || typeof model !== 'string' || model === '') return null
+  return typeof chain === 'string' && chain !== '' ? { provider, model, chain } : { provider, model }
+}
+
+/** Read the orchestration document this section writes. */
 function orchestrationView(view: EnpoiNamespaceView | undefined): Partial<ContextSettingsView> {
-  const parameters = record(view?.value?.parameters ?? view?.user?.parameters)?.context
+  const document = record(view?.value ?? view?.user)
+  const parameters = record(document?.parameters)?.context
   const context = record(parameters)
   const budget = record(context?.budget)
   const keeper = record(context?.keeper)
@@ -93,7 +206,11 @@ function orchestrationView(view: EnpoiNamespaceView | undefined): Partial<Contex
       w1: numberOr(budget?.w1, CONTEXT_DEFAULTS.budget.w1),
     },
     keeperChain: nameOf(keeper?.chain, CONTEXT_DEFAULTS.keeperChain),
+    summarizer: summarizerOf(document),
     boardSubagentsWrite: board?.subagentsWrite === true,
+    keeperRuntime: groupOf(record(document?.parameters)?.keeper as Record<string, unknown> | undefined, CONTEXT_DEFAULTS.keeperRuntime),
+    compaction: groupOf(record(document?.parameters)?.compaction as Record<string, unknown> | undefined, CONTEXT_DEFAULTS.compaction),
+    memory: groupOf(record(document?.parameters)?.memory as Record<string, unknown> | undefined, CONTEXT_DEFAULTS.memory),
   }
 }
 
@@ -116,10 +233,15 @@ function mergeViews(views: readonly EnpoiNamespaceView[] | undefined): ContextSe
 function applyPending(next: ContextSettingsView): ContextSettingsView {
   const merged = { ...next }
   if (pending.has('engine')) merged.engine = current.engine
+  if (pending.has('budget')) merged.budget = current.budget
   if (pending.has('keeperChain')) merged.keeperChain = current.keeperChain
+  if (pending.has('summarizer')) merged.summarizer = current.summarizer
   if (pending.has('boardSubagentsWrite')) merged.boardSubagentsWrite = current.boardSubagentsWrite
   if (pending.has('embeddingsTier')) merged.embeddingsTier = current.embeddingsTier
   if (pending.has('hintsEnabled')) merged.hintsEnabled = current.hintsEnabled
+  if (pending.has('keeperRuntime')) merged.keeperRuntime = current.keeperRuntime
+  if (pending.has('compaction')) merged.compaction = current.compaction
+  if (pending.has('memory')) merged.memory = current.memory
   return merged
 }
 
@@ -208,7 +330,7 @@ async function writeOps(ns: string, ops: readonly PathOp[]): Promise<boolean> {
 
 /** Apply one optimistic value, write it, and roll back when the Host refuses. */
 function persist(
-  key: 'engine' | 'keeperChain' | 'boardSubagentsWrite' | 'embeddingsTier' | 'hintsEnabled',
+  key: PersistKey,
   next: ContextSettingsView,
   ns: string,
   ops: readonly PathOp[],
@@ -235,10 +357,38 @@ export function setContextEngine(engine: 'legacy' | 'v2'): void {
   ])
 }
 
-/** Select the Keeper model group id. */
+/** Set the soft limit at the 1M anchor by writing the curve's `rMin`. */
+export function setSoftLimitTokens(tokens: number): void {
+  const bounded = Math.min(SOFT_LIMIT_MAX, Math.max(SOFT_LIMIT_MIN, Math.round(tokens)))
+  const rMin = bounded / SOFT_ANCHOR_WINDOW
+  persist('budget', { ...current, budget: { ...current.budget, rMin } }, ORCHESTRATION_NS, [
+    { path: ['parameters', 'context', 'budget', 'rMin'], value: rMin },
+  ])
+}
+
+/** Restore the shipped 1M soft limit (20% of the anchor window). */
+export function resetSoftLimit(): void {
+  persist('budget', {
+    ...current,
+    budget: { ...current.budget, rMin: CONTEXT_DEFAULTS.budget.rMin },
+  }, ORCHESTRATION_NS, [
+    { path: ['parameters', 'context', 'budget', 'rMin'], value: CONTEXT_DEFAULTS.budget.rMin },
+  ])
+}
+
+/** Select the Keeper route: a group id or a plain `provider/model` pair. */
 export function setKeeperChain(chain: string): void {
   persist('keeperChain', { ...current, keeperChain: chain }, ORCHESTRATION_NS, [
     { path: ['parameters', 'context', 'keeper', 'chain'], value: chain },
+  ])
+}
+
+/** Select the legacy summariser seat (provider/model and optional group id). */
+export function setSummarizerRoute(route: ContextModelRoute): void {
+  const value: Record<string, string> = { provider: route.provider, model: route.model }
+  if (route.chain !== undefined && route.chain !== '') value.chain = route.chain
+  persist('summarizer', { ...current, summarizer: route }, ORCHESTRATION_NS, [
+    { path: ['personas', 'compaction'], value },
   ])
 }
 
@@ -261,6 +411,25 @@ export function setEmbeddingsTier(tier: ContextEmbeddingTier): void {
 export function setHintsEnabled(value: boolean): void {
   persist('hintsEnabled', { ...current, hintsEnabled: value }, RECALL_NS, [
     { path: ['hintCount'], value: value ? 3 : 0 },
+  ])
+}
+
+/** Write one scalar inside a nested orchestration group (fenced). */
+export function setContextParam(group: ContextParamGroup, key: string, value: number): void {
+  const next = structuredClone(current)
+  ;(next[group] as unknown as Record<string, number>)[key] = value
+  persist(group, next, ORCHESTRATION_NS, [
+    { path: [...GROUP_PATHS[group], key], value },
+  ])
+}
+
+/** Reset one nested orchestration group to its shipped defaults (fenced). */
+export function resetContextGroup(group: ContextParamGroup): void {
+  const defaults = structuredClone(CONTEXT_DEFAULTS[group]) as unknown as Record<string, number>
+  const next = structuredClone(current)
+  ;(next as unknown as Record<ContextParamGroup, Record<string, number>>)[group] = defaults
+  persist(group, next, ORCHESTRATION_NS, [
+    { path: [...GROUP_PATHS[group]], value: defaults },
   ])
 }
 

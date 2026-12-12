@@ -29,7 +29,7 @@ import {
 import { GitBody } from './GitBody.tsx'
 import { FleetRoutingIcon, GitIcon, SubagentSessionsIcon } from './sidebar-icons.tsx'
 import { TheMarkTaskCardAdapter } from './TheMarkTaskCardAdapter.tsx'
-import { OrchestrationSettings, type OrchestrationSettingsInjected } from './OrchestrationSettings.tsx'
+import { OrchestrationSettings } from './OrchestrationSettings.tsx'
 import { ContextSettings } from './ContextSettings.tsx'
 import { refreshContextSettings } from './context-store.ts'
 import {
@@ -312,30 +312,35 @@ export function apply(ctx: Context): void {
     order: 20,
     label: () => t('tabOrchestration'),
     locale: NS,
-    inject: (): OrchestrationSettingsInjected => ({
-      hooks: {
-        compactionPolicy: {
-          getSnapshot: getCompactionPolicy,
-          subscribe: subscribeCompactionPolicy,
-        },
-      },
-      loadPolicyModels: () => {
-        ctx.get('modelDirectories')?.catalog.load().catch(() => { /* surfaced on the catalog store */ })
-      },
-    }),
   }, OrchestrationSettings))
 
-  // 2c-bis. Context System settings section: the v2 engine switch and the few
-  // Advanced values an operator tunes (budget readout, Keeper group, embedding
-  // tier + status, search hints, subagent board writes). Every control writes
-  // the same fenced settings leaves the host resolves per model step.
+  // 2c-bis. Context System settings section: the engine switch and its editable
+  // soft limit, the Keeper and summariser model pickers (the same full picker as
+  // the composer), embeddings, memory and board, plus a collapsed Advanced card
+  // holding the moved orchestration groups. Every control writes the same fenced
+  // settings leaves the host resolves per model step.
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'context',
     order: 18,
     label: () => contextT('nav'),
     locale: 'settings.context',
-    inject: () => ({ modelT: ctx.locale.bind('model') }),
+    inject: () => {
+      const face = createCatalogDirectoryFace(ctx)
+      return {
+        modelT: ctx.locale.bind('model'),
+        directory: face,
+        hooks: {
+          compactionPolicy: {
+            getSnapshot: getCompactionPolicy,
+            subscribe: subscribeCompactionPolicy,
+          },
+        },
+        loadPolicyModels: () => {
+          ctx.get('modelDirectories')?.catalog.load().catch(() => { /* surfaced on the catalog store */ })
+        },
+      }
+    },
   }, ContextSettings))
 
   // 2d. Dynamic entities settings section (doc 59): roles, councils, MCPs,
