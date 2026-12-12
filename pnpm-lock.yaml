@@ -401,6 +401,9 @@ importers:
       '@deepseek-ai/dsh-deepseek-chat-import':
         specifier: workspace:*
         version: link:../../packages/experimental/deepseek-chat-import
+      '@deepseek-ai/dsh-embedder':
+        specifier: workspace:*
+        version: link:../../packages/context/embedder
       '@deepseek-ai/dsh-experimental-auto-review':
         specifier: workspace:*
         version: link:../../packages/experimental/auto-review

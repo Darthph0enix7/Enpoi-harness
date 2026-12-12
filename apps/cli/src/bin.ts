@@ -109,6 +109,11 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
       process.exit(await runService(invocation.args))
       break
     }
+    case 'context': {
+      const { runContext } = await import('./context-models.ts')
+      process.exit(await runContext(invocation.args))
+      break
+    }
     case 'worker': {
       const { runWorker } = await import('./worker.ts')
       process.exit(await runWorker(invocation.args))
