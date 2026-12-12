@@ -1019,7 +1019,11 @@ export class BasicCompactionEngine extends CompactionEngine {
     // configured overall deadline. The deterministic floor is the fallback.
     const progressId = brandString<CompactionId>(randomUUID())
     const turn = null
-    agent.session.append('compaction/start', { compactionId: progressId, turn }, { ignorable: true })
+    agent.session.append('compaction/start', {
+      compactionId: progressId,
+      turn,
+      modelSwitch: { provider: config.provider, model: config.model },
+    }, { ignorable: true })
     const move = new AbortController()
     const onAbort = (): void => { move.abort(signal.reason) }
     if (signal.aborted) move.abort(signal.reason)

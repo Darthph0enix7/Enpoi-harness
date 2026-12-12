@@ -74,6 +74,7 @@ function requestFromState(
         ...(summary.data.usage === undefined ? {} : { usage: summary.data.usage }),
       }),
     ...(checkpoint?.type === 'user/message' ? { replacementSeq: checkpoint.seq } : {}),
+    ...(start.data.modelSwitch === undefined ? {} : { switchModel: start.data.modelSwitch }),
   }
 }
 

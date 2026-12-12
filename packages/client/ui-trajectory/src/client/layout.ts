@@ -671,15 +671,23 @@ export function deriveTrajectoryLayout(
       const cell: TrajectoryCellProps = {
         index: ++index,
         kind: 'compacted',
-        text: request.status === 'running'
-          ? t('layout.compacting')
-          : request.status === 'error'
-            ? request.error === COMPACTION_INTERRUPTED_ERROR
-              ? t('layout.compactionInterrupted')
-              : request.error ?? t('layout.compactionFailed')
-            : request.summary === undefined
-              ? t('layout.compacted')
-              : '',
+        text: request.switchModel !== undefined
+          ? request.status === 'running'
+            ? t('request.compactingFor', { model: `${request.switchModel.provider}/${request.switchModel.model}` })
+            : request.status === 'complete'
+              ? t('request.compactedFor', { model: `${request.switchModel.provider}/${request.switchModel.model}` })
+              : request.error === COMPACTION_INTERRUPTED_ERROR
+                ? t('layout.compactionInterrupted')
+                : request.error ?? t('layout.compactionFailed')
+          : request.status === 'running'
+            ? t('layout.compacting')
+            : request.status === 'error'
+              ? request.error === COMPACTION_INTERRUPTED_ERROR
+                ? t('layout.compactionInterrupted')
+                : request.error ?? t('layout.compactionFailed')
+              : request.summary === undefined
+                ? t('layout.compacted')
+                : '',
         ...(request.status === 'complete' && request.summary !== undefined
           ? previewContentProperty(request.summary)
           : {}),

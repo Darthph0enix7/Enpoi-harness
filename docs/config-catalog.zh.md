@@ -1172,7 +1172,7 @@ export interface ToolResultPruneConfig {
 ## `@deepseek-ai/dsh-context-recall`
 
 - `inject`: `tools`
-- `source`: [`packages/context/recall/src/index.ts:52`](../packages/context/recall/src/index.ts)
+- `source`: [`packages/context/recall/src/index.ts:53`](../packages/context/recall/src/index.ts)
 
 ```ts config-catalog
 /** Recall settings (`context.recall.*`). */
@@ -1199,6 +1199,8 @@ export interface Config {
   supersededBoost?: number
   /** Same-session boost. */
   sameSessionBoost?: number
+  /** Include the caller's own tool-trace rows in results; default false (report noise). */
+  includeOwnTraces?: boolean
   /** Number of automatic hints on a user message; 0 disables them. */
   hintCount?: number
   /** Hint token budget. */

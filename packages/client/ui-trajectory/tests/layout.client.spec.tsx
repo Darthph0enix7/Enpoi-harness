@@ -554,6 +554,41 @@ describe('deriveTrajectoryLayout', () => {
       .find(cell => cell.kind === 'message')
     expect(message).toMatchObject({ startedAt: 3_000, timeSeconds: 1 })
   })
+
+  it('labels a model-switch compaction row for the target model and its Keeper result', () => {
+    const running: RequestView = {
+      purpose: 'compaction',
+      startSeq: 3,
+      turn: null,
+      step: 0,
+      startedAt: 3_000,
+      completedAt: null,
+      status: 'running',
+      switchModel: { provider: 'cliproxyapi', model: 'claude-opus-5-5' },
+    }
+    const runningTurns = deriveTrajectoryLayout({
+      nodes: [] as unknown as LegacyConversationSlice['nodes'],
+      partial: null,
+      runningCalls: [],
+      requests: [running],
+    })
+    expect(runningTurns[0]?.groups[0]?.cells[0]).toMatchObject({
+      kind: 'compacted',
+      text: 'Compacting for cliproxyapi/claude-opus-5-5… (Keeper)',
+    })
+
+    const complete: RequestView = { ...running, completedAt: 4_000, status: 'complete' }
+    const completeTurns = deriveTrajectoryLayout({
+      nodes: [] as unknown as LegacyConversationSlice['nodes'],
+      partial: null,
+      runningCalls: [],
+      requests: [complete],
+    })
+    expect(completeTurns[0]?.groups[0]?.cells[0]).toMatchObject({
+      kind: 'compacted',
+      text: 'Compacted for cliproxyapi/claude-opus-5-5 (Keeper)',
+    })
+  })
 })
 
 describe('run_code sub-dispatch cells', () => {

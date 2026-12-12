@@ -166,6 +166,8 @@ interface CompactionRequestView extends RequestViewBase {
   step: 0
   /** Compaction replacement message sequence, when one was committed. */
   replacementSeq?: number
+  /** Target route of the synchronous model-switch compaction, when this is one. */
+  switchModel?: { provider: string; model: string }
   /** Safe compaction summary projection. */
   summary?: readonly ContentBlock[]
   /** Complete compaction provider output before the safe projection. */
