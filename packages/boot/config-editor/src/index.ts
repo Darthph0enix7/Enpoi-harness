@@ -8,7 +8,7 @@ import type { Entry, EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-hmr'
 import { composeEntries, loadProfileDirectory, readProfilePatches, reconcileProfilePatches, type Profile } from '@deepseek-ai/dsh-app-boot'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
-import { isMap, isSeq, parseDocument, Scalar, visit } from 'yaml'
+import { isMap, isSeq, parseDocument, Scalar, visit, type Document } from 'yaml'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -100,6 +100,60 @@ export function pruneUnusableChains(
   return walk(config, '') as Record<string, unknown>
 }
 
+/**
+ * Apply one entry's config to a compiled profile patch list without
+ * re-serializing and re-parsing the whole file. The document edit and this
+ * transform make the same single-row change, so the result equals
+ * `parseEntryYaml(String(document))` while skipping Include's second full YAML
+ * pass on the steady-state settings write path.
+ * @param patches - patch list parsed from the file before this edit.
+ * @param id - profile entry id to update.
+ * @param name - entry instance name, when any.
+ * @param config - next complete config.
+ * @param remove - true when the config reverts to the inherited layer.
+ * @returns a new list with the one row changed; untouched rows are shared.
+ */
+export function applyEntryConfigToPatches(
+  patches: readonly PatchOptions[],
+  id: string,
+  name: string | undefined,
+  config: Record<string, unknown>,
+  remove: boolean,
+): PatchOptions[] {
+  if (remove) {
+    const rebuilt: PatchOptions[] = []
+    for (const row of patches) {
+      if (row.id !== id || row.insert !== undefined) {
+        rebuilt.push(row)
+        continue
+      }
+      const { config: _config, ...rest } = row
+      if (Object.keys(rest).every(key => key === 'id' || key === 'name')) continue
+      rebuilt.push(rest)
+    }
+    return rebuilt
+  }
+  // Match the document edit: the last top-level row for the id, insert blocks
+  // excluded, and the instance name when the entry carries one.
+  let index = -1
+  for (let cursor = patches.length - 1; cursor >= 0; cursor -= 1) {
+    const row = patches[cursor]
+    if (row !== undefined && row.id === id && row.insert === undefined
+      && (name === undefined || row.name === undefined || row.name === name)) {
+      index = cursor
+      break
+    }
+  }
+  const next = [...patches]
+  if (index < 0) {
+    next.push({ id, ...(name === undefined ? {} : { name }), config })
+    return next
+  }
+  const target = next[index]
+  next[index] = { ...(target ?? {}), config }
+  return next
+}
+
 /** Persist complete raw configs and apply them through the normal Loader path. */
 export class ConfigEditor extends Service {
   static inject = ['loader', 'profileContext']
@@ -119,6 +173,17 @@ export class ConfigEditor extends Service {
    * the requested entry's config once per entry.
    */
   private readonly inheritedRowsByProfile = new WeakMap<Profile, Map<string, Record<string, unknown>>>()
+  /**
+   * Last parsed patch document, keyed by the exact file text. A live profile
+   * patch can be tens of thousands of lines; re-parsing it on every settings
+   * write costs hundreds of milliseconds. The cached document is mutated in
+   * place and re-keyed to the text that was written, so the next edit starts
+   * from the document the file actually holds. Any failed write invalidates it
+   * (see {@link edit}) so a rolled-back file is never edited from a stale tree.
+   */
+  private parsedPatch: { text: string; document: Document } | undefined
+  /** Last compiled Include patch list, keyed by the text it was parsed from. */
+  private compiledPatch: { text: string; patches: PatchOptions[] } | undefined
 
   constructor(private readonly ownerContext: Context) {
     super(ownerContext, 'configEditor')
@@ -126,6 +191,46 @@ export class ConfigEditor extends Service {
 
   /** The profile patch edited by this service. */
   get documentPath(): string { return this.ownerContext.profileContext.patchPath }
+
+  /**
+   * Parse the patch document, reusing the last parse when the file text is
+   * unchanged. The caller owns the document until it re-keys the cache after a
+   * committed write; a failed edit invalidates it.
+   * @param text - current profile patch text.
+   * @returns the parsed YAML document.
+   */
+  private parsePatch(text: string): Document {
+    const cached = this.parsedPatch
+    if (cached !== undefined && cached.text === text) return cached.document
+    const document = parseDocument(text, {
+      customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: (value: string) => value }],
+    })
+    if (document.errors[0] !== undefined) throw document.errors[0]
+    this.parsedPatch = { text, document }
+    return document
+  }
+
+  /**
+   * Compile the patch text into Include patch options, reusing the previous
+   * compile when the text is the one this editor just wrote. Include's parser
+   * is a second full YAML pass; the cache removes it from the steady-state
+   * settings write path while external edits still force a re-parse.
+   * @param text - profile patch text to parse.
+   * @returns the parsed patch list.
+   */
+  private compilePatch(text: string): PatchOptions[] {
+    const cached = this.compiledPatch
+    if (cached !== undefined && cached.text === text) return cached.patches
+    const patches = parseEntryYaml(text) as PatchOptions[]
+    this.compiledPatch = { text, patches }
+    return patches
+  }
+
+  /** Forget both caches after a failed edit so a rolled-back file re-parses. */
+  private invalidatePatchCache(): void {
+    this.parsedPatch = undefined
+    this.compiledPatch = undefined
+  }
 
   /** Addressable profile rows; nested Includes have independent configuration ownership.
    * @returns Active entries with unique profile patch ids.
@@ -404,40 +509,60 @@ export class ConfigEditor extends Service {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
           previous = '[]\n'
         }
-        const document = parseDocument(previous, {
-          customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: (value: string) => value }],
-        })
-        if (document.errors[0] !== undefined) throw document.errors[0]
-        if (!isSeq(document.contents)) throw new Error('Profile patch must be a YAML sequence')
-        document.contents.flow = false
-        const index = document.contents.items.findLastIndex((item, index) => isMap(item)
-          && document.getIn([index, 'id']) === entry.options.id && !item.has('insert')
-          && (!item.has('name') || document.getIn([index, 'name']) === entry.options.name))
-        if (isDeepStrictEqual(next, inherited)) {
-          for (let index = document.contents.items.length - 1; index >= 0; index--) {
-            const row = document.contents.items[index]
-            if (!isMap(row) || document.getIn([index, 'id']) !== entry.options.id || row.has('insert')) continue
-            row.delete('config')
-            if (row.items.length === Number(row.has('id')) + Number(row.has('name'))) document.delete(index)
+        const document = this.parsePatch(previous)
+        try {
+          if (!isSeq(document.contents)) throw new Error('Profile patch must be a YAML sequence')
+          document.contents.flow = false
+          const index = document.contents.items.findLastIndex((item, index) => isMap(item)
+            && document.getIn([index, 'id']) === entry.options.id && !item.has('insert')
+            && (!item.has('name') || document.getIn([index, 'name']) === entry.options.name))
+          if (isDeepStrictEqual(next, inherited)) {
+            for (let index = document.contents.items.length - 1; index >= 0; index--) {
+              const row = document.contents.items[index]
+              if (!isMap(row) || document.getIn([index, 'id']) !== entry.options.id || row.has('insert')) continue
+              row.delete('config')
+              if (row.items.length === Number(row.has('id')) + Number(row.has('name'))) document.delete(index)
+            }
+          } else if (index < 0) document.add(document.createNode({ id: entry.options.id, name: entry.options.name, config: next }))
+          else document.setIn([index, 'config'], document.createNode(next))
+          visit(document, { Map(_key, node) {
+            if (node.items.length !== 1 || typeof node.get('__jsExpr') !== 'string') return
+            const expression = new Scalar(node.get('__jsExpr'))
+            expression.tag = 'tag:yaml.org,2002:js'
+            return expression
+          } })
+          const serialized = String(document)
+          const profile = this.ownerContext.profileContext
+          const loaded = loadProfileDirectory('dsh', profile.dir, profile.installAnchor)
+          // The patch list is cached from the text this editor wrote last time,
+          // so the steady-state write applies one row instead of re-parsing the
+          // entire (often tens-of-thousands-of-lines) document a second time.
+          const basePatches = this.compilePatch(previous)
+          const updatedPatches = applyEntryConfigToPatches(
+            basePatches,
+            entry.options.id,
+            entry.options.name,
+            next,
+            isDeepStrictEqual(next, inherited),
+          )
+          const composed = readProfilePatches('dsh', profile, { ...loaded, patches: updatedPatches })
+          const effective = flatten(composeEntries([composed])).find(row => row.id === entry.options.id)
+          if (!isDeepStrictEqual(effective?.config ?? {}, next)) {
+            throw new Error(`Configuration for "${entry.options.id}" is overridden by a home patch or command-line overlay`)
           }
-        } else if (index < 0) document.add(document.createNode({ id: entry.options.id, name: entry.options.name, config: next }))
-        else document.setIn([index, 'config'], document.createNode(next))
-        visit(document, { Map(_key, node) {
-          if (node.items.length !== 1 || typeof node.get('__jsExpr') !== 'string') return
-          const expression = new Scalar(node.get('__jsExpr'))
-          expression.tag = 'tag:yaml.org,2002:js'
-          return expression
-        } })
-        const profile = this.ownerContext.profileContext
-        const loaded = loadProfileDirectory('dsh', profile.dir, profile.installAnchor)
-        const composed = readProfilePatches('dsh', profile, { ...loaded, patches: parseEntryYaml(String(document)) as PatchOptions[] })
-        const effective = flatten(composeEntries([composed])).find(row => row.id === entry.options.id)
-        if (!isDeepStrictEqual(effective?.config ?? {}, next)) {
-          throw new Error(`Configuration for "${entry.options.id}" is overridden by a home patch or command-line overlay`)
+          await writeFileAtomic(path, serialized, { mode: 0o600 })
+          // Re-key both caches to exactly what the file now holds, so the next
+          // settings write skips both full YAML passes.
+          this.parsedPatch = { text: serialized, document }
+          this.compiledPatch = { text: serialized, patches: updatedPatches }
+          before = previous
+          patches = composed
+        } catch (error) {
+          // A failed edit may have mutated the cached tree; drop it so the
+          // rolled-back (or unchanged) file is parsed from disk next time.
+          this.invalidatePatchCache()
+          throw error
         }
-        await writeFileAtomic(path, String(document), { mode: 0o600 })
-        before = previous
-        patches = composed
       })
       // Apply the committed composition with the lock released. A plugin the
       // reload restarts can persist settings through its own acquisition, so
@@ -448,6 +573,7 @@ export class ConfigEditor extends Service {
         await reconcileProfilePatches(this.ownerContext[Context.root], patches, 'dsh', [entry.options.id])
       } catch (error) {
         const restore = before
+        this.invalidatePatchCache()
         if (restore !== undefined) {
           await withFileLock(lockPath, async () => { await writeFileAtomic(path, restore, { mode: 0o600 }) })
         }
