@@ -165,7 +165,7 @@ entries(): Entry[]
  *   read; the default returns copies a caller may mutate.
  * @returns Layer values alongside their Loader entries.
  */
-configuration(options: { detach?: boolean } = {}): Array<{ entry: Entry; inherited: Record<string, unknown>; override: Record<string, unknown> }>
+configuration( options: { detach?: boolean } = {}, ): Array<{ entry: Entry; inherited: Record<string, unknown>; override: Record<string, unknown> }>
 
 /**
  * Insert a new top-level profile row and reconcile the Loader.

@@ -787,7 +787,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'Active entries with unique profile patch ids.',
       },
       {
-        signature: 'configuration(options: { detach?: boolean } = {}): Array<{ entry: Entry; inherited: Record<string, unknown>; override: Record<string, unknown> }>',
+        signature: 'configuration( options: { detach?: boolean } = {}, ): Array<{ entry: Entry; inherited: Record<string, unknown>; override: Record<string, unknown> }>',
         description: 'Read inherited and explicit profile values for the active entries. Both values depend only on the composed profile and the entry id, so each id is composed once per profile generation.',
         parameters: [{ name: 'options', description: '`detach: false` shares the cached values with a read-only projection (the settings describe path), skipping two large clones per read; the default returns copies a caller may mutate.' }],
         returns: 'Layer values alongside their Loader entries.',
@@ -2937,6 +2937,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Resolve and validate all metadata from the adapter that owns one exact route. The result is detached from adapter-owned objects; catalog membership remains advisory and does not control request routing.',
         parameters: [{ name: 'provider', description: 'registered provider route to inspect.' }, { name: 'model', description: 'exact model id passed to the adapter.' }, { name: 'signal', description: 'optional cancellation for adapter-owned asynchronous lookup.' }],
         returns: 'exact model identity plus available context and reasoning metadata.',
+      },
+      {
+        signature: 'async effectiveWindow( provider: string, model: string, signal?: AbortSignal, ): Promise<LlmEffectiveWindow>',
+        description: 'The one effective context window every surface must read for one route.\n\nThis resolves the exact model the same way a request does and then applies the canonical rule in effectiveWindowOf: a `default`-source window never binds on its own, and a separately disclosed input-only cap wins over the combined window. Callers that already hold a LlmResolvedModelInfo should use `effectiveWindowOf(info)` directly to avoid a second adapter resolution.',
+        parameters: [{ name: 'provider', description: 'registered provider route to inspect.' }, { name: 'model', description: 'exact model id passed to the adapter.' }, { name: 'signal', description: 'optional cancellation for adapter-owned asynchronous lookup.' }],
+        returns: 'the route\'s effective window, with provenance for diagnostics.',
       },
       {
         signature: 'async resolveCallConfig(config: LlmCallConfig, signal?: AbortSignal): Promise<LlmCallConfig>',
@@ -9619,6 +9625,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'LlmDiscoveredModel',
     declaration: 'export interface LlmDiscoveredModel {\n    id: string;\n    name?: string;\n    contextWindow?: number;\n    maxTokens?: number;\n    inputModalities?: readonly ModelModality[];\n    maxInputTokens?: number;\n    tools?: boolean;\n    reasoning?: boolean;\n    reasoningEfforts?: Readonly<Record<string, string>>;\n    unsupportedReasoningEfforts?: readonly string[];\n    source?: \'endpoint\' | \'catalog\';\n    fallbackReason?: string;\n}',
+  },
+  {
+    name: 'LlmEffectiveWindow',
+    declaration: 'export interface LlmEffectiveWindow {\n    readonly provider: string;\n    readonly model: string;\n    readonly contextWindow?: number;\n    readonly contextDefaulted: boolean;\n    readonly maxInputTokens?: number;\n    readonly promptTokens?: number;\n    readonly maxOutputTokens?: number;\n    readonly maxOutputTokensDefaulted: boolean;\n    readonly source?: LlmModelCapacitySource;\n    readonly maxInputTokensSource?: LlmModelCapacitySource;\n}',
   },
   {
     name: 'LlmFailure',
