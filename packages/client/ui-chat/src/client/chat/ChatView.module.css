@@ -473,3 +473,16 @@
   margin: 0;
   width: max-content;
 }
+
+
+/* Load-time repair / read-only-prefix receipt in the chat header area. */
+.repairBanner {
+  margin: 0 16px 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--dsh-color-warning-border, #b58a2b);
+  border-radius: 6px;
+  background: var(--dsh-color-warning-surface, rgba(181, 138, 43, 0.12));
+  color: var(--dsh-color-text, inherit);
+  font-size: 12px;
+  line-height: 1.4;
+}

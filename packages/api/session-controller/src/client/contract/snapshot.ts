@@ -3,7 +3,7 @@ import type { FileAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import type { RemoteFailure } from '@deepseek-ai/dsh-typert-protocol'
-import type { SessionIterationEdge, SessionRequestId, SessionRevertShadowRange, RevertFileConflict, RevertFileOutcome } from '../../types.ts'
+import type { SessionIterationEdge, SessionRepairNoticeWire, SessionRequestId, SessionRevertShadowRange, RevertFileConflict, RevertFileOutcome } from '../../types.ts'
 
 /** One image displayed by a local submission echo before durable admission. */
 export interface PendingSubmissionImage {
@@ -105,4 +105,6 @@ export interface SessionSnapshot {
    * variant is identified by its user-message seq.
    */
   readonly revertIterations: readonly SessionIterationEdge[]
+  /** Last load-time repair or read-only prefix receipt for this Session, when known. */
+  readonly repairNotice?: SessionRepairNoticeWire
 }

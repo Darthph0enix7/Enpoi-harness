@@ -4434,6 +4434,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the snapshot, or `undefined` when the session does not exist.',
       },
       {
+        signature: 'repairNotice?(id: SessionId): SessionRepairNoticeView | undefined',
+        description: 'Last load-time repair or read-only prefix notice for one Session, when the backend performs self-healing. Optional: backends that never rewrite logs omit it.',
+        parameters: [{ name: 'id', description: 'stored Session identity.' }],
+        returns: 'the receipt, or undefined when the log loaded unchanged.',
+      },
+      {
         signature: 'abstract list(options?: SessionPersistenceListOptions): Promise<readonly SessionPersistenceSnapshot[]>',
         description: 'List every stored session visible to this process, in no promised order.',
         parameters: [{ name: 'options', description: 'optional cancellation.' }],
@@ -12047,7 +12053,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionFollowFrame',
-    declaration: 'export type SessionFollowFrame = {\n    readonly type: \'snapshot\';\n    readonly header: SessionWireHeader;\n    readonly cursor: number;\n    readonly records: readonly SessionHistoryRecord[];\n    readonly hasMore: boolean;\n    readonly revert: SessionRevertFold;\n    readonly projections: SessionProjectionBaseline;\n    readonly assistantStream?: SessionAssistantStreamBaseline;\n    readonly resumedFromSeq?: SessionSeqCursor;\n} | SessionEventEntry | {\n    readonly type: \'assistant-stream\';\n    readonly frame: SessionAssistantStreamFrame;\n};',
+    declaration: 'export type SessionFollowFrame = {\n    readonly type: \'snapshot\';\n    readonly header: SessionWireHeader;\n    readonly cursor: number;\n    readonly records: readonly SessionHistoryRecord[];\n    readonly hasMore: boolean;\n    readonly revert: SessionRevertFold;\n    readonly projections: SessionProjectionBaseline;\n    readonly assistantStream?: SessionAssistantStreamBaseline;\n    readonly repairNotice?: SessionRepairNoticeWire;\n    readonly resumedFromSeq?: SessionSeqCursor;\n} | SessionEventEntry | {\n    readonly type: \'assistant-stream\';\n    readonly frame: SessionAssistantStreamFrame;\n};',
   },
   {
     name: 'SessionFollowRequest',
@@ -12199,7 +12205,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionObservation',
-    declaration: 'export interface SessionObservation extends Disposable {\n    readonly source: \'live\' | \'prepared\';\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffsetType;\n    readonly persistedEventCount?: SessionLogOffsetType;\n    readonly events: readonly SessionEvent[];\n    readonly cursor: SessionSeqCursor;\n    readonly revision?: SessionPersistenceRevision;\n    readonly projections?: ProjectionSnapshot;\n    retain(): SessionObservation;\n}',
+    declaration: 'export interface SessionObservation extends Disposable {\n    readonly source: \'live\' | \'prepared\';\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffsetType;\n    readonly persistedEventCount?: SessionLogOffsetType;\n    readonly events: readonly SessionEvent[];\n    readonly cursor: SessionSeqCursor;\n    readonly revision?: SessionPersistenceRevision;\n    readonly projections?: ProjectionSnapshot;\n    readonly repairNotice?: SessionRepairNoticeView;\n    retain(): SessionObservation;\n}',
   },
   {
     name: 'SessionObservationOptions',
@@ -12255,7 +12261,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionPersistenceSnapshot',
-    declaration: 'export interface SessionPersistenceSnapshot {\n    readonly header: SessionHeader;\n    readonly formatStatus?: \'current\' | \'migration-required\';\n    readonly revision: SessionPersistenceRevision;\n    readonly eventCount?: number;\n    readonly sizeBytes?: number;\n    readonly location?: SessionLocation;\n}',
+    declaration: 'export interface SessionPersistenceSnapshot {\n    readonly header: SessionHeader;\n    readonly repairNotice?: SessionRepairNoticeView;\n    readonly formatStatus?: \'current\' | \'migration-required\';\n    readonly revision: SessionPersistenceRevision;\n    readonly eventCount?: number;\n    readonly sizeBytes?: number;\n    readonly location?: SessionLocation;\n}',
   },
   {
     name: 'SessionPersistenceStatOptions',
@@ -12378,6 +12384,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SessionRepairAction {\n    readonly kind: SessionRepairKind;\n    readonly seq?: number | undefined;\n    readonly detail: string;\n}',
   },
   {
+    name: 'SessionRepairChangeView',
+    declaration: 'export interface SessionRepairChangeView {\n    readonly seq: number;\n    readonly type: string;\n    readonly action: string;\n    readonly from?: readonly number[];\n    readonly to?: readonly number[];\n}',
+  },
+  {
+    name: 'SessionRepairChangeWire',
+    declaration: 'export interface SessionRepairChangeWire {\n    readonly seq: number;\n    readonly type: string;\n    readonly action: string;\n    readonly from?: readonly number[];\n    readonly to?: readonly number[];\n}',
+  },
+  {
     name: 'SessionRepairKind',
     declaration: 'export type SessionRepairKind = \'truncated-torn-tail\' | \'neutralized-record\' | \'filtered-references\' | \'rebuilt-iteration-fold\' | \'rebuilt-surface-fold\';',
   },
@@ -12388,6 +12402,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionRepairLogValue',
     declaration: 'export interface SessionRepairLogValue {\n    readonly ok: boolean;\n    readonly committedEventCount: number;\n    readonly repairs: readonly SessionRepairAction[];\n    readonly issues: readonly SessionVerifyIssue[];\n}',
+  },
+  {
+    name: 'SessionRepairNoticeView',
+    declaration: 'export interface SessionRepairNoticeView {\n    readonly backupPath: string;\n    readonly changes?: readonly SessionRepairChangeView[];\n    readonly truncatedAt?: {\n        readonly seq: number;\n        readonly reason?: string;\n    };\n}',
+  },
+  {
+    name: 'SessionRepairNoticeWire',
+    declaration: 'export interface SessionRepairNoticeWire {\n    readonly backupPath: string;\n    readonly changes?: readonly SessionRepairChangeWire[];\n    readonly truncatedAt?: {\n        readonly seq: number;\n        readonly reason?: string;\n    };\n}',
   },
   {
     name: 'SessionRequestId',

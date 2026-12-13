@@ -20,6 +20,30 @@ function packageAt(harness: string, group: string, name: string, pkgName: string
   return realpathSync(dir)
 }
 
+it('projects a profile workspace dependency for declaration producers', () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-profile-links-'))
+  roots.push(root)
+  const harness = join(root, 'harness')
+  mkdirSync(join(harness, 'packages'), { recursive: true })
+  const profile = join(root, 'profile', 'web')
+  const contracts = join(profile, 'packages', 'enpoi-contracts')
+  mkdirSync(contracts, { recursive: true })
+  writeFileSync(join(contracts, 'package.json'), JSON.stringify({ name: 'dsh-enpoi-contracts' }))
+  const producer = join(profile, 'packages', 'enpoi-whiteboard')
+  mkdirSync(join(producer, 'src'), { recursive: true })
+  writeFileSync(join(producer, 'package.json'), JSON.stringify({
+    name: 'dsh-enpoi-whiteboard',
+    dependencies: { 'dsh-enpoi-contracts': 'workspace:*' },
+  }))
+  writeFileSync(join(producer, 'src', 'index.ts'), "import 'dsh-enpoi-contracts'\n")
+
+  execFileSync(process.execPath, [SCRIPT, profile, harness], { stdio: 'pipe' })
+
+  const link = join(profile, 'node_modules', 'dsh-enpoi-contracts')
+  expect(lstatSync(link).isSymbolicLink()).toBe(true)
+  expect(realpathSync(link)).toBe(realpathSync(contracts))
+})
+
 it('projects a harness package mounted by name in the loader patch', () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-profile-links-'))
   roots.push(root)

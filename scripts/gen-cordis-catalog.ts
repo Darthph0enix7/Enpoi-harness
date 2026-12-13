@@ -1173,6 +1173,8 @@ export const TYPE_LINK_EXEMPTIONS: Readonly<Record<string, string>> = {
   ConnectionTrustRequest: 'transport authentication input is owned by packages/client/connection/src/rpc.ts',
   PeerAdmission: 'Peer admission outcome is owned by packages/client/connection/src/rpc.ts',
   PeerScope: 'Peer scope contract is owned by packages/typert/protocol/src/types.ts',
+  SessionRepairNoticeView: 'load-time repair receipt is owned by packages/session/session-persistence/README.md',
+  SessionRepairChangeView: 'load-time repair change is owned by packages/session/session-persistence/README.md',
   RemoteAccessPolicy: 'access policy contract is owned by packages/api/remote-access/README.md',
   RemoteAccessRequest: 'Gateway decision requests are owned by packages/api/remote-access/README.md',
   RemoteAccessDecision: 'Gateway decisions are owned by packages/api/remote-access/README.md',

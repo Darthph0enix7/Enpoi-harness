@@ -235,6 +235,7 @@ export function ChatView({
   const hasMore = useSession(s => s.hasMore)
   const loadingOlder = useSession(s => s.loadingOlder)
   const historyLoadStatus = useSession(s => s.historyLoadStatus)
+  const repairNotice = useSession(s => s.repairNotice)
   const historyWasPartial = useSession(s => s.historyWasPartial)
   const [fileOpenError, setFileOpenError] = useState<{ path: string; message: string } | null>(null)
   const [fileOpenBusy, setFileOpenBusy] = useState(false)
@@ -486,32 +487,42 @@ export function ChatView({
           {t('chat.loadError', { message: openError.message, code: openError.code })}
         </div>
       )}
-            {(hasMore || historyWasPartial) && (
-              <div className={css.older} ref={scroll.historyEdgeRef} data-chat-history={historyLoadStatus}>
-                <button type="button" disabled={!hasMore}
-                  onClick={scroll.loadEarlier}>
-                  {([
-                    ['more', t('chat.loadOlder')],
-                    ['loading', t('chat.loadingOlder')],
-                    ['processing', t('chat.processingOlder')],
-                    ['error', t('chat.retryOlder')],
-                    ['start', t('chat.historyStart')],
-                  ] as const).map(([state, label]) => {
-                    const current = !hasMore ? 'start' : loadingOlder ? 'loading'
-                      : historyLoadStatus === 'error' ? 'error'
-                        : scroll.historyInputHeld ? 'more'
-                          : scroll.historyProcessing ? 'processing' : 'more'
-                    return <span key={state} aria-hidden={state !== current}
-                      className={state === current ? undefined : css.historyHidden}>{label}</span>
-                  })}
-                </button>
-              </div>
-            )}
+      {(hasMore || historyWasPartial) && (
+        <div className={css.older} ref={scroll.historyEdgeRef} data-chat-history={historyLoadStatus}>
+          <button type="button" disabled={!hasMore}
+            onClick={scroll.loadEarlier}>
+            {([
+              ['more', t('chat.loadOlder')],
+              ['loading', t('chat.loadingOlder')],
+              ['processing', t('chat.processingOlder')],
+              ['error', t('chat.retryOlder')],
+              ['start', t('chat.historyStart')],
+            ] as const).map(([state, label]) => {
+              const current = !hasMore ? 'start' : loadingOlder ? 'loading'
+                : historyLoadStatus === 'error' ? 'error'
+                  : scroll.historyInputHeld ? 'more'
+                    : scroll.historyProcessing ? 'processing' : 'more'
+              return <span key={state} aria-hidden={state !== current}
+                className={state === current ? undefined : css.historyHidden}>{label}</span>
+            })}
+          </button>
+        </div>
+      )}
     </>
   )
 
   return (
     <div className={css.frame}>
+      {repairNotice !== undefined && (
+        <div className={css.repairBanner} role="status" data-testid="session-repair-notice">
+          {repairNotice.truncatedAt === undefined
+            ? t('session.repairNotice', { backup: repairNotice.backupPath })
+            : t('session.repairReadOnly', {
+              seq: repairNotice.truncatedAt.seq,
+              backup: repairNotice.backupPath,
+            })}
+        </div>
+      )}
       {scroll.initialized && (
         <TurnNavigator items={railItems} activeTurn={scroll.activeTurn} busyTurn={scroll.busyTurn}
           onNavigate={scroll.navigateToTurn} t={t} />

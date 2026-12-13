@@ -976,6 +976,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SessionReferenceSourceMap {\n    controllerOperation: unknown;\n    gateway: unknown;\n}',
   },
   {
+    name: 'SessionRepairChangeWire',
+    declaration: 'export interface SessionRepairChangeWire {\n    readonly seq: number;\n    readonly type: string;\n    readonly action: string;\n    readonly from?: readonly number[];\n    readonly to?: readonly number[];\n}',
+  },
+  {
+    name: 'SessionRepairNoticeWire',
+    declaration: 'export interface SessionRepairNoticeWire {\n    readonly backupPath: string;\n    readonly changes?: readonly SessionRepairChangeWire[];\n    readonly truncatedAt?: {\n        readonly seq: number;\n        readonly reason?: string;\n    };\n}',
+  },
+  {
     name: 'SessionRequestId',
     declaration: 'export type SessionRequestId = Branded<\'session-request-id\'>;',
   },
@@ -1041,7 +1049,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionSnapshot',
-    declaration: 'export interface SessionSnapshot {\n    readonly sessionId: SessionId;\n    readonly pendingSubmissions: readonly PendingSubmission[];\n    readonly running: boolean;\n    readonly subagent: {\n        readonly address: SubagentAddress;\n    } | null;\n    readonly removed: boolean;\n    readonly openState: OpenState;\n    readonly openError: RemoteFailure | null;\n    readonly hasMore: boolean;\n    readonly historyWasPartial: boolean;\n    readonly loadingOlder: boolean;\n    readonly historyLoadStatus: \'idle\' | \'loading\' | \'pendingConsumption\' | \'error\';\n    readonly promptError: PromptError | null;\n    readonly blank: boolean;\n    readonly lastAgentError: string | null;\n    readonly promptAttempted: boolean;\n    readonly awaitingFirstTurn: boolean;\n    readonly revertFromSeq: number | null;\n    readonly revertShadowRanges: readonly SessionRevertShadowRange[];\n    readonly revertFileConflicts: readonly RevertFileConflict[];\n    readonly revertFileOutcomes: Readonly<Record<string, RevertFileOutcome>>;\n    readonly revertIterations: readonly SessionIterationEdge[];\n}',
+    declaration: 'export interface SessionSnapshot {\n    readonly sessionId: SessionId;\n    readonly pendingSubmissions: readonly PendingSubmission[];\n    readonly running: boolean;\n    readonly subagent: {\n        readonly address: SubagentAddress;\n    } | null;\n    readonly removed: boolean;\n    readonly openState: OpenState;\n    readonly openError: RemoteFailure | null;\n    readonly hasMore: boolean;\n    readonly historyWasPartial: boolean;\n    readonly loadingOlder: boolean;\n    readonly historyLoadStatus: \'idle\' | \'loading\' | \'pendingConsumption\' | \'error\';\n    readonly promptError: PromptError | null;\n    readonly blank: boolean;\n    readonly lastAgentError: string | null;\n    readonly promptAttempted: boolean;\n    readonly awaitingFirstTurn: boolean;\n    readonly revertFromSeq: number | null;\n    readonly revertShadowRanges: readonly SessionRevertShadowRange[];\n    readonly revertFileConflicts: readonly RevertFileConflict[];\n    readonly revertFileOutcomes: Readonly<Record<string, RevertFileOutcome>>;\n    readonly revertIterations: readonly SessionIterationEdge[];\n    readonly repairNotice?: SessionRepairNoticeWire;\n}',
   },
   {
     name: 'SessionStandardProps',

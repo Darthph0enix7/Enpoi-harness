@@ -48,9 +48,30 @@ export {
  * Lightweight stored-session observation returned by {@link SessionPersistence.stat}
  * and {@link SessionPersistence.list} without reading the full event log.
  */
+/** One mechanical rewrite recorded by a load-time repair. */
+export interface SessionRepairChangeView {
+  readonly seq: number
+  readonly type: string
+  readonly action: string
+  readonly from?: readonly number[]
+  readonly to?: readonly number[]
+}
+
+/** Operator-facing receipt of one load-time repair or read-only prefix open. */
+export interface SessionRepairNoticeView {
+  /** Backup of the original bytes beside the log, or the original path when no rewrite happened. */
+  readonly backupPath: string
+  /** Mechanical rewrites that made the log loadable, when any. */
+  readonly changes?: readonly SessionRepairChangeView[]
+  /** Set when unknown damage forced a read-only valid-prefix open. */
+  readonly truncatedAt?: { readonly seq: number; readonly reason?: string }
+}
+
 export interface SessionPersistenceSnapshot {
   /** Detached metadata for one stored session. */
   readonly header: SessionHeader
+  /** Last load-time repair or read-only prefix notice for this Session, when seen. */
+  readonly repairNotice?: SessionRepairNoticeView
   /** Header-only format classification; absent without versioned artifact metadata. */
   readonly formatStatus?: 'current' | 'migration-required'
   /** Opaque change token; see {@link SessionPersistence.stat}. */
@@ -224,6 +245,15 @@ export abstract class SessionPersistence extends Service {
    * @returns the snapshot, or `undefined` when the session does not exist.
    */
   abstract stat(id: SessionId, options?: SessionPersistenceStatOptions): Promise<SessionPersistenceSnapshot | undefined>
+
+  /**
+   * Last load-time repair or read-only prefix notice for one Session, when the
+   * backend performs self-healing. Optional: backends that never rewrite logs
+   * omit it.
+   * @param id - stored Session identity.
+   * @returns the receipt, or undefined when the log loaded unchanged.
+   */
+  repairNotice?(id: SessionId): SessionRepairNoticeView | undefined
 
   /**
    * List every stored session visible to this process, in no promised order.

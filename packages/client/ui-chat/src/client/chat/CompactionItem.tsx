@@ -139,6 +139,11 @@ export const CompactionItem = memo(function CompactionItem({
       fixed: tokens(details.fixedTokens ?? 0),
     })
     : undefined
+  const keeperFallback = details?.keeperRoute?.source === 'summarizer'
+    ? t('message.card.keeperFallbackSummarizer')
+    : details?.keeperRoute?.source === 'session'
+      ? t('message.card.keeperFallbackSession')
+      : undefined
   return (
     <div className={css.compactionRow}>
       <Tooltip label={action} side="top" portal delayMs={200} disabled={!available}>
@@ -173,6 +178,9 @@ export const CompactionItem = memo(function CompactionItem({
           {duration !== undefined && <span>{duration}</span>}
           {unreachable !== undefined && (
             <span data-testid="context-card-target-unreachable">{unreachable}</span>
+          )}
+          {keeperFallback !== undefined && (
+            <span data-testid="context-card-keeper-fallback">{keeperFallback}</span>
           )}
           {details.modelSwitch !== undefined && (
             <span>{t('message.card.modelSwitch', { model: `${details.modelSwitch.provider}/${details.modelSwitch.model}` })}</span>

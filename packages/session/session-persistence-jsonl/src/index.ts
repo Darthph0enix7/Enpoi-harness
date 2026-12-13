@@ -48,7 +48,7 @@ import {
 } from './zstd.ts'
 import { ensureDurableDirectoryWin32, publishNewFileWin32 } from './win32.ts'
 import { verifyCurrentGenerationInWorker } from './migration-verifier.ts'
-import { repairSessionLogBytes, type SessionRepairNotice } from './repair.ts'
+import { repairSessionLogBytes, repairSessionLogPrefix, type SessionRepairNotice } from './repair.ts'
 import { prepareCatalogFacts } from './catalog-migration.ts'
 import {
   JsonlGenerationSourceChangedError,
@@ -154,6 +154,8 @@ interface StoredLogBase extends FrozenStoredEvents {
   readonly revision: PersistenceRevision
   /** Set when this load mechanically repaired the stored log. */
   readonly repairNotice?: SessionRepairNotice
+  /** Set when unknown damage forced a read-only valid-prefix open; writes refuse. */
+  readonly readOnlyPrefix?: boolean
 }
 
 /** A decoded current generation that is already durable. */
@@ -563,6 +565,12 @@ export class JsonlSessionPersistence extends SessionPersistence {
         stored = prepared
       }
       options?.signal?.throwIfAborted()
+      if (stored.readOnlyPrefix === true || this.readOnlyPrefixSessions.has(id)) {
+        throw new SessionPersistenceCorruptionError(
+          `session "${id}": stored log is damaged; it was opened read-only at a valid prefix and cannot be written`,
+          {},
+        )
+      }
       const handle = this.tracker.adopt(new JsonlSessionHandle(this, id, stored.meta, 'write', {
         cursor: stored.events.length,
         materialized: true,
@@ -619,7 +627,12 @@ export class JsonlSessionPersistence extends SessionPersistence {
     options?.signal?.throwIfAborted()
     const pending = this.tracker.pendingOf(id)
     if (pending !== undefined) {
-      return { header: pending.header, revision: pending.revision }
+      const pendingNotice = this.repairNotices.get(id)
+      return {
+        header: pending.header,
+        revision: pending.revision,
+        ...(pendingNotice === undefined ? {} : { repairNotice: pendingNotice }),
+      }
     }
     const selected = await this.findLog(id, options?.signal)
     if (selected === undefined) return undefined
@@ -628,8 +641,10 @@ export class JsonlSessionPersistence extends SessionPersistence {
     try {
       const identity = await stat(selected.sourcePath, { bigint: true })
       options?.signal?.throwIfAborted()
+      const notice = this.repairNotices.get(id)
       return {
         ...metadata,
+        ...(notice === undefined ? {} : { repairNotice: notice }),
         revision: selected.sourceVersion < SESSION_FORMAT_VERSION
           ? brandString<PersistenceRevision>(`${fileRevision(identity)}:${await this.historicalCorpusRevision(options?.signal)}`)
           : fileRevision(identity),
@@ -663,10 +678,12 @@ export class JsonlSessionPersistence extends SessionPersistence {
     for (const artifact of artifacts) {
       const { identity } = artifact
       listed.add(artifact.header.id)
+      const notice = this.repairNotices.get(artifact.header.id)
       snapshots.push({
         // Detached from the header the listing cache retains.
         header: { ...artifact.header },
         formatStatus: artifact.formatStatus,
+        ...(notice === undefined ? {} : { repairNotice: notice }),
         revision: artifact.sourceVersion < SESSION_FORMAT_VERSION
           ? brandString<PersistenceRevision>(`${fileRevision(identity)}:${corpusRevision}`)
           : fileRevision(identity),
@@ -978,13 +995,15 @@ export class JsonlSessionPersistence extends SessionPersistence {
   /** Decode and memoize one already-stable current physical snapshot. */
   /** Remember the most recent automatic repair per Session for diagnostics. */
   private readonly repairNotices = new Map<SessionId, SessionRepairNotice>()
+  /** Sessions whose stored artifact is damaged and may only be read at a prefix. */
+  private readonly readOnlyPrefixSessions = new Set<SessionId>()
 
   /**
    * Last automatic load-time repair for one Session, when this process saw one.
    * @param id - stored Session identity.
    * @returns the repair receipt, or undefined when the log loaded unchanged.
    */
-  repairNotice(id: SessionId): SessionRepairNotice | undefined {
+  override repairNotice(id: SessionId): SessionRepairNotice | undefined {
     return this.repairNotices.get(id)
   }
 
@@ -1005,7 +1024,20 @@ export class JsonlSessionPersistence extends SessionPersistence {
       signal?.throwIfAborted()
       if (!(error instanceof SessionPersistenceCorruptionError)) throw error
       const repaired = await this.repairStoredLog(path, buffer, signal)
-      if (repaired === undefined) throw error
+      if (repaired === undefined) {
+        const prefix = await this.repairStoredLogPrefix(path, buffer, signal)
+        if (prefix !== undefined) {
+          this.repairNotices.set(expectedId, prefix.notice)
+          this.ctx.logger.warn(
+            `${this.name}: session "${expectedId}" opened read-only at a valid prefix through seq `
+            + `${String(prefix.notice.truncatedAt?.seq ?? -1)} (unknown damage: ${prefix.notice.truncatedAt?.reason ?? 'unmapped'}; original at ${path})`,
+          )
+          this.readOnlyPrefixSessions.add(expectedId)
+          const stored = await this.decodeStoredLogOnce(path, expectedId, prefix.bytes, revision, signal)
+          return { ...stored, repairNotice: prefix.notice, readOnlyPrefix: true }
+        }
+        throw error
+      }
       this.repairNotices.set(expectedId, repaired.notice)
       this.ctx.logger.warn(
         `${this.name}: session "${expectedId}" repaired (${repaired.notice.changes.length} event(s), backup at ${repaired.notice.backupPath})`,
@@ -1055,6 +1087,41 @@ export class JsonlSessionPersistence extends SessionPersistence {
       bytes: repaired.bytes,
       revision,
       notice: { backupPath, changes: repaired.changes },
+    }
+  }
+
+  /**
+   * Recover a read-only valid prefix for damage no mechanical repair maps.
+   * The stored file is never rewritten: the prefix exists only in memory and
+   * the write path refuses to append to the damaged artifact.
+   */
+  private async repairStoredLogPrefix(
+    path: string,
+    buffer: Buffer,
+    signal?: AbortSignal,
+  ): Promise<{ bytes: Buffer; notice: SessionRepairNotice } | undefined> {
+    signal?.throwIfAborted()
+    let prefix: Awaited<ReturnType<typeof repairSessionLogPrefix>>
+    try {
+      prefix = await repairSessionLogPrefix(buffer, this.compression)
+    } catch {
+      return undefined
+    }
+    if (prefix === undefined) return undefined
+    if (prefix.droppedFrom === undefined) return undefined
+    // A log damaged before any complete event has no usable prefix: refuse it
+    // rather than silently opening an empty Session.
+    if (prefix.eventCount === 0) return undefined
+    return {
+      bytes: prefix.bytes,
+      notice: {
+        backupPath: path,
+        changes: [],
+        truncatedAt: {
+          seq: prefix.droppedFrom,
+          ...(prefix.reason === undefined ? {} : { reason: prefix.reason }),
+        },
+      },
     }
   }
 

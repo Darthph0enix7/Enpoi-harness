@@ -7,6 +7,7 @@ import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
 import type {
   SessionPersistenceRevision,
   SessionPersistenceSnapshot,
+  SessionRepairNoticeView,
 } from '@deepseek-ai/dsh-session-persistence'
 import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
@@ -39,6 +40,8 @@ export interface SessionObservation extends Disposable {
   readonly revision?: SessionPersistenceRevision
   /** Exact projection baseline at {@link cursor}, when the registry is mounted. */
   readonly projections?: ProjectionSnapshot
+  /** Last load-time repair or read-only prefix notice for a cold observation. */
+  readonly repairNotice?: SessionRepairNoticeView
   /**
    * Retain the same immutable cut for another Host owner.
    * @returns an independently disposable lease over this observation.
@@ -69,6 +72,8 @@ interface PreparedEntry {
   readonly session: Session
   /** Immutable balanced log (stored events plus in-memory interrupted-turn closers). */
   readonly events: readonly SessionEvent[]
+  /** Last load-time repair or read-only prefix notice, when the read reported one. */
+  readonly repairNotice?: SessionRepairNoticeView
   /** Active observation leases; a pinned entry (`refs > 0`) is never evicted. */
   refs: number
 }
@@ -157,6 +162,7 @@ export class SessionObservationReader {
           revision: snapshot.revision,
           session,
           events: Object.freeze(seed),
+          ...(loaded.repairNotice === undefined ? {} : { repairNotice: loaded.repairNotice }),
           refs: 0,
         }
         this.store(sessionId, entry)
@@ -271,6 +277,7 @@ export class SessionObservationReader {
         cursor: entry.events.at(-1)?.seq ?? -1,
         revision: entry.revision,
         ...projections === undefined ? {} : { projections },
+        ...entry.repairNotice === undefined ? {} : { repairNotice: entry.repairNotice },
         retain: () => {
           if (disposed) throw new Error(`session observation "${sessionId}" is disposed`)
           entry.refs += 1

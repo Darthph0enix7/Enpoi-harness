@@ -54,6 +54,19 @@ export interface CompactionTelemetryData {
   reclaimTokens?: number
   /** Which layer supplied the effective policy: `default`, `settings`, or `modelPolicy`. */
   policySource?: string
+  /**
+   * Which seat supplied the Keeper route and, when it was not the configured
+   * seat, the group/provider the fallback used. Absent on historical records.
+   */
+  keeperRoute?: {
+    /** `configured` = `context.keeper.chain`, `summarizer` = `personas.compaction`, `session` = conversation route. */
+    source: 'configured' | 'summarizer' | 'session'
+    /** Group id the configured or summariser seat named, when one did. */
+    chain?: string
+    /** First link of the resolved route. */
+    provider?: string
+    model?: string
+  }
   /** Summarizer route the engine requested, before provider failover. */
   requestedProvider?: string
   requestedModel?: string

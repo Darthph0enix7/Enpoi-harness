@@ -1493,6 +1493,8 @@ export type SessionFollowFrame =
     readonly revert: SessionRevertFold
     readonly projections: SessionProjectionBaseline
     readonly assistantStream?: SessionAssistantStreamBaseline
+    /** Present when this read repaired the log or opened a read-only valid prefix. */
+    readonly repairNotice?: SessionRepairNoticeWire
     /**
      * Present exactly when this opening continues a Client-held window.
      * Echoes the request's `afterSeq`; `cursor` is the new tail and `records`
@@ -1502,6 +1504,25 @@ export type SessionFollowFrame =
   }
   | SessionEventEntry
   | { readonly type: 'assistant-stream'; readonly frame: SessionAssistantStreamFrame }
+
+/** One mechanical rewrite recorded by a load-time repair. */
+export interface SessionRepairChangeWire {
+  readonly seq: number
+  readonly type: string
+  readonly action: string
+  readonly from?: readonly number[]
+  readonly to?: readonly number[]
+}
+
+/** Wire view of one load-time repair or read-only prefix receipt. */
+export interface SessionRepairNoticeWire {
+  /** Backup of the original bytes, or the original path for a read-only prefix open. */
+  readonly backupPath: string
+  /** Mechanical rewrites that made the log loadable, when any. */
+  readonly changes?: readonly SessionRepairChangeWire[]
+  /** Set when unknown damage forced a read-only valid-prefix open. */
+  readonly truncatedAt?: { readonly seq: number; readonly reason?: string }
+}
 
 /** Complete live control baseline emitted once per control stream generation. */
 export interface SessionControlBaseline {

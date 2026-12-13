@@ -278,6 +278,13 @@ export interface CompactionDetails {
   eligibleTurns?: number
   /** Tokens the span reclaimed (raw minus compartment). */
   reclaimTokens?: number
+  /** Which seat supplied the Keeper route (absent on historical records). */
+  keeperRoute?: {
+    source: 'configured' | 'summarizer' | 'session'
+    chain?: string
+    provider?: string
+    model?: string
+  }
 }
 
 /**

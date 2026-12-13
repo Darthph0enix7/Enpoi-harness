@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { NEUTRALIZED_REPAIR_EVENT_TYPE, repairSessionRelationships, repairSessionLogBytes } from '../src/repair.ts'
+import { NEUTRALIZED_REPAIR_EVENT_TYPE, repairSessionLogBytes, repairSessionLogPrefix, repairSessionRelationships } from '../src/repair.ts'
 
 const roots: string[] = []
 const contexts: Context[] = []
@@ -136,5 +136,63 @@ describe('loader self-healing', () => {
     } finally {
       await reader.close()
     }
+  })
+
+  it('opens unknown corruption read-only at the valid prefix and refuses writes', { timeout: 20_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-repair-prefix-'))
+    roots.push(root)
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(JsonlSessionPersistence, { root, compression: 'none' })
+    const session = ctx.sessions.create(brandString<SessionId>('repair-prefix'), { meta: { cwd: '/work', createdAt: 1 } })
+    const handle = await ctx.sessionPersistence.create(session.header)
+    for (const turn of [1, 2]) {
+      session.append('turn/start', { turn })
+      session.append('step/start', { turn, step: 1 })
+      session.append('user/message', user(`turn ${String(turn)}`), { surfaceOp: 'append' })
+      session.append('step/end', { turn, step: 1 })
+      session.append('turn/end', { turn, reason: { kind: 'completed' } })
+    }
+    await ctx.sessions.flush(session)
+    await handle.close()
+
+    const files = await readdir(root, { recursive: true, withFileTypes: true })
+    const file = files.find(entry => entry.isFile() && entry.name.endsWith('.jsonl'))
+    if (file === undefined) throw new Error('stored session file missing')
+    const path = join(file.parentPath, file.name)
+    const lines = (await readFile(path, 'utf8')).trimEnd().split('\n')
+    // Corrupt the second turn start without touching the first turn's prefix.
+    lines[6] = '{"type":"turn/start","seq":6,'
+    await writeFile(path, lines.join('\n') + '\n')
+
+    const reader = await ctx.sessionPersistence.open(session.id, 'read')
+    try {
+      const read = await reader.read()
+      expect(read.events.length).toBe(5)
+      expect(read.events.every(event => event.seq < 5)).toBe(true)
+      const snapshot = await ctx.sessionPersistence.stat(session.id)
+      expect(snapshot?.repairNotice?.truncatedAt?.seq).toBe(5)
+      expect(await readFile(path, 'utf8')).toContain('"type":"turn/start","seq":6,')
+    } finally {
+      await reader.close()
+    }
+    await expect(ctx.sessionPersistence.open(session.id, 'write')).rejects.toThrow(/read-only/u)
+  })
+
+  it('extracts the valid prefix bytes from a damaged plaintext image', async () => {
+    const header = { type: 'session', version: 5, id: 'prefix-bytes', createdAt: 1, isSeeded: false }
+    const events = [
+      { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },
+      { type: 'step/start', seq: 1, time: 1, data: { turn: 1, step: 1 } },
+      { type: 'user/message', seq: 2, time: 1, surfaceOp: 'append', data: {} },
+    ]
+    const lines = [header, ...events].map(value => JSON.stringify(value))
+    const bytes = Buffer.from(`${lines.join('\n')}\n{"broken":\n`, 'utf8')
+    const prefix = await repairSessionLogPrefix(bytes, 'none')
+    expect(prefix?.eventCount).toBe(3)
+    expect(prefix?.droppedFrom).toBe(3)
+    const decoded = prefix!.bytes.toString('utf8').trimEnd().split('\n').map(line => JSON.parse(line))
+    expect(decoded).toHaveLength(4)
   })
 })

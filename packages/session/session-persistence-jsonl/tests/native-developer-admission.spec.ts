@@ -89,13 +89,28 @@ describe.each(modes)('native developer admission ($compression, $access)', ({ co
     expect(await readFile(path)).toEqual(bytes)
   })
 
-  it('refuses malformed known ignorable developer data even after a corrupt row', async () => {
+  it('opens the valid prefix read-only when a corrupt row hides later developer data', async () => {
     const invalid = { ...developer, ignorable: true, data: { ...developer.data, message: {
       ...developer.data.message, content: [{ type: 'tool-addition', toolName: 'search', tool: null }],
     } } }
     const { ctx, path, bytes } = await stored(invalid, true)
-    const opened = ctx.sessionPersistence.open(id, access).then(async (handle) => { await handle.close() })
-    await expect(opened).rejects.toThrow('omit inline tool definitions')
+    if (access === 'write') {
+      // A damaged artifact may only be read at its prefix; appending would
+      // rewrite away the unreadable tail.
+      await expect(ctx.sessionPersistence.open(id, 'write')).rejects.toThrow(/read-only/u)
+    } else {
+      const handle = await ctx.sessionPersistence.open(id, 'read')
+      try {
+        const read = await handle.read()
+        expect(read.events).toHaveLength(4)
+        expect(read.events.at(-1)?.type).toBe('request/header')
+      } finally {
+        await handle.close()
+      }
+      const snapshot = await ctx.sessionPersistence.stat(id)
+      expect(snapshot?.repairNotice?.truncatedAt?.seq).toBe(4)
+    }
+    // The damaged generation is never rewritten.
     expect(await readFile(path)).toEqual(bytes)
   })
 

@@ -269,6 +269,7 @@ export class SessionHistoryController {
           ? { asOfSeq: cursor, values: {} }
           : projectionBlock(source.projections),
         ...assistantStream === undefined ? {} : { assistantStream },
+        ...source.repairNotice === undefined ? {} : { repairNotice: source.repairNotice },
         ...resumedFromSeq === undefined ? {} : { resumedFromSeq },
       }
       // Frames emitted while the Client received the snapshot were dropped

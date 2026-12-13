@@ -59,8 +59,12 @@ for (const group of readdirSync(join(harness, 'packages'), { withFileTypes: true
 }
 collect(join(harness, 'vendor'))
 collect(join(harness, 'apps'))
+// Profile workspace packages (`dsh-enpoi-*`) are workspace dependencies of
+// other profile producers. A source declaration build resolves them by name,
+// so index them here as well and project them like a harness peer.
+collect(join(profile, 'packages'))
 
-/** Read every `@deepseek-ai/<name>` specifier a package's sources import. */
+/** Read every workspace package specifier (`@deepseek-ai/*` or `dsh-enpoi-*`) a package's sources import. */
 function importedHarnessNames(srcDir) {
   const names = new Set()
   const walk = (dir) => {
@@ -72,11 +76,18 @@ function importedHarnessNames(srcDir) {
       if (!/\.(?:ts|tsx|mts|cts)$/.test(entry.name)) continue
       let text
       try { text = readFileSync(path, 'utf8') } catch { continue }
-      for (const match of text.matchAll(/['"](@deepseek-ai\/[^'"/]+)(?:\/[^'"]*)?['"]/g)) names.add(match[1])
+      for (const match of text.matchAll(/['"](@deepseek-ai\/[^'"/]+|dsh-enpoi-[^'"/]+)(?:\/[^'"]*)?['"]/g)) names.add(match[1])
     }
   }
   walk(srcDir)
   return names
+}
+
+/** Relative symlink target for a workspace package: harness links go through `current`. */
+function linkTargetFor(target) {
+  return target.startsWith(`${harness}/`)
+    ? join(linkBase, relative(harness, target))
+    : target
 }
 
 /**
@@ -94,6 +105,34 @@ for (const file of ['cordis.yml', 'cordis.patch.yml', 'cordis.source.patch.yml']
   }
 }
 
+/** Project one workspace package name into the profile's node_modules. */
+function projectName(name) {
+  if (!name.startsWith('@deepseek-ai/') && !name.startsWith('dsh-enpoi-')) return 0
+  const target = byName.get(name)
+  if (target === undefined) return 0
+  const link = join(profile, 'node_modules', name)
+  const wanted = relative(dirname(link), linkTargetFor(target))
+  const stat = lstatSync(link, { throwIfNoEntry: false })
+  if (stat === undefined) {
+    mkdirSync(dirname(link), { recursive: true })
+    symlinkSync(wanted, link, 'dir')
+    return 1
+  }
+  if (!stat.isSymbolicLink() || readlinkSync(link) === wanted) return 0
+  let resolved
+  try { resolved = realpathSync(link) } catch { resolved = undefined }
+  const target_ = readlinkSync(link)
+  const absolute = resolve(dirname(link), target_)
+  const intoRelease = linkBase !== harness && dirname(dirname(absolute)) !== absolute
+    && absolute.startsWith(`${releasesRoot}/`)
+  if ((resolved !== undefined && (resolved === byName.get(name) || resolved.startsWith(`${harness}/`))) || intoRelease) {
+    unlinkSync(link)
+    symlinkSync(wanted, link, 'dir')
+    return 1
+  }
+  return 0
+}
+
 /** The profile plugin manifests that may be declaration producers. */
 const packagesDir = join(profile, 'packages')
 let created = 0
@@ -109,12 +148,12 @@ for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
     // imports a harness test-support package must resolve it in a bare release
     // checkout, not only in an installed profile.
     ...importedHarnessNames(join(packageDir, 'tests')),
-  ].filter(name => name.startsWith('@deepseek-ai/'))
+  ].filter(name => name.startsWith('@deepseek-ai/') || name.startsWith('dsh-enpoi-'))
   for (const name of declared) {
     const target = byName.get(name)
     if (target === undefined) continue
     const link = join(profile, 'node_modules', name)
-    const wanted = relative(dirname(link), join(linkBase, relative(harness, target)))
+    const wanted = relative(dirname(link), linkTargetFor(target))
     const stat = lstatSync(link, { throwIfNoEntry: false })
     if (stat === undefined) {
       mkdirSync(dirname(link), { recursive: true })
@@ -139,12 +178,23 @@ for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
     }
   }
 }
+// The profile root manifest mounts profile plugin bundles by name; they are
+// not necessarily a dependency of any sibling package.
+const profileManifest = manifest(join(profile, 'package.json'))
+for (const name of Object.keys({
+  ...profileManifest?.dependencies,
+  ...profileManifest?.devDependencies,
+  ...profileManifest?.peerDependencies,
+})) {
+  created += projectName(name)
+}
+
 // The profile-root `tests/` specs import harness packages directly.
 for (const name of importedHarnessNames(join(profile, 'tests'))) {
   const target = byName.get(name)
   if (target === undefined) continue
   const link = join(profile, 'node_modules', name)
-  const wanted = relative(dirname(link), join(linkBase, relative(harness, target)))
+  const wanted = relative(dirname(link), linkTargetFor(target))
   if (lstatSync(link, { throwIfNoEntry: false }) === undefined) {
     mkdirSync(dirname(link), { recursive: true })
     symlinkSync(wanted, link, 'dir')

@@ -10,6 +10,7 @@ import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-test
 import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   ContextV2Fold,
+  resolveKeeperRoute,
   trimAtHardBarriers,
   type KeeperChunkResult,
   type KeeperRunner,
@@ -112,13 +113,14 @@ async function harness(
   minWorkingTokens = 0,
   compartments?: Record<string, unknown>,
   injectDeveloper = false,
+  orchestration?: Record<string, unknown>,
 ): Promise<Harness> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
   ctx.reflect.provide('settings', {
     describe: () => [{
       ns: 'enpoi-orchestration',
-      value: { parameters: { context: JSON.parse(contextSettings(soft, minWorkingTokens, compartments)) } },
+      value: orchestration ?? { parameters: { context: JSON.parse(contextSettings(soft, minWorkingTokens, compartments)) } },
     }],
   })
   await ctx.plugin(AgentLoop, { agents: [] })
@@ -595,5 +597,64 @@ describe('context v2 fold controller', () => {
     expect(compartments.length).toBeGreaterThan(0)
     const telemetry = h.events.filter(event => event.type === 'compaction/telemetry')
     expect(telemetry.some(event => event.type === 'compaction/telemetry' && event.data.trigger === 'hard')).toBe(true)
+  })
+
+  it('falls back from a missing Keeper group to the summariser seat (W60)', async () => {
+    const h = await harness(turnScript(2), 1_500, false, false, 0, undefined, false, {
+      parameters: {
+        context: {
+          engine: 'v2',
+          budget: { minWorkingTokens: 0, overrides: { [`${MODEL}/${MODEL}`]: { soft: 1_500, tail: 300 } } },
+          keeper: { chain: 'free' },
+        },
+      },
+      personas: { compaction: { provider: MODEL, model: 'seat-model' } },
+    })
+    await drive(h, 2)
+    h.ctx.reflect.provide('modelChains', { resolve: () => undefined })
+    const settings = readContextSettings(h.ctx)
+    const route = await resolveKeeperRoute(h.ctx, settings, h.agent.session)
+    expect(route?.source).toBe('summarizer')
+    expect(route?.links[0]).toEqual({ provider: MODEL, model: 'seat-model' })
+  })
+
+  it('falls back to the session route when neither configured nor summariser seat resolves (W60)', async () => {
+    const h = await harness(turnScript(2), 1_500, false, false, 0, undefined, false, {
+      parameters: {
+        context: {
+          engine: 'v2',
+          budget: { minWorkingTokens: 0, overrides: { [`${MODEL}/${MODEL}`]: { soft: 1_500, tail: 300 } } },
+          keeper: { chain: 'free' },
+        },
+      },
+    })
+    await drive(h, 2)
+    h.ctx.reflect.provide('modelChains', { resolve: () => undefined })
+    const settings = readContextSettings(h.ctx)
+    const route = await resolveKeeperRoute(h.ctx, settings, h.agent.session)
+    expect(route?.source).toBe('session')
+    expect(route?.links).toEqual([{ provider: MODEL, model: MODEL }])
+  })
+
+  it('keeps a configured Keeper group and records the configured source (W60)', async () => {
+    const h = await harness(turnScript(2), 1_500, false, false, 0, undefined, false, {
+      parameters: {
+        context: {
+          engine: 'v2',
+          budget: { minWorkingTokens: 0, overrides: { [`${MODEL}/${MODEL}`]: { soft: 1_500, tail: 300 } } },
+          keeper: { chain: 'keeper-group' },
+        },
+      },
+    })
+    await drive(h, 2)
+    h.ctx.reflect.provide('modelChains', {
+      resolve: (id: string) => id === 'keeper-group'
+        ? { id, links: [{ provider: MODEL, model: 'keeper-model' }] }
+        : undefined,
+    })
+    const settings = readContextSettings(h.ctx)
+    const route = await resolveKeeperRoute(h.ctx, settings, h.agent.session)
+    expect(route?.source).toBe('configured')
+    expect(route?.links[0]).toEqual({ provider: MODEL, model: 'keeper-model' })
   })
 })

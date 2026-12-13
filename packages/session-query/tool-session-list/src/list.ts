@@ -137,9 +137,17 @@ function readListMetadata(
   }
   const cache = ctx.get('sessionProjectionCache')
   const snapshot = cache?.cachedSnapshot(header, ['title', 'sessionListMetadata'])
-    ?? cache?.cachedPredecessorTitle(header)
+  if (snapshot !== undefined) {
+    return {
+      title: snapshot.values.title ?? null,
+      lastPromptAt: snapshot.values.sessionListMetadata?.lastPromptAt ?? null,
+    }
+  }
+  // A predecessor-format cache may carry the durable title, but its activity
+  // metadata predates the current format and must not order the list.
+  const predecessor = cache?.cachedPredecessorTitle(header)
   return {
-    title: snapshot?.values.title ?? null,
-    lastPromptAt: snapshot?.values.sessionListMetadata?.lastPromptAt ?? null,
+    title: predecessor?.values.title ?? null,
+    lastPromptAt: null,
   }
 }

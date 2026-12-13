@@ -950,6 +950,8 @@ describe('Session history raw journal', () => {
     const remote = await createSessionTestRemote(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
     const session = ctx.sessions.create(undefined, { meta: { cwd: '/workspace' } })
     const callId = brandString<ToolCallId>('packed-call')
+    const turn = session.append('turn/start', { turn: 1 })
+    const step = session.append('step/start', { turn: 1, step: 1 })
     const attempt = session.append('assistant/attempt', {
       turn: 1,
       step: 1,
@@ -964,7 +966,11 @@ describe('Session history raw journal', () => {
       throughSeq: session.seq - 1,
     })
     if (!response.ok) throw new Error('unreachable')
-    expect(response.value.records).toEqual([{ type: 'event', event: attempt }])
+    expect(response.value.records).toEqual([
+      { type: 'event', event: turn },
+      { type: 'event', event: step },
+      { type: 'event', event: attempt },
+    ])
     await ctx.fiber.dispose()
   })
 

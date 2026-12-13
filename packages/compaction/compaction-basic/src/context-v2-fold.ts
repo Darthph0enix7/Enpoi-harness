@@ -36,6 +36,7 @@ import type {
 } from '@deepseek-ai/dsh-compaction'
 import { appendCompactionTelemetry } from './telemetry.ts'
 import { readContextSettings } from './context-v2.ts'
+import { resolveCompactionSeat } from './settings.ts'
 import { assertNoActiveCompaction } from './region.ts'
 import {
   buildDeterministicCompartment,
@@ -125,6 +126,19 @@ export interface KeeperRunInput {
   sessionId?: import('@deepseek-ai/dsh-session').SessionId
 }
 
+/** Which seat supplied the effective Keeper route. */
+export type KeeperRouteSource = 'configured' | 'summarizer' | 'session'
+
+/** One resolved Keeper route: ordered links and the seat that supplied them. */
+export interface KeeperRouteResolution {
+  /** `configured` = `context.keeper.chain`; `summarizer` = `personas.compaction`; `session` = the conversation route. */
+  readonly source: KeeperRouteSource
+  /** Ordered usable links the Keeper tries in order. */
+  readonly links: ReadonlyArray<{ readonly provider: string; readonly model: string }>
+  /** Group id the configured or summariser seat named, when one did. */
+  readonly chain?: string
+}
+
 /**
  * Keeper runner seam. The default implementation talks to the live LLM through
  * `context.keeper.chain`; tests inject a scripted runner so failover, invalid
@@ -158,6 +172,8 @@ interface FoldRuntime {
   holdTimer?: ReturnType<typeof setTimeout> | undefined
   /** Session identity stamped on Keeper requests for route/session affinity. */
   sessionId?: import('@deepseek-ai/dsh-session').SessionId | undefined
+  /** Route the current fold's Keeper uses, including which seat supplied it. */
+  keeperRoute?: KeeperRouteResolution | undefined
   /** Latest Keeper block body, for continuity across folds. */
   previousKeeperBlock?: string | undefined
   /** Recent ledger rows, handed to the Keeper as durable knowledge. */
@@ -502,6 +518,127 @@ export function trimAtHardBarriers(session: Session, span: FoldSpan): FoldSpan |
   }
 }
 
+/** Per-link metadata probe bound when validating a configured Keeper route. */
+const KEEPER_ROUTE_PROBE_TIMEOUT_MS = 2_000
+
+/** Resolve a group id (or a plain `provider/model` pair) through the optional registry. */
+function chainLinks(ctx: Context, id: string): { provider: string; model: string }[] {
+  const service = ctx.get('modelChains') as {
+    resolve?: (id: string) => { links?: readonly { provider: string; model: string }[] } | undefined
+  } | undefined
+  let links: readonly { provider: string; model: string }[] = []
+  try {
+    links = service?.resolve?.(id)?.links ?? []
+  } catch {
+    links = []
+  }
+  if (links.length === 0) {
+    // A composition without a model-chains service still accepts a plain
+    // `provider/model` seat value; split on the FIRST slash so model ids that
+    // contain slashes stay intact.
+    const slash = id.indexOf('/')
+    if (slash > 0 && slash < id.length - 1) {
+      return [{ provider: id.slice(0, slash), model: id.slice(slash + 1) }]
+    }
+  }
+  return links
+    .filter(link => link.provider.length > 0 && link.model.length > 0)
+    .map(link => ({ provider: link.provider, model: link.model }))
+}
+
+/** Drop duplicate provider/model pairs, preserving first-seen order. */
+function dedupeLinks(
+  links: ReadonlyArray<{ provider: string; model: string }>,
+): { provider: string; model: string }[] {
+  const seen = new Set<string>()
+  const out: { provider: string; model: string }[] = []
+  for (const link of links) {
+    const key = `${link.provider}/${link.model}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(link)
+  }
+  return out
+}
+
+/**
+ * Keep the links this composition can actually route. A missing provider or a
+ * model the adapter does not know is dropped, so an unusable configured seat
+ * falls through to the summariser or the conversation route instead of failing
+ * every Keeper chunk.
+ */
+async function usableKeeperLinks(
+  ctx: Context,
+  links: ReadonlyArray<{ provider: string; model: string }>,
+  signal?: AbortSignal,
+): Promise<{ provider: string; model: string }[]> {
+  const out: { provider: string; model: string }[] = []
+  for (const link of dedupeLinks(links)) {
+    try {
+      const probe = AbortSignal.any([
+        ...(signal === undefined ? [] : [signal]),
+        AbortSignal.timeout(KEEPER_ROUTE_PROBE_TIMEOUT_MS),
+      ])
+      await ctx.llm.resolveModelInfo(link.provider, link.model, probe)
+      out.push(link)
+    } catch {
+      // Unknown provider/model or a transient metadata fault: try the next
+      // seat rather than spending a Keeper call on a route that cannot answer.
+    }
+  }
+  return out
+}
+
+/**
+ * Resolve the Keeper route with a three-step fallback: the configured
+ * `context.keeper.chain`, then the legacy `personas.compaction` summariser
+ * seat, then the session's current request route. The returned `source` is
+ * recorded in fold telemetry and the compaction card so an operator can see
+ * that the configured seat was unusable.
+ * @param ctx - owning context (model chains, LLM, settings).
+ * @param settings - effective v2 context settings.
+ * @param session - session whose request header supplies the conversation route.
+ * @param signal - optional cancellation for the metadata probes.
+ * @returns the resolved route, or `undefined` when no seat is routable.
+ */
+export async function resolveKeeperRoute(
+  ctx: Context,
+  settings: ContextSettings,
+  session: Session,
+  signal?: AbortSignal,
+): Promise<KeeperRouteResolution | undefined> {
+  const configured = chainLinks(ctx, settings.keeper.chain)
+  if (configured.length > 0) {
+    const usable = await usableKeeperLinks(ctx, configured, signal)
+    if (usable.length > 0) {
+      return { source: 'configured', links: usable, chain: settings.keeper.chain }
+    }
+    process.stderr.write(
+      `[context v2 keeper] configured Keeper seat "${settings.keeper.chain}" has no usable link; falling back\n`,
+    )
+  }
+  const seat = resolveCompactionSeat(ctx)
+  if (seat !== undefined) {
+    const seatChain = seat.chain === undefined ? [] : chainLinks(ctx, seat.chain)
+    const candidate = dedupeLinks([{ provider: seat.provider, model: seat.model }, ...seatChain])
+    const usable = await usableKeeperLinks(ctx, candidate, signal)
+    if (usable.length > 0) {
+      return {
+        source: 'summarizer',
+        links: usable,
+        ...(seat.chain === undefined ? {} : { chain: seat.chain }),
+      }
+    }
+  }
+  const route = session.requestHeader()?.config
+  if (route?.provider !== undefined && route.provider.length > 0
+    && route.model !== undefined && route.model.length > 0) {
+    const usable = await usableKeeperLinks(ctx, [{ provider: route.provider, model: route.model }], signal)
+    if (usable.length > 0) return { source: 'session', links: usable }
+  }
+  return undefined
+}
+
 export class ContextV2Fold {
   private readonly runs = new WeakMap<Session, FoldRuntime>()
   private readonly keeperRunner: KeeperRunner | undefined
@@ -722,7 +859,8 @@ export class ContextV2Fold {
     }
     runtime.abort = abort
 
-    const memberWindow = await this.keeperWindow(settings, options.signal)
+    runtime.keeperRoute = await resolveKeeperRoute(this.ctx, settings, session, options.signal)
+    const memberWindow = await this.keeperWindow(runtime.keeperRoute?.links ?? [], options.signal)
     const keeperBudget = keeperInputBudget(
       memberWindow > 0 ? memberWindow : Math.max(1, Math.floor(effective.budget.soft)),
       settings.keeper.inputBudgetRatio,
@@ -1190,6 +1328,16 @@ export class ContextV2Fold {
           reclaimTokens: runtime.planMeta.reclaimTokens,
         },
         ...routeTelemetryFacts(runtime.keeper.values()),
+        ...runtime.keeperRoute === undefined ? {} : {
+          keeperRoute: {
+            source: runtime.keeperRoute.source,
+            ...(runtime.keeperRoute.chain === undefined ? {} : { chain: runtime.keeperRoute.chain }),
+            ...(runtime.keeperRoute.links[0] === undefined ? {} : {
+              provider: runtime.keeperRoute.links[0].provider,
+              model: runtime.keeperRoute.links[0].model,
+            }),
+          },
+        },
       }, { ignorable: true }).seq
       runtime.pendingTelemetry = {
         compactionId,
@@ -1659,21 +1807,13 @@ export class ContextV2Fold {
    * chunking fits the member that answers. Falls back to 0 when the chain is
    * not resolvable in this composition.
    */
-  private async keeperWindow(settings: ContextSettings, signal?: AbortSignal): Promise<number> {
-    const service = this.ctx.get('modelChains') as {
-      resolve?: (id: string) => { links?: readonly { provider: string; model: string }[] } | undefined
-    } | undefined
-    if (service?.resolve === undefined) return 0
-    let chain
-    try {
-      chain = service.resolve(settings.keeper.chain)
-    } catch {
-      return 0
-    }
-    if (chain?.links === undefined || chain.links.length === 0) return 0
+  private async keeperWindow(
+    links: ReadonlyArray<{ readonly provider: string; readonly model: string }>,
+    signal?: AbortSignal,
+  ): Promise<number> {
     // Use the first member that discloses a window: it is the link the Keeper
     // tries first. A smaller member reached on failover re-chunks the chunk.
-    for (const link of chain.links) {
+    for (const link of links) {
       try {
         const info = await this.ctx.llm.resolveModelInfo(link.provider, link.model, signal)
         const window = info.context?.contextWindow
@@ -1695,9 +1835,9 @@ export class ContextV2Fold {
     signal: AbortSignal,
     runtime?: FoldRuntime,
   ): Promise<KeeperChunkResult> {
-    const links = this.keeperLinks(input.settings)
+    const links = runtime?.keeperRoute?.links ?? []
     if (links.length === 0) {
-      process.stderr.write(`[context v2 keeper] no route is resolvable for chain "${input.settings.keeper.chain}"\n`)
+      process.stderr.write(`[context v2 keeper] no route is resolvable for chain "${input.settings.keeper.chain}" (no configured, summariser, or session route)\n`)
       return { ok: false, reason: 'no keeper route is resolvable' }
     }
     const reasons: string[] = []
@@ -1826,16 +1966,6 @@ export class ContextV2Fold {
   }
 
   /** Resolve the configured keeper chain links. */
-  private keeperLinks(settings: ContextSettings): { provider: string; model: string }[] {
-    const service = this.ctx.get('modelChains') as {
-      resolve?: (id: string) => { links?: readonly { provider: string; model: string }[] } | undefined
-    } | undefined
-    const links = service?.resolve?.(settings.keeper.chain)?.links ?? []
-    return links
-      .filter(link => link.provider.length > 0 && link.model.length > 0)
-      .map(link => ({ provider: link.provider, model: link.model }))
-  }
-
 
 
   /** Build and persist a payload from the current deterministic map (test/diagnostic seam). */

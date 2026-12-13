@@ -190,6 +190,9 @@ export const RETRIEVAL_TOOLS = [
  * registered-council denies) and survives the seat hand-off.
  */
 export const COUNCIL_KEPT_TOOLS = [
+  'board_read', 'board_write',
+  // Deprecated aliases kept so an older composition/seat still retains the
+  // shared deliberation board after the canonical rename.
   'whiteboard_read', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin',
 ] as const
 

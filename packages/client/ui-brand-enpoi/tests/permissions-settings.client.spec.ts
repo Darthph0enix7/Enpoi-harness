@@ -196,7 +196,7 @@ describe('buildPermissionToolRows', () => {
     expect(ids).not.toContain('mcp__*')
     // The whiteboard folds into ONE family row; its members are not separate rows.
     expect(rows.find(row => row.id === 'whiteboard_*')).toMatchObject({
-      name: 'Board',
+      name: 'Board (project briefing)',
       kind: 'family',
       members: ['board_read', 'board_write'],
     })

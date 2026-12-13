@@ -18,6 +18,7 @@ import type {
   SessionAssistantStreamBaseline,
   SessionHistoryRecord,
   SessionProjectionBaseline,
+  SessionRepairNoticeWire,
   SessionRequestId,
   SessionRevertFold,
 } from '../../types.ts'
@@ -152,6 +153,8 @@ export class Session implements SessionFace {
   private removed = false
   private promptError: PromptError | null = null
   private lastAgentError: string | null = null
+  /** Load-time repair or read-only prefix receipt carried by the opening page. */
+  private repairNotice: SessionRepairNoticeWire | undefined
   /**
    * Transcript revert state. The durable baseline (boundary, shadow ranges,
    * file conflicts/outcomes) comes from the Host fold carried by the opening
@@ -817,6 +820,7 @@ export class Session implements SessionFace {
   acceptEventChange(change: SessionJournalChange): void {
     switch (change.type) {
       case 'replace':
+        this.repairNotice = change.page.repairNotice
         this.installWindow(
           change.entries,
           change.hasMore,
@@ -838,6 +842,7 @@ export class Session implements SessionFace {
         } else this.prependWindow(change.entries, change.hasMore, change.page.revert)
         return
       case 'resume':
+        if (change.page.repairNotice !== undefined) this.repairNotice = change.page.repairNotice
         this.resumeWindow(change.entries, change.page)
         return
       case 'append':
@@ -1272,6 +1277,7 @@ export class Session implements SessionFace {
       revertFileConflicts: this.revertFold.revertFileConflicts,
       revertFileOutcomes: this.revertFold.revertFileOutcomes,
       revertIterations: iterationEdges(this.revertFold.iterations),
+      ...(this.repairNotice === undefined ? {} : { repairNotice: this.repairNotice }),
     }
   }
 

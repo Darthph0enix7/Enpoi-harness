@@ -456,6 +456,15 @@ abstract flush(): Promise<void>
 abstract stat(id: SessionId, options?: SessionPersistenceStatOptions): Promise<SessionPersistenceSnapshot | undefined>
 
 /**
+ * Last load-time repair or read-only prefix notice for one Session, when the
+ * backend performs self-healing. Optional: backends that never rewrite logs
+ * omit it.
+ * @param id - stored Session identity.
+ * @returns the receipt, or undefined when the log loaded unchanged.
+ */
+repairNotice?(id: SessionId): SessionRepairNoticeView | undefined
+
+/**
  * List every stored session visible to this process, in no promised order.
  * @param options - optional cancellation.
  * @returns one snapshot per stored session.

@@ -48,9 +48,10 @@
       "typesSha": "7b4556af2a209cec5deb88207753806bd06cdfc65dfe86cbc2b2be9e6bd76341"
     },
     "enpoi-council": {
-      "sourceInputs": "e1940b86bc1730495fcd5ef3f7cbfaa115934ab9b2fbd2829cf2f0a2307d9675",
-      "outputSha": "3aec9734047ae8f7210cb63cb01378dfb5ede43d94d8f77c799c03f46a83df61",
-      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
+      "sourceInputs": "197b2d78dd04c246590d812e4dcda2553f78775167ce62bdcec8672578b6e91c",
+      "outputSha": "d316905868864a6e4adf8be3700b79e68f0509e37cce9b8d7630d0150ad46468",
+      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
+      "compiler": "0.28.2"
     },
     "enpoi-custom-tools": {
       "sourceInputs": "5032595fcd0de31cc8f1ade800872beb051762cdb9cda603325235e1d1fcd4a0",
@@ -191,7 +192,8 @@
     "enpoi-worker-app": {
       "sourceInputs": "d383bfaf692b59fbf1db99e8d18ae0a2445367daa763a427f6166814e3cd671e",
       "outputSha": "fa6905cb0a456a98a7093ffe9a16f2df37ced54225997e4ef14458ac5926284c",
-      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
+      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
+      "compiler": "0.25.12"
     },
     "enpoi-worker-credentials": {
       "sourceInputs": "b1805d6a1f606648b120fb504097c2c59977199929f69c76373f6af1a7957171",

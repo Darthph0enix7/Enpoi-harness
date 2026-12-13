@@ -49,6 +49,8 @@ export interface SessionRepairNotice {
   readonly backupPath: string
   /** Mechanical rewrites that made the log loadable. */
   readonly changes: readonly SessionLogRepairChange[]
+  /** Set when unknown damage forced a read-only valid-prefix open. */
+  readonly truncatedAt?: { readonly seq: number; readonly reason?: string }
 }
 
 /** Damage that the mechanical repair cannot map. */
@@ -218,6 +220,97 @@ async function decodeFrames(bytes: Buffer, plaintext: boolean): Promise<{
   }
   if (header === undefined) throw new Error('log has no session header')
   return { frames, header, events, layout }
+}
+
+/** One read-only valid-prefix recovery: re-encoded bytes and where damage began. */
+export interface SessionLogPrefixResult {
+  /** Header plus every intact event before the damage, re-encoded. */
+  readonly bytes: Buffer
+  /** Number of events retained in the prefix. */
+  readonly eventCount: number
+  /** First event seq omitted after the damage, when the damage is mid-log. */
+  readonly droppedFrom?: number
+  /** Human-readable damage class for the notice. */
+  readonly reason?: string
+}
+
+/**
+ * Recover the longest valid prefix of a log whose damage no mechanical repair
+ * maps. Unknown damage never justifies guessing at the damaged event; the
+ * caller opens the intact prefix read-only instead of refusing the session.
+ * @param bytes - the physical file bytes.
+ * @param compression - physical encoding of the log.
+ * @returns the prefix bytes and damage location, or undefined when even the
+ *   header is unreadable.
+ */
+export async function repairSessionLogPrefix(
+  bytes: Buffer,
+  compression: 'zstd' | 'none',
+): Promise<SessionLogPrefixResult | undefined> {
+  const plaintext = compression === 'none'
+  let frameBuffers: Buffer[] = []
+  if (plaintext) frameBuffers = [bytes]
+  else {
+    let scan
+    try { scan = scanZstdFrames(bytes) } catch { return undefined }
+    for (const range of scan.frames) frameBuffers.push(bytes.subarray(range.start, range.end))
+  }
+  let header: Record<string, unknown> | undefined
+  const events: RepairEventRow[] = []
+  let reason: string | undefined
+  for (const [frameIndex, buffer] of frameBuffers.entries()) {
+    let text: string
+    try {
+      text = plaintext ? buffer.toString('utf8') : (await decompressZstdFrame(buffer)).toString('utf8')
+    } catch {
+      reason = `undecodable frame ${String(frameIndex)}`
+      break
+    }
+    for (const line of text.split('\n')) {
+      if (line.trim().length === 0) continue
+      let value: unknown
+      try { value = JSON.parse(line) } catch { reason = 'invalid JSON row'; break }
+      if (!isObject(value)) { reason = 'non-object row'; break }
+      if (value['type'] === 'session') {
+        if (header !== undefined) { reason = 'duplicate session header'; break }
+        header = value
+        continue
+      }
+      let seq: number
+      try { seq = count(value['seq'], 'event seq') } catch { reason = 'invalid event seq'; break }
+      if (seq !== events.length) { reason = `non-contiguous event seq ${String(seq)}`; break }
+      events.push(value as RepairEventRow)
+    }
+    if (reason !== undefined) break
+  }
+  if (header === undefined) return undefined
+  let kept = events.length
+  try {
+    const inspection = repairSessionRelationships(events)
+    if (inspection.unresolved.length > 0) {
+      kept = Math.min(...inspection.unresolved.map(item => item.seq))
+      reason ??= inspection.unresolved[0]?.reason ?? 'unresolved relationship damage'
+    }
+  } catch {
+    return undefined
+  }
+  const prefixEvents = events.slice(0, kept)
+  const headerLine = `${JSON.stringify(header)}\n`
+  const eventText = prefixEvents.map(event => `${JSON.stringify(event)}\n`).join('')
+  // Zstandard logs require the first frame to be exactly the header line; the
+  // rest of the prefix is one event frame.
+  const encoded = plaintext
+    ? Buffer.from(`${headerLine}${eventText}`, 'utf8')
+    : Buffer.concat([
+      await compressZstdFrame(Buffer.from(headerLine, 'utf8')),
+      ...(eventText.length === 0 ? [] : [await compressZstdFrame(Buffer.from(eventText, 'utf8'))]),
+    ])
+  return {
+    bytes: encoded,
+    eventCount: prefixEvents.length,
+    ...(kept < events.length || reason !== undefined ? { droppedFrom: kept } : {}),
+    ...(reason === undefined ? {} : { reason }),
+  }
 }
 
 /**

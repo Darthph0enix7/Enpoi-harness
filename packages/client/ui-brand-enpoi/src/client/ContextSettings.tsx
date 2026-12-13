@@ -353,6 +353,11 @@ export function ContextSettings({
 
   const keeperGroup = groups.find(group => group.id === settings.keeperChain)
   const keeperHead = keeperGroup?.members[0]
+  // A configured group that is disabled or has no members, or a value that is
+  // neither a declared group nor a plain provider/model pair, cannot route.
+  const keeperMissing = settings.keeperChain.trim().length > 0
+    && keeperHead === undefined
+    && parsePair(settings.keeperChain) === undefined
   const keeperCurrent: ContextModelRoute | null = keeperHead === undefined
     ? parsePair(settings.keeperChain) ?? null
     : { provider: keeperHead.provider, model: keeperHead.model, chain: settings.keeperChain }
@@ -471,6 +476,11 @@ export function ContextSettings({
             <div className={css.rowLabel}>
               <span className={css.rowName}>{t('keeperLabel')}</span>
               <span className={css.rowHint}>{enabled ? t('keeperHint') : t('keeperLegacyHint')}</span>
+              {keeperMissing && (
+                <span className={css.rowHint} role="status" data-testid="keeper-missing">
+                  {t('keeperMissing', { group: settings.keeperChain })}
+                </span>
+              )}
             </div>
             <div className={css.pickerRow}>
               <ModelSelect

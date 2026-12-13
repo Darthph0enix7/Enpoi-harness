@@ -19,6 +19,7 @@ import type {
   SessionAssistantStreamFrame,
   SessionControlFrame,
   SessionFollowFrame,
+  SessionRepairNoticeWire,
   SessionHistoryRecord,
   SessionPage,
   SessionPageRequest,
@@ -63,6 +64,8 @@ interface SessionJournalPage extends Omit<SessionPage, 'revert'> {
    */
   readonly resumedFromSeq?: number
   readonly resumeRecords?: readonly SessionHistoryRecord[]
+  /** Present when this opening repaired the log or opened a read-only valid prefix. */
+  readonly repairNotice?: SessionRepairNoticeWire
 }
 
 /** One complete publication from the Session journal stream. */
@@ -353,6 +356,7 @@ export class SessionEventStream extends RemoteJournalStream<
                 assistantStream: frame.assistantStream,
                 resumedFromSeq: frame.resumedFromSeq,
                 resumeRecords: frame.records,
+                ...(frame.repairNotice === undefined ? {} : { repairNotice: frame.repairNotice }),
               },
             }
             continue
@@ -375,6 +379,7 @@ export class SessionEventStream extends RemoteJournalStream<
               revert: frame.revert,
               projections: frame.projections,
               assistantStream: frame.assistantStream,
+              ...(frame.repairNotice === undefined ? {} : { repairNotice: frame.repairNotice }),
             },
           }
           continue

@@ -3,6 +3,7 @@
 import { interruptedTurnClosers, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader, SessionId, SessionSeedEventState } from '@deepseek-ai/dsh-session'
 import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
+import type { SessionRepairNoticeView } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionHandleReadResult } from '@deepseek-ai/dsh-session-persistence'
 
 /** A stored session log balanced for read-only viewing. */
@@ -17,6 +18,8 @@ export interface ColdSessionLog {
   readonly persistedEventCount: SessionLogOffset
   /** Stored events plus deterministic in-memory closers for an interrupted final turn; nothing is written back. */
   readonly events: SessionEvent[]
+  /** Last load-time repair or read-only prefix notice, when the backend reported one. */
+  readonly repairNotice?: SessionRepairNoticeView
 }
 
 /**
@@ -51,11 +54,13 @@ export async function readColdSessionLog(
   }
   await handle.close()
   const { events } = read
+  const repairNotice = persistence.repairNotice?.(sessionId)
   return {
     eventState: read.eventState,
     header: handle.header,
     inheritedEventCount: handle.inheritedEventCount,
     persistedEventCount: SessionLogOffset(events.length),
     events: [...events, ...interruptedTurnClosers(events)],
+    ...(repairNotice === undefined ? {} : { repairNotice }),
   }
 }
