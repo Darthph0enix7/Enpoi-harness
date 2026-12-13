@@ -88,6 +88,15 @@ const GROUP_ONLY = {
   subscribe: () => () => {},
 } as unknown as SnapshotStore<ModelDirectoryState>
 
+/** Human-readable label key for each briefing role toggle. */
+const BRIEFING_ROLE_LABEL_KEYS: Record<string, ContextSettingsKey> = {
+  explorer: 'briefingRoleExplorer',
+  fixer: 'briefingRoleFixer',
+  librarian: 'briefingRoleLibrarian',
+  designer: 'briefingRoleDesigner',
+  oracle: 'briefingRoleOracle',
+}
+
 /** Split a `provider/model` route on the first slash (model ids may contain more). */
 function parsePair(value: string): { provider: string; model: string } | undefined {
   const slash = value.indexOf('/')
@@ -299,6 +308,7 @@ export function ContextSettings({
   const settings = useSyncExternalStore(subscribeContextSettings, getContextSettings)
   const write = useSyncExternalStore(subscribeContextWriteState, getContextWriteState) as ContextWriteState
   const [advanced, setAdvanced] = useState(false)
+  const [rolesOpen, setRolesOpen] = useState(false)
   const [status, setStatus] = useState<EmbedderStatusView | undefined>(undefined)
   const [backfill, setBackfill] = useState<BackfillStatusView | undefined>(undefined)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -353,10 +363,12 @@ export function ContextSettings({
 
   const keeperGroup = groups.find(group => group.id === settings.keeperChain)
   const keeperHead = keeperGroup?.members[0]
-  // A configured group that is disabled or has no members, or a value that is
-  // neither a declared group nor a plain provider/model pair, cannot route.
+  // Only a value that is neither a declared group nor a plain provider/model
+  // pair cannot route. A declared selector group can resolve zero members until
+  // the catalogue it matches has loaded — that is "resolving", not "missing",
+  // and must never surface as `Missing: free`.
   const keeperMissing = settings.keeperChain.trim().length > 0
-    && keeperHead === undefined
+    && keeperGroup === undefined
     && parsePair(settings.keeperChain) === undefined
   const keeperCurrent: ContextModelRoute | null = keeperHead === undefined
     ? parsePair(settings.keeperChain) ?? null
@@ -673,24 +685,50 @@ export function ContextSettings({
               <span className={css.rowHint}>{t('briefingRolesHint')}</span>
             </div>
             <div className={css.valueText}>
+              <button
+                type="button"
+                className={css.disclosure}
+                onClick={() => { setRolesOpen(open => !open) }}
+                aria-expanded={rolesOpen}
+                aria-label={t('briefingRolesExpand', {
+                  count: settings.briefing.roles === null ? BRIEFING_ROLE_IDS.length : settings.briefing.roles.length,
+                  total: BRIEFING_ROLE_IDS.length,
+                })}
+              >
+                <span className={css.chevron}>{rolesOpen ? '▾' : '▸'}</span>
+                {t('briefingRolesSummary', {
+                  count: settings.briefing.roles === null ? BRIEFING_ROLE_IDS.length : settings.briefing.roles.length,
+                  total: BRIEFING_ROLE_IDS.length,
+                })}
+              </button>
+            </div>
+          </div>
+          {rolesOpen && (
+            <div className={css.rows} data-testid="briefing-roles">
               {BRIEFING_ROLE_IDS.map((role) => {
                 const on = settings.briefing.roles === null || settings.briefing.roles.includes(role)
+                const name = t(BRIEFING_ROLE_LABEL_KEYS[role] ?? 'briefingRolesLabel')
                 return (
-                  <button
-                    key={role}
-                    type="button"
-                    className={`${css.toggle} ${on ? css.toggleOn : ''}`}
-                    onClick={() => { setBriefingRole(role, !on) }}
-                    aria-pressed={on}
-                    aria-label={role}
-                    title={role}
-                  >
-                    <span className={css.toggleKnob} />
-                  </button>
+                  <div className={css.row} key={role}>
+                    <div className={css.rowLabel}>
+                      <span className={css.rowName}>{t('briefingRoleFor', { role: name })}</span>
+                      <span className={css.rowHint}>{t('briefingRoleHint')}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className={`${css.toggle} ${on ? css.toggleOn : ''}`}
+                      onClick={() => { setBriefingRole(role, !on) }}
+                      aria-pressed={on}
+                      aria-label={t('briefingRoleFor', { role: name })}
+                      title={t('briefingRoleFor', { role: name })}
+                    >
+                      <span className={css.toggleKnob} />
+                    </button>
+                  </div>
                 )
               })}
             </div>
-          </div>
+          )}
         </div>
       </section>
 

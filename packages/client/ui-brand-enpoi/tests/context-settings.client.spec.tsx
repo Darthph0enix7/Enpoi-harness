@@ -163,6 +163,25 @@ describe('ContextSettings', () => {
     expect(screen.getByText('Ready')).toBeTruthy()
   }, 20_000)
 
+  it('labels each briefing role with its name and effect under a disclosure', async () => {
+    const fetchMock = await mount('v2')
+    expect(await screen.findByText('Roles')).toBeTruthy()
+    expect(screen.getByText('5 of 5 roles')).toBeTruthy()
+    // Collapsed by default: the role switches stay out of the way.
+    expect(screen.queryByText('Send project briefing to Explorer')).toBeNull()
+    fireEvent.click(screen.getByLabelText('Show the 5 briefing roles (5 enabled)'))
+    expect(screen.getByText('Send project briefing to Explorer')).toBeTruthy()
+    expect(screen.getByText('Send project briefing to The Oracle')).toBeTruthy()
+    expect(screen.getAllByText(/arrive as a system section/)).toHaveLength(5)
+    expect(screen.getByLabelText('Send project briefing to Explorer').getAttribute('aria-pressed')).toBe('true')
+
+    fireEvent.click(screen.getByLabelText('Send project briefing to Explorer'))
+    await waitFor(() => { expect(mutateBodies(fetchMock)).toHaveLength(1) })
+    expect(mutateBodies(fetchMock)[0]!.payload.args.ops).toEqual([
+      { op: 'set', path: ['parameters', 'context', 'subagents', 'briefingRoles'], value: ['fixer', 'librarian', 'designer', 'oracle'] },
+    ])
+  }, 20_000)
+
   it('writes the embedding tier and enable flag to the context.embeddings entry', async () => {
     const fetchMock = await mount('v2')
     fireEvent.change(await screen.findByLabelText('Embeddings'), { target: { value: 'off' } })
