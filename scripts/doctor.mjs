@@ -17,9 +17,11 @@
  * DSH_SERVICE_UNIT, DSH_NODE override the matching flags.
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, statfsSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statfsSync, statSync } from 'node:fs'
 import { arch, cpus, homedir, hostname, platform, release, uptime as osUptime } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { zstdDecompressSync } from 'node:zlib'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
@@ -43,6 +45,8 @@ const ANSI = {
   cyan: '\u001b[36m',
 }
 const MINIMUM_NODE = [22, 19]
+// Mirrors packages/context/context-store/src/schema.ts. A newer file is a downgrade, never corruption.
+const CONTEXT_STORE_SCHEMA_VERSION = 5
 const SEARCH_KEY_ENV = {
   exa: 'EXA_API_KEY',
   tavily: 'TAVILY_API_KEY',
@@ -401,6 +405,216 @@ function diskReport(path) {
   return { path, totalBytes: stats.blocks * stats.bsize, freeBytes: stats.bavail * stats.bsize, usedPercent: percent }
 }
 
+const DISK_WARN_BYTES = 5 * 1024 ** 3
+
+/** Stream one file through SHA-256 without loading it into memory. */
+function sha256File(path) {
+  const hash = createHash('sha256')
+  const fd = openSync(path, 'r')
+  const buffer = Buffer.allocUnsafe(1024 * 1024)
+  try {
+    for (;;) {
+      const read = readSync(fd, buffer, 0, buffer.length, null)
+      if (read === 0) break
+      hash.update(buffer.subarray(0, read))
+    }
+  } finally {
+    closeSync(fd)
+  }
+  return hash.digest('hex')
+}
+
+/** Newest session logs under `$DSH_HOME/sessions`, bounded by `limit`. */
+function newestSessionLogs(sessionsDir, limit) {
+  let entries = []
+  try {
+    entries = readdirSync(sessionsDir, { recursive: true, withFileTypes: true })
+  } catch {
+    return []
+  }
+  const logs = []
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    if (!entry.name.endsWith('.jsonl.zstd') && !entry.name.endsWith('.jsonl')) continue
+    const path = join(entry.parentPath ?? entry.path, entry.name)
+    try {
+      logs.push({ path, mtimeMs: statSync(path).mtimeMs })
+    } catch {
+      // A concurrent rotation may remove a file between readdir and stat.
+    }
+  }
+  return logs.sort((left, right) => right.mtimeMs - left.mtimeMs).slice(0, limit)
+}
+
+function readSessionLogText(path) {
+  const bytes = readFileSync(path)
+  return path.endsWith('.zstd')
+    ? zstdDecompressSync(bytes).toString('utf8')
+    : bytes.toString('utf8')
+}
+
+/**
+ * Validate the two mechanical relationship classes the loader can repair:
+ * step-owned events outside their open step and a compaction span that is not
+ * the exact positional surface slice.
+ */
+function sessionRelationshipIssue(text) {
+  const events = []
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') continue
+    const value = JSON.parse(line)
+    if (value.type === 'session') continue
+    events.push(value)
+  }
+  const surface = []
+  let turn = null
+  let step = null
+  for (const event of events) {
+    const data = event.data !== null && typeof event.data === 'object' ? event.data : {}
+    if (['system/message', 'developer/message', 'assistant/attempt'].includes(event.type)) {
+      if (turn === null || step === null || data.turn !== turn || data.step !== step) {
+        return `seq ${event.seq} ${event.type} is outside its owning turn/step`
+      }
+    }
+    if (event.type === 'turn/start') {
+      turn = Number(data.turn)
+      step = null
+      continue
+    }
+    if (event.type === 'turn/end') { turn = null; step = null; continue }
+    if (event.type === 'step/start') { step = Number(data.step); continue }
+    if (event.type === 'step/end') { step = null; continue }
+    if (['compaction/summary', 'compaction/prune'].includes(event.type)) {
+      const range = data.shadowedRange ?? {}
+      const first = surface.indexOf(range.start)
+      const last = surface.indexOf(range.end)
+      const expected = first >= 0 && last >= first ? surface.slice(first, last + 1) : []
+      const declared = Array.isArray(data.shadowedSeqs) ? data.shadowedSeqs : []
+      if (expected.length !== declared.length || expected.some((seq, index) => seq !== declared[index])) {
+        return `seq ${event.seq} ${event.type} shadowedSeqs are not the current surface span`
+      }
+      continue
+    }
+    if (['system/message', 'user/message', 'developer/message', 'assistant/message', 'tool/result'].includes(event.type)) {
+      if (event.surfaceOp === 'append') {
+        surface.push(event.seq)
+      } else if (event.surfaceOp !== null && typeof event.surfaceOp === 'object') {
+        const first = surface.indexOf(event.surfaceOp.startSeq)
+        const last = surface.indexOf(event.surfaceOp.endSeq)
+        if (first < 0 || last < first) return `seq ${event.seq} ${event.type} replacement range is not on the surface`
+        surface.splice(first, last - first + 1, event.seq)
+      }
+    }
+  }
+  return null
+}
+
+/** Compare committed profile bundles with their recorded output hashes. */
+function profileBundleReport(profileRoot) {
+  const fingerprintPath = join(profileRoot, '.bundle-fingerprints.json')
+  if (!existsSync(fingerprintPath)) return { status: 'info', detail: `no bundle fingerprint map at ${fingerprintPath}` }
+  let map
+  try {
+    map = JSON.parse(readFileSync(fingerprintPath, 'utf8'))
+  } catch (error) {
+    return { status: 'error', detail: `unreadable ${fingerprintPath}: ${oneLine(error?.message ?? error)}` }
+  }
+  const packages = map !== null && typeof map === 'object' ? map.packages ?? {} : {}
+  const names = Object.keys(packages)
+  if (names.length === 0) return { status: 'warn', detail: `${fingerprintPath} records no package bundles` }
+  const broken = []
+  const stale = []
+  for (const name of names) {
+    const packageDir = join(profileRoot, 'packages', name)
+    if (!existsSync(packageDir)) {
+      stale.push(name)
+      continue
+    }
+    const bundle = join(packageDir, 'lib', 'index.js')
+    if (!existsSync(bundle)) {
+      broken.push(`${name}: lib/index.js missing`)
+      continue
+    }
+    let sha
+    try {
+      sha = sha256File(bundle)
+    } catch (error) {
+      broken.push(`${name}: ${oneLine(error?.message ?? error)}`)
+      continue
+    }
+    if (packages[name]?.outputSha !== sha) broken.push(`${name}: committed bundle differs from its recorded hash`)
+  }
+  if (broken.length > 0) {
+    return { status: 'error', detail: `${broken.length}/${names.length} profile bundle(s) damaged: ${broken.slice(0, 3).join('; ')}` }
+  }
+  if (stale.length > 0) {
+    return { status: 'warn', detail: `${stale.length} package(s) in the fingerprint map are not installed here (stale map or partial update): ${stale.slice(0, 3).join(', ')}`, suggestion: 'reinstall/update the profile so its bundle fingerprint map matches the installed packages' }
+  }
+  return { status: 'ok', detail: `${names.length} profile bundles match their recorded hashes (truncation/tamper check)` }
+}
+
+/** Verify installed embedding model files against their written checksum manifest. */
+function embeddingsReport(home) {
+  const root = join(home, 'context', 'models', 'embeddings')
+  if (!existsSync(root)) return { status: 'info', detail: `no embedding models installed at ${root}` }
+  let entries
+  try {
+    entries = readdirSync(root, { withFileTypes: true })
+  } catch (error) {
+    return { status: 'warn', detail: `cannot read ${root}: ${oneLine(error?.message ?? error)}` }
+  }
+  const directories = entries.filter(entry => entry.isDirectory())
+  if (directories.length === 0) return { status: 'info', detail: `no embedding models installed at ${root}` }
+  const problems = []
+  let verified = 0
+  for (const entry of directories) {
+    const directory = join(root, entry.name)
+    const manifestPath = join(directory, 'manifest.json')
+    if (!existsSync(manifestPath)) {
+      const parts = readdirSync(directory).filter(name => name.endsWith('.part'))
+      if (parts.length > 0) problems.push(`${entry.name}: incomplete download (${parts.length} .part file(s))`)
+      continue
+    }
+    let manifest
+    try {
+      manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    } catch (error) {
+      problems.push(`${entry.name}: unreadable manifest (${oneLine(error?.message ?? error)})`)
+      continue
+    }
+    for (const file of Array.isArray(manifest.files) ? manifest.files : []) {
+      const path = join(directory, file.path)
+      let size
+      try {
+        size = statSync(path).size
+      } catch {
+        problems.push(`${entry.name}/${file.path}: missing`)
+        continue
+      }
+      if (size !== file.bytes) {
+        problems.push(`${entry.name}/${file.path}: ${size} bytes, expected ${file.bytes} (truncated)`)
+        continue
+      }
+      let sha
+      try {
+        sha = sha256File(path)
+      } catch (error) {
+        problems.push(`${entry.name}/${file.path}: ${oneLine(error?.message ?? error)}`)
+        continue
+      }
+      if (sha !== file.sha256) {
+        problems.push(`${entry.name}/${file.path}: checksum mismatch`)
+        continue
+      }
+      verified += 1
+    }
+  }
+  if (problems.length > 0) {
+    return { status: 'error', detail: `${problems.length} embedding model problem(s): ${problems.slice(0, 3).join('; ')}` }
+  }
+  return { status: 'ok', detail: `${verified} embedding model file(s) verified against their checksums` }
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2))
   if (options.help) {
@@ -592,8 +806,10 @@ async function main() {
       }
       data[label] = disk
       const percent = Math.round(disk.usedPercent * 10) / 10
-      const status = disk.usedPercent >= 97 ? 'error' : disk.usedPercent >= 90 ? 'warn' : 'ok'
-      add('Host & Environment', label, status, `${humanBytes(disk.freeBytes)} free of ${humanBytes(disk.totalBytes)} (${percent}% used)`, status === 'ok' ? {} : { suggestion: `free disk space on ${target} (currently ${percent}% used)` })
+      const lowFree = disk.freeBytes < DISK_WARN_BYTES
+      const status = disk.usedPercent >= 97 ? 'error' : (disk.usedPercent >= 90 || lowFree) ? 'warn' : 'ok'
+      const freeDetail = disk.freeBytes < DISK_WARN_BYTES ? `, below the ${humanBytes(DISK_WARN_BYTES)} floor` : ''
+      add('Host & Environment', label, status, `${humanBytes(disk.freeBytes)} free of ${humanBytes(disk.totalBytes)} (${percent}% used)${freeDetail}`, status === 'ok' ? {} : { suggestion: `free disk space on ${target} (currently ${percent}% used, ${humanBytes(disk.freeBytes)} free)` })
     })
   }
 
@@ -902,6 +1118,105 @@ async function main() {
     const size = statSync(indexDbPath).size
     data.sessionIndex = { path: indexDbPath, sizeBytes: size }
     add('Sessions', 'session query index', 'ok', `${humanBytes(size)} at ${indexDbPath}`)
+  })
+
+  await guard('Sessions', 'session log validation sample', () => {
+    const logs = newestSessionLogs(sessionsDir, 10)
+    if (logs.length === 0) {
+      add('Sessions', 'session log validation sample', 'info', 'no session logs to sample yet')
+      return
+    }
+    const failures = []
+    for (const entry of logs) {
+      try {
+        const issue = sessionRelationshipIssue(readSessionLogText(entry.path))
+        if (issue !== null) failures.push(`${basename(dirname(entry.path))}: ${issue}`)
+      } catch (error) {
+        failures.push(`${basename(dirname(entry.path))}: unreadable (${oneLine(error?.message ?? error)})`)
+      }
+    }
+    data.sessionLogSample = { sampled: logs.length, failures }
+    if (failures.length > 0) {
+      add('Sessions', 'session log validation sample', 'warn', `${failures.length}/${logs.length} sampled log(s) need repair: ${failures.slice(0, 2).join('; ')}`, {
+        suggestion: 'open the session once on this build: the loader repairs proven mechanical span/step corruption and keeps a backup; use scripts/repair-session-span.ts for a manual copy',
+      })
+    } else {
+      add('Sessions', 'session log validation sample', 'ok', `${logs.length} newest log(s) pass surface-span and step-ownership validation`)
+    }
+  })
+
+  await guard('Sessions', 'context stores', async () => {
+    const projectsDir = join(home, 'context', 'projects')
+    if (!existsSync(projectsDir)) {
+      add('Sessions', 'context stores', 'info', `no context stores yet (${projectsDir})`)
+      return
+    }
+    const databases = []
+    try {
+      for (const entry of readdirSync(projectsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue
+        const path = join(projectsDir, entry.name, 'context.db')
+        if (existsSync(path)) databases.push(path)
+      }
+    } catch (error) {
+      add('Sessions', 'context stores', 'warn', `cannot list ${projectsDir}: ${oneLine(error?.message ?? error)}`)
+      return
+    }
+    if (databases.length === 0) {
+      add('Sessions', 'context stores', 'info', 'no context.db files yet')
+      return
+    }
+    let DatabaseSync
+    try {
+      DatabaseSync = (await loadSqlite()).DatabaseSync
+    } catch (error) {
+      add('Sessions', 'context stores', 'warn', `node:sqlite unavailable (${oneLine(error?.message ?? error)})`)
+      return
+    }
+    const broken = []
+    let newer = 0
+    let checked = 0
+    for (const path of databases) {
+      let database
+      try {
+        database = new DatabaseSync(path, { readOnly: true })
+        const integrity = database.prepare('PRAGMA integrity_check').all()
+        const bad = integrity.filter(row => row.integrity_check !== 'ok')
+        if (bad.length > 0) {
+          broken.push(`${basename(dirname(path))}: integrity_check ${bad[0].integrity_check}`)
+          continue
+        }
+        const { user_version: version } = database.prepare('PRAGMA user_version').get()
+        if (version > CONTEXT_STORE_SCHEMA_VERSION) newer += 1
+        checked += 1
+      } catch (error) {
+        broken.push(`${basename(dirname(path))}: ${oneLine(error?.message ?? error)}`)
+      } finally {
+        try { database?.close() } catch { /* read-only close is best-effort */ }
+      }
+    }
+    data.contextStores = { checked, broken, newerThanBuild: newer }
+    if (broken.length > 0) {
+      add('Sessions', 'context stores', 'error', `${broken.length}/${databases.length} context.db file(s) failed integrity: ${broken.slice(0, 3).join('; ')}`, {
+        suggestion: 'stop the host, move the named context.db aside (the store rebuilds derived indexes), and restart',
+      })
+    } else {
+      add('Sessions', 'context stores', 'ok', `${checked} context.db file(s) pass integrity_check (schema v${CONTEXT_STORE_SCHEMA_VERSION}${newer > 0 ? `, ${newer} newer-left-untouched` : ''})`)
+    }
+  })
+
+  await guard('Sessions', 'embedding models', () => {
+    const report = embeddingsReport(home)
+    data.embeddingModels = report
+    add('Sessions', 'embedding models', report.status, report.detail)
+  })
+
+  await guard('Sessions', 'profile plugin bundles', () => {
+    const report = profileBundleReport(join(home, 'profiles', options.profile))
+    data.profileBundles = report
+    add('Sessions', 'profile plugin bundles', report.status, report.detail, report.status === 'error' ? {
+      suggestion: `rebuild the committed bundles: (cd profile/web && HARNESS_ROOT=$PWD/../.. bash build-plugins.sh .) then reinstall/update the profile`,
+    } : {})
   })
 
   sqliteFlush?.()

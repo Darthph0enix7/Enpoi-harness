@@ -11,7 +11,7 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdir, open, readdir, rename, rm, stat, truncate } from 'node:fs/promises'
+import { mkdir, open, readdir, rename, rm, stat, truncate, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { modelDirectoryName, modelFiles, type ArtifactVariant, type ModelFile, type ModelManifest } from './catalog.ts'
 import { acquireLock, LockBusyError } from './lock.ts'
@@ -230,8 +230,18 @@ export async function downloadModel(options: DownloadOptions): Promise<DownloadR
         }
       }
     }
+    const dir = modelDirectory(options.root, options.manifest, options.variant)
+    // A checksum manifest lets `dsh doctor` prove an installed model is not
+    // truncated/tampered without downloading or trusting a fingerprint.
+    await writeFile(join(dir, 'manifest.json'), JSON.stringify({
+      version: 1,
+      id: options.manifest.id,
+      revision: options.manifest.revision,
+      quant: options.variant.quant,
+      files: files.map(file => ({ path: file.path, bytes: file.bytes, sha256: file.sha256 })),
+    }, null, 2) + '\n', { mode: 0o600 })
     return {
-      dir: modelDirectory(options.root, options.manifest, options.variant),
+      dir,
       files: files.map(file => file.path),
       downloaded,
       skipped,
