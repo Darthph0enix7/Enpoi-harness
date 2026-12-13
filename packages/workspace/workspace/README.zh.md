@@ -188,3 +188,7 @@ Workspace 注册不意味着拥有其目录。未来的破坏性文件系统操�
 网关的按名称创建分支移除后，`title` 参数已无生产调用方；代码中的 TODO 提议把该参数与其 `@param` 子句一并移除（参见[笔记](../../../.agents/notes/archived/simplification/2026-07-31-one-route-to-add-a-workspace.md)）。
 
 </details>
+
+## 所有权、标签与可见性
+
+工作区记录包含 `tags`、可选的 `owner` 以及 `hideSessions`（默认 `false`）。`createOwned(owner, path, options)` 为插件声明注册项并返回 `{ workspace, dispose }`；仅当所有者仍匹配时 dispose 才删除，因此运维编辑不会被插件卸载撤销。`setTags`、`setHidden` 与 `setOwner` 更新已有记录。`hideSessions` 会把该工作区的会话从 Web/TUI 主列表移除而不删除账本；直接导航会话仍可用。参见 `94-worker-harness-seams.md` §4。

@@ -98,6 +98,8 @@ export type {
   TailStubPlan,
 } from './stub.ts'
 
+export { resolveScopedEngine } from './scopes.ts'
+export type { ContextEngineScopeRow } from './scopes.ts'
 export {
   BudgetOverrideSchema,
   contextSettingsSchema,

@@ -176,3 +176,7 @@ These limits define when the seam is a poor fit or needs special composition car
 None.
 
 </details>
+
+## External deciders
+
+`ctx.approvals.registerDecider({ id, match, onAsk, onClosed?, timeoutMs?, timeoutOutcome? })` lets a plugin decide asks for a session scope without replacing the local UI. The listener is prepended, starts the local answerer chain first, and races it; the first answer wins. Approval answers are limited to `allow-once` and `deny`, questions to a complete answer batch, and a throwing or silent decider falls back to the local chain. `timeoutOutcome` is `defer`, `deny`, or `no-answer`. Wrap the registration in `ctx.effect`. See `94-worker-harness-seams.md` §1.

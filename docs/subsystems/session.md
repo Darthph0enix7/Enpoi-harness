@@ -1114,6 +1114,26 @@ type SessionLogUploadExclusion = (request: SessionLogUploadRequest) => boolean
 
 Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — the language sides differ only in locale-specific paired document paths. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
 
+<a id="ctxsessionbudgets--sessionbudgetservice"></a>
+
+### `ctx.sessionBudgets` — `SessionBudgetService`
+
+Hard session/tree budget service.
+
+```ts cordis-catalog
+/**
+ * Attach a budget to a session and (by default) its subagent tree.
+ * The caller owns the handle: dispose it, or wrap this call in `ctx.effect`.
+ * @param session - the root session to bound.
+ * @param limits - token, tool-call, and wall-time limits; omitted fields are unbounded.
+ * @param options - tree inclusion and terminal reason.
+ * @returns the caller-owned handle.
+ */
+attach(session: Session, limits: SessionBudgetLimits = {}, options: SessionBudgetOptions = {}): SessionBudgetHandle
+```
+
+Source: [`packages/guard/session-budget/src/index.ts`](../../packages/guard/session-budget/src/index.ts)
+
 <a id="ctxsessioncontroller--sessioncontroller"></a>
 
 ### `ctx.sessionController` — `SessionController`
@@ -1875,6 +1895,29 @@ Awaited parallel durability checkpoint: every listener runs and the caller await
 Types: [Scoped](scope.md)
 
 Source: [`packages/core/session/src/index.ts`](../../packages/core/session/src/index.ts)
+
+<a id="session-budget-events"></a>
+
+### `session-budget/*` events
+
+<a id="session-budgetreached--parallel"></a>
+
+#### `session-budget/reached` — parallel
+
+A budget reached one of its limits. The report carries the limit that tripped and the exact usage observed; the running work has been asked to cancel before the event is emitted.
+
+```ts cordis-catalog
+/**
+ * A budget reached one of its limits. The report carries the limit that
+ * tripped and the exact usage observed; the running work has been asked to
+ * cancel before the event is emitted.
+ * @param report - the detached budget report at the trip.
+ * @mode parallel
+ */
+'session-budget/reached'(report: SessionBudgetReport): void | Promise<void>
+```
+
+Source: [`packages/guard/session-budget/src/index.ts`](../../packages/guard/session-budget/src/index.ts)
 
 <a id="timeline-events"></a>
 

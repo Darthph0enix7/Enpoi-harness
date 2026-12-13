@@ -187,3 +187,7 @@ This Dev Note is working context for maintainers: open questions and directions 
 The `title` parameter has no production caller since the gateway's create-by-name branch was removed; a code TODO proposes dropping the parameter and its `@param` clause together ([note](../../../.agents/notes/archived/simplification/2026-07-31-one-route-to-add-a-workspace.md)).
 
 </details>
+
+## Ownership, tags, and visibility
+
+A workspace record carries `tags`, an optional `owner`, and `hideSessions` (default `false`). `createOwned(owner, path, options)` claims a registration for a plugin and returns `{ workspace, dispose }`; dispose deletes it only while the owner still matches, so an operator edit is never undone by plugin unload. `setTags`, `setHidden`, and `setOwner` update an existing record. `hideSessions` removes the workspace's sessions from main Web/TUI lists without deleting the ledger; direct session navigation still works. See `94-worker-harness-seams.md` §4.

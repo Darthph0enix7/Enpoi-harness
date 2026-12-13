@@ -191,15 +191,32 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
    * the current row already represents. `buildView` hides the current id as
    * well because its list has no live-state column to mark it with.
    */
+  // Operator-hidden workspaces stay out of the main rail and session list; a
+  // session remains reachable by a direct resume, never through this screen.
+  const hiddenWorkspaceIds = useMemo(
+    () => new Set(entries.filter(entry => entry.hidden).map(entry => entry.id)),
+    [entries],
+  )
+  const hiddenWorkspacePaths = useMemo(
+    () => new Set(entries.filter(entry => entry.hidden).map(entry => normalizeWorkspaceCwd(entry.path))),
+    [entries],
+  )
+  const unhiddenSessions = useMemo(
+    () => sessions.filter(session =>
+      !(session.workspaceId !== undefined && hiddenWorkspaceIds.has(session.workspaceId))
+      && !hiddenWorkspacePaths.has(normalizeWorkspaceCwd(session.cwd))),
+    [sessions, hiddenWorkspaceIds, hiddenWorkspacePaths],
+  )
+  const visibleEntries = useMemo(() => entries.filter(entry => !entry.hidden), [entries])
   const archivedSessions = useMemo(
-    () => sessions.filter(session => archivedIds.has(session.id)),
-    [sessions, archivedIds],
+    () => unhiddenSessions.filter(session => archivedIds.has(session.id)),
+    [unhiddenSessions, archivedIds],
   )
   const listedSessions = useMemo(() =>
     visibleWorkspaceSessions(
-      sessions.filter(session => !archivedIds.has(session.id)),
+      unhiddenSessions.filter(session => !archivedIds.has(session.id)),
       channel.agentId,
-    ), [sessions, channel.agentId, archivedIds])
+    ), [unhiddenSessions, channel.agentId, archivedIds])
 
   /**
    * The rail's rows: the durable registry, plus rows for sessions that live in
@@ -220,7 +237,7 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
    */
   const railEntries = useMemo<readonly RailEntry[]>(() => {
     const orphans = listedSessions.filter(session =>
-      !entries.some(entry =>
+      !visibleEntries.some(entry =>
         (session.workspaceId !== undefined && entry.id === session.workspaceId)
         || samePath(entry.path, session.cwd)))
     const byCwd = new Map<string, { path: string; count: number }>()
@@ -230,12 +247,13 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
       if (existing === undefined) byCwd.set(key, { path: session.cwd, count: 1 })
       else existing.count += 1
     }
-    const grouped: RailEntry[] = [...entries, ...[...byCwd.entries()].map(([key, group]): RailEntry => ({
+    const grouped: RailEntry[] = [...visibleEntries, ...[...byCwd.entries()].map(([key, group]): RailEntry => ({
       id: `${UNREGISTERED_RAIL_ID}:${key === '' ? 'unknown' : key}`,
       path: group.path === '' ? UNREGISTERED_RAIL_ID : group.path,
       title: basename(group.path) || t('supervisor-unregistered'),
       present: true,
       sessionCount: group.count,
+      hidden: false,
       from: 'unregistered',
     }))]
     // A cross-workspace Recent row (the Web sidebar's recent list): one click
@@ -246,6 +264,7 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
       title: t('supervisor-recent'),
       present: true,
       sessionCount: listedSessions.length,
+      hidden: false,
       from: 'recent',
     }, ...grouped]
     // The Web sidebar's archive filter, as its own cross-workspace row: it is
@@ -258,9 +277,10 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
       title: t('supervisor-archived-title'),
       present: true,
       sessionCount: archivedSessions.length,
+      hidden: false,
       from: 'archived',
     }]
-  }, [entries, listedSessions, archivedSessions])
+  }, [visibleEntries, listedSessions, archivedSessions])
 
   const groupedEntries = useMemo(() => {
     const groups = new Map<string, SessionSummary[]>()

@@ -167,3 +167,15 @@ A settled continuable child reports in one runtime-owned `user/message` in the p
 - A cancel without `keepInbox` (revert, session delete) withdraws a queued goal round from the inbox together with human prompts; settlement, job, relay, and context observations stay pending (`packages/core/agent-loop/src/inbox.ts:81-86,130-140`). The composer Stop and `peer.cancel` keep the inbox, so the round is withdrawn by the goal round driver at the next idle instead. The driver also removes a still-queued round at the next idle and, when the dropped attempt belongs to the current armed goal, pauses the goal, so later human input is not stranded behind a stale round (`goal-round-driver/src/index.ts:280-292`).
 - With the subagent service mounted, the driver reserves no round while the root's continuable tree has a running descendant or an in-flight admission (`subagents.waitForTreeWork(root)`); a goal paused during that wait starts no round, and an idle member with parked input does not hold the root (`continuation-activation.ts:655-681`; `goal-round-driver/src/index.ts:166-177`). `maxGoalRounds` still caps rounds with the `round-limit` blocker, and `blocked` is refused until the configured number of rounds have started in the goal.
 - Compaction may shadow earlier rounds like any user message; a round prompt is not re-pinned and no fresh agent or copied conversation prefix is created.
+
+## Scoped Context v2 default for worker plugins
+
+`context.engine` remains the deployment default. A plugin may flip the engine for sessions matching its own scope:
+
+```ts
+ctx.effect(() => ctx.contextScopes.register({
+  id: 'jarvis', engine: 'v2', match: session => session.workspace === jarvisWorkspaceId,
+}))
+```
+
+The matching session gets v2 even when the deployment default is `legacy`; call sites without a session keep the global choice. `resolveScopedEngine(globalEngine, rows)` is the pure resolver; the highest-priority matched row wins and registration order breaks ties. `ctx.contextScopes` is provided by `compaction-basic` and removed with it. See `94-worker-harness-seams.md` §8.

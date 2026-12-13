@@ -1,0 +1,37 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/host/host-status/README.md
+/:
+  en: ec5219712118dc34
+  zh: fb772a8fb1461a60
+/deepseek-ai-dsh-host-status:
+  en: 2fe70b734c715b15
+  zh: a56902017d67676c
+/deepseek-ai-dsh-host-status/summary:
+  en: e8e0d7b100c53618
+  zh: 36f2871bf0d65544
+/deepseek-ai-dsh-host-status/table-of-contents:
+  en: 80b31a934611cb4a
+  zh: 13de1129d18b26e4
+/deepseek-ai-dsh-host-status/use-this-package:
+  en: bbff250eba0f1b89
+  zh: 0a618f05cc88ee2b
+/deepseek-ai-dsh-host-status/use-this-package/when-to-choose-it:
+  en: 44860cba27b451b6
+  zh: e24d0d5656096eff
+/deepseek-ai-dsh-host-status/use-this-package/when-not-to-use-it:
+  en: 6b4f7c160e420fca
+  zh: 34b9e76bdf435940
+/deepseek-ai-dsh-host-status/understand-the-implementation:
+  en: b6421cb96a5344bb
+  zh: bfc18fdc2a912a54
+/deepseek-ai-dsh-host-status/further-exploration:
+  en: 7fda40a1e9a7ddaf
+  zh: 7e4b84d98a1afb5c
+/deepseek-ai-dsh-host-status/known-limitations-and-deferred-work:
+  en: 0b7a5c48c368e1b4
+  zh: 84987f04111184ff
+/deepseek-ai-dsh-host-status/dev-note:
+  en: 630f0e13c1376dd9
+  zh: 1ef18eb2bd42b3df

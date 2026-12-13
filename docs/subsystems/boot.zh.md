@@ -313,6 +313,30 @@ async reconcileProfile(requiredIds: readonly string[] = []): Promise<ProfileReco
 
 Source: [`packages/boot/hmr/src/index.ts`](../../packages/boot/hmr/src/index.ts)
 
+<a id="ctxhoststatus--hoststatusservice"></a>
+
+### `ctx.hostStatus` — `HostStatusService`
+
+Aggregate plugin status providers and publish the host status surfaces.
+
+```ts cordis-catalog
+/**
+ * Contribute one provider for the caller's lifetime.
+ * `ctx.effect(() => ctx.hostStatus.register(spec))` owns the disposal.
+ * @param provider - the status provider.
+ * @returns an idempotent disposer.
+ */
+register(provider: HostStatusProvider): () => void
+
+/**
+ * Read every provider, isolating failures and timeouts.
+ * @returns one row per provider in registration order.
+ */
+@Remote('list') async list(): Promise<HostStatusRow[]>
+```
+
+Source: [`packages/host/host-status/src/index.ts`](../../packages/host/host-status/src/index.ts)
+
 <a id="ctxpluginmanager--pluginmanager"></a>
 
 ### `ctx.pluginManager` — `PluginManager`

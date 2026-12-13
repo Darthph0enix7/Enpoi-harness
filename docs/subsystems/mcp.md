@@ -292,6 +292,41 @@ register(server: string, provider: McpResourceProvider): () => void
 
 Source: [`packages/mcp/mcp-resources/src/index.ts`](../../packages/mcp/mcp-resources/src/index.ts)
 
+<a id="ctxmcpscopes--mcpscopeservice"></a>
+
+### `ctx.mcpScopes` — `McpScopeService`
+
+Scoped MCP mounts and per-call header aggregation.
+
+```ts cordis-catalog
+/**
+ * Contribute per-call headers for one server and scope.
+ * `ctx.effect(() => ctx.mcpScopes.registerHeaders(spec))` owns disposal.
+ * @param spec - server, optional scope, and header resolver.
+ * @returns an idempotent disposer.
+ */
+registerHeaders(spec: McpHeaderSpec): () => void
+
+/**
+ * Mount one MCP server while a matching session is alive, and remove it when
+ * the last matching session is disposed. A spec without `match` mounts for
+ * the registration's lifetime.
+ * @param spec - server, entry, scope, and optional headers.
+ * @returns an idempotent disposer that unmounts when no other scope holds it.
+ */
+mountScoped(spec: McpScopeMount): () => void
+
+/**
+ * Resolve the merged headers for one outbound MCP HTTP request.
+ * @param sessionId - calling session id, when known.
+ * @param serverId - configured MCP server name.
+ * @returns the header map, or `undefined` when no contribution applies.
+ */
+async headersFor(sessionId: string | undefined, serverId: string): Promise<Record<string, string> | undefined>
+```
+
+Source: [`packages/mcp/mcp-scopes/src/index.ts`](../../packages/mcp/mcp-scopes/src/index.ts)
+
 <a id="mcp-manager-events"></a>
 
 ### `mcp-manager/*` events

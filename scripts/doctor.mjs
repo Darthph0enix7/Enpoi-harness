@@ -1219,6 +1219,30 @@ async function main() {
     } : {})
   })
 
+  await guard('Plugin status', 'provider snapshot', () => {
+    const path = process.env.DSH_HOST_STATUS_FILE ?? join(home, 'status', 'host-status.json')
+    if (!existsSync(path)) {
+      add('Plugin status', 'snapshot', 'skip', 'no status-provider snapshot (the host-status service is not mounted)')
+      return
+    }
+    const document = JSON.parse(readFileSync(path, 'utf8'))
+    const rows = Array.isArray(document?.providers) ? document.providers : []
+    data.hostStatus = rows
+    if (rows.length === 0) {
+      add('Plugin status', 'providers', 'skip', 'no plugin status providers registered')
+      return
+    }
+    for (const row of rows) {
+      const label = typeof row?.label === 'string' && row.label !== '' ? row.label : String(row?.id ?? 'provider')
+      const source = typeof row?.source === 'string' && row.source !== '' ? ` (${row.source})` : ''
+      if (row?.state === 'error') {
+        add('Plugin status', `${label}${source}`.trim(), 'warn', `error: ${oneLine(row?.error ?? 'unknown')}`)
+      } else {
+        add('Plugin status', `${label}${source}`.trim(), 'ok', oneLine(JSON.stringify(row?.status ?? {})))
+      }
+    }
+  })
+
   sqliteFlush?.()
 
   // ── Report ────────────────────────────────────────────────────────────────
@@ -1254,6 +1278,7 @@ async function main() {
     journal: data.journal ?? [],
     sessions: data.sessions ?? null,
     sessionIndex: data.sessionIndex ?? null,
+    hostStatus: data.hostStatus ?? null,
     summary,
   }
 

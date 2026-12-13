@@ -1,0 +1,37 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/guard/session-budget/README.md
+/:
+  en: 9a80fe2cbb3eb0f1
+  zh: ebafd494920bb65c
+/deepseek-ai-dsh-session-budget:
+  en: d40ba687a82e90c4
+  zh: 98f00e63c96bedaf
+/deepseek-ai-dsh-session-budget/summary:
+  en: aba39fa80421750e
+  zh: 4a39ed78b4ec55be
+/deepseek-ai-dsh-session-budget/table-of-contents:
+  en: 80b31a934611cb4a
+  zh: 13de1129d18b26e4
+/deepseek-ai-dsh-session-budget/use-this-package:
+  en: 5e1d31cd24f08940
+  zh: a22ee89c6afa747a
+/deepseek-ai-dsh-session-budget/use-this-package/when-to-choose-it:
+  en: 67514626622f874e
+  zh: 8a8f67ab6dd93a76
+/deepseek-ai-dsh-session-budget/use-this-package/when-not-to-use-it:
+  en: f0b68e791d733f7d
+  zh: a18d04b3b3efbd13
+/deepseek-ai-dsh-session-budget/understand-the-implementation:
+  en: 5ad8190ae832a602
+  zh: 8e5beeae13c738a4
+/deepseek-ai-dsh-session-budget/further-exploration:
+  en: 52969bb93dd680aa
+  zh: a5ca5815534da512
+/deepseek-ai-dsh-session-budget/known-limitations-and-deferred-work:
+  en: 17b88accd8c20e69
+  zh: ae140eddaf65d093
+/deepseek-ai-dsh-session-budget/dev-note:
+  en: c798169662b43676
+  zh: ba1e68c93f169546

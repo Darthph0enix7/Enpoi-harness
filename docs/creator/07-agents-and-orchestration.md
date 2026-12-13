@@ -231,3 +231,7 @@ Run the whole check against an owned home and an owned port; nothing outside the
 7. Shut the host down and delete only the owned scratch root. Keep the fabricated pairings document out of any repository tree.
 
 The deeper sources are `docs/creator/15-jarvis-worker-integration-discovery.md` for the worker-integration contract and `packages/api/peer/README.md` for the package-level API, limitations, and measured observations.
+
+## Plugin-owned subagent roles
+
+`ctx.subagentRoles.register({ id, source, persona, label?, group?, seat?, spawnable?, tools? })` contributes a role descriptor as an effect. The spawn path resolves code defaults, then plugin descriptors, then the operator's `enpoi-orchestration.roles` document; an operator entry wins for the same id and a plugin can never re-enable an operator-disabled role. `ResolvedRole.source` is `plugin:<source>` so the Roles UI marks the row "from plugin X"; disposal restores the previous effective row. A plugin should reference harness roles (`fixer`, `explorer`, `librarian`, `designer`) instead of copying their personas. See `94-worker-harness-seams.md` §3.

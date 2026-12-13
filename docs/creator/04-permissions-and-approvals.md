@@ -147,3 +147,7 @@ The card names the *device* and the *command or path* and offers **Allow once**
 / **Deny**. Answering goes through the normal approval waterfall: the first
 window to answer settles it, and every other copy of the card withdraws. A
 pending-count badge alone is no longer the only signal.
+
+## 11. External deciders for worker plugins
+
+A headless or hub-driven plugin should not reimplement the waterfall. `ctx.approvals.registerDecider({ id, match(session), onAsk(ask), onClosed?, timeoutMs?, timeoutOutcome? })` contributes a scoped decider for the caller's lifetime (wrap it in `ctx.effect`). The service prepends its listener, starts the local UI/TUI chain first, and races the two; the first answer wins and a losing decider answer is discarded. A decider may return only `allow-once` or `deny` for approvals and a complete answer batch for questions; `allowed-always` is structurally impossible. A thrown, silent, or timed-out decider falls back to the local chain, never open. `timeoutOutcome` chooses `defer` (default), `deny`, or `no-answer`. The `decider.spec.ts` suite covers the local-first race, a decider down, and both timeout outcomes. The full contract and the other worker seams live in `94-worker-harness-seams.md`.
