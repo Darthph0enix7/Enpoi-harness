@@ -20,7 +20,7 @@ The capture includes shipped compatibility exemptions, but no operator settings.
 
 The **permission** side is complete by construction: `packages/enpoi-capabilities/tests/tool-defaults-completeness.spec.ts` fails a newly advertised preset tool until it has an explicit `SHIPPED_TOOL_DEFAULTS` row or a documented `SHIPPED_TOOL_DEFAULT_EXEMPTIONS` prefix, and the Permissions page reads the generated host mirror instead of a hand-kept list (04 §1).
 
-A delegated child sees a narrower catalog than its parent. The board plugin refuses a mutation from a session with a durable parent unless `context.board.subagentsWrite` is on, and the child catalog exposes only the read alias by default; `SHARED_CHILD_KEEP` keeps the read-only board tool and `compressor_retrieve` on every child surface, including an explicit operator or role allowlist. Only an explicit operator `deny` removes a keep name (`packages/subagent/tool-subagent/src/index.ts:503-563`).
+A delegated child sees a narrower catalog than its parent. The board plugin refuses a mutation from a session with a durable parent unless `context.board.subagentsWrite` is on, and the child catalog exposes only the read tools by default; `SHARED_CHILD_KEEP` keeps the read-only board tool, `ctx_search`/`ctx_expand`, and `compressor_retrieve` on every child surface, including an explicit operator or role allowlist. Only an explicit operator `deny` removes a keep name (`packages/subagent/tool-subagent/src/index.ts:503-563`).
 
 The shipped group catalog is data (`packages/enpoi-tool-groups/src/catalog.ts:86-234`). Static groups are always presented; on-demand groups must be attached:
 
@@ -33,10 +33,10 @@ The shipped group catalog is data (`packages/enpoi-tool-groups/src/catalog.ts:86
 | `jobs` | static | job_kill, job_list, job_output |
 | `workflow` | static | ralph, workflow |
 | `reporting` | static | fast_report |
-| `whiteboard` (Board) | static | board_read, board_write |
+| `whiteboard` (Board = project briefing) | static | board_read, board_write |
 | `context` (Context) | static | ctx_search, ctx_expand |
 | `memory` | static | memory_confirm, memory_rescind, memory_save, memory_search (delegates to `ctx_search source=memory` when the recall plugin is mounted) |
-| `recall` | static | session_event_read, session_event_search, session_search |
+| `recall` (exact-transcript backstop) | static | session_event_read, session_event_search, session_search |
 | `peer` | on-demand | peer_status, peer_sessions, peer_find, peer_create, peer_models, peer_switch_model, peer_ask, peer_asks, peer_answer, peer_cancel |
 | `debug` | on-demand | diagnostics_report, session_debug, session_event_trace, session_trace, peer_debug |
 | `creator` | on-demand | cordis_inspect, plugin_manager (pre-attached to the `creator` seat only) |
