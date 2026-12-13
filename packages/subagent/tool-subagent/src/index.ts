@@ -34,9 +34,13 @@ import {
 import type { DelegationModelRequest } from './model-selection.ts'
 import { registerListSubagentModels } from './list-models.ts'
 import { SubagentPresetSelection, type PresetSelectionConfig, type PresetSelectionRequest } from './preset-selection.ts'
+import { PluginRoleRegistry, type PluginRoleDescriptor } from './plugin-roles.ts'
 // Retains the released Session event declaration in emitted declarations.
 import './model-selection-state.ts'
 import type {} from './model-selection-settings.ts'
+
+export { PluginRoleRegistry } from './plugin-roles.ts'
+export type { PluginRoleDescriptor } from './plugin-roles.ts'
 
 export const name = 'tool-subagent'
 export const inject = ['tools', 'subagents', 'systemPrompt']
@@ -670,6 +674,8 @@ export interface ResolvedRole {
   seat: boolean
   /** Whether this role exists in the code defaults (not only in settings). */
   builtin: boolean
+  /** Contributing plugin (`plugin:<source>`) when no operator entry overrides it. */
+  source?: string
   /**
    * Whether the generic delegation tool may spawn this role. `false` means the
    * role is tool-only: it stays listed (seat and permissions surface intact)
@@ -819,6 +825,7 @@ export function readOrchestrationDocument(
 export function listRoleRegistry(
   settings?: OrchestrationSettingsHandle,
   read?: OrchestrationDocumentRead,
+  pluginRoles?: ReadonlyMap<string, PluginRoleDescriptor>,
 ): Record<string, ResolvedRole> {
   const document = read === undefined ? readOrchestrationDocument(settings) : read.document
   const configured: unknown = document?.roles
@@ -833,22 +840,27 @@ export function listRoleRegistry(
     }
   }
   const registry: Record<string, ResolvedRole> = {}
-  for (const id of new Set([...Object.keys(ROLE_PERSONAS), ...overrides.keys()])) {
+  for (const id of new Set([...Object.keys(ROLE_PERSONAS), ...pluginRoles?.keys() ?? [], ...overrides.keys()])) {
     if (retired.has(id)) continue
     const builtinPersona = ROLE_PERSONAS[id]
     const entry = overrides.get(id)
+    const pluginEntry = pluginRoles?.get(id)
     const available = Array.isArray(entry?.tools?.available)
       ? entry.tools.available.map(String)
-      : undefined
-    const persona = typeof entry?.persona === 'string' ? entry.persona : builtinPersona
-    const label = typeof entry?.label === 'string' ? entry.label : undefined
-    const group = asRoleGroup(entry?.group)
-    // Spawnability is data-driven and reversible: the shipped tool-only
-    // defaults (the Oracle) apply unless the operator entry says otherwise.
-    const spawnable = entry?.spawnable ?? !NON_SPAWNABLE_BUILTINS.includes(id)
+      : Array.isArray(pluginEntry?.tools?.available) ? [...pluginEntry.tools.available] : undefined
+    const persona = typeof entry?.persona === 'string'
+      ? entry.persona
+      : pluginEntry?.persona ?? builtinPersona
+    const label = typeof entry?.label === 'string' ? entry.label : pluginEntry?.label
+    const group = asRoleGroup(entry?.group ?? pluginEntry?.group)
+    // Spawnability is data-driven and reversible: an operator entry wins, then
+    // a plugin descriptor, then the shipped tool-only default (the Oracle).
+    const spawnable = entry?.spawnable ?? pluginEntry?.spawnable ?? !NON_SPAWNABLE_BUILTINS.includes(id)
+    // An operator entry owns the row even when its id originated in a plugin.
+    const source = entry === undefined && pluginEntry !== undefined ? `plugin:${pluginEntry.source}` : undefined
     registry[id] = {
       id,
-      seat: entry?.seat !== false,
+      seat: entry?.seat ?? pluginEntry?.seat ?? true,
       builtin: builtinPersona !== undefined,
       spawnable,
       deny: available === undefined ? ROLE_CHILD_DENY[id] ?? [] : [],
@@ -856,6 +868,7 @@ export function listRoleRegistry(
       ...label !== undefined ? { label } : {},
       ...group !== undefined ? { group } : {},
       ...available !== undefined ? { available } : {},
+      ...source !== undefined ? { source } : {},
     }
   }
   return registry
@@ -1127,6 +1140,8 @@ export function detectSubagentRole(
  * @param config - delegation-tool configuration.
  */
 export function apply(ctx: Context, config: Config): void {
+  // One plugin-role registry per composition; a sibling instance inherits it.
+  if (ctx.get('subagentRoles') === undefined) ctx.provide('subagentRoles', new PluginRoleRegistry())
   const presets = new SubagentPresetSelection(config)
   if (presets.configured && ctx.get('agentPresets') === undefined) {
     throw new Error('tool-subagent: agent preset selection requires the agent-presets service')
@@ -1281,7 +1296,8 @@ export function apply(ctx: Context, config: Config): void {
         // Share this single read with the runtime's limit getters for the
         // delegation about to start, so they never describe the document again.
         seedSubagentLimitSnapshot(ctx.subagents, document)
-        const registry = listRoleRegistry(settingsHandle, { document })
+        const pluginRoles = (ctx.get('subagentRoles') as PluginRoleRegistry | undefined)?.effective()
+        const registry = listRoleRegistry(settingsHandle, { document }, pluginRoles)
         const role = typeof (args as { role?: unknown }).role === 'string'
           ? (args as { role: string }).role
           : undefined

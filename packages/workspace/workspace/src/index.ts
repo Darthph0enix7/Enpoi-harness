@@ -177,6 +177,23 @@ const sameIds = (left: readonly WorkspaceId[], right: readonly WorkspaceId[]): b
 const compareHeaders = (left: SessionHeader, right: SessionHeader): number =>
   right.createdAt - left.createdAt || String(left.id).localeCompare(String(right.id))
 
+/** Options for a plugin-owned workspace. */
+export interface OwnedWorkspaceOptions {
+  /** Display title used only when a new record is created. */
+  title?: string
+  /** Initial free-form tags. */
+  tags?: readonly string[]
+  /** Whether main session lists hide this workspace's sessions. */
+  hideSessions?: boolean
+}
+
+/** A plugin-owned workspace and its removal handle. */
+export interface OwnedWorkspace {
+  readonly workspace: Workspace
+  /** Remove the registration only while this owner still owns it. */
+  dispose(): Promise<void>
+}
+
 /**
  * Durable workspace registry. Startup waits for `sessionPersistence`, builds
  * one canonical-cwd header index, and completes the one-time history
@@ -266,6 +283,44 @@ export class WorkspaceRegistry extends Service {
       throw new Error(`cannot create a workspace at '${canonical}': path is not a directory`)
     }
     return await this.enqueueOperation(() => this.createCanonical(canonical, title))
+  }
+
+  /**
+   * Create or claim a workspace owned by one plugin. A workspace owned by a
+   * different plugin fails loud; an operator-edited (unowned) registration is
+   * claimed. Disposing removes the registration only while the owner still
+   * matches, so an operator edit is never undone by plugin unload.
+   * @param owner - stable plugin id claimed on the record.
+   * @param path - existing directory to own.
+   * @param options - title, tags, and initial hidden state.
+   * @returns the workspace and its idempotent removal handle.
+   */
+  async createOwned(owner: string, path: string, options: OwnedWorkspaceOptions = {}): Promise<OwnedWorkspace> {
+    if (owner.trim() === '') throw new TypeError('owned workspace requires a non-empty owner')
+    const canonical = await realpathNormalize(path)
+    if (!(await stat(canonical)).isDirectory()) {
+      throw new Error(`cannot create an owned workspace at '${canonical}': path is not a directory`)
+    }
+    const workspace = await this.enqueueOperation(async () => {
+      const entity = await this.createCanonical(canonical, options.title)
+      if (entity.owner !== undefined && entity.owner !== owner) {
+        throw new Error(`workspace '${entity.id}' is already owned by '${entity.owner}'`)
+      }
+      if (entity.owner !== owner) await entity.setOwner(owner)
+      if (options.tags !== undefined) await entity.setTags(options.tags)
+      if (options.hideSessions !== undefined) await entity.setHidden(options.hideSessions)
+      return entity
+    })
+    let disposed = false
+    return {
+      workspace,
+      dispose: async () => {
+        if (disposed) return
+        disposed = true
+        if (this.get(workspace.id)?.owner !== owner) return
+        await this.delete(workspace.id)
+      },
+    }
   }
 
   /**
@@ -646,6 +701,8 @@ export class WorkspaceRegistry extends Service {
       sessionIds: [],
       createdAt: now,
       updatedAt: now,
+      tags: [],
+      hideSessions: false,
     }
     const entity = new WorkspaceEntity(this.host, id, record)
     this.entities.set(id, entity)
@@ -822,6 +879,8 @@ export class WorkspaceRegistry extends Service {
           sessionIds,
           createdAt,
           updatedAt: createdAt,
+          tags: [],
+          hideSessions: false,
         }
         await table.put(id, record)
         byPath.set(group.path, id)

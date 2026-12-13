@@ -227,6 +227,8 @@ export interface LiveRoleEntry {
   group?: string
   /** Whether the generic `subagent` tool may spawn it; `false` = tool-only. */
   spawnable?: boolean
+  /** Contributing plugin (`plugin:<source>`) when no operator entry overrides it. */
+  source?: string
 }
 
 /**
@@ -694,6 +696,7 @@ export async function refreshRoles(): Promise<void> {
         ...(typeof row.label === 'string' && row.label !== '' ? { label: row.label } : {}),
         ...(typeof row.group === 'string' && row.group !== '' ? { group: row.group } : {}),
         ...(typeof row.spawnable === 'boolean' ? { spawnable: row.spawnable } : {}),
+        ...(typeof row.source === 'string' && row.source !== '' ? { source: row.source } : {}),
       })
     }
     globalRoles = roles
@@ -1379,6 +1382,7 @@ export function CapabilitiesBody({ sessionId, useSessions, useTabInfo, t }: Capa
       description: t('capsDescDelegatedRole'),
       kind: 'tool' as const,
       ...(r.group !== undefined ? { badge: r.group } : {}),
+      ...(r.source !== undefined ? { sourceTag: t('capsRoleFromPlugin', { source: r.source.replace(/^plugin:/, '') }) } : {}),
     }))
   const councilRows: LiveRow[] = view.councils.map((council) => {
     const seatCount = council.seats?.length ?? council.seatCount

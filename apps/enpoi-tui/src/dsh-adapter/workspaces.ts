@@ -80,6 +80,8 @@ interface WorkspaceRecordLike {
   setTitle(title: string): Promise<void>
   /** Whether the recorded directory still exists (`missing-dir` when not). */
   status?(): Promise<'ok' | 'missing-dir'>
+  /** Whether main session lists hide this workspace's sessions. */
+  hideSessions?: boolean
 }
 
 interface WorkspaceRegistryLike {
@@ -121,6 +123,7 @@ export async function listRegistryWorkspaces(
       title: workspace.title,
       present,
       sessionCount: 0,
+      hidden: workspace.hideSessions === true,
     })
   }
   return out

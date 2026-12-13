@@ -146,6 +146,8 @@ function record(path: string, sessionIds: string[], createdAt = '2026-07-24T00:0
     sessionIds: sessionIds.map(brandString<SessionId>),
     createdAt,
     updatedAt: createdAt,
+    tags: [],
+    hideSessions: false,
   }
 }
 
@@ -1619,5 +1621,68 @@ describe('archive follow-up lifecycle', () => {
       expect(storedState(result.pool).archivedSessionIds).toEqual(['cleanup-error'])
       expect(warning).toHaveBeenCalled()
     } finally { await result.ctx.fiber.dispose() }
+  })
+})
+
+describe('Workspace ownership, tags, and visibility', () => {
+  it('creates a plugin-owned workspace with tags and a hidden flag', async () => {
+    const dir = await makeDir('owned')
+    const { registry, pool } = await harness()
+
+    const owned = await registry.createOwned('plugin:jarvis', dir, {
+      title: 'Jarvis', tags: ['worker', 'worker', 'jarvis'], hideSessions: true,
+    })
+
+    expect(owned.workspace.title).toBe('Jarvis')
+    expect(owned.workspace.owner).toBe('plugin:jarvis')
+    expect(owned.workspace.tags).toEqual(['worker', 'jarvis'])
+    expect(owned.workspace.hideSessions).toBe(true)
+    expect(storedRecord(pool, String(owned.workspace.id))).toMatchObject({
+      owner: 'plugin:jarvis', tags: ['worker', 'jarvis'], hideSessions: true,
+    })
+  })
+
+  it('removes an owned workspace on dispose', async () => {
+    const dir = await makeDir('owned-dispose')
+    const { registry } = await harness()
+    const owned = await registry.createOwned('plugin:jarvis', dir)
+    expect(registry.list()).toHaveLength(1)
+
+    await owned.dispose()
+
+    expect(registry.list()).toHaveLength(0)
+  })
+
+  it('never deletes a registration an operator has taken over', async () => {
+    const dir = await makeDir('owned-takeover')
+    const { registry } = await harness()
+    const owned = await registry.createOwned('plugin:jarvis', dir)
+    await owned.workspace.setOwner(undefined)
+
+    await owned.dispose()
+
+    expect(registry.list()).toHaveLength(1)
+  })
+
+  it('refuses to claim a workspace another plugin owns', async () => {
+    const dir = await makeDir('owned-conflict')
+    const { registry } = await harness()
+    await registry.createOwned('plugin:one', dir)
+
+    await expect(registry.createOwned('plugin:two', dir)).rejects.toThrow(/already owned/)
+  })
+
+  it('updates tags, hidden state, and ownership durably', async () => {
+    const dir = await makeDir('owned-update')
+    const { registry } = await harness()
+    const workspace = await registry.create(dir)
+
+    await workspace.setTags(['a', 'b'])
+    await workspace.setHidden(true)
+    await workspace.setOwner('plugin:x')
+
+    expect(workspace.tags).toEqual(['a', 'b'])
+    expect(workspace.hideSessions).toBe(true)
+    expect(workspace.owner).toBe('plugin:x')
   })
 })

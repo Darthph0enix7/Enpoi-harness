@@ -7,7 +7,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import type { OrchestrationSettingsHandle } from '@deepseek-ai/dsh-tool-subagent'
+import type { OrchestrationSettingsHandle, PluginRoleDescriptor } from '@deepseek-ai/dsh-tool-subagent'
 import { readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
 import { effectiveRoleRows, type EffectiveRoleList } from './roles-view'
 
@@ -33,7 +33,10 @@ export class EnpoiRolesService extends TypertRemoteService {
     const handle: OrchestrationSettingsHandle = {
       describe: () => (typeof settings?.describe === 'function' ? settings.describe() : []),
     }
-    return effectiveRoleRows(handle)
+    const pluginRoles = (this.ctx.get('subagentRoles') as {
+      effective?: () => ReadonlyMap<string, PluginRoleDescriptor>
+    } | undefined)?.effective?.()
+    return effectiveRoleRows(handle, pluginRoles)
   }
 }
 

@@ -39,6 +39,8 @@ export interface TuiWorkspaceEntry {
   present: boolean
   /** Sessions currently attached to this workspace. */
   sessionCount: number
+  /** True when the operator hid this workspace's sessions from main lists. */
+  hidden: boolean
 }
 
 export interface TuiWorkspaceCommand {
