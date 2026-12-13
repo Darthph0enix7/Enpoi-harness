@@ -213,6 +213,7 @@ var WorkerCore = class {
     this.now = options.now ?? Date.now;
     this.hooks = {
       event: (input) => {
+        if (input.type === "job.activity" && !this.options.settings().debug) return;
         this.emit(input);
       },
       started: (jobId, sessionId) => {
@@ -1227,6 +1228,12 @@ var SessionExecutor = class {
       this.jobBySession.set(info.id, this.currentJob);
       if (this.hooks !== void 0) {
         this.hooks.event({
+          type: "job.progress",
+          jobId: this.currentJob.jobId,
+          fence: this.currentJob.fence,
+          text: `Delegated to ${info.role ?? info.label ?? "a sub-agent"}.`
+        });
+        this.hooks.event({
           type: "job.activity",
           jobId: this.currentJob.jobId,
           fence: this.currentJob.fence,
@@ -1406,6 +1413,7 @@ var SessionExecutor = class {
         this.jobBySession.set(sessionId, job2);
         this.textByJob.set(jobId, "");
         hooks.started(jobId, sessionId);
+        hooks.event({ type: "job.progress", jobId, fence: job2.fence, text: "Working on the job." });
         return;
       }
     }
@@ -1413,6 +1421,7 @@ var SessionExecutor = class {
     if (job === void 0) return;
     switch (event.type) {
       case "tool/call": {
+        hooks.event({ type: "job.progress", jobId: job.jobId, fence: job.fence, text: `Using ${event.data.name}.` });
         hooks.event({ type: "job.activity", jobId: job.jobId, fence: job.fence, kind: "tool", label: event.data.name, sessionId });
         this.noteToolCall(job.jobId);
         return;

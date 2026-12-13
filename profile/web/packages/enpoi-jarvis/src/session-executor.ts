@@ -115,6 +115,10 @@ export class SessionExecutor implements Executor {
       this.jobBySession.set(info.id, this.currentJob)
       if (this.hooks !== undefined) {
         this.hooks.event({
+          type: 'job.progress', jobId: this.currentJob.jobId, fence: this.currentJob.fence,
+          text: `Delegated to ${info.role ?? info.label ?? 'a sub-agent'}.`,
+        })
+        this.hooks.event({
           type: 'job.activity', jobId: this.currentJob.jobId, fence: this.currentJob.fence,
           kind: 'subagent', label: info.label ?? info.role ?? 'sub-agent', sessionId: info.id,
         })
@@ -296,6 +300,7 @@ export class SessionExecutor implements Executor {
         this.jobBySession.set(sessionId, job)
         this.textByJob.set(jobId, '')
         hooks.started(jobId, sessionId)
+        hooks.event({ type: 'job.progress', jobId, fence: job.fence, text: 'Working on the job.' })
         return
       }
     }
@@ -303,6 +308,7 @@ export class SessionExecutor implements Executor {
     if (job === undefined) return
     switch (event.type) {
       case 'tool/call': {
+        hooks.event({ type: 'job.progress', jobId: job.jobId, fence: job.fence, text: `Using ${event.data.name}.` })
         hooks.event({ type: 'job.activity', jobId: job.jobId, fence: job.fence, kind: 'tool', label: event.data.name, sessionId })
         this.noteToolCall(job.jobId)
         return

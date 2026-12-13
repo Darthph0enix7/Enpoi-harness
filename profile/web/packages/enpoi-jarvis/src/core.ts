@@ -113,7 +113,10 @@ export class WorkerCore {
     this.executor = options.executor
     this.now = options.now ?? Date.now
     this.hooks = {
-      event: input => { this.emit(input) },
+      event: input => {
+        if (input.type === 'job.activity' && !this.options.settings().debug) return
+        this.emit(input)
+      },
       started: (jobId, sessionId) => { this.started(jobId, sessionId) },
       usage: (jobId, tokens) => { this.addUsage(jobId, tokens) },
       turnEnd: (jobId, status, summary, details) => { this.finish(jobId, status, summary, details) },
