@@ -150,6 +150,32 @@ describe('preset prompt parity (cache-neutral switch contract)', () => {
     expect(menu('creator')).toContain('(2 tools, attached)')
   })
 
+  it('teaches the project briefing and recall doctrine; no removed legacy phrases', () => {
+    for (const seat of ['orchestrator', 'sysadmin', 'creator'] as const) {
+      const persona = personaOf(seat)
+      const text = `${persona.prefix}\n${persona.suffix ?? ''}`
+      expect(text, `${seat} mentions the project briefing`).toMatch(/project briefing/i)
+      expect(text, `${seat} points at ctx_search`).toContain('ctx_search')
+      expect(text, `${seat} keeps board tools`).toMatch(/board_(read|write)/)
+    }
+    // Every delegated role persona carries the same read-only briefing/recall
+    // doctrine; the child persona is complete on its own, so this is the only
+    // place a subagent can learn about the briefing and ctx_search.
+    const subagentSource = readFileSync(join(PROFILE, '..', '..', 'packages/subagent/tool-subagent/src/index.ts'), 'utf8')
+    expect(subagentSource).toContain('ROLE_CONTEXT_GUIDE')
+    expect(subagentSource).toMatch(/project briefing/i)
+    expect(subagentSource).toContain('ctx_search')
+    for (const banned of [
+      'one free-form Markdown text every child inherits',
+      'Draft a technical plan on the whiteboard',
+      'pinned board entries',
+      'Living Brief',
+    ]) {
+      expect(subagentSource, `subagent prompt must not contain: ${banned}`).not.toContain(banned)
+    }
+    expect(personaOf('orchestrator').suffix).not.toContain('one free-form Markdown text every child inherits')
+  })
+
   it('mounts the profile skills dir on every fleet preset', () => {
     // The shipped tier skills are canonical in the profile's own `skills/`
     // dir; every fleet preset must scan it (custom rank precedes the user

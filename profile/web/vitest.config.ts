@@ -50,6 +50,9 @@ export default defineConfig({
       // imports resolve through the shared tsconfig paths map (a built lib/
       // entry would be externalized and fail on an uninstalled core package).
       'dsh-enpoi-context-keeper': fileURLToPath(new URL('./packages/enpoi-context-keeper/src/index.ts', import.meta.url)),
+      // The keeper opens the memory DB through the profile package; the Oracle
+      // suite imports the keeper, so it must resolve from source as well.
+      'dsh-enpoi-memory': fileURLToPath(new URL('./packages/enpoi-memory/src/index.ts', import.meta.url)),
       'dsh-enpoi-contracts': fileURLToPath(new URL('./packages/enpoi-contracts/src/index.ts', import.meta.url)),
     },
   },

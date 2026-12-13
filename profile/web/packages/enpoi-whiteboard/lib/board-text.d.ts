@@ -51,8 +51,8 @@ export interface BoardBudgetSettings {
 export declare const BOARD_CONTEXT_ORDER = 140;
 /** Runtime-context contribution name. */
 export declare const BOARD_CONTEXT_NAME = "board";
-/** Header line of the injected board block. */
-export declare const BOARD_HEADER = "### Board";
+/** Header line of the injected project-briefing block. */
+export declare const BOARD_HEADER = "### Project briefing board";
 /** Default board fraction of the session soft limit. */
 export declare const DEFAULT_BOARD_RATIO = 0.01;
 /** Default board token floor. */

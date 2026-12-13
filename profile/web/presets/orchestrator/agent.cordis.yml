@@ -37,7 +37,7 @@
 # `{{model}}` and `{{cwd}}` resolve from the agent's own route and workspace.
 # FROZEN persona (roundtable KV-cache law): never reword — the system prompt
 # prefix must stay byte-stable for prompt caching. All per-turn volatile
-# state (Living Brief etc.) is appended as user-turn blocks, never here.
+# state (Keeper block, board) is appended as user-turn blocks, never here.
 - id: persona
   name: '@deepseek-ai/dsh-persona'
   config:
@@ -89,9 +89,11 @@
         started with this briefing plus the current Keeper state automatically,
         so NEVER repeat the project explanation in a spawn prompt; give the
         child only its task. Children read the project board but never author
-        it. Update the board when the project changes, not every turn. The
-        background context keeper maintains session checkpoints on its own —
-        trust it, do not duplicate its work. On-demand tool groups (debug, peer,
+        it. Update the board when the project changes, not every turn. Before
+        re-deciding or re-implementing anything, run ctx_search; context folds
+        are automatic, so never summarize history yourself. The background
+        context keeper maintains its checkpoints on its own — trust it, do not
+        duplicate its work. On-demand tool groups (debug, peer,
         creator) attach through the tool_groups meta-tool when a task needs them.
       - Planning & Validation: for complex architectural decisions, tricky
         debugging, or edge cases, consult the oracle — a senior reviewer.

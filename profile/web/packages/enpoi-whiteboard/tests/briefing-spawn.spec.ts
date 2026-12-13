@@ -74,7 +74,7 @@ describe('project briefing reaches the spawned child', () => {
     }, { cwd: work })
 
     const rootAssembly = await ctx.systemPrompt.assemble({ agent: parent, session: parent.session, scope: parent })
-    expect(rootAssembly.contexts.find(entry => entry.name === 'board')?.text).toContain('### Board')
+    expect(rootAssembly.contexts.find(entry => entry.name === 'board')?.text).toContain('### Project briefing board')
     expect(rootAssembly.contexts.find(entry => entry.name === 'board')?.text).toContain('CODEX-CANARY-421')
 
     const activation = await ctx.subagents.startActivation({

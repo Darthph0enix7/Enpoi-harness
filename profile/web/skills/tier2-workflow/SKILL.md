@@ -12,7 +12,7 @@ Tier 2 is a high-value, high-performance workflow designed for vision expansion,
 ## Core Contract
 - **State Management:** Author the tier state on the Markdown board: read it with `board_read`, then write the whole text (or a unique literal edit) with `board_write({ text|old/new, baseVersion })` — the board is injected for the session tree and visible to the fleet. Keep the `todo_write` list synced with the current phase.
 - **MANDATORY Roundtable Ideation:** The user has provided a vision or basic idea. You MUST FIRST invoke the `roundtable` tool (`roundtable({ query: "...", maxRounds: 5 })`) to ideate, get creative feature suggestions, and refine the perfected version of the user's vision.
-- **Technical Translation:** Once the roundtable outputs its Council Report, translate its findings into a concrete technical implementation plan on the whiteboard.
+- **Technical Translation:** Once the roundtable outputs its Council Report, translate its findings into a concrete technical implementation plan in the project briefing board.
 - **Mandatory Plan Review:** Consult the Oracle through `oracle_review` to review your technical translation of the roundtable's plan — provide a reading list (file paths, line numbers), never pasted code.
 - **Implementation & Final Review:** Proceed with implementation, dispatching bounded parallel work to `fixer`-role workers with the `subagent` tool (every dispatch is a fresh session; its project briefing arrives automatically). Consult the Oracle with `oracle_review` for a final code review at the end and fix actionable issues before concluding.
 
@@ -23,17 +23,17 @@ Tier 2 is a high-value, high-performance workflow designed for vision expansion,
 - **Full-context dispatch law:** every dispatch is a fresh, self-contained session. Describe everything it needs — objective, scope, constraints, expected output, budget, and all relevant context (paths, findings so far, what "done" looks like). Never assume it knows what you know; the shared project briefing arrives automatically, but task-specific findings still belong in the prompt.
 - **Dispatch readily:** if you notice you are ten calls deep in recon or implementation a worker could own, stop and dispatch now.
 
-## Whiteboard Layout
-The pinned board entries for the task MUST follow this standard structure:
+## Board layout
+The project briefing board MUST follow this standard structure (plain Markdown, no entry ids):
 
 ### 1. Initial Vision
-The raw goal or idea provided by the user (id `vision`).
+The raw goal or idea provided by the user.
 
 ### 2. Roundtable Council Report
-Record the synthesized results from the `roundtable` debate (Decision, Dissent, Open Questions) (id `council`).
+Record the synthesized results from the `roundtable` debate (Decision, Dissent, Open Questions).
 
 ### 3. Technical Translation & Oracle Review
-- The concrete technical plan derived from the roundtable report (id `plan`).
+- The concrete technical plan derived from the roundtable report.
 - **Oracle Review Notes:** the `oracle_review` critique of the technical plan.
 
 ### 4. Execution Log

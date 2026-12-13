@@ -20,7 +20,7 @@
 
 export const HOST_DEFAULTS_DIGEST = 'c9c81ac92f850ad15872ea4a306400433a1f2fdf61e76889a45b45fa84c9ed76'
 
-export const MIRROR_SOURCE_DIGEST = 'c11fc1cb9d3099af6345d8ee3a504898b04e048fd2cd20a694680673823c0349'
+export const MIRROR_SOURCE_DIGEST = '1f6a3368eeabbb60709997c30ec71c1f6ac17301e810e4abb45807ab41bfb7c6'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -198,8 +198,8 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
   }),
   Object.freeze({
     id: 'whiteboard',
-    label: 'Board',
-    purpose: 'read and edit the free-form Markdown board for this session tree',
+    label: 'Board (project briefing)',
+    purpose: 'read and edit the project briefing shared with every subagent',
     mode: 'static',
     members: Object.freeze(['board_read', 'board_write']),
     preAttach: Object.freeze([]),

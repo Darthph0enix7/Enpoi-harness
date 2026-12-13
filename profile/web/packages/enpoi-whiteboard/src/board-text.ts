@@ -58,8 +58,8 @@ export const BOARD_CONTEXT_ORDER = 140
 /** Runtime-context contribution name. */
 export const BOARD_CONTEXT_NAME = 'board'
 
-/** Header line of the injected board block. */
-export const BOARD_HEADER = '### Board'
+/** Header line of the injected project-briefing block. */
+export const BOARD_HEADER = '### Project briefing board'
 
 /** Default board fraction of the session soft limit. */
 export const DEFAULT_BOARD_RATIO = 0.01

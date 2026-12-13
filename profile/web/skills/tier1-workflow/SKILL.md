@@ -11,7 +11,7 @@ Tier 1 is for non-trivial tasks where quality and correctness take precedence ov
 
 ## Core Contract
 - **State Management:** Author the tier state on the Markdown board: read it with `board_read`, then write the whole text (or a unique literal edit) with `board_write({ text|old/new, baseVersion })` — the board is the project briefing automatically delivered to every subagent, so do not repeat it in a spawn prompt. Keep the `todo_write` list synced with the current phase.
-- **Mandatory Plan Review:** Draft a technical plan on the whiteboard BEFORE writing any code. You MUST consult the Oracle through `oracle_review` to review the plan for logic, edge cases, and overlooked items — provide a reading list (file paths, line numbers), never pasted code. Revise the plan until the Oracle approves it.
+- **Mandatory Plan Review:** Draft a technical plan in the project briefing board BEFORE writing any code. You MUST consult the Oracle through `oracle_review` to review the plan for logic, edge cases, and overlooked items — provide a reading list (file paths, line numbers), never pasted code. Revise the plan until the Oracle approves it.
 - **Implementation:** Implement the work yourself, or dispatch parallel bounded tasks with the `subagent` tool, role `fixer`. Every dispatch is a fresh session; its project briefing is delivered automatically, so send only the task. A fixer reports potential bugs at the end of its output — have it return those to you.
 - **Mandatory Final Consensus:** After implementation, you MUST consult the Oracle again with `oracle_review` for a final review of the code — bugs, race conditions, and logical errors — and reach consensus with the Oracle before shipping. Fix actionable issues first, then re-review. Record the final verdict.
 
@@ -22,17 +22,17 @@ Tier 1 is for non-trivial tasks where quality and correctness take precedence ov
 - **Full-context dispatch law:** every dispatch is a fresh, self-contained session. Describe everything it needs — objective, scope, constraints, expected output, budget, and all relevant context (paths, findings so far, what "done" looks like). Never assume it knows what you know; the shared project briefing arrives automatically, but task-specific findings still belong in the prompt.
 - **Dispatch readily:** if you notice you are ten calls deep in recon or implementation a worker could own, stop and dispatch now.
 
-## Whiteboard Layout
-The pinned board entries for the task MUST follow this standard structure:
+## Board layout
+The project briefing board MUST follow this standard structure (plain Markdown, no entry ids):
 
 ### 1. Goal
-A clear statement of the objective (id `goal`).
+A clear statement of the objective.
 
 ### 2. Context
 Researched, factual context from `explorer`- and `librarian`-role subagents, so the Oracle reviews from accepted context instead of redoing discovery.
 
 ### 3. Technical Plan & Oracle Review
-- The drafted implementation plan (id `plan`).
+- The drafted implementation plan.
 - **Oracle Review Notes:** Explicitly record the `oracle_review` feedback and how the plan was revised.
 
 ### 4. Execution Log

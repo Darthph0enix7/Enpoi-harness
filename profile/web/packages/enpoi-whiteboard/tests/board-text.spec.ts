@@ -111,7 +111,7 @@ describe('free-form board model', () => {
 
   it('renders an injection block only for non-empty text', () => {
     expect(renderBoardInjection('', 3)).toBe('')
-    expect(renderBoardInjection('# Plan', 3)).toBe('### Board (v3)\n# Plan')
+    expect(renderBoardInjection('# Plan', 3)).toBe('### Project briefing board (v3)\n# Plan')
   })
 
   it('migrates legacy entries losslessly into project and session notes', () => {
@@ -296,10 +296,10 @@ describe('board tools', () => {
     const assembly = { session: root }
     expect(text!(assembly)).toBe('')
     await definitions.get('board_write')!.execute({ text: '# Plan', baseVersion: 0 }, { agent: { session: root } })
-    expect(text!(assembly)).toBe('### Board (v1)\n# Plan')
+    expect(text!(assembly)).toBe('### Project briefing board (v1)\n# Plan')
     const identical = await definitions.get('board_write')!.execute({ text: '# Plan', baseVersion: 1 }, { agent: { session: root } })
     expect(identical).toMatchObject({ ok: true, changed: false, op: 'unchanged', version: 1 })
-    expect(text!(assembly)).toBe('### Board (v1)\n# Plan')
+    expect(text!(assembly)).toBe('### Project briefing board (v1)\n# Plan')
   })
 
   it('registers a project briefing provider with board + keeper + pointers', async () => {

@@ -92,10 +92,12 @@ var init_locales = __esm({
       "group.workflow.purpose": "\u8FD0\u884C\u786E\u5B9A\u6027\u7684 workflow \u4E0E ralph \u7A0B\u5E8F",
       "group.reporting.label": "\u62A5\u544A",
       "group.reporting.purpose": "\u5FEB\u901F\u7684\u7ED3\u6784\u5316\u8FDB\u5EA6\u62A5\u544A",
-      "group.whiteboard.label": "\u770B\u677F",
-      "group.whiteboard.purpose": "\u8BFB\u53D6\u5E76\u7F16\u8F91\u672C\u4F1A\u8BDD\u6811\u5171\u4EAB\u7684\u81EA\u7531\u683C\u5F0F Markdown \u770B\u677F",
+      "group.whiteboard.label": "\u770B\u677F\uFF08\u9879\u76EE\u7B80\u62A5\uFF09",
+      "group.whiteboard.purpose": "\u8BFB\u53D6\u5E76\u7F16\u8F91\u4E0E\u6BCF\u4E2A\u5B50\u4EE3\u7406\u5171\u4EAB\u7684\u9879\u76EE\u7B80\u62A5",
       "group.memory.label": "\u8BB0\u5FC6",
       "group.memory.purpose": "\u4FDD\u5B58\u3001\u641C\u7D22\u3001\u786E\u8BA4\u5E76\u64A4\u56DE\u6301\u4E45\u9879\u76EE\u4E8B\u5B9E",
+      "group.context.label": "\u4E0A\u4E0B\u6587",
+      "group.context.purpose": "\u5BF9\u51B3\u7B56\u3001\u53D8\u66F4\u3001\u5206\u6BB5\u4E0E\u65E9\u671F\u6D88\u606F\u8FDB\u884C\u65F6\u95F4\u611F\u77E5\u68C0\u7D22",
       "group.recall.label": "\u56DE\u6EAF",
       "group.recall.purpose": "\u641C\u7D22\u5E76\u8BFB\u53D6\u672C\u4F1A\u8BDD\u53CA\u5176\u4ED6\u4F1A\u8BDD\u7684\u65E9\u671F\u6D88\u606F",
       "group.peer.label": "\u5BF9\u7B49\u4E92\u8054",
@@ -105,7 +107,9 @@ var init_locales = __esm({
       "group.creator.label": "\u521B\u5EFA\u8005\uFF08harness \u7F16\u5199\uFF09",
       "group.creator.purpose": "\u68C0\u67E5\u5E76\u7BA1\u7406 harness \u63D2\u4EF6\u7EC4\u5408",
       "group.connections.label": "\u8FDE\u63A5\u4E0E\u540C\u6B65",
-      "group.connections.purpose": "\u914D\u5BF9\u8BBE\u5907\u3001\u67E5\u770B\u8FDE\u63A5\u5E76\u9A71\u52A8\u9009\u62E9\u6027\u540C\u6B65"
+      "group.connections.purpose": "\u914D\u5BF9\u8BBE\u5907\u3001\u67E5\u770B\u8FDE\u63A5\u5E76\u9A71\u52A8\u9009\u62E9\u6027\u540C\u6B65",
+      "group.automation.label": "\u81EA\u52A8\u5316\u4EFB\u52A1",
+      "group.automation.purpose": "\u521B\u5EFA\u3001\u5217\u51FA\u3001\u67E5\u770B\u5E76\u7F16\u8F91\u5BBF\u4E3B\u673A\u5B9A\u65F6\u4EFB\u52A1"
     };
     en = {
       "group.core.label": "Core",
@@ -122,10 +126,12 @@ var init_locales = __esm({
       "group.workflow.purpose": "run deterministic workflow and ralph programs",
       "group.reporting.label": "Reporting",
       "group.reporting.purpose": "fast structured progress reports",
-      "group.whiteboard.label": "Board",
-      "group.whiteboard.purpose": "read and edit the free-form Markdown board for this session tree",
+      "group.whiteboard.label": "Board (project briefing)",
+      "group.whiteboard.purpose": "read and edit the project briefing shared with every subagent",
       "group.memory.label": "Memory",
       "group.memory.purpose": "save, search, confirm, and rescind durable project facts",
+      "group.context.label": "Context",
+      "group.context.purpose": "time-aware recall of decisions, changes, compartments and earlier messages",
       "group.recall.label": "Recall",
       "group.recall.purpose": "search and read earlier messages of this and other sessions",
       "group.peer.label": "Peer interconnect",
@@ -135,7 +141,9 @@ var init_locales = __esm({
       "group.creator.label": "Creator (harness authoring)",
       "group.creator.purpose": "inspect and manage the harness plugin composition",
       "group.connections.label": "Connections & sync",
-      "group.connections.purpose": "pair devices, inspect connections, and drive selective sync"
+      "group.connections.purpose": "pair devices, inspect connections, and drive selective sync",
+      "group.automation.label": "Automation tasks",
+      "group.automation.purpose": "create, list, view, and edit Host-wide scheduled tasks"
     };
   }
 });
@@ -465,8 +473,8 @@ var init_catalog = __esm({
       },
       {
         id: "whiteboard",
-        label: "Board",
-        purpose: "read and edit the free-form Markdown board for this session tree",
+        label: "Board (project briefing)",
+        purpose: "read and edit the project briefing shared with every subagent",
         mode: "static",
         preAttach: [],
         enabled: true,

@@ -52,10 +52,12 @@ export const zh = {
   'group.workflow.purpose': '运行确定性的 workflow 与 ralph 程序',
   'group.reporting.label': '报告',
   'group.reporting.purpose': '快速的结构化进度报告',
-  'group.whiteboard.label': '看板',
-  'group.whiteboard.purpose': '读取并编辑本会话树共享的自由格式 Markdown 看板',
+  'group.whiteboard.label': '看板（项目简报）',
+  'group.whiteboard.purpose': '读取并编辑与每个子代理共享的项目简报',
   'group.memory.label': '记忆',
   'group.memory.purpose': '保存、搜索、确认并撤回持久项目事实',
+  'group.context.label': '上下文',
+  'group.context.purpose': '对决策、变更、分段与早期消息进行时间感知检索',
   'group.recall.label': '回溯',
   'group.recall.purpose': '搜索并读取本会话及其他会话的早期消息',
   'group.peer.label': '对等互联',
@@ -66,6 +68,8 @@ export const zh = {
   'group.creator.purpose': '检查并管理 harness 插件组合',
   'group.connections.label': '连接与同步',
   'group.connections.purpose': '配对设备、查看连接并驱动选择性同步',
+  'group.automation.label': '自动化任务',
+  'group.automation.purpose': '创建、列出、查看并编辑宿主机定时任务',
 } satisfies Record<string, string>
 
 /** The tool-group text key union. */
@@ -87,10 +91,12 @@ export const en = {
   'group.workflow.purpose': 'run deterministic workflow and ralph programs',
   'group.reporting.label': 'Reporting',
   'group.reporting.purpose': 'fast structured progress reports',
-  'group.whiteboard.label': 'Board',
-  'group.whiteboard.purpose': 'read and edit the free-form Markdown board for this session tree',
+  'group.whiteboard.label': 'Board (project briefing)',
+  'group.whiteboard.purpose': 'read and edit the project briefing shared with every subagent',
   'group.memory.label': 'Memory',
   'group.memory.purpose': 'save, search, confirm, and rescind durable project facts',
+  'group.context.label': 'Context',
+  'group.context.purpose': 'time-aware recall of decisions, changes, compartments and earlier messages',
   'group.recall.label': 'Recall',
   'group.recall.purpose': 'search and read earlier messages of this and other sessions',
   'group.peer.label': 'Peer interconnect',
@@ -101,6 +107,8 @@ export const en = {
   'group.creator.purpose': 'inspect and manage the harness plugin composition',
   'group.connections.label': 'Connections & sync',
   'group.connections.purpose': 'pair devices, inspect connections, and drive selective sync',
+  'group.automation.label': 'Automation tasks',
+  'group.automation.purpose': 'create, list, view, and edit Host-wide scheduled tasks',
 } satisfies Record<ToolGroupTextKey, string>
 
 /** Shipped group copy by locale; a group without a dictionary entry keeps its code copy. */

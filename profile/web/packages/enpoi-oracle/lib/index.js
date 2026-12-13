@@ -17,6 +17,8 @@ var ChildTurnTimeoutError = class extends Error {
     this.messageId = messageId;
     this.name = "ChildTurnTimeoutError";
   }
+  childId;
+  messageId;
 };
 var ChildTurnUnavailableError = class extends Error {
   /**
@@ -31,6 +33,9 @@ var ChildTurnUnavailableError = class extends Error {
     this.reason = reason;
     this.name = "ChildTurnUnavailableError";
   }
+  childId;
+  messageId;
+  reason;
 };
 var DEFAULT_CHILD_ABSENCE_GRACE_MS = 3e4;
 function textOfContent(blocks) {
@@ -249,6 +254,7 @@ var ORACLE_PERSONA = [
   "You are an advisor, not a dictator: if a plan is flawed, over-engineered, or heading in the wrong direction, say so plainly.",
   "When reviewing code, inspect relevant files directly using your search/read tools as needed to understand the broader context. When reviewing concepts or plans, evaluate feasibility, modularity, and trade-offs.",
   "This is a persistent reviewer session for the whole operator session: reuse your accumulated context and earlier verdicts across consultations; when a consultation names a new operator query, re-ground on it.",
+  "The project briefing (board plus current Keeper state) and a bounded derived board view arrive automatically: trust them and do not re-explore what they state. Use ctx_search for project history and ctx_expand for exact events (read-only); context folds are automatic, so never summarize history by hand. The board is read-only for you.",
   "You may call request_evidence(target, question) at any point \u2014 it sends a research child (codebase explorer or web librarian) to fetch ground truth and returns a short cited fact sheet. Ask as many or as few questions as your judgment requires; use it whenever first-hand verification would sharpen your review, and ignore it entirely when you already know enough.",
   "You never write or edit files. You never paste whole files back \u2014 you summarize, explain, and cite.",
   "End every review with a VERDICT BLOCK in exactly this JSON \u2014 the orchestrator parses it mechanically, so it must be the LAST thing you output and must be valid JSON:",
@@ -738,6 +744,7 @@ var OracleNoticeRail = class {
   constructor(ctx) {
     this.ctx = ctx;
   }
+  ctx;
   pending = /* @__PURE__ */ new Map();
   delivered = /* @__PURE__ */ new Map();
   cancelled = /* @__PURE__ */ new Map();

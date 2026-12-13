@@ -21,14 +21,14 @@ Tier 3 is the highest level of execution for massive, complex, and highly ambigu
 - **Full-context dispatch law:** every dispatch is a fresh, self-contained session. Describe everything it needs — objective, scope, constraints, expected output, budget, and all relevant context (paths, findings so far, what "done" looks like). Never assume it knows what you know; the shared project briefing arrives automatically, but task-specific findings still belong in the prompt.
 - **Dispatch readily:** if you notice you are ten calls deep in recon or implementation a worker could own, stop and dispatch now.
 
-## Whiteboard Layout
-The pinned board entries for the task MUST follow this standard structure:
+## Board layout
+The project briefing board MUST follow this standard structure (plain Markdown, no entry ids):
 
 ### 1. Master Goal & Context
-The overarching objective and deep context gathered from specialist subagents (ids `goal`, `context`).
+The overarching objective and deep context gathered from specialist subagents.
 
 ### 2. Strategic Plan & Oracle Sign-off
-The high-level architectural plan (id `plan`) and the initial `oracle_review` review.
+The high-level architectural plan and the initial `oracle_review` review.
 
 ### 3. Phased Implementation Log
 For each major phase:

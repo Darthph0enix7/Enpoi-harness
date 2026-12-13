@@ -152,8 +152,8 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
   },
   {
     id: 'whiteboard',
-    label: 'Board',
-    purpose: 'read and edit the free-form Markdown board for this session tree',
+    label: 'Board (project briefing)',
+    purpose: 'read and edit the project briefing shared with every subagent',
     mode: 'static',
     preAttach: [],
     enabled: true,

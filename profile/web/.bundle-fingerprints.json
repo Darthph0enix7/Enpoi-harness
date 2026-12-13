@@ -113,8 +113,8 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-oracle": {
-      "sourceInputs": "42dcf4ee9203cd12681e1c1582bda5589b6739bbf29af9e133300be62f822c61",
-      "outputSha": "35d30b3830168a88abbe99edc9994121df1b1755250b0a7ef04a4a31609e5221",
+      "sourceInputs": "e5c9a7a53e618541354b2123b08fbaec2982889f70527075236b084424c7672b",
+      "outputSha": "92c7833ddc9d0eda94c61b08397d828153d81fb2724f38cdfd8593ca4c6b0109",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-peer-bridge": {
@@ -163,8 +163,8 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-tool-groups": {
-      "sourceInputs": "6712b55b45a85ec765c8657181eb8ef2d686579fccb172bf8e0ec69f0ce6cd4e",
-      "outputSha": "06ac0992e592f818e0711434a5bddb9afdde111002096976641c50b9de024785",
+      "sourceInputs": "3ea1299cb67985e47c4f2b8b0fedb75bc81ea0c3030e18d8d5bb40a288b9970b",
+      "outputSha": "e3a286dc4e5b243e1f96b59dc22e77f82ea698dd167119b8b85976e6ccf85576",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-ui-state": {
@@ -183,10 +183,10 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-whiteboard": {
-      "sourceInputs": "b14028a18c7d7ccff1efad6fa2e2a57094fdcf82197f5e14f4b955d3ef8fa685",
-      "outputSha": "8f8abb60f4aa8acf67a72210d9d7d6173fd3689d0ba7946e8875c19afa091704",
+      "sourceInputs": "10f1cf8e85295d5da35e60716942e40cce8fbc3bc97499f9e7a955974146bdcb",
+      "outputSha": "af4e7b61c22459b74b09abf303f24b3c831cfbf992892e3f8193099dfb2258ab",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "typesSha": "2cc6efb9805512d3c75ff7643178e3d0d9d12038090ecf7fbc4e50bf6045fd4b"
+      "typesSha": "6c3b0886cd002ea5574c9f3a17dfab72a980afd0e5dd291352ed59019dc7eae9"
     },
     "enpoi-worker-app": {
       "sourceInputs": "d383bfaf692b59fbf1db99e8d18ae0a2445367daa763a427f6166814e3cd671e",

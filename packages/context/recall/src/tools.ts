@@ -40,7 +40,11 @@ const SOURCES: readonly RecallSource[] = ['ledger', 'compartment', 'board', 'kee
 export function registerRecallTools(ctx: Context, runtime: RecallToolRuntime, options: RegisterToolOptions = {}): void {
   ctx.tools.register(defineTool({
     name: 'ctx_search',
-    description: 'Search earlier project context (user messages, reports, decisions, changes, compartments, keeper notes, board) with keyword + semantic retrieval. Returns time-aware results that mark current vs superseded items and whether you authored them.',
+    description: [
+      'Search earlier project context before re-deciding or re-implementing: user messages, reports, decisions, changes, compartments, keeper state, board, and durable memory, with keyword + semantic retrieval.',
+      'Results are time-aware — absolute date and age, session/turn, actor, CURRENT vs superseded, whether you authored a hit, and git state for change hits.',
+      'Query with concrete identifiers (a path, commit SHA, error string, or "why did we choose X"); narrow with `source` only when you know the family. Read-only; use ctx_expand for exact events, and read/grep for current file contents.',
+    ].join(' '),
     parameters: {
       query: { type: 'string', description: 'Natural-language or identifier query.' },
       scope: { type: 'string', enum: ['session', 'project'], description: 'Search the current session first or the whole project. Defaults to the project (session hits are boosted).' },
@@ -67,7 +71,10 @@ export function registerRecallTools(ctx: Context, runtime: RecallToolRuntime, op
 
   ctx.tools.register(defineTool({
     name: 'ctx_expand',
-    description: 'Return the exact original events (user, assistant and tool bodies) behind a compartment, ledger entry, or seq range. Results are bounded; when truncated, continue from the returned seq.',
+    description: [
+      'Return the exact original events (user, assistant, and tool bodies) behind a compartment, ledger entry, or seq range — use it when a ctx_search hit or a fold card is not enough.',
+      'Results are appended at the tail and bounded; when truncated, continue from the returned seq. Read-only; not for reading files on disk (use read).',
+    ].join(' '),
     parameters: {
       compartment: { type: 'string', description: 'Compartment id to expand.' },
       ledgerId: { type: 'string', description: 'Ledger entry id whose cited seq range to expand.' },
@@ -92,7 +99,7 @@ export function registerRecallTools(ctx: Context, runtime: RecallToolRuntime, op
   if (options.memoryAlias === true) {
     ctx.tools.register(defineTool({
       name: 'memory_search',
-      description: 'Alias for ctx_search scoped to durable memory facts (source=memory).',
+      description: 'Alias for ctx_search scoped to durable memory facts. Use it for a saved rule, architecture fact, constraint, or config value; use ctx_search for conversation and project history.',
       parameters: {
         query: { type: 'string', description: 'What to recall from durable memory.' },
         limit: { type: 'integer', description: 'Maximum hits, 1–20. Defaults to 5.' },

@@ -111,7 +111,7 @@ Then you verify, chase gaps, and synthesize. Readers never write the dossier and
 
 ## Working rules
 
-- The whiteboard is the orchestrator's long-lived context — do **not** put research state on it. Research state lives in the run directory and the `todo_write` checklist.
+- The project briefing board is the orchestrator's durable project context — do **not** put research state on it. Research state lives in the run directory and the `todo_write` checklist.
 - Prefer primary sources (vendor pages, docs, filings) over aggregators and SEO farms; cross-check single-source claims before reporting them.
 - A source that speaks about the past is not evidence about today — date every claim by what it actually supports.
 - Move superseded run files to `scratch/` with `mv` rather than deleting them with `rm` — `rm` triggers an approval card, and the move keeps the audit trail.

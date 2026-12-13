@@ -2,14 +2,19 @@ var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
 var __defNormalProp = (obj, key, value2) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value: value2 }) : obj[key] = value2;
 var __name = (target, value2) => __defProp(target, "name", { value: value2, configurable: true });
-var __esm = (fn, res) => function __init() {
-  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+var __esm = (fn, res, err) => function __init() {
+  if (err) throw err[0];
+  try {
+    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+  } catch (e) {
+    throw err = [e], e;
+  }
 };
 var __export = (target, all) => {
   for (var name2 in all)
@@ -305,7 +310,7 @@ function resolveBoard(store, facts) {
 // src/board-text.ts
 var BOARD_CONTEXT_ORDER = 140;
 var BOARD_CONTEXT_NAME = "board";
-var BOARD_HEADER = "### Board";
+var BOARD_HEADER = "### Project briefing board";
 var DEFAULT_BOARD_RATIO = 0.01;
 var DEFAULT_BOARD_MIN_TOKENS = 600;
 var DEFAULT_BOARD_MAX_TOKENS = 3e3;
@@ -1024,8 +1029,8 @@ function registerTools(ctx, config) {
   tools.register({
     name: "board_read",
     description: [
-      "Read this root session tree's Markdown board: one free-form text shared by the root session and its subagents, plus its current version.",
-      "The board has no entry schema; it is a plan, checklist, or notes that the fleet must not have to repeat. Every write must carry the version returned here as baseVersion. Children read the root's board."
+      "Read the project briefing board for this session tree: one free-form Markdown text shared by the root session and its subagents, plus its current version.",
+      "It is the durable project briefing \u2014 what the project is, its vision, where the code and docs live, conventions, and the current focus \u2014 kept short. Every write must carry the version returned here as baseVersion. Children read the root's board; use ctx_search for history, not the board."
     ].join(" "),
     parameters: { type: "object", properties: {}, required: [] },
     output: {
@@ -1049,8 +1054,8 @@ function registerTools(ctx, config) {
   tools.register({
     name: "board_write",
     description: [
-      "Write the root session tree's Markdown board. Full replace: pass { text, baseVersion }. Literal edit: pass { old, new, baseVersion }; old must occur exactly once (same semantics as the file edit tool).",
-      "A baseVersion that is not the current version returns a conflict with the current version \u2014 re-read and retry. A write over the board budget is refused with the current size, so shorten the text. Identical content is a no-op."
+      "Write the project briefing board for this session tree. Full replace: pass { text, baseVersion }. Literal edit: pass { old, new, baseVersion }; old must occur exactly once (same semantics as the file edit tool).",
+      "Keep it durable and short \u2014 what the fleet must not have to repeat, not a transcript; update it when the project changes, not every turn. A stale baseVersion returns a conflict with the current version \u2014 re-read and retry. A write over the board budget is refused with the current size, so shorten the text. Identical content is a no-op."
     ].join(" "),
     parameters: {
       type: "object",
@@ -1090,7 +1095,7 @@ function registerTools(ctx, config) {
   });
   tools.register({
     name: "whiteboard_read",
-    description: "Deprecated alias for board_read (keep the board as a Markdown text).",
+    description: "Deprecated alias for board_read (reads the project briefing text).",
     parameters: { type: "object", properties: {}, required: [] },
     output: {
       schema: {
@@ -1112,7 +1117,7 @@ function registerTools(ctx, config) {
   });
   tools.register({
     name: "whiteboard_write",
-    description: "Deprecated alias: writes board text. Pass { text, baseVersion } or { old, new, baseVersion }; legacy { entries } append as Markdown bullets.",
+    description: "Deprecated alias for board_write: writes the project briefing text. Pass { text, baseVersion } or { old, new, baseVersion }; legacy { entries } append as Markdown bullets.",
     parameters: {
       type: "object",
       properties: {
