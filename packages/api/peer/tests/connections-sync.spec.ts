@@ -147,14 +147,18 @@ function hostAt(root: string, name: string, now: () => number): Host {
   return { store, settings, credentials, skillsRoot: join(root, name, 'skills'), providersApplied: [], engine: undefined as never }
 }
 
-function engineFor(host: Host, invoke?: (pair: unknown, method: string, args: unknown) => Promise<unknown>): ConnectionsSyncEngine {
+function engineFor(
+  host: Host,
+  invoke?: (pair: unknown, method: string, args: unknown) => Promise<unknown>,
+  now: () => number = () => nowClock,
+): ConnectionsSyncEngine {
   return new ConnectionsSyncEngine({
     connectionsDir: host.store.connectionsDir,
     store: host.store,
     settings: () => host.settings,
     credentials: () => host.credentials,
     autoStart: false,
-    now: () => nowClock,
+    now,
     pushDebounceMs: 1,
     skillsRoot: host.skillsRoot,
     skills: { userRoot: host.skillsRoot, ...host.profileRoot === undefined ? {} : { profileRoot: host.profileRoot } },
@@ -885,43 +889,175 @@ describe('selective sync engine', () => {
     expect((b.settings.value('enpoi-orchestration')!.permissions as { grants?: Record<string, unknown> }).grants).toEqual({ g1: { id: 'g1', tool: 'bash' } })
   })
 
-  it('keeps the context budget curve on the device that set it while other parameters travel', async () => {
+  it('replays the 17:06/17:10 incident: a stale peer re-publish keeps the server curve', async () => {
     const root = scratch()
-    const a = hostAt(root, 'a', () => nowClock)
-    const b = hostAt(root, 'b', () => nowClock)
+    let aClock = 1_000
+    let bClock = 1_000
+    const a = hostAt(root, 'serverlocal', () => aClock)
+    const b = hostAt(root, 'macbook', () => bClock)
     await pair(a, b)
-    pairUp(a, b)
     const aid = a.store.identity().deviceId
     const bid = b.store.identity().deviceId
+    const reach = { aToB: true, bToA: true }
+    a.engine = engineFor(a, async (_pair, method, args) => {
+      if (!reach.aToB) throw new Error('peer offline')
+      return await dispatch(b, aid, method, args)
+    }, () => aClock)
+    b.engine = engineFor(b, async (_pair, method, args) => {
+      if (!reach.bToA) throw new Error('peer offline')
+      return await dispatch(a, bid, method, args)
+    }, () => bClock)
     await enable(a, bid, ['settings'])
     await enable(b, aid, ['settings'])
-    // A carries a curve and a non-budget parameter.
+    // Both devices agree on the old curve.
     a.settings.namespaces.get('enpoi-orchestration')!.value = {
-      parameters: { council: { maxRounds: 7 }, context: { budget: { rMin: 0.25, rMax: 0.6 } } },
-    }
-    await a.engine.syncNow()
-    const bParameters = b.settings.value('enpoi-orchestration')!.parameters as {
-      council: { maxRounds: number }
-      context?: { budget?: unknown }
-    }
-    expect(bParameters.council.maxRounds).toBe(7)
-    // The curve is device-local: it never travels with the document.
-    expect(bParameters.context?.budget).toBeUndefined()
-    // B sets its own curve; the projected item is unchanged, so no push, and
-    // A's curve is untouched.
-    b.settings.namespaces.get('enpoi-orchestration')!.value = {
       parameters: { council: { maxRounds: 7 }, context: { budget: { rMin: 0.52, rMax: 0.6 } } },
     }
-    await b.engine.syncNow()
     await a.engine.syncNow()
-    const aParameters = a.settings.value('enpoi-orchestration')!.parameters as {
-      context: { budget: { rMin: number } }
+    expect(((b.settings.value('enpoi-orchestration')!.parameters as { context: { budget: { rMin: number } } }).context.budget.rMin)).toBe(0.52)
+
+    // 17:06: the owner sets 0.25 on the server. The macBook is offline.
+    reach.aToB = false
+    reach.bToA = false
+    // 17:06 on the server, 17:10 on the macBook (relative clock, same order).
+    aClock = 2_000
+    bClock = 3_000
+    ;(a.settings.namespaces.get('enpoi-orchestration')!.value.parameters as { context: { budget: { rMin: number } } })
+      .context.budget.rMin = 0.25
+    await a.engine.syncNow()
+
+    // 17:10: the old harness re-stamps its *untouched* 0.52 document and its
+    // counter advances, exactly as the incident's `macbook:155 -> 156` did.
+    const statePath = join(b.store.connectionsDir, 'sync-state.json')
+    const document = JSON.parse(readFileSync(statePath, 'utf8')) as {
+      counter: number
+      pairs: Record<string, { items: Record<string, { vector: Record<string, number> }> }>
     }
-    expect(aParameters.context.budget.rMin).toBe(0.25)
-    const bBudget = (b.settings.value('enpoi-orchestration')!.parameters as {
+    document.counter += 50
+    document.pairs[aid]!.items['settings:parameters']!.vector[bid] = document.counter
+    writeFileSync(statePath, JSON.stringify(document))
+    reach.bToA = true
+    await b.engine.pushTo(aid)
+
+    // The server keeps its own edit: unchanged content never wins causality.
+    const serverCurve = (a.settings.value('enpoi-orchestration')!.parameters as {
       context: { budget: { rMin: number } }
     }).context.budget.rMin
-    expect(bBudget).toBe(0.52)
+    expect(serverCurve).toBe(0.25)
+
+    // The server's correct value reaches the macBook on the next ordinary push.
+    reach.aToB = true
+    await a.engine.pushTo(bid)
+    expect(((b.settings.value('enpoi-orchestration')!.parameters as {
+      context: { budget: { rMin: number } }
+    }).context.budget.rMin)).toBe(0.25)
+  })
+
+  it('merges real concurrent edits to different leaves instead of replacing the item', async () => {
+    const root = scratch()
+    let aClock = 1_000
+    let bClock = 1_000
+    const a = hostAt(root, 'a', () => aClock)
+    const b = hostAt(root, 'b', () => bClock)
+    await pair(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    a.engine = engineFor(a, async (_pair, method, args) => await dispatch(b, aid, method, args), () => aClock)
+    b.engine = engineFor(b, async (_pair, method, args) => await dispatch(a, bid, method, args), () => bClock)
+    await enable(a, bid, ['settings'])
+    await enable(b, aid, ['settings'])
+    a.settings.namespaces.get('enpoi-orchestration')!.value = {
+      parameters: { council: { maxRounds: 7 }, context: { budget: { rMin: 0.52 } } },
+    }
+    await a.engine.syncNow()
+
+    // Both devices edit a *different* leaf without seeing each other.
+    aClock = 2_000
+    bClock = 2_500
+    ;(a.settings.namespaces.get('enpoi-orchestration')!.value.parameters as { council: { maxRounds: number } })
+      .council.maxRounds = 9
+    ;(b.settings.namespaces.get('enpoi-orchestration')!.value.parameters as { context: { budget: { rMin: number } } })
+      .context.budget.rMin = 0.25
+    await a.engine.pushTo(bid)
+
+    const mergedOnB = b.settings.value('enpoi-orchestration')!.parameters as {
+      council: { maxRounds: number }
+      context: { budget: { rMin: number } }
+    }
+    expect(mergedOnB.council.maxRounds).toBe(9)
+    expect(mergedOnB.context.budget.rMin).toBe(0.25)
+    expect(b.engine.status().pairs.find(pair => pair.deviceId === aid)?.conflicts).toBe(0)
+
+    await b.engine.pushTo(aid)
+    const mergedOnA = a.settings.value('enpoi-orchestration')!.parameters as {
+      council: { maxRounds: number }
+      context: { budget: { rMin: number } }
+    }
+    expect(mergedOnA.council.maxRounds).toBe(9)
+    expect(mergedOnA.context.budget.rMin).toBe(0.25)
+  })
+
+  it('lets the newest real edit win when both sides change the same leaf', async () => {
+    const root = scratch()
+    let aClock = 1_000
+    let bClock = 1_000
+    const a = hostAt(root, 'a', () => aClock)
+    const b = hostAt(root, 'b', () => bClock)
+    await pair(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    a.engine = engineFor(a, async (_pair, method, args) => await dispatch(b, aid, method, args), () => aClock)
+    b.engine = engineFor(b, async (_pair, method, args) => await dispatch(a, bid, method, args), () => bClock)
+    await enable(a, bid, ['settings'])
+    await enable(b, aid, ['settings'])
+    a.settings.namespaces.get('enpoi-orchestration')!.value = {
+      parameters: { context: { budget: { rMin: 0.52 } } },
+    }
+    await a.engine.syncNow()
+
+    aClock = 2_000
+    bClock = 3_000 // B's edit is later in real time and must win on both devices.
+    ;(a.settings.namespaces.get('enpoi-orchestration')!.value.parameters as { context: { budget: { rMin: number } } })
+      .context.budget.rMin = 0.3
+    ;(b.settings.namespaces.get('enpoi-orchestration')!.value.parameters as { context: { budget: { rMin: number } } })
+      .context.budget.rMin = 0.25
+    await a.engine.pushTo(bid)
+    const curveOf = (host: Host): number =>
+      (host.settings.value('enpoi-orchestration')!.parameters as { context: { budget: { rMin: number } } }).context.budget.rMin
+    expect(curveOf(b)).toBe(0.25)
+    await b.engine.pushTo(aid)
+    expect(curveOf(a)).toBe(0.25)
+  })
+
+  it('preserves keys an older peer never published instead of deleting them', async () => {
+    const root = scratch()
+    let aClock = 1_000
+    let bClock = 1_000
+    const a = hostAt(root, 'a', () => aClock)
+    const b = hostAt(root, 'b', () => bClock)
+    await pair(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    a.engine = engineFor(a, async (_pair, method, args) => await dispatch(b, aid, method, args), () => aClock)
+    b.engine = engineFor(b, async (_pair, method, args) => await dispatch(a, bid, method, args), () => bClock)
+    await enable(a, bid, ['settings'])
+    await enable(b, aid, ['settings'])
+    a.settings.namespaces.get('enpoi-orchestration')!.value = { parameters: { known: 1 } }
+    await a.engine.syncNow()
+
+    // A newer release introduces a key. The peer's document never carried it.
+    aClock = 2_000
+    bClock = 3_000
+    ;(a.settings.namespaces.get('enpoi-orchestration')!.value.parameters as Record<string, unknown>).futureKey = { enabled: true }
+    ;(b.settings.namespaces.get('enpoi-orchestration')!.value.parameters as Record<string, unknown>).known = 2
+    await a.engine.pushTo(bid)
+    const bParameters = b.settings.value('enpoi-orchestration')!.parameters as Record<string, unknown>
+    expect(bParameters.known).toBe(2)
+    expect(bParameters.futureKey).toEqual({ enabled: true })
+    await b.engine.pushTo(aid)
+    const aParameters = a.settings.value('enpoi-orchestration')!.parameters as Record<string, unknown>
+    expect(aParameters.known).toBe(2)
+    expect(aParameters.futureKey).toEqual({ enabled: true })
   })
 
 })

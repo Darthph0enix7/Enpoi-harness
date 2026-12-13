@@ -59,7 +59,12 @@ export const SYNC_FORMAT_VERSIONS: Readonly<Record<SyncCategoryId, SyncFormatVer
   presets: { v: 1, min: 1 },
   'tool-groups': { v: 1, min: 1 },
   permissions: { v: 1, min: 1 },
-  settings: { v: 1, min: 1 },
+  // v2 is a merge-semantics version, not a shape change: a v2 peer merges an
+  // item per leaf against the common-ancestor value and preserves leaves the
+  // other side never published. A v1 peer still reads and writes the same
+  // document; the engine only drops its own leaf guarantees for a v1 receiver
+  // and re-adds unknown leaves on the v2 side, so the keys keep working.
+  settings: { v: 2, min: 1 },
 }
 
 /** Peer request protocol this build writes. */

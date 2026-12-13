@@ -94,6 +94,10 @@ function normalizeItem(meta: unknown, legacy: boolean): SyncItemMeta | undefined
   if (typeof record.baseHash === 'string') item.baseHash = record.baseHash
   if (record.baseVector !== null && typeof record.baseVector === 'object') item.baseVector = record.baseVector as SyncItemMeta['vector']
   if (record.legacyBaseline === true) item.legacyBaseline = true
+  if (record.baseValue !== undefined) item.baseValue = record.baseValue as NonNullable<SyncItemMeta['baseValue']>
+  if (record.peerValue !== undefined) item.peerValue = record.peerValue as NonNullable<SyncItemMeta['peerValue']>
+  if (typeof record.peerHash === 'string') item.peerHash = record.peerHash
+  if (typeof record.peerEditedAt === 'number') item.peerEditedAt = record.peerEditedAt
   if (legacy && item.baseHash === undefined) {
     // Synthesize a common ancestor from the last observation. A first contact
     // that differs then surfaces as `first-contact`, never `both-edited`.

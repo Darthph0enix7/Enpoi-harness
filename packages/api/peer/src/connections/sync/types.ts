@@ -151,6 +151,27 @@ export interface SyncItemMeta {
   previousAt?: number
   /** Normalized hash of {@link previousValue}, for the activity Undo row. */
   previousHash?: string
+  /**
+   * The common-ancestor *value* for a leaf-merged category (`settings`). A hash
+   * alone cannot order two sides per leaf; keeping the last agreed value lets
+   * the engine apply every side's real edits without reverting a leaf the other
+   * side never touched. Only persisted for categories that opt into leaf merge
+   * to bound the state file.
+   */
+  baseValue?: SyncJson
+  /**
+   * The last value this pair's peer published for the item, before the current
+   * observation. Used to tell a key the peer deleted from one it never knew
+   * (unknown leaves introduced after the peer's release are preserved).
+   */
+  peerValue?: SyncJson
+  /**
+   * Hash of the last content the peer published. A re-publish of unchanged
+   * content never wins causality, however far the peer's counter advanced.
+   */
+  peerHash?: string
+  /** Epoch milliseconds of the peer's last published real edit, when it sent one. */
+  peerEditedAt?: number
 }
 
 /** One manifest row (hashes and vectors only, never values). */

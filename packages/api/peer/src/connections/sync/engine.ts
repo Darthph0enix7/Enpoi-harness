@@ -35,6 +35,7 @@ import type { PairStore, PairView } from '../store.ts'
 import { SyncStateStore } from './state.ts'
 import { deleteSkillTree, discoverSkillLocations, readSkillTrees, writeSkillTree, type SkillRoots, type SkillTreeValue } from './skills.ts'
 import { fieldDiff, normalizeValue, type ChainResolver } from './normalize.ts'
+import { jsonEqual, mergeLeaves, preserveUnknownLeaves } from './leaves.ts'
 import {
   assessCompat,
   decodeFromPeer,
@@ -230,6 +231,19 @@ const DEFAULT_MODEL_NS = 'agent-default-model'
 const PRESET_NS = 'agent-presets'
 const KEY_SCOPE = 'llm-pi-ai'
 const KEY_AAD = 'enpoi-sync-key:v1'
+/**
+ * Categories merged per leaf against the common-ancestor value. `settings` is
+ * the operator's shared preference document: an edit to one leaf on one device
+ * must never be reverted by another device's untouched copy of a *different*
+ * leaf. Other categories keep their item-level adapters.
+ *
+ * The context budget curve (`parameters.context.budget`) is deliberately part
+ * of this document, not device-local: the owner wants identical settings across
+ * devices, and a correct per-leaf merge (real edit time, then device id) lets
+ * the latest curve win without a stale peer reverting it. The W69 device-local
+ * special-case was removed once this general rule covered the incident.
+ */
+const LEAF_MERGE_CATEGORIES: ReadonlySet<SyncCategoryId> = new Set(['settings'])
 /** User-facing namespaces the settings category mirrors; device/config surfaces are excluded. */
 export const GENERAL_SETTINGS_NAMESPACES = [
   'ui-settings-general', 'ui-settings-models', 'ui-theme', 'skin-background', 'skin-wallpaper',
@@ -353,6 +367,14 @@ export class ConnectionsSyncEngine {
   private readonly cancelled = new Set<string>()
   /** Last finished report per pair. */
   private readonly reports = new Map<string, SyncRunReport>()
+  /**
+   * When an identical failure last reached the log, keyed by pair/problem.
+   * A pair whose credentials are permanently rejected (a stale pairing on the
+   * other device) used to write an incident every 5-minute tick; the same
+   * blocked route wrote one per attempt. One row per hour keeps the incident
+   * store honest without hiding a new class of failure.
+   */
+  private readonly failureLoggedAt = new Map<string, number>()
   /** Coalesced immediate sync after a mode change. */
   private readonly modeTimers = new Map<string, ReturnType<typeof setTimeout>>()
   /** Last (or running) one-time setup per pair, reported in status. */
@@ -1352,14 +1374,23 @@ export class ConnectionsSyncEngine {
         updatedAt: this.now(),
       }
     } else {
-      await this.applyValue(category, incoming.id, value, state)
+      await this.applyValue(category, incoming.id, value, state, stored?.peerValue)
+      const settled = await this.settledAfterApply(category, incoming.id, incoming.hash)
       const merged = mergeVectors(stored?.vector ?? {}, incoming.vector)
       state.items[key] = {
-        hash: incoming.hash,
+        hash: settled.hash,
         vector: merged,
-        baseHash: incoming.hash,
+        baseHash: settled.hash,
         baseVector: merged,
         updatedAt: this.now(),
+        ...settled.after === undefined ? {} : { baseValue: settled.after },
+        ...LEAF_MERGE_CATEGORIES.has(category)
+          ? {
+            peerHash: incoming.hash,
+            peerValue: asJson(value),
+            ...incoming.editedAt === undefined ? {} : { peerEditedAt: incoming.editedAt },
+          }
+          : {},
       }
     }
     state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
@@ -1487,7 +1518,17 @@ export class ConnectionsSyncEngine {
       }
     } catch (error) {
       const message = messageOf(error)
-      this.logOnly('error', `sync ${deviceId} failed: ${message}`)
+      if (!this.shouldLogFailure(`run:${deviceId}:${isAuthFailure(message) ? 'auth' : message}`)) {
+        this.finishRun(deviceId, 'error', message)
+        return
+      }
+      // A rejected credential (the other device's pairing is stale, or the old
+      // harness predates the current token) is not a transient network fault:
+      // say once that a re-pair is needed instead of emitting an incident every
+      // tick. The pair is retried normally; only the log row is throttled.
+      this.logOnly(isAuthFailure(message) ? 'warn' : 'error', isAuthFailure(message)
+        ? `sync ${deviceId} failed: ${message} — the device rejected this server's credentials; re-pair it (further identical failures are not logged for 1h)`
+        : `sync ${deviceId} failed: ${message}`)
       // A peer with Remote connection OFF refuses the call; record its modes
       // as all-off so the matrix renders `blocked: peer off` instead of
       // leaving stale directions that look live.
@@ -1614,6 +1655,10 @@ export class ConnectionsSyncEngine {
     }
     await this.state.transact(async (document) => {
       const state = ensurePair(document, callerDeviceId)
+      // Stamp any local edit before merging: a UI write may not have reached
+      // the pair metadata yet, and an unstamped edit would look like "local at
+      // base" and be silently overwritten by the caller's copy.
+      await this.scanLocal(document, state)
       if (!baseline && state.modes[category] !== 'receive' && state.modes[category] !== 'both') {
         for (const item of request.items.slice(0, 500)) results.push({ id: item.id, outcome: 'ignored' })
         return
@@ -1913,6 +1958,10 @@ export class ConnectionsSyncEngine {
         // that must land. (Vectors can be equal/concurrent after a heal.)
         const localAtBase = meta.baseHash !== undefined && meta.legacyBaseline !== true && meta.hash === meta.baseHash
         if (localAtBase && !sameContent) return true
+        // A leaf-merged peer can hold a value with the same vector but extra
+        // leaves (its own edit folded into ours). Content is the only proof of
+        // agreement there, so an equal-vector difference still needs a pull.
+        if (order === 'equal' && !sameContent && LEAF_MERGE_CATEGORIES.has(row.category)) return true
         if (order === 'after' || order === 'equal') return false
         // Same content still needs a pull when the vectors differ: receiving it
         // merges the vectors and prevents a later concurrent-conflict false
@@ -1992,8 +2041,20 @@ export class ConnectionsSyncEngine {
         if (!baseline && !oneWayOut && peerItem !== undefined) {
           const order = compareVectors(meta.vector, peerItem.vector)
           const sameContent = peerItem.hash === meta.hash && (peerItem.deleted === true) === (meta.deleted === true)
-          // Peer is causally newer: pull will bring that value, do not push ours.
-          if (order === 'before') continue
+          // Peer is causally newer: pull will bring that value, do not push ours
+          // — unless this device holds a leaf-merged edit the peer's value does
+          // not contain. The peer's advance may be a relabeled observation of
+          // our own earlier push, not the merged value B just built; skipping
+          // would drop that leaf on this side permanently. Leaf categories push
+          // their local edit and let the receiver merge per leaf.
+          if (order === 'before') {
+            // ...or the peer is merely holding the last agreed value: an
+            // advanced counter over unchanged content is a re-publish, not an
+            // edit, so pushing our newer edit is exactly what should happen.
+            const peerAtBase = meta.baseHash !== undefined && peerItem.hash === meta.baseHash
+            const leafContentDiffers = LEAF_MERGE_CATEGORIES.has(row.category) && !sameContent
+            if (!peerAtBase && !leafContentDiffers) continue
+          }
           // Same content already, and our observation is not newer: nothing to
           // send. An equal vector with different content still has to travel so
           // the receiver can settle it against its base.
@@ -2265,6 +2326,15 @@ export class ConnectionsSyncEngine {
           }
           const hash = result.hash ?? meta.hash
           const vector = result.vector === undefined ? meta.vector : mergeVectors(meta.vector, result.vector)
+          // A receiver that leaf-merges may have stored a value that combines
+          // our leaves with its own. Its hash is then *not* our value, so it
+          // must not become this item's hash/base (that made the local value
+          // look settled while the peer held an extra leaf). Keep our own base
+          // and let the next pull/serve bring the merged value here.
+          if (result.outcome === 'applied' && result.hash !== undefined && result.hash !== item.hash) {
+            state.items[key] = { ...meta, vector, updatedAt: this.now() }
+            continue
+          }
           // A push-ack means the two sides agreed on this value: record it as
           // the new common base (and keep the peer's vector) so the next edit
           // on either side is a plain change, not a conflict.
@@ -2294,7 +2364,7 @@ export class ConnectionsSyncEngine {
   ): Promise<ReceiveOutcome> {
     const key = itemKey(category, incoming.id)
     if (document.pins[key] === true) return 'pinned'
-    const stored = state.items[key]
+    let stored = state.items[key]
     const order = stored === undefined ? 'before' as const : compareVectors(stored.vector, incoming.vector)
     // ── One-way authority ────────────────────────────────────────────────
     // `send` makes this device the sole author of the category: a peer value or
@@ -2328,7 +2398,8 @@ export class ConnectionsSyncEngine {
       const blocked = this.blockReasonFor(category, value)
       if (blocked !== undefined) return this.refuse(document, state, deviceId, category, incoming, blocked)
       const previous = await this.readValue(category, incoming.id, state)
-      await this.applyValue(category, incoming.id, value, state)
+      await this.applyValue(category, incoming.id, value, state, stored?.peerValue)
+      const settled = await this.settledAfterApply(category, incoming.id, incoming.hash)
       const merged = mergeVectors(stored?.vector ?? {}, incoming.vector)
       const undoFields = previous === undefined ? {} : {
         previousValue: asJson(previous),
@@ -2337,11 +2408,12 @@ export class ConnectionsSyncEngine {
       }
       state.items[key] = {
         ...stored === undefined ? {} : withoutDeleted(stored),
-        hash: incoming.hash,
+        hash: settled.hash,
         vector: merged,
-        baseHash: incoming.hash,
+        baseHash: settled.hash,
         baseVector: merged,
         updatedAt: this.now(),
+        ...settled.after === undefined ? {} : { baseValue: settled.after },
         ...undoFields,
       }
       this.log(document, 'info', `applied ${category}:${incoming.id} from ${deviceId} (one-way receiver)`, {
@@ -2455,9 +2527,38 @@ export class ConnectionsSyncEngine {
     const hasCommonAncestor = stored !== undefined && baseHash !== undefined
       && stored.legacyBaseline !== true
       && !neverSynced(stored.vector, document.deviceId)
-    const localAtBase = hasCommonAncestor && stored.hash === baseHash
+    const localAtBase = stored !== undefined && hasCommonAncestor && stored.hash === baseHash
     const remoteAtBase = hasCommonAncestor && incoming.hash === baseHash
     if (stored !== undefined && stored.hash !== incoming.hash) {
+      // ── Unchanged re-publish never wins ──────────────────────────────────
+      // An older peer can advance its counter without a real edit (its scan
+      // compares its own projection, which may include a field this build
+      // normalizes away, so it re-stamps the same content every tick). The
+      // content — not the counter — decides: if the peer is publishing exactly
+      // what it published last time and did not stamp a newer real edit, it
+      // has nothing new, however far its vector advanced.
+      const unchangedRepublish = stored.peerHash !== undefined && incoming.hash === stored.peerHash
+        && (incoming.editedAt === undefined
+          || (stored.peerEditedAt !== undefined && incoming.editedAt < stored.peerEditedAt))
+      if (unchangedRepublish) {
+        const vector = dominateVector(document, stored.vector, incoming.vector)
+        state.items[key] = { ...stored, vector, updatedAt: this.now() }
+        this.log(document, 'info', `kept local edit ${category}:${incoming.id} (${deviceId} re-published unchanged content)`, {
+          pairId: deviceId, category, itemId: incoming.id, action: 'scan', reason: 'unchanged-republish',
+        })
+        return 'ignored'
+      }
+      // Record what the peer published now that it is not a stale re-publish.
+      // `peerValue` lets a later apply tell a key the peer deleted from one its
+      // release never understood.
+      const previousPeerValue = stored.peerValue
+      const peerNote = {
+        peerHash: incoming.hash,
+        ...incoming.editedAt === undefined ? {} : { peerEditedAt: incoming.editedAt },
+        ...LEAF_MERGE_CATEGORIES.has(category) ? { peerValue: asJson(value) } : {},
+      }
+      state.items[key] = { ...stored, ...peerNote }
+      stored = state.items[key] as NonNullable<typeof stored>
       if (localAtBase) {
         // A strictly older observation is not the peer's current value; keep
         // the agreed base rather than reverting to a stale in-flight write.
@@ -2465,18 +2566,20 @@ export class ConnectionsSyncEngine {
         const blocked = this.blockReasonFor(category, value)
         if (blocked !== undefined) return this.refuse(document, state, deviceId, category, incoming, blocked)
         const previous = await this.readValue(category, incoming.id, state)
-        await this.applyValue(category, incoming.id, value, state)
+        await this.applyValue(category, incoming.id, value, state, previousPeerValue)
+        const settled = await this.settledAfterApply(category, incoming.id, incoming.hash)
         const merged = mergeVectors(stored.vector, incoming.vector)
         state.items[key] = {
           ...withoutDeleted(stored),
-          hash: incoming.hash,
+          hash: settled.hash,
           vector: merged,
-          baseHash: incoming.hash,
+          baseHash: settled.hash,
           baseVector: merged,
           updatedAt: this.now(),
           previousValue: asJson(previous),
           previousAt: this.now(),
           previousHash: this.hashOf(category, previous),
+          ...settled.after === undefined ? {} : { baseValue: settled.after },
         }
         state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
         this.log(document, 'info', `applied ${category}:${incoming.id} from ${deviceId} (local at base)`, {
@@ -2485,11 +2588,11 @@ export class ConnectionsSyncEngine {
         return 'applied'
       }
       if (remoteAtBase && order !== 'before') {
-        // The peer's value is the last agreed one and its observation is not
-        // causally newer than ours: it has nothing new. Keep this device's edit
-        // and let it dominate so the next push applies it. When the peer *is*
-        // causally newer it reverted/changed after seeing us — fall through and
-        // apply it rather than ping-pong on divergent bases.
+        // The peer still holds the last agreed value and is not causally newer:
+        // it has nothing new to say. Keep this device's edit and let it
+        // dominate so the next push applies it. A peer that *is* causally newer
+        // and carries the base value made a real revert (see the unchanged
+        // re-publish guard above, which catches the counter-only case).
         const vector = dominateVector(document, stored.vector, incoming.vector)
         state.items[key] = { ...stored, vector, updatedAt: this.now() }
         this.log(document, 'info', `kept local edit ${category}:${incoming.id} (peer at base)`, {
@@ -2498,24 +2601,29 @@ export class ConnectionsSyncEngine {
         return 'ignored'
       }
       if (hasCommonAncestor) {
+        if (LEAF_MERGE_CATEGORIES.has(category) && stored.baseValue !== undefined) {
+          return await this.receiveLeafMerge(document, state, deviceId, category, incoming, value, previousPeerValue)
+        }
         // Both sides moved away from the base and differ. A vector that still
         // orders them (one side saw the other's edit) settles it silently.
         if (order === 'before') {
           const blocked = this.blockReasonFor(category, value)
           if (blocked !== undefined) return this.refuse(document, state, deviceId, category, incoming, blocked)
           const previous = await this.readValue(category, incoming.id, state)
-          await this.applyValue(category, incoming.id, value, state)
+          await this.applyValue(category, incoming.id, value, state, previousPeerValue)
+          const settled = await this.settledAfterApply(category, incoming.id, incoming.hash)
           const merged = mergeVectors(stored.vector, incoming.vector)
           state.items[key] = {
             ...withoutDeleted(stored),
-            hash: incoming.hash,
+            hash: settled.hash,
             vector: merged,
-            baseHash: incoming.hash,
+            baseHash: settled.hash,
             baseVector: merged,
             updatedAt: this.now(),
             previousValue: asJson(previous),
             previousAt: this.now(),
             previousHash: this.hashOf(category, previous),
+            ...settled.after === undefined ? {} : { baseValue: settled.after },
           }
           state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
           this.log(document, 'info', `applied ${category}:${incoming.id} from ${deviceId} (causally newer)`, {
@@ -2551,13 +2659,22 @@ export class ConnectionsSyncEngine {
       // both-edited change distinguishable from first contact). The receiver's
       // entry never changes the origin's counter, and `sharedItemVector` keeps
       // this one vector identical across every pair state on this device.
+      const settled = await this.settledAfterApply(category, incoming.id, incoming.hash)
       const merged = nextVector(document, mergeVectors({}, incoming.vector))
       state.items[key] = {
-        hash: incoming.hash,
+        hash: settled.hash,
         vector: merged,
-        baseHash: incoming.hash,
+        baseHash: settled.hash,
         baseVector: merged,
         updatedAt: this.now(),
+        ...settled.after === undefined ? {} : { baseValue: settled.after },
+        ...LEAF_MERGE_CATEGORIES.has(category)
+          ? {
+            peerHash: incoming.hash,
+            peerValue: asJson(value),
+            ...incoming.editedAt === undefined ? {} : { peerEditedAt: incoming.editedAt },
+          }
+          : {},
       }
       state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
       this.log(document, 'info', `applied ${category}:${incoming.id} from ${deviceId}`, {
@@ -2624,6 +2741,7 @@ export class ConnectionsSyncEngine {
     incoming: SyncWireItem,
     reason: SyncBlockReason,
   ): 'blocked' {
+    if (!this.shouldLogFailure(`blocked:${deviceId}:${category}:${incoming.id}:${reason}`)) return 'blocked'
     this.log(document, 'warn', `blocked ${category}:${incoming.id} from ${deviceId}: ${reason}`, {
       pairId: deviceId, category, itemId: incoming.id, action: 'blocked', reason,
     })
@@ -2647,6 +2765,109 @@ export class ConnectionsSyncEngine {
   private peerEditWins(self: string, peer: string, localAt: number | undefined, peerAt: number | undefined): boolean {
     if (localAt !== undefined && peerAt !== undefined && localAt !== peerAt) return peerAt > localAt
     return peer > self
+  }
+
+  /**
+   * Merge one settings item per leaf against the common ancestor.
+   *
+   * This is the class fix for "a stale peer reverted the owner's edit": the
+   * item-level comparison saw the peer's whole document as newer and replaced
+   * every leaf. Here each leaf is decided on its own real change, so an edit to
+   * `parameters.context.budget.rMin` survives a peer that only re-published its
+   * untouched copy. Unknown leaves never enter the comparison: the peer's value
+   * is first passed through {@link preserveUnknownLeaves}.
+   * @param previousPeerValue - the last value the peer published *before* this
+   *   observation; decides which absent keys are real deletions.
+   */
+  private async receiveLeafMerge(
+    document: SyncStateDocument,
+    state: SyncPairState,
+    deviceId: string,
+    category: SyncCategoryId,
+    incoming: SyncWireItem,
+    value: unknown,
+    previousPeerValue: unknown,
+  ): Promise<ReceiveOutcome> {
+    const key = itemKey(category, incoming.id)
+    const stored = state.items[key]
+    if (stored?.baseValue === undefined) return 'ignored'
+    const local = await this.readValue(category, incoming.id, state)
+    if (local === undefined) return 'ignored'
+    const peerSafe = preserveUnknownLeaves(local, value, previousPeerValue)
+    const merged = mergeLeaves(stored.baseValue, local, peerSafe, {
+      ...stored.editedAt === undefined ? {} : { localAt: stored.editedAt },
+      ...incoming.editedAt === undefined ? {} : { peerAt: incoming.editedAt },
+      selfId: document.deviceId,
+      peerId: deviceId,
+    })
+    const localHash = this.hashOf(category, local)
+    const mergedHash = this.hashOf(category, merged.value)
+    const peerNote = {
+      peerHash: incoming.hash,
+      peerValue: asJson(value),
+      ...incoming.editedAt === undefined ? {} : { peerEditedAt: incoming.editedAt },
+    }
+    if (mergedHash === localHash) {
+      // The peer contributed no changed leaf. Make this observation dominate so
+      // the next push carries the local edit; re-publishing never wins.
+      const vector = dominateVector(document, stored.vector, incoming.vector)
+      state.items[key] = { ...stored, vector, updatedAt: this.now(), ...peerNote }
+      this.log(document, 'info', `kept local ${category}:${incoming.id} (leaf merge: ${deviceId} had no changed leaf)`, {
+        pairId: deviceId, category, itemId: incoming.id, action: 'scan', reason: 'leaf-unchanged',
+      })
+      return 'ignored'
+    }
+    const blocked = this.blockReasonFor(category, merged.value)
+    if (blocked !== undefined) return this.refuse(document, state, deviceId, category, incoming, blocked)
+    const previous = local
+    await this.applyValue(category, incoming.id, merged.value, state, previousPeerValue)
+    const settled = await this.settledAfterApply(category, incoming.id, mergedHash)
+    // A merged value carries both sides' edits: make it causally dominate both
+    // observations so the sender adopts it instead of resending its half.
+    const vector = jsonEqual(peerSafe, merged.value)
+      ? mergeVectors(stored.vector, incoming.vector)
+      : nextVector(document, mergeVectors(stored.vector, incoming.vector))
+    const localAt = stored.editedAt
+    const peerAt = incoming.editedAt
+    const editedAt = localAt === undefined ? peerAt : peerAt === undefined ? localAt : Math.max(localAt, peerAt)
+    state.items[key] = {
+      ...withoutDeleted(stored),
+      hash: settled.hash,
+      vector,
+      baseHash: settled.hash,
+      baseVector: vector,
+      updatedAt: this.now(),
+      baseValue: settled.after ?? merged.value,
+      ...peerNote,
+      ...editedAt === undefined ? {} : { editedAt },
+      ...localHash === settled.hash ? {} : {
+        previousValue: asJson(previous),
+        previousAt: this.now(),
+        previousHash: localHash,
+      },
+    }
+    state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
+    this.log(document, 'info', `applied ${category}:${incoming.id} from ${deviceId} (leaf merge; local wins ${String(merged.localWins)}, theirs ${String(merged.incomingWins)})`, {
+      pairId: deviceId, category, itemId: incoming.id, action: 'applied', reason: 'leaf-merge',
+    })
+    return 'applied'
+  }
+
+  /**
+   * Hash the value actually stored after an apply.
+   *
+   * A receiver-side apply preserves fields the sender does not carry (device
+   * state, keys a newer release knows). Recording the sender's hash for the
+   * locally different value made the next local scan look like a fresh edit and
+   * advanced the counter with no user action — another way a peer becomes
+   * "causally newer" for free. Leaf-merged categories therefore hash the
+   * read-back value and keep it as the base.
+   */
+  private async settledAfterApply(category: SyncCategoryId, itemId: string, fallback: string): Promise<{ hash: string; after?: SyncJson }> {
+    if (!LEAF_MERGE_CATEGORIES.has(category)) return { hash: fallback }
+    const current = await this.readValue(category, itemId)
+    if (current === undefined) return { hash: fallback }
+    return { hash: this.hashOf(category, current), after: asJson(current) }
   }
 
   /**
@@ -2674,7 +2895,8 @@ export class ConnectionsSyncEngine {
       const blocked = this.blockReasonFor(category, value)
       if (blocked !== undefined) return this.refuse(document, state, deviceId, category, incoming, blocked)
       const previous = stored === undefined ? undefined : await this.readValue(category, incoming.id, state)
-      await this.applyValue(category, incoming.id, value, state)
+      await this.applyValue(category, incoming.id, value, state, stored?.peerValue)
+      const settled = await this.settledAfterApply(category, incoming.id, incoming.hash)
       const merged = nextVector(document, mergeVectors(stored?.vector ?? {}, incoming.vector))
       const undoFields = previous === undefined ? {} : {
         previousValue: asJson(previous),
@@ -2683,11 +2905,12 @@ export class ConnectionsSyncEngine {
       }
       state.items[key] = {
         ...stored === undefined ? {} : withoutDeleted(stored),
-        hash: incoming.hash,
+        hash: settled.hash,
         vector: merged,
-        baseHash: incoming.hash,
+        baseHash: settled.hash,
         baseVector: merged,
         updatedAt: this.now(),
+        ...settled.after === undefined ? {} : { baseValue: settled.after },
         ...undoFields,
       }
       state.conflicts = state.conflicts.filter(conflict => !(conflict.category === category && conflict.itemId === incoming.id))
@@ -2902,6 +3125,19 @@ export class ConnectionsSyncEngine {
             : nextVector(document, shared.known ? shared.vector : {})
           state.items[key] = {
             hash, vector, baseHash: hash, baseVector: vector, updatedAt: this.now(), editedAt: this.now(),
+            ...LEAF_MERGE_CATEGORIES.has(category) ? { baseValue: asJson(value) } : {},
+          }
+        } else if (stored.hash === hash && LEAF_MERGE_CATEGORIES.has(category) && stored.deleted !== true) {
+          // Backfill the common-ancestor value for a state written before leaf
+          // merge existed (or before peerValue tracking). No bump: the content
+          // did not change, so this is not an edit.
+          if (stored.baseValue === undefined || stored.peerValue === undefined) {
+            state.items[key] = {
+              ...stored,
+              ...stored.baseValue === undefined ? { baseValue: asJson(value) } : {},
+              ...stored.peerValue === undefined ? { peerValue: asJson(value) } : {},
+              ...stored.peerHash === undefined ? { peerHash: hash } : {},
+            }
           }
         } else if (stored.hash !== hash || stored.deleted === true) {
           state.items[key] = {
@@ -3127,7 +3363,7 @@ export class ConnectionsSyncEngine {
           if (picked !== undefined) items.set(ns, picked)
         }
         const parameters = recordField(this.namespace(ORCH_NS) ?? {}, 'parameters')
-        if (parameters !== undefined) items.set('parameters', this.portableParameters(parameters))
+        if (parameters !== undefined) items.set('parameters', parameters)
         return items
       }
       case 'provider-keys':
@@ -3194,21 +3430,38 @@ export class ConnectionsSyncEngine {
     }
   }
 
-  /** Apply one remote value through the owning API. */
-  private async applyValue(category: SyncCategoryId, itemId: string, value: unknown, state?: SyncPairState): Promise<void> {
+  /**
+   * Apply one remote value through the owning API.
+   * @param peerValue - the last value this pair's peer published, when known;
+   *   the settings adapter uses it to distinguish a real removal from a key the
+   *   peer's release does not understand.
+   */
+  private async applyValue(
+    category: SyncCategoryId,
+    itemId: string,
+    value: unknown,
+    state?: SyncPairState,
+    peerValue?: unknown,
+  ): Promise<void> {
     // A remote apply writes settings/credentials, which would otherwise fire a
     // user-edit notification. That notification used to bump the item vector
     // for a change the peer already knows about, manufacturing concurrency out
     // of unrelated pulls. Suppress it for the duration of the apply.
     this.applyingRemote += 1
     try {
-      await this.applyValueUnchecked(category, itemId, value, state)
+      await this.applyValueUnchecked(category, itemId, value, state, peerValue)
     } finally {
       this.applyingRemote -= 1
     }
   }
 
-  private async applyValueUnchecked(category: SyncCategoryId, itemId: string, value: unknown, state?: SyncPairState): Promise<void> {
+  private async applyValueUnchecked(
+    category: SyncCategoryId,
+    itemId: string,
+    value: unknown,
+    state?: SyncPairState,
+    peerValue?: unknown,
+  ): Promise<void> {
     if (category === 'provider-keys') {
       const credentials = this.deps.credentials?.()
       if (credentials === undefined) throw new Error('credentials service is not mounted')
@@ -3321,34 +3574,15 @@ export class ConnectionsSyncEngine {
         await this.mutate(settings, ORCH_NS, [{ op: 'set', path: ['permissions', itemId], value }])
         return
       case 'settings': {
-        const localParameters = itemId === 'parameters'
-          ? recordField(this.namespace(ORCH_NS) ?? {}, 'parameters') ?? {}
-          : undefined
-        // The context budget curve is device-local (see portableParameters). The
-        // sender's document omits it, so splice the receiver's own curve back in
-        // before the field diff, or the "sender removed it" loop would unset it.
-        const localBudget = localParameters === undefined
-          ? undefined
-          : recordField(recordField(localParameters, 'context') ?? {}, 'budget')
-        let incoming = asRecord(value) ?? {}
-        if (localBudget !== undefined) {
-          incoming = { ...incoming, context: { ...asRecord(incoming['context']) ?? {}, budget: localBudget } }
-        }
-        const fields = filteredFields(incoming, itemId === 'parameters' ? ORCH_NS : itemId)
         const ns = itemId === 'parameters' ? ORCH_NS : itemId
-        const currentFields = localParameters ?? filteredNamespace(settings, itemId) ?? {}
-        const ops: SyncPathOp[] = []
         const prefix = itemId === 'parameters' ? ['parameters'] as const : [] as const
-        for (const [field, fieldValue] of Object.entries(fields)) {
-          ops.push({ op: 'set', path: [...prefix, field], value: fieldValue })
-        }
-        // A preference the sender removed must be removed here too, otherwise
-        // the next local scan sees it as an unsynced edit and re-pushes it.
-        for (const field of Object.keys(currentFields)) {
-          if (Object.hasOwn(fields, field)) continue
-          ops.push({ op: 'unset', path: [...prefix, field] })
-        }
-        await this.mutate(settings, ns, ops)
+        const localFields = itemId === 'parameters'
+          ? filteredFields(recordField(this.namespace(ORCH_NS) ?? {}, 'parameters') ?? {}, ORCH_NS)
+          : filteredNamespace(settings, itemId) ?? {}
+        const incomingFields = filteredFields(asRecord(value) ?? {}, ns)
+        const peerFields = asRecord(peerValue)
+        const ops = planSettingsOps(localFields, incomingFields, peerFields, prefix)
+        if (ops.length > 0) await this.mutate(settings, ns, ops)
         return
       }
     }
@@ -3602,25 +3836,6 @@ export class ConnectionsSyncEngine {
     return asRecord(value)
   }
 
-  /**
-   * The `parameters` document minus the per-device context budget curve.
-   *
-   * `parameters.context.budget` (the Settings → Context soft-limit curve) is a
-   * device preference: a peer that still carries the value it set minutes ago
-   * looks causally newer and silently overwrote the operator's own edit on the
-   * other device. Keeping the curve out of the synced projection makes a
-   * budget-only edit invisible to sync (its item hash does not move) and lets
-   * {@link applyValueUnchecked} preserve the receiver's curve while every other
-   * parameter still travels.
-   * @param parameters - the local `parameters` object.
-   * @returns a shallow copy without `context.budget`, or the same object when absent.
-   */
-  private portableParameters(parameters: Record<string, unknown>): Record<string, unknown> {
-    const context = asRecord(parameters['context'])
-    if (context === undefined || context['budget'] === undefined) return parameters
-    const { budget: _budget, ...portableContext } = context
-    return { ...parameters, context: portableContext }
-  }
 
   private pairOf(deviceId: string): PairView | undefined {
     return this.deps.store.listPairs().find(pair => pair.deviceId === deviceId)
@@ -3758,6 +3973,25 @@ export class ConnectionsSyncEngine {
     const detail = { ...extra, ...transport === undefined ? {} : { transport } }
     void this.state.transact((document) => { this.log(document, level, message, detail) }).catch(() => {})
   }
+
+  /**
+   * True when an identical failure may be logged now (at most once an hour).
+   * @param key - stable pair/problem key.
+   */
+  private shouldLogFailure(key: string): boolean {
+    const last = this.failureLoggedAt.get(key)
+    if (last !== undefined && this.now() - last < FAILURE_LOG_INTERVAL_MS) return false
+    this.failureLoggedAt.set(key, this.now())
+    return true
+  }
+}
+
+/** How long an identical pair failure stays out of the log. */
+const FAILURE_LOG_INTERVAL_MS = 60 * 60_000
+
+/** Whether a failure means the peer rejected this server's credentials. */
+function isAuthFailure(message: string): boolean {
+  return /authentication failed|unauthorized|peer\/forbidden|HTTP 401/iu.test(message)
 }
 
 /** Short display value for a conflict summary. */
@@ -3886,6 +4120,10 @@ function withoutDeleted(meta: SyncItemMeta): SyncItemMeta {
   if (meta.previousHash !== undefined) out.previousHash = meta.previousHash
   if (meta.baseHash !== undefined) out.baseHash = meta.baseHash
   if (meta.baseVector !== undefined) out.baseVector = meta.baseVector
+  if (meta.baseValue !== undefined) out.baseValue = meta.baseValue
+  if (meta.peerValue !== undefined) out.peerValue = meta.peerValue
+  if (meta.peerHash !== undefined) out.peerHash = meta.peerHash
+  if (meta.peerEditedAt !== undefined) out.peerEditedAt = meta.peerEditedAt
   if (meta.legacyBaseline === true) out.legacyBaseline = true
   return out
 }
@@ -4039,6 +4277,55 @@ function filteredFields(value: Record<string, unknown>, ns: string): Record<stri
     out[key] = entry
   }
   return out
+}
+
+/**
+ * Build the leaf path operations for one incoming settings document.
+ *
+ * A field present in the incoming value is set (or recursed into, so an
+ * untouched nested sibling survives). A field absent from the incoming value is
+ * **unset only when the peer previously published it** — that is a real
+ * removal. A field the peer never published is a local key the peer's release
+ * does not understand (or a newer key introduced elsewhere), and is preserved
+ * untouched. This is what makes an older peer safe to sync with: it can never
+ * delete a key it cannot see.
+ * @param local - this device's filtered value.
+ * @param incoming - the peer's filtered value.
+ * @param peer - the peer's previous filtered value, when known.
+ * @param prefix - settings path prefix (`['parameters']` for the parameters item).
+ * @returns ordered path operations (possibly empty).
+ */
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function planSettingsOps(
+  local: Record<string, unknown>,
+  incoming: Record<string, unknown>,
+  peer: Record<string, unknown> | undefined,
+  prefix: readonly string[],
+): SyncPathOp[] {
+  const ops: SyncPathOp[] = []
+  for (const [key, localValue] of Object.entries(local)) {
+    if (Object.hasOwn(incoming, key)) {
+      const incomingValue = incoming[key]
+      if (isRecordValue(localValue) && isRecordValue(incomingValue)) {
+        const nestedPeer = peer !== undefined && isRecordValue(peer[key]) ? peer[key] as Record<string, unknown> : undefined
+        ops.push(...planSettingsOps(localValue, incomingValue, nestedPeer, [...prefix, key]))
+      } else if (!jsonEqual(localValue, incomingValue)) {
+        ops.push({ op: 'set', path: [...prefix, key], value: incomingValue })
+      }
+      continue
+    }
+    if (peer !== undefined && Object.hasOwn(peer, key)) {
+      ops.push({ op: 'unset', path: [...prefix, key] })
+    }
+  }
+  for (const [key, incomingValue] of Object.entries(incoming)) {
+    if (Object.hasOwn(local, key)) continue
+    ops.push({ op: 'set', path: [...prefix, key], value: incomingValue })
+  }
+  return ops
 }
 
 /** Whether a bundle source points at this machine's filesystem. */
