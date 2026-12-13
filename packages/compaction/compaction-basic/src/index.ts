@@ -27,6 +27,9 @@ import type { CommandId } from '@deepseek-ai/dsh-commands/types'
 import type {} from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 import type {} from '@deepseek-ai/dsh-tools'
 import { answeredRouteProjectionDefinition } from './answered-route.ts'
+import { ContextScopeRegistry } from './context-scopes.ts'
+export { ContextScopeRegistry } from './context-scopes.ts'
+export type { ContextEngineScope, ContextScopeSession } from './context-scopes.ts'
 import type { AnsweredRoute } from './answered-route.ts'
 import {
   applySettingsOverrides,
@@ -449,6 +452,7 @@ export class BasicCompactionEngine extends CompactionEngine {
 
   /** Fail plugin activation when the answered-route projection cannot register. */
   protected async [Service.init](): Promise<void> {
+    if (this.ctx.get('contextScopes') === undefined) this.ctx.provide('contextScopes', new ContextScopeRegistry(this.ctx))
     await this.answeredRoute
   }
 
@@ -591,7 +595,7 @@ export class BasicCompactionEngine extends CompactionEngine {
         || (previous.config.provider === config.provider && previous.config.model === config.model)) return config
       try {
         const header = { ...previous, config }
-        if (contextV2Enabled(this.ctx)) {
+        if (contextV2Enabled(this.ctx, agent.session)) {
           await this.compactV2ModelSwitch(agent, config, header, signal)
         } else {
           const result = await this.compactPressure(agent, header, signal, true)
@@ -621,10 +625,10 @@ export class BasicCompactionEngine extends CompactionEngine {
         this.summarizerRoutes.delete(session)
         this.nonReliefSelections.delete(session)
         this.pressureCooldowns.delete(session)
-        if (event.data.reason === 'resume' && contextV2Enabled(this.ctx)) this.v2Fold.restore(session)
+        if (event.data.reason === 'resume' && contextV2Enabled(this.ctx, session)) this.v2Fold.restore(session)
         return
       }
-      if (event.type === 'turn/end' && contextV2Enabled(this.ctx)) {
+      if (event.type === 'turn/end' && contextV2Enabled(this.ctx, session)) {
         // Appending inside the publication boundary re-enters it, so the fold
         // apply runs on the next microtask, after the turn is fully closed.
         queueMicrotask(() => {
@@ -1093,7 +1097,7 @@ export class BasicCompactionEngine extends CompactionEngine {
    * @param signal - live turn cancellation signal.
    */
   private async runContextV2(agent: Agent, signal: AbortSignal): Promise<void> {
-    if (!contextV2Enabled(this.ctx)) return
+    if (!contextV2Enabled(this.ctx, agent.session)) return
     const header = agent.session.requestHeader()
     if (header === undefined) return
     const target = header.config
@@ -1153,11 +1157,11 @@ export class BasicCompactionEngine extends CompactionEngine {
       case 'pressure':
         // The v2 fold path runs in the pre-step hook; the legacy summariser
         // bridge is removed under v2 (D4 Phase 3 retire).
-        if (contextV2Enabled(this.ctx)) return null
+        if (contextV2Enabled(this.ctx, agent.session)) return null
         return this.compactPressure(agent, header, signal, false)
       case 'context-overflow': {
         // M6: never an LLM. Land deterministic compartments, then retry once.
-        if (contextV2Enabled(this.ctx)) {
+        if (contextV2Enabled(this.ctx, agent.session)) {
           const info = await this.ctx.llm.resolveModelInfo(
             header.config.provider,
             header.config.model,
@@ -1176,7 +1180,7 @@ export class BasicCompactionEngine extends CompactionEngine {
         const meter = this.ctx.tokenMeter
         // The v2 engine supersedes the tool-result pruner; pruning stays
         // optional so compaction-basic remains independently composable.
-        if (!contextV2Enabled(this.ctx)) {
+        if (!contextV2Enabled(this.ctx, agent.session)) {
           this.ctx.get('toolResultPruner')?.pruneSession(agent.session)
         }
         const measurement = meter.measure(agent.session)
@@ -1237,7 +1241,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     const totalTokensBefore = measurement.totalTokens
     // The v2 engine supersedes the tool-result pruner; pruning stays optional
     // so compaction-basic remains independently composable.
-    const prune = contextV2Enabled(this.ctx) ? undefined : this.ctx.get('toolResultPruner')
+    const prune = contextV2Enabled(this.ctx, agent.session) ? undefined : this.ctx.get('toolResultPruner')
 
     const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
     assertNoActiveCompaction(agent.session, 'automatic pressure compaction')
@@ -1257,7 +1261,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     )
     // Phase 1 bridge: the legacy fold mechanism fires at the v2 soft limit
     // instead of the ratio-derived pressure threshold.
-    if (contextV2Enabled(this.ctx)) {
+    if (contextV2Enabled(this.ctx, agent.session)) {
       const v2 = this.v2Budget(info, header)
       if (v2 !== undefined) {
         const thresholdTokens = Math.max(1, v2.soft)
