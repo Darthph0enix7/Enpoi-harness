@@ -428,6 +428,19 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'approvals',
+    summary: 'Service Definition for external deciders.',
+    description: 'Service Definition for external deciders. Mounted by the approval service, so it exists wherever `ctx.approval` does.',
+    methods: [
+      {
+        signature: 'registerDecider(decider: ApprovalDecider): () => void',
+        description: 'Contribute one decider. The caller owns the effect: `ctx.effect(() => ctx.approvals.registerDecider(spec))`.',
+        parameters: [{ name: 'decider', description: 'the scoped decider.' }],
+        returns: 'an idempotent disposer.',
+      },
+    ],
+  },
+  {
     key: 'attachments',
     summary: 'Immutable binary attachment service.',
     description: 'Immutable binary attachment service. Implementations validate bytes before publishing a reference.',
@@ -2622,6 +2635,25 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'hostStatus',
+    summary: 'Aggregate plugin status providers and publish the host status surfaces.',
+    description: 'Aggregate plugin status providers and publish the host status surfaces.',
+    methods: [
+      {
+        signature: 'register(provider: HostStatusProvider): () => void',
+        description: 'Contribute one provider for the caller\'s lifetime. `ctx.effect(() => ctx.hostStatus.register(spec))` owns the disposal.',
+        parameters: [{ name: 'provider', description: 'the status provider.' }],
+        returns: 'an idempotent disposer.',
+      },
+      {
+        signature: '@Remote(\'list\') async list(): Promise<HostStatusRow[]>',
+        description: 'Read every provider, isolating failures and timeouts.',
+        parameters: [],
+        returns: 'one row per provider in registration order.',
+      },
+    ],
+  },
+  {
     key: 'inspector',
     summary: 'Shared Host/Client service façade over the realm\'s source publisher.',
     description: 'Shared Host/Client service façade over the realm\'s source publisher.',
@@ -3095,6 +3127,31 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Register one server and expose resource tools while that scope has providers.',
         parameters: [{ name: 'server', description: 'configured server name, unique in this scope.' }, { name: 'provider', description: 'connection-owned resource operations.' }],
         returns: 'the effect disposer for this exact registration.',
+      },
+    ],
+  },
+  {
+    key: 'mcpScopes',
+    summary: 'Scoped MCP mounts and per-call header aggregation.',
+    description: 'Scoped MCP mounts and per-call header aggregation.',
+    methods: [
+      {
+        signature: 'registerHeaders(spec: McpHeaderSpec): () => void',
+        description: 'Contribute per-call headers for one server and scope. `ctx.effect(() => ctx.mcpScopes.registerHeaders(spec))` owns disposal.',
+        parameters: [{ name: 'spec', description: 'server, optional scope, and header resolver.' }],
+        returns: 'an idempotent disposer.',
+      },
+      {
+        signature: 'mountScoped(spec: McpScopeMount): () => void',
+        description: 'Mount one MCP server while a matching session is alive, and remove it when the last matching session is disposed. A spec without `match` mounts for the registration\'s lifetime.',
+        parameters: [{ name: 'spec', description: 'server, entry, scope, and optional headers.' }],
+        returns: 'an idempotent disposer that unmounts when no other scope holds it.',
+      },
+      {
+        signature: 'async headersFor(sessionId: string | undefined, serverId: string): Promise<Record<string, string> | undefined>',
+        description: 'Resolve the merged headers for one outbound MCP HTTP request.',
+        parameters: [{ name: 'sessionId', description: 'calling session id, when known.' }, { name: 'serverId', description: 'configured MCP server name.' }],
+        returns: 'the header map, or `undefined` when no contribution applies.',
       },
     ],
   },
@@ -4098,6 +4155,19 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Update or delete one task and record the acting Agent\'s Session as involved; the Remote form omits that Session.\n\nAn update applies every patch field in one write and recomputes the next occurrence when the rule changes or the task resumes. A supplied `expectedUpdatedAt` that differs from the stored value returns `schedule_conflict`.',
         parameters: [{ name: 'request', description: 'Task identity and one update or delete operation.' }, { name: 'actorSessionId', description: 'Session of the acting Agent, or undefined for a human caller.' }, { name: 'signal', description: 'Cancellation checked before the durable write begins, including after FIFO waits.' }],
         returns: 'The updated task, the deletion outcome, or a non-mutating miss or conflict.',
+      },
+    ],
+  },
+  {
+    key: 'sessionBudgets',
+    summary: 'Hard session/tree budget service.',
+    description: 'Hard session/tree budget service.',
+    methods: [
+      {
+        signature: 'attach(session: Session, limits: SessionBudgetLimits = {}, options: SessionBudgetOptions = {}): SessionBudgetHandle',
+        description: 'Attach a budget to a session and (by default) its subagent tree. The caller owns the handle: dispose it, or wrap this call in `ctx.effect`.',
+        parameters: [{ name: 'session', description: 'the root session to bound.' }, { name: 'limits', description: 'token, tool-call, and wall-time limits; omitted fields are unbounded.' }, { name: 'options', description: 'tree inclusion and terminal reason.' }],
+        returns: 'the caller-owned handle.',
       },
     ],
   },
@@ -6376,6 +6446,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the existing or newly durable workspace.',
       },
       {
+        signature: 'async createOwned(owner: string, path: string, options: OwnedWorkspaceOptions = {}): Promise<OwnedWorkspace>',
+        description: 'Create or claim a workspace owned by one plugin. A workspace owned by a different plugin fails loud; an operator-edited (unowned) registration is claimed. Disposing removes the registration only while the owner still matches, so an operator edit is never undone by plugin unload.',
+        parameters: [{ name: 'owner', description: 'stable plugin id claimed on the record.' }, { name: 'path', description: 'existing directory to own.' }, { name: 'options', description: 'title, tags, and initial hidden state.' }],
+        returns: 'the workspace and its idempotent removal handle.',
+      },
+      {
         signature: 'async adoptCwd(path: string): Promise<Workspace>',
         description: 'Create or reuse a Workspace and adopt every Session whose header cwd canonicalizes to that directory. Unlike create, which only makes an empty registration, this backfills historical Sessions so an existing folder\'s history stops appearing under Ungrouped. Membership still goes through Workspace.attachSession, so the canonical-cwd match is validated per Session; one unreadable cwd never aborts the adoption.',
         parameters: [{ name: 'path', description: 'Existing directory to own and whose Sessions to attach.' }],
@@ -7037,6 +7113,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'sessionId', description: 'Original Session receiving the reminder.' }],
   },
   {
+    name: 'session-budget/reached',
+    mode: 'parallel',
+    signature: '\'session-budget/reached\'(report: SessionBudgetReport): void | Promise<void>',
+    summary: 'A budget reached one of its limits.',
+    description: 'A budget reached one of its limits. The report carries the limit that tripped and the exact usage observed; the running work has been asked to cancel before the event is emitted.',
+    parameters: [{ name: 'report', description: 'the detached budget report at the trip.' }],
+  },
+  {
     name: 'session-telemetry/record',
     mode: 'waterfall',
     signature: '\'session-telemetry/record\'(record: SessionTelemetryRecord, next: () => SessionTelemetryRecord): SessionTelemetryRecord',
@@ -7607,6 +7691,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ApiSessionAgentResult',
     declaration: 'export type ApiSessionAgentResult = {\n    readonly agent: Agent;\n} | {\n    readonly error: ApiSessionAgentError;\n};',
+  },
+  {
+    name: 'ApprovalDecider',
+    declaration: 'export interface ApprovalDecider {\n    readonly id: string;\n    readonly priority?: number;\n    match(session: DeciderSession): boolean;\n    onAsk(ask: DeciderAsk): Promise<DeciderAnswer | undefined> | DeciderAnswer | undefined;\n    onClosed?(closed: DeciderClosed): void;\n    readonly timeoutMs?: number;\n    readonly timeoutOutcome?: DeciderTimeoutOutcome;\n}',
   },
   {
     name: 'ApprovalOrigin',
@@ -8525,6 +8613,42 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface DailyScheduleRecord {\n    readonly id: ScheduleId;\n    readonly kind: \'daily\';\n    readonly title: string;\n    readonly prompt: string;\n    readonly time: string;\n    readonly timeZone: string;\n    readonly scheduledAt: string;\n}',
   },
   {
+    name: 'DeciderAnswer',
+    declaration: 'export type DeciderAnswer = {\n    readonly kind: \'approval\';\n    readonly outcome: \'allow-once\' | \'deny\';\n} | {\n    readonly kind: \'question\';\n    readonly answers: readonly DeciderQuestionAnswerItem[];\n};',
+  },
+  {
+    name: 'DeciderApprovalAsk',
+    declaration: 'export interface DeciderApprovalAsk {\n    readonly kind: \'approval\';\n    readonly askId: string;\n    readonly agent: Agent;\n    readonly session: DeciderSession;\n    readonly toolName: string;\n    readonly callId?: string;\n    readonly reason?: string;\n    readonly expiresAt: number;\n    readonly signal: AbortSignal;\n}',
+  },
+  {
+    name: 'DeciderAsk',
+    declaration: 'export type DeciderAsk = DeciderApprovalAsk | DeciderQuestionAsk;',
+  },
+  {
+    name: 'DeciderClosed',
+    declaration: 'export interface DeciderClosed {\n    readonly askId: string;\n    readonly kind: \'approval\' | \'question\';\n    readonly by: \'decider\' | \'local\' | \'timeout\' | \'none\';\n    readonly outcome: \'allow-once\' | \'deny\' | \'local\' | \'timeout\' | \'unavailable\' | \'error\';\n}',
+  },
+  {
+    name: 'DeciderQuestion',
+    declaration: 'export interface DeciderQuestion {\n    readonly id: string;\n    readonly question: string;\n    readonly detail?: string;\n    readonly header?: string;\n    readonly options?: readonly {\n        readonly label: string;\n        readonly description?: string;\n    }[];\n    readonly multiSelect?: boolean;\n}',
+  },
+  {
+    name: 'DeciderQuestionAnswerItem',
+    declaration: 'export interface DeciderQuestionAnswerItem {\n    readonly id: string;\n    readonly selected: string[];\n    readonly custom?: string;\n}',
+  },
+  {
+    name: 'DeciderQuestionAsk',
+    declaration: 'export interface DeciderQuestionAsk {\n    readonly kind: \'question\';\n    readonly askId: string;\n    readonly agent?: Agent;\n    readonly session: DeciderSession;\n    readonly questions: readonly DeciderQuestion[];\n    readonly expiresAt: number;\n    readonly signal: AbortSignal;\n}',
+  },
+  {
+    name: 'DeciderSession',
+    declaration: 'export interface DeciderSession {\n    readonly id: string;\n    readonly cwd?: string;\n    readonly workspace?: string;\n    readonly preset?: string | null;\n    readonly tags: readonly string[];\n    readonly origin?: string;\n    readonly parentSession?: string;\n    readonly delegationDepth?: number;\n}',
+  },
+  {
+    name: 'DeciderTimeoutOutcome',
+    declaration: 'export type DeciderTimeoutOutcome = \'defer\' | \'deny\' | \'no-answer\';',
+  },
+  {
     name: 'DeepSeekApiKeyHeader',
     declaration: 'export type DeepSeekApiKeyHeader = \'authorization\' | \'x-api-key\';',
   },
@@ -9357,6 +9481,22 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface HostPressure {\n    availableMB?: number | undefined;\n    load1?: number | undefined;\n    cores?: number | undefined;\n    onBattery?: boolean | undefined;\n    lowPower?: boolean | undefined;\n}',
   },
   {
+    name: 'HostStatusFields',
+    declaration: 'export type HostStatusFields = {\n    readonly [key: string]: HostStatusValue;\n};',
+  },
+  {
+    name: 'HostStatusProvider',
+    declaration: 'export interface HostStatusProvider {\n    readonly id: string;\n    readonly label: string;\n    readonly source: string;\n    status(): Promise<Record<string, unknown>> | Record<string, unknown>;\n}',
+  },
+  {
+    name: 'HostStatusRow',
+    declaration: 'export interface HostStatusRow {\n    readonly id: string;\n    readonly label: string;\n    readonly source: string;\n    readonly state: \'ok\' | \'error\';\n    readonly observedAt: string;\n    readonly status?: HostStatusFields;\n    readonly error?: string;\n}',
+  },
+  {
+    name: 'HostStatusValue',
+    declaration: 'export type HostStatusValue = string | number | boolean | null | readonly HostStatusValue[] | {\n    readonly [key: string]: HostStatusValue;\n};',
+  },
+  {
     name: 'ImageAttachmentLimits',
     declaration: 'export interface ImageAttachmentLimits {\n    maxImageBytes: number;\n    maxImagesPerMessage: number;\n    maxMessageImageBytes: number;\n    maxImagePixels: number;\n    maxImageDimension: number;\n    mediaTypes: readonly ImageMediaType[];\n}',
   },
@@ -9881,6 +10021,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface McpConnectionStatusHandle {\n    current(): McpConnectionStatus;\n    closure(): McpCloseResult;\n    onChange(callback: (status: McpConnectionStatus) => void | Promise<void>): () => void;\n}',
   },
   {
+    name: 'McpHeaderSpec',
+    declaration: 'export interface McpHeaderSpec {\n    readonly id: string;\n    readonly server: string;\n    match?(session: McpScopeSession): boolean;\n    headers(session: McpScopeSession | undefined): Promise<Record<string, McpHeaderValue>> | Record<string, McpHeaderValue>;\n}',
+  },
+  {
+    name: 'McpHeaderValue',
+    declaration: 'export type McpHeaderValue = string | {\n    readonly credential: string;\n};',
+  },
+  {
     name: 'McpManagedServerStatus',
     declaration: 'export type McpManagedServerStatus = McpConnectionStatus | {\n    state: \'disabled\';\n} | {\n    state: \'failed\';\n    reason: \'load\';\n    lastError: string;\n} | {\n    state: \'failed\';\n    reason: \'cleanup\';\n    result: McpCloseResult;\n};',
   },
@@ -9931,6 +10079,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'McpResourceRequest',
     declaration: 'export type McpResourceRequest = {\n    method: \'resources/list\' | \'resources/templates/list\';\n    cursor?: string;\n} | {\n    method: \'resources/read\';\n    uri: string;\n};',
+  },
+  {
+    name: 'McpScopeMount',
+    declaration: 'export interface McpScopeMount {\n    readonly id: string;\n    readonly name: string;\n    readonly entry: Record<string, unknown>;\n    match?(session: McpScopeSession): boolean;\n    headers?(session: McpScopeSession | undefined): Promise<Record<string, McpHeaderValue>> | Record<string, McpHeaderValue>;\n}',
+  },
+  {
+    name: 'McpScopeSession',
+    declaration: 'export interface McpScopeSession {\n    readonly id: string;\n    readonly cwd?: string;\n    readonly workspace?: string;\n    readonly preset?: string | null;\n    readonly tags: readonly string[];\n    readonly origin?: string;\n}',
   },
   {
     name: 'McpServerInstance',
@@ -10235,6 +10391,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'OTelEventScalar',
     declaration: 'export type OTelEventScalar = string | number | boolean;',
+  },
+  {
+    name: 'OwnedWorkspace',
+    declaration: 'export interface OwnedWorkspace {\n    readonly workspace: Workspace;\n    dispose(): Promise<void>;\n}',
+  },
+  {
+    name: 'OwnedWorkspaceOptions',
+    declaration: 'export interface OwnedWorkspaceOptions {\n    title?: string;\n    tags?: readonly string[];\n    hideSessions?: boolean;\n}',
   },
   {
     name: 'OwnerIdentityRequest',
@@ -11843,6 +12007,30 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionAvailability',
     declaration: 'export type SessionAvailability = \'live\' | \'persisted\';',
+  },
+  {
+    name: 'SessionBudgetEntry',
+    declaration: 'export interface SessionBudgetEntry {\n    id: string;\n    tokens: number;\n    toolCalls: number;\n}',
+  },
+  {
+    name: 'SessionBudgetHandle',
+    declaration: 'export interface SessionBudgetHandle {\n    readonly sessionId: string;\n    update(limits: SessionBudgetLimits): SessionBudgetReport;\n    read(): SessionBudgetReport;\n    report(): SessionBudgetReport;\n    dispose(): void;\n}',
+  },
+  {
+    name: 'SessionBudgetLimits',
+    declaration: 'export interface SessionBudgetLimits {\n    tokens?: number;\n    toolCalls?: number;\n    wallMs?: number;\n}',
+  },
+  {
+    name: 'SessionBudgetOptions',
+    declaration: 'export interface SessionBudgetOptions {\n    tree?: boolean;\n    terminalReason?: string;\n}',
+  },
+  {
+    name: 'SessionBudgetReport',
+    declaration: 'export interface SessionBudgetReport {\n    terminal: \'budget\' | null;\n    reason: string;\n    limit?: keyof SessionBudgetLimits;\n    limits: SessionBudgetLimits;\n    usage: SessionBudgetUsage;\n    sessions: readonly SessionBudgetEntry[];\n}',
+  },
+  {
+    name: 'SessionBudgetUsage',
+    declaration: 'export interface SessionBudgetUsage {\n    tokens: number;\n    toolCalls: number;\n    wallMs: number;\n}',
   },
   {
     name: 'SessionCancelRequest',
@@ -14234,7 +14422,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'Workspace',
-    declaration: 'export interface Workspace {\n    readonly id: WorkspaceId;\n    readonly path: string;\n    readonly title: string;\n    readonly createdAt: string;\n    readonly updatedAt: string;\n    readonly sessionIds: readonly SessionId[];\n    getSessionHeaders(): readonly SessionHeader[];\n    setTitle(title: string): Promise<void>;\n    attachSession(sessionId: SessionId): Promise<void>;\n    insertSessionBefore(sessionId: SessionId, beforeSessionId?: SessionId): Promise<void>;\n    detachSession(sessionId: SessionId): Promise<void>;\n    status(): Promise<\'ok\' | \'missing-dir\'>;\n}',
+    declaration: 'export interface Workspace {\n    readonly id: WorkspaceId;\n    readonly path: string;\n    readonly title: string;\n    readonly createdAt: string;\n    readonly updatedAt: string;\n    readonly tags: readonly string[];\n    readonly owner: string | undefined;\n    readonly hideSessions: boolean;\n    readonly sessionIds: readonly SessionId[];\n    getSessionHeaders(): readonly SessionHeader[];\n    setTags(tags: readonly string[]): Promise<void>;\n    setHidden(hidden: boolean): Promise<void>;\n    setOwner(owner: string | undefined): Promise<void>;\n    setTitle(title: string): Promise<void>;\n    attachSession(sessionId: SessionId): Promise<void>;\n    insertSessionBefore(sessionId: SessionId, beforeSessionId?: SessionId): Promise<void>;\n    detachSession(sessionId: SessionId): Promise<void>;\n    status(): Promise<\'ok\' | \'missing-dir\'>;\n}',
   },
   {
     name: 'WorkspaceAdoptCwdRequest',

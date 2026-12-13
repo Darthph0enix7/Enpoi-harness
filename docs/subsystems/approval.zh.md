@@ -154,6 +154,24 @@ Types: [Agent](core.zh.md) · [Session](session.zh.md)
 
 Source: [`packages/interaction/user-approval/src/index.ts`](../../packages/interaction/user-approval/src/index.ts)
 
+<a id="ctxapprovals--approvaldeciderservice"></a>
+
+### `ctx.approvals` — `ApprovalDeciderService`
+
+Service Definition for external deciders. Mounted by the approval service, so it exists wherever `ctx.approval` does.
+
+```ts cordis-catalog
+/**
+ * Contribute one decider. The caller owns the effect:
+ * `ctx.effect(() => ctx.approvals.registerDecider(spec))`.
+ * @param decider - the scoped decider.
+ * @returns an idempotent disposer.
+ */
+registerDecider(decider: ApprovalDecider): () => void
+```
+
+Source: [`packages/interaction/user-approval/src/decider.ts`](../../packages/interaction/user-approval/src/decider.ts)
+
 <a id="approval-events"></a>
 
 ### `approval/*` events
