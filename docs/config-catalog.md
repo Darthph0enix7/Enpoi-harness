@@ -2766,6 +2766,24 @@ export interface Config {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-host-product-telemetry-otel -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-host-status -->
+<a id="deepseek-aidsh-host-status"></a>
+
+## `@deepseek-ai/dsh-host-status`
+
+- `source`: [`packages/host/host-status/src/index.ts:27`](../packages/host/host-status/src/index.ts)
+
+```ts config-catalog
+/** Plugin configuration. */
+export interface Config {
+  /** Bound on one provider read (default 5000). */
+  providerTimeoutMs?: number
+  /** Snapshot refresh interval (default 30000); 0 disables periodic writes. */
+  refreshIntervalMs?: number
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-host-status -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-host-webserver -->
 <a id="deepseek-aidsh-host-webserver"></a>
 
@@ -3813,6 +3831,22 @@ export interface McpManagedServerEntry {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-mcp-manager -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-mcp-scopes -->
+<a id="deepseek-aidsh-mcp-scopes"></a>
+
+## `@deepseek-ai/dsh-mcp-scopes`
+
+- `source`: [`packages/mcp/mcp-scopes/src/index.ts:70`](../packages/mcp/mcp-scopes/src/index.ts)
+
+```ts config-catalog
+/** Plugin configuration. */
+export interface Config {
+  /** How long a credential-resolved header value may persist per call (0 = no cache). */
+  headerCacheMs?: number
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-mcp-scopes -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-message-feedback -->
 <a id="deepseek-aidsh-message-feedback"></a>
 
@@ -4404,6 +4438,22 @@ export interface RuntimeProcessEvents {
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-sdk-jsonrpc-server -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-session-budget -->
+<a id="deepseek-aidsh-session-budget"></a>
+
+## `@deepseek-ai/dsh-session-budget`
+
+- `source`: [`packages/guard/session-budget/src/index.ts:102`](../packages/guard/session-budget/src/index.ts)
+
+```ts config-catalog
+/** Plugin configuration. */
+export interface Config {
+  /** How often the wall-clock lane checks attached budgets. */
+  wallCheckIntervalMs?: number
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-session-budget -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-session-log-deepseek -->
 <a id="deepseek-aidsh-session-log-deepseek"></a>
@@ -6003,7 +6053,7 @@ export interface Config {
 
 - `inject`: `tools` · `subagents` · `systemPrompt`
 - `refs`: [`AgentOptions`](subsystems/core.md)
-- `source`: [`packages/subagent/tool-subagent/src/index.ts:49`](../packages/subagent/tool-subagent/src/index.ts)
+- `source`: [`packages/subagent/tool-subagent/src/index.ts:53`](../packages/subagent/tool-subagent/src/index.ts)
 
 ```ts config-catalog
 /** Config: which registered provider this tool delegates to, plus child defaults. */
@@ -6251,7 +6301,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-user-approval`
 
 - `inject`: `sessionProjections`
-- `source`: [`packages/interaction/user-approval/src/index.ts:209`](../packages/interaction/user-approval/src/index.ts)
+- `source`: [`packages/interaction/user-approval/src/index.ts:215`](../packages/interaction/user-approval/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config. All optional — `static Config` supplies the defaults. */
