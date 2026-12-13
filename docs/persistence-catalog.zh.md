@@ -4261,7 +4261,7 @@ SHA-256: `ea5a3b4ba34341ea446ff7775695b859ab3b3f73b966da751b37819062afa658`
 
 SHA-256: `05d2ae1e0c7f8770f83f9a09047afb39a335d8ac986df3193659aa1e581472cf`
 
-来源：[`packages/interaction/user-approval/src/index.ts:72`](../packages/interaction/user-approval/src/index.ts)
+来源：[`packages/interaction/user-approval/src/index.ts:78`](../packages/interaction/user-approval/src/index.ts)
 
 以下类型之一：
 
