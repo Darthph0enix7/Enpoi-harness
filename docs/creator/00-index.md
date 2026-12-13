@@ -27,6 +27,7 @@ This directory is the Creator's knowledge base: everything needed to diagnose, c
 | [18-divergences-and-upstream-sync.md](18-divergences-and-upstream-sync.md) | The `ENPOI-DIVERGENCES.md` register (D19–D46), port-vs-adopt protocol, and the upstream/TUI sync checklist. | Merging upstream or deciding whether to adopt an upstream surface. |
 | [19-automation-and-remote-connection.md](19-automation-and-remote-connection.md) | Automation tasks in plain words (task = scheduled prompt; agent = target preset; model = target route; where runs land; unattended approvals), the `schedule_*` schema, the example→creator flow, and the Remote connection (QR/token/pairing) surface. | Creating or debugging an automation task, or explaining browser sign-in. |
 | [20-connections-and-sync.md](20-connections-and-sync.md) | Paired devices, the remote switch, the selective-sync engine (modes, pins, conflicts, pending deletions), every Phase-4 category and what stays device-local, the `connections` creator tool group, and the CLI. | Pairing a device, copying a category between devices, or debugging a sync conflict/skip. |
+| [21-jarvis-worker-plugin.md](21-jarvis-worker-plugin.md) | The Jarvis worker as a normal plugin: workspace, `jarvis` preset and roles, hub/browser MCP, loopback protocol v1, one long-lived orchestrator, asks, budgets, memory, restart semantics, and the W66 seams. | Enabling or operating the Jarvis worker inside the operator's harness. |
 
 ## The rules (non-negotiable)
 
