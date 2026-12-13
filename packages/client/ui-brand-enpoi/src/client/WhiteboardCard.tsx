@@ -1,25 +1,19 @@
 /**
- * Watchtower Whiteboard card.
+ * Watchtower Project briefing card.
  *
- * The card's primary surface is THIS session's own board
- * (`splitWhiteboard(...).session`): the quiet state comes from the session
- * board being empty, and project/global entries are never presented as the
- * session's whiteboard. The agent still receives the resolved view the plugin
- * injects — session entries plus the explicitly shared project/global ones —
- * so those shared entries stay visible here under collapsed, labelled
- * disclosures ("Shared with all sessions" / "Shared in this project"), and the
- * copy action copies the agent's full injected block. Reading, writing,
- * pinning, and forgetting stay with the whiteboard tools and the operator;
- * this card only shows the truth.
+ * The project briefing is ONE free-form Markdown board per project (D3 §6),
+ * shared by the root session and its subagents. This card renders that text —
+ * the rendered view, a compact textarea editor, the version, the token budget
+ * and the conflict state — as the primary and only briefing surface. Legacy
+ * per-scope entries are migration input only; when they are still present they
+ * appear under a collapsed, read-only disclosure marked as migrated, never as
+ * the card's own content.
  */
 import { useEffect, useState } from 'react'
 import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import { MicroIcon } from './MicroIcon.tsx'
 import type { BrandT } from './locales.ts'
 import {
-  WHITEBOARD_BUDGET_TOKENS,
-  renderWhiteboardBlock,
-  whiteboardTokens,
   type BoardSaveResult,
   type BoardTextView,
   type ResolvedWhiteboardEntryView,
@@ -32,9 +26,9 @@ import css from './WatchtowerView.module.css'
 export type WhiteboardPhase = 'loading' | 'ready' | 'error'
 
 export interface WhiteboardCardProps {
-  /** The session/shared split for this session; null when the settings read did not answer. */
+  /** The legacy session/shared split; used only for the migrated-entries disclosure. */
   board: WhiteboardBoardSplit | null
-  /** The free-form board text when the host has written one; undefined keeps the legacy card. */
+  /** The project board text read through the host; undefined when no read answered. */
   boardText?: BoardTextView | null | undefined
   /** Save the operator's text edit (version-checked). */
   onSaveText?: ((text: string, baseVersion: number) => Promise<BoardSaveResult>) | undefined
@@ -57,7 +51,7 @@ function updatedLabel(updatedAt: number): string | undefined {
   return updatedAt > 0 ? new Date(updatedAt).toLocaleTimeString() : undefined
 }
 
-/** One entry row, shared by the session list and the shared disclosures. */
+/** One read-only legacy entry row under the migrated disclosure. */
 function EntryRow({ entry, t }: { entry: ResolvedWhiteboardEntryView; t: BrandT }) {
   return (
     <div className={css.wbEntry} data-stale={entry.stale === true ? 'true' : undefined}>
@@ -81,24 +75,6 @@ function EntryRow({ entry, t }: { entry: ResolvedWhiteboardEntryView; t: BrandT 
   )
 }
 
-/**
- * One collapsed disclosure of the entries this session shares with its peers.
- * Renders nothing when the group is empty.
- */
-function SharedEntries({ label, entries, t }: { label: string; entries: readonly ResolvedWhiteboardEntryView[]; t: BrandT }) {
-  if (entries.length === 0) return null
-  return (
-    <details className={css.wbShared}>
-      <summary className={css.wbSharedSummary}>
-        <MicroIcon d="M3 3h4l1 2h5v8H3z" size={9} />
-        {label} · {entries.length}
-      </summary>
-      <div className={css.wbSharedNote}>{t('wbSharedNote')}</div>
-      {entries.map(entry => <EntryRow entry={entry} t={t} key={entry.id} />)}
-    </details>
-  )
-}
-
 /** Minimal Markdown chrome for the board preview. */
 const MARKDOWN_LABELS = {
   code: { copyLabel: 'copy', copiedLabel: 'copied' },
@@ -106,24 +82,24 @@ const MARKDOWN_LABELS = {
 } as const
 
 /**
- * The free-form Markdown board surface (D3 §6): a rendered view, a compact
- * textarea editor, and the version. A conflict means another writer bumped the
- * version; the operator re-opens the card and edits again.
+ * The project briefing card: the free-form Markdown board (D3 §6) as the only
+ * briefing surface, with a compact editor, its version and budget, and the
+ * migrated legacy entries behind one collapsed read-only disclosure.
  */
-function BoardTextCard({ boardText, phase, onSaveText, t }: {
-  boardText: BoardTextView
-  phase: WhiteboardPhase
-  onSaveText?: ((text: string, baseVersion: number) => Promise<BoardSaveResult>) | undefined
-  t: BrandT
-}) {
+export function WhiteboardCard({ board, boardText, onSaveText, phase, t }: WhiteboardCardProps) {
   const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(boardText.text)
+  const [draft, setDraft] = useState(boardText?.text ?? '')
   const [status, setStatus] = useState<'idle' | BoardSaveResult>('idle')
-  useEffect(() => { if (!editing) setDraft(boardText.text) }, [boardText.text, editing])
-  const updated = boardText.updatedAt > 0 ? new Date(boardText.updatedAt).toLocaleTimeString() : undefined
+  useEffect(() => {
+    if (!editing) setDraft(boardText?.text ?? '')
+  }, [boardText?.text, editing])
+
+  const text = boardText?.text ?? ''
+  const updated = boardText === undefined || boardText === null ? undefined : updatedLabel(boardText.updatedAt)
+  const legacyEntries = board?.agent.entries ?? []
 
   const save = async (): Promise<void> => {
-    if (onSaveText === undefined) return
+    if (onSaveText === undefined || boardText === undefined || boardText === null) return
     const result = await onSaveText(draft, boardText.version)
     setStatus(result)
     if (result === 'ok') setEditing(false)
@@ -136,9 +112,16 @@ function BoardTextCard({ boardText, phase, onSaveText, t }: {
         <span>{t('wbTitle')}</span>
       </div>
       <div className={css.wbMetaRow}>
-        <span className={css.wbChip}>{t('wbVersion', { version: boardText.version })}</span>
+        {boardText !== undefined && boardText !== null && <span className={css.wbChip}>{t('wbVersion', { version: boardText.version })}</span>}
+        {boardText?.tokens !== undefined && boardText.budget !== undefined && (
+          <span className={css.wbMeta} title={t('wbTokensTitle', { used: boardText.tokens, total: boardText.budget })}>
+            {t('wbTokens', { used: boardText.tokens, total: boardText.budget })}
+          </span>
+        )}
+        {boardText?.overBudget === true && <span className={css.wbStale} title={t('wbOverBudgetTitle')}>{t('wbOverBudget')}</span>}
+        {boardText?.migrated === true && <span className={css.wbChip}>{t('wbMigrated')}</span>}
         {updated !== undefined && <span className={css.wbMeta}>{t('wbUpdated', { time: updated })}</span>}
-        {boardText.author !== undefined && <span className={css.wbMeta}>{boardText.author}</span>}
+        {boardText?.author !== undefined && <span className={css.wbMeta}>{boardText.author}</span>}
       </div>
       {editing ? (
         <textarea
@@ -148,21 +131,23 @@ function BoardTextCard({ boardText, phase, onSaveText, t }: {
           rows={10}
           spellCheck={false}
         />
-      ) : boardText.text.trim().length > 0 ? (
+      ) : text.trim().length > 0 ? (
         <div className={css.wbMarkdown}>
-          <MarkdownText text={boardText.text} labels={MARKDOWN_LABELS} variant="compact" />
+          <MarkdownText text={text} labels={MARKDOWN_LABELS} variant="compact" />
         </div>
       ) : (
         <div className={css.empty}>
-          <span>{t('wbEmpty')}</span>
-          <span className={css.emptyHint}>{t('wbBoardEmptyHint')}</span>
+          <span>{phase === 'loading' ? t('wbLoading') : phase === 'error' ? t('wbUnavailable') : t('wbEmpty')}</span>
+          <span className={css.emptyHint}>
+            {phase === 'error' ? t('wbUnavailableHint') : t('wbBoardEmptyHint')}
+          </span>
         </div>
       )}
       <div className={css.wbActions}>
         {editing ? (
           <>
             <button type="button" className={css.wbCopyBtn} onClick={() => { void save() }}>{t('wbSave')}</button>
-            <button type="button" className={css.wbCopyBtn} onClick={() => { setEditing(false); setDraft(boardText.text); setStatus('idle') }}>{t('wbCancel')}</button>
+            <button type="button" className={css.wbCopyBtn} onClick={() => { setEditing(false); setDraft(text); setStatus('idle') }}>{t('wbCancel')}</button>
           </>
         ) : (
           <button type="button" className={css.wbCopyBtn} onClick={() => { setEditing(true); setStatus('idle') }} disabled={onSaveText === undefined}>
@@ -173,96 +158,16 @@ function BoardTextCard({ boardText, phase, onSaveText, t }: {
         {status === 'conflict' && <span className={css.wbMeta}>{t('wbConflict')}</span>}
         {status === 'error' && <span className={css.wbMeta}>{t('wbUnavailable')}</span>}
       </div>
-      {phase === 'loading' && <span className={css.wbMeta}>{t('wbLoading')}</span>}
-    </section>
-  )
-}
-
-/**
- * The Watchtower's Whiteboard card.
- * @param props - this session's board split and the read phase.
- * @returns the card, or its quiet empty state plus the shared disclosures.
- */
-export function WhiteboardCard({ board, boardText, onSaveText, phase, t }: WhiteboardCardProps) {
-  if (boardText !== undefined) {
-    return <BoardTextCard boardText={boardText ?? { version: 0, text: '', updatedAt: 0 }} phase={phase} onSaveText={onSaveText} t={t} />
-  }
-  const [copied, setCopied] = useState(false)
-  const sessionBlock = board !== null ? renderWhiteboardBlock(board.session) : ''
-  const agentBlock = board !== null ? renderWhiteboardBlock(board.agent) : ''
-  const agentTokens = whiteboardTokens(agentBlock)
-  const shared = board?.shared.entries ?? []
-  const sharedGlobal = shared.filter(entry => entry.scope === 'global')
-  const sharedProject = shared.filter(entry => entry.scope === 'project')
-
-  const copyBlock = (): void => {
-    if (agentBlock === '') return
-    const clipboard = (navigator as { clipboard?: { writeText?: (text: string) => Promise<void> } }).clipboard
-    if (clipboard?.writeText === undefined) return
-    void clipboard.writeText(agentBlock).then(
-      () => {
-        setCopied(true)
-        window.setTimeout(() => { setCopied(false) }, 1200)
-      },
-      () => { /* write denied — the block stays selectable */ },
-    )
-  }
-
-  const emptyCopy = phase === 'loading'
-    ? { text: t('wbLoading'), hint: undefined }
-    : phase === 'error'
-      ? { text: t('wbUnavailable'), hint: t('wbUnavailableHint') }
-      : { text: t('wbEmpty'), hint: t('wbEmptyHint') }
-
-  return (
-    <section className={css.card}>
-      <div className={css.cardHead}>
-        <MicroIcon d="M2 3h12v8H2zM6 13h4M8 11v2" />
-        <span>{t('wbTitle')}</span>
-      </div>
-      {board !== null && sessionBlock !== '' ? (
-        <>
-          <div className={css.wbMetaRow}>
-            <span className={css.wbChip}>{t('wbVersion', { version: board.session.version })}</span>
-            <span className={css.wbChip} title={t('wbSessionTitle')}>{t('wbSession')}</span>
-            {updatedLabel(board.session.updatedAt) !== undefined && (
-              <span className={css.wbMeta} title={t('wbUpdatedTitle', { time: new Date(board.session.updatedAt).toISOString() })}>
-                {t('wbUpdated', { time: updatedLabel(board.session.updatedAt) ?? '' })}
-              </span>
-            )}
-            <span
-              className={css.wbMeta}
-              title={t('wbTokensTitle', { used: agentTokens, total: WHITEBOARD_BUDGET_TOKENS })}
-            >
-              {t('wbTokens', { used: agentTokens, total: WHITEBOARD_BUDGET_TOKENS })}
-            </span>
-            <button
-              type="button"
-              className={css.wbCopyBtn}
-              onClick={copyBlock}
-              title={t('wbCopyTitle')}
-            >
-              <MicroIcon d="M5 5V3h8v8h-2M3 5h8v8H3z" size={9} />
-              {copied ? t('wbCopied') : t('wbCopy')}
-            </button>
-          </div>
-          <pre className={css.wbBlock}>{sessionBlock}</pre>
-          <div className={css.wbEntries}>
-            <div className={css.sectionHead}>
-              <MicroIcon d="M3 4h10M3 8h10M3 12h6" />
-              <span>{t('wbEntries', { count: board.session.entries.length })}</span>
-            </div>
-            {board.session.entries.map(entry => <EntryRow entry={entry} t={t} key={entry.id} />)}
-          </div>
-        </>
-      ) : (
-        <div className={css.empty}>
-          <span>{emptyCopy.text}</span>
-          {emptyCopy.hint !== undefined && <span className={css.emptyHint}>{emptyCopy.hint}</span>}
-        </div>
+      {legacyEntries.length > 0 && (
+        <details className={css.wbShared}>
+          <summary className={css.wbSharedSummary}>
+            <MicroIcon d="M3 3h4l1 2h5v8H3z" size={9} />
+            {t('wbLegacyTitle', { count: legacyEntries.length })}
+          </summary>
+          <div className={css.wbSharedNote}>{t('wbLegacyNote')}</div>
+          {legacyEntries.map(entry => <EntryRow entry={entry} t={t} key={entry.id} />)}
+        </details>
       )}
-      <SharedEntries label={t('wbSharedAll')} entries={sharedGlobal} t={t} />
-      <SharedEntries label={t('wbSharedProject')} entries={sharedProject} t={t} />
     </section>
   )
 }

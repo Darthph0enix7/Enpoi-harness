@@ -381,6 +381,14 @@ export interface BoardTextView {
   readonly text: string
   readonly updatedAt: number
   readonly author?: string
+  /** Estimated tokens of the whole text, when the host answered. */
+  readonly tokens?: number
+  /** Effective budget in tokens, when the host answered. */
+  readonly budget?: number
+  /** Whether the text exceeds the budget (a write must shorten it). */
+  readonly overBudget?: boolean
+  /** True when this read was rendered from the legacy entry store. */
+  readonly migrated?: boolean
 }
 
 /** The `enpoi-orchestration.board` store shape. */
@@ -504,6 +512,8 @@ async function describeOrchestrationFull(): Promise<
 export interface BoardSurface {
   readonly whiteboard: WhiteboardStoreView | null
   readonly board: BoardStoreView | null
+  /** `parameters.context.engine`; undefined when the namespace did not answer. */
+  readonly engine?: 'v2' | 'legacy'
   readonly revision?: number
 }
 
@@ -516,13 +526,72 @@ export async function fetchBoardSurface(): Promise<BoardSurface> {
   try {
     const row = await describeOrchestrationFull()
     if (row === undefined || row.value === undefined) return { whiteboard: null, board: null }
+    const parameters = isRecord(row.value.parameters) ? row.value.parameters : undefined
+    const context = parameters !== undefined && isRecord(parameters.context) ? parameters.context : undefined
+    const engine = context?.engine === 'v2' ? 'v2' as const : context?.engine === 'legacy' ? 'legacy' as const : undefined
     return {
       whiteboard: parseWhiteboardStore(row.value.whiteboard),
       board: parseBoardStore(row.value.board),
+      ...(engine === undefined ? {} : { engine }),
       ...(row.revision === undefined ? {} : { revision: row.revision }),
     }
   } catch {
     return { whiteboard: null, board: null }
+  }
+}
+
+/**
+ * Read the board through the Host Remote so the host's project-key resolution
+ * and first-read legacy migration run (a raw settings read does neither). Never
+ * throws: a missing gateway answers `undefined` and the card falls back to the
+ * settings mirror.
+ * @param sessionId - the session showing the card; the host resolves its root tree.
+ * @returns the host board view, or undefined when the Remote did not answer.
+ */
+export async function fetchBoardRead(sessionId: string): Promise<BoardTextView | undefined> {
+  try {
+    rpcSeq += 1
+    const res = await fetch('/api/enpoiWhiteboard/read', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        method: 'enpoiWhiteboard/read',
+        rpcId: `wt-board-read-${rpcSeq}`,
+        payload: { args: { request: { sessionId } } },
+      }),
+    })
+    if (!res.ok) return undefined
+    const json = await res.json() as {
+      result?: {
+        ok?: boolean
+        value?: {
+          ok?: boolean
+          text?: string
+          version?: number
+          updatedAt?: number
+          author?: string
+          tokens?: number
+          budget?: number
+          overBudget?: boolean
+          migrated?: boolean
+        }
+      }
+    }
+    const value = json.result?.ok === true ? json.result.value : undefined
+    if (value?.ok !== true || typeof value.text !== 'string' || typeof value.version !== 'number') return undefined
+    return {
+      version: value.version,
+      text: value.text,
+      updatedAt: typeof value.updatedAt === 'number' ? value.updatedAt : 0,
+      ...(typeof value.author === 'string' && value.author.length > 0 ? { author: value.author } : {}),
+      ...(typeof value.tokens === 'number' ? { tokens: value.tokens } : {}),
+      ...(typeof value.budget === 'number' ? { budget: value.budget } : {}),
+      ...(typeof value.overBudget === 'boolean' ? { overBudget: value.overBudget } : {}),
+      ...(typeof value.migrated === 'boolean' ? { migrated: value.migrated } : {}),
+    }
+  } catch {
+    return undefined
   }
 }
 
@@ -542,14 +611,14 @@ export type BoardSaveResult = 'ok' | 'conflict' | 'error'
 export async function saveBoardText(rootSessionId: string, text: string, baseVersion: number): Promise<BoardSaveResult> {
   try {
     rpcSeq += 1
-    const res = await fetch('/api/enpoiWhiteboard.write', {
+    const res = await fetch('/api/enpoiWhiteboard/write', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         type: 'client-request',
-        method: 'enpoiWhiteboard.write',
+        method: 'enpoiWhiteboard/write',
         rpcId: `wt-board-save-${rpcSeq}`,
-        payload: { args: { sessionId: rootSessionId, text, baseVersion } },
+        payload: { args: { request: { sessionId: rootSessionId, text, baseVersion } } },
       }),
     })
     if (!res.ok) return 'error'

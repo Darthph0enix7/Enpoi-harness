@@ -69,6 +69,10 @@ export interface BoardReadValue {
     overBudget: boolean;
     /** True when the text was rendered from the legacy entry store. */
     migrated: boolean;
+    /** Epoch ms of the stored board's last write, when known. */
+    updatedAt?: number;
+    /** Author of the stored board's last write, when known. */
+    author?: string;
 }
 /** A version-mismatch result. */
 export interface BoardConflictValue {

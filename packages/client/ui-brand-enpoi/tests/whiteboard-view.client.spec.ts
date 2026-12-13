@@ -77,9 +77,9 @@ describe('client board save path', () => {
     expect(await saveBoardText('root', '# new text', 3)).toBe('ok')
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, { body: string }]
-    expect(url).toBe('/api/enpoiWhiteboard.write')
+    expect(url).toBe('/api/enpoiWhiteboard/write')
     const body = JSON.parse(init.body) as { payload: { args: Record<string, unknown> } }
-    expect(body.payload.args).toEqual({ sessionId: 'root', text: '# new text', baseVersion: 3 })
+    expect(body.payload.args).toEqual({ request: { sessionId: 'root', text: '# new text', baseVersion: 3 } })
   })
 
   it('reports a version conflict from the host write result', async () => {

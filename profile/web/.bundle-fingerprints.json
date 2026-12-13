@@ -39,9 +39,10 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-context-keeper": {
-      "sourceInputs": "7bfd5039406467afc6415875b104accab0c1ec946614752d1fa928eae40d5f9f",
-      "outputSha": "9199555a2c5c77fb91f3b2da8e526460a8dd586e478455dc68a4f1b9440643a0",
-      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
+      "sourceInputs": "0fbfef7519bdd8398d4775ae395bbc55458d50371452ce2c7d47ae40be2270c9",
+      "outputSha": "32359d241c403f5d8074bb7b320d97953aadffb013c9c95a261c0db7e26e13a5",
+      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
+      "compiler": "0.25.12"
     },
     "enpoi-contracts": {
       "sourceInputs": "391eda09a7976a60ac0408982e3479949716080c4f21cd751d117dc2b2e3e4c1",
@@ -189,10 +190,11 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-whiteboard": {
-      "sourceInputs": "10f1cf8e85295d5da35e60716942e40cce8fbc3bc97499f9e7a955974146bdcb",
-      "outputSha": "af4e7b61c22459b74b09abf303f24b3c831cfbf992892e3f8193099dfb2258ab",
+      "sourceInputs": "d596f15eb3808ad1bf3d1e87d2942de9b5d2b42a708b89ad691bf536844a2e2b",
+      "outputSha": "837a83fd7a458a17f443f2df7280ee84bdcf639962e528379ef9732ba7fbbe8d",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "typesSha": "6c3b0886cd002ea5574c9f3a17dfab72a980afd0e5dd291352ed59019dc7eae9"
+      "typesSha": "66636a48844a440260f0b4f5234cfc5b173ad30595c76cc370cf2bab25dbc270",
+      "compiler": "0.25.12"
     },
     "enpoi-worker-app": {
       "sourceInputs": "d383bfaf692b59fbf1db99e8d18ae0a2445367daa763a427f6166814e3cd671e",

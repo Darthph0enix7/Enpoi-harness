@@ -278,12 +278,20 @@ describe('board tools', () => {
     const { ctx, definitions } = makeCtx(settings, { 'sess-root': root })
     applyBoard(ctx as never, {})
     const read = await definitions.get('board_read')!.execute({}, { agent: { session: root } })
-    expect(read).toMatchObject({ ok: true, version: 0, migrated: true })
+    expect(read).toMatchObject({ ok: true, version: 1, migrated: true })
     expect(read.text).toContain('global fact')
     expect(read.text).toContain('project rule')
     expect(read.text).toContain('session task')
     expect(read.text).toContain('## Project notes')
     expect(estimateTokens(String(read.text))).toBeGreaterThan(0)
+    // The migration is durable: the project board text now exists in the store,
+    // so a second read is no longer a legacy render.
+    const boards = (settings.document.board as { boards: Record<string, { text: string; author?: string }> }).boards
+    expect(boards['session-sess-root']?.text).toContain('global fact')
+    expect(boards['session-sess-root']?.author).toBe('migration')
+    const again = await definitions.get('board_read')!.execute({}, { agent: { session: root } })
+    expect(again).toMatchObject({ ok: true, version: 1, migrated: false })
+    expect(again.text).toBe(read.text)
   })
 
   it('emits runtime context only when the board text changes', async () => {
