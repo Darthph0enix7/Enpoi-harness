@@ -83,6 +83,9 @@ importers:
       dsh-enpoi-heavy-providers:
         specifier: workspace:*
         version: link:packages/enpoi-heavy-providers
+      dsh-enpoi-jarvis:
+        specifier: workspace:*
+        version: link:packages/enpoi-jarvis
       dsh-enpoi-living-brief:
         specifier: workspace:*
         version: link:packages/enpoi-living-brief
@@ -224,6 +227,12 @@ importers:
   packages/enpoi-git: {}
 
   packages/enpoi-heavy-providers: {}
+
+  packages/enpoi-jarvis:
+    devDependencies:
+      '@types/node':
+        specifier: ^26.3.0
+        version: 26.3.0
 
   packages/enpoi-jarvis-worker:
     dependencies:

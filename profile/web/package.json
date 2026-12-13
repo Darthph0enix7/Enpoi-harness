@@ -25,6 +25,7 @@
     "dsh-enpoi-fs-ops": "workspace:*",
     "dsh-enpoi-git": "workspace:*",
     "dsh-enpoi-heavy-providers": "workspace:*",
+    "dsh-enpoi-jarvis": "workspace:*",
     "dsh-enpoi-living-brief": "workspace:*",
     "dsh-enpoi-memory": "workspace:*",
     "dsh-enpoi-model-chains": "workspace:*",

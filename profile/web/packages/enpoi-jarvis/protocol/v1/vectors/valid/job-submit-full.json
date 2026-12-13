@@ -1,0 +1,17 @@
+{
+  "type": "job.submit",
+  "protocolVersion": "1",
+  "requestId": "req-1",
+  "jobId": "job-42",
+  "fence": 3,
+  "goal": "Plan and book my week",
+  "context": "Operator is in Aachen; prefers mornings for deep work.",
+  "limits": {
+    "tokens": 50000,
+    "wallMs": 600000,
+    "toolCalls": 40
+  },
+  "route": "opencode-go/deepseek-v4.1-flash",
+  "priority": 10,
+  "sentAt": 1734000000000
+}

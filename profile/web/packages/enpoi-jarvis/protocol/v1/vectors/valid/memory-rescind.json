@@ -1,0 +1,7 @@
+{
+  "type": "memory.rescind",
+  "protocolVersion": "1",
+  "requestId": "req-9",
+  "factId": "fact-abc",
+  "reason": "no longer true"
+}

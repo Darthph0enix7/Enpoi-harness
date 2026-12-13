@@ -1,0 +1,7 @@
+{
+  "type": "memory.confirm",
+  "protocolVersion": "1",
+  "requestId": "req-8",
+  "factId": "fact-abc",
+  "reason": "verified"
+}

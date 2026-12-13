@@ -1,0 +1,8 @@
+{
+  "type": "job.submit",
+  "protocolVersion": "1",
+  "requestId": "req-2",
+  "jobId": "job-43",
+  "fence": 0,
+  "goal": "Check the uni feed"
+}
