@@ -17,9 +17,9 @@ to his existing harness; removing the plugin removes everything it added.
 | MCP `browser` | Browser gateway (`http://127.0.0.1:17746/mcp` by default) |
 | Protocol endpoint | Loopback `POST /v1/rpc` + one WebSocket `/v1/events`, bearer auth, schema-validated, idempotent `requestId`, fences, resumable `seq` with ack |
 | Orchestrator | One long-lived session in the Jarvis workspace; jobs are queued prompts carrying `[JARVIS-JOB <id> <fence>]` |
-| Asks | Approval and question forwarding to the hub; local Web/TUI answers still win |
-| Budgets | Per-job tokens/wall time/tool calls, deny-only, `job.result status=budget` |
-| Memory | A separate Jarvis SQLite store (`$DSH_HOME/jarvis/memory.db`); hub facts carry trust `jarvis-hub`; rescinded facts never return |
+| Asks | Approval and question forwarding through the W66 `ctx.approvals.registerDecider` seam; local Web/TUI answers still win and close the hub ask |
+| Budgets | Per-job tokens/wall time/tool calls, deny-only, `job.result status=budget`; the harness budget seam attaches when the job prompt is published (the session is live by then) |
+| Memory | A separate Jarvis SQLite store (`$DSH_HOME/jarvis/memory.db`); hub facts carry trust `jarvis-hub`; a rescind by id or content hash tombstones every row with that content, so re-added duplicates are absorbed |
 
 Removal disposes every registration. The memory store is kept unless
 `memory.keepOnRemove` is false (the headless equivalent of the keep/delete
@@ -76,9 +76,16 @@ seam is absent (older 2.43 compositions):
 - `ctx.sessionBudgets.attach` — the hard token/tool-call/wall budget on the
   orchestrator tree; the plugin's own counters remain the fallback and the
   `budget` terminal.
+- `ctx.approvals.registerDecider` — scoped approval/question forwarding; the
+  seam starts the local chain first, so a Web/TUI answer still wins and the
+  hub receives `ask.closed`.
 - `ctx.contextScopes.register` — Context v2 for Jarvis sessions (D14).
 - `ctx.hostStatus.register` — a `Jarvis worker` row in `hostStatus`/`dsh doctor`.
 
-Still not a first-class seam: a global sub-agent concurrency cap
-(`limits.maxConcurrentSubagents` is enforced by the harness's own limit today)
-and a per-job route override beyond the orchestrator route.
+Per-job routes: `hubRouteOverride` and `allowedRoutes` are enforced when a job
+carries a route (an empty `allowedRoutes` means any route the harness catalog
+resolves). Per-role child routes still have no plugin seam: the harness reads
+them from `enpoi-orchestration.personas.<role>` (Fleet Routing), so set them
+there; `subagents.roles` is documented as advisory until that seam exists. A
+global sub-agent concurrency cap is likewise still enforced by the harness's own
+limit.

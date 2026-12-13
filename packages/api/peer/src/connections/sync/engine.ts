@@ -405,10 +405,29 @@ export class ConnectionsSyncEngine {
       (message) => { this.logSink?.('warn', message) },
       (category, value) => normalizeValue(category, value, { resolveChain: this.resolveChain }),
     )
+    // Migrate before any reader or writer touches the document: a settings
+    // event can transact before start(), and the normalized load would
+    // otherwise rewrite the legacy shape without its backup.
+    try {
+      if (this.state.migrateLegacy()) {
+        this.logSink?.('info', 'connections sync: migrated sync-state settings to the W70 leaf-merge format')
+      }
+    } catch (error) {
+      this.logSink?.('warn', `connections sync: sync-state migration skipped (${String(error)})`)
+    }
   }
 
   /** Start periodic pull/push and the initial sync. Safe to call once. */
   start(): void {
+    // Upgrade the persisted document before the first read/push, with a
+    // backup. Idempotent; autoStart=false still migrates (tests/CLI callers).
+    try {
+      if (this.state.migrateLegacy()) {
+        this.logSink?.('info', 'connections sync: migrated sync-state settings to the W70 leaf-merge format')
+      }
+    } catch (error) {
+      this.logSink?.('warn', `connections sync: sync-state migration skipped (${String(error)})`)
+    }
     if (this.timer !== undefined || this.deps.autoStart === false) return
     this.timer = setInterval(() => { void this.syncAll() }, this.pullMs)
     this.timer.unref?.()

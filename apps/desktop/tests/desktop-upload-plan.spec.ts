@@ -148,7 +148,7 @@ describe('desktop upload plan', () => {
       }
     }
     await expect(`${JSON.stringify(published, null, 2)}\n`).toMatchFileSnapshot('./expected/latest-installer-uploads.json')
-  })
+  }, 30_000)
 
   it('allows an explicitly selected production prerelease at the fixed installer URL', async () => {
     const paths = await fixture('win-x64', '1.2.3-alpha.4', 'production')
@@ -355,5 +355,5 @@ describe('desktop upload plan', () => {
       }],
     })}\n`)
     await expect(createDesktopUploadPlan('mac-arm64', paths)).rejects.toThrow(/mac-arm64\.zip/u)
-  })
+  }, 30_000)
 })

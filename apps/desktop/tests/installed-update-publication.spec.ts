@@ -103,7 +103,7 @@ describe('qualification publication sequencing', () => {
       expect(publication.binaryUploadReceipt.sha512).toBeTypeOf('string')
       expect(await readdir(join(manifest, '..'))).not.toContain('publication.lock')
     })
-  })
+  }, 30_000)
 
   it('rechecks matching immutable objects on a separately requested upload without rewriting them', async () => {
     await fixture(async ({ manifest, versions, receipts, store }) => {
@@ -111,7 +111,7 @@ describe('qualification publication sequencing', () => {
       await executeInstalledUpdatePublication(manifest, versions[0], receipts[0]!, 'upload-binaries', store)
       expect(store.writes).toHaveLength(2)
     })
-  })
+  }, 30_000)
 
   it.each(['failed', 'wrong-version', 'different-plan'])('refuses a %s upload receipt without reading binaries', async (failure) => {
     await fixture(async ({ manifest, versions, receipts, store }) => {

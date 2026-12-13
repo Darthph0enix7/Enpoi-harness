@@ -17,6 +17,7 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { WorkerCore } from './core.ts'
+import { makeJarvisDecider } from './decider.ts'
 import { ProtocolEndpoint } from './endpoint.ts'
 import { JarvisMemory } from './memory.ts'
 import { DEFAULT_JARVIS_PROMPT } from './prompt.ts'
@@ -203,12 +204,22 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     subagentsRoute: config.subagents.route,
   })
   let core: WorkerCore | undefined
+  // The W66 decider seam starts the local chain first and races it; when it is
+  // mounted the executor must not also forward approvals/questions from raw
+  // events (that would open one hub ask twice).
+  const approvalSeam = ctx.get('approvals') as {
+    registerDecider?: (decider: ReturnType<typeof makeJarvisDecider>) => () => void
+  } | undefined
+  const useDecider = approvalSeam?.registerDecider !== undefined
   const executor = new SessionExecutor(ctx, {
     cwd: workdir,
     presetId: PRESET_ID,
     route: () => settings().orchestratorRoute,
     stateOf: jobId => state.job(jobId),
     limitsFor: job => effectiveLimits(job, settings()),
+    forwardAsks: !useDecider,
+    allowedRoutes: config.allowedRoutes,
+    hubRouteOverride: config.hubRouteOverride,
     log: message => { ctx.logger?.info(message) },
   })
   core = new WorkerCore({
@@ -216,6 +227,17 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   })
   executor.bind(core.hooks)
   await core.start()
+
+  // ── asks through the W66 decider seam ────────────────────────────────────
+  let disposeDecider: (() => void) | undefined
+  if (useDecider && core !== undefined) {
+    disposeDecider = approvalSeam?.registerDecider?.(makeJarvisDecider({
+      executor,
+      core,
+      workdir,
+      timeoutMs: config.asks.timeoutMs,
+    }))
+  }
 
   // ── preset ───────────────────────────────────────────────────────────────
   const presets = ctx.get('agentPresets') as { register?: (definition: unknown) => Promise<() => Promise<void>> } | undefined
@@ -311,6 +333,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       await endpoint.close()
       await core?.shutdown()
       await executor.dispose()
+      disposeDecider?.()
       await disposeRoles()
       await disposePreset?.()
       disposeHeaders?.()

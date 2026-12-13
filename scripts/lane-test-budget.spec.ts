@@ -97,18 +97,18 @@ describe('lane test budget', () => {
     expect(status).toBe(1)
   })
 
-  it('keeps Vitest defaults when the budget is unset', { timeout: 90_000 }, () => {
+  it('uses the 30 s lane default when the budget is unset', { timeout: 90_000 }, () => {
     const { status, output } = runFixture(undefined)
 
-    // 600 ms waits pass under the 5000 ms per-test and 10 000 ms hook defaults;
-    // the poll case ends at the 1000 ms default and can only take longer
-    // under load, never less.
+    // 600 ms waits pass under the 30 s lane default; the poll target needs
+    // ~100 s, so the 30 s expect.poll budget ends it. The fixture's own test
+    // timeout sits above that budget so the poll, not a test timeout, ends it.
     expect(fixtureSummaries(output)).toEqual([[3, 1], [3, 1]])
     expect(output.match(/Matcher did not succeed in time\./g)).toHaveLength(2)
     expect(output).not.toMatch(/Test timed out in|Hook timed out in/)
     const pollDurations = [...output.matchAll(/× expect\.poll budget (\d+)ms/g)].map(([, ms]) => Number(ms))
     expect(pollDurations).toHaveLength(2)
-    for (const ms of pollDurations) expect(ms).toBeGreaterThanOrEqual(1000)
+    for (const ms of pollDurations) expect(ms).toBeGreaterThanOrEqual(30_000)
     expect(status).toBe(1)
   })
 

@@ -17,7 +17,7 @@
  * @module @deepseek-ai/dsh-api-peer/connections/sync/state
  */
 
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { FileLockError, withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import type {
@@ -77,7 +77,7 @@ function normalizeModes(value: unknown): Record<SyncCategoryId, SyncPairState['m
   return modes
 }
 
-function normalizeItem(meta: unknown, legacy: boolean): SyncItemMeta | undefined {
+function normalizeItem(meta: unknown, legacy: boolean, settings = false): SyncItemMeta | undefined {
   if (meta === null || typeof meta !== 'object') return undefined
   const record = meta as Record<string, unknown>
   if (typeof record.hash !== 'string' || record.vector === null || typeof record.vector !== 'object') return undefined
@@ -104,6 +104,13 @@ function normalizeItem(meta: unknown, legacy: boolean): SyncItemMeta | undefined
     item.baseHash = item.hash
     item.baseVector = item.vector
     item.legacyBaseline = true
+  }
+  if (settings && item.peerHash === undefined) {
+    // W70's unchanged-republish guard needs the last content the peer
+    // published. A legacy settings item never recorded it; the synthesized
+    // base (or the last agreed hash) is the best truthful answer available.
+    const inherited = item.baseHash ?? item.hash
+    if (typeof inherited === 'string') item.peerHash = inherited
   }
   return item
 }
@@ -181,7 +188,7 @@ function normalizePair(value: unknown, legacy: boolean, normalize: StateNormaliz
   const items: Record<string, SyncItemMeta> = {}
   if (record.items !== null && typeof record.items === 'object' && !Array.isArray(record.items)) {
     for (const [key, entry] of Object.entries(record.items as Record<string, unknown>)) {
-      const normalized = normalizeItem(entry, legacy)
+      const normalized = normalizeItem(entry, legacy, key.startsWith('settings:'))
       if (normalized !== undefined) items[key] = normalized
     }
   }
@@ -464,6 +471,56 @@ export class SyncStateStore {
     this.deviceId = deviceId
     this.onMalformed = onMalformed
     this.normalizeValue = normalizeValue
+  }
+
+  /**
+   * Upgrade a legacy document on disk to the current W70 settings shape
+   * (document version 2 plus a peerHash on every settings item), backing up the
+   * original bytes first. Idempotent: a document already in the current shape
+   * is left untouched. A malformed document is left for {@link load}'s normal
+   * warning path instead of being overwritten with an empty one.
+   * @returns whether a migration write happened.
+   */
+  migrateLegacy(): boolean {
+    if (!existsSync(this.path)) return false
+    let raw: string
+    try {
+      raw = readFileSync(this.path, 'utf8')
+    } catch {
+      return false
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return false
+    }
+    const record = parsed !== null && typeof parsed === 'object' ? parsed as Record<string, unknown> : undefined
+    let needs = record === undefined || record.version !== 2
+    if (!needs && record !== undefined) {
+      const pairs = record.pairs
+      if (pairs !== null && typeof pairs === 'object' && !Array.isArray(pairs)) {
+        for (const pair of Object.values(pairs as Record<string, unknown>)) {
+          const items = (pair as { items?: unknown } | null)?.items
+          if (items === null || typeof items !== 'object' || Array.isArray(items)) continue
+          for (const [key, meta] of Object.entries(items as Record<string, unknown>)) {
+            if (!key.startsWith('settings:')) continue
+            if ((meta as { peerHash?: unknown } | null)?.peerHash === undefined) { needs = true; break }
+          }
+          if (needs) break
+        }
+      }
+    }
+    if (!needs) return false
+    const document = normalize(parsed, this.deviceId(), this.normalizeValue)
+    const dir = dirname(this.path)
+    mkdirSync(join(dir, 'backups'), { recursive: true, mode: 0o700 })
+    const stamp = new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-')
+    copyFileSync(this.path, join(dir, 'backups', `sync-state.pre-w70-${stamp}.json`))
+    const temp = `${this.path}.migrate.tmp`
+    writeFileSync(temp, `${JSON.stringify(document)}\n`, { mode: 0o600 })
+    renameSync(temp, this.path)
+    return true
   }
 
   /** Read the current document, creating the default in memory when absent. */

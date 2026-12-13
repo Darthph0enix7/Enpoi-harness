@@ -274,7 +274,9 @@ describe('enpoi-job-guard thorough branch coverage', () => {
     const { ctx, bindings } = await createCtx({ allowedTools: ['tool_a'] })
     const id = SessionId('late-dispatch')
     const session = ctx.sessions.create(id)
-    const valid = binding(id, { limits: { maxWallMs: 600 } })
+    // A generous wall budget: this case exercises the authority recheck, and
+    // a short deadline under parallel test load can fire first (JOB_TIMEOUT).
+    const valid = binding(id, { limits: { maxWallMs: 60_000 } })
     let bodyRuns = 0
     ctx.tools.register({
       name: 'tool_a', description: 'test', parameters: { type: 'object' },
@@ -297,7 +299,7 @@ describe('enpoi-job-guard thorough branch coverage', () => {
       expect(result.error?.info?.code).toBe('JOB_TOOL_REFUSED')
     }
     expect(bodyRuns).toBe(0)
-    bindings.set(id, { ...valid, createdAt: Date.now() })
+    bindings.set(id, { ...valid, createdAt: Date.now(), limits: { maxWallMs: 1500 } })
     const result = await executeTool(ctx, { name: 'tool_a', arguments: {}, callId: ToolCallId('wall-limited'),
       signal: new AbortController().signal, agent: { id, session } as never })
     expect(result.isError).toBe(true)

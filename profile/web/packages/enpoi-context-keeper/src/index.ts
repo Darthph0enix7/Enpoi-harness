@@ -63,8 +63,8 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 import { deadline } from '@deepseek-ai/dsh-timeout'
-import { appendFileSync, mkdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { openMemoryDb } from 'dsh-enpoi-memory'
 import { makePipeline } from 'dsh-enpoi-memory'
 import { readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
@@ -515,6 +515,21 @@ export function keeperOrphanMigration(document: Record<string, unknown> | undefi
   return ops
 }
 
+/** Copy the profile patch before a boot migration write (idempotent per boot). */
+let backedUpThisBoot = false
+function backupBeforeMigration(): void {
+  if (backedUpThisBoot) return
+  const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+  const file = join(home, 'profiles', 'web', 'cordis.patch.yml')
+  if (!existsSync(file)) return
+  const stamp = new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-')
+  const dir = join(home, 'backups', 'upgrade-migrations', stamp)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const target = join(dir, 'cordis.patch.yml')
+  if (!existsSync(target)) copyFileSync(file, target)
+  backedUpThisBoot = true
+}
+
 /**
  * Apply {@link keeperOrphanMigration} once against the live settings service.
  * Fail-open: a missing service, a read fault, or a refused write leaves the
@@ -530,6 +545,7 @@ export async function migrateKeeperOrphan(ctx: Context): Promise<void> {
   try {
     const ops = keeperOrphanMigration(readOrchestrationDocument(settings))
     if (ops.length === 0) return
+    backupBeforeMigration()
     await settings.mutate('enpoi-orchestration', ops)
     diag(`keeper-orphan: migrated personas.keeper → parameters.context.keeper.chain (${String(ops.length)} op(s))`)
   } catch (error) {

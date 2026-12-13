@@ -16,7 +16,7 @@ without a plugin release.
 | `browser.url` | url | `http://127.0.0.1:17746/mcp` | Browser gateway MCP endpoint |
 | `orchestrator.route` | route | `opencode-go/deepseek-v4.1-flash` | Orchestrator route, or `default` to follow the harness |
 | `subagents.route` | route | `inherit` | Sub-agent route, or `inherit` |
-| `subagents.roles.<role>` | route | inherit | Per-role override (enforced when the W66 route seam is present) |
+| `subagents.roles.<role>` | route | inherit | Advisory per-role override; write `enpoi-orchestration.personas.<role>` until a role-route seam exists |
 | `hubRouteOverride` | bool | `true` | Let the hub request a route per job within `allowedRoutes` |
 | `allowedRoutes` | list | empty | Routes the hub may request; empty means every harness-visible route |
 | `prompt` | text | shipped prompt | `jarvis` preset prompt; editable and resettable by restoring the shipped text |

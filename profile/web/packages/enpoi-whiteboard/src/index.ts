@@ -24,7 +24,9 @@
  * @module dsh-enpoi-whiteboard
  */
 
-import { realpathSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import type { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
@@ -1311,6 +1313,81 @@ async function boardWriteForSession(
   return committed.value
 }
 
+/** Filesystem-backed session listing slice the boot migration needs. */
+interface PersistenceListLike {
+  list?: () => Promise<readonly { header: HeaderLike }[]>
+}
+
+/** Real profile settings file, when the install laid one down. */
+function settingsFilePath(): string {
+  const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+  return join(home, 'profiles', 'web', 'cordis.patch.yml')
+}
+
+/** Copy the live profile patch before the first boot migration write. */
+function backupSettingsFile(): void {
+  const file = settingsFilePath()
+  if (!existsSync(file)) return
+  const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+  const stamp = new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-')
+  const dir = join(home, 'backups', 'upgrade-migrations', stamp)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const target = join(dir, 'cordis.patch.yml')
+  if (!existsSync(target)) copyFileSync(file, target)
+}
+
+/**
+ * Boot migration: persist the legacy per-scope board of every root session as
+ * the project Markdown board (the same lossless render the first read does),
+ * so an upgraded install has the board before any session is opened. Backs up
+ * the settings document first. Idempotent: a project whose board already
+ * exists is skipped by `persistMigratedBoard`, and failures are contained.
+ * @param ctx - owning Host Context with settings and persistence services.
+ */
+async function migrateBoardsOnBoot(ctx: Context): Promise<void> {
+  const persistence = ctx.get('sessionPersistence') as PersistenceListLike | undefined
+  if (persistence?.list === undefined || ctx.get('settings') === undefined) return
+  let snapshots: readonly { header: HeaderLike }[]
+  try {
+    snapshots = await persistence.list()
+  } catch (error) {
+    ctx.logger?.warn?.(`enpoi-whiteboard: boot board migration could not list sessions: ${String(error)}`)
+    return
+  }
+  let backedUp = false
+  let migrated = 0
+  for (const snapshot of snapshots) {
+    const header = snapshot.header
+    const id = typeof header?.id === 'string' ? header.id : ''
+    if (id === '' || typeof header?.parentSession === 'string' && header.parentSession.length > 0) continue
+    const cwd = typeof header?.cwd === 'string' ? header.cwd : ''
+    const project = projectIdentity(ctx, cwd, id)
+    const identity: RootIdentity = {
+      rootId: id,
+      rootCwd: cwd,
+      projectId: project.projectId,
+      projectPath: project.projectPath,
+      currentId: id,
+      currentHeader: header,
+      isChild: false,
+      author: `root:${id}`,
+    }
+    try {
+      const value = boardReadValue(ctx, identity)
+      if (!value.migrated || value.text.trim().length === 0) continue
+      if (!backedUp) {
+        backupSettingsFile()
+        backedUp = true
+      }
+      const persisted = await persistMigratedBoard(ctx, identity, value)
+      if (persisted.version > value.version) migrated += 1
+    } catch (error) {
+      ctx.logger?.warn?.(`enpoi-whiteboard: boot board migration failed for ${id}: ${String(error)}`)
+    }
+  }
+  if (migrated > 0) ctx.logger?.info?.(`enpoi-whiteboard: migrated ${String(migrated)} legacy board(s) on boot`)
+}
+
 export function apply(ctx: Context, config: Config = {}): void {
   const override = value(config.budgetTokens)
   const resolved: ResolvedConfig = {
@@ -1321,6 +1398,16 @@ export function apply(ctx: Context, config: Config = {}): void {
   registerTools(ctx, resolved)
   installInjection(ctx)
   installBriefing(ctx)
+  // Upgrade migration: persist legacy boards shortly after boot, once the
+  // settings and persistence services are composed. Deferred so it never
+  // competes with the first client connection; disposal clears the timer.
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['settings', 'sessionPersistence'], (scope) => {
+      const timer = setTimeout(() => { void migrateBoardsOnBoot(scope) }, 10_000)
+      timer.unref?.()
+      scope.effect(() => () => { clearTimeout(timer) }, 'enpoi-whiteboard: boot board migration')
+    })
+  }
   // Host-plane Remote mirror of the read tool for outside owner clients.
   if (ctx.get('typert') !== undefined) {
     void import('./remote.js').then((remote) => {

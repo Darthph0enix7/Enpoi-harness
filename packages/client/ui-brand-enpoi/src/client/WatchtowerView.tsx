@@ -15,6 +15,7 @@ import type { BrandT } from './locales.ts'
 import { WhiteboardCard, type WhiteboardPhase } from './WhiteboardCard.tsx'
 import { DebugCard, type AnswerableInteraction, type DebugState } from './DebugCard.tsx'
 import { fetchKeeperProjection, type KeeperBlockView } from './keeper-view.ts'
+import { requestSessionHalt } from './session-halt.ts'
 import {
   buildDebugReportMarkdown,
   debugError,
@@ -518,11 +519,7 @@ export function WatchtowerView({
   const handleHalt = () => {
     const target = sessionId ?? session?.sessionId ?? session?.id
     if (target === undefined) return
-    void fetch('/api/session.cancel', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'client-request', method: 'session.cancel', rpcId: 'wt-halt', payload: { sessionId: target } }),
-    }).catch(() => {})
+    void requestSessionHalt(target)
   }
 
   const freshness = livingBrief?.freshness

@@ -90,7 +90,7 @@ async function harness() {
     const index = requests.length
     streamGates.push(barrier.promise)
     const agent = await start()
-    await vi.waitFor(() => { expect(requests).toHaveLength(index + 1) })
+    await vi.waitFor(() => { expect(requests).toHaveLength(index + 1) }, { timeout: 10_000 })
     const request = requests[index]
     if (request === undefined) throw new Error('missing model request')
     return { agent, request, finish: () => { barrier.resolve(undefined) } }
@@ -131,7 +131,7 @@ describe('Session cancel with live continuable descendants', () => {
     await vi.waitFor(() => {
       expect(child.request.signal?.aborted).toBe(true)
       expect(grandchild.request.signal?.aborted).toBe(true)
-    })
+    }, { timeout: 10_000 })
     expect(interrupt).toHaveBeenCalledTimes(2)
     expect(foreign.request.signal?.aborted).toBe(false)
     child.finish()
@@ -164,7 +164,7 @@ describe('Session cancel with live continuable descendants', () => {
     }
     releaseFlush.resolve(undefined)
 
-    await vi.waitFor(() => { expect(parent.inbox.nextTurn).toHaveLength(1) })
+    await vi.waitFor(() => { expect(parent.inbox.nextTurn).toHaveLength(1) }, { timeout: 10_000 })
     expect(parent.inbox.nextTurn[0]?.source.kind).toBe('subagent-settled')
     expect(settlements(parent)).toHaveLength(0)
     expect(parent.status).toBe('idle')
@@ -177,13 +177,13 @@ describe('Session cancel with live continuable descendants', () => {
     expect(settlements(parent)).toHaveLength(1)
     expect(requests).toHaveLength(3)
 
-    await vi.waitFor(() => { expect(ctx.agents.get(child.agent.id)).toBeUndefined() })
+    await vi.waitFor(() => { expect(ctx.agents.get(child.agent.id)).toBeUndefined() }, { timeout: 10_000 })
     const interrupt = vi.spyOn(ctx.subagents, 'interrupt')
     expect(controller.cancel({ sessionId: parent.id, intent: 'stop-all' })).toEqual({ accepted: true })
     const nextChild = await childTurn()
     expect(interrupt).not.toHaveBeenCalled()
     nextChild.finish()
-    await vi.waitFor(() => { expect(settlements(parent)).toHaveLength(2) })
+    await vi.waitFor(() => { expect(settlements(parent)).toHaveLength(2) }, { timeout: 10_000 })
   })
 
   it('leaves the child running on an idle detach and lets its settlement wake the parent', async () => {
@@ -192,7 +192,7 @@ describe('Session cancel with live continuable descendants', () => {
     expect(controller.cancel({ sessionId: parent.id, intent: 'detach' })).toEqual({ accepted: true })
     expect(child.request.signal?.aborted).toBe(false)
     child.finish()
-    await vi.waitFor(() => { expect(requests).toHaveLength(2) })
+    await vi.waitFor(() => { expect(requests).toHaveLength(2) }, { timeout: 10_000 })
     await parent.whenIdle()
     expect(settlements(parent)).toHaveLength(1)
     expect(parent.inbox.nextTurn).toEqual([])
@@ -206,10 +206,10 @@ describe('Session cancel with live continuable descendants', () => {
     // must open at admission, because this root's turn/end is still pending.
     expect(controller.cancel({ sessionId: parent.id, intent: 'stop-all' })).toEqual({ accepted: true })
     child.finish()
-    await vi.waitFor(() => { expect(child.agent.session.snapshotEvents().some(event => event.type === 'turn/end')).toBe(true) })
+    await vi.waitFor(() => { expect(child.agent.session.snapshotEvents().some(event => event.type === 'turn/end')).toBe(true) }, { timeout: 10_000 })
     // The child settlement lands BEFORE the parent turn ends; it must be parked
     // (durable next-turn) instead of steered into the stopped turn.
-    await vi.waitFor(() => { expect(parent.inbox.nextTurn).toHaveLength(1) })
+    await vi.waitFor(() => { expect(parent.inbox.nextTurn).toHaveLength(1) }, { timeout: 10_000 })
     expect(parent.inbox.nextTurn[0]?.source.kind).toBe('subagent-settled')
     expect(parent.inbox.nextStep).toEqual([])
     expect(requests).toHaveLength(2)
@@ -231,11 +231,11 @@ describe('Session cancel with live continuable descendants', () => {
     expect(childCancel).not.toHaveBeenCalled()
     busy.finish()
     await parent.whenIdle()
-    await vi.waitFor(() => { expect(child.request.signal?.aborted).toBe(true) })
+    await vi.waitFor(() => { expect(child.request.signal?.aborted).toBe(true) }, { timeout: 10_000 })
     expect(childCancel).toHaveBeenCalledExactlyOnceWith({ kind: 'parent' }, { keepInbox: true })
     expect(turnEnds(parent)).toEqual([{ kind: 'aborted', reason: { kind: 'user', intent: 'stop-all' } }])
     child.finish()
-    await vi.waitFor(() => { expect(parent.inbox.nextTurn).toHaveLength(1) })
+    await vi.waitFor(() => { expect(parent.inbox.nextTurn).toHaveLength(1) }, { timeout: 10_000 })
     expect(turnEnds(child.agent)).toEqual([{ kind: 'aborted', reason: { kind: 'parent' } }])
     expect(settlements(parent)).toHaveLength(0)
   })

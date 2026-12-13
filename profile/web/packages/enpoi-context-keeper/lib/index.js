@@ -53,8 +53,8 @@ var __callDispose = (stack, error, hasError) => {
 import { SessionLogOffset as SessionLogOffset2 } from "@deepseek-ai/dsh-session";
 import { BlockAssembler, createUserMessage, isContextWindowExceededError } from "@deepseek-ai/dsh-llm";
 import { deadline } from "@deepseek-ai/dsh-timeout";
-import { appendFileSync, mkdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { openMemoryDb } from "dsh-enpoi-memory";
 import { makePipeline } from "dsh-enpoi-memory";
 import { readOrchestrationDocument } from "dsh-enpoi-contracts";
@@ -4912,12 +4912,26 @@ function keeperOrphanMigration(document) {
   ops.push({ op: "set", path: ["personas", "keeper"], value: null });
   return ops;
 }
+var backedUpThisBoot = false;
+function backupBeforeMigration() {
+  if (backedUpThisBoot) return;
+  const home = process.env.DSH_HOME ?? join(homedir(), ".dsh");
+  const file = join(home, "profiles", "web", "cordis.patch.yml");
+  if (!existsSync(file)) return;
+  const stamp = (/* @__PURE__ */ new Date()).toISOString().replaceAll(":", "-").replaceAll(".", "-");
+  const dir = join(home, "backups", "upgrade-migrations", stamp);
+  mkdirSync(dir, { recursive: true, mode: 448 });
+  const target = join(dir, "cordis.patch.yml");
+  if (!existsSync(target)) copyFileSync(file, target);
+  backedUpThisBoot = true;
+}
 async function migrateKeeperOrphan(ctx) {
   const settings = ctx.get("settings");
   if (settings?.mutate === void 0) return;
   try {
     const ops = keeperOrphanMigration(readOrchestrationDocument(settings));
     if (ops.length === 0) return;
+    backupBeforeMigration();
     await settings.mutate("enpoi-orchestration", ops);
     diag(`keeper-orphan: migrated personas.keeper \u2192 parameters.context.keeper.chain (${String(ops.length)} op(s))`);
   } catch (error) {

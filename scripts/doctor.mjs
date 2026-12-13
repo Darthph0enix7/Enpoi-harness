@@ -856,6 +856,48 @@ async function main() {
     }
   })
 
+  // ── Config syntax ─────────────────────────────────────────────────────────
+  const patchCandidates = [
+    join(home, 'cordis.patch.yml'),
+    join(home, 'profiles', options.profile, 'cordis.patch.yml'),
+  ]
+  await guard('Host & Environment', 'cordis.patch.yml', async () => {
+    const files = [...new Set(patchCandidates)].filter(path => existsSync(path))
+    if (files.length === 0) {
+      add('Host & Environment', 'cordis.patch.yml', 'info', 'no cordis.patch.yml under the checked profile home')
+      return
+    }
+    let yaml
+    try {
+      yaml = await import('js-yaml')
+    } catch (error) {
+      add('Host & Environment', 'cordis.patch.yml', 'info', `js-yaml is unavailable (${oneLine(error?.message ?? error)}); YAML parse check skipped`)
+      return
+    }
+    const schema = yaml.JSON_SCHEMA.extend(new yaml.Type('tag:yaml.org,2002:js', {
+      kind: 'scalar',
+      construct: value => String(value),
+      represent: value => String(value ?? ''),
+    }))
+    let failed = 0
+    for (const file of files) {
+      try {
+        const text = readText(file)
+        if (text === null) { failed += 1; add('Host & Environment', 'cordis.patch.yml', 'error', `${file} is unreadable`); continue }
+        yaml.load(text, { schema, filename: file })
+        add('Host & Environment', 'cordis.patch.yml', 'ok', `${file} parses`)
+      } catch (error) {
+        failed += 1
+        const mark = error?.mark
+        const where = mark === undefined ? '' : ` at line ${mark.line + 1}, column ${mark.column + 1}`
+        add('Host & Environment', 'cordis.patch.yml', 'error', `${file} is not valid YAML${where}: ${oneLine(error?.reason ?? error?.message ?? error)}`, {
+          suggestion: 'fix the YAML syntax; the profile will not boot with a broken cordis.patch.yml',
+        })
+      }
+    }
+    data.configYaml = { files, failed }
+  })
+
   // ── Providers & Keys ──────────────────────────────────────────────────────
   const settingsCandidates = [join(home, 'settings.yaml'), join(home, 'profiles', options.profile, 'settings.yaml')]
   const settingsPath = settingsCandidates.find(path => existsSync(path)) ?? null
@@ -1279,6 +1321,7 @@ async function main() {
     sessions: data.sessions ?? null,
     sessionIndex: data.sessionIndex ?? null,
     hostStatus: data.hostStatus ?? null,
+    configYaml: data.configYaml ?? null,
     summary,
   }
 

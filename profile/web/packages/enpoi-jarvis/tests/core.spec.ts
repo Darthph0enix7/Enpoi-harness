@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { WorkerCore, requestHash } from '../src/core.ts'
-import { JarvisMemory } from '../src/memory.ts'
+import { factContentHash, JarvisMemory } from '../src/memory.ts'
 import type { PluginEvent } from '../src/protocol/types.ts'
 import { StateStore } from '../src/state.ts'
 import { FakeExecutor } from './fake-executor.ts'
@@ -164,6 +164,25 @@ it('adds, confirms and rescinds memory without ever returning a rescinded fact',
   const again = await core.handle({ type: 'memory.add', protocolVersion: '1', requestId: 'm4', fact: 'Prefers morning deep work.', category: 'RULES' }) as { factId: string; duplicate: boolean }
   expect(again.duplicate).toBe(false)
   expect(again.factId).not.toBe(added.factId)
+  await core.shutdown()
+})
+
+it('absorbs a rescind by content hash and tombstones a re-added duplicate', async () => {
+  const { core, memory } = makeCore()
+  await core.start()
+  const added = await core.handle({ type: 'memory.add', protocolVersion: '1', requestId: 'h1', fact: 'Prefers morning deep work.', category: 'RULES' }) as { factId: string }
+  const hash = factContentHash('Prefers morning deep work.', 'RULES')
+  expect(added.factId.startsWith(`fact-${hash.slice(0, 12)}`)).toBe(true)
+  // A bare content hash resolves to the stored fact.
+  const byHash = await core.handle({ type: 'memory.rescind', protocolVersion: '1', requestId: 'h2', factId: hash.slice(0, 12), reason: 'changed' })
+  expect(byHash).toMatchObject({ accepted: true })
+  expect(memory.search('morning')).toHaveLength(0)
+  // Re-adding gets a fresh id; rescinding the old id absorbs the duplicate.
+  const again = await core.handle({ type: 'memory.add', protocolVersion: '1', requestId: 'h3', fact: 'Prefers morning deep work.', category: 'RULES' }) as { factId: string }
+  expect(again.factId).not.toBe(added.factId)
+  expect(memory.search('morning')).toHaveLength(1)
+  await core.handle({ type: 'memory.rescind', protocolVersion: '1', requestId: 'h4', factId: added.factId, reason: 'still not true' })
+  expect(memory.search('morning')).toHaveLength(0)
   await core.shutdown()
 })
 

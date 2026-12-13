@@ -102,11 +102,11 @@ describe('free-form board model', () => {
   })
 
   it('scales the budget by soft limit and clamps it', () => {
-    const settings = boardBudgetSettings({ context: { board: { ratio: 0.01, min: 600, max: 3000 } } })
-    expect(resolveBoardBudgetTokens(100_000, settings)).toBe(1000)
-    expect(resolveBoardBudgetTokens(10_000, settings)).toBe(600)
+    const settings = boardBudgetSettings({ context: { board: { ratio: 0.01, min: 2000, max: 3000 } } })
+    expect(resolveBoardBudgetTokens(100_000, settings)).toBe(2000)
+    expect(resolveBoardBudgetTokens(10_000, settings)).toBe(2000)
     expect(resolveBoardBudgetTokens(1_000_000, settings)).toBe(3000)
-    expect(boardBudgetSettings(undefined)).toMatchObject({ ratio: 0.01, min: 600, max: 3000, subagentsWrite: false })
+    expect(boardBudgetSettings(undefined)).toMatchObject({ ratio: 0.01, min: 2000, max: 3000, subagentsWrite: false })
   })
 
   it('renders an injection block only for non-empty text', () => {

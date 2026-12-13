@@ -17,6 +17,10 @@ import { randomUUID } from 'node:crypto'
 interface AgentLike {
   readonly id?: string
   readonly session: { readonly id: string }
+  readonly inbox?: {
+    readonly nextTurn: readonly { readonly id: string; readonly source?: { readonly rpcId?: string } }[]
+    readonly nextStep: readonly { readonly id: string; readonly source?: { readonly rpcId?: string } }[]
+  }
 }
 
 interface SessionControllerLike {
@@ -27,6 +31,11 @@ interface SessionControllerLike {
   }, signal: AbortSignal): Promise<{ accepted: true }>
   cancel(request: { sessionId: string; intent?: 'detach' | 'stop-all' }): { accepted: true }
   selectModel?(request: { sessionId: string; provider: string; model: string; persistDefault: boolean }): Promise<unknown>
+  updateQueue?(request: {
+    sessionId: string
+    itemId: string
+    action: { kind: 'remove' }
+  }): Promise<{ accepted: true }>
   executionState?(request: { sessionId: string }): {
     latch: string
     activeDescendants: number
@@ -63,6 +72,16 @@ export interface SessionExecutorOptions {
   readonly stateOf: (jobId: string) => StoredJob | undefined
   /** Effective hard limits for a job; zero values mean unbounded. */
   readonly limitsFor?: (job: StoredJob) => { tokens: number; wallMs: number; toolCalls: number }
+  /**
+   * Forward approvals/questions from this executor's own event listeners.
+   * Set false when the W66 decider seam owns forwarding instead (the default
+   * when that seam is present).
+   */
+  readonly forwardAsks?: boolean
+  /** Routes the hub may request per job; empty means every harness-visible route. */
+  readonly allowedRoutes?: readonly string[]
+  /** Whether a hub-requested per-job route may override the configured one. */
+  readonly hubRouteOverride?: boolean
   readonly log?: (message: string) => void
 }
 
@@ -86,6 +105,8 @@ export class SessionExecutor implements Executor {
   private readonly disposers: (() => void)[] = []
   private readonly textByJob = new Map<string, string>()
   private readonly budgets = new Map<string, BudgetHandleLike>()
+  /** The prompt requestId used to locate a still-queued job in the inbox. */
+  private readonly requestIdByJob = new Map<string, string>()
   private activeSubagents = 0
   private turn = 0
 
@@ -132,29 +153,38 @@ export class SessionExecutor implements Executor {
     })
     if (subagentEnd !== undefined) this.disposers.push(subagentEnd)
 
-    const approval = on('approval/request', (request: ApprovalRequestLike, next: () => Promise<string>) => this.onApproval(request, next))
-    if (approval !== undefined) this.disposers.push(approval)
-    const question = on('user-questions/request', (request: QuestionRequestLike, next: () => Promise<{ answers: { id: string; selected: string[]; custom?: string }[] }>) => this.onQuestion(request, next))
-    if (question !== undefined) this.disposers.push(question)
+    // With the W66 decider seam the core registers a scoped decider; adding
+    // these listeners too would forward one ask twice.
+    if (this.options.forwardAsks !== false) {
+      const approval = on('approval/request', (request: ApprovalRequestLike, next: () => Promise<string>) => this.onApproval(request, next))
+      if (approval !== undefined) this.disposers.push(approval)
+      const question = on('user-questions/request', (request: QuestionRequestLike, next: () => Promise<{ answers: { id: string; selected: string[]; custom?: string }[] }>) => this.onQuestion(request, next))
+      if (question !== undefined) this.disposers.push(question)
+    }
   }
 
   async start(job: StoredJob): Promise<void> {
     const state = this.options.stateOf(job.jobId)
     if (state === undefined || state.state === 'cancelled' || state.state === 'done' || state.state === 'failed' || state.state === 'budget' || state.state === 'interrupted') return
     const sessionId = await this.ensureOrchestrator()
-    await this.applyRoute(sessionId)
-    this.attachBudget(job)
+    await this.applyRoute(sessionId, job)
     const text = [
       `[JARVIS-JOB ${job.jobId} ${String(job.fence)}]`,
       ...(job.context === undefined || job.context.length === 0 ? [] : [`Hub context: ${job.context}`]),
       job.goal,
     ].join('\n')
+    const requestId = `jarvis-${job.jobId}-${String(job.fence)}-${randomUUID()}`
+    this.requestIdByJob.set(job.jobId, requestId)
     await this.controller.prompt({
-      requestId: `jarvis-${job.jobId}-${String(job.fence)}-${randomUUID()}`,
+      requestId,
       sessionId,
       mode: 'queue',
       content: [{ type: 'text', text }],
     }, AbortSignal.timeout(30_000))
+    // Attach on publish: the prompt is now in the live agent's inbox, so the
+    // generic budget seam has a real session to attach to (attaching at job
+    // submission raced session creation and silently attached nothing).
+    this.attachBudget(job)
     this.options.log?.(`[enpoi-jarvis] queued job ${job.jobId} fence ${String(job.fence)}`)
   }
 
@@ -201,13 +231,43 @@ export class SessionExecutor implements Executor {
   async cancel(job: StoredJob, reason: string): Promise<void> {
     const sessionId = this.orchestratorId
     if (sessionId === undefined) return
-    if (this.currentJob?.jobId !== job.jobId && job.state !== 'running') return
+    const running = job.state === 'running' || job.state === 'waiting' || this.currentJob?.jobId === job.jobId
+    if (!running) {
+      // The job is queued but its turn never started. Remove the prompt from
+      // the inbox so it never runs; cancelling a session only stops a live turn.
+      const requestId = this.requestIdByJob.get(job.jobId)
+      if (requestId !== undefined && await this.removeQueued(sessionId, requestId)) {
+        this.requestIdByJob.delete(job.jobId)
+        this.options.log?.(`[enpoi-jarvis] removed queued job ${job.jobId} (${reason})`)
+        return
+      }
+    }
     this.options.log?.(`[enpoi-jarvis] cancelling job ${job.jobId}: ${reason}`)
     try {
       this.controller.cancel({ sessionId, intent: 'stop-all' })
     } catch (error) {
       this.options.log?.(`[enpoi-jarvis] cancel failed: ${error instanceof Error ? error.message : String(error)}`)
     }
+  }
+
+  /** Find and remove one still-queued prompt by its requestId. */
+  private async removeQueued(sessionId: string, requestId: string): Promise<boolean> {
+    const updateQueue = this.controller.updateQueue
+    if (updateQueue === undefined) return false
+    const agents = this.ctx.get('agents') as { get?: (id: string) => AgentLike | undefined } | undefined
+    const inbox = agents?.get?.(sessionId)?.inbox
+    if (inbox === undefined) return false
+    for (const message of [...inbox.nextTurn, ...inbox.nextStep]) {
+      if (message.source?.rpcId !== requestId) continue
+      try {
+        await updateQueue.call(this.controller, { sessionId, itemId: message.id, action: { kind: 'remove' } })
+        return true
+      } catch (error) {
+        this.options.log?.(`[enpoi-jarvis] queue removal failed: ${error instanceof Error ? error.message : String(error)}`)
+        return false
+      }
+    }
+    return false
   }
 
   /** The job a tracked Jarvis session is working on, for per-call MCP headers. */
@@ -263,8 +323,18 @@ export class SessionExecutor implements Executor {
     return created.sessionId
   }
 
-  private async applyRoute(sessionId: string): Promise<void> {
-    const route = this.options.route()
+  private async applyRoute(sessionId: string, job: StoredJob): Promise<void> {
+    let route = this.options.route()
+    const requested = typeof job.route === 'string' && job.route.trim() !== '' ? job.route.trim() : undefined
+    if (requested !== undefined) {
+      if (this.options.hubRouteOverride === false) {
+        this.options.log?.(`[enpoi-jarvis] hub-requested route "${requested}" ignored (hubRouteOverride=false)`)
+      } else if (await this.routeAllowed(requested)) {
+        route = requested
+      } else {
+        this.options.log?.(`[enpoi-jarvis] hub-requested route "${requested}" refused (not in allowedRoutes / not harness-visible)`)
+      }
+    }
     if (route === null || this.controller.selectModel === undefined) return
     const slash = route.indexOf('/')
     if (slash <= 0 || slash === route.length - 1) return
@@ -274,6 +344,24 @@ export class SessionExecutor implements Executor {
       await this.controller.selectModel({ sessionId, provider, model, persistDefault: false })
     } catch (error) {
       this.options.log?.(`[enpoi-jarvis] orchestrator route "${route}" was refused: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /** Whether a hub-requested route is permitted by settings and the harness catalog. */
+  private async routeAllowed(route: string): Promise<boolean> {
+    const allowed = this.options.allowedRoutes ?? []
+    if (allowed.length > 0) return allowed.includes(route)
+    const slash = route.indexOf('/')
+    if (slash <= 0 || slash === route.length - 1) return false
+    const llm = this.ctx.get('llm') as {
+      resolveModelInfo?: (provider: string, model: string) => Promise<unknown>
+    } | undefined
+    if (llm?.resolveModelInfo === undefined) return true
+    try {
+      await llm.resolveModelInfo(route.slice(0, slash), route.slice(slash + 1))
+      return true
+    } catch {
+      return false
     }
   }
 
@@ -299,6 +387,7 @@ export class SessionExecutor implements Executor {
         this.currentJob = job
         this.jobBySession.set(sessionId, job)
         this.textByJob.set(jobId, '')
+        this.attachBudget(job)
         hooks.started(jobId, sessionId)
         hooks.event({ type: 'job.progress', jobId, fence: job.fence, text: 'Working on the job.' })
         return
@@ -339,6 +428,7 @@ export class SessionExecutor implements Executor {
         this.currentJob = undefined
         this.jobBySession.delete(sessionId)
         this.textByJob.delete(job.jobId)
+        this.requestIdByJob.delete(job.jobId)
         budget?.dispose()
         this.budgets.delete(job.jobId)
         hooks.turnEnd(job.jobId, status, budget?.read().terminal === 'budget' ? 'Stopped at the job budget.' : summary, details)

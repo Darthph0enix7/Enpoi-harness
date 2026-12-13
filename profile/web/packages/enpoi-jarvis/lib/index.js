@@ -23,8 +23,6 @@ var ProtocolError = class extends Error {
     this.details = details;
     this.name = "ProtocolError";
   }
-  code;
-  details;
 };
 var JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 function isRecord(value) {
@@ -232,7 +230,6 @@ var WorkerCore = class {
       ask: (jobId, kind, text2, options2, tool, effect) => this.openAskWithId(jobId, kind, text2, options2, tool, effect)
     };
   }
-  options;
   state;
   memory;
   executor;
@@ -401,8 +398,7 @@ var WorkerCore = class {
   async cancel(request) {
     const job = this.requireJob(request.jobId, request.fence);
     if (TERMINAL.has(job.state)) return { accepted: true, jobId: job.jobId, state: job.state, duplicate: true };
-    const wasRunning = job.state === "running" || job.state === "waiting";
-    if (wasRunning) await this.executor.cancel(job, request.reason ?? "cancelled by the hub");
+    await this.executor.cancel(job, request.reason ?? "cancelled by the hub");
     this.closeAsks(job.jobId, "cancelled", "cancel");
     this.finish(job.jobId, "cancelled", request.reason === void 0 ? "Cancelled by the hub." : `Cancelled: ${request.reason}`);
     return { accepted: true, jobId: job.jobId, state: "cancelled" };
@@ -625,6 +621,23 @@ var WorkerCore = class {
     this.settle(ask, value, "local");
     return true;
   }
+  /**
+   * Close one open hub ask because the decider seam settled it locally (the
+   * Web/TUI chain won the race). Emits the protocol `ask.closed` event and
+   * resolves the waiter with no hub answer.
+   * @param askId - plugin ask id.
+   * @param outcome - normalized local outcome for the hub.
+   * @returns whether an ask was open.
+   */
+  closeFromLocal(askId, outcome) {
+    const ask = this.asks.get(askId);
+    if (ask === void 0) return false;
+    this.asks.delete(askId);
+    if (ask.timer !== void 0) clearTimeout(ask.timer);
+    this.emit({ type: "ask.closed", askId, jobId: ask.jobId, fence: ask.fence, outcome, by: "local" });
+    ask.resolve(void 0);
+    return true;
+  }
   closeAsks(jobId, outcome, by) {
     for (const ask of [...this.asks.values()]) {
       if (ask.jobId !== jobId) continue;
@@ -677,6 +690,64 @@ function requestHash(value) {
   return canonical(value);
 }
 
+// src/decider.ts
+function makeJarvisDecider(options) {
+  const { executor, core, workdir } = options;
+  const opened = /* @__PURE__ */ new Map();
+  return {
+    id: "enpoi-jarvis",
+    priority: 10,
+    timeoutMs: options.timeoutMs,
+    timeoutOutcome: "defer",
+    match(session) {
+      return executor.tracks(session.id) || session.preset === "jarvis" || session.tags.includes("jarvis") || session.cwd === workdir;
+    },
+    async onAsk(ask) {
+      const job = executor.jobForSession(ask.session.id);
+      if (job === void 0) return void 0;
+      if (ask.kind === "approval") {
+        const pending2 = core.hooks.ask(
+          job.jobId,
+          "approval",
+          ask.reason ?? `Allow ${ask.toolName}?`,
+          [{ id: "allow-once", label: "Allow once" }, { id: "deny", label: "Deny" }],
+          ask.toolName,
+          ask.reason
+        );
+        opened.set(ask.askId, pending2.askId);
+        const answer3 = await pending2.answer;
+        opened.delete(ask.askId);
+        if (answer3 === void 0) return void 0;
+        return { kind: "approval", outcome: answer3 === "allow-once" ? "allow-once" : "deny" };
+      }
+      const text2 = ask.questions.map((question) => question.detail === void 0 ? question.question : `${question.question}
+${question.detail}`).join("\n\n");
+      const choices = ask.questions.flatMap((question) => (question.options ?? []).map((option) => ({ id: `${question.id}:${option.label}`, label: option.label })));
+      const pending = core.hooks.ask(job.jobId, "question", text2, choices.length === 0 ? void 0 : choices);
+      opened.set(ask.askId, pending.askId);
+      const answer2 = await pending.answer;
+      opened.delete(ask.askId);
+      if (answer2 === void 0 || typeof answer2 === "string") return void 0;
+      return {
+        kind: "question",
+        answers: answer2.answers.map((item) => ({
+          id: item.id,
+          selected: [...item.selected],
+          ...item.custom === void 0 ? {} : { custom: item.custom }
+        }))
+      };
+    },
+    onClosed(closed) {
+      if (closed.by === "decider") return;
+      const askId = opened.get(closed.askId);
+      if (askId === void 0) return;
+      opened.delete(closed.askId);
+      const outcome = closed.kind === "approval" ? closed.outcome === "allow-once" ? "allow-once" : "deny" : "answered";
+      core.closeFromLocal(askId, outcome);
+    }
+  };
+}
+
 // src/endpoint.ts
 import { timingSafeEqual } from "node:crypto";
 import { createRequire } from "node:module";
@@ -724,7 +795,6 @@ var ProtocolEndpoint = class {
   constructor(options) {
     this.options = options;
   }
-  options;
   server;
   wss;
   socket;
@@ -926,6 +996,9 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 var HUB_TRUST = "jarvis-hub";
+function factContentHash(fact, category) {
+  return createHash("sha256").update(`${fact}::${normalizeCategory(category)}`).digest("hex");
+}
 var SCHEMA = `
 CREATE TABLE IF NOT EXISTS facts (
   id TEXT PRIMARY KEY,
@@ -1001,7 +1074,7 @@ var JarvisMemory = class {
       `SELECT id FROM facts WHERE fact = ? AND category = ? AND state != 'rescinded' LIMIT 1`
     ).get(fact, category);
     if (existing !== void 0) return { factId: existing.id, duplicate: true };
-    const base = `fact-${createHash("sha256").update(`${fact}::${category}`).digest("hex").slice(0, 12)}`;
+    const base = `fact-${factContentHash(fact, category).slice(0, 12)}`;
     const id = this.row(base) === void 0 ? base : `${base}-${randomUUID2().slice(0, 8)}`;
     const now = Date.now();
     this.handle.prepare(
@@ -1033,12 +1106,21 @@ var JarvisMemory = class {
    * @returns whether the fact exists.
    */
   rescind(factId, reason) {
-    const current = this.row(factId);
+    const current = this.row(factId) ?? this.rowByContentHash(factId);
     if (current === void 0) return false;
     this.handle.prepare(
-      `UPDATE facts SET state = 'rescinded', rescinced_reason = ? WHERE id = ?`
-    ).run(reason ?? "", factId);
+      `UPDATE facts SET state = 'rescinded', rescinced_reason = ? WHERE fact = ? AND category = ?`
+    ).run(reason ?? "", current.fact, current.category);
     return true;
+  }
+  /** Resolve a bare content hash or a content-hash id prefix to one fact row. */
+  rowByContentHash(factId) {
+    const hash = factId.startsWith("fact-") ? factId.slice(5) : factId;
+    if (!/^[0-9a-f]{8,64}$/iu.test(hash)) return void 0;
+    const row = this.handle.prepare(
+      `SELECT * FROM facts WHERE id LIKE ? ORDER BY created_at DESC LIMIT 1`
+    ).get(`fact-${hash}%`);
+    return row === void 0 ? void 0 : toFact(row);
   }
   /**
    * Ranked search; rescinded facts never appear.
@@ -1197,8 +1279,6 @@ var SessionExecutor = class {
     this.ctx = ctx;
     this.options = options;
   }
-  ctx;
-  options;
   hooks;
   orchestratorId;
   currentJob;
@@ -1206,6 +1286,8 @@ var SessionExecutor = class {
   disposers = [];
   textByJob = /* @__PURE__ */ new Map();
   budgets = /* @__PURE__ */ new Map();
+  /** The prompt requestId used to locate a still-queued job in the inbox. */
+  requestIdByJob = /* @__PURE__ */ new Map();
   activeSubagents = 0;
   turn = 0;
   /** Attach the core hooks after both objects exist. */
@@ -1252,28 +1334,32 @@ var SessionExecutor = class {
       this.jobBySession.delete(info.id);
     });
     if (subagentEnd !== void 0) this.disposers.push(subagentEnd);
-    const approval = on("approval/request", (request, next) => this.onApproval(request, next));
-    if (approval !== void 0) this.disposers.push(approval);
-    const question = on("user-questions/request", (request, next) => this.onQuestion(request, next));
-    if (question !== void 0) this.disposers.push(question);
+    if (this.options.forwardAsks !== false) {
+      const approval = on("approval/request", (request, next) => this.onApproval(request, next));
+      if (approval !== void 0) this.disposers.push(approval);
+      const question = on("user-questions/request", (request, next) => this.onQuestion(request, next));
+      if (question !== void 0) this.disposers.push(question);
+    }
   }
   async start(job) {
     const state = this.options.stateOf(job.jobId);
     if (state === void 0 || state.state === "cancelled" || state.state === "done" || state.state === "failed" || state.state === "budget" || state.state === "interrupted") return;
     const sessionId = await this.ensureOrchestrator();
-    await this.applyRoute(sessionId);
-    this.attachBudget(job);
+    await this.applyRoute(sessionId, job);
     const text2 = [
       `[JARVIS-JOB ${job.jobId} ${String(job.fence)}]`,
       ...job.context === void 0 || job.context.length === 0 ? [] : [`Hub context: ${job.context}`],
       job.goal
     ].join("\n");
+    const requestId = `jarvis-${job.jobId}-${String(job.fence)}-${randomUUID3()}`;
+    this.requestIdByJob.set(job.jobId, requestId);
     await this.controller.prompt({
-      requestId: `jarvis-${job.jobId}-${String(job.fence)}-${randomUUID3()}`,
+      requestId,
       sessionId,
       mode: "queue",
       content: [{ type: "text", text: text2 }]
     }, AbortSignal.timeout(3e4));
+    this.attachBudget(job);
     this.options.log?.(`[enpoi-jarvis] queued job ${job.jobId} fence ${String(job.fence)}`);
   }
   /** Attach the generic harness budget seam to the orchestrator tree when it is composed. */
@@ -1316,13 +1402,40 @@ var SessionExecutor = class {
   async cancel(job, reason) {
     const sessionId = this.orchestratorId;
     if (sessionId === void 0) return;
-    if (this.currentJob?.jobId !== job.jobId && job.state !== "running") return;
+    const running = job.state === "running" || job.state === "waiting" || this.currentJob?.jobId === job.jobId;
+    if (!running) {
+      const requestId = this.requestIdByJob.get(job.jobId);
+      if (requestId !== void 0 && await this.removeQueued(sessionId, requestId)) {
+        this.requestIdByJob.delete(job.jobId);
+        this.options.log?.(`[enpoi-jarvis] removed queued job ${job.jobId} (${reason})`);
+        return;
+      }
+    }
     this.options.log?.(`[enpoi-jarvis] cancelling job ${job.jobId}: ${reason}`);
     try {
       this.controller.cancel({ sessionId, intent: "stop-all" });
     } catch (error) {
       this.options.log?.(`[enpoi-jarvis] cancel failed: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+  /** Find and remove one still-queued prompt by its requestId. */
+  async removeQueued(sessionId, requestId) {
+    const updateQueue = this.controller.updateQueue;
+    if (updateQueue === void 0) return false;
+    const agents = this.ctx.get("agents");
+    const inbox = agents?.get?.(sessionId)?.inbox;
+    if (inbox === void 0) return false;
+    for (const message of [...inbox.nextTurn, ...inbox.nextStep]) {
+      if (message.source?.rpcId !== requestId) continue;
+      try {
+        await updateQueue.call(this.controller, { sessionId, itemId: message.id, action: { kind: "remove" } });
+        return true;
+      } catch (error) {
+        this.options.log?.(`[enpoi-jarvis] queue removal failed: ${error instanceof Error ? error.message : String(error)}`);
+        return false;
+      }
+    }
+    return false;
   }
   /** The job a tracked Jarvis session is working on, for per-call MCP headers. */
   jobForSession(sessionId) {
@@ -1374,8 +1487,18 @@ var SessionExecutor = class {
     }
     return created.sessionId;
   }
-  async applyRoute(sessionId) {
-    const route = this.options.route();
+  async applyRoute(sessionId, job) {
+    let route = this.options.route();
+    const requested = typeof job.route === "string" && job.route.trim() !== "" ? job.route.trim() : void 0;
+    if (requested !== void 0) {
+      if (this.options.hubRouteOverride === false) {
+        this.options.log?.(`[enpoi-jarvis] hub-requested route "${requested}" ignored (hubRouteOverride=false)`);
+      } else if (await this.routeAllowed(requested)) {
+        route = requested;
+      } else {
+        this.options.log?.(`[enpoi-jarvis] hub-requested route "${requested}" refused (not in allowedRoutes / not harness-visible)`);
+      }
+    }
     if (route === null || this.controller.selectModel === void 0) return;
     const slash = route.indexOf("/");
     if (slash <= 0 || slash === route.length - 1) return;
@@ -1385,6 +1508,21 @@ var SessionExecutor = class {
       await this.controller.selectModel({ sessionId, provider, model, persistDefault: false });
     } catch (error) {
       this.options.log?.(`[enpoi-jarvis] orchestrator route "${route}" was refused: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  /** Whether a hub-requested route is permitted by settings and the harness catalog. */
+  async routeAllowed(route) {
+    const allowed = this.options.allowedRoutes ?? [];
+    if (allowed.length > 0) return allowed.includes(route);
+    const slash = route.indexOf("/");
+    if (slash <= 0 || slash === route.length - 1) return false;
+    const llm = this.ctx.get("llm");
+    if (llm?.resolveModelInfo === void 0) return true;
+    try {
+      await llm.resolveModelInfo(route.slice(0, slash), route.slice(slash + 1));
+      return true;
+    } catch {
+      return false;
     }
   }
   /** Route one session event to the job it belongs to. */
@@ -1414,6 +1552,7 @@ var SessionExecutor = class {
         this.currentJob = job2;
         this.jobBySession.set(sessionId, job2);
         this.textByJob.set(jobId, "");
+        this.attachBudget(job2);
         hooks.started(jobId, sessionId);
         hooks.event({ type: "job.progress", jobId, fence: job2.fence, text: "Working on the job." });
         return;
@@ -1450,6 +1589,7 @@ var SessionExecutor = class {
         this.currentJob = void 0;
         this.jobBySession.delete(sessionId);
         this.textByJob.delete(job.jobId);
+        this.requestIdByJob.delete(job.jobId);
         budget?.dispose();
         this.budgets.delete(job.jobId);
         hooks.turnEnd(job.jobId, status, budget?.read().terminal === "budget" ? "Stopped at the job budget." : summary, details);
@@ -1540,8 +1680,6 @@ var StateStore = class {
     this.now = now;
     this.state = this.load();
   }
-  file;
-  now;
   state;
   writing = Promise.resolve();
   load() {
@@ -1795,12 +1933,17 @@ async function apply(ctx, config) {
     subagentsRoute: config.subagents.route
   });
   let core;
+  const approvalSeam = ctx.get("approvals");
+  const useDecider = approvalSeam?.registerDecider !== void 0;
   const executor = new SessionExecutor(ctx, {
     cwd: workdir,
     presetId: PRESET_ID,
     route: () => settings().orchestratorRoute,
     stateOf: (jobId) => state.job(jobId),
     limitsFor: (job) => effectiveLimits(job, settings()),
+    forwardAsks: !useDecider,
+    allowedRoutes: config.allowedRoutes,
+    hubRouteOverride: config.hubRouteOverride,
     log: (message) => {
       ctx.logger?.info(message);
     }
@@ -1814,6 +1957,15 @@ async function apply(ctx, config) {
   });
   executor.bind(core.hooks);
   await core.start();
+  let disposeDecider;
+  if (useDecider && core !== void 0) {
+    disposeDecider = approvalSeam?.registerDecider?.(makeJarvisDecider({
+      executor,
+      core,
+      workdir,
+      timeoutMs: config.asks.timeoutMs
+    }));
+  }
   const presets = ctx.get("agentPresets");
   let disposePreset;
   try {
@@ -1891,6 +2043,7 @@ async function apply(ctx, config) {
       await endpoint.close();
       await core?.shutdown();
       await executor.dispose();
+      disposeDecider?.();
       await disposeRoles();
       await disposePreset?.();
       disposeHeaders?.();

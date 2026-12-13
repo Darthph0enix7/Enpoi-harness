@@ -74,7 +74,7 @@ The board is one free-form Markdown text per project, not an entry list.
   `## Current state` from the newest Keeper block — as a system section, so
   `includeRuntimeContext: false` cannot drop it. A spawn prompt therefore
   carries the task, scope, and acceptance only, never the project explanation.
-- **Budget:** `context.board.*` — `ratio` 0.01, `min` 600, `max` 3000 tokens.
+- **Budget:** `context.board.*` — `ratio` 0.01, `min` 2000, `max` 3000 tokens.
 - **Client:** Watchtower shows “Project briefing (shared with subagents)” and
   saves through the same version-CAS host path as `board_write`.
 
@@ -157,7 +157,7 @@ indexed only when `context.media.index` is on.
 | `compartments.factsTokens` | 4000 | deterministic facts appendix |
 | `compartments.detReportChars` | 2000 | R/S cut |
 | `compartments.pasteKeepChars` | 2000 | paste head kept in a digest |
-| `board.ratio` / `min` / `max` | 0.01 / 600 / 3000 | board budget |
+| `board.ratio` / `min` / `max` | 0.01 / 2000 / 3000 | board budget |
 | `board.subagentsWrite` | false | attributed child writes |
 | `recall.hints` / `hintCount` / `hintTokens` | true / 4 / 800 | user-message hints |
 | `recall.snippetChars` | 320 | quoted context in results |

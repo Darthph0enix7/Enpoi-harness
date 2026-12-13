@@ -1228,7 +1228,7 @@ describe('CI workflow', () => {
     // pinned by scripts/lane-test-budget.spec.ts.
     const config = readFileSync(resolve(root, 'vitest.config.ts'), 'utf8')
 
-    expect(config).toContain('const laneTestBudget = coverageTestTimeoutOptions(process.env[COVERAGE_TEST_TIMEOUT_ENV])')
+    expect(config).toContain("coverageTestTimeoutOptions(process.env[COVERAGE_TEST_TIMEOUT_ENV] ?? '30000')")
     expect(config.match(/^ {10}\.\.\.laneTestBudget,$/gm)).toHaveLength(2)
   })
 })

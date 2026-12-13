@@ -26,6 +26,11 @@ export interface MemoryFact {
   readonly committedAt: number | null
 }
 
+/** Content identity of a fact (the base of its durable id). */
+export function factContentHash(fact: string, category: string): string {
+  return createHash('sha256').update(`${fact}::${normalizeCategory(category)}`).digest('hex')
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS facts (
   id TEXT PRIMARY KEY,
@@ -109,7 +114,7 @@ export class JarvisMemory {
       `SELECT id FROM facts WHERE fact = ? AND category = ? AND state != 'rescinded' LIMIT 1`,
     ).get(fact, category) as { id: string } | undefined
     if (existing !== undefined) return { factId: existing.id, duplicate: true }
-    const base = `fact-${createHash('sha256').update(`${fact}::${category}`).digest('hex').slice(0, 12)}`
+    const base = `fact-${factContentHash(fact, category).slice(0, 12)}`
     const id = this.row(base) === undefined ? base : `${base}-${randomUUID().slice(0, 8)}`
     const now = Date.now()
     this.handle.prepare(
@@ -143,12 +148,25 @@ export class JarvisMemory {
    * @returns whether the fact exists.
    */
   rescind(factId: string, reason?: string): boolean {
-    const current = this.row(factId)
+    const current = this.row(factId) ?? this.rowByContentHash(factId)
     if (current === undefined) return false
+    // Absorb every row carrying the same content, so a rescind of an older id
+    // also tombstones a fact the hub re-added after the first removal (the
+    // re-add gets a fresh suffixed id but the same content hash).
     this.handle.prepare(
-      `UPDATE facts SET state = 'rescinded', rescinced_reason = ? WHERE id = ?`,
-    ).run(reason ?? '', factId)
+      `UPDATE facts SET state = 'rescinded', rescinced_reason = ? WHERE fact = ? AND category = ?`,
+    ).run(reason ?? '', current.fact, current.category)
     return true
+  }
+
+  /** Resolve a bare content hash or a content-hash id prefix to one fact row. */
+  private rowByContentHash(factId: string): MemoryFact | undefined {
+    const hash = factId.startsWith('fact-') ? factId.slice(5) : factId
+    if (!/^[0-9a-f]{8,64}$/iu.test(hash)) return undefined
+    const row = this.handle.prepare(
+      `SELECT * FROM facts WHERE id LIKE ? ORDER BY created_at DESC LIMIT 1`,
+    ).get(`fact-${hash}%`) as Record<string, unknown> | undefined
+    return row === undefined ? undefined : toFact(row)
   }
 
   /**

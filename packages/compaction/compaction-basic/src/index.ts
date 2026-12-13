@@ -379,6 +379,9 @@ const modelPolicy: z<ModelCompactPolicyConfig> = z.object({
   maxOverflowRetries: maxOverflowRetriesSchema,
 })
 
+/** One scoped-engine registry per root context, shared by all preset-scoped engines. */
+const contextScopeRegistries = new WeakMap<object, ContextScopeRegistry>()
+
 /**
  * Dependency-light compaction backend using `ctx.tokenMeter` for pressure,
  * retention, cited source events, and summary-convergence pricing.
@@ -453,7 +456,27 @@ export class BasicCompactionEngine extends CompactionEngine {
 
   /** Fail plugin activation when the answered-route projection cannot register. */
   protected async [Service.init](): Promise<void> {
-    if (this.ctx.get('contextScopes') === undefined) this.ctx.provide('contextScopes', new ContextScopeRegistry(this.ctx))
+    // Preset-scoped compositions mount more than one compaction engine. The
+    // registry must be one root-owned service: providing it from each preset
+    // scope raced and failed a plugin fiber ("contextScopes has been
+    // registered"). Provide it once on the root context through the
+    // Context.root symbol; every child scope reads the same registry.
+    const root = (this.ctx as unknown as { [Context.root]: Context })[Context.root] ?? this.ctx
+    let registry = contextScopeRegistries.get(root)
+    if (registry === undefined) {
+      registry = new ContextScopeRegistry(root)
+      contextScopeRegistries.set(root, registry)
+      try {
+        if (root.get('contextScopes') === undefined) root.provide('contextScopes', registry)
+      } catch (error) {
+        // Another package may have provided it first; the shared instance is
+        // still the one this module created, and a missing visible service is
+        // not a reason to fail the whole compaction fiber.
+        if (root.get('contextScopes') === undefined) {
+          this.ctx.logger.warn(`compaction-basic: contextScopes registration was refused: ${String(error)}`)
+        }
+      }
+    }
     await this.answeredRoute
   }
 

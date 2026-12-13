@@ -17,7 +17,7 @@ describe('lane test budget fixture', () => {
   // both far below the target, and the case's own budget stays above both so
   // the poll budget is what ends the assertion. The reported duration is then
   // the poll budget (or longer under load), which the spawning spec reads.
-  it('expect.poll budget', { timeout: 5_000 }, async () => {
+  it('expect.poll budget', { timeout: 35_000 }, async () => {
     let attempts = 0
     await expect.poll(() => { attempts += 1; return attempts }, { interval: 10 }).toBeGreaterThan(10_000)
   })

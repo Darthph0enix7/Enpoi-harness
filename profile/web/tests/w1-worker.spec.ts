@@ -21,7 +21,7 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -63,21 +63,44 @@ async function freePort(): Promise<number> {
   return port
 }
 
-/** Build the three worker plugins from source when the profile esbuild exists. */
+/** Temp-built worker bundles, copied into each seeded worker home only. */
+const BUILT_WORKER_BUNDLES = new Map<string, string>()
+let buildRoot: string | undefined
+
+/**
+ * Build the three worker plugins from source when the profile esbuild exists.
+ * The output goes to a temp directory, never the committed `lib/index.js`: an
+ * esbuild failure used to truncate the shipped enpoi-worker-app bundle, and a
+ * successful build rewrote committed bytes at test time. {@link overlayWorker}
+ * copies the temp bundle into the disposable worker home after seeding.
+ */
 function buildWorkerPackages(): void {
   const esbuild = join(PROFILE_ROOT, 'node_modules', 'esbuild', 'bin', 'esbuild')
   const packages = ['enpoi-peer-carrier', 'enpoi-peer-identity', 'enpoi-worker-app']
+  buildRoot ??= mkdtempSync(join(tmpdir(), 'dsh-w1-build-'))
   for (const name of packages) {
     const dir = join(PROFILE_ROOT, 'packages', name)
     if (existsSync(esbuild)) {
+      const outfile = join(buildRoot, name, 'index.js')
+      mkdirSync(dirname(outfile), { recursive: true })
       execFileSync(esbuild, [
         'src/index.ts', '--bundle', '--format=esm', '--platform=node', '--target=node22',
         '--external:@deepseek-ai/*', '--external:schemastery', '--external:ws', '--external:commander',
-        '--outfile=lib/index.js',
+        `--outfile=${outfile}`,
       ], { cwd: dir, stdio: 'pipe' })
+      BUILT_WORKER_BUNDLES.set(name, outfile)
     } else if (!existsSync(join(dir, 'lib', 'index.js'))) {
       throw new Error(`${name} has no built lib and esbuild is unavailable`)
     }
+  }
+}
+
+/** Install temp-built bundles into the seeded worker profile (never the source tree). */
+function overlayWorker(home: string): void {
+  for (const [name, file] of BUILT_WORKER_BUNDLES) {
+    const dest = join(home, 'profiles', 'worker', 'packages', name, 'lib', 'index.js')
+    if (!existsSync(dirname(dest))) continue
+    copyFileSync(file, dest)
   }
 }
 
@@ -284,6 +307,7 @@ async function startWorker(): Promise<Harness> {
     join(PROFILE_ROOT, 'scripts', 'seed-worker-profile.mjs'),
     '--home', home, '--source', PROFILE_ROOT, '--release-profile', PROFILE_ROOT, '--name', 'worker',
   ], { stdio: 'pipe' })
+  overlayWorker(home)
 
   // 2. Fixture provider + MCP server + pairings.
   const llmPort = await freePort()
@@ -561,6 +585,7 @@ function seedWorker(home: string): void {
     join(PROFILE_ROOT, 'scripts', 'seed-worker-profile.mjs'),
     '--home', home, '--source', PROFILE_ROOT, '--release-profile', PROFILE_ROOT, '--name', 'worker',
   ], { stdio: 'pipe' })
+  overlayWorker(home)
 }
 
 /** Write the mutable fixture catalogue state. */

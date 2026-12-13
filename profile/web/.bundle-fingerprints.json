@@ -39,8 +39,8 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-context-keeper": {
-      "sourceInputs": "0fbfef7519bdd8398d4775ae395bbc55458d50371452ce2c7d47ae40be2270c9",
-      "outputSha": "32359d241c403f5d8074bb7b320d97953aadffb013c9c95a261c0db7e26e13a5",
+      "sourceInputs": "48edaa4d073700885fa87e733c3e765d29fed57bfcf06d5d7548b1ae744e87fe",
+      "outputSha": "2e54f9d507d0890752907fc0c5d258b891263c0075a771d57d9fe529ae029f52",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
       "compiler": "0.25.12"
     },
@@ -94,10 +94,10 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-jarvis": {
-      "sourceInputs": "27952be06b6f4cd127e3d112f2d1b53db88c7bbf141828573e17aaad35a53d7b",
-      "outputSha": "785aad166660b9df81d36319f50ae55f6b3585fc159689196f3a13a189995c47",
+      "sourceInputs": "32e8d4979083a81ca60ce268e2d2203d2bccdc747caf2ac2770c2cff1bb6abe4",
+      "outputSha": "0a6bfd907506cf1596703538ac6c80ea3b00df19a6cbf4203a87669f73615acc",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.28.2"
+      "compiler": "0.25.12"
     },
     "enpoi-jarvis-worker": {
       "sourceInputs": "880a754b09868eeca05189b874d67c2884d93b61cbbd4c35f4f0dc0d997c1b80",
@@ -197,10 +197,10 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-whiteboard": {
-      "sourceInputs": "d596f15eb3808ad1bf3d1e87d2942de9b5d2b42a708b89ad691bf536844a2e2b",
-      "outputSha": "837a83fd7a458a17f443f2df7280ee84bdcf639962e528379ef9732ba7fbbe8d",
+      "sourceInputs": "b674feb6758f91bee45e09ce9337bfffb96855149afb1985612ef66bd8dae243",
+      "outputSha": "36e0a5546526c790a3a59f5c6cf05d9718b9afebf5a2844aeb747e1098e10ae3",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "typesSha": "66636a48844a440260f0b4f5234cfc5b173ad30595c76cc370cf2bab25dbc270",
+      "typesSha": "cdad4bb203e14c6e091443474a9be7361e91f509b065c7947183c5eee704b121",
       "compiler": "0.25.12"
     },
     "enpoi-worker-app": {

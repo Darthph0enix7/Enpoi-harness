@@ -110,7 +110,9 @@ var init_remote = __esm({
 });
 
 // src/index.ts
-import { realpathSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import Schema from "@deepseek-ai/schemastery";
 import { readOrchestrationDocument } from "dsh-enpoi-contracts";
 import { resolveBudget, resolveContextSettings } from "@deepseek-ai/dsh-context-engine";
@@ -307,7 +309,7 @@ var BOARD_CONTEXT_ORDER = 140;
 var BOARD_CONTEXT_NAME = "board";
 var BOARD_HEADER = "### Project briefing board";
 var DEFAULT_BOARD_RATIO = 0.01;
-var DEFAULT_BOARD_MIN_TOKENS = 600;
+var DEFAULT_BOARD_MIN_TOKENS = 2e3;
 var DEFAULT_BOARD_MAX_TOKENS = 3e3;
 var DEFAULT_SOFT_RATIO = 0.6;
 var FALLBACK_SOFT_LIMIT = 1e5;
@@ -1405,6 +1407,63 @@ async function boardWriteForSession(ctx, config, request) {
   });
   return committed.value;
 }
+function settingsFilePath() {
+  const home = process.env.DSH_HOME ?? join(homedir(), ".dsh");
+  return join(home, "profiles", "web", "cordis.patch.yml");
+}
+function backupSettingsFile() {
+  const file = settingsFilePath();
+  if (!existsSync(file)) return;
+  const home = process.env.DSH_HOME ?? join(homedir(), ".dsh");
+  const stamp = (/* @__PURE__ */ new Date()).toISOString().replaceAll(":", "-").replaceAll(".", "-");
+  const dir = join(home, "backups", "upgrade-migrations", stamp);
+  mkdirSync(dir, { recursive: true, mode: 448 });
+  const target = join(dir, "cordis.patch.yml");
+  if (!existsSync(target)) copyFileSync(file, target);
+}
+async function migrateBoardsOnBoot(ctx) {
+  const persistence = ctx.get("sessionPersistence");
+  if (persistence?.list === void 0 || ctx.get("settings") === void 0) return;
+  let snapshots;
+  try {
+    snapshots = await persistence.list();
+  } catch (error) {
+    ctx.logger?.warn?.(`enpoi-whiteboard: boot board migration could not list sessions: ${String(error)}`);
+    return;
+  }
+  let backedUp = false;
+  let migrated = 0;
+  for (const snapshot of snapshots) {
+    const header = snapshot.header;
+    const id = typeof header?.id === "string" ? header.id : "";
+    if (id === "" || typeof header?.parentSession === "string" && header.parentSession.length > 0) continue;
+    const cwd = typeof header?.cwd === "string" ? header.cwd : "";
+    const project = projectIdentity(ctx, cwd, id);
+    const identity = {
+      rootId: id,
+      rootCwd: cwd,
+      projectId: project.projectId,
+      projectPath: project.projectPath,
+      currentId: id,
+      currentHeader: header,
+      isChild: false,
+      author: `root:${id}`
+    };
+    try {
+      const value2 = boardReadValue(ctx, identity);
+      if (!value2.migrated || value2.text.trim().length === 0) continue;
+      if (!backedUp) {
+        backupSettingsFile();
+        backedUp = true;
+      }
+      const persisted = await persistMigratedBoard(ctx, identity, value2);
+      if (persisted.version > value2.version) migrated += 1;
+    } catch (error) {
+      ctx.logger?.warn?.(`enpoi-whiteboard: boot board migration failed for ${id}: ${String(error)}`);
+    }
+  }
+  if (migrated > 0) ctx.logger?.info?.(`enpoi-whiteboard: migrated ${String(migrated)} legacy board(s) on boot`);
+}
 function apply(ctx, config = {}) {
   const override = value(config.budgetTokens);
   const resolved = {
@@ -1413,6 +1472,17 @@ function apply(ctx, config = {}) {
   registerTools(ctx, resolved);
   installInjection(ctx);
   installBriefing(ctx);
+  if (typeof ctx.inject === "function") {
+    ctx.inject(["settings", "sessionPersistence"], (scope) => {
+      const timer = setTimeout(() => {
+        void migrateBoardsOnBoot(scope);
+      }, 1e4);
+      timer.unref?.();
+      scope.effect(() => () => {
+        clearTimeout(timer);
+      }, "enpoi-whiteboard: boot board migration");
+    });
+  }
   if (ctx.get("typert") !== void 0) {
     void Promise.resolve().then(() => (init_remote(), remote_exports)).then((remote) => {
       try {

@@ -42,15 +42,29 @@ function fakeContext(services: Record<string, unknown>) {
   }
 }
 
-async function harness(route = 'test/provider-model', budgeted = false) {
+async function harness(route = 'test/provider-model', budgeted = false, allowedRoutes: readonly string[] = [], hubRouteOverride = true) {
   const root = mkdtempSync(join(tmpdir(), 'jarvis-exec-'))
   roots.push(root)
-  const calls: { create: unknown[]; prompts: unknown[]; cancels: unknown[]; models: unknown[] } = { create: [], prompts: [], cancels: [], models: [] }
+  const calls: { create: unknown[]; prompts: unknown[]; cancels: unknown[]; models: unknown[]; queue: unknown[] } = { create: [], prompts: [], cancels: [], models: [], queue: [] }
+  const inbox = {
+    nextTurn: [] as { id: string; source: { rpcId: string } }[],
+    nextStep: [] as { id: string; source: { rpcId: string } }[],
+  }
   const controller = {
     create: async (request: unknown) => { calls.create.push(request); return { sessionId: 'sess-orchestrator' } },
-    prompt: async (request: unknown) => { calls.prompts.push(request); return { accepted: true as const } },
+    prompt: async (request: { requestId: string }) => {
+      calls.prompts.push(request)
+      inbox.nextTurn.push({ id: `msg-${calls.prompts.length}`, source: { rpcId: request.requestId } })
+      return { accepted: true as const }
+    },
     cancel: (request: unknown) => { calls.cancels.push(request); return { accepted: true as const } },
     selectModel: async (request: unknown) => { calls.models.push(request); return {} },
+    updateQueue: async (request: { itemId: string }) => {
+      calls.queue.push(request)
+      const index = inbox.nextTurn.findIndex(message => message.id === request.itemId)
+      if (index >= 0) inbox.nextTurn.splice(index, 1)
+      return { accepted: true as const }
+    },
     executionState: () => ({ latch: 'running', activeDescendants: 1 }),
   }
   const budgets: { terminal: 'budget' | null }[] = []
@@ -62,14 +76,17 @@ async function harness(route = 'test/provider-model', budgeted = false) {
       return { read: () => ({ terminal: state.terminal, usage: { tokens: 0 } }), dispose: () => {} }
     },
   }
+  const agent = { session: { id: 'sess-orchestrator' }, inbox }
   const fake = fakeContext(budgeted
-    ? { sessionController: controller, agents: { get: () => ({ session: { id: 'sess-orchestrator' } }) }, sessionBudgets }
-    : { sessionController: controller, agents: { get: () => undefined } })
+    ? { sessionController: controller, agents: { get: () => agent }, sessionBudgets }
+    : { sessionController: controller, agents: { get: () => agent } })
   const state = new StateStore(join(root, 'state.json'))
   const memory = new JarvisMemory(join(root, 'memory.db'))
   const executor = new SessionExecutor(fake.ctx as never, {
     cwd: root, presetId: 'jarvis', route: () => route, stateOf: jobId => state.job(jobId),
     limitsFor: () => ({ tokens: 0, wallMs: 0, toolCalls: 0 }),
+    allowedRoutes,
+    hubRouteOverride,
   })
   const core = new WorkerCore({
     state, memory, executor, pluginVersion: '0.1.0',
@@ -120,6 +137,33 @@ it('queues the job marker into the long-lived orchestrator and records the route
   await core.shutdown()
 })
 
+it('honors an allowed hub-requested route and refuses a disallowed one', async () => {
+  const { core, calls } = await harness('config/model')
+  await core.handle({
+    type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-route', fence: 0, goal: 'route',
+    route: 'hub/model',
+  })
+  expect(calls.models[0]).toMatchObject({ provider: 'hub', model: 'model', persistDefault: false })
+  const denied = await harness('config/model', false, ['only/this'])
+  await denied.core.handle({
+    type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-route2', fence: 0, goal: 'route',
+    route: 'hub/model',
+  })
+  expect(denied.calls.models[0]).toMatchObject({ provider: 'config', model: 'model' })
+  await core.shutdown()
+  await denied.core.shutdown()
+})
+
+it('ignores a hub route when hubRouteOverride is false', async () => {
+  const { core, calls } = await harness('config/model', false, [], false)
+  await core.handle({
+    type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-route3', fence: 0, goal: 'route',
+    route: 'hub/model',
+  })
+  expect(calls.models[0]).toMatchObject({ provider: 'config', model: 'model' })
+  await core.shutdown()
+})
+
 it('turns session events into accepted, activity, usage and a result', async () => {
   const { core, fake, events } = await harness()
   await core.handle({ type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-events', fence: 0, goal: 'work' })
@@ -163,6 +207,19 @@ it('answers a question through the hub with structured answers', async () => {
     answer: { answers: [{ id: 'courses', selected: ['Algorithms'] }] }, answeredBy: 'operator',
   })
   expect(await pending).toEqual({ answers: [{ id: 'courses', selected: ['Algorithms'] }] })
+  await core.shutdown()
+})
+
+it('removes a cancelled queued job from the orchestrator inbox so it never starts', async () => {
+  const { core, calls, events } = await harness()
+  await core.handle({ type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-queued', fence: 0, goal: 'never run' })
+  for (let i = 0; i < 100 && calls.prompts.length === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+  expect(calls.prompts).toHaveLength(1)
+  await core.handle({ type: 'job.cancel', protocolVersion: '1', requestId: 'r2', jobId: 'job-queued', fence: 0, reason: 'withdrawn' })
+  expect(calls.queue).toHaveLength(1)
+  expect(calls.cancels).toHaveLength(0)
+  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === 'job-queued')
+  expect(result).toMatchObject({ status: 'cancelled' })
   await core.shutdown()
 })
 

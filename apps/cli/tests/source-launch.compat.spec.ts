@@ -1,4 +1,6 @@
 import { readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execa } from 'execa'
 import { describe, expect, it } from 'vitest'
@@ -27,6 +29,10 @@ describe('dsh SOURCE launcher (node --import tsx/esm)', () => {
   it('boots the source entry and prints the command overview for a bare non-TTY launch', async () => {
     const result = await execa(process.execPath, ['--import', 'tsx/esm', dshSourceBin], {
       cwd: repoRoot,
+      // The source launcher refuses an unset DSH_HOME when the machine has a
+      // managed live install (W69 guard). A bare help launch still owns no
+      // state, but the guard is unconditional; give it a throwaway home.
+      env: { ...process.env, DSH_HOME: join(tmpdir(), `dsh-source-launch-${String(process.pid)}`) },
       input: '',
       timeout: 25_000,
       killSignal: 'SIGKILL',

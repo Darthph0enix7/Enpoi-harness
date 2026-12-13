@@ -36,7 +36,7 @@ export interface BoardStore {
 export interface BoardBudgetSettings {
     /** Board tokens as a fraction of the session soft limit (default 0.01). */
     ratio: number;
-    /** Floor in tokens (default 600). */
+    /** Floor in tokens (default 2000). */
     min: number;
     /** Ceiling in tokens (default 3000). */
     max: number;
@@ -56,7 +56,7 @@ export declare const BOARD_HEADER = "### Project briefing board";
 /** Default board fraction of the session soft limit. */
 export declare const DEFAULT_BOARD_RATIO = 0.01;
 /** Default board token floor. */
-export declare const DEFAULT_BOARD_MIN_TOKENS = 600;
+export declare const DEFAULT_BOARD_MIN_TOKENS = 2000;
 /** Default board token ceiling. */
 export declare const DEFAULT_BOARD_MAX_TOKENS = 3000;
 /** Default soft-limit fraction when only the model window is known. */

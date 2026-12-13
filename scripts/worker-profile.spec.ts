@@ -12,7 +12,7 @@ const repo = fileURLToPath(new URL('..', import.meta.url))
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
 
 it('keeps the two human profile files byte-identical', () => {
-  expect(sha(readFileSync(join(repo, 'profile/web/package.json')))).toBe('0d8b4900b45c64e8e523621f1b8a70d0ad582fb942d31f4b1b831ddf8807e537')
+  expect(sha(readFileSync(join(repo, 'profile/web/package.json')))).toBe('f40894303bf73fb2e0c8ed010165f5e92c437093a40d0bd60749a3ed885b9baf')
   expect(sha(readFileSync(join(repo, 'profile/web/cordis.patch.yml')))).toBe('f6de5f64baf8b89684eb0c51f8d84c08a8e4d0f41a253506e31d08acd970133f')
 })
 

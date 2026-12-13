@@ -268,8 +268,10 @@ export class WorkerCore {
   private async cancel(request: JobCancel): Promise<unknown> {
     const job = this.requireJob(request.jobId, request.fence)
     if (TERMINAL.has(job.state)) return { accepted: true, jobId: job.jobId, state: job.state, duplicate: true }
-    const wasRunning = job.state === 'running' || job.state === 'waiting'
-    if (wasRunning) await this.executor.cancel(job, request.reason ?? 'cancelled by the hub')
+    // Cancel reaches the executor for queued jobs too: the executor removes a
+    // not-yet-started prompt from the inbox instead of leaving withdrawn work
+    // for the orchestrator to pick up.
+    await this.executor.cancel(job, request.reason ?? 'cancelled by the hub')
     this.closeAsks(job.jobId, 'cancelled', 'cancel')
     this.finish(job.jobId, 'cancelled', request.reason === undefined ? 'Cancelled by the hub.' : `Cancelled: ${request.reason}`)
     return { accepted: true, jobId: job.jobId, state: 'cancelled' }
@@ -484,6 +486,24 @@ export class WorkerCore {
     const ask = this.asks.get(askId)
     if (ask === undefined) return false
     this.settle(ask, value, 'local')
+    return true
+  }
+
+  /**
+   * Close one open hub ask because the decider seam settled it locally (the
+   * Web/TUI chain won the race). Emits the protocol `ask.closed` event and
+   * resolves the waiter with no hub answer.
+   * @param askId - plugin ask id.
+   * @param outcome - normalized local outcome for the hub.
+   * @returns whether an ask was open.
+   */
+  closeFromLocal(askId: string, outcome: 'allow-once' | 'deny' | 'answered'): boolean {
+    const ask = this.asks.get(askId)
+    if (ask === undefined) return false
+    this.asks.delete(askId)
+    if (ask.timer !== undefined) clearTimeout(ask.timer)
+    this.emit({ type: 'ask.closed', askId, jobId: ask.jobId, fence: ask.fence, outcome, by: 'local' })
+    ask.resolve(undefined)
     return true
   }
 

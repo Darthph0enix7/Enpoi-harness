@@ -304,7 +304,11 @@ describe('LocalBashExecutor.start (background process handles)', () => {
   it('a spec.signal abort settles the handle as killed, not completed', async () => {
     const { bash } = await setup()
     const controller = new AbortController()
-    const proc = (await start(bash, bash.resolve({ command: 'sleep 60', signal: controller.signal })))
+    // Wait for the shell to own a running child before aborting: aborting
+    // during spawn can race the TERM/grace escalation and settle as SIGKILL
+    // on a loaded host.
+    const proc = (await start(bash, bash.resolve({ command: 'echo ready; exec sleep 60', signal: controller.signal })))
+    await readUntil(proc, 'ready')
     controller.abort()
     await proc.done
     expect(proc.status).toBe('killed')
