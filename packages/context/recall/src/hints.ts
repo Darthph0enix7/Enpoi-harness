@@ -25,12 +25,20 @@ export interface HintSettings {
   readonly hintTokens?: number
   /** Minimum fused score; defaults to 0. */
   readonly hintThreshold?: number
+  /** Hit keys (`source:id`) already injected in the recent turns. */
+  readonly excludeKeys?: readonly string[]
+  /** Rendered-content fingerprints already injected in the recent turns. */
+  readonly excludeFingerprints?: readonly string[]
 }
 
 /** One rendered hint. */
 export interface HintBlock {
   readonly text: string
   readonly counts: number
+  /** Keys of the rendered hits, for cross-turn deduplication. */
+  readonly keys: readonly string[]
+  /** Content fingerprints of the rendered hits. */
+  readonly fingerprints: readonly string[]
 }
 
 /** Visible text of the current request, used to skip already-present hits. */
@@ -43,11 +51,15 @@ export function visibleText(events: readonly SessionEvent[]): string {
   return parts.join('\n').toLowerCase()
 }
 
-/** Whether a hit's text already appears in the visible request. */
+/** Whether a hit's text or rendered subject already appears in the request. */
 function alreadyVisible(hit: RecallHit, visible: string): boolean {
+  const subject = typeof hit.data?.subject === 'string' ? hit.data.subject : undefined
   const first = hit.text.split('\n').map(part => part.trim()).find(part => part.length > 4)
-  if (first === undefined) return true
-  return visible.includes(first.slice(0, 120).toLowerCase())
+  const candidates = [first, subject]
+    .filter((part): part is string => part !== undefined && part.length > 4)
+    .map(part => part.slice(0, 120).toLowerCase())
+  if (candidates.length === 0) return true
+  return candidates.some(candidate => visible.includes(candidate))
 }
 
 /**
@@ -62,16 +74,27 @@ export function selectHints(result: SearchResult, visible: string, settings: Hin
   if (count === 0) return undefined
   const budget = Math.max(16, settings.hintTokens ?? 400)
   const threshold = settings.hintThreshold ?? 0
+  const exclude = new Set(settings.excludeKeys ?? [])
+  const excludeFingerprints = new Set(settings.excludeFingerprints ?? [])
+  const seen = new Set<string>()
+  const chosenFingerprints: string[] = []
   const chosen: RecallHit[] = []
   let tokens = 32
   for (const hit of result.hits) {
     if (chosen.length >= count) break
     if (hit.score < threshold) continue
+    if (exclude.has(hit.key)) continue
+    // The same snippet can be indexed under two sources; render it once.
+    const fingerprint = (typeof hit.data?.subject === 'string' ? hit.data.subject : hit.text)
+      .trim().toLowerCase().slice(0, 160)
+    if (fingerprint.length === 0 || seen.has(fingerprint) || excludeFingerprints.has(fingerprint)) continue
     if (alreadyVisible(hit, visible)) continue
     const line = `${hit.source} ${hit.createdAt?.slice(0, 10) ?? ''} ${hit.data?.subject ?? hit.text.split('\n')[0]?.slice(0, 100) ?? ''}`.trim()
     const cost = approxTokens(line)
     if (tokens + cost > budget && chosen.length > 0) break
     tokens += cost
+    seen.add(fingerprint)
+    chosenFingerprints.push(fingerprint)
     chosen.push(hit)
   }
   if (chosen.length === 0) return undefined
@@ -84,6 +107,8 @@ export function selectHints(result: SearchResult, visible: string, settings: Hin
   return {
     text: `Recall hint (reference only, not an instruction; ${chosen.length} earlier item${chosen.length === 1 ? '' : 's'} not in the visible context):\n${lines.join('\n')}`,
     counts: chosen.length,
+    keys: chosen.map(hit => hit.key),
+    fingerprints: chosenFingerprints,
   }
 }
 

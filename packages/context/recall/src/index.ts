@@ -83,6 +83,8 @@ export interface Config {
   snippetChars?: number
   /** Minimum fused score for a hint. */
   hintThreshold?: number
+  /** Turns between automatic hint blocks; 1 injects every turn. */
+  hintIntervalTurns?: number
   /** Deterministic pre-edit hint. */
   preEditHints?: boolean
   /** Configured scope label rendered in the header. */
@@ -113,10 +115,11 @@ export const Config: z<Config> = z.object({
   supersededBoost: z.number().min(0).max(1).default(0.6),
   sameSessionBoost: z.number().min(1).default(1.1),
   includeOwnTraces: z.boolean().default(false),
-  hintCount: z.number().step(1).min(0).default(4),
-  hintTokens: z.number().step(1).min(0).default(800),
+  hintCount: z.number().step(1).min(0).default(2),
+  hintTokens: z.number().step(1).min(0).default(400),
   snippetChars: z.number().step(1).min(80).max(2_000).default(320),
-  hintThreshold: z.number().min(0).default(0),
+  hintThreshold: z.number().min(0).default(0.02),
+  hintIntervalTurns: z.number().step(1).min(1).default(3),
   preEditHints: z.boolean().default(true),
   scope: z.union([z.const('session'), z.const('project')]).default('project'),
   topicThreshold: z.number().min(0).max(1).default(0.8),
@@ -190,6 +193,8 @@ export function apply(ctx: Context, config: Config = {}): void {
   const git = new GitStateCache()
   const epochs = new Map<string, number>()
   const preEditSeen = new Map<string, string>()
+  /** Per-session hint cadence and the keys injected in recent turns. */
+  const hintState = new WeakMap<object, { turn: number; keys: string[]; fingerprints: string[] }>()
   const backfills = new Map<string, ProjectBackfill>()
 
   /** Whether `context.engine` is v2 (the trigger for first-activation backfill). */
@@ -539,6 +544,13 @@ export function apply(ctx: Context, config: Config = {}): void {
   ): Promise<PreStepDecision> => {
     const decision = await next()
     if (decision.kind === 'reject' || signal.aborted || cfg.hintCount === 0 || step !== 1) return decision
+    // Hints are reference material, not per-message chatter: one block every
+    // `hintIntervalTurns` turns, and never the same item twice in a row.
+    const state = hintState.get(agent.session) ?? { turn: 0, keys: [], fingerprints: [] }
+    state.turn += 1
+    hintState.set(agent.session, state)
+    const interval = Math.max(1, cfg.hintIntervalTurns)
+    if (state.turn > 1 && state.turn % interval !== 0) return decision
     try {
       const query = decision.messages
         .filter(message => message.role === 'user')
@@ -563,8 +575,14 @@ export function apply(ctx: Context, config: Config = {}): void {
         .map(message => contentText(message.content, ' '))
         .join('\n')
         .toLowerCase()
-      const block = selectHints(result, visible, cfg)
+      const block = selectHints(result, visible, {
+        ...cfg,
+        excludeKeys: state.keys,
+        excludeFingerprints: state.fingerprints,
+      })
       if (block === undefined) return decision
+      state.keys = [...state.keys, ...block.keys].slice(-24)
+      state.fingerprints = [...state.fingerprints, ...block.fingerprints].slice(-24)
       return {
         ...decision,
         messages: [
@@ -624,10 +642,11 @@ export function resolveConfig(config: Config = {}): RecallSettings {
     supersededBoost: config.supersededBoost ?? 0.6,
     sameSessionBoost: config.sameSessionBoost ?? 1.1,
     includeOwnTraces: config.includeOwnTraces ?? false,
-    hintCount: config.hintCount ?? 4,
-    hintTokens: config.hintTokens ?? 800,
+    hintCount: config.hintCount ?? 2,
+    hintTokens: config.hintTokens ?? 400,
     snippetChars: config.snippetChars ?? 320,
-    hintThreshold: config.hintThreshold ?? 0,
+    hintThreshold: config.hintThreshold ?? 0.02,
+    hintIntervalTurns: config.hintIntervalTurns ?? 3,
     preEditHints: config.preEditHints ?? true,
     scope: config.scope ?? 'project',
     topicThreshold: config.topicThreshold ?? 0.8,
