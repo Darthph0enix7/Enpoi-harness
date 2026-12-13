@@ -104,7 +104,10 @@ describe('append-only request prefix within one compaction epoch', () => {
     await ctx.fiber.dispose()
   })
 
-  it('appends a changed runtime-context (whiteboard-shaped) snapshot instead of rewriting the tail', async () => {
+  it('replaces the retained runtime-context snapshot in place when it changes', async () => {
+    // Unlike an appended snapshot, a replacement rewrites the snapshot position,
+    // so the cache prefix breaks there; the system/tools head is untouched and
+    // stale snapshots stop accumulating. This is the W64b trade-off.
     const adapter = new MockAdapter(adapterScript(3))
     const { ctx, agent } = await harness(adapter)
     let board = 'entry=one'
@@ -120,11 +123,12 @@ describe('append-only request prefix within one compaction epoch', () => {
     await turn(ctx, agent, 'third')
 
     const after = requests(adapter)
-    expect(findCacheBreaks(after)).toEqual([])
-    // One new snapshot message per changed model step boundary.
+    expect(findCacheBreaks(after)).toEqual([1, 2])
+    // Exactly one live snapshot: the previous one is replaced, not accumulated.
     const snapshotMessages = after[2]!.messages.filter(message =>
       JSON.stringify(message).includes('Whiteboard'))
-    expect(snapshotMessages).toHaveLength(3)
+    expect(snapshotMessages).toHaveLength(1)
+    expect(JSON.stringify(snapshotMessages[0])).toContain('entry=three')
     await ctx.fiber.dispose()
   })
 

@@ -35,10 +35,12 @@ export interface CurveBudget {
   w0: number
   w1: number
   exponent: number
+  /** Hard limit as a share of the window (dashed ceiling). */
+  hardRatio: number
 }
 
 /** A partial curve edit. */
-export type CurveEdit = Partial<Pick<CurveBudget, 'rMax' | 'rMin' | 'exponent'>>
+export type CurveEdit = Partial<Pick<CurveBudget, 'rMax' | 'rMin' | 'exponent' | 'hardRatio'>>
 
 /** Translate seat of the shared context-settings namespace. */
 type CurveT = TranslateNS<'settings.context'>
@@ -58,8 +60,8 @@ export function curveSoft(budget: CurveBudget, window: number): number {
 }
 
 /** Resulting hard tokens at one window (before the physical window cap). */
-export function curveHard(budget: CurveBudget, window: number, hardFactor = 1.4): number {
-  return Math.round(curveSoft(budget, window) * hardFactor)
+export function curveHard(budget: CurveBudget, window: number): number {
+  return Math.round(window * budget.hardRatio)
 }
 
 /** X position (0…1) of one window on the log axis. */
@@ -90,7 +92,7 @@ const sx = (fraction: number): number => PAD_X + fraction * (W - PAD_X * 2)
 const sy = (share: number): number => H - PAD_Y - clamp(share, 0, 1) * (H - PAD_Y * 2)
 
 /** Build the soft (and hard) polyline paths plus endpoint coordinates. */
-function geometry(budget: CurveBudget, hardFactor: number): {
+function geometry(budget: CurveBudget): {
   softPath: string
   hardPath: string
   p0: { x: number; y: number }
@@ -104,7 +106,7 @@ function geometry(budget: CurveBudget, hardFactor: number): {
     const ratio = curveRatio(budget, window)
     const x = sx(index / steps)
     softPoints.push(`${String(x.toFixed(1))},${String(sy(ratio).toFixed(1))}`)
-    hardPoints.push(`${String(x.toFixed(1))},${String(sy(Math.min(1, ratio * hardFactor)).toFixed(1))}`)
+    hardPoints.push(`${String(x.toFixed(1))},${String(sy(Math.min(1, budget.hardRatio)).toFixed(1))}`)
   }
   return {
     softPath: `M${softPoints.join(' L')}`,
@@ -170,7 +172,6 @@ function CurveNumber({
  * Render the curve editor.
  * @param props.budget - live budget values.
  * @param props.markers - windows of the models in use.
- * @param props.hardFactor - hard/soft factor for the plotted ceiling.
  * @param props.t - settings.context translate.
  * @param props.onChange - fenced partial write.
  * @param props.onReset - restore the shipped curve.
@@ -178,7 +179,6 @@ function CurveNumber({
 export function BudgetCurve({
   budget,
   markers,
-  hardFactor,
   t,
   onChange,
   onCommit,
@@ -186,7 +186,6 @@ export function BudgetCurve({
 }: {
   budget: CurveBudget
   markers: readonly CurveMarker[]
-  hardFactor: number
   t: CurveT
   onChange: (edit: CurveEdit) => void
   /** Flush the debounced write when a drag ends or a field blurs. */
@@ -195,7 +194,7 @@ export function BudgetCurve({
 }) {
   const svgRef = useRef<SVGSVGElement | null>(null)
   const [drag, setDrag] = useState<'max' | 'min' | null>(null)
-  const geo = geometry(budget, hardFactor)
+  const geo = geometry(budget)
 
   const shareFromPointer = (clientY: number): number => {
     const rect = svgRef.current?.getBoundingClientRect()
@@ -277,7 +276,7 @@ export function BudgetCurve({
             <span className={css.markerLabel}>{marker.label}</span>
             <span className={css.markerValue}>{t('curveMarkerTokens', {
               soft: tokensLabel(curveSoft(budget, marker.window)),
-              hard: tokensLabel(curveHard(budget, marker.window, hardFactor)),
+              hard: tokensLabel(curveHard(budget, marker.window)),
             })}</span>
           </span>
         ))}
@@ -301,6 +300,16 @@ export function BudgetCurve({
           step={1}
           suffix="%"
           onCommit={value => onChange({ rMin: value / 100 })}
+          onSettled={onCommit}
+        />
+        <CurveNumber
+          label={t('curveHard')}
+          value={pct(budget.hardRatio)}
+          min={10}
+          max={100}
+          step={1}
+          suffix="%"
+          onCommit={value => onChange({ hardRatio: value / 100 })}
           onSettled={onCommit}
         />
         <CurveNumber

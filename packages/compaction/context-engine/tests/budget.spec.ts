@@ -11,12 +11,12 @@ function resolve(window: number, overrides = {}) {
 
 describe('budget curve table', () => {
   const rows = [
-    { window: 32_000, soft: 20_800, hard: 27_000, target: 10_400, tail: 4_160 },
-    { window: 64_000, soft: 41_600, hard: 54_000, target: 20_800, tail: 8_320 },
-    { window: 128_000, soft: 68_800, hard: 96_000, target: 34_400, tail: 13_760 },
-    { window: 200_000, soft: 93_000, hard: 130_000, target: 46_500, tail: 18_600 },
-    { window: 400_000, soft: 141_000, hard: 198_000, target: 70_500, tail: 28_200 },
-    { window: 1_000_000, soft: 200_000, hard: 280_000, target: 100_000, tail: 40_000 },
+    { window: 32_000, soft: 20_800, hard: 25_600, target: 10_400, tail: 4_160 },
+    { window: 64_000, soft: 41_600, hard: 51_200, target: 20_800, tail: 8_320 },
+    { window: 128_000, soft: 68_800, hard: 102_400, target: 34_400, tail: 13_760 },
+    { window: 200_000, soft: 93_000, hard: 160_000, target: 46_500, tail: 18_600 },
+    { window: 400_000, soft: 141_000, hard: 320_000, target: 70_500, tail: 28_200 },
+    { window: 1_000_000, soft: 200_000, hard: 800_000, target: 100_000, tail: 40_000 },
   ]
   for (const row of rows) {
     it(`resolves ${String(row.window)} within the D3 table`, () => {
@@ -202,6 +202,19 @@ describe('budget overrides', () => {
       overrides: { identity: { provider: 'p', model: 'm' } },
     })
     expect(budget.soft).toBe(150_000)
+  })
+
+  it('derives hard from hardRatio and target from targetRatio (W64b)', () => {
+    const edited: ContextSettings = {
+      ...settings,
+      budget: { ...settings.budget, hardRatio: 0.7, targetRatio: 0.4 },
+    }
+    const budget = resolveBudget({ window: 200_000, outputReserve: 10_000, settings: edited })
+    expect(budget.hard).toBe(140_000)
+    expect(budget.target).toBe(Math.round(budget.soft * 0.4))
+    // The physical input budget always wins.
+    const tight = resolveBudget({ window: 100_000, outputReserve: 20_000, settings: edited })
+    expect(tight.hard).toBeLessThanOrEqual(100_000 - 20_000 - 2_000)
   })
 
   it('records the effective window the limits were resolved against (W64)', () => {

@@ -14,6 +14,7 @@ import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import {
   CONTEXT_WINDOW_EXCEEDED_CODE,
+  effectiveWindowOf,
   HarnessError,
   isRequestSizeFailure,
   LlmError,
@@ -978,11 +979,14 @@ export class BasicCompactionEngine extends CompactionEngine {
     info: LlmResolvedModelInfo,
     header: EpochHeader,
   ): ResolvedBudget | undefined {
-    const promptBudget = declaredPromptBudget(info)
+    // W65: one canonical effective window (`min(window, maxInputTokens)`);
+    // the output reservation is subtracted by the budget resolver, never
+    // added back into the window here.
+    const promptBudget = effectiveWindowOf(info).promptTokens
     if (promptBudget === undefined) return undefined
     const reserve = reservedCompletionTokens(header, info.defaultMaxTokens)
     return resolveV2Budget(this.ctx, {
-      window: promptBudget + reserve,
+      window: promptBudget,
       outputReserve: reserve,
       provider: header.config.provider,
       model: header.config.model,
@@ -1107,27 +1111,25 @@ export class BasicCompactionEngine extends CompactionEngine {
     const budget = this.v2Budget(info, header)
     if (budget === undefined) return
     const settings = readContextSettings(this.ctx)
+    const session = agent.session
     // Fixed layers (system, tools, L3, board) cannot be folded. Raise the
     // effective limits above them once so folds never chase an unreachable
     // target; the note lands on the same digest record as the pass.
-    const effective = this.v2Fold.resolveBudget(agent.session, budget, settings)
-    const note = this.v2Fold.noteBudget(agent.session, effective)
-    const record = applyContextV2(this.ctx, agent.session, effective.budget, Date.now(), note)
-    if (record !== undefined) {
-      this.ctx.logger.info(
-        `context v2: ${record.digestedTurns} digested turn(s), ${record.stubs} stub(s), `
-        + `${record.totalTokensBefore}→${record.totalTokensAfter} tokens `
-        + `(soft ${record.soft}, hard ${record.hard}, target ${record.target})`,
-      )
-    }
-    // Fold policy: apply a held fold at this between-step boundary when the
-    // hold timeout/hard limit/model switch allows it, then prepare the next
-    // one. The Keeper runs in the background; the turn never waits for it.
-    const measured = this.ctx.tokenMeter.measure(agent.session)
+    const effective = this.v2Fold.resolveBudget(session, budget, settings)
+    const note = this.v2Fold.noteBudget(session, effective)
+    const measured = this.ctx.tokenMeter.measure(session)
+
+    // Hard: mechanical relief is allowed mid-turn to avoid an overflow. Land
+    // batched stubs/digests first, then a Keeper-upgraded prepared fold when
+    // one exists, and only then the deterministic floor.
     if (measured.totalTokens >= effective.budget.hard) {
-      // At hard, land a Keeper-upgraded prepared fold when one exists; only
-      // fall back to the deterministic floor when nothing is ready. Preparing
-      // at soft means the Keeper has usually finished by this point.
+      const relief = applyContextV2(this.ctx, session, effective.budget, Date.now(), note)
+      if (relief !== undefined) {
+        this.ctx.logger.info(
+          `context v2 hard relief: ${relief.digestedTurns} digested turn(s), ${relief.stubs} stub(s), `
+          + `${relief.totalTokensBefore}→${relief.totalTokensAfter} tokens`,
+        )
+      }
       const applied = this.v2Fold.maybeApply(agent, {
         workingSetTokens: measured.totalTokens,
         hard: effective.budget.hard,
@@ -1137,9 +1139,44 @@ export class BasicCompactionEngine extends CompactionEngine {
       }
       return
     }
-    this.v2Fold.maybeApply(agent, { workingSetTokens: measured.totalTokens, hard: effective.budget.hard })
-    if (measured.totalTokens >= effective.budget.soft) {
+
+    // Below soft: ordinary cache-cheap maintenance.
+    if (measured.totalTokens < effective.budget.soft) {
+      const record = applyContextV2(this.ctx, session, effective.budget, Date.now(), note)
+      if (record !== undefined) {
+        this.ctx.logger.info(
+          `context v2: ${record.digestedTurns} digested turn(s), ${record.stubs} stub(s), `
+          + `${record.totalTokensBefore}→${record.totalTokensAfter} tokens `
+          + `(soft ${record.soft}, hard ${record.hard}, target ${record.target})`,
+        )
+      }
+      return
+    }
+
+    // Soft..hard inside a running turn: PREPARE only. No digest, stub or fold
+    // surface write may invalidate the prompt cache mid-turn.
+    if (this.v2Fold.turnIsOpen(session)) {
       await this.v2Fold.prepare(agent, effective.budget, settings, { trigger: 'soft', signal })
+      return
+    }
+
+    // Apply moment (turn ended): cheap L5 relief first, fold only if the
+    // stubbing pass cannot bring the surface back under soft.
+    const relief = applyContextV2(this.ctx, session, effective.budget, Date.now(), note, { stubsOnly: true })
+    if (relief !== undefined) {
+      this.ctx.logger.info(
+        `context v2 relief: ${relief.stubs} stub(s), `
+        + `${relief.totalTokensBefore}→${relief.totalTokensAfter} tokens`,
+      )
+    }
+    const afterRelief = this.ctx.tokenMeter.measure(session)
+    if (afterRelief.totalTokens < effective.budget.soft) {
+      this.v2Fold.discard(session)
+      return
+    }
+    this.v2Fold.maybeApply(agent, { workingSetTokens: afterRelief.totalTokens, hard: effective.budget.hard })
+    if (await this.v2Fold.prepare(agent, effective.budget, settings, { trigger: 'soft', signal })) {
+      this.v2Fold.maybeApply(agent, { workingSetTokens: afterRelief.totalTokens, hard: effective.budget.hard })
     }
   }
 

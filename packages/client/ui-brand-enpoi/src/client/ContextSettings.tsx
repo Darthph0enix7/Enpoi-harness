@@ -244,6 +244,12 @@ const KEEPER_RUNTIME_FIELDS: readonly FieldSpec[] = [
   { key: 'claimsBatchMinutes', labelKey: 'krClaimsTimer', min: 1, max: 60, unit: 'min' },
 ] as const
 
+/** Fold-shape limits (hard stays on the curve; target/cadence live here). */
+const BUDGET_FIELDS: readonly FieldSpec[] = [
+  { key: 'targetRatio', labelKey: 'foldTarget', min: 10, max: 100, step: 1, factor: 100, unit: '%' },
+  { key: 'minFoldIntervalTurns', labelKey: 'foldInterval', min: 1, max: 20, step: 1, unit: 'turns' },
+] as const
+
 /** v2 compartment / facts appendix budgets. */
 const COMPARTMENT_FIELDS: readonly FieldSpec[] = [
   { key: 'budgetRatio', labelKey: 'cmpBudget', min: 1, max: 50, step: 1, factor: 100, unit: '%' },
@@ -470,7 +476,6 @@ export function ContextSettings({
           <BudgetCurve
             budget={{ ...settings.budget, exponent: settings.budget.exponent }}
             markers={markers}
-            hardFactor={1.4}
             t={t}
             onChange={(edit) => { setBudgetCurve(edit) }}
             onCommit={() => { void flushContextWrites() }}
@@ -758,6 +763,14 @@ export function ContextSettings({
             note={t('keeperBudgetNote')}
             fields={KEEPER_BUDGET_FIELDS}
             values={settings.keeperBudget as unknown as Record<string, number>}
+            t={t}
+          />
+          <AdvancedGroup
+            group="budget"
+            title={t('budgetSection')}
+            note={t('budgetNote')}
+            fields={BUDGET_FIELDS}
+            values={settings.budget as unknown as Record<string, number>}
             t={t}
           />
           <AdvancedGroup

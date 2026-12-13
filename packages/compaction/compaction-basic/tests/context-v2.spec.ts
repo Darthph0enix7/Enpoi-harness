@@ -111,8 +111,8 @@ function contextSettings(engine: 'legacy' | 'v2', soft: number, hard?: number): 
       overrides: {
         [`${MODEL}/${MODEL}`]: {
           soft,
+          hard: hard ?? Math.round(soft * 1.4),
           tail: Math.round(soft * 0.2),
-          ...hard === undefined ? {} : { hard },
         },
       },
     },
@@ -211,6 +211,35 @@ describe('context v2 live wiring', () => {
     const breaks = findCacheBreaks(requests)
     // One rewrite per stub batch; every other request is an append extension.
     expect(breaks.length).toBeLessThanOrEqual(digests.length)
+  })
+
+  it('writes no surface replacement at soft inside a running turn (W64b)', async () => {
+    const script: StreamChunk[][] = []
+    for (let call = 0; call < 8; call += 1) {
+      script.push(callChunks(`soft-${String(call)}`, 'dig', { call }))
+    }
+    script.push(textChunks('done'))
+    const h = await harness(script, 'v2', 1_000)
+    let openTurn: number | undefined
+    let crossed = false
+    const rewrites: number[] = []
+    h.ctx.on('session/event', (_session, event) => {
+      if (event.type === 'turn/start') { openTurn = event.data.turn; crossed = false; return }
+      if (event.type === 'turn/end') { openTurn = undefined; return }
+      if (openTurn === undefined) return
+      const total = h.ctx.tokenMeter.measure(h.agent.session).totalTokens
+      if (total >= 1_000) crossed = true
+      if (crossed && typeof event.surfaceOp === 'object' && event.surfaceOp.op === 'replace') {
+        rewrites.push(event.seq)
+      }
+    })
+    h.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'cross soft mid-turn' }],
+      source: { kind: 'user' },
+    }))
+    await h.agent.whenIdle()
+    expect(crossed).toBe(true)
+    expect(rewrites).toEqual([])
   })
 
   it('folds finished turns into digests or compartments and does not re-churn after a restart-like replay', async () => {

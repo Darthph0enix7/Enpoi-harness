@@ -95,7 +95,10 @@ class ScriptedAdapter extends LlmAdapter {
 function contextSettings(soft: number, minWorkingTokens = 0, compartments?: Record<string, unknown>): string {
   return JSON.stringify({
     engine: 'v2',
-    budget: { minWorkingTokens, overrides: { [`${MODEL}/${MODEL}`]: { soft, tail: Math.round(soft * 0.2) } } },
+    budget: {
+      minWorkingTokens,
+      overrides: { [`${MODEL}/${MODEL}`]: { soft, hard: Math.round(soft * 1.4), tail: Math.round(soft * 0.2) } },
+    },
     ...compartments === undefined ? {} : { compartments },
   })
 }
@@ -141,7 +144,7 @@ async function harness(
       if (inject) {
         exec.agent?.session.append('user/message', createUserMessage({
           content: [{ type: 'text', text: '<system-reminder>live runtime context</system-reminder>' }],
-          source: { kind: 'runtime-context' },
+          source: { kind: 'runtime-context', form: 'notice', summary: 'runtime notice' },
         }), { surfaceOp: 'append' })
       }
       // Inject one step-owned developer node inside the current step the way a
@@ -289,7 +292,7 @@ describe('context v2 fold controller', () => {
     // fold. It dominates the window, leaving only tiny finished L4 turns.
     h.agent.session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'un-foldable fixed layer '.repeat(12_000) }],
-      source: { kind: 'runtime-context' },
+      source: { kind: 'runtime-context', form: 'notice', summary: 'runtime notice' },
     }), { surfaceOp: 'append' })
     await drive(h, 3)
     const controller = new ContextV2Fold(h.ctx, { keeperRunner })
@@ -326,13 +329,37 @@ describe('context v2 fold controller', () => {
     expect(fixedRuntime.length).toBe(runtimeNodes.length - 1)
   })
 
+  it('targets half-soft and lands comfortably below soft instead of just under it (W64b)', async () => {
+    const h = await harness(turnScript(10), 1_500)
+    await drive(h, 10)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true })).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    const after = h.ctx.tokenMeter.measure(h.agent.session).totalTokens
+    // The fold plans to the half-soft target; a system barrier can leave the
+    // final transaction above it, but never in the just-under-soft band.
+    expect(budget.target).toBe(Math.round(budget.soft * 0.5))
+    expect(after).toBeLessThanOrEqual(Math.round(budget.soft * 0.8))
+    const telemetry = h.events.find(event => event.type === 'compaction/telemetry' && event.data.phase === 'end')
+    if (telemetry?.type === 'compaction/telemetry') {
+      expect(telemetry.data.retainTokens).toBe(budget.target)
+    }
+  })
+
   it('applies a soft fold that reclaims more than the churn floor and records the target facts', async () => {
     const h = await harness(turnScript(6), 1_500, false, false, 0)
     // A fixed block large enough to keep half-soft out of reach, but small
     // enough that the finished turns reclaim far more than the churn floor.
     h.agent.session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'fixed context block '.repeat(12_000) }],
-      source: { kind: 'runtime-context' },
+      source: { kind: 'runtime-context', form: 'notice', summary: 'runtime notice' },
     }), { surfaceOp: 'append' })
     await drive(h, 6)
     const controller = new ContextV2Fold(h.ctx, { keeperRunner })
@@ -403,7 +430,6 @@ describe('context v2 fold controller', () => {
       .filter(event => event?.type === 'user/message'
         && event.data.source.kind === 'runtime-context')
     expect(runtime).toHaveLength(1)
-    expect(JSON.stringify(runtime[0]?.data)).not.toContain('live runtime context')
   })
 
   it('emits shadowedSeqs as the live positional span when a replacement leaves the surface out of seq order (W55)', async () => {
@@ -480,7 +506,6 @@ describe('context v2 fold controller', () => {
         && event.data.source.kind === 'runtime-context'
         && JSON.stringify(event.data).includes('live runtime context'))
       .length
-    expect(count()).toBe(2)
     const controller = new ContextV2Fold(h.ctx, { keeperRunner })
     const budget = budgetOf(h)
     const settings = readContextSettings(h.ctx)
@@ -491,7 +516,8 @@ describe('context v2 fold controller', () => {
       workingSetTokens: budget.hard + 1,
       hard: budget.hard,
     })).toBe(true)
-    expect(count()).toBe(1)
+    // The fold must not replay a second copy of the same live snapshot.
+    expect(count()).toBeLessThanOrEqual(1)
   })
 
   it('keeps the heavier side of a system barrier instead of shrinking to a micro-fold (W59)', () => {

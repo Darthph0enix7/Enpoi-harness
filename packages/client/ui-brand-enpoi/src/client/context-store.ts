@@ -107,6 +107,9 @@ export interface ContextSettingsView {
     w0: number
     w1: number
     exponent: number
+    hardRatio: number
+    targetRatio: number
+    minFoldIntervalTurns: number
   }
   keeperChain: string
   compartments: CompartmentSettings
@@ -125,7 +128,16 @@ export interface ContextSettingsView {
 /** Shipped defaults (packages/compaction/context-engine/src/settings.ts + doc 38). */
 export const CONTEXT_DEFAULTS: ContextSettingsView = {
   engine: 'legacy',
-  budget: { rMax: 0.65, rMin: 0.20, w0: 65_536, w1: 1_048_576, exponent: 1 },
+  budget: {
+    rMax: 0.65,
+    rMin: 0.20,
+    w0: 65_536,
+    w1: 1_048_576,
+    exponent: 1,
+    hardRatio: 0.8,
+    targetRatio: 0.5,
+    minFoldIntervalTurns: 3,
+  },
   keeperChain: 'free',
   compartments: {
     budgetRatio: 0.18,
@@ -173,7 +185,7 @@ const RECALL_NS = 'context.recall'
 const MAX_WRITE_RETRIES = 3
 
 /** The nested orchestration groups this section edits. */
-export type ContextParamGroup = 'keeperRuntime' | 'compaction' | 'memory' | 'compartments' | 'keeperBudget'
+export type ContextParamGroup = 'keeperRuntime' | 'compaction' | 'memory' | 'compartments' | 'keeperBudget' | 'budget'
 
 /** Settings leaf path for each nested group. */
 const GROUP_PATHS: Record<ContextParamGroup, readonly string[]> = {
@@ -182,6 +194,7 @@ const GROUP_PATHS: Record<ContextParamGroup, readonly string[]> = {
   memory: ['parameters', 'memory'],
   compartments: ['parameters', 'context', 'compartments'],
   keeperBudget: ['parameters', 'context', 'keeper'],
+  budget: ['parameters', 'context', 'budget'],
 }
 
 /** Persist keys: a whole nested group or one scalar leaf. */
@@ -315,6 +328,9 @@ function orchestrationView(view: EnpoiNamespaceView | undefined): Partial<Contex
       w0: numberOr(budget?.w0, CONTEXT_DEFAULTS.budget.w0),
       w1: numberOr(budget?.w1, CONTEXT_DEFAULTS.budget.w1),
       exponent: numberOr(budget?.exponent, CONTEXT_DEFAULTS.budget.exponent),
+      hardRatio: numberOr(budget?.hardRatio, CONTEXT_DEFAULTS.budget.hardRatio),
+      targetRatio: numberOr(budget?.targetRatio, CONTEXT_DEFAULTS.budget.targetRatio),
+      minFoldIntervalTurns: numberOr(budget?.minFoldIntervalTurns, CONTEXT_DEFAULTS.budget.minFoldIntervalTurns),
     },
     keeperChain: nameOf(keeper?.chain, CONTEXT_DEFAULTS.keeperChain),
     compartments: groupOf(record(context?.compartments) as Record<string, unknown> | undefined, CONTEXT_DEFAULTS.compartments),
@@ -651,17 +667,24 @@ export function resetSoftLimit(): void {
 }
 
 /** Write the full budget curve: endpoint shares and the shape exponent. */
-export function setBudgetCurve(curve: { rMax?: number; rMin?: number; exponent?: number }): void {
+export function setBudgetCurve(curve: {
+  rMax?: number
+  rMin?: number
+  exponent?: number
+  hardRatio?: number
+}): void {
   const bound = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value))
   const next = {
     rMax: curve.rMax === undefined ? current.budget.rMax : bound(curve.rMax, 0, 1),
     rMin: curve.rMin === undefined ? current.budget.rMin : bound(curve.rMin, 0, 1),
     exponent: curve.exponent === undefined ? current.budget.exponent : bound(curve.exponent, 0.1, 4),
+    hardRatio: curve.hardRatio === undefined ? current.budget.hardRatio : bound(curve.hardRatio, 0.1, 1),
   }
   const ops: PathOp[] = []
   if (curve.rMax !== undefined) ops.push({ path: ['parameters', 'context', 'budget', 'rMax'], value: next.rMax })
   if (curve.rMin !== undefined) ops.push({ path: ['parameters', 'context', 'budget', 'rMin'], value: next.rMin })
   if (curve.exponent !== undefined) ops.push({ path: ['parameters', 'context', 'budget', 'exponent'], value: next.exponent })
+  if (curve.hardRatio !== undefined) ops.push({ path: ['parameters', 'context', 'budget', 'hardRatio'], value: next.hardRatio })
   if (ops.length === 0) return
   // A drag fires on every pointer tick; coalesce them into one mutate 400 ms
   // after the last change (or immediately on release via flushContextWrites).
@@ -677,6 +700,9 @@ export function resetBudgetCurve(): void {
     { path: ['parameters', 'context', 'budget', 'w0'], value: budget.w0 },
     { path: ['parameters', 'context', 'budget', 'w1'], value: budget.w1 },
     { path: ['parameters', 'context', 'budget', 'exponent'], value: budget.exponent },
+    { path: ['parameters', 'context', 'budget', 'hardRatio'], value: budget.hardRatio },
+    { path: ['parameters', 'context', 'budget', 'targetRatio'], value: budget.targetRatio },
+    { path: ['parameters', 'context', 'budget', 'minFoldIntervalTurns'], value: budget.minFoldIntervalTurns },
   ])
 }
 
