@@ -104,10 +104,8 @@
 }
 
 .popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 40;
+  /* Portaled to body; ContextRunsChip supplies position/top/left inline. */
+  z-index: 60;
   width: 320px;
   max-height: 360px;
   overflow: auto;

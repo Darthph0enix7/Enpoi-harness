@@ -183,7 +183,7 @@ function mount(
   }
   const childRow = {
     id: SID, displayTitle: 'Child', parentId: options.nestedSubagent === true ? parent : root,
-    cwd: '/projects/one', running: false, retainedBy: { mainView: 1 }, blank: options.summaryBlank ?? false, updatedAt: 3,
+    cwd: '/projects/one', running: false, retainedBy: { mainView: 1 }, blank: options.summaryBlank ?? snapshot.blank, updatedAt: 3,
     ...(options.summaryOrigin === undefined ? {} : { origin: options.summaryOrigin }),
   }
   const listed = options.omitSummaryRow !== true
@@ -434,7 +434,7 @@ function mount(
     useInput,
     inputActions,
   }
-  const props: ConversationSlotProps = { ...runtimeProps, renderSlot, renderFactorySlot }
+  const props: ConversationSlotProps = { ...runtimeProps, renderSlot, renderFactorySlot, t }
   const view = render(<ConversationMainPanel {...props} />)
   return {
     view, store, wiring, sink, retargetWorkspace, moveDraft, session, conversation, slotCalls, headerFactory, lineageOwners, seatOwners,
@@ -757,6 +757,17 @@ describe('ConversationRoot resident composer', () => {
     expect(b.view.getByText('Selected Folder')).toBeTruthy()
   })
 
+  it('shows an empty-session notice instead of the New Session Hero when the summary is stale', () => {
+    // The loaded log has no turn, but the cached list summary still says
+    // "not blank". That is an abandoned empty session, not a fresh New
+    // Session; the Hero must not claim it was just created.
+    const b = mount(sessionSnapshotOf({ blank: true }), undefined, undefined, { summaryBlank: false })
+    expect(b.view.getByText('空会话')).toBeTruthy()
+    expect(b.view.container.querySelector('[data-empty-session]')).not.toBeNull()
+    expect(b.view.queryByText('探索未至之境')).toBeNull()
+    expect(b.view.queryByRole('textbox')).toBeNull()
+  })
+
   it('keeps a rejected first prompt engaging instead of returning to the Hero', () => {
     const failed = sessionSnapshotOf({
       blank: true,
@@ -777,7 +788,12 @@ describe('ConversationRoot resident composer', () => {
   it('a summary that proves the session non-blank docks the composer while it opens', () => {
     // The list row already answers the hero/docked question, so the composer
     // (and its model seat) must be usable before the history round-trip ends.
-    const b = mount(sessionSnapshotOf({ blank: true, openState: 'loading' }))
+    const b = mount(
+      sessionSnapshotOf({ blank: true, openState: 'loading' }),
+      undefined,
+      undefined,
+      { summaryBlank: false },
+    )
     const root = b.view.container.querySelector('[data-phase]')
     expect(root?.getAttribute('data-phase')).toBe('active')
     expect(b.view.queryByTestId('hero-headline')).toBeNull()

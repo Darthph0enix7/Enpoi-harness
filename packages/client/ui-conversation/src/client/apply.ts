@@ -380,6 +380,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
 
   const registerConversationRoot = () => slots.register({
     name: 'main.conversation',
+    locale: NS,
     children: {
       'conversation.header': { kind: 'single', scope: 'session-maybe' },
     },
