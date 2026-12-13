@@ -1,0 +1,24 @@
+{
+  "name": "dsh-enpoi-jarvis",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Jarvis worker as a normal harness plugin: workspace, jarvis preset, roles, hub MCP, loopback protocol v1, memory",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./protocol/v1/*": "./protocol/v1/*"
+  },
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --format=esm --platform=node --target=node22 --external:@deepseek-ai/* --external:schemastery --outfile=lib/index.js",
+    "test": "vitest run --config ../../vitest.config.ts packages/enpoi-jarvis/tests"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/dsh-session": "workspace:*",
+    "@deepseek-ai/schemastery": "workspace:~"
+  },
+  "devDependencies": {
+    "@types/node": "^26.3.0"
+  }
+}

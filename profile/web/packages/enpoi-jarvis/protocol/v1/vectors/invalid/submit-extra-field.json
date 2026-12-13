@@ -1,0 +1,9 @@
+{
+  "type": "job.submit",
+  "protocolVersion": "1",
+  "requestId": "r",
+  "jobId": "job-1",
+  "fence": 0,
+  "goal": "x",
+  "sneaky": true
+}

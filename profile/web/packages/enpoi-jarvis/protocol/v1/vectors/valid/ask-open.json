@@ -1,0 +1,23 @@
+{
+  "type": "ask.open",
+  "protocolVersion": "1",
+  "seq": 4,
+  "askId": "ask-1",
+  "jobId": "job-42",
+  "fence": 3,
+  "kind": "approval",
+  "text": "Write 6 events to the primary calendar?",
+  "options": [
+    {
+      "id": "allow-once",
+      "label": "Allow once"
+    },
+    {
+      "id": "deny",
+      "label": "Deny"
+    }
+  ],
+  "tool": "calendar_write",
+  "effect": "Creates 6 events",
+  "expiresAt": 1734001800000
+}

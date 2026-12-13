@@ -1,0 +1,5 @@
+{
+  "type": "status.get",
+  "protocolVersion": "2",
+  "requestId": "r"
+}

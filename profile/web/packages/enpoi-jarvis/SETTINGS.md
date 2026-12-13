@@ -1,0 +1,42 @@
+# Jarvis plugin settings
+
+Namespace `jarvis`, rendered by the normal harness settings form (Web and TUI).
+Every value is a setting; no provider, model, path or limit is hard-coded in
+the implementation. A write reloads the plugin row, so the next job uses it
+without a plugin release.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `true` | Master switch; `false` composes nothing |
+| `workdir` | path | `~/jarvis-work` | Jarvis workspace cwd; created on enable |
+| `hub.url` | url | `http://127.0.0.1:7700` | Hub base URL (loopback only) |
+| `hub.credential` | credential ref | empty | Reference holding the hub bearer; never the token text. Empty falls back to `DSH_JARVIS_HUB_BEARER` |
+| `hub.mcpUrl` | url | empty | Hub MCP endpoint; empty derives `<hub.url>/mcp` |
+| `listen.port` | int | `3291` | Loopback protocol port; `0` asks the OS |
+| `browser.url` | url | `http://127.0.0.1:17746/mcp` | Browser gateway MCP endpoint |
+| `orchestrator.route` | route | `opencode-go/deepseek-v4.1-flash` | Orchestrator route, or `default` to follow the harness |
+| `subagents.route` | route | `inherit` | Sub-agent route, or `inherit` |
+| `subagents.roles.<role>` | route | inherit | Per-role override (enforced when the W66 route seam is present) |
+| `hubRouteOverride` | bool | `true` | Let the hub request a route per job within `allowedRoutes` |
+| `allowedRoutes` | list | empty | Routes the hub may request; empty means every harness-visible route |
+| `prompt` | text | shipped prompt | `jarvis` preset prompt; editable and resettable by restoring the shipped text |
+| `visibility.hideSessions` | bool | `false` | D7; applied when the W66 visibility seam exists |
+| `debug` | bool | `true` now, `false` at release | D8; when off no `job.activity` events are emitted |
+| `memory.searchOtherStores` | bool | `false` | Reserved for D9; the Jarvis store is separate today |
+| `memory.keepOnRemove` | bool | `true` | Keep the memory store when the plugin is disabled/removed |
+| `limits.defaultTokens` | int | `0` | Operator default token ceiling (0 = none) |
+| `limits.defaultWallMs` | int | `0` | Operator default wall-time ceiling |
+| `limits.defaultToolCalls` | int | `0` | Operator default tool-call ceiling |
+| `limits.maxTokens` | int | `0` | Ceiling on any per-job token limit (0 = none) |
+| `limits.maxWallMs` | int | `0` | Ceiling on wall time |
+| `limits.maxToolCalls` | int | `0` | Ceiling on tool calls |
+| `limits.maxConcurrentSubagents` | int | `4` | D6/§5; applied when the W66 sub-agent seam exists |
+| `asks.timeoutMs` | int | `1800000` | Deadline for forwarded approvals/questions; then deny / no answer |
+
+Effective per-job budget: the hub request wins when non-zero, otherwise the
+operator default; `limits.max*` clamps both. Tokens are cumulative across the
+orchestrator and all sub-agents and include cache reads/writes.
+
+Reset: every field is a normal settings value; clearing a route back to
+`default`/`inherit` and restoring the prompt text returns the shipped
+behaviour without reinstalling the plugin.

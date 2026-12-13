@@ -1,0 +1,231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enpoi.vip/schemas/jarvis-worker-protocol/v1/events.schema.json",
+  "title": "Jarvis worker protocol v1 — plugin events",
+  "description": "Plugin -> hub stream events. Every event has a strictly increasing seq; the plugin retains unacknowledged events and resumes after the hub's cursor.",
+  "$ref": "#/$defs/event",
+  "$defs": {
+    "event": {
+      "oneOf": [
+        { "$ref": "#/$defs/jobAccepted" },
+        { "$ref": "#/$defs/jobProgress" },
+        { "$ref": "#/$defs/jobActivity" },
+        { "$ref": "#/$defs/askOpen" },
+        { "$ref": "#/$defs/askClosed" },
+        { "$ref": "#/$defs/jobResult" },
+        { "$ref": "#/$defs/status" }
+      ]
+    },
+    "base": {
+      "type": "object",
+      "required": ["type", "protocolVersion", "seq"],
+      "properties": {
+        "type": { "type": "string" },
+        "protocolVersion": { "const": "1" },
+        "seq": { "$ref": "envelope.schema.json#/$defs/seq" },
+        "occurredAt": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "jobAccepted": {
+      "type": "object",
+      "required": ["type", "protocolVersion", "seq", "jobId", "fence", "sessionId"],
+      "properties": {
+        "type": { "const": "job.accepted" },
+        "protocolVersion": { "const": "1" },
+        "seq": { "$ref": "envelope.schema.json#/$defs/seq" },
+        "jobId": { "$ref": "envelope.schema.json#/$defs/jobId" },
+        "fence": { "$ref": "envelope.schema.json#/$defs/fence" },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "occurredAt": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "jobProgress": {
+      "type": "object",
+      "required": ["type", "protocolVersion", "seq", "jobId", "fence", "text"],
+      "properties": {
+        "type": { "const": "job.progress" },
+        "protocolVersion": { "const": "1" },
+        "seq": { "$ref": "envelope.schema.json#/$defs/seq" },
+        "jobId": { "$ref": "envelope.schema.json#/$defs/jobId" },
+        "fence": { "$ref": "envelope.schema.json#/$defs/fence" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "percent": { "type": "number", "minimum": 0, "maximum": 100 },
+        "occurredAt": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "jobActivity": {
+      "type": "object",
+      "description": "Debug-only transparency. When debug is off the plugin emits no job.activity at all.",
+      "required": ["type", "protocolVersion", "seq", "jobId", "fence", "kind", "label"],
+      "properties": {
+        "type": { "const": "job.activity" },
+        "protocolVersion": { "const": "1" },
+        "seq": { "$ref": "envelope.schema.json#/$defs/seq" },
+        "jobId": { "$ref": "envelope.schema.json#/$defs/jobId" },
+        "fence": { "$ref": "envelope.schema.json#/$defs/fence" },
+        "kind": { "enum": ["tool", "subagent", "model"] },
+        "label": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "occurredAt": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "askOpen": {
+      "type": "object",
+      "required": ["type", "protocolVersion", "seq", "askId", "jobId", "fence", "kind", "text", "expiresAt"],
+      "properties": {
+        "type": { "const": "ask.open" },
+        "protocolVersion": { "const": "1" },
+        "seq": { "$ref": "envelope.schema.json#/$defs/seq" },
+        "askId": { "$ref": "envelope.schema.json#/$defs/askId" },
+        "jobId": { "$ref": "envelope.schema.json#/$defs/jobId" },
+        "fence": { "$ref": "envelope.schema.json#/$defs/fence" },
+        "kind": { "enum": ["approval", "question"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "label"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "label": { "type": "string", "minLength": 1, "maxLength": 2000 }
+            },
+            "additionalProperties": false
+          },
+          "maxItems": 32
+        },
+        "tool": { "type": "string", "maxLength": 128 },
+        "effect": { "type": "string", "maxLength": 2000 },
+        "expiresAt": { "type": "integer", "minimum": 0 },
+        "occurredAt": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "askClosed": {
+      "type": "object",
+      "required": ["type", "protocolVersion", "seq", "askId", "jobId", "fence", "outcome", "by"],
+      "properties": {
+        "type": { "const": "ask.closed" },
+        "protocolVersion": { "const": "1" },
+        "seq": { "$ref": "envelope.schema.json#/$defs/seq" },
+        "askId": { "$ref": "envelope.schema.json#/$defs/askId" },
+        "jobId": { "$ref": "envelope.schema.json#/$defs/jobId" },
+        "fence": { "$ref": "envelope.schema.json#/$defs/fence" },
+        "outcome": { "enum": ["allow-once", "deny", "answered", "timeout", "expired", "cancelled"] },
+        "by": { "enum": ["operator", "fast-agent", "local", "timeout", "cancel"] },
+        "occurredAt": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "jobResult": {
+      "type": "object",
+      "required": ["type", "protocolVersion", "seq", "jobId", "fence", "status", "summary"],
+      "properties": {
+        "type": { "const": "job.result" },
+        "protocolVersion": { "const": "1" },
+        "seq": { "$ref": "envelope.schema.json#/$defs/seq" },
+        "jobId": { "$ref": "envelope.schema.json#/$defs/jobId" },
+        "fence": { "$ref": "envelope.schema.json#/$defs/fence" },
+        "status": { "enum": ["done", "failed", "cancelled", "budget", "interrupted"] },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "details": { "type": "string", "maxLength": 200000 },
+        "artifacts": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "required": ["name", "sha256", "bytes"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "bytes": { "type": "integer", "minimum": 0 }
+            },
+            "additionalProperties": false
+          }
+        },
+        "usage": {
+          "type": "object",
+          "required": ["tokens"],
+          "properties": {
+            "tokens": { "type": "integer", "minimum": 0 },
+            "cost": { "type": "number", "minimum": 0 }
+          },
+          "additionalProperties": false
+        },
+        "stopReason": { "type": "string", "maxLength": 500 },
+        "occurredAt": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "status": {
+      "type": "object",
+      "required": ["type", "protocolVersion", "seq", "pluginVersion", "orchestrator", "queued", "running", "openAsks", "activeSubagents", "routes", "usage"],
+      "properties": {
+        "type": { "const": "status" },
+        "protocolVersion": { "const": "1" },
+        "seq": { "$ref": "envelope.schema.json#/$defs/seq" },
+        "pluginVersion": { "type": "string", "maxLength": 64 },
+        "orchestrator": {
+          "type": "object",
+          "required": ["sessionId", "state"],
+          "properties": {
+            "sessionId": { "type": ["string", "null"], "maxLength": 256 },
+            "state": { "enum": ["idle", "running", "waiting_approval", "waiting_subagents", "missing"] }
+          },
+          "additionalProperties": false
+        },
+        "queued": { "type": "array", "items": { "$ref": "#/$defs/jobSummary" } },
+        "running": { "type": "array", "items": { "$ref": "#/$defs/jobSummary" } },
+        "openAsks": { "type": "array", "items": { "$ref": "#/$defs/openAsk" } },
+        "activeSubagents": { "type": "integer", "minimum": 0 },
+        "routes": {
+          "type": "object",
+          "properties": {
+            "orchestrator": { "type": ["string", "null"] },
+            "subagents": { "type": ["string", "null"] }
+          },
+          "additionalProperties": false
+        },
+        "usage": {
+          "type": "object",
+          "required": ["tokens"],
+          "properties": {
+            "tokens": { "type": "integer", "minimum": 0 },
+            "cost": { "type": "number", "minimum": 0 }
+          },
+          "additionalProperties": false
+        },
+        "lastError": { "type": ["string", "null"], "maxLength": 4000 },
+        "occurredAt": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "jobSummary": {
+      "type": "object",
+      "required": ["jobId", "fence", "state"],
+      "properties": {
+        "jobId": { "$ref": "envelope.schema.json#/$defs/jobId" },
+        "fence": { "$ref": "envelope.schema.json#/$defs/fence" },
+        "state": { "enum": ["accepted", "queued", "running", "waiting", "done", "failed", "cancelled", "budget", "interrupted"] },
+        "usage": { "type": "integer", "minimum": 0 },
+        "startedAt": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "openAsk": {
+      "type": "object",
+      "required": ["askId", "jobId", "kind", "openedAt", "expiresAt"],
+      "properties": {
+        "askId": { "$ref": "envelope.schema.json#/$defs/askId" },
+        "jobId": { "$ref": "envelope.schema.json#/$defs/jobId" },
+        "kind": { "enum": ["approval", "question"] },
+        "openedAt": { "type": "integer", "minimum": 0 },
+        "expiresAt": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enpoi.vip/schemas/jarvis-worker-protocol/v1/envelope.schema.json",
+  "title": "Jarvis worker protocol v1 envelope",
+  "description": "Fields every Jarvis protocol v1 message carries. A job-scoped message names jobId and fence; a plugin event adds its stream seq. The hub mints requestId for every request and reuses it verbatim on retries so the plugin can return the original result.",
+  "type": "object",
+  "$defs": {
+    "protocolVersion": {
+      "description": "The only protocol version this schema describes.",
+      "const": "1"
+    },
+    "requestId": {
+      "description": "Hub-minted request identity, unique per hub lifetime; a retry repeats it with an identical body.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "jobId": {
+      "description": "Durable hub job identity.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "fence": {
+      "description": "Monotonic retry generation for one jobId. The plugin rejects a fence lower than the one it already recorded.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "seq": {
+      "description": "Plugin stream sequence number. Strictly increasing per plugin process and never reused.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "askId": {
+      "description": "Plugin-minted ask identity.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "factId": {
+      "description": "Jarvis memory fact identity.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "base": {
+      "type": "object",
+      "required": ["type", "protocolVersion"],
+      "properties": {
+        "type": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "protocolVersion": { "$ref": "#/$defs/protocolVersion" }
+      },
+      "additionalProperties": true
+    },
+    "requestBase": {
+      "allOf": [
+        { "$ref": "#/$defs/base" },
+        {
+          "type": "object",
+          "required": ["requestId"],
+          "properties": {
+            "requestId": { "$ref": "#/$defs/requestId" },
+            "sentAt": { "type": "integer", "minimum": 0 }
+          }
+        }
+      ]
+    },
+    "jobRequestBase": {
+      "allOf": [
+        { "$ref": "#/$defs/requestBase" },
+        {
+          "type": "object",
+          "required": ["jobId", "fence"],
+          "properties": {
+            "jobId": { "$ref": "#/$defs/jobId" },
+            "fence": { "$ref": "#/$defs/fence" }
+          }
+        }
+      ]
+    },
+    "jobEventBase": {
+      "allOf": [
+        { "$ref": "#/$defs/base" },
+        {
+          "type": "object",
+          "required": ["jobId", "fence", "seq"],
+          "properties": {
+            "jobId": { "$ref": "#/$defs/jobId" },
+            "fence": { "$ref": "#/$defs/fence" },
+            "seq": { "$ref": "#/$defs/seq" },
+            "occurredAt": { "type": "integer", "minimum": 0 }
+          }
+        }
+      ]
+    }
+  }
+}

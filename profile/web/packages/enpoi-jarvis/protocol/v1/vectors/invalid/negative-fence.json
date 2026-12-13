@@ -1,0 +1,7 @@
+{
+  "type": "job.cancel",
+  "protocolVersion": "1",
+  "requestId": "r",
+  "jobId": "job-1",
+  "fence": -1
+}

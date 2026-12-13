@@ -1,0 +1,10 @@
+{
+  "type": "ask.closed",
+  "protocolVersion": "1",
+  "seq": 5,
+  "askId": "ask-1",
+  "jobId": "job-42",
+  "fence": 3,
+  "outcome": "allow-once",
+  "by": "fast-agent"
+}

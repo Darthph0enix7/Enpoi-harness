@@ -1,0 +1,9 @@
+{
+  "type": "job.progress",
+  "protocolVersion": "1",
+  "seq": 2,
+  "jobId": "job-42",
+  "fence": 3,
+  "text": "Reading the feed.",
+  "percent": 10
+}

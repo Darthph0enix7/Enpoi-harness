@@ -1,0 +1,10 @@
+{
+  "type": "ask.answer",
+  "protocolVersion": "1",
+  "requestId": "req-5",
+  "askId": "ask-1",
+  "jobId": "job-42",
+  "fence": 3,
+  "answer": "allow-once",
+  "answeredBy": "fast-agent"
+}

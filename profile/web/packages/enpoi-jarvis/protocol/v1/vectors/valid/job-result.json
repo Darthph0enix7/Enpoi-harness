@@ -1,0 +1,21 @@
+{
+  "type": "job.result",
+  "protocolVersion": "1",
+  "seq": 6,
+  "jobId": "job-42",
+  "fence": 3,
+  "status": "done",
+  "summary": "Added six chosen courses.",
+  "details": "## Details\nAll six events verified.",
+  "artifacts": [
+    {
+      "name": "summary.md",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bytes": 120
+    }
+  ],
+  "usage": {
+    "tokens": 12800
+  },
+  "stopReason": "completed"
+}
