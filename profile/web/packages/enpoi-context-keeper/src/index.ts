@@ -83,6 +83,9 @@ import {
   userTextParts,
 } from './authority.ts'
 import {
+  keeperBlockProjectionDefinition,
+} from './keeper-block-projection.ts'
+import {
   CHECKPOINT_DRAFT_PROMPT,
   clipUnicodeSafe,
   parseCheckpointDraft,
@@ -2341,6 +2344,12 @@ export function apply(ctx: Context, config: Config): void {
   // Retire the pre-W52 `personas.keeper` orphan into the canonical leaf once.
   // Run when the Settings service is available, not merely at apply time.
   ctx.inject(['settings'], (scope) => { void migrateKeeperOrphan(scope) })
+  // Publish the v2 Keeper block and its compartment tail to the client. This
+  // is a pure fold of the durable events, so the Watchtower never replays the
+  // session log and the card shows exactly what the model received.
+  ctx.inject(['sessionProjections'], (scope) => {
+    scope.sessionProjections.register(keeperBlockProjectionDefinition)
+  })
 
   // ── Background brief prefetch (fix 2) ─────────────────────────────────────
   // A turn/end that leaves the projection structurally stale schedules one

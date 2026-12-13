@@ -2,19 +2,14 @@ var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
 var __defNormalProp = (obj, key, value2) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value: value2 }) : obj[key] = value2;
 var __name = (target, value2) => __defProp(target, "name", { value: value2, configurable: true });
-var __esm = (fn, res, err) => function __init() {
-  if (err) throw err[0];
-  try {
-    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
-  } catch (e) {
-    throw err = [e], e;
-  }
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
 };
 var __export = (target, all) => {
   for (var name2 in all)
@@ -814,15 +809,31 @@ function currentBoard(document, identity) {
   const store = normalizeBoardStore(document?.[BOARD_KEY]);
   const record = readBoardRecord(store, identity.projectId);
   if (record !== void 0) {
-    return { store, text: record.text, version: record.version, migrated: false, settings };
+    return {
+      store,
+      text: record.text,
+      version: record.version,
+      migrated: false,
+      updatedAt: record.updatedAt,
+      ...record.author === void 0 ? {} : { author: record.author },
+      settings
+    };
   }
   const rootRecord = identity.rootId === identity.projectId ? void 0 : readBoardRecord(store, identity.rootId);
   if (rootRecord !== void 0) {
-    return { store, text: rootRecord.text, version: rootRecord.version, migrated: true, settings };
+    return {
+      store,
+      text: rootRecord.text,
+      version: rootRecord.version,
+      migrated: true,
+      updatedAt: rootRecord.updatedAt,
+      ...rootRecord.author === void 0 ? {} : { author: rootRecord.author },
+      settings
+    };
   }
   const legacy = normalizeStore(document?.[LEGACY_KEY]);
   const migration = migrateLegacyWhiteboard(legacy, rootFacts(identity));
-  return { store, text: migration.text, version: 0, migrated: migration.text.length > 0, settings };
+  return { store, text: migration.text, version: 0, migrated: migration.text.length > 0, updatedAt: 0, settings };
 }
 function contextWindowForSession(ctx, session) {
   const meter = ctx.get("tokenMeter");
@@ -859,8 +870,48 @@ function boardReadValue(ctx, identity, config = {}) {
     tokens,
     budget,
     overBudget: tokens > budget,
-    migrated: current.migrated
+    migrated: current.migrated,
+    updatedAt: current.updatedAt,
+    ...current.author === void 0 ? {} : { author: current.author }
   };
+}
+async function persistMigratedBoard(ctx, identity, value2) {
+  if (!value2.migrated || value2.text.trim().length === 0) return value2;
+  const settings = settingsOf(ctx);
+  if (settings?.mutate === void 0) return value2;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const strict = strictDocument(settings);
+    if (!strict.ok) return value2;
+    const store = normalizeBoardStore(strict.document?.[BOARD_KEY]);
+    if (readBoardRecord(store, identity.projectId) !== void 0) return value2;
+    const now = Date.now();
+    const nextStore = writeBoardRecord(
+      store,
+      identity.projectId,
+      value2.text,
+      "migration",
+      now,
+      Math.max(0, value2.version - 1)
+    );
+    if (identity.rootId !== identity.projectId) delete nextStore.boards[identity.rootId];
+    try {
+      await settings.mutate(ORCH_NS, [{ op: "set", path: [BOARD_KEY], value: nextStore }], strict.revision);
+    } catch (error) {
+      if (error?.code === "SETTINGS_CONFLICT" && attempt < 2) continue;
+      return value2;
+    }
+    const record = readBoardRecord(nextStore, identity.projectId);
+    return {
+      ...value2,
+      version: record?.version ?? value2.version + 1,
+      updatedAt: now,
+      author: "migration"
+    };
+  }
+  return value2;
+}
+async function readBoardPersisting(ctx, identity, config = {}) {
+  return persistMigratedBoard(ctx, identity, boardReadValue(ctx, identity, config));
 }
 function eventSession(ctx, exec, rootId) {
   const current = exec?.agent?.session;
@@ -1048,7 +1099,7 @@ function registerTools(ctx, config) {
       if ("error" in identity) {
         return { ok: true, text: "", version: 0, tokens: 0, budget: 0, overBudget: false, migrated: false, message: identity.error };
       }
-      return boardReadValue(ctx, identity, config);
+      return readBoardPersisting(ctx, identity, config);
     }
   });
   tools.register({
@@ -1112,7 +1163,7 @@ function registerTools(ctx, config) {
       if ("error" in identity) {
         return { ok: true, text: "", version: 0, tokens: 0, budget: 0, overBudget: false, migrated: false, message: identity.error };
       }
-      return boardReadValue(ctx, identity, config);
+      return readBoardPersisting(ctx, identity, config);
     }
   });
   tools.register({
@@ -1300,7 +1351,7 @@ async function boardReadForSession(ctx, sessionId) {
   if ("error" in identity) {
     return { ok: true, text: "", version: 0, tokens: 0, budget: 0, overBudget: false, migrated: false };
   }
-  return boardReadValue(ctx, identity);
+  return readBoardPersisting(ctx, identity);
 }
 function resolvedTextBoard(settings, facts = {}) {
   try {

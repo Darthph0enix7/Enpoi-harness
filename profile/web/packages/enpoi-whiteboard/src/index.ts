@@ -223,6 +223,10 @@ export interface BoardReadValue {
   overBudget: boolean
   /** True when the text was rendered from the legacy entry store. */
   migrated: boolean
+  /** Epoch ms of the stored board's last write, when known. */
+  updatedAt?: number
+  /** Author of the stored board's last write, when known. */
+  author?: string
 }
 
 /** A version-mismatch result. */
@@ -510,6 +514,8 @@ interface CurrentBoard {
   text: string
   version: number
   migrated: boolean
+  updatedAt: number
+  author?: string
   settings: BoardBudgetSettings
 }
 
@@ -519,18 +525,34 @@ function currentBoard(document: Record<string, unknown> | undefined, identity: R
   const store = normalizeBoardStore(document?.[BOARD_KEY])
   const record = readBoardRecord(store, identity.projectId)
   if (record !== undefined) {
-    return { store, text: record.text, version: record.version, migrated: false, settings }
+    return {
+      store,
+      text: record.text,
+      version: record.version,
+      migrated: false,
+      updatedAt: record.updatedAt,
+      ...(record.author === undefined ? {} : { author: record.author }),
+      settings,
+    }
   }
   // Migrate a pre-project store keyed by root session id on first read. The
   // write path then persists it under the project id, so a NEW orchestrator
   // session in the same project inherits the same board.
   const rootRecord = identity.rootId === identity.projectId ? undefined : readBoardRecord(store, identity.rootId)
   if (rootRecord !== undefined) {
-    return { store, text: rootRecord.text, version: rootRecord.version, migrated: true, settings }
+    return {
+      store,
+      text: rootRecord.text,
+      version: rootRecord.version,
+      migrated: true,
+      updatedAt: rootRecord.updatedAt,
+      ...(rootRecord.author === undefined ? {} : { author: rootRecord.author }),
+      settings,
+    }
   }
   const legacy = normalizeStore(document?.[LEGACY_KEY])
   const migration = migrateLegacyWhiteboard(legacy, rootFacts(identity))
-  return { store, text: migration.text, version: 0, migrated: migration.text.length > 0, settings }
+  return { store, text: migration.text, version: 0, migrated: migration.text.length > 0, updatedAt: 0, settings }
 }
 
 /**
@@ -594,7 +616,73 @@ export function boardReadValue(
     budget,
     overBudget: tokens > budget,
     migrated: current.migrated,
+    updatedAt: current.updatedAt,
+    ...(current.author === undefined ? {} : { author: current.author }),
   }
+}
+
+/**
+ * Persist a first-read migration so the project board text really exists in
+ * the store instead of being re-rendered from legacy entries on every read.
+ * The legacy document is never mutated; the migrated text is written under the
+ * project key with the source record's version carried forward. A settings
+ * conflict retries, a revision fence keeps concurrent readers from clobbering
+ * each other, and a failed persistence still returns the rendered text so a
+ * read never fails closed.
+ * @param ctx - owning Host Context.
+ * @param identity - the root tree whose board is read.
+ * @param value - the just-rendered read value.
+ * @returns the read value, upgraded to the persisted version when the write landed.
+ */
+async function persistMigratedBoard(
+  ctx: Context,
+  identity: RootIdentity,
+  value: BoardReadValue,
+): Promise<BoardReadValue> {
+  if (!value.migrated || value.text.trim().length === 0) return value
+  const settings = settingsOf(ctx)
+  if (settings?.mutate === undefined) return value
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const strict = strictDocument(settings)
+    if (!strict.ok) return value
+    const store = normalizeBoardStore(strict.document?.[BOARD_KEY])
+    if (readBoardRecord(store, identity.projectId) !== undefined) return value
+    const now = Date.now()
+    // A legacy render starts at v0 and becomes v1; moving a pre-project text
+    // board keeps its version (the content did not change).
+    const nextStore = writeBoardRecord(
+      store,
+      identity.projectId,
+      value.text,
+      'migration',
+      now,
+      Math.max(0, value.version - 1),
+    )
+    if (identity.rootId !== identity.projectId) delete nextStore.boards[identity.rootId]
+    try {
+      await settings.mutate(ORCH_NS, [{ op: 'set', path: [BOARD_KEY], value: nextStore }], strict.revision)
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'SETTINGS_CONFLICT' && attempt < 2) continue
+      return value
+    }
+    const record = readBoardRecord(nextStore, identity.projectId)
+    return {
+      ...value,
+      version: record?.version ?? value.version + 1,
+      updatedAt: now,
+      author: 'migration',
+    }
+  }
+  return value
+}
+
+/** Read a board and durably migrate the legacy entry store on first read. */
+async function readBoardPersisting(
+  ctx: Context,
+  identity: RootIdentity,
+  config: ResolvedConfig = {},
+): Promise<BoardReadValue> {
+  return persistMigratedBoard(ctx, identity, boardReadValue(ctx, identity, config))
 }
 
 /** The event payload shape `context/board` carries (matches the context store). */
@@ -837,7 +925,7 @@ function registerTools(ctx: Context, config: ResolvedConfig): void {
       if ('error' in identity) {
         return { ok: true, text: '', version: 0, tokens: 0, budget: 0, overBudget: false, migrated: false, message: identity.error }
       }
-      return boardReadValue(ctx, identity, config)
+      return readBoardPersisting(ctx, identity, config)
     },
   })
 
@@ -905,7 +993,7 @@ function registerTools(ctx: Context, config: ResolvedConfig): void {
       if ('error' in identity) {
         return { ok: true, text: '', version: 0, tokens: 0, budget: 0, overBudget: false, migrated: false, message: identity.error }
       }
-      return boardReadValue(ctx, identity, config)
+      return readBoardPersisting(ctx, identity, config)
     },
   })
 
@@ -1134,7 +1222,7 @@ export async function boardReadForSession(ctx: Context, sessionId: string): Prom
   if ('error' in identity) {
     return { ok: true, text: '', version: 0, tokens: 0, budget: 0, overBudget: false, migrated: false }
   }
-  return boardReadValue(ctx, identity)
+  return readBoardPersisting(ctx, identity)
 }
 
 /**
