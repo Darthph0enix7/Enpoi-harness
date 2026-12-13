@@ -33,6 +33,10 @@ pre-commit:
     - name: vendor manifest guard
       run: scripts/check-vendor-manifest.sh
 
+    - name: profile bundles match sources
+      glob: '{profile/web/packages/*/lib/**,profile/web/packages/*/src/**,profile/web/.bundle-fingerprints.json}'
+      run: node_modules/.bin/tsx scripts/verify-profile-bundles.ts
+
 pre-merge-commit:
   jobs:
     - name: translation pairing (staged records)

@@ -15,7 +15,7 @@ import {
 } from '@deepseek-ai/dsh-session-format-catalog'
 import { assertV4RowAdmission } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { readdirSync, type Dirent } from 'node:fs'
-import { open, mkdir, readdir, readFile, realpath, link, rename, rm, stat, truncate } from 'node:fs/promises'
+import { copyFile, open, mkdir, readdir, readFile, realpath, link, rename, rm, stat, truncate } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
@@ -48,6 +48,7 @@ import {
 } from './zstd.ts'
 import { ensureDurableDirectoryWin32, publishNewFileWin32 } from './win32.ts'
 import { verifyCurrentGenerationInWorker } from './migration-verifier.ts'
+import { repairSessionLogBytes, type SessionRepairNotice } from './repair.ts'
 import { prepareCatalogFacts } from './catalog-migration.ts'
 import {
   JsonlGenerationSourceChangedError,
@@ -151,6 +152,8 @@ interface StoredLogBase extends FrozenStoredEvents {
   /** Exact fork-inherited prefix length stored in the header line. */
   readonly inheritedEventCount: SessionLogOffsetType
   readonly revision: PersistenceRevision
+  /** Set when this load mechanically repaired the stored log. */
+  readonly repairNotice?: SessionRepairNotice
 }
 
 /** A decoded current generation that is already durable. */
@@ -973,7 +976,90 @@ export class JsonlSessionPersistence extends SessionPersistence {
   }
 
   /** Decode and memoize one already-stable current physical snapshot. */
+  /** Remember the most recent automatic repair per Session for diagnostics. */
+  private readonly repairNotices = new Map<SessionId, SessionRepairNotice>()
+
+  /**
+   * Last automatic load-time repair for one Session, when this process saw one.
+   * @param id - stored Session identity.
+   * @returns the repair receipt, or undefined when the log loaded unchanged.
+   */
+  repairNotice(id: SessionId): SessionRepairNotice | undefined {
+    return this.repairNotices.get(id)
+  }
+
+  /**
+   * Decode one log, mechanically repairing a prove-safe relationship
+   * corruption once. A repaired file keeps a byte-identical backup beside it.
+   */
   private async decodeStoredLog(
+    path: string,
+    expectedId: SessionId,
+    buffer: Buffer,
+    revision: PersistenceRevision,
+    signal?: AbortSignal,
+  ): Promise<CurrentStoredLog> {
+    try {
+      return await this.decodeStoredLogOnce(path, expectedId, buffer, revision, signal)
+    } catch (error: unknown) {
+      signal?.throwIfAborted()
+      if (!(error instanceof SessionPersistenceCorruptionError)) throw error
+      const repaired = await this.repairStoredLog(path, buffer, signal)
+      if (repaired === undefined) throw error
+      this.repairNotices.set(expectedId, repaired.notice)
+      this.ctx.logger.warn(
+        `${this.name}: session "${expectedId}" repaired (${repaired.notice.changes.length} event(s), backup at ${repaired.notice.backupPath})`,
+      )
+      const stored = await this.decodeStoredLogOnce(path, expectedId, repaired.bytes, repaired.revision, signal)
+      return { ...stored, repairNotice: repaired.notice }
+    }
+  }
+
+  /**
+   * Rewrite the two mechanical corruption classes, preserving the original
+   * bytes beside the log. Returns undefined when repair cannot prove a fix.
+   */
+  private async repairStoredLog(
+    path: string,
+    buffer: Buffer,
+    signal?: AbortSignal,
+  ): Promise<{ bytes: Buffer; revision: PersistenceRevision; notice: SessionRepairNotice } | undefined> {
+    let repaired: Awaited<ReturnType<typeof repairSessionLogBytes>>
+    try {
+      repaired = await repairSessionLogBytes(buffer, this.compression)
+    } catch {
+      // Unknown damage is not mechanically repairable; the caller keeps the
+      // original diagnostic instead of guessing.
+      return undefined
+    }
+    if (repaired.changes.length === 0) return undefined
+    const backupPath = `${path}.repair-backup-${new Date().toISOString().replaceAll(':', '-')}-${randomBytes(3).toString('hex')}`
+    await copyFile(path, backupPath)
+    const temporary = `${path}.repair-${randomBytes(6).toString('hex')}`
+    const handle = await open(temporary, 'wx', 0o600)
+    try {
+      await handle.writeFile(repaired.bytes)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    try {
+      await rename(temporary, path)
+    } catch (error: unknown) {
+      await rm(temporary, { force: true })
+      throw error
+    }
+    signal?.throwIfAborted()
+    const revision = fileRevision(await stat(path, { bigint: true }))
+    return {
+      bytes: repaired.bytes,
+      revision,
+      notice: { backupPath, changes: repaired.changes },
+    }
+  }
+
+  /** Decode one already-selected byte image without self-healing. */
+  private async decodeStoredLogOnce(
     path: string,
     expectedId: SessionId,
     buffer: Buffer,

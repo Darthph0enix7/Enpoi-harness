@@ -315,11 +315,15 @@ export function fingerprintEntry(packageDir, flags = BUILD_FLAGS, expectedSource
     typesSha = declarationDigest(packageDir)
     if (typesSha === null) throw new Error(`declarations declared at ${typesTarget} but none emitted under lib`)
   }
+  const compiler = typeof process.env.PROFILE_ESBUILD_ID === 'string' && process.env.PROFILE_ESBUILD_ID !== ''
+    ? process.env.PROFILE_ESBUILD_ID
+    : undefined
   return {
     sourceInputs,
     outputSha,
     buildFlags: buildFlagsDigest(flags),
     ...(typesSha !== undefined ? { typesSha } : {}),
+    ...(compiler !== undefined ? { compiler } : {}),
   }
 }
 
@@ -360,11 +364,13 @@ export function writeManifest(profileRoot, manifest) {
     if (entry === null || typeof entry !== 'object') continue
     if (typeof entry.sourceInputs !== 'string' || typeof entry.outputSha !== 'string' || typeof entry.buildFlags !== 'string') continue
     if (entry.typesSha !== undefined && typeof entry.typesSha !== 'string') continue
+    if (entry.compiler !== undefined && typeof entry.compiler !== 'string') continue
     packages[name] = {
       sourceInputs: entry.sourceInputs,
       outputSha: entry.outputSha,
       buildFlags: entry.buildFlags,
       ...(entry.typesSha !== undefined ? { typesSha: entry.typesSha } : {}),
+      ...(entry.compiler !== undefined ? { compiler: entry.compiler } : {}),
     }
   }
   mkdirSync(root, { recursive: true })

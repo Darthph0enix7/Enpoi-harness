@@ -250,6 +250,13 @@ jobs:
       - name: Verify mounted packages resolve in the installation closure
         run: node scripts/verify-mounted-packages.mjs
 
+      # A committed bundle that differs from a fresh build (a truncated
+      # lib/index.js shipped once) must fail before the silent rebuild below.
+      - name: Verify committed profile bundles against sources
+        env:
+          HARNESS_ROOT: ${{ github.workspace }}
+        run: pnpm run verify-profile-bundles
+
       - name: Ensure profile plugin bundles
         env:
           HARNESS_ROOT: ${{ github.workspace }}

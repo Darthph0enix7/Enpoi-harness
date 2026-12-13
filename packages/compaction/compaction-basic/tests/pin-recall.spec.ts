@@ -73,6 +73,7 @@ function conversation(ctx: Context, options: ConversationOptions = {}): Session 
   })
   for (let turn = 1; turn <= turns; turn += 1) {
     session.append('turn/start', { turn })
+    session.append('step/start', { turn, step: 1 })
     if (turn === 1 && options.system !== undefined) {
       session.append('system/message', {
         turn,
@@ -84,7 +85,6 @@ function conversation(ctx: Context, options: ConversationOptions = {}): Session 
       content: [{ type: 'text', text: `${text} user ${turn}` }],
       source: { kind: 'user' },
     }), { surfaceOp: 'append' })
-    session.append('step/start', { turn, step: 1 })
     if (turn === 1) {
       session.append('request/header', {
         header: { config: { provider: MODEL, model: MODEL } },
@@ -218,6 +218,7 @@ describe('leading user-message pinning', () => {
     const ctx = await createContext()
     const session = ctx.sessions.create(SessionId('checkpoint-head'))
     session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
     session.append('system/message', {
       turn: 1,
       step: 1,
@@ -231,7 +232,6 @@ describe('leading user-message pinning', () => {
       content: [{ type: 'text', text: 'real prompt '.repeat(40) }],
       source: { kind: 'user' },
     }), { surfaceOp: 'append' })
-    session.append('step/start', { turn: 1, step: 1 })
     session.append('assistant/message', {
       stream: [],
       turn: 1,

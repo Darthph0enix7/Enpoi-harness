@@ -59,3 +59,24 @@ describe('context settings namespace', () => {
     expect(JSON.stringify(json).length).toBeGreaterThan(100)
   })
 })
+
+describe('v2 new-install default (prepared)', () => {
+  it('keeps every existing document and shipped default on legacy until the switch is flipped', async () => {
+    const { resolveNewInstallContextSettings, V2_DEFAULT_FOR_NEW_INSTALLS } = await import('../src/settings.ts')
+    expect(V2_DEFAULT_FOR_NEW_INSTALLS).toBe(false)
+    expect(resolveNewInstallContextSettings({}).engine).toBe('legacy')
+    expect(defaultContextSettings().engine).toBe('legacy')
+  })
+
+  it('selects v2 only for a new install with no explicit engine', async () => {
+    const { resolveNewInstallContextSettings } = await import('../src/settings.ts')
+    expect(resolveNewInstallContextSettings({}, true).engine).toBe('v2')
+    expect(resolveNewInstallContextSettings({ budget: { rMax: 0.5 } }, true).engine).toBe('v2')
+  })
+
+  it('never overrides an explicitly stored engine', async () => {
+    const { resolveNewInstallContextSettings } = await import('../src/settings.ts')
+    expect(resolveNewInstallContextSettings({ engine: 'legacy' }, true).engine).toBe('legacy')
+    expect(resolveNewInstallContextSettings({ engine: 'v2' }, false).engine).toBe('v2')
+  })
+})

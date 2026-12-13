@@ -315,6 +315,8 @@ describe('native review request', () => {
       provider: 'obsolete-provider', model: 'obsolete-model',
     })
     appendHeader(session, [loggedSchema])
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
     session.append('system/message', {
       turn: 1, step: 1, message: createSystemMessage('main-system secret'),
     }, { surfaceOp: 'append' })

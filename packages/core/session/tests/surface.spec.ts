@@ -984,7 +984,9 @@ describe('system/message surface node', () => {
     const inserted = systemEvent(3, 'Inserted.', { op: 'replace', startSeq: 1, endSeq: 1 }, [0, 1, 2])
     const reset = systemEvent(4, '', { op: 'replace', startSeq: 0, endSeq: 0 }, [0, 2, 3])
     reset.data.message = { ...reset.data.message, content: [], source: { kind: 'system-prompt', reset: true, sections: [] } }
-    const commit = surface.prepareBatch([inserted, reset])
+    // This synthetic log has no turn boundaries; the batch checks surface
+    // placement, not lifecycle ownership (which live store appends enforce).
+    const commit = surface.prepareBatch([inserted, reset], false)
     expect(surface.systemNodes.map(node => node.seq)).toEqual(sourceSeqs(0, 2))
     log.push(inserted, reset)
     commit()

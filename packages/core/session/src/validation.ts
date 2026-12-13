@@ -385,7 +385,9 @@ export function replaySurfaceEvent(event: SessionEvent, index: number, surface: 
   // live append and a full-log fold. The candidate is planned before it
   // enters `log`, so a failure cannot partially mutate the surface.
   try {
-    surface.validateNext(event)
+    // Restored material was already validated by the persistence loader;
+    // only live appends must re-prove lifecycle ownership here.
+    surface.validateNext(event, false)
   } catch (error: unknown) {
     throw new Error(`invalid seed event at index ${index}: ${error instanceof Error ? error.message : 'invalid surface metadata'}`)
   }

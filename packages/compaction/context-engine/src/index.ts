@@ -103,6 +103,8 @@ export {
   contextSettingsSchema,
   defaultContextSettings,
   resolveContextSettings,
+  resolveNewInstallContextSettings,
+  V2_DEFAULT_FOR_NEW_INSTALLS,
 } from './settings.ts'
 export type {
   AutoNumber,

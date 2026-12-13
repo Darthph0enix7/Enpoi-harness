@@ -103,9 +103,18 @@ export interface GlobalAskStore extends SnapshotSource<readonly GlobalAsk[]> {
 
 /** The provider face `ui-user-questions` uses to place a forwarded question. */
 export interface GlobalQuestionPanels {
-  /** Add one question ask; returns its withdrawal. */
+  /**
+   * Add one question ask.
+   * @param ask - the question to place.
+   * @param answer - called with the structured answer, or undefined when withdrawn.
+   * @returns withdraws the ask when invoked.
+   */
   addQuestion(ask: GlobalQuestionAsk, answer: (answer: GlobalQuestionAnswer | undefined) => void): () => void
-  /** Submit one answer; ignored when the ask was withdrawn. */
+  /**
+   * Submit one answer; ignored when the ask was withdrawn.
+   * @param id - ask to settle.
+   * @param answer - the structured batch.
+   */
   answerQuestion(id: string, answer: GlobalQuestionAnswer): void
 }
 

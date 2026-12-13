@@ -99,16 +99,31 @@ describe.each(modes)('native developer admission ($compression, $access)', ({ co
     expect(await readFile(path)).toEqual(bytes)
   })
 
-  it.each([
-    { name: 'mismatched step', event: { ...developer, data: { ...developer.data, step: 2 } }, error: /open.*step/ },
-    { name: 'protected system head', event: {
+  it('mechanically repairs a developer event outside its step and keeps a backup', async () => {
+    const event = { ...developer, data: { ...developer.data, step: 2 } }
+    const { ctx, path, bytes } = await stored(event)
+    const handle = await ctx.sessionPersistence.open(id, access)
+    try {
+      const read = await handle.read()
+      expect(read.events.some(row => String((row as { type: string }).type) === 'plugin:repair/preserved-surface-event')).toBe(true)
+    } finally {
+      await handle.close()
+    }
+    const now = await readFile(path)
+    expect(now).not.toEqual(bytes)
+    const backups = (await readdir(dirname(path))).filter(name => name.includes('.repair-backup-'))
+    expect(backups).toHaveLength(1)
+    expect(await readFile(join(dirname(path), backups[0]!))).toEqual(bytes)
+  })
+
+  it('still refuses a developer replacement of the protected system head without rewriting the generation', async () => {
+    const event = {
       ...developer, surfaceOp: { op: 'replace', startSeq: 2, endSeq: 2 }, sourceEventSeqs: [2],
-    }, error: /protected system head/ },
-  ])('refuses a developer event with $name without rewriting the generation', async ({ event, error }) => {
+    }
     const { ctx, path, bytes } = await stored(event)
     const opened = ctx.sessionPersistence.open(id, access).then(async (handle) => { await handle.close() })
     await expect(opened).rejects.toBeInstanceOf(SessionPersistenceCorruptionError)
-    await expect(opened).rejects.toThrow(error)
+    await expect(opened).rejects.toThrow(/protected system head/)
     expect(await readFile(path)).toEqual(bytes)
     expect((await readdir(dirname(path))).filter(name => name !== 'session.lock')).toHaveLength(1)
   })

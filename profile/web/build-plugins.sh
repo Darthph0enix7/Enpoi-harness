@@ -46,6 +46,8 @@
 #
 # Usage: bash build-plugins.sh [profile-root]
 # Env: FORCE_BUILD=1  rebuild every bundle even when its fingerprint matches
+#      VERIFY_ONLY=1  rebuild every bundle to a temporary file and FAIL when it
+#                     differs from the committed lib/index.js (no writes)
 #      ESBUILD_BIN=/path/to/esbuild  explicit esbuild binary (single path)
 set -u
 
@@ -140,6 +142,14 @@ elif command -v esbuild >/dev/null 2>&1; then
   ESBUILD_CMD=("$(command -v esbuild)")
 fi
 
+# Compiler identity is recorded with each built bundle. A verify run compares
+# fresh bytes only when it rebuilds with the same compiler; an older map without
+# an identity still proves the committed output hash.
+ESBUILD_ID=""
+if [ ${#ESBUILD_CMD[@]} -gt 0 ]; then
+  ESBUILD_ID="$("${ESBUILD_CMD[@]}" --version 2>/dev/null || true)"
+fi
+
 # Declaration emit is opt-in per producer manifest (`scripts.build:types`). The
 # build runs the known tsc entry and an optional known postprocess module as
 # direct argv; it never evaluates the manifest string through a shell and never
@@ -157,6 +167,14 @@ done
 
 ERRDIR="$(mktemp -d "${TMPDIR:-/tmp}/dsh-profile-build.XXXXXX")" || exit 1
 TMP_OUT=""
+# VERIFY_ONLY compares a fresh build with the committed artifact without
+# publishing either the bundle or a new fingerprint.
+VERIFY_ONLY="${VERIFY_ONLY:-0}"
+
+file_sha() {
+  "$NODE_BIN" -e 'const {createHash}=require("node:crypto"); const fs=require("node:fs"); const h=createHash("sha256"); h.update(fs.readFileSync(process.argv[1])); process.stdout.write(h.digest("hex"))' "$1"
+}
+
 cleanup() {
   if [ -n "${TMP_OUT:-}" ]; then
     rm -f "$TMP_OUT"
@@ -225,7 +243,23 @@ for dir in enpoi-*/; do
   [ -f "$pkg/src/index.ts" ] || { echo "SKIP (no src/index.ts): $pkg"; continue; }
 
   build_reason=""
-  if [ "${FORCE_BUILD:-0}" = 1 ]; then
+  if [ "$VERIFY_ONLY" = 1 ]; then
+    # First prove the committed bytes still match their recorded hash. That is
+    # the truncation/tamper check the release artifact must pass.
+    check_out="$("$NODE_BIN" "$FINGERPRINT_HELPER" check "$PROFILE_ROOT" "$pkg" 2>&1)"
+    check_rc=$?
+    if [ "$check_rc" -ne 0 ]; then
+      echo "FAIL $pkg  — committed fingerprint check failed: $check_out"
+      fail=1
+      continue
+    fi
+    recorded_compiler="$("$NODE_BIN" -e 'const fs=require("node:fs"); const map=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(String(map.packages?.[process.argv[2]]?.compiler ?? ""))' "$FINGERPRINT_FILE" "$pkg" 2>/dev/null || true)"
+    if [ -z "$ESBUILD_ID" ] || [ "$recorded_compiler" != "$ESBUILD_ID" ]; then
+      echo "OK   $pkg  (committed hash verified; fresh-byte diff skipped: compiler identity ${recorded_compiler:-unrecorded} vs ${ESBUILD_ID:-unavailable})"
+      continue
+    fi
+    build_reason="verify: committed bundle vs fresh build"
+  elif [ "${FORCE_BUILD:-0}" = 1 ]; then
     build_reason="forced by FORCE_BUILD=1"
   else
     check_out="$("$NODE_BIN" "$FINGERPRINT_HELPER" check "$PROFILE_ROOT" "$pkg" 2>&1)"
@@ -288,7 +322,7 @@ for dir in enpoi-*/; do
     continue
   fi
 
-  if is_declaration_producer "$pkg"; then
+  if [ "$VERIFY_ONLY" != 1 ] && is_declaration_producer "$pkg"; then
     if ! build_declarations "$pkg"; then
       fail=1
       continue
@@ -338,9 +372,20 @@ for dir in enpoi-*/; do
       fail=1
       continue
     fi
-    if mv -f "$TMP_OUT" "$pkg/lib/index.js"; then
+    if [ "$VERIFY_ONLY" = 1 ]; then
+      fresh_sha="$(file_sha "$TMP_OUT")"
+      committed_sha="$(file_sha "$pkg/lib/index.js" 2>/dev/null || true)"
+      if [ "$fresh_sha" = "$committed_sha" ]; then
+        echo "OK   $pkg  (committed bundle matches a fresh build)"
+      else
+        echo "FAIL $pkg  — committed bundle differs from a fresh build (committed ${committed_sha:-missing}, fresh $fresh_sha)"
+        fail=1
+      fi
+      rm -f "$TMP_OUT"
       TMP_OUT=""
-      if record_out="$("$NODE_BIN" "$FINGERPRINT_HELPER" record "$PROFILE_ROOT" "$pkg" "$source_before" 2>&1)"; then
+    elif mv -f "$TMP_OUT" "$pkg/lib/index.js"; then
+      TMP_OUT=""
+      if record_out="$(PROFILE_ESBUILD_ID="$ESBUILD_ID" "$NODE_BIN" "$FINGERPRINT_HELPER" record "$PROFILE_ROOT" "$pkg" "$source_before" 2>&1)"; then
         echo "OK   $pkg  ($(du -h "$pkg/lib/index.js" | cut -f1))"
       else
         echo "FAIL $pkg  — lib/index.js rebuilt but fingerprint record failed: $record_out"
