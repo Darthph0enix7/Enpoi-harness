@@ -182,6 +182,8 @@ interface FoldRuntime {
   lastDominance?: (FoldPlanMeta & { soft: number; at: number }) | undefined
   /** Suppress repeated soft re-planning below this measured total. */
   skipBelowTokens?: number | undefined
+  /** Seq at the skipped plan; a turn end after it re-opens planning. */
+  skipAfterSeq?: number | undefined
   /** Once-per-session note for a fixed-dominated surface. */
   dominanceNoted?: boolean | undefined
 }
@@ -646,7 +648,17 @@ export class ContextV2Fold {
     // fold worth its cache break.
     if (!options.force && (options.trigger ?? 'soft') === 'soft'
       && runtime.skipBelowTokens !== undefined
-      && measurement.totalTokens < runtime.skipBelowTokens) return false
+      && measurement.totalTokens < runtime.skipBelowTokens) {
+      // A newly finished turn can make the next fold worthwhile even though
+      // the measured total moved less than one churn floor (a large turn can
+      // be offset by a pruned result). Re-open planning when one ended.
+      let finishedTurn = false
+      const from = runtime.skipAfterSeq ?? 0
+      for (let seq = session.seq - 1; seq >= Math.max(from, session.seq - 2_000); seq -= 1) {
+        if (session.eventAt(seq as SessionSeq)?.type === 'turn/end') { finishedTurn = true; break }
+      }
+      if (!finishedTurn) return false
+    }
     const turns = collectFoldTurns(session, new Map(measurement.nodes.map(node => [node.seq, node.tokens])))
     const fixedTokens = Math.max(0, measurement.totalTokens - turns.reduce(
       (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0))
@@ -685,11 +697,13 @@ export class ContextV2Fold {
       // Applying this fold would repeat again after a few thousand tokens.
       runtime.lastDominance = { ...planMeta, soft: effective.budget.soft, at: this.now() }
       runtime.skipBelowTokens = measurement.totalTokens + minReclaim
+      runtime.skipAfterSeq = session.seq
       this.noteDominance(runtime, effective.budget.soft)
       return false
     }
     runtime.lastDominance = undefined
     runtime.skipBelowTokens = undefined
+    runtime.skipAfterSeq = undefined
     runtime.planMeta = planMeta
 
     runtime.machine = foldReducer(runtime.machine, {
@@ -945,6 +959,7 @@ export class ContextV2Fold {
         settings,
       )
       runtime.skipBelowTokens = undefined
+      runtime.skipAfterSeq = undefined
       runtime.lastDominance = undefined
       const chunks = chunkSpan(span, Math.max(1, Math.floor(budget.soft)))
       runtime.budget = effective.budget
@@ -1200,6 +1215,7 @@ export class ContextV2Fold {
     runtime.keeper = new Map()
     runtime.budget = undefined
     runtime.skipBelowTokens = undefined
+    runtime.skipAfterSeq = undefined
     this.ctx.logger?.info(
       `context v2 fold (${reason}, ${trigger}): ${String(compartments.length)} compartment(s) from seqs `
       + `${String(payload.span.fromSeq)}-${String(payload.span.toSeq)}, ${String(payload.span.rawTokens)} tokens`,
