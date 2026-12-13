@@ -11,6 +11,8 @@
 import type { Message, ToolSchema } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset, SessionSeq } from './types.ts'
 import { KNOWN_SESSION_EVENT_TYPES, MESSAGE_PROJECTION_EVENT_TYPES } from './known-event-types.ts'
+import { advanceRelationshipState, INITIAL_SESSION_RELATIONSHIP_STATE, observeRelationshipState } from './relationship-guard.ts'
+import type { SessionRelationshipState } from './relationship-guard.ts'
 import type {
   SessionEvent,
   SessionEventType,
@@ -54,6 +56,9 @@ const SURFACE_EVENT_TYPES = new Set<string>([
   'assistant/message',
   'tool/result',
 ])
+
+/** Compaction events whose payload names a positional surface span. */
+const COMPACTION_SPAN_EVENT_TYPES = new Set<string>(['compaction/summary', 'compaction/prune'])
 
 /**
  * Whether an event type can join the model-visible surface.
@@ -808,6 +813,10 @@ export class SurfaceManager implements SessionSurface {
   private _lastProcessedSeq: SessionSeqCursor
   /** Candidate already validated by `validateNext`, pending exact log admission. */
   private _pendingPlan: { event: SessionEvent; expectedSeq: SessionSeq; plan: SurfacePlan | undefined } | undefined
+  /** Loader-equivalent lifecycle ownership state after every processed event. */
+  private _relationships: SessionRelationshipState = INITIAL_SESSION_RELATIONSHIP_STATE
+  /** Candidate lifecycle transition validated by `validateNext`, pending log admission. */
+  private _pendingRelationships: { event: SessionEvent; state: SessionRelationshipState } | undefined
 
   /**
    * @param log - Contiguous complete log or loaded event window.
@@ -825,36 +834,50 @@ export class SurfaceManager implements SessionSurface {
   /**
    * Validate the next candidate without mutating the committed surface.
    * @param event - candidate event that has not entered the log yet.
+   * @param enforceRelationships - whether to apply the loader's lifecycle
+   *   ownership rules. Live appends do; a restored seed/prefix is trusted
+   *   material the loader has already validated.
    */
-  validateNext(event: SessionEvent): void {
+  validateNext(event: SessionEvent, enforceRelationships = true): void {
     this._assertProjections()
     if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1) this._processDelta()
     const expectedSeq = SessionSeq(this.baseSeq + this.log.length)
-    this._pendingPlan = {
-      event,
-      expectedSeq,
-      plan: planSurfaceEvent(this._state, event, expectedSeq, this.log, this.baseSeq, this.projections),
-    }
+    const plan = planSurfaceEvent(this._state, event, expectedSeq, this.log, this.baseSeq, this.projections)
+    const relationships = enforceRelationships
+      ? advanceRelationshipState(this._relationships, event, this._state.nodes)
+      : observeRelationshipState(this._relationships, event)
+    this._pendingPlan = { event, expectedSeq, plan }
+    this._pendingRelationships = { event, state: relationships }
   }
 
   /**
    * Validate consecutive candidates against an isolated surface fold.
    * @param events - candidates immediately following the committed log.
+   * @param enforceRelationships - whether to apply the loader's lifecycle ownership rules.
    * @returns a callback adopting the validated fold after all candidates enter the log.
    */
-  prepareBatch(events: readonly SessionEvent[]): () => void {
+  prepareBatch(events: readonly SessionEvent[], enforceRelationships = true): () => void {
     this._assertProjections()
     if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1) this._processDelta()
     const lastProcessedSeq = SessionSeq(this.baseSeq + this.log.length + events.length - 1)
     if (events.every(event => (event.surfaceOp === undefined || event.surfaceOp === 'append')
+      && !COMPACTION_SPAN_EVENT_TYPES.has(event.type)
       && !this.projections.some(projection => projection.type === event.type))) {
       const plans = events.map((event, index) => planSurfaceEvent(
         this._state, event, SessionSeq(this.baseSeq + this.log.length + index), this.log, this.baseSeq, this.projections, events,
       ))
+      let relationships = this._relationships
+      for (const event of events) {
+        relationships = enforceRelationships
+          ? advanceRelationshipState(relationships, event, this._state.nodes)
+          : observeRelationshipState(relationships, event)
+      }
       return () => {
         for (const plan of plans) applySurfacePlan(this._state, plan)
+        this._relationships = relationships
         this._lastProcessedSeq = lastProcessedSeq
         this._pendingPlan = undefined
+        this._pendingRelationships = undefined
       }
     }
     const state: SurfaceFoldState = {
@@ -863,17 +886,23 @@ export class SurfaceManager implements SessionSurface {
       projectedMessages: new Map(this._state.projectedMessages),
       projections: new Set(this._state.projections),
     }
+    let relationships = this._relationships
     const plans = events.map((event, index) => {
       const plan = planSurfaceEvent(
         state, event, SessionSeq(this.baseSeq + this.log.length + index), this.log, this.baseSeq, this.projections, events,
       )
       applySurfacePlan(state, plan)
+      relationships = enforceRelationships
+        ? advanceRelationshipState(relationships, event, state.nodes)
+        : observeRelationshipState(relationships, event)
       return plan
     })
     return () => {
       for (const plan of plans) applySurfacePlan(this._state, plan)
+      this._relationships = relationships
       this._lastProcessedSeq = lastProcessedSeq
       this._pendingPlan = undefined
+      this._pendingRelationships = undefined
     }
   }
 
@@ -929,10 +958,17 @@ export class SurfaceManager implements SessionSurface {
       const pending = this._pendingPlan
       if (pending?.event === event && pending.expectedSeq === seq) {
         applySurfacePlan(this._state, pending.plan)
+        const relationships = this._pendingRelationships
+        if (relationships?.event === event) this._relationships = relationships.state
       } else {
+        const relationships = observeRelationshipState(this._relationships, event)
         applySurfaceEvent(this._state, event, SessionSeq(seq), this.log, this.baseSeq, this.projections)
+        this._relationships = relationships
       }
       if (pending !== undefined && pending.expectedSeq <= seq) this._pendingPlan = undefined
+      if (this._pendingRelationships !== undefined && this._pendingRelationships.event.seq <= seq) {
+        this._pendingRelationships = undefined
+      }
       this._lastProcessedSeq = SessionSeq(seq)
     }
   }

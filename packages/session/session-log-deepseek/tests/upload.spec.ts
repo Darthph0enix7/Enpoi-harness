@@ -89,6 +89,8 @@ describe('incremental DeepSeek session-log upload', () => {
 
   it('uploads developer changes with their placement and source-event references', async () => {
     const { ctx, session } = await harness('wire-developer')
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
     const message = createDeveloperMessage({ content: [{ type: 'tool-addition', toolName: 'search' }], source: { kind: 'tool-registry' } })
     const headerSeq = session.append('request/header', { reason: 'initial', header: { config: { provider: 'test', model: 'test' }, tools: [{ name: 'search', description: 'Search', parameters: {} }] } }).seq
     const first = session.append('developer/message', { turn: 1, step: 1, headerSeq, message }, { surfaceOp: 'append' })
@@ -125,13 +127,15 @@ describe('incremental DeepSeek session-log upload', () => {
 
   it('uploads system append and replacement placement with unchanged data and source-event references', async () => {
     const { ctx, session } = await harness('wire-system')
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
     const headData = { turn: 1, step: 1, message: createSystemMessage('head'), extra: { retained: true } }
     const head = session.append('system/message', headData, { surfaceOp: 'append' })
     session.append('system/message', {
-      turn: 1, step: 2, message: createSystemMessage('later'),
+      turn: 1, step: 1, message: createSystemMessage('later'),
     }, { surfaceOp: 'append' })
     session.append('system/message', {
-      turn: 1, step: 3, message: createSystemMessage('new head'),
+      turn: 1, step: 1, message: createSystemMessage('new head'),
     }, { surfaceOp: { op: 'replace', startSeq: head.seq, endSeq: head.seq }, sourceEventSeqs: [head.seq] })
     const prepared = await ctx.deepseekLlmApiExtensions.prepare({ body: body(), signal: SIGNAL, sessionId: session.id })
     expect(prepared.fields.dsh_session_log?.events).toEqual(session.snapshotEvents())

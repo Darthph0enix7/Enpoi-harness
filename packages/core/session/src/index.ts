@@ -13,7 +13,7 @@ import { scopeOf, scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { FileBlock, ImageBlock, Message, ToolHistory } from '@deepseek-ai/dsh-llm'
 import { SessionAttachmentIndex } from './attachment-index.ts'
-import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from './types.ts'
+import { SessionLogOffset, SessionSeq } from './types.ts'
 import type { TypertLookup } from '@deepseek-ai/dsh-typert-protocol'
 import type { CreateSessionOptions, EpochHeader, PluginRecord, PluginRecordMap, PluginRecordType, PrepareSessionOptions, RequestContext, SessionEvent, SessionEventInput, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.ts'
 import { SurfaceManager, validateSessionEventData, validateSurfaceMetadata } from './surface.ts'
@@ -50,6 +50,8 @@ export type { ToolRecoveryOutcome } from './repair.ts'
 export { ToolCallRecovery } from './repair.ts'
 export type { SystemSurfaceNode, SessionSurface, SurfaceFoldReplacement, SurfaceFoldResult, SessionMessageProjection, SessionMessageProjectionContext } from './surface.ts'
 export { deriveEventMessage, foldSurface, isAppendSurfaceEvent, isReplacementSurfaceEvent, isSurfaceEvent, isSurfaceEligibleType } from './surface.ts'
+export { advanceRelationshipState, INITIAL_SESSION_RELATIONSHIP_STATE } from './relationship-guard.ts'
+export type { SessionRelationshipState } from './relationship-guard.ts'
 export { canonicalHeader, foldRequestHeader, headerEquals } from './request-header.ts'
 export { SessionAttachmentIndex, referencedImageInEvents } from './attachment-index.ts'
 export { KNOWN_SESSION_EVENT_TYPES } from './known-event-types.ts'
@@ -607,7 +609,7 @@ export class Session {
     const entry = this.publicationEntry()
     const startSeq = this.log.length
     const events = snapshots.map((snapshot, index) => createAppendEvent(snapshot, SessionSeq(startSeq + index)))
-    const acceptSurface = this.surfaceManager.prepareBatch(events)
+    const acceptSurface = this.surfaceManager.prepareBatch(events, entry !== undefined)
     if (entry !== undefined) entry.appending = true
     try {
       const publications = entry === undefined ? [] : events.map((event) => {
@@ -688,7 +690,10 @@ export class Session {
    * @param entry - the attachment read before the candidate was built.
    */
   private commit(event: SessionEvent, entry: SessionEntry | undefined): void {
-    this.surfaceManager.validateNext(event)
+    // A store-owned Session is the durable surface every persistence backend
+    // stores, so it re-proves the loader's lifecycle ownership on every append.
+    // A detached Session has no backend and is never loaded by itself.
+    this.surfaceManager.validateNext(event, entry !== undefined)
 
     if (entry !== undefined) entry.appending = true
     try {

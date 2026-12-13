@@ -5,7 +5,7 @@ import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import { assertReleasedV4Relationships } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import type { SessionFormatEvent, SessionFormatJsonObject } from '@deepseek-ai/dsh-session-format'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
@@ -94,7 +94,16 @@ describe.each(modes)('deferred system replacements ($compression, $access)', ({ 
     }
     const idleWrite = [...events.slice(0, 17), { ...events[19]!, seq: 17, time: 18 }]
     const { ctx, path, bytes } = await stored(idleWrite)
-    await expect(ctx.sessionPersistence.open(id, access)).rejects.toThrow(/open turn and step/)
-    expect(await readFile(path)).toEqual(bytes)
+    const handle = await ctx.sessionPersistence.open(id, access)
+    try {
+      const read = await handle.read()
+      expect(read.events.some(row => String((row as { type: string }).type) === 'plugin:repair/preserved-surface-event')).toBe(true)
+    } finally {
+      await handle.close()
+    }
+    expect(await readFile(path)).not.toEqual(bytes)
+    const backups = (await readdir(dirname(path))).filter(name => name.includes('.repair-backup-'))
+    expect(backups).toHaveLength(1)
+    expect(await readFile(join(dirname(path), backups[0]!))).toEqual(bytes)
   })
 })

@@ -37,11 +37,11 @@ import {
   decompressZstdFrame,
   scanZstdFrames,
 } from '../packages/session/session-persistence-jsonl/src/zstd.ts'
+import {
+  repairSessionRelationships,
+  type RepairEventRow,
+} from '../packages/session/session-persistence-jsonl/src/repair.ts'
 
-const SURFACE_TYPES = new Set(['system/message', 'user/message', 'developer/message', 'assistant/message', 'tool/result'])
-const SPAN_TYPES = new Set(['compaction/summary', 'compaction/prune'])
-const STEP_EVENT_TYPES = new Set(['system/message', 'developer/message', 'assistant/attempt'])
-const NEUTRAL_TYPE = 'plugin:w55/preserved-surface-event'
 
 interface JsonObject { [key: string]: unknown }
 
@@ -149,81 +149,17 @@ function repairSurfaces(events: readonly EventLike[]): {
   changes: Change[]
   unresolved: { seq: number; type: string; reason: string }[]
 } {
-  const surface: number[] = []
-  const changes: Change[] = []
-  const unresolved: { seq: number; type: string; reason: string }[] = []
-  let openTurn: number | null = null
-  let openStep: number | null = null
-  for (const event of events) {
-    const type = event.type
-    if (type === 'turn/start') {
-      openTurn = count(event.data?.['turn'], 'turn/start turn')
-      openStep = null
-      continue
-    }
-    if (type === 'turn/end') { openTurn = null; openStep = null; continue }
-    if (type === 'step/start') { openStep = count(event.data?.['step'], 'step/start step'); continue }
-    if (type === 'step/end') { openStep = null; continue }
-    if (STEP_EVENT_TYPES.has(type)) {
-      const data = isObject(event.data) ? event.data : {}
-      // Step-owned events must name the open turn/step; a fold re-append that
-      // lands outside its owning step is unloadable. Keep its payload as an
-      // opaque log-only record and drop its surface effect (W55).
-      if (data['turn'] !== openTurn || data['step'] !== openStep) {
-        event.type = NEUTRAL_TYPE
-        event.ignorable = true
-        delete event.surfaceOp
-        delete event.sourceEventSeqs
-        changes.push({ seq: event.seq, type, action: 'neutralize-step-orphan' })
-        continue
-      }
-    }
-    if (SURFACE_TYPES.has(type)) {
-      const op = event.surfaceOp
-      if (op === 'append') {
-        surface.push(event.seq)
-        continue
-      }
-      if (!isObject(op)) throw new Error(`${type} ${String(event.seq)} has an unrecognised surfaceOp`)
-      const startSeq = count(op['startSeq'], `${type} surfaceOp.startSeq`)
-      const endSeq = count(op['endSeq'], `${type} surfaceOp.endSeq`)
-      const first = surface.indexOf(startSeq)
-      const last = surface.indexOf(endSeq)
-      if (first < 0 || last < first) throw new Error(`${type} ${String(event.seq)} replacement range is not on the surface`)
-      surface.splice(first, last - first + 1, event.seq)
-      continue
-    }
-    if (!SPAN_TYPES.has(type)) continue
-    const data = isObject(event.data) ? event.data : {}
-    const range = data['shadowedRange']
-    if (!isObject(range)) {
-      unresolved.push({ seq: event.seq, type, reason: 'missing shadowedRange' })
-      continue
-    }
-    const startSeq = count(range['start'], `${type} shadowedRange.start`)
-    const endSeq = count(range['end'], `${type} shadowedRange.end`)
-    const first = surface.indexOf(startSeq)
-    const last = surface.indexOf(endSeq)
-    if (first < 0 || last < first) {
-      unresolved.push({ seq: event.seq, type, reason: `shadowedRange ${String(startSeq)}..${String(endSeq)} is not a current surface span` })
-      continue
-    }
-    const expected = surface.slice(first, last + 1)
-    const current = Array.isArray(data['shadowedSeqs'])
-      ? data['shadowedSeqs'].map(value => count(value, `${type} shadowedSeqs entry`))
-      : []
-    if (expected.length === current.length && expected.every((seq, index) => seq === current[index])) continue
-    const sameSet = expected.length === current.length && expected.every(seq => current.includes(seq))
-    data['shadowedSeqs'] = [...expected]
-    changes.push({
-      seq: event.seq,
-      type,
-      action: sameSet ? 'reorder-shadowedSeqs' : 'rewrite-shadowedSeqs',
-      from: current,
-      to: [...expected],
-    })
+  const result = repairSessionRelationships(events as RepairEventRow[])
+  return {
+    changes: result.changes.map(change => ({
+      seq: change.seq,
+      type: change.type,
+      action: change.action,
+      ...(change.from === undefined ? {} : { from: [...change.from] }),
+      ...(change.to === undefined ? {} : { to: [...change.to] }),
+    })),
+    unresolved: result.unresolved.map(item => ({ seq: item.seq, type: item.type, reason: item.reason })),
   }
-  return { changes, unresolved }
 }
 
 async function main(): Promise<void> {

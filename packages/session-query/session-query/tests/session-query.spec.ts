@@ -1031,6 +1031,8 @@ describe('session-query exact reads', () => {
   it('reads a detached current surface with its raw-log capture boundary', async () => {
     const ctx = await liveContext()
     const session = ctx.sessions.create(brandString<SessionId>('surface-snapshot'), { meta: { cwd: '/work' } })
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
     const first = session.append(
       'user/message',
       createUserMessage({
@@ -1062,7 +1064,7 @@ describe('session-query exact reads', () => {
       createUserMessage({
         content: [{ type: 'text', text: 'latest checkpoint' }], source: checkpointSource('query-compaction-2'),
       }),
-      { surfaceOp: { op: 'replace', startSeq: SessionSeq(2), endSeq: retained.seq }, sourceEventSeqs: [SessionSeq(2), retained.seq] },
+      { surfaceOp: { op: 'replace', startSeq: SessionSeq(4), endSeq: retained.seq }, sourceEventSeqs: [SessionSeq(4), retained.seq] },
     )
     session.append(
       'assistant/message',
@@ -1083,10 +1085,10 @@ describe('session-query exact reads', () => {
 
     const snapshot = await ctx.sessionQuery.readSurface(session.id)
     expect(snapshot.session).toEqual(session.header)
-    expect(snapshot.capturedThroughSeq).toBe(5)
+    expect(snapshot.capturedThroughSeq).toBe(7)
     expect(snapshot.events.map(event => [event.seq, event.type])).toEqual([
-      [4, 'user/message'],
-      [5, 'assistant/message'],
+      [6, 'user/message'],
+      [7, 'assistant/message'],
     ])
     if (snapshot.events[0]?.type !== 'user/message') throw new Error('expected current user message')
     expect(() => {
