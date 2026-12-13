@@ -176,3 +176,7 @@ The user changed the approval policy from "ask the user for approval" to "never 
 无。
 
 </details>
+
+## 外部决策者
+
+`ctx.approvals.registerDecider({ id, match, onAsk, onClosed?, timeoutMs?, timeoutOutcome? })` 允许插件为某个会话作用域决定询问，而无需替换本地 UI。监听器前置注册，先启动本地回答链并与之竞速，首个回答获胜。审批回答仅限 `allow-once` 与 `deny`，问题回答必须是完整批次；抛错或沉默的决策者会回退到本地链。`timeoutOutcome` 为 `defer`、`deny` 或 `no-answer`。请在 `ctx.effect` 中注册。参见 `94-worker-harness-seams.md` §1。

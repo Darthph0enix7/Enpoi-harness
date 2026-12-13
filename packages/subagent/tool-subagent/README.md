@@ -255,3 +255,7 @@ These limits define what this tool does not return or enforce; they are current 
 None.
 
 </details>
+
+## Plugin-owned roles
+
+`ctx.subagentRoles.register({ id, source, persona, label?, group?, seat?, spawnable?, tools? })` contributes a role descriptor for the caller's lifetime. The effective registry merges code defaults, plugin descriptors, and the operator's `enpoi-orchestration.roles`; the operator wins for the same id. `ResolvedRole.source` is `plugin:<source>` for plugin rows, and disposal restores the previous effective row. See `94-worker-harness-seams.md` §3.

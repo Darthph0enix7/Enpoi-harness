@@ -577,6 +577,18 @@ Durable workspace registry. Startup waits for `sessionPersistence`, builds one c
 async create(path: string, title?: string): Promise<Workspace>
 
 /**
+ * Create or claim a workspace owned by one plugin. A workspace owned by a
+ * different plugin fails loud; an operator-edited (unowned) registration is
+ * claimed. Disposing removes the registration only while the owner still
+ * matches, so an operator edit is never undone by plugin unload.
+ * @param owner - stable plugin id claimed on the record.
+ * @param path - existing directory to own.
+ * @param options - title, tags, and initial hidden state.
+ * @returns the workspace and its idempotent removal handle.
+ */
+async createOwned(owner: string, path: string, options: OwnedWorkspaceOptions = {}): Promise<OwnedWorkspace>
+
+/**
  * Create or reuse a Workspace and adopt every Session whose header cwd
  * canonicalizes to that directory. Unlike {@link create}, which only makes
  * an empty registration, this backfills historical Sessions so an existing
