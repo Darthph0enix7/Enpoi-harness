@@ -476,7 +476,11 @@ async function postMutation(
 /** Fenced write with conflict retry. No post-read here: the flush reconciles once. */
 async function writeOps(ns: string, ops: readonly PathOp[]): Promise<boolean> {
   for (let attempt = 0; attempt <= MAX_WRITE_RETRIES; attempt += 1) {
-    const views = await readSettingsNamespaces()
+    // A describe started before the previous commit carries the revision that
+    // commit replaced. Joining it would fence this write with a stale revision,
+    // conflict, and retry against the same answer — the burst of rapid edits
+    // where the last one rolls back to an earlier value. Ask for a new read.
+    const views = await readSettingsNamespaces({ fresh: true })
     if (views === undefined) return false
     const view = views.find(row => row.ns === ns)
     if (view === undefined) return false
@@ -537,12 +541,29 @@ function persist(
 }
 
 /**
+ * Serialize flushes: a discrete edit schedules one microtask flush and a quick
+ * run of edits can schedule several. Run concurrently they would all fence on
+ * the same revision, conflict, retry against the same answer, and let an
+ * earlier value win. Queue them so each flush reads the revision the previous
+ * one committed; ops coalesced into `scheduled` before a queued flush starts
+ * ride its batch.
+ */
+let flushQueue: Promise<boolean> = Promise.resolve(true)
+
+/**
  * Send every queued coalesced write, then reconcile with one fresh read. A
  * newer local edit landing during the round trip keeps its optimistic value and
  * its own flush reconciles; a rejected write rolls back to the last server view.
  * @returns whether every queued write was accepted.
  */
-export async function flushContextWrites(): Promise<boolean> {
+export function flushContextWrites(): Promise<boolean> {
+  const run = flushQueue.then(() => flushContextWritesOnce())
+  flushQueue = run.then(() => true, () => false)
+  return run
+}
+
+/** One queued flush body; see {@link flushContextWrites}. */
+async function flushContextWritesOnce(): Promise<boolean> {
   if (flushTimer !== undefined) {
     clearTimeout(flushTimer)
     flushTimer = undefined

@@ -787,10 +787,10 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'Active entries with unique profile patch ids.',
       },
       {
-        signature: 'configuration(): Array<{ entry: Entry; inherited: Record<string, unknown>; override: Record<string, unknown> }>',
-        description: 'Read inherited and explicit profile values for the active entries. Both values depend only on the composed profile and the entry id, so each id is composed once per profile generation and cloned per read.',
-        parameters: [],
-        returns: 'Detached layer values alongside their Loader entries.',
+        signature: 'configuration(options: { detach?: boolean } = {}): Array<{ entry: Entry; inherited: Record<string, unknown>; override: Record<string, unknown> }>',
+        description: 'Read inherited and explicit profile values for the active entries. Both values depend only on the composed profile and the entry id, so each id is composed once per profile generation.',
+        parameters: [{ name: 'options', description: '`detach: false` shares the cached values with a read-only projection (the settings describe path), skipping two large clones per read; the default returns copies a caller may mutate.' }],
+        returns: 'Layer values alongside their Loader entries.',
       },
       {
         signature: 'async insert(row: { id: string; name: string; config: Record<string, unknown> }): Promise<void>',
@@ -807,9 +807,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['When no top-level row carries the id, or the id still composes after removal (for example when a bundle inserts it).'],
       },
       {
-        signature: 'async edit( entry: Entry, change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>, ): Promise<void>',
+        signature: 'async edit( entry: Entry, change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>, options: { live?: boolean } = {}, ): Promise<void>',
         description: 'Validate, persist, and reconcile a plugin\'s next config; ordinary fields keep normal lifecycle rules. References to model groups the LLM runtime cannot route are dropped from the candidate with a warning. A derived candidate equal to the live entry config returns before the profile reload, so a no-op edit raises no reload, document write, or update notification.',
-        parameters: [{ name: 'entry', description: 'Current Loader entry, also used to detect replacement during the write.' }, { name: 'change', description: 'Derive a raw config from the current entry and its inherited layer; it must be side-effect free because a committed edit invokes it for the no-op probe and again after the reload.' }],
+        parameters: [{ name: 'entry', description: 'Current Loader entry, also used to detect replacement during the write.' }, { name: 'change', description: 'Derive a raw config from the current entry and its inherited layer; it must be side-effect free because a committed edit invokes it for the no-op probe and again after the reload.' }, { name: 'options', description: '`live` marks a settings write whose keys the plugin schema declares volatile: the committed row is spliced into the patch text and applied through the entry\'s own volatile update instead of a whole-profile recomposition.' }],
         returns: 'Fulfillment after Loader reconciliation completes, or immediately for a no-op candidate.',
       },
     ],
@@ -2594,6 +2594,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Watch a configuration path through the same queue as module replacement.',
         parameters: [{ name: 'filename', description: 'Absolute path, which may not exist yet.' }, { name: 'refresh', description: 'Rebuilds configuration from its current files and awaits Loader completion.' }],
         returns: 'Disposer closing this registration and waiting for its pending refresh.',
+      },
+      {
+        signature: 'noteAppliedProfileWrite(): void',
+        description: 'Record the profile files as already applied after the configuration editor persisted and live-applied its own row. The watcher\'s next read of those exact contents then sees no change, so an operator settings write does not trigger a second whole-profile reconciliation for the file it just wrote.',
+        parameters: [],
       },
       {
         signature: 'getOuterStack: () => string[] = () => []',

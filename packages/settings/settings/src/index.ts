@@ -2,6 +2,7 @@
 import { existsSync } from 'node:fs'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { parse } from 'yaml'
 import { Context, FiberState, Service, resolveConfig, type Fiber } from '@deepseek-ai/cordis'
 import type z from '@deepseek-ai/schemastery'
@@ -325,6 +326,20 @@ export class SettingsForms extends Service {
   private closed = false
   private scheduled = false
   private readonly presentations = new Map<Fiber, { auto?: boolean }>()
+  /** Compact change signature per namespace; configs are compared by identity, not serialized. */
+  private readonly rawInputs = new Map<string, { uid: number; schema: unknown; config: unknown; signature: string }>()
+  private signatureSerial = 0
+  /** Descriptor pair per namespace, reused while its raw signature and page policy are unchanged. */
+  private readonly projections = new Map<string, {
+    raw: string
+    autoGenerate: boolean
+    rawDescriptor: SettingsDescriptor
+    redactedDescriptor: SettingsDescriptor
+  }>()
+  /** Derived editable form per Config schema identity; rebuilding it walks the whole schema. */
+  private readonly forms = new WeakMap<object, z | undefined>()
+  /** Serialized form schema per derived form identity. */
+  private readonly formJson = new WeakMap<object, unknown>()
   /**
    * Generation of the descriptor set and the last described values per
    * redaction mode. Any composition reload, presentation change, or observed
@@ -454,6 +469,45 @@ export class SettingsForms extends Service {
     }
   }
 
+  /**
+   * Compact change signature for one entry's raw inputs. Serializing a
+   * multi-hundred-kilobyte model catalogue on every describe is pure overhead:
+   * the config object identity only moves when the configuration moved, and a
+   * replaced-but-equal object keeps its revision after one deep comparison.
+   */
+  private configSignature(entry: Entry, schema: z): string {
+    const uid = entry.fiber?.uid ?? -1
+    const config = entry.options.config ?? {}
+    const previous = this.rawInputs.get(entry.id)
+    if (previous !== undefined && previous.uid === uid && previous.schema === schema) {
+      if (previous.config === config) return previous.signature
+      if (isDeepStrictEqual(previous.config, config)) {
+        previous.config = config
+        return previous.signature
+      }
+    }
+    const signature = String(this.signatureSerial++)
+    this.rawInputs.set(entry.id, { uid, schema, config, signature })
+    return signature
+  }
+
+  /** Cached editable form for a Config schema; undefined when it has no live fields. */
+  private formOf(schema: z): z | undefined {
+    if (this.forms.has(schema)) return this.forms.get(schema)
+    const form = volatileForm(schema)
+    this.forms.set(schema, form)
+    return form
+  }
+
+  /** Cached serialization of a derived form schema. */
+  private formJsonOf(form: z): unknown {
+    const cached = this.formJson.get(form)
+    if (cached !== undefined) return cached
+    const json = form.toJSON()
+    this.formJson.set(form, json)
+    return json
+  }
+
   private invalidate(): void {
     this.generation += 1
     if (this.scheduled || this.closed) return
@@ -479,6 +533,10 @@ export class SettingsForms extends Service {
    * @returns Forms keyed by unique profile entry ids.
    */
   describe(options?: SettingsDescribeOptions): SettingsDescriptor[] {
+    return this.describeInner(options)
+  }
+
+  private describeInner(options?: SettingsDescribeOptions): SettingsDescriptor[] {
     const withRedaction = options?.redactSecrets === true
     const entryKey = this.entrySignature()
     const cached = this.described
@@ -488,14 +546,16 @@ export class SettingsForms extends Service {
     }
     let changed = false
     const active = new Set<string>()
-    const descriptors = this.ownerContext.configEditor.configuration().flatMap(({ entry, inherited, override }) => {
+    const rawDescriptors: SettingsDescriptor[] = []
+    const redactedDescriptors: SettingsDescriptor[] = []
+    for (const { entry, inherited, override } of this.ownerContext.configEditor.configuration({ detach: false })) {
       const schema = this.schema(entry)
       if (schema === undefined || entry.fiber === undefined
-        || entry.fiber.runtime === null || entry.fiber.state !== FiberState.ACTIVE) return []
-      const form = volatileForm(schema)
-      if (form === undefined) return []
+        || entry.fiber.runtime === null || entry.fiber.state !== FiberState.ACTIVE) continue
+      const form = this.formOf(schema)
+      if (form === undefined) continue
       active.add(entry.id)
-      const raw = JSON.stringify([entry.fiber.uid, schema.toJSON(), entry.options.config ?? {}])
+      const raw = this.configSignature(entry, schema)
       const autoGenerate = this.presentations.get(entry.fiber.ctx.fiber)?.auto ?? true
       const previous = this.revisions.get(entry.id)
       const revision = previous === undefined ? 0 : previous.revision + Number(previous.raw !== raw)
@@ -504,39 +564,56 @@ export class SettingsForms extends Service {
         changed = true
         this.ownerContext.emit('settings/document-updated', entry.options.id as SettingsNamespace, revision)
       }
-      const value = projectForm(form, plainConfig(entry.fiber.effectiveConfig))
-      // Inherited layers omit profile fields, so only interpolate and validate them, without the running fiber's config hooks.
-      const resolved: unknown = interpolate(entry.fiber.ctx, inherited)
-      const base = projectForm(form, plainConfig(inheritedConfig(entry.fiber.runtime, resolved)))
-      const user = projectForm(form, override)
-      const redacted = redactSecrets(form as z<never>, value)
-      return [{
-        autoGenerate,
-        ns: entry.options.id as SettingsNamespace, schema: form.toJSON(), revision, applies: 'live' as const,
-        value: options?.redactSecrets ? redacted.value : value,
-        base: options?.redactSecrets ? redactSecrets(form as z<never>, base).value : base,
-        user: options?.redactSecrets ? redactSecrets(form as z<never>, user).value : user,
-        ...options?.redactSecrets ? { secrets: redacted.secrets } : {},
-      }]
-    })
+      // Project the descriptor set once per changed namespace. A write changes
+      // one namespace, and every other row's schema walk, inherited
+      // interpolation, and redaction would repeat work whose inputs are
+      // unchanged — including the multi-hundred-kilobyte model catalogue.
+      const projected = this.projections.get(entry.id)
+      let rawDescriptor: SettingsDescriptor
+      let redactedDescriptor: SettingsDescriptor
+      if (projected !== undefined && projected.raw === raw && projected.autoGenerate === autoGenerate) {
+        rawDescriptor = { ...projected.rawDescriptor, revision }
+        redactedDescriptor = { ...projected.redactedDescriptor, revision }
+      } else {
+        const value = projectForm(form, plainConfig(entry.fiber.effectiveConfig))
+        // Inherited layers omit profile fields, so only interpolate and validate them, without the running fiber's config hooks.
+        const resolved: unknown = interpolate(entry.fiber.ctx, inherited)
+        const base = projectForm(form, plainConfig(inheritedConfig(entry.fiber.runtime, resolved)))
+        const user = projectForm(form, override)
+        const redacted = redactSecrets(form as z<never>, value)
+        rawDescriptor = {
+          autoGenerate,
+          ns: entry.options.id as SettingsNamespace, schema: this.formJsonOf(form), revision, applies: 'live' as const,
+          value, base, user,
+        }
+        redactedDescriptor = {
+          ...rawDescriptor,
+          value: redacted.value,
+          base: redactSecrets(form as z<never>, base).value,
+          user: redactSecrets(form as z<never>, user).value,
+          secrets: redacted.secrets,
+        }
+        this.projections.set(entry.id, { raw, autoGenerate, rawDescriptor, redactedDescriptor })
+      }
+      rawDescriptors.push(rawDescriptor)
+      redactedDescriptors.push(redactedDescriptor)
+    }
     for (const [id, previous] of this.revisions) {
       if (active.has(id) || previous.raw === undefined) continue
       changed = true
       const revision = previous.revision + 1
       this.revisions.set(id, { ...previous, raw: undefined, revision })
+      this.projections.delete(id)
       this.ownerContext.emit('settings/document-updated', previous.ns, revision)
     }
     if (changed) this.generation += 1
-    const previous = this.described !== undefined && this.described.generation === this.generation
-      ? this.described
-      : undefined
     this.described = {
       generation: this.generation,
       entryKey,
-      redacted: withRedaction ? descriptors : previous?.redacted,
-      raw: withRedaction ? previous?.raw : descriptors,
+      redacted: redactedDescriptors,
+      raw: rawDescriptors,
     }
-    return [...descriptors]
+    return [...withRedaction ? redactedDescriptors : rawDescriptors]
   }
 
   /**
@@ -673,7 +750,10 @@ export class SettingsForms extends Service {
         return result
       }
       return mergeLayers(strip(raw, form), next) as Record<string, unknown>
-    })
+    }, { live: true })
+    // A live update applies the row without a profile reload, so nothing else
+    // moves the descriptor generation: do it here before projecting the write.
+    this.generation += 1
     this.describe()
   }
 

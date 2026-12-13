@@ -159,10 +159,13 @@ entries(): Entry[]
 
 /** Read inherited and explicit profile values for the active entries.
  * Both values depend only on the composed profile and the entry id, so each
- * id is composed once per profile generation and cloned per read.
- * @returns Detached layer values alongside their Loader entries.
+ * id is composed once per profile generation.
+ * @param options - `detach: false` shares the cached values with a read-only
+ *   projection (the settings describe path), skipping two large clones per
+ *   read; the default returns copies a caller may mutate.
+ * @returns Layer values alongside their Loader entries.
  */
-configuration(): Array<{ entry: Entry; inherited: Record<string, unknown>; override: Record<string, unknown> }>
+configuration(options: { detach?: boolean } = {}): Array<{ entry: Entry; inherited: Record<string, unknown>; override: Record<string, unknown> }>
 
 /**
  * Insert a new top-level profile row and reconcile the Loader.
@@ -196,9 +199,12 @@ async remove(id: string): Promise<void>
  * @param entry Current Loader entry, also used to detect replacement during the write.
  * @param change Derive a raw config from the current entry and its inherited layer; it must be
  * side-effect free because a committed edit invokes it for the no-op probe and again after the reload.
+ * @param options - `live` marks a settings write whose keys the plugin schema declares volatile:
+ *   the committed row is spliced into the patch text and applied through the entry's own
+ *   volatile update instead of a whole-profile recomposition.
  * @returns Fulfillment after Loader reconciliation completes, or immediately for a no-op candidate.
  */
-async edit( entry: Entry, change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>, ): Promise<void>
+async edit( entry: Entry, change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>, options: { live?: boolean } = {}, ): Promise<void>
 ```
 
 Source: [`packages/boot/config-editor/src/index.ts`](../../packages/boot/config-editor/src/index.ts)
@@ -274,6 +280,14 @@ runExclusive<T>(operation: () => Promise<T>): Promise<T>
  * @returns Disposer closing this registration and waiting for its pending refresh.
  */
 async watchConfig(filename: string, refresh: () => Promise<void>): Promise<() => Promise<void>>
+
+/**
+ * Record the profile files as already applied after the configuration editor
+ * persisted and live-applied its own row. The watcher's next read of those
+ * exact contents then sees no change, so an operator settings write does not
+ * trigger a second whole-profile reconciliation for the file it just wrote.
+ */
+noteAppliedProfileWrite(): void
 
 /** Read direct module dependency URLs from the active Node loader.
  * @param url Module URL.

@@ -261,6 +261,8 @@ class Hmr extends Service {
   private readonly files = new ModuleFiles()
   /** Marker files an installer creates while it rewrites the live profile. */
   private installerHoldFiles: string[] = []
+  /** Profile inputs whose composition is currently applied, recorded by the config watcher. */
+  private profileInputs: { patchFiles: string[]; lastInputs: string | undefined; lastBundles: string | undefined } | undefined
   /** Every module statically reachable from the process entry point, including those under node_modules; collected on first use. */
   private hostModules!: () => Promise<Set<string>>
 
@@ -323,6 +325,29 @@ class Hmr extends Service {
       for (const path of paths) this.configPaths.delete(path)
       throw error
     }
+  }
+
+  /**
+   * Record the profile files as already applied after the configuration editor
+   * persisted and live-applied its own row. The watcher's next read of those
+   * exact contents then sees no change, so an operator settings write does not
+   * trigger a second whole-profile reconciliation for the file it just wrote.
+   */
+  noteAppliedProfileWrite(): void {
+    const state = this.profileInputs
+    if (state === undefined) return
+    const profile = this.ownerContext.get('profileContext')
+    if (profile === undefined) return
+    const bundles = JSON.stringify(readProfileManifest('dsh', profile.dir).dsh?.profile?.bundles ?? [])
+    const inputs = JSON.stringify([bundles, ...state.patchFiles.map((filename) => {
+      try { return readFileSync(filename, 'utf8') }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+        throw error
+      }
+    })])
+    state.lastBundles = bundles
+    state.lastInputs = inputs
   }
 
   constructor(ctx: Context, public config: HmrConfig) {
@@ -418,11 +443,14 @@ class Hmr extends Service {
         canonicalFiles.add(canonical)
         return true
       })
-      let lastInputs: string | undefined
-      let lastBundles = JSON.stringify(profile.startedBundles)
-      const refresh = async (manifestOnly: boolean): Promise<void> => {
+      const state = {
+        patchFiles,
+        lastInputs: undefined as string | undefined,
+        lastBundles: JSON.stringify(profile.startedBundles),
+      }
+      this.profileInputs = state
+      const currentInputs = (): { bundles: string; inputs: string } => {
         const bundles = JSON.stringify(readProfileManifest('dsh', profile.dir).dsh?.profile?.bundles ?? [])
-        if (manifestOnly && bundles === lastBundles) return
         const inputs = JSON.stringify([bundles, ...patchFiles.map((filename) => {
           try { return readFileSync(filename, 'utf8') }
           catch (error) {
@@ -430,12 +458,17 @@ class Hmr extends Service {
             throw error
           }
         })])
-        if (inputs === lastInputs) return
+        return { bundles, inputs }
+      }
+      const refresh = async (manifestOnly: boolean): Promise<void> => {
+        const { bundles, inputs } = currentInputs()
+        if (manifestOnly && bundles === state.lastBundles) return
+        if (inputs === state.lastInputs) return
         const { warnings, pending, restartReason } = await this.reconcileProfile()
         if (restartReason !== undefined) this.ctx.logger.warn('restart required: %s', restartReason)
         if (pending.length > 0) this.ctx.logger.warn('changed modules keep running their previous code until a restart: %o', pending)
-        lastInputs = inputs
-        lastBundles = bundles
+        state.lastInputs = inputs
+        state.lastBundles = bundles
         for (const diagnostic of warnings) this.ctx.logger.warn(diagnostic)
       }
       for (const filename of patchFiles) await this.watchConfig(filename, () => refresh(false))

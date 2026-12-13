@@ -326,3 +326,52 @@ describe('context-store optimistic/echo discipline', () => {
     expect(store.getContextSettings().keeperChain).toBe('new/model')
   })
 })
+
+describe('context-store rapid edit convergence', () => {
+  it('serializes overlapping flushes so the last rapid edit wins', async () => {
+    let revision = 3
+    let keeper = 'openai/gpt-5.2'
+    const seen: Array<number | undefined> = []
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as MutateBody
+      if (body.method === 'settings.describe') {
+        return jsonResponse({
+          result: {
+            ok: true,
+            value: {
+              namespaces: [{
+                ns: 'enpoi-orchestration',
+                revision,
+                value: { parameters: { context: { keeper: { chain: keeper } } } },
+              }],
+            },
+          },
+        })
+      }
+      if (body.method === 'settings.mutate') {
+        seen.push(body.payload.args.expectedRevision)
+        const op = body.payload.args.ops.find(op => op.path.join('.') === 'parameters.context.keeper.chain')
+        await new Promise(resolve => setTimeout(resolve, 15))
+        revision += 1
+        if (typeof op?.value === 'string') keeper = op.value
+        return jsonResponse({ result: { ok: true } })
+      }
+      throw new Error(`unexpected method ${body.method}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const store = await import('../src/client/context-store.ts')
+    await store.refreshContextSettings()
+
+    store.setKeeperChain('a/model')
+    const first = store.flushContextWrites()
+    await new Promise(resolve => setTimeout(resolve, 5))
+    // A second edit arrives while the first flush is still on the wire.
+    store.setKeeperChain('b/model')
+    const second = store.flushContextWrites()
+    const [, ok] = await Promise.all([first, second])
+
+    expect(ok).toBe(true)
+    expect(seen).toEqual([3, 4])
+    expect(store.getContextSettings().keeperChain).toBe('b/model')
+  })
+})
