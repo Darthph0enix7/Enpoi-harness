@@ -56,9 +56,17 @@ export interface ContextBudgetSettings {
   /**
    * Minimum working room above the measured fixed layers (system, tools, L3,
    * board). When the configured soft limit is below `fixed + minWorkingTokens`
-   * the live budget raises soft/hard/target so a fold has a reachable target.
+   * the live budget raises soft/hard so a fold has a reachable target.
    */
   minWorkingTokens: number
+  /**
+   * Smallest reclaim a soft-limit fold must make to be worth applying, as a
+   * share of the effective soft limit. When fixed layers dominate the surface
+   * the target is unreachable and the oldest finished turns may only reclaim a
+   * few thousand tokens; applying that fold would repeat again almost
+   * immediately (W59 fold churn). Such a fold is skipped and reported instead.
+   */
+  minFoldReclaimRatio: number
   overrides: Record<string, ContextBudgetOverride>
 }
 
@@ -198,6 +206,7 @@ export const contextSettingsSchema: z<ContextSettings> = z.object({
     tailToolKeep: z.union([z.const('auto'), z.natural()]).default('auto'),
     digestBatchRatio: z.number().min(0).max(1).default(0.15),
     minWorkingTokens: z.natural().default(8_192),
+    minFoldReclaimRatio: z.number().min(0).max(0.5).default(0.05),
     overrides: z.dict(BudgetOverrideSchema).default({}),
   }).default({}),
   keeper: z.object({

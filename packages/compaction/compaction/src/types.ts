@@ -42,6 +42,16 @@ export interface CompactionTelemetryData {
   thresholdTokens?: number
   /** Resolved retained-tail budget for the routed conversation window. */
   retainTokens?: number
+  /** Measured fixed layers (system, tools, Keeper block, board) at plan time. */
+  fixedTokens?: number
+  /** Configured post-fold target before the fixed-layer floor was applied. */
+  configuredTargetTokens?: number
+  /** Whether the applied span can reach the effective target. */
+  targetReached?: boolean
+  /** Finished L4 turns available to the plan. */
+  eligibleTurns?: number
+  /** Surface tokens the applied span reclaimed (raw minus compartment). */
+  reclaimTokens?: number
   /** Which layer supplied the effective policy: `default`, `settings`, or `modelPolicy`. */
   policySource?: string
   /** Summarizer route the engine requested, before provider failover. */

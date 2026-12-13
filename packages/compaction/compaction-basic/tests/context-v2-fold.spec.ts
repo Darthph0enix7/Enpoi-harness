@@ -10,6 +10,7 @@ import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-test
 import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   ContextV2Fold,
+  trimAtHardBarriers,
   type KeeperChunkResult,
   type KeeperRunner,
 } from '@deepseek-ai/dsh-compaction-basic/src/context-v2-fold.ts'
@@ -279,6 +280,58 @@ describe('context v2 fold controller', () => {
       && event.data.source.kind === 'context-compartment')).toBe(true)
   })
 
+  it('skips a fixed-dominated soft fold, reports it, and still honors force (W59)', async () => {
+    const h = await harness(turnScript(3), 500, false, false, 0)
+    // One large injected context block (a runtime-context X node) survives every
+    // fold. It dominates the window, leaving only tiny finished L4 turns.
+    h.agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'un-foldable fixed layer '.repeat(12_000) }],
+      source: { kind: 'runtime-context' },
+    }), { surfaceOp: 'append' })
+    await drive(h, 3)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    // Soft is raised to the fixed floor, so a fold can only reclaim the tiny
+    // eligible turn. Applying it would repeat after a few hundred tokens.
+    expect(await controller.prepare(h.agent, budget, settings)).toBe(false)
+    expect(h.events.some(event => event.type === 'context/fold-prepared')).toBe(false)
+    const dominance = controller.dominanceOf(h.agent.session)
+    expect(dominance).toBeDefined()
+    expect(dominance?.fixedTokens).toBeGreaterThan(dominance?.configuredTarget ?? 0)
+    // Recovery paths (model switch / hard / overflow) still force a fold.
+    expect(await controller.prepare(h.agent, budget, settings, { force: true })).toBe(true)
+    expect(h.events.some(event => event.type === 'context/fold-prepared')).toBe(true)
+  })
+
+  it('applies a soft fold that reclaims more than the churn floor and records the target facts', async () => {
+    const h = await harness(turnScript(6), 1_500, false, false, 0)
+    // A fixed block large enough to keep half-soft out of reach, but small
+    // enough that the finished turns reclaim far more than the churn floor.
+    h.agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'fixed context block '.repeat(12_000) }],
+      source: { kind: 'runtime-context' },
+    }), { surfaceOp: 'append' })
+    await drive(h, 6)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true })).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    const telemetry = h.events.find(event => event.type === 'compaction/telemetry' && event.data.phase === 'end')
+    expect(telemetry?.type).toBe('compaction/telemetry')
+    if (telemetry?.type === 'compaction/telemetry') {
+      expect(telemetry.data.fixedTokens).toBeGreaterThan(0)
+      expect(telemetry.data.targetReached).toBe(false)
+      expect(telemetry.data.reclaimTokens).toBeGreaterThan(0)
+    }
+  })
+
   it('falls back to deterministic compartments when the Keeper fails twice', async () => {
     const h = await harness(turnScript(4))
     await drive(h, 4)
@@ -415,6 +468,40 @@ describe('context v2 fold controller', () => {
       hard: budget.hard,
     })).toBe(true)
     expect(count()).toBe(1)
+  })
+
+  it('keeps the heavier side of a system barrier instead of shrinking to a micro-fold (W59)', () => {
+    // A step-owned system message inside the planned span cannot be re-appended
+    // at a fold boundary. The barrier must only split the span: the old trim
+    // kept the newest (small) side and silently applied a one-turn fold.
+    const events = new Map<number, { type: string }>([
+      [4, { type: 'system/message' }],
+    ])
+    const fake = {
+      surface: { nodes: [1, 2, 3, 4, 5, 6] },
+      eventAt: (seq: number) => events.get(seq) ?? { type: 'assistant/message' },
+    } as unknown as Session
+    const node = (seq: number, tokens: number) => ({ seq: seq as SessionSeq, kind: 'U' as const, text: '', tokens })
+    const span = {
+      turns: [
+        { turn: 0, nodes: [node(1, 1_000), node(2, 1_000)], finished: true },
+        { turn: 1, nodes: [node(3, 1_000)], finished: true },
+        { turn: 2, nodes: [node(5, 500), node(6, 500)], finished: true },
+      ],
+      fromTurn: 0,
+      toTurn: 2,
+      fromSeq: 1 as SessionSeq,
+      toSeq: 6 as SessionSeq,
+      seqs: [1, 2, 3, 5, 6] as SessionSeq[],
+      rawTokens: 4_000,
+      projectedTokens: 400,
+    }
+    const trimmed = trimAtHardBarriers(fake, span)
+    expect(trimmed).toBeDefined()
+    expect(trimmed?.turns.map(turn => turn.turn)).toEqual([0, 1])
+    expect(trimmed?.rawTokens).toBe(3_000)
+    expect(trimmed?.fromTurn).toBe(0)
+    expect(trimmed?.toTurn).toBe(1)
   })
 
   it('does not fold when the fixed-layer floor leaves no reachable target', async () => {

@@ -68,6 +68,16 @@ export interface ContextFoldPreparedEventData {
   /** Spans prepared after a stale discard; used for the one-retry rule. */
   attempt: number
   preparedAt: number
+  /** Measured fixed layers (system, tools, L3, board) at plan time. */
+  fixedTokens?: number
+  /** Configured post-fold target before the fixed-layer floor was applied. */
+  configuredTarget?: number
+  /** Whether the planned span can reach the (raised) target. */
+  targetReached?: boolean
+  /** Finished L4 turns available to the plan. */
+  eligibleTurns?: number
+  /** Surface tokens the span would reclaim (raw minus compartment). */
+  reclaimTokens?: number
 }
 
 declare module '@deepseek-ai/dsh-session/types' {
