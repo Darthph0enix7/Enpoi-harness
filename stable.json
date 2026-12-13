@@ -1,8 +1,56 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-13T08:24:22.070Z",
+  "generatedAt": "2026-12-13T23:59:16.396Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.44",
+      "commit": "af9081c",
+      "releasedAt": "2026-12-13T23:28:52.000Z",
+      "notes": [
+        "fix(release): W71 upgrade gate — Jarvis seams, boot migrations, wire audit, de-flaked gates",
+        "fix(context): effective window, turn-end relief, hard/target ratios, and runtime-context replace (W64b)",
+        "fix(sync): real-edit causality + per-leaf settings merge; stop old-peer reverts",
+        "fix(sync): keep the context curve device-local; audit settings writes; prune never-started sessions (w69)",
+        "chore(catalog): regenerate after w66/w67 merge",
+        "fix(seams): decider abstention and deep-tree budget discovery (w66)",
+        "fix(subagent): make plugin role registration opt-in at the root composition (w66)",
+        "feat(ui): project briefing board and v2 keeper cards in the Watchtower (w68)",
+        "feat(context): persist board migration and publish the keeper block projection (w68)",
+        "fix(enpoi-jarvis): close endpoint connections deterministically",
+        "feat(enpoi-jarvis): project progress from session events and honor the debug activity gate",
+        "chore(catalog): classify W66 services/events and regenerate catalogs",
+        "feat(enpoi-jarvis): integrate W66 seams (roles, owned workspace, mcp headers, budgets, context, status)",
+        "docs(packages): regenerate the plugin package reference (w66)",
+        "feat(context-ui): show the window used and label Keeper runs in cards and Context runs (W64)",
+        "fix(recall): dedupe hints across sources and turns and default to a real threshold (W64)",
+        "fix(context): one-basis fixed accounting, fold stale context, and stop fold churn (W64)",
+        "docs(persistence): regenerate catalog for workspace record fields (w66)",
+        "docs(config): regenerate catalog for the worker seam services (w66)",
+        "docs(catalog): register worker seams in subsystems catalogs and creator guides (w66)",
+        "docs(catalog): link the effective-window type and regenerate the cordis catalog (w65)",
+        "feat(mcp,context): scoped MCP mounts with per-call headers and scoped v2 default (w66)",
+        "docs(creator): jarvis worker plugin entry; refresh cordis catalog",
+        "feat(enpoi-jarvis): jarvis worker plugin with endpoint, orchestrator, roles, memory, and fake-hub tests",
+        "feat(enpoi-jarvis): protocol v1 schema, conformance vectors, and plugin docs",
+        "feat(host): plugin status providers, hostStatus remote, and doctor section (w66)",
+        "docs(persistence): regenerate catalog after the llm type additions (w65)",
+        "test(session-list): carry workspace tags/visibility defaults in fixtures (w66)",
+        "test(ui-conversation): a blank fixture also lists its summary as blank (w65)",
+        "feat(workspace,subagent): plugin roles, owned workspaces, tags, and hidden session groups (w66)",
+        "docs(config): regenerate config catalog after the llm resolver export (w65)",
+        "feat(guard): generic hard session/tree budgets with structured budget terminal (w66)",
+        "feat(approval): scoped external decider seam for approvals and questions (w66)",
+        "fix(web): empty sessions show a notice, not the New Session Hero; portal Context runs (w65)",
+        "chore(catalog): regenerate the cordis catalog for the config-editor surface",
+        "feat(llm): one effective context window resolver for every consumer (w65)",
+        "fix(context): drop describes issued before an adopted revision; splice revert/append",
+        "perf(settings): incremental operator writes and last-edit-wins bursts (w62)",
+        "perf(config-editor): skip two YAML passes per settings write on large patches",
+        "feat(settings): name each briefing role and tuck the toggles into a disclosure",
+        "fix(context): one canonical summarizer seat and revert-safe fenced writes"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.43",
       "commit": "d1d5101",
@@ -7044,19 +7092,6 @@
         "feat(mcp-client): connection status surface, one-shot probe, and a startup budget",
         "test(typert-loader): state comment contracts without CI-incident citations",
         "test(typert-loader): poll async assertions instead of fixed 20ms sleeps"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.134",
-      "commit": "0a8c3c1",
-      "releasedAt": "2026-11-26T22:15:02.000Z",
-      "notes": [
-        "fix(worker): type the ws carrier without the ws package and import peer types from the package root",
-        "fix(worker): declare the worker package's workspace dependencies as peers and record the profile lockfile importers",
-        "chore(harness): regenerate catalogs, bundle fingerprints, tool inventory and docs for the worker and orchestration release",
-        "feat(peer): worker runtime — fenced job bindings, durable receipts and asks, bounded follow, export root, hardened MCP, job guard and a dedicated Jarvis worker profile",
-        "fix(orchestration): idle Stop-all, council cleanup, spill for oversized reports, authority and draft integrity",
-        "fix(update): atomic staged apply, rollback of prepared profile changes, managed link repair, docs shipped for the Creator"
       ]
     }
   ]
