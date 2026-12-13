@@ -163,15 +163,25 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
 
   // ── workspace ────────────────────────────────────────────────────────────
   const registry = ctx.get('workspaceRegistry') as {
-    list?: () => readonly { id: unknown; path: string }[]
+    list?: () => readonly { id: unknown; path: string; owner?: string }[]
     create?: (path: string, title?: string) => Promise<{ id: unknown }>
+    createOwned?: (owner: string, path: string, options: { title?: string; tags?: string[]; hideSessions?: boolean }) => Promise<{ workspace: { id: unknown }; dispose: () => Promise<void> }>
     delete?: (id: never) => Promise<boolean>
   } | undefined
   let workspaceId: string | undefined
+  let disposeWorkspace: (() => Promise<void>) | undefined
   try {
     const existed = registry?.list?.().some(workspace => workspace.path === workdir) === true
-    const workspace = await registry?.create?.(workdir, WORKSPACE_TITLE)
-    if (workspace !== undefined && !existed) workspaceId = String(workspace.id)
+    if (!existed && registry?.createOwned !== undefined) {
+      const owned = await registry.createOwned('enpoi-jarvis', workdir, {
+        title: WORKSPACE_TITLE, tags: ['jarvis'], hideSessions: config.visibility.hideSessions,
+      })
+      workspaceId = String(owned.workspace.id)
+      disposeWorkspace = owned.dispose
+    } else {
+      const workspace = await registry?.create?.(workdir, WORKSPACE_TITLE)
+      if (workspace !== undefined && !existed) workspaceId = String(workspace.id)
+    }
   } catch (error) {
     ctx.logger?.warn(`enpoi-jarvis: workspace registration failed: ${error instanceof Error ? error.message : String(error)}`)
   }
@@ -198,6 +208,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     presetId: PRESET_ID,
     route: () => settings().orchestratorRoute,
     stateOf: jobId => state.job(jobId),
+    limitsFor: job => effectiveLimits(job, settings()),
     log: message => { ctx.logger?.info(message) },
   })
   core = new WorkerCore({
@@ -225,21 +236,43 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const disposeRoles = await registerJarvisRoles(ctx)
 
   // ── per-session MCP headers ──────────────────────────────────────────────
-  const provide = ctx.provide.bind(ctx) as (name: string, value: unknown) => unknown
-  if (ctx.get('mcpHeaderProvider') === undefined) {
+  const hubHeaders = (sessionId: string | undefined): Record<string, unknown> => {
+    const job = executor.jobForSession(sessionId)
+    const credential = config.hub.credential.trim()
+    return {
+      ...(job === undefined ? {} : { 'X-Jarvis-Job-ID': job.jobId, 'X-Jarvis-Job-Fence': String(job.fence) }),
+      ...(credential !== '' ? { authorization: { credential } }
+        : process.env.DSH_JARVIS_HUB_BEARER === undefined ? {}
+          : { authorization: `Bearer ${process.env.DSH_JARVIS_HUB_BEARER}` }),
+    }
+  }
+  const mcpScopes = ctx.get('mcpScopes') as {
+    registerHeaders?: (spec: {
+      id: string; server: string
+      match?: (session: { id: string; preset?: string | null; tags: readonly string[]; cwd?: string }) => boolean
+      headers: (session: { id: string } | undefined) => Record<string, unknown>
+    }) => () => void
+  } | undefined
+  let disposeHeaders: (() => void) | undefined
+  if (mcpScopes?.registerHeaders !== undefined) {
+    disposeHeaders = mcpScopes.registerHeaders({
+      id: 'jarvis-hub-job', server: 'jarvis-hub',
+      match: session => session.preset === 'jarvis' || session.tags.includes('jarvis') || executor.tracks(session.id) || session.cwd === workdir,
+      headers: session => hubHeaders(session?.id),
+    })
+  } else if (ctx.get('mcpHeaderProvider') === undefined) {
+    const provide = ctx.provide.bind(ctx) as (name: string, value: unknown) => unknown
     provide('mcpHeaderProvider', {
       headersFor: async (sessionId: string | undefined, serverId: string) => {
         if (serverId !== 'jarvis-hub') return undefined
-        const job = executor.jobForSession(sessionId)
+        const headers = hubHeaders(sessionId)
         const bearer = await resolveBearer(ctx, config)
         return {
-          ...(job === undefined ? {} : { 'X-Jarvis-Job-ID': job.jobId, 'X-Jarvis-Job-Fence': String(job.fence) }),
+          ...Object.fromEntries(Object.entries(headers).filter(([, value]) => typeof value === 'string')) as Record<string, string>,
           ...(bearer === undefined ? {} : { authorization: `Bearer ${bearer}` }),
         }
       },
     })
-  } else {
-    ctx.logger?.warn('enpoi-jarvis: another plugin already provides mcpHeaderProvider; hub tools use its headers')
   }
 
   // ── protocol endpoint ────────────────────────────────────────────────────
@@ -256,8 +289,21 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     ctx.logger?.error(`enpoi-jarvis: protocol endpoint failed to bind port ${String(config.listen.port)}: ${error instanceof Error ? error.message : String(error)}`)
   }
 
-  // ── visibility / v2 context / subagent cap seams (W66) ───────────────────
-  applyOptionalSeams(ctx, config, workdir)
+  // ── scoped context v2 + host status (W66 seams) ──────────────────────────
+  const contextScopes = ctx.get('contextScopes') as {
+    register?: (scope: { id: string; engine: 'v2'; priority?: number; match: (session: { id: string; preset?: string | null; tags: readonly string[]; cwd?: string }) => boolean }) => () => void
+  } | undefined
+  const disposeContext = contextScopes?.register?.({
+    id: 'jarvis', engine: 'v2',
+    match: session => session.preset === 'jarvis' || session.tags.includes('jarvis') || session.cwd === workdir,
+  })
+  const hostStatus = ctx.get('hostStatus') as {
+    register?: (provider: { id: string; label: string; source: string; status: () => unknown }) => () => void
+  } | undefined
+  const disposeStatus = hostStatus?.register?.({
+    id: 'jarvis', label: 'Jarvis worker', source: 'plugin:jarvis',
+    status: () => ({ enabled: true, port: actualPort ?? null, ...core?.status() }),
+  })
 
   // ── disposal: remove registrations, keep the memory store by default ─────
   ctx.effect(() => () => {
@@ -267,7 +313,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       await executor.dispose()
       await disposeRoles()
       await disposePreset?.()
-      if (workspaceId !== undefined && registry?.delete !== undefined) {
+      disposeHeaders?.()
+      disposeContext?.()
+      disposeStatus?.()
+      if (disposeWorkspace !== undefined) {
+        try { await disposeWorkspace() } catch { /* operator edits win */ }
+      } else if (workspaceId !== undefined && registry?.delete !== undefined) {
         try { await registry.delete(workspaceId as never) } catch { /* already gone */ }
       }
       memory.close()
@@ -280,23 +331,29 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   ctx.logger?.info(`[enpoi-jarvis] enabled on ${workdir}${actualPort === undefined ? '' : `; protocol on 127.0.0.1:${String(actualPort)}`}`)
 }
 
-/**
- * Apply the harness seams lane W66 is adding, when present. Each call is a
- * capability check, so this plugin loads on 2.43 before the seams land.
- */
-function applyOptionalSeams(ctx: Context, config: Config, workdir: string): void {
-  const seam = ctx.get('jarvisWorkerSeams') as {
-    hideWorkspaceSessions?: (workspace: string, hidden: boolean) => void
-    setSubagentLimit?: (limit: number) => void
-    setContextEngine?: (workspace: string, engine: 'v2') => void
-    registerStatusProvider?: (provider: () => unknown) => void
-  } | undefined
-  try {
-    seam?.hideWorkspaceSessions?.(workdir, config.visibility.hideSessions)
-    seam?.setSubagentLimit?.(config.limits.maxConcurrentSubagents)
-    seam?.setContextEngine?.(workdir, 'v2')
-  } catch (error) {
-    ctx.logger?.warn(`enpoi-jarvis: an optional harness seam refused settings: ${error instanceof Error ? error.message : String(error)}`)
+/** Effective hard limits: the request wins, otherwise the default, clamped by max. */
+function effectiveLimits(job: { limits?: { tokens?: number; wallMs?: number; toolCalls?: number } }, settings: ReturnType<typeof settingsShape>): { tokens: number; wallMs: number; toolCalls: number } {
+  const pick = (requested: number | undefined, fallback: number, ceiling: number): number => {
+    const base = requested !== undefined && requested > 0 ? requested : fallback
+    if (ceiling > 0 && base > 0) return Math.min(base, ceiling)
+    return ceiling > 0 && base === 0 ? ceiling : base
+  }
+  return {
+    tokens: pick(job.limits?.tokens, settings.defaultTokens, settings.maxTokens),
+    wallMs: pick(job.limits?.wallMs, settings.defaultWallMs, settings.maxWallMs),
+    toolCalls: pick(job.limits?.toolCalls, settings.defaultToolCalls, settings.maxToolCalls),
+  }
+}
+
+/** The settings shape shared by the core and the executor (type helper). */
+function settingsShape(): {
+  defaultTokens: number; defaultWallMs: number; defaultToolCalls: number
+  maxTokens: number; maxWallMs: number; maxToolCalls: number
+  askTimeoutMs: number; debug: boolean; orchestratorRoute: string | null; subagentsRoute: string
+} {
+  return {
+    defaultTokens: 0, defaultWallMs: 0, defaultToolCalls: 0, maxTokens: 0, maxWallMs: 0, maxToolCalls: 0,
+    askTimeoutMs: 0, debug: false, orchestratorRoute: null, subagentsRoute: 'inherit',
   }
 }
 

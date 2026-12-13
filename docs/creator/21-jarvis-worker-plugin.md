@@ -84,14 +84,16 @@ answers, two jobs with cancel, the budget terminal and restart/stale-fence
 resume. Step 3 (the live RWTH feed → Google calendar task) is a live acceptance
 test with the real hub and operator.
 
-## Known gaps until lane W66 lands
+## Harness seams
 
-- Role registration uses `enpoi-orchestration.roles` with an ownership marker
-  unless `ctx.subagentRoles.register` exists.
-- Session hiding, the sub-agent cap and v2-context-for-Jarvis use
-  `ctx.jarvisWorkerSeams` when present; otherwise they are inert and the
-  harness defaults apply.
-- Per-job route enforcement and per-role sub-agent routing need the W66 route
-  seam; today the orchestrator route is applied and the rest is recorded.
-- Context v2 is not per-session in 2.43; D14 needs the W66 seam or the operator
-  switching the global engine.
+The plugin consumes the generic seams lane W66 added: `ctx.subagentRoles`
+(roles), `ctx.workspaceRegistry.createOwned` (owned/tagged/hidden workspace),
+`ctx.mcpScopes.registerHeaders` (per-call job/fence headers and credential
+references), `ctx.sessionBudgets` (hard tree budgets), `ctx.contextScopes`
+(scoped v2 engine) and `ctx.hostStatus` (doctor/status row). Each has a
+capability check, so the plugin also loads on an older 2.43 composition.
+
+Two items are still not seams: a global sub-agent concurrency cap (the harness
+limit applies) and a per-job route override beyond the orchestrator route
+(`hubRouteOverride`/`allowedRoutes`/per-role routes are read but fully enforced
+only once a route seam exists).

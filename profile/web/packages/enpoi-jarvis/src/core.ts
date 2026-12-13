@@ -29,6 +29,8 @@ export interface Executor {
   cancel(job: StoredJob, reason: string): Promise<void>
   status(): ExecutorStatus
   dispose(): Promise<void>
+  /** Whether the harness budget seam already tripped for this job. */
+  budgetExceeded?(jobId: string): boolean
 }
 
 /** Callbacks an executor uses to report live work. */
@@ -418,6 +420,7 @@ export class WorkerCore {
     for (const job of jobs) {
       if (job.state !== 'running') continue
       const limits = this.effectiveLimits(job)
+      if (this.executor.budgetExceeded?.(job.jobId) === true) { this.budget(job, 'session budget reached'); continue }
       if (limits.tokens > 0 && job.usage >= limits.tokens) { this.budget(job, `token limit ${String(limits.tokens)} reached`); continue }
       if (limits.wallMs > 0 && job.startedAt !== undefined && this.now() - job.startedAt >= limits.wallMs) {
         this.budget(job, `wall time limit ${String(limits.wallMs)}ms reached`)

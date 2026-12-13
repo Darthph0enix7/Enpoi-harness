@@ -60,22 +60,25 @@ protocol vectors, fence/idempotency/restart, asks (hub and local first), two
 jobs with cancel, budget, stream resume, and session-event projection. The live
 university-calendar acceptance (spec §11 step 3) remains a live test.
 
-## Known seams (lane W66)
+## Harness seams (lane W66)
 
-Where the harness does not yet expose a seam, the plugin checks for one and
-keeps working without it:
+The plugin registers through the generic seams and degrades gracefully when a
+seam is absent (older 2.43 compositions):
 
-- `ctx.subagentRoles.register` — role registration; fallback writes owned
-  `enpoi-orchestration.roles` entries.
-- `ctx.jarvisWorkerSeams.hideWorkspaceSessions` — D7 hide; fallback is the
-  normal workspace visibility.
-- `ctx.jarvisWorkerSeams.setSubagentLimit` — the configured sub-agent cap;
-  fallback is the harness limit.
-- `ctx.jarvisWorkerSeams.setContextEngine` — D14 v2 for Jarvis sessions;
-  fallback is the operator's context engine (v2 remains opt-in in 2.43).
-- `ctx.jarvisWorkerSeams.registerStatusProvider` — status projection for other
-  plugins; the protocol `status` event works without it.
+- `ctx.subagentRoles.register` — `errand` and `organizer`; fallback writes
+  owned `enpoi-orchestration.roles` entries and removes them on disposal.
+- `ctx.workspaceRegistry.createOwned` — the Jarvis workspace is owned, tagged
+  `jarvis`, and hidden when `visibility.hideSessions` is set; fallback creates
+  an ordinary workspace and leaves the operator's registration alone.
+- `ctx.mcpScopes.registerHeaders` — per-call `X-Jarvis-Job-ID`/`X-Jarvis-Job-Fence`
+  and the bearer (as a credential reference) for `jarvis-hub`; fallback
+  provides `mcpHeaderProvider` directly.
+- `ctx.sessionBudgets.attach` — the hard token/tool-call/wall budget on the
+  orchestrator tree; the plugin's own counters remain the fallback and the
+  `budget` terminal.
+- `ctx.contextScopes.register` — Context v2 for Jarvis sessions (D14).
+- `ctx.hostStatus.register` — a `Jarvis worker` row in `hostStatus`/`dsh doctor`.
 
-`hubRouteOverride`, `allowedRoutes` and per-role `subagents.roles.*` routes are
-read from settings today; enforcing a per-job route beyond the orchestrator
-route is the W66 route seam.
+Still not a first-class seam: a global sub-agent concurrency cap
+(`limits.maxConcurrentSubagents` is enforced by the harness's own limit today)
+and a per-job route override beyond the orchestrator route.

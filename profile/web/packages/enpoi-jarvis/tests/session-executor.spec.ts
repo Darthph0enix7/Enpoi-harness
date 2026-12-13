@@ -42,7 +42,7 @@ function fakeContext(services: Record<string, unknown>) {
   }
 }
 
-async function harness(route = 'test/provider-model') {
+async function harness(route = 'test/provider-model', budgeted = false) {
   const root = mkdtempSync(join(tmpdir(), 'jarvis-exec-'))
   roots.push(root)
   const calls: { create: unknown[]; prompts: unknown[]; cancels: unknown[]; models: unknown[] } = { create: [], prompts: [], cancels: [], models: [] }
@@ -53,11 +53,23 @@ async function harness(route = 'test/provider-model') {
     selectModel: async (request: unknown) => { calls.models.push(request); return {} },
     executionState: () => ({ latch: 'running', activeDescendants: 1 }),
   }
-  const fake = fakeContext({ sessionController: controller, agents: { get: () => undefined } })
+  const budgets: { terminal: 'budget' | null }[] = []
+  const sessionBudgets = {
+    attach: (_session: unknown, limits: Record<string, number>) => {
+      const state: { terminal: 'budget' | null } = { terminal: null }
+      budgets.push(state)
+      void limits
+      return { read: () => ({ terminal: state.terminal, usage: { tokens: 0 } }), dispose: () => {} }
+    },
+  }
+  const fake = fakeContext(budgeted
+    ? { sessionController: controller, agents: { get: () => ({ session: { id: 'sess-orchestrator' } }) }, sessionBudgets }
+    : { sessionController: controller, agents: { get: () => undefined } })
   const state = new StateStore(join(root, 'state.json'))
   const memory = new JarvisMemory(join(root, 'memory.db'))
   const executor = new SessionExecutor(fake.ctx as never, {
     cwd: root, presetId: 'jarvis', route: () => route, stateOf: jobId => state.job(jobId),
+    limitsFor: () => ({ tokens: 0, wallMs: 0, toolCalls: 0 }),
   })
   const core = new WorkerCore({
     state, memory, executor, pluginVersion: '0.1.0',
@@ -70,7 +82,7 @@ async function harness(route = 'test/provider-model') {
   const events: PluginEvent[] = []
   core.subscribe(event => { events.push(event) })
   await core.start()
-  return { fake, state, memory, executor, core, calls, events }
+  return { fake, state, memory, executor, core, calls, events, budgets }
 }
 
 const waitFor = async (events: PluginEvent[], predicate: (event: PluginEvent) => boolean, timeout = 2000): Promise<PluginEvent> => {
@@ -82,6 +94,19 @@ const waitFor = async (events: PluginEvent[], predicate: (event: PluginEvent) =>
     await new Promise(resolve => setTimeout(resolve, 5))
   }
 }
+
+it('attaches the harness session budget and reports a budget terminal', async () => {
+  const { core, fake, events, budgets } = await harness('test/model', true)
+  await core.handle({ type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-b', fence: 0, goal: 'budgeted' })
+  expect(budgets).toHaveLength(1)
+  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: '[JARVIS-JOB job-b 0]\nbudgeted' }] } })
+  await waitFor(events, event => event.type === 'job.accepted')
+  budgets[0]!.terminal = 'budget'
+  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'turn/end', seq: 2, time: 2, data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'hook' } } } })
+  const result = await waitFor(events, event => event.type === 'job.result')
+  expect(result).toMatchObject({ status: 'budget' })
+  await core.shutdown()
+})
 
 it('queues the job marker into the long-lived orchestrator and records the route', async () => {
   const { core, calls } = await harness('provider/model-x')

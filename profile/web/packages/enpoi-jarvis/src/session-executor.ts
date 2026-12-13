@@ -61,7 +61,14 @@ export interface SessionExecutorOptions {
   readonly presetId: string
   readonly route: () => string | null
   readonly stateOf: (jobId: string) => StoredJob | undefined
+  /** Effective hard limits for a job; zero values mean unbounded. */
+  readonly limitsFor?: (job: StoredJob) => { tokens: number; wallMs: number; toolCalls: number }
   readonly log?: (message: string) => void
+}
+
+interface BudgetHandleLike {
+  read(): { terminal: 'budget' | null; usage: { tokens: number } }
+  dispose(): void
 }
 
 const JOB_MARKER = /^\[JARVIS-JOB ([A-Za-z0-9][A-Za-z0-9._:-]{0,127}) ([0-9]{1,16})\]\n?/u
@@ -78,6 +85,7 @@ export class SessionExecutor implements Executor {
   private readonly jobBySession = new Map<string, StoredJob>()
   private readonly disposers: (() => void)[] = []
   private readonly textByJob = new Map<string, string>()
+  private readonly budgets = new Map<string, BudgetHandleLike>()
   private activeSubagents = 0
   private turn = 0
 
@@ -131,6 +139,7 @@ export class SessionExecutor implements Executor {
     if (state === undefined || state.state === 'cancelled' || state.state === 'done' || state.state === 'failed' || state.state === 'budget' || state.state === 'interrupted') return
     const sessionId = await this.ensureOrchestrator()
     await this.applyRoute(sessionId)
+    this.attachBudget(job)
     const text = [
       `[JARVIS-JOB ${job.jobId} ${String(job.fence)}]`,
       ...(job.context === undefined || job.context.length === 0 ? [] : [`Hub context: ${job.context}`]),
@@ -143,6 +152,32 @@ export class SessionExecutor implements Executor {
       content: [{ type: 'text', text }],
     }, AbortSignal.timeout(30_000))
     this.options.log?.(`[enpoi-jarvis] queued job ${job.jobId} fence ${String(job.fence)}`)
+  }
+
+  /** Attach the generic harness budget seam to the orchestrator tree when it is composed. */
+  private attachBudget(job: StoredJob): void {
+    if (this.budgets.has(job.jobId) || this.options.limitsFor === undefined || this.orchestratorId === undefined) return
+    const service = this.ctx.get('sessionBudgets') as { attach?: (session: unknown, limits: Record<string, number>) => BudgetHandleLike } | undefined
+    if (service?.attach === undefined) return
+    const agents = this.ctx.get('agents') as { get?: (id: string) => AgentLike | undefined } | undefined
+    const session = agents?.get?.(this.orchestratorId)?.session
+    if (session === undefined) return
+    const limits = this.options.limitsFor(job)
+    const budgetLimits = {
+      ...limits.tokens > 0 ? { tokens: limits.tokens } : {},
+      ...limits.wallMs > 0 ? { wallMs: limits.wallMs } : {},
+      ...limits.toolCalls > 0 ? { toolCalls: limits.toolCalls } : {},
+    }
+    try {
+      this.budgets.set(job.jobId, service.attach(session, budgetLimits))
+    } catch (error) {
+      this.options.log?.(`[enpoi-jarvis] budget attach refused: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /** Whether the harness budget already tripped for this job. */
+  budgetExceeded(jobId: string): boolean {
+    return this.budgets.get(jobId)?.read().terminal === 'budget'
   }
 
   async steer(job: StoredJob, text: string): Promise<void> {
@@ -178,6 +213,11 @@ export class SessionExecutor implements Executor {
     return this.jobBySession.get(sessionId)
   }
 
+  /** Whether a session belongs to this plugin (orchestrator or a tracked child). */
+  tracks(sessionId: string | undefined): boolean {
+    return sessionId !== undefined && (sessionId === this.orchestratorId || this.jobBySession.has(sessionId))
+  }
+
   status(): ExecutorStatus {
     const sessionId = this.orchestratorId
     if (sessionId === undefined) return { sessionId: null, state: 'missing', activeSubagents: this.activeSubagents }
@@ -198,6 +238,8 @@ export class SessionExecutor implements Executor {
   }
 
   async dispose(): Promise<void> {
+    for (const budget of this.budgets.values()) budget.dispose()
+    this.budgets.clear()
     for (const dispose of this.disposers.splice(0)) {
       try { dispose() } catch { /* listener already gone */ }
     }
@@ -279,7 +321,9 @@ export class SessionExecutor implements Executor {
       case 'turn/end': {
         if (sessionId !== this.orchestratorId || this.currentJob?.jobId !== job.jobId) return
         const kind = event.data.reason.kind
-        const status: ResultStatus = kind === 'completed' ? 'done'
+        const budget = this.budgets.get(job.jobId)
+        const status: ResultStatus = budget?.read().terminal === 'budget' ? 'budget'
+          : kind === 'completed' ? 'done'
           : kind === 'aborted' ? 'cancelled'
             : kind === 'interrupted' ? 'interrupted'
               : 'failed'
@@ -289,7 +333,9 @@ export class SessionExecutor implements Executor {
         this.currentJob = undefined
         this.jobBySession.delete(sessionId)
         this.textByJob.delete(job.jobId)
-        hooks.turnEnd(job.jobId, status, summary, details)
+        budget?.dispose()
+        this.budgets.delete(job.jobId)
+        hooks.turnEnd(job.jobId, status, budget?.read().terminal === 'budget' ? 'Stopped at the job budget.' : summary, details)
         return
       }
       default:

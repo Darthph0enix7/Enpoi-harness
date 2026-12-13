@@ -551,6 +551,10 @@ var WorkerCore = class {
     for (const job of jobs) {
       if (job.state !== "running") continue;
       const limits2 = this.effectiveLimits(job);
+      if (this.executor.budgetExceeded?.(job.jobId) === true) {
+        this.budget(job, "session budget reached");
+        continue;
+      }
       if (limits2.tokens > 0 && job.usage >= limits2.tokens) {
         this.budget(job, `token limit ${String(limits2.tokens)} reached`);
         continue;
@@ -1125,7 +1129,7 @@ async function registerJarvisRoles(ctx) {
     const disposers = [];
     for (const id of JARVIS_ROLE_IDS) {
       const role = JARVIS_ROLES[id];
-      const dispose = await seam.register({ id, label: role.label, group: role.group, persona: role.persona, origin: ORIGIN });
+      const dispose = await seam.register({ id, source: "jarvis", label: role.label, group: role.group, persona: role.persona, spawnable: true });
       disposers.push(dispose);
     }
     return async () => {
@@ -1198,6 +1202,7 @@ var SessionExecutor = class {
   jobBySession = /* @__PURE__ */ new Map();
   disposers = [];
   textByJob = /* @__PURE__ */ new Map();
+  budgets = /* @__PURE__ */ new Map();
   activeSubagents = 0;
   turn = 0;
   /** Attach the core hooks after both objects exist. */
@@ -1248,6 +1253,7 @@ var SessionExecutor = class {
     if (state === void 0 || state.state === "cancelled" || state.state === "done" || state.state === "failed" || state.state === "budget" || state.state === "interrupted") return;
     const sessionId = await this.ensureOrchestrator();
     await this.applyRoute(sessionId);
+    this.attachBudget(job);
     const text2 = [
       `[JARVIS-JOB ${job.jobId} ${String(job.fence)}]`,
       ...job.context === void 0 || job.context.length === 0 ? [] : [`Hub context: ${job.context}`],
@@ -1260,6 +1266,30 @@ var SessionExecutor = class {
       content: [{ type: "text", text: text2 }]
     }, AbortSignal.timeout(3e4));
     this.options.log?.(`[enpoi-jarvis] queued job ${job.jobId} fence ${String(job.fence)}`);
+  }
+  /** Attach the generic harness budget seam to the orchestrator tree when it is composed. */
+  attachBudget(job) {
+    if (this.budgets.has(job.jobId) || this.options.limitsFor === void 0 || this.orchestratorId === void 0) return;
+    const service = this.ctx.get("sessionBudgets");
+    if (service?.attach === void 0) return;
+    const agents = this.ctx.get("agents");
+    const session = agents?.get?.(this.orchestratorId)?.session;
+    if (session === void 0) return;
+    const limits2 = this.options.limitsFor(job);
+    const budgetLimits = {
+      ...limits2.tokens > 0 ? { tokens: limits2.tokens } : {},
+      ...limits2.wallMs > 0 ? { wallMs: limits2.wallMs } : {},
+      ...limits2.toolCalls > 0 ? { toolCalls: limits2.toolCalls } : {}
+    };
+    try {
+      this.budgets.set(job.jobId, service.attach(session, budgetLimits));
+    } catch (error) {
+      this.options.log?.(`[enpoi-jarvis] budget attach refused: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  /** Whether the harness budget already tripped for this job. */
+  budgetExceeded(jobId) {
+    return this.budgets.get(jobId)?.read().terminal === "budget";
   }
   async steer(job, text2) {
     const sessionId = await this.ensureOrchestrator();
@@ -1291,6 +1321,10 @@ var SessionExecutor = class {
     if (sessionId === this.orchestratorId) return this.currentJob;
     return this.jobBySession.get(sessionId);
   }
+  /** Whether a session belongs to this plugin (orchestrator or a tracked child). */
+  tracks(sessionId) {
+    return sessionId !== void 0 && (sessionId === this.orchestratorId || this.jobBySession.has(sessionId));
+  }
   status() {
     const sessionId = this.orchestratorId;
     if (sessionId === void 0) return { sessionId: null, state: "missing", activeSubagents: this.activeSubagents };
@@ -1309,6 +1343,8 @@ var SessionExecutor = class {
     return { sessionId, state, activeSubagents: this.activeSubagents };
   }
   async dispose() {
+    for (const budget of this.budgets.values()) budget.dispose();
+    this.budgets.clear();
     for (const dispose of this.disposers.splice(0)) {
       try {
         dispose();
@@ -1395,14 +1431,17 @@ var SessionExecutor = class {
       case "turn/end": {
         if (sessionId !== this.orchestratorId || this.currentJob?.jobId !== job.jobId) return;
         const kind = event.data.reason.kind;
-        const status = kind === "completed" ? "done" : kind === "aborted" ? "cancelled" : kind === "interrupted" ? "interrupted" : "failed";
+        const budget = this.budgets.get(job.jobId);
+        const status = budget?.read().terminal === "budget" ? "budget" : kind === "completed" ? "done" : kind === "aborted" ? "cancelled" : kind === "interrupted" ? "interrupted" : "failed";
         const text2 = this.textByJob.get(job.jobId) ?? "";
         const summary = summarize(text2, status);
         const details = text2.length > 0 ? text2 : void 0;
         this.currentJob = void 0;
         this.jobBySession.delete(sessionId);
         this.textByJob.delete(job.jobId);
-        hooks.turnEnd(job.jobId, status, summary, details);
+        budget?.dispose();
+        this.budgets.delete(job.jobId);
+        hooks.turnEnd(job.jobId, status, budget?.read().terminal === "budget" ? "Stopped at the job budget." : summary, details);
         return;
       }
       default:
@@ -1711,10 +1750,21 @@ async function apply(ctx, config) {
   mkdirSync3(workdir, { recursive: true });
   const registry = ctx.get("workspaceRegistry");
   let workspaceId;
+  let disposeWorkspace;
   try {
-    const existed = registry?.list?.().some((workspace2) => workspace2.path === workdir) === true;
-    const workspace = await registry?.create?.(workdir, WORKSPACE_TITLE);
-    if (workspace !== void 0 && !existed) workspaceId = String(workspace.id);
+    const existed = registry?.list?.().some((workspace) => workspace.path === workdir) === true;
+    if (!existed && registry?.createOwned !== void 0) {
+      const owned = await registry.createOwned("enpoi-jarvis", workdir, {
+        title: WORKSPACE_TITLE,
+        tags: ["jarvis"],
+        hideSessions: config.visibility.hideSessions
+      });
+      workspaceId = String(owned.workspace.id);
+      disposeWorkspace = owned.dispose;
+    } else {
+      const workspace = await registry?.create?.(workdir, WORKSPACE_TITLE);
+      if (workspace !== void 0 && !existed) workspaceId = String(workspace.id);
+    }
   } catch (error) {
     ctx.logger?.warn(`enpoi-jarvis: workspace registration failed: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -1739,6 +1789,7 @@ async function apply(ctx, config) {
     presetId: PRESET_ID,
     route: () => settings().orchestratorRoute,
     stateOf: (jobId) => state.job(jobId),
+    limitsFor: (job) => effectiveLimits(job, settings()),
     log: (message) => {
       ctx.logger?.info(message);
     }
@@ -1766,21 +1817,36 @@ async function apply(ctx, config) {
     ctx.logger?.warn(`enpoi-jarvis: preset registration failed: ${error instanceof Error ? error.message : String(error)}`);
   }
   const disposeRoles = await registerJarvisRoles(ctx);
-  const provide = ctx.provide.bind(ctx);
-  if (ctx.get("mcpHeaderProvider") === void 0) {
+  const hubHeaders = (sessionId) => {
+    const job = executor.jobForSession(sessionId);
+    const credential = config.hub.credential.trim();
+    return {
+      ...job === void 0 ? {} : { "X-Jarvis-Job-ID": job.jobId, "X-Jarvis-Job-Fence": String(job.fence) },
+      ...credential !== "" ? { authorization: { credential } } : process.env.DSH_JARVIS_HUB_BEARER === void 0 ? {} : { authorization: `Bearer ${process.env.DSH_JARVIS_HUB_BEARER}` }
+    };
+  };
+  const mcpScopes = ctx.get("mcpScopes");
+  let disposeHeaders;
+  if (mcpScopes?.registerHeaders !== void 0) {
+    disposeHeaders = mcpScopes.registerHeaders({
+      id: "jarvis-hub-job",
+      server: "jarvis-hub",
+      match: (session) => session.preset === "jarvis" || session.tags.includes("jarvis") || executor.tracks(session.id) || session.cwd === workdir,
+      headers: (session) => hubHeaders(session?.id)
+    });
+  } else if (ctx.get("mcpHeaderProvider") === void 0) {
+    const provide = ctx.provide.bind(ctx);
     provide("mcpHeaderProvider", {
       headersFor: async (sessionId, serverId) => {
         if (serverId !== "jarvis-hub") return void 0;
-        const job = executor.jobForSession(sessionId);
+        const headers = hubHeaders(sessionId);
         const bearer = await resolveBearer(ctx, config);
         return {
-          ...job === void 0 ? {} : { "X-Jarvis-Job-ID": job.jobId, "X-Jarvis-Job-Fence": String(job.fence) },
+          ...Object.fromEntries(Object.entries(headers).filter(([, value]) => typeof value === "string")),
           ...bearer === void 0 ? {} : { authorization: `Bearer ${bearer}` }
         };
       }
     });
-  } else {
-    ctx.logger?.warn("enpoi-jarvis: another plugin already provides mcpHeaderProvider; hub tools use its headers");
   }
   const endpoint = new ProtocolEndpoint({
     port: config.listen.port,
@@ -1796,7 +1862,19 @@ async function apply(ctx, config) {
   } catch (error) {
     ctx.logger?.error(`enpoi-jarvis: protocol endpoint failed to bind port ${String(config.listen.port)}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  applyOptionalSeams(ctx, config, workdir);
+  const contextScopes = ctx.get("contextScopes");
+  const disposeContext = contextScopes?.register?.({
+    id: "jarvis",
+    engine: "v2",
+    match: (session) => session.preset === "jarvis" || session.tags.includes("jarvis") || session.cwd === workdir
+  });
+  const hostStatus = ctx.get("hostStatus");
+  const disposeStatus = hostStatus?.register?.({
+    id: "jarvis",
+    label: "Jarvis worker",
+    source: "plugin:jarvis",
+    status: () => ({ enabled: true, port: actualPort ?? null, ...core?.status() })
+  });
   ctx.effect(() => () => {
     void (async () => {
       await endpoint.close();
@@ -1804,7 +1882,15 @@ async function apply(ctx, config) {
       await executor.dispose();
       await disposeRoles();
       await disposePreset?.();
-      if (workspaceId !== void 0 && registry?.delete !== void 0) {
+      disposeHeaders?.();
+      disposeContext?.();
+      disposeStatus?.();
+      if (disposeWorkspace !== void 0) {
+        try {
+          await disposeWorkspace();
+        } catch {
+        }
+      } else if (workspaceId !== void 0 && registry?.delete !== void 0) {
         try {
           await registry.delete(workspaceId);
         } catch {
@@ -1821,15 +1907,17 @@ async function apply(ctx, config) {
   }, "enpoi-jarvis.dispose");
   ctx.logger?.info(`[enpoi-jarvis] enabled on ${workdir}${actualPort === void 0 ? "" : `; protocol on 127.0.0.1:${String(actualPort)}`}`);
 }
-function applyOptionalSeams(ctx, config, workdir) {
-  const seam = ctx.get("jarvisWorkerSeams");
-  try {
-    seam?.hideWorkspaceSessions?.(workdir, config.visibility.hideSessions);
-    seam?.setSubagentLimit?.(config.limits.maxConcurrentSubagents);
-    seam?.setContextEngine?.(workdir, "v2");
-  } catch (error) {
-    ctx.logger?.warn(`enpoi-jarvis: an optional harness seam refused settings: ${error instanceof Error ? error.message : String(error)}`);
-  }
+function effectiveLimits(job, settings) {
+  const pick = (requested, fallback, ceiling) => {
+    const base = requested !== void 0 && requested > 0 ? requested : fallback;
+    if (ceiling > 0 && base > 0) return Math.min(base, ceiling);
+    return ceiling > 0 && base === 0 ? ceiling : base;
+  };
+  return {
+    tokens: pick(job.limits?.tokens, settings.defaultTokens, settings.maxTokens),
+    wallMs: pick(job.limits?.wallMs, settings.defaultWallMs, settings.maxWallMs),
+    toolCalls: pick(job.limits?.toolCalls, settings.defaultToolCalls, settings.maxToolCalls)
+  };
 }
 async function resolveBearer(ctx, config) {
   const ref = config.hub.credential.trim();

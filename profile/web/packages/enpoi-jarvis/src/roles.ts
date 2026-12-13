@@ -15,7 +15,7 @@ const ORCHESTRATION_NS = 'enpoi-orchestration'
 const ORIGIN = 'enpoi-jarvis'
 
 interface RoleSeam {
-  register?: (definition: { id: string; label: string; group: string; persona: string; origin: string }) => (() => void) | Promise<() => void>
+  register?: (definition: { id: string; source: string; label: string; group: string; persona: string; spawnable: boolean }) => (() => void) | Promise<() => void>
 }
 
 interface SettingsLike {
@@ -43,7 +43,7 @@ export async function registerJarvisRoles(ctx: Context): Promise<() => Promise<v
     const disposers: (() => void)[] = []
     for (const id of JARVIS_ROLE_IDS) {
       const role = JARVIS_ROLES[id]
-      const dispose = await seam.register({ id, label: role.label, group: role.group, persona: role.persona, origin: ORIGIN })
+      const dispose = await seam.register({ id, source: 'jarvis', label: role.label, group: role.group, persona: role.persona, spawnable: true })
       disposers.push(dispose)
     }
     return async () => { for (const dispose of disposers) dispose() }
