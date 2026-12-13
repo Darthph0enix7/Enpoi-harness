@@ -41,6 +41,7 @@ import {
   buildDeterministicCompartment,
   buildKeeperPrompt,
   checkSpanStale,
+  estimateCompartmentTokens,
   chunkSpan,
   classifyEvent,
   collectRecorderFacts,
@@ -131,6 +132,15 @@ export interface KeeperRunInput {
  */
 export type KeeperRunner = (input: KeeperRunInput, signal: AbortSignal) => Promise<KeeperChunkResult>
 
+/** Fixed-layer facts recorded for one planned fold. */
+interface FoldPlanMeta {
+  fixedTokens: number
+  configuredTarget: number
+  targetReached: boolean
+  eligibleTurns: number
+  reclaimTokens: number
+}
+
 /** One per-session fold runtime. */
 interface FoldRuntime {
   machine: FoldMachineState
@@ -166,6 +176,16 @@ interface FoldRuntime {
   pendingTelemetry?: PendingTelemetry | undefined
   /** Monotonic fold epoch used for tier-merge age/depth. */
   epoch?: number | undefined
+  /** Fixed-layer facts of the prepared fold, for telemetry and the card. */
+  planMeta?: FoldPlanMeta | undefined
+  /** Last skipped (fixed-dominated) soft fold, kept for diagnostics/tests. */
+  lastDominance?: (FoldPlanMeta & { soft: number; at: number }) | undefined
+  /** Suppress repeated soft re-planning below this measured total. */
+  skipBelowTokens?: number | undefined
+  /** Seq at the skipped plan; a turn end after it re-opens planning. */
+  skipAfterSeq?: number | undefined
+  /** Once-per-session note for a fixed-dominated surface. */
+  dominanceNoted?: boolean | undefined
 }
 
 /** Lazy after-request telemetry record for one applied fold. */
@@ -413,23 +433,48 @@ function renderMergedCompartment(merged: MergedCompartment): string {
  * (system messages). User/developer live nodes stay inside the span and are
  * shadowed in lineage then re-appended by `applyNow`, so the compartment keeps
  * every folded U verbatim.
+ *
+ * A system head inside the planned range splits it into independent safe
+ * segments. The old code kept only the *newest* segment, silently shrinking a
+ * large planned fold to a one-turn micro-fold (W59). Keep the heaviest
+ * contiguous segment instead, so the fold still reclaims as much as the
+ * barrier allows; the next fold can continue with the remaining side.
  */
-function trimAtHardBarriers(session: Session, span: FoldSpan): FoldSpan | undefined {
+export function trimAtHardBarriers(session: Session, span: FoldSpan): FoldSpan | undefined {
   const from = Number(span.fromSeq)
   const to = Number(span.toSeq)
   const inSpan = new Set(span.seqs.map(seq => Number(seq)))
   const range = session.surface.nodes.map(seq => Number(seq)).filter(seq => seq >= from && seq <= to)
   if (range.length === 0) return undefined
-  let startIndex = 0
-  for (let index = 0; index < range.length; index += 1) {
-    const seq = range[index]
-    if (seq === undefined || inSpan.has(seq)) continue
-    const event = session.eventAt(seq as SessionSeq)
-    if (event?.type === 'user/message' || event?.type === 'developer/message') continue
-    startIndex = index + 1
+  const nodeTokens = new Map<number, number>()
+  for (const turn of span.turns) {
+    for (const node of turn.nodes) nodeTokens.set(Number(node.seq), node.tokens)
   }
-  const kept = new Set(range.slice(startIndex))
-  if (kept.size === 0) return undefined
+  let segments: number[][] = [[]]
+  for (const seq of range) {
+    if (!inSpan.has(seq)) {
+      const event = session.eventAt(seq as SessionSeq)
+      if (event?.type !== 'user/message' && event?.type !== 'developer/message') {
+        segments.push([])
+        continue
+      }
+    }
+    segments[segments.length - 1]?.push(seq)
+  }
+  segments = segments.filter(segment => segment.length > 0)
+  if (segments.length === 0) return undefined
+  const firstSegment = segments[0]
+  if (firstSegment === undefined) return undefined
+  let best = firstSegment
+  let bestTokens = best.reduce((sum, seq) => sum + (nodeTokens.get(seq) ?? 0), 0)
+  for (const segment of segments.slice(1)) {
+    const tokens = segment.reduce((sum, seq) => sum + (nodeTokens.get(seq) ?? 0), 0)
+    if (tokens > bestTokens) {
+      best = segment
+      bestTokens = tokens
+    }
+  }
+  const kept = new Set(best)
   const turns = span.turns
     .map(turn => ({ ...turn, nodes: turn.nodes.filter(node => kept.has(Number(node.seq))) }))
     .filter(turn => turn.nodes.length > 0)
@@ -443,13 +488,12 @@ function trimAtHardBarriers(session: Session, span: FoldSpan): FoldSpan | undefi
     (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0,
   )
   const firstTurn = turns[0]
-  const lastTurnNode = lastTurn
-  if (firstTurn === undefined || lastTurnNode === undefined) return undefined
+  if (firstTurn === undefined || lastTurn === undefined) return undefined
   return {
     ...span,
     turns,
     fromTurn: firstTurn.turn,
-    toTurn: lastTurnNode.turn,
+    toTurn: lastTurn.turn,
     fromSeq: first,
     toSeq: last,
     seqs,
@@ -541,6 +585,13 @@ export class ContextV2Fold {
       spillInline: 0,
     }
     runtime.settings = readContextSettings(this.ctx)
+    runtime.planMeta = {
+      fixedTokens: prepared.fixedTokens ?? 0,
+      configuredTarget: prepared.configuredTarget ?? prepared.target,
+      targetReached: prepared.targetReached !== false,
+      eligibleTurns: prepared.eligibleTurns ?? 0,
+      reclaimTokens: prepared.reclaimTokens ?? 0,
+    }
     runtime.deterministic = new Map()
     for (const chunk of prepared.chunks) {
       const deterministic = chunk.deterministic
@@ -592,10 +643,31 @@ export class ContextV2Fold {
       || runtime.machine.state === 'deterministic-ready' || runtime.machine.state === 'applying') return false
     const measurement = this.ctx.tokenMeter.measure(session)
     if (!options.force && measurement.totalTokens < budget.soft) return false
+    // A fixed-dominated surface skipped the last soft plan; do not rescan the
+    // whole log every step until enough new content exists to make the next
+    // fold worth its cache break.
+    if (!options.force && (options.trigger ?? 'soft') === 'soft'
+      && runtime.skipBelowTokens !== undefined
+      && measurement.totalTokens < runtime.skipBelowTokens) {
+      // A newly finished turn can make the next fold worthwhile even though
+      // the measured total moved less than one churn floor (a large turn can
+      // be offset by a pruned result). Re-open planning when one ended.
+      let finishedTurn = false
+      const from = runtime.skipAfterSeq ?? 0
+      for (let seq = session.seq - 1; seq >= Math.max(from, session.seq - 2_000); seq -= 1) {
+        if (session.eventAt(seq as SessionSeq)?.type === 'turn/end') { finishedTurn = true; break }
+      }
+      if (!finishedTurn) return false
+    }
     const turns = collectFoldTurns(session, new Map(measurement.nodes.map(node => [node.seq, node.tokens])))
     const fixedTokens = Math.max(0, measurement.totalTokens - turns.reduce(
       (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0))
     const effective = raiseBudgetForFixedLayers(budget, fixedTokens, settings.budget.minWorkingTokens)
+    const trigger = options.trigger ?? 'soft'
+    // No pressure above the effective soft means there is nothing worth
+    // folding; this also covers a forced prepare invoked below the raised
+    // fixed-layer floor.
+    if (measurement.totalTokens < effective.budget.soft) return false
     const plan = planFold(turns, {
       target: effective.budget.target,
       tail: effective.budget.tail,
@@ -607,10 +679,36 @@ export class ContextV2Fold {
     })
     const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
     if (span === undefined || span.turns.length === 0) return false
+    const planMeta = this.metaForSpan(
+      measurement.totalTokens,
+      fixedTokens,
+      budget.target,
+      effective.budget.target,
+      span,
+      turns.filter(turn => turn.finished).length,
+      settings,
+    )
+    const minReclaim = Math.max(1, Math.round(
+      effective.budget.soft * settings.budget.minFoldReclaimRatio,
+    ))
+    if (!options.force && trigger === 'soft' && !planMeta.targetReached && planMeta.reclaimTokens < minReclaim) {
+      // The surface is dominated by un-foldable content: fixed layers leave
+      // less than one meaningful reclaim between soft and the fixed floor.
+      // Applying this fold would repeat again after a few thousand tokens.
+      runtime.lastDominance = { ...planMeta, soft: effective.budget.soft, at: this.now() }
+      runtime.skipBelowTokens = measurement.totalTokens + minReclaim
+      runtime.skipAfterSeq = session.seq
+      this.noteDominance(runtime, effective.budget.soft)
+      return false
+    }
+    runtime.lastDominance = undefined
+    runtime.skipBelowTokens = undefined
+    runtime.skipAfterSeq = undefined
+    runtime.planMeta = planMeta
 
     runtime.machine = foldReducer(runtime.machine, {
       type: 'beginPrepare',
-      trigger: options.trigger ?? 'soft',
+      trigger,
     })
     runtime.budget = effective.budget
     runtime.settings = settings
@@ -674,6 +772,7 @@ export class ContextV2Fold {
       deterministic: true,
       attempt: runtime.machine.attempts,
       preparedAt: runtime.preparedAt,
+      ...planMeta,
     }
     session.append('context/fold-prepared', { prepared: payload }, { ignorable: true })
     runtime.lastPayload = payload
@@ -836,6 +935,9 @@ export class ContextV2Fold {
       const fixedTokens = Math.max(0, measurement.totalTokens - turns.reduce(
         (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0))
       const effective = raiseBudgetForFixedLayers(budget, fixedTokens, settings.budget.minWorkingTokens)
+      // A forced recovery path below the effective soft never folds a healthy
+      // surface away just because the fixed floor sits above the target.
+      if (measurement.totalTokens < effective.budget.soft) return false
       const plan = planFold(turns, {
         target: Math.min(effective.budget.target, Math.max(1, effective.budget.soft)),
         tail: effective.budget.tail,
@@ -847,6 +949,18 @@ export class ContextV2Fold {
       })
       const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
       if (span === undefined) return false
+      runtime.planMeta = this.metaForSpan(
+        measurement.totalTokens,
+        fixedTokens,
+        budget.target,
+        effective.budget.target,
+        span,
+        turns.filter(turn => turn.finished).length,
+        settings,
+      )
+      runtime.skipBelowTokens = undefined
+      runtime.skipAfterSeq = undefined
+      runtime.lastDominance = undefined
       const chunks = chunkSpan(span, Math.max(1, Math.floor(budget.soft)))
       runtime.budget = effective.budget
       runtime.deterministic = new Map()
@@ -1068,6 +1182,13 @@ export class ContextV2Fold {
         thresholdTokens: budget.soft,
         retainTokens: budget.target,
         durationMs: Math.max(0, this.now() - startedAt),
+        ...runtime.planMeta === undefined ? {} : {
+          fixedTokens: runtime.planMeta.fixedTokens,
+          configuredTargetTokens: runtime.planMeta.configuredTarget,
+          targetReached: runtime.planMeta.targetReached,
+          eligibleTurns: runtime.planMeta.eligibleTurns,
+          reclaimTokens: runtime.planMeta.reclaimTokens,
+        },
         ...routeTelemetryFacts(runtime.keeper.values()),
       }, { ignorable: true }).seq
       runtime.pendingTelemetry = {
@@ -1093,6 +1214,8 @@ export class ContextV2Fold {
     runtime.deterministic = new Map()
     runtime.keeper = new Map()
     runtime.budget = undefined
+    runtime.skipBelowTokens = undefined
+    runtime.skipAfterSeq = undefined
     this.ctx.logger?.info(
       `context v2 fold (${reason}, ${trigger}): ${String(compartments.length)} compartment(s) from seqs `
       + `${String(payload.span.fromSeq)}-${String(payload.span.toSeq)}, ${String(payload.span.rawTokens)} tokens`,
@@ -1373,6 +1496,15 @@ export class ContextV2Fold {
     })
     const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
     if (span === undefined || span.turns.length === 0) return undefined
+    runtime.planMeta = this.metaForSpan(
+      measurement.totalTokens,
+      fixedTokens,
+      budget.target,
+      effective.budget.target,
+      span,
+      turns.filter(turn => turn.finished).length,
+      settings,
+    )
     const chunks = chunkSpan(span, Math.max(1, Math.floor(effective.budget.soft)))
     runtime.deterministic = new Map()
     runtime.keeper = new Map()
@@ -1443,6 +1575,60 @@ export class ContextV2Fold {
     })
     runtime.pendingTelemetry = undefined
     return true
+  }
+
+  /**
+   * Re-price a planned span after hard-barrier trimming. The planner projects
+   * on the untrimmed prefix, so a barrier can leave a much smaller real span;
+   * the target/reclaim facts must describe what will actually be applied (W59).
+   */
+  private metaForSpan(
+    totalTokens: number,
+    fixedTokens: number,
+    configuredTarget: number,
+    target: number,
+    span: FoldSpan,
+    eligibleTurns: number,
+    settings: ContextSettings,
+  ): FoldPlanMeta {
+    const options = {
+      detReportChars: settings.compartments.detReportChars,
+      pasteKeepChars: settings.compartments.pasteKeepChars,
+    }
+    const projected = estimateCompartmentTokens(span.turns, options)
+    return {
+      fixedTokens,
+      configuredTarget,
+      targetReached: totalTokens - span.rawTokens + projected <= target,
+      eligibleTurns,
+      reclaimTokens: Math.max(0, span.rawTokens - projected),
+    }
+  }
+
+  /**
+   * Log the one-time fixed-dominated diagnosis for a skipped soft fold.
+   *
+   * The fold itself is not applied: the oldest finished turns cannot reclaim
+   * one meaningful share of the soft limit because fixed layers (system,
+   * tools, Keeper/board, legacy checkpoints) already occupy the window. The
+   * card for the next applied fold carries the same facts.
+   */
+  private noteDominance(runtime: FoldRuntime, soft: number): void {
+    if (runtime.dominanceNoted === true) return
+    runtime.dominanceNoted = true
+    const meta = runtime.lastDominance
+    if (meta === undefined) return
+    const line = 'context v2 fold skipped: surface dominated by un-foldable content '
+      + `(fixed ${String(meta.fixedTokens)} of soft ${String(soft)}, `
+      + `${String(meta.eligibleTurns)} finished turn(s) reclaim ${String(meta.reclaimTokens)}, `
+      + `target ${String(meta.configuredTarget)})`
+    try { this.ctx.logger?.warn(line) } catch { /* logger is optional */ }
+    process.stderr.write(`[context v2] ${line}\n`)
+  }
+
+  /** Last skipped fixed-dominated plan for diagnostics/tests. */
+  dominanceOf(session: Session): (FoldPlanMeta & { soft: number; at: number }) | undefined {
+    return this.runtime(session).lastDominance
   }
 
   private runtime(session: Session): FoldRuntime {
@@ -1692,6 +1878,7 @@ export class ContextV2Fold {
       deterministic: true,
       attempt: runtime.machine.attempts,
       preparedAt: this.now(),
+      ...runtime.planMeta === undefined ? {} : runtime.planMeta,
     }
     runtime.lastPayload = payload
     runtime.machine = {

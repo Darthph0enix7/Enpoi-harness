@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { deriveContextRuns, type ContextRunEvent } from '../src/context-runs.ts'
+import { applyContextRunEvent, contextRunsFromState, createContextRunsState, deriveContextRuns, type ContextRunEvent } from '../src/context-runs.ts'
 
 function event(seq: number, type: string, data: unknown, time = seq * 1_000): ContextRunEvent {
   return { seq, time, type, data }
@@ -69,5 +69,23 @@ describe('deriveContextRuns', () => {
     ])).toEqual([{
       compactionId: 'x', seq: 3, time: 3_000, trigger: 'pressure', ok: true, compartments: 0,
     }])
+  })
+})
+
+describe('incremental context-run state', () => {
+  it('folds an ordered live stream into the same runs as a full derive', () => {
+    const events: ContextRunEvent[] = [
+      event(1, 'compaction/start', { compactionId: 'c1' }),
+      event(2, 'context/compartment', {}),
+      event(3, 'compaction/summary', { compactionId: 'c1' }),
+      event(4, 'compaction/telemetry', { compactionId: 'c1', phase: 'end', trigger: 'soft' }),
+      event(5, 'compaction/end', { compactionId: 'c1' }),
+    ]
+    const state = createContextRunsState()
+    for (const item of events) applyContextRunEvent(state, item)
+    expect(contextRunsFromState(state)).toEqual(deriveContextRuns(events))
+    // A replayed/duplicate seq never double-counts a compartment.
+    applyContextRunEvent(state, events[1]!)
+    expect(contextRunsFromState(state)[0]?.compartments).toBe(1)
   })
 })

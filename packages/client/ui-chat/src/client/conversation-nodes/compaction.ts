@@ -89,6 +89,11 @@ function buildNode(context: ConversationNodeContext<CompactionState>): Compactio
     ...(telemetryData?.thresholdTokens === undefined ? {} : { thresholdTokens: telemetryData.thresholdTokens }),
     ...(telemetryData?.contextWindow === undefined ? {} : { contextWindow: telemetryData.contextWindow }),
     ...(telemetryData?.retainTokens === undefined ? {} : { targetTokens: telemetryData.retainTokens }),
+    ...(telemetryData?.fixedTokens === undefined ? {} : { fixedTokens: telemetryData.fixedTokens }),
+    ...(telemetryData?.configuredTargetTokens === undefined ? {} : { configuredTargetTokens: telemetryData.configuredTargetTokens }),
+    ...(telemetryData?.targetReached === undefined ? {} : { targetReached: telemetryData.targetReached }),
+    ...(telemetryData?.eligibleTurns === undefined ? {} : { eligibleTurns: telemetryData.eligibleTurns }),
+    ...(telemetryData?.reclaimTokens === undefined ? {} : { reclaimTokens: telemetryData.reclaimTokens }),
   }
   const shadowedItemCount = Array.isArray(data.shadowedSeqs)
     && data.shadowedSeqs.every(seq => Number.isSafeInteger(seq) && seq >= 0)

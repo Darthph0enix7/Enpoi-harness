@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -488,8 +488,6 @@ var IncidentBus = class {
     this.flushMs = Math.max(10, Math.trunc(options.flushMs ?? 250));
     this.queueLimit = Math.max(16, Math.trunc(options.queueLimit ?? 2e3));
   }
-  store;
-  options;
   pending = [];
   timer;
   flushing = false;
@@ -1150,51 +1148,52 @@ function text(value) {
 function number(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : void 0;
 }
-function deriveContextRuns(events) {
-  const byId = /* @__PURE__ */ new Map();
-  const ordered = [...events].sort((left, right) => left.seq - right.seq);
-  let activeId;
-  for (const event of ordered) {
-    if (event.type === "context/compartment") {
-      if (activeId !== void 0) {
-        const active = byId.get(activeId);
-        if (active !== void 0) active.compartments = (active.compartments ?? 0) + 1;
-      }
-      continue;
+function createContextRunsState() {
+  return { byId: /* @__PURE__ */ new Map(), seq: -1 };
+}
+function applyContextRunEvent(state, event) {
+  if (event.seq <= state.seq) return;
+  state.seq = event.seq;
+  if (event.type === "context/compartment") {
+    if (state.activeId !== void 0) {
+      const active = state.byId.get(state.activeId);
+      if (active !== void 0) active.compartments = (active.compartments ?? 0) + 1;
     }
-    if (event.type === "compaction/start" || event.type === "compaction/summary" || event.type === "compaction/end" || event.type === "compaction/telemetry") {
-      if (!isRecord(event.data)) continue;
-      const id = text(event.data.compactionId);
-      if (id === void 0) continue;
-      let run = byId.get(id);
-      if (run === void 0) {
-        run = { id };
-        byId.set(id, run);
-      }
-      if (event.type === "compaction/start") {
-        run.startSeq ??= event.seq;
-        run.startTime ??= event.time;
-        activeId = id;
-      } else if (event.type === "compaction/summary") {
-        run.summarySeq = event.seq;
-        run.summaryTime = event.time;
-        run.provider = text(event.data.provider);
-        run.model = text(event.data.model);
-      } else if (event.type === "compaction/end") {
-        run.endSeq = event.seq;
-        run.endTime = event.time;
-        run.errored = text(event.data.error) !== void 0;
-        if (activeId === id) activeId = void 0;
-      } else if (event.data.phase !== "after" || run.trigger === void 0) {
-        run.trigger = text(event.data.trigger) ?? run.trigger;
-        run.durationMs = number(event.data.durationMs) ?? run.durationMs;
-        run.tokensBefore = number(event.data.totalTokensBefore) ?? run.tokensBefore;
-        run.tokensAfter = number(event.data.totalTokensAfter) ?? run.tokensAfter;
-      }
-    }
+    return;
   }
+  if (event.type !== "compaction/start" && event.type !== "compaction/summary" && event.type !== "compaction/end" && event.type !== "compaction/telemetry") return;
+  if (!isRecord(event.data)) return;
+  const id = text(event.data.compactionId);
+  if (id === void 0) return;
+  let run = state.byId.get(id);
+  if (run === void 0) {
+    run = { id };
+    state.byId.set(id, run);
+  }
+  if (event.type === "compaction/start") {
+    run.startSeq ??= event.seq;
+    run.startTime ??= event.time;
+    state.activeId = id;
+  } else if (event.type === "compaction/summary") {
+    run.summarySeq = event.seq;
+    run.summaryTime = event.time;
+    run.provider = text(event.data.provider);
+    run.model = text(event.data.model);
+  } else if (event.type === "compaction/end") {
+    run.endSeq = event.seq;
+    run.endTime = event.time;
+    run.errored = text(event.data.error) !== void 0;
+    if (state.activeId === id) state.activeId = void 0;
+  } else if (event.data.phase !== "after" || run.trigger === void 0) {
+    run.trigger = text(event.data.trigger) ?? run.trigger;
+    run.durationMs = number(event.data.durationMs) ?? run.durationMs;
+    run.tokensBefore = number(event.data.totalTokensBefore) ?? run.tokensBefore;
+    run.tokensAfter = number(event.data.totalTokensAfter) ?? run.tokensAfter;
+  }
+}
+function contextRunsFromState(state) {
   const runs = [];
-  for (const run of byId.values()) {
+  for (const run of state.byId.values()) {
     const seq = run.summarySeq ?? run.endSeq ?? run.startSeq;
     if (seq === void 0) continue;
     const time = run.summaryTime ?? run.endTime ?? run.startTime;
@@ -1235,10 +1234,24 @@ var _DiagnosticsService = class _DiagnosticsService extends (_a = TypertRemoteSe
     __publicField(this, "runsCache", /* @__PURE__ */ new Map());
     /** One in-flight fold per session: concurrent panel/chip reads share it. */
     __publicField(this, "runsInflight", /* @__PURE__ */ new Map());
+    /**
+     * Incremental per-session compaction index built from the live event stream.
+     * Once a session has been read once, panel/header polls fold new events
+     * instead of cloning the complete log (W59: a 79k-event session cloned ~50 MB
+     * per poll).
+     */
+    __publicField(this, "runsIndex", /* @__PURE__ */ new Map());
     this.store = options.store;
     this.bus = options.bus;
     this.degradeWindowMs = options.degradeWindowMs ?? 0;
     this.now = options.now ?? Date.now;
+    this.ctx.on("session/event", (session, event) => {
+      const id = String(session.id ?? "");
+      if (id === "") return;
+      const state = this.runsIndex.get(id);
+      if (state === void 0) return;
+      applyContextRunEvent(state, event);
+    });
   }
   report(request) {
     return submitClientReport(this.bus, request);
@@ -1260,18 +1273,40 @@ var _DiagnosticsService = class _DiagnosticsService extends (_a = TypertRemoteSe
   }
   async contextRuns(request) {
     const query = this.ctx.get("sessionQuery");
-    const read = query?.readSession;
+    const read = query?.readSession === void 0 ? void 0 : query.readSession.bind(query);
     if (read === void 0) return { available: false, runs: [] };
+    const indexed = this.runsIndex.get(request.sessionId);
+    if (indexed !== void 0) {
+      this.catchUpRuns(request.sessionId, indexed);
+      const value = { available: true, runs: contextRunsFromState(indexed) };
+      this.rememberRuns(request.sessionId, value);
+      return value;
+    }
     const cached = this.runsCache.get(request.sessionId);
     if (cached !== void 0 && Date.now() - cached.at < _DiagnosticsService.RUNS_TTL_MS) {
       return cached.value;
+    }
+    const live2 = this.liveSession(request.sessionId);
+    if (live2 !== void 0) {
+      const state = createContextRunsState();
+      for (let seq = 0; seq < live2.seq; seq += 1) {
+        const event = live2.eventAt(seq);
+        if (event !== void 0) applyContextRunEvent(state, event);
+      }
+      this.rememberRunsIndex(request.sessionId, state);
+      const value = { available: true, runs: contextRunsFromState(state) };
+      this.rememberRuns(request.sessionId, value);
+      return value;
     }
     const inflight = this.runsInflight.get(request.sessionId);
     if (inflight !== void 0) return inflight;
     const fold = (async () => {
       try {
         const snapshot = await read(request.sessionId);
-        const value = { available: true, runs: deriveContextRuns(snapshot.events) };
+        const state = createContextRunsState();
+        for (const event of snapshot.events) applyContextRunEvent(state, event);
+        this.rememberRunsIndex(request.sessionId, state);
+        const value = { available: true, runs: contextRunsFromState(state) };
         this.rememberRuns(request.sessionId, value);
         return value;
       } catch {
@@ -1293,6 +1328,35 @@ var _DiagnosticsService = class _DiagnosticsService extends (_a = TypertRemoteSe
       const oldest = this.runsCache.keys().next().value;
       if (oldest === void 0) break;
       this.runsCache.delete(oldest);
+    }
+  }
+  /** Store one incremental index under the same small bound as the read cache. */
+  rememberRunsIndex(sessionId, state) {
+    this.runsIndex.delete(sessionId);
+    this.runsIndex.set(sessionId, state);
+    while (this.runsIndex.size > _DiagnosticsService.RUNS_CACHE_MAX) {
+      const oldest = this.runsIndex.keys().next().value;
+      if (oldest === void 0) break;
+      this.runsIndex.delete(oldest);
+    }
+  }
+  /** Structural live-session lookup for the in-memory seed path. */
+  liveSession(sessionId) {
+    const sessions = this.ctx.get("sessions");
+    const live2 = sessions?.get?.(sessionId);
+    return live2 === void 0 || live2.eventAt === void 0 ? void 0 : { seq: live2.seq, eventAt: live2.eventAt.bind(live2) };
+  }
+  /**
+   * Fold any events appended between the last indexed seq and the live tail.
+   * The read snapshot and the event subscription can race by a few events; the
+   * live session is authoritative and the catch-up is usually zero-length.
+   */
+  catchUpRuns(sessionId, state) {
+    const live2 = this.liveSession(sessionId);
+    if (live2 === void 0) return;
+    for (let seq = state.seq + 1; seq < live2.seq; seq += 1) {
+      const event = live2.eventAt(seq);
+      if (event !== void 0) applyContextRunEvent(state, event);
     }
   }
   async embedderStatus() {

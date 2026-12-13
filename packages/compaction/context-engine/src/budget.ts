@@ -76,7 +76,7 @@ export function raiseBudgetForFixedLayers(
   const floor = fixed + working
   const soft = Math.max(budget.soft, floor)
   const hard = Math.max(budget.hard, soft + Math.max(0, budget.hard - budget.soft))
-  const target = Math.max(budget.target, fixed + Math.max(1, Math.round(working / 2)))
+  const target = Math.max(budget.target, fixed)
   const raised = soft !== budget.soft || hard !== budget.hard || target !== budget.target
   return {
     budget: { ...budget, soft, hard, target },
