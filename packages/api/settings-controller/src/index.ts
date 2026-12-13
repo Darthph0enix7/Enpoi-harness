@@ -328,6 +328,18 @@ export class SettingsController extends TypertRemoteService {
       // concurrent registrant disposal can produce it.
       throw new RemoteError('gateway/internal', `settings namespace "${namespace}" was disposed after the ${mode}`, {})
     }
+    // Audit trail: the settings history is content-addressed, so without a log
+    // line there is no record of *when* a value changed or which paths a
+    // multi-device sync apply touched. Debug level keeps the signal available in
+    // the diagnostics store without flooding the journal during a drag burst.
+    try {
+      const paths = mode === 'mutate'
+        ? `[${(input as SettingsPathOp[]).map(op => op.path.join('.')).join(', ')}]`
+        : '(whole document)'
+      this.ctx.logger.debug(`settings write ns=${namespace} mode=${mode} paths=${paths} expected=${expectedRevision === undefined ? '-' : String(expectedRevision)} revision=${String(descriptor.revision)}`)
+    } catch {
+      // Auditing must never fail a committed write.
+    }
     return namespaceView(descriptor)
   }
 

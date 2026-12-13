@@ -885,6 +885,45 @@ describe('selective sync engine', () => {
     expect((b.settings.value('enpoi-orchestration')!.permissions as { grants?: Record<string, unknown> }).grants).toEqual({ g1: { id: 'g1', tool: 'bash' } })
   })
 
+  it('keeps the context budget curve on the device that set it while other parameters travel', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    await enable(a, bid, ['settings'])
+    await enable(b, aid, ['settings'])
+    // A carries a curve and a non-budget parameter.
+    a.settings.namespaces.get('enpoi-orchestration')!.value = {
+      parameters: { council: { maxRounds: 7 }, context: { budget: { rMin: 0.25, rMax: 0.6 } } },
+    }
+    await a.engine.syncNow()
+    const bParameters = b.settings.value('enpoi-orchestration')!.parameters as {
+      council: { maxRounds: number }
+      context?: { budget?: unknown }
+    }
+    expect(bParameters.council.maxRounds).toBe(7)
+    // The curve is device-local: it never travels with the document.
+    expect(bParameters.context?.budget).toBeUndefined()
+    // B sets its own curve; the projected item is unchanged, so no push, and
+    // A's curve is untouched.
+    b.settings.namespaces.get('enpoi-orchestration')!.value = {
+      parameters: { council: { maxRounds: 7 }, context: { budget: { rMin: 0.52, rMax: 0.6 } } },
+    }
+    await b.engine.syncNow()
+    await a.engine.syncNow()
+    const aParameters = a.settings.value('enpoi-orchestration')!.parameters as {
+      context: { budget: { rMin: number } }
+    }
+    expect(aParameters.context.budget.rMin).toBe(0.25)
+    const bBudget = (b.settings.value('enpoi-orchestration')!.parameters as {
+      context: { budget: { rMin: number } }
+    }).context.budget.rMin
+    expect(bBudget).toBe(0.52)
+  })
+
 })
 
 describe('sync rework — normalization, first contact, convergence, direction, run state', () => {

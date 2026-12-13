@@ -18,8 +18,39 @@ import type {} from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import { backfillProjectionCache } from '@deepseek-ai/dsh-session-query'
 import type { ProjectionBackfillKey, ProjectionBackfillOptions } from '@deepseek-ai/dsh-session-query'
+import { pruneEmptySessions } from './empty-session-sweep.ts'
 
 const NO_STORE = { 'Cache-Control': 'private, no-store' } as const
+
+/** Delay before the low-priority boot maintenance pass (projection refold + prune). */
+const BOOT_MAINTENANCE_DELAY_MS = 30_000
+
+/**
+ * One-shot boot maintenance: refold projection rows the cache has not served
+ * (a restored or migrated cache leaves stale rows, so devices list different
+ * Session facts), then prune header-only Sessions that never received a turn.
+ * Both steps are idempotent and contain their own failures: a maintenance error
+ * must never block the host from serving.
+ * @param ctx - host context supplying the session and projection services.
+ */
+async function runBootMaintenance(ctx: Context): Promise<void> {
+  try {
+    const report = await backfillProjectionCache(ctx, { limit: 4_000, delayMs: 5 })
+    if (report.folded > 0) {
+      ctx.logger.info(`session-controller: projection backfill folded ${String(report.folded)} session(s) of ${String(report.total)}`)
+    }
+  } catch (error: unknown) {
+    ctx.logger.warn(`session-controller: boot projection backfill failed: ${String(error)}`)
+  }
+  try {
+    const report = await pruneEmptySessions(ctx)
+    if (report.pruned.length > 0) {
+      ctx.logger.info(`session-controller: pruned ${String(report.pruned.length)} never-started session(s)`)
+    }
+  } catch (error: unknown) {
+    ctx.logger.warn(`session-controller: boot empty-session prune failed: ${String(error)}`)
+  }
+}
 
 /**
  * Parse one JSON request body into backfill options, rejecting foreign shapes
@@ -80,5 +111,21 @@ export const SessionProjectionBackfill = {
         return Response.json({ ok: true, report }, { headers: NO_STORE })
       },
     }), 'session-controller: /api/session-projections/backfill')
+    ctx.effect(() => ctx.connection.fetch.register({
+      path: '/api/sessions/prune-empty',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        const report = await pruneEmptySessions(ctx, { signal: request.signal })
+        return Response.json({ ok: true, report }, { headers: NO_STORE })
+      },
+    }), 'session-controller: /api/sessions/prune-empty')
+    // Low-priority boot maintenance, deferred so it never competes with the
+    // first client connection; disposing the host clears the timer.
+    ctx.effect(() => {
+      const timer = setTimeout(() => { void runBootMaintenance(ctx) }, BOOT_MAINTENANCE_DELAY_MS)
+      timer.unref?.()
+      return () => { clearTimeout(timer) }
+    }, 'session-controller: boot maintenance')
   },
 }
