@@ -32,6 +32,7 @@ describe('deriveContextRuns', () => {
       tokensAfter: 39_000,
       ok: true,
       compartments: 2,
+      keeper: true,
     }])
   })
 

@@ -173,9 +173,20 @@ export const CompactionItem = memo(function CompactionItem({
         <div className={css.compactionDetailLine} data-testid="context-card-details">
           <span>{t('message.card.trigger', { trigger: triggerLabel(details.trigger, t) })}</span>
           {tokenLine !== undefined && <span>{tokenLine}</span>}
-          {keeper !== undefined && <span>{keeper}</span>}
-          {route !== undefined && <span>{t('message.card.model', { model: route })}</span>}
-          {duration !== undefined && <span>{duration}</span>}
+          {details.contextWindow !== undefined && (
+            <span data-testid="context-card-window">
+              {t('message.card.window', { window: tokens(details.contextWindow) })}
+            </span>
+          )}
+          {keeper === 'Keeper'
+            ? (
+              <span data-testid="context-card-keeper-run">
+                {t('message.card.keeperRun', { model: route ?? '', seconds: duration ?? '' })}
+              </span>
+            )
+            : keeper !== undefined ? <span>{t('message.card.deterministicFold')}</span> : null}
+          {keeper !== 'Keeper' && route !== undefined && <span>{t('message.card.model', { model: route })}</span>}
+          {keeper !== 'Keeper' && duration !== undefined && <span>{duration}</span>}
           {unreachable !== undefined && (
             <span data-testid="context-card-target-unreachable">{unreachable}</span>
           )}
