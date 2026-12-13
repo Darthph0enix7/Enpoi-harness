@@ -17,6 +17,7 @@ interface WireWorkspace {
   readonly path?: unknown
   readonly title?: unknown
   readonly sessionIds?: unknown
+  readonly hideSessions?: unknown
 }
 
 interface WireWorkspaceBaseline {
@@ -49,6 +50,7 @@ function toEntry(row: WireWorkspace): WorkspaceBrowserEntry | undefined {
     title: asString(row.title) ?? path,
     present: true,
     sessionCount: asArray(row.sessionIds).length,
+    hidden: row.hideSessions === true,
   }
 }
 

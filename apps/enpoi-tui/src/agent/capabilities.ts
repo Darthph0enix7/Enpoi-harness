@@ -81,6 +81,8 @@ export interface WorkspaceBrowserEntry {
   readonly title: string
   readonly present: boolean
   readonly sessionCount: number
+  /** True when the operator hid this workspace's sessions from main lists. */
+  readonly hidden: boolean
 }
 
 /** One current per-message feedback value (the Web transcript thumbs). */

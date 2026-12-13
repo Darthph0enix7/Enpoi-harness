@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -51,8 +51,8 @@ import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 
 // src/roles-view.ts
 import { listRoleRegistry } from "@deepseek-ai/dsh-tool-subagent";
-function effectiveRoleRows(settings) {
-  const registry = listRoleRegistry(settings);
+function effectiveRoleRows(settings, pluginRoles) {
+  const registry = listRoleRegistry(settings, void 0, pluginRoles);
   const roles = Object.values(registry).map((role) => ({
     id: role.id,
     ...role.label !== void 0 ? { label: role.label } : {},
@@ -61,6 +61,7 @@ function effectiveRoleRows(settings) {
     seat: role.seat,
     builtin: role.builtin,
     spawnable: role.spawnable,
+    ...role.source !== void 0 ? { source: role.source } : {},
     ...role.available !== void 0 ? { available: role.available } : {}
   })).sort((left, right) => left.id.localeCompare(right.id));
   return { roles };
@@ -81,7 +82,8 @@ var EnpoiRolesService = class extends (_a = TypertRemoteService, _list_dec = [Re
     const handle = {
       describe: () => typeof settings?.describe === "function" ? settings.describe() : []
     };
-    return effectiveRoleRows(handle);
+    const pluginRoles = this.ctx.get("subagentRoles")?.effective?.();
+    return effectiveRoleRows(handle, pluginRoles);
   }
 };
 _init = __decoratorStart(_a);

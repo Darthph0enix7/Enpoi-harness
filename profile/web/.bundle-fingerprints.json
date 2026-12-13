@@ -155,9 +155,10 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-role-registry": {
-      "sourceInputs": "aacc673d650e7532b7d4a0d22cd9515766b457879e20c50f80cbee9539e2b6fc",
-      "outputSha": "6a894db3bf24868cfd4dc3cd8c530d9a79a5bdaeba0e0258f41b7fdd8041f96b",
-      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
+      "sourceInputs": "f23cf490f92ea59d1cf707c1032f2d51a196ebf91b13aa59be199392ccf7a529",
+      "outputSha": "cf3143086324b6c78be1e99f1ba7ad10e1336fae75dc6a13539b9c06e753a462",
+      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
+      "compiler": "0.28.2"
     },
     "enpoi-runtime-probe": {
       "sourceInputs": "2549fbeb7a442184dc28614c49fcc70e1ea347715497ce33a866904178dd3b91",

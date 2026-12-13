@@ -27,6 +27,12 @@ export const workspaceRecord = z.object({
   sessionIds: z.array(sessionId),
   createdAt: z.string(),
   updatedAt: z.string(),
+  /** Free-form grouping tags; scope predicates read them, no seam interprets them. */
+  tags: z.array(z.string()).default([]),
+  /** Plugin id that owns this registration, when created through `createOwned`. */
+  owner: z.string().optional(),
+  /** Hide this workspace's sessions from main session lists; default visible. */
+  hideSessions: z.boolean().default(false),
 })
 
 /** One stored workspace record, inferred from {@link workspaceRecord}. */

@@ -43,6 +43,21 @@ describe('enpoiRoles effectiveRoleRows', () => {
     expect(custom?.builtin).toBe(false)
   })
 
+  it('marks a plugin role with its source and lets the operator override it', () => {
+    const plugins = new Map([['errand', {
+      id: 'errand', source: 'jarvis', persona: 'Run errands.', group: 'specialists' as const,
+    }]])
+    const fromPlugin = effectiveRoleRows(settingsHandle(undefined), plugins).roles.find(role => role.id === 'errand')
+    expect(fromPlugin).toMatchObject({ persona: 'Run errands.', source: 'plugin:jarvis', builtin: false })
+
+    const overridden = effectiveRoleRows(
+      settingsHandle({ roles: { errand: { persona: 'Operator persona' } } }),
+      plugins,
+    ).roles.find(role => role.id === 'errand')
+    expect(overridden?.persona).toBe('Operator persona')
+    expect(overridden?.source).toBeUndefined()
+  })
+
   it('omits retired roles and answers rows sorted by id', () => {
     const { roles } = effectiveRoleRows(settingsHandle({ roles: { fixer: { disabled: true } } }))
     expect(roles.some(role => role.id === 'fixer')).toBe(false)

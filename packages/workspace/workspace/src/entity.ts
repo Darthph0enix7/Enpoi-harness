@@ -107,6 +107,18 @@ export class WorkspaceEntity implements Workspace {
     return this.record.updatedAt
   }
 
+  get tags(): readonly string[] {
+    return this.record.tags
+  }
+
+  get owner(): string | undefined {
+    return this.record.owner
+  }
+
+  get hideSessions(): boolean {
+    return this.record.hideSessions
+  }
+
   get sessionIds(): readonly SessionId[] {
     return this.record.sessionIds.filter(id => this.host.candidateMatches(id, this.record.path))
   }
@@ -118,6 +130,23 @@ export class WorkspaceEntity implements Workspace {
 
   async setTitle(title: string): Promise<void> {
     await this.mutate(record => ({ ...record, title }))
+  }
+
+  async setTags(tags: readonly string[]): Promise<void> {
+    const next = [...new Set(tags.map(tag => String(tag)))]
+    await this.mutate(record => next.length === record.tags.length && next.every((tag, index) => tag === record.tags[index])
+      ? record
+      : { ...record, tags: next })
+  }
+
+  async setHidden(hidden: boolean): Promise<void> {
+    await this.mutate(record => record.hideSessions === hidden ? record : { ...record, hideSessions: hidden })
+  }
+
+  async setOwner(owner: string | undefined): Promise<void> {
+    await this.mutate(record => record.owner === owner
+      ? record
+      : { ...record, ...owner === undefined ? { owner: undefined } : { owner } })
   }
 
   async attachSession(sessionId: SessionId): Promise<void> {

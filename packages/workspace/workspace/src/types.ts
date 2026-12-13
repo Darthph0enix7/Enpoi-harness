@@ -86,6 +86,15 @@ export interface Workspace {
   /** ISO-8601 instant of the last durable mutation (create counts as one). */
   readonly updatedAt: string
 
+  /** Free-form grouping tags, in registration order. */
+  readonly tags: readonly string[]
+
+  /** Plugin id that owns this registration; `undefined` for operator-owned. */
+  readonly owner: string | undefined
+
+  /** Whether this workspace's sessions are hidden from main lists (default false). */
+  readonly hideSessions: boolean
+
   /**
    * Header-validated sessions in manually owned order: a new session is
    * prepended at attach, explicit reordering goes through
@@ -104,6 +113,27 @@ export interface Workspace {
    * @returns a new array with one header per entry of {@link sessionIds}, in the same order.
    */
   getSessionHeaders(): readonly SessionHeader[]
+
+  /**
+   * Replace the free-form tags durably.
+   * @param tags - tags to store; duplicates collapse in first-seen order.
+   * @returns resolution after durability.
+   */
+  setTags(tags: readonly string[]): Promise<void>
+
+  /**
+   * Set whether main session lists hide this workspace's sessions.
+   * @param hidden - the new visibility; the default is visible.
+   * @returns resolution after durability.
+   */
+  setHidden(hidden: boolean): Promise<void>
+
+  /**
+   * Assign or clear the owning plugin id.
+   * @param owner - the plugin id, or undefined to release ownership.
+   * @returns resolution after durability.
+   */
+  setOwner(owner: string | undefined): Promise<void>
 
   /**
    * Replace the display title durably.

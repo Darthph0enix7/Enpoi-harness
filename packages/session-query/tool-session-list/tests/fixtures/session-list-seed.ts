@@ -44,6 +44,8 @@ export async function apply(ctx: Context): Promise<void> {
       sessionIds: [alpha.id, SessionId('list-beta'), SessionId('list-archived')],
       createdAt: '2000-01-01T00:00:00.000Z',
       updatedAt: '2000-01-02T00:00:00.000Z',
+      tags: [],
+      hideSessions: false,
     })
     await table.put(emptyId, {
       path: emptyPath,
@@ -51,6 +53,8 @@ export async function apply(ctx: Context): Promise<void> {
       sessionIds: [],
       createdAt: '2000-01-03T00:00:00.000Z',
       updatedAt: '2000-01-04T00:00:00.000Z',
+      tags: [],
+      hideSessions: false,
     })
     await domain.global.set({
       initialized: true,
