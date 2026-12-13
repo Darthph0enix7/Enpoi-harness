@@ -92,7 +92,7 @@ async function bench(opts?: { blank?: boolean }) {
   await runtime.mount({ inject: [...injectMenus], apply: applyMenus }, syncedConfig({ resolutionTimeoutMs: 1000 }))
   await runtime.sessions.add({
     id: SID,
-    summary: { title: 'S', displayTitle: 'S', cwd: '/proj' },
+    summary: { title: 'S', displayTitle: 'S', cwd: '/proj', blank: opts?.blank === true },
     ...(opts?.blank === true ? { snapshot: { blank: true } } : {}),
     session: {
       loadOlder: vi.fn<ISession['loadOlder']>(),
