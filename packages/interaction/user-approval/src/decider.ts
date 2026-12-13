@@ -352,7 +352,6 @@ export class ApprovalDeciderService extends Service {
           if (action === 'deny') return { side: 'decider', outcome: 'rejected' }
           if (action === 'no-answer') return { side: 'decider', outcome: 'unavailable' }
           // 'defer' keeps the local chain in charge; the decider never wins.
-          this.closed(decider, { askId, kind: 'approval', by: 'timeout', outcome: 'timeout' })
           return NEVER
         }
         case 'abstain':
@@ -400,26 +399,37 @@ export class ApprovalDeciderService extends Service {
     const external = this.invoke(decider, ask).then((result) => {
       switch (result.kind) {
         case 'answer':
-          if (result.answer.kind !== 'question') return NEVER
-          if (!validQuestionAnswer(result.answer.answers, request.questions)) return NEVER
+          if (result.answer.kind !== 'question') return { side: 'abstain' as const }
+          if (!validQuestionAnswer(result.answer.answers, request.questions)) return { side: 'abstain' as const }
           return { side: 'decider' as const, answer: { answers: result.answer.answers } }
         case 'timeout': {
           const action = decider.timeoutOutcome ?? 'defer'
-          this.closed(decider, { askId, kind: 'question', by: 'timeout', outcome: action === 'defer' ? 'timeout' : 'unavailable' })
-          if (action === 'deny') return { side: 'decider' as const, error: new HarnessError('the external decider declined the question', 'DECIDER_DENIED') }
-          if (action === 'no-answer') return { side: 'decider' as const, error: new HarnessError('the external decider returned no answer', 'DECIDER_NO_ANSWER') }
-          return NEVER
+          if (action === 'deny') {
+            this.closed(decider, { askId, kind: 'question', by: 'timeout', outcome: 'unavailable' })
+            return { side: 'decider' as const, error: new HarnessError('the external decider declined the question', 'DECIDER_DENIED') }
+          }
+          if (action === 'no-answer') {
+            this.closed(decider, { askId, kind: 'question', by: 'timeout', outcome: 'unavailable' })
+            return { side: 'decider' as const, error: new HarnessError('the external decider returned no answer', 'DECIDER_NO_ANSWER') }
+          }
+          return { side: 'abstain' as const }
         }
         case 'abstain':
         case 'no-answer':
-          return NEVER
+          return { side: 'abstain' as const }
       }
     })
-    const winner = await Promise.race([local, external]) as
+    let winner = await Promise.race([local, external]) as
       | { side: 'local'; answer: QuestionAnswer }
       | { side: 'decider'; answer: QuestionAnswer }
+      | { side: 'abstain' }
       | { side: 'local-error'; error: unknown }
       | { side: 'decider'; error: unknown }
+    if (winner.side === 'abstain') {
+      // The decider has no answer; the local chain alone decides (and may
+      // still reject NO_PROVIDER).
+      winner = await local
+    }
     if (winner.side === 'decider') {
       if ('error' in winner) throw winner.error
       this.closed(decider, { askId, kind: 'question', by: 'decider', outcome: 'allow-once' })

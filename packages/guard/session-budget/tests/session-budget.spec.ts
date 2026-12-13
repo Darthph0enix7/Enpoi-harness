@@ -62,6 +62,21 @@ describe('SessionBudgetService', () => {
     expect(single.read().usage.toolCalls).toBe(0)
   })
 
+  it('adds a descendant created after the budget was attached', async () => {
+    const ctx = await mounted()
+    const root = ctx.sessions.create()
+    const handle = ctx.sessionBudgets.attach(root, { toolCalls: 2 })
+    const child = ctx.sessions.create(undefined, { meta: { parentSession: root.id, origin: 'subagent', delegationDepth: 1, cwd: '/tmp' } })
+    const grandchild = ctx.sessions.create(undefined, {
+      meta: { parentSession: child.id, origin: 'subagent', delegationDepth: 2, cwd: '/tmp' },
+    })
+
+    call(grandchild, 'c1')
+
+    expect(handle.read().usage.toolCalls).toBe(1)
+    expect(handle.read().sessions.map(entry => entry.id)).toContain(String(grandchild.id))
+  })
+
   it('reads cumulative token usage from the tokenUsage projection, including cache buckets', async () => {
     const ctx = await mounted()
     const session = ctx.sessions.create()

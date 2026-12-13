@@ -177,6 +177,14 @@ describe('ApprovalDeciderService', () => {
     expect(d.closed).toEqual([expect.objectContaining({ by: 'local' })])
   })
 
+  it('rejects when both the decider and the local chain have no answer', async () => {
+    const ctx = await mounted()
+    ctx.effect(() => ctx.approvals.registerDecider(decider({ onAsk: async () => undefined })))
+
+    await expect(ctx.userQuestions.ask({ questions: [{ id: 'q', question: 'Proceed?' }] }))
+      .rejects.toThrow(/no user-questions answerer/)
+  })
+
   it('removes the decider on disposal', async () => {
     const ctx = await mounted()
     const onAsk = vi.fn(async () => ({ kind: 'approval', outcome: 'deny' }) as const)

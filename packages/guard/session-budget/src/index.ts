@@ -304,7 +304,10 @@ export class SessionBudgetService extends Service {
     if (store === undefined) return
     const parent = (session.header as { readonly parentSession?: unknown }).parentSession
     if (typeof parent !== 'string' || parent === '') return
-    for (const budgetId of this.recordsByRoot.get(parent) ?? []) {
+    // The parent may be the attached root or a deeper descendant already
+    // counted by a tree budget; both indexes must be consulted.
+    const budgetIds = new Set([...(this.recordsByRoot.get(parent) ?? []), ...(this.membership.get(parent) ?? [])])
+    for (const budgetId of budgetIds) {
       const record = this.records.get(budgetId)
       if (record === undefined || !record.tree) continue
       if (!this.belongsTo(session, record.rootId, store)) continue
