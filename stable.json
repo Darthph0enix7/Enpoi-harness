@@ -1,8 +1,28 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-12T23:50:53.566Z",
+  "generatedAt": "2026-12-13T08:24:22.070Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.43",
+      "commit": "d1d5101",
+      "releasedAt": "2026-12-13T07:51:46.000Z",
+      "notes": [
+        "chore(lint): drop a stale suppression in bash-local",
+        "fix(release): green the full root suite across lane and environment regressions (w60)",
+        "feat(release): keeper route fallback, repair notices, and w60 integration",
+        "feat(context): prepare v2 as the new-install engine default",
+        "feat(release): health doctor, bundle verification, and release preflight",
+        "fix(session): reject unloadable relationships at append and self-heal loads",
+        "fix(context): re-open soft planning after a new finished turn (W59)",
+        "perf(diagnostics): incremental context-run index and bound readSession (W59)",
+        "feat(chat): show an unreachable fold target on the compaction card (W59)",
+        "fix(context): fold to the fixed floor and skip fixed-dominated micro-folds (W59)",
+        "chore(catalog): regenerate module graph and package reference after the context lanes",
+        "docs(context): rewrite the v2 guide and align creator docs with the project briefing",
+        "feat(context): make v2 discoverable in prompts, tools, and the board catalog"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.42",
       "commit": "b04dbfe",
@@ -7037,17 +7057,6 @@
         "feat(peer): worker runtime — fenced job bindings, durable receipts and asks, bounded follow, export root, hardened MCP, job guard and a dedicated Jarvis worker profile",
         "fix(orchestration): idle Stop-all, council cleanup, spill for oversized reports, authority and draft integrity",
         "fix(update): atomic staged apply, rollback of prepared profile changes, managed link repair, docs shipped for the Creator"
-      ]
-    },
-    {
-      "version": "0.1.7-enpoi.2.132",
-      "commit": "00ff2d6",
-      "releasedAt": "2026-11-23T08:21:44.000Z",
-      "notes": [
-        "chore(harness): reconcile Stop docs and refresh release catalogs and receipts",
-        "fix(chat): restore durable attachments with reverted and synchronized drafts",
-        "fix(llm): disable request archives by default and bound diagnostic storage",
-        "fix(models): keep picker groups collapsible and distinguish duplicate routes"
       ]
     }
   ]
