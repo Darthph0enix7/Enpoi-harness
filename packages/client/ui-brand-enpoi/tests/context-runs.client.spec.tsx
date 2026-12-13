@@ -94,6 +94,6 @@ describe('ContextRunsSection', () => {
     const view = render(<ContextRunsSection sessionId="s1" t={t} />)
     await waitFor(() => expect(view.getByRole('button').textContent).toContain('Soft limit'))
     const init = fetchMock.mock.calls[0]![1] as { body: string }
-    expect(JSON.parse(init.body).payload.args).toEqual({ sessionId: 's1' })
+    expect(JSON.parse(init.body).payload.args).toEqual({ request: { sessionId: 's1' } })
   })
 })

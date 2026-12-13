@@ -358,19 +358,27 @@ export interface BudgetNote {
   effectiveSoft: number
 }
 
+export interface ContextV2ApplyOptions {
+  /** Apply only batched L5 stubs (cheap relief before a fold). */
+  stubsOnly?: boolean
+}
+
 export function applyContextV2(
   ctx: Context,
   session: Session,
   budget: ResolvedBudget,
   now = Date.now(),
   note?: BudgetNote,
+  options: ContextV2ApplyOptions = {},
 ): ContextDigestEventData | undefined {
   const meter = ctx.tokenMeter
   assertNoActiveCompaction(session, 'context v2 digest')
   const before = meter.measure(session)
   const settings = readContextSettings(ctx)
   const first = collectTurns(session, new Map(before.nodes.map(node => [node.seq, node.tokens])))
-  const digest = planDigestReplacements(session, first.turns, budget, settings)
+  const digest = options.stubsOnly === true
+    ? { replacements: [], turns: 0 }
+    : planDigestReplacements(session, first.turns, budget, settings)
   let stubs: StubReplacement[] = []
   if (digest.replacements.length > 0) {
     applyDigests(session, digest.replacements)

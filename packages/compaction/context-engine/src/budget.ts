@@ -198,10 +198,14 @@ export function resolveBudget(input: ResolveBudgetInput): ResolvedBudget {
   const soft = Math.max(0, Math.round(override.soft ?? curveSoft))
 
   const physical = Math.max(0, Math.round(window - reserve - safety))
-  const curveHard = Math.min(Math.round(soft * budget.hardFactor), physical)
+  // Hard is a window share (owner-facing setting), never above the physical
+  // input budget and never below soft.
+  const ratioHard = Math.round(window * budget.hardRatio)
+  const curveHard = Math.min(Math.max(ratioHard, soft), physical)
   const hard = Math.max(0, Math.min(Math.round(override.hard ?? curveHard), physical))
 
-  const target = Math.max(0, Math.round(override.target ?? soft * budget.postFoldRatio))
+  const targetRatio = budget.targetRatio ?? budget.postFoldRatio
+  const target = Math.max(0, Math.round(override.target ?? soft * targetRatio))
   const tail = Math.max(0, Math.round(override.tail ?? soft * budget.tailRatio))
   const boardMin = blockRatio(settings, 'board', 'min', 600)
   const boardMax = blockRatio(settings, 'board', 'max', 3_000)

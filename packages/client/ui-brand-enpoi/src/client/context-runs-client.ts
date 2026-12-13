@@ -44,7 +44,7 @@ export async function fetchContextRuns(sessionId: string): Promise<ContextRunsAn
         type: 'client-request',
         method: 'diagnostics.contextRuns',
         rpcId: `context-runs-${rpcSeq}`,
-        payload: { args: { sessionId } },
+        payload: { args: { request: { sessionId } } },
       }),
     })
     if (!res.ok) return undefined

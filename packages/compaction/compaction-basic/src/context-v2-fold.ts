@@ -783,6 +783,31 @@ export class ContextV2Fold {
     this.runs.delete(session)
   }
 
+  /** Whether a turn is currently open (a soft fold must not apply mid-turn). */
+  turnIsOpen(session: Session): boolean {
+    return this.turnOpen(session) !== undefined
+  }
+
+  /**
+   * Drop a prepared fold without applying it (cheap L5 relief already brought
+   * the surface back under soft). The next soft crossing re-plans.
+   */
+  discard(session: Session): void {
+    const runtime = this.runs.get(session)
+    if (runtime === undefined) return
+    runtime.abort?.abort()
+    if (runtime.holdTimer !== undefined) clearTimeout(runtime.holdTimer)
+    runtime.holdTimer = undefined
+    runtime.machine = initialFoldState()
+    runtime.lastPayload = undefined
+    runtime.deterministic = new Map()
+    runtime.keeper = new Map()
+    runtime.keeperPending = false
+    runtime.preparing = undefined
+    runtime.budget = undefined
+    runtime.planMeta = undefined
+  }
+
   /** Restore a held fold from the last `context/fold-prepared` event. */
   restore(session: Session): FoldMachineState {
     const runtime = this.runtime(session)
@@ -890,10 +915,11 @@ export class ContextV2Fold {
     // folding; this also covers a forced prepare invoked below the raised
     // fixed-layer floor.
     if (measurement.totalTokens < effective.budget.soft) return false
-    if (!options.force && trigger === 'soft' && measurement.totalTokens < effective.budget.hard) {
+    if (!options.force && trigger === 'soft') {
       // Churn guard: a fold is only worth its cache break once per few turns.
       const currentTurn = this.turnOpen(session)
-      if (runtime.lastFoldTurn !== undefined && currentTurn !== undefined
+      if (measurement.totalTokens < effective.budget.hard
+        && runtime.lastFoldTurn !== undefined && currentTurn !== undefined
         && currentTurn - runtime.lastFoldTurn < Math.max(1, settings.budget.minFoldIntervalTurns)) {
         return false
       }

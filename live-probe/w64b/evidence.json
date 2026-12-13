@@ -1,0 +1,10 @@
+{
+  "host": "scratch DSH_HOME=/tmp/opencode/w64b/home2 (copy of live profile, links rewired to worktree build)",
+  "session": "copied session-4c2ec141 (read-only source)",
+  "shots": {
+    "30-fold-card-window.png": "fold card: Window: 203k, hard trigger, token before/after, deterministic tier and target facts",
+    "31-context-runs-popover.png": "Context runs popover: 56 runs with trigger, result, Keeper run \u00b7 kilo/meta/muse-ember-1.1:free, tokens and duration",
+    "32-fold-card-window-detail.png": "expanded card detail with Window, trigger, tokens and target unreachable line"
+  },
+  "note": "Scratch host only; live :3080 untouched."
+}

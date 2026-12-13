@@ -47,9 +47,15 @@ export interface ContextBudgetSettings {
    * `rMax`/`rMin` still pin the curve at `w0`/`w1`.
    */
   exponent: number
+  /** @deprecated Hard is now a window share; kept for stored-config compat. */
   hardFactor: number
   safetyMarginRatio: number
+  /** Hard limit as a share of the effective window (owner-facing). */
+  hardRatio: number
+  /** @deprecated Use {@link targetRatio}; kept for stored-config compat. */
   postFoldRatio: number
+  /** Working-set target after a fold as a share of soft (owner-facing). */
+  targetRatio: number
   tailRatio: number
   tailToolKeep: AutoNumber
   digestBatchRatio: number
@@ -208,7 +214,9 @@ export const contextSettingsSchema: z<ContextSettings> = z.object({
     exponent: z.number().min(0.1).max(4).default(1),
     hardFactor: z.number().min(1).default(1.4),
     safetyMarginRatio: z.number().min(0).max(1).default(0.02),
+    hardRatio: z.number().min(0.1).max(1).default(0.8),
     postFoldRatio: z.number().min(0).max(1).default(0.5),
+    targetRatio: z.number().min(0.1).max(1).default(0.5),
     tailRatio: z.number().min(0).max(1).default(0.2),
     tailToolKeep: z.union([z.const('auto'), z.natural()]).default('auto'),
     digestBatchRatio: z.number().min(0).max(1).default(0.15),

@@ -672,7 +672,13 @@ export class ReactLoopAgent implements Agent {
             }
           if (message.source.kind === 'runtime-context') {
             if (context !== undefined && !contextAdmitted) {
-              this.session.append('user/message', context, { surfaceOp: 'append' })
+              const replaced = this.runtimeContext.replacementFor(context)
+              this.session.append('user/message', context, replaced === undefined
+                ? { surfaceOp: 'append' }
+                : {
+                  surfaceOp: { op: 'replace', startSeq: replaced, endSeq: replaced },
+                  sourceEventSeqs: [replaced],
+                })
               contextAdmitted = true
             }
             continue
@@ -706,7 +712,13 @@ export class ReactLoopAgent implements Agent {
         }
       }
       if (context !== undefined && !contextAdmitted) {
-        this.session.append('user/message', context, { surfaceOp: 'append' })
+        const replaced = this.runtimeContext.replacementFor(context)
+        this.session.append('user/message', context, replaced === undefined
+          ? { surfaceOp: 'append' }
+          : {
+            surfaceOp: { op: 'replace', startSeq: replaced, endSeq: replaced },
+            sourceEventSeqs: [replaced],
+          })
       }
       firstAttempt = false
       const request = this.buildRequest(config, preparedCall, assembly.tools, { turn, step }, startsRequestSeries, signal)
