@@ -72,49 +72,121 @@ describe('Enpoi Harness UI — Watchtower & TheMarkTaskCard', () => {
     expect(screen.getByText(/keeper idle/i)).toBeTruthy()
   })
 
-  it('subagent session inherits parent session whiteboard via useSessions parentId', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => ({
-      ok: true,
-      json: async () => ({
-        result: {
+  it('renders the v2 Keeper block, source, route and compartments — never the legacy brief', async () => {
+    const mockProjections: Record<string, unknown> = {
+      liveBrief: undefined,
+      livingBrief: {
+        asOfSeq: 7,
+        freshness: 'stale',
+        prose: { text: '🎯 LEGACY-GOAL:\n- old prose' },
+      },
+      keeperBlock: {
+        block: { version: 5, text: '## Current state\n- KEEPER-BLOCK', createdAt: Date.parse('2026-12-13T10:00:00.000Z'), source: 'keeper' },
+        route: 'opencode-go/deepseek-v4.1-flash',
+        compartments: [{
+          id: 'c1', title: 'Fold one', tier: 'keeper', deterministic: false,
+          seqFrom: 10, seqTo: 19, createdAt: Date.parse('2026-12-13T10:01:00.000Z'),
+          route: 'opencode-go/deepseek-v4.1-flash', body: 'COMPARTMENT-BODY',
+        }],
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.includes('enpoiWhiteboard/read')) {
+        return { ok: true, json: async () => ({ result: { ok: true, value: { ok: true, text: '', version: 0, tokens: 0, budget: 0, overBudget: false, migrated: false, updatedAt: 0 } } }) }
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          result: {
+            ok: true,
+            value: { namespaces: [{ ns: 'enpoi-orchestration', value: { parameters: { context: { engine: 'v2' } } } }] },
+          },
+        }),
+      }
+    }))
+    render(
+      <WatchtowerView t={brandT}
+        sessionId="session-test-123"
+        useSession={selector => selector({ displayTitle: 'V2 Session', sessionId: 'session-test-123' })}
+        useProjection={<T,>(key: string): T => mockProjections[key] as T}
+      />,
+    )
+    await vi.waitFor(() => { expect(screen.getByText('KEEPER-BLOCK')).toBeTruthy() })
+    expect(screen.getByText('v2')).toBeTruthy()
+    expect(screen.getByText('source keeper')).toBeTruthy()
+    expect(screen.getByText('route opencode-go/deepseek-v4.1-flash')).toBeTruthy()
+    expect(screen.getByText(/Compartments · 1/)).toBeTruthy()
+    expect(screen.getByText(/Fold one/)).toBeTruthy()
+    expect(screen.queryByText('LEGACY-GOAL:')).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
+  it('falls back to a direct projections read when the cached list lacks keeperBlock', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.includes('session/projections')) {
+        return {
           ok: true,
-          value: {
-            namespaces: [{
-              ns: 'enpoi-orchestration',
+          json: async () => ({
+            result: {
+              ok: true,
               value: {
-                whiteboard: {
-                  version: 5,
-                  docs: {
-                    global: { version: 1, entries: [], updatedAt: 1 },
-                    projects: {},
-                    sessions: {
-                      'parent-session-1': {
-                        version: 2,
-                        entries: [{ id: 'p1', kind: 'fact', text: 'Parent Fact 1', pinned: true, version: 1 }],
-                        updatedAt: 10,
-                      },
-                    },
+                kind: 'sequenced',
+                values: {
+                  keeperBlock: {
+                    block: { version: 2, text: '## Current state\n- FALLBACK-KEEPER', createdAt: 1, source: 'deterministic' },
+                    compartments: [],
                   },
                 },
               },
-            }],
-          },
-        },
-      }),
-    })))
+            },
+          }),
+        }
+      }
+      if (url.includes('enpoiWhiteboard/read')) {
+        return { ok: true, json: async () => ({ result: { ok: true, value: { ok: true, text: '', version: 0, tokens: 0, budget: 0, overBudget: false, migrated: false, updatedAt: 0 } } }) }
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          result: { ok: true, value: { namespaces: [{ ns: 'enpoi-orchestration', value: { parameters: { context: { engine: 'v2' } } } }] } },
+        }),
+      }
+    }))
+    render(
+      <WatchtowerView t={brandT}
+        sessionId="session-persisted-1"
+        useSession={selector => selector({ displayTitle: 'Persisted', sessionId: 'session-persisted-1' })}
+        useProjection={<T,>(): T => undefined as T}
+      />,
+    )
+    await vi.waitFor(() => { expect(screen.getByText('FALLBACK-KEEPER')).toBeTruthy() })
+    expect(screen.getByText('source deterministic')).toBeTruthy()
+    vi.unstubAllGlobals()
+  })
 
+  it('reads the project board through the host Remote under the Watchtower', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.includes('enpoiWhiteboard/read')) {
+        return { ok: true, json: async () => ({ result: { ok: true, value: { ok: true, text: '# Board\n- HOST-BOARD', version: 3, updatedAt: 9, tokens: 4, budget: 600, overBudget: false, migrated: true } } }) }
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          result: { ok: true, value: { namespaces: [{ ns: 'enpoi-orchestration', value: {} }] } },
+        }),
+      }
+    }))
     render(
       <WatchtowerView t={brandT}
         sessionId="child-session-1"
-        useSession={selector => selector({ displayTitle: 'Child Subagent', sessionId: 'child-session-1' })}
+        useSession={selector => selector({ displayTitle: 'Child', sessionId: 'child-session-1' })}
         useSessions={selector => selector({ byId: { 'child-session-1': { parentId: 'parent-session-1' } } })}
         useProjection={<T,>(): T => undefined as T}
       />,
     )
-
-    await vi.waitFor(() => {
-      expect(screen.getByText('Parent Fact 1')).toBeTruthy()
-    })
+    await vi.waitFor(() => { expect(screen.getByText('HOST-BOARD')).toBeTruthy() })
+    expect(screen.getByText('v3')).toBeTruthy()
+    expect(screen.getByText('migrated from legacy entries')).toBeTruthy()
     vi.unstubAllGlobals()
   })
 

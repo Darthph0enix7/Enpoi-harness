@@ -9,10 +9,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 // Type-only: the framework's standard session-status hook face.
 import type { UseSessionStatus } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
+import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import { MicroIcon } from './MicroIcon.tsx'
 import type { BrandT } from './locales.ts'
 import { WhiteboardCard, type WhiteboardPhase } from './WhiteboardCard.tsx'
 import { DebugCard, type AnswerableInteraction, type DebugState } from './DebugCard.tsx'
+import { fetchKeeperProjection, type KeeperBlockView } from './keeper-view.ts'
 import {
   buildDebugReportMarkdown,
   debugError,
@@ -24,11 +26,13 @@ import {
   type DebugSnapshot,
 } from './debug-view.ts'
 import {
+  fetchBoardRead,
   fetchBoardSurface,
   resolveBoardText,
   saveBoardText,
   splitWhiteboard,
   type BoardStoreView,
+  type BoardTextView,
   type WhiteboardBoardSplit,
   type WhiteboardScopeFacts,
   type WhiteboardStoreView,
@@ -135,6 +139,8 @@ interface WhiteboardRead {
   phase: WhiteboardPhase
   store: WhiteboardStoreView | null
   boardStore: BoardStoreView | null
+  hostBoard: BoardTextView | null
+  engine?: 'v2' | 'legacy'
 }
 
 /** Whiteboard re-read cadence while the Watchtower is mounted. */
@@ -160,11 +166,136 @@ function SectionBlock({ icon, label, lines }: { icon: string; label: string; lin
   )
 }
 
+/** Minimal Markdown chrome for the Keeper block preview. */
+const KEEPER_MARKDOWN_LABELS = {
+  code: { copyLabel: 'copy', copiedLabel: 'copied' },
+  footnotes: 'footnotes',
+} as const
+
+/** Local wall-clock label for a Keeper block or compartment. */
+function clockLabel(at: number): string | undefined {
+  return at > 0 ? new Date(at).toLocaleTimeString() : undefined
+}
+
+/**
+ * The v2 Context Keeper card: the current rendered Keeper block with its
+ * version, producer source, route and time, plus the compartments behind a
+ * per-row disclosure. No legacy prose is mixed in here.
+ */
+function KeeperCard({ keeper, t }: { keeper: KeeperBlockView | undefined; t: BrandT }) {
+  const block = keeper?.block ?? null
+  const updated = block === null ? undefined : clockLabel(block.createdAt)
+  const route = keeper?.route
+  const compartments = keeper?.compartments ?? []
+  return (
+    <section className={css.card}>
+      <div className={css.cardHead}>
+        <MicroIcon d="M3 2h8l2 2v10H3zM6 6h4M6 9h4" />
+        <span>{t('watchBrief')}</span>
+        <span className={css.wbChip}>{t('watchKeeperV2')}</span>
+      </div>
+      {block !== null ? (
+        <>
+          <div className={css.wbMetaRow}>
+            <span className={css.wbChip}>{t('wbVersion', { version: block.version })}</span>
+            <span className={css.wbChip} title={t('watchKeeperSourceTitle')}>{t('watchKeeperSource', { source: block.source })}</span>
+            {route !== undefined && route.length > 0 && <span className={css.wbMeta}>{t('watchKeeperRoute', { route })}</span>}
+            {updated !== undefined && <span className={css.wbMeta}>{t('watchKeeperUpdated', { time: updated })}</span>}
+          </div>
+          <div className={css.wbMarkdown}>
+            <MarkdownText text={block.text} labels={KEEPER_MARKDOWN_LABELS} variant="compact" />
+          </div>
+          <div className={css.wbEntries}>
+            <div className={css.sectionHead}>
+              <MicroIcon d="M3 4h10M3 8h10M3 12h6" />
+              <span>{t('watchKeeperCompartments', { count: compartments.length })}</span>
+            </div>
+            {compartments.length === 0
+              ? <div className={css.wbMeta}>{t('watchKeeperCompartmentsEmpty')}</div>
+              : compartments.map(compartment => (
+                <details className={css.wbShared} key={compartment.id}>
+                  <summary className={css.wbSharedSummary}>
+                    <MicroIcon d="M3 3h4l1 2h5v8H3z" size={9} />
+                    {compartment.title} · {compartment.tier} · seq {compartment.seqFrom}–{compartment.seqTo}
+                  </summary>
+                  <div className={css.wbSharedNote}>
+                    {compartment.route !== undefined && compartment.route.length > 0
+                      ? t('watchKeeperRoute', { route: compartment.route })
+                      : compartment.deterministic ? t('watchKeeperSource', { source: 'deterministic' }) : ''}
+                    {clockLabel(compartment.createdAt) !== undefined && ` · ${t('watchKeeperUpdated', { time: clockLabel(compartment.createdAt) ?? '' })}`}
+                  </div>
+                  {compartment.body.trim().length > 0 && <pre className={css.wbBlock}>{compartment.body}</pre>}
+                </details>
+              ))}
+          </div>
+        </>
+      ) : (
+        <div className={css.empty}>
+          <span>{t('watchKeeperEmpty')}</span>
+          <span className={css.emptyHint}>{t('watchKeeperEmptyHint')}</span>
+        </div>
+      )}
+    </section>
+  )
+}
+
+/** The pre-v2 Living Brief card, labelled so it can never pass as the v2 Keeper. */
+function LegacyBriefCard({ livingBrief, sections, hasBrief, t }: {
+  livingBrief: BriefLike | undefined
+  sections: BriefSections | null
+  hasBrief: boolean
+  t: BrandT
+}) {
+  return (
+    <section className={css.card}>
+      <div className={css.cardHead}>
+        <MicroIcon d="M3 2h8l2 2v10H3zM6 6h4M6 9h4" />
+        <span>{t('watchBrief')}</span>
+        <span className={css.wbChip}>{t('watchKeeperLegacy')}</span>
+      </div>
+      <div className={css.wbMeta}>{t('watchKeeperLegacyHint')}</div>
+      {hasBrief ? (
+        <>
+          <SectionBlock icon="M8 2l1.5 4.5H14l-3.5 2.8L11.8 14 8 11.2 4.2 14l1.3-4.7L2 6.5h4.5z" label={t('watchGoal')}
+            lines={sections?.goal ?? (livingBrief?.goal !== undefined ? [livingBrief.goal] : [])} />
+          <SectionBlock icon="M3 3h2v2H3zM3 7h2v2H3zM3 11h2v2H3zM7 4h6M7 8h6M7 12h6" label={t('watchDocs')}
+            lines={sections?.docs ?? []} />
+          <SectionBlock icon="M3 13V8m3 5V5m3 8V3m3 10V7" label={t('watchDecisions')}
+            lines={sections?.invariants ?? (livingBrief?.decisions ?? []).map(d => d.text)} />
+          <SectionBlock icon="M3 3l10 10M13 3L3 13" label={t('watchRejected')}
+            lines={sections?.rejected ?? []} />
+          <SectionBlock icon="M9 2L3 9h4l-1 5 6-7H8z" label={t('watchBlockers')}
+            lines={sections?.blockers ?? (livingBrief?.blockers ?? []).map(b => b.text)} />
+          {livingBrief?.filesTouched !== undefined && livingBrief.filesTouched.length > 0 && (
+            <div className={css.section}>
+              <div className={css.sectionHead}>
+                <MicroIcon d="M3 3h4l1 2h5v8H3z" />
+                <span>{t('watchFiles', { count: livingBrief.filesTouched.length })}</span>
+              </div>
+              <div className={css.chipRow}>
+                {livingBrief.filesTouched.slice(0, 12).map((f, i) => (
+                  <span key={i} className={css.pathChip} title={f}>{f}</span>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      ) : (
+        <div className={css.empty}>
+          <span>{t('watchBriefEmpty')}</span>
+          <span className={css.emptyHint}>{t('watchBriefEmptyHint')}</span>
+        </div>
+      )}
+    </section>
+  )
+}
+
 export function WatchtowerView({
   useSession, useSessions, sessionId, useProjection, useWorkspaces, useSessionStatus, t,
 }: WatchtowerViewProps) {
   const session = typeof useSession === 'function' ? useSession(s => s) : undefined
   const workspaces = typeof useWorkspaces === 'function' ? useWorkspaces(w => w) : undefined
+  const boardSessionId = sessionId ?? session?.sessionId ?? session?.id
 
   const hasProjection = typeof useProjection === 'function'
   const livingBrief = hasProjection ? useProjection<BriefLike>('livingBrief') : undefined
@@ -172,6 +303,11 @@ export function WatchtowerView({
   const council = hasProjection ? useProjection<CouncilLike>('councilState') : undefined
   const memory = hasProjection ? useProjection<MemoryLedgerLike>('memoryLedger') : undefined
   const contextPressure = hasProjection ? useProjection<{ pressureTokens?: number }>('contextPressure') : undefined
+  const keeperBlock = hasProjection ? useProjection<KeeperBlockView>('keeperBlock') : undefined
+  // A persisted Session can start from a projection checkpoint written before
+  // this unit existed; read the same host-computed value directly so the card
+  // still shows the Keeper block.
+  const [keeperFallback, setKeeperFallback] = useState<KeeperBlockView | undefined>(undefined)
 
   // Live Debug (doc 69 §9.1): digest + request summary + incident tail, read
   // through the same Remote RPCs `dsh-debug` calls. Refresh rides the session's
@@ -278,16 +414,25 @@ export function WatchtowerView({
   // pattern) and splits the plugin's per-session resolution into this session's
   // own board (primary surface) and the shared project/global rest (collapsed
   // disclosure). The agent's injected view is the union of the two.
-  const [whiteboard, setWhiteboard] = useState<WhiteboardRead>({ phase: 'loading', store: null, boardStore: null })
+  const [whiteboard, setWhiteboard] = useState<WhiteboardRead>({
+    phase: 'loading', store: null, boardStore: null, hostBoard: null,
+  })
+  /** Bumped after a successful save so the next read shows the committed version. */
+  const [boardEpoch, setBoardEpoch] = useState(0)
   useEffect(() => {
     let cancelled = false
     const read = async (): Promise<void> => {
-      const surface = await fetchBoardSurface()
+      const [surface, host] = await Promise.all([
+        fetchBoardSurface(),
+        boardSessionId === undefined ? Promise.resolve(undefined) : fetchBoardRead(boardSessionId),
+      ])
       if (!cancelled) {
         setWhiteboard({
-          phase: surface.whiteboard === null ? 'error' : 'ready',
+          phase: surface.whiteboard === null && surface.board === null && host === undefined ? 'error' : 'ready',
           store: surface.whiteboard,
           boardStore: surface.board,
+          hostBoard: host ?? null,
+          ...(surface.engine === undefined ? {} : { engine: surface.engine }),
         })
       }
     }
@@ -297,7 +442,25 @@ export function WatchtowerView({
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [])
+  }, [boardSessionId, boardEpoch])
+
+  useEffect(() => {
+    if (keeperBlock !== undefined || whiteboard.engine !== 'v2' || boardSessionId === undefined) {
+      setKeeperFallback(undefined)
+      return
+    }
+    let cancelled = false
+    const read = async (): Promise<void> => {
+      const value = await fetchKeeperProjection(boardSessionId)
+      if (!cancelled) setKeeperFallback(value)
+    }
+    void read()
+    const timer = window.setInterval(() => { void read() }, WHITEBOARD_REFRESH_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [keeperBlock, whiteboard.engine, boardSessionId])
 
   const projectPath = session?.cwd ?? workspaces?.activeWorkspace?.path
   // The board store is keyed by the context-store project id (workspace id, else
@@ -305,7 +468,6 @@ export function WatchtowerView({
   const workspaceId = projectPath === undefined
     ? undefined
     : workspaces?.items?.find(item => item.path === projectPath)?.workspaceId
-  const boardSessionId = sessionId ?? session?.sessionId ?? session?.id
   const sessionGraph = typeof useSessions === 'function' ? useSessions(s => s?.byId) : undefined
   const ancestorSessionIds = useMemo(() => {
     if (sessionGraph === undefined || boardSessionId === undefined) return undefined
@@ -340,6 +502,18 @@ export function WatchtowerView({
       ...(workspaceId === undefined ? {} : { projectId: workspaceId }),
       ...(projectPath === undefined ? {} : { projectPath }),
     })
+  // The host read is authoritative (it resolves the project key and persists a
+  // first-read migration); the settings mirror is the fallback when the Remote
+  // did not answer.
+  const boardText: BoardTextView | undefined = whiteboard.hostBoard ?? resolvedText?.board
+
+  const saveBoard = async (text: string, baseVersion: number): Promise<'ok' | 'conflict' | 'error'> => {
+    const target = boardSessionId ?? resolvedText?.rootSessionId
+    if (target === undefined) return 'error'
+    const result = await saveBoardText(target, text, baseVersion)
+    if (result === 'ok') setBoardEpoch(epoch => epoch + 1)
+    return result
+  }
 
   const handleHalt = () => {
     const target = sessionId ?? session?.sessionId ?? session?.id
@@ -412,54 +586,19 @@ export function WatchtowerView({
       </header>
 
       <div className={css.grid}>
-        {/* Living Brief — projected only, no fallback copy */}
-        <section className={css.card}>
-          <div className={css.cardHead}>
-            <MicroIcon d="M3 2h8l2 2v10H3zM6 6h4M6 9h4" />
-            <span>{t('watchBrief')}</span>
-          </div>
-          {hasBrief ? (
-            <>
-              <SectionBlock icon="M8 2l1.5 4.5H14l-3.5 2.8L11.8 14 8 11.2 4.2 14l1.3-4.7L2 6.5h4.5z" label={t('watchGoal')}
-                lines={sections?.goal ?? (livingBrief?.goal !== undefined ? [livingBrief.goal] : [])} />
-              <SectionBlock icon="M3 3h2v2H3zM3 7h2v2H3zM3 11h2v2H3zM7 4h6M7 8h6M7 12h6" label={t('watchDocs')}
-                lines={sections?.docs ?? []} />
-              <SectionBlock icon="M3 13V8m3 5V5m3 8V3m3 10V7" label={t('watchDecisions')}
-                lines={sections?.invariants ?? (livingBrief?.decisions ?? []).map(d => d.text)} />
-              <SectionBlock icon="M3 3l10 10M13 3L3 13" label={t('watchRejected')}
-                lines={sections?.rejected ?? []} />
-              <SectionBlock icon="M9 2L3 9h4l-1 5 6-7H8z" label={t('watchBlockers')}
-                lines={sections?.blockers ?? (livingBrief?.blockers ?? []).map(b => b.text)} />
-              {livingBrief?.filesTouched !== undefined && livingBrief.filesTouched.length > 0 && (
-                <div className={css.section}>
-                  <div className={css.sectionHead}>
-                    <MicroIcon d="M3 3h4l1 2h5v8H3z" />
-                    <span>{t('watchFiles', { count: livingBrief.filesTouched.length })}</span>
-                  </div>
-                  <div className={css.chipRow}>
-                    {livingBrief.filesTouched.slice(0, 12).map((f, i) => (
-                      <span key={i} className={css.pathChip} title={f}>{f}</span>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </>
-          ) : (
-            <div className={css.empty}>
-              <span>{t('watchBriefEmpty')}</span>
-              <span className={css.emptyHint}>{t('watchBriefEmptyHint')}</span>
-            </div>
-          )}
-        </section>
+        {/* Context Keeper — v2 block only under v2, legacy Living Brief otherwise */}
+        {whiteboard.engine === 'v2'
+          ? <KeeperCard keeper={keeperBlock ?? keeperFallback} t={t} />
+          : <LegacyBriefCard livingBrief={livingBrief} sections={sections} hasBrief={hasBrief} t={t} />}
         {/* Whiteboard — this session's own board; shared entries behind a disclosure */}
         <WhiteboardCard
           board={resolvedBoard}
-          boardText={resolvedText?.board}
+          boardText={boardText}
           phase={whiteboard.phase}
           t={t}
-          onSaveText={resolvedText === undefined
+          onSaveText={boardSessionId === undefined && resolvedText === undefined
             ? undefined
-            : (text, baseVersion) => saveBoardText(resolvedText.rootSessionId, text, baseVersion)}
+            : saveBoard}
         />
         {/* Live Debug — latch, asks, tools, injections, subagents, request/incidents */}
         <DebugCard

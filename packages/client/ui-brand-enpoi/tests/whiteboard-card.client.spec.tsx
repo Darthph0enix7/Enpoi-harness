@@ -110,13 +110,38 @@ function primaryBlock(): HTMLElement | null {
   return screen.queryByText((_, el) => el?.tagName === 'PRE')
 }
 
-function stubDescribe(whiteboard: unknown): void {
-  vi.stubGlobal('fetch', vi.fn(async () => ({
-    ok: true,
-    json: async () => ({
-      result: { ok: true, value: { namespaces: [{ ns: 'enpoi-orchestration', value: { whiteboard } }] } },
-    }),
-  })))
+function stubWatchtower({ board, whiteboard }: { board?: Record<string, unknown>; whiteboard?: unknown }): void {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.includes('enpoiWhiteboard/read')) {
+      return {
+        ok: true,
+        json: async () => ({
+          result: {
+            ok: true,
+            value: {
+              ok: true,
+              text: '', version: 0, tokens: 0, budget: 0, overBudget: false, migrated: false, updatedAt: 0,
+              ...(board ?? {}),
+            },
+          },
+        }),
+      }
+    }
+    return {
+      ok: true,
+      json: async () => ({
+        result: {
+          ok: true,
+          value: {
+            namespaces: [{
+              ns: 'enpoi-orchestration',
+              value: whiteboard === undefined ? {} : { whiteboard },
+            }],
+          },
+        },
+      }),
+    }
+  }))
 }
 
 describe('Watchtower Whiteboard card', () => {
@@ -215,87 +240,54 @@ describe('Watchtower Whiteboard card', () => {
     expect(split.shared.scope).toBe('project')
   })
 
-  it("shows this session's board as the primary surface, shared entries in closed disclosures", () => {
+  it('renders the project Markdown briefing with version, budget and migrated legacy entries collapsed', () => {
     const split = sessionSplit()
-    render(<WhiteboardCard t={brandT} board={split} phase="ready" />)
-    const sessionBlock = renderWhiteboardBlock(split.session)
-    const agentBlock = renderWhiteboardBlock(split.agent)
-
-    // Primary: this session's block only, never the shared entries.
-    const pre = primaryBlock()
-    expect(pre?.textContent).toBe(sessionBlock)
-    expect(pre?.textContent).not.toContain('GLOBAL-FACT')
-    expect(pre?.textContent).not.toContain('PROJECT-PLAN')
-    expect(screen.getByText('SESSION-OVERRIDE')).toBeTruthy()
-    expect(screen.getByText('SESSION-TASK')).toBeTruthy()
-    expect(screen.getByText('Entries · 2')).toBeTruthy()
-    expect(screen.getByText('v7')).toBeTruthy()
-    expect(screen.getByText(`${whiteboardTokens(agentBlock)}/1500 tok`)).toBeTruthy()
-
-    // Shared: collapsed, labelled, each entry under its own scope heading.
-    const globalDetails = screen.getByText(/Shared with all sessions/).closest('details')
-    expect(globalDetails?.open).toBe(false)
-    expect(globalDetails?.textContent).toContain('GLOBAL-FACT')
-    const projectDetails = screen.getByText(/Shared in this project/).closest('details')
-    expect(projectDetails?.open).toBe(false)
-    expect(projectDetails?.textContent).toContain('PROJECT-PLAN.md')
-    // A session override never appears as a shared entry.
-    expect(globalDetails?.textContent).not.toContain('SESSION-OVERRIDE')
-    expect(projectDetails?.textContent).not.toContain('SESSION-OVERRIDE')
-  })
-
-  it('degrades to the quiet state when the session board is empty, even with shared entries', () => {
-    const split = splitWhiteboard(parseWhiteboardStore(STORE), { sessionId: 'session-empty', projectId: '/home/adam' })
-    expect(split.session.entries).toHaveLength(0)
-    render(<WhiteboardCard t={brandT} board={split} phase="ready" />)
-    expect(screen.getByText('no whiteboard entries')).toBeTruthy()
+    render(
+      <WhiteboardCard
+        t={brandT}
+        board={split}
+        boardText={{ version: 4, text: '# Plan\n- one', updatedAt: 1, tokens: 3, budget: 600, migrated: true }}
+        phase="ready"
+      />,
+    )
+    expect(screen.getByText('Project briefing (shared with subagents)')).toBeTruthy()
+    expect(screen.getByText('v4')).toBeTruthy()
+    expect(screen.getByText('Plan')).toBeTruthy()
+    expect(screen.getByText('3/600 tok')).toBeTruthy()
+    expect(screen.getByText('migrated from legacy entries')).toBeTruthy()
+    // Legacy entries are a single collapsed, read-only disclosure, never the card body.
+    const legacy = screen.getByText(/Legacy entries \(migrated\)/).closest('details')
+    expect(legacy?.open).toBe(false)
+    expect(legacy?.textContent).toContain('SESSION-TASK')
+    expect(legacy?.textContent).toContain('PROJECT-PLAN.md')
     expect(primaryBlock()).toBeNull()
-    expect(screen.getByText(/Shared with all sessions/)).toBeTruthy()
-    expect(screen.getByText(/Shared in this project/)).toBeTruthy()
   })
 
-  it('degrades to loading/error copy and stays quiet', () => {
-    const empty = splitWhiteboard(parseWhiteboardStore({ version: 0, scope: 'global', entries: [], updatedAt: 0 }), {})
-    const { rerender } = render(<WhiteboardCard t={brandT} board={empty} phase="ready" />)
-    expect(screen.getByText('no whiteboard entries')).toBeTruthy()
-    rerender(<WhiteboardCard t={brandT} board={null} phase="loading" />)
+  it('degrades to loading/error/empty copy and stays quiet', () => {
+    const { rerender } = render(<WhiteboardCard t={brandT} board={null} boardText={undefined} phase="loading" />)
     expect(screen.getByText('reading the board…')).toBeTruthy()
-    rerender(<WhiteboardCard t={brandT} board={null} phase="error" />)
+    rerender(<WhiteboardCard t={brandT} board={null} boardText={undefined} phase="error" />)
     expect(screen.getByText('board unavailable')).toBeTruthy()
+    rerender(<WhiteboardCard t={brandT} board={null} boardText={{ version: 0, text: '', updatedAt: 0 }} phase="ready" />)
+    expect(screen.getByText('no whiteboard entries')).toBeTruthy()
   })
 
-  it('reads the live store under the Watchtower and shows this session board only', async () => {
-    stubDescribe(STORE)
+  it('reads the project board through the host Remote (the migration path) under the Watchtower', async () => {
+    stubWatchtower({ board: { text: '# Project briefing\n- PRIMARY-BOARD', version: 7, updatedAt: 111, tokens: 8, budget: 900 }, whiteboard: STORE })
     render(
       <WatchtowerView t={brandT}
         sessionId="session-test-123"
         useSession={selector => selector({ sessionId: 'session-test-123', cwd: '/home/adam', subagent: null })}
       />,
     )
-    const split = sessionSplit()
-    await waitFor(() => {
-      expect(primaryBlock()?.textContent).toBe(renderWhiteboardBlock(split.session))
-    })
-    expect(screen.getByText('SESSION-TASK')).toBeTruthy()
-    expect(screen.getByText(`${whiteboardTokens(renderWhiteboardBlock(split.agent))}/1500 tok`)).toBeTruthy()
-    expect(primaryBlock()?.textContent).not.toContain('OTHER-ONLY')
-    expect(primaryBlock()?.textContent).not.toContain('GLOBAL-FACT')
-  })
-
-  it('shows the quiet state for a session with no board of its own, keeping shared entries collapsed', async () => {
-    stubDescribe(STORE)
-    render(
-      <WatchtowerView t={brandT}
-        sessionId="session-empty"
-        useSession={selector => selector({ sessionId: 'session-empty', cwd: '/home/adam' })}
-      />,
-    )
-    await waitFor(() => { expect(screen.getByText('no whiteboard entries')).toBeTruthy() })
-    const globalDetails = screen.getByText(/Shared with all sessions/).closest('details')
-    expect(globalDetails?.open).toBe(false)
-    expect(globalDetails?.textContent).toContain('GLOBAL-FACT')
-    expect(screen.queryByText('ELSEWHERE')).toBeNull()
-    expect(primaryBlock()).toBeNull()
+    await waitFor(() => { expect(screen.getByText('PRIMARY-BOARD')).toBeTruthy() })
+    expect(screen.getByText('v7')).toBeTruthy()
+    expect(screen.getByText('8/900 tok')).toBeTruthy()
+    // This session's legacy entries remain available, but collapsed.
+    const legacy = screen.getByText(/Legacy entries \(migrated\)/).closest('details')
+    expect(legacy?.open).toBe(false)
+    expect(legacy?.textContent).toContain('SESSION-TASK')
+    expect(legacy?.textContent).not.toContain('OTHER-ONLY')
   })
 
   it('renders the free-form Markdown board with its version and reports a save conflict', async () => {
