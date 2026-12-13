@@ -779,6 +779,41 @@ export interface LlmModelContext {
 }
 
 /**
+ * One exact route's effective context window, as every consumer should read
+ * it. The single derived value is {@link promptTokens}: the prompt-side budget
+ * a request may fill before the route refuses input. It is the smaller of the
+ * disclosed combined window and a separately disclosed input-only cap; a
+ * `default`-source combined window is an execution fallback, not a disclosed
+ * capacity, so it never binds on its own.
+ *
+ * Consumers that show a window (model picker, providers page, Context
+ * Insights, subagent/keeper sizing, compaction) must read this shape instead
+ * of re-deriving the rule from {@link LlmResolvedModelInfo}.
+ */
+export interface LlmEffectiveWindow {
+  /** Route the values were resolved for. */
+  readonly provider: string
+  /** Exact model id resolved. */
+  readonly model: string
+  /** Combined request+response capacity, when a source stated one. */
+  readonly contextWindow?: number
+  /** Whether {@link contextWindow} is a route default rather than a disclosed capacity. */
+  readonly contextDefaulted: boolean
+  /** Prompt-side cap stated separately, when any. */
+  readonly maxInputTokens?: number
+  /** Effective prompt-side budget; absent only when no source sized the route. */
+  readonly promptTokens?: number
+  /** Output capability the route declared, when any. */
+  readonly maxOutputTokens?: number
+  /** Whether {@link maxOutputTokens} is a route default rather than a disclosed cap. */
+  readonly maxOutputTokensDefaulted: boolean
+  /** Provenance of the combined window. */
+  readonly source?: LlmModelCapacitySource
+  /** Provenance of the input-only cap. */
+  readonly maxInputTokensSource?: LlmModelCapacitySource
+}
+
+/**
  * Request-image budget one exact image-capable route enforces over the
  * retained occurrences' exact request-version bytes; for the `base64`
  * representation each byte count expands to its encoded length. A route whose
