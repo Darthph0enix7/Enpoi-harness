@@ -88,6 +88,12 @@
       "outputSha": "afbf7ecdb213a7b3ff55cf1cf4552e5f75fedb6710ce7879a4edcc8750d5f3ea",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
+    "enpoi-jarvis": {
+      "sourceInputs": "e37540efc65896ab7303bb4b5c6c92f9f8e380eecfd43da1a6288dc17e459fca",
+      "outputSha": "830bb38db0bedaece7a9b3fd2c98178961c7f0bf972c7fbe0916b992a991046b",
+      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
+      "compiler": "0.28.2"
+    },
     "enpoi-jarvis-worker": {
       "sourceInputs": "880a754b09868eeca05189b874d67c2884d93b61cbbd4c35f4f0dc0d997c1b80",
       "outputSha": "b48e67561ce5367ccddc17d80cf9ec3223cd6286595db1b1a668cf50b0b2d23e",

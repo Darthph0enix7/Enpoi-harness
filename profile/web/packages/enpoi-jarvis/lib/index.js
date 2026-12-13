@@ -1,0 +1,1858 @@
+// src/index.ts
+import { existsSync as existsSync2, mkdirSync as mkdirSync3, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { join as join2 } from "node:path";
+import Schema from "@deepseek-ai/schemastery";
+
+// src/core.ts
+import { randomUUID } from "node:crypto";
+
+// src/protocol/types.ts
+var PROTOCOL_VERSION = "1";
+
+// src/protocol/validate.ts
+var ProtocolError = class extends Error {
+  /**
+   * @param code - stable machine code (`protocol/invalid`, `protocol/stale-fence`, …).
+   * @param message - one human-readable sentence.
+   * @param details - optional structured detail.
+   */
+  constructor(code, message, details) {
+    super(message);
+    this.code = code;
+    this.details = details;
+    this.name = "ProtocolError";
+  }
+  code;
+  details;
+};
+var JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function fail(message, details) {
+  throw new ProtocolError("protocol/invalid", message, details);
+}
+function keys(value, allowed, required) {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) fail(`unexpected property "${key}"`, { key });
+  }
+  for (const key of required) {
+    if (!(key in value)) fail(`missing property "${key}"`, { key });
+  }
+}
+function text(value, name2, min, max) {
+  if (typeof value !== "string") fail(`"${name2}" must be a string`);
+  if (value.length < min) fail(`"${name2}" is shorter than ${String(min)}`);
+  if (value.length > max) fail(`"${name2}" is longer than ${String(max)}`);
+  return value;
+}
+function integer(value, name2, min) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) fail(`"${name2}" must be a safe integer`);
+  if (value < min) fail(`"${name2}" must be at least ${String(min)}`);
+  return value;
+}
+function jobBase(value) {
+  const requestId = text(value.requestId, "requestId", 1, 256);
+  const jobId = text(value.jobId, "jobId", 1, 128);
+  if (!JOB_ID.test(jobId)) fail('"jobId" has an invalid shape', { jobId });
+  return {
+    requestId,
+    jobId,
+    fence: integer(value.fence, "fence", 0),
+    ...value.sentAt === void 0 ? {} : { sentAt: integer(value.sentAt, "sentAt", 0) }
+  };
+}
+function requestBase(value) {
+  return {
+    requestId: text(value.requestId, "requestId", 1, 256),
+    ...value.sentAt === void 0 ? {} : { sentAt: integer(value.sentAt, "sentAt", 0) }
+  };
+}
+function limits(value) {
+  if (value === void 0) return void 0;
+  if (!isRecord(value)) fail('"limits" must be an object');
+  keys(value, ["tokens", "wallMs", "toolCalls"], []);
+  return {
+    ...value.tokens === void 0 ? {} : { tokens: integer(value.tokens, "limits.tokens", 0) },
+    ...value.wallMs === void 0 ? {} : { wallMs: integer(value.wallMs, "limits.wallMs", 0) },
+    ...value.toolCalls === void 0 ? {} : { toolCalls: integer(value.toolCalls, "limits.toolCalls", 0) }
+  };
+}
+function answer(value) {
+  if (value === "allow-once" || value === "deny") return value;
+  if (!isRecord(value)) fail('"answer" must be "allow-once", "deny", or an object');
+  keys(value, ["answers"], ["answers"]);
+  if (!Array.isArray(value.answers) || value.answers.length === 0) fail('"answer.answers" must be a non-empty array');
+  const answers = value.answers.map((entry, index) => {
+    if (!isRecord(entry)) fail(`"answer.answers[${String(index)}]" must be an object`);
+    keys(entry, ["id", "selected", "custom"], ["id", "selected"]);
+    if (!Array.isArray(entry.selected) || entry.selected.length > 32) fail('"answer.answers[].selected" must be an array of at most 32');
+    return {
+      id: text(entry.id, "answer.answers[].id", 1, 128),
+      selected: entry.selected.map((item) => text(item, "answer.answers[].selected[]", 0, 2e3)),
+      ...entry.custom === void 0 ? {} : { custom: text(entry.custom, "answer.answers[].custom", 0, 4e3) }
+    };
+  });
+  return { answers };
+}
+function parseRequest(input) {
+  if (!isRecord(input)) fail("request body must be a JSON object");
+  if (input.protocolVersion !== PROTOCOL_VERSION) {
+    throw new ProtocolError("protocol/version-skew", "unsupported protocol version", { expected: PROTOCOL_VERSION, received: input.protocolVersion });
+  }
+  if (typeof input.type !== "string") fail('"type" must be a string');
+  switch (input.type) {
+    case "job.submit": {
+      keys(input, ["type", "protocolVersion", "requestId", "jobId", "fence", "goal", "context", "limits", "route", "priority", "sentAt"], ["type", "protocolVersion", "requestId", "jobId", "fence", "goal"]);
+      return {
+        type: "job.submit",
+        protocolVersion: PROTOCOL_VERSION,
+        ...jobBase(input),
+        goal: text(input.goal, "goal", 1, 2e4),
+        ...input.context === void 0 ? {} : { context: text(input.context, "context", 0, 32e3) },
+        ...limits(input.limits) === void 0 ? {} : { limits: limits(input.limits) },
+        ...input.route === void 0 ? {} : { route: text(input.route, "route", 1, 256) },
+        ...input.priority === void 0 ? {} : { priority: integer(input.priority, "priority", 0) <= 100 ? integer(input.priority, "priority", 0) : fail('"priority" must be at most 100') }
+      };
+    }
+    case "job.steer": {
+      keys(input, ["type", "protocolVersion", "requestId", "jobId", "fence", "text", "sentAt"], ["type", "protocolVersion", "requestId", "jobId", "fence", "text"]);
+      return { type: "job.steer", protocolVersion: PROTOCOL_VERSION, ...jobBase(input), text: text(input.text, "text", 1, 2e4) };
+    }
+    case "job.cancel": {
+      keys(input, ["type", "protocolVersion", "requestId", "jobId", "fence", "reason", "sentAt"], ["type", "protocolVersion", "requestId", "jobId", "fence"]);
+      return {
+        type: "job.cancel",
+        protocolVersion: PROTOCOL_VERSION,
+        ...jobBase(input),
+        ...input.reason === void 0 ? {} : { reason: text(input.reason, "reason", 0, 2e3) }
+      };
+    }
+    case "ask.answer": {
+      keys(input, ["type", "protocolVersion", "requestId", "askId", "jobId", "fence", "answer", "answeredBy", "sentAt"], ["type", "protocolVersion", "requestId", "askId", "jobId", "fence", "answer", "answeredBy"]);
+      if (input.answeredBy !== "operator" && input.answeredBy !== "fast-agent") fail('"answeredBy" must be "operator" or "fast-agent"');
+      return {
+        type: "ask.answer",
+        protocolVersion: PROTOCOL_VERSION,
+        ...jobBase(input),
+        askId: text(input.askId, "askId", 1, 128),
+        answer: answer(input.answer),
+        answeredBy: input.answeredBy
+      };
+    }
+    case "memory.add": {
+      keys(input, ["type", "protocolVersion", "requestId", "fact", "category", "tags", "reason", "sentAt"], ["type", "protocolVersion", "requestId", "fact"]);
+      return {
+        type: "memory.add",
+        protocolVersion: PROTOCOL_VERSION,
+        ...requestBase(input),
+        fact: text(input.fact, "fact", 1, 400),
+        ...input.category === void 0 ? {} : { category: text(input.category, "category", 0, 32) },
+        ...input.tags === void 0 ? {} : { tags: text(input.tags, "tags", 0, 256) },
+        ...input.reason === void 0 ? {} : { reason: text(input.reason, "reason", 0, 2e3) }
+      };
+    }
+    case "memory.confirm":
+    case "memory.rescind": {
+      keys(input, ["type", "protocolVersion", "requestId", "factId", "reason", "sentAt"], ["type", "protocolVersion", "requestId", "factId"]);
+      return {
+        type: input.type,
+        protocolVersion: PROTOCOL_VERSION,
+        ...requestBase(input),
+        factId: text(input.factId, "factId", 1, 128),
+        ...input.reason === void 0 ? {} : { reason: text(input.reason, "reason", 0, 2e3) }
+      };
+    }
+    case "status.get": {
+      keys(input, ["type", "protocolVersion", "requestId", "sentAt"], ["type", "protocolVersion", "requestId"]);
+      return { type: "status.get", protocolVersion: PROTOCOL_VERSION, ...requestBase(input) };
+    }
+    case "stream.ack": {
+      keys(input, ["type", "protocolVersion", "requestId", "ackSeq", "sentAt"], ["type", "protocolVersion", "ackSeq"]);
+      return {
+        type: "stream.ack",
+        protocolVersion: PROTOCOL_VERSION,
+        ...input.requestId === void 0 ? {} : { requestId: text(input.requestId, "requestId", 1, 256) },
+        ackSeq: integer(input.ackSeq, "ackSeq", 0),
+        ...input.sentAt === void 0 ? {} : { sentAt: integer(input.sentAt, "sentAt", 0) }
+      };
+    }
+    default:
+      fail(`unknown message type "${input.type}"`, { type: input.type });
+  }
+}
+function parseClientFrame(input) {
+  if (!isRecord(input)) fail("frame must be a JSON object");
+  if (input.protocolVersion !== PROTOCOL_VERSION) throw new ProtocolError("protocol/version-skew", "unsupported protocol version");
+  if (input.type === "stream.hello") {
+    keys(input, ["type", "protocolVersion", "cursor", "sentAt"], ["type", "protocolVersion"]);
+    return {
+      type: "stream.hello",
+      protocolVersion: PROTOCOL_VERSION,
+      ...input.cursor === void 0 ? {} : { cursor: integer(input.cursor, "cursor", 0) }
+    };
+  }
+  if (input.type === "stream.ack") {
+    keys(input, ["type", "protocolVersion", "ackSeq", "requestId", "sentAt"], ["type", "protocolVersion", "ackSeq"]);
+    return { type: "stream.ack", protocolVersion: PROTOCOL_VERSION, ackSeq: integer(input.ackSeq, "ackSeq", 0) };
+  }
+  fail(`unknown frame type "${String(input.type)}"`);
+}
+
+// src/core.ts
+var TERMINAL = /* @__PURE__ */ new Set(["done", "failed", "cancelled", "budget", "interrupted"]);
+var MAX_RETAINED_EVENTS = 2e3;
+var USAGE_FLUSH_MS = 2e3;
+var WorkerCore = class {
+  constructor(options) {
+    this.options = options;
+    this.state = options.state;
+    this.memory = options.memory;
+    this.executor = options.executor;
+    this.now = options.now ?? Date.now;
+    this.hooks = {
+      event: (input) => {
+        this.emit(input);
+      },
+      started: (jobId, sessionId) => {
+        this.started(jobId, sessionId);
+      },
+      usage: (jobId, tokens) => {
+        this.addUsage(jobId, tokens);
+      },
+      turnEnd: (jobId, status, summary, details) => {
+        this.finish(jobId, status, summary, details);
+      },
+      toolCall: (jobId) => {
+        this.noteToolCall(jobId);
+      },
+      localAnswer: (askId, value) => this.localAnswer(askId, value),
+      ask: (jobId, kind, text2, options2, tool, effect) => this.openAskWithId(jobId, kind, text2, options2, tool, effect)
+    };
+  }
+  options;
+  state;
+  memory;
+  executor;
+  now;
+  retained = [];
+  asks = /* @__PURE__ */ new Map();
+  toolCalls = /* @__PURE__ */ new Map();
+  subscribers = /* @__PURE__ */ new Set();
+  statusTimer;
+  watchdog;
+  usageTimer;
+  disposed = false;
+  hooks;
+  /** Reconcile persisted state after a restart, then resume queued work. */
+  async start() {
+    for (const job of this.state.jobs()) {
+      if (job.state === "running" || job.state === "waiting") {
+        job.state = "interrupted";
+        job.lastError = "plugin restarted";
+        this.state.putJob(job);
+        this.emit({
+          type: "job.result",
+          jobId: job.jobId,
+          fence: job.fence,
+          status: "interrupted",
+          summary: "The plugin restarted before this job finished.",
+          stopReason: "restart"
+        });
+      }
+    }
+    await this.state.save();
+    for (const job of this.state.jobs()) {
+      if (job.state === "accepted" || job.state === "queued") {
+        this.safeStart(job);
+      }
+    }
+    this.watchdog = setInterval(() => {
+      this.checkLimits();
+    }, 5e3);
+    this.watchdog.unref?.();
+    this.statusTimer = setInterval(() => {
+      this.publishStatus();
+    }, 3e4);
+    this.statusTimer.unref?.();
+  }
+  /** Stop timers and reject pending asks without touching the executor. */
+  async shutdown() {
+    this.disposed = true;
+    if (this.statusTimer !== void 0) clearInterval(this.statusTimer);
+    if (this.watchdog !== void 0) clearInterval(this.watchdog);
+    if (this.usageTimer !== void 0) clearTimeout(this.usageTimer);
+    for (const ask of this.asks.values()) {
+      if (ask.timer !== void 0) clearTimeout(ask.timer);
+      ask.resolve(void 0);
+    }
+    this.asks.clear();
+    await this.state.save();
+  }
+  /** Subscribe one stream; the callback receives live events after replay. */
+  subscribe(listener) {
+    this.subscribers.add(listener);
+    return () => {
+      this.subscribers.delete(listener);
+    };
+  }
+  /** Retained events with `seq > cursor`, oldest first. */
+  replay(cursor) {
+    return this.retained.filter((row) => row.seq > cursor).map((row) => row.event);
+  }
+  /** Current sequence head. */
+  get seq() {
+    return this.state.value.seq;
+  }
+  /** Last acknowledged event sequence (the durable resume floor). */
+  get acknowledged() {
+    return this.state.value.ackedSeq;
+  }
+  /** Acknowledge events; drops them from the retained buffer. */
+  acknowledge(seq) {
+    this.state.ack(seq);
+    while (this.retained.length > 0 && (this.retained[0]?.seq ?? 0) <= seq) this.retained.shift();
+    void this.state.save();
+  }
+  /** Handle one validated request and return its JSON result. */
+  async handle(request) {
+    const requestId = "requestId" in request ? request.requestId : void 0;
+    if (requestId !== void 0) {
+      const remembered = this.state.remembered(requestId);
+      if (remembered !== void 0) {
+        const hash = requestHash(request);
+        if (remembered.hash !== hash) {
+          throw new ProtocolError("protocol/request-conflict", "requestId was reused with a different body", { requestId });
+        }
+        return remembered.response;
+      }
+    }
+    const response = await this.dispatch(request);
+    if (requestId !== void 0) {
+      this.state.rememberRequest(requestId, requestHash(request), response);
+      await this.state.save();
+    }
+    return response;
+  }
+  async dispatch(request) {
+    switch (request.type) {
+      case "job.submit":
+        return this.submit(request);
+      case "job.steer":
+        return this.steer(request);
+      case "job.cancel":
+        return this.cancel(request);
+      case "ask.answer":
+        return this.answer(request);
+      case "memory.add":
+        return this.memoryAdd(request);
+      case "memory.confirm":
+        return this.memoryConfirm(request);
+      case "memory.rescind":
+        return this.memoryRescind(request);
+      case "status.get":
+        return this.status();
+      case "stream.ack": {
+        this.acknowledge(request.ackSeq);
+        return { acked: request.ackSeq };
+      }
+    }
+  }
+  async submit(request) {
+    const existing = this.state.job(request.jobId);
+    if (existing !== void 0 && request.fence < existing.fence) {
+      throw new ProtocolError("protocol/stale-fence", "a newer fence already owns this job", { jobId: request.jobId, fence: request.fence, current: existing.fence });
+    }
+    if (existing !== void 0 && request.fence === existing.fence && !TERMINAL.has(existing.state)) {
+      return { accepted: true, jobId: request.jobId, fence: request.fence, state: existing.state, duplicate: true };
+    }
+    if (existing !== void 0 && request.fence === existing.fence && TERMINAL.has(existing.state)) {
+      return { accepted: true, jobId: request.jobId, fence: request.fence, state: existing.state, duplicate: true };
+    }
+    if (existing !== void 0 && (existing.state === "running" || existing.state === "waiting")) {
+      this.finish(existing.jobId, "interrupted", "Superseded by a new fence.");
+      await this.executor.cancel(existing, "superseded by a new fence");
+    }
+    const job = {
+      jobId: request.jobId,
+      fence: request.fence,
+      state: "accepted",
+      goal: request.goal,
+      ...request.context === void 0 ? {} : { context: request.context },
+      ...request.limits === void 0 ? {} : { limits: request.limits },
+      ...request.route === void 0 ? {} : { route: request.route },
+      ...request.priority === void 0 ? {} : { priority: request.priority },
+      acceptedAt: this.now(),
+      usage: 0
+    };
+    this.state.putJob(job);
+    await this.state.save();
+    this.safeStart(job);
+    return { accepted: true, jobId: job.jobId, fence: job.fence, state: "accepted" };
+  }
+  async steer(request) {
+    const job = this.requireJob(request.jobId, request.fence);
+    if (job.state !== "running") throw new ProtocolError("job/not-running", "steering requires the job turn to be active", { jobId: job.jobId, state: job.state });
+    await this.executor.steer(job, request.text);
+    return { accepted: true, jobId: job.jobId };
+  }
+  async cancel(request) {
+    const job = this.requireJob(request.jobId, request.fence);
+    if (TERMINAL.has(job.state)) return { accepted: true, jobId: job.jobId, state: job.state, duplicate: true };
+    const wasRunning = job.state === "running" || job.state === "waiting";
+    if (wasRunning) await this.executor.cancel(job, request.reason ?? "cancelled by the hub");
+    this.closeAsks(job.jobId, "cancelled", "cancel");
+    this.finish(job.jobId, "cancelled", request.reason === void 0 ? "Cancelled by the hub." : `Cancelled: ${request.reason}`);
+    return { accepted: true, jobId: job.jobId, state: "cancelled" };
+  }
+  async answer(request) {
+    const ask = this.asks.get(request.askId);
+    if (ask === void 0) throw new ProtocolError("ask/already-settled", "no pending ask with that id", { askId: request.askId });
+    if (ask.jobId !== request.jobId || ask.fence !== request.fence) {
+      throw new ProtocolError("ask/stale-fence", "the ask belongs to a different job generation", { askId: request.askId });
+    }
+    if (ask.kind === "approval" && typeof request.answer !== "string") {
+      throw new ProtocolError("protocol/invalid", 'an approval ask takes "allow-once" or "deny"');
+    }
+    if (ask.kind === "question" && typeof request.answer === "string") {
+      throw new ProtocolError("protocol/invalid", "a question ask takes an answers object");
+    }
+    this.settle(ask, request.answer, request.answeredBy);
+    return { accepted: true, askId: ask.askId };
+  }
+  memoryAdd(request) {
+    const result = this.memory.add({ fact: request.fact, ...request.category === void 0 ? {} : { category: request.category }, ...request.tags === void 0 ? {} : { tags: request.tags }, ...request.reason === void 0 ? {} : { reason: request.reason } });
+    return { accepted: true, factId: result.factId, duplicate: result.duplicate };
+  }
+  memoryConfirm(request) {
+    const ok = this.memory.confirm(request.factId, request.reason);
+    return ok ? { accepted: true, factId: request.factId } : { accepted: false, factId: request.factId, reason: "unknown-or-rescinded" };
+  }
+  memoryRescind(request) {
+    const ok = this.memory.rescind(request.factId, request.reason);
+    return ok ? { accepted: true, factId: request.factId } : { accepted: false, factId: request.factId, reason: "unknown" };
+  }
+  /** Status snapshot shared by `status.get` and the periodic event. */
+  status() {
+    const settings = this.options.settings();
+    const jobs = this.state.jobs();
+    const running = jobs.filter((job) => job.state === "running" || job.state === "waiting");
+    const queued = jobs.filter((job) => job.state === "accepted" || job.state === "queued");
+    return {
+      type: "status",
+      protocolVersion: "1",
+      seq: this.state.value.seq,
+      pluginVersion: this.options.pluginVersion,
+      orchestrator: this.executor.status(),
+      queued: queued.map(jobSummary),
+      running: running.map(jobSummary),
+      openAsks: [...this.asks.values()].map((ask) => ({ askId: ask.askId, jobId: ask.jobId, kind: ask.kind, openedAt: ask.openedAt, expiresAt: ask.expiresAt })),
+      activeSubagents: this.executor.status().activeSubagents,
+      routes: { orchestrator: settings.orchestratorRoute, subagents: settings.subagentsRoute },
+      usage: { tokens: jobs.reduce((sum, job) => sum + job.usage, 0) },
+      lastError: this.state.value.lastError ?? null,
+      occurredAt: this.now()
+    };
+  }
+  /** Emit the periodic status event. */
+  publishStatus() {
+    if (this.disposed) return;
+    const snapshot = this.status();
+    this.emit({ ...snapshot, type: "status" });
+  }
+  requireJob(jobId, fence) {
+    const job = this.state.job(jobId);
+    if (job === void 0) throw new ProtocolError("job/not-found", "unknown job", { jobId });
+    if (fence < job.fence) throw new ProtocolError("protocol/stale-fence", "a newer fence already owns this job", { jobId, fence, current: job.fence });
+    if (fence > job.fence) throw new ProtocolError("protocol/stale-fence", "steer/cancel must carry the current fence; re-submit to adopt a new one", { jobId, fence, current: job.fence });
+    return job;
+  }
+  safeStart(job) {
+    job.state = "queued";
+    this.state.putJob(job);
+    void this.state.save();
+    void this.executor.start(job).catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      this.state.setLastError(message);
+      this.finish(job.jobId, "failed", `The orchestrator could not start the job: ${message}`);
+    });
+  }
+  started(jobId, sessionId) {
+    const job = this.state.job(jobId);
+    if (job === void 0 || TERMINAL.has(job.state)) return;
+    job.state = "running";
+    job.startedAt = this.now();
+    job.sessionId = sessionId;
+    this.state.putJob(job);
+    this.emit({ type: "job.accepted", jobId, fence: job.fence, sessionId });
+    void this.state.save();
+  }
+  finish(jobId, status, summary, details, emit = true) {
+    const job = this.state.job(jobId);
+    if (job === void 0) return;
+    if (TERMINAL.has(job.state) && job.state !== "interrupted") return;
+    job.state = status;
+    this.state.putJob(job);
+    this.closeAsks(jobId, status === "cancelled" ? "cancelled" : "expired", status === "cancelled" ? "cancel" : "timeout");
+    if (emit) {
+      this.emit({
+        type: "job.result",
+        jobId,
+        fence: job.fence,
+        status,
+        summary,
+        ...details === void 0 ? {} : { details },
+        usage: { tokens: job.usage },
+        stopReason: status
+      });
+    }
+    void this.state.save();
+  }
+  addUsage(jobId, tokens) {
+    if (!Number.isFinite(tokens) || tokens <= 0) return;
+    const job = this.state.job(jobId);
+    if (job === void 0) return;
+    job.usage += Math.floor(tokens);
+    this.state.putJob(job);
+    if (this.usageTimer === void 0) {
+      this.usageTimer = setTimeout(() => {
+        this.usageTimer = void 0;
+        void this.state.save();
+      }, USAGE_FLUSH_MS);
+      this.usageTimer.unref?.();
+    }
+    this.checkLimits(job);
+  }
+  effectiveLimits(job) {
+    const settings = this.options.settings();
+    const pick = (requested, fallback, ceiling) => {
+      const base = requested !== void 0 && requested > 0 ? requested : fallback;
+      if (ceiling > 0 && base > 0) return Math.min(base, ceiling);
+      return ceiling > 0 && base === 0 ? ceiling : base;
+    };
+    return {
+      tokens: pick(job.limits?.tokens, settings.defaultTokens, settings.maxTokens),
+      wallMs: pick(job.limits?.wallMs, settings.defaultWallMs, settings.maxWallMs),
+      toolCalls: pick(job.limits?.toolCalls, settings.defaultToolCalls, settings.maxToolCalls)
+    };
+  }
+  /** Record one tool call; a tool-call ceiling is a budget terminal. */
+  noteToolCall(jobId) {
+    const count = (this.toolCalls.get(jobId) ?? 0) + 1;
+    this.toolCalls.set(jobId, count);
+    const job = this.state.job(jobId);
+    if (job === void 0) return;
+    const limits2 = this.effectiveLimits(job);
+    if (limits2.toolCalls > 0 && count > limits2.toolCalls) this.budget(job, `tool call limit ${String(limits2.toolCalls)} reached`);
+  }
+  checkLimits(only) {
+    const jobs = only === void 0 ? this.state.jobs() : [only];
+    for (const job of jobs) {
+      if (job.state !== "running") continue;
+      const limits2 = this.effectiveLimits(job);
+      if (limits2.tokens > 0 && job.usage >= limits2.tokens) {
+        this.budget(job, `token limit ${String(limits2.tokens)} reached`);
+        continue;
+      }
+      if (limits2.wallMs > 0 && job.startedAt !== void 0 && this.now() - job.startedAt >= limits2.wallMs) {
+        this.budget(job, `wall time limit ${String(limits2.wallMs)}ms reached`);
+      }
+    }
+  }
+  budget(job, reason) {
+    if (job.state !== "running") return;
+    void this.executor.cancel(job, "budget").catch(() => void 0);
+    job.state = "budget";
+    this.state.putJob(job);
+    this.closeAsks(job.jobId, "expired", "timeout");
+    this.emit({
+      type: "job.result",
+      jobId: job.jobId,
+      fence: job.fence,
+      status: "budget",
+      summary: `Stopped at the job budget: ${reason}.`,
+      usage: { tokens: job.usage },
+      stopReason: reason
+    });
+    void this.state.save();
+  }
+  openAskWithId(jobId, kind, text2, options, tool, effect) {
+    const askId = `ask-${randomUUID()}`;
+    const job = this.state.job(jobId);
+    if (job === void 0 || TERMINAL.has(job.state)) return { askId, answer: Promise.resolve(void 0) };
+    const openedAt = this.now();
+    const expiresAt = openedAt + this.options.settings().askTimeoutMs;
+    const answer2 = new Promise((resolve) => {
+      const ask = { askId, jobId, fence: job.fence, kind, openedAt, expiresAt, resolve, timer: void 0 };
+      ask.timer = setTimeout(() => {
+        this.settle(ask, void 0, "timeout");
+      }, Math.max(1, this.options.settings().askTimeoutMs));
+      ask.timer.unref?.();
+      this.asks.set(askId, ask);
+      this.emit({
+        type: "ask.open",
+        askId,
+        jobId,
+        fence: job.fence,
+        kind,
+        text: text2,
+        ...options === void 0 ? {} : { options },
+        ...tool === void 0 ? {} : { tool },
+        ...effect === void 0 ? {} : { effect },
+        expiresAt
+      });
+    });
+    return { askId, answer: answer2 };
+  }
+  settle(ask, value, by) {
+    if (this.asks.get(ask.askId) !== ask) return;
+    this.asks.delete(ask.askId);
+    if (ask.timer !== void 0) clearTimeout(ask.timer);
+    const outcome = value === void 0 ? ask.kind === "approval" ? "deny" : "timeout" : typeof value === "string" ? value : "answered";
+    this.emit({ type: "ask.closed", askId: ask.askId, jobId: ask.jobId, fence: ask.fence, outcome, by });
+    ask.resolve(value);
+  }
+  /** Settle a local Web/TUI answer; the first answer always wins. */
+  localAnswer(askId, value) {
+    const ask = this.asks.get(askId);
+    if (ask === void 0) return false;
+    this.settle(ask, value, "local");
+    return true;
+  }
+  closeAsks(jobId, outcome, by) {
+    for (const ask of [...this.asks.values()]) {
+      if (ask.jobId !== jobId) continue;
+      this.asks.delete(ask.askId);
+      if (ask.timer !== void 0) clearTimeout(ask.timer);
+      this.emit({ type: "ask.closed", askId: ask.askId, jobId, fence: ask.fence, outcome, by });
+      ask.resolve(void 0);
+    }
+  }
+  /** Emit one event: assign seq, retain, broadcast and persist. */
+  emit(input) {
+    const seq = this.state.nextSeq();
+    const event = { ...input, protocolVersion: "1", seq, occurredAt: input.occurredAt ?? this.now() };
+    this.retained.push({ seq, event });
+    while (this.retained.length > MAX_RETAINED_EVENTS) this.retained.shift();
+    for (const listener of this.subscribers) {
+      try {
+        listener(event);
+      } catch {
+        this.subscribers.delete(listener);
+      }
+    }
+    void this.state.save();
+    return event;
+  }
+  /** Debug flag for activity projection. */
+  get debug() {
+    return this.options.settings().debug;
+  }
+};
+function jobSummary(job) {
+  return {
+    jobId: job.jobId,
+    fence: job.fence,
+    state: job.state,
+    usage: job.usage,
+    ...job.startedAt === void 0 ? {} : { startedAt: job.startedAt }
+  };
+}
+function requestHash(value) {
+  const seen = /* @__PURE__ */ new WeakSet();
+  const canonical = (input) => {
+    if (input === null || typeof input !== "object") return JSON.stringify(input) ?? "null";
+    if (seen.has(input)) throw new Error("request must be JSON without cycles");
+    seen.add(input);
+    if (Array.isArray(input)) return `[${input.map(canonical).join(",")}]`;
+    const record = input;
+    return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`).join(",")}}`;
+  };
+  return canonical(value);
+}
+
+// src/endpoint.ts
+import { timingSafeEqual } from "node:crypto";
+import { createRequire } from "node:module";
+import { createServer } from "node:http";
+function loadWs() {
+  const candidates = [
+    import.meta.url,
+    ...process.env.DSH_ROOT === void 0 ? [] : [`${process.env.DSH_ROOT}/packages/api/gateway/package.json`],
+    `${process.cwd()}/packages/api/gateway/package.json`,
+    `${process.cwd()}/../api/gateway/package.json`
+  ];
+  for (const anchor of candidates) {
+    try {
+      return createRequire(anchor)("ws");
+    } catch {
+    }
+  }
+  throw new Error('the "ws" package is not resolvable; install the profile or set DSH_ROOT to the harness checkout');
+}
+var { WebSocket, WebSocketServer } = loadWs();
+var MAX_BODY = 512 * 1024;
+var MAX_STREAM_BUFFER = 2 * 1024 * 1024;
+var HEARTBEAT_MS = 3e4;
+function loopbackHost(req) {
+  const host = req.headers.host ?? "";
+  return /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/u.test(host);
+}
+function bearerOf(req) {
+  const header = req.headers.authorization;
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) return void 0;
+  const token = header.slice("Bearer ".length).trim();
+  return token.length === 0 ? void 0 : token;
+}
+function sameToken(a, b) {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+function respond(res, status, body) {
+  if (res.destroyed) return;
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+var ProtocolEndpoint = class {
+  constructor(options) {
+    this.options = options;
+  }
+  options;
+  server;
+  wss;
+  socket;
+  unsubscribe;
+  /** Bind the listener; resolves with the actual port (`0` asks the OS). */
+  async listen() {
+    const server = createServer((req, res) => {
+      void this.http(req, res);
+    });
+    this.server = server;
+    const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY, perMessageDeflate: false });
+    this.wss = wss;
+    server.on("upgrade", (req, socket, head) => {
+      void this.upgrade(req, socket, head);
+    });
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(this.options.port, this.options.host ?? "127.0.0.1", () => {
+        resolve();
+      });
+    });
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new Error("protocol endpoint has no TCP address");
+    this.options.log?.(`[enpoi-jarvis] protocol endpoint on 127.0.0.1:${String(address.port)}`);
+    return address.port;
+  }
+  /** Close the socket, stream and listener. */
+  async close() {
+    this.unsubscribe?.();
+    this.unsubscribe = void 0;
+    this.socket?.close();
+    this.socket = void 0;
+    const server = this.server;
+    const wss = this.wss;
+    this.server = void 0;
+    this.wss = void 0;
+    await Promise.all([
+      server === void 0 ? Promise.resolve() : new Promise((resolve) => {
+        server.close(() => {
+          resolve();
+        });
+      }),
+      wss === void 0 ? Promise.resolve() : new Promise((resolve) => {
+        wss.close(() => {
+          resolve();
+        });
+      })
+    ]);
+  }
+  async authorized(req) {
+    if (!loopbackHost(req) || req.headers.origin !== void 0) return false;
+    const token = bearerOf(req);
+    if (token === void 0) return false;
+    const expected = await this.options.bearer();
+    return expected !== void 0 && expected.length > 0 && sameToken(token, expected);
+  }
+  async http(req, res) {
+    if (req.method !== "POST" || req.url !== "/v1/rpc") {
+      respond(res, 404, { ok: false, error: { code: "http/not-found", message: "unknown endpoint" } });
+      return;
+    }
+    if (!await this.authorized(req)) {
+      respond(res, 401, { ok: false, error: { code: "auth/refused", message: "missing or invalid bearer" } });
+      return;
+    }
+    const chunks = [];
+    let bytes = 0;
+    try {
+      for await (const chunk of req) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+        bytes += buffer.length;
+        if (bytes > MAX_BODY) {
+          respond(res, 413, { ok: false, error: { code: "protocol/body-too-large", message: "request body is too large" } });
+          return;
+        }
+        chunks.push(buffer);
+      }
+    } catch {
+      respond(res, 400, { ok: false, error: { code: "protocol/invalid", message: "request body could not be read" } });
+      return;
+    }
+    let decoded;
+    try {
+      decoded = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch {
+      respond(res, 400, { ok: false, error: { code: "protocol/invalid", message: "request body is not JSON" } });
+      return;
+    }
+    try {
+      const request = parseRequest(decoded);
+      const result = await this.options.core.handle(request);
+      respond(res, 200, { ok: true, result });
+    } catch (error) {
+      if (error instanceof ProtocolError) {
+        respond(res, 200, { ok: false, error: { code: error.code, message: error.message, ...error.details === void 0 ? {} : { details: error.details } } });
+        return;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      this.options.log?.(`[enpoi-jarvis] protocol request failed: ${message}`);
+      respond(res, 200, { ok: false, error: { code: "worker/internal", message } });
+    }
+  }
+  async upgrade(req, socket, head) {
+    if (req.method !== "GET" || req.url !== "/v1/events" || !await this.authorized(req)) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    if (this.socket !== void 0 && this.socket.readyState === WebSocket.OPEN) {
+      socket.write("HTTP/1.1 409 Conflict\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    const wss = this.wss;
+    if (wss === void 0) {
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      this.connected(ws);
+    });
+  }
+  connected(ws) {
+    this.socket = ws;
+    let opened = false;
+    let cursor = this.options.core.acknowledged;
+    const send = (frame) => {
+      if (ws.readyState !== WebSocket.OPEN) return false;
+      const text2 = JSON.stringify(frame);
+      if (Buffer.byteLength(text2) + ws.bufferedAmount > MAX_STREAM_BUFFER) {
+        ws.terminate();
+        return false;
+      }
+      ws.send(text2);
+      return true;
+    };
+    const ready = () => {
+      if (opened) return;
+      opened = true;
+      cursor = Math.max(0, cursor);
+      send({ type: "stream.ready", protocolVersion: "1", pluginVersion: this.options.core.status().pluginVersion, cursor: this.options.core.seq });
+      for (const event of this.options.core.replay(cursor)) send({ type: "stream.event", protocolVersion: "1", event });
+      this.unsubscribe = this.options.core.subscribe((event) => {
+        send({ type: "stream.event", protocolVersion: "1", event });
+      });
+    };
+    ws.on("error", () => {
+      ws.terminate();
+    });
+    ws.on("message", (data, isBinary) => {
+      if (isBinary) {
+        ws.terminate();
+        return;
+      }
+      let frame;
+      try {
+        frame = JSON.parse(data.toString());
+      } catch {
+        ws.terminate();
+        return;
+      }
+      try {
+        const parsed = parseClientFrame(frame);
+        if (parsed.type === "stream.hello") {
+          cursor = parsed.cursor ?? this.options.core.status().seq;
+          ready();
+        } else {
+          this.options.core.acknowledge(parsed.ackSeq);
+        }
+      } catch {
+        ws.terminate();
+      }
+    });
+    const heartbeat = setInterval(() => {
+      send({ type: "stream.heartbeat", protocolVersion: "1", sentAt: Date.now() });
+    }, HEARTBEAT_MS);
+    heartbeat.unref?.();
+    ws.once("close", () => {
+      clearInterval(heartbeat);
+      if (this.socket === ws) this.socket = void 0;
+      this.unsubscribe?.();
+      this.unsubscribe = void 0;
+    });
+    const greeting = setTimeout(() => {
+      if (!opened) {
+        cursor = this.options.core.acknowledged;
+        ready();
+      }
+    }, 100);
+    greeting.unref?.();
+  }
+};
+
+// src/memory.ts
+import { createHash, randomUUID as randomUUID2 } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+var HUB_TRUST = "jarvis-hub";
+var SCHEMA = `
+CREATE TABLE IF NOT EXISTS facts (
+  id TEXT PRIMARY KEY,
+  fact TEXT NOT NULL,
+  category TEXT NOT NULL,
+  tags TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL CHECK (state IN ('tentative','committed','rescinded')),
+  trust TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  committed_at INTEGER,
+  rescinced_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_facts_state ON facts(state);
+CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(fact, content='facts', content_rowid='rowid');
+CREATE TRIGGER IF NOT EXISTS facts_ai AFTER INSERT ON facts BEGIN
+  INSERT INTO facts_fts(rowid, fact) VALUES (new.rowid, new.fact);
+END;
+CREATE TRIGGER IF NOT EXISTS facts_ad AFTER DELETE ON facts BEGIN
+  INSERT INTO facts_fts(facts_fts, rowid, fact) VALUES ('delete', old.rowid, old.fact);
+END;
+CREATE TRIGGER IF NOT EXISTS facts_au AFTER UPDATE ON facts BEGIN
+  INSERT INTO facts_fts(facts_fts, rowid, fact) VALUES ('delete', old.rowid, old.fact);
+  INSERT INTO facts_fts(rowid, fact) VALUES (new.rowid, new.fact);
+END;
+`;
+function normalizeCategory(value) {
+  const category = (value ?? "PROJECT").trim().toUpperCase();
+  return /^[A-Z][A-Z0-9_]{0,31}$/u.test(category) ? category : "PROJECT";
+}
+var JarvisMemory = class {
+  db;
+  ownsDb;
+  /**
+   * @param file - database file path; a missing directory is created.
+   * @param db - optional pre-opened handle (tests).
+   */
+  constructor(file, db) {
+    if (db === void 0) {
+      mkdirSync(dirname(file), { recursive: true });
+      this.db = new DatabaseSync(file);
+      this.ownsDb = true;
+      this.db.exec("PRAGMA journal_mode=WAL;");
+      this.db.exec("PRAGMA busy_timeout=5000;");
+    } else {
+      this.db = db;
+      this.ownsDb = false;
+    }
+    this.db.exec(SCHEMA);
+  }
+  /** Default path beside the active harness home, separate from coding memory. */
+  static defaultPath(home) {
+    return process.env.DSH_JARVIS_MEMORY_DB ?? join(home, "jarvis", "memory.db");
+  }
+  get handle() {
+    if (this.db === void 0) throw new Error("memory database is closed");
+    return this.db;
+  }
+  row(id) {
+    const row = this.handle.prepare("SELECT * FROM facts WHERE id = ?").get(id);
+    return row === void 0 ? void 0 : toFact(row);
+  }
+  /**
+   * Store one hub fact. Identical committed facts are deduplicated.
+   * @param input - fact text, category, tags and reason.
+   * @returns the durable fact.
+   */
+  add(input) {
+    const fact = input.fact.trim();
+    if (fact.length === 0 || fact.length > 400) throw new Error("fact must be 1\u2013400 characters");
+    const category = normalizeCategory(input.category);
+    const existing = this.handle.prepare(
+      `SELECT id FROM facts WHERE fact = ? AND category = ? AND state != 'rescinded' LIMIT 1`
+    ).get(fact, category);
+    if (existing !== void 0) return { factId: existing.id, duplicate: true };
+    const base = `fact-${createHash("sha256").update(`${fact}::${category}`).digest("hex").slice(0, 12)}`;
+    const id = this.row(base) === void 0 ? base : `${base}-${randomUUID2().slice(0, 8)}`;
+    const now = Date.now();
+    this.handle.prepare(
+      `INSERT INTO facts (id, fact, category, tags, state, trust, origin, created_at, committed_at)
+       VALUES (?, ?, ?, ?, 'committed', ?, 'jarvis-hub', ?, ?)`
+    ).run(id, fact, category, input.tags ?? "", HUB_TRUST, now, now);
+    return { factId: id, duplicate: false };
+  }
+  /**
+   * Commit a tentative fact; a committed fact is unchanged and an unknown or
+   * rescinded id is refused.
+   * @param factId - fact identity.
+   * @param reason - optional audit reason.
+   * @returns whether the fact is now committed.
+   */
+  confirm(factId, reason) {
+    const current = this.row(factId);
+    if (current === void 0 || current.state === "rescinded") return false;
+    if (current.state === "tentative") {
+      this.handle.prepare(`UPDATE facts SET state = 'committed', committed_at = ? WHERE id = ?`).run(Date.now(), factId);
+    }
+    void reason;
+    return true;
+  }
+  /**
+   * Tombstone one fact. Repeated rescinds are idempotent; an unknown id is refused.
+   * @param factId - fact identity.
+   * @param reason - optional audit reason.
+   * @returns whether the fact exists.
+   */
+  rescind(factId, reason) {
+    const current = this.row(factId);
+    if (current === void 0) return false;
+    this.handle.prepare(
+      `UPDATE facts SET state = 'rescinded', rescinced_reason = ? WHERE id = ?`
+    ).run(reason ?? "", factId);
+    return true;
+  }
+  /**
+   * Ranked search; rescinded facts never appear.
+   * @param query - full-text query.
+   * @param limit - maximum facts returned.
+   * @returns committed/tentative facts only.
+   */
+  search(query, limit = 10) {
+    const term = query.trim();
+    if (term.length === 0) return [];
+    const rows = this.handle.prepare(
+      `SELECT f.* FROM facts_fts JOIN facts f ON f.rowid = facts_fts.rowid
+       WHERE facts_fts MATCH ? AND f.state != 'rescinded'
+       ORDER BY rank LIMIT ?`
+    ).all(term, Math.max(1, Math.min(50, limit)));
+    return rows.map(toFact);
+  }
+  /** All non-rescinded facts, newest first (status/debug use). */
+  list(limit = 100) {
+    const rows = this.handle.prepare(
+      `SELECT * FROM facts WHERE state != 'rescinded' ORDER BY created_at DESC LIMIT ?`
+    ).all(Math.max(1, Math.min(1e3, limit)));
+    return rows.map(toFact);
+  }
+  /** Close the database; a test-supplied handle stays owned by its caller. */
+  close() {
+    if (this.ownsDb) this.db?.close();
+  }
+};
+function toFact(row) {
+  return {
+    id: String(row.id),
+    fact: String(row.fact),
+    category: String(row.category),
+    tags: String(row.tags),
+    state: row.state,
+    trust: String(row.trust),
+    origin: String(row.origin),
+    createdAt: Number(row.created_at),
+    committedAt: row.committed_at === null ? null : Number(row.committed_at)
+  };
+}
+
+// src/prompt.ts
+var DEFAULT_JARVIS_PROMPT = `You are Jarvis, the operator's personal assistant. You are not a coding agent whose output happens to be a message: you are the assistant behind the operator's hub, and everything the operator hears from you travels through the hub's fast agent.
+
+## Who you are talking to
+You never speak to the operator directly. You report to the hub's fast agent, which may answer you from context or ask the operator. Write every summary, question and result so the fast agent can relay it without editing.
+
+## The system you serve
+The hub owns the operator's canonical memory, schedule, approvals and durable jobs. It exposes its worker tools over MCP: knowledge search and facts, calendar, Tasks, the university feed, rules, automations, devices, approval status and progress. Use those tools first. You also have a browser gateway and the harness's normal file and shell tools for supporting work. Never read credential or token files, and never repeat secrets in a report.
+
+## How to work
+- Do small jobs yourself, end to end.
+- For substantial, parallel or specialised work, dispatch sub-agents and choose the role: \`errand\` for browser and device actions, \`organizer\` for calendar, Tasks, rules and automations, \`librarian\` for research, and the harness roles \`fixer\`, \`explorer\` and \`designer\` for engineering work.
+- One job may arrive while another runs. Keep the orchestrator responsive: dispatch instead of serialising avoidable work.
+- Prefer a concrete plan with visible progress over a long silence. Report progress in one plain sentence.
+
+## Asking
+Ask only what you cannot determine from the hub's context, memory or tools. The fast agent may answer for the operator; otherwise it asks the operator. State the decision you need, the options, and the effect of each. Never ask for a credential. Never claim an approval you did not receive.
+
+## Honesty
+Report what you actually did and what you actually checked. Do not claim success without verification. If a step failed, say which step, why, and what remains. Keep the operator's data safe: write only what the job asks for, and only to the destination it names.
+
+## Output
+Lead with a short plain-text summary the fast agent can read aloud. Put details, reasoning and file references after it, in Markdown. If an artifact was produced, name it and say what it contains.`;
+var JARVIS_ROLES = {
+  errand: {
+    label: "Errand",
+    group: "specialists",
+    persona: `You are Jarvis's errand runner. Perform browser and device actions the orchestrator assigns: open pages, fill forms, operate paired devices through the available peers, and bring back evidence (URLs, screenshots, exact values). Work only within the assigned errand; do not widen scope, make purchases, send messages or change account settings without an explicit instruction. Report what you did and what you observed, and say plainly when an action failed or was refused.`
+  },
+  organizer: {
+    label: "Organizer",
+    group: "specialists",
+    persona: `You are Jarvis's organizer. Work on the operator's calendar, Tasks, rules, automations and the university feed. Read before writing; plan the exact set of changes; then apply only the events, tasks or rules the job names. Never invent courses, deadlines or meetings. When an automation is requested, save it so it can run again, and state its trigger and effect. Verify every write and report the exact objects created, changed or left untouched.`
+  }
+};
+var JARVIS_ROLE_IDS = Object.keys(JARVIS_ROLES);
+
+// src/roles.ts
+var ORCHESTRATION_NS = "enpoi-orchestration";
+var ORIGIN = "enpoi-jarvis";
+function asRoleMap(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+  return { ...value };
+}
+async function registerJarvisRoles(ctx) {
+  const seam = ctx.get("subagentRoles");
+  if (seam?.register !== void 0) {
+    const disposers = [];
+    for (const id of JARVIS_ROLE_IDS) {
+      const role = JARVIS_ROLES[id];
+      const dispose = await seam.register({ id, label: role.label, group: role.group, persona: role.persona, origin: ORIGIN });
+      disposers.push(dispose);
+    }
+    return async () => {
+      for (const dispose of disposers) dispose();
+    };
+  }
+  const settings = ctx.get("settings");
+  if (settings?.mutate === void 0 || settings.describe === void 0) return async () => {
+  };
+  const added = {};
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const descriptor = settings.describe().find((row) => row.ns === ORCHESTRATION_NS);
+    const roles = asRoleMap(descriptor?.value?.roles);
+    const missing = JARVIS_ROLE_IDS.filter((id) => roles[id] === void 0);
+    if (missing.length === 0) return makeRemover(settings, added);
+    const ops = [];
+    for (const id of missing) {
+      const role = JARVIS_ROLES[id];
+      const entry = { label: role.label, persona: role.persona, group: role.group, spawnable: true, origin: ORIGIN };
+      added[id] = entry;
+      ops.push({ op: "set", path: ["roles", id], value: entry });
+    }
+    try {
+      await settings.mutate(ORCHESTRATION_NS, ops, descriptor?.revision);
+      return makeRemover(settings, added);
+    } catch (error) {
+      if (attempt === 2) {
+        ctx.logger?.warn(`enpoi-jarvis: could not register roles: ${error instanceof Error ? error.message : String(error)}`);
+        return async () => {
+        };
+      }
+    }
+  }
+  return async () => {
+  };
+}
+function makeRemover(settings, added) {
+  return async () => {
+    if (Object.keys(added).length === 0 || settings.mutate === void 0 || settings.describe === void 0) return;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const descriptor = settings.describe().find((row) => row.ns === ORCHESTRATION_NS);
+      const roles = asRoleMap(descriptor?.value?.roles);
+      const remove = Object.keys(added).filter((id) => roles[id]?.origin === ORIGIN);
+      if (remove.length === 0) return;
+      try {
+        await settings.mutate(ORCHESTRATION_NS, remove.map((id) => ({ op: "unset", path: ["roles", id] })), descriptor?.revision);
+        return;
+      } catch {
+      }
+    }
+  };
+}
+
+// src/session-executor.ts
+import { randomUUID as randomUUID3 } from "node:crypto";
+var JOB_MARKER = /^\[JARVIS-JOB ([A-Za-z0-9][A-Za-z0-9._:-]{0,127}) ([0-9]{1,16})\]\n?/u;
+function textOf(content) {
+  return content.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text ?? "").join("\n");
+}
+var SessionExecutor = class {
+  constructor(ctx, options) {
+    this.ctx = ctx;
+    this.options = options;
+  }
+  ctx;
+  options;
+  hooks;
+  orchestratorId;
+  currentJob;
+  jobBySession = /* @__PURE__ */ new Map();
+  disposers = [];
+  textByJob = /* @__PURE__ */ new Map();
+  activeSubagents = 0;
+  turn = 0;
+  /** Attach the core hooks after both objects exist. */
+  bind(hooks) {
+    this.hooks = hooks;
+    this.listen();
+  }
+  get controller() {
+    const controller = this.ctx.get("sessionController");
+    if (controller === void 0) throw new Error("the session controller is unavailable");
+    return controller;
+  }
+  listen() {
+    const on = this.ctx.on.bind(this.ctx);
+    const sessionEvent = on("session/event", (session, event) => {
+      this.onSessionEvent(session.id, event);
+    });
+    if (sessionEvent !== void 0) this.disposers.push(sessionEvent);
+    const subagentStart = on("subagent/start", (info) => {
+      if (info.parentSessionId !== this.orchestratorId || this.currentJob === void 0) return;
+      this.activeSubagents += 1;
+      this.jobBySession.set(info.id, this.currentJob);
+      if (this.hooks !== void 0) {
+        this.hooks.event({
+          type: "job.activity",
+          jobId: this.currentJob.jobId,
+          fence: this.currentJob.fence,
+          kind: "subagent",
+          label: info.label ?? info.role ?? "sub-agent",
+          sessionId: info.id
+        });
+      }
+    });
+    if (subagentStart !== void 0) this.disposers.push(subagentStart);
+    const subagentEnd = on("subagent/end", (info) => {
+      if (info.parentSessionId !== this.orchestratorId) return;
+      this.activeSubagents = Math.max(0, this.activeSubagents - 1);
+      this.jobBySession.delete(info.id);
+    });
+    if (subagentEnd !== void 0) this.disposers.push(subagentEnd);
+    const approval = on("approval/request", (request, next) => this.onApproval(request, next));
+    if (approval !== void 0) this.disposers.push(approval);
+    const question = on("user-questions/request", (request, next) => this.onQuestion(request, next));
+    if (question !== void 0) this.disposers.push(question);
+  }
+  async start(job) {
+    const state = this.options.stateOf(job.jobId);
+    if (state === void 0 || state.state === "cancelled" || state.state === "done" || state.state === "failed" || state.state === "budget" || state.state === "interrupted") return;
+    const sessionId = await this.ensureOrchestrator();
+    await this.applyRoute(sessionId);
+    const text2 = [
+      `[JARVIS-JOB ${job.jobId} ${String(job.fence)}]`,
+      ...job.context === void 0 || job.context.length === 0 ? [] : [`Hub context: ${job.context}`],
+      job.goal
+    ].join("\n");
+    await this.controller.prompt({
+      requestId: `jarvis-${job.jobId}-${String(job.fence)}-${randomUUID3()}`,
+      sessionId,
+      mode: "queue",
+      content: [{ type: "text", text: text2 }]
+    }, AbortSignal.timeout(3e4));
+    this.options.log?.(`[enpoi-jarvis] queued job ${job.jobId} fence ${String(job.fence)}`);
+  }
+  async steer(job, text2) {
+    const sessionId = await this.ensureOrchestrator();
+    try {
+      await this.controller.prompt({
+        requestId: `jarvis-steer-${job.jobId}-${randomUUID3()}`,
+        sessionId,
+        mode: "steer",
+        content: [{ type: "text", text: text2 }]
+      }, AbortSignal.timeout(15e3));
+    } catch (error) {
+      throw new Error(`steering was refused: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  async cancel(job, reason) {
+    const sessionId = this.orchestratorId;
+    if (sessionId === void 0) return;
+    if (this.currentJob?.jobId !== job.jobId && job.state !== "running") return;
+    this.options.log?.(`[enpoi-jarvis] cancelling job ${job.jobId}: ${reason}`);
+    try {
+      this.controller.cancel({ sessionId, intent: "stop-all" });
+    } catch (error) {
+      this.options.log?.(`[enpoi-jarvis] cancel failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  /** The job a tracked Jarvis session is working on, for per-call MCP headers. */
+  jobForSession(sessionId) {
+    if (sessionId === void 0) return void 0;
+    if (sessionId === this.orchestratorId) return this.currentJob;
+    return this.jobBySession.get(sessionId);
+  }
+  status() {
+    const sessionId = this.orchestratorId;
+    if (sessionId === void 0) return { sessionId: null, state: "missing", activeSubagents: this.activeSubagents };
+    let state = this.currentJob === void 0 ? "idle" : "running";
+    try {
+      const execution = this.controller.executionState?.({ sessionId });
+      if (execution !== void 0) {
+        const latch = execution.latch;
+        if (latch === "running") state = "running";
+        else if (latch === "waiting_approval") state = "waiting_approval";
+        else if (latch === "waiting_subagents") state = "waiting_subagents";
+        else if (latch === "idle") state = this.currentJob === void 0 ? "idle" : state;
+      }
+    } catch {
+    }
+    return { sessionId, state, activeSubagents: this.activeSubagents };
+  }
+  async dispose() {
+    for (const dispose of this.disposers.splice(0)) {
+      try {
+        dispose();
+      } catch {
+      }
+    }
+  }
+  async ensureOrchestrator() {
+    if (this.orchestratorId !== void 0) return this.orchestratorId;
+    const agents = this.ctx.get("agents");
+    const remembered = this.options.stateOf("")?.orchestratorSessionId;
+    void remembered;
+    if (this.options.cwd.length === 0) throw new Error("the Jarvis workspace path is empty");
+    const created = await this.controller.create({ cwd: this.options.cwd, agentPreset: this.options.presetId });
+    this.orchestratorId = created.sessionId;
+    if (agents?.get !== void 0 && agents.get(created.sessionId) === void 0) {
+      this.options.log?.("[enpoi-jarvis] orchestrator session was created but is not live yet");
+    }
+    return created.sessionId;
+  }
+  async applyRoute(sessionId) {
+    const route = this.options.route();
+    if (route === null || this.controller.selectModel === void 0) return;
+    const slash = route.indexOf("/");
+    if (slash <= 0 || slash === route.length - 1) return;
+    const provider = route.slice(0, slash);
+    const model = route.slice(slash + 1);
+    try {
+      await this.controller.selectModel({ sessionId, provider, model, persistDefault: false });
+    } catch (error) {
+      this.options.log?.(`[enpoi-jarvis] orchestrator route "${route}" was refused: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  /** Route one session event to the job it belongs to. */
+  onSessionEvent(sessionId, event) {
+    const hooks = this.hooks;
+    if (hooks === void 0) return;
+    if (sessionId === this.orchestratorId) {
+      if (event.type === "turn/start") {
+        this.turn += 1;
+        return;
+      }
+      if (event.type === "user/message") {
+        const text2 = textOf(event.data.content);
+        const match = JOB_MARKER.exec(text2);
+        if (match === null) return;
+        const jobId = match[1] ?? "";
+        const fence = Number(match[2]);
+        const job2 = this.options.stateOf(jobId);
+        if (job2 === void 0 || job2.fence !== fence) return;
+        if (job2.state === "cancelled" || job2.state === "done" || job2.state === "failed" || job2.state === "budget" || job2.state === "interrupted") {
+          try {
+            this.controller.cancel({ sessionId, intent: "stop-all" });
+          } catch {
+          }
+          return;
+        }
+        this.currentJob = job2;
+        this.jobBySession.set(sessionId, job2);
+        this.textByJob.set(jobId, "");
+        hooks.started(jobId, sessionId);
+        return;
+      }
+    }
+    const job = this.jobBySession.get(sessionId);
+    if (job === void 0) return;
+    switch (event.type) {
+      case "tool/call": {
+        hooks.event({ type: "job.activity", jobId: job.jobId, fence: job.fence, kind: "tool", label: event.data.name, sessionId });
+        this.noteToolCall(job.jobId);
+        return;
+      }
+      case "assistant/message": {
+        const text2 = textOf(event.data.message.content);
+        if (text2.length > 0) this.textByJob.set(job.jobId, text2);
+        const usage = event.data.usage;
+        if (usage !== void 0) {
+          const tokens = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
+          hooks.usage(job.jobId, tokens);
+        }
+        hooks.event({ type: "job.activity", jobId: job.jobId, fence: job.fence, kind: "model", label: "model response", sessionId });
+        return;
+      }
+      case "turn/end": {
+        if (sessionId !== this.orchestratorId || this.currentJob?.jobId !== job.jobId) return;
+        const kind = event.data.reason.kind;
+        const status = kind === "completed" ? "done" : kind === "aborted" ? "cancelled" : kind === "interrupted" ? "interrupted" : "failed";
+        const text2 = this.textByJob.get(job.jobId) ?? "";
+        const summary = summarize(text2, status);
+        const details = text2.length > 0 ? text2 : void 0;
+        this.currentJob = void 0;
+        this.jobBySession.delete(sessionId);
+        this.textByJob.delete(job.jobId);
+        hooks.turnEnd(job.jobId, status, summary, details);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+  noteToolCall(jobId) {
+    this.hooks?.toolCall(jobId);
+  }
+  async onApproval(request, next) {
+    const sessionId = request.agent?.session.id ?? request.origin?.sessionId;
+    const job = sessionId === void 0 ? void 0 : this.jobBySession.get(sessionId);
+    const hooks = this.hooks;
+    if (job === void 0 || hooks === void 0) return next();
+    const pending = hooks.ask(
+      job.jobId,
+      "approval",
+      request.reason ?? `Allow ${request.toolName}?`,
+      [{ id: "allow-once", label: "Allow once" }, { id: "deny", label: "Deny" }],
+      request.toolName,
+      request.reason
+    );
+    const local = next().then((value) => ({ value, by: "local" }), () => void 0);
+    const hub = pending.answer.then((value) => ({ value, by: "hub" }));
+    const first = await Promise.race([local, hub]);
+    if (first !== void 0 && first.by === "local" && first.value !== "unavailable" && first.value !== "cancelled") {
+      if (first.value === "allowed-once" || first.value === "allowed-always" || first.value === "allowed-always-broad") {
+        this.localAnswer(pending.askId, "allow-once");
+        return "allowed-once";
+      }
+      this.localAnswer(pending.askId, "deny");
+      return "rejected";
+    }
+    const answer2 = await pending.answer;
+    return answer2 === "allow-once" ? "allowed-once" : "rejected";
+  }
+  async onQuestion(request, next) {
+    const sessionId = request.agent?.session.id ?? request.origin?.sessionId;
+    const job = sessionId === void 0 ? void 0 : this.jobBySession.get(sessionId);
+    const hooks = this.hooks;
+    if (job === void 0 || hooks === void 0) return next();
+    const text2 = request.questions.map((question) => question.detail === void 0 ? question.question : `${question.question}
+${question.detail}`).join("\n\n");
+    const options = request.questions.flatMap((question) => (question.options ?? []).map((option) => ({ id: `${question.id}:${option.label}`, label: option.label })));
+    const pending = hooks.ask(job.jobId, "question", text2, options.length === 0 ? void 0 : options);
+    const local = next().then((value) => ({ value, by: "local" }), () => void 0);
+    const hub = pending.answer.then((value) => ({ value, by: "hub" }));
+    const first = await Promise.race([local, hub]);
+    if (first !== void 0 && first.by === "local" && first.value !== void 0 && first.value.answers.length > 0) {
+      this.localAnswer(pending.askId, first.value);
+      return first.value;
+    }
+    const answer2 = await pending.answer;
+    if (answer2 !== void 0 && typeof answer2 !== "string") {
+      return { answers: answer2.answers.map((item) => ({ id: item.id, selected: [...item.selected], ...item.custom === void 0 ? {} : { custom: item.custom } })) };
+    }
+    return { answers: [] };
+  }
+  localAnswer(askId, value) {
+    this.hooks?.localAnswer(askId, value);
+  }
+};
+function summarize(text2, status) {
+  const trimmed = text2.trim();
+  if (trimmed.length === 0) return status === "done" ? "Job finished." : `Job ended: ${status}.`;
+  const first = trimmed.split(/\n{2,}/u)[0] ?? trimmed;
+  return first.length <= 800 ? first : `${first.slice(0, 797)}\u2026`;
+}
+
+// src/state.ts
+import { existsSync, mkdirSync as mkdirSync2, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname as dirname2 } from "node:path";
+var MAX_REQUESTS = 1e3;
+var REQUEST_TTL_MS = 24 * 60 * 60 * 1e3;
+function empty() {
+  return { version: 1, seq: 0, ackedSeq: 0, jobs: {}, requests: {} };
+}
+var StateStore = class {
+  /**
+   * @param file - JSON state path.
+   * @param now - clock (tests).
+   */
+  constructor(file, now = Date.now) {
+    this.file = file;
+    this.now = now;
+    this.state = this.load();
+  }
+  file;
+  now;
+  state;
+  writing = Promise.resolve();
+  load() {
+    if (!existsSync(this.file)) return empty();
+    try {
+      const parsed = JSON.parse(readFileSync(this.file, "utf8"));
+      if (parsed.version !== 1 || typeof parsed.seq !== "number" || typeof parsed.jobs !== "object" || parsed.jobs === null) return empty();
+      return { ...empty(), ...parsed, jobs: { ...parsed.jobs }, requests: { ...parsed.requests ?? {} } };
+    } catch {
+      return empty();
+    }
+  }
+  /** Current in-memory snapshot (mutations go through the methods below). */
+  get value() {
+    return this.state;
+  }
+  /** Load the file again (used before restart reconciliation in tests). */
+  reload() {
+    this.state = this.load();
+  }
+  /** Persist immediately and wait for the bytes to land. */
+  async save() {
+    const bytes = `${JSON.stringify(this.state)}
+`;
+    const write = async () => {
+      mkdirSync2(dirname2(this.file), { recursive: true });
+      const tmp = `${this.file}.tmp`;
+      writeFileSync(tmp, bytes, { mode: 384 });
+      renameSync(tmp, this.file);
+    };
+    this.writing = this.writing.then(write, write);
+    await this.writing;
+  }
+  /** Raise the event sequence and return the new value. */
+  nextSeq() {
+    this.state.seq += 1;
+    return this.state.seq;
+  }
+  /** Record the hub acknowledgement; the core drops events <= this seq. */
+  ack(seq) {
+    this.state.ackedSeq = Math.max(this.state.ackedSeq, seq);
+  }
+  /** Insert or replace one job record. */
+  putJob(job) {
+    this.state.jobs[job.jobId] = job;
+  }
+  /** Read one job record. */
+  job(jobId) {
+    return this.state.jobs[jobId];
+  }
+  /** Every job record in insertion order. */
+  jobs() {
+    return Object.values(this.state.jobs);
+  }
+  /** Drop terminal jobs older than the retention window, keeping the ledger bounded. */
+  prune(terminalRetentionMs = 7 * 24 * 60 * 60 * 1e3) {
+    const cutoff = this.now() - terminalRetentionMs;
+    for (const job of Object.values(this.state.jobs)) {
+      if (job.state === "done" || job.state === "failed" || job.state === "cancelled" || job.state === "budget" || job.state === "interrupted") {
+        if ((job.startedAt ?? job.acceptedAt) < cutoff) delete this.state.jobs[job.jobId];
+      }
+    }
+  }
+  /** Remember one request's response, pruning expired and overflow rows. */
+  rememberRequest(requestId, hash, response) {
+    const cutoff = this.now() - REQUEST_TTL_MS;
+    for (const [id, row] of Object.entries(this.state.requests)) {
+      if (row.at < cutoff) delete this.state.requests[id];
+    }
+    const ids = Object.keys(this.state.requests);
+    if (!(requestId in this.state.requests) && ids.length >= MAX_REQUESTS) {
+      ids.sort((a, b) => (this.state.requests[a]?.at ?? 0) - (this.state.requests[b]?.at ?? 0));
+      for (const id of ids.slice(0, ids.length - MAX_REQUESTS + 1)) delete this.state.requests[id];
+    }
+    this.state.requests[requestId] = { hash, at: this.now(), response };
+  }
+  /** Read a previous response for replay. */
+  remembered(requestId) {
+    return this.state.requests[requestId];
+  }
+  /** Record the last plugin error for status. */
+  setLastError(message) {
+    if (message === void 0) delete this.state.lastError;
+    else this.state.lastError = message;
+  }
+};
+
+// src/index.ts
+var name = "enpoi-jarvis";
+var inject = ["sessionController", "agents"];
+var PRESET_ID = "jarvis";
+var WORKSPACE_TITLE = "Jarvis";
+var ORCHESTRATION_NS2 = "enpoi-orchestration";
+var Config = Schema.object({
+  enabled: Schema.boolean().default(true).description("Master switch for the Jarvis worker plugin."),
+  workdir: Schema.string().default("~/jarvis-work").description("Jarvis workspace directory; created on enable."),
+  hub: Schema.object({
+    url: Schema.string().default("http://127.0.0.1:7700").description("Jarvis hub base URL (loopback only)."),
+    credential: Schema.string().default("").description("Credential reference holding the hub bearer. Never the token itself."),
+    mcpUrl: Schema.string().default("").description("Hub MCP endpoint; empty derives <hub.url>/mcp.")
+  }).description("Jarvis hub connection."),
+  listen: Schema.object({
+    port: Schema.natural().min(0).max(65535).default(3291).description("Loopback protocol port.")
+  }).description("Hub-facing protocol endpoint."),
+  browser: Schema.object({
+    url: Schema.string().default("http://127.0.0.1:17746/mcp").description("Browser gateway MCP endpoint.")
+  }).description("Browser gateway mount."),
+  orchestrator: Schema.object({
+    route: Schema.string().default("opencode-go/deepseek-v4.1-flash").description('Orchestrator route, or "default" to follow the harness.')
+  }).description("Orchestrator model route (D4)."),
+  subagents: Schema.object({
+    route: Schema.string().default("inherit").description('Sub-agent route, or "inherit".'),
+    roles: Schema.dict(Schema.string()).default({}).description("Per-role sub-agent route overrides.")
+  }).description("Sub-agent routing (D4)."),
+  hubRouteOverride: Schema.boolean().default(true).description("Allow a hub-requested per-job route within allowedRoutes."),
+  allowedRoutes: Schema.array(Schema.string()).default([]).description("Routes the hub may request; empty means every harness-visible route."),
+  prompt: Schema.string().default(DEFAULT_JARVIS_PROMPT).description("Jarvis preset prompt. Reset it by restoring this shipped text."),
+  visibility: Schema.object({
+    hideSessions: Schema.boolean().default(false).description("Hide Jarvis sessions from the workspace lists (D7).")
+  }).description("Visibility of Jarvis sessions."),
+  debug: Schema.boolean().default(true).description("Forward tool/sub-agent activity labels to the hub (D8)."),
+  memory: Schema.object({
+    searchOtherStores: Schema.boolean().default(false).description("Reserved: let Jarvis search other memory stores read-only (D9)."),
+    keepOnRemove: Schema.boolean().default(true).description("Keep the Jarvis memory store when the plugin is removed.")
+  }).description("Jarvis memory store."),
+  limits: Schema.object({
+    defaultTokens: Schema.natural().default(0),
+    defaultWallMs: Schema.natural().default(0),
+    defaultToolCalls: Schema.natural().default(0),
+    maxTokens: Schema.natural().default(0),
+    maxWallMs: Schema.natural().default(0),
+    maxToolCalls: Schema.natural().default(0),
+    maxConcurrentSubagents: Schema.natural().min(1).max(64).default(4)
+  }).description("Per-job budgets; 0 means unlimited."),
+  asks: Schema.object({
+    timeoutMs: Schema.natural().min(1e3).default(18e5).description("Approval/question deadline, then deny/no answer.")
+  }).description("Forwarded ask deadline.")
+});
+function expandHome(path) {
+  if (path === "~") return homedir();
+  if (path.startsWith("~/")) return join2(homedir(), path.slice(2));
+  return path;
+}
+function dshHome() {
+  return process.env.DSH_HOME ?? join2(homedir(), ".dsh");
+}
+function presetPlugins(config) {
+  const hubUrl = config.hub.mcpUrl.trim() !== "" ? config.hub.mcpUrl.trim() : `${config.hub.url.replace(/\/+$/u, "")}/mcp`;
+  return [
+    { id: "persona", name: "@deepseek-ai/dsh-persona", config: { prefix: config.prompt } },
+    { id: "agent-instructions", name: "@deepseek-ai/dsh-agent-instructions", config: { maxBytes: 65536 } },
+    { id: "time-context", name: "@deepseek-ai/dsh-time-context" },
+    { id: "tool-fs", name: "@deepseek-ai/dsh-tool-fs", config: { applyPatch: false } },
+    { id: "tool-fs-search", name: "@deepseek-ai/dsh-tool-fs-search", config: { sampleOverCapGlobResults: false } },
+    { id: "tool-bash", name: "@deepseek-ai/dsh-tool-bash" },
+    { id: "tool-web", name: "@deepseek-ai/dsh-tool-web", config: { fetch: true, searchTimeoutMs: 6e4 } },
+    { id: "tool-schedule", name: "@deepseek-ai/dsh-tool-schedule" },
+    { id: "tool-ask-user", name: "@deepseek-ai/dsh-tool-ask-user" },
+    { id: "tool-todo", name: "@deepseek-ai/dsh-tool-todo", config: { allowParallelInProgress: true } },
+    {
+      id: "delegation",
+      name: "cordis:group",
+      group: true,
+      isolate: { workflowEngine: true },
+      config: [
+        { id: "tool-subagent-control", name: "@deepseek-ai/dsh-tool-subagent-control", config: { interrupt: false } },
+        { id: "tool-subagent", name: "@deepseek-ai/dsh-tool-subagent", config: { provider: "spawn", toolName: "subagent", modelSelection: true, modelDiscovery: true } }
+      ]
+    },
+    {
+      id: "compaction",
+      name: "cordis:group",
+      group: true,
+      isolate: { compaction: true, toolResultPruner: true },
+      config: [
+        { id: "compaction-basic", name: "@deepseek-ai/dsh-compaction-basic" },
+        { id: "command-compact", name: "@deepseek-ai/dsh-command-compact" },
+        { id: "tool-result-pruner", name: "@deepseek-ai/dsh-compaction-tool-result-pruner", config: { thresholdChars: 8192, headChars: 4096, tailChars: 1024 } }
+      ]
+    },
+    {
+      id: "jarvis-hub-mcp",
+      name: "@deepseek-ai/dsh-mcp-client",
+      config: {
+        transport: "streamable-http",
+        serverName: "jarvis-hub",
+        url: hubUrl,
+        headers: {},
+        lazyConnect: false,
+        requireDynamicHeaders: true,
+        failOnStartupError: false,
+        includeInstructions: false,
+        toolCallTimeoutMs: 3e4,
+        startupTimeoutMs: 5e3
+      }
+    },
+    {
+      id: "browser-gateway-mcp",
+      name: "@deepseek-ai/dsh-mcp-client",
+      config: {
+        transport: "streamable-http",
+        serverName: "browser",
+        url: config.browser.url,
+        headers: {},
+        lazyConnect: true,
+        failOnStartupError: false,
+        includeInstructions: false,
+        toolCallTimeoutMs: 3e4,
+        startupTimeoutMs: 5e3
+      }
+    }
+  ];
+}
+async function apply(ctx, config) {
+  if (!config.enabled) return;
+  const workdir = expandHome(config.workdir);
+  mkdirSync3(workdir, { recursive: true });
+  const registry = ctx.get("workspaceRegistry");
+  let workspaceId;
+  try {
+    const existed = registry?.list?.().some((workspace2) => workspace2.path === workdir) === true;
+    const workspace = await registry?.create?.(workdir, WORKSPACE_TITLE);
+    if (workspace !== void 0 && !existed) workspaceId = String(workspace.id);
+  } catch (error) {
+    ctx.logger?.warn(`enpoi-jarvis: workspace registration failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const stateFile = join2(dshHome(), "jarvis", "state.json");
+  const state = new StateStore(stateFile);
+  const memory = new JarvisMemory(JarvisMemory.defaultPath(dshHome()));
+  const settings = () => ({
+    defaultTokens: config.limits.defaultTokens,
+    defaultWallMs: config.limits.defaultWallMs,
+    defaultToolCalls: config.limits.defaultToolCalls,
+    maxTokens: config.limits.maxTokens,
+    maxWallMs: config.limits.maxWallMs,
+    maxToolCalls: config.limits.maxToolCalls,
+    askTimeoutMs: config.asks.timeoutMs,
+    debug: config.debug,
+    orchestratorRoute: config.orchestrator.route === "default" ? null : config.orchestrator.route,
+    subagentsRoute: config.subagents.route
+  });
+  let core;
+  const executor = new SessionExecutor(ctx, {
+    cwd: workdir,
+    presetId: PRESET_ID,
+    route: () => settings().orchestratorRoute,
+    stateOf: (jobId) => state.job(jobId),
+    log: (message) => {
+      ctx.logger?.info(message);
+    }
+  });
+  core = new WorkerCore({
+    state,
+    memory,
+    executor,
+    pluginVersion: "0.1.0",
+    settings
+  });
+  executor.bind(core.hooks);
+  await core.start();
+  const presets = ctx.get("agentPresets");
+  let disposePreset;
+  try {
+    disposePreset = await presets?.register?.({
+      id: PRESET_ID,
+      name: "Jarvis",
+      description: "The operator\u2019s personal assistant: hub tools, browser, errands and organization.",
+      order: 90,
+      plugins: presetPlugins(config)
+    });
+  } catch (error) {
+    ctx.logger?.warn(`enpoi-jarvis: preset registration failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const disposeRoles = await registerJarvisRoles(ctx);
+  const provide = ctx.provide.bind(ctx);
+  if (ctx.get("mcpHeaderProvider") === void 0) {
+    provide("mcpHeaderProvider", {
+      headersFor: async (sessionId, serverId) => {
+        if (serverId !== "jarvis-hub") return void 0;
+        const job = executor.jobForSession(sessionId);
+        const bearer = await resolveBearer(ctx, config);
+        return {
+          ...job === void 0 ? {} : { "X-Jarvis-Job-ID": job.jobId, "X-Jarvis-Job-Fence": String(job.fence) },
+          ...bearer === void 0 ? {} : { authorization: `Bearer ${bearer}` }
+        };
+      }
+    });
+  } else {
+    ctx.logger?.warn("enpoi-jarvis: another plugin already provides mcpHeaderProvider; hub tools use its headers");
+  }
+  const endpoint = new ProtocolEndpoint({
+    port: config.listen.port,
+    core,
+    bearer: () => resolveBearer(ctx, config),
+    log: (message) => {
+      ctx.logger?.info(message);
+    }
+  });
+  let actualPort;
+  try {
+    actualPort = await endpoint.listen();
+  } catch (error) {
+    ctx.logger?.error(`enpoi-jarvis: protocol endpoint failed to bind port ${String(config.listen.port)}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  applyOptionalSeams(ctx, config, workdir);
+  ctx.effect(() => () => {
+    void (async () => {
+      await endpoint.close();
+      await core?.shutdown();
+      await executor.dispose();
+      await disposeRoles();
+      await disposePreset?.();
+      if (workspaceId !== void 0 && registry?.delete !== void 0) {
+        try {
+          await registry.delete(workspaceId);
+        } catch {
+        }
+      }
+      memory.close();
+      if (!config.memory.keepOnRemove) {
+        try {
+          rmSync(JarvisMemory.defaultPath(dshHome()), { force: true });
+        } catch {
+        }
+      }
+    })();
+  }, "enpoi-jarvis.dispose");
+  ctx.logger?.info(`[enpoi-jarvis] enabled on ${workdir}${actualPort === void 0 ? "" : `; protocol on 127.0.0.1:${String(actualPort)}`}`);
+}
+function applyOptionalSeams(ctx, config, workdir) {
+  const seam = ctx.get("jarvisWorkerSeams");
+  try {
+    seam?.hideWorkspaceSessions?.(workdir, config.visibility.hideSessions);
+    seam?.setSubagentLimit?.(config.limits.maxConcurrentSubagents);
+    seam?.setContextEngine?.(workdir, "v2");
+  } catch (error) {
+    ctx.logger?.warn(`enpoi-jarvis: an optional harness seam refused settings: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+async function resolveBearer(ctx, config) {
+  const ref = config.hub.credential.trim();
+  if (ref !== "") {
+    const credentials = ctx.get("credentials");
+    try {
+      const resolved = await credentials?.resolve?.(ref);
+      if (resolved?.value !== void 0 && resolved.value !== "") return resolved.value;
+    } catch {
+    }
+  }
+  const env = process.env.DSH_JARVIS_HUB_BEARER;
+  return env === void 0 || env === "" ? void 0 : env;
+}
+function isInstalled(home = dshHome()) {
+  return existsSync2(join2(home, "jarvis"));
+}
+var ORCHESTRATION_NAMESPACE = ORCHESTRATION_NS2;
+export {
+  Config,
+  ORCHESTRATION_NAMESPACE,
+  apply,
+  inject,
+  isInstalled,
+  name
+};

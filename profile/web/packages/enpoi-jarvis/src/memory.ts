@@ -1,0 +1,196 @@
+/**
+ * Jarvis workspace memory store.
+ *
+ * A separate SQLite database from the coding memory, owned by this plugin.
+ * The hub mutates it through protocol v1 (`memory.add/confirm/rescind`); the
+ * trust label for hub-originated facts is `jarvis-hub`. Rescinded facts are
+ * never returned by {@link JarvisMemory.search}.
+ */
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+export type MemoryState = 'tentative' | 'committed' | 'rescinded'
+export const HUB_TRUST = 'jarvis-hub'
+
+export interface MemoryFact {
+  readonly id: string
+  readonly fact: string
+  readonly category: string
+  readonly tags: string
+  readonly state: MemoryState
+  readonly trust: string
+  readonly origin: string
+  readonly createdAt: number
+  readonly committedAt: number | null
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS facts (
+  id TEXT PRIMARY KEY,
+  fact TEXT NOT NULL,
+  category TEXT NOT NULL,
+  tags TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL CHECK (state IN ('tentative','committed','rescinded')),
+  trust TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  committed_at INTEGER,
+  rescinced_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_facts_state ON facts(state);
+CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(fact, content='facts', content_rowid='rowid');
+CREATE TRIGGER IF NOT EXISTS facts_ai AFTER INSERT ON facts BEGIN
+  INSERT INTO facts_fts(rowid, fact) VALUES (new.rowid, new.fact);
+END;
+CREATE TRIGGER IF NOT EXISTS facts_ad AFTER DELETE ON facts BEGIN
+  INSERT INTO facts_fts(facts_fts, rowid, fact) VALUES ('delete', old.rowid, old.fact);
+END;
+CREATE TRIGGER IF NOT EXISTS facts_au AFTER UPDATE ON facts BEGIN
+  INSERT INTO facts_fts(facts_fts, rowid, fact) VALUES ('delete', old.rowid, old.fact);
+  INSERT INTO facts_fts(rowid, fact) VALUES (new.rowid, new.fact);
+END;
+`
+
+function normalizeCategory(value: string | undefined): string {
+  const category = (value ?? 'PROJECT').trim().toUpperCase()
+  return /^[A-Z][A-Z0-9_]{0,31}$/u.test(category) ? category : 'PROJECT'
+}
+
+/** One plugin-owned Jarvis memory database. */
+export class JarvisMemory {
+  private readonly db: DatabaseSync | undefined
+  private readonly ownsDb: boolean
+
+  /**
+   * @param file - database file path; a missing directory is created.
+   * @param db - optional pre-opened handle (tests).
+   */
+  constructor(file: string, db?: DatabaseSync) {
+    if (db === undefined) {
+      mkdirSync(dirname(file), { recursive: true })
+      this.db = new DatabaseSync(file)
+      this.ownsDb = true
+      this.db.exec('PRAGMA journal_mode=WAL;')
+      this.db.exec('PRAGMA busy_timeout=5000;')
+    } else {
+      this.db = db
+      this.ownsDb = false
+    }
+    this.db.exec(SCHEMA)
+  }
+
+  /** Default path beside the active harness home, separate from coding memory. */
+  static defaultPath(home: string): string {
+    return process.env.DSH_JARVIS_MEMORY_DB ?? join(home, 'jarvis', 'memory.db')
+  }
+
+  private get handle(): DatabaseSync {
+    if (this.db === undefined) throw new Error('memory database is closed')
+    return this.db
+  }
+
+  private row(id: string): MemoryFact | undefined {
+    const row = this.handle.prepare('SELECT * FROM facts WHERE id = ?').get(id) as Record<string, unknown> | undefined
+    return row === undefined ? undefined : toFact(row)
+  }
+
+  /**
+   * Store one hub fact. Identical committed facts are deduplicated.
+   * @param input - fact text, category, tags and reason.
+   * @returns the durable fact.
+   */
+  add(input: { fact: string; category?: string; tags?: string; reason?: string }): { factId: string; duplicate: boolean } {
+    const fact = input.fact.trim()
+    if (fact.length === 0 || fact.length > 400) throw new Error('fact must be 1–400 characters')
+    const category = normalizeCategory(input.category)
+    const existing = this.handle.prepare(
+      `SELECT id FROM facts WHERE fact = ? AND category = ? AND state != 'rescinded' LIMIT 1`,
+    ).get(fact, category) as { id: string } | undefined
+    if (existing !== undefined) return { factId: existing.id, duplicate: true }
+    const base = `fact-${createHash('sha256').update(`${fact}::${category}`).digest('hex').slice(0, 12)}`
+    const id = this.row(base) === undefined ? base : `${base}-${randomUUID().slice(0, 8)}`
+    const now = Date.now()
+    this.handle.prepare(
+      `INSERT INTO facts (id, fact, category, tags, state, trust, origin, created_at, committed_at)
+       VALUES (?, ?, ?, ?, 'committed', ?, 'jarvis-hub', ?, ?)`,
+    ).run(id, fact, category, input.tags ?? '', HUB_TRUST, now, now)
+    return { factId: id, duplicate: false }
+  }
+
+  /**
+   * Commit a tentative fact; a committed fact is unchanged and an unknown or
+   * rescinded id is refused.
+   * @param factId - fact identity.
+   * @param reason - optional audit reason.
+   * @returns whether the fact is now committed.
+   */
+  confirm(factId: string, reason?: string): boolean {
+    const current = this.row(factId)
+    if (current === undefined || current.state === 'rescinded') return false
+    if (current.state === 'tentative') {
+      this.handle.prepare(`UPDATE facts SET state = 'committed', committed_at = ? WHERE id = ?`).run(Date.now(), factId)
+    }
+    void reason
+    return true
+  }
+
+  /**
+   * Tombstone one fact. Repeated rescinds are idempotent; an unknown id is refused.
+   * @param factId - fact identity.
+   * @param reason - optional audit reason.
+   * @returns whether the fact exists.
+   */
+  rescind(factId: string, reason?: string): boolean {
+    const current = this.row(factId)
+    if (current === undefined) return false
+    this.handle.prepare(
+      `UPDATE facts SET state = 'rescinded', rescinced_reason = ? WHERE id = ?`,
+    ).run(reason ?? '', factId)
+    return true
+  }
+
+  /**
+   * Ranked search; rescinded facts never appear.
+   * @param query - full-text query.
+   * @param limit - maximum facts returned.
+   * @returns committed/tentative facts only.
+   */
+  search(query: string, limit = 10): MemoryFact[] {
+    const term = query.trim()
+    if (term.length === 0) return []
+    const rows = this.handle.prepare(
+      `SELECT f.* FROM facts_fts JOIN facts f ON f.rowid = facts_fts.rowid
+       WHERE facts_fts MATCH ? AND f.state != 'rescinded'
+       ORDER BY rank LIMIT ?`,
+    ).all(term, Math.max(1, Math.min(50, limit))) as Record<string, unknown>[]
+    return rows.map(toFact)
+  }
+
+  /** All non-rescinded facts, newest first (status/debug use). */
+  list(limit = 100): MemoryFact[] {
+    const rows = this.handle.prepare(
+      `SELECT * FROM facts WHERE state != 'rescinded' ORDER BY created_at DESC LIMIT ?`,
+    ).all(Math.max(1, Math.min(1000, limit))) as Record<string, unknown>[]
+    return rows.map(toFact)
+  }
+
+  /** Close the database; a test-supplied handle stays owned by its caller. */
+  close(): void {
+    if (this.ownsDb) this.db?.close()
+  }
+}
+
+function toFact(row: Record<string, unknown>): MemoryFact {
+  return {
+    id: String(row.id), fact: String(row.fact), category: String(row.category), tags: String(row.tags),
+    state: row.state as MemoryState, trust: String(row.trust), origin: String(row.origin),
+    createdAt: Number(row.created_at), committedAt: row.committed_at === null ? null : Number(row.committed_at),
+  }
+}
+
+/** Fresh opaque id for non-fact identities (asks, jobs). */
+export function newId(prefix: string): string {
+  return `${prefix}-${randomUUID()}`
+}
