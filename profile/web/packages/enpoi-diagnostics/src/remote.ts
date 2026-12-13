@@ -30,7 +30,14 @@ import {
 } from './api.js'
 import type { IncidentBus } from './capture.js'
 import type { IncidentStore } from './store.js'
-import { deriveContextRuns, type ContextRunEvent, type ContextRunView } from './context-runs.js'
+import {
+  applyContextRunEvent,
+  contextRunsFromState,
+  createContextRunsState,
+  type ContextRunEvent,
+  type ContextRunsState,
+  type ContextRunView,
+} from './context-runs.js'
 
 /** Cordis service key and Typert wire namespace. */
 export const DIAGNOSTICS_NAMESPACE = 'diagnostics'
@@ -124,6 +131,13 @@ export class DiagnosticsService extends TypertRemoteService {
   private static readonly RUNS_TTL_MS = 10_000
   /** Bound the cache so a host browsing many sessions does not retain them all. */
   private static readonly RUNS_CACHE_MAX = 16
+  /**
+   * Incremental per-session compaction index built from the live event stream.
+   * Once a session has been read once, panel/header polls fold new events
+   * instead of cloning the complete log (W59: a 79k-event session cloned ~50 MB
+   * per poll).
+   */
+  private readonly runsIndex = new Map<string, ContextRunsState>()
 
   /**
    * @param ctx - owning context (service registration is automatic).
@@ -135,6 +149,16 @@ export class DiagnosticsService extends TypertRemoteService {
     this.bus = options.bus
     this.degradeWindowMs = options.degradeWindowMs ?? 0
     this.now = options.now ?? Date.now
+    // Feed the incremental run index from the same live event stream the
+    // diagnostics capture uses. No index exists until a session is first read,
+    // so a mounted-late service never serves a partial history.
+    this.ctx.on('session/event', (session: { id?: unknown }, event: ContextRunEvent) => {
+      const id = String(session.id ?? '')
+      if (id === '') return
+      const state = this.runsIndex.get(id)
+      if (state === undefined) return
+      applyContextRunEvent(state, event)
+    })
   }
 
   /**
@@ -211,18 +235,45 @@ export class DiagnosticsService extends TypertRemoteService {
   @Remote('contextRuns')
   async contextRuns(request: ContextRunsRequest): Promise<ContextRunsValue> {
     const query = this.ctx.get('sessionQuery') as SessionLogSource | undefined
-    const read = query?.readSession
+    // `SessionQuery.readSession` is a prototype method that reads `this._corpus`;
+    // a detached reference throws. Bind to the service before awaiting (W59).
+    const read = query?.readSession === undefined ? undefined : query.readSession.bind(query)
     if (read === undefined) return { available: false, runs: [] }
+    const indexed = this.runsIndex.get(request.sessionId)
+    if (indexed !== undefined) {
+      this.catchUpRuns(request.sessionId, indexed)
+      const value: ContextRunsValue = { available: true, runs: contextRunsFromState(indexed) }
+      this.rememberRuns(request.sessionId, value)
+      return value
+    }
     const cached = this.runsCache.get(request.sessionId)
     if (cached !== undefined && Date.now() - cached.at < DiagnosticsService.RUNS_TTL_MS) {
       return cached.value
+    }
+    // A live session already holds the complete event log in memory. Seed the
+    // index from it directly: the first panel read must not decompress and
+    // clone the whole persisted log (13.7 s on a 79k-event session).
+    const live = this.liveSession(request.sessionId)
+    if (live !== undefined) {
+      const state = createContextRunsState()
+      for (let seq = 0; seq < live.seq; seq += 1) {
+        const event = live.eventAt(seq)
+        if (event !== undefined) applyContextRunEvent(state, event)
+      }
+      this.rememberRunsIndex(request.sessionId, state)
+      const value: ContextRunsValue = { available: true, runs: contextRunsFromState(state) }
+      this.rememberRuns(request.sessionId, value)
+      return value
     }
     const inflight = this.runsInflight.get(request.sessionId)
     if (inflight !== undefined) return inflight
     const fold = (async (): Promise<ContextRunsValue> => {
       try {
         const snapshot = await read(request.sessionId)
-        const value: ContextRunsValue = { available: true, runs: deriveContextRuns(snapshot.events) }
+        const state = createContextRunsState()
+        for (const event of snapshot.events) applyContextRunEvent(state, event)
+        this.rememberRunsIndex(request.sessionId, state)
+        const value: ContextRunsValue = { available: true, runs: contextRunsFromState(state) }
         this.rememberRuns(request.sessionId, value)
         return value
       } catch {
@@ -245,6 +296,48 @@ export class DiagnosticsService extends TypertRemoteService {
       const oldest = this.runsCache.keys().next().value
       if (oldest === undefined) break
       this.runsCache.delete(oldest)
+    }
+  }
+
+  /** Store one incremental index under the same small bound as the read cache. */
+  private rememberRunsIndex(sessionId: string, state: ContextRunsState): void {
+    this.runsIndex.delete(sessionId)
+    this.runsIndex.set(sessionId, state)
+    while (this.runsIndex.size > DiagnosticsService.RUNS_CACHE_MAX) {
+      const oldest = this.runsIndex.keys().next().value
+      if (oldest === undefined) break
+      this.runsIndex.delete(oldest)
+    }
+  }
+
+  /** Structural live-session lookup for the in-memory seed path. */
+  private liveSession(sessionId: string): {
+    seq: number
+    eventAt: (seq: number) => ContextRunEvent | undefined
+  } | undefined {
+    const sessions = this.ctx.get('sessions') as {
+      get?: (id: string) => {
+        seq: number
+        eventAt?: (seq: number) => ContextRunEvent | undefined
+      } | undefined
+    } | undefined
+    const live = sessions?.get?.(sessionId)
+    return live === undefined || live.eventAt === undefined
+      ? undefined
+      : { seq: live.seq, eventAt: live.eventAt.bind(live) }
+  }
+
+  /**
+   * Fold any events appended between the last indexed seq and the live tail.
+   * The read snapshot and the event subscription can race by a few events; the
+   * live session is authoritative and the catch-up is usually zero-length.
+   */
+  private catchUpRuns(sessionId: string, state: ContextRunsState): void {
+    const live = this.liveSession(sessionId)
+    if (live === undefined) return
+    for (let seq = state.seq + 1; seq < live.seq; seq += 1) {
+      const event = live.eventAt(seq)
+      if (event !== undefined) applyContextRunEvent(state, event)
     }
   }
 

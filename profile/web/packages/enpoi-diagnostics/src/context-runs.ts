@@ -76,64 +76,80 @@ interface OpenRun {
   compartments?: number
 }
 
+/** Incremental fold state for one session's context runs. */
+export interface ContextRunsState {
+  readonly byId: Map<string, OpenRun>
+  activeId?: string | undefined
+  /** Highest event seq folded into this state, for contiguous live updates. */
+  seq: number
+}
+
+/** Fresh incremental fold state. */
+export function createContextRunsState(): ContextRunsState {
+  return { byId: new Map(), seq: -1 }
+}
+
 /**
- * Fold a full session log into the context-run list, newest first. A run
- * without a usable identity or position is dropped; a manual `/compact`
- * transaction is kept (its card is command-owned but the run is still listed).
- * @param events - the complete durable event list (any order).
+ * Fold one session event into an incremental run state.
+ *
+ * The live diagnostics service calls this from `session/event`, so a panel
+ * poll after the first read never clones the whole log again. Events that are
+ * not compaction/compartment rows are ignored at the boundary.
+ * @param state - incremental state to mutate.
+ * @param event - one durable session event.
+ */
+export function applyContextRunEvent(state: ContextRunsState, event: ContextRunEvent): void {
+  if (event.seq <= state.seq) return
+  state.seq = event.seq
+  if (event.type === 'context/compartment') {
+    if (state.activeId !== undefined) {
+      const active = state.byId.get(state.activeId)
+      if (active !== undefined) active.compartments = (active.compartments ?? 0) + 1
+    }
+    return
+  }
+  if (event.type !== 'compaction/start' && event.type !== 'compaction/summary'
+    && event.type !== 'compaction/end' && event.type !== 'compaction/telemetry') return
+  if (!isRecord(event.data)) return
+  const id = text(event.data.compactionId)
+  if (id === undefined) return
+  let run = state.byId.get(id)
+  if (run === undefined) {
+    run = { id }
+    state.byId.set(id, run)
+  }
+  if (event.type === 'compaction/start') {
+    run.startSeq ??= event.seq
+    run.startTime ??= event.time
+    state.activeId = id
+  } else if (event.type === 'compaction/summary') {
+    run.summarySeq = event.seq
+    run.summaryTime = event.time
+    run.provider = text(event.data.provider)
+    run.model = text(event.data.model)
+  } else if (event.type === 'compaction/end') {
+    run.endSeq = event.seq
+    run.endTime = event.time
+    run.errored = text(event.data.error) !== undefined
+    if (state.activeId === id) state.activeId = undefined
+  } else if (event.data.phase !== 'after' || run.trigger === undefined) {
+    // Keep the transaction-time record; the lazy `after` phase carries only
+    // cache counters and must not overwrite the trigger/tokens/duration.
+    run.trigger = text(event.data.trigger) ?? run.trigger
+    run.durationMs = number(event.data.durationMs) ?? run.durationMs
+    run.tokensBefore = number(event.data.totalTokensBefore) ?? run.tokensBefore
+    run.tokensAfter = number(event.data.totalTokensAfter) ?? run.tokensAfter
+  }
+}
+
+/**
+ * Materialize the newest-first run list from an incremental state.
+ * @param state - folded run state.
  * @returns the runs, newest first.
  */
-export function deriveContextRuns(events: readonly ContextRunEvent[]): ContextRunView[] {
-  const byId = new Map<string, OpenRun>()
-  // Single pass: sort once, then count each compartment into the transaction
-  // that is open at its seq. The previous version re-scanned every event for
-  // every run (O(runs × events)) — catastrophic on a large session log.
-  const ordered = [...events].sort((left, right) => left.seq - right.seq)
-  let activeId: string | undefined
-  for (const event of ordered) {
-    if (event.type === 'context/compartment') {
-      if (activeId !== undefined) {
-        const active = byId.get(activeId)
-        if (active !== undefined) active.compartments = (active.compartments ?? 0) + 1
-      }
-      continue
-    }
-    if (event.type === 'compaction/start' || event.type === 'compaction/summary'
-      || event.type === 'compaction/end' || event.type === 'compaction/telemetry') {
-      if (!isRecord(event.data)) continue
-      const id = text(event.data.compactionId)
-      if (id === undefined) continue
-      let run = byId.get(id)
-      if (run === undefined) {
-        run = { id }
-        byId.set(id, run)
-      }
-      if (event.type === 'compaction/start') {
-        run.startSeq ??= event.seq
-        run.startTime ??= event.time
-        activeId = id
-      } else if (event.type === 'compaction/summary') {
-        run.summarySeq = event.seq
-        run.summaryTime = event.time
-        run.provider = text(event.data.provider)
-        run.model = text(event.data.model)
-      } else if (event.type === 'compaction/end') {
-        run.endSeq = event.seq
-        run.endTime = event.time
-        run.errored = text(event.data.error) !== undefined
-        if (activeId === id) activeId = undefined
-      } else if (event.data.phase !== 'after' || run.trigger === undefined) {
-        // Keep the transaction-time record; the lazy `after` phase carries only
-        // cache counters and must not overwrite the trigger/tokens/duration.
-        run.trigger = text(event.data.trigger) ?? run.trigger
-        run.durationMs = number(event.data.durationMs) ?? run.durationMs
-        run.tokensBefore = number(event.data.totalTokensBefore) ?? run.tokensBefore
-        run.tokensAfter = number(event.data.totalTokensAfter) ?? run.tokensAfter
-      }
-    }
-  }
+export function contextRunsFromState(state: ContextRunsState): ContextRunView[] {
   const runs: ContextRunView[] = []
-  for (const run of byId.values()) {
+  for (const run of state.byId.values()) {
     const seq = run.summarySeq ?? run.endSeq ?? run.startSeq
     if (seq === undefined) continue
     const time = run.summaryTime ?? run.endTime ?? run.startTime
@@ -153,4 +169,20 @@ export function deriveContextRuns(events: readonly ContextRunEvent[]): ContextRu
     })
   }
   return runs.sort((left, right) => right.time - left.time)
+}
+
+/**
+ * Fold a full session log into the context-run list, newest first. A run
+ * without a usable identity or position is dropped; a manual `/compact`
+ * transaction is kept (its card is command-owned but the run is still listed).
+ * @param events - the complete durable event list (any order).
+ * @returns the runs, newest first.
+ */
+export function deriveContextRuns(events: readonly ContextRunEvent[]): ContextRunView[] {
+  const state = createContextRunsState()
+  // Single pass: sort once so a persisted log (which may arrive out of order)
+  // folds exactly like the incremental live stream.
+  const ordered = [...events].sort((left, right) => left.seq - right.seq)
+  for (const event of ordered) applyContextRunEvent(state, event)
+  return contextRunsFromState(state)
 }
