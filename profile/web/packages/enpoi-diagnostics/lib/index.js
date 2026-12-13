@@ -1209,7 +1209,8 @@ function contextRunsFromState(state) {
       ...run.tokensBefore === void 0 ? {} : { tokensBefore: run.tokensBefore },
       ...run.tokensAfter === void 0 ? {} : { tokensAfter: run.tokensAfter },
       ok: run.errored !== true,
-      compartments: run.compartments ?? 0
+      compartments: run.compartments ?? 0,
+      ...run.provider === void 0 && run.model === void 0 ? {} : { keeper: true }
     });
   }
   return runs.sort((left, right) => right.time - left.time);

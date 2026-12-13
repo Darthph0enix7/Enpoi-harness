@@ -20,6 +20,9 @@ export const en = {
   metaTokens: '{before} → {after} tokens',
   metaDuration: '{seconds}s',
   metaCompartments: '{count} comp.',
+  metaKeeper: 'Keeper run · {model}',
+  metaDeterministic: 'Deterministic',
+  keeperModelUnknown: 'unknown model',
   scrollTargetMissing: 'The context card is outside the loaded transcript',
 }
 
@@ -40,6 +43,9 @@ export const zh: typeof en = {
   metaTokens: '{before} → {after} tokens',
   metaDuration: '{seconds} 秒',
   metaCompartments: '{count} 个隔间',
+  metaKeeper: 'Keeper 运行 · {model}',
+  metaDeterministic: '确定性',
+  keeperModelUnknown: '未知模型',
   scrollTargetMissing: '上下文卡片不在已加载的对话中',
 }
 
@@ -60,6 +66,9 @@ export const ja: typeof en = {
   metaTokens: '{before} → {after} トークン',
   metaDuration: '{seconds}秒',
   metaCompartments: '{count} 区画',
+  metaKeeper: 'Keeper 実行 · {model}',
+  metaDeterministic: '決定論的',
+  keeperModelUnknown: '不明なモデル',
   scrollTargetMissing: 'コンテキストカードは読み込み済みの会話内にありません',
 }
 
@@ -80,6 +89,9 @@ export const es: typeof en = {
   metaTokens: '{before} → {after} tokens',
   metaDuration: '{seconds}s',
   metaCompartments: '{count} comp.',
+  metaKeeper: 'Ejecución de Keeper · {model}',
+  metaDeterministic: 'Determinista',
+  keeperModelUnknown: 'modelo desconocido',
   scrollTargetMissing: 'La tarjeta de contexto está fuera de la conversación cargada',
 }
 
@@ -100,6 +112,9 @@ export const fr: typeof en = {
   metaTokens: '{before} → {after} tokens',
   metaDuration: '{seconds} s',
   metaCompartments: '{count} comp.',
+  metaKeeper: 'Exécution Keeper · {model}',
+  metaDeterministic: 'Déterministe',
+  keeperModelUnknown: 'modèle inconnu',
   scrollTargetMissing: 'La carte de contexte est hors de la conversation chargée',
 }
 
@@ -120,6 +135,9 @@ export const de: typeof en = {
   metaTokens: '{before} → {after} Tokens',
   metaDuration: '{seconds}s',
   metaCompartments: '{count} Komp.',
+  metaKeeper: 'Keeper-Lauf · {model}',
+  metaDeterministic: 'Deterministisch',
+  keeperModelUnknown: 'unbekanntes Modell',
   scrollTargetMissing: 'Die Kontextkarte liegt außerhalb des geladenen Transkripts',
 }
 
@@ -140,6 +158,9 @@ export const ru: typeof en = {
   metaTokens: '{before} → {after} токенов',
   metaDuration: '{seconds} с',
   metaCompartments: '{count} комп.',
+  metaKeeper: 'Запуск Keeper · {model}',
+  metaDeterministic: 'Детерминированное',
+  keeperModelUnknown: 'неизвестная модель',
   scrollTargetMissing: 'Карточка контекста вне загруженного транскрипта',
 }
 
@@ -162,5 +183,8 @@ export const pt: typeof en = {
   metaTokens: '{before} → {after} tokens',
   metaDuration: '{seconds}s',
   metaCompartments: '{count} comp.',
+  metaKeeper: 'Execução do Keeper · {model}',
+  metaDeterministic: 'Determinística',
+  keeperModelUnknown: 'modelo desconhecido',
   scrollTargetMissing: 'O cartão de contexto está fora da conversa carregada',
 }

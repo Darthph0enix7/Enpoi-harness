@@ -34,6 +34,8 @@ export interface ContextRunView {
   ok: boolean
   /** Compartments appended during the transaction. */
   compartments: number
+  /** Whether a Keeper model produced the compartments (vs deterministic). */
+  keeper: boolean
 }
 
 /** Structural slice of one session event. */
@@ -166,6 +168,7 @@ export function contextRunsFromState(state: ContextRunsState): ContextRunView[] 
       ...(run.tokensAfter === undefined ? {} : { tokensAfter: run.tokensAfter }),
       ok: run.errored !== true,
       compartments: run.compartments ?? 0,
+      ...(run.provider === undefined && run.model === undefined ? {} : { keeper: true }),
     })
   }
   return runs.sort((left, right) => right.time - left.time)

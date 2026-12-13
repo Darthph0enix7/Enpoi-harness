@@ -299,6 +299,31 @@ describe('hints', () => {
     expect(block?.text).toContain('ledger L-1')
   })
 
+  it('dedupes the same snippet across sources and excludes recently injected keys (W64)', () => {
+    const base = { source: 'ledger' as const, sessionId: 's', text: 'same snippet text here', createdAt: '2026-12-01T00:00:00.000Z', status: 'active' as const, score: 0.5, data: { subject: 'same subject' } }
+    const result = {
+      hits: [
+        { ...base, key: 'ledger:A', sourceId: 'A' },
+        { ...base, key: 'session:B', sourceId: 'B' },
+        { ...base, key: 'ledger:C', sourceId: 'C', data: { subject: 'other subject' } },
+      ],
+      mode: 'keyword' as const,
+      fallback: true,
+      now: new Date(),
+      scope: 'project' as const,
+    }
+    const block = selectHints(result, '', { hintCount: 3, hintThreshold: 0 })
+    expect(block?.counts).toBe(2)
+    expect(block?.keys).toEqual(['ledger:A', 'ledger:C'])
+    const excluded = selectHints(result, '', {
+      hintCount: 3,
+      hintThreshold: 0,
+      excludeKeys: ['ledger:A', 'ledger:C'],
+      excludeFingerprints: ['same subject'],
+    })
+    expect(excluded).toBeUndefined()
+  })
+
   it('builds a deterministic pre-edit hint from a ledger entry naming the file', async () => {
     const { store } = await makeStore()
     const entry = ledger('L-9', 'change', 'three-way merge', '2026-12-08T00:00:00.000Z')

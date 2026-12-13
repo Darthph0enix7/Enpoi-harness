@@ -67,6 +67,13 @@ export interface ContextBudgetSettings {
    * immediately (W59 fold churn). Such a fold is skipped and reported instead.
    */
   minFoldReclaimRatio: number
+  /**
+   * Turns a soft-limit fold must wait after the previous applied fold. Hard,
+   * overflow and model-switch folds ignore it. A fixed-dominated surface that
+   * still reclaims a meaningful span therefore folds at a bounded cadence
+   * instead of once per message.
+   */
+  minFoldIntervalTurns: number
   overrides: Record<string, ContextBudgetOverride>
 }
 
@@ -207,6 +214,7 @@ export const contextSettingsSchema: z<ContextSettings> = z.object({
     digestBatchRatio: z.number().min(0).max(1).default(0.15),
     minWorkingTokens: z.natural().default(8_192),
     minFoldReclaimRatio: z.number().min(0).max(0.5).default(0.05),
+    minFoldIntervalTurns: z.natural().default(3),
     overrides: z.dict(BudgetOverrideSchema).default({}),
   }).default({}),
   keeper: z.object({

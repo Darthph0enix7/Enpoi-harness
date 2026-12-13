@@ -29,6 +29,7 @@ import type { CompartmentRecord, KeeperBlockVersion, LedgerEntry } from '@deepse
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session'
 import { deriveEventMessage } from '@deepseek-ai/dsh-session/surface'
+import { estimateToolsTokens } from '@deepseek-ai/dsh-token-meter/estimate'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { CompactionTelemetryData, CompactionTelemetryTrigger } from '@deepseek-ai/dsh-compaction'
 import type {
@@ -202,6 +203,8 @@ interface FoldRuntime {
   skipAfterSeq?: number | undefined
   /** Once-per-session note for a fixed-dominated surface. */
   dominanceNoted?: boolean | undefined
+  /** Turn of the last applied fold, for the churn interval. */
+  lastFoldTurn?: number | undefined
 }
 
 /** Lazy after-request telemetry record for one applied fold. */
@@ -226,12 +229,54 @@ export interface ContextV2FoldOptions {
   now?: () => number
 }
 
+/**
+ * Injected-context sources that are superseded by a newer instance of the same
+ * source: only the newest node must stay live, and every older one is ordinary
+ * foldable history. Treating them as permanently fixed inflated the fixed-layer
+ * measurement by the whole stale chain (runtime snapshots, skill catalogs,
+ * agent instructions, recall hints, old digests/compartments/checkpoints).
+ */
+const SUPERSEDED_CONTEXT_KINDS = new Set([
+  'runtime-context',
+  'time-context',
+  'skill-catalog',
+  'agent-instructions',
+  'context-recall',
+])
+
+/**
+ * Derived history that is always foldable: a fold shadows it into a new
+ * compartment that preserves its summary. The legacy pre-v2 checkpoint is
+ * included so an old summarizer summary never acts as a permanent fixed floor.
+ */
+const DERIVED_HISTORY_KINDS = new Set([
+  'context-digest',
+  'context-compartment',
+  'compact-checkpoint',
+])
+
+/** Newest surface seq per superseded-context source kind. */
+function newestSupersededSeqs(session: Session): Map<string, number> {
+  const newest = new Map<string, number>()
+  for (const node of session.surface.nodes) {
+    const event = session.eventAt(node)
+    if (event?.type !== 'user/message') continue
+    const kind = event.data.source.kind
+    if (kind === undefined || !SUPERSEDED_CONTEXT_KINDS.has(kind)) continue
+    const seq = Number(event.seq)
+    const previous = newest.get(kind)
+    if (previous === undefined || seq > previous) newest.set(kind, seq)
+  }
+  return newest
+}
+
 /** Build the surface view (`FoldTurn[]`) from the live session surface. */
 export function collectFoldTurns(
   session: Session,
   prices: ReadonlyMap<SessionSeq, number>,
 ): FoldTurn[] {
   const surface = new Set(session.surface.nodes)
+  const newestSuperseded = newestSupersededSeqs(session)
   const turnOrder: number[] = []
   const turnEvents = new Map<number, SessionEvent[]>()
   const turnNodes = new Map<number, FoldNode[]>()
@@ -271,10 +316,15 @@ export function collectFoldTurns(
     if (!surface.has(event.seq)) continue
     const message = deriveEventMessage(event) ?? undefined
     const retention: RetentionClass = classifyEvent(event) ?? 'X'
-    // Never fold the system head, Keeper/board/runtime-context nodes or an
-    // unknown node: the system head has its own rewrite contract, and the rest
-    // must stay live.
-    if (retention === 'K' || retention === 'X') continue
+    // A superseded injected-context node is foldable history; only the newest
+    // instance of that source must stay live. Every other K/X node (system
+    // head, Keeper/board, unknown source) is kept.
+    const sourceKind = event.type === 'user/message' ? event.data.source.kind : undefined
+    const superseded = sourceKind !== undefined && (
+      DERIVED_HISTORY_KINDS.has(sourceKind)
+      || (SUPERSEDED_CONTEXT_KINDS.has(sourceKind)
+        && Number(event.seq) < (newestSuperseded.get(sourceKind) ?? Number(event.seq))))
+    if ((retention === 'K' || retention === 'X') && !superseded) continue
     if (event.type === 'system/message' || event.type === 'developer/message') continue
     const text = messageText(message)
     turnNodes.get(current)?.push({
@@ -660,10 +710,46 @@ export class ContextV2Fold {
    */
   resolveBudget(session: Session, budget: ResolvedBudget, settings: ContextSettings) {
     const measurement = this.ctx.tokenMeter.measure(session)
-    const turns = collectFoldTurns(session, new Map(measurement.nodes.map(node => [node.seq, node.tokens])))
-    const fixedTokens = Math.max(0, measurement.totalTokens - turns.reduce(
+    const turns = collectFoldTurns(session, this.foldPrices(session, measurement))
+    return raiseBudgetForFixedLayers(
+      budget,
+      this.fixedTokensOf(measurement, turns),
+      settings.budget.minWorkingTokens,
+    )
+  }
+
+  /**
+   * Route-price every surface node into the provider-pressure scale.
+   *
+   * `measurement.totalTokens` is provider-usage based while node prices are the
+   * fixed chars/4 heuristic; subtracting the two mixed bases made fixed layers
+   * absorb the whole tokenizer gap (W59/W64). Scale the node prices by the
+   * measured request pressure so span reclaim, fixed layers and the target all
+   * use one basis.
+   * @param session - session whose request envelope supplies the tool price.
+   * @param measurement - latest token measurement.
+   * @returns surface seq to provider-scale token price.
+   */
+  private foldPrices(
+    session: Session,
+    measurement: ReturnType<Context['tokenMeter']['measure']>,
+  ): Map<SessionSeq, number> {
+    const tools = estimateToolsTokens(session.requestHeader())
+    const basis = measurement.surfaceTokens + tools
+    const raw = basis > 0 && measurement.totalTokens > 0 ? measurement.totalTokens / basis : 1
+    // Guard against absurd anchors (a stale usage sample) rather than folding
+    // the whole surface because a tokenizer ratio exploded.
+    const scale = Number.isFinite(raw) && raw >= 0.5 && raw <= 4 ? raw : 1
+    return new Map(measurement.nodes.map(node => [node.seq, Math.max(0, Math.round(node.tokens * scale))]))
+  }
+
+  /** Fixed-layer price on the same provider scale the fold plan uses. */
+  private fixedTokensOf(
+    measurement: ReturnType<Context['tokenMeter']['measure']>,
+    turns: readonly FoldTurn[],
+  ): number {
+    return Math.max(0, measurement.totalTokens - turns.reduce(
       (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0))
-    return raiseBudgetForFixedLayers(budget, fixedTokens, settings.budget.minWorkingTokens)
   }
 
   /**
@@ -796,15 +882,41 @@ export class ContextV2Fold {
       }
       if (!finishedTurn) return false
     }
-    const turns = collectFoldTurns(session, new Map(measurement.nodes.map(node => [node.seq, node.tokens])))
-    const fixedTokens = Math.max(0, measurement.totalTokens - turns.reduce(
-      (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0))
+    const turns = collectFoldTurns(session, this.foldPrices(session, measurement))
+    const fixedTokens = this.fixedTokensOf(measurement, turns)
     const effective = raiseBudgetForFixedLayers(budget, fixedTokens, settings.budget.minWorkingTokens)
     const trigger = options.trigger ?? 'soft'
     // No pressure above the effective soft means there is nothing worth
     // folding; this also covers a forced prepare invoked below the raised
     // fixed-layer floor.
     if (measurement.totalTokens < effective.budget.soft) return false
+    if (!options.force && trigger === 'soft' && measurement.totalTokens < effective.budget.hard) {
+      // Churn guard: a fold is only worth its cache break once per few turns.
+      const currentTurn = this.turnOpen(session)
+      if (runtime.lastFoldTurn !== undefined && currentTurn !== undefined
+        && currentTurn - runtime.lastFoldTurn < Math.max(1, settings.budget.minFoldIntervalTurns)) {
+        return false
+      }
+      // No fold can bring the surface below soft when the protected tail plus
+      // the fixed layers already exceed soft. Wait for the hard limit and let
+      // the tier-merge/Keeper path reclaim folded history instead of folding a
+      // tiny span on every message.
+      if (fixedTokens + effective.budget.tail >= effective.budget.soft) {
+        runtime.lastDominance = {
+          fixedTokens,
+          configuredTarget: budget.target,
+          targetReached: false,
+          eligibleTurns: turns.filter(turn => turn.finished).length,
+          reclaimTokens: 0,
+          soft: effective.budget.soft,
+          at: this.now(),
+        }
+        runtime.skipBelowTokens = effective.budget.hard
+        runtime.skipAfterSeq = session.seq
+        this.noteDominance(runtime, effective.budget.soft)
+        return false
+      }
+    }
     const plan = planFold(turns, {
       target: effective.budget.target,
       tail: effective.budget.tail,
@@ -1069,9 +1181,8 @@ export class ContextV2Fold {
     if (runtime.deterministic.size === 0 || runtime.lastPayload === undefined) {
       // Build the floor directly from the current surface, synchronously.
       const measurement = this.ctx.tokenMeter.measure(session)
-      const turns = collectFoldTurns(session, new Map(measurement.nodes.map(node => [node.seq, node.tokens])))
-      const fixedTokens = Math.max(0, measurement.totalTokens - turns.reduce(
-        (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0))
+      const turns = collectFoldTurns(session, this.foldPrices(session, measurement))
+      const fixedTokens = this.fixedTokensOf(measurement, turns)
       const effective = raiseBudgetForFixedLayers(budget, fixedTokens, settings.budget.minWorkingTokens)
       // A forced recovery path below the effective soft never folds a healthy
       // surface away just because the fixed floor sits above the target.
@@ -1316,7 +1427,7 @@ export class ContextV2Fold {
         trigger: telemetryTrigger(trigger),
         totalTokensBefore: currentPayload.span.rawTokens + after,
         totalTokensAfter: after,
-        contextWindow: budget.hard,
+        contextWindow: budget.window ?? budget.hard,
         thresholdTokens: budget.soft,
         retainTokens: budget.target,
         durationMs: Math.max(0, this.now() - startedAt),
@@ -1348,6 +1459,7 @@ export class ContextV2Fold {
       // Telemetry is best-effort.
     }
     runtime.foldedThrough = currentPayload.span.toSeq
+    runtime.lastFoldTurn = currentPayload.span.toTurn
     runtime.machine = foldReducer(runtime.machine, { type: 'apply', now: this.now() })
     runtime.machine = foldReducer(runtime.machine, { type: 'applied' })
     runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
@@ -1629,9 +1741,8 @@ export class ContextV2Fold {
     const budget = runtime.budget
     if (settings === undefined || budget === undefined) return undefined
     const measurement = this.ctx.tokenMeter.measure(session)
-    const turns = collectFoldTurns(session, new Map(measurement.nodes.map(node => [node.seq, node.tokens])))
-    const fixedTokens = Math.max(0, measurement.totalTokens - turns.reduce(
-      (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0))
+    const turns = collectFoldTurns(session, this.foldPrices(session, measurement))
+    const fixedTokens = this.fixedTokensOf(measurement, turns)
     const effective = raiseBudgetForFixedLayers(budget, fixedTokens, settings.budget.minWorkingTokens)
     const plan = planFold(turns, {
       target: effective.budget.target,

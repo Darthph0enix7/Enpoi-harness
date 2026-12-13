@@ -18,6 +18,8 @@ import type {
 
 /** Resolved per-session budgets. */
 export interface ResolvedBudget {
+  /** Effective input window the limits were resolved against. */
+  window?: number
   /** Soft pressure limit. */
   soft: number
   /** Absolute limit the working set must never exceed. */
@@ -226,6 +228,7 @@ export function resolveBudget(input: ResolveBudgetInput): ResolvedBudget {
   ))
 
   return {
+    window: Math.round(window),
     soft,
     hard,
     target,

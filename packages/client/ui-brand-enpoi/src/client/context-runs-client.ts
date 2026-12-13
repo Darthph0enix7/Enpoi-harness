@@ -21,6 +21,8 @@ export interface ContextRunView {
   readonly tokensAfter?: number
   readonly ok: boolean
   readonly compartments: number
+  /** Whether a Keeper model produced the compartments (vs deterministic). */
+  readonly keeper?: boolean
 }
 
 /** `diagnostics.contextRuns` answer. */

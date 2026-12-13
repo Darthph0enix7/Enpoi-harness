@@ -10,6 +10,7 @@ import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-test
 import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   ContextV2Fold,
+  collectFoldTurns,
   resolveKeeperRoute,
   trimAtHardBarriers,
   type KeeperChunkResult,
@@ -306,6 +307,25 @@ describe('context v2 fold controller', () => {
     expect(h.events.some(event => event.type === 'context/fold-prepared')).toBe(true)
   })
 
+  it('treats superseded injected context as foldable history, keeping only the newest (W64)', async () => {
+    const h = await harness(turnScript(6), 1_500, true, true)
+    await drive(h, 6)
+    const prices = new Map(h.agent.session.surface.nodes.map(seq => [seq, 100]))
+    const turns = collectFoldTurns(h.agent.session, prices)
+    const fixedNodes = turns.flatMap(turn => turn.nodes).filter(node => node.kind === 'X')
+    const runtimeNodes = h.agent.session.surface.nodes
+      .map(seq => h.agent.session.eventAt(seq))
+      .filter(event => event?.type === 'user/message'
+        && (event.data.source as { kind?: string }).kind === 'runtime-context')
+    expect(runtimeNodes.length).toBeGreaterThan(1)
+    // Only the newest runtime snapshot stays fixed; older ones are reclaimable.
+    const fixedRuntime = fixedNodes.filter((node) => {
+      const event = node.event
+      return event?.type === 'user/message' && event.data.source.kind === 'runtime-context'
+    })
+    expect(fixedRuntime.length).toBe(runtimeNodes.length - 1)
+  })
+
   it('applies a soft fold that reclaims more than the churn floor and records the target facts', async () => {
     const h = await harness(turnScript(6), 1_500, false, false, 0)
     // A fixed block large enough to keep half-soft out of reach, but small
@@ -376,12 +396,14 @@ describe('context v2 fold controller', () => {
     expect(compartment?.type).toBe('context/compartment')
     const body = compartment?.type === 'context/compartment' ? compartment.data.compartment.body : ''
     expect(body).toContain('prompt 0')
-    const injected = h.agent.session.surface.nodes
+    // The superseded per-step snapshot is foldable history; the newest
+    // runtime-context node must stay live (W64).
+    const runtime = h.agent.session.surface.nodes
       .map(seq => h.agent.session.eventAt(seq))
       .filter(event => event?.type === 'user/message'
-        && event.data.source.kind === 'runtime-context'
-        && JSON.stringify(event.data).includes('live runtime context'))
-    expect(injected).toHaveLength(1)
+        && event.data.source.kind === 'runtime-context')
+    expect(runtime).toHaveLength(1)
+    expect(JSON.stringify(runtime[0]?.data)).not.toContain('live runtime context')
   })
 
   it('emits shadowedSeqs as the live positional span when a replacement leaves the surface out of seq order (W55)', async () => {

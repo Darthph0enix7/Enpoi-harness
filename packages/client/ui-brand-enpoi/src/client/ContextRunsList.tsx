@@ -42,7 +42,8 @@ function RunRow({ run, t }: { run: ContextRunView; t: ContextRunsT }) {
       <span className={css.time}>{clock(run.time)}</span>
       <span className={css.trigger}>{t(triggerKey)}</span>
       <span className={`${css.result} ${run.ok ? css.ok : css.error}`}>{run.ok ? t('resultOk') : t('resultError')}</span>
-      {route !== undefined && <span className={css.meta}>{route}</span>}
+      {run.keeper === true ? <span className={css.meta}>{t('metaKeeper', { model: route ?? t('keeperModelUnknown') })}</span> : <span className={css.meta}>{t('metaDeterministic')}</span>}
+      {run.keeper !== true && route !== undefined && <span className={css.meta}>{route}</span>}
       {run.tokensBefore !== undefined && run.tokensAfter !== undefined && (
         <span className={css.meta}>{t('metaTokens', { before: tokens(run.tokensBefore), after: tokens(run.tokensAfter) })}</span>
       )}
