@@ -7,7 +7,7 @@ kind: "package-reference"
 
 [English](README.md) | 中文
 
-## 摘要
+## 概述
 
 工作插件需要在不教会宿主认识自身的情况下暴露健康状态。`ctx.hostStatus.register({ id, label, source, status })` 在调用方生命周期内贡献一行。服务把所有行聚合到 `hostStatus.list` Remote，隔离抛错或缓慢的提供者，并写入 `$DSH_HOME/status/host-status.json`；`dsh doctor` 在 `Plugin status` 段打印这些行。
 
@@ -67,7 +67,7 @@ ctx.effect(() => ctx.hostStatus.register({
 快照不是带认证的端点；它继承 DSH home 的权限。远程消费者应读取 `hostStatus.list` Remote。
 
 <a id="dev-note"></a>
-## 开发说明
+## 开发备注
 
 <details>
 <summary>维护者工作上下文 — 点击展开</summary>

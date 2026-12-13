@@ -7,7 +7,7 @@ kind: "package-reference"
 
 [English](README.md) | 中文
 
-## 摘要
+## 概述
 
 工作插件可以只在匹配其作用域的会话存活期间挂载 MCP 服务器，并依据该会话的元数据（`jobId`、`fence`、标签、预设）为每次出站调用附加请求头。请求头值引用凭据，而不是存放密钥，因此插件配置、工具 schema、会话日志与错误文本都不会出现敏感信息。
 
@@ -70,7 +70,7 @@ ctx.effect(() => ctx.mcpScopes.mountScoped({
 已挂载服务器的工具对所有存活代理可见，而不只对匹配会话。需要隔离时按角色隐藏工具，或为每个作用域使用独立服务器名。
 
 <a id="dev-note"></a>
-## 开发说明
+## 开发备注
 
 <details>
 <summary>维护者工作上下文 — 点击展开</summary>

@@ -9,11 +9,13 @@
  * @module @deepseek-ai/dsh-tool-subagent/plugin-roles
  */
 
+import { Service } from '@deepseek-ai/cordis'
+import type { Context } from '@deepseek-ai/cordis'
 import type { RoleGroup } from './index.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** Plugin-contributed subagent roles; absent until `tool-subagent` loads. */
+    /** Plugin-contributed subagent roles; absent unless a root composition mounts {@link PluginRoleRegistry}. */
     subagentRoles?: PluginRoleRegistry
   }
 }
@@ -42,8 +44,12 @@ export interface PluginRoleDescriptor {
  * Registration stack per role id. The last registration for an id is the
  * effective plugin descriptor; disposing it restores the previous one.
  */
-export class PluginRoleRegistry {
+export class PluginRoleRegistry extends Service {
   private readonly stacks = new Map<string, PluginRoleDescriptor[]>()
+
+  constructor(ctx: Context) {
+    super(ctx, 'subagentRoles')
+  }
 
   /**
    * Contribute one descriptor for the caller's lifetime.

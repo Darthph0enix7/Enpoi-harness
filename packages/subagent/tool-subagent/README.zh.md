@@ -258,4 +258,4 @@ Delegation depth for `subagent`: current 1, maximum 1, remaining levels 0. Do no
 
 ## 插件自有角色
 
-`ctx.subagentRoles.register({ id, source, persona, label?, group?, seat?, spawnable?, tools? })` 在调用方生命周期内贡献角色描述符。有效注册表合并代码默认值、插件描述符与运维的 `enpoi-orchestration.roles`；同一 id 以运维为准。插件行的 `ResolvedRole.source` 为 `plugin:<source>`，释放后恢复上一有效行。参见 `94-worker-harness-seams.md` §3。
+在根组合（而非预设内部）挂载一次 `ctx.plugin(PluginRoleRegistry)`，然后 `ctx.subagentRoles.register({ id, source, persona, label?, group?, seat?, spawnable?, tools? })` 在调用方生命周期内贡献角色描述符。有效注册表合并代码默认值、插件描述符与运维的 `enpoi-orchestration.roles`；同一 id 以运维为准。插件行的 `ResolvedRole.source` 为 `plugin:<source>`，释放后恢复上一有效行。参见 `94-worker-harness-seams.md` §3。

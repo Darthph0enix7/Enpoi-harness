@@ -1140,8 +1140,6 @@ export function detectSubagentRole(
  * @param config - delegation-tool configuration.
  */
 export function apply(ctx: Context, config: Config): void {
-  // One plugin-role registry per composition; a sibling instance inherits it.
-  if (ctx.get('subagentRoles') === undefined) ctx.provide('subagentRoles', new PluginRoleRegistry())
   const presets = new SubagentPresetSelection(config)
   if (presets.configured && ctx.get('agentPresets') === undefined) {
     throw new Error('tool-subagent: agent preset selection requires the agent-presets service')

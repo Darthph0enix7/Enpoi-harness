@@ -7,7 +7,7 @@ kind: "package-reference"
 
 [English](README.md) | 中文
 
-## 摘要
+## 概述
 
 当宿主需要限制无人值守工作时使用本包。`ctx.sessionBudgets.attach(session, limits)` 统计挂载会话及其（默认）子代理树的累计 token（输入、输出、缓存读取、缓存写入）、已提交工具调用与墙钟时间。达到任一上限即取消正在运行的工作，并在 `read()` 中记录结构化的 `budget` 终止。执行是仅拒绝式的：服务从不放宽上限，也不放行调用。
 
@@ -66,7 +66,7 @@ ctx.effect(() => () => handle.dispose())
 不报告成本：harness 没有计费数据。在途模型调用可能在其用量提交前越过 token 上限；下一个可观察检查点会停止该回合。
 
 <a id="dev-note"></a>
-## 开发说明
+## 开发备注
 
 <details>
 <summary>维护者工作上下文 — 点击展开</summary>
