@@ -41,6 +41,8 @@ function mount(
   t: (key: string, params?: Record<string, unknown>) => string = key => key,
   councils: readonly FleetCouncil[] = [],
   keeperChain = 'free',
+  summarizer: { provider: string; model: string; chain?: string } | null = null,
+  spies: { assignSummarizer?: ReturnType<typeof vi.fn>; clearSummarizer?: ReturnType<typeof vi.fn> } = {},
 ): void {
   const props = {
     sessionId: 'session-1',
@@ -48,11 +50,13 @@ function mount(
     usePersonaAssignments: (selector: (value: PersonaMap) => unknown) => selector(personas),
     useRoleRegistry: (selector: (value: RoleRegistryMap) => unknown) => selector(registry),
     useCouncilRegistry: (selector: (value: readonly FleetCouncil[]) => unknown) => selector(councils),
-    useContextSettings: (selector: (value: unknown) => unknown) => selector({ keeperChain, summarizer: null }),
+    useContextSettings: (selector: (value: unknown) => unknown) => selector({ keeperChain, summarizer }),
     resolveDirectory: () => face,
     ensureCouncils: vi.fn(),
     assignPersona: vi.fn(),
     assignKeeper: vi.fn(),
+    assignSummarizer: spies.assignSummarizer ?? vi.fn(),
+    clearSummarizer: spies.clearSummarizer ?? vi.fn(),
     clearPersona: vi.fn(),
     t: brandT,
     modelT: t,
@@ -244,5 +248,20 @@ describe('AgentModelsBody — dynamic fleet', () => {
 
     // The keeper row shows the Context settings value; no inherit fallback.
     expect(screen.getByRole('button', { name: 'openai/gpt-5.2' })).toBeTruthy()
+  })
+
+  it('reads the summariser from the same Context store Settings → Context writes', () => {
+    const clearSummarizer = vi.fn()
+    // The persona map is empty: the only source of the route is the Context
+    // settings view (personas.compaction), so a match proves one canonical store.
+    mount(mergeRoleRegistry(undefined), {}, directoryFace(), undefined, [], 'free', {
+      provider: 'local',
+      model: 'qwen3-32b',
+      chain: 'free',
+    }, { clearSummarizer })
+
+    expect(screen.getByTitle('CTX Summarizer — assigned: local/qwen3-32b')).toBeTruthy()
+    fireEvent.click(screen.getByTitle('Reset CTX Summarizer to Inherit (no explicit model)'))
+    expect(clearSummarizer).toHaveBeenCalledTimes(1)
   })
 })

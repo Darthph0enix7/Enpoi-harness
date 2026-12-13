@@ -265,4 +265,64 @@ describe('context-store optimistic/echo discipline', () => {
     expect(store.getContextSettings().budget.rMin).toBeCloseTo(before)
     expect(store.getContextWriteState().failed).toBe(true)
   })
+
+  it('serializes a burst of different-key writes so each fence sees the previous commit', async () => {
+    let revision = 3
+    const seen: Array<number | undefined> = []
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as MutateBody
+      if (body.method === 'settings.describe') return describeResponse(revision)
+      if (body.method === 'settings.mutate') {
+        seen.push(body.payload.args.expectedRevision)
+        revision += 1
+        return jsonResponse({ result: { ok: true } })
+      }
+      throw new Error(`unexpected method ${body.method}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const store = await import('../src/client/context-store.ts')
+    await store.refreshContextSettings()
+
+    // Two edits to different leaves land in the same flush. Fenced concurrently
+    // they would share revision 3 and one would conflict; serialized, the second
+    // write reads the revision the first committed.
+    store.setKeeperChain('openai/gpt-5.2')
+    store.setContextEngine('v2')
+    await store.flushContextWrites()
+
+    expect(seen).toEqual([3, 4])
+    expect(store.getContextSettings().keeperChain).toBe('openai/gpt-5.2')
+    expect(store.getContextSettings().engine).toBe('v2')
+  })
+
+  it('ignores a describe older than the revision already adopted', async () => {
+    let revision = 5
+    let keeperChain = 'new/model'
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as MutateBody
+      if (body.method !== 'settings.describe') throw new Error(`unexpected method ${body.method}`)
+      return jsonResponse({
+        result: {
+          ok: true,
+          value: {
+            namespaces: [{
+              ns: 'enpoi-orchestration',
+              revision,
+              value: { parameters: { context: { keeper: { chain: keeperChain } } } },
+            }],
+          },
+        },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const store = await import('../src/client/context-store.ts')
+    await store.refreshContextSettings()
+    expect(store.getContextSettings().keeperChain).toBe('new/model')
+
+    // A push-triggered read that started before the commit answers revision 4.
+    revision = 4
+    keeperChain = 'old/model'
+    await store.refreshContextSettings({ fresh: true })
+    expect(store.getContextSettings().keeperChain).toBe('new/model')
+  })
 })

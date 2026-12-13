@@ -43,7 +43,7 @@ import {
 } from './context-runs-locales.ts'
 import { OrchestrationSettings } from './OrchestrationSettings.tsx'
 import { ContextSettings } from './ContextSettings.tsx'
-import { getContextSettings, refreshContextSettings, setKeeperChain, subscribeContextSettings, type ContextSettingsView } from './context-store.ts'
+import { clearSummarizerRoute, getContextSettings, refreshContextSettings, setKeeperChain, setSummarizerRoute, subscribeContextSettings, type ContextSettingsView } from './context-store.ts'
 import {
   de as contextDe,
   en as contextEn,
@@ -556,6 +556,8 @@ export function apply(ctx: Context): void {
           } satisfies HostObservable<ContextSettingsView>,
         },
         assignKeeper: (chain) => { setKeeperChain(chain) },
+        assignSummarizer: (route) => { setSummarizerRoute(route) },
+        clearSummarizer: () => { clearSummarizerRoute() },
         resolveDirectory: sessionId => resolveAgentModelsDirectory(ctx, fallbackDirectory, sessionId),
         ensureCouncils: () => { ensureCouncilsFresh(SETTINGS_MOUNT_STALE_MS) },
         assignPersona: (personaId, selection) => { void setPersonaAssignment(personaId, selection) },

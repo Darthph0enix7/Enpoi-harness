@@ -376,21 +376,37 @@ function applyPending(next: ContextSettingsView): ContextSettingsView {
 }
 
 /**
+ * Last server revision adopted. A describe that answers an older revision than
+ * one already applied carries a document this store replaced, so it is dropped
+ * instead of reverting an optimistic value mid-drag.
+ */
+let serverRevision = -1
+
+/**
  * Re-read every namespace and publish the merged view.
  *
  * A read that was in flight while a newer local edit landed answers a document
  * older than that edit, so it is dropped: applying it would revert the operator
- * mid-drag. The coalesced write's own settle re-reads the latest revision and
- * reconciles it (see {@link flushContextWrites}); pending keys keep their
- * optimistic value through `applyPending`.
+ * mid-drag. A read that answers a revision older than one already adopted is
+ * dropped for the same reason (a describe started before a committed write).
+ * The coalesced write's own settle re-reads the latest revision with
+ * `{ fresh: true }` and reconciles it (see {@link flushContextWrites}); pending
+ * keys keep their optimistic value through `applyPending`.
+ * @param options - `fresh` starts a new describe instead of joining an
+ *   in-flight one; used by a write settle so it cannot observe a pre-write read.
  */
-export async function refreshContextSettings(): Promise<void> {
+export async function refreshContextSettings(options: { fresh?: boolean } = {}): Promise<void> {
   const startedAt = localEditSeq
   try {
-    const views = await readSettingsNamespaces()
+    const views = await readSettingsNamespaces(options.fresh === true ? { fresh: true } : {})
     if (views === undefined) return
     // A newer local edit superseded this answer; its own settle will publish.
     if (localEditSeq !== startedAt) return
+    const revision = views.find(view => view.ns === ORCHESTRATION_NS)?.revision
+    // A stale describe (started before a committed write) must not overwrite a
+    // newer adopted revision. A read that names no revision is trusted as-is.
+    if (revision !== undefined && revision < serverRevision) return
+    if (revision !== undefined) serverRevision = revision
     serverView = mergeViews(views)
     current = applyPending(serverView)
     notify()
@@ -535,12 +551,20 @@ export async function flushContextWrites(): Promise<boolean> {
   const batch = [...scheduled.values()]
   scheduled.clear()
   const seq = localEditSeq
-  const results = await Promise.all(batch.map(entry => writeOps(entry.ns, [...entry.ops.values()])))
+  // Serialize the batch: every write is revision-fenced, so concurrent writes
+  // read the same expected revision and all but one conflict, retry, and can
+  // exhaust their retries — the reported "one edit reverts another". One at a
+  // time lets each fenced write observe the previous commit's revision.
+  const results: boolean[] = []
+  for (const entry of batch) {
+    results.push(await writeOps(entry.ns, [...entry.ops.values()]))
+  }
   const failed = results.some(ok => !ok)
   if (localEditSeq === seq) {
     // No newer edit: adopt server truth (a failed leaf is absent from it, so
-    // this is the rollback; a clamped successful value is adopted too).
-    await refreshContextSettings()
+    // this is the rollback; a clamped successful value is adopted too). The
+    // read is forced past any describe that started before the mutation.
+    await refreshContextSettings({ fresh: true })
     // A newer edit may have landed during the reconcile read; keep its value.
     if (localEditSeq === seq) {
       for (const entry of batch) pending.delete(entry.key)
@@ -653,6 +677,13 @@ export function setSummarizerRoute(route: ContextModelRoute): void {
   if (route.chain !== undefined && route.chain !== '') value.chain = route.chain
   persist('summarizer', { ...current, summarizer: route }, ORCHESTRATION_NS, [
     { path: ['personas', 'compaction'], value },
+  ])
+}
+
+/** Clear the summariser seat so it inherits the session model again. */
+export function clearSummarizerRoute(): void {
+  persist('summarizer', { ...current, summarizer: null }, ORCHESTRATION_NS, [
+    { path: ['personas', 'compaction'], value: null },
   ])
 }
 

@@ -81,6 +81,13 @@ export interface AgentModelsInjected {
    * same leaf Settings → Context writes. A group id or `provider/model` pair.
    */
   assignKeeper: (chain: string) => void
+  /**
+   * Set the canonical summariser seat (`personas.compaction`), the same leaf
+   * Settings → Context writes, so both surfaces read and write one store.
+   */
+  assignSummarizer: (route: ContextModelRoute) => void
+  /** Clear the summariser seat so it inherits the session model again. */
+  clearSummarizer: () => void
   /** Clear an explicit assignment, reverting the persona to its fallback route. */
   clearPersona: (personaId: string) => void
   /** Translator bound to the shared model namespace, for the embedded picker's chrome. */
@@ -103,6 +110,8 @@ export function AgentModelsBody({
   ensureCouncils,
   assignPersona,
   assignKeeper,
+  assignSummarizer,
+  clearSummarizer,
   clearPersona,
   modelT,
   t,
@@ -153,9 +162,8 @@ export function AgentModelsBody({
   // The Keeper and summariser seats read the same canonical settings Settings →
   // Context writes, resolved through the shared model-group registry when the
   // stored value is a group id.
-  const keeperCurrent = useMemo<ContextModelRoute | null>(() => {
-    const chain = context.keeperChain
-    const group = groups.find(candidate => candidate.id === chain)
+  const resolveRoute = (chain: string, groupsNow: typeof groups): ContextModelRoute | null => {
+    const group = groupsNow.find(candidate => candidate.id === chain)
     if (group !== undefined && group.members[0] !== undefined) {
       return { provider: group.members[0].provider, model: group.members[0].model, chain }
     }
@@ -164,10 +172,30 @@ export function AgentModelsBody({
       return { provider: chain.slice(0, slash), model: chain.slice(slash + 1) }
     }
     return null
-  }, [context.keeperChain, groups])
+  }
+  const keeperCurrent = useMemo<ContextModelRoute | null>(
+    () => resolveRoute(context.keeperChain, groups),
+    [context.keeperChain, groups],
+  )
+  // The summariser's canonical store is `personas.compaction`, surfaced on the
+  // Context settings view. Resolve its group head the same way as the Keeper so
+  // a group id renders the route both surfaces show.
+  const summarizerCurrent = useMemo<ContextModelRoute | null>(() => {
+    const stored = context.summarizer
+    if (stored === null) return null
+    if (stored.chain !== undefined && stored.chain !== '') {
+      return resolveRoute(stored.chain, groups) ?? stored
+    }
+    return stored
+  }, [context.summarizer, groups])
   const keeperPending = context.keeperChain.length > 0
     && !context.keeperChain.includes('/')
     && keeperCurrent === null
+    && !groupsReady
+  const summarizerPending = context.summarizer !== null
+    && context.summarizer.chain !== undefined
+    && !context.summarizer.chain.includes('/')
+    && summarizerCurrent === null
     && !groupsReady
 
   return (
@@ -183,14 +211,23 @@ export function AgentModelsBody({
             <div className={css.groupTitle}>{category.title}</div>
             <div className={css.rows}>
               {category.seats.map((seat) => {
-                // The Keeper has no parent turn and its canonical store is the
-                // Context settings leaf, never personas.keeper: read and write
-                // that one source so Settings → Context stays in sync.
+                // The Keeper and the summariser have no parent turn and their
+                // canonical stores are the Context settings leaves (the
+                // summariser at personas.compaction), never panel-local state:
+                // read and write those one sources so Settings → Context and
+                // this panel always agree.
                 const keeper = seat.id === 'keeper'
-                const assigned = keeper ? keeperCurrent : assignments[seat.id] ?? null
+                const summarizer = seat.id === 'compaction'
+                const assigned = keeper
+                  ? keeperCurrent
+                  : summarizer
+                    ? summarizerCurrent
+                    : assignments[seat.id] ?? null
                 const state = keeper
                   ? (assigned !== null ? 'assigned' : 'builtin-default')
-                  : fleetSeatState(assigned, seat)
+                  : summarizer
+                    ? (assigned !== null ? 'assigned' : 'inherit')
+                    : fleetSeatState(assigned, seat)
                 const isExplicitlyAssigned = state === 'assigned' && assigned !== null
                 const stateLabel = isExplicitlyAssigned
                   ? `${assigned.provider}/${assigned.model}`
@@ -198,25 +235,42 @@ export function AgentModelsBody({
                     ? keeperPending
                       ? t('agentResolving')
                       : context.keeperChain || (seat.defaultLabel ?? t('agentInherit'))
-                    : seat.defaultLabel ?? t('agentInherit')
+                    : summarizer
+                      ? summarizerPending
+                        ? t('agentResolving')
+                        : seat.defaultLabel ?? t('agentInherit')
+                      : seat.defaultLabel ?? t('agentInherit')
                 const stateHint = isExplicitlyAssigned
                   ? t('agentAssigned', { name: stateLabel })
                   : seat.defaultHint !== undefined
                     ? t('agentStateWithHint', { state: stateLabel, hint: seat.defaultHint })
                     : stateLabel
+                const placeholder = isExplicitlyAssigned
+                  ? `${assigned.provider}/${assigned.model}`
+                  : keeper
+                    ? (keeperPending ? t('agentResolving') : (context.keeperChain || seat.defaultLabel)) ?? t('agentInherit')
+                    : summarizer
+                      ? (summarizerPending ? t('agentResolving') : seat.defaultLabel) ?? t('agentInherit')
+                      : seat.defaultLabel ?? t('agentInherit')
                 const override: ModelSelectOverride = {
                   current: isExplicitlyAssigned ? assigned : null,
-                  placeholder: keeper
-                    ? keeperPending
-                      ? t('agentResolving')
-                      : (context.keeperChain || seat.defaultLabel) ?? t('agentInherit')
-                    : seat.defaultLabel ?? t('agentInherit'),
+                  placeholder,
                   select: (selection) => {
-                    if (keeper) assignKeeper(selection.chain ?? `${selection.provider}/${selection.model}`)
-                    else assignPersona(seat.id, selection)
+                    if (keeper) {
+                      assignKeeper(selection.chain ?? `${selection.provider}/${selection.model}`)
+                    } else if (summarizer) {
+                      assignSummarizer({
+                        provider: selection.provider,
+                        model: selection.model,
+                        ...(selection.chain === undefined ? {} : { chain: selection.chain }),
+                      })
+                    } else {
+                      assignPersona(seat.id, selection)
+                    }
                     return Promise.resolve(true)
                   },
                 }
+                const clear = summarizer ? clearSummarizer : () => { clearPersona(seat.id) }
                 return (
                   <div key={seat.id} className={css.row} title={`${seat.name} — ${stateHint}`}>
                     <span className={css.icon}><MicroIcon d={seat.icon} size={11} /></span>
@@ -226,7 +280,7 @@ export function AgentModelsBody({
                         <button
                           type="button"
                           className={css.unassignBtn}
-                          onClick={() => { clearPersona(seat.id) }}
+                          onClick={clear}
                           title={t('agentResetTitle', { name: seat.name, label: seat.defaultLabel ?? t('agentInherit') })}
                         >
                           <MicroIcon d="M4 8a4 4 0 118 0A4 4 0 014 8zm1 0h6" size={10} />

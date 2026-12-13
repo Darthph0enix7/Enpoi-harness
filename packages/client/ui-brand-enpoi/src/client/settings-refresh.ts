@@ -41,6 +41,8 @@ const VISIBILITY_THROTTLE_MS = 2_000
 export const SETTINGS_MOUNT_STALE_MS = 2_000
 
 let readSeq = 0
+/** Monotonic generation so a superseded read cannot clear a fresh in-flight read. */
+let readGeneration = 0
 let inFlight: Promise<readonly EnpoiNamespaceView[] | undefined> | undefined
 let inFlightEnpoi: Promise<EnpoiNamespaceView | undefined> | undefined
 let lastSuccessAt = 0
@@ -105,17 +107,28 @@ export function getEnpoiNamespacePresence(): EnpoiNamespacePresence {
  * Read every described namespace, sharing one in-flight request with every
  * concurrent caller. A failed or malformed answer resolves `undefined`; the
  * stores keep their last snapshot.
+ *
+ * `fresh` starts a new read even when an earlier one is still in flight. That
+ * matters after a committed write: a describe started BEFORE the mutation
+ * carries the pre-write revision, and joining it would hand the caller the
+ * stale document it just replaced. A generation token keeps the superseded
+ * read's `finally` from clearing the fresh one.
+ * @param options - `fresh` bypasses (but does not cancel) an in-flight read.
  * @returns every namespace view, or undefined when the gateway could not answer.
  */
-export function readSettingsNamespaces(): Promise<readonly EnpoiNamespaceView[] | undefined> {
+export function readSettingsNamespaces(options: { fresh?: boolean } = {}): Promise<readonly EnpoiNamespaceView[] | undefined> {
+  if (options.fresh === true) inFlight = undefined
   if (inFlight === undefined) {
+    readGeneration += 1
+    const generation = readGeneration
     inFlight = describeAllNamespaces()
       .then((views) => {
         if (views !== undefined) lastSuccessAt = Date.now()
         return views
       })
       .finally(() => {
-        inFlight = undefined
+        // A newer fresh read owns the slot; do not clear its in-flight promise.
+        if (generation === readGeneration) inFlight = undefined
       })
   }
   return inFlight
