@@ -7,6 +7,9 @@
 /* v8 ignore file -- built-bin acceptance exercises this self-executing dispatch. */
 
 import { spawn } from 'node:child_process'
+import { existsSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getDshRuntimeVersion, loadLayeredEnv, StartupError } from '@deepseek-ai/dsh-app-boot'
 import { resolveCliHome } from './version-identity.ts'
@@ -40,11 +43,47 @@ async function runDoctor(args: readonly string[]): Promise<never> {
 }
 
 /**
+ * Refuse to let a source/scratch build silently adopt this machine's managed
+ * `$HOME/.dsh` when `DSH_HOME` was not exported.
+ *
+ * A worktree build booted without `DSH_HOME` (a lane probe, a fold/fast-path
+ * harness, a test that forgot the variable) resolves the default home, which on
+ * a workstation is the *live* home: it then writes settings, sessions and
+ * diagnostics the operator never asked for. The managed release runs from
+ * `$HOME/.dsh/harness/...`, so that location stays allowed; anything else must
+ * name its own scratch home. `DSH_ALLOW_LIVE_HOME=1` is the explicit override.
+ * @param moduleUrl - running CLI module URL (tests may point it elsewhere).
+ * @throws StartupError when a non-installed build would use the live home.
+ */
+export function assertSafeHome(moduleUrl: string | URL = import.meta.url): void {
+  if ((process.env.DSH_HOME ?? '').trim() !== '') return
+  if (process.env.DSH_ALLOW_LIVE_HOME === '1') return
+  const home = join(homedir(), '.dsh')
+  // Only an *existing* managed install is the live home; a fresh dev tree is fine.
+  if (!existsSync(join(home, 'harness', 'current')) || !existsSync(join(home, 'profiles', 'web'))) return
+  let moduleFile: string
+  try {
+    moduleFile = realpathSync(fileURLToPath(moduleUrl))
+  } catch {
+    moduleFile = fileURLToPath(moduleUrl)
+  }
+  const harnessRoot = join(home, 'harness')
+  if (moduleFile === harnessRoot || moduleFile.startsWith(`${harnessRoot}${sep}`)) return
+  throw new StartupError(
+    'DSH_HOME is not set and this is not the installed harness, so it would use the live home '
+    + `(${home}). Export DSH_HOME=/tmp/<scratch-home> for a probe or test build, `
+    + 'or set DSH_ALLOW_LIVE_HOME=1 if you really mean to run this checkout against the live home.',
+    [],
+  )
+}
+
+/**
  * Run the public dsh command-line interface.
  * @param options - Package runtime and Desktop profile access supplied by the installation.
  * @returns a promise that settles when the selected command mode finishes.
  */
 export async function runCli(options: RunCliOptions = {}): Promise<void> {
+  assertSafeHome()
   const [command, ...commandArgs] = process.argv.slice(2)
   if (command === 'doctor') await runDoctor(commandArgs)
   // A bare `dsh` opens the TUI on an interactive terminal; a pipe or

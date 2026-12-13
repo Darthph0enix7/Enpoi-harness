@@ -28,6 +28,7 @@
     "src/list.ts",
     "src/media-references.ts",
     "src/model-selection-projection.ts",
+    "src/empty-session-sweep.ts",
     "src/projection-backfill.ts",
     "src/request-snapshot.ts",
     "src/revert-fold.ts",

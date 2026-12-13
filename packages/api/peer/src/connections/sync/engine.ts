@@ -3127,7 +3127,7 @@ export class ConnectionsSyncEngine {
           if (picked !== undefined) items.set(ns, picked)
         }
         const parameters = recordField(this.namespace(ORCH_NS) ?? {}, 'parameters')
-        if (parameters !== undefined) items.set('parameters', parameters)
+        if (parameters !== undefined) items.set('parameters', this.portableParameters(parameters))
         return items
       }
       case 'provider-keys':
@@ -3321,11 +3321,22 @@ export class ConnectionsSyncEngine {
         await this.mutate(settings, ORCH_NS, [{ op: 'set', path: ['permissions', itemId], value }])
         return
       case 'settings': {
-        const fields = filteredFields(asRecord(value) ?? {}, itemId === 'parameters' ? ORCH_NS : itemId)
-        const ns = itemId === 'parameters' ? ORCH_NS : itemId
-        const currentFields = itemId === 'parameters'
+        const localParameters = itemId === 'parameters'
           ? recordField(this.namespace(ORCH_NS) ?? {}, 'parameters') ?? {}
-          : filteredNamespace(settings, itemId) ?? {}
+          : undefined
+        // The context budget curve is device-local (see portableParameters). The
+        // sender's document omits it, so splice the receiver's own curve back in
+        // before the field diff, or the "sender removed it" loop would unset it.
+        const localBudget = localParameters === undefined
+          ? undefined
+          : recordField(recordField(localParameters, 'context') ?? {}, 'budget')
+        let incoming = asRecord(value) ?? {}
+        if (localBudget !== undefined) {
+          incoming = { ...incoming, context: { ...asRecord(incoming['context']) ?? {}, budget: localBudget } }
+        }
+        const fields = filteredFields(incoming, itemId === 'parameters' ? ORCH_NS : itemId)
+        const ns = itemId === 'parameters' ? ORCH_NS : itemId
+        const currentFields = localParameters ?? filteredNamespace(settings, itemId) ?? {}
         const ops: SyncPathOp[] = []
         const prefix = itemId === 'parameters' ? ['parameters'] as const : [] as const
         for (const [field, fieldValue] of Object.entries(fields)) {
@@ -3589,6 +3600,26 @@ export class ConnectionsSyncEngine {
   private namespace(ns: string): Record<string, unknown> | undefined {
     const value = this.deps.settings?.()?.describeNamespace(ns)?.value
     return asRecord(value)
+  }
+
+  /**
+   * The `parameters` document minus the per-device context budget curve.
+   *
+   * `parameters.context.budget` (the Settings → Context soft-limit curve) is a
+   * device preference: a peer that still carries the value it set minutes ago
+   * looks causally newer and silently overwrote the operator's own edit on the
+   * other device. Keeping the curve out of the synced projection makes a
+   * budget-only edit invisible to sync (its item hash does not move) and lets
+   * {@link applyValueUnchecked} preserve the receiver's curve while every other
+   * parameter still travels.
+   * @param parameters - the local `parameters` object.
+   * @returns a shallow copy without `context.budget`, or the same object when absent.
+   */
+  private portableParameters(parameters: Record<string, unknown>): Record<string, unknown> {
+    const context = asRecord(parameters['context'])
+    if (context === undefined || context['budget'] === undefined) return parameters
+    const { budget: _budget, ...portableContext } = context
+    return { ...parameters, context: portableContext }
   }
 
   private pairOf(deviceId: string): PairView | undefined {
