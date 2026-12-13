@@ -135,7 +135,10 @@ export class ProtocolEndpoint {
     this.server = undefined
     this.wss = undefined
     await Promise.all([
-      server === undefined ? Promise.resolve() : new Promise<void>(resolve => { server.close(() => { resolve() }) }),
+      server === undefined ? Promise.resolve() : new Promise<void>(resolve => {
+        server.close(() => { resolve() })
+        server.closeAllConnections?.()
+      }),
       wss === undefined ? Promise.resolve() : new Promise<void>(resolve => { wss.close(() => { resolve() }) }),
     ])
   }
@@ -244,7 +247,8 @@ export class ProtocolEndpoint {
     heartbeat.unref?.()
     ws.once('close', () => {
       clearInterval(heartbeat)
-      if (this.socket === ws) this.socket = undefined
+      if (this.socket !== ws) return
+      this.socket = undefined
       this.unsubscribe?.()
       this.unsubscribe = undefined
     })

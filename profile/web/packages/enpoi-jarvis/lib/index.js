@@ -766,6 +766,7 @@ var ProtocolEndpoint = class {
         server.close(() => {
           resolve();
         });
+        server.closeAllConnections?.();
       }),
       wss === void 0 ? Promise.resolve() : new Promise((resolve) => {
         wss.close(() => {
@@ -904,7 +905,8 @@ var ProtocolEndpoint = class {
     heartbeat.unref?.();
     ws.once("close", () => {
       clearInterval(heartbeat);
-      if (this.socket === ws) this.socket = void 0;
+      if (this.socket !== ws) return;
+      this.socket = void 0;
       this.unsubscribe?.();
       this.unsubscribe = void 0;
     });
