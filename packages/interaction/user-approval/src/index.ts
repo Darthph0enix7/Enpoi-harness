@@ -52,9 +52,15 @@ declare module '@deepseek-ai/dsh-session/types' {
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ApprovalRequestId } from './types.ts'
 import type { ApprovalOutcome, ApprovalRequestEvent } from './types.ts'
+import { mountApprovalDeciders } from './decider.ts'
 
 export { ApprovalRequestId } from './types.ts'
 export type { ApprovalOutcome } from './types.ts'
+export { ApprovalDeciderService, mountApprovalDeciders } from './decider.ts'
+export type {
+  ApprovalDecider, DeciderAnswer, DeciderApprovalAsk, DeciderAsk, DeciderClosed, DeciderQuestion,
+  DeciderQuestionAnswerItem, DeciderQuestionAsk, DeciderSession, DeciderTimeoutOutcome,
+} from './decider.ts'
 
 /** Every {@link ApprovalOutcome}, for runtime normalization of answerer returns. */
 const OUTCOMES: readonly ApprovalOutcome[] = ['allowed-once', 'allowed-always', 'allowed-always-broad', 'rejected', 'cancelled', 'unavailable']
@@ -253,6 +259,7 @@ export class ApprovalService extends Service {
     this.approvalProjectionHandle = await this.ctx.sessionProjections.register(approvalStateDefinition)
     // Registration can finish after an unload has started. Do not add effects then.
     if (this.ctx.fiber.uid === null) return
+    await mountApprovalDeciders(this.ctx)
 
     const effective = (agent: Agent): ApprovalPolicy => this.effectivePolicy(agent.session)
 

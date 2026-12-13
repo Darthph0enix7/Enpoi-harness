@@ -15503,6 +15503,9 @@ importers:
       '@deepseek-ai/dsh-system-prompt':
         specifier: workspace:*
         version: link:../../core/system-prompt
+      '@deepseek-ai/dsh-user-questions':
+        specifier: workspace:*
+        version: link:../user-questions
 
   packages/interaction/user-questions:
     dependencies:
