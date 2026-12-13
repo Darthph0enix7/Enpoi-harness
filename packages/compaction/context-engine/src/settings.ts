@@ -273,6 +273,34 @@ export function resolveContextSettings(value: unknown = {}): ContextSettings {
   return contextSettingsSchema(value as ContextSettings | null | undefined)
 }
 
+/**
+ * Prepared default-on switch for the v2 context engine **on new installs
+ * only**. Existing installs keep their stored `context.engine`; an upgrade
+ * never flips an engine the operator has not chosen. Flip this constant when
+ * the v2 rollout is approved.
+ */
+export const V2_DEFAULT_FOR_NEW_INSTALLS = false
+
+/**
+ * Resolve settings for a brand-new install. When the new-install default is
+ * enabled and the document does not name an engine, v2 is selected; any
+ * explicit stored engine (legacy or v2) always wins.
+ * @param value - the fresh settings document, usually `fresh-settings.yaml`.
+ * @param enableV2Default - test seam; production reads {@link V2_DEFAULT_FOR_NEW_INSTALLS}.
+ */
+export function resolveNewInstallContextSettings(
+  value: unknown = {},
+  enableV2Default: boolean = V2_DEFAULT_FOR_NEW_INSTALLS,
+): ContextSettings {
+  const resolved = resolveContextSettings(value)
+  if (!enableV2Default) return resolved
+  const document = value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {}
+  if (Object.hasOwn(document, 'engine')) return resolved
+  return { ...resolved, engine: 'v2' }
+}
+
 /** Shipped defaults as a detached plain value. */
 export function defaultContextSettings(): ContextSettings {
   return resolveContextSettings({})
