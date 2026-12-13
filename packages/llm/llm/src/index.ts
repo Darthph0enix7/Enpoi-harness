@@ -15,6 +15,7 @@ import type {
   RequestMessage,
   LlmConfigurableProvider,
   LlmDiscoveredModel,
+  LlmEffectiveWindow,
   LlmFailure,
   LlmImageRequestPricing,
   LlmModelCapacitySource,
@@ -37,6 +38,7 @@ import type {
   ToolUpdate,
 } from './types.ts'
 import { validateLlmNativeFileInputs } from './types.ts'
+import { effectiveWindowOf } from './effective-window.ts'
 import { freezeMessage } from './message.ts'
 import { MODEL_CHAIN_EXHAUSTED_CODE, POLICY_REFUSAL_CODE, resolveRetryPolicy } from './retry-policy.ts'
 import type { ResolvedRetryPolicy } from './retry-policy.ts'
@@ -90,6 +92,7 @@ export { BlockAssembler, STREAM_CUT_CODE } from './assembler.ts'
 export { onAttemptActivity, reportAttemptActivity } from './attempt-activity.ts'
 export { callConfigEquals, isAgentLoopRequest, markAgentLoopRequest } from './call-config.ts'
 export type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults, LlmCallControls } from './call-config.ts'
+export { effectiveWindowOf } from './effective-window.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -1571,6 +1574,28 @@ export class LlmRuntime extends TypertRemoteService {
     signal?: AbortSignal,
   ): Promise<LlmResolvedModelInfo> {
     return this.resolveModelInfoFor(this.registration(provider), model, signal)
+  }
+
+  /**
+   * The one effective context window every surface must read for one route.
+   *
+   * This resolves the exact model the same way a request does and then applies
+   * the canonical rule in {@link effectiveWindowOf}: a `default`-source window
+   * never binds on its own, and a separately disclosed input-only cap wins over
+   * the combined window. Callers that already hold a
+   * {@link LlmResolvedModelInfo} should use `effectiveWindowOf(info)` directly
+   * to avoid a second adapter resolution.
+   * @param provider - registered provider route to inspect.
+   * @param model - exact model id passed to the adapter.
+   * @param signal - optional cancellation for adapter-owned asynchronous lookup.
+   * @returns the route's effective window, with provenance for diagnostics.
+   */
+  async effectiveWindow(
+    provider: string,
+    model: string,
+    signal?: AbortSignal,
+  ): Promise<LlmEffectiveWindow> {
+    return effectiveWindowOf(await this.resolveModelInfo(provider, model, signal))
   }
 
   private async resolveModelInfoFor(

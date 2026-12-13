@@ -821,3 +821,32 @@
 .embeddedBody[data-content-phase='settling'] .composerSeat {
   visibility: hidden;
 }
+
+/* An existing session whose log has no turn is shown as an explicit notice,
+   never as the New Session Hero: clicking a listed session must never
+   masquerade as creating a fresh one. */
+.emptySession {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 32px;
+  text-align: center;
+  color: var(--dsw-alias-text-l2);
+}
+
+.emptySessionTitle {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--dsw-alias-text-l1);
+}
+
+.emptySessionBody {
+  margin: 0;
+  max-width: 460px;
+  font-size: 13px;
+  line-height: 1.5;
+  opacity: 0.75;
+}

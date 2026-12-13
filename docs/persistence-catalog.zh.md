@@ -2749,7 +2749,7 @@ SHA-256: `ebb768d85ec87fb68e42fc14fd7d8535b5ac11791b14d04c6770180f0a719bf8`
 
 SHA-256: `f311671e07bc7fa645a0b6597de9966b97147956565296ba76a36543801b66c5`
 
-来源：[`packages/llm/llm/src/types.ts:828`](../packages/llm/llm/src/types.ts)
+来源：[`packages/llm/llm/src/types.ts:863`](../packages/llm/llm/src/types.ts)
 
 `"in-history"`
 
@@ -4215,7 +4215,7 @@ SHA-256: `4a9bef9f27a942520cc2279ca7dd3082556e4bff543f66b5c0333e1bbed1cd86`
 
 SHA-256: `07e1a58c58b593f507b8e7f25723bb0aa42baae6e00f5ecfddf28cb1e64d3235`
 
-来源：[`packages/compaction/compaction/src/types.ts:104`](../packages/compaction/compaction/src/types.ts) · [`packages/core/session/src/types.ts:629`](../packages/core/session/src/types.ts) · [`packages/llm/llm/src/types.ts:959`](../packages/llm/llm/src/types.ts) · [`packages/session/session-title/src/types.ts:20`](../packages/session/session-title/src/types.ts) · [`packages/subagent/tool-subagent/src/model-selection.ts:12`](../packages/subagent/tool-subagent/src/model-selection.ts)
+来源：[`packages/compaction/compaction/src/types.ts:104`](../packages/compaction/compaction/src/types.ts) · [`packages/core/session/src/types.ts:629`](../packages/core/session/src/types.ts) · [`packages/llm/llm/src/types.ts:994`](../packages/llm/llm/src/types.ts) · [`packages/session/session-title/src/types.ts:20`](../packages/session/session-title/src/types.ts) · [`packages/subagent/tool-subagent/src/model-selection.ts:12`](../packages/subagent/tool-subagent/src/model-selection.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -6347,7 +6347,7 @@ SHA-256: `814d9434e1ddf9078612b3b34322f26e9363b469213335007f7e9ba7fee9464e`
 
 SHA-256: `0acd94fe8794574c9ae72c7855ee16d29c546096d4af760d16d1225385764555`
 
-来源：[`packages/llm/llm/src/types.ts:876`](../packages/llm/llm/src/types.ts)
+来源：[`packages/llm/llm/src/types.ts:911`](../packages/llm/llm/src/types.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -6633,7 +6633,7 @@ SHA-256: `672c4aa2a9b736e3d6e5da6346d2e2ed5e3573f2d0baafa18e7407c9f3fee3db`
 
 SHA-256: `3e72466d16ae51a6080cdef3c6180330f9fc0429498df198067529b8a9c6eb95`
 
-来源：[`packages/llm/llm/src/types.ts:898`](../packages/llm/llm/src/types.ts)
+来源：[`packages/llm/llm/src/types.ts:933`](../packages/llm/llm/src/types.ts)
 
 以下类型之一：
 
@@ -7090,7 +7090,7 @@ SHA-256: `4b259f7f8f0a44ad5e90b70a73553ced1df27012d126921d397ff403b6c86731`
 
 SHA-256: `66ba70f6f068da443f969a0b947a013c3addd776b9b60a0a393759c19825e9a2`
 
-来源：[`packages/llm/llm/src/types.ts:926`](../packages/llm/llm/src/types.ts)
+来源：[`packages/llm/llm/src/types.ts:961`](../packages/llm/llm/src/types.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -10703,7 +10703,7 @@ SHA-256: `9c6f7442e5621d80cb1e57ce18d635366477bf62be9209571ef21238df37bdce`
 
 SHA-256: `d4b739491689cc6bb13d07ffac1a32239875abda364c0d5edd8f74faf5e9c00d`
 
-来源：[`packages/llm/llm/src/types.ts:903`](../packages/llm/llm/src/types.ts)
+来源：[`packages/llm/llm/src/types.ts:938`](../packages/llm/llm/src/types.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -10717,7 +10717,7 @@ SHA-256: `d4b739491689cc6bb13d07ffac1a32239875abda364c0d5edd8f74faf5e9c00d`
 
 SHA-256: `3bec87f9e6ab3da03346f49923d3c51621debc0159df68605e543c3b2a026f90`
 
-来源：[`packages/llm/llm/src/types.ts:899`](../packages/llm/llm/src/types.ts)
+来源：[`packages/llm/llm/src/types.ts:934`](../packages/llm/llm/src/types.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -11047,7 +11047,7 @@ SHA-256: `b54940ff095c17e874c5be03815f4c2145a256cf3a1d34dae4ab2f7769dfffe8`
 
 SHA-256: `cd19be28ffb46c327f40001044ffeb771de04ff38030093eaf403100574290d1`
 
-来源：[`packages/llm/llm/src/types.ts:905`](../packages/llm/llm/src/types.ts)
+来源：[`packages/llm/llm/src/types.ts:940`](../packages/llm/llm/src/types.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -11270,7 +11270,7 @@ SHA-256: `71bb3254ec8f1e491ce63b762a7b5f18709de23aa4e8abcc8b886f4b6ce051dd`
 
 SHA-256: `2abb711460e6238d851c30f3e4bdd87a2aa1887ee70575b3d3b7b25610673095`
 
-来源：[`packages/llm/llm/src/types.ts:901`](../packages/llm/llm/src/types.ts)
+来源：[`packages/llm/llm/src/types.ts:936`](../packages/llm/llm/src/types.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -11702,7 +11702,7 @@ SHA-256: `e72269f931559e901e5e8fe1cfcbd0669fb795f43cc038ff39fba62f60403c33`
 
 SHA-256: `95080295115fbd83544520ba247b68a03790131f6a2eac323d388758cb542f65`
 
-来源：[`packages/llm/llm/src/types.ts:900`](../packages/llm/llm/src/types.ts)
+来源：[`packages/llm/llm/src/types.ts:935`](../packages/llm/llm/src/types.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -11750,7 +11750,7 @@ SHA-256: `3860b4757d512a2869be833acb0faf834335b1b056bf3f83df5474dce95f8fa6`
 
 SHA-256: `88a610b831be6d92612a464be5c7d0b88ec24d97bd299837bf74bf7672183c9a`
 
-来源：[`packages/llm/llm/src/types.ts:902`](../packages/llm/llm/src/types.ts)
+来源：[`packages/llm/llm/src/types.ts:937`](../packages/llm/llm/src/types.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -11928,7 +11928,7 @@ SHA-256: `aa0957eca50aeb28bcd2e6930b95809926edacb550c8c340ba526ba6b861b3d8`
 
 SHA-256: `f1a96afe7503ac1817de769cd0ba13d9b80111c7034c50106b3344ecc14cc515`
 
-来源：[`packages/llm/llm/src/types.ts:904`](../packages/llm/llm/src/types.ts)
+来源：[`packages/llm/llm/src/types.ts:939`](../packages/llm/llm/src/types.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|

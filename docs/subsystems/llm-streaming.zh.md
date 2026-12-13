@@ -1356,6 +1356,22 @@ async listModels(provider: string): Promise<LlmModelInfo[]>
 async resolveModelInfo( provider: string, model: string, signal?: AbortSignal, ): Promise<LlmResolvedModelInfo>
 
 /**
+ * The one effective context window every surface must read for one route.
+ *
+ * This resolves the exact model the same way a request does and then applies
+ * the canonical rule in {@link effectiveWindowOf}: a `default`-source window
+ * never binds on its own, and a separately disclosed input-only cap wins over
+ * the combined window. Callers that already hold a
+ * {@link LlmResolvedModelInfo} should use `effectiveWindowOf(info)` directly
+ * to avoid a second adapter resolution.
+ * @param provider - registered provider route to inspect.
+ * @param model - exact model id passed to the adapter.
+ * @param signal - optional cancellation for adapter-owned asynchronous lookup.
+ * @returns the route's effective window, with provenance for diagnostics.
+ */
+async effectiveWindow( provider: string, model: string, signal?: AbortSignal, ): Promise<LlmEffectiveWindow>
+
+/**
  * Validate a conversation call config against its exact model capability and
  * materialize adapter-configured defaults. Unsupported explicit efforts
  * reject before provider I/O; no clamping or aliasing is performed. This

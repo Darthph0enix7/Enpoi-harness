@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { ContextRunsChip, type ContextRunsChipProps } from '../src/client/ContextRunsChip.tsx'
 import { ContextRunsList } from '../src/client/ContextRunsList.tsx'
 import { ContextRunsSection } from '../src/client/ContextRunsSection.tsx'
 import { en } from '../src/client/context-runs-locales.ts'
@@ -58,6 +59,28 @@ describe('ContextRunsList', () => {
     cleanup()
     const empty = render(<ContextRunsList runs={[]} loading={false} error={false} t={t} />)
     expect(empty.container.textContent).toContain('No context runs yet')
+  })
+})
+
+describe('ContextRunsChip', () => {
+  it('portals the run list to the body so the clipped header cannot hide it', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => ({
+      ok: true,
+      json: async () => ({ result: { ok: true, value: { available: true, runs: [RUN] } } }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    const props = { sessionId: 's1', t } as unknown as ContextRunsChipProps
+    const view = render(<ContextRunsChip {...props} />)
+    const chip = await view.findByRole('button', { name: /Context runs/u })
+    fireEvent.click(chip)
+    const row = await view.findByText('Soft limit')
+    // The popover left the chip subtree; it lives under document.body with a
+    // fixed position, matching the subagent and job dropdowns.
+    expect(view.container.contains(row)).toBe(false)
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    expect((dialog as HTMLElement).style.position).toBe('fixed')
+    expect(dialog?.contains(row)).toBe(true)
   })
 })
 

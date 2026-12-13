@@ -810,6 +810,7 @@ export interface HeroBrandMarkOwnerProps {
 /** Full props of the resident optional-Session Conversation shell. */
 export type ConversationSlotProps =
   PropsRuntime<'main.conversation'>
+  & PropsLocale<'conversation'>
   & PropsRenderSlots<'conversation.header'>
   & PropsRenderFactories
 

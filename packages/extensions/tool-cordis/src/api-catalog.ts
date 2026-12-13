@@ -2939,6 +2939,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'exact model identity plus available context and reasoning metadata.',
       },
       {
+        signature: 'async effectiveWindow( provider: string, model: string, signal?: AbortSignal, ): Promise<LlmEffectiveWindow>',
+        description: 'The one effective context window every surface must read for one route.\n\nThis resolves the exact model the same way a request does and then applies the canonical rule in effectiveWindowOf: a `default`-source window never binds on its own, and a separately disclosed input-only cap wins over the combined window. Callers that already hold a LlmResolvedModelInfo should use `effectiveWindowOf(info)` directly to avoid a second adapter resolution.',
+        parameters: [{ name: 'provider', description: 'registered provider route to inspect.' }, { name: 'model', description: 'exact model id passed to the adapter.' }, { name: 'signal', description: 'optional cancellation for adapter-owned asynchronous lookup.' }],
+        returns: 'the route\'s effective window, with provenance for diagnostics.',
+      },
+      {
         signature: 'async resolveCallConfig(config: LlmCallConfig, signal?: AbortSignal): Promise<LlmCallConfig>',
         description: 'Validate a conversation call config against its exact model capability and materialize adapter-configured defaults. Unsupported explicit efforts reject before provider I/O; no clamping or aliasing is performed. This standalone query does not bind a later dispatch; use prepareCall when logging and streaming must share one adapter registration.',
         parameters: [{ name: 'config', description: 'provider/model route and optional request controls.' }, { name: 'signal', description: 'optional cancellation for adapter-owned capability lookup.' }],
@@ -9619,6 +9625,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'LlmDiscoveredModel',
     declaration: 'export interface LlmDiscoveredModel {\n    id: string;\n    name?: string;\n    contextWindow?: number;\n    maxTokens?: number;\n    inputModalities?: readonly ModelModality[];\n    maxInputTokens?: number;\n    tools?: boolean;\n    reasoning?: boolean;\n    reasoningEfforts?: Readonly<Record<string, string>>;\n    unsupportedReasoningEfforts?: readonly string[];\n    source?: \'endpoint\' | \'catalog\';\n    fallbackReason?: string;\n}',
+  },
+  {
+    name: 'LlmEffectiveWindow',
+    declaration: 'export interface LlmEffectiveWindow {\n    readonly provider: string;\n    readonly model: string;\n    readonly contextWindow?: number;\n    readonly contextDefaulted: boolean;\n    readonly maxInputTokens?: number;\n    readonly promptTokens?: number;\n    readonly maxOutputTokens?: number;\n    readonly maxOutputTokensDefaulted: boolean;\n    readonly source?: LlmModelCapacitySource;\n    readonly maxInputTokensSource?: LlmModelCapacitySource;\n}',
   },
   {
     name: 'LlmFailure',

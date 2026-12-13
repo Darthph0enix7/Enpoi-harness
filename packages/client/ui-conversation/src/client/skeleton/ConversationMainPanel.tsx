@@ -11,7 +11,7 @@ const CONTENT_SLOTS = { widthControls: ConversationWidthControls }
  * @returns the unchanged root, Header, content, and width-control subtree.
  */
 export function ConversationMainPanel(props: ConversationSlotProps) {
-  const { sessionId, useSession, useSessions, useConversation, renderSlot, renderFactorySlot, openWorkspace } = props
+  const { sessionId, useSession, useSessions, useConversation, renderSlot, renderFactorySlot, openWorkspace, t } = props
   const session = useSession(s => s)
   const conversation = useConversation(s => s)
   const shellPhase = session === undefined || conversation === undefined
@@ -30,18 +30,32 @@ export function ConversationMainPanel(props: ConversationSlotProps) {
   const hero = sessionId === undefined
     || (shellPhase === 'blank' && (openState === 'open' || summaryBlank === true))
   const phase = settling ? 'settling' : hero ? 'hero' : 'active'
+  // A listed session whose cached summary said "not blank" but whose loaded
+  // log has no turn at all is an abandoned empty session, not a fresh New
+  // Session. Showing the Hero here would lie about what was clicked, so an
+  // explicit notice replaces the composer. A provisional blank created by the
+  // New Session flow has `summaryBlank === true` and still gets the Hero.
+  const staleBlank = sessionId !== undefined
+    && shellPhase === 'blank' && openState === 'open' && summaryBlank === false
 
   return (
     <div className={css.root} data-phase={phase}>
       {renderSlot('conversation.header', {})}
-      {renderFactorySlot('conversation.content', {
-        variant: 'main',
-        phase,
-        hero,
-        onWorkspaceSelected: openWorkspace,
-      }, {
-        slots: CONTENT_SLOTS,
-      })}
+      {staleBlank
+        ? (
+          <div className={css.emptySession} role="status" data-empty-session={sessionId}>
+            <div className={css.emptySessionTitle}>{t('emptySession.title')}</div>
+            <p className={css.emptySessionBody}>{t('emptySession.body')}</p>
+          </div>
+        )
+        : renderFactorySlot('conversation.content', {
+          variant: 'main',
+          phase,
+          hero,
+          onWorkspaceSelected: openWorkspace,
+        }, {
+          slots: CONTENT_SLOTS,
+        })}
     </div>
   )
 }
