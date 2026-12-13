@@ -61,10 +61,21 @@ export function readContextSettings(ctx: Context): ContextSettings {
   }
 }
 
-/** Whether the live operator selected the v2 engine. */
-export function contextV2Enabled(ctx: Context): boolean {
+/**
+ * Whether the live operator selected the v2 engine for this session. A
+ * registered scope (workspace/preset/tag) overrides the deployment default;
+ * call sites without a session keep the global choice.
+ * @param ctx - owning context.
+ * @param session - the session the decision is for, when known.
+ * @returns whether v2 is effective.
+ */
+export function contextV2Enabled(ctx: Context, session?: Session): boolean {
   const settings = readContextSettings(ctx)
-  return settings.enabled && settings.engine === 'v2'
+  if (!settings.enabled) return false
+  const scoped = session === undefined
+    ? undefined
+    : (ctx.get('contextScopes') as { engineFor?(session: Session): 'legacy' | 'v2' | undefined } | undefined)?.engineFor?.(session)
+  return (scoped ?? settings.engine) === 'v2'
 }
 
 /** Budget inputs resolved by the caller from the routed request envelope. */

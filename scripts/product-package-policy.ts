@@ -28,6 +28,7 @@ export const PRODUCT_PACKAGE_POLICY: Readonly<Record<string, ProductPackagePolic
   'packages/lsp/tool-lsp': { category: 'optional', reason: 'Model tools selected together with a configured LSP provider.' },
   'packages/guard/session-budget': { category: 'optional', reason: 'Host budget service attached explicitly per Session by a worker plugin; not mounted by default.' },
   'packages/host/host-status': { category: 'optional', reason: 'Status aggregation service mounted by worker-capable profiles; no default bundle registers providers.' },
+  'packages/mcp/mcp-scopes': { category: 'optional', reason: 'Scoped MCP mounts and per-call header providers selected explicitly by a worker plugin.' },
   'packages/ssh/ssh': { category: 'optional', reason: 'Explicit remote connection and helper configuration.' },
   'packages/ssh/ssh-helper-runtime': { category: 'optional', reason: 'Private executable carrier for explicitly configured SSH connections.' },
   'packages/ssh/fs-ssh': { category: 'optional', reason: 'Remote filesystem provider selected in an SSH composition.' },
