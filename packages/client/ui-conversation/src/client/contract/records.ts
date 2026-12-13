@@ -268,6 +268,16 @@ export interface CompactionDetails {
   contextWindow?: number
   /** Post-fold working-set target. */
   targetTokens?: number
+  /** Measured fixed layers (system, tools, Keeper block, board). */
+  fixedTokens?: number
+  /** Configured post-fold target before the fixed-layer floor. */
+  configuredTargetTokens?: number
+  /** Whether the applied span reached the target. */
+  targetReached?: boolean
+  /** Finished turns that were eligible for the plan. */
+  eligibleTurns?: number
+  /** Tokens the span reclaimed (raw minus compartment). */
+  reclaimTokens?: number
 }
 
 /**

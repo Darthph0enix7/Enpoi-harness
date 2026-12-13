@@ -133,6 +133,12 @@ export const CompactionItem = memo(function CompactionItem({
   const duration = details?.durationMs !== undefined
     ? `${(details.durationMs / 1000).toFixed(1)}s`
     : node.fold === undefined ? undefined : `${node.fold.seconds.toFixed(1)}s`
+  const unreachable = details?.targetReached === false && details.configuredTargetTokens !== undefined
+    ? t('message.card.targetUnreachable', {
+      target: tokens(details.configuredTargetTokens),
+      fixed: tokens(details.fixedTokens ?? 0),
+    })
+    : undefined
   return (
     <div className={css.compactionRow}>
       <Tooltip label={action} side="top" portal delayMs={200} disabled={!available}>
@@ -165,6 +171,9 @@ export const CompactionItem = memo(function CompactionItem({
           {keeper !== undefined && <span>{keeper}</span>}
           {route !== undefined && <span>{t('message.card.model', { model: route })}</span>}
           {duration !== undefined && <span>{duration}</span>}
+          {unreachable !== undefined && (
+            <span data-testid="context-card-target-unreachable">{unreachable}</span>
+          )}
           {details.modelSwitch !== undefined && (
             <span>{t('message.card.modelSwitch', { model: `${details.modelSwitch.provider}/${details.modelSwitch.model}` })}</span>
           )}
