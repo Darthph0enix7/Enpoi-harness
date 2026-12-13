@@ -11,6 +11,13 @@ One projection of `tailscale status --json`, `tailscale serve status`, and a
 bounded HEAD probe. The CLI, the Host `connections` plugin, and installer
 summaries read the same record so they cannot disagree.
 
+## Table of Contents
+
+- [Summary](#summary)
+- [Use this package](#use-this-package)
+- [Known Limitations](#known-limitations)
+- [Dev Note](#dev-note)
+
 ## Use this package
 
 ```ts
@@ -26,3 +33,9 @@ tests.
 
 Reachability is a single bounded HEAD/GET; a served URL that requires an
 interactive login can read as unreachable.
+
+## Dev Note
+
+The probe is dependency-free so the installer script and the Host plugin can
+share it without pulling Host code. Keep it pure: pass the command runner and
+clock in tests instead of reading the live machine.

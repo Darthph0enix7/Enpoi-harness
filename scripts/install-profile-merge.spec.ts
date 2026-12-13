@@ -1918,10 +1918,12 @@ describe('release-based prebuilt resolution', () => {
     expect(install).not.toMatch(/asset="[^"]*\$TARGET_COMMIT/)
     expect(install).not.toMatch(/releases\/download\/v\$version/)
 
-    // Workflow: release version = package version + release count + 1;
-    // a commit that already has a release reuses its exact tag.
+    // Workflow: release version = package version + highest existing release
+    // number + 1 (drafts included, never a count); a commit that already has a
+    // release reuses its exact tag.
     expect(workflow).toContain('PREFIX="v$BASE."')
-    expect(workflow).toContain('VERSION="$BASE.$((COUNT + 1))"')
+    expect(workflow).toContain('VERSION="$BASE.$((HIGHEST + 1))"')
+    expect(workflow).toContain('VERSION="${EXISTING#v}"')
     expect(workflow).toContain('ASSET="dsh-harness-$VERSION-${{ matrix.os }}-${{ matrix.arch }}.tar.gz"')
     expect(workflow).not.toMatch(/ASSET=.*COMMIT/)
     expect(workflow).not.toMatch(/TOP=.*COMMIT/)

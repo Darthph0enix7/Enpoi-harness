@@ -67,8 +67,20 @@ function hostAddonBuilt(): boolean {
     if ((error as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND') throw error
     return false
   }
-  const manifest = JSON.parse(readFileSync(prebuilds, 'utf8')) as { readonly binaries: readonly { readonly path: string }[] }
-  return manifest.binaries.every(binary => existsSync(join(dirname(prebuilds), binary.path)))
+  interface Prebuild {
+    readonly tool: string
+    readonly path: string
+    readonly libc?: string
+  }
+  const manifest = JSON.parse(readFileSync(prebuilds, 'utf8')) as { readonly binaries: readonly Prebuild[] }
+  // The manifest lists every artifact the package can publish (landlock-run, glibc,
+  // musl); this host only owns the flock binding for its own libc.
+  const libc = platform === 'linux'
+    ? ((process.report.getReport() as { header: { glibcVersionRuntime?: string } }).header.glibcVersionRuntime === undefined ? 'musl' : 'glibc')
+    : undefined
+  const flock = manifest.binaries.find(binary => binary.tool === 'flock'
+    && (libc === undefined || binary.libc === libc))
+  return flock !== undefined && existsSync(join(dirname(prebuilds), flock.path))
 }
 
 async function buildNativeSystem(): Promise<void> {

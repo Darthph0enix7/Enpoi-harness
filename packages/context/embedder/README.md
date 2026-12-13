@@ -1,9 +1,26 @@
+---
+description: "Enpoi Context System v2 embeddings: a data-driven model catalog, cross-OS hardware tiering, a resumable hash-verified download manager, and the ctx.embedder host service."
+kind: "package-reference"
+---
+
 # @deepseek-ai/dsh-embedder
+
+## Summary
 
 Context embeddings for the Enpoi Context System v2: a data-driven model
 catalog, a cross-OS hardware probe and tier table, a resumable hash-verified
 download manager, and the `ctx.embedder` host service that owns one ONNX
 Runtime sidecar process per host.
+
+## Table of Contents
+
+- [Summary](#summary)
+- [Model catalog](#model-catalog)
+- [Hardware probe and tier table](#hardware-probe-and-tier-table)
+- [Downloads](#downloads)
+- [Sidecar](#sidecar)
+- [Status and lifecycle](#status-and-lifecycle)
+- [Dev Note](#dev-note)
 
 The service is deliberately off the turn's critical path. Callers use
 `ctx.embedder.embedOptional(texts, kind)` and receive `undefined` while the
@@ -56,3 +73,10 @@ three-crashes-in-ten-minutes → 30-minute circuit. `SidecarStatus` (see
 `EmbedderStatus` is the lifecycle surface: `off | loading | ready | indexing |
 circuit-open`, plus model, tier, reason, RSS, pid, circuit deadline, crash
 count and last error. `ctx.embedder` never starts a model for an empty batch.
+
+## Dev Note
+
+The service never blocks a turn: `embedOptional` returns `undefined` while the
+model is off, warming, downloading, or the circuit is open, and `embed` is the
+opt-in failing path. Model ids, revisions, and tier thresholds are settings with
+shipped defaults; do not hard-code a provider or model in the engine.

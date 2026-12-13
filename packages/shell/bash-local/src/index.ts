@@ -173,15 +173,16 @@ export class LocalBashExecutor extends ShellExecutor {
     }
   }
 
-  /** The collect-mode readers the executor itself requested (present by construction). */
+  /**
+   * The collect-mode readers the executor itself requested. A provider launch
+   * that failed before creating its pipes exposes no readers; the empty reader
+   * keeps `result()` rejection as the single failure channel instead of
+   * masking it with a local stream-accounting error.
+   */
   private static collected(handle: SubprocessHandle): { stdout: SubprocessOutputReader; stderr: SubprocessOutputReader } {
+    const empty: SubprocessOutputReader = { readFrom: () => ({ text: '', lossy: false, nextOffset: 0 }) }
     const { stdout, stderr } = handle.collected
-    /* v8 ignore start -- collect dispositions expose both readers by the seam contract; defensive. */
-    if (stdout === undefined || stderr === undefined) {
-      throw new Error('bash-local: subprocess implementation dropped a requested collect stream')
-    }
-    /* v8 ignore stop */
-    return { stdout, stderr }
+    return { stdout: stdout ?? empty, stderr: stderr ?? empty }
   }
 
   async execute(spec: ShellExecSpec): Promise<ShellExecution> {

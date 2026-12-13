@@ -270,7 +270,10 @@ describe('release pack CLI', () => {
     expect(result.status, result.stderr).toBe(0)
     expect(readFileSync(join(root, 'packed', PUBLISH_ORDER_FILE), 'utf8')).toBe('\n')
     expect(readdirSync(join(root, 'packed'))).toEqual([PUBLISH_ORDER_FILE])
-    expect(existsSync(join(root, 'hooks.log'))).toBe(false)
+    // `pnpm exec` may run workspace `prepare` scripts in a fresh checkout; only the
+    // per-package pack hooks prove that an empty family stayed empty.
+    const hooks = existsSync(join(root, 'hooks.log')) ? readFileSync(join(root, 'hooks.log'), 'utf8') : ''
+    expect(hooks).not.toMatch(/:prepack|:postpack/u)
   })
 
   it('leaves no publish order after a pack hook fails', async () => {

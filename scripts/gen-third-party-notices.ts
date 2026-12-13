@@ -185,6 +185,9 @@ function loadWorkspaceManifests(): { manifests: Map<string, Manifest>; names: Se
   for (const pattern of patterns) {
     for (const path of globSync(pattern, { cwd: root })) {
       const normalized = path.replaceAll('\\', '/')
+      // The vendored TUI keeps its own nested install and is built separately; its
+      // dependencies never enter the published tree, so they need no disclosure row.
+      if (normalized.startsWith('apps/enpoi-tui/')) continue
       const manifest = readManifest(normalized)
       manifests.set(normalized, manifest)
       if (manifest.name !== undefined) names.add(manifest.name)

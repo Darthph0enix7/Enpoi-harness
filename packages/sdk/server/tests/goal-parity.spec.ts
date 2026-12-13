@@ -39,9 +39,9 @@ async function scenario(path: 'sdk' | 'native', cwd: string) {
     await server.wait({ sessionId })
     const agent = ctx.agents.get(sessionId)
     if (agent === undefined) throw new Error('The initial prompt did not create its Agent')
-    const blocked = new Promise<void>((resolve) => {
+    const paused = new Promise<void>((resolve) => {
       ctx.on('session/event', (session, event) => {
-        if (session === agent.session && event.type === 'goal/change' && event.data.operation === 'block') resolve()
+        if (session === agent.session && event.type === 'goal/change' && event.data.operation === 'pause') resolve()
       })
     })
     const line = '/goal Verify the change.'
@@ -51,11 +51,11 @@ async function scenario(path: 'sdk' | 'native', cwd: string) {
     if (result === undefined) throw new Error('The goal command was not found')
     const command = 'kind' in result && result.kind === 'command' ? result.execution : result
     expect(command).toMatchObject({ result: { kind: 'success' } })
-    await blocked
+    await paused
     await server.wait({ sessionId })
     const events = agent.session.snapshotEvents()
     const goal = ctx.goals.get(agent)
-    expect(goal).toMatchObject({ phase: 'blocked', roundsStarted: 2, blockedReason: { code: 'round-limit' } })
+    expect(goal).toMatchObject({ phase: 'paused', roundsStarted: 1, pausedReason: { code: 'no-progress' } })
     return {
       requests: model.requests.map(modelInput),
       changes: events.flatMap(event => event.type === 'goal/change' ? [event.data.operation] : []),
@@ -71,18 +71,16 @@ async function scenario(path: 'sdk' | 'native', cwd: string) {
   }
 }
 
-it('preserves native model inputs, admitted rounds and goal-limit stopping', async () => {
+it('preserves native model inputs, admitted rounds and no-progress pausing', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'sdk-goal-parity-'))
   try {
     const native = await scenario('native', cwd)
     const sdk = await scenario('sdk', cwd)
     expect(sdk).toEqual(native)
-    expect(sdk.requests).toHaveLength(3)
-    expect(sdk.changes).toEqual(['create', 'block'])
-    expect(sdk.rounds).toEqual([
-      { round: 1, revision: 1, currentGoal: true }, { round: 2, revision: 1, currentGoal: true },
-    ])
-    expect(sdk.turns).toEqual([1, 2, 3])
+    expect(sdk.requests).toHaveLength(2)
+    expect(sdk.changes).toEqual(['create', 'pause'])
+    expect(sdk.rounds).toEqual([{ round: 1, revision: 1, currentGoal: true }])
+    expect(sdk.turns).toEqual([1, 2])
     expect(sdk.permissionEvents).toEqual([])
   } finally {
     await rm(cwd, { recursive: true, force: true })

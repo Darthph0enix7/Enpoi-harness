@@ -52,6 +52,14 @@ function count(value: unknown, subject: string): number {
   return value
 }
 
+/** Validate a durable event sequence with the wording the compaction validator uses. */
+function countEventSeq(value: unknown, subject: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || Object.is(value, -0)) {
+    throw new Error(`${subject} must be a non-negative safe integer event seq`)
+  }
+  return value
+}
+
 /**
  * Reconstruct the lifecycle state from an already-committed event without
  * re-validating it. Used when a manager replays a log that a backend or an
@@ -107,20 +115,24 @@ export function advanceRelationshipState(
 
   if (COMPACTION_SPAN_TYPES.has(type)) {
     const range = isRecord(data?.['shadowedRange']) ? data['shadowedRange'] : undefined
-    const startSeq = count(range?.['start'], `${type} shadowedRange.start`)
-    const endSeq = count(range?.['end'], `${type} shadowedRange.end`)
-    if (startSeq >= event.seq || endSeq >= event.seq) {
-      throw new Error(`${type} at seq ${String(event.seq)} shadowedRange must reference earlier events`)
+    const startSeq = countEventSeq(range?.['start'], `${type} shadowedRange.start`)
+    const endSeq = countEventSeq(range?.['end'], `${type} shadowedRange.end`)
+    const declared = data?.['shadowedSeqs']
+    if (!Array.isArray(declared) || declared.length === 0) {
+      throw new Error(`${type} shadowedSeqs must be non-empty`)
+    }
+    const seqs = declared.map((seq, index) => countEventSeq(seq, `${type} shadowedSeqs[${index}]`))
+    if (seqs[0] !== startSeq || seqs.at(-1) !== endSeq) {
+      throw new Error(`${type} shadowedRange must match the first and last shadowedSeqs`)
     }
     const start = surface.indexOf(startSeq)
     const end = surface.indexOf(endSeq)
-    const declared = data?.['shadowedSeqs']
-    const exact = start >= 0 && end >= start
-      && Array.isArray(declared)
-      && declared.length === end - start + 1
-      && declared.every((seq, offset) => seq === surface[start + offset])
-    if (!exact) {
-      throw new Error(`${type} at seq ${String(event.seq)} shadowedSeqs do not name an exact current surface span`)
+    if (startSeq >= event.seq || endSeq >= event.seq || start < 0 || end < start) {
+      throw new Error(`${type} shadowed seqs must name an earlier current surface span`)
+    }
+    const expected = surface.slice(start, end + 1)
+    if (expected.length !== seqs.length || expected.some((seq, index) => seq !== seqs[index])) {
+      throw new Error(`${type} shadowedSeqs must list every node in the current surface span`)
     }
   }
 

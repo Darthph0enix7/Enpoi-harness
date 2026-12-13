@@ -93,7 +93,12 @@ it('authenticates trusted-network authorities without a cookie when enabled', as
   expect(createPeer).toHaveBeenCalledOnce()
 
   const loopback = await mounted(false, undefined, true, true)
-  expect(loopback.providers[0]!.authenticate({ headers: { host: '127.0.0.1:3080' } })).toBeDefined()
+  // A forged `Host: localhost` alone is not trusted; the TCP peer must be loopback too.
+  expect(loopback.providers[0]!.authenticate({ headers: { host: '127.0.0.1:3080' } })).toBeUndefined()
+  expect(loopback.providers[0]!.authenticate({
+    headers: { host: '127.0.0.1:3080' },
+    socket: { destroyed: false, remoteAddress: '::ffff:127.0.0.1' },
+  })).toBeDefined()
 })
 
 it('keeps login URL construction internal and registers only the standard plugin exports', async () => {

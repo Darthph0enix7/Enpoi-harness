@@ -101,6 +101,9 @@ function checkpointSource(id: string) {
 }
 
 function appendConversation(session: Session): void {
+  // Step-owned events (including the system prompt) require an open turn and step.
+  session.append('turn/start', { turn: 1 })
+  session.append('step/start', { turn: 1, step: 1 })
   session.append(
     'system/message',
     { turn: 1, step: 1, message: createSystemMessage('system prompt secret') },
@@ -130,6 +133,8 @@ function appendConversation(session: Session): void {
     },
     { surfaceOp: 'append' },
   )
+  session.append('step/end', { turn: 1, step: 1 })
+  session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
   session.append(
     'user/message',
     createUserMessage({
@@ -171,6 +176,8 @@ function appendConversation(session: Session): void {
     }),
     { surfaceOp: 'append' },
   )
+  session.append('turn/start', { turn: 2 })
+  session.append('step/start', { turn: 2, step: 1 })
   session.append(
     'tool/result',
     {
@@ -239,6 +246,8 @@ function appendConversation(session: Session): void {
     },
     { surfaceOp: 'append' },
   )
+  session.append('step/end', { turn: 2, step: 1 })
+  session.append('step/start', { turn: 2, step: 2 })
   session.append('assistant/attempt', {
     turn: 2,
     step: 2,
@@ -960,6 +969,7 @@ describe('session reference discovery and preparation', () => {
     const target = ctx.sessions.create(brandString<SessionId>('target'), { meta: { cwd: '/target' } })
     const source = ctx.sessions.create(brandString<SessionId>('source'), { meta: { cwd: '/source' } })
     appendConversation(source)
+    const capturedThroughSeq = source.seq - 1
 
     const prepared = await ctx.sessionReferenceResolver.prepare(
       fakeAgent(target),
@@ -975,7 +985,7 @@ describe('session reference discovery and preparation', () => {
       sessionId: 'source',
       label: 'source',
       cwd: '/source',
-      capturedThroughSeq: 14,
+      capturedThroughSeq,
       conversation: [
         { role: 'user', text: '<compacted-summary>checkpoint</compacted-summary>' },
         { role: 'user', text: 'recent user' },
@@ -989,7 +999,7 @@ describe('session reference discovery and preparation', () => {
       references: [{
         sessionId: 'source',
         label: 'source',
-        capturedThroughSeq: 14,
+        capturedThroughSeq,
         compacted: true,
         truncated: false,
       }],
@@ -1034,6 +1044,8 @@ describe('session reference discovery and preparation', () => {
     const ctx = await harness()
     const target = ctx.sessions.create(brandString<SessionId>('target'))
     const source = ctx.sessions.create(brandString<SessionId>('source'))
+    source.append('turn/start', { turn: 1 })
+    source.append('step/start', { turn: 1, step: 1 })
     source.append('developer/message', {
       turn: 1, step: 1,
       message: createDeveloperMessage({

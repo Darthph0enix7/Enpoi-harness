@@ -2066,7 +2066,7 @@ describe('plugin registration and config', () => {
     [[{
       id: 'm',
       inputModalities: ['audio'],
-    }], /expected "text" \| "image"/],
+    }], /must contain only "text" and "image"/],
     [[{ id: 'm' }, { id: 'm' }], /duplicate catalog model/],
   ]
 

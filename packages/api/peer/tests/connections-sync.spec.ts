@@ -2174,7 +2174,8 @@ describe('absolute synchronization — least decisions', () => {
     expect(providerName(b)).toBe('Gone')
     a.settings.namespaces.get('llm-pi-ai')!.value = { providers: {} }
     await a.engine.syncNow()
-    expect(providerName(b)).toBeUndefined()
+    // The receiving engine applies a delivered bundle on its own microtask.
+    await vi.waitFor(() => { expect(providerName(b)).toBeUndefined() }, { timeout: 5_000 })
     expect(b.engine.listPending()).toHaveLength(0)
     expect(a.engine.listConflicts(bid)).toHaveLength(0)
     expect(b.engine.listConflicts(aid)).toHaveLength(0)

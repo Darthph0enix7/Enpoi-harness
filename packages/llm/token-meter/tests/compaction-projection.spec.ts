@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { CompactionId } from '@deepseek-ai/dsh-compaction'
 import type { CommandId } from '@deepseek-ai/dsh-commands'
-import SessionStore, { SessionSeq } from '@deepseek-ai/dsh-session'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import SessionStore from '@deepseek-ai/dsh-session'
 import type { Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
@@ -53,11 +54,20 @@ function appendCompaction(session: Session, facts: CompactionFacts): void {
     ...(facts.manual === true ? { sourceCommandId: MANUAL } : {}),
   })
   if (facts.shadowedNodes !== undefined || facts.provider !== undefined) {
+    // The append surface enforces the loader's rule that a shadow span names an
+    // exact current surface slice, so synthesize that slice instead of pointing
+    // every entry at seq 0.
+    const shadowedSeqs = Array.from({ length: facts.shadowedNodes ?? 0 }, (_unused, index) => session.append(
+      'user/message',
+      createUserMessage({ content: [{ type: 'text', text: `shadowed ${String(index)}` }], source: { kind: 'user' } }),
+      { surfaceOp: 'append' },
+    ).seq)
+    if (shadowedSeqs.length === 0) throw new Error('a summarizing compaction needs a shadow span')
     session.append('compaction/summary', {
       compactionId: CompactionId(facts.id),
       summary: [{ type: 'text', text: 'checkpoint' }],
-      shadowedRange: { start: SessionSeq(0), end: SessionSeq(0) },
-      shadowedSeqs: Array.from({ length: facts.shadowedNodes ?? 0 }, () => SessionSeq(0)),
+      shadowedRange: { start: shadowedSeqs[0]!, end: shadowedSeqs.at(-1)! },
+      shadowedSeqs,
       shadowedTokenCount: facts.shadowedTokens ?? 0,
       provider: facts.provider ?? 'mock',
       model: facts.provider === '' ? '' : 'mock-model',
@@ -156,11 +166,16 @@ describe('contextCompactions session projection', () => {
   it('holds the in-flight compaction without publishing it', async () => {
     const { ctx, session } = await harness()
     session.append('compaction/start', { compactionId: CompactionId('c1'), turn: 1 })
+    const shadowedSeqs = [0, 1].map(index => session.append(
+      'user/message',
+      createUserMessage({ content: [{ type: 'text', text: `held ${String(index)}` }], source: { kind: 'user' } }),
+      { surfaceOp: 'append' },
+    ).seq)
     session.append('compaction/summary', {
       compactionId: CompactionId('c1'),
       summary: [{ type: 'text', text: 'checkpoint' }],
-      shadowedRange: { start: SessionSeq(0), end: SessionSeq(0) },
-      shadowedSeqs: [SessionSeq(0), SessionSeq(1)],
+      shadowedRange: { start: shadowedSeqs[0]!, end: shadowedSeqs[1]! },
+      shadowedSeqs,
       shadowedTokenCount: 400,
       provider: 'mock',
       model: 'mock-model',
@@ -168,14 +183,19 @@ describe('contextCompactions session projection', () => {
     expect(projected(ctx, session)).toEqual({ count: 0, mechanicalCount: 0, failedCount: 0 })
   })
 
-  it('folds a summary whose start is absent from the window and keeps its own command flag', async () => {
+  it('folds a mechanical summary and keeps its own command flag', async () => {
     const { ctx, session } = await harness()
+    const shadowedSeqs = [0, 1].map(index => session.append(
+      'user/message',
+      createUserMessage({ content: [{ type: 'text', text: `mechanical ${String(index)}` }], source: { kind: 'user' } }),
+      { surfaceOp: 'append' },
+    ).seq)
     session.append('compaction/summary', {
       compactionId: CompactionId('c1'),
       sourceCommandId: MANUAL,
       summary: [{ type: 'text', text: 'checkpoint' }],
-      shadowedRange: { start: SessionSeq(0), end: SessionSeq(1) },
-      shadowedSeqs: [SessionSeq(0), SessionSeq(1)],
+      shadowedRange: { start: shadowedSeqs[0]!, end: shadowedSeqs[1]! },
+      shadowedSeqs,
       shadowedTokenCount: 200,
       provider: '',
       model: '',
@@ -208,16 +228,21 @@ describe('contextCompactions session projection', () => {
     session.append('compaction/start', { compactionId: CompactionId('c1'), turn: 1 })
     state = contextCompactionsProjectionDefinition.apply(state, session.snapshotEvents()[0]!)
     expect(contextCompactionsProjectionDefinition.wire.view(state)).toBe(before)
+    const node = session.append(
+      'user/message',
+      createUserMessage({ content: [{ type: 'text', text: 'in flight' }], source: { kind: 'user' } }),
+      { surfaceOp: 'append' },
+    )
     session.append('compaction/summary', {
       compactionId: CompactionId('c1'),
       summary: [{ type: 'text', text: 'checkpoint' }],
-      shadowedRange: { start: SessionSeq(0), end: SessionSeq(0) },
-      shadowedSeqs: [SessionSeq(0)],
+      shadowedRange: { start: node.seq, end: node.seq },
+      shadowedSeqs: [node.seq],
       shadowedTokenCount: 10,
       provider: 'mock',
       model: 'mock-model',
     })
-    state = contextCompactionsProjectionDefinition.apply(state, session.snapshotEvents()[1]!)
+    state = contextCompactionsProjectionDefinition.apply(state, session.snapshotEvents().at(-1)!)
     expect(contextCompactionsProjectionDefinition.wire.view(state)).toBe(before)
   })
 

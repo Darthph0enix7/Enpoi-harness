@@ -57,6 +57,37 @@ const projected = (ctx: Context, session: Session): ContextBreakdownProjection =
   return value
 }
 
+const lifecycle = new WeakMap<Session, { turn: number; step: number | null }>()
+
+/**
+ * Open `step` under `turn`, closing an older step or turn first. The append
+ * surface enforces the loader's lifecycle relationships, so step-owned events
+ * cannot appear before their turn and step exist.
+ */
+function openStep(session: Session, turn = 1, step = 1): void {
+  const state = lifecycle.get(session)
+  if (state?.turn === turn && state.step === step) return
+  if (state === undefined) {
+    session.append('turn/start', { turn })
+  } else if (state.turn !== turn) {
+    if (state.step !== null) session.append('step/end', { turn: state.turn, step: state.step })
+    session.append('turn/end', { turn: state.turn, reason: { kind: 'completed' } })
+    session.append('turn/start', { turn })
+  } else if (state.step !== null) {
+    session.append('step/end', { turn: state.turn, step: state.step })
+  }
+  session.append('step/start', { turn, step })
+  lifecycle.set(session, { turn, step })
+}
+
+/** Close the open step, if any, before events that require no open step. */
+function closeStep(session: Session): void {
+  const state = lifecycle.get(session)
+  if (state?.step == null) return
+  session.append('step/end', { turn: state.turn, step: state.step })
+  lifecycle.set(session, { turn: state.turn, step: null })
+}
+
 function appendUser(session: Session, text: string): SessionSeqType {
   return session.append('user/message', createUserMessage({
     content: [{ type: 'text', text }],
@@ -66,6 +97,7 @@ function appendUser(session: Session, text: string): SessionSeqType {
 
 /** Append the rendered system prompt as surface node 0, the way the loop does before the first user message. */
 function appendSystem(session: Session, text: string): SessionSeqType {
+  openStep(session)
   return session.append('system/message', {
     turn: 1,
     step: 1,
@@ -75,6 +107,7 @@ function appendSystem(session: Session, text: string): SessionSeqType {
 
 /** Replace the system node in place, the way the loop does when the rendered prompt changes. */
 function replaceSystem(session: Session, node: SessionSeqType, text: string): SessionSeqType {
+  openStep(session)
   return session.append('system/message', {
     turn: 1,
     step: 1,
@@ -215,7 +248,7 @@ describe('contextBreakdown session projection', () => {
   it('sums surface appends and skips an empty-content assistant message', async () => {
     const { ctx, session } = await harness()
     appendUser(session, 'abcd')
-    session.append('step/start', { turn: 1, step: 1 })
+    openStep(session)
     session.append('assistant/message', {
       stream: [],
       turn: 1,
@@ -227,7 +260,7 @@ describe('contextBreakdown session projection', () => {
       }),
       usage: { inputTokens: 9, outputTokens: 0 },
     }, { surfaceOp: 'append' })
-    session.append('step/end', { turn: 1, step: 1 })
+    closeStep(session)
     // 'abcd' prices to 9 (1 text + 4 block + 4 role); the usage-only assistant
     // message derives to no transcript entry and adds nothing.
     expect(projected(ctx, session).messageTokens).toBe(9)
@@ -266,7 +299,7 @@ describe('contextBreakdown session projection', () => {
     expect(agree()).toBe(0)
 
     const question = appendUser(session, 'a first question, long enough to price above zero')
-    session.append('step/start', { turn: 1, step: 1 })
+    openStep(session)
     const answer = session.append('assistant/message', {
       stream: [],
       turn: 1,
@@ -278,7 +311,7 @@ describe('contextBreakdown session projection', () => {
       }),
       usage: { inputTokens: 40, outputTokens: 7 },
     }, { surfaceOp: 'append' }).seq
-    session.append('step/end', { turn: 1, step: 1 })
+    closeStep(session)
     const grown = agree()
     expect(grown).toBeGreaterThan(0)
 
@@ -532,7 +565,7 @@ describe('contextBreakdown session projection', () => {
     const first = appendUser(session, 'first message')
     const last = appendUser(session, 'last message')
     appendSummaryMeter(ctx, session, first, last)
-    session.append('step/start', { turn: 1, step: 1 })
+    openStep(session)
     expect(breakdown.stateOf(session)).not.toHaveProperty('claim')
     const before = projected(ctx, session)
     session.append('user/message', createUserMessage({

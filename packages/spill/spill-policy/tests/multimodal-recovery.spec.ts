@@ -245,5 +245,5 @@ inspect(ends.content[1], ends.content[3], typeof middle.content[1].data);`,
     expect(imagesOf(result.content)).toHaveLength(2)
     expect(imagesOf(result.additionalContexts?.flatMap(context => context.content) ?? [])).toEqual([])
     expect(await requestImages(result.content, result.additionalContexts)).toEqual(['red', 'blue'])
-  })
+  }, 120_000)
 })

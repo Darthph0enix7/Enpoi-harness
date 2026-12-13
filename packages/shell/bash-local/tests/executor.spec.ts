@@ -32,7 +32,7 @@ async function setup(config: Parameters<typeof LocalBashExecutor.Config>[0] = {}
   await ctx.plugin(LocalSubprocessRuntime)
   ;(ctx.subprocess as LocalSubprocessRuntime).internals = { spillDir }
   // A short kill grace via the REAL config path, so escalation tests stay fast.
-  await ctx.plugin(LocalBashExecutor, { graceMs: 200, ...config })
+  await ctx.plugin(LocalBashExecutor, { graceMs: 1_000, ...config })
   const bash = ctx.shell as LocalBashExecutor
   return { ctx, bash }
 }
@@ -268,7 +268,11 @@ describe('LocalBashExecutor.start (background process handles)', () => {
 
   it('kill() requests managed-range termination: true once, false after settlement', async () => {
     const { bash } = await setup()
-    const proc = (await start(bash, bash.resolve({ command: 'sleep 60' })))
+    // Wait until the shell has really started before signalling: an immediate
+    // kill can land while the managed scope is still establishing, which makes
+    // the observed signal depend on scheduler timing rather than the contract.
+    const proc = (await start(bash, bash.resolve({ command: 'echo ready; exec sleep 60' })))
+    await readUntil(proc, 'ready')
     expect(proc.kill()).toBe(true)
     await proc.done
     expect(proc.status).toBe('killed')
@@ -285,7 +289,7 @@ describe('LocalBashExecutor.start (background process handles)', () => {
   })
 
   it('kill escalation uses the configured graceMs (a TERM-trapping process dies by SIGKILL)', async () => {
-    const { bash } = await setup() // setup pins graceMs: 200 via config
+    const { bash } = await setup() // setup pins a generous grace so SIGTERM settles first
     // The child echoes AFTER arming the trap, so waiting for the marker
     // guarantees SIGTERM is already ignored when the kill lands (a fixed sleep
     // is load-flaky: a slow spawn would take the SIGTERM before the trap).

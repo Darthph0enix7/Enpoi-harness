@@ -67,6 +67,10 @@ const fakeEsbuild = `#!/usr/bin/env node
 const { appendFileSync, readFileSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 const args = process.argv.slice(2)
+if (args.length === 1 && args[0] === '--version') {
+  process.stdout.write('0.0.0-test\\n')
+  process.exit(0)
+}
 const log = process.env.FAKE_ESBUILD_LOG
 if (log !== undefined) appendFileSync(log, JSON.stringify({ args, cwd: process.cwd() }) + '\\n')
 const outfileArg = args.find((arg) => arg.startsWith('--outfile='))

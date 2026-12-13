@@ -174,7 +174,9 @@ export function releaseProcessLocksSync(): void {
 
 // `exit` cannot be prevented and runs on normal completion and process.exit();
 // the async finally block is skipped only when the process never gets there.
-process.once('exit', releaseProcessLocksSync)
+// Tests may replace the global `process` with a spread copy that drops the
+// inherited EventEmitter methods, so register only when the hook exists.
+if (typeof process.once === 'function') process.once('exit', releaseProcessLocksSync)
 
 /**
  * Random per-process identity stamped into every lock record this incarnation

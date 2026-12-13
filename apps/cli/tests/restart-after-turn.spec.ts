@@ -391,7 +391,7 @@ describe('RestartAfterTurnWatcher', () => {
 })
 
 describe('runRestart', () => {
-  it('schedules after-turn from the ambient session and records the deadline', () => {
+  it('schedules whole-service after-turn and records the deadline', () => {
     const dir = home()
     const out: string[] = []
     const code = runRestart(['--after-turn', '--wait-all'], sink(out), {
@@ -401,13 +401,13 @@ describe('runRestart', () => {
     })
     expect(code).toBe(0)
     expect(readRestartMarker(dir)).toEqual(marker({
-      sessionId: 'ambient',
+      sessionId: 'service',
       requestedAt: 5_000,
       deadline: 5_000 + DEFAULT_MAX_WAIT_MS,
       requestedBy: `pid ${String(process.pid)}`,
       waitAll: true,
     }))
-    expect(out.join('\n')).toContain('after every session goes idle, or ambient alone past')
+    expect(out.join('\n')).toContain('after every session goes idle, or service alone past')
   })
 
   it('--now fires the detached plan without writing a marker and returns promptly', () => {

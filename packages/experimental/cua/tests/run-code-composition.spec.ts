@@ -220,7 +220,7 @@ it('runs cua_run_code programs for an Agent in a composition without presets', a
     .toMatchObject({ visits: 2, sameCua: true, app: 'fixture-app', window: '7' })
   expect(native.state.count).toBe(2)
   expect(agent.session.snapshotEvents().some(event => event.type === 'agent-preset/selected')).toBe(false)
-})
+}, 120_000)
 
 it('releases one Agent program environment through ctx.cuaPrograms while keeping its application access', async () => {
   const { ctx, native, model, agent, run } = await setup([

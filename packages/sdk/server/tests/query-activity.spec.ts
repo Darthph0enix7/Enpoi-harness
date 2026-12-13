@@ -164,13 +164,17 @@ describe('SDK query activity completion', () => {
     expect(h.notices.filter(item => item.method === 'session.query.completed')).toHaveLength(2)
   })
 
-  it('waits across goal rounds and reports the configured round limit', async () => {
+  it('completes a goal round and pauses when it made no progress', async () => {
     const h = await setup(new MockAdapter([textResponse('first round'), textResponse('second round')]), true)
     await h.run('/goal finish the task')
-    expect(await h.completed).toMatchObject({ finalResponse: 'second round', finishReason: 'error' })
-    expect(h.model.requests).toHaveLength(2)
+    expect(await h.completed).toMatchObject({ finalResponse: 'first round', finishReason: 'aborted' })
+    expect(h.model.requests).toHaveLength(1)
     expect(h.notices.filter(item => item.method === 'session.query.completed')).toHaveLength(1)
-    expect(h.ctx.goals.get(h.ctx.agents.get(h.sessionId)!)).toMatchObject({ phase: 'blocked', roundsStarted: 2 })
+    expect(h.ctx.goals.get(h.ctx.agents.get(h.sessionId)!)).toMatchObject({
+      phase: 'paused',
+      roundsStarted: 1,
+      pausedReason: { code: 'no-progress' },
+    })
   })
 
   it('waits for the last reply after the goal becomes complete', async () => {

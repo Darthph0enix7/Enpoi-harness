@@ -479,9 +479,9 @@
 .repairBanner {
   margin: 0 16px 8px;
   padding: 6px 10px;
-  border: 1px solid var(--dsh-color-warning-border, #b58a2b);
-  border-radius: 6px;
-  background: var(--dsh-color-warning-surface, rgba(181, 138, 43, 0.12));
+  border: 1px solid var(--dsw-alias-state-warn-primary);
+  border-radius: var(--dsw-radius-sm);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);
   color: var(--dsh-color-text, inherit);
   font-size: 12px;
   line-height: 1.4;

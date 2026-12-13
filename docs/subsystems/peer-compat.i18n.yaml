@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for peer-compat.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/subsystems/peer-compat.md
+/peer-and-sync-compatibility:
+  en: 5f0f6f029abf53dd
+  zh: 461f00201868ac2d
+/peer-and-sync-compatibility/descriptor-exchange:
+  en: 8270e23b6271d3b3
+  zh: 7a1ba44c2323a99f
+/peer-and-sync-compatibility/negotiation-rules:
+  en: 81512da9abdb2fc0
+  zh: e81922c471646e6b
+/peer-and-sync-compatibility/codec-rules:
+  en: 0fc29502ed2e55e7
+  zh: 0074efccf7e068a4

@@ -25,3 +25,17 @@ Phase 3 is the current surface: the contract describes the live status/switch
 namespace and the selective-sync types both front doors use. The Phase 2
 pairing shapes were superseded by the concrete `connections.pairs` namespace
 in `@deepseek-ai/dsh-api-remotes`.
+
+## Table of Contents
+
+- [Summary](#summary)
+- [Use this package](#use-this-package)
+- [Known Limitations](#known-limitations)
+- [Dev Note](#dev-note)
+
+## Dev Note
+
+The package is deliberately dependency-free and exports only types plus two wire
+constants, so the Host, Web UI, TUI, CLI, and pairing lanes can share one
+`ConnectionsStatus` shape without pulling a runtime. Keep new members type-only;
+runtime behavior belongs in `@deepseek-ai/dsh-api-remotes`.

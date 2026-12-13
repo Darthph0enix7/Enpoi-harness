@@ -602,6 +602,28 @@ function scopeArgs(
 }
 
 /**
+ * Whether an executable script names a missing shebang interpreter. Node's
+ * `spawn` reports ENOENT for this, while `systemd-run --scope` would exec the
+ * script and map the kernel's failure to exit 1.
+ */
+function interpreterUnavailable(candidate: string): boolean {
+  let head: string
+  try {
+    head = readFileSync(candidate).subarray(0, 256).toString('utf8')
+  } catch {
+    return false
+  }
+  if (!head.startsWith('#!')) return false
+  const interpreter = head.slice(2).split('\n')[0]?.trim().split(/\s+/u)[0]
+  if (interpreter === undefined || interpreter === '' || !interpreter.startsWith('/')) return false
+  try {
+    return !statSync(interpreter).isFile()
+  } catch {
+    return true
+  }
+}
+
+/**
  * Reproduce Node's `spawn` failure shape before forking systemd-run, because a
  * direct scope launch cannot report the target's pre-exec failure (systemd-run
  * maps a missing executable or cwd to exit 1). Returning the same
@@ -639,7 +661,7 @@ function directLaunchFailure(
       const stats = statSync(candidate)
       if (!stats.isFile()) return 'denied'
       accessSync(candidate, fsConstants.X_OK)
-      return 'ok'
+      return interpreterUnavailable(candidate) ? 'missing' : 'ok'
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
       return code === 'EACCES' || code === 'EPERM' ? 'denied' : 'missing'
@@ -844,7 +866,10 @@ export function launchLinuxScope(
     spec.cwd,
     spec.argv,
   ), {
-    cwd: process.cwd(),
+    // `systemd-run --scope` execs the target from this client, and its
+    // `--working-directory` does not move a scope's cwd, so the client itself
+    // must start in the target directory.
+    cwd: spec.cwd,
     env: targetEnv,
     stdio,
     detached: true,

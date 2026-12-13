@@ -7,7 +7,7 @@ describe('Client Cordis inspect catalog', () => {
       .toEqual([
         'selectPanel(panelId: MainPanelId | null): void',
         'beginNavigation(): AbortSignal',
-        'toggleSidebar(): void',
+        'toggleSidebar(open?: boolean): void',
         'openRightbar(track: boolean, fullscreen: boolean): void',
         'closeRightbar(): void',
       ])
@@ -23,7 +23,7 @@ describe('Client Cordis inspect catalog', () => {
     expect(SERVICE_API.find(service => service.key === 'uiWorkspace')?.methods.map(method => method.signature))
       .toEqual([
         'openSession(target: SessionTarget): void',
-        'openWorkspace( workspaceId: WorkspaceId, beforeOpen?: (sessionId: SessionId) => void, options?: Pick<StartSessionOptions, \'agentPreset\'>, ): Promise<void>',
+        'openWorkspace( workspaceId: WorkspaceId, beforeOpen?: (sessionId: SessionId) => void, options?: Pick<StartSessionOptions, \'agentPreset\'>, excludeSessionId?: SessionId, ): Promise<void>',
         'forkSession( sessionId: SessionId, onCreated?: (childId: SessionId) => void, options?: Pick<Parameters<ISessions[\'fork\']>[0], \'allowMigration\'>, ): Promise<SessionId>',
         'connectWorkspace(workspaceId: WorkspaceId, options?: Pick<StartSessionOptions, \'agentPreset\'>): Promise<SessionId>',
         'startSession(workspaceId?: WorkspaceId, options?: StartSessionOptions): void',

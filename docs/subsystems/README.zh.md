@@ -35,6 +35,7 @@
 | [user-questions.md](user-questions.zh.md) | UI 支持的人工问答 seam：`AskUserQuestionRequest`、answer/options 词汇、提供方 API、错误分类体系 |
 | [approval.md](approval.zh.md) | 一次性用户审批 seam：`ApprovalRequest`、`ApprovalOutcome`、逐会话策略、审计事件和 answerer 约定 |
 | [peer.md](peer.zh.md) | 设备到设备 seam：`ctx.peerService` 方法、配对模型、暴露过滤器、执行闩锁、询问竞态与孤儿看门狗 |
+| [peer-compat.md](peer-compat.zh.md) | 对等与同步格式协商：wire、逐类别值格式与仅用于显示的版本号，以及各自接受的最低版本 |
 | [office-kit.md](office-kit.zh.md) | 已授权的 Office 渲染、转换与重算、原生/WASM 引擎与有界共享复用 |
 | [attachment.md](attachment.zh.md) | 持久图片标识与元数据、校验输入、经校验读取，以及 `AttachmentStore` seam |
 | [shell.md](shell.zh.md) | shell 执行器 seam：`ShellExecRequest`/`Spec`、`ShellRunResult`、后台 `ShellProcess` 句柄 |

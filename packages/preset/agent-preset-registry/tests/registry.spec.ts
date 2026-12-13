@@ -70,9 +70,12 @@ describe('declarative preset revisions', () => {
 
   it('reports a failed definition while allowing healthy definitions and the host to start', async () => {
     const ctx = await setup()
-    await declare(ctx, { id: 'broken', plugins: [{ name: 'missing-preset-plugin-for-test' }] })
+    // A loadable plugin that throws on activation is a broken definition; a
+    // missing package is deliberately tolerated as a disabled compatibility row.
+    await declare(ctx, { id: 'broken', plugins: [{ name: plugin('throws'), config: { message: 'preset plugin exploded' } }] })
     await declare(ctx, contribution('standard'))
-    expect(await ctx.agentPresets.resolve('broken')).toMatchObject({ id: 'broken', broken: expect.any(String) as string })
+    expect(await ctx.agentPresets.resolve('broken'))
+      .toMatchObject({ id: 'broken', broken: expect.stringContaining('preset plugin exploded') as string })
     const scope = createScope(ctx, {})
     await expect(ctx.agentPresets.mount(scope.ctx, 'broken')).rejects.toThrow()
     expect(await ctx.agentPresets.mount(scope.ctx)).toEqual({ id: 'standard' })

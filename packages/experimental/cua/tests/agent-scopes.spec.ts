@@ -67,10 +67,18 @@ async function cuaPrompts(ctx: Context, agent: Agent): Promise<string[]> {
     .filter(section => section.name === 'computer-use:dsh-cua').map(section => section.text)
 }
 
+const promptSessions = new WeakSet<object>()
+
 /** Commit the selected Agent's prepared system messages. */
 async function commitPrompt(ctx: Context, agent: Agent) {
   const assembly = await ctx.systemPrompt.assemble({ scope: agent, session: agent.session })
   const updates = assembly.systemUpdates(false)
+  // The append surface requires an open turn and step for step-owned system messages.
+  if (!promptSessions.has(agent.session)) {
+    agent.session.append('turn/start', { turn: 1 })
+    agent.session.append('step/start', { turn: 1, step: 1 })
+    promptSessions.add(agent.session)
+  }
   for (const { message, intent } of updates) {
     agent.session.append('system/message', { turn: 1, step: 1, message }, intent)
   }

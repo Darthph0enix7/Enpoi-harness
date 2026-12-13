@@ -56,7 +56,7 @@ describe('write-time relationship guard', () => {
       { turn: null, step: null },
       summary,
       [2, 3],
-    )).toThrow('shadowedSeqs do not name an exact current surface span')
+    )).toThrow('shadowedRange must match the first and last shadowedSeqs')
     expect(() => advanceRelationshipState(
       { turn: null, step: null },
       { ...summary, data: { ...summary.data, shadowedSeqs: [2, 3] } },
@@ -99,7 +99,7 @@ describe('write-time relationship guard', () => {
       shadowedTokenCount: 2,
       provider: 'test',
       model: 'test',
-    })).toThrow('shadowedSeqs do not name an exact current surface span')
+    })).toThrow('shadowedRange must match the first and last shadowedSeqs')
     expect(session.seq).toBe(before)
   })
 })

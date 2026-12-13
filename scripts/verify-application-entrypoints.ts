@@ -25,7 +25,8 @@ interface LauncherPolicy {
 
 /** Public product launcher plus the build-only WebWorker packer. */
 const MANIFEST_BIN_ALLOWLIST = new Map<string, ManifestBin>([
-  ['apps/cli/package.json', { dsh: 'lib/bin.js' }],
+  ['apps/cli/package.json', { dsh: 'lib/bin.js', enpoi: 'lib/bin.js' }],
+  ['apps/enpoi-tui/package.json', { enpoi: './bin/dsh-tui.js', 'enpoi-tui': './bin/dsh-tui.js', dst: './bin/dsh-tui.js' }],
   ['packages/experimental/webworker-packer/package.json', { 'dsh-pack-vfs-image': './bin.js' }],
 ])
 
@@ -83,6 +84,9 @@ const SOURCE_EXCLUDES = [
   '**/lib/**',
   '**/dist/**',
   '**/coverage/**',
+  // Vendored TUI source tree: its own launcher, build and verification scripts live
+  // here and are re-imported from the separate TUI checkout, not authored in this repo.
+  'apps/enpoi-tui/**',
 ]
 
 /** Convert a host path from glob output to the repository's slash form. */

@@ -1,5 +1,6 @@
 {
   "name": "enpoi-tui",
+  "private": true,
   "version": "0.1.0-enpoi.1",
   "description": "Interactive terminal interface for DeepSeek Harness agents, sessions and tools.",
   "keywords": [

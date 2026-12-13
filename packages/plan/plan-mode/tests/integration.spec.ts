@@ -166,7 +166,7 @@ describe('plan mode through the agent loop', () => {
     expect(systemText(agent)).toContain('plan mode')
     expect(log.filter(event => event.type === 'request/header').map(event => event.data.reason)).toEqual(['initial', 'change'])
     const secondHeader = findEvent(log, 'request/header', 'last')
-    expect(secondHeader.data.header.tools?.map(tool => tool.name)).toEqual(['exit_plan_mode', 'read', 'write'])
+    expect(secondHeader.data.header.tools?.map(tool => tool.name)).toEqual(['read', 'write', 'exit_plan_mode'])
     expect(secondHeader.data.header.tools).not.toEqual(first.data.header.tools)
   })
 
@@ -205,7 +205,7 @@ describe('plan mode through the agent loop', () => {
 
     expect(adapter.requests).toHaveLength(3)
     expect(requestSystem(adapter.requests[2])).toContain(PLAN_CONFIG.section)
-    expect(adapter.requests[2]?.tools?.map(tool => tool.name)).toEqual(['exit_plan_mode', 'read', 'write'])
+    expect(adapter.requests[2]?.tools?.map(tool => tool.name)).toEqual(['read', 'write', 'exit_plan_mode'])
     const log = agent.session.snapshotEvents()
     const planMode = findEvent(log, 'plan/mode')
     const firstEnd = log.find(event => event.type === 'step/end'

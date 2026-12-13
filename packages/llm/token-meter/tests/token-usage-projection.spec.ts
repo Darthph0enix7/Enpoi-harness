@@ -37,7 +37,20 @@ async function harness(): Promise<{
   return { ctx, session: ctx.sessions.create(), meterFiber }
 }
 
+const openTurn = new WeakMap<Session, number>()
+
+/**
+ * Open `step` under `turn`, opening the turn first when it is new. The append
+ * surface enforces the loader's lifecycle relationships, so a step-owned event
+ * cannot appear before its turn and step exist.
+ */
 function startStep(session: Session, turn: number, step: number): void {
+  const current = openTurn.get(session)
+  if (current !== turn) {
+    if (current !== undefined) session.append('turn/end', { turn: current, reason: { kind: 'completed' } })
+    session.append('turn/start', { turn })
+    openTurn.set(session, turn)
+  }
   session.append('step/start', { turn, step })
 }
 
@@ -166,7 +179,6 @@ describe('tokenUsage session projection', () => {
   it('accumulates retried attempts while replacing samples within each attempt', async () => {
     const { ctx, session } = await harness()
     const retryId = brandString<RetryId>('token-meter-retry')
-    session.append('turn/start', { turn: 1 })
     startStep(session, 1, 1)
     usageChunk(session, {
       inputTokens: 10,

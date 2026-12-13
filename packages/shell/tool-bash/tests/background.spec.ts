@@ -50,7 +50,7 @@ async function setup() {
   await ctx.plugin(LocalSubprocessRuntime)
   ;(ctx.subprocess as LocalSubprocessRuntime).internals = { spillDir }
   await ctx.plugin(BashEnvPlugin)
-  await ctx.plugin(LocalBashExecutor, { timeoutMs: 10_000, graceMs: 200 })
+  await ctx.plugin(LocalBashExecutor, { timeoutMs: 10_000, graceMs: 1_000 })
   await ctx.plugin(ToolBash)
   return ctx
 }

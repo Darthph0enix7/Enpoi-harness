@@ -1,5 +1,7 @@
 # Peer and sync compatibility
 
+English | [中文](peer-compat.zh.md)
+
 Device-to-device pairing and selective sync negotiate **three independent
 numbers**. The release string is for display only and never decides whether a
 call is allowed.
