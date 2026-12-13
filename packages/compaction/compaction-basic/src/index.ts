@@ -1121,7 +1121,14 @@ export class BasicCompactionEngine extends CompactionEngine {
     // one. The Keeper runs in the background; the turn never waits for it.
     const measured = this.ctx.tokenMeter.measure(agent.session)
     if (measured.totalTokens >= effective.budget.hard) {
-      if (this.v2Fold.applyDeterministic(agent, effective.budget, settings, 'hard')) {
+      // At hard, land a Keeper-upgraded prepared fold when one exists; only
+      // fall back to the deterministic floor when nothing is ready. Preparing
+      // at soft means the Keeper has usually finished by this point.
+      const applied = this.v2Fold.maybeApply(agent, {
+        workingSetTokens: measured.totalTokens,
+        hard: effective.budget.hard,
+      })
+      if (!applied && this.v2Fold.applyDeterministic(agent, effective.budget, settings, 'hard')) {
         this.ctx.logger.info('context v2 fold: deterministic compartments applied at the hard limit')
       }
       return

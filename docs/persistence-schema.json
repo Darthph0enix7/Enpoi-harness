@@ -684,7 +684,7 @@
     {"digest":"babf9ee4d1af62bf6c3a8103737f7a5e4e78ce179be835ce05a38803e15884b7","names":[],"sources":[]},
     {"digest":"baccc97ec34be6c4c78e95aa88c85c29820269479445e5b13f956cd64c5e286f","names":[],"sources":[]},
     {"digest":"bace690384ee9cb3ea427cf9b84397b5c4108df197d59eec9a92329c5a0466ed","names":["packages/context/context-store/src/events.ts#ContextBoardEventData"],"sources":["packages/context/context-store/src/events.ts:36"]},
-    {"digest":"baf7bcb1fe4b81e4f974272ca266bb0ce3042ade4b15ce57a91eaa41b4969963","names":[],"sources":["packages/compaction/compaction-basic/src/context-v2-fold.ts:88"]},
+    {"digest":"baf7bcb1fe4b81e4f974272ca266bb0ce3042ade4b15ce57a91eaa41b4969963","names":[],"sources":["packages/compaction/compaction-basic/src/context-v2-fold.ts:89"]},
     {"digest":"bb6353fb9af2b50bc1dd91195b6467762ab5c8e587542f8cbc9309ba7345e674","names":["packages/compaction/context-engine/src/events.ts#ContextFoldPreparedEventData"],"sources":["packages/compaction/context-engine/src/events.ts:59"]},
     {"digest":"bb91d6cff53090e924acd763c4a81409520db2f4bda91351146300a5eefbe027","names":[],"sources":[]},
     {"digest":"bb94f3217aa56c8876bbff0b8460d6a73cbead545659abb29e76cd0cf2cb92d6","names":[],"sources":[]},

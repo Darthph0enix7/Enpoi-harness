@@ -204,6 +204,12 @@ describe('budget overrides', () => {
     expect(budget.soft).toBe(150_000)
   })
 
+  it('records the effective window the limits were resolved against (W64)', () => {
+    const budget = resolveBudget({ window: 219_986, outputReserve: 8_000, settings: full })
+    expect(budget.window).toBe(219_986)
+    expect(budget.hard).toBeLessThanOrEqual(budget.window ?? 0)
+  })
+
   it('never lets a hard override exceed the physical input budget', () => {
     const budget = resolveBudget({
       window: 64_000,

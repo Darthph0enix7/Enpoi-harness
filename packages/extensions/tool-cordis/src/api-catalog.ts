@@ -787,7 +787,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'Active entries with unique profile patch ids.',
       },
       {
-        signature: 'configuration(options: { detach?: boolean } = {}): Array<{ entry: Entry; inherited: Record<string, unknown>; override: Record<string, unknown> }>',
+        signature: 'configuration( options: { detach?: boolean } = {}, ): Array<{ entry: Entry; inherited: Record<string, unknown>; override: Record<string, unknown> }>',
         description: 'Read inherited and explicit profile values for the active entries. Both values depend only on the composed profile and the entry id, so each id is composed once per profile generation.',
         parameters: [{ name: 'options', description: '`detach: false` shares the cached values with a read-only projection (the settings describe path), skipping two large clones per read; the default returns copies a caller may mutate.' }],
         returns: 'Layer values alongside their Loader entries.',
