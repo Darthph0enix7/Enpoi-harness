@@ -692,16 +692,27 @@ function apply(ctx, config = {}) {
     declared: (id) => resolver.declared(id),
     preview: (id) => resolver.preview(id)
   });
-  const onNamespaceChange = ((ns) => {
-    const key = String(ns);
-    if (key === ORCH_NS) {
+  const pendingNamespaces = /* @__PURE__ */ new Set();
+  let refreshScheduled = false;
+  const runNamespaceChange = () => {
+    refreshScheduled = false;
+    const keys = new Set(pendingNamespaces);
+    pendingNamespaces.clear();
+    if (keys.has(ORCH_NS)) {
       resolver.refresh();
       publishResolvedGroups();
-      return;
     }
-    if (key !== CATALOG_NS) return;
+    if (!keys.has(CATALOG_NS)) return;
     resolver.invalidateResolvedGroups();
     queueMicrotask(publishResolvedGroups);
+  };
+  const onNamespaceChange = ((ns) => {
+    const key = String(ns);
+    if (key !== ORCH_NS && key !== CATALOG_NS) return;
+    pendingNamespaces.add(key);
+    if (refreshScheduled) return;
+    refreshScheduled = true;
+    setImmediate(runNamespaceChange);
   });
   ctx.on("settings/document-updated", onNamespaceChange);
   ctx.on("settings/updated", onNamespaceChange);

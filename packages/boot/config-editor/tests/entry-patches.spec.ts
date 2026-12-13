@@ -119,6 +119,50 @@ describe('applyEntryConfigToText', () => {
     expect(bare).toBe('- id: x\n  config:\n    value: b\n')
   })
 
+  it('removes the config on revert, drops an empty row and keeps sibling bytes', () => {
+    const reverted = applyEntryConfigToText(patch, 'first', undefined, undefined)!
+    // Both rows carry only id/name once the config goes, so both disappear
+    // (exactly what the document edit deletes); sibling bytes stay.
+    expect(reverted).toBe([
+      '# leading comment',
+      '',
+      '# between rows',
+      '- id: second',
+      '  config:',
+      '    value: other',
+      '',
+    ].join('\n'))
+    // A row carrying another field stays without its config block.
+    expect(applyEntryConfigToText('- id: x\n  disabled: false\n  config:\n    a: 1\n', 'x', undefined, undefined))
+      .toBe('- id: x\n  disabled: false\n')
+    // The last row of a document reverts to an empty patch list, not a null document.
+    expect(applyEntryConfigToText('- id: x\n  config:\n    a: 1\n', 'x', undefined, undefined)).toBe('[]\n')
+  })
+
+  it('appends a top-level row when the entry has none', () => {
+    expect(applyEntryConfigToText('- id: other\n  config:\n    a: 1\n', 'new', undefined, config('x'), { append: true }))
+      .toBe('- id: other\n  config:\n    a: 1\n- id: new\n  config:\n    value: x\n')
+    // An empty flow sequence is the whole document: the row replaces it.
+    expect(applyEntryConfigToText('[]\n', 'new', 'web', config('x'), { append: true }))
+      .toBe('- id: new\n  name: web\n  config:\n    value: x\n')
+    // Without the opt-in, no match is still a full-path edit.
+    expect(applyEntryConfigToText('[]\n', 'new', undefined, config('x'))).toBeUndefined()
+  })
+
+  it('leaves a flow/JSON document to the parsed full path', () => {
+    const flow = '[{"id":"default-model","name":"cordis:model","config":{"provider":"test","model":"original"}}]'
+    // Neither appending nor replacing is line-safe on a flow document.
+    expect(applyEntryConfigToText(flow, 'default-model', undefined, config('x'), { append: true })).toBeUndefined()
+    expect(applyEntryConfigToText(flow, 'other', undefined, config('x'), { append: true })).toBeUndefined()
+  })
+
+  it('refuses to append an id an insert block or inline row already carries', () => {
+    const insert = '- insert:\n    - id: new\n      config:\n        a: 1\n'
+    expect(applyEntryConfigToText(insert, 'new', undefined, config('x'), { append: true })).toBeUndefined()
+    expect(applyEntryConfigToText('- {id: new, config: {a: 1}}\n', 'new', undefined, config('x'), { append: true }))
+      .toBeUndefined()
+  })
+
   it('returns undefined when no top-level row matches', () => {
     expect(applyEntryConfigToText(patch, 'missing', undefined, config('x'))).toBeUndefined()
     expect(applyEntryConfigToText('- insert:\n    - id: first\n', 'first', undefined, config('x'))).toBeUndefined()

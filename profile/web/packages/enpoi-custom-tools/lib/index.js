@@ -312,9 +312,15 @@ function apply(ctx, _config) {
       if (key !== void 0) rejectSnapshot(key, "denied");
     }
   });
+  let syncScheduled = false;
   const onNamespaceChange = ((ns) => {
     if (String(ns) !== "enpoi-orchestration") return;
-    sync();
+    if (syncScheduled) return;
+    syncScheduled = true;
+    setImmediate(() => {
+      syncScheduled = false;
+      sync();
+    });
   });
   ctx.on("settings/document-updated", onNamespaceChange);
   ctx.on("settings/updated", onNamespaceChange);

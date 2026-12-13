@@ -12,7 +12,7 @@
  * in the TUI or another browser is merged instead of clobbered. Reads share the
  * package's coalesced describe.
  */
-import { readSettingsNamespaces, type EnpoiNamespaceView } from './settings-refresh.ts'
+import { createDescribeFence, readSettingsNamespaces, type EnpoiNamespaceView } from './settings-refresh.ts'
 
 /** Embedding tier values the embedder service accepts. */
 export type ContextEmbeddingTier = 'auto' | 'off' | 'light' | 'standard' | 'quality'
@@ -376,11 +376,13 @@ function applyPending(next: ContextSettingsView): ContextSettingsView {
 }
 
 /**
- * Last server revision adopted. A describe that answers an older revision than
- * one already applied carries a document this store replaced, so it is dropped
- * instead of reverting an optimistic value mid-drag.
+ * Adoption fence for every describe this store issues. A describe that answers
+ * an older revision than one already applied carries a document this store
+ * replaced; a describe ISSUED before a later answer was adopted can resolve
+ * after it even at an equal revision (the pushed read that races the post-write
+ * read). Both are dropped instead of reverting an optimistic value mid-drag.
  */
-let serverRevision = -1
+const describeFence = createDescribeFence()
 
 /**
  * Re-read every namespace and publish the merged view.
@@ -397,16 +399,17 @@ let serverRevision = -1
  */
 export async function refreshContextSettings(options: { fresh?: boolean } = {}): Promise<void> {
   const startedAt = localEditSeq
+  const issueToken = describeFence.issue()
   try {
     const views = await readSettingsNamespaces(options.fresh === true ? { fresh: true } : {})
     if (views === undefined) return
     // A newer local edit superseded this answer; its own settle will publish.
     if (localEditSeq !== startedAt) return
     const revision = views.find(view => view.ns === ORCHESTRATION_NS)?.revision
-    // A stale describe (started before a committed write) must not overwrite a
-    // newer adopted revision. A read that names no revision is trusted as-is.
-    if (revision !== undefined && revision < serverRevision) return
-    if (revision !== undefined) serverRevision = revision
+    // A stale describe (older than the adopted revision, or issued before that
+    // revision was adopted) must not overwrite the newer snapshot.
+    if (!describeFence.accepts(issueToken, revision)) return
+    describeFence.adopt(revision)
     serverView = mergeViews(views)
     current = applyPending(serverView)
     notify()

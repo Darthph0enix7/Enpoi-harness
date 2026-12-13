@@ -327,6 +327,88 @@ describe('context-store optimistic/echo discipline', () => {
   })
 })
 
+describe('context-store adoption fence', () => {
+  it('drops a describe issued before the adopted revision even at an equal revision', async () => {
+    const releases: Array<(() => void) | undefined> = []
+    let describes = 0
+    let revision = 3
+    let rMin = 0.2
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as MutateBody
+      if (body.method !== 'settings.describe') throw new Error(`unexpected method ${body.method}`)
+      describes += 1
+      const call = describes
+      // The pushed read is held; the settle read for the commit lands first.
+      if (call === 2) await new Promise<void>((resolve) => { releases[call] = resolve })
+      const response = jsonResponse({
+        result: {
+          ok: true,
+          value: {
+            namespaces: [{
+              ns: 'enpoi-orchestration',
+              revision,
+              value: { parameters: { context: { budget: { rMin } } } },
+            }],
+          },
+        },
+      })
+      return response
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const store = await import('../src/client/context-store.ts')
+    await store.refreshContextSettings()
+    expect(store.getContextSettings().budget.rMin).toBeCloseTo(0.2)
+
+    // A push-triggered read is issued now and answers revision 3 with the
+    // pre-commit value once released.
+    const push = store.refreshContextSettings()
+    await Promise.resolve()
+
+    // The commit's own post-write read adopts revision 3 with the committed
+    // value (revision reuse: the namespace revision is content-derived).
+    rMin = 0.7
+    await store.refreshContextSettings({ fresh: true })
+    expect(store.getContextSettings().budget.rMin).toBeCloseTo(0.7)
+
+    // The earlier-issued answer must not overwrite the newer adoption.
+    rMin = 0.2
+    revision = 3
+    releases[2]?.()
+    await push
+    expect(store.getContextSettings().budget.rMin).toBeCloseTo(0.7)
+  })
+
+  it('adopts a strictly newer revision that a slower read answers', async () => {
+    let revision = 3
+    let keeperChain = 'a/model'
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as MutateBody
+      if (body.method !== 'settings.describe') throw new Error(`unexpected method ${body.method}`)
+      return jsonResponse({
+        result: {
+          ok: true,
+          value: {
+            namespaces: [{
+              ns: 'enpoi-orchestration',
+              revision,
+              value: { parameters: { context: { keeper: { chain: keeperChain } } } },
+            }],
+          },
+        },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const store = await import('../src/client/context-store.ts')
+    await store.refreshContextSettings()
+    expect(store.getContextSettings().keeperChain).toBe('a/model')
+    // Another client commits a newer document; the push read applies it.
+    revision = 4
+    keeperChain = 'b/model'
+    await store.refreshContextSettings()
+    expect(store.getContextSettings().keeperChain).toBe('b/model')
+  })
+})
+
 describe('context-store rapid edit convergence', () => {
   it('serializes overlapping flushes so the last rapid edit wins', async () => {
     let revision = 3

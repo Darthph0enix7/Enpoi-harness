@@ -8,6 +8,9 @@ import { ModelChainsResolver, parseChainEntry, readRawChains } from '../src/inde
  * one-method fake.
  */
 
+/** Wait for the coalesced settings-listener work scheduled with setImmediate. */
+const flushDeferred = (): Promise<void> => new Promise(resolve => { setImmediate(resolve) })
+
 function makeResolver(initial: Record<string, unknown>) {
   const doc: { chains: Record<string, unknown> } = { chains: { ...initial } }
   const readRaw = () => doc.chains
@@ -227,12 +230,14 @@ describe('enpoi-model-chains mount (apply)', () => {
     expect(resolve!('stable')).toBeUndefined()
     expect(listeners.has('settings/document-updated')).toBe(true)
     listeners.get('settings/document-updated')!('enpoi-orchestration')
+    await flushDeferred()
     expect(resolve!('stable')).toMatchObject({ id: 'stable', links: [{ provider: 'p', model: 'm' }] })
     // Other namespaces are ignored.
     doc.chains.stable = { disabled: true }
     listeners.get('settings/document-updated')!('some-other-ns')
     expect(resolve!('stable')).toBeDefined()
     listeners.get('settings/document-updated')!('enpoi-orchestration')
+    await flushDeferred()
     expect(resolve!('stable')).toBeUndefined()
     vi.restoreAllMocks()
   })

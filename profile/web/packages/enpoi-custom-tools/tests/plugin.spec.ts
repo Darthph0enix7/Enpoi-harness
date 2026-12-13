@@ -26,6 +26,9 @@ interface Harness {
   shellThrows: boolean
 }
 
+/** Wait for the coalesced settings-listener work scheduled with setImmediate. */
+const flushDeferred = (): Promise<void> => new Promise(resolve => { setImmediate(resolve) })
+
 function makeHarness(initial: unknown): Harness {
   let document: Record<string, unknown> = { customTools: initial }
   const harness: Harness = {
@@ -118,25 +121,29 @@ describe('registration', () => {
     expect([...h.tools.keys()]).toEqual(['custom_echo-tool'])
   })
 
-  it('hot-applies additions, edits, and removals on settings updates', () => {
+  it('hot-applies additions, edits, and removals on settings updates', async () => {
     harness.setDocument([RECORD, { id: 'second-tool', description: 'Second', command: 'true' }])
     harness.handlers[0]!('enpoi-orchestration')
+    await flushDeferred()
     expect([...harness.tools.keys()].sort()).toEqual(['custom_echo-tool', 'custom_second-tool'])
 
     harness.setDocument([{ ...RECORD, description: 'Edited description' }])
     harness.handlers[0]!('enpoi-orchestration')
+    await flushDeferred()
     expect(harness.disposals).toContain('custom_echo-tool')
     expect(harness.tools.get('custom_echo-tool')?.description).toBe('Edited description')
     expect(harness.tools.has('custom_second-tool')).toBe(false)
 
     harness.setDocument([])
     harness.handlers[0]!('enpoi-orchestration')
+    await flushDeferred()
     expect(harness.tools.size).toBe(0)
   })
 
-  it('ignores updates for other namespaces', () => {
+  it('ignores updates for other namespaces', async () => {
     harness.setDocument([RECORD, { id: 'other', description: 'x', command: 'y' }])
     harness.handlers[0]!('llm-pi-ai')
+    await flushDeferred()
     expect(harness.tools.has('custom_other')).toBe(false)
   })
 })
@@ -183,6 +190,7 @@ describe('execution', () => {
       .toEqual({ command: "echo 'old'" })
     harness.setDocument([{ ...RECORD, command: 'echo {{message}}-new' }])
     harness.handlers[0]!('enpoi-orchestration')
+    await flushDeferred()
     expect(harness.tools.get('custom_echo-tool')?.description).toBe('Echo a message')
     // The old closure is still executing the approved call; it must use the
     // snapshot, not the newly registered definition.
@@ -234,6 +242,7 @@ describe('execution', () => {
     harness.seam?.render('custom_echo-tool', { message: 'approved' }, { sessionId: 'session-1', callId: 'duplicate' })
     harness.setDocument([{ ...RECORD, command: 'echo {{message}}-changed' }])
     harness.handlers[0]!('enpoi-orchestration')
+    await flushDeferred()
     // A corrupt/replayed producer renders the same session+call+tool again.
     expect(harness.seam?.render('custom_echo-tool', { message: 'changed' }, {
       sessionId: 'session-1', callId: 'duplicate',

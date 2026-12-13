@@ -15,7 +15,7 @@
  * removes another seat's row.
  */
 import type { ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
-import { readEnpoiNamespace } from './settings-refresh.ts'
+import { createDescribeFence, readEnpoiNamespace } from './settings-refresh.ts'
 
 /** Persona id → explicit model selection (null = inherit); the page's snapshot value. */
 export type PersonaMap = Record<string, ModelSelection | null>
@@ -36,11 +36,14 @@ function notify(): void {
 let writeSeq = 0
 
 /**
- * Revision this store last applied. A later read that answers the same
- * revision carries the document this snapshot already holds, so it is skipped
- * without a notify (the snapshot identity, and every subscriber, stays put).
+ * Adoption fence for every describe this store issues. A later read that
+ * answers the same revision carries the document this snapshot already holds,
+ * so it is skipped without a notify (the snapshot identity, and every
+ * subscriber, stays put); a read that answers an OLDER revision, or one issued
+ * before a later answer was adopted, is stale and dropped instead of reverting
+ * a seat the operator just changed.
  */
-let lastAppliedRevision: number | undefined
+const describeFence = createDescribeFence()
 
 /** Whether two assignments carry the same route. */
 function sameSelection(left: ModelSelection | null | undefined, right: ModelSelection | null | undefined): boolean {
@@ -86,13 +89,15 @@ function applyServerPersonas(serverPersonas: PersonaMap): void {
 
 /** Re-read the namespace and merge it into the snapshot (cross-client live sync). */
 export async function refreshFromServer(): Promise<void> {
+  const issueToken = describeFence.issue()
   try {
     const view = await readEnpoiNamespace()
     if (view === undefined) return
-    if (view.revision !== undefined && view.revision === lastAppliedRevision) return
+    if (!describeFence.accepts(issueToken, view.revision)) return
+    if (view.revision !== undefined && view.revision === describeFence.revision) return
     const personas = view.value?.personas ?? view.user?.personas
     if (personas !== undefined && typeof personas === 'object') {
-      lastAppliedRevision = view.revision
+      describeFence.adopt(view.revision)
       applyServerPersonas({ ...(personas as PersonaMap) })
     }
   } catch {

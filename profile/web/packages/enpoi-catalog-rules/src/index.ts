@@ -292,12 +292,22 @@ export function apply(ctx: Context): void {
   emitWarnings()
   removeDocumentMap()
   publishResolved()
-  const onNamespaceChange = ((ns: unknown) => {
-    if (String(ns) !== ORCH_NS && String(ns) !== 'llm-pi-ai') return
+  // Coalesce the re-evaluation off the emitting describe's synchronous stack:
+  // it re-reads the catalogue, rebuilds the resolved map and may publish an
+  // artifact, work a settings write should not pay for in its response.
+  let refreshScheduled = false
+  const refreshFromDocument = (): void => {
+    refreshScheduled = false
     engine.refresh()
     emitWarnings()
     removeDocumentMap()
     publishResolved()
+  }
+  const onNamespaceChange = ((ns: unknown) => {
+    if (String(ns) !== ORCH_NS && String(ns) !== 'llm-pi-ai') return
+    if (refreshScheduled) return
+    refreshScheduled = true
+    setImmediate(refreshFromDocument)
   }) as (...args: unknown[]) => unknown
   ctx.on('settings/document-updated', onNamespaceChange)
   ctx.on('settings/updated', onNamespaceChange)

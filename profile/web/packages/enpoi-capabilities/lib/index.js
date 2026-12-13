@@ -24297,8 +24297,14 @@ function apply(ctx, config2 = {}) {
       refreshSurfaceForSession(session?.id);
     }
   }));
+  let surfaceRefreshScheduled = false;
   ctx.on("settings/document-updated", ((ns) => {
-    if (String(ns) === ORCH_NS) refreshAllSurfaceRestrictions();
+    if (String(ns) !== ORCH_NS || surfaceRefreshScheduled) return;
+    surfaceRefreshScheduled = true;
+    setImmediate(() => {
+      surfaceRefreshScheduled = false;
+      refreshAllSurfaceRestrictions();
+    });
   }));
   const disposeAssemble = ctx.on("system-prompt/assemble", (async (_assembly, context, next) => {
     const assembled = await next();

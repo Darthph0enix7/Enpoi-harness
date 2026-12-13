@@ -786,12 +786,19 @@ function apply(ctx) {
   emitWarnings();
   removeDocumentMap();
   publishResolved();
-  const onNamespaceChange = ((ns) => {
-    if (String(ns) !== ORCH_NS && String(ns) !== "llm-pi-ai") return;
+  let refreshScheduled = false;
+  const refreshFromDocument = () => {
+    refreshScheduled = false;
     engine.refresh();
     emitWarnings();
     removeDocumentMap();
     publishResolved();
+  };
+  const onNamespaceChange = ((ns) => {
+    if (String(ns) !== ORCH_NS && String(ns) !== "llm-pi-ai") return;
+    if (refreshScheduled) return;
+    refreshScheduled = true;
+    setImmediate(refreshFromDocument);
   });
   ctx.on("settings/document-updated", onNamespaceChange);
   ctx.on("settings/updated", onNamespaceChange);

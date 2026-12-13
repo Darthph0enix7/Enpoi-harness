@@ -11,6 +11,9 @@ import {
  */
 
 /** One resolver over a mutable chain document plus a mutable catalogue. */
+/** Wait for the coalesced settings-listener work scheduled with setImmediate. */
+const flushDeferred = (): Promise<void> => new Promise(resolve => { setImmediate(resolve) })
+
 function makeResolver(
   initial: Record<string, unknown>,
   links: Array<{ provider: string; model: string }>,
@@ -199,7 +202,7 @@ describe('resolvedGroups publication (apply)', () => {
     // as a candidate: the projection never re-baselines on its own.
     catalogue.links = [{ provider: 'groq', model: 'free-tool' }, { provider: 'groq', model: 'free-tools-pro' }]
     listeners.get('settings/document-updated')!('llm-pi-ai')
-    await Promise.resolve()
+    await flushDeferred()
     expect(artifacts).toHaveLength(3)
     const second = artifacts[2]!.value as Record<string, Record<string, unknown>>
     expect((second['free']!.members as unknown[])).toHaveLength(1)
@@ -208,6 +211,7 @@ describe('resolvedGroups publication (apply)', () => {
     // A settings edit (rename) reaches the artifact on the namespace event.
     doc.chains.free = { ...(doc.chains.free as object), label: 'Free forever' }
     listeners.get('settings/document-updated')!('enpoi-orchestration')
+    await flushDeferred()
     expect(artifacts).toHaveLength(4)
     const third = artifacts[3]!.value as Record<string, Record<string, unknown>>
     expect(third['free']!.label).toBe('Free forever')

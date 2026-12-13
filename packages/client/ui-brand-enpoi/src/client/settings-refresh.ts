@@ -31,6 +31,59 @@ export type EnpoiNamespacePresence = 'unknown' | 'present' | 'missing' | 'unreac
 /** One registered store re-read the triggers fan out to. */
 export type SettingsRefreshApplier = () => void | Promise<void>
 
+/**
+ * Adoption fence for one store's `settings.describe` answers.
+ *
+ * A describe carries the revision its document was read at, but a read ISSUED
+ * before a later answer was adopted can still resolve after it — the pushed
+ * read that joins a coalesced in-flight describe started before the write's own
+ * post-write read. Such an answer is stale even when it reports the same
+ * revision (a namespace revision is derived from the composed content, so
+ * revision reuse and composed-value timing can pair a stale value with an
+ * adopted number). The fence stamps every read with the adoption epoch it was
+ * issued under and drops any answer older than, or at, the adopted revision
+ * that predates that adoption.
+ */
+export interface DescribeFence {
+  /** Capture the adoption epoch before issuing a describe. */
+  issue(): number
+  /**
+   * Whether one answer may be applied: newer than the adopted revision, or at
+   * it and issued after that adoption.
+   * @param token - the value {@link issue} returned for this read.
+   * @param revision - the revision the describe answered, when it named one.
+   * @returns whether the answer is current enough to adopt.
+   */
+  accepts(token: number, revision: number | undefined): boolean
+  /** Adopt one applied revision; every read issued earlier becomes stale. */
+  adopt(revision: number | undefined): void
+  /** The adopted revision (`-1` before the first adoption). */
+  readonly revision: number
+}
+
+/** One store's adoption fence; see {@link DescribeFence}. */
+export function createDescribeFence(): DescribeFence {
+  let adopted = -1
+  let epoch = 0
+  return {
+    issue: () => epoch,
+    accepts: (token, revision) => {
+      // A nameless answer is trusted as-is; it cannot be compared.
+      if (revision === undefined) return true
+      if (revision < adopted) return false
+      return !(revision === adopted && token !== epoch)
+    },
+    adopt: (revision) => {
+      // A nameless answer does not advance the adopted revision, so it must not
+      // invalidate concurrent reads that do name one.
+      if (revision === undefined) return
+      adopted = revision
+      epoch += 1
+    },
+    get revision() { return adopted },
+  }
+}
+
 /** Trigger-burst debounce: a reconnect and a visibility flip fold into one read. */
 const TRIGGER_DEBOUNCE_MS = 50
 

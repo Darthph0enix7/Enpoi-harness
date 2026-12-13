@@ -1243,20 +1243,36 @@ export function apply(ctx: Context, config: Config = {}): void {
     declared: (id: string) => resolver.declared(id),
     preview: (id: string) => resolver.preview(id),
   })
-  const onNamespaceChange = ((ns: unknown) => {
-    const key = String(ns)
-    if (key === ORCH_NS) {
+  // Coalesce the derive work off the emitting describe's synchronous stack.
+  // The refresh reads the whole catalogue and republishes resolved groups;
+  // running it inside `settings.describe` would add that cost to every
+  // settings write's response. One deferred run per tick is enough — it reads
+  // the namespace's current state either way.
+  const pendingNamespaces = new Set<string>()
+  let refreshScheduled = false
+  const runNamespaceChange = (): void => {
+    refreshScheduled = false
+    const keys = new Set(pendingNamespaces)
+    pendingNamespaces.clear()
+    if (keys.has(ORCH_NS)) {
       resolver.refresh()
       publishResolvedGroups()
-      return
     }
-    if (key !== CATALOG_NS) return
+    if (!keys.has(CATALOG_NS)) return
     // The catalogue moved but the document did not: re-evaluate selectors
     // without re-baselining `adopt: false` groups. The publish defers one
     // microtask so the `catalogRules` engine (a sibling listener) has already
     // refreshed the catalogue it expands against.
     resolver.invalidateResolvedGroups()
     queueMicrotask(publishResolvedGroups)
+  }
+  const onNamespaceChange = ((ns: unknown) => {
+    const key = String(ns)
+    if (key !== ORCH_NS && key !== CATALOG_NS) return
+    pendingNamespaces.add(key)
+    if (refreshScheduled) return
+    refreshScheduled = true
+    setImmediate(runNamespaceChange)
   }) as (...args: unknown[]) => unknown
   ctx.on('settings/document-updated', onNamespaceChange)
   ctx.on('settings/updated', onNamespaceChange)

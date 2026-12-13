@@ -366,9 +366,15 @@ export function apply(ctx: Context, _config: unknown): void {
     },
   } satisfies CustomToolCommandsSeam)
 
+  // Coalesce the tool registry sync off the emitting describe's synchronous
+  // stack; it reads the document and re-registers tools, which a settings
+  // write should not pay for in its response.
+  let syncScheduled = false
   const onNamespaceChange = ((ns: unknown) => {
     if (String(ns) !== 'enpoi-orchestration') return
-    sync()
+    if (syncScheduled) return
+    syncScheduled = true
+    setImmediate(() => { syncScheduled = false; sync() })
   }) as (...args: unknown[]) => unknown
   ctx.on('settings/document-updated', onNamespaceChange)
   ctx.on('settings/updated', onNamespaceChange)

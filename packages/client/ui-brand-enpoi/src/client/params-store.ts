@@ -12,7 +12,7 @@
  * flight keep their optimistic value until that write settles, and a read
  * answering the revision this store last applied notifies nobody.
  */
-import { readEnpoiNamespace } from './settings-refresh.ts'
+import { createDescribeFence, readEnpoiNamespace } from './settings-refresh.ts'
 
 export interface OrchestrationParams {
   council: {
@@ -136,21 +136,26 @@ function notify(): void {
 }
 
 /**
- * Revision this store last applied. A later read that answers the same
- * revision carries the document this snapshot already holds, so it is skipped
- * without a notify (the snapshot identity, and every subscriber, stays put).
+ * Adoption fence for every describe this store issues. A later read that
+ * answers the same revision carries the document this snapshot already holds,
+ * so it is skipped without a notify (the snapshot identity, and every
+ * subscriber, stays put); a read that answers an OLDER revision, or one issued
+ * before a later answer was adopted, is stale and dropped instead of reverting
+ * the snapshot.
  */
-let lastAppliedRevision: number | undefined
+const describeFence = createDescribeFence()
 
 /** Re-read the namespace and merge it into the snapshot (cross-client live sync). */
 export async function refreshFromServer(): Promise<void> {
+  const issueToken = describeFence.issue()
   try {
     const view = await readEnpoiNamespace()
     if (view === undefined) return
-    if (view.revision !== undefined && view.revision === lastAppliedRevision) return
+    if (!describeFence.accepts(issueToken, view.revision)) return
+    if (view.revision !== undefined && view.revision === describeFence.revision) return
     const parameters = (view.value?.parameters ?? view.user?.parameters) as Partial<OrchestrationParams> | undefined
     if (parameters === undefined || typeof parameters !== 'object') return
-    lastAppliedRevision = view.revision
+    describeFence.adopt(view.revision)
     const merged = mergeParams(PARAM_DEFAULTS, parameters)
     for (const marker of pendingParamPaths) {
       const [group, key] = splitParamMarker(marker)

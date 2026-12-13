@@ -345,3 +345,40 @@ describe('unchanged revisions', () => {
     unsubscribe()
   })
 })
+
+describe('describe adoption fence', () => {
+  it('accepts newer revisions and the first adoption, drops older ones', async () => {
+    const helper = await import('../src/client/settings-refresh.ts')
+    const fence = helper.createDescribeFence()
+    expect(fence.revision).toBe(-1)
+    const first = fence.issue()
+    expect(fence.accepts(first, 5)).toBe(true)
+    fence.adopt(5)
+    expect(fence.revision).toBe(5)
+
+    expect(fence.accepts(fence.issue(), 4)).toBe(false)
+    expect(fence.accepts(fence.issue(), 6)).toBe(true)
+  })
+
+  it('drops an equal revision issued before the adoption but accepts one issued after', async () => {
+    const helper = await import('../src/client/settings-refresh.ts')
+    const fence = helper.createDescribeFence()
+    fence.adopt(3)
+
+    const issuedBefore = fence.issue()
+    fence.adopt(3) // revision reuse: a newer answer adopted the same number
+    expect(fence.accepts(issuedBefore, 3)).toBe(false)
+
+    // A read issued after that adoption may re-apply the same content.
+    expect(fence.accepts(fence.issue(), 3)).toBe(true)
+  })
+
+  it('trusts a nameless answer without advancing the adopted revision', async () => {
+    const helper = await import('../src/client/settings-refresh.ts')
+    const fence = helper.createDescribeFence()
+    fence.adopt(2)
+    expect(fence.accepts(fence.issue(), undefined)).toBe(true)
+    fence.adopt(undefined)
+    expect(fence.revision).toBe(2)
+  })
+})

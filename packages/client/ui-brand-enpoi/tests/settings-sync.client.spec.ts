@@ -215,8 +215,32 @@ describe('persona-store live sync', () => {
     expect(store.getPersonaAssignments().fixer).toEqual({ provider: 'deepseek-official', model: 'remote' })
   })
 
+  it('drops a pushed describe that answers an older revision', async () => {
+    let revision = 4
+    let model = 'new/model'
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const method = (JSON.parse(String(init.body)) as { method: string }).method
+      if (method === 'settings.describe') {
+        return describeResponse({ personas: { fixer: { provider: 'p', model } } }, revision)
+      }
+      return mutateOk()
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const store = await import('../src/client/persona-store.ts')
+    await vi.waitFor(() => {
+      expect(store.getPersonaAssignments().fixer).toEqual({ provider: 'p', model: 'new/model' })
+    })
+
+    // A push-triggered read that started before the commit resolves late: it
+    // carries the older revision and must not revert the seat.
+    revision = 3
+    model = 'old/model'
+    await store.refreshFromServer()
+    expect(store.getPersonaAssignments().fixer).toEqual({ provider: 'p', model: 'new/model' })
+  })
+
   it('does not republish when a new revision carries the snapshot already held', async () => {
-    let personas = { fixer: { provider: 'deepseek-official', model: 'old' } }
+    const personas = { fixer: { provider: 'deepseek-official', model: 'old' } }
     let revision = 1
     const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
       const method = (JSON.parse(String(init.body)) as { method: string }).method
@@ -265,6 +289,28 @@ describe('persona-store live sync', () => {
 })
 
 describe('params-store live sync', () => {
+  it('drops a pushed describe that answers an older revision', async () => {
+    let revision = 4
+    let claimsBatchSize = 12
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const method = (JSON.parse(String(init.body)) as { method: string }).method
+      if (method === 'settings.describe') {
+        return describeResponse({ parameters: { keeper: { claimsBatchSize } } }, revision)
+      }
+      return mutateOk()
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const store = await import('../src/client/params-store.ts')
+    await vi.waitFor(() => {
+      expect(store.getOrchestrationParams().keeper.claimsBatchSize).toBe(12)
+    })
+
+    revision = 3
+    claimsBatchSize = 8
+    await store.refreshFromServer()
+    expect(store.getOrchestrationParams().keeper.claimsBatchSize).toBe(12)
+  })
+
   it('merges a server parameter change and keeps a pending local key', async () => {
     let releaseMutate: ((res: Response) => void) | undefined
     const mutateGate = new Promise<Response>((resolve) => { releaseMutate = resolve })

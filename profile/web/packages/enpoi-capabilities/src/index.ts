@@ -642,8 +642,18 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
       refreshSurfaceForSession(session?.id)
     }
   }) as (...args: unknown[]) => unknown)
+  // Coalesce the deny-set sweep off the emitting describe's synchronous stack:
+  // it re-derives every live agent's tool surface, work a settings write should
+  // not pay for in its response. A `tools/change` or turn boundary refreshes it
+  // again before any step resolves its tools.
+  let surfaceRefreshScheduled = false
   ctx.on('settings/document-updated', ((ns: unknown) => {
-    if (String(ns) === ORCH_NS) refreshAllSurfaceRestrictions()
+    if (String(ns) !== ORCH_NS || surfaceRefreshScheduled) return
+    surfaceRefreshScheduled = true
+    setImmediate(() => {
+      surfaceRefreshScheduled = false
+      refreshAllSurfaceRestrictions()
+    })
   }) as (...args: unknown[]) => unknown)
 
   // 1d. Same surface, prompt honesty: a prompt section may only name a tool the

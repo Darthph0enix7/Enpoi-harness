@@ -3,6 +3,9 @@ import { buildResolvedVisibility, CatalogRulesEngine } from '../src/index.ts'
 import type { CatalogEntry, VisibilityDecision } from '../src/rules.ts'
 
 /** One catalogue entry. */
+/** Wait for the coalesced settings-listener work scheduled with setImmediate. */
+const flushDeferred = (): Promise<void> => new Promise(resolve => { setImmediate(resolve) })
+
 function entry(provider: string, id: string, overrides: Partial<CatalogEntry> = {}): CatalogEntry {
   return { provider, id, contextWindow: 200_000, input: ['text'], tools: true, ...overrides }
 }
@@ -194,11 +197,13 @@ describe('enpoi-catalog-rules resolved publish', () => {
     }])
     // A refresh with the same decisions republishes nothing and removes nothing.
     listeners.get('settings/document-updated')!('enpoi-orchestration')
+    await flushDeferred()
     expect(artifacts).toHaveLength(1)
     expect(writes).toHaveLength(1)
     // A rules change republishes through the same channel.
     doc.enpoi.catalogRules = { visibility: { hide: [{ when: { zeroPrice: true } }] }, overrides: { shown: { p: ['free'] } } }
     listeners.get('settings/updated')!('enpoi-orchestration')
+    await flushDeferred()
     expect(artifacts).toHaveLength(2)
     expect(artifacts[1]!.value).toMatchObject({ 'p/free': { state: 'visible', reason: 'pinned visible (rule: zero-price)' } })
     expect(writes).toHaveLength(1)
@@ -290,10 +295,12 @@ describe('enpoi-catalog-rules resolved publish', () => {
     })
     // A refresh with the same decisions is idempotent: no second write.
     listeners.get('settings/document-updated')!('enpoi-orchestration')
+    await flushDeferred()
     expect(writes).toHaveLength(1)
     // Manual shown pins beat the hide rule and are published as visible.
     doc.enpoi.catalogRules = { visibility: { hide: [{ when: { zeroPrice: true } }] }, overrides: { shown: { p: ['free'] } } }
     listeners.get('settings/updated')!('enpoi-orchestration')
+    await flushDeferred()
     expect(writes).toHaveLength(2)
     expect(writes[1]!.ops[0]!.value).toMatchObject({ 'p/free': { state: 'visible', reason: 'pinned visible (rule: zero-price)' } })
   })
@@ -336,6 +343,7 @@ describe('enpoi-catalog-rules mount (apply)', () => {
     expect(warningCount).toBe(1)
     // A second refresh (same stale rule) must not re-emit the same warning.
     listeners.get('settings/document-updated')!('enpoi-orchestration')
+    await flushDeferred()
     expect(write.mock.calls.map(call => String(call[0])).filter(line => line.includes('matched no catalogue entries'))).toHaveLength(1)
     expect(provided!.decide('p', 'free')).toMatchObject({ state: 'visible' })
   })

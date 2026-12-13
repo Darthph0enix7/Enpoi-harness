@@ -215,40 +215,148 @@ function reviveJsExpressions(document: Document): void {
   } })
 }
 
+/** Location of one row's `config:` block inside the row's own line span. */
+interface RowConfigSpan {
+  /** First line of the `config:` key. */
+  start: number
+  /** One past the last line of its value block. */
+  end: number
+}
+
 /**
- * Replace one entry's top-level config row in the exact patch text, leaving
- * every other byte untouched. This is the same edit {@link ConfigEditor.edit}
- * makes to the parsed document, without serializing (or re-parsing) a profile
- * patch that can be tens of thousands of lines long.
+ * Locate the row's own two-space `config:` key and the block it owns. The block
+ * runs to the next two-space top-level key or the end of the row; trailing
+ * blank/comment lines that do not indent deeper are left in place so a row's
+ * separator survives a revert.
+ * @param lines - the whole patch document split by newline.
+ * @param row - the row to inspect.
+ * @returns the span, or undefined when the row has no config as an own field.
+ */
+function rowConfigSpan(lines: readonly string[], row: TextRow): RowConfigSpan | undefined {
+  for (let index = row.start + 1; index < row.end; index += 1) {
+    const line = lines[index] ?? ''
+    if (!/^ {2}config:(?:\s|$)/u.test(line)) continue
+    let end = index + 1
+    for (let cursor = index + 1; cursor < row.end; cursor += 1) {
+      const body = lines[cursor] ?? ''
+      const trimmed = body.trim()
+      if (trimmed === '' || trimmed.startsWith('#')) continue
+      const indent = body.length - body.trimStart().length
+      if (indent <= 2) break
+      end = cursor + 1
+    }
+    return { start: index, end }
+  }
+  return undefined
+}
+
+/** The row's own two-space field names, optionally ignoring one line span. */
+function rowFieldNames(lines: readonly string[], row: TextRow, skip?: RowConfigSpan): string[] {
+  const fields: string[] = []
+  for (let index = row.start + 1; index < row.end; index += 1) {
+    if (skip !== undefined && index >= skip.start && index < skip.end) continue
+    const field = /^ {2}([A-Za-z0-9_$-]+):/u.exec(lines[index] ?? '')
+    if (field?.[1] !== undefined) fields.push(field[1])
+  }
+  return fields
+}
+
+/** Whether the id already appears as a top-level (or inline-flow) `id:` value. */
+function textNamesEntry(text: string, id: string): boolean {
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  // Quoted JSON keys (`"id":`) must count too, so a flow document is never
+  // appended to line-wise.
+  return new RegExp(`(?:^|[\\s,{"'-])["']?id["']?\\s*:\\s*["']?${escaped}["']?(?=[\\s,}#]|$)`, 'mu').test(text)
+}
+
+/** Render one top-level patch row as text, exactly like the document edit. */
+function renderRowText(id: string, name: string | undefined, config: Record<string, unknown>): string {
+  const document = parseDocument('[]')
+  if (!isSeq(document.contents)) throw new Error('config-editor: empty patch document is not a sequence')
+  document.contents.flow = false
+  document.add(document.createNode(name === undefined ? { id, config } : { id, name, config }))
+  reviveJsExpressions(document)
+  return String(document).replace(/\n$/u, '')
+}
+
+/**
+ * Apply one entry's top-level row edit to the exact patch text, leaving every
+ * other byte untouched. This is the same edit {@link ConfigEditor.edit} makes
+ * to the parsed document, without serializing (or re-parsing) a profile patch
+ * that can be tens of thousands of lines long.
+ *
+ * Three shapes mirror the document edit: replace the last matching row, delete
+ * the config (and an otherwise empty row) when reverting to the inherited
+ * layer, and append a row when the entry has none.
  * @param text - current patch text.
  * @param id - profile entry id to update.
  * @param name - entry instance name, when any.
- * @param config - next complete config.
- * @returns the rewritten text, or undefined when no top-level row matches.
+ * @param config - next complete config, or undefined to revert to the inherited layer.
+ * @param options - `append` writes a row when no top-level row matches.
+ * @returns the rewritten text, or undefined when the text cannot be edited safely.
  */
 export function applyEntryConfigToText(
-  text: string, id: string, name: string | undefined, config: Record<string, unknown>,
+  text: string,
+  id: string,
+  name: string | undefined,
+  config: Record<string, unknown> | undefined,
+  options: { append?: boolean } = {},
 ): string | undefined {
   const lines = text.split('\n')
   const rows = textRows(lines)
-  let target: TextRow | undefined
-  // The document edit addresses the last matching row, insert blocks excluded.
-  for (let index = rows.length - 1; index >= 0; index -= 1) {
-    const row = rows[index]
-    if (row === undefined || row.insert || row.id !== id) continue
-    if (name !== undefined && row.name !== undefined && row.name !== name) continue
-    target = row
-    break
+  const idRows = rows.filter(row => !row.insert && row.id === id)
+  const matching = idRows.filter(row => name === undefined || row.name === undefined || row.name === name)
+  if (config === undefined) {
+    // Revert-to-inherited: drop the config from every row of the id (the
+    // document edit does not consult the instance name here), then drop rows
+    // left carrying only id/name.
+    if (idRows.length === 0) return undefined
+    const edits: Array<{ start: number; end: number }> = []
+    for (const row of idRows) {
+      const span = rowConfigSpan(lines, row)
+      // A row whose config is not a plain block key is left to the full path.
+      if (span === undefined) return undefined
+      const remaining = rowFieldNames(lines, row, span)
+      if (remaining.every(field => field === 'id' || field === 'name')) edits.push({ start: row.start, end: row.end })
+      else edits.push(span)
+    }
+    const next = [...lines]
+    for (const edit of edits.sort((left, right) => right.start - left.start)) {
+      next.splice(edit.start, edit.end - edit.start)
+    }
+    // A document whose last row was dropped is an empty patch list, not a
+    // null document; the full path writes `[]` here too.
+    if (!next.some(line => line.startsWith('- '))) return '[]\n'
+    return next.join('\n')
   }
+  if (matching.length === 0) {
+    if (options.append !== true) return undefined
+    // Only append when the id is not already carried by an insert block or an
+    // inline-flow row this line scanner cannot address; composition must stay
+    // a single row per id.
+    if (textNamesEntry(text, id)) return undefined
+    const rowText = renderRowText(id, name, config)
+    // An empty flow sequence is the whole document: replace it with the row.
+    const emptyIndex = lines.findIndex(line => /^\s*\[\]\s*$/u.test(line))
+    if (emptyIndex !== -1) {
+      return [...lines.slice(0, emptyIndex), ...rowText.split('\n'), ...lines.slice(emptyIndex + 1)].join('\n')
+    }
+    const firstContent = lines.find((line) => {
+      const trimmed = line.trim()
+      return trimmed !== '' && !trimmed.startsWith('#')
+    })
+    if (firstContent === undefined) return `${rowText}\n`
+    // A flow/JSON document (or one whose first content is a flow mapping) has
+    // no block row to append to line-wise; the parsed full path owns it.
+    const head = firstContent.trimStart()
+    if (head.startsWith('[') || head.startsWith('{')) return undefined
+    const base = text.endsWith('\n') ? text : `${text}\n`
+    return `${base}${rowText}\n`
+  }
+  // The document edit addresses the last matching row, insert blocks excluded.
+  const target = matching[matching.length - 1]
   if (target === undefined) return undefined
-  const document = parseDocument('[]')
-  if (!isSeq(document.contents)) return undefined
-  document.contents.flow = false
-  document.add(document.createNode(target.name === undefined
-    ? { id, config }
-    : { id, name, config }))
-  reviveJsExpressions(document)
-  const rowText = String(document).replace(/\n$/u, '')
+  const rowText = renderRowText(id, target.name === undefined ? undefined : name, config)
   return [...lines.slice(0, target.start), ...rowText.split('\n'), ...lines.slice(target.end)].join('\n')
 }
 
@@ -710,23 +818,32 @@ export class ConfigEditor extends Service {
         // all redundant for a single operator value.
         const cache = live ? this.profileOf(previous) : undefined
         if (live && cache !== undefined && !cache.blocked.has(entry.options.id)
-          && !isDeepStrictEqual(next, inherited) && this.appliedText === previous) {
-          const serialized = applyEntryConfigToText(previous, entry.options.id, entry.options.name, next)
+          && this.appliedText === previous) {
+          // Both the override commit and the revert-to-inherited reset are one
+          // row splice; a row the entry does not have yet is appended. The full
+          // path stays for a row the line scanner cannot address safely.
+          const reverted = isDeepStrictEqual(next, inherited)
+          const serialized = applyEntryConfigToText(
+            previous, entry.options.id, entry.options.name, reverted ? undefined : next, { append: true },
+          )
           if (serialized !== undefined) {
             await writeFileAtomic(path, serialized, { mode: 0o600 })
             const updatedPatches = applyEntryConfigToPatches(
-              cache.loaded.patches, entry.options.id, entry.options.name, next, false,
+              cache.loaded.patches, entry.options.id, entry.options.name, reverted ? {} : next, reverted,
             )
             const values = new Map(cache.values)
             values.set(entry.options.id, {
               inherited: values.get(entry.options.id)?.inherited ?? this.inherited(entry, cache),
-              override: structuredClone(next),
+              override: reverted ? {} : structuredClone(next),
             })
+            const overridden = new Set(cache.overridden)
+            if (reverted) overridden.delete(entry.options.id)
+            else overridden.add(entry.options.id)
             this.profileCache = {
               ...cache,
               text: serialized,
               loaded: { ...cache.loaded, patches: updatedPatches },
-              overridden: new Set([...cache.overridden, entry.options.id]),
+              overridden,
               values,
             }
             this.compiledPatch = { text: serialized, patches: updatedPatches }
