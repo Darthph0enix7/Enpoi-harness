@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/memory-add.schema.json",
+  "title": "memory.add v1",
+  "description": "Adds a hub-originated fact to the Jarvis memory store.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "memory.add"
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^req_[0-9A-Za-z]{8,64}$",
+      "description": "Hub request id. Repeating it returns the original result (idempotent)."
+    },
+    "fact": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 500
+    }
+  },
+  "required": [
+    "type",
+    "requestId",
+    "fact",
+    "reason"
+  ],
+  "additionalProperties": false
+}

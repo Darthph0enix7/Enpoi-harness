@@ -1,8 +1,0 @@
-{
-  "type": "job.steer",
-  "protocolVersion": "1",
-  "requestId": "req-3",
-  "jobId": "job-42",
-  "fence": 3,
-  "text": "Use the primary calendar only."
-}

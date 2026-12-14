@@ -1,0 +1,9 @@
+{
+  "schema": "memory-confirm.schema.json",
+  "valid": false,
+  "data": {
+    "type": "memory.confirm",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "reason": "no fact id"
+  }
+}

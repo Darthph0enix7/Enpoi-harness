@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/job-activity.schema.json",
+  "title": "job.activity v1",
+  "description": "Debug activity. With plugin debug on it carries the session id; with debug off the hub receives labels only (sessionId absent).",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "job.activity"
+    },
+    "jobId": {
+      "type": "string",
+      "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "description": "Durable hub job id (job_ plus a Crockford base32 ULID)."
+    },
+    "fence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Attempt fence. The hub increments it on retry; the plugin rejects a stale value."
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Per-stream event sequence. Resumption continues after the acknowledged value."
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "tool",
+        "subagent",
+        "model"
+      ]
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "sessionId": {
+      "type": "string",
+      "maxLength": 128
+    }
+  },
+  "required": [
+    "type",
+    "jobId",
+    "fence",
+    "seq",
+    "kind",
+    "label"
+  ],
+  "additionalProperties": false
+}

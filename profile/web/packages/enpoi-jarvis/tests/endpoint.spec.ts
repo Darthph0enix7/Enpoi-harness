@@ -1,8 +1,7 @@
 /**
- * Fake-hub acceptance over the real loopback endpoint: auth, idempotency,
- * asks, two concurrent jobs and cancel, budget, restart/stale fence and stream
- * resume. This is the automatable part of spec §11 steps 1–7; step 3 (the live
- * university calendar task) stays with live acceptance.
+ * Fake-hub acceptance over the real loopback endpoint speaking canonical v1:
+ * auth, idempotency, asks, two concurrent jobs and cancel, budget,
+ * restart/stale fence, stream resume, status and health.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -11,9 +10,11 @@ import { afterEach, expect, it } from 'vitest'
 import { WorkerCore } from '../src/core.ts'
 import { ProtocolEndpoint } from '../src/endpoint.ts'
 import { JarvisMemory } from '../src/memory.ts'
+import { validateStatus } from '../src/protocol/validate.ts'
 import { StateStore } from '../src/state.ts'
 import { FakeExecutor } from './fake-executor.ts'
 import { FakeHub } from './fake-hub.ts'
+import { jid, rid } from './ids.ts'
 
 const BEARER = 'test-hub-bearer'
 const roots: string[] = []
@@ -57,54 +58,65 @@ async function harness(overrides: { tokens?: number; maxTokens?: number; askTime
 
 it('refuses a missing bearer and a non-loopback request', async () => {
   const { hub } = await harness()
-  const response = await fetch(`${hub.base}/v1/rpc`, { method: 'POST', body: '{}' })
+  const response = await fetch(`${hub.base}/v1/protocol/request`, { method: 'POST', body: '{}' })
   expect(response.status).toBe(401)
-  const bad = await fetch(`${hub.base}/v1/rpc`, {
-    method: 'POST', headers: { authorization: 'Bearer wrong' }, body: JSON.stringify({ type: 'status.get', protocolVersion: '1', requestId: 'r' }),
+  const bad = await fetch(`${hub.base}/v1/protocol/request`, {
+    method: 'POST', headers: { authorization: 'Bearer wrong' }, body: JSON.stringify({ type: 'status.get', requestId: rid('bad') }),
   })
   expect(bad.status).toBe(401)
+})
+
+it('answers health with the bearer and not without it', async () => {
+  const { hub } = await harness()
+  expect(await hub.health()).toBe(200)
+  const noAuth = await fetch(`${hub.base}/v1/protocol/health`)
+  expect(noAuth.status).toBe(401)
 })
 
 it('runs a submitted job to a result and streams accepted/progress/result', async () => {
   const { hub } = await harness()
   await hub.connect()
-  const accepted = await hub.submit('job-1', 0, 'Summarise the feed')
-  expect(accepted).toMatchObject({ ok: true, result: { accepted: true, jobId: 'job-1' } })
+  const jobId = jid('run')
+  const accepted = await hub.submit(jobId, 1, 'Summarise the feed')
+  expect(accepted).toMatchObject({ type: 'ack', status: 'accepted', jobId, fence: 1 })
   await hub.waitFor(event => event.type === 'job.accepted')
   await hub.waitFor(event => event.type === 'job.progress')
   const result = await hub.waitFor(event => event.type === 'job.result')
-  expect(result).toMatchObject({ jobId: 'job-1', status: 'done', usage: { tokens: 120 } })
+  expect(result).toMatchObject({ jobId, status: 'done', usage: { tokens: 120 }, effects: 'none' })
 })
 
 it('answers a forwarded approval over the hub and resolves the job', async () => {
   const { hub } = await harness()
   await hub.connect()
-  await hub.submit('job-ask', 0, 'please ask before writing')
+  const jobId = jid('ask')
+  await hub.submit(jobId, 1, 'please ask before writing')
   const open = await hub.waitFor(event => event.type === 'ask.open')
   if (open.type !== 'ask.open') throw new Error('wrong event')
-  const answer = await hub.answer(open.askId, 'job-ask', 0, 'allow-once')
-  expect(answer).toMatchObject({ ok: true })
-  await hub.waitFor(event => event.type === 'ask.closed' && event.outcome === 'allow-once')
+  const answer = await hub.answer(open.askId, jobId, 1, 'allow-once')
+  expect(answer).toMatchObject({ type: 'ack', status: 'accepted' })
+  await hub.waitFor(event => event.type === 'ask.closed' && event.outcome === 'answered')
   await hub.waitFor(event => event.type === 'job.result' && event.status === 'done')
 })
 
 it('runs two jobs and cancels only the named one', async () => {
   const { hub, executor } = await harness()
   await hub.connect()
-  await hub.submit('job-a', 0, 'slow task')
-  await hub.submit('job-b', 0, 'quick task')
-  await hub.waitFor(event => event.type === 'job.progress' && event.jobId === 'job-a')
-  await hub.waitFor(event => event.type === 'job.progress' && event.jobId === 'job-b')
-  await hub.cancel('job-a', 0, 'operator withdrew it')
-  await hub.waitFor(event => event.type === 'job.result' && event.jobId === 'job-a' && event.status === 'cancelled')
-  await hub.waitFor(event => event.type === 'job.result' && event.jobId === 'job-b')
-  expect(executor.cancels.map(row => row.jobId)).toEqual(['job-a'])
+  const a = jid('slow')
+  const b = jid('quick')
+  await hub.submit(a, 1, 'slow task')
+  await hub.submit(b, 1, 'quick task')
+  await hub.waitFor(event => event.type === 'job.progress' && event.jobId === a)
+  await hub.waitFor(event => event.type === 'job.progress' && event.jobId === b)
+  await hub.cancel(a, 1, 'operator withdrew it')
+  await hub.waitFor(event => event.type === 'job.result' && event.jobId === a && event.status === 'cancelled')
+  await hub.waitFor(event => event.type === 'job.result' && event.jobId === b)
+  expect(executor.cancels.map(row => row.jobId)).toEqual([a])
 })
 
 it('reports a budget terminal when the job limit is reached', async () => {
   const { hub } = await harness({ tokens: 100 })
   await hub.connect()
-  await hub.submit('job-budget', 0, 'budget spend everything')
+  await hub.submit(jid('budget'), 1, 'budget spend everything')
   const result = await hub.waitFor(event => event.type === 'job.result')
   expect(result).toMatchObject({ status: 'budget', usage: { tokens: 25000 } })
 })
@@ -112,38 +124,39 @@ it('reports a budget terminal when the job limit is reached', async () => {
 it('replays unacknowledged events after a reconnect cursor', async () => {
   const { hub, port } = await harness()
   await hub.connect({ ack: false })
-  await hub.submit('job-resume', 0, 'quick')
+  await hub.submit(jid('resume'), 1, 'quick')
   await hub.waitFor(event => event.type === 'job.result')
   const first = hub.events[0]!
   const remaining = hub.events.length - 1
   hub.close()
   await new Promise(resolve => setTimeout(resolve, 50))
   const resumed = new FakeHub(`http://127.0.0.1:${String(port)}`, BEARER)
-  resumed.cursor = first.seq
+  resumed.cursor = (first as { seq: number }).seq
   await resumed.connect({ ack: false })
   const replay = await resumed.waitFor(() => resumed.events.length >= remaining, 3000)
-  expect(replay.seq).toBeGreaterThan(first.seq)
-  expect(resumed.events.map(event => event.seq)).toEqual(hub.events.slice(1).map(event => event.seq))
+  expect((replay as { seq: number }).seq).toBeGreaterThan((first as { seq: number }).seq)
+  expect(resumed.events.map(event => (event as { seq: number }).seq)).toEqual(hub.events.slice(1).map(event => (event as { seq: number }).seq))
   resumed.close()
 })
 
 it('rejects a stale fence after a restart re-drive and accepts the new fence', async () => {
-  const { hub, core } = await harness()
+  const { hub } = await harness()
   await hub.connect()
-  await hub.submit('job-restart', 0, 'first attempt')
+  const jobId = jid('restart')
+  await hub.submit(jobId, 1, 'first attempt')
   await hub.waitFor(event => event.type === 'job.result')
-  expect((await hub.cancel('job-restart', 0)).result).toMatchObject({ duplicate: true })
-  const resubmit = await hub.submit('job-restart', 1, 'second attempt')
-  expect(resubmit).toMatchObject({ ok: true, result: { accepted: true, fence: 1 } })
-  expect((await hub.rpc({ type: 'job.cancel', requestId: 'stale', jobId: 'job-restart', fence: 0 })).error).toMatchObject({ code: 'protocol/stale-fence' })
-  await hub.waitFor(event => event.type === 'job.result' && event.fence === 1)
-  void core
+  expect(await hub.cancel(jobId, 1)).toMatchObject({ status: 'duplicate' })
+  const resubmit = await hub.submit(jobId, 2, 'second attempt')
+  expect(resubmit).toMatchObject({ type: 'ack', status: 'accepted', fence: 2 })
+  expect(await hub.cancel(jobId, 1, 'stale')).toMatchObject({ type: 'ack', status: 'rejected' })
+  await hub.waitFor(event => event.type === 'job.result' && event.fence === 2)
 })
 
 it('validates the body before touching job state', async () => {
   const { hub } = await harness()
-  const response = await hub.rpc({ type: 'job.submit', requestId: 'r', jobId: 'job-bad', goal: 'no fence' })
-  expect(response).toMatchObject({ ok: false, error: { code: 'protocol/invalid' } })
+  const response = await hub.rpc({ type: 'job.submit', requestId: rid('badbody'), jobId: jid('bad'), fence: 0, goal: 'no fence', context: { conversationTail: [] } })
+  expect(response).toMatchObject({ type: 'ack', status: 'rejected' })
   const status = await hub.status()
-  expect(status).toMatchObject({ ok: true })
+  expect(() => validateStatus(status)).not.toThrow()
+  expect(status).toMatchObject({ type: 'status', queued: [], running: [] })
 })

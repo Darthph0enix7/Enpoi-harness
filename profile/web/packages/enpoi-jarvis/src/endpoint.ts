@@ -1,6 +1,9 @@
 /**
- * Loopback protocol endpoint: unary `POST /v1/rpc` and one resumable
- * `GET /v1/events` WebSocket. Bearer auth, bounded bodies, loopback-only.
+ * Loopback protocol endpoint for canonical Jarvis worker protocol v1:
+ * unary `POST /v1/protocol/request`, one resumable `GET /v1/protocol/stream`
+ * WebSocket, and a bounded `GET /v1/protocol/health`. The older `/v1/rpc` and
+ * `/v1/events` paths are kept as aliases. Bearer auth, bounded bodies,
+ * loopback-only.
  *
  * `ws` is CommonJS; it is resolved at runtime so this bundle stays ESM and a
  * clean checkout needs no `ws` types. The release profile already ships `ws`.
@@ -9,9 +12,9 @@ import { timingSafeEqual } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
+import type { Ack } from './protocol/types.ts'
 import type { WorkerCore } from './core.ts'
 import { parseClientFrame, parseRequest, ProtocolError } from './protocol/validate.ts'
-import type { PluginEvent } from './protocol/types.ts'
 
 interface WsSocket {
   readonly readyState: number
@@ -60,7 +63,10 @@ const { WebSocket, WebSocketServer } = loadWs()
 
 const MAX_BODY = 512 * 1024
 const MAX_STREAM_BUFFER = 2 * 1024 * 1024
-const HEARTBEAT_MS = 30_000
+
+const REQUEST_PATHS = new Set(['/v1/protocol/request', '/v1/rpc'])
+const STREAM_PATHS = new Set(['/v1/protocol/stream', '/v1/events'])
+const HEALTH_PATHS = new Set(['/v1/protocol/health', '/health'])
 
 export interface EndpointOptions {
   readonly port: number
@@ -152,7 +158,17 @@ export class ProtocolEndpoint {
   }
 
   private async http(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (req.method !== 'POST' || req.url !== '/v1/rpc') { respond(res, 404, { ok: false, error: { code: 'http/not-found', message: 'unknown endpoint' } }); return }
+    const path = (req.url ?? '').split('?')[0] ?? ''
+    if (HEALTH_PATHS.has(path)) {
+      if (req.method !== 'GET') { respond(res, 405, { ok: false, error: { code: 'http/method', message: 'GET required' } }); return }
+      if (!(await this.authorized(req))) { respond(res, 401, { ok: false, error: { code: 'auth/refused', message: 'missing or invalid bearer' } }); return }
+      respond(res, 200, { ok: true, protocolVersion: '1' })
+      return
+    }
+    if (!REQUEST_PATHS.has(path) || req.method !== 'POST') {
+      respond(res, 404, { ok: false, error: { code: 'http/not-found', message: 'unknown endpoint' } })
+      return
+    }
     if (!(await this.authorized(req))) { respond(res, 401, { ok: false, error: { code: 'auth/refused', message: 'missing or invalid bearer' } }); return }
     const chunks: Buffer[] = []
     let bytes = 0
@@ -177,20 +193,30 @@ export class ProtocolEndpoint {
     try {
       const request = parseRequest(decoded)
       const result = await this.options.core.handle(request)
-      respond(res, 200, { ok: true, result })
+      // A status.get reply is the raw snapshot; every other request answers ack.
+      respond(res, 200, result)
     } catch (error) {
       if (error instanceof ProtocolError) {
-        respond(res, 200, { ok: false, error: { code: error.code, message: error.message, ...error.details === undefined ? {} : { details: error.details } } })
+        const requestId = isRecord(decoded) && typeof decoded.requestId === 'string' ? decoded.requestId : undefined
+        if (requestId === undefined) {
+          respond(res, 400, { ok: false, error: { code: error.code, message: error.message } })
+          return
+        }
+        const ack: Ack = { type: 'ack', requestId, status: 'rejected', reason: bounded(error.message) }
+        respond(res, 200, ack)
         return
       }
       const message = error instanceof Error ? error.message : String(error)
       this.options.log?.(`[enpoi-jarvis] protocol request failed: ${message}`)
-      respond(res, 200, { ok: false, error: { code: 'worker/internal', message } })
+      const requestId = isRecord(decoded) && typeof decoded.requestId === 'string' ? decoded.requestId : undefined
+      if (requestId === undefined) { respond(res, 500, { ok: false, error: { code: 'worker/internal', message } }); return }
+      respond(res, 200, { type: 'ack', requestId, status: 'rejected', reason: bounded(message) } satisfies Ack)
     }
   }
 
   private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
-    if (req.method !== 'GET' || req.url !== '/v1/events' || !(await this.authorized(req))) {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (req.method !== 'GET' || !STREAM_PATHS.has(url.pathname) || !(await this.authorized(req))) {
       socket.write('HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n')
       socket.destroy()
       return
@@ -202,28 +228,24 @@ export class ProtocolEndpoint {
     }
     const wss = this.wss
     if (wss === undefined) { socket.destroy(); return }
-    wss.handleUpgrade(req, socket, head, ws => { this.connected(ws) })
+    const cursor = Math.max(0, Number(url.searchParams.get('cursor') ?? this.options.core.acknowledged) || 0)
+    wss.handleUpgrade(req, socket, head, ws => { this.connected(ws, cursor) })
   }
 
-  private connected(ws: WsSocket): void {
+  private connected(ws: WsSocket, cursor: number): void {
     this.socket = ws
-    let opened = false
-    let cursor = this.options.core.acknowledged
-    const send = (frame: object): boolean => {
+    const send = (event: object): boolean => {
       if (ws.readyState !== WebSocket.OPEN) return false
-      const text = JSON.stringify(frame)
+      const text = JSON.stringify(event)
       if (Buffer.byteLength(text) + ws.bufferedAmount > MAX_STREAM_BUFFER) { ws.terminate(); return false }
       ws.send(text)
       return true
     }
-    const ready = (): void => {
-      if (opened) return
-      opened = true
-      cursor = Math.max(0, cursor)
-      send({ type: 'stream.ready', protocolVersion: '1', pluginVersion: this.options.core.status().pluginVersion, cursor: this.options.core.seq })
-      for (const event of this.options.core.replay(cursor)) send({ type: 'stream.event', protocolVersion: '1', event })
-      this.unsubscribe = this.options.core.subscribe(event => { send({ type: 'stream.event', protocolVersion: '1', event }) })
-    }
+    // The hub resumes from the cursor it passes on the query string; replay
+    // everything above it before live subscription so nothing is lost between
+    // the replay read and the subscribe.
+    for (const event of this.options.core.replay(cursor)) send(event)
+    this.unsubscribe = this.options.core.subscribe(event => { send(event) })
     ws.on('error', () => { ws.terminate() })
     ws.on('message', (data, isBinary) => {
       if (isBinary) { ws.terminate(); return }
@@ -231,36 +253,21 @@ export class ProtocolEndpoint {
       try { frame = JSON.parse(data.toString()) } catch { ws.terminate(); return }
       try {
         const parsed = parseClientFrame(frame)
-        if (parsed.type === 'stream.hello') {
-          cursor = parsed.cursor ?? this.options.core.status().seq
-          ready()
-        } else {
-          this.options.core.acknowledge(parsed.ackSeq)
-        }
+        if (parsed.type === 'stream.ack') this.options.core.acknowledge(parsed.seq)
       } catch {
         ws.terminate()
       }
     })
-    const heartbeat = setInterval(() => {
-      send({ type: 'stream.heartbeat', protocolVersion: '1', sentAt: Date.now() })
-    }, HEARTBEAT_MS)
-    heartbeat.unref?.()
     ws.once('close', () => {
-      clearInterval(heartbeat)
       if (this.socket !== ws) return
       this.socket = undefined
       this.unsubscribe?.()
       this.unsubscribe = undefined
     })
-    // A hub that skips the hello still gets events immediately from its ack cursor.
-    const greeting = setTimeout(() => {
-      if (!opened) { cursor = this.options.core.acknowledged; ready() }
-    }, 100)
-    greeting.unref?.()
   }
 }
 
-/** Public helper for tests: is this a plugin event frame? */
-export function isEventFrame(value: unknown): value is { type: 'stream.event'; event: PluginEvent } {
-  return isRecord(value) && value.type === 'stream.event' && isRecord(value.event)
+function bounded(reason: string): string {
+  const clean = reason.replaceAll('\n', ' ').replaceAll('\r', ' ').trim()
+  return clean.length > 400 ? clean.slice(0, 400) : clean.length === 0 ? 'rejected' : clean
 }

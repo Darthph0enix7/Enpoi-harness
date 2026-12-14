@@ -1,8 +1,0 @@
-{
-  "type": "job.progress",
-  "protocolVersion": "1",
-  "seq": 0,
-  "jobId": "job-1",
-  "fence": 0,
-  "text": "x"
-}

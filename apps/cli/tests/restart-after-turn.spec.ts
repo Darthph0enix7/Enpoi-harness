@@ -23,6 +23,7 @@ import {
   restartFailurePath,
   restartMarkerPath,
   runRestart,
+  SERVICE_SCOPE_SESSION,
   type RestartMarker,
   type RestartRequest,
   writeRestartMarker,
@@ -492,6 +493,37 @@ describe('installRestartAfterTurn', () => {
     stop()
     expect(disposers).toHaveLength(1)
   })
+
+  it('fires a whole-service marker when idle open sessions are not running a turn', () => {
+    const dir = home()
+    // `--all` uses the service sentinel for its session id and waits only for turns.
+    writeRestartMarker(marker({
+      sessionId: SERVICE_SCOPE_SESSION, waitAll: true, requestedAt: Date.now(), deadline: Date.now() + 60_000,
+    }), dir)
+    const fired: RestartMarker[] = []
+    const fake = {
+      get: (name: string) => name === 'agents'
+        ? {
+          // Open sessions whose agent phase is not idle while no turn runs.
+          list: () => [
+            { id: 'tab-1', status: 'running' as const },
+            { id: 'tab-2', status: 'idle' as const },
+          ],
+        }
+        : name === 'sessionController'
+          ? { executionState: () => ({ latch: 'idle' }) }
+          : undefined,
+      on: () => () => {},
+      effect: (execute: () => () => void) => { execute() },
+    }
+    const stop = installRestartAfterTurn(fake as unknown as Context, {
+      profile: 'web', home: dir, intervalMs: 60_000, log: () => {}, fire: firedMarker => fired.push(firedMarker),
+    })
+    expect(fired).toHaveLength(1)
+    expect(fired[0]).toMatchObject({ sessionId: SERVICE_SCOPE_SESSION, waitAll: true })
+    stop()
+  })
+
 })
 
 function sink(out: string[]): { stdout: (text: string) => void; stderr: (text: string) => void } {

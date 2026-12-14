@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/stream-ack.schema.json",
+  "title": "stream.ack v1",
+  "description": "The hub acknowledges stream events up to seq. The plugin keeps everything above it and replays from seq+1 after a reconnect.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "stream.ack"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "type",
+    "seq"
+  ],
+  "additionalProperties": false
+}

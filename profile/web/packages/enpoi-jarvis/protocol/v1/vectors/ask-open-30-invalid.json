@@ -1,0 +1,15 @@
+{
+  "schema": "ask-open.schema.json",
+  "valid": false,
+  "data": {
+    "type": "ask.open",
+    "askId": "ask_01ARZ3NDEKTSV4RRFFQ69G5FGB",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "kind": "approval",
+    "text": "x",
+    "options": [],
+    "effect": "R9",
+    "expiresAt": "not-a-time"
+  }
+}

@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/job-result.schema.json",
+  "title": "job.result v1",
+  "description": "Terminal outcome. effects states what the worker knows about side effects: none, applied, or unknown. A done result must state it, because the hub refuses to dress an unstated effect up as success. An interrupted result is a planned restart ending the job, not a failure.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "job.result"
+    },
+    "jobId": {
+      "type": "string",
+      "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "description": "Durable hub job id (job_ plus a Crockford base32 ULID)."
+    },
+    "fence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Attempt fence. The hub increments it on retry; the plugin rejects a stale value."
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "done",
+        "failed",
+        "cancelled",
+        "budget",
+        "interrupted"
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "details": {
+      "type": "string",
+      "maxLength": 65536
+    },
+    "artifacts": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "name",
+          "sha256",
+          "bytes"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cost": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "tokens"
+      ],
+      "additionalProperties": false
+    },
+    "stopReason": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "effects": {
+      "type": "string",
+      "enum": [
+        "none",
+        "applied",
+        "unknown"
+      ]
+    }
+  },
+  "required": [
+    "type",
+    "jobId",
+    "fence",
+    "status",
+    "summary"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "done"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "effects"
+        ]
+      }
+    }
+  ]
+}

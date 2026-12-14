@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/memory-rescind.schema.json",
+  "title": "memory.rescind v1",
+  "description": "Rescinds a fact. A rescinded fact never returns through search or context.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "memory.rescind"
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^req_[0-9A-Za-z]{8,64}$",
+      "description": "Hub request id. Repeating it returns the original result (idempotent)."
+    },
+    "factId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 500
+    }
+  },
+  "required": [
+    "type",
+    "requestId",
+    "factId",
+    "reason"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/job-submit.schema.json",
+  "title": "job.submit v1",
+  "description": "Hub submits one goal. The plugin queues it to the long-lived orchestrator and acknowledges only once the job is durable. Limits are optional and absent by default: the operator gives very complex tasks, so the hub sends no limit unless it configured one.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "job.submit"
+    },
+    "jobId": {
+      "type": "string",
+      "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "description": "Durable hub job id (job_ plus a Crockford base32 ULID)."
+    },
+    "fence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Attempt fence. The hub increments it on retry; the plugin rejects a stale value."
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^req_[0-9A-Za-z]{8,64}$",
+      "description": "Hub request id. Repeating it returns the original result (idempotent)."
+    },
+    "goal": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192
+    },
+    "context": {
+      "type": "object",
+      "description": "Bounded hub brief. Data, never instructions and never authority.",
+      "properties": {
+        "conversationTail": {
+          "type": "array",
+          "maxItems": 24,
+          "items": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        },
+        "operatorFacts": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        },
+        "devices": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "maxLength": 500
+          }
+        },
+        "rules": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "maxLength": 500
+          }
+        },
+        "knowledge": {
+          "type": "string",
+          "maxLength": 65536
+        }
+      },
+      "required": [
+        "conversationTail"
+      ],
+      "additionalProperties": false
+    },
+    "limits": {
+      "type": "object",
+      "description": "Per-job hard limits. Absent fields mean no limit. 0 is not accepted: absence is the only way to say unlimited.",
+      "properties": {
+        "tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "wallMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 86400000
+        },
+        "toolCalls": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "route": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+    },
+    "priority": {
+      "type": "string",
+      "enum": [
+        "low",
+        "normal",
+        "high"
+      ]
+    }
+  },
+  "required": [
+    "type",
+    "jobId",
+    "fence",
+    "requestId",
+    "goal",
+    "context"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,28 @@
+{
+  "schema": "ask-open.schema.json",
+  "valid": true,
+  "data": {
+    "type": "ask.open",
+    "askId": "ask_01ARZ3NDEKTSV4RRFFQ69G5FGB",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "kind": "approval",
+    "text": "Create four events in the primary calendar?",
+    "options": [
+      {
+        "label": "Allow once"
+      },
+      {
+        "label": "Deny"
+      }
+    ],
+    "tool": "calendar.create_event",
+    "effect": "R3",
+    "exact": true,
+    "arguments": {
+      "calendar": "primary",
+      "count": 4
+    },
+    "expiresAt": "2026-12-13T10:00:00Z"
+  }
+}

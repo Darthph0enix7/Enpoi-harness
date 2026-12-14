@@ -1,0 +1,15 @@
+{
+  "schema": "job-submit.schema.json",
+  "valid": false,
+  "data": {
+    "type": "job.submit",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "goal": "x",
+    "context": {
+      "conversationTail": []
+    },
+    "unknownField": true
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "schema": "ask-answer.schema.json",
+  "valid": true,
+  "data": {
+    "type": "ask.answer",
+    "askId": "ask_01ARZ3NDEKTSV4RRFFQ69G5FGB",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "answer": "allow-once",
+    "answeredBy": "operator"
+  }
+}

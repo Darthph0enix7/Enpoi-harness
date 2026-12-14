@@ -106,9 +106,10 @@ export class JarvisMemory {
    * @param input - fact text, category, tags and reason.
    * @returns the durable fact.
    */
-  add(input: { fact: string; category?: string; tags?: string; reason?: string }): { factId: string; duplicate: boolean } {
+  add(input: { fact: string; category?: string; tags?: string; reason?: string; subject?: string; source?: string }): { factId: string; duplicate: boolean } {
     const fact = input.fact.trim()
-    if (fact.length === 0 || fact.length > 400) throw new Error('fact must be 1–400 characters')
+    if (fact.length === 0 || fact.length > 2000) throw new Error('fact must be 1–2000 characters')
+    const tags = [input.tags ?? '', ...input.subject === undefined ? [] : [`subject=${input.subject}`], ...input.source === undefined ? [] : [`source=${input.source}`]].filter(tag => tag.length > 0).join(',').slice(0, 256)
     const category = normalizeCategory(input.category)
     const existing = this.handle.prepare(
       `SELECT id FROM facts WHERE fact = ? AND category = ? AND state != 'rescinded' LIMIT 1`,
@@ -120,7 +121,7 @@ export class JarvisMemory {
     this.handle.prepare(
       `INSERT INTO facts (id, fact, category, tags, state, trust, origin, created_at, committed_at)
        VALUES (?, ?, ?, ?, 'committed', ?, 'jarvis-hub', ?, ?)`,
-    ).run(id, fact, category, input.tags ?? '', HUB_TRUST, now, now)
+    ).run(id, fact, category, tags, HUB_TRUST, now, now)
     return { factId: id, duplicate: false }
   }
 

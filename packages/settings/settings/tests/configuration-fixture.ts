@@ -49,6 +49,7 @@ export async function configurationFixture(
     overlayPaths: options.overlay === undefined ? [] : [overlayPath], telemetryDisabledEnv: undefined,
   }
   const Probe = {
+    inject: ['settings'],
     Config: options.schema ?? z.object({ ordinary: z.string().required(), count: z.number().min(1).default(2).volatile(), token: z.string().role('secret').volatile(), list: z.array(z.object({ name: z.string().required(), token: z.string().role('secret') })).volatile() }),
     apply: options.apply ?? (() => {}),
   }

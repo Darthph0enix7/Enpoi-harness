@@ -1,8 +1,0 @@
-{
-  "type": "job.cancel",
-  "protocolVersion": "1",
-  "requestId": "req-4",
-  "jobId": "job-42",
-  "fence": 4,
-  "reason": "operator withdrew it"
-}

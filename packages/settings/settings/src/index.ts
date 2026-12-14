@@ -712,8 +712,18 @@ export class SettingsForms extends Service {
     expected?: number, paths: readonly (readonly string[])[] = [],
   ): Promise<void> {
     const entry = this.ownerContext.configEditor.entries().find(row => row.options.id === ns)
-    const schema = entry === undefined ? undefined : this.schema(entry)
-    if (entry === undefined || schema === undefined) throw new Error(`No configurable plugin entry "${ns}"`)
+    if (entry === undefined) throw new Error(`No configurable plugin entry "${ns}"`)
+    // A plugin may persist its own config from inside its `apply`. Its fiber is
+    // not ACTIVE yet, and the live-update path below resolves through that same
+    // fiber, so awaiting it here would deadlock the apply on itself. Queue the
+    // write for after the apply settles and resolve the caller now (the change
+    // is still applied); the idempotent row edit makes the deferred write safe.
+    if (entry.fiber !== undefined && entry.fiber.state !== FiberState.ACTIVE) {
+      this.queueAfterSettle(ns, change, paths)
+      return
+    }
+    const schema = this.schema(entry)
+    if (schema === undefined) throw new Error(`No configurable plugin entry "${ns}"`)
     const form = volatileForm(schema)
     if (form === undefined) throw new Error(`Plugin entry "${ns}" has no volatile fields`)
     for (const path of paths) {
@@ -755,6 +765,34 @@ export class SettingsForms extends Service {
     // moves the descriptor generation: do it here before projecting the write.
     this.generation += 1
     this.describe()
+  }
+
+  /** Run a settings write after the target plugin's activation settles. */
+  private queueAfterSettle(
+    ns: string,
+    change: (current: Record<string, unknown>, base: Record<string, unknown>, schema: z) => Record<string, unknown>,
+    paths: readonly (readonly string[])[],
+  ): void {
+    const deadline = Date.now() + 60_000
+    const wait = (): void => {
+      const entry = this.ownerContext.configEditor.entries().find(row => row.options.id === ns)
+      if (entry === undefined) return
+      if (entry.fiber !== undefined && entry.fiber.state !== FiberState.ACTIVE) {
+        if (Date.now() >= deadline) {
+          this.ownerContext.logger.warn(`settings: "${ns}" did not activate within the deferred-write window; its settings write was dropped`)
+          return
+        }
+        const timer = setTimeout(wait, 10)
+        timer.unref?.()
+        return
+      }
+      // The caller may be a plugin's apply, so the deferred write is unawaited;
+      // it re-reads the entry and applies the same row edit once the fiber is live.
+      void this.write(ns, change, undefined, paths).catch((error: unknown) => {
+        this.ownerContext.logger.warn(`settings: deferred write to "${ns}" failed: ${error instanceof Error ? error.message : String(error)}`)
+      })
+    }
+    wait()
   }
 
   private schema(entry: Entry): z | undefined {

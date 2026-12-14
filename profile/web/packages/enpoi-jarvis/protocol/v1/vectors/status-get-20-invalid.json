@@ -1,0 +1,7 @@
+{
+  "schema": "status-get.schema.json",
+  "valid": false,
+  "data": {
+    "type": "status.get"
+  }
+}

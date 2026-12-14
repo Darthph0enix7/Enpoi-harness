@@ -1,0 +1,22 @@
+{
+  "schema": "ask-open.schema.json",
+  "valid": true,
+  "data": {
+    "type": "ask.open",
+    "askId": "ask_01ARZ3NDEKTSV4RRFFQ69G5FGB",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "kind": "question",
+    "text": "Which courses should I add?",
+    "options": [
+      {
+        "label": "All of them"
+      },
+      {
+        "label": "Only the four I named",
+        "description": "Recommended"
+      }
+    ],
+    "expiresAt": "2026-12-13T10:00:00Z"
+  }
+}

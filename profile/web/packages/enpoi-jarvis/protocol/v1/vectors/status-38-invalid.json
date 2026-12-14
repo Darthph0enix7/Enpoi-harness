@@ -1,0 +1,22 @@
+{
+  "schema": "status.schema.json",
+  "valid": false,
+  "data": {
+    "type": "status",
+    "pluginVersion": "1.0.0",
+    "protocolVersion": "2",
+    "orchestrator": {
+      "sessionId": "s",
+      "state": "busy"
+    },
+    "queued": [],
+    "running": [],
+    "openAsks": [],
+    "subagents": [],
+    "routes": {
+      "orchestrator": "x",
+      "subagents": "inherit"
+    },
+    "usage": []
+  }
+}

@@ -99,9 +99,8 @@ export function makeJarvisDecider(options: JarvisDeciderOptions): ApprovalDecide
           job.jobId,
           'approval',
           ask.reason ?? `Allow ${ask.toolName}?`,
-          [{ id: 'allow-once', label: 'Allow once' }, { id: 'deny', label: 'Deny' }],
+          [{ label: 'Allow once' }, { label: 'Deny' }],
           ask.toolName,
-          ask.reason,
         )
         opened.set(ask.askId, pending.askId)
         const answer = await pending.answer
@@ -113,20 +112,22 @@ export function makeJarvisDecider(options: JarvisDeciderOptions): ApprovalDecide
         .map(question => question.detail === undefined ? question.question : `${question.question}\n${question.detail}`)
         .join('\n\n')
       const choices = ask.questions.flatMap(question =>
-        (question.options ?? []).map(option => ({ id: `${question.id}:${option.label}`, label: option.label })))
+        (question.options ?? []).map(option => ({ label: option.label })))
       const pending = core.hooks.ask(job.jobId, 'question', text, choices.length === 0 ? undefined : choices)
       opened.set(ask.askId, pending.askId)
       const answer = await pending.answer
       opened.delete(ask.askId)
       if (answer === undefined || typeof answer === 'string') return undefined
-      return {
-        kind: 'question',
-        answers: answer.answers.map(item => ({
-          id: item.id,
-          selected: [...item.selected],
-          ...item.custom === undefined ? {} : { custom: item.custom },
-        })),
-      }
+      const selections = answer.selections ?? []
+      const firstId = ask.questions[0]?.id ?? 'reply'
+      const answers = selections.length > 0
+        ? selections.map((item, index) => {
+            const id = ask.questions.some(question => question.id === item.id) ? item.id : (ask.questions[index]?.id ?? item.id)
+            return { id, selected: [...item.selected], ...item.custom === undefined ? {} : { custom: item.custom } }
+          })
+        : answer.reply === undefined ? [] : [{ id: firstId, selected: [], custom: answer.reply }]
+      if (answers.length === 0) return undefined
+      return { kind: 'question', answers }
     },
     onClosed(closed) {
       if (closed.by === 'decider') return

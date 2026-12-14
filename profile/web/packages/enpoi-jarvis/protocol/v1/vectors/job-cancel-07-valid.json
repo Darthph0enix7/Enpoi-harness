@@ -1,0 +1,11 @@
+{
+  "schema": "job-cancel.schema.json",
+  "valid": true,
+  "data": {
+    "type": "job.cancel",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "reason": "operator stopped it"
+  }
+}

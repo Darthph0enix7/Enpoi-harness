@@ -10,7 +10,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { Executor, ExecutorHooks, ExecutorStatus } from './core.ts'
-import type { ResultStatus } from './protocol/types.ts'
+import type { AskAnswerValue, AskOption, JobContext, ResultStatus } from './protocol/types.ts'
 import type { StoredJob } from './state.ts'
 import { randomUUID } from 'node:crypto'
 
@@ -108,6 +108,7 @@ export class SessionExecutor implements Executor {
   /** The prompt requestId used to locate a still-queued job in the inbox. */
   private readonly requestIdByJob = new Map<string, string>()
   private activeSubagents = 0
+  private readonly subagentInfo = new Map<string, { id: string; role: string; jobId: string }>()
   private turn = 0
 
   constructor(private readonly ctx: Context, private readonly options: SessionExecutorOptions) {}
@@ -134,6 +135,7 @@ export class SessionExecutor implements Executor {
       if (info.parentSessionId !== this.orchestratorId || this.currentJob === undefined) return
       this.activeSubagents += 1
       this.jobBySession.set(info.id, this.currentJob)
+      this.subagentInfo.set(info.id, { id: info.id, role: info.role ?? info.label ?? 'sub-agent', jobId: this.currentJob.jobId })
       if (this.hooks !== undefined) {
         this.hooks.event({
           type: 'job.progress', jobId: this.currentJob.jobId, fence: this.currentJob.fence,
@@ -150,6 +152,7 @@ export class SessionExecutor implements Executor {
       if (info.parentSessionId !== this.orchestratorId) return
       this.activeSubagents = Math.max(0, this.activeSubagents - 1)
       this.jobBySession.delete(info.id)
+      this.subagentInfo.delete(info.id)
     })
     if (subagentEnd !== undefined) this.disposers.push(subagentEnd)
 
@@ -168,9 +171,10 @@ export class SessionExecutor implements Executor {
     if (state === undefined || state.state === 'cancelled' || state.state === 'done' || state.state === 'failed' || state.state === 'budget' || state.state === 'interrupted') return
     const sessionId = await this.ensureOrchestrator()
     await this.applyRoute(sessionId, job)
+    const brief = contextText(job.context)
     const text = [
       `[JARVIS-JOB ${job.jobId} ${String(job.fence)}]`,
-      ...(job.context === undefined || job.context.length === 0 ? [] : [`Hub context: ${job.context}`]),
+      ...(brief.length === 0 ? [] : [`Hub context:\n${brief}`]),
       job.goal,
     ].join('\n')
     const requestId = `jarvis-${job.jobId}-${String(job.fence)}-${randomUUID()}`
@@ -284,7 +288,8 @@ export class SessionExecutor implements Executor {
 
   status(): ExecutorStatus {
     const sessionId = this.orchestratorId
-    if (sessionId === undefined) return { sessionId: null, state: 'missing', activeSubagents: this.activeSubagents }
+    const subagents = [...this.subagentInfo.values()]
+    if (sessionId === undefined) return { sessionId: null, state: 'missing', activeSubagents: this.activeSubagents, subagents }
     let state: ExecutorStatus['state'] = this.currentJob === undefined ? 'idle' : 'running'
     try {
       const execution = this.controller.executionState?.({ sessionId })
@@ -298,7 +303,7 @@ export class SessionExecutor implements Executor {
     } catch {
       // A cold session is still addressable; keep the tracked state.
     }
-    return { sessionId, state, activeSubagents: this.activeSubagents }
+    return { sessionId, state, activeSubagents: this.activeSubagents, subagents }
   }
 
   async dispose(): Promise<void> {
@@ -450,8 +455,8 @@ export class SessionExecutor implements Executor {
     if (job === undefined || hooks === undefined) return next()
     const pending = hooks.ask(
       job.jobId, 'approval', request.reason ?? `Allow ${request.toolName}?`,
-      [{ id: 'allow-once', label: 'Allow once' }, { id: 'deny', label: 'Deny' }],
-      request.toolName, request.reason,
+      [{ label: 'Allow once' }, { label: 'Deny' }],
+      request.toolName,
     )
     const local = next().then(value => ({ value, by: 'local' as const }), () => undefined)
     const hub = pending.answer.then(value => ({ value, by: 'hub' as const }))
@@ -474,25 +479,68 @@ export class SessionExecutor implements Executor {
     const hooks = this.hooks
     if (job === undefined || hooks === undefined) return next()
     const text = request.questions.map(question => question.detail === undefined ? question.question : `${question.question}\n${question.detail}`).join('\n\n')
-    const options = request.questions.flatMap(question => (question.options ?? []).map(option => ({ id: `${question.id}:${option.label}`, label: option.label })))
+    const options: AskOption[] = request.questions.flatMap(question => (question.options ?? []).map(option => ({ label: option.label })))
     const pending = hooks.ask(job.jobId, 'question', text, options.length === 0 ? undefined : options)
     const local = next().then(value => ({ value, by: 'local' as const }), () => undefined)
     const hub = pending.answer.then(value => ({ value, by: 'hub' as const }))
     const first = await Promise.race([local, hub])
     if (first !== undefined && first.by === 'local' && first.value !== undefined && first.value.answers.length > 0) {
-      this.localAnswer(pending.askId, first.value)
+      this.localAnswer(pending.askId, {
+        selections: first.value.answers.map(item => ({
+          id: item.id,
+          selected: [...item.selected],
+          ...item.custom === undefined ? {} : { custom: item.custom },
+        })),
+      })
       return first.value
     }
     const answer = await pending.answer
     if (answer !== undefined && typeof answer !== 'string') {
-      return { answers: answer.answers.map(item => ({ id: item.id, selected: [...item.selected], ...item.custom === undefined ? {} : { custom: item.custom } })) }
+      return { answers: mapHubQuestionAnswer(request.questions, answer) }
     }
     return { answers: [] }
   }
 
-  private localAnswer(askId: string, value: import('./protocol/types.ts').AskAnswerValue): void {
+  private localAnswer(askId: string, value: AskAnswerValue): void {
     this.hooks?.localAnswer(askId, value)
   }
+}
+
+/** Flatten a canonical hub context object into labelled prompt text. */
+function contextText(context: JobContext | undefined): string {
+  if (context === undefined) return ''
+  const lines: string[] = []
+  if (context.conversationTail.length > 0) lines.push(`Conversation tail:\n- ${context.conversationTail.join('\n- ')}`)
+  if (context.operatorFacts !== undefined && context.operatorFacts.length > 0) lines.push(`Operator facts:\n- ${context.operatorFacts.join('\n- ')}`)
+  if (context.devices !== undefined && context.devices.length > 0) lines.push(`Devices:\n- ${context.devices.join('\n- ')}`)
+  if (context.rules !== undefined && context.rules.length > 0) lines.push(`Rules:\n- ${context.rules.join('\n- ')}`)
+  if (context.knowledge !== undefined && context.knowledge.length > 0) lines.push(`Knowledge:\n${context.knowledge}`)
+  return lines.join('\n')
+}
+
+/** Map a canonical question answer (reply/selections) back to harness answers. */
+function mapHubQuestionAnswer(
+  questions: readonly { id: string; options?: readonly { label: string }[] }[],
+  answer: { reply?: string; selections?: readonly { id: string; selected: readonly string[]; custom?: string }[] },
+): { id: string; selected: string[]; custom?: string }[] {
+  const selections = answer.selections ?? []
+  const out: { id: string; selected: string[]; custom?: string }[] = []
+  for (const [index, question] of questions.entries()) {
+    const labels = new Set((question.options ?? []).map(option => option.label))
+    const match = selections.find(selection => selection.id === question.id)
+      ?? selections.find(selection => selection.selected.some(label => labels.has(label)))
+      ?? selections[index]
+    if (match !== undefined) {
+      out.push({ id: question.id, selected: [...match.selected], ...match.custom === undefined ? {} : { custom: match.custom } })
+      continue
+    }
+    if (index === 0 && answer.reply !== undefined) {
+      out.push({ id: question.id, selected: [], custom: answer.reply })
+      continue
+    }
+    out.push({ id: question.id, selected: [] })
+  }
+  return out
 }
 
 function summarize(text: string, status: ResultStatus): string {

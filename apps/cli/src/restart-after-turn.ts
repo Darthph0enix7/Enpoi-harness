@@ -740,6 +740,11 @@ interface LiveAgentLookup {
   list: () => readonly { readonly id: SessionId; readonly status: 'idle' | 'running' }[]
 }
 
+/** The session controller's authoritative turn latch, when the service is loaded. */
+interface ExecutionStateLookup {
+  executionState?: (request: { sessionId: string }) => { readonly latch: string } | undefined
+}
+
 /** Injection seam for the service-side installation. */
 export interface InstallRestartWatcherOptions {
   /** Profile that boots this tree; markers must match it. */
@@ -786,7 +791,19 @@ export function installRestartAfterTurn(ctx: Context, options: InstallRestartWat
     liveSessions: () => {
       const agents = ctx.get('agents') as unknown as LiveAgentLookup | undefined
       if (agents === undefined) return []
-      return agents.list().map(agent => ({ id: String(agent.id), status: agent.status }))
+      const controller = ctx.get('sessionController') as ExecutionStateLookup | undefined
+      return agents.list().map((agent) => {
+        // An open session can report a non-idle agent phase for maintenance or
+        // a between-turn task while no turn is actually running. The session
+        // execution latch is the authority for "a turn is running"; fall back
+        // to the agent status only when that service is absent.
+        let status: 'idle' | 'running' = agent.status
+        try {
+          const latch = controller?.executionState?.({ sessionId: String(agent.id) })?.latch
+          if (latch !== undefined) status = latch === 'running' ? 'running' : 'idle'
+        } catch { /* keep the agent status */ }
+        return { id: String(agent.id), status }
+      })
     },
     fire,
     ...(confirm === undefined ? {} : { confirm }),

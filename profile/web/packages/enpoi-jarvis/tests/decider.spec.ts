@@ -49,7 +49,7 @@ it('forwards structured questions and maps the hub answer', async () => {
     kind: 'question', askId: 'decider-2', session: { id: 'sess-1', tags: [] },
     questions: [{ id: 'courses', question: 'Which courses?', options: [{ label: 'Algorithms' }] }],
   })
-  resolveAnswer({ answers: [{ id: 'courses', selected: ['Algorithms'] }] })
+  resolveAnswer({ selections: [{ id: 'q1', selected: ['Algorithms'] }] })
   expect(await answer).toEqual({ kind: 'question', answers: [{ id: 'courses', selected: ['Algorithms'] }] })
 })
 

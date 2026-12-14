@@ -1,0 +1,11 @@
+{
+  "schema": "ack.schema.json",
+  "valid": true,
+  "data": {
+    "type": "ack",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "status": "accepted",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1
+  }
+}

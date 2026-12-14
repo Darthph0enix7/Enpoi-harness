@@ -1,5 +1,6 @@
 /**
- * Jarvis worker core — protocol semantics independent of the harness runtime.
+ * Jarvis worker core — canonical protocol v1 semantics independent of the
+ * harness runtime.
  *
  * The endpoint, the session executor and the tests all drive this object:
  * jobs, fences, idempotent requests, asks, budgets, the durable event stream
@@ -7,9 +8,9 @@
  */
 import { randomUUID } from 'node:crypto'
 import type {
-  AskAnswerRequest, AskAnswerValue, AskKind, JobCancel, JobState, JobSteer, JobSubmit,
-  MemoryAddRequest, MemoryConfirmRequest, MemoryRescindRequest, PluginEvent, PluginEventInput, ResultStatus,
-  StatusEvent,
+  Ack, AskAnswerRequest, AskAnswerValue, AskKind, AskOption, Effect, JobCancel, JobContext,
+  JobState, JobSteer, JobSubmit, MemoryAddRequest, MemoryConfirmRequest, MemoryRescindRequest,
+  PluginEvent, PluginEventInput, ResultStatus, StatusEvent,
 } from './protocol/types.ts'
 import { ProtocolError } from './protocol/validate.ts'
 import type { JarvisMemory } from './memory.ts'
@@ -20,6 +21,7 @@ export interface ExecutorStatus {
   readonly sessionId: string | null
   readonly state: 'idle' | 'running' | 'waiting_approval' | 'waiting_subagents' | 'missing'
   readonly activeSubagents: number
+  readonly subagents?: readonly { readonly id: string; readonly role: string; readonly jobId: string }[]
 }
 
 /** Harness-facing execution surface (real session controller or a test script). */
@@ -41,7 +43,7 @@ export interface ExecutorHooks {
   readonly turnEnd: (jobId: string, status: ResultStatus, summary: string, details?: string) => void
   readonly toolCall: (jobId: string) => void
   readonly localAnswer: (askId: string, value: AskAnswerValue) => boolean
-  readonly ask: (jobId: string, kind: AskKind, text: string, options?: readonly { id: string; label: string }[], tool?: string, effect?: string) => { readonly askId: string; readonly answer: Promise<AskAnswerValue | undefined> }
+  readonly ask: (jobId: string, kind: AskKind, text: string, options?: readonly AskOption[], tool?: string, effect?: string) => { readonly askId: string; readonly answer: Promise<AskAnswerValue | undefined> }
 }
 
 export interface EffectiveLimits {
@@ -90,6 +92,7 @@ interface RetainedEvent {
 const TERMINAL: ReadonlySet<JobState> = new Set(['done', 'failed', 'cancelled', 'budget', 'interrupted'])
 const MAX_RETAINED_EVENTS = 2000
 const USAGE_FLUSH_MS = 2000
+const EFFECT_CLASSES = new Set(['R0', 'R1', 'R2', 'R3'])
 
 /** One worker core. */
 export class WorkerCore {
@@ -100,6 +103,7 @@ export class WorkerCore {
   private readonly retained: RetainedEvent[] = []
   private readonly asks = new Map<string, PendingAsk>()
   private readonly toolCalls = new Map<string, number>()
+  private readonly grantedApprovals = new Set<string>()
   private readonly subscribers = new Set<(event: PluginEvent) => void>()
   private statusTimer: ReturnType<typeof setInterval> | undefined
   private watchdog: ReturnType<typeof setInterval> | undefined
@@ -135,7 +139,7 @@ export class WorkerCore {
         this.state.putJob(job)
         this.emit({
           type: 'job.result', jobId: job.jobId, fence: job.fence, status: 'interrupted',
-          summary: 'The plugin restarted before this job finished.', stopReason: 'restart',
+          summary: 'The plugin restarted before this job finished.', stopReason: 'restart', effects: 'unknown',
         })
       }
     }
@@ -193,28 +197,31 @@ export class WorkerCore {
     void this.state.save()
   }
 
-  /** Handle one validated request and return its JSON result. */
-  async handle(request: JobSubmit | JobSteer | JobCancel | AskAnswerRequest | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest | { type: 'status.get'; requestId: string } | { type: 'stream.ack'; ackSeq: number; requestId?: string }): Promise<unknown> {
-    const requestId = 'requestId' in request ? request.requestId : undefined
-    if (requestId !== undefined) {
-      const remembered = this.state.remembered(requestId)
-      if (remembered !== undefined) {
-        const hash = requestHash(request)
-        if (remembered.hash !== hash) {
-          throw new ProtocolError('protocol/request-conflict', 'requestId was reused with a different body', { requestId })
-        }
-        return remembered.response
+  /**
+   * Handle one validated request and return its JSON response: an `ack` for
+   * mutations, the status snapshot for `status.get`.
+   */
+  async handle(request: JobSubmit | JobSteer | JobCancel | AskAnswerRequest | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest | { type: 'status.get'; requestId: string } | { type: 'stream.ack'; seq: number }): Promise<Ack | StatusEvent | Record<string, unknown>> {
+    // A status read is never cached: the hub reuses one requestId for every poll.
+    if (request.type === 'status.get') return this.status()
+    if (request.type === 'stream.ack') { this.acknowledge(request.seq); return { type: 'ack', requestId: `req_${'0'.repeat(8)}`, status: 'applied' } }
+    const requestId = request.requestId
+    const remembered = this.state.remembered(requestId)
+    if (remembered !== undefined) {
+      const hash = requestHash(request)
+      if (remembered.hash !== hash) {
+        throw new ProtocolError('protocol/request-conflict', 'requestId was reused with a different body', { requestId })
       }
+      const prior = remembered.response as Ack
+      return { ...prior, status: 'duplicate' }
     }
     const response = await this.dispatch(request)
-    if (requestId !== undefined) {
-      this.state.rememberRequest(requestId, requestHash(request), response)
-      await this.state.save()
-    }
+    this.state.rememberRequest(requestId, requestHash(request), response)
+    await this.state.save()
     return response
   }
 
-  private async dispatch(request: JobSubmit | JobSteer | JobCancel | AskAnswerRequest | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest | { type: 'status.get' } | { type: 'stream.ack'; ackSeq: number }): Promise<unknown> {
+  private async dispatch(request: JobSubmit | JobSteer | JobCancel | AskAnswerRequest | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest): Promise<Ack> {
     switch (request.type) {
       case 'job.submit': return this.submit(request)
       case 'job.steer': return this.steer(request)
@@ -223,30 +230,34 @@ export class WorkerCore {
       case 'memory.add': return this.memoryAdd(request)
       case 'memory.confirm': return this.memoryConfirm(request)
       case 'memory.rescind': return this.memoryRescind(request)
-      case 'status.get': return this.status()
-      case 'stream.ack': { this.acknowledge(request.ackSeq); return { acked: request.ackSeq } }
     }
   }
 
-  private async submit(request: JobSubmit): Promise<unknown> {
+  private ack(request: { requestId: string; jobId?: string; fence?: number }, status: Ack['status'], reason?: string): Ack {
+    return {
+      type: 'ack', requestId: request.requestId, status,
+      ...reason === undefined ? {} : { reason },
+      ...request.jobId === undefined ? {} : { jobId: request.jobId },
+      ...request.fence === undefined ? {} : { fence: request.fence },
+    }
+  }
+
+  private async submit(request: JobSubmit): Promise<Ack> {
     const existing = this.state.job(request.jobId)
     if (existing !== undefined && request.fence < existing.fence) {
       throw new ProtocolError('protocol/stale-fence', 'a newer fence already owns this job', { jobId: request.jobId, fence: request.fence, current: existing.fence })
     }
-    if (existing !== undefined && request.fence === existing.fence && !TERMINAL.has(existing.state)) {
-      return { accepted: true, jobId: request.jobId, fence: request.fence, state: existing.state, duplicate: true }
-    }
-    if (existing !== undefined && request.fence === existing.fence && TERMINAL.has(existing.state)) {
-      return { accepted: true, jobId: request.jobId, fence: request.fence, state: existing.state, duplicate: true }
+    if (existing !== undefined && request.fence === existing.fence) {
+      return this.ack(request, 'duplicate')
     }
     if (existing !== undefined && (existing.state === 'running' || existing.state === 'waiting')) {
       // Terminal first: the executor's own cancellation callback must not overwrite it with `cancelled`.
-      this.finish(existing.jobId, 'interrupted', 'Superseded by a new fence.')
+      this.finish(existing.jobId, 'interrupted', 'Superseded by a new fence.', undefined, true, 'unknown')
       await this.executor.cancel(existing, 'superseded by a new fence')
     }
     const job: StoredJob = {
       jobId: request.jobId, fence: request.fence, state: 'accepted', goal: request.goal,
-      ...request.context === undefined ? {} : { context: request.context },
+      context: request.context,
       ...request.limits === undefined ? {} : { limits: request.limits },
       ...request.route === undefined ? {} : { route: request.route },
       ...request.priority === undefined ? {} : { priority: request.priority },
@@ -255,29 +266,29 @@ export class WorkerCore {
     this.state.putJob(job)
     await this.state.save()
     this.safeStart(job)
-    return { accepted: true, jobId: job.jobId, fence: job.fence, state: 'accepted' }
+    return this.ack(request, 'accepted')
   }
 
-  private async steer(request: JobSteer): Promise<unknown> {
+  private async steer(request: JobSteer): Promise<Ack> {
     const job = this.requireJob(request.jobId, request.fence)
     if (job.state !== 'running') throw new ProtocolError('job/not-running', 'steering requires the job turn to be active', { jobId: job.jobId, state: job.state })
     await this.executor.steer(job, request.text)
-    return { accepted: true, jobId: job.jobId }
+    return this.ack(request, 'accepted')
   }
 
-  private async cancel(request: JobCancel): Promise<unknown> {
+  private async cancel(request: JobCancel): Promise<Ack> {
     const job = this.requireJob(request.jobId, request.fence)
-    if (TERMINAL.has(job.state)) return { accepted: true, jobId: job.jobId, state: job.state, duplicate: true }
+    if (TERMINAL.has(job.state)) return this.ack(request, 'duplicate')
     // Cancel reaches the executor for queued jobs too: the executor removes a
     // not-yet-started prompt from the inbox instead of leaving withdrawn work
     // for the orchestrator to pick up.
-    await this.executor.cancel(job, request.reason ?? 'cancelled by the hub')
+    await this.executor.cancel(job, request.reason)
     this.closeAsks(job.jobId, 'cancelled', 'cancel')
-    this.finish(job.jobId, 'cancelled', request.reason === undefined ? 'Cancelled by the hub.' : `Cancelled: ${request.reason}`)
-    return { accepted: true, jobId: job.jobId, state: 'cancelled' }
+    this.finish(job.jobId, 'cancelled', `Cancelled: ${request.reason}`, undefined, true, 'unknown')
+    return this.ack(request, 'accepted')
   }
 
-  private async answer(request: AskAnswerRequest): Promise<unknown> {
+  private async answer(request: AskAnswerRequest): Promise<Ack> {
     const ask = this.asks.get(request.askId)
     if (ask === undefined) throw new ProtocolError('ask/already-settled', 'no pending ask with that id', { askId: request.askId })
     if (ask.jobId !== request.jobId || ask.fence !== request.fence) {
@@ -287,25 +298,31 @@ export class WorkerCore {
       throw new ProtocolError('protocol/invalid', 'an approval ask takes "allow-once" or "deny"')
     }
     if (ask.kind === 'question' && typeof request.answer === 'string') {
-      throw new ProtocolError('protocol/invalid', 'a question ask takes an answers object')
+      throw new ProtocolError('protocol/invalid', 'a question ask takes a reply or selections object')
     }
+    if (ask.kind === 'approval' && request.answer === 'allow-once') this.grantedApprovals.add(ask.jobId)
     this.settle(ask, request.answer, request.answeredBy)
-    return { accepted: true, askId: ask.askId }
+    return this.ack(request, 'accepted')
   }
 
-  private memoryAdd(request: MemoryAddRequest): unknown {
-    const result = this.memory.add({ fact: request.fact, ...request.category === undefined ? {} : { category: request.category }, ...request.tags === undefined ? {} : { tags: request.tags }, ...request.reason === undefined ? {} : { reason: request.reason } })
-    return { accepted: true, factId: result.factId, duplicate: result.duplicate }
+  private memoryAdd(request: MemoryAddRequest): Ack {
+    this.memory.add({
+      fact: request.fact.text,
+      ...request.fact.subject === undefined ? {} : { subject: request.fact.subject },
+      ...request.fact.source === undefined ? {} : { source: request.fact.source },
+      ...request.reason === '' ? {} : { reason: request.reason },
+    })
+    return this.ack(request, 'accepted')
   }
 
-  private memoryConfirm(request: MemoryConfirmRequest): unknown {
+  private memoryConfirm(request: MemoryConfirmRequest): Ack {
     const ok = this.memory.confirm(request.factId, request.reason)
-    return ok ? { accepted: true, factId: request.factId } : { accepted: false, factId: request.factId, reason: 'unknown-or-rescinded' }
+    return ok ? this.ack(request, 'accepted') : this.ack(request, 'rejected', 'unknown or rescinded fact')
   }
 
-  private memoryRescind(request: MemoryRescindRequest): unknown {
+  private memoryRescind(request: MemoryRescindRequest): Ack {
     const ok = this.memory.rescind(request.factId, request.reason)
-    return ok ? { accepted: true, factId: request.factId } : { accepted: false, factId: request.factId, reason: 'unknown' }
+    return ok ? this.ack(request, 'accepted') : this.ack(request, 'rejected', 'unknown fact')
   }
 
   /** Status snapshot shared by `status.get` and the periodic event. */
@@ -314,25 +331,34 @@ export class WorkerCore {
     const jobs = this.state.jobs()
     const running = jobs.filter(job => job.state === 'running' || job.state === 'waiting')
     const queued = jobs.filter(job => job.state === 'accepted' || job.state === 'queued')
+    const executor = this.executor.status()
+    const state = executor.state === 'missing' ? 'stopped'
+      : executor.state === 'idle' ? 'idle'
+        : 'busy'
+    const subagents = executor.subagents ?? []
     return {
-      type: 'status', protocolVersion: '1', seq: this.state.value.seq, pluginVersion: this.options.pluginVersion,
-      orchestrator: this.executor.status(),
+      type: 'status', protocolVersion: '1', pluginVersion: this.options.pluginVersion,
+      orchestrator: { sessionId: executor.sessionId ?? '', state },
       queued: queued.map(jobSummary),
       running: running.map(jobSummary),
-      openAsks: [...this.asks.values()].map(ask => ({ askId: ask.askId, jobId: ask.jobId, kind: ask.kind, openedAt: ask.openedAt, expiresAt: ask.expiresAt })),
-      activeSubagents: this.executor.status().activeSubagents,
-      routes: { orchestrator: settings.orchestratorRoute, subagents: settings.subagentsRoute },
-      usage: { tokens: jobs.reduce((sum, job) => sum + job.usage, 0) },
-      lastError: this.state.value.lastError ?? null,
-      occurredAt: this.now(),
+      openAsks: [...this.asks.values()].map(ask => ({
+        askId: ask.askId, jobId: ask.jobId, kind: ask.kind,
+        expiresAt: new Date(ask.expiresAt).toISOString(),
+      })),
+      subagents: subagents.map(row => ({ id: row.id, role: row.role, jobId: row.jobId })),
+      routes: {
+        orchestrator: settings.orchestratorRoute ?? 'default',
+        subagents: settings.subagentsRoute ?? 'inherit',
+      },
+      usage: jobs.filter(job => job.usage > 0).map(job => ({ jobId: job.jobId, tokens: job.usage })),
+      ...this.state.value.lastError === undefined ? {} : { lastError: { code: 'worker', message: this.state.value.lastError } },
     }
   }
 
   /** Emit the periodic status event. */
   publishStatus(): void {
     if (this.disposed) return
-    const snapshot = this.status()
-    this.emit({ ...snapshot, type: 'status' })
+    this.emit(this.status())
   }
 
   private requireJob(jobId: string, fence: number): StoredJob {
@@ -350,7 +376,7 @@ export class WorkerCore {
     void this.executor.start(job).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error)
       this.state.setLastError(message)
-      this.finish(job.jobId, 'failed', `The orchestrator could not start the job: ${message}`)
+      this.finish(job.jobId, 'failed', `The orchestrator could not start the job: ${message}`, undefined, true, 'unknown')
     })
   }
 
@@ -365,19 +391,22 @@ export class WorkerCore {
     void this.state.save()
   }
 
-  private finish(jobId: string, status: ResultStatus, summary: string, details?: string, emit = true): void {
+  private finish(jobId: string, status: ResultStatus, summary: string, details?: string, emit = true, effects?: Effect): void {
     const job = this.state.job(jobId)
     if (job === undefined) return
     if (TERMINAL.has(job.state) && job.state !== 'interrupted') return
     job.state = status
     this.state.putJob(job)
-    this.closeAsks(jobId, status === 'cancelled' ? 'cancelled' : 'expired', status === 'cancelled' ? 'cancel' : 'timeout')
+    this.closeAsks(jobId, status === 'cancelled' ? 'cancelled' : 'expired', status === 'cancelled' ? 'cancel' : 'expired')
     if (emit) {
+      const mayHaveWritten = (this.toolCalls.get(jobId) ?? 0) > 0 || this.grantedApprovals.has(jobId)
+      const declared: Effect = effects ?? (status === 'done' ? (mayHaveWritten ? 'unknown' : 'none') : 'unknown')
       this.emit({
         type: 'job.result', jobId, fence: job.fence, status, summary,
-        ...details === undefined ? {} : { details },
+        ...details === undefined ? {} : { details: details.length > 65536 ? details.slice(0, 65533) + '…' : details },
         usage: { tokens: job.usage },
         stopReason: status,
+        effects: declared,
       })
     }
     void this.state.save()
@@ -441,17 +470,18 @@ export class WorkerCore {
     this.closeAsks(job.jobId, 'expired', 'timeout')
     this.emit({
       type: 'job.result', jobId: job.jobId, fence: job.fence, status: 'budget',
-      summary: `Stopped at the job budget: ${reason}.`, usage: { tokens: job.usage }, stopReason: reason,
+      summary: `Stopped at the job budget: ${reason}.`, usage: { tokens: job.usage }, stopReason: reason, effects: 'unknown',
     })
     void this.state.save()
   }
 
-  private openAskWithId(jobId: string, kind: AskKind, text: string, options?: readonly { id: string; label: string }[], tool?: string, effect?: string): { askId: string; answer: Promise<AskAnswerValue | undefined> } {
-    const askId = `ask-${randomUUID()}`
+  private openAskWithId(jobId: string, kind: AskKind, text: string, options?: readonly AskOption[], tool?: string, effect?: string): { askId: string; answer: Promise<AskAnswerValue | undefined> } {
+    const askId = `ask_${randomUUID().replaceAll('-', '')}`
     const job = this.state.job(jobId)
     if (job === undefined || TERMINAL.has(job.state)) return { askId, answer: Promise.resolve(undefined) }
     const openedAt = this.now()
     const expiresAt = openedAt + this.options.settings().askTimeoutMs
+    const effectClass = effect !== undefined && EFFECT_CLASSES.has(effect) ? effect as 'R0' | 'R1' | 'R2' | 'R3' : undefined
     const answer = new Promise<AskAnswerValue | undefined>((resolve) => {
       const ask: PendingAsk = { askId, jobId, fence: job.fence, kind, openedAt, expiresAt, resolve, timer: undefined }
       ask.timer = setTimeout(() => {
@@ -461,23 +491,26 @@ export class WorkerCore {
       this.asks.set(askId, ask)
       this.emit({
         type: 'ask.open', askId, jobId, fence: job.fence, kind, text,
-        ...options === undefined ? {} : { options },
-        ...tool === undefined ? {} : { tool },
-        ...effect === undefined ? {} : { effect },
-        expiresAt,
+        options: options ?? [],
+        ...tool === undefined ? {} : { tool: tool.slice(0, 96) },
+        ...effectClass === undefined ? {} : { effect: effectClass },
+        expiresAt: new Date(expiresAt).toISOString(),
       })
     })
     return { askId, answer }
   }
 
-  private settle(ask: PendingAsk, value: AskAnswerValue | undefined, by: 'operator' | 'fast-agent' | 'local' | 'timeout' | 'cancel'): void {
+  private settle(ask: PendingAsk, value: AskAnswerValue | undefined, by: 'operator' | 'fast-agent' | 'local' | 'timeout' | 'cancel' | 'expired'): void {
     if (this.asks.get(ask.askId) !== ask) return
     this.asks.delete(ask.askId)
     if (ask.timer !== undefined) clearTimeout(ask.timer)
     const outcome = value === undefined
-      ? (ask.kind === 'approval' ? 'deny' : 'timeout')
-      : typeof value === 'string' ? value : 'answered'
-    this.emit({ type: 'ask.closed', askId: ask.askId, jobId: ask.jobId, fence: ask.fence, outcome, by })
+      ? (by === 'cancel' ? 'cancelled' : by === 'expired' ? 'expired' : 'timeout')
+      : 'answered'
+    const closer: 'operator' | 'fast-agent' | 'plugin' | 'local' | 'hub' = value === undefined
+      ? 'plugin'
+      : by === 'local' ? 'local' : by === 'operator' ? 'operator' : by === 'fast-agent' ? 'fast-agent' : 'plugin'
+    this.emit({ type: 'ask.closed', askId: ask.askId, jobId: ask.jobId, fence: ask.fence, outcome, by: closer })
     ask.resolve(value)
   }
 
@@ -485,6 +518,7 @@ export class WorkerCore {
   localAnswer(askId: string, value: AskAnswerValue): boolean {
     const ask = this.asks.get(askId)
     if (ask === undefined) return false
+    if (ask.kind === 'approval' && value === 'allow-once') this.grantedApprovals.add(ask.jobId)
     this.settle(ask, value, 'local')
     return true
   }
@@ -493,34 +527,37 @@ export class WorkerCore {
    * Close one open hub ask because the decider seam settled it locally (the
    * Web/TUI chain won the race). Emits the protocol `ask.closed` event and
    * resolves the waiter with no hub answer.
-   * @param askId - plugin ask id.
-   * @param outcome - normalized local outcome for the hub.
-   * @returns whether an ask was open.
    */
-  closeFromLocal(askId: string, outcome: 'allow-once' | 'deny' | 'answered'): boolean {
+  closeFromLocal(askId: string, _outcome: 'allow-once' | 'deny' | 'answered'): boolean {
     const ask = this.asks.get(askId)
     if (ask === undefined) return false
     this.asks.delete(askId)
     if (ask.timer !== undefined) clearTimeout(ask.timer)
-    this.emit({ type: 'ask.closed', askId, jobId: ask.jobId, fence: ask.fence, outcome, by: 'local' })
+    // The local Web/TUI chain answered; the hub is told the ask is answered,
+    // by local, and its own answer can no longer be applied.
+    this.emit({ type: 'ask.closed', askId, jobId: ask.jobId, fence: ask.fence, outcome: 'answered', by: 'local' })
     ask.resolve(undefined)
     return true
   }
 
-  private closeAsks(jobId: string, outcome: 'cancelled' | 'expired', by: 'cancel' | 'timeout'): void {
+  private closeAsks(jobId: string, outcome: 'cancelled' | 'expired', by: 'cancel' | 'timeout' | 'expired'): void {
     for (const ask of [...this.asks.values()]) {
       if (ask.jobId !== jobId) continue
-      this.asks.delete(ask.askId)
-      if (ask.timer !== undefined) clearTimeout(ask.timer)
-      this.emit({ type: 'ask.closed', askId: ask.askId, jobId, fence: ask.fence, outcome, by })
-      ask.resolve(undefined)
+      this.settle(ask, undefined, by === 'cancel' ? 'cancel' : by === 'expired' ? 'expired' : 'timeout')
     }
+    void outcome
   }
 
-  /** Emit one event: assign seq, retain, broadcast and persist. */
+  /** Emit one event: assign seq (except status), retain, broadcast and persist. */
   emit(input: PluginEventInput): PluginEvent {
+    if (input.type === 'status') {
+      for (const listener of this.subscribers) {
+        try { listener(input) } catch { this.subscribers.delete(listener) }
+      }
+      return input
+    }
     const seq = this.state.nextSeq()
-    const event = { ...input, protocolVersion: '1' as const, seq, occurredAt: input.occurredAt ?? this.now() } as PluginEvent
+    const event = { ...input, seq } as PluginEvent
     this.retained.push({ seq, event })
     while (this.retained.length > MAX_RETAINED_EVENTS) this.retained.shift()
     for (const listener of this.subscribers) {
@@ -540,10 +577,10 @@ export class WorkerCore {
   }
 }
 
-function jobSummary(job: StoredJob): { jobId: string; fence: number; state: JobState; usage: number; startedAt?: number } {
+function jobSummary(job: StoredJob): { jobId: string; fence: number; goal?: string } {
   return {
-    jobId: job.jobId, fence: job.fence, state: job.state, usage: job.usage,
-    ...job.startedAt === undefined ? {} : { startedAt: job.startedAt },
+    jobId: job.jobId, fence: job.fence,
+    ...job.goal.length > 0 ? { goal: job.goal.length > 200 ? `${job.goal.slice(0, 200)}` : job.goal } : {},
   }
 }
 
@@ -560,3 +597,6 @@ export function requestHash(value: unknown): string {
   }
   return canonical(value)
 }
+
+/** Unused type kept for adapters that reference the context shape. */
+export type { JobContext }

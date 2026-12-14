@@ -2,7 +2,7 @@
  * The harness adapter: a job prompt reaches the long-lived orchestrator, its
  * session events become accepted/activity/usage/result, approvals and questions
  * go to the hub (local answers still win), and cancel stops the turn plus its
- * sub-agents.
+ * sub-agents. Requests use the canonical v1 shapes.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -13,7 +13,9 @@ import { JarvisMemory } from '../src/memory.ts'
 import type { PluginEvent } from '../src/protocol/types.ts'
 import { SessionExecutor } from '../src/session-executor.ts'
 import { StateStore } from '../src/state.ts'
+import { jid, rid } from './ids.ts'
 
+const context = { conversationTail: [] as string[] }
 const roots: string[] = []
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
@@ -112,11 +114,16 @@ const waitFor = async (events: PluginEvent[], predicate: (event: PluginEvent) =>
   }
 }
 
+function marker(jobId: string, goal: string): string {
+  return `[JARVIS-JOB ${jobId} 1]\n${goal}`
+}
+
 it('attaches the harness session budget and reports a budget terminal', async () => {
   const { core, fake, events, budgets } = await harness('test/model', true)
-  await core.handle({ type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-b', fence: 0, goal: 'budgeted' })
+  const jobId = jid('b')
+  await core.handle({ type: 'job.submit', requestId: rid('be1'), jobId, fence: 1, goal: 'budgeted', context })
   expect(budgets).toHaveLength(1)
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: '[JARVIS-JOB job-b 0]\nbudgeted' }] } })
+  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'budgeted') }] } })
   await waitFor(events, event => event.type === 'job.accepted')
   budgets[0]!.terminal = 'budget'
   await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'turn/end', seq: 2, time: 2, data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'hook' } } } })
@@ -127,26 +134,43 @@ it('attaches the harness session budget and reports a budget terminal', async ()
 
 it('queues the job marker into the long-lived orchestrator and records the route', async () => {
   const { core, calls } = await harness('provider/model-x')
-  await core.handle({ type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-1', fence: 0, goal: 'Do the thing' })
+  const jobId = jid('1')
+  await core.handle({ type: 'job.submit', requestId: rid('q1'), jobId, fence: 1, goal: 'Do the thing', context })
   expect(calls.create).toHaveLength(1)
   expect(calls.models).toContainEqual({ sessionId: 'sess-orchestrator', provider: 'provider', model: 'model-x', persistDefault: false })
   expect(calls.prompts[0]).toMatchObject({ sessionId: 'sess-orchestrator', mode: 'queue' })
   const text = (calls.prompts[0] as { content: { text: string }[] }).content[0]!.text
-  expect(text).toContain('[JARVIS-JOB job-1 0]')
+  expect(text).toContain(`[JARVIS-JOB ${jobId} 1]`)
   expect(text).toContain('Do the thing')
+  await core.shutdown()
+})
+
+it('flattens the canonical context object into labelled prompt text', async () => {
+  const { core, calls } = await harness('provider/model-x')
+  const jobId = jid('ctx')
+  await core.handle({
+    type: 'job.submit', requestId: rid('ctx1'), jobId, fence: 1, goal: 'Use the brief',
+    context: { conversationTail: ['operator: hi'], operatorFacts: ['prefers short summaries'], devices: ['pc: online'], rules: ['ask before writing'], knowledge: 'RWTH feed' },
+  })
+  const text = (calls.prompts[0] as { content: { text: string }[] }).content[0]!.text
+  expect(text).toContain('Conversation tail:\n- operator: hi')
+  expect(text).toContain('Operator facts:\n- prefers short summaries')
+  expect(text).toContain('Devices:\n- pc: online')
+  expect(text).toContain('Rules:\n- ask before writing')
+  expect(text).toContain('Knowledge:\nRWTH feed')
   await core.shutdown()
 })
 
 it('honors an allowed hub-requested route and refuses a disallowed one', async () => {
   const { core, calls } = await harness('config/model')
   await core.handle({
-    type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-route', fence: 0, goal: 'route',
+    type: 'job.submit', requestId: rid('route1'), jobId: jid('route'), fence: 1, goal: 'route', context,
     route: 'hub/model',
   })
   expect(calls.models[0]).toMatchObject({ provider: 'hub', model: 'model', persistDefault: false })
   const denied = await harness('config/model', false, ['only/this'])
   await denied.core.handle({
-    type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-route2', fence: 0, goal: 'route',
+    type: 'job.submit', requestId: rid('route2'), jobId: jid('route2'), fence: 1, goal: 'route', context,
     route: 'hub/model',
   })
   expect(denied.calls.models[0]).toMatchObject({ provider: 'config', model: 'model' })
@@ -157,54 +181,58 @@ it('honors an allowed hub-requested route and refuses a disallowed one', async (
 it('ignores a hub route when hubRouteOverride is false', async () => {
   const { core, calls } = await harness('config/model', false, [], false)
   await core.handle({
-    type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-route3', fence: 0, goal: 'route',
+    type: 'job.submit', requestId: rid('route3'), jobId: jid('route3'), fence: 1, goal: 'route', context,
     route: 'hub/model',
   })
   expect(calls.models[0]).toMatchObject({ provider: 'config', model: 'model' })
   await core.shutdown()
 })
 
-it('turns session events into accepted, activity, usage and a result', async () => {
+it('turns session events into accepted, activity, usage and a result with effects', async () => {
   const { core, fake, events } = await harness()
-  await core.handle({ type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-events', fence: 0, goal: 'work' })
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: '[JARVIS-JOB job-events 0]\nwork' }] } })
+  const jobId = jid('events')
+  await core.handle({ type: 'job.submit', requestId: rid('ev1'), jobId, fence: 1, goal: 'work', context })
+  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'work') }] } })
   expect((await waitFor(events, event => event.type === 'job.accepted')).type).toBe('job.accepted')
   await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'tool/call', seq: 2, time: 2, data: { turn: 1, step: 1, callId: 'c1', name: 'calendar_agenda', arguments: '{}' } })
   await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'assistant/message', seq: 3, time: 3, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'Six events added.' }] }, stream: [], usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1 } } })
   await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } } })
   const result = await waitFor(events, event => event.type === 'job.result')
-  expect(result).toMatchObject({ status: 'done', summary: 'Six events added.', usage: { tokens: 18 } })
+  expect(result).toMatchObject({ status: 'done', summary: 'Six events added.', usage: { tokens: 18 }, effects: 'unknown' })
   expect(events.some(event => event.type === 'job.activity' && event.kind === 'tool')).toBe(true)
   await core.shutdown()
 })
 
 it('forwards an approval to the hub and returns allowed-once', async () => {
   const { core, fake, events } = await harness()
-  await core.handle({ type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-ask', fence: 0, goal: 'ask' })
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: '[JARVIS-JOB job-ask 0]\nask' }] } })
+  const jobId = jid('ask')
+  await core.handle({ type: 'job.submit', requestId: rid('ap1'), jobId, fence: 1, goal: 'ask', context })
+  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'ask') }] } })
   const [pending] = fake.emit('approval/request', {
     agent: { session: { id: 'sess-orchestrator' } }, toolName: 'calendar_write', reason: 'Create six events', callId: 'c1',
   }, () => new Promise<string>(() => {})) as [Promise<string>]
   const open = await waitFor(events, event => event.type === 'ask.open')
   if (open.type !== 'ask.open') throw new Error('wrong event')
-  await core.handle({ type: 'ask.answer', protocolVersion: '1', requestId: 'r2', askId: open.askId, jobId: 'job-ask', fence: 0, answer: 'allow-once', answeredBy: 'fast-agent' })
+  await core.handle({ type: 'ask.answer', requestId: rid('ap2'), askId: open.askId, jobId, fence: 1, answer: 'allow-once', answeredBy: 'fast-agent' })
   expect(await pending).toBe('allowed-once')
   await core.shutdown()
 })
 
-it('answers a question through the hub with structured answers', async () => {
+it('answers a question through the hub with structured selections', async () => {
   const { core, fake, events } = await harness()
-  await core.handle({ type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-q', fence: 0, goal: 'question' })
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: '[JARVIS-JOB job-q 0]\nquestion' }] } })
+  const jobId = jid('q')
+  await core.handle({ type: 'job.submit', requestId: rid('q1'), jobId, fence: 1, goal: 'question', context })
+  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'question') }] } })
   const [pending] = fake.emit('user-questions/request', {
     agent: { session: { id: 'sess-orchestrator' } },
     questions: [{ id: 'courses', question: 'Which courses?', options: [{ label: 'Analysis 1' }, { label: 'Algorithms' }] }],
   }, () => new Promise(() => {})) as [Promise<{ answers: { id: string; selected: string[] }[] }>]
   const open = await waitFor(events, event => event.type === 'ask.open')
   if (open.type !== 'ask.open') throw new Error('wrong event')
+  expect(open.options.map(option => option.label)).toEqual(['Analysis 1', 'Algorithms'])
   await core.handle({
-    type: 'ask.answer', protocolVersion: '1', requestId: 'r2', askId: open.askId, jobId: 'job-q', fence: 0,
-    answer: { answers: [{ id: 'courses', selected: ['Algorithms'] }] }, answeredBy: 'operator',
+    type: 'ask.answer', requestId: rid('q2'), askId: open.askId, jobId, fence: 1,
+    answer: { selections: [{ id: 'q1', selected: ['Algorithms'] }] }, answeredBy: 'operator',
   })
   expect(await pending).toEqual({ answers: [{ id: 'courses', selected: ['Algorithms'] }] })
   await core.shutdown()
@@ -212,25 +240,27 @@ it('answers a question through the hub with structured answers', async () => {
 
 it('removes a cancelled queued job from the orchestrator inbox so it never starts', async () => {
   const { core, calls, events } = await harness()
-  await core.handle({ type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-queued', fence: 0, goal: 'never run' })
+  const jobId = jid('queued')
+  await core.handle({ type: 'job.submit', requestId: rid('u1'), jobId, fence: 1, goal: 'never run', context })
   for (let i = 0; i < 100 && calls.prompts.length === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 5))
   expect(calls.prompts).toHaveLength(1)
-  await core.handle({ type: 'job.cancel', protocolVersion: '1', requestId: 'r2', jobId: 'job-queued', fence: 0, reason: 'withdrawn' })
+  await core.handle({ type: 'job.cancel', requestId: rid('u2'), jobId, fence: 1, reason: 'withdrawn' })
   expect(calls.queue).toHaveLength(1)
   expect(calls.cancels).toHaveLength(0)
-  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === 'job-queued')
+  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId)
   expect(result).toMatchObject({ status: 'cancelled' })
   await core.shutdown()
 })
 
 it('steers a running job and cancels the turn with stop-all', async () => {
   const { core, fake, calls, events } = await harness()
-  await core.handle({ type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-run', fence: 0, goal: 'running' })
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: '[JARVIS-JOB job-run 0]\nrunning' }] } })
+  const jobId = jid('run')
+  await core.handle({ type: 'job.submit', requestId: rid('r1'), jobId, fence: 1, goal: 'running', context })
+  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'running') }] } })
   await waitFor(events, event => event.type === 'job.accepted')
-  await core.handle({ type: 'job.steer', protocolVersion: '1', requestId: 'r2', jobId: 'job-run', fence: 0, text: 'use the primary calendar' })
+  await core.handle({ type: 'job.steer', requestId: rid('r2'), jobId, fence: 1, text: 'use the primary calendar' })
   expect(calls.prompts.at(-1)).toMatchObject({ mode: 'steer' })
-  await core.handle({ type: 'job.cancel', protocolVersion: '1', requestId: 'r3', jobId: 'job-run', fence: 0, reason: 'stop' })
+  await core.handle({ type: 'job.cancel', requestId: rid('r3'), jobId, fence: 1, reason: 'stop' })
   expect(calls.cancels.at(-1)).toMatchObject({ sessionId: 'sess-orchestrator', intent: 'stop-all' })
   await waitFor(events, event => event.type === 'job.result' && event.status === 'cancelled')
   await core.shutdown()
@@ -238,11 +268,12 @@ it('steers a running job and cancels the turn with stop-all', async () => {
 
 it('maps a sub-agent session back to the parent job', async () => {
   const { core, fake, events } = await harness()
-  await core.handle({ type: 'job.submit', protocolVersion: '1', requestId: 'r1', jobId: 'job-child', fence: 0, goal: 'delegate' })
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: '[JARVIS-JOB job-child 0]\ndelegate' }] } })
+  const jobId = jid('child')
+  await core.handle({ type: 'job.submit', requestId: rid('c1'), jobId, fence: 1, goal: 'delegate', context })
+  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'delegate') }] } })
   await fake.emit('subagent/start', { id: 'child-1', parentSessionId: 'sess-orchestrator', role: 'organizer' })
   await fake.emit('session/event', { id: 'child-1' }, { type: 'tool/call', seq: 1, time: 1, data: { turn: 1, step: 1, callId: 'c1', name: 'calendar_write', arguments: '{}' } })
-  expect(events.some(event => event.type === 'job.activity' && event.kind === 'subagent' && event.jobId === 'job-child')).toBe(true)
-  expect(events.some(event => event.type === 'job.activity' && event.kind === 'tool' && event.jobId === 'job-child')).toBe(true)
+  expect(events.some(event => event.type === 'job.activity' && event.kind === 'subagent' && event.jobId === jobId)).toBe(true)
+  expect(events.some(event => event.type === 'job.activity' && event.kind === 'tool' && event.jobId === jobId)).toBe(true)
   await core.shutdown()
 })

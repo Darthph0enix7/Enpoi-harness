@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/ask-answer.schema.json",
+  "title": "ask.answer v1",
+  "description": "The hub's answer to a pending ask. Approvals are exactly allow-once or deny: a standing permission is never granted. answeredBy records whether the operator or the fast agent answered.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "ask.answer"
+    },
+    "askId": {
+      "type": "string",
+      "pattern": "^ask_[0-9A-Za-z_-]{1,96}$"
+    },
+    "jobId": {
+      "type": "string",
+      "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "description": "Durable hub job id (job_ plus a Crockford base32 ULID)."
+    },
+    "fence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Attempt fence. The hub increments it on retry; the plugin rejects a stale value."
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^req_[0-9A-Za-z]{8,64}$",
+      "description": "Hub request id. Repeating it returns the original result (idempotent)."
+    },
+    "answer": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "allow-once",
+            "deny"
+          ],
+          "description": "Approval answer."
+        },
+        {
+          "type": "object",
+          "description": "Question answer. A plain reply is allowed when the question has no options.",
+          "properties": {
+            "reply": {
+              "type": "string",
+              "maxLength": 4000
+            },
+            "selections": {
+              "type": "array",
+              "maxItems": 8,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "maxLength": 96
+                  },
+                  "selected": {
+                    "type": "array",
+                    "maxItems": 12,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 200
+                    }
+                  },
+                  "custom": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                },
+                "required": [
+                  "id",
+                  "selected"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "answeredBy": {
+      "type": "string",
+      "enum": [
+        "operator",
+        "fast-agent"
+      ]
+    }
+  },
+  "required": [
+    "type",
+    "askId",
+    "jobId",
+    "fence",
+    "requestId",
+    "answer",
+    "answeredBy"
+  ],
+  "additionalProperties": false
+}

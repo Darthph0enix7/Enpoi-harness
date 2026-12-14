@@ -15,7 +15,7 @@ to his existing harness; removing the plugin removes everything it added.
 | Roles `errand`, `organizer` | Plugin-owned personas; written through the harness role registry when the W66 seam exists, otherwise through `enpoi-orchestration.roles` with an ownership marker that is removed on disable |
 | MCP `jarvis-hub` | Hub MCP endpoint; per-call `X-Jarvis-Job-ID` / `X-Jarvis-Job-Fence` and the hub bearer come from `mcpHeaderProvider` |
 | MCP `browser` | Browser gateway (`http://127.0.0.1:17746/mcp` by default) |
-| Protocol endpoint | Loopback `POST /v1/rpc` + one WebSocket `/v1/events`, bearer auth, schema-validated, idempotent `requestId`, fences, resumable `seq` with ack |
+| Protocol endpoint | Loopback canonical v1: `POST /v1/protocol/request`, one WebSocket `/v1/protocol/stream` (cursor resume), `GET /v1/protocol/health`; `/v1/rpc` and `/v1/events` stay as aliases. Bearer auth, schema-validated acks, idempotent `requestId`, fences ≥1 |
 | Orchestrator | One long-lived session in the Jarvis workspace; jobs are queued prompts carrying `[JARVIS-JOB <id> <fence>]` |
 | Asks | Approval and question forwarding through the W66 `ctx.approvals.registerDecider` seam; local Web/TUI answers still win and close the hub ask |
 | Budgets | Per-job tokens/wall time/tool calls, deny-only, `job.result status=budget`; the harness budget seam attaches when the job prompt is published (the session is live by then) |
@@ -42,11 +42,14 @@ bearer.
 
 ## Protocol
 
-The contract lives in [`protocol/v1/`](protocol/v1/README.md): JSON Schema
-2020-12 for every message in spec §6, conformance vectors and a short transport
-guide. The hub copies that directory to
-`contracts/jarvis-worker-protocol/v1`; see
-`/home/adam/dsh-migration/95-jarvis-worker-protocol-v1.md`.
+The contract is the hub's canonical v1, vendored verbatim into
+[`protocol/v1/`](protocol/v1/) from `~/Jarvis_V2/contracts/jarvis-worker-protocol/v1`
+(hub commit `3d7c2aa`; see `protocol/v1/SOURCE.md`). It ships the JSON Schemas
+and the hub's conformance vectors; the plugin test suite runs every vector
+(valid passes, invalid fails) through the same runtime validators the endpoint
+uses. The retired plugin-local v1 and its translation layer are gone: requests
+carry no `protocolVersion`, `context` is an object, `priority` is an enum,
+`expiresAt` is RFC 3339, and a `done` result states `effects`.
 
 ## Tests
 
@@ -55,10 +58,13 @@ cd profile/web
 ../../node_modules/.bin/vitest run packages/enpoi-jarvis/tests --config vitest.config.ts
 ```
 
-The suite is a fake hub driving the real endpoint with a scripted executor:
-protocol vectors, fence/idempotency/restart, asks (hub and local first), two
-jobs with cancel, budget, stream resume, and session-event projection. The live
-university-calendar acceptance (spec §11 step 3) remains a live test.
+The suite is a canonical-v1 fake hub driving the real endpoint with a scripted
+executor: the hub's conformance vectors, fence/idempotency/restart, asks (hub
+and local first), two jobs with cancel, budget, stream resume, and
+session-event projection. `apps/cli/tests/jarvis-worker.e2e.ts` additionally
+seeds the real worker profile into a scratch `DSH_HOME`, overlays this plugin
+and a scripted HTTP model provider, boots the source CLI, and drives
+`job.submit → preset session → ask round-trip → job.result done` plus cancel.
 
 ## Harness seams (lane W66)
 

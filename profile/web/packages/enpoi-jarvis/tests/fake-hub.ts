@@ -1,11 +1,12 @@
 /**
- * Fake Jarvis hub: the Go client's protocol behaviour in TypeScript. It drives
- * the real loopback endpoint over HTTP and a WebSocket, keeps a resume cursor,
- * acknowledges events, and exposes helpers the acceptance specs assert on.
+ * Fake Jarvis hub speaking canonical protocol v1: HTTP `POST
+ * /v1/protocol/request`, one raw-event WebSocket at `/v1/protocol/stream`
+ * resumed by cursor, and `GET /v1/protocol/health`. Mirrors `hub/jworker`.
  */
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import type { PluginEvent } from '../src/protocol/types.ts'
+import { rid } from './ids.ts'
 
 interface WsLike {
   readonly readyState: number
@@ -38,68 +39,74 @@ export class FakeHub {
   constructor(readonly base: string, readonly bearer: string) {}
 
   async rpc(request: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const response = await fetch(`${this.base}/v1/rpc`, {
+    const response = await fetch(`${this.base}/v1/protocol/request`, {
       method: 'POST',
       headers: { authorization: `Bearer ${this.bearer}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ protocolVersion: '1', ...request }),
+      body: JSON.stringify(request),
     })
     return await response.json() as Record<string, unknown>
   }
 
-  nextId(prefix = 'req'): string {
+  async health(): Promise<number> {
+    const response = await fetch(`${this.base}/v1/protocol/health`, {
+      headers: { authorization: `Bearer ${this.bearer}` },
+    })
+    return response.status
+  }
+
+  nextId(): string {
     this.counter += 1
-    return `${prefix}-${String(this.counter)}`
+    return rid(this.counter)
   }
 
   submit(jobId: string, fence: number, goal: string, extra: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
-    return this.rpc({ type: 'job.submit', requestId: this.nextId('submit'), jobId, fence, goal, ...extra })
+    return this.rpc({ type: 'job.submit', requestId: this.nextId(), jobId, fence, goal, context: { conversationTail: [] }, ...extra })
   }
 
   steer(jobId: string, fence: number, text: string): Promise<Record<string, unknown>> {
-    return this.rpc({ type: 'job.steer', requestId: this.nextId('steer'), jobId, fence, text })
+    return this.rpc({ type: 'job.steer', requestId: this.nextId(), jobId, fence, text })
   }
 
   cancel(jobId: string, fence: number, reason = 'test cancel'): Promise<Record<string, unknown>> {
-    return this.rpc({ type: 'job.cancel', requestId: this.nextId('cancel'), jobId, fence, reason })
+    return this.rpc({ type: 'job.cancel', requestId: this.nextId(), jobId, fence, reason })
   }
 
   answer(askId: string, jobId: string, fence: number, answer: unknown, answeredBy = 'fast-agent'): Promise<Record<string, unknown>> {
-    return this.rpc({ type: 'ask.answer', requestId: this.nextId('answer'), askId, jobId, fence, answer, answeredBy })
+    return this.rpc({ type: 'ask.answer', requestId: this.nextId(), askId, jobId, fence, answer, answeredBy })
   }
 
-  memoryAdd(fact: string, category?: string): Promise<Record<string, unknown>> {
-    return this.rpc({ type: 'memory.add', requestId: this.nextId('mem'), fact, ...category === undefined ? {} : { category } })
+  memoryAdd(fact: string, reason = 'test fact'): Promise<Record<string, unknown>> {
+    return this.rpc({ type: 'memory.add', requestId: this.nextId(), fact: { text: fact }, reason })
   }
 
   status(): Promise<Record<string, unknown>> {
-    return this.rpc({ type: 'status.get', requestId: this.nextId('status') })
+    return this.rpc({ type: 'status.get', requestId: this.nextId() })
   }
 
   /** Connect the event stream, resume from the hub cursor and ack every event. */
   async connect(options: { resume?: boolean; ack?: boolean } = {}): Promise<void> {
-    const socket = new wsModule.WebSocket(`${this.base.replace('http', 'ws')}/v1/events`, {
-      headers: { authorization: `Bearer ${this.bearer}` },
+    const cursor = options.resume === false ? 0 : this.cursor
+    const socket = new wsModule.WebSocket(`${this.base.replace('http', 'ws')}/v1/protocol/stream?cursor=${String(cursor)}`, {
+      headers: { authorization: `Bearer ${this.bearer}`, 'x-jarvis-protocol': '1' },
     })
     this.socket = socket
-    await new Promise<void>((resolve, reject) => {
-      socket.once('open', () => { resolve() })
-      socket.once('error', () => { reject(new Error('stream did not open')) })
-    })
-    socket.send(JSON.stringify({ type: 'stream.hello', protocolVersion: '1', cursor: options.resume === false ? 0 : this.cursor }))
     socket.on('message', data => {
-      const frame = JSON.parse(data.toString()) as Record<string, unknown>
-      this.frames.push(frame)
-      if (frame.type === 'stream.event') {
-        const event = frame.event as PluginEvent
-        this.events.push(event)
+      const event = JSON.parse(data.toString()) as PluginEvent
+      this.frames.push(event)
+      this.events.push(event)
+      if ('seq' in event && typeof event.seq === 'number') {
         this.cursor = Math.max(this.cursor, event.seq)
         if (options.ack !== false) this.ack(this.cursor)
       }
     })
+    await new Promise<void>((resolve, reject) => {
+      socket.once('open', () => { resolve() })
+      socket.once('error', () => { reject(new Error('stream did not open')) })
+    })
   }
 
   ack(seq: number): void {
-    this.socket?.send(JSON.stringify({ type: 'stream.ack', protocolVersion: '1', ackSeq: seq }))
+    this.socket?.send(JSON.stringify({ type: 'stream.ack', seq }))
   }
 
   /** Wait for one event matching the predicate, across already-buffered events. */

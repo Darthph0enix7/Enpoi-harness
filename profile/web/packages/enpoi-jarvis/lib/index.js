@@ -7,9 +7,6 @@ import Schema from "@deepseek-ai/schemastery";
 // src/core.ts
 import { randomUUID } from "node:crypto";
 
-// src/protocol/types.ts
-var PROTOCOL_VERSION = "1";
-
 // src/protocol/validate.ts
 var ProtocolError = class extends Error {
   /**
@@ -23,8 +20,13 @@ var ProtocolError = class extends Error {
     this.details = details;
     this.name = "ProtocolError";
   }
+  code;
+  details;
 };
-var JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+var JOB_ID = /^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u;
+var REQUEST_ID = /^req_[0-9A-Za-z]{8,64}$/u;
+var ASK_ID = /^ask_[0-9A-Za-z_-]{1,96}$/u;
+var ROUTE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -41,30 +43,51 @@ function keys(value, allowed, required) {
 }
 function text(value, name2, min, max) {
   if (typeof value !== "string") fail(`"${name2}" must be a string`);
+  if (value.trim().length === 0 && min > 0) fail(`"${name2}" must not be empty`);
   if (value.length < min) fail(`"${name2}" is shorter than ${String(min)}`);
   if (value.length > max) fail(`"${name2}" is longer than ${String(max)}`);
   return value;
 }
-function integer(value, name2, min) {
-  if (typeof value !== "number" || !Number.isSafeInteger(value)) fail(`"${name2}" must be a safe integer`);
-  if (value < min) fail(`"${name2}" must be at least ${String(min)}`);
+function optionalText(value, name2, max) {
+  if (value === void 0) return void 0;
+  if (typeof value !== "string") fail(`"${name2}" must be a string`);
+  if (value.length > max) fail(`"${name2}" is longer than ${String(max)}`);
   return value;
 }
-function jobBase(value) {
-  const requestId = text(value.requestId, "requestId", 1, 256);
-  const jobId = text(value.jobId, "jobId", 1, 128);
-  if (!JOB_ID.test(jobId)) fail('"jobId" has an invalid shape', { jobId });
-  return {
-    requestId,
-    jobId,
-    fence: integer(value.fence, "fence", 0),
-    ...value.sentAt === void 0 ? {} : { sentAt: integer(value.sentAt, "sentAt", 0) }
-  };
+function integer(value, name2, min, max = Number.MAX_SAFE_INTEGER) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) fail(`"${name2}" must be a safe integer`);
+  if (value < min) fail(`"${name2}" must be at least ${String(min)}`);
+  if (value > max) fail(`"${name2}" must be at most ${String(max)}`);
+  return value;
 }
-function requestBase(value) {
+function stringArray(value, name2, maxItems, maxLength) {
+  if (!Array.isArray(value)) fail(`"${name2}" must be an array`);
+  if (value.length > maxItems) fail(`"${name2}" has more than ${String(maxItems)} items`);
+  return value.map((item, index) => text(item, `${name2}[${String(index)}]`, 0, maxLength));
+}
+function jobId(value, name2 = "jobId") {
+  const id = text(value, name2, 1, 128);
+  if (!JOB_ID.test(id)) fail(`"${name2}" has an invalid shape`, { [name2]: id });
+  return id;
+}
+function requestId(value) {
+  const id = text(value, "requestId", 1, 128);
+  if (!REQUEST_ID.test(id)) fail('"requestId" has an invalid shape', { requestId: id });
+  return id;
+}
+function askId(value) {
+  const id = text(value, "askId", 1, 128);
+  if (!ASK_ID.test(id)) fail('"askId" has an invalid shape', { askId: id });
+  return id;
+}
+function fence(value) {
+  return integer(value, "fence", 1);
+}
+function jobBase(value) {
   return {
-    requestId: text(value.requestId, "requestId", 1, 256),
-    ...value.sentAt === void 0 ? {} : { sentAt: integer(value.sentAt, "sentAt", 0) }
+    jobId: jobId(value.jobId),
+    fence: fence(value.fence),
+    requestId: requestId(value.requestId)
   };
 }
 function limits(value) {
@@ -72,109 +95,134 @@ function limits(value) {
   if (!isRecord(value)) fail('"limits" must be an object');
   keys(value, ["tokens", "wallMs", "toolCalls"], []);
   return {
-    ...value.tokens === void 0 ? {} : { tokens: integer(value.tokens, "limits.tokens", 0) },
-    ...value.wallMs === void 0 ? {} : { wallMs: integer(value.wallMs, "limits.wallMs", 0) },
-    ...value.toolCalls === void 0 ? {} : { toolCalls: integer(value.toolCalls, "limits.toolCalls", 0) }
+    ...value.tokens === void 0 ? {} : { tokens: integer(value.tokens, "limits.tokens", 1, 1e9) },
+    ...value.wallMs === void 0 ? {} : { wallMs: integer(value.wallMs, "limits.wallMs", 1e3, 864e5) },
+    ...value.toolCalls === void 0 ? {} : { toolCalls: integer(value.toolCalls, "limits.toolCalls", 1, 1e6) }
+  };
+}
+function context(value) {
+  if (!isRecord(value)) fail('"context" must be an object');
+  keys(value, ["conversationTail", "operatorFacts", "devices", "rules", "knowledge"], ["conversationTail"]);
+  return {
+    conversationTail: stringArray(value.conversationTail, "context.conversationTail", 24, 2e3),
+    ...value.operatorFacts === void 0 ? {} : { operatorFacts: stringArray(value.operatorFacts, "context.operatorFacts", 64, 1e3) },
+    ...value.devices === void 0 ? {} : { devices: stringArray(value.devices, "context.devices", 32, 500) },
+    ...value.rules === void 0 ? {} : { rules: stringArray(value.rules, "context.rules", 32, 500) },
+    ...value.knowledge === void 0 ? {} : { knowledge: text(value.knowledge, "context.knowledge", 0, 65536) }
   };
 }
 function answer(value) {
   if (value === "allow-once" || value === "deny") return value;
   if (!isRecord(value)) fail('"answer" must be "allow-once", "deny", or an object');
-  keys(value, ["answers"], ["answers"]);
-  if (!Array.isArray(value.answers) || value.answers.length === 0) fail('"answer.answers" must be a non-empty array');
-  const answers = value.answers.map((entry, index) => {
-    if (!isRecord(entry)) fail(`"answer.answers[${String(index)}]" must be an object`);
-    keys(entry, ["id", "selected", "custom"], ["id", "selected"]);
-    if (!Array.isArray(entry.selected) || entry.selected.length > 32) fail('"answer.answers[].selected" must be an array of at most 32');
-    return {
-      id: text(entry.id, "answer.answers[].id", 1, 128),
-      selected: entry.selected.map((item) => text(item, "answer.answers[].selected[]", 0, 2e3)),
-      ...entry.custom === void 0 ? {} : { custom: text(entry.custom, "answer.answers[].custom", 0, 4e3) }
-    };
-  });
-  return { answers };
+  keys(value, ["reply", "selections"], []);
+  if (value.selections !== void 0) {
+    if (!Array.isArray(value.selections)) fail('"answer.selections" must be an array');
+    if (value.selections.length > 8) fail('"answer.selections" has more than 8 items');
+    for (const [index, entry] of value.selections.entries()) {
+      if (!isRecord(entry)) fail(`"answer.selections[${String(index)}]" must be an object`);
+      keys(entry, ["id", "selected", "custom"], ["id", "selected"]);
+      text(entry.id, "answer.selections[].id", 0, 96);
+      if (!Array.isArray(entry.selected) || entry.selected.length > 12) fail('"answer.selections[].selected" must be an array of at most 12');
+      entry.selected.forEach((item, i) => text(item, `answer.selections[].selected[${String(i)}]`, 0, 200));
+      optionalText(entry.custom, "answer.selections[].custom", 2e3);
+    }
+  }
+  const reply = optionalText(value.reply, "answer.reply", 4e3);
+  return {
+    ...reply === void 0 ? {} : { reply },
+    ...value.selections === void 0 ? {} : {
+      selections: value.selections.map((entry) => ({
+        id: String(entry.id),
+        selected: entry.selected.map(String),
+        ...entry.custom === void 0 ? {} : { custom: String(entry.custom) }
+      }))
+    }
+  };
+}
+function fact(value) {
+  if (!isRecord(value)) fail('"fact" must be an object');
+  keys(value, ["text", "subject", "source"], ["text"]);
+  return {
+    text: text(value.text, "fact.text", 1, 2e3),
+    ...value.subject === void 0 ? {} : { subject: text(value.subject, "fact.subject", 0, 200) },
+    ...value.source === void 0 ? {} : { source: text(value.source, "fact.source", 0, 200) }
+  };
 }
 function parseRequest(input) {
   if (!isRecord(input)) fail("request body must be a JSON object");
-  if (input.protocolVersion !== PROTOCOL_VERSION) {
-    throw new ProtocolError("protocol/version-skew", "unsupported protocol version", { expected: PROTOCOL_VERSION, received: input.protocolVersion });
-  }
+  if (input.protocolVersion !== void 0) fail('unexpected property "protocolVersion"', { key: "protocolVersion" });
   if (typeof input.type !== "string") fail('"type" must be a string');
   switch (input.type) {
     case "job.submit": {
-      keys(input, ["type", "protocolVersion", "requestId", "jobId", "fence", "goal", "context", "limits", "route", "priority", "sentAt"], ["type", "protocolVersion", "requestId", "jobId", "fence", "goal"]);
+      keys(
+        input,
+        ["type", "jobId", "fence", "requestId", "goal", "context", "limits", "route", "priority"],
+        ["type", "jobId", "fence", "requestId", "goal", "context"]
+      );
+      const route = input.route === void 0 ? void 0 : text(input.route, "route", 1, 128);
+      if (route !== void 0 && !ROUTE.test(route)) fail('"route" has an invalid shape');
+      if (input.priority !== void 0 && input.priority !== "low" && input.priority !== "normal" && input.priority !== "high") {
+        fail('"priority" must be low, normal, or high');
+      }
       return {
         type: "job.submit",
-        protocolVersion: PROTOCOL_VERSION,
         ...jobBase(input),
-        goal: text(input.goal, "goal", 1, 2e4),
-        ...input.context === void 0 ? {} : { context: text(input.context, "context", 0, 32e3) },
+        goal: text(input.goal, "goal", 1, 8192),
+        context: context(input.context),
         ...limits(input.limits) === void 0 ? {} : { limits: limits(input.limits) },
-        ...input.route === void 0 ? {} : { route: text(input.route, "route", 1, 256) },
-        ...input.priority === void 0 ? {} : { priority: integer(input.priority, "priority", 0) <= 100 ? integer(input.priority, "priority", 0) : fail('"priority" must be at most 100') }
+        ...route === void 0 ? {} : { route },
+        ...input.priority === void 0 ? {} : { priority: input.priority }
       };
     }
     case "job.steer": {
-      keys(input, ["type", "protocolVersion", "requestId", "jobId", "fence", "text", "sentAt"], ["type", "protocolVersion", "requestId", "jobId", "fence", "text"]);
-      return { type: "job.steer", protocolVersion: PROTOCOL_VERSION, ...jobBase(input), text: text(input.text, "text", 1, 2e4) };
+      keys(input, ["type", "jobId", "fence", "requestId", "text"], ["type", "jobId", "fence", "requestId", "text"]);
+      return { type: "job.steer", ...jobBase(input), text: text(input.text, "text", 1, 8192) };
     }
     case "job.cancel": {
-      keys(input, ["type", "protocolVersion", "requestId", "jobId", "fence", "reason", "sentAt"], ["type", "protocolVersion", "requestId", "jobId", "fence"]);
-      return {
-        type: "job.cancel",
-        protocolVersion: PROTOCOL_VERSION,
-        ...jobBase(input),
-        ...input.reason === void 0 ? {} : { reason: text(input.reason, "reason", 0, 2e3) }
-      };
+      keys(input, ["type", "jobId", "fence", "requestId", "reason"], ["type", "jobId", "fence", "requestId", "reason"]);
+      return { type: "job.cancel", ...jobBase(input), reason: text(input.reason, "reason", 1, 500) };
     }
     case "ask.answer": {
-      keys(input, ["type", "protocolVersion", "requestId", "askId", "jobId", "fence", "answer", "answeredBy", "sentAt"], ["type", "protocolVersion", "requestId", "askId", "jobId", "fence", "answer", "answeredBy"]);
+      keys(
+        input,
+        ["type", "askId", "jobId", "fence", "requestId", "answer", "answeredBy"],
+        ["type", "askId", "jobId", "fence", "requestId", "answer", "answeredBy"]
+      );
       if (input.answeredBy !== "operator" && input.answeredBy !== "fast-agent") fail('"answeredBy" must be "operator" or "fast-agent"');
       return {
         type: "ask.answer",
-        protocolVersion: PROTOCOL_VERSION,
         ...jobBase(input),
-        askId: text(input.askId, "askId", 1, 128),
+        askId: askId(input.askId),
         answer: answer(input.answer),
         answeredBy: input.answeredBy
       };
     }
     case "memory.add": {
-      keys(input, ["type", "protocolVersion", "requestId", "fact", "category", "tags", "reason", "sentAt"], ["type", "protocolVersion", "requestId", "fact"]);
+      keys(input, ["type", "requestId", "fact", "reason"], ["type", "requestId", "fact", "reason"]);
       return {
         type: "memory.add",
-        protocolVersion: PROTOCOL_VERSION,
-        ...requestBase(input),
-        fact: text(input.fact, "fact", 1, 400),
-        ...input.category === void 0 ? {} : { category: text(input.category, "category", 0, 32) },
-        ...input.tags === void 0 ? {} : { tags: text(input.tags, "tags", 0, 256) },
-        ...input.reason === void 0 ? {} : { reason: text(input.reason, "reason", 0, 2e3) }
+        requestId: requestId(input.requestId),
+        fact: fact(input.fact),
+        reason: text(input.reason, "reason", 0, 500)
       };
     }
     case "memory.confirm":
     case "memory.rescind": {
-      keys(input, ["type", "protocolVersion", "requestId", "factId", "reason", "sentAt"], ["type", "protocolVersion", "requestId", "factId"]);
+      keys(input, ["type", "requestId", "factId", "reason"], ["type", "requestId", "factId", "reason"]);
       return {
         type: input.type,
-        protocolVersion: PROTOCOL_VERSION,
-        ...requestBase(input),
-        factId: text(input.factId, "factId", 1, 128),
-        ...input.reason === void 0 ? {} : { reason: text(input.reason, "reason", 0, 2e3) }
+        requestId: requestId(input.requestId),
+        factId: text(input.factId, "factId", 1, 96),
+        reason: text(input.reason, "reason", 0, 500)
       };
     }
     case "status.get": {
-      keys(input, ["type", "protocolVersion", "requestId", "sentAt"], ["type", "protocolVersion", "requestId"]);
-      return { type: "status.get", protocolVersion: PROTOCOL_VERSION, ...requestBase(input) };
+      keys(input, ["type", "requestId"], ["type", "requestId"]);
+      return { type: "status.get", requestId: requestId(input.requestId) };
     }
     case "stream.ack": {
-      keys(input, ["type", "protocolVersion", "requestId", "ackSeq", "sentAt"], ["type", "protocolVersion", "ackSeq"]);
-      return {
-        type: "stream.ack",
-        protocolVersion: PROTOCOL_VERSION,
-        ...input.requestId === void 0 ? {} : { requestId: text(input.requestId, "requestId", 1, 256) },
-        ackSeq: integer(input.ackSeq, "ackSeq", 0),
-        ...input.sentAt === void 0 ? {} : { sentAt: integer(input.sentAt, "sentAt", 0) }
-      };
+      keys(input, ["type", "seq"], ["type", "seq"]);
+      return { type: "stream.ack", seq: integer(input.seq, "seq", 0) };
     }
     default:
       fail(`unknown message type "${input.type}"`, { type: input.type });
@@ -182,18 +230,14 @@ function parseRequest(input) {
 }
 function parseClientFrame(input) {
   if (!isRecord(input)) fail("frame must be a JSON object");
-  if (input.protocolVersion !== PROTOCOL_VERSION) throw new ProtocolError("protocol/version-skew", "unsupported protocol version");
-  if (input.type === "stream.hello") {
-    keys(input, ["type", "protocolVersion", "cursor", "sentAt"], ["type", "protocolVersion"]);
-    return {
-      type: "stream.hello",
-      protocolVersion: PROTOCOL_VERSION,
-      ...input.cursor === void 0 ? {} : { cursor: integer(input.cursor, "cursor", 0) }
-    };
-  }
+  if (input.protocolVersion !== void 0) fail('unexpected property "protocolVersion"', { key: "protocolVersion" });
   if (input.type === "stream.ack") {
-    keys(input, ["type", "protocolVersion", "ackSeq", "requestId", "sentAt"], ["type", "protocolVersion", "ackSeq"]);
-    return { type: "stream.ack", protocolVersion: PROTOCOL_VERSION, ackSeq: integer(input.ackSeq, "ackSeq", 0) };
+    keys(input, ["type", "seq"], ["type", "seq"]);
+    return { type: "stream.ack", seq: integer(input.seq, "seq", 0) };
+  }
+  if (input.type === "stream.hello") {
+    keys(input, ["type", "cursor"], ["type"]);
+    return { type: "stream.hello", ...input.cursor === void 0 ? {} : { cursor: integer(input.cursor, "cursor", 0) } };
   }
   fail(`unknown frame type "${String(input.type)}"`);
 }
@@ -202,6 +246,7 @@ function parseClientFrame(input) {
 var TERMINAL = /* @__PURE__ */ new Set(["done", "failed", "cancelled", "budget", "interrupted"]);
 var MAX_RETAINED_EVENTS = 2e3;
 var USAGE_FLUSH_MS = 2e3;
+var EFFECT_CLASSES = /* @__PURE__ */ new Set(["R0", "R1", "R2", "R3"]);
 var WorkerCore = class {
   constructor(options) {
     this.options = options;
@@ -214,22 +259,23 @@ var WorkerCore = class {
         if (input.type === "job.activity" && !this.options.settings().debug) return;
         this.emit(input);
       },
-      started: (jobId, sessionId) => {
-        this.started(jobId, sessionId);
+      started: (jobId2, sessionId) => {
+        this.started(jobId2, sessionId);
       },
-      usage: (jobId, tokens) => {
-        this.addUsage(jobId, tokens);
+      usage: (jobId2, tokens) => {
+        this.addUsage(jobId2, tokens);
       },
-      turnEnd: (jobId, status, summary, details) => {
-        this.finish(jobId, status, summary, details);
+      turnEnd: (jobId2, status, summary, details) => {
+        this.finish(jobId2, status, summary, details);
       },
-      toolCall: (jobId) => {
-        this.noteToolCall(jobId);
+      toolCall: (jobId2) => {
+        this.noteToolCall(jobId2);
       },
-      localAnswer: (askId, value) => this.localAnswer(askId, value),
-      ask: (jobId, kind, text2, options2, tool, effect) => this.openAskWithId(jobId, kind, text2, options2, tool, effect)
+      localAnswer: (askId2, value) => this.localAnswer(askId2, value),
+      ask: (jobId2, kind, text2, options2, tool, effect) => this.openAskWithId(jobId2, kind, text2, options2, tool, effect)
     };
   }
+  options;
   state;
   memory;
   executor;
@@ -237,6 +283,7 @@ var WorkerCore = class {
   retained = [];
   asks = /* @__PURE__ */ new Map();
   toolCalls = /* @__PURE__ */ new Map();
+  grantedApprovals = /* @__PURE__ */ new Set();
   subscribers = /* @__PURE__ */ new Set();
   statusTimer;
   watchdog;
@@ -256,7 +303,8 @@ var WorkerCore = class {
           fence: job.fence,
           status: "interrupted",
           summary: "The plugin restarted before this job finished.",
-          stopReason: "restart"
+          stopReason: "restart",
+          effects: "unknown"
         });
       }
     }
@@ -313,24 +361,29 @@ var WorkerCore = class {
     while (this.retained.length > 0 && (this.retained[0]?.seq ?? 0) <= seq) this.retained.shift();
     void this.state.save();
   }
-  /** Handle one validated request and return its JSON result. */
+  /**
+   * Handle one validated request and return its JSON response: an `ack` for
+   * mutations, the status snapshot for `status.get`.
+   */
   async handle(request) {
-    const requestId = "requestId" in request ? request.requestId : void 0;
-    if (requestId !== void 0) {
-      const remembered = this.state.remembered(requestId);
-      if (remembered !== void 0) {
-        const hash = requestHash(request);
-        if (remembered.hash !== hash) {
-          throw new ProtocolError("protocol/request-conflict", "requestId was reused with a different body", { requestId });
-        }
-        return remembered.response;
+    if (request.type === "status.get") return this.status();
+    if (request.type === "stream.ack") {
+      this.acknowledge(request.seq);
+      return { type: "ack", requestId: `req_${"0".repeat(8)}`, status: "applied" };
+    }
+    const requestId2 = request.requestId;
+    const remembered = this.state.remembered(requestId2);
+    if (remembered !== void 0) {
+      const hash = requestHash(request);
+      if (remembered.hash !== hash) {
+        throw new ProtocolError("protocol/request-conflict", "requestId was reused with a different body", { requestId: requestId2 });
       }
+      const prior = remembered.response;
+      return { ...prior, status: "duplicate" };
     }
     const response = await this.dispatch(request);
-    if (requestId !== void 0) {
-      this.state.rememberRequest(requestId, requestHash(request), response);
-      await this.state.save();
-    }
+    this.state.rememberRequest(requestId2, requestHash(request), response);
+    await this.state.save();
     return response;
   }
   async dispatch(request) {
@@ -349,27 +402,28 @@ var WorkerCore = class {
         return this.memoryConfirm(request);
       case "memory.rescind":
         return this.memoryRescind(request);
-      case "status.get":
-        return this.status();
-      case "stream.ack": {
-        this.acknowledge(request.ackSeq);
-        return { acked: request.ackSeq };
-      }
     }
+  }
+  ack(request, status, reason) {
+    return {
+      type: "ack",
+      requestId: request.requestId,
+      status,
+      ...reason === void 0 ? {} : { reason },
+      ...request.jobId === void 0 ? {} : { jobId: request.jobId },
+      ...request.fence === void 0 ? {} : { fence: request.fence }
+    };
   }
   async submit(request) {
     const existing = this.state.job(request.jobId);
     if (existing !== void 0 && request.fence < existing.fence) {
       throw new ProtocolError("protocol/stale-fence", "a newer fence already owns this job", { jobId: request.jobId, fence: request.fence, current: existing.fence });
     }
-    if (existing !== void 0 && request.fence === existing.fence && !TERMINAL.has(existing.state)) {
-      return { accepted: true, jobId: request.jobId, fence: request.fence, state: existing.state, duplicate: true };
-    }
-    if (existing !== void 0 && request.fence === existing.fence && TERMINAL.has(existing.state)) {
-      return { accepted: true, jobId: request.jobId, fence: request.fence, state: existing.state, duplicate: true };
+    if (existing !== void 0 && request.fence === existing.fence) {
+      return this.ack(request, "duplicate");
     }
     if (existing !== void 0 && (existing.state === "running" || existing.state === "waiting")) {
-      this.finish(existing.jobId, "interrupted", "Superseded by a new fence.");
+      this.finish(existing.jobId, "interrupted", "Superseded by a new fence.", void 0, true, "unknown");
       await this.executor.cancel(existing, "superseded by a new fence");
     }
     const job = {
@@ -377,7 +431,7 @@ var WorkerCore = class {
       fence: request.fence,
       state: "accepted",
       goal: request.goal,
-      ...request.context === void 0 ? {} : { context: request.context },
+      context: request.context,
       ...request.limits === void 0 ? {} : { limits: request.limits },
       ...request.route === void 0 ? {} : { route: request.route },
       ...request.priority === void 0 ? {} : { priority: request.priority },
@@ -387,21 +441,21 @@ var WorkerCore = class {
     this.state.putJob(job);
     await this.state.save();
     this.safeStart(job);
-    return { accepted: true, jobId: job.jobId, fence: job.fence, state: "accepted" };
+    return this.ack(request, "accepted");
   }
   async steer(request) {
     const job = this.requireJob(request.jobId, request.fence);
     if (job.state !== "running") throw new ProtocolError("job/not-running", "steering requires the job turn to be active", { jobId: job.jobId, state: job.state });
     await this.executor.steer(job, request.text);
-    return { accepted: true, jobId: job.jobId };
+    return this.ack(request, "accepted");
   }
   async cancel(request) {
     const job = this.requireJob(request.jobId, request.fence);
-    if (TERMINAL.has(job.state)) return { accepted: true, jobId: job.jobId, state: job.state, duplicate: true };
-    await this.executor.cancel(job, request.reason ?? "cancelled by the hub");
+    if (TERMINAL.has(job.state)) return this.ack(request, "duplicate");
+    await this.executor.cancel(job, request.reason);
     this.closeAsks(job.jobId, "cancelled", "cancel");
-    this.finish(job.jobId, "cancelled", request.reason === void 0 ? "Cancelled by the hub." : `Cancelled: ${request.reason}`);
-    return { accepted: true, jobId: job.jobId, state: "cancelled" };
+    this.finish(job.jobId, "cancelled", `Cancelled: ${request.reason}`, void 0, true, "unknown");
+    return this.ack(request, "accepted");
   }
   async answer(request) {
     const ask = this.asks.get(request.askId);
@@ -413,22 +467,28 @@ var WorkerCore = class {
       throw new ProtocolError("protocol/invalid", 'an approval ask takes "allow-once" or "deny"');
     }
     if (ask.kind === "question" && typeof request.answer === "string") {
-      throw new ProtocolError("protocol/invalid", "a question ask takes an answers object");
+      throw new ProtocolError("protocol/invalid", "a question ask takes a reply or selections object");
     }
+    if (ask.kind === "approval" && request.answer === "allow-once") this.grantedApprovals.add(ask.jobId);
     this.settle(ask, request.answer, request.answeredBy);
-    return { accepted: true, askId: ask.askId };
+    return this.ack(request, "accepted");
   }
   memoryAdd(request) {
-    const result = this.memory.add({ fact: request.fact, ...request.category === void 0 ? {} : { category: request.category }, ...request.tags === void 0 ? {} : { tags: request.tags }, ...request.reason === void 0 ? {} : { reason: request.reason } });
-    return { accepted: true, factId: result.factId, duplicate: result.duplicate };
+    this.memory.add({
+      fact: request.fact.text,
+      ...request.fact.subject === void 0 ? {} : { subject: request.fact.subject },
+      ...request.fact.source === void 0 ? {} : { source: request.fact.source },
+      ...request.reason === "" ? {} : { reason: request.reason }
+    });
+    return this.ack(request, "accepted");
   }
   memoryConfirm(request) {
     const ok = this.memory.confirm(request.factId, request.reason);
-    return ok ? { accepted: true, factId: request.factId } : { accepted: false, factId: request.factId, reason: "unknown-or-rescinded" };
+    return ok ? this.ack(request, "accepted") : this.ack(request, "rejected", "unknown or rescinded fact");
   }
   memoryRescind(request) {
     const ok = this.memory.rescind(request.factId, request.reason);
-    return ok ? { accepted: true, factId: request.factId } : { accepted: false, factId: request.factId, reason: "unknown" };
+    return ok ? this.ack(request, "accepted") : this.ack(request, "rejected", "unknown fact");
   }
   /** Status snapshot shared by `status.get` and the periodic event. */
   status() {
@@ -436,33 +496,41 @@ var WorkerCore = class {
     const jobs = this.state.jobs();
     const running = jobs.filter((job) => job.state === "running" || job.state === "waiting");
     const queued = jobs.filter((job) => job.state === "accepted" || job.state === "queued");
+    const executor = this.executor.status();
+    const state = executor.state === "missing" ? "stopped" : executor.state === "idle" ? "idle" : "busy";
+    const subagents = executor.subagents ?? [];
     return {
       type: "status",
       protocolVersion: "1",
-      seq: this.state.value.seq,
       pluginVersion: this.options.pluginVersion,
-      orchestrator: this.executor.status(),
+      orchestrator: { sessionId: executor.sessionId ?? "", state },
       queued: queued.map(jobSummary),
       running: running.map(jobSummary),
-      openAsks: [...this.asks.values()].map((ask) => ({ askId: ask.askId, jobId: ask.jobId, kind: ask.kind, openedAt: ask.openedAt, expiresAt: ask.expiresAt })),
-      activeSubagents: this.executor.status().activeSubagents,
-      routes: { orchestrator: settings.orchestratorRoute, subagents: settings.subagentsRoute },
-      usage: { tokens: jobs.reduce((sum, job) => sum + job.usage, 0) },
-      lastError: this.state.value.lastError ?? null,
-      occurredAt: this.now()
+      openAsks: [...this.asks.values()].map((ask) => ({
+        askId: ask.askId,
+        jobId: ask.jobId,
+        kind: ask.kind,
+        expiresAt: new Date(ask.expiresAt).toISOString()
+      })),
+      subagents: subagents.map((row) => ({ id: row.id, role: row.role, jobId: row.jobId })),
+      routes: {
+        orchestrator: settings.orchestratorRoute ?? "default",
+        subagents: settings.subagentsRoute ?? "inherit"
+      },
+      usage: jobs.filter((job) => job.usage > 0).map((job) => ({ jobId: job.jobId, tokens: job.usage })),
+      ...this.state.value.lastError === void 0 ? {} : { lastError: { code: "worker", message: this.state.value.lastError } }
     };
   }
   /** Emit the periodic status event. */
   publishStatus() {
     if (this.disposed) return;
-    const snapshot = this.status();
-    this.emit({ ...snapshot, type: "status" });
+    this.emit(this.status());
   }
-  requireJob(jobId, fence) {
-    const job = this.state.job(jobId);
-    if (job === void 0) throw new ProtocolError("job/not-found", "unknown job", { jobId });
-    if (fence < job.fence) throw new ProtocolError("protocol/stale-fence", "a newer fence already owns this job", { jobId, fence, current: job.fence });
-    if (fence > job.fence) throw new ProtocolError("protocol/stale-fence", "steer/cancel must carry the current fence; re-submit to adopt a new one", { jobId, fence, current: job.fence });
+  requireJob(jobId2, fence2) {
+    const job = this.state.job(jobId2);
+    if (job === void 0) throw new ProtocolError("job/not-found", "unknown job", { jobId: jobId2 });
+    if (fence2 < job.fence) throw new ProtocolError("protocol/stale-fence", "a newer fence already owns this job", { jobId: jobId2, fence: fence2, current: job.fence });
+    if (fence2 > job.fence) throw new ProtocolError("protocol/stale-fence", "steer/cancel must carry the current fence; re-submit to adopt a new one", { jobId: jobId2, fence: fence2, current: job.fence });
     return job;
   }
   safeStart(job) {
@@ -472,43 +540,46 @@ var WorkerCore = class {
     void this.executor.start(job).catch((error) => {
       const message = error instanceof Error ? error.message : String(error);
       this.state.setLastError(message);
-      this.finish(job.jobId, "failed", `The orchestrator could not start the job: ${message}`);
+      this.finish(job.jobId, "failed", `The orchestrator could not start the job: ${message}`, void 0, true, "unknown");
     });
   }
-  started(jobId, sessionId) {
-    const job = this.state.job(jobId);
+  started(jobId2, sessionId) {
+    const job = this.state.job(jobId2);
     if (job === void 0 || TERMINAL.has(job.state)) return;
     job.state = "running";
     job.startedAt = this.now();
     job.sessionId = sessionId;
     this.state.putJob(job);
-    this.emit({ type: "job.accepted", jobId, fence: job.fence, sessionId });
+    this.emit({ type: "job.accepted", jobId: jobId2, fence: job.fence, sessionId });
     void this.state.save();
   }
-  finish(jobId, status, summary, details, emit = true) {
-    const job = this.state.job(jobId);
+  finish(jobId2, status, summary, details, emit = true, effects) {
+    const job = this.state.job(jobId2);
     if (job === void 0) return;
     if (TERMINAL.has(job.state) && job.state !== "interrupted") return;
     job.state = status;
     this.state.putJob(job);
-    this.closeAsks(jobId, status === "cancelled" ? "cancelled" : "expired", status === "cancelled" ? "cancel" : "timeout");
+    this.closeAsks(jobId2, status === "cancelled" ? "cancelled" : "expired", status === "cancelled" ? "cancel" : "expired");
     if (emit) {
+      const mayHaveWritten = (this.toolCalls.get(jobId2) ?? 0) > 0 || this.grantedApprovals.has(jobId2);
+      const declared = effects ?? (status === "done" ? mayHaveWritten ? "unknown" : "none" : "unknown");
       this.emit({
         type: "job.result",
-        jobId,
+        jobId: jobId2,
         fence: job.fence,
         status,
         summary,
-        ...details === void 0 ? {} : { details },
+        ...details === void 0 ? {} : { details: details.length > 65536 ? details.slice(0, 65533) + "\u2026" : details },
         usage: { tokens: job.usage },
-        stopReason: status
+        stopReason: status,
+        effects: declared
       });
     }
     void this.state.save();
   }
-  addUsage(jobId, tokens) {
+  addUsage(jobId2, tokens) {
     if (!Number.isFinite(tokens) || tokens <= 0) return;
-    const job = this.state.job(jobId);
+    const job = this.state.job(jobId2);
     if (job === void 0) return;
     job.usage += Math.floor(tokens);
     this.state.putJob(job);
@@ -535,10 +606,10 @@ var WorkerCore = class {
     };
   }
   /** Record one tool call; a tool-call ceiling is a budget terminal. */
-  noteToolCall(jobId) {
-    const count = (this.toolCalls.get(jobId) ?? 0) + 1;
-    this.toolCalls.set(jobId, count);
-    const job = this.state.job(jobId);
+  noteToolCall(jobId2) {
+    const count = (this.toolCalls.get(jobId2) ?? 0) + 1;
+    this.toolCalls.set(jobId2, count);
+    const job = this.state.job(jobId2);
     if (job === void 0) return;
     const limits2 = this.effectiveLimits(job);
     if (limits2.toolCalls > 0 && count > limits2.toolCalls) this.budget(job, `tool call limit ${String(limits2.toolCalls)} reached`);
@@ -574,50 +645,54 @@ var WorkerCore = class {
       status: "budget",
       summary: `Stopped at the job budget: ${reason}.`,
       usage: { tokens: job.usage },
-      stopReason: reason
+      stopReason: reason,
+      effects: "unknown"
     });
     void this.state.save();
   }
-  openAskWithId(jobId, kind, text2, options, tool, effect) {
-    const askId = `ask-${randomUUID()}`;
-    const job = this.state.job(jobId);
-    if (job === void 0 || TERMINAL.has(job.state)) return { askId, answer: Promise.resolve(void 0) };
+  openAskWithId(jobId2, kind, text2, options, tool, effect) {
+    const askId2 = `ask_${randomUUID().replaceAll("-", "")}`;
+    const job = this.state.job(jobId2);
+    if (job === void 0 || TERMINAL.has(job.state)) return { askId: askId2, answer: Promise.resolve(void 0) };
     const openedAt = this.now();
     const expiresAt = openedAt + this.options.settings().askTimeoutMs;
+    const effectClass = effect !== void 0 && EFFECT_CLASSES.has(effect) ? effect : void 0;
     const answer2 = new Promise((resolve) => {
-      const ask = { askId, jobId, fence: job.fence, kind, openedAt, expiresAt, resolve, timer: void 0 };
+      const ask = { askId: askId2, jobId: jobId2, fence: job.fence, kind, openedAt, expiresAt, resolve, timer: void 0 };
       ask.timer = setTimeout(() => {
         this.settle(ask, void 0, "timeout");
       }, Math.max(1, this.options.settings().askTimeoutMs));
       ask.timer.unref?.();
-      this.asks.set(askId, ask);
+      this.asks.set(askId2, ask);
       this.emit({
         type: "ask.open",
-        askId,
-        jobId,
+        askId: askId2,
+        jobId: jobId2,
         fence: job.fence,
         kind,
         text: text2,
-        ...options === void 0 ? {} : { options },
-        ...tool === void 0 ? {} : { tool },
-        ...effect === void 0 ? {} : { effect },
-        expiresAt
+        options: options ?? [],
+        ...tool === void 0 ? {} : { tool: tool.slice(0, 96) },
+        ...effectClass === void 0 ? {} : { effect: effectClass },
+        expiresAt: new Date(expiresAt).toISOString()
       });
     });
-    return { askId, answer: answer2 };
+    return { askId: askId2, answer: answer2 };
   }
   settle(ask, value, by) {
     if (this.asks.get(ask.askId) !== ask) return;
     this.asks.delete(ask.askId);
     if (ask.timer !== void 0) clearTimeout(ask.timer);
-    const outcome = value === void 0 ? ask.kind === "approval" ? "deny" : "timeout" : typeof value === "string" ? value : "answered";
-    this.emit({ type: "ask.closed", askId: ask.askId, jobId: ask.jobId, fence: ask.fence, outcome, by });
+    const outcome = value === void 0 ? by === "cancel" ? "cancelled" : by === "expired" ? "expired" : "timeout" : "answered";
+    const closer = value === void 0 ? "plugin" : by === "local" ? "local" : by === "operator" ? "operator" : by === "fast-agent" ? "fast-agent" : "plugin";
+    this.emit({ type: "ask.closed", askId: ask.askId, jobId: ask.jobId, fence: ask.fence, outcome, by: closer });
     ask.resolve(value);
   }
   /** Settle a local Web/TUI answer; the first answer always wins. */
-  localAnswer(askId, value) {
-    const ask = this.asks.get(askId);
+  localAnswer(askId2, value) {
+    const ask = this.asks.get(askId2);
     if (ask === void 0) return false;
+    if (ask.kind === "approval" && value === "allow-once") this.grantedApprovals.add(ask.jobId);
     this.settle(ask, value, "local");
     return true;
   }
@@ -625,32 +700,37 @@ var WorkerCore = class {
    * Close one open hub ask because the decider seam settled it locally (the
    * Web/TUI chain won the race). Emits the protocol `ask.closed` event and
    * resolves the waiter with no hub answer.
-   * @param askId - plugin ask id.
-   * @param outcome - normalized local outcome for the hub.
-   * @returns whether an ask was open.
    */
-  closeFromLocal(askId, outcome) {
-    const ask = this.asks.get(askId);
+  closeFromLocal(askId2, _outcome) {
+    const ask = this.asks.get(askId2);
     if (ask === void 0) return false;
-    this.asks.delete(askId);
+    this.asks.delete(askId2);
     if (ask.timer !== void 0) clearTimeout(ask.timer);
-    this.emit({ type: "ask.closed", askId, jobId: ask.jobId, fence: ask.fence, outcome, by: "local" });
+    this.emit({ type: "ask.closed", askId: askId2, jobId: ask.jobId, fence: ask.fence, outcome: "answered", by: "local" });
     ask.resolve(void 0);
     return true;
   }
-  closeAsks(jobId, outcome, by) {
+  closeAsks(jobId2, outcome, by) {
     for (const ask of [...this.asks.values()]) {
-      if (ask.jobId !== jobId) continue;
-      this.asks.delete(ask.askId);
-      if (ask.timer !== void 0) clearTimeout(ask.timer);
-      this.emit({ type: "ask.closed", askId: ask.askId, jobId, fence: ask.fence, outcome, by });
-      ask.resolve(void 0);
+      if (ask.jobId !== jobId2) continue;
+      this.settle(ask, void 0, by === "cancel" ? "cancel" : by === "expired" ? "expired" : "timeout");
     }
+    void outcome;
   }
-  /** Emit one event: assign seq, retain, broadcast and persist. */
+  /** Emit one event: assign seq (except status), retain, broadcast and persist. */
   emit(input) {
+    if (input.type === "status") {
+      for (const listener of this.subscribers) {
+        try {
+          listener(input);
+        } catch {
+          this.subscribers.delete(listener);
+        }
+      }
+      return input;
+    }
     const seq = this.state.nextSeq();
-    const event = { ...input, protocolVersion: "1", seq, occurredAt: input.occurredAt ?? this.now() };
+    const event = { ...input, seq };
     this.retained.push({ seq, event });
     while (this.retained.length > MAX_RETAINED_EVENTS) this.retained.shift();
     for (const listener of this.subscribers) {
@@ -672,9 +752,7 @@ function jobSummary(job) {
   return {
     jobId: job.jobId,
     fence: job.fence,
-    state: job.state,
-    usage: job.usage,
-    ...job.startedAt === void 0 ? {} : { startedAt: job.startedAt }
+    ...job.goal.length > 0 ? { goal: job.goal.length > 200 ? `${job.goal.slice(0, 200)}` : job.goal } : {}
   };
 }
 function requestHash(value) {
@@ -710,9 +788,8 @@ function makeJarvisDecider(options) {
           job.jobId,
           "approval",
           ask.reason ?? `Allow ${ask.toolName}?`,
-          [{ id: "allow-once", label: "Allow once" }, { id: "deny", label: "Deny" }],
-          ask.toolName,
-          ask.reason
+          [{ label: "Allow once" }, { label: "Deny" }],
+          ask.toolName
         );
         opened.set(ask.askId, pending2.askId);
         const answer3 = await pending2.answer;
@@ -722,28 +799,28 @@ function makeJarvisDecider(options) {
       }
       const text2 = ask.questions.map((question) => question.detail === void 0 ? question.question : `${question.question}
 ${question.detail}`).join("\n\n");
-      const choices = ask.questions.flatMap((question) => (question.options ?? []).map((option) => ({ id: `${question.id}:${option.label}`, label: option.label })));
+      const choices = ask.questions.flatMap((question) => (question.options ?? []).map((option) => ({ label: option.label })));
       const pending = core.hooks.ask(job.jobId, "question", text2, choices.length === 0 ? void 0 : choices);
       opened.set(ask.askId, pending.askId);
       const answer2 = await pending.answer;
       opened.delete(ask.askId);
       if (answer2 === void 0 || typeof answer2 === "string") return void 0;
-      return {
-        kind: "question",
-        answers: answer2.answers.map((item) => ({
-          id: item.id,
-          selected: [...item.selected],
-          ...item.custom === void 0 ? {} : { custom: item.custom }
-        }))
-      };
+      const selections = answer2.selections ?? [];
+      const firstId = ask.questions[0]?.id ?? "reply";
+      const answers = selections.length > 0 ? selections.map((item, index) => {
+        const id = ask.questions.some((question) => question.id === item.id) ? item.id : ask.questions[index]?.id ?? item.id;
+        return { id, selected: [...item.selected], ...item.custom === void 0 ? {} : { custom: item.custom } };
+      }) : answer2.reply === void 0 ? [] : [{ id: firstId, selected: [], custom: answer2.reply }];
+      if (answers.length === 0) return void 0;
+      return { kind: "question", answers };
     },
     onClosed(closed) {
       if (closed.by === "decider") return;
-      const askId = opened.get(closed.askId);
-      if (askId === void 0) return;
+      const askId2 = opened.get(closed.askId);
+      if (askId2 === void 0) return;
       opened.delete(closed.askId);
       const outcome = closed.kind === "approval" ? closed.outcome === "allow-once" ? "allow-once" : "deny" : "answered";
-      core.closeFromLocal(askId, outcome);
+      core.closeFromLocal(askId2, outcome);
     }
   };
 }
@@ -770,7 +847,12 @@ function loadWs() {
 var { WebSocket, WebSocketServer } = loadWs();
 var MAX_BODY = 512 * 1024;
 var MAX_STREAM_BUFFER = 2 * 1024 * 1024;
-var HEARTBEAT_MS = 3e4;
+var REQUEST_PATHS = /* @__PURE__ */ new Set(["/v1/protocol/request", "/v1/rpc"]);
+var STREAM_PATHS = /* @__PURE__ */ new Set(["/v1/protocol/stream", "/v1/events"]);
+var HEALTH_PATHS = /* @__PURE__ */ new Set(["/v1/protocol/health", "/health"]);
+function isRecord2(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 function loopbackHost(req) {
   const host = req.headers.host ?? "";
   return /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/u.test(host);
@@ -795,6 +877,7 @@ var ProtocolEndpoint = class {
   constructor(options) {
     this.options = options;
   }
+  options;
   server;
   wss;
   socket;
@@ -853,7 +936,20 @@ var ProtocolEndpoint = class {
     return expected !== void 0 && expected.length > 0 && sameToken(token, expected);
   }
   async http(req, res) {
-    if (req.method !== "POST" || req.url !== "/v1/rpc") {
+    const path = (req.url ?? "").split("?")[0] ?? "";
+    if (HEALTH_PATHS.has(path)) {
+      if (req.method !== "GET") {
+        respond(res, 405, { ok: false, error: { code: "http/method", message: "GET required" } });
+        return;
+      }
+      if (!await this.authorized(req)) {
+        respond(res, 401, { ok: false, error: { code: "auth/refused", message: "missing or invalid bearer" } });
+        return;
+      }
+      respond(res, 200, { ok: true, protocolVersion: "1" });
+      return;
+    }
+    if (!REQUEST_PATHS.has(path) || req.method !== "POST") {
       respond(res, 404, { ok: false, error: { code: "http/not-found", message: "unknown endpoint" } });
       return;
     }
@@ -887,19 +983,31 @@ var ProtocolEndpoint = class {
     try {
       const request = parseRequest(decoded);
       const result = await this.options.core.handle(request);
-      respond(res, 200, { ok: true, result });
+      respond(res, 200, result);
     } catch (error) {
       if (error instanceof ProtocolError) {
-        respond(res, 200, { ok: false, error: { code: error.code, message: error.message, ...error.details === void 0 ? {} : { details: error.details } } });
+        const requestId3 = isRecord2(decoded) && typeof decoded.requestId === "string" ? decoded.requestId : void 0;
+        if (requestId3 === void 0) {
+          respond(res, 400, { ok: false, error: { code: error.code, message: error.message } });
+          return;
+        }
+        const ack = { type: "ack", requestId: requestId3, status: "rejected", reason: bounded(error.message) };
+        respond(res, 200, ack);
         return;
       }
       const message = error instanceof Error ? error.message : String(error);
       this.options.log?.(`[enpoi-jarvis] protocol request failed: ${message}`);
-      respond(res, 200, { ok: false, error: { code: "worker/internal", message } });
+      const requestId2 = isRecord2(decoded) && typeof decoded.requestId === "string" ? decoded.requestId : void 0;
+      if (requestId2 === void 0) {
+        respond(res, 500, { ok: false, error: { code: "worker/internal", message } });
+        return;
+      }
+      respond(res, 200, { type: "ack", requestId: requestId2, status: "rejected", reason: bounded(message) });
     }
   }
   async upgrade(req, socket, head) {
-    if (req.method !== "GET" || req.url !== "/v1/events" || !await this.authorized(req)) {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (req.method !== "GET" || !STREAM_PATHS.has(url.pathname) || !await this.authorized(req)) {
       socket.write("HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
       socket.destroy();
       return;
@@ -914,17 +1022,16 @@ var ProtocolEndpoint = class {
       socket.destroy();
       return;
     }
+    const cursor = Math.max(0, Number(url.searchParams.get("cursor") ?? this.options.core.acknowledged) || 0);
     wss.handleUpgrade(req, socket, head, (ws) => {
-      this.connected(ws);
+      this.connected(ws, cursor);
     });
   }
-  connected(ws) {
+  connected(ws, cursor) {
     this.socket = ws;
-    let opened = false;
-    let cursor = this.options.core.acknowledged;
-    const send = (frame) => {
+    const send = (event) => {
       if (ws.readyState !== WebSocket.OPEN) return false;
-      const text2 = JSON.stringify(frame);
+      const text2 = JSON.stringify(event);
       if (Buffer.byteLength(text2) + ws.bufferedAmount > MAX_STREAM_BUFFER) {
         ws.terminate();
         return false;
@@ -932,16 +1039,10 @@ var ProtocolEndpoint = class {
       ws.send(text2);
       return true;
     };
-    const ready = () => {
-      if (opened) return;
-      opened = true;
-      cursor = Math.max(0, cursor);
-      send({ type: "stream.ready", protocolVersion: "1", pluginVersion: this.options.core.status().pluginVersion, cursor: this.options.core.seq });
-      for (const event of this.options.core.replay(cursor)) send({ type: "stream.event", protocolVersion: "1", event });
-      this.unsubscribe = this.options.core.subscribe((event) => {
-        send({ type: "stream.event", protocolVersion: "1", event });
-      });
-    };
+    for (const event of this.options.core.replay(cursor)) send(event);
+    this.unsubscribe = this.options.core.subscribe((event) => {
+      send(event);
+    });
     ws.on("error", () => {
       ws.terminate();
     });
@@ -959,36 +1060,23 @@ var ProtocolEndpoint = class {
       }
       try {
         const parsed = parseClientFrame(frame);
-        if (parsed.type === "stream.hello") {
-          cursor = parsed.cursor ?? this.options.core.status().seq;
-          ready();
-        } else {
-          this.options.core.acknowledge(parsed.ackSeq);
-        }
+        if (parsed.type === "stream.ack") this.options.core.acknowledge(parsed.seq);
       } catch {
         ws.terminate();
       }
     });
-    const heartbeat = setInterval(() => {
-      send({ type: "stream.heartbeat", protocolVersion: "1", sentAt: Date.now() });
-    }, HEARTBEAT_MS);
-    heartbeat.unref?.();
     ws.once("close", () => {
-      clearInterval(heartbeat);
       if (this.socket !== ws) return;
       this.socket = void 0;
       this.unsubscribe?.();
       this.unsubscribe = void 0;
     });
-    const greeting = setTimeout(() => {
-      if (!opened) {
-        cursor = this.options.core.acknowledged;
-        ready();
-      }
-    }, 100);
-    greeting.unref?.();
   }
 };
+function bounded(reason) {
+  const clean = reason.replaceAll("\n", " ").replaceAll("\r", " ").trim();
+  return clean.length > 400 ? clean.slice(0, 400) : clean.length === 0 ? "rejected" : clean;
+}
 
 // src/memory.ts
 import { createHash, randomUUID as randomUUID2 } from "node:crypto";
@@ -996,8 +1084,8 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 var HUB_TRUST = "jarvis-hub";
-function factContentHash(fact, category) {
-  return createHash("sha256").update(`${fact}::${normalizeCategory(category)}`).digest("hex");
+function factContentHash(fact2, category) {
+  return createHash("sha256").update(`${fact2}::${normalizeCategory(category)}`).digest("hex");
 }
 var SCHEMA = `
 CREATE TABLE IF NOT EXISTS facts (
@@ -1067,20 +1155,21 @@ var JarvisMemory = class {
    * @returns the durable fact.
    */
   add(input) {
-    const fact = input.fact.trim();
-    if (fact.length === 0 || fact.length > 400) throw new Error("fact must be 1\u2013400 characters");
+    const fact2 = input.fact.trim();
+    if (fact2.length === 0 || fact2.length > 2e3) throw new Error("fact must be 1\u20132000 characters");
+    const tags = [input.tags ?? "", ...input.subject === void 0 ? [] : [`subject=${input.subject}`], ...input.source === void 0 ? [] : [`source=${input.source}`]].filter((tag) => tag.length > 0).join(",").slice(0, 256);
     const category = normalizeCategory(input.category);
     const existing = this.handle.prepare(
       `SELECT id FROM facts WHERE fact = ? AND category = ? AND state != 'rescinded' LIMIT 1`
-    ).get(fact, category);
+    ).get(fact2, category);
     if (existing !== void 0) return { factId: existing.id, duplicate: true };
-    const base = `fact-${factContentHash(fact, category).slice(0, 12)}`;
+    const base = `fact-${factContentHash(fact2, category).slice(0, 12)}`;
     const id = this.row(base) === void 0 ? base : `${base}-${randomUUID2().slice(0, 8)}`;
     const now = Date.now();
     this.handle.prepare(
       `INSERT INTO facts (id, fact, category, tags, state, trust, origin, created_at, committed_at)
        VALUES (?, ?, ?, ?, 'committed', ?, 'jarvis-hub', ?, ?)`
-    ).run(id, fact, category, input.tags ?? "", HUB_TRUST, now, now);
+    ).run(id, fact2, category, tags, HUB_TRUST, now, now);
     return { factId: id, duplicate: false };
   }
   /**
@@ -1279,6 +1368,8 @@ var SessionExecutor = class {
     this.ctx = ctx;
     this.options = options;
   }
+  ctx;
+  options;
   hooks;
   orchestratorId;
   currentJob;
@@ -1289,6 +1380,7 @@ var SessionExecutor = class {
   /** The prompt requestId used to locate a still-queued job in the inbox. */
   requestIdByJob = /* @__PURE__ */ new Map();
   activeSubagents = 0;
+  subagentInfo = /* @__PURE__ */ new Map();
   turn = 0;
   /** Attach the core hooks after both objects exist. */
   bind(hooks) {
@@ -1310,6 +1402,7 @@ var SessionExecutor = class {
       if (info.parentSessionId !== this.orchestratorId || this.currentJob === void 0) return;
       this.activeSubagents += 1;
       this.jobBySession.set(info.id, this.currentJob);
+      this.subagentInfo.set(info.id, { id: info.id, role: info.role ?? info.label ?? "sub-agent", jobId: this.currentJob.jobId });
       if (this.hooks !== void 0) {
         this.hooks.event({
           type: "job.progress",
@@ -1332,6 +1425,7 @@ var SessionExecutor = class {
       if (info.parentSessionId !== this.orchestratorId) return;
       this.activeSubagents = Math.max(0, this.activeSubagents - 1);
       this.jobBySession.delete(info.id);
+      this.subagentInfo.delete(info.id);
     });
     if (subagentEnd !== void 0) this.disposers.push(subagentEnd);
     if (this.options.forwardAsks !== false) {
@@ -1346,15 +1440,17 @@ var SessionExecutor = class {
     if (state === void 0 || state.state === "cancelled" || state.state === "done" || state.state === "failed" || state.state === "budget" || state.state === "interrupted") return;
     const sessionId = await this.ensureOrchestrator();
     await this.applyRoute(sessionId, job);
+    const brief = contextText(job.context);
     const text2 = [
       `[JARVIS-JOB ${job.jobId} ${String(job.fence)}]`,
-      ...job.context === void 0 || job.context.length === 0 ? [] : [`Hub context: ${job.context}`],
+      ...brief.length === 0 ? [] : [`Hub context:
+${brief}`],
       job.goal
     ].join("\n");
-    const requestId = `jarvis-${job.jobId}-${String(job.fence)}-${randomUUID3()}`;
-    this.requestIdByJob.set(job.jobId, requestId);
+    const requestId2 = `jarvis-${job.jobId}-${String(job.fence)}-${randomUUID3()}`;
+    this.requestIdByJob.set(job.jobId, requestId2);
     await this.controller.prompt({
-      requestId,
+      requestId: requestId2,
       sessionId,
       mode: "queue",
       content: [{ type: "text", text: text2 }]
@@ -1383,8 +1479,8 @@ var SessionExecutor = class {
     }
   }
   /** Whether the harness budget already tripped for this job. */
-  budgetExceeded(jobId) {
-    return this.budgets.get(jobId)?.read().terminal === "budget";
+  budgetExceeded(jobId2) {
+    return this.budgets.get(jobId2)?.read().terminal === "budget";
   }
   async steer(job, text2) {
     const sessionId = await this.ensureOrchestrator();
@@ -1404,8 +1500,8 @@ var SessionExecutor = class {
     if (sessionId === void 0) return;
     const running = job.state === "running" || job.state === "waiting" || this.currentJob?.jobId === job.jobId;
     if (!running) {
-      const requestId = this.requestIdByJob.get(job.jobId);
-      if (requestId !== void 0 && await this.removeQueued(sessionId, requestId)) {
+      const requestId2 = this.requestIdByJob.get(job.jobId);
+      if (requestId2 !== void 0 && await this.removeQueued(sessionId, requestId2)) {
         this.requestIdByJob.delete(job.jobId);
         this.options.log?.(`[enpoi-jarvis] removed queued job ${job.jobId} (${reason})`);
         return;
@@ -1419,14 +1515,14 @@ var SessionExecutor = class {
     }
   }
   /** Find and remove one still-queued prompt by its requestId. */
-  async removeQueued(sessionId, requestId) {
+  async removeQueued(sessionId, requestId2) {
     const updateQueue = this.controller.updateQueue;
     if (updateQueue === void 0) return false;
     const agents = this.ctx.get("agents");
     const inbox = agents?.get?.(sessionId)?.inbox;
     if (inbox === void 0) return false;
     for (const message of [...inbox.nextTurn, ...inbox.nextStep]) {
-      if (message.source?.rpcId !== requestId) continue;
+      if (message.source?.rpcId !== requestId2) continue;
       try {
         await updateQueue.call(this.controller, { sessionId, itemId: message.id, action: { kind: "remove" } });
         return true;
@@ -1449,7 +1545,8 @@ var SessionExecutor = class {
   }
   status() {
     const sessionId = this.orchestratorId;
-    if (sessionId === void 0) return { sessionId: null, state: "missing", activeSubagents: this.activeSubagents };
+    const subagents = [...this.subagentInfo.values()];
+    if (sessionId === void 0) return { sessionId: null, state: "missing", activeSubagents: this.activeSubagents, subagents };
     let state = this.currentJob === void 0 ? "idle" : "running";
     try {
       const execution = this.controller.executionState?.({ sessionId });
@@ -1462,7 +1559,7 @@ var SessionExecutor = class {
       }
     } catch {
     }
-    return { sessionId, state, activeSubagents: this.activeSubagents };
+    return { sessionId, state, activeSubagents: this.activeSubagents, subagents };
   }
   async dispose() {
     for (const budget of this.budgets.values()) budget.dispose();
@@ -1538,10 +1635,10 @@ var SessionExecutor = class {
         const text2 = textOf(event.data.content);
         const match = JOB_MARKER.exec(text2);
         if (match === null) return;
-        const jobId = match[1] ?? "";
-        const fence = Number(match[2]);
-        const job2 = this.options.stateOf(jobId);
-        if (job2 === void 0 || job2.fence !== fence) return;
+        const jobId2 = match[1] ?? "";
+        const fence2 = Number(match[2]);
+        const job2 = this.options.stateOf(jobId2);
+        if (job2 === void 0 || job2.fence !== fence2) return;
         if (job2.state === "cancelled" || job2.state === "done" || job2.state === "failed" || job2.state === "budget" || job2.state === "interrupted") {
           try {
             this.controller.cancel({ sessionId, intent: "stop-all" });
@@ -1551,10 +1648,10 @@ var SessionExecutor = class {
         }
         this.currentJob = job2;
         this.jobBySession.set(sessionId, job2);
-        this.textByJob.set(jobId, "");
+        this.textByJob.set(jobId2, "");
         this.attachBudget(job2);
-        hooks.started(jobId, sessionId);
-        hooks.event({ type: "job.progress", jobId, fence: job2.fence, text: "Working on the job." });
+        hooks.started(jobId2, sessionId);
+        hooks.event({ type: "job.progress", jobId: jobId2, fence: job2.fence, text: "Working on the job." });
         return;
       }
     }
@@ -1599,8 +1696,8 @@ var SessionExecutor = class {
         return;
     }
   }
-  noteToolCall(jobId) {
-    this.hooks?.toolCall(jobId);
+  noteToolCall(jobId2) {
+    this.hooks?.toolCall(jobId2);
   }
   async onApproval(request, next) {
     const sessionId = request.agent?.session.id ?? request.origin?.sessionId;
@@ -1611,9 +1708,8 @@ var SessionExecutor = class {
       job.jobId,
       "approval",
       request.reason ?? `Allow ${request.toolName}?`,
-      [{ id: "allow-once", label: "Allow once" }, { id: "deny", label: "Deny" }],
-      request.toolName,
-      request.reason
+      [{ label: "Allow once" }, { label: "Deny" }],
+      request.toolName
     );
     const local = next().then((value) => ({ value, by: "local" }), () => void 0);
     const hub = pending.answer.then((value) => ({ value, by: "hub" }));
@@ -1636,25 +1732,64 @@ var SessionExecutor = class {
     if (job === void 0 || hooks === void 0) return next();
     const text2 = request.questions.map((question) => question.detail === void 0 ? question.question : `${question.question}
 ${question.detail}`).join("\n\n");
-    const options = request.questions.flatMap((question) => (question.options ?? []).map((option) => ({ id: `${question.id}:${option.label}`, label: option.label })));
+    const options = request.questions.flatMap((question) => (question.options ?? []).map((option) => ({ label: option.label })));
     const pending = hooks.ask(job.jobId, "question", text2, options.length === 0 ? void 0 : options);
     const local = next().then((value) => ({ value, by: "local" }), () => void 0);
     const hub = pending.answer.then((value) => ({ value, by: "hub" }));
     const first = await Promise.race([local, hub]);
     if (first !== void 0 && first.by === "local" && first.value !== void 0 && first.value.answers.length > 0) {
-      this.localAnswer(pending.askId, first.value);
+      this.localAnswer(pending.askId, {
+        selections: first.value.answers.map((item) => ({
+          id: item.id,
+          selected: [...item.selected],
+          ...item.custom === void 0 ? {} : { custom: item.custom }
+        }))
+      });
       return first.value;
     }
     const answer2 = await pending.answer;
     if (answer2 !== void 0 && typeof answer2 !== "string") {
-      return { answers: answer2.answers.map((item) => ({ id: item.id, selected: [...item.selected], ...item.custom === void 0 ? {} : { custom: item.custom } })) };
+      return { answers: mapHubQuestionAnswer(request.questions, answer2) };
     }
     return { answers: [] };
   }
-  localAnswer(askId, value) {
-    this.hooks?.localAnswer(askId, value);
+  localAnswer(askId2, value) {
+    this.hooks?.localAnswer(askId2, value);
   }
 };
+function contextText(context2) {
+  if (context2 === void 0) return "";
+  const lines = [];
+  if (context2.conversationTail.length > 0) lines.push(`Conversation tail:
+- ${context2.conversationTail.join("\n- ")}`);
+  if (context2.operatorFacts !== void 0 && context2.operatorFacts.length > 0) lines.push(`Operator facts:
+- ${context2.operatorFacts.join("\n- ")}`);
+  if (context2.devices !== void 0 && context2.devices.length > 0) lines.push(`Devices:
+- ${context2.devices.join("\n- ")}`);
+  if (context2.rules !== void 0 && context2.rules.length > 0) lines.push(`Rules:
+- ${context2.rules.join("\n- ")}`);
+  if (context2.knowledge !== void 0 && context2.knowledge.length > 0) lines.push(`Knowledge:
+${context2.knowledge}`);
+  return lines.join("\n");
+}
+function mapHubQuestionAnswer(questions, answer2) {
+  const selections = answer2.selections ?? [];
+  const out = [];
+  for (const [index, question] of questions.entries()) {
+    const labels = new Set((question.options ?? []).map((option) => option.label));
+    const match = selections.find((selection) => selection.id === question.id) ?? selections.find((selection) => selection.selected.some((label) => labels.has(label))) ?? selections[index];
+    if (match !== void 0) {
+      out.push({ id: question.id, selected: [...match.selected], ...match.custom === void 0 ? {} : { custom: match.custom } });
+      continue;
+    }
+    if (index === 0 && answer2.reply !== void 0) {
+      out.push({ id: question.id, selected: [], custom: answer2.reply });
+      continue;
+    }
+    out.push({ id: question.id, selected: [] });
+  }
+  return out;
+}
 function summarize(text2, status) {
   const trimmed = text2.trim();
   if (trimmed.length === 0) return status === "done" ? "Job finished." : `Job ended: ${status}.`;
@@ -1680,6 +1815,8 @@ var StateStore = class {
     this.now = now;
     this.state = this.load();
   }
+  file;
+  now;
   state;
   writing = Promise.resolve();
   load() {
@@ -1727,8 +1864,8 @@ var StateStore = class {
     this.state.jobs[job.jobId] = job;
   }
   /** Read one job record. */
-  job(jobId) {
-    return this.state.jobs[jobId];
+  job(jobId2) {
+    return this.state.jobs[jobId2];
   }
   /** Every job record in insertion order. */
   jobs() {
@@ -1744,21 +1881,21 @@ var StateStore = class {
     }
   }
   /** Remember one request's response, pruning expired and overflow rows. */
-  rememberRequest(requestId, hash, response) {
+  rememberRequest(requestId2, hash, response) {
     const cutoff = this.now() - REQUEST_TTL_MS;
     for (const [id, row] of Object.entries(this.state.requests)) {
       if (row.at < cutoff) delete this.state.requests[id];
     }
     const ids = Object.keys(this.state.requests);
-    if (!(requestId in this.state.requests) && ids.length >= MAX_REQUESTS) {
+    if (!(requestId2 in this.state.requests) && ids.length >= MAX_REQUESTS) {
       ids.sort((a, b) => (this.state.requests[a]?.at ?? 0) - (this.state.requests[b]?.at ?? 0));
       for (const id of ids.slice(0, ids.length - MAX_REQUESTS + 1)) delete this.state.requests[id];
     }
-    this.state.requests[requestId] = { hash, at: this.now(), response };
+    this.state.requests[requestId2] = { hash, at: this.now(), response };
   }
   /** Read a previous response for replay. */
-  remembered(requestId) {
-    return this.state.requests[requestId];
+  remembered(requestId2) {
+    return this.state.requests[requestId2];
   }
   /** Record the last plugin error for status. */
   setLastError(message) {
@@ -1779,7 +1916,7 @@ var Config = Schema.object({
   hub: Schema.object({
     url: Schema.string().default("http://127.0.0.1:7700").description("Jarvis hub base URL (loopback only)."),
     credential: Schema.string().default("").description("Credential reference holding the hub bearer. Never the token itself."),
-    mcpUrl: Schema.string().default("").description("Hub MCP endpoint; empty derives <hub.url>/mcp.")
+    mcpUrl: Schema.string().default("http://127.0.0.1:7700/v1/worker-tools").description("Hub MCP endpoint (canonical /v1/worker-tools); empty derives <hub.url>/v1/worker-tools.")
   }).description("Jarvis hub connection."),
   listen: Schema.object({
     port: Schema.natural().min(0).max(65535).default(3291).description("Loopback protocol port.")
@@ -1827,7 +1964,7 @@ function dshHome() {
   return process.env.DSH_HOME ?? join2(homedir(), ".dsh");
 }
 function presetPlugins(config) {
-  const hubUrl = config.hub.mcpUrl.trim() !== "" ? config.hub.mcpUrl.trim() : `${config.hub.url.replace(/\/+$/u, "")}/mcp`;
+  const hubUrl = config.hub.mcpUrl.trim() !== "" ? config.hub.mcpUrl.trim() : `${config.hub.url.replace(/\/+$/u, "")}/v1/worker-tools`;
   return [
     { id: "persona", name: "@deepseek-ai/dsh-persona", config: { prefix: config.prompt } },
     { id: "agent-instructions", name: "@deepseek-ai/dsh-agent-instructions", config: { maxBytes: 65536 } },
@@ -1884,7 +2021,10 @@ function presetPlugins(config) {
         serverName: "browser",
         url: config.browser.url,
         headers: {},
-        lazyConnect: true,
+        // The browser gateway exposes its tool list dynamically; lazyConnect
+        // requires a static tool roster (mcp-client rejects an empty one), so
+        // connect at session mount and tolerate an absent gateway.
+        lazyConnect: false,
         failOnStartupError: false,
         includeInstructions: false,
         toolCallTimeoutMs: 3e4,
@@ -1939,7 +2079,7 @@ async function apply(ctx, config) {
     cwd: workdir,
     presetId: PRESET_ID,
     route: () => settings().orchestratorRoute,
-    stateOf: (jobId) => state.job(jobId),
+    stateOf: (jobId2) => state.job(jobId2),
     limitsFor: (job) => effectiveLimits(job, settings()),
     forwardAsks: !useDecider,
     allowedRoutes: config.allowedRoutes,
@@ -1956,6 +2096,58 @@ async function apply(ctx, config) {
     settings
   });
   executor.bind(core.hooks);
+  const pluginHealth = { preset: { ok: true } };
+  let resolvePresetReady = () => {
+  };
+  const presetReady = new Promise((resolve) => {
+    resolvePresetReady = resolve;
+  });
+  let disposePreset;
+  const presetDefinition = {
+    id: PRESET_ID,
+    name: "Jarvis",
+    description: "The operator\u2019s personal assistant: hub tools, browser, errands and organization.",
+    order: 90,
+    plugins: presetPlugins(config)
+  };
+  const registerPreset = async (presets) => {
+    try {
+      if (presets?.register === void 0) throw new Error("agentPresets registry is unavailable");
+      disposePreset = await presets.register(presetDefinition);
+      pluginHealth.preset = { ok: true };
+      ctx.logger?.info(`[enpoi-jarvis] agent preset "${PRESET_ID}" registered`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      let adopted = false;
+      try {
+        adopted = (await presets?.list?.())?.some((row) => row.id === PRESET_ID) === true;
+      } catch {
+      }
+      if (adopted) {
+        pluginHealth.preset = { ok: true };
+        ctx.logger?.warn(`enpoi-jarvis: preset "${PRESET_ID}" was already registered; reusing it`);
+      } else {
+        pluginHealth.preset = { ok: false, error: message };
+        state.setLastError(`preset registration failed: ${message}`);
+        ctx.logger?.error(`enpoi-jarvis: preset registration failed: ${message}`);
+      }
+    } finally {
+      resolvePresetReady();
+    }
+  };
+  const existingPresets = ctx.get("agentPresets");
+  if (existingPresets?.register !== void 0) {
+    await registerPreset(existingPresets);
+  } else {
+    const injectService = ctx.inject.bind(ctx);
+    injectService(["agentPresets"], (child) => {
+      void registerPreset(child.get("agentPresets"));
+    });
+    await Promise.race([presetReady, new Promise((resolve) => {
+      const timer = setTimeout(resolve, 3e3);
+      timer.unref?.();
+    })]);
+  }
   await core.start();
   let disposeDecider;
   if (useDecider && core !== void 0) {
@@ -1965,19 +2157,6 @@ async function apply(ctx, config) {
       workdir,
       timeoutMs: config.asks.timeoutMs
     }));
-  }
-  const presets = ctx.get("agentPresets");
-  let disposePreset;
-  try {
-    disposePreset = await presets?.register?.({
-      id: PRESET_ID,
-      name: "Jarvis",
-      description: "The operator\u2019s personal assistant: hub tools, browser, errands and organization.",
-      order: 90,
-      plugins: presetPlugins(config)
-    });
-  } catch (error) {
-    ctx.logger?.warn(`enpoi-jarvis: preset registration failed: ${error instanceof Error ? error.message : String(error)}`);
   }
   const disposeRoles = await registerJarvisRoles(ctx);
   const hubHeaders = (sessionId) => {
@@ -2036,7 +2215,7 @@ async function apply(ctx, config) {
     id: "jarvis",
     label: "Jarvis worker",
     source: "plugin:jarvis",
-    status: () => ({ enabled: true, port: actualPort ?? null, ...core?.status() })
+    status: () => ({ enabled: true, port: actualPort ?? null, presetRegistration: pluginHealth.preset, ...core?.status() })
   });
   ctx.effect(() => () => {
     void (async () => {

@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/ask-open.schema.json",
+  "title": "ask.open v1",
+  "description": "The worker needs an answer. Every ask for a Jarvis session goes to the hub first; the local human may answer first and the first answer wins. options are the offered labels; a question with no options expects a free reply.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "ask.open"
+    },
+    "askId": {
+      "type": "string",
+      "pattern": "^ask_[0-9A-Za-z_-]{1,96}$"
+    },
+    "jobId": {
+      "type": "string",
+      "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "description": "Durable hub job id (job_ plus a Crockford base32 ULID)."
+    },
+    "fence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Attempt fence. The hub increments it on retry; the plugin rejects a stale value."
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "approval",
+        "question"
+      ]
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "options": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 300
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "tool": {
+      "type": "string",
+      "maxLength": 96
+    },
+    "effect": {
+      "type": "string",
+      "enum": [
+        "R0",
+        "R1",
+        "R2",
+        "R3"
+      ]
+    },
+    "exact": {
+      "type": "boolean",
+      "description": "True only when arguments bind the approval to the exact action."
+    },
+    "arguments": {
+      "type": "object",
+      "description": "Exact action arguments, present only with exact=true."
+    },
+    "callId": {
+      "type": "string",
+      "maxLength": 160
+    },
+    "expiresAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "type",
+    "askId",
+    "jobId",
+    "fence",
+    "kind",
+    "text",
+    "options",
+    "expiresAt"
+  ],
+  "additionalProperties": false
+}

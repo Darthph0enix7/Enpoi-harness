@@ -1,0 +1,241 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/status.schema.json",
+  "title": "status v1",
+  "description": "Status snapshot: reply to status.get and the periodic status event.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "status"
+    },
+    "pluginVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "protocolVersion": {
+      "const": "1"
+    },
+    "orchestrator": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "idle",
+            "busy",
+            "starting",
+            "stopped"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "queued": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "properties": {
+          "jobId": {
+            "type": "string",
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "description": "Durable hub job id (job_ plus a Crockford base32 ULID)."
+          },
+          "fence": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Attempt fence. The hub increments it on retry; the plugin rejects a stale value."
+          },
+          "goal": {
+            "type": "string",
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "jobId",
+          "fence"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "running": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "properties": {
+          "jobId": {
+            "type": "string",
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "description": "Durable hub job id (job_ plus a Crockford base32 ULID)."
+          },
+          "fence": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Attempt fence. The hub increments it on retry; the plugin rejects a stale value."
+          },
+          "goal": {
+            "type": "string",
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "jobId",
+          "fence"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "openAsks": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "properties": {
+          "askId": {
+            "type": "string",
+            "pattern": "^ask_[0-9A-Za-z_-]{1,96}$"
+          },
+          "jobId": {
+            "type": "string",
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "description": "Durable hub job id (job_ plus a Crockford base32 ULID)."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "approval",
+              "question"
+            ]
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "askId",
+          "jobId",
+          "kind",
+          "expiresAt"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "subagents": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "role": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "jobId": {
+            "type": "string",
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "description": "Durable hub job id (job_ plus a Crockford base32 ULID)."
+          }
+        },
+        "required": [
+          "id",
+          "role",
+          "jobId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "routes": {
+      "type": "object",
+      "properties": {
+        "orchestrator": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "subagents": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "orchestrator",
+        "subagents"
+      ],
+      "additionalProperties": false
+    },
+    "usage": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "properties": {
+          "jobId": {
+            "type": "string",
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "description": "Durable hub job id (job_ plus a Crockford base32 ULID)."
+          },
+          "tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cost": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "jobId",
+          "tokens"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "lastError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "type",
+    "pluginVersion",
+    "protocolVersion",
+    "orchestrator",
+    "queued",
+    "running",
+    "openAsks",
+    "subagents",
+    "routes",
+    "usage"
+  ],
+  "additionalProperties": false
+}

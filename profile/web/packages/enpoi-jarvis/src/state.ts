@@ -5,17 +5,17 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import type { JobLimits, JobState } from './protocol/types.ts'
+import type { JobContext, JobLimits, JobState, Priority } from './protocol/types.ts'
 
 export interface StoredJob {
   jobId: string
   fence: number
   state: JobState
   goal: string
-  context?: string
+  context?: JobContext
   limits?: JobLimits
   route?: string
-  priority?: number
+  priority?: Priority
   acceptedAt: number
   startedAt?: number
   usage: number

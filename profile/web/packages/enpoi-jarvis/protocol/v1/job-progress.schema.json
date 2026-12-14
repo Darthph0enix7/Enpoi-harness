@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/job-progress.schema.json",
+  "title": "job.progress v1",
+  "description": "One plain-sentence progress line. percent is optional and never mandatory: a worker that cannot estimate one says nothing.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "job.progress"
+    },
+    "jobId": {
+      "type": "string",
+      "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "description": "Durable hub job id (job_ plus a Crockford base32 ULID)."
+    },
+    "fence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Attempt fence. The hub increments it on retry; the plugin rejects a stale value."
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Per-stream event sequence. Resumption continues after the acknowledged value."
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "percent": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+    }
+  },
+  "required": [
+    "type",
+    "jobId",
+    "fence",
+    "seq",
+    "text"
+  ],
+  "additionalProperties": false
+}

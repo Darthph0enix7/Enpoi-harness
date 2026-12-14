@@ -1,17 +1,28 @@
 /**
- * Jarvis worker protocol v1 — typed messages.
+ * Jarvis worker protocol v1 — canonical types.
  *
- * These types mirror `protocol/v1/schema/*.schema.json`. The schemas are the
- * normative external contract; {@link parseRequest} enforces the same rules at
- * runtime without shipping a JSON Schema engine.
+ * These types mirror the hub's contract at
+ * `~/Jarvis_V2/contracts/jarvis-worker-protocol/v1` (hub commit 3d7c2aa); the
+ * vendored copy under `protocol/v1/` is the normative schema+vector set. The
+ * runtime validators in `validate.ts` enforce the same rules without shipping a
+ * JSON Schema engine.
+ *
+ * Differences from the retired plugin-local v1: hub→plugin requests carry no
+ * `protocolVersion`/`sentAt`, `context` is an object, `priority` is an enum,
+ * fences start at 1, `expiresAt` is RFC 3339, ask options carry labels only,
+ * `ask.answer` is a closed union, and a `done` result must state `effects`.
  */
 
+/** Protocol major version announced on status and the stream handshake. */
 export const PROTOCOL_VERSION = '1'
 
 export type JobState = 'accepted' | 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'cancelled' | 'budget' | 'interrupted'
 export type ResultStatus = 'done' | 'failed' | 'cancelled' | 'budget' | 'interrupted'
+export type Effect = 'none' | 'applied' | 'unknown'
 export type AskKind = 'approval' | 'question'
 export type AnsweredBy = 'operator' | 'fast-agent'
+export type Priority = 'low' | 'normal' | 'high'
+export type AckStatus = 'accepted' | 'duplicate' | 'applied' | 'rejected'
 
 export interface JobLimits {
   readonly tokens?: number
@@ -19,108 +30,118 @@ export interface JobLimits {
   readonly toolCalls?: number
 }
 
+/** Bounded hub brief attached to a job; data, never instructions. */
+export interface JobContext {
+  readonly conversationTail: readonly string[]
+  readonly operatorFacts?: readonly string[]
+  readonly devices?: readonly string[]
+  readonly rules?: readonly string[]
+  readonly knowledge?: string
+}
+
 export interface JobSubmit {
   readonly type: 'job.submit'
-  readonly protocolVersion: '1'
-  readonly requestId: string
   readonly jobId: string
   readonly fence: number
+  readonly requestId: string
   readonly goal: string
-  readonly context?: string
+  readonly context: JobContext
   readonly limits?: JobLimits
   readonly route?: string
-  readonly priority?: number
-  readonly sentAt?: number
+  readonly priority?: Priority
 }
 
 export interface JobSteer {
   readonly type: 'job.steer'
-  readonly protocolVersion: '1'
-  readonly requestId: string
   readonly jobId: string
   readonly fence: number
+  readonly requestId: string
   readonly text: string
-  readonly sentAt?: number
 }
 
 export interface JobCancel {
   readonly type: 'job.cancel'
-  readonly protocolVersion: '1'
-  readonly requestId: string
   readonly jobId: string
   readonly fence: number
-  readonly reason?: string
-  readonly sentAt?: number
+  readonly requestId: string
+  readonly reason: string
 }
 
-export interface QuestionAnswerItem {
+/** One answered question choice. */
+export interface QuestionSelection {
   readonly id: string
   readonly selected: readonly string[]
   readonly custom?: string
 }
 
-export type AskAnswerValue = 'allow-once' | 'deny' | { readonly answers: readonly QuestionAnswerItem[] }
+/** Closed answer union: an approval string or a question object. */
+export type AskAnswerValue = 'allow-once' | 'deny' | {
+  readonly reply?: string
+  readonly selections?: readonly QuestionSelection[]
+}
 
 export interface AskAnswerRequest {
   readonly type: 'ask.answer'
-  readonly protocolVersion: '1'
-  readonly requestId: string
   readonly askId: string
   readonly jobId: string
   readonly fence: number
+  readonly requestId: string
   readonly answer: AskAnswerValue
   readonly answeredBy: AnsweredBy
-  readonly sentAt?: number
+}
+
+/** One hub-originated memory fact. */
+export interface JobFact {
+  readonly text: string
+  readonly subject?: string
+  readonly source?: string
 }
 
 export interface MemoryAddRequest {
   readonly type: 'memory.add'
-  readonly protocolVersion: '1'
   readonly requestId: string
-  readonly fact: string
-  readonly category?: string
-  readonly tags?: string
-  readonly reason?: string
-  readonly sentAt?: number
+  readonly fact: JobFact
+  readonly reason: string
 }
 
 export interface MemoryConfirmRequest {
   readonly type: 'memory.confirm'
-  readonly protocolVersion: '1'
   readonly requestId: string
   readonly factId: string
-  readonly reason?: string
-  readonly sentAt?: number
+  readonly reason: string
 }
 
 export interface MemoryRescindRequest {
   readonly type: 'memory.rescind'
-  readonly protocolVersion: '1'
   readonly requestId: string
   readonly factId: string
-  readonly reason?: string
-  readonly sentAt?: number
+  readonly reason: string
 }
 
 export interface StatusGetRequest {
   readonly type: 'status.get'
-  readonly protocolVersion: '1'
   readonly requestId: string
-  readonly sentAt?: number
 }
 
 export interface StreamAckRequest {
   readonly type: 'stream.ack'
-  readonly protocolVersion: '1'
-  readonly requestId?: string
-  readonly ackSeq: number
-  readonly sentAt?: number
+  readonly seq: number
 }
 
 export type HubRequest =
   | JobSubmit | JobSteer | JobCancel | AskAnswerRequest
   | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest
   | StatusGetRequest | StreamAckRequest
+
+/** Response to one hub request. `status` is rejected when the plugin refused. */
+export interface Ack {
+  readonly type: 'ack'
+  readonly requestId: string
+  readonly status: AckStatus
+  readonly reason?: string
+  readonly jobId?: string
+  readonly fence?: number
+}
 
 export interface Usage {
   readonly tokens: number
@@ -130,109 +151,115 @@ export interface Usage {
 export interface JobSummary {
   readonly jobId: string
   readonly fence: number
-  readonly state: JobState
-  readonly usage?: number
-  readonly startedAt?: number
+  readonly goal?: string
 }
 
 export interface OpenAskSummary {
   readonly askId: string
   readonly jobId: string
   readonly kind: AskKind
-  readonly openedAt: number
-  readonly expiresAt: number
+  readonly expiresAt: string
 }
 
-interface EventBase {
+export interface SubagentSummary {
+  readonly id: string
+  readonly role: string
+  readonly jobId: string
+}
+
+interface JobEventBase {
   readonly type: string
-  readonly protocolVersion: '1'
-  readonly seq: number
-  readonly occurredAt?: number
-}
-
-export interface JobAcceptedEvent extends EventBase {
-  readonly type: 'job.accepted'
   readonly jobId: string
   readonly fence: number
+  readonly seq: number
+}
+
+export interface JobAcceptedEvent extends JobEventBase {
+  readonly type: 'job.accepted'
   readonly sessionId: string
 }
 
-export interface JobProgressEvent extends EventBase {
+export interface JobProgressEvent extends JobEventBase {
   readonly type: 'job.progress'
-  readonly jobId: string
-  readonly fence: number
   readonly text: string
   readonly percent?: number
 }
 
-export interface JobActivityEvent extends EventBase {
+export interface JobActivityEvent extends JobEventBase {
   readonly type: 'job.activity'
-  readonly jobId: string
-  readonly fence: number
   readonly kind: 'tool' | 'subagent' | 'model'
   readonly label: string
   readonly sessionId?: string
 }
 
-export interface AskOpenEvent extends EventBase {
+export interface AskOption {
+  readonly label: string
+  readonly description?: string
+}
+
+export interface AskOpenEvent extends JobEventBase {
   readonly type: 'ask.open'
   readonly askId: string
-  readonly jobId: string
-  readonly fence: number
   readonly kind: AskKind
   readonly text: string
-  readonly options?: readonly { readonly id: string; readonly label: string }[]
+  readonly options: readonly AskOption[]
   readonly tool?: string
-  readonly effect?: string
-  readonly expiresAt: number
+  readonly effect?: 'R0' | 'R1' | 'R2' | 'R3'
+  readonly exact?: boolean
+  readonly arguments?: Record<string, unknown>
+  readonly callId?: string
+  readonly expiresAt: string
 }
 
-export interface AskClosedEvent extends EventBase {
+export interface AskClosedEvent extends JobEventBase {
   readonly type: 'ask.closed'
   readonly askId: string
-  readonly jobId: string
-  readonly fence: number
-  readonly outcome: 'allow-once' | 'deny' | 'answered' | 'timeout' | 'expired' | 'cancelled'
-  readonly by: 'operator' | 'fast-agent' | 'local' | 'timeout' | 'cancel'
+  readonly outcome: 'answered' | 'expired' | 'cancelled' | 'timeout' | 'changed'
+  readonly by: 'operator' | 'fast-agent' | 'plugin' | 'local' | 'hub'
 }
 
-export interface JobResultEvent extends EventBase {
+export interface Artifact {
+  readonly name: string
+  readonly sha256: string
+  readonly bytes: number
+}
+
+export interface JobResultEvent extends JobEventBase {
   readonly type: 'job.result'
-  readonly jobId: string
-  readonly fence: number
   readonly status: ResultStatus
   readonly summary: string
   readonly details?: string
-  readonly artifacts?: readonly { readonly name: string; readonly sha256: string; readonly bytes: number }[]
+  readonly artifacts?: readonly Artifact[]
   readonly usage?: Usage
   readonly stopReason?: string
+  readonly effects?: Effect
 }
 
-export interface StatusEvent extends EventBase {
+export interface StatusEvent {
   readonly type: 'status'
   readonly pluginVersion: string
-  readonly orchestrator: { readonly sessionId: string | null; readonly state: 'idle' | 'running' | 'waiting_approval' | 'waiting_subagents' | 'missing' }
+  readonly protocolVersion: '1'
+  readonly orchestrator: { readonly sessionId: string; readonly state: 'idle' | 'busy' | 'starting' | 'stopped' }
   readonly queued: readonly JobSummary[]
   readonly running: readonly JobSummary[]
   readonly openAsks: readonly OpenAskSummary[]
-  readonly activeSubagents: number
-  readonly routes: { readonly orchestrator: string | null; readonly subagents: string | null }
-  readonly usage: Usage
-  readonly lastError: string | null
+  readonly subagents: readonly SubagentSummary[]
+  readonly routes: { readonly orchestrator: string; readonly subagents: string }
+  readonly usage: readonly { readonly jobId: string; readonly tokens: number; readonly cost?: number }[]
+  readonly lastError?: { readonly code: string; readonly message: string }
 }
 
 export type PluginEvent =
   | JobAcceptedEvent | JobProgressEvent | JobActivityEvent | AskOpenEvent
   | AskClosedEvent | JobResultEvent | StatusEvent
 
-export type PluginEventInput<T extends PluginEvent = PluginEvent> = T extends PluginEvent
-  ? Omit<T, 'protocolVersion' | 'seq' | 'occurredAt'> & { readonly occurredAt?: number }
-  : never
+/** Event shape before the stream assigns its `seq`. */
+export type PluginEventInput<T extends PluginEvent = PluginEvent> = T extends StatusEvent
+  ? T
+  : T extends JobEventBase ? Omit<T, 'seq'> : never
 
 export interface ErrorBody {
   readonly code: string
   readonly message: string
   readonly details?: Record<string, unknown>
 }
-
-export type RpcResult = { readonly ok: true; readonly result: unknown } | { readonly ok: false; readonly error: ErrorBody }

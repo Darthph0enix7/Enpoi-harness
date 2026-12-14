@@ -1,55 +1,59 @@
 /**
- * Protocol v1 conformance: every shipped vector must land on the side its
- * manifest names (valid accepts, invalid rejects), and the schemas must parse.
+ * Canonical protocol v1 conformance: the plugin runs the hub's own vectors
+ * (`protocol/v1/vectors/*.json`, vendored verbatim from the hub at commit
+ * 3d7c2aa). Every `valid: true` vector must pass and every `valid: false`
+ * vector must fail.
  */
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { parseRequest, validatePluginEvent, validateStreamFrame } from '../src/protocol/validate.ts'
+import { parseRequest, validateVector } from '../src/protocol/validate.ts'
 
 const root = join(import.meta.dirname, '..', 'protocol', 'v1')
-const manifest = JSON.parse(readFileSync(join(root, 'vectors', 'manifest.json'), 'utf8')) as {
-  valid: Record<string, 'requests' | 'events' | 'stream'>
-  invalid: Record<string, 'requests' | 'events' | 'stream'>
+const vectorDir = join(root, 'vectors')
+
+interface Wrapper {
+  readonly schema: string
+  readonly valid: boolean
+  readonly data: unknown
 }
 
-function check(schema: 'requests' | 'events' | 'stream', message: unknown): void {
-  if (schema === 'requests') parseRequest(message)
-  else if (schema === 'events') validatePluginEvent(message)
-  else validateStreamFrame(message)
-}
+const vectors = readdirSync(vectorDir)
+  .filter(name => name.endsWith('.json'))
+  .sort()
+  .map(name => ({ name, wrapper: JSON.parse(readFileSync(join(vectorDir, name), 'utf8')) as Wrapper }))
 
-it('ships every schema described by the manifest', () => {
-  expect(readdirSync(join(root, 'schema')).sort()).toEqual([
-    'envelope.schema.json', 'events.schema.json', 'requests.schema.json', 'stream.schema.json',
-  ])
-  expect(Object.keys(manifest.valid).length).toBeGreaterThanOrEqual(20)
-  expect(Object.keys(manifest.invalid).length).toBeGreaterThanOrEqual(12)
+it('vendors the hub contract with a source note and both schemas and vectors', () => {
+  expect(existsSync(join(root, 'SOURCE.md'))).toBe(true)
+  expect(readFileSync(join(root, 'SOURCE.md'), 'utf8')).toContain('3d7c2aa')
+  expect(readdirSync(root).filter(name => name.endsWith('.schema.json')).length).toBeGreaterThanOrEqual(17)
+  expect(vectors.length).toBeGreaterThanOrEqual(40)
+  expect(vectors.some(row => row.wrapper.valid)).toBe(true)
+  expect(vectors.some(row => !row.wrapper.valid)).toBe(true)
 })
 
-it('accepts every valid conformance vector', () => {
-  for (const [file, schema] of Object.entries(manifest.valid)) {
-    const message = JSON.parse(readFileSync(join(root, 'vectors', file), 'utf8')) as unknown
-    expect(() => check(schema, message), file).not.toThrow()
+it('accepts every valid hub conformance vector', () => {
+  for (const { name, wrapper } of vectors.filter(row => row.wrapper.valid)) {
+    expect(() => validateVector(wrapper.schema, wrapper.data), name).not.toThrow()
   }
 })
 
-it('rejects every invalid conformance vector', () => {
-  for (const [file, schema] of Object.entries(manifest.invalid)) {
-    const message = JSON.parse(readFileSync(join(root, 'vectors', file), 'utf8')) as unknown
-    expect(() => check(schema, message), file).toThrow()
+it('rejects every invalid hub conformance vector', () => {
+  for (const { name, wrapper } of vectors.filter(row => !row.wrapper.valid)) {
+    expect(() => validateVector(wrapper.schema, wrapper.data), name).toThrow()
   }
 })
 
 it('rejects unknown fields instead of silently extending the contract', () => {
-  expect(() => parseRequest({ type: 'status.get', protocolVersion: '1', requestId: 'r', extra: true })).toThrow(/unexpected property/u)
+  const request = { type: 'status.get', requestId: 'req_12345678', extra: true }
+  expect(() => parseRequest(request)).toThrow(/unexpected property/u)
 })
 
-it('names version skew separately from malformed bodies', () => {
-  try {
-    parseRequest({ type: 'status.get', protocolVersion: '2', requestId: 'r' })
-    throw new Error('expected a refusal')
-  } catch (error) {
-    expect((error as { code?: string }).code).toBe('protocol/version-skew')
+it('accepts canonical job.submit without protocolVersion (D1) and rejects the old wrapper', () => {
+  const submit = {
+    type: 'job.submit', jobId: 'job_01ARZ3NDEKTSV4RRFFQ69G5FG0', fence: 1, requestId: 'req_01ARZ3NDEKTSV4RRFFQ69G5FGA',
+    goal: 'hello', context: { conversationTail: [] },
   }
+  expect(() => parseRequest(submit)).not.toThrow()
+  expect(() => parseRequest({ ...submit, protocolVersion: '1' })).toThrow(/unexpected property/u)
 })

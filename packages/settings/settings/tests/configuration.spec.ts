@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 import z from '@deepseek-ai/schemastery'
+import type { Context } from '@deepseek-ai/cordis'
 import { configurationFixture as fixture } from './configuration-fixture.ts'
 import { normalizeImportedSection } from '../src/index.ts'
 
@@ -60,6 +61,25 @@ it('drops a retired chain the live row carries when a settings write merges it',
   await restored.settings.update('default-model', { chain: 'stable' })
   expect(restored.agentDefaultModel.currentSelection()).toEqual({ provider: 'test', model: 'changed', chain: 'stable' })
   expect(readFileSync(profile.patchPath, 'utf8')).toContain('chain: stable')
+})
+
+it('applies a plugin\'s own settings write from inside its apply without deadlocking', async () => {
+  const { ctx, profile } = await fixture({
+    apply: async (context: Context, config: unknown) => {
+      const id = (config as { ordinary: string }).ordinary === 'fixed' ? 'first' : 'second'
+      await context.settings.mutate(id, [{ op: 'set', path: ['count'], value: id === 'first' ? 5 : 6 }])
+    },
+  })
+  // The apply resolved, and the queued write lands after the fiber settles.
+  const deadline = Date.now() + 5000
+  const row = (ns: string) => ctx.settings.describe().find(candidate => candidate.ns === ns)!.value as { count: number }
+  while (Date.now() < deadline && (row('first').count !== 5 || row('second').count !== 6)) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  expect(row('first').count).toBe(5)
+  expect(row('second').count).toBe(6)
+  const rows = parse(readFileSync(profile.patchPath, 'utf8')) as Array<{ id?: string; config?: Record<string, unknown> }>
+  expect(rows.find(row => row.id === 'first')?.config).toMatchObject({ ordinary: 'fixed', count: 5 })
 })
 
 it('isolates instances, hides ordinary fields, rejects invalid edits, and redacts secrets', async () => {

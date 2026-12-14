@@ -1,0 +1,8 @@
+{
+  "schema": "stream-ack.schema.json",
+  "valid": true,
+  "data": {
+    "type": "stream.ack",
+    "seq": 12
+  }
+}

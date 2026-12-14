@@ -1,0 +1,11 @@
+{
+  "schema": "job-progress.schema.json",
+  "valid": false,
+  "data": {
+    "type": "job.progress",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "seq": 0,
+    "text": "zero is not a sequence"
+  }
+}

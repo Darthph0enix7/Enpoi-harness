@@ -1,9 +1,0 @@
-{
-  "type": "memory.add",
-  "protocolVersion": "1",
-  "requestId": "req-7",
-  "fact": "Prefers calendar events created without reminders.",
-  "category": "RULES",
-  "tags": "calendar",
-  "reason": "operator correction"
-}

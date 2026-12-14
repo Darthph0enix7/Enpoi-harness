@@ -64,7 +64,7 @@ export const Config: Schema<Config> = Schema.object({
   hub: Schema.object({
     url: Schema.string().default('http://127.0.0.1:7700').description('Jarvis hub base URL (loopback only).'),
     credential: Schema.string().default('').description('Credential reference holding the hub bearer. Never the token itself.'),
-    mcpUrl: Schema.string().default('').description('Hub MCP endpoint; empty derives <hub.url>/mcp.'),
+    mcpUrl: Schema.string().default('http://127.0.0.1:7700/v1/worker-tools').description('Hub MCP endpoint (canonical /v1/worker-tools); empty derives <hub.url>/v1/worker-tools.'),
   }).description('Jarvis hub connection.'),
   listen: Schema.object({
     port: Schema.natural().min(0).max(65535).default(3291).description('Loopback protocol port.'),
@@ -111,7 +111,7 @@ function dshHome(): string {
 }
 
 function presetPlugins(config: Config): unknown[] {
-  const hubUrl = config.hub.mcpUrl.trim() !== '' ? config.hub.mcpUrl.trim() : `${config.hub.url.replace(/\/+$/u, '')}/mcp`
+  const hubUrl = config.hub.mcpUrl.trim() !== '' ? config.hub.mcpUrl.trim() : `${config.hub.url.replace(/\/+$/u, '')}/v1/worker-tools`
   return [
     { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: config.prompt } },
     { id: 'agent-instructions', name: '@deepseek-ai/dsh-agent-instructions', config: { maxBytes: 65536 } },
@@ -146,7 +146,10 @@ function presetPlugins(config: Config): unknown[] {
     {
       id: 'browser-gateway-mcp', name: '@deepseek-ai/dsh-mcp-client', config: {
         transport: 'streamable-http', serverName: 'browser', url: config.browser.url, headers: {},
-        lazyConnect: true, failOnStartupError: false, includeInstructions: false,
+        // The browser gateway exposes its tool list dynamically; lazyConnect
+        // requires a static tool roster (mcp-client rejects an empty one), so
+        // connect at session mount and tolerate an absent gateway.
+        lazyConnect: false, failOnStartupError: false, includeInstructions: false,
         toolCallTimeoutMs: 30000, startupTimeoutMs: 5000,
       },
     },
@@ -226,6 +229,64 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     state, memory, executor, pluginVersion: '0.1.0', settings,
   })
   executor.bind(core.hooks)
+
+  // ── preset ───────────────────────────────────────────────────────────────
+  // Registered before core.start(): a job queued at boot creates its session
+  // with `agentPreset: 'jarvis'`, so the preset must resolve by then. The
+  // registry may activate after this row (the B1 timing failure), so a missing
+  // service is bridged by `ctx.inject` rather than silently skipped. A failed
+  // registration is loud (journal + host status) and never silently absent.
+  const pluginHealth: { preset: { ok: boolean; error?: string } } = { preset: { ok: true } }
+  let resolvePresetReady: () => void = () => {}
+  const presetReady = new Promise<void>(resolve => { resolvePresetReady = resolve })
+  let disposePreset: (() => Promise<void>) | undefined
+  const presetDefinition = {
+    id: PRESET_ID,
+    name: 'Jarvis',
+    description: 'The operator’s personal assistant: hub tools, browser, errands and organization.',
+    order: 90,
+    plugins: presetPlugins(config),
+  }
+  const registerPreset = async (presets: {
+    register?: (definition: unknown) => Promise<() => Promise<void>>
+    list?: () => Promise<readonly { id: string }[]>
+  } | undefined): Promise<void> => {
+    try {
+      if (presets?.register === undefined) throw new Error('agentPresets registry is unavailable')
+      disposePreset = await presets.register(presetDefinition)
+      pluginHealth.preset = { ok: true }
+      ctx.logger?.info(`[enpoi-jarvis] agent preset "${PRESET_ID}" registered`)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      // A duplicate of our own id means a previous generation already declared
+      // it (a reload raced disposal); adopt it instead of failing the plugin.
+      let adopted = false
+      try { adopted = (await presets?.list?.())?.some(row => row.id === PRESET_ID) === true } catch { /* real error */ }
+      if (adopted) {
+        pluginHealth.preset = { ok: true }
+        ctx.logger?.warn(`enpoi-jarvis: preset "${PRESET_ID}" was already registered; reusing it`)
+      } else {
+        pluginHealth.preset = { ok: false, error: message }
+        state.setLastError(`preset registration failed: ${message}`)
+        ctx.logger?.error(`enpoi-jarvis: preset registration failed: ${message}`)
+      }
+    } finally {
+      resolvePresetReady()
+    }
+  }
+  const existingPresets = ctx.get('agentPresets') as Parameters<typeof registerPreset>[0]
+  if (existingPresets?.register !== undefined) {
+    await registerPreset(existingPresets)
+  } else {
+    const injectService = ctx.inject.bind(ctx) as (services: string[], callback: (child: Context) => void) => unknown
+    injectService(['agentPresets'], child => {
+      void registerPreset(child.get('agentPresets') as Parameters<typeof registerPreset>[0])
+    })
+    // Bound the wait so a profile without the registry still serves jobs; a
+    // later registration still completes through the inject callback above.
+    await Promise.race([presetReady, new Promise<void>(resolve => { const timer = setTimeout(resolve, 3000); timer.unref?.() })])
+  }
+
   await core.start()
 
   // ── asks through the W66 decider seam ────────────────────────────────────
@@ -237,21 +298,6 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       workdir,
       timeoutMs: config.asks.timeoutMs,
     }))
-  }
-
-  // ── preset ───────────────────────────────────────────────────────────────
-  const presets = ctx.get('agentPresets') as { register?: (definition: unknown) => Promise<() => Promise<void>> } | undefined
-  let disposePreset: (() => Promise<void>) | undefined
-  try {
-    disposePreset = await presets?.register?.({
-      id: PRESET_ID,
-      name: 'Jarvis',
-      description: 'The operator’s personal assistant: hub tools, browser, errands and organization.',
-      order: 90,
-      plugins: presetPlugins(config),
-    })
-  } catch (error) {
-    ctx.logger?.warn(`enpoi-jarvis: preset registration failed: ${error instanceof Error ? error.message : String(error)}`)
   }
 
   // ── roles ────────────────────────────────────────────────────────────────
@@ -324,7 +370,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   } | undefined
   const disposeStatus = hostStatus?.register?.({
     id: 'jarvis', label: 'Jarvis worker', source: 'plugin:jarvis',
-    status: () => ({ enabled: true, port: actualPort ?? null, ...core?.status() }),
+    status: () => ({ enabled: true, port: actualPort ?? null, presetRegistration: pluginHealth.preset, ...core?.status() }),
   })
 
   // ── disposal: remove registrations, keep the memory store by default ─────

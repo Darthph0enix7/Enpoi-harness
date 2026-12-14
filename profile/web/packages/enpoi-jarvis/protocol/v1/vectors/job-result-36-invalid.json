@@ -1,0 +1,12 @@
+{
+  "schema": "job-result.schema.json",
+  "valid": false,
+  "data": {
+    "type": "job.result",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "status": "finished",
+    "summary": "unknown status",
+    "effects": "none"
+  }
+}

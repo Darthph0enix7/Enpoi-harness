@@ -1,0 +1,11 @@
+{
+  "schema": "job-steer.schema.json",
+  "valid": false,
+  "data": {
+    "type": "job.steer",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "text": ""
+  }
+}

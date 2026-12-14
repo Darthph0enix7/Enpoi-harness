@@ -1,0 +1,10 @@
+{
+  "schema": "memory-rescind.schema.json",
+  "valid": true,
+  "data": {
+    "type": "memory.rescind",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "factId": "fact_01ARZ3NDEKTSV4RRFFQ69G5FGC",
+    "reason": "operator corrected it"
+  }
+}

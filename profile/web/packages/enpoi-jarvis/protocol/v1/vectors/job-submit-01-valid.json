@@ -1,0 +1,28 @@
+{
+  "schema": "job-submit.schema.json",
+  "valid": true,
+  "data": {
+    "type": "job.submit",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "goal": "Add only my chosen courses to my primary calendar.",
+    "context": {
+      "conversationTail": [
+        "operator: put my uni calendar into my primary calendar",
+        "jarvis: Which courses?"
+      ],
+      "operatorFacts": [
+        "prefers short summaries"
+      ],
+      "devices": [
+        "pc: online"
+      ],
+      "rules": [
+        "ask before writing events"
+      ],
+      "knowledge": "RWTH feed"
+    },
+    "priority": "normal"
+  }
+}

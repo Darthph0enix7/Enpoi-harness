@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/status-get.schema.json",
+  "title": "status.get v1",
+  "description": "Requests a status snapshot. The reply is a status message.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "status.get"
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^req_[0-9A-Za-z]{8,64}$",
+      "description": "Hub request id. Repeating it returns the original result (idempotent)."
+    }
+  },
+  "required": [
+    "type",
+    "requestId"
+  ],
+  "additionalProperties": false
+}

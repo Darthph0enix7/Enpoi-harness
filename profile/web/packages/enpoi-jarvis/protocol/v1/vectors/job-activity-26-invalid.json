@@ -1,0 +1,12 @@
+{
+  "schema": "job-activity.schema.json",
+  "valid": false,
+  "data": {
+    "type": "job.activity",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "seq": 4,
+    "kind": "thought",
+    "label": "x"
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/ask-closed.schema.json",
+  "title": "ask.closed v1",
+  "description": "The ask is no longer answerable. The first answer wins; the other side learns the outcome here.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "ask.closed"
+    },
+    "askId": {
+      "type": "string",
+      "pattern": "^ask_[0-9A-Za-z_-]{1,96}$"
+    },
+    "jobId": {
+      "type": "string",
+      "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "description": "Durable hub job id (job_ plus a Crockford base32 ULID)."
+    },
+    "fence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Attempt fence. The hub increments it on retry; the plugin rejects a stale value."
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "answered",
+        "expired",
+        "cancelled",
+        "timeout",
+        "changed"
+      ]
+    },
+    "by": {
+      "type": "string",
+      "enum": [
+        "operator",
+        "fast-agent",
+        "plugin",
+        "local",
+        "hub"
+      ]
+    }
+  },
+  "required": [
+    "type",
+    "askId",
+    "jobId",
+    "fence",
+    "outcome",
+    "by"
+  ],
+  "additionalProperties": false
+}

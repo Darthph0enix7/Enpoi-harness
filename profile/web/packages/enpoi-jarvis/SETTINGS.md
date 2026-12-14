@@ -11,7 +11,7 @@ without a plugin release.
 | `workdir` | path | `~/jarvis-work` | Jarvis workspace cwd; created on enable |
 | `hub.url` | url | `http://127.0.0.1:7700` | Hub base URL (loopback only) |
 | `hub.credential` | credential ref | empty | Reference holding the hub bearer; never the token text. Empty falls back to `DSH_JARVIS_HUB_BEARER` |
-| `hub.mcpUrl` | url | empty | Hub MCP endpoint; empty derives `<hub.url>/mcp` |
+| `hub.mcpUrl` | url | `http://127.0.0.1:7700/v1/worker-tools` | Hub MCP endpoint (canonical `/v1/worker-tools`); empty derives `<hub.url>/v1/worker-tools` |
 | `listen.port` | int | `3291` | Loopback protocol port; `0` asks the OS |
 | `browser.url` | url | `http://127.0.0.1:17746/mcp` | Browser gateway MCP endpoint |
 | `orchestrator.route` | route | `opencode-go/deepseek-v4.1-flash` | Orchestrator route, or `default` to follow the harness |

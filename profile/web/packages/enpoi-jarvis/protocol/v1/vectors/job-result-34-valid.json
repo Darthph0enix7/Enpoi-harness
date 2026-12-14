@@ -1,0 +1,12 @@
+{
+  "schema": "job-result.schema.json",
+  "valid": true,
+  "data": {
+    "type": "job.result",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "status": "budget",
+    "summary": "Stopped at the token limit after reading the feed.",
+    "effects": "unknown"
+  }
+}

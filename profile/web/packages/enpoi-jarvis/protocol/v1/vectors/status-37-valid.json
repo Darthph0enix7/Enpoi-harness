@@ -1,0 +1,46 @@
+{
+  "schema": "status.schema.json",
+  "valid": true,
+  "data": {
+    "type": "status",
+    "pluginVersion": "1.0.0",
+    "protocolVersion": "1",
+    "orchestrator": {
+      "sessionId": "ses_01ARZ3NDEKTSV4RRFFQ69G5FGD",
+      "state": "busy"
+    },
+    "queued": [],
+    "running": [
+      {
+        "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+        "fence": 1,
+        "goal": "uni calendar"
+      }
+    ],
+    "openAsks": [
+      {
+        "askId": "ask_01ARZ3NDEKTSV4RRFFQ69G5FGB",
+        "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+        "kind": "question",
+        "expiresAt": "2026-12-13T10:00:00Z"
+      }
+    ],
+    "subagents": [
+      {
+        "id": "sub_01ARZ3NDEKTSV4RRFFQ69G5FGE",
+        "role": "organizer",
+        "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0"
+      }
+    ],
+    "routes": {
+      "orchestrator": "opencode-go/deepseek-v4.1-flash",
+      "subagents": "inherit"
+    },
+    "usage": [
+      {
+        "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+        "tokens": 1200
+      }
+    ]
+  }
+}

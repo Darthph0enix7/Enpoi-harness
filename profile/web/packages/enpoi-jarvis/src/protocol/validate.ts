@@ -1,13 +1,19 @@
 /**
- * Runtime validation for Jarvis protocol v1 requests.
+ * Runtime validation for the canonical Jarvis worker protocol v1.
  *
- * Mirrors `protocol/v1/schema/requests.schema.json`; unknown keys are rejected
- * so the contract cannot drift silently. Events are produced by this plugin,
- * so only their construction is typed; the stream handshake is validated here.
+ * Mirrors the hub's `contracts/jarvis-worker-protocol/v1/*.schema.json` (hub
+ * commit 3d7c2aa). Unknown keys are rejected everywhere so the contract cannot
+ * drift silently. The conformance vectors in `protocol/v1/vectors/` drive the
+ * plugin test suite: every `valid: true` vector must pass and every
+ * `valid: false` vector must fail.
  */
-import { PROTOCOL_VERSION, type HubRequest } from './types.ts'
+import { PROTOCOL_VERSION } from './types.ts'
+import type {
+  Ack, AskClosedEvent, AskOpenEvent, HubRequest, JobAcceptedEvent,
+  JobActivityEvent, JobProgressEvent, JobResultEvent, PluginEvent, StatusEvent,
+} from './types.ts'
 
-/** One protocol refusal; `code` is stable and safe to branch on in the hub. */
+/** One protocol refusal; `code` is stable and safe to branch on. */
 export class ProtocolError extends Error {
   /**
    * @param code - stable machine code (`protocol/invalid`, `protocol/stale-fence`, …).
@@ -20,7 +26,12 @@ export class ProtocolError extends Error {
   }
 }
 
-const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u
+const JOB_ID = /^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u
+const REQUEST_ID = /^req_[0-9A-Za-z]{8,64}$/u
+const ASK_ID = /^ask_[0-9A-Za-z_-]{1,96}$/u
+const ROUTE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u
+const SHA256 = /^[a-f0-9]{64}$/u
+const DATETIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -41,33 +52,70 @@ function keys(value: Record<string, unknown>, allowed: readonly string[], requir
 
 function text(value: unknown, name: string, min: number, max: number): string {
   if (typeof value !== 'string') fail(`"${name}" must be a string`)
+  if (value.trim().length === 0 && min > 0) fail(`"${name}" must not be empty`)
   if (value.length < min) fail(`"${name}" is shorter than ${String(min)}`)
   if (value.length > max) fail(`"${name}" is longer than ${String(max)}`)
   return value
 }
 
-function integer(value: unknown, name: string, min: number): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value)) fail(`"${name}" must be a safe integer`)
-  if (value < min) fail(`"${name}" must be at least ${String(min)}`)
+function optionalText(value: unknown, name: string, max: number): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') fail(`"${name}" must be a string`)
+  if (value.length > max) fail(`"${name}" is longer than ${String(max)}`)
   return value
 }
 
-function jobBase(value: Record<string, unknown>): { requestId: string; jobId: string; fence: number; sentAt?: number } {
-  const requestId = text(value.requestId, 'requestId', 1, 256)
-  const jobId = text(value.jobId, 'jobId', 1, 128)
-  if (!JOB_ID.test(jobId)) fail('"jobId" has an invalid shape', { jobId })
-  return {
-    requestId,
-    jobId,
-    fence: integer(value.fence, 'fence', 0),
-    ...value.sentAt === undefined ? {} : { sentAt: integer(value.sentAt, 'sentAt', 0) },
-  }
+function integer(value: unknown, name: string, min: number, max = Number.MAX_SAFE_INTEGER): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) fail(`"${name}" must be a safe integer`)
+  if (value < min) fail(`"${name}" must be at least ${String(min)}`)
+  if (value > max) fail(`"${name}" must be at most ${String(max)}`)
+  return value
 }
 
-function requestBase(value: Record<string, unknown>): { requestId: string; sentAt?: number } {
+function bool(value: unknown, name: string): boolean {
+  if (typeof value !== 'boolean') fail(`"${name}" must be a boolean`)
+  return value
+}
+
+function stringArray(value: unknown, name: string, maxItems: number, maxLength: number): string[] {
+  if (!Array.isArray(value)) fail(`"${name}" must be an array`)
+  if (value.length > maxItems) fail(`"${name}" has more than ${String(maxItems)} items`)
+  return value.map((item: unknown, index: number) => text(item, `${name}[${String(index)}]`, 0, maxLength))
+}
+
+function jobId(value: unknown, name = 'jobId'): string {
+  const id = text(value, name, 1, 128)
+  if (!JOB_ID.test(id)) fail(`"${name}" has an invalid shape`, { [name]: id })
+  return id
+}
+
+function requestId(value: unknown): string {
+  const id = text(value, 'requestId', 1, 128)
+  if (!REQUEST_ID.test(id)) fail('"requestId" has an invalid shape', { requestId: id })
+  return id
+}
+
+function askId(value: unknown): string {
+  const id = text(value, 'askId', 1, 128)
+  if (!ASK_ID.test(id)) fail('"askId" has an invalid shape', { askId: id })
+  return id
+}
+
+function fence(value: unknown): number {
+  return integer(value, 'fence', 1)
+}
+
+function dateTime(value: unknown, name: string): string {
+  const stamp = text(value, name, 1, 64)
+  if (!DATETIME.test(stamp) || Number.isNaN(Date.parse(stamp))) fail(`"${name}" must be an RFC 3339 date-time`)
+  return stamp
+}
+
+function jobBase(value: Record<string, unknown>): { jobId: string; fence: number; requestId: string } {
   return {
-    requestId: text(value.requestId, 'requestId', 1, 256),
-    ...value.sentAt === undefined ? {} : { sentAt: integer(value.sentAt, 'sentAt', 0) },
+    jobId: jobId(value.jobId),
+    fence: fence(value.fence),
+    requestId: requestId(value.requestId),
   }
 }
 
@@ -76,244 +124,383 @@ function limits(value: unknown): { tokens?: number; wallMs?: number; toolCalls?:
   if (!isRecord(value)) fail('"limits" must be an object')
   keys(value, ['tokens', 'wallMs', 'toolCalls'], [])
   return {
-    ...value.tokens === undefined ? {} : { tokens: integer(value.tokens, 'limits.tokens', 0) },
-    ...value.wallMs === undefined ? {} : { wallMs: integer(value.wallMs, 'limits.wallMs', 0) },
-    ...value.toolCalls === undefined ? {} : { toolCalls: integer(value.toolCalls, 'limits.toolCalls', 0) },
+    ...value.tokens === undefined ? {} : { tokens: integer(value.tokens, 'limits.tokens', 1, 1_000_000_000) },
+    ...value.wallMs === undefined ? {} : { wallMs: integer(value.wallMs, 'limits.wallMs', 1000, 86_400_000) },
+    ...value.toolCalls === undefined ? {} : { toolCalls: integer(value.toolCalls, 'limits.toolCalls', 1, 1_000_000) },
   }
 }
 
-function answer(value: unknown): 'allow-once' | 'deny' | { answers: { id: string; selected: string[]; custom?: string }[] } {
+function context(value: unknown): { conversationTail: string[]; operatorFacts?: string[]; devices?: string[]; rules?: string[]; knowledge?: string } {
+  if (!isRecord(value)) fail('"context" must be an object')
+  keys(value, ['conversationTail', 'operatorFacts', 'devices', 'rules', 'knowledge'], ['conversationTail'])
+  return {
+    conversationTail: stringArray(value.conversationTail, 'context.conversationTail', 24, 2000),
+    ...value.operatorFacts === undefined ? {} : { operatorFacts: stringArray(value.operatorFacts, 'context.operatorFacts', 64, 1000) },
+    ...value.devices === undefined ? {} : { devices: stringArray(value.devices, 'context.devices', 32, 500) },
+    ...value.rules === undefined ? {} : { rules: stringArray(value.rules, 'context.rules', 32, 500) },
+    ...value.knowledge === undefined ? {} : { knowledge: text(value.knowledge, 'context.knowledge', 0, 65536) },
+  }
+}
+
+function answer(value: unknown): 'allow-once' | 'deny' | { reply?: string; selections?: { id: string; selected: string[]; custom?: string }[] } {
   if (value === 'allow-once' || value === 'deny') return value
   if (!isRecord(value)) fail('"answer" must be "allow-once", "deny", or an object')
-  keys(value, ['answers'], ['answers'])
-  if (!Array.isArray(value.answers) || value.answers.length === 0) fail('"answer.answers" must be a non-empty array')
-  const answers = value.answers.map((entry: unknown, index: number) => {
-    if (!isRecord(entry)) fail(`"answer.answers[${String(index)}]" must be an object`)
-    keys(entry, ['id', 'selected', 'custom'], ['id', 'selected'])
-    if (!Array.isArray(entry.selected) || entry.selected.length > 32) fail('"answer.answers[].selected" must be an array of at most 32')
-    return {
-      id: text(entry.id, 'answer.answers[].id', 1, 128),
-      selected: entry.selected.map((item: unknown) => text(item, 'answer.answers[].selected[]', 0, 2000)),
-      ...entry.custom === undefined ? {} : { custom: text(entry.custom, 'answer.answers[].custom', 0, 4000) },
+  keys(value, ['reply', 'selections'], [])
+  if (value.selections !== undefined) {
+    if (!Array.isArray(value.selections)) fail('"answer.selections" must be an array')
+    if (value.selections.length > 8) fail('"answer.selections" has more than 8 items')
+    for (const [index, entry] of value.selections.entries()) {
+      if (!isRecord(entry)) fail(`"answer.selections[${String(index)}]" must be an object`)
+      keys(entry, ['id', 'selected', 'custom'], ['id', 'selected'])
+      text(entry.id, 'answer.selections[].id', 0, 96)
+      if (!Array.isArray(entry.selected) || entry.selected.length > 12) fail('"answer.selections[].selected" must be an array of at most 12')
+      entry.selected.forEach((item: unknown, i: number) => text(item, `answer.selections[].selected[${String(i)}]`, 0, 200))
+      optionalText(entry.custom, 'answer.selections[].custom', 2000)
     }
-  })
-  return { answers }
+  }
+  const reply = optionalText(value.reply, 'answer.reply', 4000)
+  return {
+    ...reply === undefined ? {} : { reply },
+    ...value.selections === undefined ? {} : {
+      selections: (value.selections as Record<string, unknown>[]).map(entry => ({
+        id: String(entry.id),
+        selected: (entry.selected as unknown[]).map(String),
+        ...entry.custom === undefined ? {} : { custom: String(entry.custom) },
+      })),
+    },
+  }
+}
+
+function fact(value: unknown): { text: string; subject?: string; source?: string } {
+  if (!isRecord(value)) fail('"fact" must be an object')
+  keys(value, ['text', 'subject', 'source'], ['text'])
+  return {
+    text: text(value.text, 'fact.text', 1, 2000),
+    ...value.subject === undefined ? {} : { subject: text(value.subject, 'fact.subject', 0, 200) },
+    ...value.source === undefined ? {} : { source: text(value.source, 'fact.source', 0, 200) },
+  }
 }
 
 /**
- * Validate one decoded hub request.
- * @param input - parsed JSON value from `POST /v1/rpc`.
- * @returns the typed request.
+ * Validate one decoded hub request (`POST /v1/protocol/request`).
+ * @param input - parsed JSON value.
+ * @returns the typed canonical request.
  * @throws ProtocolError when the value violates protocol v1.
  */
 export function parseRequest(input: unknown): HubRequest {
   if (!isRecord(input)) fail('request body must be a JSON object')
-  if (input.protocolVersion !== PROTOCOL_VERSION) {
-    throw new ProtocolError('protocol/version-skew', 'unsupported protocol version', { expected: PROTOCOL_VERSION, received: input.protocolVersion })
-  }
+  if (input.protocolVersion !== undefined) fail('unexpected property "protocolVersion"', { key: 'protocolVersion' })
   if (typeof input.type !== 'string') fail('"type" must be a string')
   switch (input.type) {
     case 'job.submit': {
-      keys(input, ['type', 'protocolVersion', 'requestId', 'jobId', 'fence', 'goal', 'context', 'limits', 'route', 'priority', 'sentAt'], ['type', 'protocolVersion', 'requestId', 'jobId', 'fence', 'goal'])
+      keys(input, ['type', 'jobId', 'fence', 'requestId', 'goal', 'context', 'limits', 'route', 'priority'],
+        ['type', 'jobId', 'fence', 'requestId', 'goal', 'context'])
+      const route = input.route === undefined ? undefined : text(input.route, 'route', 1, 128)
+      if (route !== undefined && !ROUTE.test(route)) fail('"route" has an invalid shape')
+      if (input.priority !== undefined && input.priority !== 'low' && input.priority !== 'normal' && input.priority !== 'high') {
+        fail('"priority" must be low, normal, or high')
+      }
       return {
-        type: 'job.submit', protocolVersion: PROTOCOL_VERSION, ...jobBase(input),
-        goal: text(input.goal, 'goal', 1, 20000),
-        ...input.context === undefined ? {} : { context: text(input.context, 'context', 0, 32000) },
+        type: 'job.submit', ...jobBase(input),
+        goal: text(input.goal, 'goal', 1, 8192),
+        context: context(input.context),
         ...limits(input.limits) === undefined ? {} : { limits: limits(input.limits)! },
-        ...input.route === undefined ? {} : { route: text(input.route, 'route', 1, 256) },
-        ...input.priority === undefined ? {} : { priority: integer(input.priority, 'priority', 0) <= 100 ? integer(input.priority, 'priority', 0) : fail('"priority" must be at most 100') },
+        ...route === undefined ? {} : { route },
+        ...input.priority === undefined ? {} : { priority: input.priority as 'low' | 'normal' | 'high' },
       }
     }
     case 'job.steer': {
-      keys(input, ['type', 'protocolVersion', 'requestId', 'jobId', 'fence', 'text', 'sentAt'], ['type', 'protocolVersion', 'requestId', 'jobId', 'fence', 'text'])
-      return { type: 'job.steer', protocolVersion: PROTOCOL_VERSION, ...jobBase(input), text: text(input.text, 'text', 1, 20000) }
+      keys(input, ['type', 'jobId', 'fence', 'requestId', 'text'], ['type', 'jobId', 'fence', 'requestId', 'text'])
+      return { type: 'job.steer', ...jobBase(input), text: text(input.text, 'text', 1, 8192) }
     }
     case 'job.cancel': {
-      keys(input, ['type', 'protocolVersion', 'requestId', 'jobId', 'fence', 'reason', 'sentAt'], ['type', 'protocolVersion', 'requestId', 'jobId', 'fence'])
-      return {
-        type: 'job.cancel', protocolVersion: PROTOCOL_VERSION, ...jobBase(input),
-        ...input.reason === undefined ? {} : { reason: text(input.reason, 'reason', 0, 2000) },
-      }
+      keys(input, ['type', 'jobId', 'fence', 'requestId', 'reason'], ['type', 'jobId', 'fence', 'requestId', 'reason'])
+      return { type: 'job.cancel', ...jobBase(input), reason: text(input.reason, 'reason', 1, 500) }
     }
     case 'ask.answer': {
-      keys(input, ['type', 'protocolVersion', 'requestId', 'askId', 'jobId', 'fence', 'answer', 'answeredBy', 'sentAt'], ['type', 'protocolVersion', 'requestId', 'askId', 'jobId', 'fence', 'answer', 'answeredBy'])
+      keys(input, ['type', 'askId', 'jobId', 'fence', 'requestId', 'answer', 'answeredBy'],
+        ['type', 'askId', 'jobId', 'fence', 'requestId', 'answer', 'answeredBy'])
       if (input.answeredBy !== 'operator' && input.answeredBy !== 'fast-agent') fail('"answeredBy" must be "operator" or "fast-agent"')
       return {
-        type: 'ask.answer', protocolVersion: PROTOCOL_VERSION,
-        ...jobBase(input),
-        askId: text(input.askId, 'askId', 1, 128),
+        type: 'ask.answer', ...jobBase(input),
+        askId: askId(input.askId),
         answer: answer(input.answer),
         answeredBy: input.answeredBy,
       }
     }
     case 'memory.add': {
-      keys(input, ['type', 'protocolVersion', 'requestId', 'fact', 'category', 'tags', 'reason', 'sentAt'], ['type', 'protocolVersion', 'requestId', 'fact'])
+      keys(input, ['type', 'requestId', 'fact', 'reason'], ['type', 'requestId', 'fact', 'reason'])
       return {
-        type: 'memory.add', protocolVersion: PROTOCOL_VERSION, ...requestBase(input),
-        fact: text(input.fact, 'fact', 1, 400),
-        ...input.category === undefined ? {} : { category: text(input.category, 'category', 0, 32) },
-        ...input.tags === undefined ? {} : { tags: text(input.tags, 'tags', 0, 256) },
-        ...input.reason === undefined ? {} : { reason: text(input.reason, 'reason', 0, 2000) },
+        type: 'memory.add', requestId: requestId(input.requestId),
+        fact: fact(input.fact), reason: text(input.reason, 'reason', 0, 500),
       }
     }
     case 'memory.confirm':
     case 'memory.rescind': {
-      keys(input, ['type', 'protocolVersion', 'requestId', 'factId', 'reason', 'sentAt'], ['type', 'protocolVersion', 'requestId', 'factId'])
+      keys(input, ['type', 'requestId', 'factId', 'reason'], ['type', 'requestId', 'factId', 'reason'])
       return {
-        type: input.type, protocolVersion: PROTOCOL_VERSION, ...requestBase(input),
-        factId: text(input.factId, 'factId', 1, 128),
-        ...input.reason === undefined ? {} : { reason: text(input.reason, 'reason', 0, 2000) },
+        type: input.type, requestId: requestId(input.requestId),
+        factId: text(input.factId, 'factId', 1, 96), reason: text(input.reason, 'reason', 0, 500),
       }
     }
     case 'status.get': {
-      keys(input, ['type', 'protocolVersion', 'requestId', 'sentAt'], ['type', 'protocolVersion', 'requestId'])
-      return { type: 'status.get', protocolVersion: PROTOCOL_VERSION, ...requestBase(input) }
+      keys(input, ['type', 'requestId'], ['type', 'requestId'])
+      return { type: 'status.get', requestId: requestId(input.requestId) }
     }
     case 'stream.ack': {
-      keys(input, ['type', 'protocolVersion', 'requestId', 'ackSeq', 'sentAt'], ['type', 'protocolVersion', 'ackSeq'])
-      return {
-        type: 'stream.ack', protocolVersion: PROTOCOL_VERSION,
-        ...input.requestId === undefined ? {} : { requestId: text(input.requestId, 'requestId', 1, 256) },
-        ackSeq: integer(input.ackSeq, 'ackSeq', 0),
-        ...input.sentAt === undefined ? {} : { sentAt: integer(input.sentAt, 'sentAt', 0) },
-      }
+      keys(input, ['type', 'seq'], ['type', 'seq'])
+      return { type: 'stream.ack', seq: integer(input.seq, 'seq', 0) }
     }
     default:
       fail(`unknown message type "${input.type}"`, { type: input.type })
   }
 }
 
-/** Parsed WebSocket client frame this plugin understands. */
-export type ClientFrame =
-  | { readonly type: 'stream.hello'; readonly protocolVersion: '1'; readonly cursor?: number }
-  | { readonly type: 'stream.ack'; readonly protocolVersion: '1'; readonly ackSeq: number }
+/** Over-the-wire acknowledgement shape. */
+function validateJobEventBase(value: Record<string, unknown>, allowed: readonly string[], required: readonly string[]): void {
+  // `seq` is required on progress/activity and optional (but >=1) elsewhere:
+  // the hub's Go decoders accept it on every event, the JSON schemas list it
+  // only where it is mandatory.
+  keys(value, ['type', 'jobId', 'fence', 'seq', ...allowed], ['type', 'jobId', 'fence', ...required])
+  jobId(value.jobId)
+  fence(value.fence)
+  if (value.seq !== undefined) integer(value.seq, 'seq', 1)
+}
 
-/**
- * Validate one decoded WebSocket frame from the hub.
- * @param input - parsed JSON frame.
- * @returns the typed frame.
- * @throws ProtocolError when the frame is not protocol v1.
- */
-export function parseClientFrame(input: unknown): ClientFrame {
-  if (!isRecord(input)) fail('frame must be a JSON object')
-  if (input.protocolVersion !== PROTOCOL_VERSION) throw new ProtocolError('protocol/version-skew', 'unsupported protocol version')
-  if (input.type === 'stream.hello') {
-    keys(input, ['type', 'protocolVersion', 'cursor', 'sentAt'], ['type', 'protocolVersion'])
-    return {
-      type: 'stream.hello', protocolVersion: PROTOCOL_VERSION,
-      ...input.cursor === undefined ? {} : { cursor: integer(input.cursor, 'cursor', 0) },
+function validateAskOpen(value: Record<string, unknown>): AskOpenEvent {
+  validateJobEventBase(value, ['askId', 'kind', 'text', 'options', 'tool', 'effect', 'exact', 'arguments', 'callId', 'expiresAt'],
+    ['askId', 'kind', 'text', 'options', 'expiresAt'])
+  askId(value.askId)
+  if (value.kind !== 'approval' && value.kind !== 'question') fail('"kind" must be approval or question')
+  text(value.text, 'text', 1, 2000)
+  if (!Array.isArray(value.options)) fail('"options" must be an array')
+  if (value.options.length > 12) fail('"options" has more than 12 items')
+  for (const [index, option] of value.options.entries()) {
+    if (!isRecord(option)) fail(`"options[${String(index)}]" must be an object`)
+    keys(option, ['label', 'description'], ['label'])
+    text(option.label, 'options[].label', 1, 100)
+    optionalText(option.description, 'options[].description', 300)
+  }
+  optionalText(value.tool, 'tool', 96)
+  if (value.effect !== undefined && !['R0', 'R1', 'R2', 'R3'].includes(String(value.effect))) fail('"effect" is not an effect class')
+  if (value.exact !== undefined) bool(value.exact, 'exact')
+  if (value.arguments !== undefined && !isRecord(value.arguments)) fail('"arguments" must be an object')
+  if (value.exact === true && (value.tool === undefined || value.arguments === undefined)) fail('an exact approval needs a tool and its arguments')
+  optionalText(value.callId, 'callId', 160)
+  dateTime(value.expiresAt, 'expiresAt')
+  return value as unknown as AskOpenEvent
+}
+
+function validateAskClosed(value: Record<string, unknown>): AskClosedEvent {
+  validateJobEventBase(value, ['askId', 'outcome', 'by'], ['askId', 'outcome', 'by'])
+  askId(value.askId)
+  if (!['answered', 'expired', 'cancelled', 'timeout', 'changed'].includes(String(value.outcome))) fail('invalid ask outcome')
+  if (!['operator', 'fast-agent', 'plugin', 'local', 'hub'].includes(String(value.by))) fail('invalid ask closer')
+  return value as unknown as AskClosedEvent
+}
+
+function validateJobResult(value: Record<string, unknown>): JobResultEvent {
+  validateJobEventBase(value, ['status', 'summary', 'details', 'artifacts', 'usage', 'stopReason', 'effects'],
+    ['status', 'summary'])
+  if (!['done', 'failed', 'cancelled', 'budget', 'interrupted'].includes(String(value.status))) fail('invalid result status')
+  text(value.summary, 'summary', 1, 4096)
+  optionalText(value.details, 'details', 65536)
+  if (value.artifacts !== undefined) {
+    if (!Array.isArray(value.artifacts) || value.artifacts.length > 32) fail('"artifacts" must be an array of at most 32')
+    for (const [index, artifact] of value.artifacts.entries()) {
+      if (!isRecord(artifact)) fail(`"artifacts[${String(index)}]" must be an object`)
+      keys(artifact, ['name', 'sha256', 'bytes'], ['name', 'sha256', 'bytes'])
+      text(artifact.name, 'artifacts[].name', 1, 200)
+      if (!SHA256.test(String(artifact.sha256))) fail('"artifacts[].sha256" is not a digest')
+      integer(artifact.bytes, 'artifacts[].bytes', 0)
     }
   }
-  if (input.type === 'stream.ack') {
-    keys(input, ['type', 'protocolVersion', 'ackSeq', 'requestId', 'sentAt'], ['type', 'protocolVersion', 'ackSeq'])
-    return { type: 'stream.ack', protocolVersion: PROTOCOL_VERSION, ackSeq: integer(input.ackSeq, 'ackSeq', 0) }
+  if (value.usage !== undefined) {
+    if (!isRecord(value.usage)) fail('"usage" must be an object')
+    keys(value.usage, ['tokens', 'cost'], ['tokens'])
+    integer(value.usage.tokens, 'usage.tokens', 0)
+    if (value.usage.cost !== undefined && (typeof value.usage.cost !== 'number' || value.usage.cost < 0)) fail('"usage.cost" must be a non-negative number')
   }
-  fail(`unknown frame type "${String(input.type)}"`)
-}
-
-function eventBase(value: Record<string, unknown>, required: readonly string[], allowed: readonly string[] = required): { seq: number; protocolVersion: '1' } {
-  keys(value, ['type', 'protocolVersion', 'seq', 'occurredAt', ...allowed], ['type', 'protocolVersion', 'seq', ...required])
-  return { seq: integer(value.seq, 'seq', 1), protocolVersion: PROTOCOL_VERSION }
+  optionalText(value.stopReason, 'stopReason', 200)
+  if (value.effects === undefined) {
+    if (value.status === 'done') fail('a done result must state its effects')
+  } else if (!['none', 'applied', 'unknown'].includes(String(value.effects))) {
+    fail('"effects" must be none, applied, or unknown')
+  }
+  return value as unknown as JobResultEvent
 }
 
 /**
- * Validate one plugin event against protocol v1's event schema.
- * Used by the conformance vectors and the stream encoder; the plugin always
- * constructs typed events, so this is a guard rather than a parser.
+ * Validate one plugin event against canonical v1.
  * @param input - decoded event value.
  * @returns the typed event.
  * @throws ProtocolError when the event violates v1.
  */
-export function validatePluginEvent(input: unknown): import('./types.ts').PluginEvent {
+export function validatePluginEvent(input: unknown): PluginEvent {
   if (!isRecord(input)) fail('event must be a JSON object')
-  if (input.protocolVersion !== PROTOCOL_VERSION) throw new ProtocolError('protocol/version-skew', 'unsupported protocol version')
+  if (input.protocolVersion !== undefined) fail('unexpected property "protocolVersion"', { key: 'protocolVersion' })
   if (typeof input.type !== 'string') fail('"type" must be a string')
-  const job = (required: readonly string[] = [], allowed: readonly string[] = required): void => {
-    eventBase(input, ['jobId', 'fence', ...required], ['jobId', 'fence', ...allowed])
-    text(input.jobId, 'jobId', 1, 128)
-    integer(input.fence, 'fence', 0)
-  }
   switch (input.type) {
-    case 'job.accepted':
-      job(['sessionId'])
-      text(input.sessionId, 'sessionId', 1, 256)
-      return input as unknown as import('./types.ts').PluginEvent
-    case 'job.progress':
-      job(['text'], ['text', 'percent'])
-      text(input.text, 'text', 1, 2000)
-      if (input.percent !== undefined) {
-        if (typeof input.percent !== 'number' || input.percent < 0 || input.percent > 100) fail('"percent" must be between 0 and 100')
-      }
-      return input as unknown as import('./types.ts').PluginEvent
-    case 'job.activity':
-      job(['kind', 'label'], ['kind', 'label', 'sessionId'])
-      if (input.kind !== 'tool' && input.kind !== 'subagent' && input.kind !== 'model') fail('"kind" must be tool, subagent, or model')
-      text(input.label, 'label', 1, 500)
-      return input as unknown as import('./types.ts').PluginEvent
+    case 'job.accepted': {
+      validateJobEventBase(input, ['sessionId'], ['sessionId'])
+      text(input.sessionId, 'sessionId', 1, 128)
+      return input as unknown as JobAcceptedEvent
+    }
+    case 'job.progress': {
+      validateJobEventBase(input, ['text', 'percent'], ['text', 'seq'])
+      text(input.text, 'text', 1, 500)
+      if (input.percent !== undefined && (typeof input.percent !== 'number' || input.percent < 0 || input.percent > 100)) fail('"percent" must be between 0 and 100')
+      return input as unknown as JobProgressEvent
+    }
+    case 'job.activity': {
+      validateJobEventBase(input, ['kind', 'label', 'sessionId'], ['kind', 'label', 'seq'])
+      if (!['tool', 'subagent', 'model'].includes(String(input.kind))) fail('"kind" must be tool, subagent, or model')
+      text(input.label, 'label', 1, 200)
+      optionalText(input.sessionId, 'sessionId', 128)
+      return input as unknown as JobActivityEvent
+    }
     case 'ask.open':
-      job(['askId', 'kind', 'text', 'expiresAt'], ['askId', 'kind', 'text', 'expiresAt', 'options', 'tool', 'effect'])
-      text(input.askId, 'askId', 1, 128)
-      if (input.kind !== 'approval' && input.kind !== 'question') fail('"kind" must be approval or question')
-      text(input.text, 'text', 1, 8000)
-      integer(input.expiresAt, 'expiresAt', 0)
-      if (input.options !== undefined) {
-        if (!Array.isArray(input.options) || input.options.length > 32) fail('"options" must be an array of at most 32')
-        for (const option of input.options) {
-          if (!isRecord(option)) fail('"options[]" must be an object')
-          keys(option, ['id', 'label'], ['id', 'label'])
-          text(option.id, 'options[].id', 1, 128)
-          text(option.label, 'options[].label', 1, 2000)
-        }
-      }
-      return input as unknown as import('./types.ts').PluginEvent
+      return validateAskOpen(input)
     case 'ask.closed':
-      job(['askId', 'outcome', 'by'])
-      text(input.askId, 'askId', 1, 128)
-      if (!['allow-once', 'deny', 'answered', 'timeout', 'expired', 'cancelled'].includes(String(input.outcome))) fail('invalid ask outcome')
-      if (!['operator', 'fast-agent', 'local', 'timeout', 'cancel'].includes(String(input.by))) fail('invalid ask closer')
-      return input as unknown as import('./types.ts').PluginEvent
+      return validateAskClosed(input)
     case 'job.result':
-      job(['status', 'summary'], ['status', 'summary', 'details', 'artifacts', 'usage', 'stopReason'])
-      if (!['done', 'failed', 'cancelled', 'budget', 'interrupted'].includes(String(input.status))) fail('invalid result status')
-      text(input.summary, 'summary', 1, 8000)
-      return input as unknown as import('./types.ts').PluginEvent
+      return validateJobResult(input)
     case 'status':
-      eventBase(input, ['pluginVersion', 'orchestrator', 'queued', 'running', 'openAsks', 'activeSubagents', 'routes', 'usage', 'lastError'])
-      if (!isRecord(input.orchestrator)) fail('"orchestrator" must be an object')
-      if (!Array.isArray(input.queued) || !Array.isArray(input.running) || !Array.isArray(input.openAsks)) fail('status job/ask lists must be arrays')
-      integer(input.activeSubagents, 'activeSubagents', 0)
-      return input as unknown as import('./types.ts').PluginEvent
+      return validateStatus(input)
     default:
       fail(`unknown event type "${input.type}"`)
   }
 }
 
-/** Validate one WebSocket frame from either side. */
+/** Validate one status snapshot (status.get reply and periodic event). */
+export function validateStatus(input: unknown): StatusEvent {
+  if (!isRecord(input)) fail('status must be a JSON object')
+  keys(input, ['type', 'pluginVersion', 'protocolVersion', 'orchestrator', 'queued', 'running', 'openAsks', 'subagents', 'routes', 'usage', 'lastError'],
+    ['type', 'pluginVersion', 'protocolVersion', 'orchestrator', 'queued', 'running', 'openAsks', 'subagents', 'routes', 'usage'])
+  if (input.type !== 'status') fail('"type" must be "status"')
+  text(input.pluginVersion, 'pluginVersion', 1, 64)
+  if (input.protocolVersion !== PROTOCOL_VERSION) fail('"protocolVersion" is not "1"')
+  if (!isRecord(input.orchestrator)) fail('"orchestrator" must be an object')
+  keys(input.orchestrator, ['sessionId', 'state'], ['sessionId', 'state'])
+  optionalText(input.orchestrator.sessionId, 'orchestrator.sessionId', 128)
+  if (!['idle', 'busy', 'starting', 'stopped'].includes(String(input.orchestrator.state))) fail('"orchestrator.state" is not known')
+  for (const field of ['queued', 'running'] as const) {
+    const rows = input[field]
+    if (!Array.isArray(rows) || rows.length > 64) fail(`"${field}" must be an array of at most 64`)
+    for (const row of rows) {
+      if (!isRecord(row)) fail(`"${field}[]" must be an object`)
+      keys(row, ['jobId', 'fence', 'goal'], ['jobId', 'fence'])
+      jobId(row.jobId)
+      fence(row.fence)
+      optionalText(row.goal, `${field}[].goal`, 200)
+    }
+  }
+  if (!Array.isArray(input.openAsks) || input.openAsks.length > 64) fail('"openAsks" must be an array of at most 64')
+  for (const row of input.openAsks) {
+    if (!isRecord(row)) fail('"openAsks[]" must be an object')
+    keys(row, ['askId', 'jobId', 'kind', 'expiresAt'], ['askId', 'jobId', 'kind', 'expiresAt'])
+    askId(row.askId)
+    jobId(row.jobId)
+    if (row.kind !== 'approval' && row.kind !== 'question') fail('"openAsks[].kind" must be approval or question')
+    dateTime(row.expiresAt, 'openAsks[].expiresAt')
+  }
+  if (!Array.isArray(input.subagents) || input.subagents.length > 64) fail('"subagents" must be an array of at most 64')
+  for (const row of input.subagents) {
+    if (!isRecord(row)) fail('"subagents[]" must be an object')
+    keys(row, ['id', 'role', 'jobId'], ['id', 'role', 'jobId'])
+    text(row.id, 'subagents[].id', 1, 128)
+    text(row.role, 'subagents[].role', 1, 64)
+    jobId(row.jobId)
+  }
+  if (!isRecord(input.routes)) fail('"routes" must be an object')
+  keys(input.routes, ['orchestrator', 'subagents'], ['orchestrator', 'subagents'])
+  optionalText(input.routes.orchestrator, 'routes.orchestrator', 128)
+  optionalText(input.routes.subagents, 'routes.subagents', 128)
+  if (!Array.isArray(input.usage) || input.usage.length > 64) fail('"usage" must be an array of at most 64')
+  for (const row of input.usage) {
+    if (!isRecord(row)) fail('"usage[]" must be an object')
+    keys(row, ['jobId', 'tokens', 'cost'], ['jobId', 'tokens'])
+    jobId(row.jobId)
+    integer(row.tokens, 'usage[].tokens', 0)
+  }
+  if (input.lastError !== undefined) {
+    if (!isRecord(input.lastError)) fail('"lastError" must be an object')
+    keys(input.lastError, ['code', 'message'], ['code', 'message'])
+    text(input.lastError.code, 'lastError.code', 1, 64)
+    optionalText(input.lastError.message, 'lastError.message', 500)
+  }
+  return input as unknown as StatusEvent
+}
+
+/** Validate one coordinator acknowledgement. */
+export function validateAck(input: unknown): Ack {
+  if (!isRecord(input)) fail('ack must be a JSON object')
+  keys(input, ['type', 'requestId', 'status', 'reason', 'jobId', 'fence'], ['type', 'requestId', 'status'])
+  if (input.type !== 'ack') fail('"type" must be "ack"')
+  requestId(input.requestId)
+  if (!['accepted', 'duplicate', 'applied', 'rejected'].includes(String(input.status))) fail('"status" is not a known ack status')
+  const reason = optionalText(input.reason, 'reason', 400)
+  if (input.status === 'rejected' && (reason === undefined || reason.trim() === '')) fail('a rejected ack must say why')
+  if (input.jobId !== undefined) jobId(input.jobId)
+  if (input.fence !== undefined) fence(input.fence)
+  return input as unknown as Ack
+}
+
+/** Validate one stream client frame (hub → plugin over the WebSocket). */
+export function parseClientFrame(input: unknown): { readonly type: 'stream.ack'; readonly seq: number } | { readonly type: 'stream.hello'; readonly cursor?: number } {
+  if (!isRecord(input)) fail('frame must be a JSON object')
+  if (input.protocolVersion !== undefined) fail('unexpected property "protocolVersion"', { key: 'protocolVersion' })
+  if (input.type === 'stream.ack') {
+    keys(input, ['type', 'seq'], ['type', 'seq'])
+    return { type: 'stream.ack', seq: integer(input.seq, 'seq', 0) }
+  }
+  if (input.type === 'stream.hello') {
+    keys(input, ['type', 'cursor'], ['type'])
+    return { type: 'stream.hello', ...input.cursor === undefined ? {} : { cursor: integer(input.cursor, 'cursor', 0) } }
+  }
+  fail(`unknown frame type "${String(input.type)}"`)
+}
+
+/**
+ * Conformance dispatcher: validate one vector's `data` against the schema file
+ * its wrapper names. Used by the plugin test suite against the hub's vectors.
+ * @param schema - schema filename, e.g. `job-submit.schema.json`.
+ * @param data - the vector payload.
+ */
+export function validateVector(schema: string, data: unknown): unknown {
+  switch (schema) {
+    case 'job-submit.schema.json':
+    case 'job-steer.schema.json':
+    case 'job-cancel.schema.json':
+    case 'ask-answer.schema.json':
+    case 'memory-add.schema.json':
+    case 'memory-confirm.schema.json':
+    case 'memory-rescind.schema.json':
+    case 'status-get.schema.json':
+    case 'stream-ack.schema.json': {
+      const request = parseRequest(data)
+      if (request.type === 'stream.ack') return request
+      return request
+    }
+    case 'job-accepted.schema.json':
+    case 'job-progress.schema.json':
+    case 'job-activity.schema.json':
+    case 'ask-open.schema.json':
+    case 'ask-closed.schema.json':
+    case 'job-result.schema.json':
+      return validatePluginEvent(data)
+    case 'status.schema.json':
+      return validateStatus(data)
+    case 'ack.schema.json':
+      return validateAck(data)
+    default:
+      fail(`unknown schema "${schema}"`)
+  }
+}
+
+/** Kept for callers that validate a decoded request frame; canonical has no wrapper frames. */
 export function validateStreamFrame(input: unknown): void {
   if (!isRecord(input)) fail('frame must be a JSON object')
-  if (input.protocolVersion !== PROTOCOL_VERSION) throw new ProtocolError('protocol/version-skew', 'unsupported protocol version')
-  switch (input.type) {
-    case 'stream.hello':
-      keys(input, ['type', 'protocolVersion', 'cursor', 'sentAt'], ['type', 'protocolVersion'])
-      if (input.cursor !== undefined) integer(input.cursor, 'cursor', 0)
-      return
-    case 'stream.ack':
-      keys(input, ['type', 'protocolVersion', 'ackSeq', 'requestId', 'sentAt'], ['type', 'protocolVersion', 'ackSeq'])
-      integer(input.ackSeq, 'ackSeq', 0)
-      return
-    case 'stream.ready':
-      keys(input, ['type', 'protocolVersion', 'pluginVersion', 'cursor', 'sentAt'], ['type', 'protocolVersion', 'pluginVersion', 'cursor'])
-      text(input.pluginVersion, 'pluginVersion', 0, 64)
-      integer(input.cursor, 'cursor', 0)
-      return
-    case 'stream.event':
-      keys(input, ['type', 'protocolVersion', 'event'], ['type', 'protocolVersion', 'event'])
-      validatePluginEvent(input.event)
-      return
-    case 'stream.heartbeat':
-      keys(input, ['type', 'protocolVersion', 'sentAt'], ['type', 'protocolVersion'])
-      return
-    default:
-      fail(`unknown frame type "${String(input.type)}"`)
-  }
+  if (input.type === 'stream.ack') parseClientFrame(input)
+  else validatePluginEvent(input)
 }

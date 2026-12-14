@@ -1,0 +1,12 @@
+{
+  "schema": "memory-add.schema.json",
+  "valid": false,
+  "data": {
+    "type": "memory.add",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "fact": {
+      "text": ""
+    },
+    "reason": "empty fact"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "schema": "ask-closed.schema.json",
+  "valid": false,
+  "data": {
+    "type": "ask.closed",
+    "askId": "ask_01ARZ3NDEKTSV4RRFFQ69G5FGB",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "outcome": "answered",
+    "by": "nobody"
+  }
+}

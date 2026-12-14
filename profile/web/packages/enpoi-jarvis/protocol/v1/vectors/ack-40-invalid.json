@@ -1,0 +1,9 @@
+{
+  "schema": "ack.schema.json",
+  "valid": false,
+  "data": {
+    "type": "ack",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "status": "queued"
+  }
+}

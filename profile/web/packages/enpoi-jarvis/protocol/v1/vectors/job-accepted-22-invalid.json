@@ -1,0 +1,9 @@
+{
+  "schema": "job-accepted.schema.json",
+  "valid": false,
+  "data": {
+    "type": "job.accepted",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1
+  }
+}

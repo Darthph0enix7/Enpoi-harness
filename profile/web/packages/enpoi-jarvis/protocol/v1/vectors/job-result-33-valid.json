@@ -1,0 +1,24 @@
+{
+  "schema": "job-result.schema.json",
+  "valid": true,
+  "data": {
+    "type": "job.result",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "status": "done",
+    "summary": "Added four chosen courses to the primary calendar.",
+    "details": "- Analysis\n- Automation",
+    "artifacts": [
+      {
+        "name": "plan.md",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bytes": 120
+      }
+    ],
+    "usage": {
+      "tokens": 4200
+    },
+    "stopReason": "complete",
+    "effects": "applied"
+  }
+}
